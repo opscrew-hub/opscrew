@@ -1,0 +1,545 @@
+/**
+ * Feature 079 (T7903): orchestrates `opscrew start`, `opscrew stop` and `opscrew restart` across
+ * cloud servers, the user's own servers, home servers, `localhost` and standalone Portainer.
+ */
+import {
+  type AppControlFacts,
+  type AppControlMarkerAction,
+  applyAppControl,
+  containersFingerprint,
+  readAppControl,
+} from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
+import { errorText, listText, OpsCrewError } from "@opscrew/core";
+import { APP_SERVER, webProcessOf } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { NOTHING_CHANGED } from "../promote/shared";
+import { provisionedElsewhereHint } from "../shared";
+import { otherAppsOnServer } from "../shares/guard";
+import { requireNoDeployOrMove, snapshotRun } from "../snapshot/run";
+import { appHealth } from "../snapshot/server";
+import {
+  type AppControlVerb,
+  appControlHash,
+  appControlRequest,
+  selection,
+  steps,
+  targetRefusal,
+} from "./plan";
+import { controlPortainerApp } from "./portainer";
+import {
+  type AppControlServices,
+  appControlDockerShell,
+  makeAppControlRunId,
+  utcSecondNow,
+} from "./servers";
+
+/** Minimum controller script version that respects `.stopped` (bumped in T7907). */
+const MIN_MARKER_AWARE_CONTROLLER_VERSION = 2;
+
+export interface ControlAppOptions {
+  verb: AppControlVerb;
+  service?: string;
+  /** `--approve <hash>` hashes passed by the CLI for non-interactive mismatch detection (FR-7905). */
+  approved?: readonly string[];
+  services?: AppControlServices;
+}
+
+export interface ControlAppResult {
+  verb: AppControlVerb;
+  changed: boolean;
+  nothingToDo: boolean;
+  summary: string;
+  planHash?: string;
+  servers: string[];
+  checked: boolean;
+  /** Present on Portainer runs. */
+  stackId?: number;
+}
+
+function verbPast(verb: AppControlVerb): "stopped" | "started" | "restarted" {
+  if (verb === "stop") return "stopped";
+  if (verb === "start") return "started";
+  return "restarted";
+}
+
+function verbPastCap(verb: AppControlVerb): "Stopped" | "Started" | "Restarted" {
+  if (verb === "stop") return "Stopped";
+  if (verb === "start") return "Started";
+  return "Restarted";
+}
+
+function hasValidMarker(facts: AppControlFacts): boolean {
+  return facts.marker !== undefined && facts.marker !== "unreadable";
+}
+
+function hasAnyMarker(facts: AppControlFacts): boolean {
+  return facts.marker !== undefined;
+}
+
+/**
+ * Starts, stops or restarts an environment's app (or one service) through a single-use
+ * SHA-256-approved plan (feature 079, T7903 & T7904).
+ */
+export async function controlApp(
+  deps: PhaseDeps,
+  options: ControlAppOptions,
+): Promise<ControlAppResult> {
+  const { verb, service } = options;
+  const services = options.services ?? {};
+  const run = await snapshotRun(deps, {
+    ...(services.github !== undefined ? { github: services.github } : {}),
+    ...(services.portainer?.client !== undefined
+      ? { portainer: { client: services.portainer.client } }
+      : {}),
+  });
+  const { plan, environment, flags } = run;
+
+  const refused = targetRefusal(plan, verb);
+  if (refused !== undefined) throw refused;
+
+  await requireNoDeployOrMove(run, `${verb} the app`);
+
+  if (plan.target.provider === "portainer") {
+    return controlPortainerApp(run, options);
+  }
+
+  const sel = selection(plan, verb, service);
+
+  // Inspect every server in selection plus APP_SERVER when whole-app (for active-copies/pool).
+  const serversToRead = [...Object.keys(sel.byServer)];
+  if (sel.wholeApp && !serversToRead.includes(APP_SERVER)) {
+    serversToRead.unshift(APP_SERVER);
+  }
+
+  const shells = new Map<string, RemoteExec>();
+  const factsByServer = new Map<string, AppControlFacts>();
+
+  for (const serverName of serversToRead) {
+    let docker: RemoteExec;
+    try {
+      docker = await appControlDockerShell(deps, plan, serverName, services);
+    } catch (error) {
+      if (error instanceof OpsCrewError) throw error;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        deps.redactor.redact(
+          `Could not reach server ${serverName}: ${errorText(error)}. ${NOTHING_CHANGED}`,
+        ),
+      );
+    }
+    shells.set(serverName, docker);
+    let facts: AppControlFacts;
+    try {
+      facts = await readAppControl(docker, plan.app.name);
+    } catch (error) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        deps.redactor.redact(
+          `Could not read the app's containers on server ${serverName}: ${errorText(error)}. ${NOTHING_CHANGED}`,
+        ),
+      );
+    }
+    if (facts.locked) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `A deploy or OpsCrew's controller is changing the app on server ${serverName} right now. ${NOTHING_CHANGED}`,
+        { hint: "Wait for it to finish, then try again." },
+      );
+    }
+    if (facts.held !== undefined) {
+      const reason = facts.held.startsWith("rotation ")
+        ? "A credential rotation"
+        : "A restore";
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${reason} holds the app on server ${serverName}. ${NOTHING_CHANGED}`,
+        { hint: "Finish or undo it first, then try again." },
+      );
+    }
+    factsByServer.set(serverName, facts);
+  }
+
+  const appFacts = factsByServer.get(APP_SERVER);
+
+  // Plan Q5: refuse whole-app stop while the on-demand cloud pool has provisioned copies.
+  if (
+    sel.wholeApp &&
+    verb === "stop" &&
+    appFacts !== undefined &&
+    appFacts.provisionedPoolCopies.length > 0
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The on-demand autoscaling pool has active copies (${listText(appFacts.provisionedPoolCopies)}), so stopping the app is refused. ${NOTHING_CHANGED}`,
+      {
+        hint: "Wait for the pool to scale in, or remove the scaling recipe, then try again.",
+      },
+    );
+  }
+
+  const stepsPlan = steps(plan, verb, sel, {
+    ...(appFacts?.activeCopies !== undefined ? { activeCopies: appFacts.activeCopies } : {}),
+  });
+
+  // Check for missing containers on start (or start/restart phase) BEFORE changing anything anywhere.
+  if (verb === "start" || verb === "restart") {
+    for (const action of stepsPlan.actions) {
+      const facts = factsByServer.get(action.server);
+      const presentServices = new Set((facts?.containers ?? []).map((c) => c.service));
+      for (const step of action.steps) {
+        if (step.verb !== "start" && step.verb !== "restart") continue;
+        const missing = step.services.filter((svc) => !presentServices.has(svc));
+        if (missing.length > 0) {
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `The app's containers on ${action.server} are gone (${listText(missing)}): run \`opscrew provision${flags}\` or push a commit to deploy them again. ${NOTHING_CHANGED}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Detect nothing-to-do and marker-only stop edge cases.
+  const involvedServers: string[] = [];
+  for (const action of stepsPlan.actions) {
+    if (!involvedServers.includes(action.server)) involvedServers.push(action.server);
+  }
+
+  const allSelectedRunning = involvedServers.every((serverName) => {
+    const facts = factsByServer.get(serverName);
+    const wanted = new Set(
+      stepsPlan.actions
+        .filter((a) => a.server === serverName)
+        .flatMap((a) => a.steps.flatMap((s) => s.services)),
+    );
+    const bySvc = new Map<string, string[]>();
+    for (const c of facts?.containers ?? []) {
+      const arr = bySvc.get(c.service) ?? [];
+      arr.push(c.state);
+      bySvc.set(c.service, arr);
+    }
+    return [...wanted].every((svc) => {
+      const states = bySvc.get(svc);
+      return states !== undefined && states.length > 0 && states.every((st) => st === "running");
+    });
+  });
+
+  const allSelectedStopped = involvedServers.every((serverName) => {
+    const facts = factsByServer.get(serverName);
+    const wanted = new Set(
+      stepsPlan.actions
+        .filter((a) => a.server === serverName)
+        .flatMap((a) => a.steps.flatMap((s) => s.services)),
+    );
+    const containers = (facts?.containers ?? []).filter((c) => wanted.has(c.service));
+    return containers.every((c) => c.state !== "running");
+  });
+
+  const anyMarkerPresent = involvedServers.some((s) => {
+    const f = factsByServer.get(s);
+    return f !== undefined && hasAnyMarker(f);
+  });
+
+  const allHaveValidMarker = involvedServers.every((s) => {
+    const f = factsByServer.get(s);
+    return f !== undefined && hasValidMarker(f);
+  });
+
+  if (verb === "start" && allSelectedRunning && (!sel.wholeApp || !anyMarkerPresent)) {
+    const summary =
+      service === undefined
+        ? "The app is already running."
+        : `Service ${service} is already running.`;
+    deps.reporter.info(summary);
+    return {
+      verb,
+      changed: false,
+      nothingToDo: true,
+      summary,
+      servers: [],
+      checked: false,
+    };
+  }
+
+  if (verb === "stop" && allSelectedStopped && (!sel.wholeApp || allHaveValidMarker)) {
+    const summary =
+      service === undefined
+        ? "The app is already stopped."
+        : `Service ${service} is already stopped.`;
+    deps.reporter.info(summary);
+    return {
+      verb,
+      changed: false,
+      nothingToDo: true,
+      summary,
+      servers: [],
+      checked: false,
+    };
+  }
+
+  const markerOnlyStop = verb === "stop" && sel.wholeApp && allSelectedStopped && !allHaveValidMarker;
+
+  // Read other OpsCrew apps on shared APP_SERVER (best-effort; skipped on localhost).
+  let otherAppsOnAppServer: string[] = [];
+  if (plan.target.provider !== "localhost" && involvedServers.includes(APP_SERVER)) {
+    const others = await otherAppsOnServer(
+      deps,
+      plan,
+      services.otherApps === undefined ? {} : { services: services.otherApps },
+    );
+    if (others.reached) {
+      otherAppsOnAppServer = [
+        ...new Set([...others.apps.map((a) => a.app), ...others.unreadable]),
+      ].sort();
+    }
+  }
+
+  // Note older controllers that predate `.stopped` on a whole-app stop (design 6).
+  const staleControllers: string[] = [];
+  if (sel.wholeApp && verb === "stop" && appFacts !== undefined) {
+    if (
+      appFacts.controllers.autoscale !== undefined &&
+      appFacts.controllers.autoscale < MIN_MARKER_AWARE_CONTROLLER_VERSION
+    ) {
+      staleControllers.push(`autoscale v${appFacts.controllers.autoscale}`);
+    }
+    if (
+      appFacts.controllers.crashLoop !== undefined &&
+      appFacts.controllers.crashLoop < MIN_MARKER_AWARE_CONTROLLER_VERSION
+    ) {
+      staleControllers.push(`crash-loop v${appFacts.controllers.crashLoop}`);
+    }
+  }
+
+  const planServers = involvedServers.map((name) => ({
+    name,
+    containers: factsByServer.get(name)?.containers ?? [],
+    ...(name === APP_SERVER && otherAppsOnAppServer.length > 0
+      ? { otherApps: otherAppsOnAppServer }
+      : {}),
+  }));
+
+  const runId = makeAppControlRunId(deps.env, services.randomHex);
+  const planHash = appControlHash({
+    verb,
+    app: plan.app.name,
+    environment,
+    target: { provider: plan.target.provider },
+    ...(service !== undefined ? { service } : {}),
+    servers: planServers.map(({ name, containers }) => ({ name, containers })),
+  });
+
+  // Non-interactive hash mismatch check before asking (FR-7905).
+  if (options.approved !== undefined && options.approved.length > 0 && !options.approved.includes(planHash)) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,
+      {
+        hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags} --plan-only\` to make a new plan.`,
+      },
+    );
+  }
+
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: `plan app ${verb}`,
+    target: involvedServers.join(", "),
+    decision: "ask",
+    detail: `env ${environment}; services ${sel.services.join(",")}; plan ${planHash}; run ${runId}`,
+  });
+
+  const request = appControlRequest({
+    verb,
+    app: plan.app.name,
+    environment,
+    ...(service !== undefined ? { service } : {}),
+    planHash,
+    servers: planServers,
+    ...(stepsPlan.parkedCopies.length > 0 ? { parkedCopies: stepsPlan.parkedCopies } : {}),
+    ...(staleControllers.length > 0 ? { staleControllers } : {}),
+    ...(markerOnlyStop ? { markerOnly: true } : {}),
+  });
+
+  const approval = await deps.approvals.request(request);
+  if (!approval.approved) {
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `${verb} app refused`,
+      target: involvedServers.join(", "),
+      decision: "deny",
+      detail: `env ${environment}; services ${sel.services.join(",")}; plan ${planHash}; run ${runId}`,
+    });
+    const svcFlag = service === undefined ? "" : ` --service ${service}`;
+    const confirmFlag = verb === "stop" ? ` --confirm ${plan.app.name}` : "";
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      `The app was not ${verbPast(verb)}${approval.reason === undefined ? "" : `: ${approval.reason}`}. ${NOTHING_CHANGED}`,
+      {
+        hint: `Run \`opscrew ${verb}${svcFlag}${flags}\` again and approve it, or pass --approve ${planHash}${confirmFlag} in a script (it works once).`,
+      },
+    );
+  }
+  await deps.approvals.assertApprovedRemoteExec(planHash);
+
+  const stoppedAt = utcSecondNow(deps.clock);
+  const isLocalhost = plan.target.provider === "localhost";
+  const changedServers: string[] = [];
+  const stoppedDuringMultiRestart = new Set<string>();
+
+  for (let i = 0; i < stepsPlan.actions.length; i++) {
+    const action = stepsPlan.actions[i] as (typeof stepsPlan.actions)[number];
+    const docker = shells.get(action.server);
+    const initialFacts = factsByServer.get(action.server);
+    if (docker === undefined || initialFacts === undefined) {
+      throw new OpsCrewError("INTERNAL", `Missing host shell for server ${action.server}.`);
+    }
+
+    const actionSteps = markerOnlyStop ? [] : action.steps;
+    let marker: AppControlMarkerAction = "keep";
+    if (sel.wholeApp) {
+      if (action.phase === "stop" && verb === "stop") {
+        marker = { write: { stoppedAt, runId } };
+      } else if (action.phase === "start" || action.phase === "restart") {
+        marker = "remove";
+      }
+    }
+
+    // In a multi-server restart, the stop phase changed container state on this server, so re-read
+    // its fingerprint before the start phase (confirming the container ids and images still match).
+    let expected = containersFingerprint(initialFacts.containers);
+    if (action.phase === "start" && stoppedDuringMultiRestart.has(action.server)) {
+      const refreshed = await readAppControl(docker, plan.app.name);
+      const initialIds = initialFacts.containers.map((c) => `${c.id}|${c.image}`).sort();
+      const refreshedIds = refreshed.containers.map((c) => `${c.id}|${c.image}`).sort();
+      if (initialIds.join("\n") !== refreshedIds.join("\n")) {
+        const remaining = stepsPlan.actions.slice(i).map((a) => a.server);
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          `The containers on ${action.server} changed before starting them again. Already changed: ${listText(changedServers)}. Not yet changed: ${listText([...new Set(remaining)])}.`,
+          { hint: `Run \`opscrew ${verb}${flags}\` again: a new plan covers what is left.` },
+        );
+      }
+      expected = containersFingerprint(refreshed.containers);
+    }
+
+    deps.reporter.step(
+      `${action.phase === "stop" ? "Stopping" : action.phase === "start" ? "Starting" : "Restarting"} on server ${action.server}`,
+    );
+
+    try {
+      await applyAppControl(docker, {
+        app: plan.app.name,
+        steps: actionSteps,
+        expected,
+        marker,
+        localhost: isLocalhost,
+      });
+    } catch (error) {
+      const baseErr =
+        error instanceof OpsCrewError
+          ? error
+          : new OpsCrewError("COMMAND_FAILED", deps.redactor.redact(errorText(error)));
+      if (changedServers.length > 0) {
+        const remaining = [...new Set(stepsPlan.actions.slice(i).map((a) => a.server))];
+        throw new OpsCrewError(
+          baseErr.code,
+          `${baseErr.message} Already changed: ${listText(changedServers)}. Not yet changed: ${listText(remaining)}.`,
+          {
+            hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags}\` again: a new plan covers what is left.`,
+          },
+        );
+      }
+      throw baseErr;
+    }
+
+    if (action.phase === "stop" && verb === "restart") {
+      stoppedDuringMultiRestart.add(action.server);
+    }
+    if (!changedServers.includes(action.server)) changedServers.push(action.server);
+
+    const touchedServices = [...new Set(actionSteps.flatMap((s) => s.services))];
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `${action.phase} app on ${action.server}`,
+      target: action.server,
+      decision: "approved",
+      detail: `env ${environment}; services ${touchedServices.length > 0 ? touchedServices.join(",") : "marker"}; plan ${planHash}; run ${runId}`,
+    });
+  }
+
+  // After a whole-app start or restart of a web app (non-localhost), check that it answers.
+  const shouldCheckHealth =
+    sel.wholeApp &&
+    (verb === "start" || verb === "restart") &&
+    webProcessOf(plan) !== undefined &&
+    !isLocalhost;
+
+  const subject =
+    service === undefined
+      ? `the app ${plan.app.name} in ${environment}`
+      : `service ${service} of ${plan.app.name} in ${environment}`;
+
+  if (!shouldCheckHealth) {
+    const summary = `${verbPastCap(verb)} ${subject}.`;
+    deps.reporter.success(summary);
+    return {
+      verb,
+      changed: true,
+      nothingToDo: false,
+      summary,
+      planHash,
+      servers: changedServers,
+      checked: false,
+    };
+  }
+
+  deps.reporter.step("Checking that the app answers (up to 5 minutes)");
+  const health = await appHealth(run, {
+    ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
+    ...(services.now !== undefined ? { now: services.now } : {}),
+  });
+  if (health === undefined) {
+    const summary = `${verbPastCap(verb)} ${subject}, but OpsCrew does not know the server's address on this computer, so it did not check the app: ${provisionedElsewhereHint(`opscrew verify${flags}`)}.`;
+    deps.reporter.warn(summary);
+    return {
+      verb,
+      changed: true,
+      nothingToDo: false,
+      summary,
+      planHash,
+      servers: changedServers,
+      checked: false,
+    };
+  }
+  if (health.status !== "pass") {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      deps.redactor.redact(
+        `${verbPastCap(verb)} ${subject}, but the app did not answer: ${health.message}`,
+      ),
+      {
+        hint: deps.redactor.redact(
+          health.remediation ?? `Run \`opscrew logs${flags}\` to see why the app did not answer.`,
+        ),
+      },
+    );
+  }
+
+  const summary = deps.redactor.redact(
+    `${verbPastCap(verb)} ${subject}, and the app answers: ${health.message}`,
+  );
+  deps.reporter.success(summary);
+  return {
+    verb,
+    changed: true,
+    nothingToDo: false,
+    summary,
+    planHash,
+    servers: changedServers,
+    checked: true,
+  };
+}

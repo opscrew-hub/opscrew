@@ -1,4 +1,5 @@
 export * from "./adapt";
+export * from "./app-control";
 export * from "./addons";
 export * from "./advise";
 export * from "./analyze";
