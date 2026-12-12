@@ -139,7 +139,6 @@ import {
   copyServerSwitchCommands,
   DATABASE_CHANGED,
   dockerConfig,
-  dropValues,
   type EdgeFiles,
   HELD_ROLLBACK,
   HELD_STOP,
@@ -149,6 +148,7 @@ import {
   keepValues,
   MOVE_COPIED_NOTICE,
   MOVE_WAITING_NOTICE,
+  NO_KEPT_VALUES,
   OTHER_RUN_VALUES,
   OTHERS_HELD,
   pausedProbe,
@@ -161,7 +161,7 @@ import {
   serverRollbackCommands,
   switchCommands,
   VALUES_BEFORE,
-  valuesBack,
+  valuesBackCommands,
 } from "./switch";
 import { templateOf } from "./template";
 
@@ -731,42 +731,39 @@ function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): strin
 
 /**
  * This run's id and attempt (1 on a runner that doesn't set it), which {@link keepValues} records,
- * {@link valuesBack} checks and the hold of the app's other servers names.
+ * {@link valuesBackCommands} checks and the hold of the app's other servers names.
  */
 const THIS_RUN = '"$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}"';
 
-/** `command` with {@link THIS_RUN} on its stdin. */
-const withThisRun = (command: string) => `printf '%s\\n' ${THIS_RUN} | ${command}`;
-
 /**
- * The lines around a step's writes of `app.env` and `mask.re` in the app's folder `dir` on the
- * machine `on` reaches (`where`, for the message), before any start there. `keep` keeps both as
- * they are, for this run ({@link keepValues}); from then on, a step that fails puts them back
- * ({@link valuesBack}), so `app.env` holds the values the running containers have and `mask.re`
- * masks them. At the step's end, `end` leaves the kept copy for the rollback step, which puts the
- * values back when a later step fails before the start ({@link rollbackStep}), and
- * {@link dropValuesStep} removes it once the start ran; `drop` removes it at once.
+ * The line before a step's writes of `app.env` and `mask.re` in the app's folder `dir` on the
+ * machine `on` reaches, before any start there: it keeps both as they are, for this run
+ * ({@link keepValues}). When this or a later step fails before the start, the rollback step puts
+ * them back ({@link valuesBackBeforeStart}); the switch there removes them ({@link VALUES_BEFORE}).
  */
-function valuesGuard(
-  dir: string,
-  on: On,
-  where: string,
-): { keep: string[]; end: string[]; drop: string[] } {
-  const failed = `::error::This step stopped after it wrote the app's new values on ${where}, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again.`;
-  return {
-    keep: [
-      `    ${withThisRun(on(keepValues(dir)))}`,
-      `    values_back() { ${withThisRun(on(valuesBack(dir)))} || echo "${failed}"; }`,
-      "    trap '[[ $? == 0 ]] || values_back' EXIT",
-    ],
-    end: ["    trap - EXIT"],
-    drop: [`    ${on(dropValues(dir))}`, "    trap - EXIT"],
-  };
+function keepValuesLine(dir: string, on: On): string {
+  return `    printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir))}`;
 }
+
+/** The `id` of the upload, the step that keeps the values on the app's machine. */
+const UPLOAD_STEP = "upload";
 
 /** Valid GitHub Actions step `id` for the copy server `server`. */
 function copyStepId(server: string): string {
   return `copy_${server.replaceAll("-", "_")}`;
+}
+
+/**
+ * The `id` of the step that keeps the values on the copy server `server`: its services' step when it
+ * runs any, else its pre-pull ({@link keepValuesLine}).
+ */
+function valuesStepId(server: string): string {
+  return `values_${server.replaceAll("-", "_")}`;
+}
+
+/** The rollback step's variable with the outcome of {@link valuesStepId}'s step. */
+function valuesOutcomeVariable(server: string): string {
+  return `VALUES_${server.toUpperCase().replaceAll("-", "_")}`;
 }
 
 /**
@@ -837,15 +834,8 @@ interface Reach {
   shWithRunId: string;
   /** What to do when the rollback failed. */
   stuck: string;
-  /**
-   * The command that puts back the values this run's upload kept there ({@link valuesBack}), the
-   * run's id on its stdin.
-   */
-  valuesBack: string;
   /** How messages name the app's machine: the app's server, or this computer. */
   machine: string;
-  /** The command that removes the values the upload kept there ({@link dropValues}). */
-  valuesDrop: string;
 }
 
 /**
@@ -984,8 +974,8 @@ function rolledBackStep(plan: DeployPlan): string[] {
  * The rollback step: runs when starting or checking the new version failed, or the run was
  * cancelled while it started, so a cancelled database step still gets its database back and the app
  * started; it always fails the job. When a step before the start failed (the start step skipped,
- * and no change on the other servers began), it only puts back the values the upload and the copy
- * servers' pre-pull steps kept ({@link valuesGuard}), on every server that holds them, and says so. `localhost` is the app's
+ * and no change on the other servers began), it only puts back the values the steps that ran kept
+ * there ({@link valuesBackBeforeStart}). `localhost` is the app's
  * hostname on the localhost target, as the start script has it. In a rollback dispatch (`MODE`
  * `rollback`) its messages say that the rollback failed, and that the version restored is the one
  * that ran before it.
@@ -1149,6 +1139,10 @@ function rollbackStep(
     ...(others.length === 0 ? [] : [RUNNING_ENV]),
     "    STARTED: ${{ steps.start.outcome }}",
     ...(others.length === 0 ? [] : ["    OTHERS: ${{ steps.others.outcome }}"]),
+    `    UPLOAD: \${{ steps.${UPLOAD_STEP}.outcome }}`,
+    ...copies.map(
+      (name) => `    ${valuesOutcomeVariable(name)}: \${{ steps.${valuesStepId(name)}.outcome }}`,
+    ),
     "  run: |",
     "    set -uo pipefail",
     ...reach.prelude,
@@ -1189,70 +1183,43 @@ function rollbackStep(
 
 /**
  * The rollback step's lines when the start step never ran (`STARTED`) and no change on the other
- * servers began (`OTHERS`): only the values go back, on the app's server and each copy server,
- * where a step of this run kept them before the start ({@link valuesBack}). A server without a kept
- * copy stays as it is, and so does one whose copy another run kept ({@link OTHER_RUN_VALUES}), with
- * a warning. The job stops there, failed.
+ * servers began (`OTHERS`): only the values go back ({@link valuesBackCommands}), on the app's
+ * machine and each copy server whose step that keeps them ran (`UPLOAD`, {@link valuesStepId}),
+ * where a step of this run kept them. A server without a kept copy stays as it is, and so does one
+ * whose copy another run kept ({@link OTHER_RUN_VALUES}), with a warning. The job stops there,
+ * failed, and says so only when it put values back or could not: after a failure that wrote nothing
+ * (the SSH setup, a held or paused app), the failed step's own message is the only one.
  */
 function valuesBackBeforeStart(
   plan: DeployPlan,
   reach: Reach,
   copies: readonly string[],
 ): string[] {
-  // On a copy server the script comes on stdin, and the run's id as its argument.
-  const back = shellQuote(`printf '%s\\n' "$1" | (${valuesBack(appDir(plan))})`);
+  const script = '"$RUNNER_TEMP/opscrew-values-back.sh"';
+  const back = (variable: string, sh: string, where: string) => [
+    `      if [[ "$${variable}" != skipped ]]; then`,
+    `        ${sh} ${THIS_RUN} < ${script}; put_back $? "${where}"`,
+    "      fi",
+  ];
   return [
     '    if [[ "$STARTED" == skipped && "${OTHERS:-skipped}" == skipped ]]; then',
-    "      back=ok",
-    `      put_back() { case "$1" in 0) ;; ${OTHER_RUN_VALUES}) echo "::warning::The values kept on $2 (${VALUES_BEFORE}) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }`,
-    `      ${withThisRun(reach.valuesBack)}; put_back $? "${reach.machine}"`,
-    ...copies.map(
-      (name) =>
-        `      copy_server_sh ${name} ${THIS_RUN} <<< ${back}; put_back $? "the copy server ${name}"`,
+    // At the block's indentation: the here-document ends at the line's start.
+    `    cat > ${script} <<'REMOTE'`,
+    ...remote(valuesBackCommands(plan)),
+    "      back=none",
+    `      put_back() { case "$1" in 0) if [[ "$back" == none ]]; then back=ok; fi ;; ${OTHER_RUN_VALUES}) echo "::warning::The values kept on $2 (${VALUES_BEFORE}) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; ${NO_KEPT_VALUES}) ;; *) back=failed ;; esac; }`,
+    ...back("UPLOAD", `${reach.sh} -s --`, reach.machine),
+    ...copies.flatMap((name) =>
+      back(valuesOutcomeVariable(name), `copy_server_sh ${name}`, `the copy server ${name}`),
     ),
-    '      if [[ "$back" == ok ]]; then',
-    '        echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."',
-    "      else",
-    '        echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."',
-    "      fi",
+    '      case "$back" in',
+    "        ok)",
+    '          echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had." ;;',
+    "        failed)",
+    '          echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again." ;;',
+    "      esac",
     "      exit 1",
     "    fi",
-  ];
-}
-
-/**
- * The step that removes the values a step before the start kept ({@link valuesGuard}), on the
- * app's server and each copy server, once the start step ran: from then on the rollback scripts put
- * the values back from `app.env.previous` ({@link rollbackStep}). It runs after the rollback step
- * and never fails the job. A copy it could not remove stays until the next deploy's upload replaces
- * it; no other run's rollback puts it back ({@link valuesBack}).
- */
-function dropValuesStep(
-  plan: DeployPlan,
-  ctx: RuntimeContext,
-  reach: Reach,
-  copies: readonly string[],
-): string[] {
-  const warn = (where: string) =>
-    `echo "::warning::OpsCrew could not remove the copy of the app's earlier values (${VALUES_BEFORE}) on ${where}. No other run puts it back, and the next deploy's upload replaces it."`;
-  return [
-    "- name: Remove the values kept before the start",
-    "  if: always() && steps.start.outcome != 'skipped'",
-    "  env:",
-    ...reach.env,
-    ...otherServersEnv(plan, copies),
-    "  run: |",
-    "    set -uo pipefail",
-    ...reach.prelude,
-    `    ${reach.valuesDrop} || ${warn("the app's server")}`,
-    ...(copies.length === 0
-      ? []
-      : [
-          ...otherServerShell(ctx, copies),
-          `    for server in ${copies.join(" ")}; do`,
-          `      server_sh "$server" <<< ${shellQuote(dropValues(appDir(plan)))} || ${warn("the copy server $server")}`,
-          "    done",
-        ]),
   ];
 }
 
@@ -1352,14 +1319,14 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
   const dir = appDir(plan);
   const held = OVER_SSH(heldProbe(dir));
   const paused = OVER_SSH(pausedProbe(dir));
-  const values = valuesGuard(dir, OVER_SSH, "the app's server");
   const connect = [
     ...(tunnelHost === undefined ? [] : installCloudflaredStep(machine)),
     ...sshKeySetup(plan, machine),
     ...sshConfig,
   ];
   const setup = [
-    "- name: Upload runtime files and environment",
+    `- id: ${UPLOAD_STEP}`,
+    "  name: Upload runtime files and environment",
     "  env:",
     ...hostEnv,
     ...upload.env,
@@ -1371,7 +1338,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
-    ...values.keep,
+    keepValuesLine(dir, OVER_SSH),
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
@@ -1388,7 +1355,6 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       ? basicAuthUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
     ...snapshotUpload(plan, APP_SERVER, dir, OVER_SSH),
-    ...values.end,
   ];
   return {
     connect,
@@ -1401,9 +1367,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
         `umask 077 && mkdir -p ${dir}/${CONTROLLERS_DIR} && cat > ${dir}/${KEPT_START_SCRIPT}.new && chmod 700 ${dir}/${KEPT_START_SCRIPT}.new && mv -f ${dir}/${KEPT_START_SCRIPT}.new ${dir}/${KEPT_START_SCRIPT}`,
       ),
       readRunning: OVER_SSH(readRunning(dir)),
-      valuesBack: OVER_SSH(valuesBack(dir)),
       machine: "the app's server",
-      valuesDrop: OVER_SSH(dropValues(dir)),
       held,
       paused,
       login: [
@@ -1833,9 +1797,6 @@ function extraServerSteps(
       // The mask also holds a moving service's old copy's values while it still runs there.
       const maskFiles = [...serviceEnvFiles(running(server.name)), ...copyEnv];
       const mask = maskFileWrite(plan, server.name, maskFiles, dir, OVER_SSH);
-      const values = isCopy
-        ? valuesGuard(dir, OVER_SSH, `the copy server ${server.name}`)
-        : { keep: [], end: [], drop: [] };
       const folders = services
         .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
         .filter((folder) => rendered.some((path) => path.startsWith(`${folder}/`)));
@@ -1845,8 +1806,12 @@ function extraServerSteps(
       const modeCheck = canary
         ? `( "$MODE" != deploy && "$MODE" != rollback && "$MODE" != canary )`
         : `( "$MODE" != deploy && "$MODE" != rollback )`;
+      const name = `Update the services on the server ${server.name}`;
       return [
-        `- name: Update the services on the server ${server.name}`,
+        // On a copy, this step keeps the copy's values.
+        ...(isCopy
+          ? [`- id: ${valuesStepId(server.name)}`, `  name: ${name}`]
+          : [`- name: ${name}`]),
         "  env:",
         `    HOST: ${extraServerHost(plan, server)}`,
         ...envFileEnv(plan, mask.length > 0 ? [...maskFiles, ...offsite] : envFiles),
@@ -1884,14 +1849,10 @@ function extraServerSteps(
           : [
               `    scp -r "\${ssh_opts[@]}" ${folders.join(" ")} "deploy@\${HOST}:${dir}/services/"`,
             ]),
-        ...values.keep,
+        ...(isCopy ? [keepValuesLine(dir, OVER_SSH)] : []),
         ...envFileWrites(envFiles, dir, OVER_SSH),
         ...mask.map((line) => `    ${line}`),
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
-        // The server's script below starts the services on the values this step wrote, which only
-        // the new mask.re masks: from there on, the old mask.re back would leave them unmasked, so
-        // the kept copy goes now and no later failure puts this server's values back.
-        ...values.drop,
         release
           ? // `$RUNNING` last: ssh drops it when it is empty (a first deploy).
             `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$RUNNING" <<'REMOTE'`
@@ -1940,9 +1901,10 @@ function copyPrepullSteps(
     const canary = canaryOnServer(plan);
     const envFiles = hasServices ? [] : copyServerEnvFiles(plan, name);
     const mask = hasServices ? [] : maskFileWrite(plan, name, envFiles, dir, OVER_SSH);
-    const values = valuesGuard(dir, OVER_SSH, `the copy server ${name}`);
+    const title = `Prepare and pre-pull on copy server ${name}`;
     return [
-      `- name: Prepare and pre-pull on copy server ${name}`,
+      // Without services there, this step keeps the copy's values.
+      ...(hasServices ? [`- name: ${title}`] : [`- id: ${valuesStepId(name)}`, `  name: ${title}`]),
       ...(canary && !isWebCopy ? [`  if: inputs.${CANARY_INPUTS.mode} != 'canary'`] : []),
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
@@ -1958,16 +1920,13 @@ function copyPrepullSteps(
         : [
             `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
             `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
-            ...values.keep,
+            keepValuesLine(dir, OVER_SSH),
             ...envFileWrites(envFiles, dir, OVER_SSH),
             ...mask.map((line) => `    ${line}`),
           ]),
       `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
       `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
       ...remote(copyServerPrepullCommands(plan, name)),
-      // The pre-pull starts nothing: until it ends, a failure puts the values back, and after it the
-      // rollback step does when a later step fails before the start.
-      ...(hasServices ? [] : values.end),
     ];
   });
 }
@@ -2096,9 +2055,9 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
   const tls = local ? `    tls="$OPSCREW_EDGE_DIR/tls/${app}"` : `    tls=${EDGE_DIR}/tls/${app}`;
   const held = heldProbe('"$dir"');
   const paused = pausedProbe('"$dir"');
-  const values = valuesGuard('"$dir"', HERE, local ? "this computer" : "the app's server");
   const setup = [
-    "- name: Copy the runtime files and environment into the app's folder",
+    `- id: ${UPLOAD_STEP}`,
+    "  name: Copy the runtime files and environment into the app's folder",
     "  env:",
     ...upload.env,
     ...(upload.held ? [modeEnv(plan)] : []),
@@ -2117,7 +2076,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
-    ...values.keep,
+    keepValuesLine('"$dir"', HERE),
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
@@ -2133,7 +2092,6 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.edgeFiles.originToken === true ? originTokenUpload(plan, '"$tls"', HERE) : []),
     ...(upload.edgeFiles.basicAuth === true ? basicAuthUpload(plan, '"$tls"', HERE) : []),
     ...snapshotUpload(plan, APP_SERVER, '"$dir"', HERE),
-    ...values.end,
   ];
   return {
     connect: [],
@@ -2146,9 +2104,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
         `umask 077 && mkdir -p "$dir"/${CONTROLLERS_DIR} && cat > "$dir"/${KEPT_START_SCRIPT}.new && chmod 700 "$dir"/${KEPT_START_SCRIPT}.new && mv -f "$dir"/${KEPT_START_SCRIPT}.new "$dir"/${KEPT_START_SCRIPT}`,
       ),
       readRunning: `(${readRunning('"$dir"')})`,
-      valuesBack: HERE(valuesBack('"$dir"')),
       machine: local ? "this computer" : "the app's server",
-      valuesDrop: HERE(dropValues('"$dir"')),
       held,
       paused,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's
@@ -2478,7 +2434,6 @@ function renderVpsFiles(
         ]),
     ...rolledBackStep(plan),
     ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
-    ...dropValuesStep(plan, ctx, reach, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),
     ...(running.length > 0 ? runningStep(plan, ctx, reach, running) : []),
   ];

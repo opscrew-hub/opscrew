@@ -379,8 +379,9 @@ function run(script: string, env: Record<string, string | undefined> = {}, app =
       PROCESSES: "worker beat cron",
       // A push's, which the workflow gives every start and rollback step.
       MODE: "deploy",
-      // The start step's outcome, which the workflow gives the rollback step.
+      // The start step's and the upload's outcomes, which the workflow gives the rollback step.
       STARTED: "failure",
+      UPLOAD: "success",
       ...env,
     },
     encoding: "utf8",
@@ -1434,7 +1435,13 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(result.output).toBe("");
     });
 
-    it("puts app.env and mask.re back byte for byte when it fails after writing them, before any start (T7718)", () => {
+    /** The rollback step's message once it put this run's values back before the start. */
+    const PUT_BACK =
+      "::error::The deploy stopped before the new version started; the servers keep the version and the values they had.";
+    /** Both values the masking file holds once the values before are back: masking more is safe. */
+    const BOTH_MASKED = "(hello-from-the-new-run|hello-from-before)";
+
+    it("fails after writing app.env and mask.re, and the rollback step puts app.env back byte for byte, masking both values (T7718)", () => {
       const guarded = scripts(withMonitoring(withPlan(plan, { deploy: { snapshots: true } })));
       expect(guarded.upload).toContain("snapshot.sh");
       const values = "GREETING=hello-from-before\r\nLAST=no-newline-at-the-end";
@@ -1442,6 +1449,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       const now = "GREETING=hello-from-the-new-run";
       const arrange = () => {
         writeFileSync(appFile("app.env"), values);
+        chmodSync(appFile("app.env"), 0o640);
         writeFileSync(appFile("mask.re"), mask);
       };
       arrange();
@@ -1450,7 +1458,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(written.output).toBe("");
       expect(read("app.env")).toBe(now);
       expect(read("mask.re")).toBe("(hello-from-the-new-run)");
-      // The values before stay kept for the rollback step, until the start ran.
+      // The values before stay kept for the rollback step, until the switch.
       expect(readFileSync(appFile(".values.before/app.env"), "utf8")).toBe(values);
       expect(readFileSync(appFile(".values.before/mask.re"), "utf8")).toBe(mask);
       const calls = Number(file("ssh-count"));
@@ -1463,12 +1471,20 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         SSH_FAIL_AT: String(calls),
       });
       expect(failed.status).not.toBe(0);
+      // The step only kept them: the rollback step, next, puts them back.
+      expect(read("app.env")).toBe(now);
+      expect(readFileSync(appFile(".values.before/app.env"), "utf8")).toBe(values);
+      const back = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "failure" });
+      expect(back.status).toBe(1);
+      expect(back.output).toBe(`${PUT_BACK}\n`);
       // app.env was written: the one it replaced is app.env.previous.
       expect(readFileSync(appFile("app.env.previous"), "utf8")).toBe(values);
       expect(readFileSync(appFile("app.env"), "utf8")).toBe(values);
-      expect(readFileSync(appFile("mask.re"), "utf8")).toBe(mask);
+      if (process.platform !== "win32") {
+        expect(statSync(appFile("app.env")).mode & 0o777).toBe(0o640);
+      }
+      expect(readFileSync(appFile("mask.re"), "utf8")).toBe(BOTH_MASKED);
       expect(existsSync(appFile(".values.before"))).toBe(false);
-      expect(failed.output).not.toContain("could not put back");
     });
 
     it("puts back only the values its own run kept, when a step before the start failed (T7718)", () => {
@@ -1479,22 +1495,26 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       writeFileSync(appFile("mask.re"), "(hello-from-before)");
       const written = run(guarded.upload, { OPSCREW_APP_ENV: now });
       expect(written.status, written.output).toBe(0);
-      // A later run fails before its upload: the kept copy is the earlier run's, so it stays.
-      const later = run(guarded.rollback, { GITHUB_RUN_ID: "4243", STARTED: "skipped" });
+      // A later run's upload fails before it keeps anything (its scp, say): the kept copy is the
+      // earlier run's, so it stays, and the failed step's own message is the only error.
+      const later = run(guarded.rollback, {
+        GITHUB_RUN_ID: "4243",
+        STARTED: "skipped",
+        UPLOAD: "failure",
+      });
       expect(later.status).toBe(1);
-      expect(later.output).toContain(
-        "::warning::The values kept on the app's server (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.",
+      expect(later.output).toBe(
+        "::warning::The values kept on the app's server (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.\n",
       );
-      expect(later.output).toContain("the servers keep the version and the values they had");
       expect(read("app.env")).toBe(now);
       expect(read("mask.re")).toBe("(hello-from-the-new-run)");
       expect(existsSync(appFile(".values.before"))).toBe(true);
-      // The run that kept it puts it back.
-      const same = run(guarded.rollback, { STARTED: "skipped" });
+      // The run that kept it puts it back (a cancel before its start, say).
+      const same = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "success" });
       expect(same.status).toBe(1);
-      expect(same.output).not.toContain("::warning::");
+      expect(same.output).toBe(`${PUT_BACK}\n`);
       expect(read("app.env")).toBe(values);
-      expect(read("mask.re")).toBe("(hello-from-before)");
+      expect(read("mask.re")).toBe(BOTH_MASKED);
       expect(existsSync(appFile(".values.before"))).toBe(false);
     });
 
@@ -1513,10 +1533,43 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(read(".values.before/run")).toBe("4242.1");
       const back = run(guarded.rollback, { ...noAttempt, STARTED: "skipped" });
       expect(back.status).toBe(1);
-      expect(back.output).not.toContain("::warning::");
-      expect(back.output).toContain("the servers keep the version and the values they had");
+      expect(back.output).toBe(`${PUT_BACK}\n`);
       expect(read("app.env")).toBe(values);
-      expect(read("mask.re")).toBe("(hello-from-before)");
+      expect(read("mask.re")).toBe(BOTH_MASKED);
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+    });
+
+    it("puts nothing back and adds no error when the upload never ran or kept nothing (T7718)", () => {
+      const guarded = scripts(withMonitoring(plan));
+      const now = "GREETING=hello-from-the-new-run";
+      writeFileSync(appFile("app.env"), "GREETING=hello-from-before");
+      expect(run(guarded.upload, { OPSCREW_APP_ENV: now }).status).toBe(0);
+      resetCalls();
+      // A failed SSH setup skips the upload: the rollback step reaches no server, even with a copy
+      // of this run there, and the failed step's message is the only error.
+      const skipped = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "skipped" });
+      expect(skipped.status).toBe(1);
+      expect(skipped.output).toBe("");
+      expect(file("ssh-count")).toBe("");
+      expect(read("app.env")).toBe(now);
+      expect(existsSync(appFile(".values.before/run"))).toBe(true);
+      // A held or paused app stops the upload before it keeps anything.
+      rmSync(appFile(".values.before"), { recursive: true });
+      const held = run(guarded.rollback, { STARTED: "skipped", UPLOAD: "failure" });
+      expect(held.status).toBe(1);
+      expect(held.output).toBe("");
+      expect(read("app.env")).toBe(now);
+    });
+
+    it("leaves no kept values once the start switched (T7718)", () => {
+      writeFileSync(appFile("app.env"), "GREETING=hello-from-before");
+      const upload = run(rolling.upload, { OPSCREW_APP_ENV: "GREETING=hello-from-the-new-run" });
+      expect(upload.status, upload.output).toBe(0);
+      expect(read(".values.before/run")).toBe("4242.1");
+      server({ ".env": OLD }, [OLD]);
+      const start = run(rolling.start);
+      expect(start.status, start.output).toBe(0);
+      expect(existsSync(appFile(".start.switched"))).toBe(true);
       expect(existsSync(appFile(".values.before"))).toBe(false);
     });
 

@@ -523,14 +523,15 @@ jobs:
           printf '%s\\n' "$SSH_KEY" > ~/.ssh/opscrew
           chmod 600 ~/.ssh/opscrew
           printf '%s\\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: Upload runtime files and environment
+      - id: upload
+        name: Upload runtime files and environment
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           OPSCREW_APP_ENV: \${{ secrets.OPSCREW_APP_ENV }}
           OPSCREW_SERVICE_DB_ENV: \${{ secrets.OPSCREW_SERVICE_DB_ENV }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
         run: |
-          exec bash -e "$GITHUB_WORKSPACE/opscrew/deploy-steps/deploy-upload-runtime-files-and-environment.sh"
+          exec bash -e "$GITHUB_WORKSPACE/opscrew/deploy-steps/deploy-upload.sh"
       - id: start
         name: Start the new version
         env:
@@ -582,18 +583,38 @@ jobs:
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
           STARTED: \${{ steps.start.outcome }}
+          UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
-            back=ok
-            put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
-            printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/shop/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/shop/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi'; put_back $? "the app's server"
-            if [[ "$back" == ok ]]; then
-              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
-            else
-              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+          cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
+          APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
+          EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          set -u
+          if [ ! -d "$APPS_DIR"/shop/.values.before ]; then exit 4; fi
+          cd "$APPS_DIR"/shop || exit 1
+          if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
+          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
+            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            printf '%s' "$mask" > mask.re || exit 1
+          elif [ -f .values.before/mask.re ]; then
+            cp -p .values.before/mask.re mask.re || exit 1
+          fi
+          rm -rf .values.before
+          REMOTE
+            back=none
+            put_back() { case "$1" in 0) if [[ "$back" == none ]]; then back=ok; fi ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; 4) ;; *) back=failed ;; esac; }
+            if [[ "$UPLOAD" != skipped ]]; then
+              ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-values-back.sh"; put_back $? "the app's server"
             fi
+            case "$back" in
+              ok)
+                echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had." ;;
+              failed)
+                echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again." ;;
+            esac
             exit 1
           fi
           cat > "$RUNNER_TEMP/rollback.sh" <<'REMOTE'
@@ -741,14 +762,6 @@ jobs:
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/shop." ;;
           esac
           exit 1
-      - name: Remove the values kept before the start
-        if: always() && steps.start.outcome != 'skipped'
-        env:
-          HOST: \${{ secrets.OPSCREW_HOST }}
-        run: |
-          set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server. No other run puts it back, and the next deploy's upload replaces it."
 
   prune:
     name: Delete old images

@@ -112,8 +112,8 @@ describe("the extra servers' deploy secrets", () => {
 
 describe("the deploy job with extra servers", () => {
   it("updates each extra server, in plan order, before the app's upload and switch", () => {
-    const names = steps(splitPlan()).map((s) => s.id ?? s.name);
-    const at = (name: string) => names.indexOf(name);
+    const all = steps(splitPlan());
+    const at = (name: string) => all.findIndex((s) => s.id === name || s.name === name);
     expect(at(CONFIGURE)).toBeGreaterThan(-1);
     expect(at(CONFIGURE)).toBeLessThan(at(DATA));
     expect(at(DATA)).toBeLessThan(at(BOX));

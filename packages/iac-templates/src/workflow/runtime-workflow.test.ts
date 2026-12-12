@@ -204,9 +204,7 @@ describe("renderWorkflow", () => {
     expect(rollback?.if).toBe(
       "(failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped' || steps.health.outcome == 'failure')",
     );
-    // Only the removal of those kept values comes after it, once the start ran.
-    expect(deploy.at(-2)).toBe(rollback);
-    expect(deploy.at(-1)?.name).toBe("Remove the values kept before the start");
+    expect(deploy.at(-1)).toBe(rollback);
     expect(rollback?.run).toMatch(/exit 1\s*$/);
   });
 

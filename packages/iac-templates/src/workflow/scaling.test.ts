@@ -27,6 +27,7 @@ import {
   copyServerSwitchCommands,
   deploySecretNamesFor,
   maskFileScript,
+  serviceEnvSecret,
 } from "./index";
 import { type RotateStep, renderRotateScript, rotateEnvFiles } from "./rotate";
 
@@ -183,8 +184,7 @@ describe("033 copy-server deploy secrets & serial rolling workflow (T3307)", () 
   it("orders SSH setup -> prepull -> app start -> serial copy switches -> health -> rollback", () => {
     const plan = scaledPlan({ withPooler: true, withWorkerCopy: true });
     const steps = deploySteps(plan);
-    const ids = steps.map((s) => s.id ?? s.name);
-    const at = (label: string) => ids.indexOf(label);
+    const at = (label: string) => steps.findIndex((s) => s.id === label || s.name === label);
 
     expect(at("Configure SSH for the app's other servers")).toBeGreaterThan(-1);
     expect(at("Prepare and pre-pull on copy server web-2")).toBeGreaterThan(
@@ -426,8 +426,24 @@ describe.skipIf(!shWorks())(
     };
     const bytes = (name: string) =>
       existsSync(appFile(name)) ? readFileSync(appFile(name), "utf8") : undefined;
+    /**
+     * The rollback step after a step before the start failed, with the outcomes of the steps that
+     * keep the values (`outcomes`, the others skipped). Every server is this one folder here.
+     */
+    const rollBack = (plan: ReturnType<typeof scaledPlan>, outcomes: Record<string, string>) => {
+      mkdirSync(join(work, "tmp"), { recursive: true });
+      return runStep(plan, "Roll back to the previous version", {
+        STARTED: "skipped",
+        UPLOAD: "skipped",
+        VALUES_WEB_2: "skipped",
+        VALUES_WORKER_1: "skipped",
+        SERVER_HOST_WEB_2: "203.0.113.12",
+        SERVER_HOST_WORKER_1: "203.0.113.11",
+        ...outcomes,
+      });
+    };
 
-    it("a pre-pull that fails after writing the values puts app.env and mask.re back byte for byte (T7718)", () => {
+    it("a pre-pull that fails after writing the values leaves them to the rollback step, which puts app.env back byte for byte (T7718)", () => {
       const plan = monitoredScaledPlan({ withWorkerCopy: true });
       const values = `${BEFORE}\r\nLAST=no-newline-at-the-end`;
       const name = "Prepare and pre-pull on copy server worker-1";
@@ -442,10 +458,16 @@ describe.skipIf(!shWorks())(
         }
         const failed = runStep(plan, name, { [secret]: NOW, PULL_FAIL: "1" });
         expect(failed.status).not.toBe(0);
+        expect(read("app.env")).toBe(NOW);
+        const back = rollBack(plan, { VALUES_WEB_2: "success", VALUES_WORKER_1: "failure" });
+        expect(back.status).toBe(1);
+        expect(back.output).toContain("the servers keep the version and the values they had");
         expect(bytes("app.env")).toBe(first ? undefined : values);
-        expect(bytes("mask.re")).toBe(first ? undefined : "(hello-from-before)");
+        // The new values stay masked too: masking more is safe.
+        expect(bytes("mask.re")).toBe(
+          first ? "(hello-from-the-new-run)" : "(hello-from-the-new-run|hello-from-before)",
+        );
         expect(existsSync(appFile(".values.before"))).toBe(false);
-        expect(failed.output).not.toContain("could not put back");
       }
 
       // The same step that succeeds writes them as before.
@@ -453,13 +475,13 @@ describe.skipIf(!shWorks())(
       expect(written.status, written.output).toBe(0);
       expect(read("app.env")).toBe(NOW);
       expect(read("mask.re")).toBe("(hello-from-the-new-run)");
-      // The kept copy (no values: a first deploy there) stays for the rollback step until the
-      // start, with the run that kept it.
-      expect(readdirSync(appFile(".values.before"))).toEqual(["run"]);
+      // The kept copy (no app.env: a first deploy there, and the mask the rollback left) stays for
+      // the rollback step until the start, with the run that kept it.
+      expect(readdirSync(appFile(".values.before")).sort()).toEqual(["mask.re", "run"]);
       expect(readFileSync(appFile(".values.before/run"), "utf8")).toBe("4242.1\n");
     });
 
-    it("a services step on a copy that fails after writing app.env puts it back (T7718)", () => {
+    it("a services step on a copy that fails after writing app.env leaves it to the rollback step, which puts it back (T7718)", () => {
       const plan = monitoredScaledPlan({ withHybridCache: true });
       const values = `${BEFORE}\r\nLAST=no-newline-at-the-end`;
       writeFileSync(appFile("app.env"), values);
@@ -472,7 +494,11 @@ describe.skipIf(!shWorks())(
       });
       expect(failed.status).not.toBe(0);
       expect(bytes("app.env.previous"), failed.output).toBe(values);
+      expect(read("app.env")).toBe(NOW);
+      const back = rollBack(plan, { VALUES_WEB_2: "failure" });
+      expect(back.status).toBe(1);
       expect(bytes("app.env")).toBe(values);
+      // Its write of mask.re failed: the masking file stays as it was.
       expect(bytes("mask.re")).toBe("(hello-from-before)");
       expect(existsSync(appFile(".values.before"))).toBe(false);
     });
@@ -546,10 +572,18 @@ describe.skipIf(!shWorks())(
   "the values a step before the start kept, on several copy servers (077, T7718)",
   () => {
     const RUNNING = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
-    const HOSTS = { "web-2": "203.0.113.12", "web-3": "203.0.113.13" } as const;
+    const HOSTS = {
+      "web-2": "203.0.113.12",
+      "web-3": "203.0.113.13",
+      "worker-1": "203.0.113.14",
+    } as const;
+    type Server = keyof typeof HOSTS;
     const BEFORE = { "web-2": "GREETING=web-2-before\r\nLAST=x", "web-3": "GREETING=web-3-before" };
     const MASK = { "web-2": "(web-2-before)", "web-3": "(web-3-before)" };
     const NOW = "GREETING=hello-from-the-new-run";
+    /** The rollback step's message once it put this run's values back before the start. */
+    const PUT_BACK =
+      "::error::The deploy stopped before the new version started; the servers keep the version and the values they had.";
     let work = "";
 
     /** web-2 and web-3, two web copies with no services, with monitoring (so a mask.re). */
@@ -596,6 +630,8 @@ describe.skipIf(!shWorks())(
           "#!/bin/sh",
           'if [ "$1" = login ]; then cat > /dev/null; fi',
           'if [ "$2" = pull ] && [ -n "${PULL_FAIL:-}" ]; then exit 1; fi',
+          // Services publish their ports on web-2's private address, which only web-2 checks.
+          'if [ "$2" = port ]; then echo "10.200.0.2:$4"; fi',
         ].join("\n"),
       });
       mkdirSync(join(work, "tmp"), { recursive: true });
@@ -605,9 +641,9 @@ describe.skipIf(!shWorks())(
     });
     afterEach(() => rmSync(work, { recursive: true, force: true }));
 
-    const onHost = (server: keyof typeof HOSTS, name: string) =>
+    const onHost = (server: Server, name: string) =>
       join(work, "hosts", HOSTS[server], "srv", "apps", "shop", name);
-    const bytes = (server: keyof typeof HOSTS, name: string) =>
+    const bytes = (server: Server, name: string) =>
       existsSync(onHost(server, name)) ? readFileSync(onHost(server, name), "utf8") : undefined;
     const runStep = (step: Step | undefined, extra: Record<string, string>) => {
       expect(step?.run).toBeDefined();
@@ -621,7 +657,9 @@ describe.skipIf(!shWorks())(
           HOST: "203.0.113.10",
           SERVER_HOST_WEB_2: HOSTS["web-2"],
           SERVER_HOST_WEB_3: HOSTS["web-3"],
+          SERVER_HOST_WORKER_1: HOSTS["worker-1"],
           IMAGE: RUNNING,
+          RUNNING,
           MODE: "deploy",
           GITHUB_ACTOR: "octocat",
           RUNNER_TEMP: `${work}/tmp`,
@@ -634,22 +672,49 @@ describe.skipIf(!shWorks())(
       });
       return { status: res.status, output: `${res.stdout}${res.stderr}` };
     };
-    /** web-2's pre-pull succeeds, web-3's fails at the pull (web-3 puts its own values back). */
+    /** The step `name` of `steps`, on `server`, with its new app.env. */
+    const onServer = (
+      steps: Step[],
+      name: string,
+      server: Server,
+      extra: Record<string, string> = {},
+    ) =>
+      runStep(
+        steps.find((s) => s.name === name),
+        { HOST: HOSTS[server], [copyServerEnvSecrets(server).appEnv]: NOW, ...extra },
+      );
+    /**
+     * The rollback step after a step before the start failed, with the outcomes of the steps that
+     * keep the values (`outcomes`, the others skipped).
+     */
+    const rollBack = (steps: Step[], outcomes: Record<string, string>) =>
+      runStep(
+        steps.find((s) => s.name === "Roll back to the previous version"),
+        {
+          STARTED: "skipped",
+          UPLOAD: "skipped",
+          VALUES_WEB_2: "skipped",
+          VALUES_WEB_3: "skipped",
+          VALUES_WORKER_1: "skipped",
+          ...outcomes,
+        },
+      );
+    /** The outcomes of the pre-pulls of {@link prepullBoth}. */
+    const BOTH = { VALUES_WEB_2: "success", VALUES_WEB_3: "failure" };
+    /** web-2's pre-pull succeeds, web-3's fails at the pull, after writing the new values. */
     const prepullBoth = (plan: ReturnType<typeof twoCopies>) => {
       for (const server of ["web-2", "web-3"] as const) {
         writeFileSync(onHost(server, "app.env"), BEFORE[server]);
         writeFileSync(onHost(server, "mask.re"), MASK[server]);
       }
       const steps = deploySteps(plan);
-      const prepull = (server: keyof typeof HOSTS, extra: Record<string, string> = {}) =>
-        runStep(
-          steps.find((s) => s.name === `Prepare and pre-pull on copy server ${server}`),
-          { HOST: HOSTS[server], [copyServerEnvSecrets(server).appEnv]: NOW, ...extra },
-        );
+      const prepull = (server: Server, extra: Record<string, string> = {}) =>
+        onServer(steps, `Prepare and pre-pull on copy server ${server}`, server, extra);
       const web2 = prepull("web-2");
       expect(web2.status, web2.output).toBe(0);
       expect(bytes("web-2", "app.env")).toBe(`${NOW}\n`);
       expect(prepull("web-3", { PULL_FAIL: "1" }).status).not.toBe(0);
+      expect(bytes("web-3", "app.env")).toBe(`${NOW}\n`);
       return steps;
     };
 
@@ -658,12 +723,22 @@ describe.skipIf(!shWorks())(
       const steps = prepullBoth(plan);
       const rollback = steps.find((s) => s.name === "Roll back to the previous version");
       expect(rollback?.if).toContain("steps.start.outcome == 'skipped'");
-      const back = runStep(rollback, { STARTED: "skipped" });
+      expect(rollback?.env).toMatchObject({
+        UPLOAD: "${{ steps.upload.outcome }}",
+        VALUES_WEB_2: "${{ steps.values_web_2.outcome }}",
+        VALUES_WEB_3: "${{ steps.values_web_3.outcome }}",
+      });
+      expect(steps.find((s) => s.id === "values_web_2")?.name).toBe(
+        "Prepare and pre-pull on copy server web-2",
+      );
+      const back = rollBack(steps, BOTH);
       expect(back.status).toBe(1);
-      expect(back.output).toContain("the servers keep the version and the values they had");
+      expect(back.output).toBe(`${PUT_BACK}\n`);
       for (const server of ["web-2", "web-3"] as const) {
         expect(bytes(server, "app.env")).toBe(BEFORE[server]);
-        expect(bytes(server, "mask.re")).toBe(MASK[server]);
+        expect(bytes(server, "mask.re")).toBe(
+          `(hello-from-the-new-run|${MASK[server].slice(1, -1)})`,
+        );
         expect(existsSync(onHost(server, ".values.before"))).toBe(false);
       }
     });
@@ -671,41 +746,110 @@ describe.skipIf(!shWorks())(
     it("a later run that fails before its start leaves the values an earlier run kept alone", () => {
       const plan = twoCopies();
       const steps = prepullBoth(plan);
-      const rollback = steps.find((s) => s.name === "Roll back to the previous version");
-      // Another run, and a retry of the same run, failed before their upload.
+      // Another run, and a retry of the same run, whose pre-pull on web-2 failed before it kept
+      // anything there.
       const later: Record<string, string>[] = [
         { GITHUB_RUN_ID: "4243" },
         { GITHUB_RUN_ATTEMPT: "2" },
       ];
       for (const other of later) {
-        const back = runStep(rollback, { STARTED: "skipped", ...other });
+        const back = rollBack(steps, { VALUES_WEB_2: "failure", ...other });
         expect(back.status).toBe(1);
-        expect(back.output).toContain(
-          "::warning::The values kept on the copy server web-2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.",
+        expect(back.output).toBe(
+          "::warning::The values kept on the copy server web-2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.\n",
         );
-        expect(back.output).toContain("the servers keep the version and the values they had");
         expect(bytes("web-2", "app.env")).toBe(`${NOW}\n`);
         expect(existsSync(onHost("web-2", ".values.before"))).toBe(true);
       }
       // The run that kept them puts them back.
-      const same = runStep(rollback, { STARTED: "skipped" });
+      const same = rollBack(steps, BOTH);
       expect(same.status).toBe(1);
-      expect(same.output).not.toContain("::warning::");
+      expect(same.output).toBe(`${PUT_BACK}\n`);
       expect(bytes("web-2", "app.env")).toBe(BEFORE["web-2"]);
       expect(existsSync(onHost("web-2", ".values.before"))).toBe(false);
     });
 
-    it("once the start ran, the kept values go", () => {
+    it("puts back the values of a copy whose services already run this run's values, masking both", () => {
+      const plan = monitoredScaledPlan({ withHybridCache: true, withWorkerCopy: true });
+      const cache = "CACHE_SETTING=cache-value-of-the-new-run";
+      writeFileSync(onHost("web-2", "app.env"), BEFORE["web-2"]);
+      writeFileSync(onHost("web-2", "mask.re"), MASK["web-2"]);
+      writeFileSync(onHost("worker-1", "app.env"), "GREETING=worker-1-before");
+      writeFileSync(onHost("worker-1", "mask.re"), "(worker-1-before)");
+      const steps = deploySteps(plan);
+      // web-2's services step writes the copy's values and starts its cache on the new ones.
+      const services = onServer(steps, "Update the services on the server web-2", "web-2", {
+        [serviceEnvSecret("cache")]: cache,
+      });
+      expect(services.status, services.output).toBe(0);
+      expect(bytes("web-2", "cache.env")).toBe(`${cache}\n`);
+      expect(bytes("web-2", "mask.re")).toBe("(cache-value-of-the-new-run|hello-from-the-new-run)");
+      const pull = onServer(steps, "Prepare and pre-pull on copy server web-2", "web-2");
+      expect(pull.status, pull.output).toBe(0);
+      // A later pre-pull fails.
+      const worker = "Prepare and pre-pull on copy server worker-1";
+      expect(onServer(steps, worker, "worker-1", { PULL_FAIL: "1" }).status).not.toBe(0);
+
+      const back = rollBack(steps, { VALUES_WEB_2: "success", VALUES_WORKER_1: "failure" });
+      expect(back.status).toBe(1);
+      expect(back.output).toBe(`${PUT_BACK}\n`);
+      // The app on web-2 still runs the values before: they are back, byte for byte.
+      expect(bytes("web-2", "app.env")).toBe(BEFORE["web-2"]);
+      expect(bytes("web-2", "cache.env")).toBe(`${cache}\n`);
+      // Its cache runs the new ones: the mask matches both.
+      const mask = bytes("web-2", "mask.re") ?? "";
+      expect(mask).toBe("(cache-value-of-the-new-run|hello-from-the-new-run|web-2-before)");
+      for (const value of [
+        "web-2-before",
+        "cache-value-of-the-new-run",
+        "hello-from-the-new-run",
+      ]) {
+        expect(`a log line with ${value} in it`.replace(new RegExp(mask, "g"), "****")).toBe(
+          "a log line with **** in it",
+        );
+      }
+      expect(bytes("worker-1", "app.env")).toBe("GREETING=worker-1-before");
+      for (const server of ["web-2", "worker-1"] as const) {
+        expect(existsSync(onHost(server, ".values.before"))).toBe(false);
+      }
+    });
+
+    it("keeps the kept copy when a copy in the put-back fails, and puts it back on the next try", () => {
       const plan = twoCopies();
       const steps = prepullBoth(plan);
-      expect(existsSync(onHost("web-2", ".values.before"))).toBe(true);
-      const drop = steps.find((s) => s.name === "Remove the values kept before the start");
-      expect(drop?.if).toBe("always() && steps.start.outcome != 'skipped'");
-      const dropped = runStep(drop, {});
-      expect(dropped.status, dropped.output).toBe(0);
-      expect(dropped.output).toBe("");
-      expect(existsSync(onHost("web-2", ".values.before"))).toBe(false);
-      expect(bytes("web-2", "app.env")).toBe(`${NOW}\n`);
+      fakeBin(work, {
+        // A cp whose arguments hold CP_FAIL fails; any other is the system's.
+        cp: [
+          "#!/bin/sh",
+          'case "$*" in *"${CP_FAIL:-cp never fails}"*) echo "cp: cannot write" >&2; exit 1 ;; esac',
+          'command -p cp "$@"',
+        ].join("\n"),
+      });
+      const failed = rollBack(steps, { ...BOTH, CP_FAIL: ".values.before/app.env app.env" });
+      expect(failed.status).toBe(1);
+      expect(failed.output).toContain(
+        "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again.",
+      );
+      for (const server of ["web-2", "web-3"] as const) {
+        expect(bytes(server, "app.env")).toBe(`${NOW}\n`);
+        expect(bytes(server, ".values.before/app.env")).toBe(BEFORE[server]);
+        expect(bytes(server, ".values.before/mask.re")).toBe(MASK[server]);
+        expect(bytes(server, ".values.before/run")).toBe("4242.1\n");
+      }
+      const again = rollBack(steps, BOTH);
+      expect(again.output).toBe(`${PUT_BACK}\n`);
+      for (const server of ["web-2", "web-3"] as const) {
+        expect(bytes(server, "app.env")).toBe(BEFORE[server]);
+      }
+
+      // A copy that fails while it is kept gets no run, so no rollback puts it back.
+      const keep = onServer(steps, "Prepare and pre-pull on copy server web-2", "web-2", {
+        CP_FAIL: "shop/mask.re",
+      });
+      expect(keep.status).not.toBe(0);
+      expect(bytes("web-2", ".values.before/app.env")).toBe(BEFORE["web-2"]);
+      expect(existsSync(onHost("web-2", ".values.before/run"))).toBe(false);
+      expect(bytes("web-2", "app.env")).toBe(BEFORE["web-2"]);
     });
   },
 );

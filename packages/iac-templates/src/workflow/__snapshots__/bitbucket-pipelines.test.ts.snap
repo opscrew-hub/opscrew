@@ -463,7 +463,7 @@ pipelines:
                       _switch_mode=rolling
                       install_edge
                       _switch_mode=""
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       for id in $old; do
                         docker stop "$id" > /dev/null
                         docker rm "$id" > /dev/null
@@ -479,7 +479,7 @@ pipelines:
                       fi
                       trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                       docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
                       name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -907,7 +907,7 @@ pipelines:
                 _switch_mode=rolling
                 install_edge
                 _switch_mode=""
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 for id in $old; do
                   docker stop "$id" > /dev/null
                   docker rm "$id" > /dev/null
@@ -923,7 +923,7 @@ pipelines:
                 fi
                 trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                 docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
                 name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1461,7 +1461,7 @@ pipelines:
                       _switch_mode=rolling
                       install_edge
                       _switch_mode=""
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       for id in $old; do
                         docker stop "$id" > /dev/null
                         docker rm "$id" > /dev/null
@@ -1477,7 +1477,7 @@ pipelines:
                       fi
                       trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                       docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
                       name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1905,7 +1905,7 @@ pipelines:
                 _switch_mode=rolling
                 install_edge
                 _switch_mode=""
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 for id in $old; do
                   docker stop "$id" > /dev/null
                   docker rm "$id" > /dev/null
@@ -1921,7 +1921,7 @@ pipelines:
                 fi
                 trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                 docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
                 name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -2459,7 +2459,7 @@ pipelines:
                       _switch_mode=rolling
                       install_edge
                       _switch_mode=""
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       for id in $old; do
                         docker stop "$id" > /dev/null
                         docker rm "$id" > /dev/null
@@ -2475,7 +2475,7 @@ pipelines:
                       fi
                       trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                       docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
                       name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -2903,7 +2903,7 @@ pipelines:
                 _switch_mode=rolling
                 install_edge
                 _switch_mode=""
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 for id in $old; do
                   docker stop "$id" > /dev/null
                   docker rm "$id" > /dev/null
@@ -2919,7 +2919,7 @@ pipelines:
                 fi
                 trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                 docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
                 name="$(docker inspect --format '{{.Name}}' "$new")"

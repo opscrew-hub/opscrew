@@ -694,6 +694,33 @@ describe.skipIf(!shWorks())(
       expect(calls()).not.toContain("compose up -d");
     });
 
+    it("a switch removes the values a step before the start kept there, the copy active or not (T7718)", () => {
+      fakeBin(work, {
+        // web-2's app-proxy serves the app, and answers the health check.
+        docker: [
+          "#!/bin/sh",
+          'case "$*" in',
+          '  "compose port app-proxy 80") echo 10.200.0.2:18090 ;;',
+          '  "compose ps -aq app") echo c1 ;;',
+          '  "inspect --format {{.Name}} "*) echo /shop-app-1 ;;',
+          '  *"kamal-proxy list"*) echo shop ;;',
+          "esac",
+        ].join("\n"),
+        curl: "#!/bin/sh\nexit 0",
+      });
+      for (const mode of ["deploy", "inactive"]) {
+        rmSync(file(".start.switched"), { force: true });
+        write(file(".env"), `APP_IMAGE=${OLD}\n`);
+        write(file(".values.before/app.env"), `${BEFORE}\n`);
+        write(file(".values.before/run"), "4242.1\n");
+        const start = switchCopy(IMAGE, mode);
+        expect(start.status, start.output).toBe(0);
+        expect(read(file(".env"))).toBe(`APP_IMAGE=${IMAGE}\n`);
+        expect(existsSync(file(".start.switched")), mode).toBe(true);
+        expect(existsSync(file(".values.before")), mode).toBe(false);
+      }
+    });
+
     it("an active copy starts again on the version before, through its app-proxy", () => {
       // What the switch of an active copy leaves: its marker, empty.
       write(file(".env"), `APP_IMAGE=${IMAGE}\n`);

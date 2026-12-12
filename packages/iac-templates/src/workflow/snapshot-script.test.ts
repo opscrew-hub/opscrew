@@ -1793,7 +1793,10 @@ describe("the deploy's upload of snapshot.sh", () => {
   /** The lines of the workflow's step `name`, up to the next step. */
   const step = (content: string, name: string) => {
     const lines = content.split("\n");
-    const start = lines.findIndex((line) => line.endsWith(`- name: ${name}`));
+    // A step with an `id` names itself on its second line.
+    const start = lines.findIndex(
+      (line) => /^ {6}(?:- | {2})name: /.test(line) && line.endsWith(`name: ${name}`),
+    );
     const end = lines.findIndex((line, i) => i > start && /^ {6}- (name|id|uses):/.test(line));
     return lines.slice(start, end).join("\n");
   };
@@ -1807,9 +1810,7 @@ describe("the deploy's upload of snapshot.sh", () => {
       `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'`,
     );
     expect(upload).toContain("          SNAPSHOT_PARTS='cache'");
-    // The heredoc ends on its own line; the values kept before the upload stay for the rollback step
-    // (T7718).
-    expect(upload).toMatch(/\n {10}SNAPSHOT\n {10}trap - EXIT$/);
+    expect(upload).toMatch(/\n {10}SNAPSHOT$/);
     expect(step(content, "Update the services on the server data")).toContain(
       "          SNAPSHOT_PARTS='db docs'",
     );

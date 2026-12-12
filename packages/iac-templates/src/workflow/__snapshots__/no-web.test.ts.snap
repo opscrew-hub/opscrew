@@ -320,7 +320,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -639,7 +639,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1108,7 +1108,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1404,7 +1404,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1776,7 +1776,7 @@ pipelines:
                       docker compose pull
                     fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -2032,7 +2032,7 @@ pipelines:
                 docker compose pull
               fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -2397,7 +2397,7 @@ pipelines:
                       docker compose pull
                     fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -2630,7 +2630,7 @@ pipelines:
                 docker compose pull
               fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -3124,7 +3124,8 @@ jobs:
           printf '%s\\n' "$SSH_KEY" > ~/.ssh/opscrew
           chmod 600 ~/.ssh/opscrew
           printf '%s\\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: Upload runtime files and environment
+      - id: upload
+        name: Upload runtime files and environment
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           OPSCREW_APP_ENV: \${{ secrets.OPSCREW_APP_ENV }}
@@ -3191,11 +3192,8 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/; fi; done && cat > /srv/apps/bot/.values.before/run'
-          values_back() { printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
-          trap '[[ $? == 0 ]] || values_back' EXIT
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -3301,7 +3299,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -3411,18 +3409,38 @@ jobs:
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
           STARTED: \${{ steps.start.outcome }}
+          UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
-            back=ok
-            put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
-            printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi'; put_back $? "the app's server"
-            if [[ "$back" == ok ]]; then
-              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
-            else
-              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+          cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
+          APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
+          EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          set -u
+          if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
+          cd "$APPS_DIR"/bot || exit 1
+          if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
+          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
+            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            printf '%s' "$mask" > mask.re || exit 1
+          elif [ -f .values.before/mask.re ]; then
+            cp -p .values.before/mask.re mask.re || exit 1
+          fi
+          rm -rf .values.before
+          REMOTE
+            back=none
+            put_back() { case "$1" in 0) if [[ "$back" == none ]]; then back=ok; fi ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; 4) ;; *) back=failed ;; esac; }
+            if [[ "$UPLOAD" != skipped ]]; then
+              ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-values-back.sh"; put_back $? "the app's server"
             fi
+            case "$back" in
+              ok)
+                echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had." ;;
+              failed)
+                echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again." ;;
+            esac
             exit 1
           fi
           cat > "$RUNNER_TEMP/rollback.sh" <<'REMOTE'
@@ -3528,14 +3546,6 @@ jobs:
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." ;;
           esac
           exit 1
-      - name: Remove the values kept before the start
-        if: always() && steps.start.outcome != 'skipped'
-        env:
-          HOST: \${{ secrets.OPSCREW_HOST }}
-        run: |
-          set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server. No other run puts it back, and the next deploy's upload replaces it."
 
   prune:
     name: Delete old images
@@ -4225,7 +4235,8 @@ jobs:
           printf '%s\\n' "$SSH_KEY" > ~/.ssh/opscrew
           chmod 600 ~/.ssh/opscrew
           printf '%s\\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: Upload runtime files and environment
+      - id: upload
+        name: Upload runtime files and environment
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           OPSCREW_APP_ENV: \${{ secrets.OPSCREW_APP_ENV }}
@@ -4292,11 +4303,8 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/; fi; done && cat > /srv/apps/bot/.values.before/run'
-          values_back() { printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
-          trap '[[ $? == 0 ]] || values_back' EXIT
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -4402,7 +4410,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -4489,18 +4497,38 @@ jobs:
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
           STARTED: \${{ steps.start.outcome }}
+          UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
-            back=ok
-            put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
-            printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi'; put_back $? "the app's server"
-            if [[ "$back" == ok ]]; then
-              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
-            else
-              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+          cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
+          APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
+          EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          set -u
+          if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
+          cd "$APPS_DIR"/bot || exit 1
+          if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
+          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
+            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            printf '%s' "$mask" > mask.re || exit 1
+          elif [ -f .values.before/mask.re ]; then
+            cp -p .values.before/mask.re mask.re || exit 1
+          fi
+          rm -rf .values.before
+          REMOTE
+            back=none
+            put_back() { case "$1" in 0) if [[ "$back" == none ]]; then back=ok; fi ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; 4) ;; *) back=failed ;; esac; }
+            if [[ "$UPLOAD" != skipped ]]; then
+              ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-values-back.sh"; put_back $? "the app's server"
             fi
+            case "$back" in
+              ok)
+                echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had." ;;
+              failed)
+                echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again." ;;
+            esac
             exit 1
           fi
           cat > "$RUNNER_TEMP/rollback.sh" <<'REMOTE'
@@ -4585,14 +4613,6 @@ jobs:
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." ;;
           esac
           exit 1
-      - name: Remove the values kept before the start
-        if: always() && steps.start.outcome != 'skipped'
-        env:
-          HOST: \${{ secrets.OPSCREW_HOST }}
-        run: |
-          set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server. No other run puts it back, and the next deploy's upload replaces it."
 
   prune:
     name: Delete old images
@@ -5306,7 +5326,8 @@ jobs:
           printf '%s\\n' "$SSH_KEY" > ~/.ssh/opscrew
           chmod 600 ~/.ssh/opscrew
           printf '%s\\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: Upload runtime files and environment
+      - id: upload
+        name: Upload runtime files and environment
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           OPSCREW_APP_ENV: \${{ secrets.OPSCREW_APP_ENV }}
@@ -5373,11 +5394,8 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/; fi; done && cat > /srv/apps/bot/.values.before/run'
-          values_back() { printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
-          trap '[[ $? == 0 ]] || values_back' EXIT
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -5483,7 +5501,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -5593,18 +5611,38 @@ jobs:
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
           STARTED: \${{ steps.start.outcome }}
+          UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
-            back=ok
-            put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
-            printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi'; put_back $? "the app's server"
-            if [[ "$back" == ok ]]; then
-              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
-            else
-              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+          cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
+          APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
+          EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          set -u
+          if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
+          cd "$APPS_DIR"/bot || exit 1
+          if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
+          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
+            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            printf '%s' "$mask" > mask.re || exit 1
+          elif [ -f .values.before/mask.re ]; then
+            cp -p .values.before/mask.re mask.re || exit 1
+          fi
+          rm -rf .values.before
+          REMOTE
+            back=none
+            put_back() { case "$1" in 0) if [[ "$back" == none ]]; then back=ok; fi ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; 4) ;; *) back=failed ;; esac; }
+            if [[ "$UPLOAD" != skipped ]]; then
+              ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-values-back.sh"; put_back $? "the app's server"
             fi
+            case "$back" in
+              ok)
+                echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had." ;;
+              failed)
+                echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again." ;;
+            esac
             exit 1
           fi
           cat > "$RUNNER_TEMP/rollback.sh" <<'REMOTE'
@@ -5710,14 +5748,6 @@ jobs:
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." ;;
           esac
           exit 1
-      - name: Remove the values kept before the start
-        if: always() && steps.start.outcome != 'skipped'
-        env:
-          HOST: \${{ secrets.OPSCREW_HOST }}
-        run: |
-          set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server. No other run puts it back, and the next deploy's upload replaces it."
 
   prune:
     name: Delete old images
@@ -6431,7 +6461,8 @@ jobs:
           printf '%s\\n' "$SSH_KEY" > ~/.ssh/opscrew
           chmod 600 ~/.ssh/opscrew
           printf '%s\\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-      - name: Upload runtime files and environment
+      - id: upload
+        name: Upload runtime files and environment
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           OPSCREW_APP_ENV: \${{ secrets.OPSCREW_APP_ENV }}
@@ -6498,11 +6529,8 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/; fi; done && cat > /srv/apps/bot/.values.before/run'
-          values_back() { printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
-          trap '[[ $? == 0 ]] || values_back' EXIT
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before && umask 077 && mkdir /srv/apps/bot/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/bot/$f ]; then cp -p /srv/apps/bot/$f /srv/apps/bot/.values.before/ || exit 1; fi; done && cat > /srv/apps/bot/.values.before/run'
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
-          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -6608,7 +6636,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -6695,18 +6723,38 @@ jobs:
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
           STARTED: \${{ steps.start.outcome }}
+          UPLOAD: \${{ steps.upload.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
-            back=ok
-            put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
-            printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/bot/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/bot/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/bot/.values.before/$f ]; then cp -p /srv/apps/bot/.values.before/$f /srv/apps/bot/$f; else rm -f /srv/apps/bot/$f; fi; done && rm -rf /srv/apps/bot/.values.before; fi'; put_back $? "the app's server"
-            if [[ "$back" == ok ]]; then
-              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
-            else
-              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+          cat > "$RUNNER_TEMP/opscrew-values-back.sh" <<'REMOTE'
+          APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
+          EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
+          set -u
+          if [ ! -d "$APPS_DIR"/bot/.values.before ]; then exit 4; fi
+          cd "$APPS_DIR"/bot || exit 1
+          if [ -z "\${1:-}" ] || [ "$(cat .values.before/run 2> /dev/null)" != "$1" ]; then exit 3; fi
+          if [ -f .values.before/app.env ]; then cp -p .values.before/app.env app.env || exit 1; else rm -f app.env || exit 1; fi
+          if [ -f .values.before/mask.re ] && [ -f mask.re ]; then
+            mask="$(LC_ALL=C awk 'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } } $0 != "[^\\\\s\\\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) } END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v }; out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\\\s\\\\S]") }' .values.before/mask.re mask.re)" || exit 1
+            printf '%s' "$mask" > mask.re || exit 1
+          elif [ -f .values.before/mask.re ]; then
+            cp -p .values.before/mask.re mask.re || exit 1
+          fi
+          rm -rf .values.before
+          REMOTE
+            back=none
+            put_back() { case "$1" in 0) if [[ "$back" == none ]]; then back=ok; fi ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; 4) ;; *) back=failed ;; esac; }
+            if [[ "$UPLOAD" != skipped ]]; then
+              ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-values-back.sh"; put_back $? "the app's server"
             fi
+            case "$back" in
+              ok)
+                echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had." ;;
+              failed)
+                echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again." ;;
+            esac
             exit 1
           fi
           cat > "$RUNNER_TEMP/rollback.sh" <<'REMOTE'
@@ -6791,14 +6839,6 @@ jobs:
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/bot." ;;
           esac
           exit 1
-      - name: Remove the values kept before the start
-        if: always() && steps.start.outcome != 'skipped'
-        env:
-          HOST: \${{ secrets.OPSCREW_HOST }}
-        run: |
-          set -uo pipefail
-          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/bot/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server. No other run puts it back, and the next deploy's upload replaces it."
 
   prune:
     name: Delete old images
@@ -7401,7 +7441,7 @@ deploy:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -7661,7 +7701,7 @@ rollback:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -8118,7 +8158,7 @@ deploy:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -8355,7 +8395,7 @@ rollback:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -8991,7 +9031,7 @@ if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>
   docker compose pull
 fi
 if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
@@ -9225,7 +9265,7 @@ if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>
   docker compose pull
 fi
 if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched && rm -rf .values.before
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
