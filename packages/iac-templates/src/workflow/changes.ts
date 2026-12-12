@@ -1,11 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and GitHub Actions syntax, not JavaScript templates.
-import { posix } from "node:path";
 import { cleanRepoPath, type DeployPlan } from "@opscrew/plan-schema";
 import { ACTIONS } from "../pins";
 import { shellQuote } from "../runtime/services";
 import { recoveryCopyPath } from "../runtime-dir";
 import type { RenderContext } from "../types";
-import { dockerfileIgnorePath, OWN_DOCKER_CONFIG } from "./build";
+import { dockerfileIgnorePath, OWN_DOCKER_CONFIG, railpackConfigPath } from "./build";
 import { dockerIgnoreRules, type IgnoreRule, imageRules } from "./ignore";
 import { MAX_RUN_LENGTH } from "./long-runs";
 import { readRunningCommit } from "./running-commit";
@@ -52,28 +51,21 @@ function deployRules(plan: DeployPlan, reads: readonly string[]): IgnoreRule[] {
  */
 function fingerprints(plan: DeployPlan, ctx: BuildFiles): { path: string; sha256: string }[] {
   const { buildIgnore, railpackConfig } = ctx;
-  const railpack = posix.join(cleanRepoPath(plan.app.buildContext), "railpack.json");
+  const sha256 = (file: { sha256: string } | { absent: true }) =>
+    "absent" in file ? "absent" : file.sha256;
   const builder = plan.app.build?.builder;
   const own = dockerfileIgnorePath(plan);
-  const dockerfileBuild = builder !== "railpack" && builder !== "buildpacks";
-  return [
-    ...(buildIgnore === undefined
-      ? []
-      : [
-          {
-            path: buildIgnore.path,
-            sha256: "absent" in buildIgnore ? "absent" : buildIgnore.sha256,
-          },
-        ]),
-    ...(dockerfileBuild && buildIgnore !== undefined && buildIgnore.path !== own
-      ? [{ path: own, sha256: "absent" }]
-      : []),
-    ...(railpackConfig === undefined
-      ? []
-      : [
-          { path: railpack, sha256: "absent" in railpackConfig ? "absent" : railpackConfig.sha256 },
-        ]),
-  ];
+  const files: { path: string; sha256: string }[] = [];
+  if (buildIgnore !== undefined) {
+    files.push({ path: buildIgnore.path, sha256: sha256(buildIgnore) });
+    if (builder !== "railpack" && builder !== "buildpacks" && buildIgnore.path !== own) {
+      files.push({ path: own, sha256: "absent" });
+    }
+  }
+  if (railpackConfig !== undefined) {
+    files.push({ path: railpackConfigPath(plan), sha256: sha256(railpackConfig) });
+  }
+  return files;
 }
 
 /**
@@ -269,17 +261,10 @@ export function changesJob(plan: DeployPlan, ctx: BuildFiles, reads: readonly st
   const railpack = ctx.railpackConfig !== undefined && !("absent" in ctx.railpackConfig);
   const deploy = deployRules(plan, reads);
   const files = fingerprints(plan, ctx);
-  const exact = checkScript(
-    plan,
-    imageRules(plan, ctx.buildIgnore, railpack),
-    deploy,
-    files,
-    rollout,
-  );
-  const script =
-    `${exact.join("\n")}\n`.length <= MAX_RUN_LENGTH
-      ? exact
-      : checkScript(plan, imageRules(plan, undefined, railpack), deploy, files, rollout);
+  const scriptFor = (ignore: BuildFiles["buildIgnore"]) =>
+    checkScript(plan, imageRules(plan, ignore, railpack), deploy, files, rollout);
+  const exact = scriptFor(ctx.buildIgnore);
+  const script = `${exact.join("\n")}\n`.length <= MAX_RUN_LENGTH ? exact : scriptFor(undefined);
   return job({
     id: "changes",
     name: "Check what changed since the running version",
