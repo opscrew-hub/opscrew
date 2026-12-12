@@ -255,3 +255,162 @@ Combined with `aws-actions/configure-aws-credentials` (commit-pinned in `pins.ts
 - Elastic Load Balancing (ALB/NLB) pricing: https://aws.amazon.com/elasticloadbalancing/pricing/ (checked 2026-11-26)
 - EC2 Data Transfer pricing: https://aws.amazon.com/ec2/pricing/on-demand/#Data_Transfer (checked 2026-11-26)
 - Amazon CloudWatch pricing: https://aws.amazon.com/cloudwatch/pricing/ (checked 2026-11-26)
+
+---
+
+## R8. Amazon CloudFront in Front of a Whole AWS App (Wave 5, T3413)
+
+**Checked:** 2026-12-12, official AWS documentation and pricing pages only (citations at the end).
+Anything not stated on those pages is marked **unverified**.
+
+### R8.1 Keeping the origin reachable only from CloudFront
+
+Two layers, matching the ALB guide's own recommendation:
+
+1. **Network layer: the AWS-managed prefix list.** CloudFront publishes
+   `com.amazonaws.global.cloudfront.origin-facing` (IPv4) and
+   `com.amazonaws.global.ipv6.cloudfront.origin-facing` (IPv6), which "contains the IP address ranges
+   of all of the CloudFront globally distributed origin-facing servers" and which CloudFront keeps up
+   to date, so nobody reads or maintains the ranges. It is referenced from a security group rule
+   (`prefix_list_ids` on an ingress rule; the list is looked up by name with
+   `aws_ec2_managed_prefix_list`). "If you remove all other inbound rules from the security group,
+   you prevent any non-CloudFront traffic from reaching the instance."
+   - **Quota:** the CloudFront list has a **weight of 55**: against the default 60 rules per security
+     group it leaves room for only 5 more rules, and it cannot go into a route table (quota 50) without
+     a quota increase. OpsCrew should put it in its own security group (or the origin's group must
+     stay under 5 other rules), and must not add both the IPv4 and IPv6 lists to one group by default
+     (**unverified** whether the IPv6 list carries the same weight; the page lists one weight, 55, for
+     both names).
+   - **Where it works:** only on an origin inside a VPC protected by a security group: the ALB of
+     `ecs-fargate`/`ecs-ec2`, and the instance of `ec2-compose`. `lightsail-containers` and
+     `lambda-web` have no security group, so the prefix list cannot apply to them; CloudFront in
+     front of those cannot meet "the origin accepts traffic only from CloudFront" and should not be
+     offered for them.
+   - **Not a firewall CIDR list.** The prefix list is a reference AWS resolves, not a list OpsCrew
+     copies; it fits neither of ADR 0038's `originIpFiltering` values (`compact-cidrs` makes
+     provisioning fetch ranges and write them into firewalls; `dynamic-ips` means ports 80/443 stay
+     open and only the header guards the origin).
+2. **Application layer: a secret origin header.** CloudFront adds a custom header to every origin
+   request (`CustomHeaders` inside `Origin`; it overwrites a viewer-sent header of the same name). The
+   origin forwards only requests carrying it: on an ALB, a listener rule with an `http-header`
+   condition forwards, and the default action returns a fixed `403 Access denied`; on `ec2-compose`,
+   the server's Caddy checks it as it already does for Bunny.net and Gcore (ADR 0038 D6).
+   - AWS: "This use case relies on keeping the custom header name and value secret"; "use randomly
+     generated header names and values. Treat header names and values as secure credentials"; "we
+     also recommend rotating the header name and value periodically", by adding the new header,
+     accepting both at the origin, then dropping the old one (the same order as `opscrew rotate`'s
+     shared-header rotation).
+   - Names CloudFront refuses to add include `Host`, `Cookie`, `X-Real-Ip`, anything starting
+     `X-Amz-` or `X-Edge-`; `X-OpsCrew-Origin-Token` (the header Bunny.net and Gcore use) is allowed.
+   - Use HTTPS to the origin (`Origin Protocol Policy: HTTPS Only`) so the header cannot be read on
+     the way; that needs a regional ACM certificate on the ALB (R8.2).
+   - **Keeping the value out of state (OpsCrew's rule, ADR 0038 D6):** `CustomHeaders` is part of
+     the distribution's config, so writing it from Terraform/OpenTofu
+     (`aws_cloudfront_distribution.origin.custom_header`) puts the value in the plan JSON and in
+     state; an ALB listener rule's `http_header` condition values do the same. The value therefore
+     has to be written after apply through typed API calls bound to the plan hash, like Bunny.net's
+     and Gcore's: CloudFront `GetDistributionConfig` → change `CustomHeaders` → `UpdateDistribution`
+     with the returned `ETag` as `If-Match` (REST-XML API), and ELBv2 `ModifyRule` for the ALB rule,
+     with Terraform ignoring those two attributes (`lifecycle { ignore_changes }`) so the next plan
+     does not revert them. (That Terraform state holds these attributes follows from the provider's
+     resource schemas, not from an AWS page.)
+
+### R8.2 Certificates (ACM, DNS validation)
+
+- "To use an ACM certificate with a CloudFront distribution, make sure you request (or import) the
+  certificate in the US East (N. Virginia) Region (`us-east-1`)." OpsCrew's AWS HCL already declares
+  the `aws.us_east_1` provider alias for this (R3).
+- HTTPS from CloudFront to an ALB origin needs a second certificate "in any AWS Region" (the ALB's):
+  "you must configure SSL/TLS certificates in both the `ap-southeast-2` Region (for using HTTPS
+  between CloudFront and the ALB origin) and the `us-east-1` Region (for using HTTPS between viewers
+  and CloudFront). Both certificates should match the domain name that is routed to your Application
+  Load Balancer." With HTTPS to the origin, the `Host` header must reach it (managed origin request
+  policy **AllViewer**, `216adef6-5c7f-47e4-b989-5492eafa07d3`).
+- Every alternate domain name (apex and `www.`) must be in the certificate's SAN, exactly or by a
+  wildcard at the same level; CloudFront checks this when the name is added.
+- Validation is DNS (`validation_method = "DNS"`), the same CNAMEs R3 describes; on Cloudflare they
+  stay DNS-only. ACM renews its own certificates. Both certificates are free (R3).
+
+### R8.3 Pointing the app's hostnames at the distribution
+
+- **Route 53:** an alias `A` record, and an alias `AAAA` record when IPv6 is on, per hostname
+  (apex and `www.`), target "Alias to CloudFront distribution". "You can create an alias record both
+  for the root domain, such as example.com, and for subdomains ... (You can create CNAME records only
+  for subdomains.)" Alias queries to CloudFront cost nothing. The distribution must list the hostname
+  as an alternate domain name.
+- **Cloudflare DNS:** a `CNAME` to `<id>.cloudfront.net`, DNS-only (grey cloud); Cloudflare flattens
+  a CNAME at the apex (R3). Orange cloud would put a second CDN in front and is not what this edge
+  is.
+- **Any other DNS host:** a `CNAME` for `www.` and other subdomains; at the apex only where the host
+  offers CNAME flattening or an ALIAS/ANAME record, otherwise the user moves the zone to Route 53 or
+  Cloudflare (a plain apex CNAME is not allowed, per the Route 53 page above).
+
+### R8.4 Blocking probe paths without AWS WAF
+
+A **CloudFront Function** on the **viewer request** event (runtime `cloudfront-js-2.0`) sees
+`event.request.uri` and can return a generated `response` object (`statusCode`, optional
+`statusDescription`, headers, body) instead of the request, so CloudFront answers without contacting
+the origin. A function returning a status of 400 or more is not shown a custom error page. The rule
+OpsCrew already ships on Bunny.net (`/.env*`, `/.git/`, `/wp-admin*`, `/wp-login.php*`,
+`/xmlrpc.php*`, `/phpmyadmin*`) ports directly as a prefix/substring test on `uri`. No AWS WAF web ACL
+is needed ($5/web ACL + $1/rule a month, R3). Function invocations are $0.10 per million, with
+2,000,000 a month free (R8.6).
+
+### R8.5 Keeping the cache off what must not be cached
+
+- Default behaviour for the app: managed cache policy **CachingDisabled**
+  (`4135ea2d-6df8-44a3-9df3-4b5a84be39ad`: minimum, default and maximum TTL 0, nothing in the cache
+  key) with origin request policy **AllViewer** (`216adef6-5c7f-47e4-b989-5492eafa07d3`: all headers,
+  cookies and query strings reach the origin). This is the safe default for a dynamic app: no
+  response is ever served to another viewer.
+- AWS's warning on every managed policy with a minimum TTL above 0 (CachingOptimized and others):
+  CloudFront "will cache content for at least the duration specified in the cache policy's minimum
+  TTL, even if the `Cache-Control: no-cache`, `no-store`, or `private` directives are present". So a
+  cached behaviour is only for paths that are static by construction (for example hashed asset
+  folders), never the default.
+- The **UseOriginCacheControlHeaders** policy (`83da9c7e-98b4-4e11-a168-04f0df8e2c65`, minimum and
+  default TTL 0) caches only what the origin marks cacheable; it includes all cookies and `Host` in
+  the key. It is the option for apps that send correct `Cache-Control`; not the default.
+- `Authorization`: if it is forwarded but not in the cache key, CloudFront "can serve the same cached
+  response to both authorized and unauthorized viewers"; CachingDisabled avoids this.
+
+### R8.6 Price
+
+Pay-as-you-go (United States, Mexico and Canada; Europe, Israel and Türkiye, first 10 TB):
+
+| Item | Price |
+|---|---|
+| Data out to the internet | First 1 TB a month free, then **$0.085/GB** (both regions above) |
+| HTTPS requests | **$0.0100 per 10,000** (US/MX/CA); **$0.0120 per 10,000** (Europe) |
+| HTTP requests | $0.0075 per 10,000 (US/MX/CA); $0.0090 per 10,000 (Europe) |
+| Always free each month | 1 TB out, 10,000,000 HTTP/HTTPS requests, 2,000,000 CloudFront Function invocations |
+| CloudFront Functions | $0.10 per 1 million invocations |
+| Origin fetches from AWS origins (EC2, ALB, S3) | Free |
+
+Flat-rate plans (per distribution, no overage charges): **Free $0** (1M requests, 100 GB),
+**Pro $15** (10M, 50 TB), **Business $200** (125M, 50 TB), **Premium $1,000** (500M, 50 TB). Not
+combinable with other offers. For a small app the pay-as-you-go always-free tier usually prices
+the edge at **$0/month**; the estimate should show the per-GB and per-request rates above beyond it.
+Since origin fetches from an AWS origin are free, the app's own egress (`$0.09/GB` from EC2/ALB, R7)
+drops to CloudFront's rate for traffic served through it.
+
+### R8.7 What this means for T3413 (for the lead)
+
+- ADR 0038's `EdgeOriginIpFiltering` has no value for a security-group prefix list (R8.1). An honest
+  definition needs a third value (for example `"aws-managed-prefix-list"`).
+- CloudFront is only meaningful when the origin is in AWS, and only for `ec2-compose` and `ecs-*`
+  (R8.1). The distribution, the prefix-list rule, the two certificates and the ALB header rule all
+  live in the AWS target's own HCL (`packages/providers/aws/src/hcl`), not in the edge contract's
+  server-shaped root render (`EdgeRootInput.ipv4Expr` and friends).
+
+### Citations (R8)
+- CloudFront managed prefix list: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html (checked 2026-12-12)
+- Managed prefix list weights (CloudFront 55): https://docs.aws.amazon.com/vpc/latest/userguide/working-with-aws-managed-prefix-lists.html (checked 2026-12-12)
+- Restricting an ALB origin to CloudFront (custom header, listener rule, HTTPS, rotation, prefix list): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html (checked 2026-12-12)
+- Origin custom headers and the names CloudFront can't add: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html (checked 2026-12-12)
+- Certificate requirements (`us-east-1`, SAN coverage): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cnames-and-https-requirements.html (checked 2026-12-12)
+- Route 53 alias to CloudFront: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-to-cloudfront-distribution.html (checked 2026-12-12)
+- CloudFront Functions event structure: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/functions-event-structure.html (checked 2026-12-12)
+- Managed cache policies: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html (checked 2026-12-12)
+- Managed origin request policies: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html (checked 2026-12-12)
+- CloudFront pricing (flat-rate): https://aws.amazon.com/cloudfront/pricing/ and pay-as-you-go: https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/ (checked 2026-12-12)
