@@ -86,4 +86,46 @@ describe("linode provider definition", () => {
       ),
     ).toBe(false);
   });
+
+  it("declares volume pricing and builds volume module arguments", () => {
+    expect(definition.offering.volume).toEqual({
+      perGbMonth: 0.1,
+      pricesAsOf: "2026-12-11T00:00:00.000Z",
+      pricingSource: "https://www.linode.com/pricing/",
+      billing: "hourly",
+    });
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("linode-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "label",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "region",
+          "var.files_location",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+        [
+          "linode_id",
+          "tonumber(module.server_files.server_id)",
+        ],
+        [
+          "tags",
+          "["managed-by:opscrew", "opscrew-app:\${var.app_name}"]",
+        ],
+      ]
+    `);
+  });
 });

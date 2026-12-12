@@ -16,6 +16,7 @@ deploys, and `verify`, `secure` and `drift` checks.
    - **Linodes:** Read/Write
    - **Firewalls:** Read/Write
    - **Images:** Read/Write
+   - **Volumes:** Read/Write (`volumes:read_write`, for storage server block volumes)
    - **Account / Profile:** Read Only (OpsCrew passes the deploy public key directly via `authorized_keys` on the Linode and does not create profile SSH keys)
 4. Export the token in your terminal:
 
@@ -41,6 +42,10 @@ answers file.
   USD prices even before `LINODE_TOKEN` is set, and falls back to a dated table when offline.
 - **Billing:** Billed hourly up to each plan's monthly cap (USD, excluding tax). **Stopped
   (offline) Linodes continue billing** until deleted with `opscrew destroy`.
+- **Block storage:** 10 to 10,240 GB attached volumes for a storage server, $0.10 per GB a month
+  before tax (as of 2026-12-11, billed hourly up to the monthly cap); growing a volume requires the
+  Linode to be stopped (`resize: "stopped"`); needs the **Volumes: Read/Write** (`volumes:read_write`)
+  token scope above.
 
 ## Firewall
 

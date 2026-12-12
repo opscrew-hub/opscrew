@@ -157,3 +157,14 @@ export function staticLinodeOffers(location?: string): ComputeOffer[] {
   }
   return offers;
 }
+
+/**
+ * Dated static published price for Akamai Cloud (Linode) Block Storage Volumes (USD per GB-month,
+ * excl. tax).
+ *
+ * Source: https://www.linode.com/pricing/ read 2026-12-11 ($0.10/GB-month, billed hourly up to the
+ * monthly cap).
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_USD = 0.1;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-11T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE = "https://www.linode.com/pricing/";
