@@ -2,7 +2,6 @@
 import {
   APP_SERVER,
   appCopyServers,
-  commandHealthWaitSeconds,
   type DeployPlan,
   gameServerAgentOf,
   hasRemoteAppCopies,
@@ -51,6 +50,7 @@ import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balanc
 import { hostSettingsServices, siteHosts } from "../runtime";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
+import { commandHealthWaitSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";

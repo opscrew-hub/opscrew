@@ -1,16 +1,37 @@
 import {
   type AppBuild,
-  COMMAND_HEALTHCHECK_INTERVAL_SECONDS,
-  COMMAND_HEALTHCHECK_RETRIES,
-  COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS,
-  COMMAND_HEALTHCHECK_TIMEOUT_SECONDS,
-  commandHealthStartPeriodSeconds,
   type DeployPlan,
+  type HealthCheck,
   requireWebProcess,
   type WebProcess,
 } from "@opscrew/plan-schema";
 import { plainWords } from "./components";
 import { composeLiteral, scriptLiteral, shellQuote } from "./services";
+
+/** Docker health-check timings for `app.healthCheck.kind: "command"` (#300, FR-6806). */
+const COMMAND_HEALTHCHECK_INTERVAL_SECONDS = 30;
+const COMMAND_HEALTHCHECK_TIMEOUT_SECONDS = 10;
+const COMMAND_HEALTHCHECK_RETRIES = 3;
+const COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT = 60;
+const COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS = 2;
+
+/** Effective Docker `start_period` in seconds for a command health check (default 60). */
+export function commandHealthStartPeriodSeconds(
+  check: Extract<HealthCheck, { kind: "command" }>,
+): number {
+  return check.startPeriodSeconds ?? COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT;
+}
+
+/**
+ * Seconds OpsCrew waits for Docker to report a command-checked app `healthy`:
+ * its `start_period` plus `interval × retries` (`30 × 3 = 90` s).
+ */
+export function commandHealthWaitSeconds(check: Extract<HealthCheck, { kind: "command" }>): number {
+  return (
+    commandHealthStartPeriodSeconds(check) +
+    COMMAND_HEALTHCHECK_INTERVAL_SECONDS * COMMAND_HEALTHCHECK_RETRIES
+  );
+}
 
 type Probe = NonNullable<AppBuild["probe"]>;
 

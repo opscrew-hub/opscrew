@@ -34,11 +34,11 @@ import { DRILL_DIR, drillName, renderDrill } from "./index";
 import {
   DRILL_APPROVAL_FILE,
   DRILL_HEALTH_POLL_SECONDS,
-  DRILL_HEALTH_SECONDS,
   DRILL_LIMIT_SECONDS,
   DRILL_RECORD_PREFIX,
   DRILL_RUNNING_SECONDS,
   DRILLS_LOG,
+  drillHealthSeconds,
 } from "./record";
 
 /** The copy's folder in the script: `.drill/<id>`. */
@@ -590,7 +590,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     "      while :; do",
     `        _drill_state="$(docker inspect --format '{{.State.Health.Status}}' "$_drill_c" 2> /dev/null || echo stopped)"`,
     '        if [ "$_drill_state" = healthy ]; then break; fi',
-    `        if [ $(( $(date +%s) - _drill_t )) -ge ${DRILL_HEALTH_SECONDS} ] || drill_timed_out; then break; fi`,
+    `        if [ $(( $(date +%s) - _drill_t )) -ge ${drillHealthSeconds(plan)} ] || drill_timed_out; then break; fi`,
     `        sleep ${DRILL_HEALTH_POLL_SECONDS}`,
     "      done",
     "    else",

@@ -10,13 +10,8 @@ import { z } from "zod";
 import { CommandLineSchema, isManagedCloudProvider, onOneServer } from "./enums";
 import { targetName } from "./placement";
 
-/** Docker health-check timings for `app.healthCheck.kind: "command"` (#300, FR-6806). */
-export const COMMAND_HEALTHCHECK_INTERVAL_SECONDS = 30;
-export const COMMAND_HEALTHCHECK_TIMEOUT_SECONDS = 10;
-export const COMMAND_HEALTHCHECK_RETRIES = 3;
-export const COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT = 60;
-export const COMMAND_HEALTHCHECK_START_PERIOD_MAX = 900;
-export const COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS = 2;
+/** Maximum allowed Docker `start_period` in seconds for a command health check (#300). */
+const COMMAND_HEALTHCHECK_START_PERIOD_MAX = 900;
 
 /**
  * Health check for an app without a web process (`app.healthCheck`):
@@ -51,25 +46,6 @@ export const HealthCheckSchema = z
     "Health check for an app without a web process (process or command); mutually exclusive with app.port and app.healthPath.",
   );
 export type HealthCheck = z.output<typeof HealthCheckSchema>;
-
-/** Command health check variant of {@link HealthCheck}. */
-export type CommandHealthCheck = Extract<HealthCheck, { kind: "command" }>;
-
-/** Effective Docker `start_period` in seconds for a command health check (default 60). */
-export function commandHealthStartPeriodSeconds(check: CommandHealthCheck): number {
-  return check.startPeriodSeconds ?? COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT;
-}
-
-/**
- * Minimum seconds a deploy waits for Docker to report a command-checked app `healthy`:
- * its `start_period` plus `interval × retries` (`30 × 3 = 90` s).
- */
-export function commandHealthWaitSeconds(check: CommandHealthCheck): number {
-  return (
-    commandHealthStartPeriodSeconds(check) +
-    COMMAND_HEALTHCHECK_INTERVAL_SECONDS * COMMAND_HEALTHCHECK_RETRIES
-  );
-}
 
 /** The web process's container port and HTTP health route. */
 export interface WebProcess {

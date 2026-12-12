@@ -3,8 +3,6 @@ import { OpsCrewError } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
-  commandHealthStartPeriodSeconds,
-  commandHealthWaitSeconds,
   DeclaredAppSchema,
   DeployPlanSchema,
   HealthCheckSchema,
@@ -42,10 +40,6 @@ describe("HealthCheckSchema (FR-6801)", () => {
   it("validates startPeriodSeconds bounds (0–900 whole seconds) on command checks only (#300)", () => {
     const omitted = HealthCheckSchema.parse({ kind: "command", command: "python -m bot.health" });
     expect(omitted).toEqual({ kind: "command", command: "python -m bot.health" });
-    if (omitted.kind === "command") {
-      expect(commandHealthStartPeriodSeconds(omitted)).toBe(60);
-      expect(commandHealthWaitSeconds(omitted)).toBe(150);
-    }
 
     const zero = HealthCheckSchema.parse({
       kind: "command",
@@ -57,10 +51,6 @@ describe("HealthCheckSchema (FR-6801)", () => {
       command: "python -m bot.health",
       startPeriodSeconds: 0,
     });
-    if (zero.kind === "command") {
-      expect(commandHealthStartPeriodSeconds(zero)).toBe(0);
-      expect(commandHealthWaitSeconds(zero)).toBe(90);
-    }
 
     const max = HealthCheckSchema.parse({
       kind: "command",
@@ -72,10 +62,6 @@ describe("HealthCheckSchema (FR-6801)", () => {
       command: "python -m bot.health",
       startPeriodSeconds: 900,
     });
-    if (max.kind === "command") {
-      expect(commandHealthStartPeriodSeconds(max)).toBe(900);
-      expect(commandHealthWaitSeconds(max)).toBe(990);
-    }
 
     for (const bad of [-1, 901, 1.5, Number.NaN, "60"]) {
       expect(

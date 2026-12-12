@@ -43,6 +43,7 @@ import {
   DRILL_RUNNING_SECONDS,
   type DrillRecord,
   databaseCount,
+  drillHealthSeconds,
   drillName,
   drillPlan,
   FILES_VOLUME,
@@ -491,7 +492,7 @@ async function appHealth(copy: Copy, leftMs: number): Promise<{ state: string; m
       return current.state === "healthy" || current.state === "stopped" ? current.state : undefined;
     },
     {
-      timeoutMs: Math.max(1, Math.min(HEALTH_MS, leftMs)),
+      timeoutMs: Math.max(1, Math.min(drillHealthSeconds(copy.run.plan) * 1000, leftMs)),
       intervalMs: HEALTH_POLL_MS,
       sleep,
       now,

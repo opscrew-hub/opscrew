@@ -17,7 +17,7 @@ OpsCrew supports two health checks for apps without a web process:
   schedule (every 30 s, 10 s timeout, 3 retries, 2 s start interval, and a 60 s start period by
   default). Set optional `startPeriodSeconds` (`0`–`900`, whole seconds) for containers that need
   longer to warm up before failed checks count (for example downloading game-server files or
-  generating a world on first boot). During a deploy, OpsCrew waits at least
+  generating a world on first boot). During a deploy, OpsCrew waits
   `startPeriodSeconds + 90` seconds (the start period plus `interval × retries`) for Docker to
   report `healthy` and then verifies the container stays running for 30 seconds without restarting.
 
