@@ -729,8 +729,11 @@ function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): strin
   });
 }
 
-/** This run's id and attempt, which {@link keepValues} records and {@link valuesBack} checks. */
-const THIS_RUN = '"$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"';
+/**
+ * This run's id and attempt (1 on a runner that doesn't set it), which {@link keepValues} records,
+ * {@link valuesBack} checks and the hold of the app's other servers names.
+ */
+const THIS_RUN = '"$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}"';
 
 /** `command` with {@link THIS_RUN} on its stdin. */
 const withThisRun = (command: string) => `printf '%s\\n' ${THIS_RUN} | ${command}`;
@@ -1052,7 +1055,7 @@ function rollbackStep(
           `    if ${valid}; then`,
           // At the block's indentation: each here-document ends at the line's start.
           ...otherServerScripts(plan, ctx, others),
-          `      held="$(${hold('held "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"')})" || held=unknown`,
+          `      held="$(${hold(`held ${THIS_RUN}`)})" || held=unknown`,
           "    fi",
           // Without this run's hold, no extra server's data was changed.
           '    if [[ "$held" != none ]]; then',
@@ -1671,7 +1674,7 @@ function othersStep(
     `      echo "::error::The app's server names no version by its image digest, so OpsCrew can't save the data on its other servers before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is."`,
     "      exit 1",
     "    fi",
-    `    ${reach.sh} -s -- hold "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" < "$RUNNER_TEMP/opscrew-hold.sh"`,
+    `    ${reach.sh} -s -- hold ${THIS_RUN} < "$RUNNER_TEMP/opscrew-hold.sh"`,
     '    restored=""',
     "    for entry in $got; do",
     '      server="${entry%%:*}"',

@@ -359,7 +359,7 @@ const hasBash = bashWorks();
  * a file as GitHub Actions does: `bash -c` cuts a here-document over 8 KiB short (bash 5.2 on
  * MSYS), and the server script of an nginx deploy is longer.
  */
-function run(script: string, env: Record<string, string> = {}, app = "shop") {
+function run(script: string, env: Record<string, string | undefined> = {}, app = "shop") {
   const file = join(work, "step.sh");
   writeFileSync(file, `${PRELUDE}\n${script}`);
   const result = spawnSync("bash", [file], {
@@ -1493,6 +1493,28 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       const same = run(guarded.rollback, { STARTED: "skipped" });
       expect(same.status).toBe(1);
       expect(same.output).not.toContain("::warning::");
+      expect(read("app.env")).toBe(values);
+      expect(read("mask.re")).toBe("(hello-from-before)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+    });
+
+    it("keeps and puts back the values as attempt 1 on a runner that sets no GITHUB_RUN_ATTEMPT (T7718)", () => {
+      const guarded = scripts(withMonitoring(plan));
+      const values = "GREETING=hello-from-before";
+      writeFileSync(appFile("app.env"), values);
+      writeFileSync(appFile("mask.re"), "(hello-from-before)");
+      // An undefined value leaves the variable out of the step's environment.
+      const noAttempt = { GITHUB_RUN_ATTEMPT: undefined };
+      const written = run(guarded.upload, {
+        ...noAttempt,
+        OPSCREW_APP_ENV: "GREETING=hello-from-the-new-run",
+      });
+      expect(written.status, written.output).toBe(0);
+      expect(read(".values.before/run")).toBe("4242.1");
+      const back = run(guarded.rollback, { ...noAttempt, STARTED: "skipped" });
+      expect(back.status).toBe(1);
+      expect(back.output).not.toContain("::warning::");
+      expect(back.output).toContain("the servers keep the version and the values they had");
       expect(read("app.env")).toBe(values);
       expect(read("mask.re")).toBe("(hello-from-before)");
       expect(existsSync(appFile(".values.before"))).toBe(false);
