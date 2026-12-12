@@ -90,11 +90,12 @@ export function hourlyPrice(size: IonosSize): number {
 }
 
 /**
- * Dated static published price for IONOS Cloud SSD Standard Block Storage (net EUR per GB per 30
- * days, excl. VAT).
- *
- * Source: https://cloud.ionos.com/prices read 2026-12-12 (€0.08/GB/30 days, billed by the minute).
+ * Essential block storage price per GB for OpsCrew's 730-hour month, EUR net of VAT, converted
+ * from IONOS's 30-day rate (`STATIC_RATES.essentialDiskGbPer30Days`) in the EUR price list above.
  */
-export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.08;
-export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
-export const STATIC_VOLUME_PRICING_SOURCE = "https://cloud.ionos.com/prices";
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = Number(
+  ((STATIC_RATES.essentialDiskGbPer30Days * HOURS_A_MONTH) / HOURS_PER_30_DAYS).toFixed(4),
+);
+export const STATIC_VOLUME_PRICES_AS_OF = STATIC_PRICES_AS_OF;
+export const STATIC_VOLUME_PRICING_SOURCE =
+  "https://docs.ionos.com/cloud/support/general-information/price-list/ionos-cloud-eur-en";

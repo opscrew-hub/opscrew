@@ -102,21 +102,62 @@ export function withStoragePlacement(edits: PlacementEdits): PlacementEdits {
   return { ...edits, placed: { ...edits.placed, [GARAGE_SERVICE]: server } };
 }
 
+/** Maximum length of a cloud storage volume name (`<app>-<server>-volume`), matching Linode's limit. */
+export const VOLUME_NAME_MAX_LENGTH = 32;
+
+const VOLUME_NAME_PATTERN = /^[a-zA-Z]((?!--|__)[a-zA-Z0-9-_])+$/;
+
+/**
+ * Checks that a cloud storage server's volume name (`<app>-<server>-volume`) satisfies every
+ * provider's strictest naming rule (at most 32 characters, starts with a letter, no `--` or `__`).
+ * No truncation: destroy asks for the typed volume name.
+ */
+export function requireValidVolumeName(app: string, server: string): void {
+  const volumeName = `${app}-${server}-volume`;
+  if (volumeName.length > VOLUME_NAME_MAX_LENGTH) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${server} is the app's storage server, and its volume name "${volumeName}" is ${volumeName.length} characters (at most ${VOLUME_NAME_MAX_LENGTH} are allowed across cloud providers). plan.yaml was not changed.`,
+      {
+        hint: `Pick a shorter server name for ${server} in opscrew/plan.yaml (or shorten app.name) so "<app>-<server>-volume" is at most ${VOLUME_NAME_MAX_LENGTH} characters, then run \`opscrew design\` again.`,
+      },
+    );
+  }
+  if (!VOLUME_NAME_PATTERN.test(volumeName)) {
+    const reason = !/^[a-zA-Z]/.test(volumeName)
+      ? "must start with a letter"
+      : /--|__/.test(volumeName)
+        ? 'cannot contain "--" or "__"'
+        : "may contain only letters, digits, hyphens and underscores";
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${server} is the app's storage server, and its volume name "${volumeName}" ${reason}. plan.yaml was not changed.`,
+      {
+        hint: `Pick a server name for ${server} in opscrew/plan.yaml so "<app>-<server>-volume" starts with a letter, has no "--" or "__", and is at most ${VOLUME_NAME_MAX_LENGTH} characters, then run \`opscrew design\` again.`,
+      },
+    );
+  }
+}
+
 /**
  * The storage server `name`'s `storage` as design writes it (FR-7605): as written, with
  * `hostname` filled as `storage.<dns.domain>` when it is absent. `placed` are the services placed
  * on it.
  * @throws OpsCrewError `INVALID_INPUT`, before plan.yaml changes, for a plan without a domain to
  * name it in, with a DNS provider whose records can't take its name (not one of
- * {@link STORAGE_DNS_PROVIDERS}), or with more than one Garage placed there: they would share its
- * one Garage folder on the volume.
+ * {@link STORAGE_DNS_PROVIDERS}), with more than one Garage placed there, or with a cloud volume
+ * name (`<app>-<server>-volume`) that violates {@link requireValidVolumeName}.
  */
 export function designedStorage(
   name: string,
   storage: EditedStorageServer,
   dns: Pick<DeployPlan["dns"], "provider" | "domain">,
   placed: readonly Pick<PlanService, "name" | "kind">[],
+  volumeContext?: { app: string; provider?: string | undefined },
 ): StorageServer {
+  if (volumeContext !== undefined && volumeContext.provider !== "own") {
+    requireValidVolumeName(volumeContext.app, name);
+  }
   const garages = placed.filter((service) => service.kind === "garage").map((s) => s.name);
   if (garages.length > 1) {
     throw new OpsCrewError(

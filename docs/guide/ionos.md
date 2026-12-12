@@ -20,10 +20,10 @@ reads no live prices.
   company, is billed in USD, at its own prices.
 - **A cloud firewall on the server's network card,** which OpsCrew sets and checks (see
   [The firewall](#the-firewall)).
-- **Block storage:** 1 to 4,096 GB attached SSD Standard volumes (`expose_serial = true`) for a
-  storage server, €0.08 per GB per 30 days before VAT (as of 2026-12-12, billed by the minute);
-  grow behaviour unconfirmed live (`resize: "unknown"`); uses the same `IONOS_TOKEN` and
-  **Create Data Center** privilege with no extra token scope.
+- **Block storage:** 1 to 4,096 GB attached Essential block volumes (`expose_serial = true`) for a
+  storage server, €0.04 per GB per 30 days (€0.0406 per 730-hour month before VAT, as of
+  2026-12-01, billed by the minute); grow behaviour unconfirmed live (`resize: "unknown"`); uses
+  the same `IONOS_TOKEN` and **Create Data Center** privilege with no extra token scope.
 
 ## The token
 

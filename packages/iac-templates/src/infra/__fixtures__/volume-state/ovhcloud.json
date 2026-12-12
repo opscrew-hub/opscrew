@@ -57,10 +57,10 @@
           "attributes": {
             "id": "00000000-0000-0000-0000-000000004001",
             "name": "shop-files-volume",
-            "region_name": "GRA11",
+            "region": "GRA11",
             "service_name": "00000000000000000000000000000001",
             "size": 50,
-            "type": "high-speed"
+            "volume_type": "HIGH_SPEED"
           }
         }
       ]

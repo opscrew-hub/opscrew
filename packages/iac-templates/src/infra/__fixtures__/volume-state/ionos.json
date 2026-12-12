@@ -251,9 +251,10 @@
           "attributes": {
             "bus": "VIRTIO",
             "datacenter_id": "00000000-0000-0000-0000-000000001002",
-            "disk_type": "SSD Standard",
+            "disk_type": "ESSENTIAL",
             "expose_serial": true,
             "id": "00000000-0000-0000-0000-000000004001",
+            "licence_type": "OTHER",
             "name": "shop-files-volume",
             "server_id": "00000000-0000-0000-0000-000000003002",
             "size": 50
