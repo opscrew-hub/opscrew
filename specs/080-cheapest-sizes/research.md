@@ -290,6 +290,8 @@ then Cloud VPS 6 EUR 7.06, 8 EUR 12.70, 12 EUR 21.60, 16 EUR 32.00, 18 EUR 39.00
 and no regions; it says the monthly price applies for the first 24 months. It differs from the catalogue
 (5.50, 7.50, 14, 25 read 2026-11-11), so the table needs a re-check before the next release.
 
+**The lead's check (2026-12-12):** the page shows these figures "for the first 24 months", with an "Including VAT / Excluding VAT" switch and no monthly-term price. OpsCrew prices Contabo at the monthly term, excluding VAT (026 plan decision 5), so they are not comparable with the catalogue's and the catalogue stays as it is. The monthly-term prices and Cloud VPS 4's setup fee are re-read at checkout before the release (T8004).
+
 - **Creatable by API: yes** (`POST /v1/compute/instances`, `productId`). **Terraform: yes, `contabo_instance`**
   (`contabo/contabo` 0.1.44), but its destroy cannot cancel a server (026 research line 437), so OpsCrew's
   existing path cancels by API. **Billing:** monthly term, cancelling ends at the end of the term; setup fee on

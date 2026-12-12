@@ -70,6 +70,9 @@ after T8001. T8006 after T8002–T8005. T8007 last.
   - **Accept:** the static prices match the research's figures, with the date read. Hetzner's HEL1
     prices are separate where they're lower. Whether the primary IPv4 is in the price is said in the
     report, with its official source.
+    **Contabo (the lead, 2026-12-12):** its page shows only the first-24-months prices, so the
+    monthly-term prices and Cloud VPS 4's setup fee are re-read at a checkout before the release
+    (the lead), and the table changes only then.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-contabo --filter=@opscrew/provider-hetzner`.
 - [ ] **T8005** OVHcloud VPS (design 6, FR-8006) (`Effort: xhigh`)
   - **Owns:** `packages/providers/ovhcloud/**`; in `packages/contracts`, only design 6's `line`,
@@ -96,6 +99,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     sizing page shows the new rows. The IONOS page says the hosting VPS (S+ to XL+) can't be
     created and points to "a server you already have". The OVHcloud page explains the VPS line's
     monthly billing and its emailed termination.
+    The IONOS page says a Basic Cube's disk can't be snapshotted, so at `destroy` the user declines
+    the whole-server snapshot and relies on OpsCrew's data snapshots and off-site copies (#327, wave 2).
   - **Verify:** `pnpm lint`.
 - [ ] **T8007** The catalogue pin across providers (FR-8003) (`Effort: medium`)
   - **Owns:** `packages/agents/src/providers/catalogue*.test.ts`.
@@ -106,3 +111,5 @@ after T8001. T8006 after T8002–T8005. T8007 last.
 - [ ] **T8008** (Live, founder) One OVHcloud VPS ordered, deployed to and destroyed, to settle
   research Q1: does `tofu destroy` finish without the emailed token, and when does billing stop?
   Costs one month of `vps-2027-model1` (EUR 4.49), so it needs the founder's go-ahead.
+  Also, on IONOS (no cost beyond minutes of a Cube): the Cube templates' API names ("Basic Cube XS",
+  …), whether a Cube's reserved IPv4 is billed apart, and what a whole-server snapshot of a Cube does.
