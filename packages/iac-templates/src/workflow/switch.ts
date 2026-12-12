@@ -66,7 +66,7 @@ import {
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
-import { portRepair } from "./servers";
+import { portRepair, storageVolumeCheck } from "./servers";
 import {
   appFlag,
   canaryOnServer,
@@ -2855,6 +2855,8 @@ export function serverRollbackCommands(plan: DeployPlan, server: string): string
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
+    // The storage server's volume first: nothing changes there without it (076).
+    ...storageVolumeCheck(plan, server),
     `cd ${folder}`,
     ...IMAGE_REF,
     SNAPSHOT_FUNCTIONS,
@@ -3062,12 +3064,14 @@ export function appHoldCommands(plan: DeployPlan): string[] {
 /**
  * The script that writes {@link RUNNING_FILE} in the app's folder on an extra server (POSIX sh):
  * `$1`, the image the app's server runs, checked first; with none, the file goes, so the server's
- * snapshots record no version rather than a wrong one (plan.md D7).
+ * snapshots record no version rather than a wrong one (plan.md D7). On the storage server
+ * `server` (076), the volume's check ({@link storageVolumeCheck}) comes before anything else.
  */
-export function runningCommands(plan: DeployPlan): string[] {
+export function runningCommands(plan: DeployPlan, server?: string): string[] {
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
+    ...(server === undefined ? [] : storageVolumeCheck(plan, server)),
     `cd ${appFolder(plan)}`,
     ...IMAGE_REF,
     'if ! image_ref "${1:-}"; then',
@@ -3358,6 +3362,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const canary = isWebCopy && canaryOnServer(plan);
   const workers = processServices(plan, server);
   const hosts = proxyHosts(plan, undefined);
+  const writeEnv = markSwitched(writeEnvFor(plan, server));
   const [primaryHost] = siteHosts(plan);
   const wgIp = privateAddress(plan, server);
   const copyUrl = isWebCopy ? `http://${wgIp}:${APP_COPY_PROXY_PORT}${healthPath(plan)}` : "";
@@ -3439,9 +3444,9 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
             `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
           ],
           [],
-          markSwitched(writeEnvFor(plan, server)),
+          writeEnv,
         )
-      : [markSwitched(writeEnvFor(plan, server))]),
+      : [writeEnv]),
     ...copyHealthCheck,
     ...startProcesses(workers, [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,

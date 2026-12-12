@@ -82,7 +82,7 @@ import {
   PORTAINER_DEPLOY_SECRETS_NEW,
   renderPortainerWorkflow,
 } from "./portainer";
-import { publicSshClosed, serverDeploySecrets } from "./servers";
+import { publicSshClosed, serverDeploySecrets, storageVolumeCheck } from "./servers";
 import {
   appFlag,
   block,
@@ -171,7 +171,7 @@ export {
   renderAzurePipeline,
 } from "./azure-pipelines";
 export { renderBitbucketPipeline } from "./bitbucket-pipelines";
-export { dockerfileIgnorePath } from "./build";
+export { dockerfileIgnorePath, railpackConfigPath } from "./build";
 export {
   CLOUDFLARE_DEPLOY_SECRETS,
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
@@ -1697,8 +1697,9 @@ function forgetHoldStep(reach: Reach): string[] {
  * At the end of the job, once the start step ran (`servers`, {@link runningServers}, plan.md
  * D7, D13): the image the app's server runs (`.env`, after the deploy, a rollback dispatch or the
  * rollback step) goes to {@link RUNNING_FILE} on each of those extra servers
- * ({@link runningCommands}), so its scheduled and manual snapshots record the version. A failure
- * warns: the deploy itself is done.
+ * ({@link runningCommands}), so its scheduled and manual snapshots record the version; the
+ * storage server (076) gets its own script, which checks its volume first. A failure warns: the
+ * deploy itself is done.
  */
 function runningStep(
   plan: DeployPlan,
@@ -1708,6 +1709,9 @@ function runningStep(
 ): string[] {
   const warn = (what: string) =>
     `echo "::warning::OpsCrew could not ${what}, so the snapshots taken there by hand or on a schedule may record another version than the one that runs, until the next deploy."`;
+  // The storage server's script checks its volume first; the others share one.
+  const checked = servers.filter((server) => storageVolumeCheck(plan, server).length > 0);
+  const plain = servers.filter((server) => !checked.includes(server));
   return [
     "- name: Record the running version on the app's other servers",
     "  if: always() && steps.start.outcome != 'skipped'",
@@ -1718,16 +1722,32 @@ function runningStep(
     "    set -uo pipefail",
     ...reach.prelude,
     ...otherServerShell(ctx, servers),
-    "    cat > \"$RUNNER_TEMP/opscrew-running.sh\" <<'REMOTE'",
-    ...remote(runningCommands(plan)),
+    ...(plain.length === 0
+      ? []
+      : [
+          "    cat > \"$RUNNER_TEMP/opscrew-running.sh\" <<'REMOTE'",
+          ...remote(runningCommands(plan)),
+        ]),
+    ...checked.flatMap((server) => [
+      `    cat > "$RUNNER_TEMP/opscrew-running-${server}.sh" <<'REMOTE'`,
+      ...remote(runningCommands(plan, server)),
+    ]),
     `    if ! running="$(${reach.readRunning})"; then`,
     `      ${warn("read the version that runs on the app's server")}`,
     "      exit 0",
     "    fi",
     `    if [[ ! "$running" =~ ${DIGEST_REF_PATTERN} ]]; then running=; fi`,
-    `    for server in ${servers.join(" ")}; do`,
-    `      server_sh "$server" "$running" < "$RUNNER_TEMP/opscrew-running.sh" || ${warn("record the version that runs on the server $server")}`,
-    "    done",
+    ...(plain.length === 0
+      ? []
+      : [
+          `    for server in ${plain.join(" ")}; do`,
+          `      server_sh "$server" "$running" < "$RUNNER_TEMP/opscrew-running.sh" || ${warn("record the version that runs on the server $server")}`,
+          "    done",
+        ]),
+    ...checked.map(
+      (server) =>
+        `    server_sh ${server} "$running" < "$RUNNER_TEMP/opscrew-running-${server}.sh" || ${warn(`record the version that runs on the server ${server}`)}`,
+    ),
   ];
 }
 
@@ -1740,8 +1760,10 @@ function runningStep(
  * 1. the app's deploy key and those servers' known hosts into the job's temp folder
  *    ({@link serversFile}), with an SSH config of its own, which leaves the machine user's alone;
  * 2. per server, over SSH as `deploy` ({@link extraServerHost}, on its port from
- *    `ctx.serverSshPorts`): its Compose file ({@link renderServerCompose}'s) as `compose.yaml` in the
- *    app's folder, its services' settings folders and env files, with monitoring on the masking
+ *    `ctx.serverSshPorts`): on the storage server first the volume's check, which stops the job
+ *    before any change there ({@link storageVolumeCheck}); its Compose file
+ *    ({@link renderServerCompose}'s) as `compose.yaml` in the app's folder, its services' settings
+ *    folders and env files, with monitoring on the masking
  *    file ({@link maskFileWrite}) from the env values of every service running there (a moving
  *    service's old copy's too, until its switch), its own `snapshot.sh` ({@link snapshotUpload}),
  *    then {@link serverCommands} (pull, the server's part of the release snapshot, start and wait,
@@ -1801,6 +1823,7 @@ function extraServerSteps(
         .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
         .filter((folder) => rendered.some((path) => path.startsWith(`${folder}/`)));
       const release = snapshotting.includes(server.name);
+      const storage = storageVolumeCheck(plan, server.name);
       const canary = canaryOnServer(plan);
       const modeCheck = canary
         ? `( "$MODE" != deploy && "$MODE" != rollback && "$MODE" != canary )`
@@ -1833,6 +1856,10 @@ function extraServerSteps(
             ? block(CHECK_IMAGE, 4)
             : []),
         `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
+        // The storage server's volume first: nothing changes there without it.
+        ...(storage.length === 0
+          ? []
+          : [`    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`, ...remote(storage)]),
         `    ${OVER_SSH(`mkdir -p ${folders.length === 0 ? dir : `${dir}/services`}`)}`,
         `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, server.name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
         ...(folders.length === 0

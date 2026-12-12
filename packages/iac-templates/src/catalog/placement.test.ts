@@ -3,7 +3,13 @@
 // device logins of Valkey, Redis and Dragonfly (T1805, ADR 0022, research R6a).
 import type { DeployPlan, SelfHostedServiceKind } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { GARAGE_STORAGE, withPlacement, withServices } from "./__fixtures__/plans";
+import {
+  GARAGE_STORAGE,
+  garageStoragePlan,
+  STORAGE_HOSTNAME,
+  withPlacement,
+  withServices,
+} from "./__fixtures__/plans";
 import {
   appVariables,
   grantHashSecret,
@@ -364,5 +370,38 @@ describe("device logins on Valkey, Redis and Dragonfly (the ACL wrapper)", () =>
     const c = renderContext(GRANTS, ctx(GRANTS, "cache").service);
     expect(() => serviceSpec("valkey").command?.(c)).not.toThrow();
     expect(() => serviceSpec("valkey").environment(c)).toThrow(/cannot appear in a rendered file/);
+  });
+});
+
+describe("Garage on the storage server (076)", () => {
+  const own = { dir: "/mnt/files", mount: true };
+
+  it.each([
+    ["a server OpsCrew creates", garageStoragePlan()],
+    ["a server the user owns", garageStoragePlan(own)],
+  ])(
+    "gives the app https://<hostname> on %s, for its calls and presigned links alike",
+    (_, plan) => {
+      expect(appVariables(ctx(plan, "bucket"))).toEqual({
+        AWS_ACCESS_KEY_ID: "<key-id>",
+        AWS_SECRET_ACCESS_KEY: "<secret-key>",
+        AWS_REGION: "garage",
+        AWS_ENDPOINT_URL_S3: `https://${STORAGE_HOSTNAME}`,
+      });
+    },
+  );
+
+  it("keeps Garage's address on another extra server and on the app's server", () => {
+    expect(appVariables(ctx(ELSEWHERE, "garage")).AWS_ENDPOINT_URL_S3).toBe(
+      "http://10.200.4.2:3900",
+    );
+    const onApp = withServices([{ kind: "garage", name: "bucket" }], { storage: GARAGE_STORAGE });
+    expect(appVariables(ctx(onApp, "bucket")).AWS_ENDPOINT_URL_S3).toBe("http://bucket:3900");
+  });
+
+  it("runs Garage path-style with no admin API: no admin section, no port 3903", () => {
+    const [toml] = serviceSpec("garage").configFiles?.(ctx(garageStoragePlan(), "bucket")) ?? [];
+    expect(toml?.content).toContain('api_bind_addr = "0.0.0.0:3900"');
+    expect(toml?.content).not.toMatch(/\[admin\]|admin_token|3903|root_domain/);
   });
 });

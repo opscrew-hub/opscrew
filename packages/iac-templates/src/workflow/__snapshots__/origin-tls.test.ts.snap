@@ -1250,7 +1250,6 @@ case "\${1:-}" in
     exit 1 ;;
 esac
 SNAPSHOT
-ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before'
 trap - EXIT
 ",
   },

@@ -8,7 +8,7 @@ import {
 
 describe("AFFECTED_REVISIONS (FR-6106)", () => {
   it("lists the deploy templates before the fix of a step that fails before the start (T7718)", () => {
-    const before = { "gha-deploy": 4, "deploy-steps": 4, "forgejo-gitea-deploy": 5 } as const;
+    const before = { "gha-deploy": 5, "deploy-steps": 5, "forgejo-gitea-deploy": 6 } as const;
     for (const [template, last] of Object.entries(before)) {
       for (let revision = 1; revision <= last; revision++) {
         expect(affectedAdvisories(template, revision).map((a) => a.fixedIn)).toEqual(["0.2.15"]);

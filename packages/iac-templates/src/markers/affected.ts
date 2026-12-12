@@ -25,9 +25,9 @@ const VALUES_BEFORE_START =
 export const AFFECTED_REVISIONS: readonly AffectedRevision[] = [
   ...(
     [
-      ["gha-deploy", 4],
-      ["deploy-steps", 4],
-      ["forgejo-gitea-deploy", 5],
+      ["gha-deploy", 5],
+      ["deploy-steps", 5],
+      ["forgejo-gitea-deploy", 6],
     ] as const
   ).map(([template, last]) => ({
     id: "opscrew-077-values-before-start",

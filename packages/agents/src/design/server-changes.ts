@@ -16,10 +16,11 @@ import { z } from "zod";
 import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { readValidJson } from "../shared/files";
 
-/** Where a server runs and of what type. */
+/** Where a server runs, of what type, and (for a storage server) its volume size. */
 export interface ServerSize {
   location: string;
   serverType: string;
+  volumeGb?: number;
 }
 
 /**
@@ -116,8 +117,13 @@ export async function deployedExtraServers(
     const variables = extraServerVariables(name);
     const location = tfvars[variables.location];
     const serverType = tfvars[variables.serverType];
+    const size = tfvars[`${name}_volume_gb`];
     if (typeof location === "string" && typeof serverType === "string") {
-      servers.set(name, { location, serverType });
+      servers.set(name, {
+        location,
+        serverType,
+        ...(typeof size === "number" && Number.isInteger(size) ? { volumeGb: size } : {}),
+      });
     }
   }
   return servers;

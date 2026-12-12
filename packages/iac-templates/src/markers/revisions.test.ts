@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { type DeployPlan, DeployPlanSchema, type ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { homePlan, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
+import { garageStoragePlan } from "../catalog/__fixtures__/plans";
 import { renderCheck } from "../check";
 import { renderDependabot } from "../dependabot";
 import { ACTIONS } from "../pins";
@@ -27,6 +28,17 @@ const withDrills = (plan: DeployPlan): DeployPlan =>
     ...plan,
     snapshots: { ...plan.snapshots, schedule: {}, drills: { schedule: "weekly" } },
   });
+
+/**
+ * The app's bucket in Garage on its storage server (076), the user's own server with a mount point,
+ * in each release snapshot: the deploy, the rollback and the running record check its volume.
+ */
+function storagePlan(): DeployPlan {
+  const plan = garageStoragePlan({ dir: "/mnt/files", mount: true });
+  return withDrills(
+    DeployPlanSchema.parse({ ...plan, deploy: { ...plan.deploy, snapshotStop: ["bucket"] } }),
+  );
+}
 
 /** `plan` on another CI provider, with that provider's default workflow path. */
 const onCi = (plan: DeployPlan, cicd: Record<string, unknown>): DeployPlan =>
@@ -67,6 +79,7 @@ const FIXTURES: readonly {
       ["cloud-server", withDrills(serverPlan())],
       ["several-servers", withDrills(splitPlan())],
       ["home-runner-machine", withDrills(homePlan({ runner: "host" }))],
+      ["storage-server", storagePlan()],
     ] as const
   ).map(([name, plan]) => ({
     name,

@@ -207,6 +207,7 @@ export {
   restoreFunctions,
   rollbackApprovalLine,
   SNAPSHOT_GENERATIONS,
+  scheduleHours,
   snapshotTakenPath,
 } from "./workflow/snapshots";
 export {

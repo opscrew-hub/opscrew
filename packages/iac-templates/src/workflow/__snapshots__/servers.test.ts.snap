@@ -1929,7 +1929,6 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               exit 1 ;;
           esac
           SNAPSHOT
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before'
           trap - EXIT
       - id: others
         name: Change the data on the app's other servers
@@ -2685,7 +2684,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           commit="\${TAG##*:}"
           echo "Rolled back to \\\`$IMAGE\\\` (built from \\\`\${commit%%-*}\\\`): no build, no release command." >> "$GITHUB_STEP_SUMMARY"
       - name: Roll back to the previous version
-        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure' || steps.others.outcome == 'failure' || steps.others.outcome == 'cancelled' || (steps.others.outcome == 'success' && steps.start.outcome == 'skipped'))
+        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped' || steps.health.outcome == 'failure' || steps.others.outcome == 'failure' || steps.others.outcome == 'cancelled')
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           SERVER_HOST_DATA: \${{ secrets.OPSCREW_SERVER_DATA_HOST }}
@@ -2693,9 +2692,21 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
           RUNNING: \${{ steps.outgoing.outputs.image }}
+          STARTED: \${{ steps.start.outcome }}
+          OTHERS: \${{ steps.others.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
+            back=ok
+            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/shop/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi' || back=failed
+            if [[ "$back" == ok ]]; then
+              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
+            else
+              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+            fi
+            exit 1
+          fi
           held=none
           if [[ "$MODE" == rollback && "\${IMAGE:-}" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ && "\${RUNNING:-}" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
           server_sh() {
@@ -3187,6 +3198,14 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/shop." ;;
           esac
           exit 1
+      - name: Remove the values kept before the start
+        if: always() && steps.start.outcome != 'skipped'
+        env:
+          HOST: \${{ secrets.OPSCREW_HOST }}
+        run: |
+          set -uo pipefail
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server; the next deploy replaces it."
       - name: Forget the app's hold for its other servers
         if: success() && steps.others.outputs.restored != ''
         env:

@@ -576,14 +576,25 @@ jobs:
           commit="\${TAG##*:}"
           echo "Rolled back to \\\`$IMAGE\\\` (built from \\\`\${commit%%-*}\\\`): no build, no release command." >> "$GITHUB_STEP_SUMMARY"
       - name: Roll back to the previous version
-        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure')
+        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped' || steps.health.outcome == 'failure')
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
+          STARTED: \${{ steps.start.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
+            back=ok
+            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/shop/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi' || back=failed
+            if [[ "$back" == ok ]]; then
+              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
+            else
+              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+            fi
+            exit 1
+          fi
           cat > "$RUNNER_TEMP/rollback.sh" <<'REMOTE'
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
@@ -729,6 +740,14 @@ jobs:
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/shop." ;;
           esac
           exit 1
+      - name: Remove the values kept before the start
+        if: always() && steps.start.outcome != 'skipped'
+        env:
+          HOST: \${{ secrets.OPSCREW_HOST }}
+        run: |
+          set -uo pipefail
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server; the next deploy replaces it."
 
   prune:
     name: Delete old images

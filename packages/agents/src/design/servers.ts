@@ -1,4 +1,4 @@
-import type { ComputeCatalog, ComputeOffer, Currency } from "@opscrew/contracts";
+import type { ComputeCatalog, ComputeOffer, Currency, Money } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError, orText } from "@opscrew/core";
 import { DRAGONFLY_MIN_VCPUS, serviceSpec } from "@opscrew/iac-templates";
 import {
@@ -41,6 +41,7 @@ import {
 } from "./server-changes";
 import { regionLocations, usableOffer } from "./sizing";
 import { noProviderBackupsText } from "./snapshots";
+import { type StorageVolumeCost, storageVolumeCost, volumeOfferOf } from "./storage-server";
 import { designWording } from "./wording";
 
 /** An extra server's target as the user wrote it, for a server OpsCrew creates. */
@@ -60,13 +61,19 @@ export interface DesignedServer {
   terms?: string[];
   /** A server the user owns: its operating system, as inspection read it. */
   os?: string;
+  /** A storage server OpsCrew creates: its volume's monthly cost (`storageVolumeCost`). */
+  volume?: StorageVolumeCost;
   /** Plain warnings: little memory left free, or too little for its services. */
   warnings: string[];
 }
 
 /** A server OpsCrew creates, as design completed it: its type, location and price. */
 export interface DesignedCloudServer extends DesignedServer {
-  server: { name: string; target: Exclude<ExtraServer["target"], { provider: "own" }> };
+  server: {
+    name: string;
+    target: Exclude<ExtraServer["target"], { provider: "own" }>;
+    storage?: ExtraServer["storage"];
+  };
   cost: CostEstimate;
   diskGb: number;
 }
@@ -130,7 +137,8 @@ export function cheapestServerOffer(
 
 /**
  * The smallest server type of `catalog` in `location` for a server that runs only `services` (and
- * `addons`): {@link cheapestServerOffer} for what {@link extraServerNeed} asks for.
+ * `addons`): {@link cheapestServerOffer} for what {@link extraServerNeed} asks for, with at least
+ * `minMemoryMb` of memory (a storage server's 2 GB).
  */
 export async function sizeExtraServer(
   catalog: ComputeCatalog,
@@ -138,9 +146,11 @@ export async function sizeExtraServer(
   services: readonly PlanService[],
   minDiskGb = 0,
   addons: readonly MemoryLimit[] = [],
+  minMemoryMb = 0,
 ): Promise<ComputeOffer | undefined> {
   const need = extraServerNeed(services, addons);
-  return cheapestServerOffer(await catalog.listOffers(location), location, need, minDiskGb);
+  const sized = { ...need, memoryMb: Math.max(need.memoryMb, minMemoryMb) };
+  return cheapestServerOffer(await catalog.listOffers(location), location, sized, minDiskGb);
 }
 
 /** {@link designCloudServer}'s input. */
@@ -162,6 +172,10 @@ export interface CloudServerInput {
   catalogFor: (provider: CloudProvider, location: string) => Promise<ComputeCatalog>;
   /** Where it runs now and its type, when it is deployed (`deployedExtraServers`). */
   deployed?: ServerSize;
+  /** The least memory of a type design picks for it (a storage server's); a type set is kept. */
+  minMemoryMb?: number;
+  /** A storage server's volume size: priced beside the server where its provider has volumes. */
+  volumeGb?: number;
 }
 
 /**
@@ -176,7 +190,7 @@ export interface CloudServerInput {
  * (a kept type naming one with a disk at least as large that does).
  */
 export async function designCloudServer(input: CloudServerInput): Promise<DesignedCloudServer> {
-  const { name, target = {}, services, app, addons = [] } = input;
+  const { name, target = {}, services, app, addons = [], minMemoryMb = 0 } = input;
   const appCloud = isCloudTarget(app) ? app : undefined;
   const provider = target.provider ?? appCloud?.provider;
   const location =
@@ -200,10 +214,10 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
     throw new Error(`Design needs the ${provider} catalogue but got the ${catalog.provider} one.`);
   }
   const wording = designWording(provider);
-  const sized = await sizeExtraServer(catalog, location, services, 0, addons);
+  const sized = await sizeExtraServer(catalog, location, services, 0, addons, minMemoryMb);
   const { serverType } = target;
   const need = extraServerNeed(services, addons);
-  const needs = `${Math.round((need.memoryMb / 1024) * 10) / 10} GB of memory${need.vcpus > 1 ? ` and ${need.vcpus} vCPUs` : ""}`;
+  const needs = `${Math.round((Math.max(need.memoryMb, minMemoryMb) / 1024) * 10) / 10} GB of memory${need.vcpus > 1 ? ` and ${need.vcpus} vCPUs` : ""}`;
   const placed = listText([...services, ...addons].map((s) => s.name));
   if (serverType === undefined && sized === undefined) {
     throw new OpsCrewError(
@@ -267,7 +281,14 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
       );
     }
     if (kept !== undefined) {
-      const larger = await sizeExtraServer(catalog, location, services, kept.diskGb, addons);
+      const larger = await sizeExtraServer(
+        catalog,
+        location,
+        services,
+        kept.diskGb,
+        addons,
+        minMemoryMb,
+      );
       const { profile } = wording;
       throw new OpsCrewError(
         "INVALID_INPUT",
@@ -316,6 +337,17 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
     backupPercent: providerProfile(provider).backupPercent,
   });
   // Backups priced only on the provider's order page are never in the price (Contabo).
+  const volumeOffer = input.volumeGb === undefined ? undefined : volumeOfferOf(provider);
+  const volume =
+    input.volumeGb === undefined || volumeOffer === undefined
+      ? undefined
+      : storageVolumeCost({
+          name,
+          provider,
+          volumeGb: input.volumeGb,
+          extras,
+          offer: volumeOffer,
+        });
   const terms = [
     ...offerTerms(offer, extras),
     ...(backups && backupsOnOrderPage(provider)
@@ -340,6 +372,7 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
     memoryGb: offer.memoryGb,
     diskGb: offer.diskGb,
     cost,
+    ...(volume === undefined ? {} : { volume }),
     warnings,
   };
 }
@@ -393,9 +426,10 @@ function combinedBilling(
 
 /**
  * The plan's cost with the extra servers OpsCrew creates: the app server's lines (`app`), then one
- * line per extra server (its server, IPv4 address and backups together), converted to the app
- * server's currency at the fixed rate when its provider prices in another, and their total. Live
- * only when every price is; dated by the first that is not. `app` itself without such servers.
+ * line per extra server (its server, IPv4 address and backups together) and a storage server's
+ * volume line after it, converted to the app server's currency at the fixed rate when its provider
+ * prices in another, and their total. Live only when every price is; dated by the first that is
+ * not. `app` itself without such servers.
  */
 export function totalCost(app: CostEstimate, servers: readonly DesignedServer[]): CostEstimate {
   const priced = servers.filter(
@@ -403,7 +437,7 @@ export function totalCost(app: CostEstimate, servers: readonly DesignedServer[])
   );
   if (priced.length === 0) return app;
   const currency: Currency = app.monthly.currency;
-  const lines = priced.map(({ server, cost }) => {
+  const lines = priced.map(({ server, cost, volume }) => {
     const { target } = server;
     const ipv4 = cost.breakdown.some((line) => line.item === "Primary IPv4 address");
     const included = [
@@ -413,20 +447,31 @@ export function totalCost(app: CostEstimate, servers: readonly DesignedServer[])
     ];
     const extras = included.length === 0 ? "" : `, with ${listText(included)}`;
     const where = ` (${target.serverType} in ${target.location})`;
-    const converted =
-      cost.monthly.currency === currency ? {} : { priceSource: convertedNote(cost.monthly) };
-    return {
-      // withoutServerCost finds it by these words.
-      item: `Server ${server.name}${where}${extras}`,
-      ...converted,
-      provider: target.provider,
-      monthly: convertMoney(cost.monthly, currency),
-      ...combinedBilling(cost.breakdown, currency),
-    };
+    const converted = (monthly: Money) =>
+      monthly.currency === currency ? {} : { priceSource: convertedNote(monthly) };
+    return [
+      {
+        // withoutServerCost finds it by these words.
+        item: `Server ${server.name}${where}${extras}`,
+        ...converted(cost.monthly),
+        provider: target.provider,
+        monthly: convertMoney(cost.monthly, currency),
+        ...combinedBilling(cost.breakdown, currency),
+      },
+      // Its volume's line starts with the same words (`storageVolumeCost`), and has no hourly price.
+      ...(volume?.cost.breakdown ?? []).map((line) => ({
+        ...line,
+        ...converted(line.monthly),
+        monthly: convertMoney(line.monthly, currency),
+      })),
+    ];
   });
-  const breakdown = [...app.breakdown, ...lines];
+  const breakdown = [...app.breakdown, ...lines.flat()];
   const amount = breakdown.reduce((sum, line) => sum + line.monthly.amount, 0);
-  const notLive = [app, ...priced.map((s) => s.cost)].find((cost) => cost.source !== "live");
+  const notLive = [
+    app,
+    ...priced.flatMap((s) => (s.volume === undefined ? [s.cost] : [s.cost, s.volume.cost])),
+  ].find((cost) => cost.source !== "live");
   return CostEstimateSchema.parse({
     monthly: { amount: roundCents(amount), currency },
     breakdown,
@@ -440,11 +485,11 @@ export function totalCost(app: CostEstimate, servers: readonly DesignedServer[])
 }
 
 /**
- * The plan's cost without the line {@link totalCost} added for the extra server `name` (a server
+ * The plan's cost without the lines {@link totalCost} added for the extra server `name` (a server
  * leaving the plan), its total recomputed; `cost` itself without such a line.
  */
 export function withoutServerCost(cost: CostEstimate, name: string): CostEstimate {
-  // totalCost's line of the server starts with these words.
+  // totalCost's lines of the server (and of its volume) start with these words.
   const breakdown = cost.breakdown.filter((line) => !line.item.startsWith(`Server ${name} (`));
   if (breakdown.length === cost.breakdown.length) return cost;
   const amount = breakdown.reduce((sum, line) => sum + line.monthly.amount, 0);
