@@ -68,7 +68,7 @@ import {
   runAwsVerify,
 } from "./index";
 import { loadAwsPlugin } from "./loader";
-import { awsSecretNames } from "./provision";
+import { awsSecretNames, unvalidatedNames } from "./provision";
 
 const PLAN_HASH = "a".repeat(64);
 const DESTROY_HASH = "b".repeat(64);
@@ -3201,5 +3201,399 @@ describe("opscrew destroy keeps the account's GitHub OIDC provider OpsCrew creat
     expect(
       saved.target.provider === "aws" ? saved.target.createOidcProvider : undefined,
     ).toBeUndefined();
+  });
+});
+
+describe("CloudFront in front of an AWS app: the domain's records and the switch (T3413)", () => {
+  const CLOUDFRONT = ["pins.cloudFront=true", "edge.httpsListener=true"];
+  const ROUTE53 = ["pins.keepCloudflareDns=false", ...CLOUDFRONT];
+  const DOMAIN = "shop.example.com";
+  const BOTH = "shop.example.com www.shop.example.com";
+  const validation = {
+    domain: DOMAIN,
+    name: "_abc.shop.example.com.",
+    type: "CNAME",
+    value: "_xyz.acm-validations.aws.",
+  };
+  const wwwValidation = {
+    domain: `www.${DOMAIN}`,
+    name: "_def.www.shop.example.com.",
+    type: "CNAME",
+    value: "_uvw.acm-validations.aws.",
+  };
+
+  /**
+   * Provisions the designed app. `created` lists the CloudFront certificates an earlier apply left
+   * in the state (none: no state yet); `records` its `acm_validation_records`.
+   */
+  async function provision(options: {
+    setFlags: string[];
+    records?: unknown[];
+    www?: boolean;
+    dnsProvider?: "cloudflare" | "none";
+    created?: string[];
+    planJson?: unknown;
+    planError?: Error;
+    /** The validation records public DNS shows (none by default). */
+    dns?: { name: string; value: string }[];
+  }) {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+      setFlags: options.setFlags,
+    });
+    const plan = {
+      ...designed.plan,
+      dns: {
+        ...designed.plan.dns,
+        www: options.www === true,
+        ...(options.dnsProvider === undefined ? {} : { provider: options.dnsProvider }),
+      },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    const infra = path.join(deps.paths.root, plan.infra.dir);
+    if (options.created !== undefined) {
+      await mkdir(infra, { recursive: true });
+      await writeFile(path.join(infra, "terraform.tfstate"), "{}", "utf8");
+    }
+    const engine = fakeEngine({
+      outputs: {
+        acm_validation_records: options.records ?? [validation],
+        app_endpoint: "d111111abcdef8.cloudfront.net",
+        ...(options.created === undefined ? {} : { cloudfront_certificate_names: options.created }),
+      },
+      ...(options.planJson === undefined ? {} : { planJson: options.planJson }),
+    });
+    const planned = engine.plan.bind(engine);
+    engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+      if (options.planError !== undefined) throw options.planError;
+      return planned(...args);
+    });
+    const cloudflare = fakeManagedZone();
+    const request = vi.spyOn(deps.approvals, "request");
+    const connector = fakeConnector();
+    const lookups: string[] = [];
+    const result = runAwsProvision(deps, {
+      plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+      resolveCname: async (name) => {
+        lookups.push(name);
+        const found = (options.dns ?? []).filter((r) => r.name.replace(/\.$/, "") === name);
+        if (found.length === 0)
+          throw Object.assign(new Error("queryCname ENODATA"), { code: "ENODATA" });
+        return found.map((r) => r.value.replace(/\.$/, ""));
+      },
+    });
+    const file = (name: string) => readFile(path.join(infra, name), "utf8");
+    const warned = () => vi.mocked(deps.reporter.warn).mock.calls.flat().join("\n");
+    return { deps, engine, connector, cloudflare, request, result, file, warned, lookups };
+  }
+
+  /** A plan JSON resource change of `address` from `before` to `after`. */
+  const change = (address: string, actions: string[], before: unknown, after: unknown) => ({
+    address,
+    type: address.split(".")[0] ?? "",
+    change: { actions, before, after },
+  });
+
+  /** A plan JSON that validates `certificate`'s names (domain, then the others). */
+  function validates(certificate: string, names: string[]) {
+    return {
+      resource_changes: [
+        {
+          address: `aws_acm_certificate.${certificate}`,
+          type: "aws_acm_certificate",
+          change: {
+            actions: ["no-op"],
+            after: { domain_name: names[0], subject_alternative_names: names.slice(1) },
+          },
+        },
+        {
+          address: `aws_acm_certificate_validation.${certificate}`,
+          type: "aws_acm_certificate_validation",
+          change: { actions: ["create"], after: {} },
+        },
+      ],
+    };
+  }
+
+  it("writes the validation record the two certificates share once", async () => {
+    const { cloudflare, result } = await provision({
+      setFlags: CLOUDFRONT,
+      created: [DOMAIN],
+      records: [validation, { ...validation, name: "_ABC.shop.example.com" }],
+    });
+    await result;
+    expect(cloudflare.records()).toEqual([
+      "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
+      "CNAME shop.example.com d111111abcdef8.cloudfront.net",
+    ]);
+  });
+
+  it("stops, writing no record, when the two certificates give different values at one name", async () => {
+    const { cloudflare, result } = await provision({
+      setFlags: CLOUDFRONT,
+      records: [validation, { ...validation, value: "_other.acm-validations.aws." }],
+    });
+    await expect(result).rejects.toThrow(
+      /two different validation values for _abc\.shop\.example\.com/,
+    );
+    expect(cloudflare.writes()).toEqual([]);
+  });
+
+  it("asks for no record in Route 53 mode, where OpenTofu writes them all", async () => {
+    const { cloudflare, request, result, warned } = await provision({
+      setFlags: ROUTE53,
+      dnsProvider: "none",
+    });
+    const done = await result;
+    expect(done.applied).toBe(true);
+    expect(done.dnsRecords).toEqual([]);
+    expect(cloudflare.writes()).toEqual([]);
+    expect(request.mock.calls.map(([r]) => r.kind)).not.toContain("cloudflare-apply");
+    expect(warned()).not.toContain("create these records");
+    expect(warned()).not.toContain("has no address");
+  });
+
+  it("stops before anything when Route 53 mode meets a domain whose DNS is at Cloudflare", async () => {
+    const { engine, result } = await provision({ setFlags: ROUTE53, dnsProvider: "cloudflare" });
+    await expect(result).rejects.toThrow(
+      /records are set to go in Route 53 \(pins\.keepCloudflareDns: false\), but shop\.example\.com's DNS is at Cloudflare/,
+    );
+    expect(engine.plan).not.toHaveBeenCalled();
+  });
+
+  it("names --set edge.route53Zone when the plan can't read the Route 53 zone", async () => {
+    const { result } = await provision({
+      setFlags: ROUTE53,
+      dnsProvider: "none",
+      planError: new OpsCrewError(
+        "ENGINE_FAILED",
+        "OpenTofu plan failed (exit code 1).\nError: no matching Route 53 Hosted Zone found\n  with data.aws_route53_zone.app,",
+      ),
+    });
+    const error = await result.then(
+      () => undefined,
+      (e: unknown) => e as OpsCrewError,
+    );
+    expect(error?.message).toMatch(/couldn't read the Route 53 hosted zone shop\.example\.com/);
+    expect(error?.hint).toContain("--set edge.route53Zone=<zone>");
+  });
+
+  it("turning CloudFront on with www for a live app first only creates the certificates", async () => {
+    const { deps, cloudflare, file, result } = await provision({
+      setFlags: CLOUDFRONT,
+      www: true,
+      created: [],
+    });
+    await result;
+    // The load balancer's own certificate stays, so its listener waits on nothing.
+    expect(await file("acm.tf")).not.toContain("subject_alternative_names");
+    const cloudfront = await file("cloudfront.tf");
+    expect(cloudfront).toContain('resource "aws_acm_certificate" "cloudfront_www"');
+    expect(cloudfront).not.toContain("aws_acm_certificate_validation");
+    expect(cloudfront).not.toContain("aws_cloudfront_distribution");
+    expect(cloudflare.records().some((r) => r.startsWith("CNAME www."))).toBe(false);
+    const recorded = (await readArtifact("plan", deps.paths.files.plan)).target;
+    expect(recorded.provider === "aws" ? recorded.components.edge?.config : {}).not.toHaveProperty(
+      "validatedNames",
+    );
+  });
+
+  it("stays on the certificates it has while the new names' records don't resolve, and says which", async () => {
+    // The last apply created the certificates, but their records never reached public DNS (the
+    // records plan declined, or DNS elsewhere not written yet).
+    const { deps, engine, file, result, warned } = await provision({
+      setFlags: CLOUDFRONT,
+      www: true,
+      created: [BOTH],
+      records: [validation, wwwValidation],
+      dns: [validation],
+    });
+    await result;
+    const cloudfront = await file("cloudfront.tf");
+    expect(cloudfront).not.toContain("aws_cloudfront_distribution");
+    expect(cloudfront).not.toContain("aws_acm_certificate_validation");
+    expect(await file("compute.tf")).toContain("internal                   = false");
+    expect(engine.apply).toHaveBeenCalled();
+    expect(warned()).toContain(
+      "CloudFront keeps its current names until ACM can validate www.shop.example.com: these validation records don't resolve in public DNS yet",
+    );
+    expect(warned()).toContain("CNAME _def.www.shop.example.com → _uvw.acm-validations.aws");
+    expect(warned()).toContain("OpsCrew offers them at Cloudflare again after this run's apply");
+    const recorded = (await readArtifact("plan", deps.paths.files.plan)).target;
+    expect(recorded.provider === "aws" ? recorded.components.edge?.config : {}).not.toHaveProperty(
+      "validatedNames",
+    );
+  });
+
+  it("then switches, once the new names' records resolve, and points www at CloudFront", async () => {
+    const { deps, cloudflare, file, result, lookups } = await provision({
+      setFlags: CLOUDFRONT,
+      www: true,
+      created: [BOTH],
+      records: [validation, wwwValidation],
+      dns: [validation, wwwValidation],
+    });
+    await result;
+    expect(lookups).toEqual(["_abc.shop.example.com", "_def.www.shop.example.com"]);
+    const cloudfront = await file("cloudfront.tf");
+    expect(cloudfront).toContain('aliases         = ["shop.example.com", "www.shop.example.com"]');
+    expect(cloudfront).toContain('resource "aws_lb_listener_certificate" "www"');
+    expect([...cloudflare.records()].sort()).toEqual([
+      "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
+      "CNAME _def.www.shop.example.com _uvw.acm-validations.aws",
+      "CNAME shop.example.com d111111abcdef8.cloudfront.net",
+      "CNAME www.shop.example.com d111111abcdef8.cloudfront.net",
+    ]);
+    const recorded = (await readArtifact("plan", deps.paths.files.plan)).target;
+    expect(recorded.provider === "aws" ? recorded.components.edge?.config.validatedNames : "").toBe(
+      BOTH,
+    );
+  });
+
+  it("drift renders what provision applied, with www and CloudFront, so no file changed", async () => {
+    const { deps, connector, result } = await provision({
+      setFlags: CLOUDFRONT,
+      www: true,
+      created: [BOTH],
+      records: [validation, wwwValidation],
+      dns: [validation, wwwValidation],
+    });
+    await result;
+    const drift = await runAwsDrift(deps, {
+      plan: await readArtifact("plan", deps.paths.files.plan),
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+  });
+
+  it("stops before the approval when an apply would wait on a record public DNS doesn't show", async () => {
+    for (const records of [[validation], [validation, wwwValidation]]) {
+      const { engine, request, result } = await provision({
+        setFlags: CLOUDFRONT,
+        www: true,
+        created: [],
+        records,
+        dns: [validation],
+        planJson: validates("cloudfront_www", [DOMAIN, `www.${DOMAIN}`]),
+      });
+      const error = await result.then(
+        () => undefined,
+        (e: unknown) => e as OpsCrewError,
+      );
+      expect(error?.message).toMatch(
+        /would wait for AWS Certificate Manager to validate www\.shop\.example\.com, but/,
+      );
+      if (records.length > 1) {
+        // At Cloudflare the records are offered only after an apply, which this run never reaches.
+        expect(error?.hint).toContain("only after an apply, and this run stopped before one");
+        expect(error?.hint).toContain("--set edge.httpsListener=false");
+        expect(error?.hint).not.toContain("after this run's apply");
+      }
+      expect(request.mock.calls.map(([r]) => r.kind)).not.toContain("iac-apply");
+      expect(engine.apply).not.toHaveBeenCalled();
+    }
+  });
+
+  it("lets an apply wait on names whose records resolve", async () => {
+    const { result } = await provision({
+      setFlags: CLOUDFRONT,
+      www: true,
+      created: [BOTH],
+      records: [validation, wwwValidation],
+      dns: [validation, wwwValidation],
+      planJson: validates("cloudfront_www", [DOMAIN, `www.${DOMAIN}`]),
+    });
+    expect((await result).applied).toBe(true);
+  });
+
+  it("reads records listed before they named their domain by their own name", async () => {
+    const { domain: _domain, ...older } = validation;
+    const lookup = async (name: string) =>
+      name === "_abc.shop.example.com" ? ["_xyz.acm-validations.aws."] : [];
+    expect(await unvalidatedNames([DOMAIN], [older], lookup)).toEqual({ names: [], records: [] });
+    expect(await unvalidatedNames([DOMAIN], [older], async () => [])).toEqual({
+      names: [DOMAIN],
+      records: [
+        { domain: DOMAIN, name: "_abc.shop.example.com", value: "_xyz.acm-validations.aws" },
+      ],
+    });
+  });
+
+  it("says, before the approval, that the switch replaces the load balancer and where the app is unreachable", async () => {
+    const { result, warned } = await provision({
+      setFlags: CLOUDFRONT,
+      created: [DOMAIN],
+      planJson: {
+        resource_changes: [
+          change("aws_lb.app", ["delete", "create"], { internal: false }, { internal: true }),
+        ],
+      },
+    });
+    await result;
+    expect(warned()).toMatch(
+      /replaces the app's internet-facing load balancer with an internal one.*unreachable at the load balancer's old address/s,
+    );
+  });
+
+  it("warns when turning CloudFront off deletes the distribution, and names the www record left", async () => {
+    const { result, warned } = await provision({
+      setFlags: [],
+      www: true,
+      planJson: {
+        resource_changes: [
+          change("aws_lb.app", ["delete", "create"], { internal: true }, { internal: false }),
+          change("aws_cloudfront_distribution.app", ["delete"], { aliases: [DOMAIN] }, null),
+        ],
+      },
+    });
+    await result;
+    expect(warned()).toMatch(
+      /turns CloudFront off: it deletes the distribution and replaces the internal load balancer with an internet-facing one\. From this apply until shop\.example\.com points at the load balancer, the app is unreachable/,
+    );
+    expect(warned()).toContain("The www.shop.example.com record OpsCrew wrote at Cloudflare stays");
+  });
+
+  it("says nothing of CloudFront when an app that never had it replaces its load balancer", async () => {
+    const { result, warned } = await provision({
+      setFlags: [],
+      planJson: {
+        resource_changes: [
+          change("aws_lb.app", ["delete", "create"], { internal: false }, { internal: false }),
+        ],
+      },
+    });
+    await result;
+    expect(warned()).not.toContain("CloudFront");
+  });
+
+  it("warns when the distribution stops serving www, whose record at Cloudflare stays", async () => {
+    const { result, warned } = await provision({
+      setFlags: CLOUDFRONT,
+      created: [DOMAIN],
+      planJson: {
+        resource_changes: [
+          change(
+            "aws_cloudfront_distribution.app",
+            ["update"],
+            { aliases: [DOMAIN, `www.${DOMAIN}`] },
+            { aliases: [DOMAIN] },
+          ),
+        ],
+      },
+    });
+    await result;
+    expect(warned()).toContain(
+      "This plan stops serving www.shop.example.com through CloudFront. The www.shop.example.com record OpsCrew wrote at Cloudflare stays: delete it there, or its visitors get CloudFront's 403.",
+    );
   });
 });

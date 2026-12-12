@@ -33,6 +33,8 @@ const VARIANTS: ReadonlyArray<{
   workers?: boolean;
   /** The app's image in its ECR repository (lambda-web plans its function only with it). */
   appImage?: true;
+  /** Also serve www.<domain> (the plan's dns.www). */
+  www?: true;
 }> = [
   {
     name: "lambda-web, before its first image",
@@ -57,6 +59,68 @@ const VARIANTS: ReadonlyArray<{
     sets: ["compute.service=ecs-ec2", "compute.instanceType=t3.medium", "edge.httpsListener=true"],
   },
   { name: "ecs-ec2 production-ha", preset: "production-ha", sets: ["compute.service=ecs-ec2"] },
+  {
+    name: "ecs-fargate behind CloudFront, before its certificates",
+    preset: "balanced",
+    sets: ["pins.cloudFront=true"],
+  },
+  {
+    name: "ecs-fargate behind CloudFront's VPC origin",
+    preset: "balanced",
+    sets: [
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
+    ],
+  },
+  {
+    name: "ecs-fargate behind CloudFront, Route 53, before its certificates",
+    preset: "balanced",
+    sets: ["pins.keepCloudflareDns=false", "pins.cloudFront=true"],
+  },
+  {
+    name: "ecs-fargate behind CloudFront in a pinned VPC",
+    preset: "balanced",
+    sets: [
+      "pins.existingVpcId=vpc-0123456789abcdef0",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
+    ],
+  },
+  {
+    name: "ecs-fargate behind CloudFront with www, Route 53",
+    preset: "balanced",
+    sets: [
+      "pins.keepCloudflareDns=false",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com www.shop.example.com",
+    ],
+    www: true,
+  },
+  {
+    name: "ecs-fargate behind CloudFront, www turned on, Route 53",
+    preset: "balanced",
+    sets: [
+      "pins.keepCloudflareDns=false",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
+    ],
+    www: true,
+  },
+  {
+    name: "ecs-ec2 behind CloudFront, Route 53",
+    preset: "balanced",
+    sets: [
+      "compute.service=ecs-ec2",
+      "pins.keepCloudflareDns=false",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
+    ],
+  },
   {
     name: "ecs-ec2 worker",
     preset: "balanced",
@@ -183,6 +247,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         infraDir: ".",
         target: applyAwsOverrides(target, variant.sets).target,
         domain: "shop.example.com",
+        ...(variant.www === true ? { wwwAlias: true } : {}),
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],
