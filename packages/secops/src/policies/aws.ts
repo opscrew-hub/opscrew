@@ -778,6 +778,124 @@ function checkEcsAutoscale(
   return out;
 }
 
+/** CloudFront's managed prefix list for an IPv4 VPC origin (research R8.8). */
+const CLOUDFRONT_PREFIX_LIST = "com.amazonaws.global.cloudfront.origin-facing";
+
+/** Records of `value`'s list (a plan's nested blocks are lists of objects). */
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+/** The resource addresses an expression of `config` refers to (`aws_x.y.id` read as `aws_x.y`). */
+function referencedAddresses(config: Record<string, unknown> | undefined, field: string): string[] {
+  const expr = config?.[field];
+  const refs = isRecord(expr) ? stringList(expr.references) : [];
+  return refs.map((ref) => ref.replace(/\.id$/, ""));
+}
+
+/** Whether an ingress (inline or a rule resource) is open to the whole internet, on any port. */
+function openToInternet(rule: Record<string, unknown>): boolean {
+  return [
+    ...stringList(rule.cidr_blocks),
+    ...stringList(rule.ipv6_cidr_blocks),
+    ...stringList(rule.cidr_ipv4),
+    ...stringList(rule.cidr_ipv6),
+  ].some((cidr) => OPEN_CIDRS.has(cidr));
+}
+
+/**
+ * With CloudFront in front of an AWS app (`components.edge.service: cloudfront-acm`), once its
+ * distribution is planned, the load balancer is reached only through CloudFront's VPC origin
+ * (research R8.8). Each check reads the plan's values (known once the state is refreshed) and its
+ * configuration's references (known before the first apply), and fails closed:
+ * - `aws-cloudfront-origin-internal`: every load balancer is internal;
+ * - `aws-cloudfront-origin-security-group`: the load balancer's security groups admit HTTPS from
+ *   CloudFront's managed prefix list and nothing from `0.0.0.0/0` or `::/0`.
+ * Before the distribution exists (the certificates aren't issued yet) the app keeps its
+ * internet-facing load balancer, and nothing here applies.
+ */
+function checkCloudFrontOrigin(
+  resources: readonly PlannedResourceJson[],
+  configExprs: ReadonlyMap<string, Record<string, unknown>>,
+  deployPlan: DeployPlan,
+): PolicyResult[] {
+  const { target } = deployPlan;
+  if (target.provider !== "aws" || target.components.edge?.service !== "cloudfront-acm") {
+    return [];
+  }
+  if (!resources.some((r) => r.type === "aws_cloudfront_distribution")) return [];
+
+  const balancers = resources.filter((r) => r.type === "aws_lb");
+  const facing = balancers.filter((r) => r.values.internal !== true);
+  const out: PolicyResult[] = [
+    policy(
+      "aws-cloudfront-origin-internal",
+      "The load balancer behind CloudFront is internal",
+      "critical",
+      balancers.length > 0 && facing.length === 0,
+      balancers.length === 0
+        ? "No load balancer is planned for CloudFront's VPC origin to reach. Run opscrew design again so the infrastructure is rendered with it."
+        : facing.length === 0
+          ? "The load balancer is internal: only CloudFront's VPC origin reaches it."
+          : `${facing.map((r) => r.address).join(", ")} is internet-facing, so visitors could reach the app without CloudFront. Run opscrew design again so it's rendered internal.`,
+      facing[0]?.address,
+    ),
+  ];
+
+  // The load balancers' security groups, by address (configuration) and by id (refreshed values).
+  const groupAddresses = new Set(
+    balancers.flatMap((r) => referencedAddresses(configExprs.get(r.address), "security_groups")),
+  );
+  const groupIds = new Set(balancers.flatMap((r) => stringList(r.values.security_groups)));
+  const groups = resources.filter(
+    (r) =>
+      r.type === "aws_security_group" &&
+      (groupAddresses.has(r.address) ||
+        (typeof r.values.id === "string" && groupIds.has(r.values.id))),
+  );
+  for (const group of groups) groupAddresses.add(group.address);
+  const ofGroups = (r: PlannedResourceJson) =>
+    (typeof r.values.security_group_id === "string" && groupIds.has(r.values.security_group_id)) ||
+    referencedAddresses(configExprs.get(r.address), "security_group_id").some((a) =>
+      groupAddresses.has(a),
+    );
+  const rules = resources.filter(
+    (r) =>
+      (r.type === "aws_vpc_security_group_ingress_rule" ||
+        (r.type === "aws_security_group_rule" && r.values.type === "ingress")) &&
+      ofGroups(r),
+  );
+  const open = [
+    ...groups.filter((g) => records(g.values.ingress).some(openToInternet)),
+    ...rules.filter((r) => openToInternet(r.values)),
+  ];
+  const admitsCloudFront = rules.some((r) => {
+    const v = r.values;
+    if (r.type !== "aws_vpc_security_group_ingress_rule") return false;
+    if (v.from_port !== 443 || v.to_port !== 443 || v.ip_protocol !== "tcp") return false;
+    return referencedAddresses(configExprs.get(r.address), "prefix_list_id").some((ref) => {
+      if (!ref.startsWith("data.aws_ec2_managed_prefix_list.")) return false;
+      const name = configExprs.get(ref)?.name;
+      return isRecord(name) && name.constant_value === CLOUDFRONT_PREFIX_LIST;
+    });
+  });
+  out.push(
+    policy(
+      "aws-cloudfront-origin-security-group",
+      "The load balancer behind CloudFront admits CloudFront's prefix list and nothing from the internet",
+      "critical",
+      admitsCloudFront && open.length === 0,
+      open.length > 0
+        ? `${open.map((r) => r.address).join(", ")} opens the load balancer to 0.0.0.0/0 or ::/0. Behind CloudFront it admits only CloudFront's managed prefix list; run opscrew design again so it's rendered that way.`
+        : admitsCloudFront
+          ? "The load balancer admits HTTPS only from CloudFront's managed prefix list."
+          : `No HTTPS ingress rule of the load balancer admits CloudFront's managed prefix list (${CLOUDFRONT_PREFIX_LIST}), so CloudFront can't reach the app. Run opscrew design again so the infrastructure is rendered with it.`,
+      open[0]?.address,
+    ),
+  );
+  return out;
+}
+
 /** Evaluates all deterministic AWS SecOps policies against Terraform/OpenTofu plan JSON. */
 export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPlan): PolicyResult[] {
   const resources = plannedResources(planJson);
@@ -789,5 +907,6 @@ export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPla
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
     ...checkSecurityGroups(resources, deployPlan),
     ...checkEcsAutoscale(resources, deployPlan),
+    ...checkCloudFrontOrigin(resources, configExprs, deployPlan),
   ];
 }

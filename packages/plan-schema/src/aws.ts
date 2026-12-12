@@ -75,6 +75,12 @@ export const AwsPinsSchema = z.strictObject({
     .optional(),
   existingDb: z.string().min(1).optional(),
   keepCloudflareDns: z.boolean().optional(),
+  /**
+   * Amazon CloudFront in front of the whole app (`components.edge.service: "cloudfront-acm"`):
+   * only on `ecs-*` with its load balancer, which then turns internal and is reached only through
+   * CloudFront's VPC origin.
+   */
+  cloudFront: z.boolean().optional(),
 });
 export type AwsPins = z.infer<typeof AwsPinsSchema>;
 
@@ -127,6 +133,50 @@ export const AwsObservabilitySchema = z.strictObject({
   otelCollector: z.boolean().default(false),
 });
 export type AwsObservability = z.infer<typeof AwsObservabilitySchema>;
+
+/** The `components.edge` service that puts Amazon CloudFront in front of the whole app. */
+export const AWS_CLOUDFRONT_EDGE_SERVICE = "cloudfront-acm";
+
+/**
+ * What CloudFront would reach on `target`: its load balancer (`ecs-*` serving the web), or nothing
+ * on any other compute, or on an ECS worker app (no web port).
+ */
+export function awsCloudFrontOrigin(target: {
+  readonly compute: AwsComputeKind;
+  readonly components: Readonly<Record<string, Pick<AwsComponentDecision, "config">>>;
+}): "load balancer" | undefined {
+  if (target.compute === "ecs-fargate" || target.compute === "ecs-ec2") {
+    return target.components.compute?.config.alb === false ? undefined : "load balancer";
+  }
+  return undefined;
+}
+
+/**
+ * The `components.edge` config key where provision records, space-separated, the names whose
+ * CloudFront certificate an earlier run created and whose validation records it wrote: only then
+ * may an apply wait on that certificate, so the distribution serves these names.
+ */
+export const AWS_CLOUDFRONT_VALIDATED_NAMES = "validatedNames";
+
+/** The names CloudFront serves for `domain`: the domain, and `www.<domain>` with `www`. */
+export function awsCloudFrontNames(domain: string, www: boolean): string[] {
+  return www ? [domain, `www.${domain}`] : [domain];
+}
+
+/**
+ * The names CloudFront's distribution serves on `target`: the recorded validated names once the
+ * load balancer serves HTTPS (`edge.httpsListener`), or `undefined` while there is no distribution.
+ */
+export function awsCloudFrontLiveNames(target: {
+  readonly components: Readonly<Record<string, Pick<AwsComponentDecision, "config">>>;
+}): string[] | undefined {
+  const config = target.components.edge?.config;
+  const names = config?.[AWS_CLOUDFRONT_VALIDATED_NAMES];
+  if (config?.httpsListener !== true || typeof names !== "string" || names.trim() === "") {
+    return undefined;
+  }
+  return names.trim().split(/\s+/);
+}
 
 /** AWS managed-services target (`plan.target` when `provider: "aws"`). */
 export const AwsTargetSchema = z
@@ -214,6 +264,30 @@ export const AwsTargetSchema = z
       issue(
         ["components", "network", "config", "natGateway"],
         "conflicts with pins.noNat: remove pins.noNat or disable natGateway to avoid NAT Gateway charges",
+      );
+    }
+
+    // CloudFront in front of the app only on ECS behind its load balancer (R8.8).
+    const cloudFrontEdge = target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE;
+    if (target.pins.cloudFront === true && target.compute === "ec2-compose") {
+      issue(
+        ["pins", "cloudFront"],
+        "refuses CloudFront on ec2-compose for now: it comes in a later release, and until then the host would still be reachable without CloudFront. Use ecs-fargate or ecs-ec2, or remove pins.cloudFront",
+      );
+    } else if (target.pins.cloudFront === true && awsCloudFrontOrigin(target) === undefined) {
+      issue(
+        ["pins", "cloudFront"],
+        `refuses CloudFront on ${target.compute}${target.compute.startsWith("ecs-") ? " without a load balancer (a worker app has no web port)" : ": it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"}. Use ecs-fargate or ecs-ec2 for a web app, or remove pins.cloudFront`,
+      );
+    } else if (target.pins.cloudFront === true && !cloudFrontEdge) {
+      issue(
+        ["components", "edge", "service"],
+        `must be "${AWS_CLOUDFRONT_EDGE_SERVICE}" with pins.cloudFront: run opscrew design again, or remove pins.cloudFront`,
+      );
+    } else if (target.pins.cloudFront !== true && cloudFrontEdge) {
+      issue(
+        ["components", "edge", "service"],
+        `"${AWS_CLOUDFRONT_EDGE_SERVICE}" needs pins.cloudFront: true (opscrew design --set pins.cloudFront=true)`,
       );
     }
   });

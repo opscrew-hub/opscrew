@@ -1,0 +1,454 @@
+/**
+ * Amazon CloudFront in front of a whole AWS app (T3413, research R8): the load balancer is internal,
+ * in private subnets, and reached only through a CloudFront VPC origin (R8.8), so no shared secret
+ * is involved. ACM certificates in `us-east-1` for the viewers, a CloudFront Function that blocks
+ * common probe paths, and no caching by default.
+ *
+ * No apply waits on a validation record nobody wrote. The apply that adds certificates for new
+ * names only creates them; provision writes their records and records the names
+ * (`edge.validatedNames`), and only a later apply validates them and moves the distribution to
+ * them. The distribution exists once the load balancer serves HTTPS (`edge.httpsListener`), and
+ * the load balancer turns internal in the same apply. The load balancer's own certificate never
+ * changes: `www.<domain>` gets a certificate of its own, attached once it is issued.
+ */
+import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  type AwsTarget,
+  awsCloudFrontLiveNames,
+  awsCloudFrontNames,
+  awsCloudFrontOrigin,
+} from "@opscrew/plan-schema";
+import { AwsProviderError } from "../connector";
+import { hclString, type RenderAwsHclContext } from "./index";
+
+/** The distribution's one origin. */
+export const AWS_CLOUDFRONT_ORIGIN_ID = "app";
+
+/** The path parts CloudFront answers 403 to, as Bunny.net's probe rule blocks them. */
+export const CLOUDFRONT_PROBE_PATHS = [
+  "/.env",
+  "/.git/",
+  "/wp-admin",
+  "/wp-login.php",
+  "/xmlrpc.php",
+  "/phpmyadmin",
+] as const;
+
+/** The CloudFront Function (viewer request, `cloudfront-js-2.0`) that blocks the probe paths. */
+export const CLOUDFRONT_PROBE_FUNCTION_CODE = `var BLOCKED = ${JSON.stringify(CLOUDFRONT_PROBE_PATHS)};
+
+function handler(event) {
+  var uri = event.request.uri.toLowerCase();
+  for (var i = 0; i < BLOCKED.length; i++) {
+    if (uri.indexOf(BLOCKED[i]) !== -1) {
+      return { statusCode: 403, statusDescription: "Forbidden" };
+    }
+  }
+  return event.request;
+}
+`;
+
+/** AWS's managed cache policy `CachingDisabled` (research R8.5). */
+const CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
+/** AWS's managed origin request policy `AllViewer`, which forwards `Host` (research R8.2). */
+const ALL_VIEWER = "216adef6-5c7f-47e4-b989-5492eafa07d3";
+
+/**
+ * CloudFront's managed prefix list for an IPv4 VPC origin (research R8.8): an internal load
+ * balancer is IPv4, so the IPv6 list isn't needed.
+ */
+export const CLOUDFRONT_ORIGIN_PREFIX_LIST = "com.amazonaws.global.cloudfront.origin-facing";
+
+/** The security group the internal load balancer joins to admit CloudFront, beside its own. */
+export const CLOUDFRONT_ORIGIN_SECURITY_GROUP = "aws_security_group.cloudfront_origin.id";
+
+/**
+ * Whether CloudFront is in front of `target`'s load balancer: its edge is CloudFront on an ECS web
+ * app (the target refuses it elsewhere).
+ */
+export function awsCloudFrontInFront(target: AwsTarget): boolean {
+  return (
+    target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE &&
+    awsCloudFrontOrigin(target) === "load balancer"
+  );
+}
+
+/** The app's domain, required with CloudFront: its certificate and aliases are for it. */
+function cloudFrontDomain(ctx: RenderAwsHclContext): string {
+  const domain = ctx.domain?.trim();
+  if (domain === undefined || domain === "") {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      "CloudFront in front of the app needs the app's domain (dns.domain in opscrew/plan.yaml): its certificate and the load balancer's are for that name.",
+      { hint: "Set dns.domain, or remove pins.cloudFront, then run opscrew design again." },
+    );
+  }
+  return domain;
+}
+
+/**
+ * The names the distribution serves (`edge.validatedNames`, once `edge.httpsListener` is on), or
+ * `undefined` while there is no distribution. They are for the app's domain: OpsCrew can't move a
+ * distribution to another domain in place.
+ */
+function cloudFrontLiveNames(ctx: RenderAwsHclContext): string[] | undefined {
+  if (!awsCloudFrontInFront(ctx.target)) return undefined;
+  const live = awsCloudFrontLiveNames(ctx.target);
+  if (live === undefined) return undefined;
+  const domain = cloudFrontDomain(ctx);
+  if (live[0] !== domain) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `CloudFront serves ${live.join(" and ")}, but the app's domain is now ${domain}, and OpsCrew can't move the distribution to another domain in place.`,
+      {
+        hint: "Turn CloudFront off (--set pins.cloudFront=false) and run opscrew provision, then turn it on again for the new domain.",
+      },
+    );
+  }
+  return live;
+}
+
+/** Whether the distribution exists: its names are validated and the load balancer serves HTTPS. */
+export function cloudFrontLive(ctx: RenderAwsHclContext): boolean {
+  return cloudFrontLiveNames(ctx) !== undefined;
+}
+
+/**
+ * The zone ids where CloudFront's VPC origins aren't supported (research R8.8, from
+ * https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html#vpc-origins-supported-regions,
+ * checked 2026-12-12): a private subnet the load balancer uses there stops the plan.
+ */
+export const VPC_ORIGIN_UNSUPPORTED_ZONE_IDS = [
+  "use1-az3",
+  "usw1-az2",
+  "apne1-az3",
+  "cac1-az3",
+] as const;
+
+/** CloudFront's certificate resource for a set of names: the domain alone, or with `www.`. */
+function certificateResource(names: readonly string[]): "cloudfront" | "cloudfront_www" {
+  return names.length > 1 ? "cloudfront_www" : "cloudfront";
+}
+
+/**
+ * CloudFront's certificates: one for the names it should serve, and, while it still serves others,
+ * the one it serves them with.
+ */
+function cloudFrontCertificates(ctx: RenderAwsHclContext): { resource: string; names: string[] }[] {
+  const wanted = awsCloudFrontNames(cloudFrontDomain(ctx), ctx.wwwAlias === true);
+  const live = cloudFrontLiveNames(ctx);
+  const sets =
+    live === undefined || live.join(" ") === wanted.join(" ") ? [wanted] : [wanted, live];
+  return sets.map((names) => ({ resource: certificateResource(names), names }));
+}
+
+/** Whether `www.<domain>` needs the load balancer's certificate of its own. */
+function wwwCertificate(ctx: RenderAwsHclContext): boolean {
+  return cloudFrontCertificates(ctx).some(({ names }) => names.length > 1);
+}
+
+/**
+ * Every ACM certificate the app's HCL declares, by resource name (`aws_acm_certificate.<name>`):
+ * the load balancer's, and with CloudFront in front, `www.<domain>`'s and CloudFront's.
+ */
+export function acmCertificateResources(ctx: RenderAwsHclContext): string[] {
+  if (!awsCloudFrontInFront(ctx.target)) return ["app"];
+  return [
+    "app",
+    ...(wwwCertificate(ctx) ? ["www"] : []),
+    ...cloudFrontCertificates(ctx).map(({ resource }) => resource),
+  ];
+}
+
+/** Whether Terraform writes the domain's records in its Route 53 zone (`pins.keepCloudflareDns: false`). */
+function inRoute53(ctx: RenderAwsHclContext): boolean {
+  return ctx.target.components.edge?.config.keepCloudflareDns === false;
+}
+
+/**
+ * In Route 53 mode, every certificate's validation records, once per name, and the zone they go in.
+ * Each certificate's records are keyed by the name they validate (known while planning, unlike the
+ * records themselves). AWS gives every certificate of one name the same record (research R8.2); if
+ * it ever gave two values, the apply stops instead of writing one over the other.
+ */
+function renderRoute53Validation(ctx: RenderAwsHclContext, domain: string): string {
+  const edge = ctx.target.components.edge?.config ?? {};
+  const zone = typeof edge.route53Zone === "string" ? edge.route53Zone : domain;
+  const maps = acmCertificateResources(ctx).map(
+    (name) =>
+      `    { for dvo in aws_acm_certificate.${name}.domain_validation_options : dvo.domain_name => dvo },`,
+  );
+  return `
+# The domain's Route 53 zone (${hclString(zone)}; --set edge.route53Zone=<zone> names another).
+data "aws_route53_zone" "app" {
+  name = "${hclString(zone)}"
+}
+
+locals {
+  # Each certificate's validation records, by the name each validates.
+  acm_validation_by_certificate = [
+${maps.join("\n")}
+  ]
+}
+
+# ACM's validation records, once per name (every certificate of a name gets the same record).
+resource "aws_route53_record" "acm_validation" {
+  for_each = merge(local.acm_validation_by_certificate...)
+
+  zone_id         = data.aws_route53_zone.app.zone_id
+  name            = each.value.resource_record_name
+  type            = each.value.resource_record_type
+  records         = [each.value.resource_record_value]
+  ttl             = 300
+  allow_overwrite = true
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for records in local.acm_validation_by_certificate :
+        records[each.key].resource_record_value == each.value.resource_record_value
+        if contains(keys(records), each.key)
+      ])
+      error_message = "AWS Certificate Manager gave two certificates of \${each.key} different validation values, and one DNS name holds only one record, so OpsCrew wrote neither. Compare them in AWS Certificate Manager (us-east-1 and the app's region), or remove CloudFront (pins.cloudFront=false)."
+    }
+  }
+}
+`;
+}
+
+/**
+ * The checks that stop the plan before any change when CloudFront's VPC origin can't work in the
+ * app's network: a private subnet of the load balancer in a zone VPC origins don't support, or a
+ * pinned VPC without an internet gateway. They sit on the certificate the first apply creates.
+ */
+function vpcOriginPreconditions(ctx: RenderAwsHclContext): string {
+  const vpcId = ctx.target.pins.existingVpcId;
+  const fix =
+    vpcId === undefined
+      ? "Pin a VPC whose private subnets are in supported zones (--set pins.existingVpcId=<vpc-id>)"
+      : "Move the VPC's private subnets out of that zone, or pin another VPC (--set pins.existingVpcId=<vpc-id>)";
+  const internetGateway =
+    vpcId === undefined
+      ? ""
+      : `
+    precondition {
+      condition     = length(local.internet_route_table_ids) >= 1
+      error_message = "CloudFront reaches the app through a VPC origin, which needs the VPC ${hclString(vpcId)} to have an internet gateway (a route table with a 0.0.0.0/0 route to it). Add one, or remove pins.existingVpcId to let OpsCrew create the VPC."
+    }
+`;
+  return `
+    precondition {
+      condition     = length(local.vpc_origin_bad_zone_ids) == 0
+      error_message = "CloudFront's VPC origins aren't supported in availability zone \${join(", ", local.vpc_origin_bad_zone_ids)}, where the load balancer has a private subnet, so OpsCrew changed nothing. ${fix}, or remove CloudFront (--set pins.cloudFront=false)."
+    }
+${internetGateway}`;
+}
+
+/** `cloudfront.tf`: everything CloudFront adds, or `undefined` when the app's edge isn't it. */
+export function renderCloudFrontTf(ctx: RenderAwsHclContext): string | undefined {
+  if (!awsCloudFrontInFront(ctx.target)) return undefined;
+  const name = cloudFrontDomain(ctx);
+  const domain = hclString(name);
+  const route53 = inRoute53(ctx);
+  const certificates = cloudFrontCertificates(ctx);
+  const live = cloudFrontLiveNames(ctx);
+  const vpcId = ctx.target.pins.existingVpcId;
+  // The zone ids of the load balancer's private subnets, read at plan time.
+  const zoneIds =
+    vpcId === undefined
+      ? "slice(data.aws_availability_zones.available.zone_ids, 0, 2)"
+      : "[for id in local.private_subnet_ids : data.aws_subnet.vpc[id].availability_zone_id]";
+  const quoted = (names: readonly string[]) => names.map((n) => `"${hclString(n)}"`).join(", ");
+
+  const certificateTf = certificates
+    .map(
+      ({ resource, names }, index) => `
+# CloudFront's certificate for ${names.join(" and ")}, in us-east-1 as CloudFront requires.
+resource "aws_acm_certificate" "${resource}" {
+  provider          = aws.us_east_1
+  domain_name       = "${domain}"
+  validation_method = "DNS"
+${names.length > 1 ? `  subject_alternative_names = [${quoted(names.slice(1))}]\n` : ""}
+  lifecycle {
+    create_before_destroy = true
+${index === 0 ? vpcOriginPreconditions(ctx) : ""}  }
+}
+`,
+    )
+    .join("");
+  const wwwTf = wwwCertificate(ctx)
+    ? `
+# The load balancer's certificate for www.${domain}, beside the domain's own, which never changes:
+# CloudFront asks the load balancer for the name each visitor used.
+resource "aws_acm_certificate" "www" {
+  domain_name       = "www.${domain}"
+  validation_method = "DNS"
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+`
+    : "";
+
+  const liveTf =
+    live === undefined
+      ? ""
+      : `
+# The internal load balancer admits HTTPS only from CloudFront's origin-facing servers, through
+# its own group: the list counts as 55 of a group's 60 rules.
+data "aws_ec2_managed_prefix_list" "cloudfront" {
+  name = "${CLOUDFRONT_ORIGIN_PREFIX_LIST}"
+}
+
+resource "aws_security_group" "cloudfront_origin" {
+  name        = "opscrew-\${var.app_name}-\${var.environment}-cloudfront-origin"
+  description = "HTTPS from CloudFront's VPC origin only."
+  vpc_id      = local.vpc_id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "cloudfront_origin" {
+  security_group_id = aws_security_group.cloudfront_origin.id
+  description       = "HTTPS from CloudFront (managed prefix list)"
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront.id
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+}
+
+# Waits until ACM has issued the viewer certificate (an earlier run wrote its records).
+resource "aws_acm_certificate_validation" "${certificateResource(live)}" {
+  provider        = aws.us_east_1
+  certificate_arn = aws_acm_certificate.${certificateResource(live)}.arn
+}
+${
+  live.length > 1
+    ? `
+# The load balancer also answers www.${domain}, once its certificate is issued.
+resource "aws_acm_certificate_validation" "www" {
+  certificate_arn = aws_acm_certificate.www.arn
+}
+
+resource "aws_lb_listener_certificate" "www" {
+  listener_arn    = aws_lb_listener.https.arn
+  certificate_arn = aws_acm_certificate_validation.www.certificate_arn
+}
+`
+    : ""
+}
+locals {
+  # CloudFront Function names are limited to 64 characters.
+  cloudfront_function_name = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-probes"
+}
+
+# Answers 403 to common probes for secrets and admin panels before they reach the app (no AWS WAF).
+resource "aws_cloudfront_function" "block_probes" {
+  name    = local.cloudfront_function_name
+  runtime = "cloudfront-js-2.0"
+  comment = "OpsCrew: 403 for common probes of secrets and admin panels"
+  publish = true
+  code    = <<-EOT
+${CLOUDFRONT_PROBE_FUNCTION_CODE.trimEnd()
+  .split("\n")
+  .map((line) => (line === "" ? "" : `    ${line}`))
+  .join("\n")}
+  EOT
+}
+
+# CloudFront's private way to the internal load balancer: only this account's distributions use it.
+resource "aws_cloudfront_vpc_origin" "app" {
+  vpc_origin_endpoint_config {
+    name                   = "opscrew-\${var.app_name}-\${var.environment}"
+    arn                    = aws_lb.app.arn
+    http_port              = 80
+    https_port             = 443
+    origin_protocol_policy = "https-only"
+
+    origin_ssl_protocols {
+      items    = ["TLSv1.2"]
+      quantity = 1
+    }
+  }
+}
+
+resource "aws_cloudfront_distribution" "app" {
+  enabled         = true
+  is_ipv6_enabled = true
+  http_version    = "http2and3"
+  comment         = "OpsCrew \${var.app_name} \${var.environment}"
+  aliases         = [${quoted(live)}]
+
+  origin {
+    origin_id   = "${AWS_CLOUDFRONT_ORIGIN_ID}"
+    domain_name = aws_lb.app.dns_name
+
+    vpc_origin_config {
+      vpc_origin_id = aws_cloudfront_vpc_origin.app.id
+    }
+  }
+
+  default_cache_behavior {
+    target_origin_id       = "${AWS_CLOUDFRONT_ORIGIN_ID}"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods         = ["GET", "HEAD"]
+    # Managed-CachingDisabled: no response is ever served to another visitor.
+    cache_policy_id = "${CACHING_DISABLED}"
+    # Managed-AllViewer: headers (Host included), cookies and query strings reach the app.
+    origin_request_policy_id = "${ALL_VIEWER}"
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.block_probes.arn
+    }
+  }
+
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+
+  viewer_certificate {
+    acm_certificate_arn      = aws_acm_certificate_validation.${certificateResource(live)}.certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.2_2021"
+  }
+}
+${route53 ? (["A", "AAAA"] as const).map((type) => routeAlias(type, quoted(live))).join("") : ""}`;
+
+  return `# Amazon CloudFront in front of the app's load balancer (research R8.8): once the certificates
+# are issued, the load balancer is internal and reached only through CloudFront's VPC origin.
+
+locals {
+  # Zones where CloudFront's VPC origins aren't supported (research R8.8).
+  vpc_origin_unsupported_zone_ids = [${VPC_ORIGIN_UNSUPPORTED_ZONE_IDS.map((id) => `"${id}"`).join(", ")}]
+  vpc_origin_bad_zone_ids         = setintersection(${zoneIds}, local.vpc_origin_unsupported_zone_ids)
+}
+${certificateTf}${wwwTf}${route53 ? renderRoute53Validation(ctx, name) : ""}${liveTf}
+output "cloudfront_certificate_names" {
+  description = "The names of each CloudFront certificate: provision moves the distribution to them once their records are written."
+  value       = [${certificates.map(({ names }) => `"${hclString(names.join(" "))}"`).join(", ")}]
+}
+`;
+}
+
+/** A Route 53 alias record of `type` to the distribution for each name it serves. */
+function routeAlias(type: "A" | "AAAA", names: string): string {
+  return `
+resource "aws_route53_record" "app_${type.toLowerCase()}" {
+  for_each = toset([${names}])
+
+  zone_id         = data.aws_route53_zone.app.zone_id
+  name            = each.value
+  type            = "${type}"
+  allow_overwrite = true
+
+  alias {
+    name                   = aws_cloudfront_distribution.app.domain_name
+    zone_id                = aws_cloudfront_distribution.app.hosted_zone_id
+    evaluate_target_health = false
+  }
+}
+`;
+}
