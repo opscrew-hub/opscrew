@@ -64,7 +64,7 @@ export function ownerGuardLines(
     "    exit 1",
     "  fi",
     '  if [ -d "$_owner_dir" ] && { [ ! -r "$_owner_dir" ] || [ ! -x "$_owner_dir" ]; }; then',
-    `    echo "Could not read $_owner_dir to check ${addon.title} ownership. Check permissions on the server, then run again." >&2`,
+    `    echo "Could not read $_owner_dir to check ${addon.title} ownership; it may belong to another app that runs as root on this server. Turn ${addon.title} off from that app first (${disableHint} in its folder), or check the folder's permissions on the server, then run again." >&2`,
     "    exit 1",
     "  fi",
     '  OWNER_FILE="$_owner_dir/.owner"',
