@@ -185,14 +185,15 @@ For `s3`, OpsCrew runs Garage on the storage server with its data directory boun
 `<root>/<app>/garage` on the mounted volume and joins it to the `opscrew-storage` network behind
 Caddy:
 
-- **Values:** your app receives the standard S3 variables (`AWS_ENDPOINT_URL_S3`,
-  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_S3_BUCKET`).
-  `AWS_ENDPOINT_URL_S3` is set to `https://<hostname>`, so both direct S3 calls and presigned
-  download/upload URLs use the storage server's public HTTPS endpoint.
+- **Values:** your app always receives `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`
+  (`garage`), and `AWS_ENDPOINT_URL_S3` (set to `https://<hostname>`, so both direct S3 calls and
+  presigned download/upload URLs use the storage server's public HTTPS endpoint). The bucket is
+  given under the name the app reads (detected, for example `S3_BUCKET`), and `AWS_DEFAULT_REGION`
+  and `AWS_USE_PATH_STYLE_ENDPOINT` are set only when the app reads them.
 - **Path-style addressing:** configure your S3 client with path-style URLs
   (`forcePathStyle: true` in AWS SDK v3) rather than virtual-hosted subdomains.
-- **Admin API off:** Garage's `[admin]` section and port `3903` are disabled on a storage server;
-  bucket and key setup happens only through OpsCrew's host plan.
+- **No admin API:** Garage runs without its admin API; its bucket and access key are made when
+  Garage starts, from the values OpsCrew generated.
 
 ## Rotating credentials
 
