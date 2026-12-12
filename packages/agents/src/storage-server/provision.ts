@@ -13,11 +13,17 @@ import {
   inspectStorageServer,
   planDataVolume,
   planStorage,
+  type StorageFacts,
   type StorageInput,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, type ProjectPaths, sha256Hex } from "@opscrew/core";
-import { renderStorageEdge, shellQuote } from "@opscrew/iac-templates";
+import {
+  renderStorageEdge,
+  STORAGE_MOUNT,
+  shellQuote,
+  storageFolder,
+} from "@opscrew/iac-templates";
 import type { DeployPlan, ExtraServer, StorageServer } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -37,11 +43,101 @@ import { appServerShell, serverLogin, setAddressVariables } from "../shared/serv
 import { LINK_KEYS_FILE, type LinkKey, linkKeysText, writeLinkKeys } from "./keys-file";
 import { ensureStorageValues, storageServerValues } from "./values";
 
-/** Mount point on a created storage server (plan design 4). */
-const CREATED_VOLUME_MOUNT = "/srv/storage";
-
 /** A server of the plan that is its storage server. */
 export type PlanStorageServer = ExtraServer & { storage: StorageServer };
+
+/** Builds the `storage` host plan for `server` from its inspected facts (shared by provision and rotation). */
+export function buildStorageHostPlan(
+  plan: DeployPlan,
+  server: PlanStorageServer,
+  storageFacts: StorageFacts,
+  options: {
+    command: string;
+    publicKey?: string;
+    previousPublicKey?: string;
+  },
+): ReturnType<typeof planStorage> {
+  const isLinks = server.storage.kind === "sftp-links";
+  if (storageFacts.group === null) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Server ${server.name} has no opscrew-storage group and no free system group id for it.`,
+      {
+        hint: "Free a system group id (100 to 999, unless /etc/login.defs sets other bounds), then run the command again.",
+      },
+    );
+  }
+  if (isLinks && storageFacts.deploy === null) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Server ${server.name} has no deploy user yet, which the link verifier needs to run as.`,
+      { hint: `Run \`${options.command}\` again once the server is prepared.` },
+    );
+  }
+  const rootDir = storageFolder(plan, server.name)?.root ?? STORAGE_MOUNT;
+  const deployIds = storageFacts.deploy ?? { uid: 0, gid: 0 };
+  const garageService =
+    plan.services.find((s) => s.kind === "garage" && s.server === server.name)?.name ?? "garage";
+  const edgeFiles = renderStorageEdge(
+    isLinks
+      ? {
+          kind: "sftp-links",
+          app: plan.app.name,
+          hostname: server.storage.hostname,
+          root: rootDir,
+          gid: storageFacts.group.gid,
+          deployUid: deployIds.uid,
+          deployGid: deployIds.gid,
+        }
+      : {
+          kind: "s3",
+          app: plan.app.name,
+          hostname: server.storage.hostname,
+          root: rootDir,
+          gid: storageFacts.group.gid,
+          deployUid: deployIds.uid,
+          deployGid: deployIds.gid,
+          garageService,
+        },
+  );
+
+  let storageInput: StorageInput;
+  if (isLinks && options.publicKey !== undefined) {
+    const networkRange =
+      plan.network?.range ?? (plan.network?.mesh !== undefined ? "100.64.0.0/10" : undefined);
+    if (networkRange === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Server ${server.name} needs a private network range for SFTP access, and plan.yaml has none.`,
+        { hint: "Run `opscrew design` to allocate the private network, then run provision again." },
+      );
+    }
+    const bare = (key: string) => key.trim().split(/\s+/).slice(0, 2).join(" ");
+    storageInput = {
+      kind: "sftp-links",
+      app: plan.app.name,
+      server: server.name,
+      root: rootDir,
+      hostname: server.storage.hostname,
+      files: edgeFiles,
+      networkRange,
+      publicKey: bare(options.publicKey),
+      ...(options.previousPublicKey !== undefined
+        ? { previousPublicKey: bare(options.previousPublicKey) }
+        : {}),
+    };
+  } else {
+    storageInput = {
+      kind: "s3",
+      app: plan.app.name,
+      server: server.name,
+      root: rootDir,
+      hostname: server.storage.hostname,
+      files: edgeFiles,
+    };
+  }
+  return planStorage(storageFacts, storageInput);
+}
 
 /** The plan's storage server; undefined without one. */
 export function storageServerOf(plan: Pick<DeployPlan, "servers">): PlanStorageServer | undefined {
@@ -289,10 +385,7 @@ export async function storageServerHostPlans(
 
   const reached = await serverForNetwork(deps, { ...input, plan }, server.name);
   const words = serverWords(server.name);
-  const rootDir =
-    server.target.provider === "own"
-      ? (server.storage.dir ?? CREATED_VOLUME_MOUNT)
-      : CREATED_VOLUME_MOUNT;
+  const rootDir = storageFolder(plan, server.name)?.root ?? STORAGE_MOUNT;
 
   // 1. `data-volume` host plan.
   const inspectVol = input.inspectDataVolume ?? inspectDataVolume;
@@ -344,82 +437,10 @@ export async function storageServerHostPlans(
   const storageValues = isLinks ? await ensureStorageValues(deps) : undefined;
   const inspectStor = input.inspectStorageServer ?? inspectStorageServer;
   const storageFacts = await inspectStor(reached.remote);
-  if (storageFacts.group === null) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Server ${server.name} has no opscrew-storage group and no free system group id for it.`,
-      {
-        hint: "Free a system group id (100 to 999, unless /etc/login.defs sets other bounds), then run the command again.",
-      },
-    );
-  }
-  if (isLinks && storageFacts.deploy === null) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Server ${server.name} has no deploy user yet, which the link verifier needs to run as.`,
-      { hint: `Run \`${input.command}\` again once the server is prepared.` },
-    );
-  }
-  const deployIds = storageFacts.deploy ?? { uid: 0, gid: 0 };
-  const garageService =
-    plan.services.find((s) => s.kind === "garage" && s.server === server.name)?.name ?? "garage";
-  const edgeFiles = renderStorageEdge(
-    isLinks
-      ? {
-          kind: "sftp-links",
-          app: plan.app.name,
-          hostname: server.storage.hostname,
-          root: rootDir,
-          gid: storageFacts.group.gid,
-          deployUid: deployIds.uid,
-          deployGid: deployIds.gid,
-        }
-      : {
-          kind: "s3",
-          app: plan.app.name,
-          hostname: server.storage.hostname,
-          root: rootDir,
-          gid: storageFacts.group.gid,
-          deployUid: deployIds.uid,
-          deployGid: deployIds.gid,
-          garageService,
-        },
-  );
-
-  let storageInput: StorageInput;
-  if (isLinks && storageValues !== undefined) {
-    const networkRange =
-      plan.network?.range ?? (plan.network?.mesh !== undefined ? "100.64.0.0/10" : undefined);
-    if (networkRange === undefined) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `Server ${server.name} needs a private network range for SFTP access, and plan.yaml has none.`,
-        { hint: "Run `opscrew design` to allocate the private network, then run provision again." },
-      );
-    }
-    const sftpPublicKey = storageValues.sftpPublicKey.trim().split(/\s+/).slice(0, 2).join(" ");
-    storageInput = {
-      kind: "sftp-links",
-      app: plan.app.name,
-      server: server.name,
-      root: rootDir,
-      hostname: server.storage.hostname,
-      files: edgeFiles,
-      networkRange,
-      publicKey: sftpPublicKey,
-    };
-  } else {
-    storageInput = {
-      kind: "s3",
-      app: plan.app.name,
-      server: server.name,
-      root: rootDir,
-      hostname: server.storage.hostname,
-      files: edgeFiles,
-    };
-  }
-
-  const storagePlan = planStorage(storageFacts, storageInput);
+  const storagePlan = buildStorageHostPlan(plan, server, storageFacts, {
+    command: input.command,
+    ...(storageValues !== undefined ? { publicKey: storageValues.sftpPublicKey } : {}),
+  });
   const storOutcome = await approveAndApplyHostPlan(deps, {
     plan: storagePlan,
     remote: reached.remote,

@@ -8,9 +8,11 @@ import { generatedValuesFile } from "../shared/app-secrets";
 import { FILES_HOST, FILES_KNOWN_HOSTS, linksPlan } from "../storage-server/__fixtures__/plans";
 import { ensureStorageValues } from "../storage-server/values";
 import { createTestPhaseDeps } from "../testing/deps";
+import { writeAppValues } from "../values/record";
 import {
   dropExpiredLinkKeys,
   nextStorageLinksFile,
+  pushStorageEnvAndRedeploy,
   rotateStorageLinks,
   rotateStorageSftp,
   STORAGE_LINKS_GRACE_SECONDS,
@@ -107,10 +109,6 @@ describe("rotateStorageLinks (T7613)", () => {
       remote: () => fakeRemote(writes),
       clock: { now: () => healthDate },
       randomBytes: deterministicRandom(0x22),
-      existingLines: [
-        { id: "k0", secret: "0".repeat(64), until: healthSeconds - 10 },
-        { id: "k9", secret: "9".repeat(64), until: healthSeconds + 500 },
-      ],
       deploy: async (next) => {
         deployed.push(next);
         return healthDate;
@@ -124,14 +122,11 @@ describe("rotateStorageLinks (T7613)", () => {
     expect(result.until).toBe(healthSeconds + STORAGE_LINKS_GRACE_SECONDS);
     expect(STORAGE_LINKS_GRACE_SECONDS).toBe(930);
 
-    // 2 writes to links.keys: first <new>, <old> (plus non-expired k9, dropping expired k0);
-    // second <new>, <old> <until> (plus non-expired k9).
+    // 2 writes to links.keys: first <new>, <old>; second <new>, <old> <until>.
     expect(writes).toHaveLength(2);
-    expect(writes[0]?.input).toBe(
-      `k2 ${expectedSecret}\nk1 ${initial.secret}\nk9 ${"9".repeat(64)} ${healthSeconds + 500}\n`,
-    );
+    expect(writes[0]?.input).toBe(`k2 ${expectedSecret}\nk1 ${initial.secret}\n`);
     expect(writes[1]?.input).toBe(
-      `k2 ${expectedSecret}\nk1 ${initial.secret} ${healthSeconds + 930}\nk9 ${"9".repeat(64)} ${healthSeconds + 500}\n`,
+      `k2 ${expectedSecret}\nk1 ${initial.secret} ${healthSeconds + 930}\n`,
     );
     expect(deployed).toEqual([{ keyId: "k2", secret: expectedSecret }]);
 
@@ -195,12 +190,13 @@ describe("rotateStorageLinks (T7613)", () => {
     expect(writes1).toHaveLength(1);
     expect(await readFile(nextStorageLinksFile(deps), "utf8")).toContain('"step":"dual-written"');
 
-    // 3. Resume: skips dual-write, runs deploy, stops on grace-write.
+    // 3. Resume: re-writes <new>,<old> idempotently (L2), runs deploy, stops on grace-write.
     const writes2: { command: string; input?: string }[] = [];
+    const remote2 = fakeRemote(writes2, 2);
     let deployRuns = 0;
     await expect(
       rotateStorageLinks(deps, plan, {
-        remote: () => fakeRemote(writes2, 1),
+        remote: () => remote2,
         clock,
         deploy: async () => {
           deployRuns += 1;
@@ -209,7 +205,9 @@ describe("rotateStorageLinks (T7613)", () => {
       }),
     ).rejects.toThrow();
     expect(deployRuns).toBe(1);
-    expect(writes2).toHaveLength(1);
+    expect(writes2).toHaveLength(2);
+    expect(writes2[0]?.input).toContain("k2 ");
+    expect(writes2[0]?.input).toContain("k1 ");
     expect(await readFile(nextStorageLinksFile(deps), "utf8")).toContain('"step":"deployed"');
 
     // 4. Final resume: skips dual-write AND deploy, writes grace line with the same planHash.
@@ -240,6 +238,117 @@ describe("rotateStorageLinks (T7613)", () => {
     );
     expect(kept.map((l) => l.id)).toEqual(["k3", "k2"]);
   });
+
+  it("carries unexpired previous expiring keys forward across two rotations within 15 minutes (L1)", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = linksPlan();
+    await updateServerAddresses(deps.paths, (r) => ({
+      ...r,
+      servers: { files: { ipv4: FILES_HOST } },
+      ownServers: { files: { host: FILES_HOST, port: 22, user: "deploy", agent: true } },
+    }));
+    await ensureStorageValues(deps, deterministicRandom(0x11));
+
+    const t1 = new Date("2026-12-11T15:00:00.000Z");
+    const writes1: { command: string; input?: string }[] = [];
+    await rotateStorageLinks(deps, plan, {
+      remote: () => fakeRemote(writes1),
+      clock: { now: () => t1 },
+      randomBytes: deterministicRandom(0x22),
+      deploy: async () => t1,
+    });
+
+    // Second rotation 5 minutes later (k1 still has >10 minutes left in its 930s window).
+    const t2 = new Date("2026-12-11T15:05:00.000Z");
+    const writes2: { command: string; input?: string }[] = [];
+    await rotateStorageLinks(deps, plan, {
+      remote: () => fakeRemote(writes2),
+      clock: { now: () => t2 },
+      randomBytes: deterministicRandom(0x33),
+      deploy: async () => t2,
+    });
+    expect(writes2).toHaveLength(2);
+    const k1Until = Math.floor(t1.getTime() / 1000) + STORAGE_LINKS_GRACE_SECONDS;
+    // Both dual-write and grace-write keep k1's unexpired line alongside k3 and k2.
+    expect(writes2[0]?.input).toContain(`k1 `);
+    expect(writes2[0]?.input).toContain(` ${k1Until}`);
+    expect(writes2[1]?.input).toContain(`k1 `);
+    expect(writes2[1]?.input).toContain(` ${k1Until}`);
+  });
+
+  it("pushStorageEnvAndRedeploy pushes only the rotated STORAGE_* keys to OPSCREW_APP_ENV without touching other secrets (B1, B2)", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = linksPlan();
+    await writeAppValues(deps, plan, {
+      app: {
+        SESSION_SECRET: "existing-session-secret",
+        STORAGE_SIGNING_KEY_ID: "k1",
+        STORAGE_SIGNING_SECRET: "1".repeat(64),
+        STORAGE_SFTP_PRIVATE_KEY: "old-sftp-key",
+      },
+      build: {},
+    });
+
+    const secrets = new Map<string, string>();
+    let dispatched = 0;
+    const github = {
+      owner: "acme",
+      repo: "shop",
+      api: {
+        setActionsSecret: async (_o: string, _r: string, name: string, value: string) => {
+          secrets.set(name, value);
+        },
+        setEnvironmentSecret: async (
+          _o: string,
+          _r: string,
+          _e: string,
+          name: string,
+          value: string,
+        ) => {
+          secrets.set(name, value);
+        },
+        dispatchWorkflow: async () => {
+          dispatched += 1;
+          return {
+            runId: 42,
+            url: "https://github.com/acme/shop/actions/runs/42",
+          };
+        },
+        waitForWorkflowRun: async () => ({
+          runId: 42,
+          status: "completed",
+          conclusion: "success",
+          url: "https://github.com/acme/shop/actions/runs/42",
+          updatedAt: "2026-12-11T15:00:01.000Z",
+        }),
+      },
+    } as unknown as Parameters<typeof pushStorageEnvAndRedeploy>[2];
+
+    await pushStorageEnvAndRedeploy(
+      deps,
+      plan,
+      github,
+      { STORAGE_SIGNING_KEY_ID: "k2", STORAGE_SIGNING_SECRET: "2".repeat(64) },
+      { command: "opscrew rotate storage-links", detail: "rotate storage-links (k2)" },
+    );
+    expect(dispatched).toBe(1);
+    const pushed = secrets.get("OPSCREW_APP_ENV") ?? "";
+    expect(pushed).toContain("SESSION_SECRET=existing-session-secret");
+    expect(pushed).toContain("STORAGE_SIGNING_KEY_ID=k2");
+    expect(pushed).toContain(`STORAGE_SIGNING_SECRET=${"2".repeat(64)}`);
+
+    await pushStorageEnvAndRedeploy(
+      deps,
+      plan,
+      github,
+      { STORAGE_SFTP_PRIVATE_KEY: "new-sftp-key" },
+      { command: "opscrew rotate storage-sftp", detail: "rotate storage-sftp" },
+    );
+    expect(dispatched).toBe(2);
+    const pushedSftp = secrets.get("OPSCREW_APP_ENV") ?? "";
+    expect(pushedSftp).toContain("SESSION_SECRET=existing-session-secret");
+    expect(pushedSftp).toContain("STORAGE_SFTP_PRIVATE_KEY=new-sftp-key");
+  });
 });
 
 describe("rotateStorageSftp (T7613)", () => {
@@ -249,7 +358,8 @@ describe("rotateStorageSftp (T7613)", () => {
     const initial = await ensureStorageValues(deps, deterministicRandom(0x11));
 
     const appliedPlans: HostPlan[] = [];
-    const remote = fakeRemote([]);
+    const writes: { command: string; input?: string }[] = [];
+    const remote = fakeRemote(writes);
     const ownRun = fakeOwnRun(remote, appliedPlans);
     const deployedKeys: string[] = [];
 
@@ -280,9 +390,11 @@ describe("rotateStorageSftp (T7613)", () => {
     expect(deployedKeys[0]).toContain("BEGIN OPENSSH PRIVATE KEY");
     expect(deployedKeys[0]).not.toBe(initial.sftpPrivateKey);
 
-    // Private keys never appear in audit log or host plans.
+    // Private keys never appear in reporter output, audit log, remote commands, or host plans (L4).
+    const reporterText = JSON.stringify(deps.reporter.lines);
     const auditText = JSON.stringify(deps.audit.entries);
-    const serialized = `${auditText}\n${JSON.stringify(appliedPlans)}`;
+    const commandsText = writes.map((w) => w.command).join("\n");
+    const serialized = `${reporterText}\n${auditText}\n${commandsText}\n${JSON.stringify(appliedPlans)}`;
     expect(serialized).not.toContain(initial.sftpPrivateKey);
     expect(serialized).not.toContain(deployedKeys[0] ?? "");
   });

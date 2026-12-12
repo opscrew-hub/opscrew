@@ -241,6 +241,20 @@ export function confirmMessage(preview: DestroyPreview): string {
  * the flags against the plan's target, has the name typed (or takes `--confirm`), builds the
  * typed-name approval handler and prints what was removed and the next steps.
  */
+/**
+ * Extra `--confirm` volume names for cloud storage servers (`<app>-<server>-volume`).
+ * Own storage servers have no cloud volume to delete, so they return no volume name.
+ */
+export function extraStorageVolumeConfirmNames(
+  plan: Pick<DeployPlan, "app" | "servers">,
+): string[] {
+  return extraCloudServers(plan)
+    .filter((server) =>
+      plan.servers?.some((s) => s.name === server.name && s.storage !== undefined),
+    )
+    .map((server) => `${plan.app.name}-${server.name}-volume`);
+}
+
 export async function runDestroyCommand(
   ctx: CliContext,
   flags: DestroyFlags,
@@ -285,9 +299,7 @@ export async function runDestroyCommand(
     // Each extra server OpsCrew created is deleted only with its own name at its provider, and
     // any storage server's volume with `<app>-<server>-volume` beside it.
     const extraCloud = extraCloudServers(plan).map((server) => server.resource);
-    const extraVolumes = (plan.servers ?? [])
-      .filter((server) => server.storage !== undefined)
-      .map((server) => `${plan.app.name}-${server.name}-volume`);
+    const extraVolumes = extraStorageVolumeConfirmNames(plan);
     const extras = [...extraCloud, ...extraVolumes];
     const confirmFlags = [name, ...extras].map((value) => ` --confirm ${value}`).join("");
     const howTo = `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : "delete the deployment"}, run \`${again}${confirmFlags}\`.`;

@@ -69,6 +69,7 @@ import { setupFeeOf } from "../design/cost";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
+import { readStorageServers } from "../design/storage-server";
 import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
 import { builderBranch, workflowBranch } from "../environments/branches";
@@ -1632,6 +1633,10 @@ async function provisionFlow(
   let applied: Awaited<ReturnType<typeof planAndApply>>;
   let infraApprovalRecorded = false;
   try {
+    const recordedStorage = await readStorageServers(deps.paths).catch(() => undefined);
+    const recordedSizes = Object.fromEntries(
+      Object.entries(recordedStorage?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
+    );
     applied = await planAndApply(deps, {
       engine,
       dir,
@@ -1659,6 +1664,7 @@ async function provisionFlow(
             plan,
             saved,
             cancelledByPlan(plan, saved).map((s) => s.server),
+            { recordedSizes },
           ),
           ...cancelApprovalNotes(plan, saved),
           ...adoptionNotes(plan, saved, rerun),

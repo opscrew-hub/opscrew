@@ -13,8 +13,8 @@
  */
 import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
-import { dirname } from "node:path";
-import { inspectStorageServer, planStorage, type StorageFacts } from "@opscrew/connector-ssh-host";
+import { dirname, posix } from "node:path";
+import { inspectStorageServer, type StorageFacts } from "@opscrew/connector-ssh-host";
 import type { Clock, PhaseName } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -23,15 +23,16 @@ import {
   sha256Hex,
   writeFileAtomic,
 } from "@opscrew/core";
-import { renderStorageEdge } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
+import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { serverForNetwork } from "../provision/servers";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { approveAndApplyHostPlan, type HostPlanOutcome, serverWords } from "../shared";
+import { appEnvText } from "../shared/app-env";
 import {
   changeGenerated,
   generatedValuesFile,
@@ -39,21 +40,28 @@ import {
   StorageValuesSchema,
 } from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
+import { type DispatchRepository, dispatchAndFollow } from "../shared/deploy-run";
 import { readValidJson } from "../shared/files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
 import { type LinkKey, writeLinkKeys } from "../storage-server/keys-file";
+import { buildStorageHostPlan } from "../storage-server/provision";
 import { linksServer, type StorageValues } from "../storage-server/values";
+import { readAppValues, recordAppEnvText } from "../values/record";
 import { recordRotation } from "./record";
 
 /** Grace window (15.5 minutes = 930 seconds) kept on the old signing key after deploy health. */
 export const STORAGE_LINKS_GRACE_SECONDS = 930;
 
-const CREATED_VOLUME_MOUNT = "/srv/storage";
 const HEX_64 = /^[0-9a-f]{64}$/;
 
 /** Staged `storage-links` rotation file beside `generated_values.json` (mode 0600). */
 export function nextStorageLinksFile(deps: Pick<PhaseDeps, "paths">): string {
   return `${generatedValuesFile(deps)}.storage-links.next`;
+}
+
+/** Expiring previous `storage-links` keys persisted across back-to-back rotations (mode 0600). */
+export function storageLinksExpiringFile(deps: Pick<PhaseDeps, "paths">): string {
+  return `${generatedValuesFile(deps)}.storage-links.expiring`;
 }
 
 /** Staged `storage-sftp` rotation file beside `generated_values.json` (mode 0600). */
@@ -66,14 +74,72 @@ export function dropExpiredLinkKeys(lines: readonly LinkKey[], nowSeconds: numbe
   return lines.filter((line) => line.until === undefined || line.until > nowSeconds);
 }
 
+const ExpiringLinkKeySchema = z.strictObject({
+  id: z.string().min(1),
+  secret: z.string().regex(HEX_64),
+  until: z.number().int().positive(),
+});
+
 const StagedStorageLinksSchema = z.strictObject({
   key: z.number().int().positive(),
   secret: z.string().regex(HEX_64),
   previousKey: z.number().int().positive(),
   previousSecret: z.string().regex(HEX_64),
+  expiring: z.array(ExpiringLinkKeySchema).default([]),
   step: z.enum(["staged", "dual-written", "deployed"]),
   until: z.number().int().positive().optional(),
 });
+
+/**
+ * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV`, stores the secret in GitHub,
+ * updates the local app-values record, and dispatches the deploy workflow to health (B1, B2).
+ * Never rotates unrelated app secrets.
+ */
+export async function pushStorageEnvAndRedeploy(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  github: DispatchRepository & {
+    api: Parameters<typeof setSecretAt>[1]["api"];
+    environment?: string;
+  },
+  updates: Readonly<Record<string, string>>,
+  options: { command: string; detail: string },
+): Promise<Date> {
+  const recorded = await readAppValues(deps);
+  if (recorded === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer has no record of the app's values for ${deps.paths.environment}, so OpsCrew cannot update OPSCREW_APP_ENV with the rotated storage key. Nothing in GitHub was changed.`,
+      {
+        hint: "Run `opscrew provision` first, or rotate from the computer that provisioned this environment.",
+      },
+    );
+  }
+  const merged: Record<string, string> = { ...recorded.app, ...updates };
+  const text = appEnvText(merged);
+  await setSecretAt(deps, github, deploySecretPlace(plan, "OPSCREW_APP_ENV"), text);
+  await recordAppEnvText(deps, plan, text);
+
+  const workflowFile = posix.basename(plan.cicd.workflowPath);
+  const { branch } = plan.cicd;
+  deps.reporter.step(`Starting ${workflowFile} on ${branch} with the rotated storage credentials`);
+  const run = await dispatchAndFollow(deps, github, {
+    workflowFile,
+    ref: branch,
+    inputs: {},
+    target: deps.paths.environment,
+    command: options.command,
+    detail: options.detail,
+  });
+  if (run.status !== "deployed") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${deps.paths.environment}'s deploy run waits in GitHub for a required reviewer (${run.runUrl}), so the app does not run on the rotated storage key yet.`,
+      { hint: "Approve the run in GitHub and let it finish, then re-run the rotation command." },
+    );
+  }
+  return deps.clock.now();
+}
 
 const StagedStorageSftpSchema = z.strictObject({
   sftpPrivateKey: z.string().min(1),
@@ -125,8 +191,6 @@ export interface RotateStorageLinksOptions {
    * and waits for the new deploy's health. Returns the health timestamp (defaults to `clock.now()`).
    */
   deploy: (next: { keyId: string; secret: string }) => Promise<Date | undefined>;
-  /** Extra existing key lines to preserve alongside `<new>` and `<old>` (expired lines are dropped). */
-  existingLines?: readonly LinkKey[];
   /** Plan-only mode: stages the next key and prints the plan hash without mutating anything. */
   planOnly?: boolean;
   /** Injected clock for deterministic `until` calculation (defaults to `deps.clock`). */
@@ -167,21 +231,33 @@ export async function rotateStorageLinks(
     );
   }
   const current = await readCurrentStorageValues(deps);
+  const clock = options.clock ?? deps.clock;
+  const nowSeconds = () => Math.floor(clock.now().getTime() / 1000);
   const stagedFile = nextStorageLinksFile(deps);
+  const expiringFile = storageLinksExpiringFile(deps);
   let staged = await readStagedFile(stagedFile, StagedStorageLinksSchema);
   if (staged === undefined) {
     const rand = options.randomBytes ?? nodeRandomBytes;
+    const priorExpiring =
+      (await readStagedFile(expiringFile, z.array(ExpiringLinkKeySchema))) ?? [];
+    const activeExpiring = dropExpiredLinkKeys(priorExpiring, nowSeconds()).filter(
+      (line): line is { id: string; secret: string; until: number } => line.until !== undefined,
+    );
     staged = {
       key: current.key + 1,
       secret: rand(32).toString("hex"),
       previousKey: current.key,
       previousSecret: current.secret,
+      expiring: activeExpiring,
       step: "staged",
     };
     await writeStagedFile(stagedFile, staged);
   }
   deps.redactor.addLiteral(staged.secret, "storage-signing-secret");
   deps.redactor.addLiteral(staged.previousSecret, "storage-signing-secret");
+  for (const line of staged.expiring) {
+    deps.redactor.addLiteral(line.secret, "storage-signing-secret");
+  }
 
   const nextKeyId = `k${staged.key}`;
   const previousKeyId = `k${staged.previousKey}`;
@@ -220,27 +296,26 @@ export async function rotateStorageLinks(
     },
   });
 
-  const clock = options.clock ?? deps.clock;
-  const nowSeconds = () => Math.floor(clock.now().getTime() / 1000);
   const services = options.remote === undefined ? {} : { remote: options.remote };
+  const expiringLines = staged.expiring;
   const extras = (now: number) =>
     dropExpiredLinkKeys(
-      (options.existingLines ?? []).filter(
-        (line) => line.id !== nextKeyId && line.id !== previousKeyId,
-      ),
+      expiringLines.filter((line) => line.id !== nextKeyId && line.id !== previousKeyId),
       now,
     );
 
-  // Step 1: write <new>, <old> to links.keys.
-  if (staged.step === "staged") {
+  // Step 1: write <new>, <old> (plus any unexpired earlier keys) whenever step !== "deployed" (L2).
+  if (staged.step !== "deployed") {
     const lines: LinkKey[] = [
       { id: nextKeyId, secret: staged.secret },
       { id: previousKeyId, secret: staged.previousSecret },
       ...extras(nowSeconds()),
     ];
     await writeLinkKeys(deps, plan, lines, services);
-    staged = { ...staged, step: "dual-written" };
-    await writeStagedFile(stagedFile, staged);
+    if (staged.step === "staged") {
+      staged = { ...staged, step: "dual-written" };
+      await writeStagedFile(stagedFile, staged);
+    }
   }
 
   // Step 2: update app values and redeploy, wait for health, record `until = healthTime + 930`.
@@ -252,14 +327,18 @@ export async function rotateStorageLinks(
     await writeStagedFile(stagedFile, staged);
   }
 
-  // Step 3: write <new>, <old> <until>, commit generated_values.json, clear staged file.
+  // Step 3: write <new>, <old> <until>, persist expiring keys for back-to-back rotations (L1),
+  // commit generated_values.json, clear staged file.
   const until = staged.until ?? nowSeconds() + STORAGE_LINKS_GRACE_SECONDS;
-  const finalLines: LinkKey[] = [
-    { id: nextKeyId, secret: staged.secret },
+  const nextExpiring = [
     { id: previousKeyId, secret: staged.previousSecret, until },
-    ...extras(nowSeconds()),
+    ...extras(nowSeconds()).filter(
+      (line): line is { id: string; secret: string; until: number } => line.until !== undefined,
+    ),
   ];
+  const finalLines: LinkKey[] = [{ id: nextKeyId, secret: staged.secret }, ...nextExpiring];
   await writeLinkKeys(deps, plan, finalLines, services);
+  await writeStagedFile(expiringFile, nextExpiring);
 
   await changeGenerated(deps, (file) => ({
     ...file,
@@ -302,10 +381,6 @@ export interface RotateStorageSftpResult {
   rotated: boolean;
   outcomes: HostPlanOutcome[];
   copy?: RefreshRecoveryResult;
-}
-
-function barePublicKey(key: string): string {
-  return key.trim().split(/\s+/).slice(0, 2).join(" ");
 }
 
 /**
@@ -358,18 +433,6 @@ export async function rotateStorageSftp(
     server.name,
   );
   const words = serverWords(server.name);
-  const rootDir =
-    server.target.provider === "own"
-      ? (server.storage.dir ?? CREATED_VOLUME_MOUNT)
-      : CREATED_VOLUME_MOUNT;
-  const networkRange =
-    plan.network?.range ?? (plan.network?.mesh !== undefined ? "100.64.0.0/10" : undefined);
-  if (networkRange === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Server ${server.name} needs a private network range for SFTP access, and plan.yaml has none.`,
-    );
-  }
 
   const inspectStor = options.inspectStorageServer ?? inspectStorageServer;
   const applyStorageKeys = async (
@@ -378,33 +441,10 @@ export async function rotateStorageSftp(
     title: string,
   ): Promise<HostPlanOutcome> => {
     const facts = await inspectStor(reached.remote);
-    if (facts.group === null || facts.deploy === null) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        `Server ${server.name} is missing its storage group or deploy user.`,
-      );
-    }
-    const edgeFiles = renderStorageEdge({
-      kind: "sftp-links",
-      app: plan.app.name,
-      hostname: server.storage.hostname,
-      root: rootDir,
-      gid: facts.group.gid,
-      deployUid: facts.deploy.uid,
-      deployGid: facts.deploy.gid,
-    });
-    const hostPlan = planStorage(facts, {
-      kind: "sftp-links",
-      app: plan.app.name,
-      server: server.name,
-      root: rootDir,
-      hostname: server.storage.hostname,
-      files: edgeFiles,
-      networkRange,
-      publicKey: barePublicKey(publicKey),
-      ...(previousPublicKey !== undefined
-        ? { previousPublicKey: barePublicKey(previousPublicKey) }
-        : {}),
+    const hostPlan = buildStorageHostPlan(plan, server, facts, {
+      command,
+      publicKey,
+      ...(previousPublicKey !== undefined ? { previousPublicKey } : {}),
     });
     return approveAndApplyHostPlan(deps, {
       plan: hostPlan,

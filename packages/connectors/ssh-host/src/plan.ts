@@ -3075,7 +3075,10 @@ function rulesToRemove(
  */
 export function planUndo(
   facts: HostFacts,
-  opts: { repositoryUrl?: string },
+  opts: {
+    repositoryUrl?: string;
+    storage?: { app: string; dir: string; deleteData?: boolean };
+  },
   command: string,
 ): HostPlan {
   const f = parseFacts(facts);
@@ -3095,18 +3098,50 @@ export function planUndo(
   const steps: HostStep[] = [];
   const app = "";
   if (record === null) {
+    if (opts.storage !== undefined) {
+      const storageApp = opts.storage.app;
+      const storageDir = opts.storage.dir;
+      const deleteData = opts.storage.deleteData === true;
+      steps.push(
+        step(
+          "storage",
+          deleteData
+            ? `Remove the storage edge, SFTP user and group, sshd drop-in, and stored files under ${storageDir}/${storageApp}`
+            : `Remove the storage edge, SFTP user and group, and sshd drop-in (files in ${storageDir} stay)`,
+          "change",
+          { remove: true, app: storageApp, dir: storageDir, deleteData },
+        ),
+      );
+    }
     return {
       schemaVersion: HOST_PLAN_SCHEMA_VERSION,
       purpose: "undo",
       app,
       steps,
       findings: found,
+      ...(opts.storage?.deleteData === true ? { deleteData: true } : {}),
     };
   }
   const entry = (id: HostStepId) => setupEntry(f, id);
   const repair = packageRepairStep(f);
   if (repair) steps.push(repair);
 
+  const storageEntry = entry("storage");
+  if (storageEntry || opts.storage !== undefined) {
+    const storageApp = opts.storage?.app ?? String(storageEntry?.previous.app ?? "");
+    const storageDir = opts.storage?.dir ?? String(storageEntry?.previous.dir ?? "/srv/storage");
+    const deleteData = opts.storage?.deleteData === true;
+    steps.push(
+      step(
+        "storage",
+        deleteData
+          ? `Remove the storage edge, SFTP user and group, sshd drop-in, and stored files under ${storageDir}/${storageApp}`
+          : `Remove the storage edge, SFTP user and group, and sshd drop-in (files in ${storageDir} stay)`,
+        "change",
+        { remove: true, app: storageApp, dir: storageDir, deleteData },
+      ),
+    );
+  }
   if (entry("portainer") && (f.portainer.installed || f.portainer.running)) {
     steps.push(
       step(
@@ -3364,6 +3399,7 @@ export function planUndo(
     steps,
     findings: found,
     otherApps: assumedApps(others),
+    ...(opts.storage?.deleteData === true ? { deleteData: true } : {}),
   };
 }
 

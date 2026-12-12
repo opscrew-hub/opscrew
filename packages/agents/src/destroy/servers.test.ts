@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { appDirs, type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
+import { appDirs, type HostFacts, HostFactsSchema, planUndo } from "@opscrew/connector-ssh-host";
 import type {
   ApprovalRequest,
   CommandResult,
@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { readStorageServers, recordStorageServer } from "../design/storage-server";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { removalNotes } from "../provision/servers";
 import { ensureStatePassphrase } from "../shared";
 import { readServerAddresses, updateServerAddresses } from "../shared/server-record";
 import {
@@ -33,18 +34,18 @@ import {
   SERVER_IPV4,
   serverAttributes,
   testKeyMaker,
+  testPlan,
 } from "../testing";
 import { firstAppLook } from "../testing/other-apps";
+import { freshFacts } from "../testing/own";
 import { dataSnapshotOffer } from "./cancel";
 import { unprotectPlanProblems } from "./checks";
 import { runDestroy } from "./run";
 import {
   confirmExtraServers,
   forgetExtraCloudServers,
-  ownStorageUndoScript,
   serverLines,
   serverSnapshots,
-  undoOwnStorageServer,
 } from "./servers";
 import type { DestroyPreview, DestroyServices } from "./types";
 
@@ -889,43 +890,53 @@ describe("storage server destroy and removal (T7614)", () => {
     expect((await readStorageServers(deps.paths))?.servers.files).toBeUndefined();
   });
 
-  it("own storage server undo removes edge, keys, SFTP user/group, drop-in, authorized_keys, crontab, and keeps <dir> unless deleteData", async () => {
-    const keepScript = ownStorageUndoScript({
-      app: "shop",
-      dir: "/mnt/files",
-      deleteData: false,
-    });
-    expect(keepScript).toContain("/srv/storage-edge");
-    expect(keepScript).toContain("opscrew-sftp");
-    expect(keepScript).toContain("opscrew-storage");
-    expect(keepScript).toContain("20-opscrew-storage.conf");
-    expect(keepScript).toContain("/etc/ssh/opscrew-storage/authorized_keys");
-    expect(keepScript).toContain("crontab");
-    expect(keepScript).not.toContain("/mnt/files/shop");
-
-    const deleteScript = ownStorageUndoScript({
-      app: "shop",
-      dir: "/mnt/files",
-      deleteData: true,
-    });
-    expect(deleteScript).toContain("/mnt/files/shop");
-    expect(deleteScript).toContain("/mnt/files/.opscrew-volume");
-
-    const deps = await createTestPhaseDeps();
-    await recordStorageServer(deps.paths, "files", { kind: "sftp-links", provider: "own" });
-    const ran: string[] = [];
-    await undoOwnStorageServer(
-      deps,
-      {
-        host: "203.0.113.40",
-        run: async (cmd) => {
-          ran.push(cmd);
-          return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-        },
-      },
-      { app: "shop", server: "files", dir: "/mnt/files", deleteData: false },
+  it("planUndo includes a hash-approved storage removal step that keeps <dir> unless deleteData is true (B5)", () => {
+    const facts = freshFacts();
+    const keepPlan = planUndo(
+      facts,
+      { storage: { app: "shop", dir: "/mnt/files", deleteData: false } },
+      "opscrew destroy",
     );
-    expect(ran).toHaveLength(1);
-    expect((await readStorageServers(deps.paths))?.servers.files).toBeUndefined();
+    const keepStep = keepPlan.steps.find((s) => s.id === "storage");
+    expect(keepStep).toMatchObject({
+      id: "storage",
+      state: "change",
+      params: { remove: true, app: "shop", dir: "/mnt/files", deleteData: false },
+    });
+    expect(keepStep?.title).toContain("files in /mnt/files stay");
+
+    const deletePlan = planUndo(
+      facts,
+      { storage: { app: "shop", dir: "/mnt/files", deleteData: true } },
+      "opscrew destroy",
+    );
+    const deleteStep = deletePlan.steps.find((s) => s.id === "storage");
+    expect(deleteStep).toMatchObject({
+      id: "storage",
+      state: "change",
+      params: { remove: true, app: "shop", dir: "/mnt/files", deleteData: true },
+    });
+    expect(deleteStep?.title).toContain("/mnt/files/shop");
+  });
+
+  it("removalNotes reads recorded volumeGb when the storage server is already removed from plan.servers (B6)", () => {
+    const planWithoutStorage = testPlan();
+    const saved = {
+      changes: [
+        {
+          address: "module.volume_files.hcloud_volume.main",
+          type: "hcloud_volume",
+          name: "main",
+          provider: "hetzner",
+          action: "delete" as const,
+        },
+      ],
+    };
+    const notes = removalNotes(planWithoutStorage, saved, [], {
+      recordedSizes: { files: 80 },
+      offsiteCopyDates: { files: "2026-12-11T03:00:00Z" },
+    });
+    expect(notes[0]).toContain("80 GB");
+    expect(notes[0]).toContain("newest off-site copy: 2026-12-11T03:00:00Z");
   });
 });

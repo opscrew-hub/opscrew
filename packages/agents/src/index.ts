@@ -127,6 +127,7 @@ export {
   dropExpiredLinkKeys,
   nextStorageLinksFile,
   nextStorageSftpFile,
+  pushStorageEnvAndRedeploy,
   type RotateStorageLinksOptions,
   type RotateStorageLinksResult,
   type RotateStorageSftpOptions,
@@ -134,6 +135,7 @@ export {
   rotateStorageLinks,
   rotateStorageSftp,
   STORAGE_LINKS_GRACE_SECONDS,
+  storageLinksExpiringFile,
 } from "./rotate/storage";
 export {
   type ReplacedToken,

@@ -215,7 +215,7 @@ export function extraServer(
 }
 
 /** Where the `data-volume` step mounts a created storage server's volume (076). */
-const STORAGE_MOUNT = "/srv/storage";
+export const STORAGE_MOUNT = "/srv/storage";
 
 /**
  * The storage folder of `server` when it is the plan's storage server (076): `root`, the volume's

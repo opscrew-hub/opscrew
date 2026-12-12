@@ -605,7 +605,7 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
     it("takes nothing when the disk has less than 1 GiB or 10% free", () => {
       server();
       const result = snap(["take", "manual"], { DISK_TOTAL_KB: "5000000", DISK_FREE_KB: "900000" });
-      expect(result.status).toBe(2);
+      expect(result.status, result.output).toBe(2);
       expect(result.stderr).toContain(
         `The disk that holds ${appDir()} has less than 1 GiB or 10% free, so OpsCrew took no snapshot.`,
       );
@@ -1648,6 +1648,52 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       );
     });
   });
+
+  describe("storage-files space check (B8)", () => {
+    it("refuses with exit 2 and prints how much space is needed when the storage volume is too full", () => {
+      const split = splitPlan();
+      const storagePlan = DeployPlanSchema.parse({
+        ...split,
+        services: split.services.filter((s) => s.server !== "data"),
+        servers: [
+          {
+            name: "data",
+            target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+            storage: {
+              kind: "sftp-links",
+              hostname: "files.example.com",
+              dir: "/srv/storage",
+            },
+          },
+          ...(split.servers ?? []).filter((s) => s.name !== "data"),
+        ],
+      });
+      const storageRoot = `${work}/srv/storage`;
+      const storageDir = `${storageRoot}/${storagePlan.app.name}/files`;
+      write(`${storageDir}/file.txt`, "hello");
+      const scriptText = snapshotScript(storagePlan, "data")
+        .join("\n")
+        .replaceAll("/srv/storage", storageRoot);
+      write(`${appDir(storagePlan)}/snapshot.sh`, `${scriptText}\n`);
+      write(`${appDir(storagePlan)}/.env`, `APP_IMAGE=${image(A)}\n`);
+      fakeBin(work, {
+        du: ["#!/bin/sh", 'echo "5000000\t$2"'].join("\n"),
+      });
+      // snapshot_room passes (3 GiB free on a 20 GiB disk = 15% >= 10%), then storage-files needs
+      // 5000000 + 1048576 = 6048576 KiB > 3000000 KiB and refuses with return 2.
+      const result = snap(
+        ["take", "manual"],
+        { DISK_TOTAL_KB: "20000000", DISK_FREE_KB: "3000000" },
+        storagePlan,
+      );
+      expect(result.status, result.output).toBe(2);
+      expect(result.output).toContain(
+        "needs 6048576 KiB free (its size plus 1 GiB) on the storage volume, but only 3000000 KiB is free, so OpsCrew took no snapshot.",
+      );
+      expect(snapshots()).toEqual([]);
+      expect(calls().filter((c) => c.startsWith("docker"))).toEqual([]);
+    });
+  });
 });
 
 describe("a restore on a game server (#259)", () => {
@@ -1928,6 +1974,32 @@ describe("the deploy's upload of snapshot.sh", () => {
     const plain = workflowWithScripts(splitPlan(), testContext()).content;
     expect(plain).not.toContain("OFFSITE");
     expect(deploySecretNamesFor(splitPlan())).not.toContain(OFFSITE_ENV_SECRET);
+  });
+
+  it("uploads snapshot.sh and installs the schedule on an sftp-links storage server with no compose services (B7)", () => {
+    const split = withSnapshots(splitPlan(), { snapshots: { schedule: { every: "daily" } } });
+    const plan = DeployPlanSchema.parse({
+      ...split,
+      services: split.services.filter((s) => s.server !== "data"),
+      servers: [
+        {
+          name: "data",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: {
+            kind: "sftp-links",
+            hostname: "files.example.com",
+            dir: "/srv/storage",
+          },
+        },
+        ...(split.servers ?? []).filter((s) => s.name !== "data"),
+      ],
+    });
+    const content = workflowWithScripts(plan, testContext()).content;
+    const filesStep = step(content, "Update snapshots on the storage server data");
+    expect(filesStep).toContain("SNAPSHOT_PARTS='data'");
+    expect(filesStep).toContain("storage-files.tar");
+    expect(filesStep).toContain("/srv/apps/shop/snapshot.sh.new");
+    expect(filesStep).toContain("take scheduled > /dev/null 2>&1");
   });
 });
 

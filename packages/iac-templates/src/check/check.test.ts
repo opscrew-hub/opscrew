@@ -609,6 +609,32 @@ describe("renderCheck: the credentials' ages", () => {
     });
     expect(file(files, "opscrew/check/check.json")).toMatchSnapshot();
   });
+
+  it("includes diskPath /srv/storage on storage servers in check.json (B3)", () => {
+    const base = withCheck(splitPlan());
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.filter((s) => s.server !== "data"),
+      network: base.network ? { ...base.network, grants: [] } : undefined,
+      servers: [
+        {
+          name: "data",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: { kind: "sftp-links", hostname: "files.example.com", dir: "/srv/storage" },
+        },
+        ...(base.servers ?? []).filter((s) => s.name !== "data"),
+      ],
+    });
+    const files = renderCheck({ plans: [plan], repo: PUBLIC });
+    expect(configOf(files).environments[0].extraServers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "data",
+          diskPath: "/srv/storage",
+        }),
+      ]),
+    );
+  });
 });
 
 describe("the generated copy of check.mjs", () => {

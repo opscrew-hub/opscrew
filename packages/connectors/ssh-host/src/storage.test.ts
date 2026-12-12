@@ -191,6 +191,15 @@ describe("planStorage", () => {
     expect(onlyStep(planStorage({ ...FRESH, user: true }, S3)).state).toBe("change");
   });
 
+  it("sets previousKeyLine in planStorage when previousPublicKey is given (L5)", () => {
+    const nextKey = ed25519PublicKey();
+    const plan = planStorage(FRESH, { ...LINKS, publicKey: nextKey, previousPublicKey: KEY });
+    expect(plan.findings).toEqual([]);
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.steps[0]?.params.keyLine).toContain(nextKey);
+    expect(plan.steps[0]?.params.previousKeyLine).toContain(KEY);
+  });
+
   it("refuses bad settings and a server with no free system gid", () => {
     expect(() => planStorage(FRESH, { ...LINKS, networkRange: "10.200.4.1/24" })).toThrow(
       /networkRange/,
@@ -337,6 +346,33 @@ describe.skipIf(!BASH_AVAILABLE)("the storage step in a real shell", { timeout: 
       runStep(s, planStorage({ ...FRESH, owner: "shop", user: true, edge: true }, LINKS)),
     ).toEqual({ state: "in-place", stderr: "" });
     expect(changes(s)).toEqual([]);
+
+    // Two-key rotation form (L5): writes both keys, reports in-place while both match, then narrows to one.
+    const nextKey = ed25519PublicKey();
+    const both = { ...LINKS, publicKey: nextKey, previousPublicKey: LINKS.publicKey };
+    s.clearCalls();
+    expect(
+      runStep(s, planStorage({ ...FRESH, owner: "shop", user: true, edge: true }, both)),
+    ).toEqual({ state: "changed", stderr: "" });
+    const twoKeys = s.read("/etc/ssh/opscrew-storage/authorized_keys");
+    expect(twoKeys).toContain(nextKey);
+    expect(twoKeys).toContain(LINKS.publicKey);
+
+    s.clearCalls();
+    expect(
+      runStep(s, planStorage({ ...FRESH, owner: "shop", user: true, edge: true }, both)),
+    ).toEqual({ state: "in-place", stderr: "" });
+    expect(changes(s)).toEqual([]);
+
+    // Narrow to the new key only.
+    const narrowed = { ...LINKS, publicKey: nextKey };
+    s.clearCalls();
+    expect(
+      runStep(s, planStorage({ ...FRESH, owner: "shop", user: true, edge: true }, narrowed)),
+    ).toEqual({ state: "changed", stderr: "" });
+    const oneKey = s.read("/etc/ssh/opscrew-storage/authorized_keys");
+    expect(oneKey).toContain(nextKey);
+    expect(oneKey).not.toContain(LINKS.publicKey);
   });
 
   it("sets up the edge in front of Garage for s3: its folder and network, and no SFTP user", () => {

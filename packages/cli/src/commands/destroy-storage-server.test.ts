@@ -19,7 +19,7 @@ import {
   type TempProject,
   tempProject,
 } from "../ui/__fixtures__/harness";
-import { type DestroyFlags, runDestroyCommand } from "./destroy";
+import { type DestroyFlags, extraStorageVolumeConfirmNames, runDestroyCommand } from "./destroy";
 
 let project: TempProject | undefined;
 afterEach(async () => {
@@ -27,18 +27,48 @@ afterEach(async () => {
   project = undefined;
 });
 
-function storageSplitPlan() {
+function storageSplitPlan(own = false) {
   const base = testPlan({ domain: "shop.example.com", deployed: true, userSecret: false });
   const split = {
     ...base,
     servers: [
+      own
+        ? {
+            name: "files",
+            target: {
+              provider: "own" as const,
+              mode: "vps-compose" as const,
+              arch: "amd64" as const,
+            },
+            storage: {
+              kind: "sftp-links" as const,
+              hostname: "storage.shop.example.com",
+              dir: "/mnt/files",
+            },
+          }
+        : {
+            name: "files",
+            target: {
+              provider: "hetzner" as const,
+              mode: "vps-compose" as const,
+              location: "fsn1",
+              serverType: "cx23",
+              backups: false,
+            },
+            storage: {
+              kind: "sftp-links" as const,
+              hostname: "storage.shop.example.com",
+              volumeGb: 50,
+            },
+          },
+    ],
+  };
+  const parsed = DeployPlanSchema.parse({
+    ...split,
+    servers: [
       {
         name: "files",
-        target: {
-          provider: "own" as const,
-          mode: "vps-compose" as const,
-          arch: "amd64" as const,
-        },
+        target: { provider: "own" as const, mode: "vps-compose" as const, arch: "amd64" as const },
         storage: {
           kind: "sftp-links" as const,
           hostname: "storage.shop.example.com",
@@ -46,15 +76,16 @@ function storageSplitPlan() {
         },
       },
     ],
-  };
-  return DeployPlanSchema.parse({
-    ...split,
     network: allocateNetwork(
       split,
       { files: { udpPortsInUse: [], wireguardInterfaces: [] } },
       testKeyMaker(),
     ).network,
   });
+  if (own) return parsed;
+  // Cloud provider volumes land in Wave 5; construct the cloud storage server shape on top of
+  // the validated plan to exercise the CLI's cloud-volume confirmation path.
+  return { ...parsed, servers: split.servers };
 }
 
 interface Teardown {
@@ -100,10 +131,10 @@ function fakeStorageDestroy(teardown: Teardown, deletesVolume = true) {
 
 async function destroy(
   flags: DestroyFlags,
-  options: { typed?: string[]; deletesVolume?: boolean } = {},
+  options: { typed?: string[]; deletesVolume?: boolean; own?: boolean } = {},
 ) {
   project = await tempProject();
-  await writeProjectPlan(project, storageSplitPlan());
+  await writeProjectPlan(project, storageSplitPlan(options.own === true));
   const prompts = new ScriptedPrompts(options.typed ?? []);
   const ctx = projectContext(project, { interactive: options.typed !== undefined });
   withServices(ctx, { prompts });
@@ -120,21 +151,13 @@ async function destroy(
 }
 
 describe("opscrew destroy with a storage server volume (T7614)", () => {
-  it("requires <app>-<server>-volume beside the app name with --confirm in a script", async () => {
-    const missing = await destroy({ confirm: ["shop"] });
-    expect(missing.code).toBe(1);
-    expect(missing.ctx.errors).toContain("shop-files-volume");
-
-    const ok = await destroy({ confirm: ["shop", "shop-files-volume"] });
-    expect(ok.code, ok.ctx.errors).toBe(0);
-    expect(ok.teardown.confirmed).toEqual([
-      { name: "shop", answer: true },
-      { name: "shop-files-volume", answer: true },
-    ]);
+  it("lists <app>-<server>-volume for cloud storage servers and none for own storage servers (L3)", () => {
+    expect(extraStorageVolumeConfirmNames(storageSplitPlan(false))).toEqual(["shop-files-volume"]);
+    expect(extraStorageVolumeConfirmNames(storageSplitPlan(true))).toEqual([]);
   });
 
-  it("asks for <app>-<server>-volume interactively beside the app name", async () => {
-    const r = await destroy({}, { typed: ["shop", "shop-files-volume"] });
+  it("asks for <app>-<server>-volume interactively beside the app name when a volume is deleted", async () => {
+    const r = await destroy({}, { own: true, typed: ["shop", "shop-files-volume"] });
     expect(r.code, r.ctx.errors).toBe(0);
     expect(r.teardown.confirmed).toEqual([
       { name: "shop", answer: true },
@@ -143,8 +166,17 @@ describe("opscrew destroy with a storage server volume (T7614)", () => {
   });
 
   it("does not ask for the volume name when only an attachment changes", async () => {
-    const r = await destroy({ confirm: ["shop"] }, { deletesVolume: false });
+    const r = await destroy({ confirm: ["shop"] }, { own: true, deletesVolume: false });
     expect(r.code, r.ctx.errors).toBe(0);
     expect(r.teardown.confirmed).toEqual([{ name: "shop", answer: true }]);
+  });
+
+  it("does not include a volume name in --confirm for an own storage server (L3)", async () => {
+    const rejected = await destroy(
+      { confirm: ["shop", "shop-files-volume"] },
+      { own: true, deletesVolume: false },
+    );
+    expect(rejected.code).toBe(1);
+    expect(rejected.ctx.errors).toContain("shop-files-volume");
   });
 });

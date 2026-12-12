@@ -819,8 +819,13 @@ function logOf(project: RestoreProject | undefined): string {
  * and the game-server agent's world backups with the server's own `find` and `tar`; in
  * `project` when given ({@link RestoreProject}), else in the app's own.
  */
-function serverRestore(part: SnapshotPart, file: string, project?: RestoreProject): string[] {
-  const log = logOf(project);
+function serverRestore(
+  part: SnapshotPart,
+  file: string,
+  project?: RestoreProject,
+  logOverride?: string,
+): string[] {
+  const log = project !== undefined ? logOf(project) : (logOverride ?? logOf(project));
   if (part.kind === "storage-files") {
     // A drill's copy mounts its own folder beside its Compose file, never the live storage files.
     const folder = partFolder(part);
@@ -991,7 +996,7 @@ function partCommands(
   garageBucket?: string,
 ): PartCommands {
   const file = `${dir}/"$2"/${part.file}`;
-  const restore = serverRestore(part, file, project);
+  const restore = serverRestore(part, file, project, log);
   if (part.kind === "storage-files") {
     const folder = partFolder(part);
     const meta = `${dir}/"$2"/${part.name}.meta`;
@@ -1006,7 +1011,7 @@ function partCommands(
         "  return 2",
         "fi",
         `docker run --rm --network none -v ${folder}:/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${log} || return 1`,
-        `_sf_stats="$(docker run --rm --network none -v ${folder}:/data:ro ${IMAGES.busybox.ref} sh -c 'find /data -type f -exec stat -c %s {} + 2>/dev/null | awk "{c++; s+=\\$1} END {print c+0, s+0}"' < /dev/null 2>> ${log})" || return 1`,
+        `_sf_stats="$(docker run --rm -i --network none ${IMAGES.busybox.ref} sh -c 'tar -tvf - | awk "substr(\\$1,1,1)==\\"-\\"{c++; s+=\\$3} END {print c+0, s+0}"' < ${file} 2>> ${log})" || return 1`,
         `_sf_count="$(printf '%s' "$_sf_stats" | awk '{print $1}')"`,
         `_sf_bytes="$(printf '%s' "$_sf_stats" | awk '{print $2}')"`,
         `_sf_sha="$(sha256sum ${file} | awk '{print $1}')"`,

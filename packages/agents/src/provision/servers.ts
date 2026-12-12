@@ -262,11 +262,16 @@ export function removalNotes(
   plan: DeployPlan,
   saved: Pick<SavedPlan, "changes" | "planJson">,
   cancelled: readonly string[] = [],
-  options: { offsiteCopyDates?: Readonly<Record<string, string | undefined>> } = {},
+  options: {
+    offsiteCopyDates?: Readonly<Record<string, string | undefined>>;
+    recordedSizes?: Readonly<Record<string, number | undefined>>;
+  } = {},
 ): string[] {
   const { removed, volumes } = deletions(plan, saved);
   const volumeLines = volumes.map((server) => {
-    const plannedSize = plan.servers?.find((s) => s.name === server)?.storage?.volumeGb;
+    const plannedSize =
+      plan.servers?.find((s) => s.name === server)?.storage?.volumeGb ??
+      options.recordedSizes?.[server];
     const sizeText = plannedSize !== undefined ? `${plannedSize} GB` : "unknown size";
     const copyDate = options.offsiteCopyDates?.[server];
     const copyText =

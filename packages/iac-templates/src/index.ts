@@ -111,6 +111,7 @@ export {
   filterCompanionEnv,
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";
+export { STORAGE_MOUNT, storageFolder } from "./runtime/components";
 export {
   buildGameAgentBounds,
   checkGameServerAgent,

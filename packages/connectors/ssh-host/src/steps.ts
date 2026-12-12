@@ -2590,7 +2590,67 @@ done`;
  * and compared by their SHA-256 (`MANIFEST`). The check is all of it, the edge's services running
  * and Caddy answering on port 80.
  */
+const StorageRemoveParamsSchema = z.strictObject({
+  remove: z.literal(true),
+  app: z.string(),
+  dir: z.string().min(1),
+  deleteData: z.boolean(),
+});
+
 function storageScripts(step: HostStep): StepScripts {
+  if (step.params.remove === true) {
+    const r = params(step, StorageRemoveParamsSchema);
+    const keysDir = STORAGE_KEYS_FILE.slice(0, STORAGE_KEYS_FILE.lastIndexOf("/"));
+    const script = [
+      'if [ -f "$DIR/compose.yaml" ]; then',
+      '  docker compose -p "$PROJECT" -f "$DIR/compose.yaml" down -v >/dev/null 2>&1 || true',
+      "fi",
+      'rm -rf "$DIR"',
+      'docker network rm "$NETWORK" >/dev/null 2>&1 || true',
+      'rm -f "$DROP_IN" "$KEYS_FILE"',
+      'rmdir "$KEYS_DIR" >/dev/null 2>&1 || true',
+      "if command -v sshd >/dev/null 2>&1 && sshd -t >/dev/null 2>&1; then",
+      "  systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1 || true",
+      "fi",
+      'if getent passwd "$SFTP_USER" >/dev/null 2>&1; then userdel "$SFTP_USER" >/dev/null 2>&1 || true; fi',
+      'if getent group "$GROUP" >/dev/null 2>&1; then groupdel "$GROUP" >/dev/null 2>&1 || true; fi',
+      'rm -f "$OWNER_FILE"',
+      'if [ "$DELETE_DATA" = "1" ] && [ -n "$APP" ]; then',
+      '  rm -rf "$ROOT/$APP"',
+      '  rm -f "$ROOT/$MARKER_FILE"',
+      "fi",
+    ].join("\n");
+    return scripts({
+      name: "storage.undo",
+      doing: "Removing the storage server setup",
+      failed: "The storage server setup could not be removed cleanly.",
+      timeoutMs: 120_000,
+      params: {
+        APP: r.app,
+        ROOT: r.dir,
+        MARKER_FILE: DATA_VOLUME_MARKER_FILE,
+        DIR: STORAGE_EDGE_DIR,
+        PROJECT: STORAGE_EDGE_PROJECT,
+        NETWORK: STORAGE_EDGE_NETWORK,
+        DROP_IN: STORAGE_DROP_IN,
+        KEYS_FILE: STORAGE_KEYS_FILE,
+        KEYS_DIR: keysDir,
+        SFTP_USER: STORAGE_SFTP_USER,
+        GROUP: STORAGE_GROUP,
+        OWNER_FILE: STORAGE_OWNER_FILE,
+        DELETE_DATA: r.deleteData ? "1" : "0",
+      },
+      verify: [
+        '  [ ! -d "$DIR" ]',
+        '  [ ! -f "$DROP_IN" ]',
+        '  [ ! -f "$KEYS_FILE" ]',
+        '  [ ! -f "$OWNER_FILE" ]',
+        '  ! getent passwd "$SFTP_USER" >/dev/null 2>&1',
+        '  if [ "$DELETE_DATA" = "1" ] && [ -n "$APP" ]; then [ ! -d "$ROOT/$APP" ]; fi',
+      ].join("\n"),
+      apply: script,
+    });
+  }
   const p: StorageParams = params(step, StorageParamsSchema);
   const files = addonFiles(step, STORAGE_FILE_RULES);
   const appDir = `${p.root}/${p.app}`;

@@ -36,6 +36,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { readStorageServers } from "../design/storage-server";
 import { providerProfile } from "../providers";
 import {
   checkProvider,
@@ -1092,7 +1093,23 @@ export async function destroyOwnServer(
     if (bucket !== undefined) deps.reporter.warn(bucketDeletionWarning(bucket));
     else if (keptBucket !== undefined) deps.reporter.info(bucketStays(keptBucket));
     for (const note of checkPauseNote(plan, uptime)) deps.reporter.info(note);
-    const servers = serverLines(plan, snapshots);
+    const recordedStorage = await readStorageServers(deps.paths).catch(() => undefined);
+    const recordedSizes = Object.fromEntries(
+      Object.entries(recordedStorage?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
+    );
+    const offsiteCopyDates: Record<string, string | undefined> = {};
+    for (const [server, list] of Object.entries(earlier)) {
+      const newest = list
+        ?.filter((d) => d !== "")
+        .sort()
+        .at(-1);
+      if (newest !== undefined) offsiteCopyDates[server] = newest;
+    }
+    const servers = serverLines(plan, snapshots, {
+      changes: resources,
+      offsiteCopyDates,
+      recordedSizes,
+    });
     // The extra servers a provider cancels: billed to the end of their term (said before the names).
     if (cancelling.length > 0) deps.reporter.warn(cancelNotes(cancelling, name).join("\n"));
     const withData = snapshots.filter(

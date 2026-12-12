@@ -5,17 +5,17 @@
 import {
   type DataVolumeFacts,
   inspectDataVolume,
+  STORAGE_DROP_IN,
   STORAGE_SFTP_USER,
+  storageSftpDropIn,
 } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
-import { shellQuote } from "@opscrew/iac-templates";
+import { STORAGE_MOUNT, shellQuote, storageFolder } from "@opscrew/iac-templates";
 import type { DeployPlan, ExtraServer, StorageServer } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { checkResult } from "../shared";
 import { storageServerOf } from "./provision";
 
-const CREATED_VOLUME_MOUNT = "/srv/storage";
-const STORAGE_KEYS_FILE = "/etc/ssh/opscrew-storage/authorized_keys";
 const GARAGE_ADMIN_PORT = 3903;
 
 /** Expected marker text on a storage server's data volume (`dataVolumeMarker`). */
@@ -27,9 +27,7 @@ function expectedVolumeMarker(app: string, server: string): string {
 export function storageRootDir(
   server: Pick<ExtraServer, "target"> & { storage: StorageServer },
 ): string {
-  return server.target.provider === "own"
-    ? (server.storage.dir ?? CREATED_VOLUME_MOUNT)
-    : CREATED_VOLUME_MOUNT;
+  return server.target.provider === "own" ? (server.storage.dir ?? STORAGE_MOUNT) : STORAGE_MOUNT;
 }
 
 /** Read-only status snapshot of a storage server (FR-7639). */
@@ -62,7 +60,7 @@ export async function readStorageServerStatus(
 ): Promise<StorageServerStatus | undefined> {
   const server = storageServerOf(plan);
   if (server === undefined) return undefined;
-  const rootDir = storageRootDir({ target: server.target, storage: server.storage });
+  const rootDir = storageFolder(plan, server.name)?.root ?? STORAGE_MOUNT;
   const inspect = options.inspectVolume ?? inspectDataVolume;
   const facts = await inspect(remote, rootDir);
   const edgeProbe = await remote.run(
@@ -75,6 +73,24 @@ export async function readStorageServerStatus(
     Number.isInteger(statusCode) &&
     statusCode >= 200 &&
     statusCode < 500;
+  let lastSnapshot = options.lastSnapshot ?? null;
+  if (options.lastSnapshot === undefined) {
+    const snap = await remote.run(
+      `tail -n 1 ${shellQuote(`${rootDir}/.snapshots/scheduled.log`)} 2>/dev/null || true`,
+      { timeoutMs: 10_000 },
+    );
+    const line = snap.stdout.trim();
+    if (line !== "") lastSnapshot = line.split(/\s+/)[0] ?? line;
+  }
+  let lastDrill = options.lastDrill ?? null;
+  if (options.lastDrill === undefined) {
+    const drill = await remote.run(
+      `tail -n 1 ${shellQuote(`${rootDir}/.snapshots/drills.log`)} 2>/dev/null || true`,
+      { timeoutMs: 10_000 },
+    );
+    const line = drill.stdout.trim();
+    if (line !== "") lastDrill = line.split(/\s+/)[0] ?? line;
+  }
   return {
     server: server.name,
     kind: server.storage.kind,
@@ -84,8 +100,8 @@ export async function readStorageServerStatus(
     sizeBytes: facts.sizeBytes ?? facts.diskBytes,
     usedBytes: facts.usedBytes,
     edgeAnswering,
-    lastSnapshot: options.lastSnapshot ?? null,
-    lastDrill: options.lastDrill ?? null,
+    lastSnapshot,
+    lastDrill,
   };
 }
 
@@ -151,10 +167,7 @@ const DriftPlanJsonSchema = z.object({
  * - volume detached from its server (attachment resource create/replace or server id cleared);
  * - volume renamed (`name` differs between `before` and `after`).
  */
-export function storageVolumeDrift(
-  _plan: Pick<DeployPlan, "servers">,
-  planJson: unknown,
-): StorageDriftItem[] {
+export function storageVolumeDrift(planJson: unknown): StorageDriftItem[] {
   const parsed = DriftPlanJsonSchema.safeParse(planJson);
   if (!parsed.success) return [];
   const items: StorageDriftItem[] = [];
@@ -312,46 +325,25 @@ export async function storageServerSecurityChecks(
       ),
     );
 
-    // 2. sshd -T effective settings for opscrew-sftp.
-    const sshd = await remote.run(
-      `sshd -T -C ${shellQuote(`user=${STORAGE_SFTP_USER},host=localhost,addr=127.0.0.1`)} 2>/dev/null`,
-      { timeoutMs: 15_000 },
-    );
-    const expectedChroot = `${rootDir}/${plan.app.name}`;
-    const kv = new Map<string, string>();
-    for (const line of sshd.stdout.split(/\r?\n/)) {
-      const idx = line.indexOf(" ");
-      if (idx > 0) kv.set(line.slice(0, idx).toLowerCase(), line.slice(idx + 1).trim());
-    }
-    const problems: string[] = [];
-    if (sshd.exitCode !== 0) {
-      problems.push("sshd -T failed");
-    } else {
-      if (kv.get("chrootdirectory") !== expectedChroot) {
-        problems.push(
-          `chrootdirectory is "${kv.get("chrootdirectory") ?? "unset"}", expected "${expectedChroot}"`,
-        );
-      }
-      if (!(kv.get("forcecommand") ?? "").startsWith("internal-sftp")) {
-        problems.push(
-          `forcecommand is "${kv.get("forcecommand") ?? "unset"}", expected internal-sftp`,
-        );
-      }
-      if (kv.get("authorizedkeysfile") !== STORAGE_KEYS_FILE) {
-        problems.push(
-          `authorizedkeysfile is "${kv.get("authorizedkeysfile") ?? "unset"}", expected "${STORAGE_KEYS_FILE}"`,
-        );
-      }
-    }
+    // 2. Compare /etc/ssh/sshd_config.d/20-opscrew-storage.conf (0644, readable as deploy) to
+    // storageSftpDropIn(rootDir, app) (plan design 16, B4).
+    const dropIn = await remote.run(`cat ${shellQuote(STORAGE_DROP_IN)} 2>/dev/null`, {
+      timeoutMs: 15_000,
+    });
+    const expectedDropIn = storageSftpDropIn(rootDir, plan.app.name).trim();
+    const actualDropIn = dropIn.stdout.trim();
+    const dropInOk = dropIn.exitCode === 0 && actualDropIn === expectedDropIn;
     results.push(
       checkResult(
         `storage-${serverName}-sftp-dropin`,
         `Server ${serverName}: SFTP sshd drop-in enforced`,
         "high",
-        problems.length === 0 ? "pass" : "fail",
-        problems.length === 0
-          ? `sshd -T enforces ChrootDirectory, ForceCommand internal-sftp, and AuthorizedKeysFile for ${STORAGE_SFTP_USER}.`
-          : `SFTP sshd settings drifted (${problems.join("; ")}). Run \`opscrew provision\` to reinstall /etc/ssh/sshd_config.d/20-opscrew-storage.conf and reload sshd.`,
+        dropInOk ? "pass" : "fail",
+        dropInOk
+          ? `${STORAGE_DROP_IN} matches OpsCrew's SFTP drop-in for ${STORAGE_SFTP_USER}.`
+          : dropIn.exitCode !== 0 || actualDropIn === ""
+            ? `${STORAGE_DROP_IN} is missing or unreadable. Run \`opscrew provision\` to reinstall ${STORAGE_DROP_IN} and reload sshd.`
+            : `${STORAGE_DROP_IN} drifted from OpsCrew's SFTP drop-in for ${STORAGE_SFTP_USER}. Run \`opscrew provision\` to reinstall ${STORAGE_DROP_IN} and reload sshd.`,
         { target },
       ),
     );

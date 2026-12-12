@@ -1,4 +1,5 @@
 import type { DataVolumeFacts } from "@opscrew/connector-ssh-host";
+import { STORAGE_DROP_IN, storageSftpDropIn } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -88,8 +89,7 @@ describe("storage server status (T7615)", () => {
 
 describe("storage server drift (T7615)", () => {
   it("reports console size change, detached volume, and renamed volume from plan JSON", () => {
-    const plan = s3Plan();
-    const drifted = storageVolumeDrift(plan, {
+    const drifted = storageVolumeDrift({
       resource_changes: [
         {
           address: "module.volume_files.hcloud_volume.this",
@@ -141,20 +141,14 @@ describe("storage server drift (T7615)", () => {
 });
 
 describe("storage server security checks (T7615)", () => {
-  it("checks 403 without a link and sshd -T drop-in values for sftp-links (pass and fail)", async () => {
+  it("checks 403 without a link and compares 20-opscrew-storage.conf for sftp-links even when sshd -T fails as deploy (B4)", async () => {
     const plan = linksPlan();
+    const expectedDropIn = storageSftpDropIn("/mnt/files", "shop");
     const okRemote = fakeRemote((cmd) => {
       if (cmd.includes("curl")) return { exitCode: 0, stdout: "403" };
-      if (cmd.includes("sshd -T")) {
-        return {
-          exitCode: 0,
-          stdout: [
-            "chrootdirectory /mnt/files/shop",
-            "forcecommand internal-sftp -d /files -u 0027",
-            "authorizedkeysfile /etc/ssh/opscrew-storage/authorized_keys",
-          ].join("\n"),
-        };
-      }
+      // Simulate non-root deploy user where `sshd -T` would fail to load host keys.
+      if (cmd.includes("sshd -T")) return { exitCode: 255, stdout: "" };
+      if (cmd.includes(STORAGE_DROP_IN)) return { exitCode: 0, stdout: expectedDropIn };
       return { exitCode: 0, stdout: "" };
     });
     const ok = await storageServerSecurityChecks(plan, "files", okRemote);
@@ -165,13 +159,7 @@ describe("storage server security checks (T7615)", () => {
 
     const badRemote = fakeRemote((cmd) => {
       if (cmd.includes("curl")) return { exitCode: 0, stdout: "200" };
-      if (cmd.includes("sshd -T")) {
-        return {
-          exitCode: 0,
-          stdout:
-            "chrootdirectory none\nforcecommand none\nauthorizedkeysfile .ssh/authorized_keys\n",
-        };
-      }
+      if (cmd.includes(STORAGE_DROP_IN)) return { exitCode: 0, stdout: "Match User other\n" };
       return { exitCode: 0, stdout: "" };
     });
     const bad = await storageServerSecurityChecks(plan, "files", badRemote);

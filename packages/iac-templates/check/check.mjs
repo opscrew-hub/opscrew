@@ -732,7 +732,7 @@ async function checkDisk(check, t, read, io) {
   const threshold = disk.percent >= t.diskHigh ? t.diskHigh : t.diskWarn;
   return {
     title: `OpsCrew check: ${appLabel(check.key)} disk over ${threshold}% full on ${server.id}`,
-    what: `The disk of the server ${server.id} is ${disk.percent}% full: ${gigabytes(disk.free)} free of ${gigabytes(disk.total)}.`,
+    what: `The disk of the server ${server.id}${server.diskPath ? ` (${server.diskPath})` : ""} is ${disk.percent}% full: ${gigabytes(disk.free)} free of ${gigabytes(disk.total)}.`,
     hint: DISK_HINT,
   };
 }

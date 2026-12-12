@@ -19,6 +19,7 @@ import {
   type ProvisionServices,
   publishDeploySetup,
   publishRotatedKey,
+  pushStorageEnvAndRedeploy,
   type RefreshRecoveryResult,
   type RotateServicesOptions,
   readPendingRotation,
@@ -761,14 +762,21 @@ async function rotate(
           ...(provision.remote === undefined ? {} : { remote: provision.remote }),
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           command: `opscrew rotate storage-links${givenFlags(flags)}`,
-          deploy: async () => {
-            await rotateServicesOf(ctx, deps, plan, ["app"], {
-              undo: false,
-              github,
-              provision,
-              servers: { ...remote, ...waits },
-            });
-            return deps.clock.now();
+          deploy: async (next) => {
+            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            return pushStorageEnvAndRedeploy(
+              deps,
+              plan,
+              { ...github(), api },
+              {
+                STORAGE_SIGNING_KEY_ID: next.keyId,
+                STORAGE_SIGNING_SECRET: next.secret,
+              },
+              {
+                command: `opscrew rotate storage-links${givenFlags(flags)}`,
+                detail: `rotate storage-links (${next.keyId})`,
+              },
+            );
           },
         })
       ).copy;
@@ -779,13 +787,18 @@ async function rotate(
           services: provision,
           ...(flags.planOnly === true ? { planOnly: true } : {}),
           command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
-          deploy: async () => {
-            await rotateServicesOf(ctx, deps, plan, ["app"], {
-              undo: false,
-              github,
-              provision,
-              servers: { ...remote, ...waits },
-            });
+          deploy: async (next) => {
+            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            await pushStorageEnvAndRedeploy(
+              deps,
+              plan,
+              { ...github(), api },
+              { STORAGE_SFTP_PRIVATE_KEY: next.sftpPrivateKey },
+              {
+                command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
+                detail: "rotate storage-sftp",
+              },
+            );
           },
         })
       ).copy;

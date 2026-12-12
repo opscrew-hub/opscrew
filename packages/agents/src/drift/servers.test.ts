@@ -524,4 +524,40 @@ describe("serversDrift: every server of a split app (US2 #4)", () => {
     expect(missingLocalDiffs.every((d) => d.detail.includes("opscrew secrets restore"))).toBe(true);
     expect(missingLocalDiffs.every((d) => d.detail.includes("opscrew rotate network"))).toBe(true);
   });
+
+  it("wires storageHostDrift into serversDrift for a storage server (B3)", async () => {
+    const world = await splitWorld({ data: "own" });
+    const storagePlan = DeployPlanSchema.parse({
+      ...world.plan,
+      dns: { ...world.plan.dns, domain: "example.com" },
+      services: world.plan.services.filter((s) => s.server !== "data"),
+      network: world.plan.network ? { ...world.plan.network, grants: [] } : undefined,
+      servers: [
+        {
+          name: "data",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: {
+            kind: "sftp-links",
+            hostname: "files.example.com",
+            dir: "/srv/storage",
+            mount: true,
+          },
+        },
+      ],
+    });
+    const notes: string[] = [];
+    const differences = await serversDrift(world.deps, storagePlan, notes, {
+      services: { remote: world.remote },
+      inspect: async () => serverFacts(),
+      inspectDataVolume: async () => ({
+        mounted: false,
+        marker: null,
+        sizeBytes: null,
+        usedBytes: null,
+        diskBytes: null,
+        filesystemBytes: null,
+      }),
+    });
+    expect(differences.some((d) => d.title.includes("Storage volume"))).toBe(true);
+  });
 });

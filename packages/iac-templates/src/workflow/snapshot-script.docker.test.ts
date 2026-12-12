@@ -37,9 +37,14 @@ import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
-import { inEnvironment } from "./__fixtures__/plans";
-import { skipReason, write } from "./__fixtures__/sh";
-import { OFFSITE_ENV_FILE, snapshotScript } from "./snapshot-script";
+import { inEnvironment, splitPlan } from "./__fixtures__/plans";
+import { FAKE_DF, FAKE_FLOCK, fakeBin, skipReason, write } from "./__fixtures__/sh";
+import {
+  OFFSITE_ENV_FILE,
+  RESTORE_APPROVAL_FILE,
+  restoreApprovalLine,
+  snapshotScript,
+} from "./snapshot-script";
 
 const reason = skipReason();
 if (reason) console.warn(`[iac-templates] skipping the off-server copy on Docker: ${reason}`);
@@ -342,5 +347,135 @@ describe.skipIf(reason !== undefined)("the off-server copy on Docker", { timeout
         .sort();
     expect(files(folder)).toEqual([`${latest}/about.json.age`, `${latest}/db.dump.age`]);
     expect(files(`${BUCKET}/backups`)).toEqual(left);
+
+    // Pin Garage's `bucket info` output format used by the storage-server snapshot script (B8).
+    const bucketInfo = docker(["exec", GARAGE, "/garage", "bucket", "info", BUCKET]);
+    const objectsLine = bucketInfo.split("\n").find((line) => /^Objects:\s*\d+$/.test(line.trim()));
+    const sizeLine = bucketInfo.split("\n").find((line) => /^Size:\s*\S+/.test(line.trim()));
+    expect(objectsLine, bucketInfo).toBeDefined();
+    expect(sizeLine, bucketInfo).toBeDefined();
+    expect(Number(objectsLine?.split(":")[1]?.trim())).toBeGreaterThanOrEqual(6);
+  });
+
+  it("snapshots and restores storage-files with nested paths, spaces, and UTF-8 names (B8)", () => {
+    if (spawnSync("docker", ["image", "inspect", IMAGES.busybox.ref]).status !== 0) {
+      pulled.push(IMAGES.busybox.ref);
+    }
+    const baseDir = mkdtempSync(join(tmpdir(), "opscrew-storage-files-")).replaceAll("\\", "/");
+    try {
+      const split = splitPlan();
+      const storagePlan = DeployPlanSchema.parse({
+        ...split,
+        services: split.services.filter((s) => s.server !== "data"),
+        servers: [
+          {
+            name: "data",
+            target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+            storage: {
+              kind: "sftp-links",
+              hostname: "files.example.com",
+              dir: "/srv/storage",
+            },
+          },
+          ...(split.servers ?? []).filter((s) => s.name !== "data"),
+        ],
+      });
+      const appFolder = `${baseDir}/apps/${storagePlan.app.name}`;
+      const storageRoot = `${baseDir}/storage`;
+      const storageDir = `${storageRoot}/${storagePlan.app.name}/files`;
+      const nestedA = `${storageDir}/nested/deep/two words.txt`;
+      const nestedB = `${storageDir}/nested/café-über.bin`;
+      const contentA = Buffer.from("hello storage world\n", "utf8");
+      const contentB = randomBytes(2048);
+      mkdirSync(`${storageDir}/nested/deep`, { recursive: true });
+      writeFileSync(nestedA, contentA);
+      writeFileSync(nestedB, contentB);
+      chmodSync(nestedA, 0o640);
+      chmodSync(nestedB, 0o600);
+      const beforeMeta = docker([
+        "run",
+        "--rm",
+        "-v",
+        `${storageDir}:/data:ro`,
+        IMAGES.busybox.ref,
+        "sh",
+        "-c",
+        "stat -c '%a %u:%g %s' '/data/nested/deep/two words.txt' '/data/nested/café-über.bin'",
+      ]);
+
+      const scriptText = snapshotScript(storagePlan, "data")
+        .join("\n")
+        .replaceAll("/srv/storage", storageRoot);
+      write(`${appFolder}/snapshot.sh`, `${scriptText}\n`);
+      write(`${appFolder}/.env`, `APP_IMAGE=ghcr.io/acme/shop@sha256:${"a".repeat(64)}\n`);
+
+      fakeBin(baseDir, { flock: FAKE_FLOCK, df: FAKE_DF });
+      const runSnap = (args: string[]) =>
+        spawnSync(
+          "sh",
+          [
+            "-c",
+            'PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; exec sh "$0" "$@"',
+            `${appFolder}/snapshot.sh`,
+            ...args,
+          ],
+          {
+            cwd: appFolder,
+            env: {
+              ...process.env,
+              WORK: baseDir,
+              MSYS_NO_PATHCONV: "1",
+              MSYS2_ARG_CONV_EXCL: "*",
+              OPSCREW_APPS_DIR: `${baseDir}/apps`,
+            },
+            encoding: "utf8",
+            timeout: 300_000,
+          },
+        );
+
+      const taken = runSnap(["take", "manual"]);
+      expect(taken.status, `${taken.stdout}${taken.stderr}`).toBe(0);
+      const id = taken.stdout.trim();
+      expect(id).toMatch(/^\d{8}T\d{6}Z$/);
+
+      const about = JSON.parse(
+        readFileSync(`${storageRoot}/.snapshots/${id}/about.json`, "utf8"),
+      ) as {
+        services: { name: string; files?: number; bytes?: number; sha256?: string; file: string }[];
+      };
+      const entry = about.services.find((s) => s.name === "data");
+      expect(entry).toBeDefined();
+      expect(entry?.files).toBe(2);
+      expect(entry?.bytes).toBe(contentA.length + contentB.length);
+      const archiveSha = createHash("sha256")
+        .update(readFileSync(`${storageRoot}/.snapshots/${id}/storage-files.tar`))
+        .digest("hex");
+      expect(entry?.sha256).toBe(archiveSha);
+
+      // Mutate and remove files, then restore through the approved restore path.
+      rmSync(nestedA, { force: true });
+      writeFileSync(nestedB, Buffer.from("corrupted"));
+      const approval = restoreApprovalLine(id, undefined, Math.floor(Date.now() / 1000) + 1800);
+      write(`${appFolder}/${RESTORE_APPROVAL_FILE}`, `${approval}\n`);
+      write(`${storageRoot}/${RESTORE_APPROVAL_FILE}`, `${approval}\n`);
+
+      const restored = runSnap(["restore", id]);
+      expect(restored.status, `${restored.stdout}${restored.stderr}`).toBe(0);
+      expect(readFileSync(nestedA)).toEqual(contentA);
+      expect(readFileSync(nestedB)).toEqual(contentB);
+      const afterMeta = docker([
+        "run",
+        "--rm",
+        "-v",
+        `${storageDir}:/data:ro`,
+        IMAGES.busybox.ref,
+        "sh",
+        "-c",
+        "stat -c '%a %u:%g %s' '/data/nested/deep/two words.txt' '/data/nested/café-über.bin'",
+      ]);
+      expect(afterMeta).toBe(beforeMeta);
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
   });
 });

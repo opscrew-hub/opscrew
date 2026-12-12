@@ -31,8 +31,8 @@ export const TEMPLATE_REVISIONS = {
   "forgejo-gitea-deploy": 7,
   "azure-pipelines-deploy": 5,
   "bitbucket-deploy": 5,
-  "deploy-steps": 6,
-  "check-script": 2,
+  "deploy-steps": 7,
+  "check-script": 3,
 } as const satisfies Record<string, number>;
 
 /** A template id of {@link TEMPLATE_REVISIONS}. */

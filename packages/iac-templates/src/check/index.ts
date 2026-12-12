@@ -18,6 +18,7 @@ import type {
 import { CHECK_SCRIPT } from "../generated/check";
 import { ACTIONS, RUNTIME_DEFAULTS } from "../pins";
 import { siteHosts } from "../runtime";
+import { storageFolder } from "../runtime/components";
 import { artefactsFolder } from "../runtime-dir";
 import { homeMode, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
@@ -317,12 +318,16 @@ function serverOf(plan: DeployPlan, given: string | undefined): CheckServer | un
  */
 function extraServersOf(plan: DeployPlan): CheckServer[] {
   const via = selfHosted(plan) ? "runner-host" : "github";
-  return (plan.servers ?? []).map((server) => ({
-    id: `${server.target.provider}-${plan.app.name}-${server.name}`,
-    name: server.name,
-    secret: deploySecretName(plan, CHECK_SECRETS.server),
-    via,
-  }));
+  return (plan.servers ?? []).map((server) => {
+    const storage = storageFolder(plan, server.name);
+    return {
+      id: `${server.target.provider}-${plan.app.name}-${server.name}`,
+      name: server.name,
+      secret: deploySecretName(plan, CHECK_SECRETS.server),
+      via,
+      ...(storage !== undefined ? { diskPath: storage.root } : {}),
+    };
+  });
 }
 
 /**
