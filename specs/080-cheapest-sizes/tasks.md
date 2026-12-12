@@ -43,7 +43,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
 
 ## Wave 2: the cheaper lines
 
-- [ ] **T8002** UpCloud Starter plans (design 4, FR-8004) (`Effort: medium`)
+- [x] **T8002** UpCloud Starter plans (design 4, FR-8004) (`Effort: medium`)
   - **Owns:** `packages/providers/upcloud/**`.
   - **Accept:** the Starter plans with 2 GB or more (research, UpCloud) are in the static catalogue
     with their included disk and EUR prices, and are read from the live plan list when available.
@@ -51,7 +51,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     unchanged. The tests cover a Starter offer and the module's input.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-upcloud`, then
     `node scripts/provider-fixture-smoke.mjs`.
-- [ ] **T8003** IONOS Cloud Cubes (design 5, FR-8005) (`Effort: high`)
+- [x] **T8003** IONOS Cloud Cubes (design 5, FR-8005) (`Effort: high`)
   - **Owns:** `packages/providers/ionos/**`; the design text that names a Cube's limits, if it
     lives in `packages/agents/src/design/` (report the file first).
   - **Accept:**
@@ -73,6 +73,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     **Contabo (the lead, 2026-12-12):** its page shows only the first-24-months prices, so the
     monthly-term prices and Cloud VPS 4's setup fee are re-read at a checkout before the release
     (the lead), and the table changes only then.
+  - **Status (2026-12-12):** Hetzner's part merged in #329; T8004 stays open for Contabo's
+    checkout re-read.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-contabo --filter=@opscrew/provider-hetzner`.
 - [ ] **T8005** OVHcloud VPS (design 6, FR-8006) (`Effort: xhigh`)
   - **Owns:** `packages/providers/ovhcloud/**`; in `packages/contracts`, only design 6's `line`,
