@@ -1,0 +1,69 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000083",
+  "outputs": {},
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "ovh_cloud_ssh_key",
+      "name": "deploy",
+      "provider": "provider[\"registry.terraform.io/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "00000000-0000-0000-0000-000000001001",
+            "name": "shop-deploy",
+            "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000007 opscrew@test",
+            "service_name": "00000000000000000000000000000001"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "ovh_cloud_instance",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "flavor_id": "00000000-0000-0000-0000-000000009001",
+            "id": "00000000-0000-0000-0000-000000003002",
+            "image_id": "00000000-0000-0000-0000-000000009002",
+            "name": "shop-files",
+            "region": "GRA11",
+            "security_group_ids": ["00000000-0000-0000-0000-000000002002"],
+            "service_name": "00000000000000000000000000000001",
+            "ssh_key_name": "shop-deploy",
+            "volume_ids": ["00000000-0000-0000-0000-000000004001"]
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "ovh_cloud_storage_block_volume",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/ovh/ovh\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "00000000-0000-0000-0000-000000004001",
+            "name": "shop-files-volume",
+            "region_name": "GRA11",
+            "service_name": "00000000000000000000000000000001",
+            "size": 50,
+            "type": "high-speed"
+          }
+        }
+      ]
+    }
+  ]
+}

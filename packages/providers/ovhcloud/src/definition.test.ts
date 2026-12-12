@@ -208,6 +208,12 @@ describe("OVHcloud's cloud provider definition", () => {
       removal: { kind: "delete" },
       unavailable: expect.any(RegExp),
       serverLimit: expect.any(RegExp),
+      volume: {
+        perGbMonth: 0.0964,
+        pricesAsOf: "2026-12-12T00:00:00.000Z",
+        pricingSource: "https://www.ovhcloud.com/en-ie/public-cloud/prices/",
+        billing: "hourly",
+      },
     });
   });
 
@@ -805,4 +811,43 @@ describe.skipIf(!runIt)("OVHcloud's module validates (integration)", () => {
       300_000,
     );
   }
+
+  it("declares volume pricing, builds volume module arguments, and passes volume_ids to the server module", () => {
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("ovhcloud-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "name",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "project_id",
+          "var.ovhcloud_project_id",
+        ],
+        [
+          "location",
+          "var.files_location",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+      ]
+    `);
+    expect(
+      definition.terraform.moduleArguments({
+        prefix: "files_",
+        extra: "files",
+        volumeIds: "[module.volume_files.volume_id]",
+      }),
+    ).toContainEqual(["volume_ids", "[module.volume_files.volume_id]"]);
+  });
 });
