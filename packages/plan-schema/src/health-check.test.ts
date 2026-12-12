@@ -3,6 +3,9 @@ import { OpsCrewError } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
+  commandHealthStartPeriodSeconds,
+  commandHealthWaitSeconds,
+  DeclaredAppSchema,
   DeployPlanSchema,
   HealthCheckSchema,
   parseArtifact,
@@ -34,6 +37,78 @@ describe("HealthCheckSchema (FR-6801)", () => {
       expect.objectContaining({ path: "command" }),
     ]);
     expect(HealthCheckSchema.safeParse({ kind: "process", extra: 1 }).success).toBe(false);
+  });
+
+  it("validates startPeriodSeconds bounds (0–900 whole seconds) on command checks only (#300)", () => {
+    const omitted = HealthCheckSchema.parse({ kind: "command", command: "python -m bot.health" });
+    expect(omitted).toEqual({ kind: "command", command: "python -m bot.health" });
+    if (omitted.kind === "command") {
+      expect(commandHealthStartPeriodSeconds(omitted)).toBe(60);
+      expect(commandHealthWaitSeconds(omitted)).toBe(150);
+    }
+
+    const zero = HealthCheckSchema.parse({
+      kind: "command",
+      command: "python -m bot.health",
+      startPeriodSeconds: 0,
+    });
+    expect(zero).toEqual({
+      kind: "command",
+      command: "python -m bot.health",
+      startPeriodSeconds: 0,
+    });
+    if (zero.kind === "command") {
+      expect(commandHealthStartPeriodSeconds(zero)).toBe(0);
+      expect(commandHealthWaitSeconds(zero)).toBe(90);
+    }
+
+    const max = HealthCheckSchema.parse({
+      kind: "command",
+      command: "python -m bot.health",
+      startPeriodSeconds: 900,
+    });
+    expect(max).toEqual({
+      kind: "command",
+      command: "python -m bot.health",
+      startPeriodSeconds: 900,
+    });
+    if (max.kind === "command") {
+      expect(commandHealthStartPeriodSeconds(max)).toBe(900);
+      expect(commandHealthWaitSeconds(max)).toBe(990);
+    }
+
+    for (const bad of [-1, 901, 1.5, Number.NaN, "60"]) {
+      expect(
+        issuesOf(
+          HealthCheckSchema.safeParse({
+            kind: "command",
+            command: "python -m bot.health",
+            startPeriodSeconds: bad,
+          }),
+        ),
+      ).toEqual([expect.objectContaining({ path: "startPeriodSeconds" })]);
+    }
+
+    expect(HealthCheckSchema.safeParse({ kind: "process", startPeriodSeconds: 60 }).success).toBe(
+      false,
+    );
+
+    expect(
+      DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        app: {
+          healthCheck: {
+            kind: "command",
+            command: "python -m bot.health",
+            startPeriodSeconds: 300,
+          },
+        },
+      }).app?.healthCheck,
+    ).toEqual({
+      kind: "command",
+      command: "python -m bot.health",
+      startPeriodSeconds: 300,
+    });
   });
 });
 

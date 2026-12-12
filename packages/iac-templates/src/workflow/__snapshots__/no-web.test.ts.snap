@@ -325,11 +325,11 @@ stages:
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           exit 1
                         fi
                         start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        _deadline=$(( $(date +%s) + 60 ))
+                        _deadline=$(( $(date +%s) + 150 ))
                         _healthy=0
                         while [ "$(date +%s)" -lt "$_deadline" ]; do
                           _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -341,7 +341,7 @@ stages:
                         done
                         if [ "$_healthy" -ne 1 ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           docker rm -f "$id" > /dev/null 2>&1 || true
                           exit 1
                         fi
@@ -644,11 +644,11 @@ stages:
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           exit 1
                         fi
                         start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        _deadline=$(( $(date +%s) + 60 ))
+                        _deadline=$(( $(date +%s) + 150 ))
                         _healthy=0
                         while [ "$(date +%s)" -lt "$_deadline" ]; do
                           _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -660,7 +660,7 @@ stages:
                         done
                         if [ "$_healthy" -ne 1 ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           docker rm -f "$id" > /dev/null 2>&1 || true
                           exit 1
                         fi
@@ -1781,11 +1781,11 @@ pipelines:
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
                       if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                       exit 1
                     fi
                     start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                    _deadline=$(( $(date +%s) + 60 ))
+                    _deadline=$(( $(date +%s) + 150 ))
                     _healthy=0
                     while [ "$(date +%s)" -lt "$_deadline" ]; do
                       _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -1797,7 +1797,7 @@ pipelines:
                     done
                     if [ "$_healthy" -ne 1 ]; then
                       if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                       docker rm -f "$id" > /dev/null 2>&1 || true
                       exit 1
                     fi
@@ -2037,11 +2037,11 @@ pipelines:
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
                 if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                 exit 1
               fi
               start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-              _deadline=$(( $(date +%s) + 60 ))
+              _deadline=$(( $(date +%s) + 150 ))
               _healthy=0
               while [ "$(date +%s)" -lt "$_deadline" ]; do
                 _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -2053,7 +2053,7 @@ pipelines:
               done
               if [ "$_healthy" -ne 1 ]; then
                 if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                 docker rm -f "$id" > /dev/null 2>&1 || true
                 exit 1
               fi
@@ -3304,11 +3304,11 @@ jobs:
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             exit 1
           fi
           start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-          _deadline=$(( $(date +%s) + 60 ))
+          _deadline=$(( $(date +%s) + 150 ))
           _healthy=0
           while [ "$(date +%s)" -lt "$_deadline" ]; do
             _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -3320,7 +3320,7 @@ jobs:
           done
           if [ "$_healthy" -ne 1 ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             docker rm -f "$id" > /dev/null 2>&1 || true
             exit 1
           fi
@@ -3492,7 +3492,7 @@ jobs:
               exit 1
             fi
             start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-            _deadline=$(( $(date +%s) + 60 ))
+            _deadline=$(( $(date +%s) + 150 ))
             _healthy=0
             while [ "$(date +%s)" -lt "$_deadline" ]; do
               _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -5506,11 +5506,11 @@ jobs:
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             exit 1
           fi
           start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-          _deadline=$(( $(date +%s) + 60 ))
+          _deadline=$(( $(date +%s) + 150 ))
           _healthy=0
           while [ "$(date +%s)" -lt "$_deadline" ]; do
             _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -5522,7 +5522,7 @@ jobs:
           done
           if [ "$_healthy" -ne 1 ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             docker rm -f "$id" > /dev/null 2>&1 || true
             exit 1
           fi
@@ -5694,7 +5694,7 @@ jobs:
               exit 1
             fi
             start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-            _deadline=$(( $(date +%s) + 60 ))
+            _deadline=$(( $(date +%s) + 150 ))
             _healthy=0
             while [ "$(date +%s)" -lt "$_deadline" ]; do
               _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -7446,11 +7446,11 @@ deploy:
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         exit 1
       fi
       start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-      _deadline=$(( $(date +%s) + 60 ))
+      _deadline=$(( $(date +%s) + 150 ))
       _healthy=0
       while [ "$(date +%s)" -lt "$_deadline" ]; do
         _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -7462,7 +7462,7 @@ deploy:
       done
       if [ "$_healthy" -ne 1 ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         docker rm -f "$id" > /dev/null 2>&1 || true
         exit 1
       fi
@@ -7706,11 +7706,11 @@ rollback:
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         exit 1
       fi
       start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-      _deadline=$(( $(date +%s) + 60 ))
+      _deadline=$(( $(date +%s) + 150 ))
       _healthy=0
       while [ "$(date +%s)" -lt "$_deadline" ]; do
         _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -7722,7 +7722,7 @@ rollback:
       done
       if [ "$_healthy" -ne 1 ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         docker rm -f "$id" > /dev/null 2>&1 || true
         exit 1
       fi
@@ -8915,7 +8915,7 @@ restore_values
     exit 1
   fi
   start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-  _deadline=$(( $(date +%s) + 60 ))
+  _deadline=$(( $(date +%s) + 150 ))
   _healthy=0
   while [ "$(date +%s)" -lt "$_deadline" ]; do
     _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -9036,11 +9036,11 @@ docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
   if [ -n "$id" ]; then keep_failed app "$id" health; fi
-  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
   exit 1
 fi
 start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-_deadline=$(( $(date +%s) + 60 ))
+_deadline=$(( $(date +%s) + 150 ))
 _healthy=0
 while [ "$(date +%s)" -lt "$_deadline" ]; do
   _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -9052,7 +9052,7 @@ while [ "$(date +%s)" -lt "$_deadline" ]; do
 done
 if [ "$_healthy" -ne 1 ]; then
   if [ -n "$id" ]; then keep_failed app "$id" health; fi
-  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
   docker rm -f "$id" > /dev/null 2>&1 || true
   exit 1
 fi

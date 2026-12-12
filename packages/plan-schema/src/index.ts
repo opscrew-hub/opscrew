@@ -94,6 +94,15 @@ export {
   parseHeadscaleVersion,
 } from "./headscale";
 export {
+  COMMAND_HEALTHCHECK_INTERVAL_SECONDS,
+  COMMAND_HEALTHCHECK_RETRIES,
+  COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS,
+  COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT,
+  COMMAND_HEALTHCHECK_START_PERIOD_MAX,
+  COMMAND_HEALTHCHECK_TIMEOUT_SECONDS,
+  type CommandHealthCheck,
+  commandHealthStartPeriodSeconds,
+  commandHealthWaitSeconds,
   type HealthCheck,
   HealthCheckSchema,
   requireWebProcess,

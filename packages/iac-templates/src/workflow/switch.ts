@@ -2,6 +2,7 @@
 import {
   APP_SERVER,
   appCopyServers,
+  commandHealthWaitSeconds,
   type DeployPlan,
   gameServerAgentOf,
   hasRemoteAppCopies,
@@ -1410,7 +1411,7 @@ function switchLines(
             "  exit 1",
             "fi",
             'start_restarts="$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
-            `_deadline=$(( $(date +%s) + ${DEPLOY_TIMEOUT_SECONDS} ))`,
+            `_deadline=$(( $(date +%s) + ${commandHealthWaitSeconds(healthCheck)} ))`,
             "_healthy=0",
             'while [ "$(date +%s)" -lt "$_deadline" ]; do',
             `  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"`,
@@ -1531,9 +1532,9 @@ function appProcessFailed(plan: DeployPlan): string {
   return `::error::The app container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`${failedLogs(plan)}\`, then fix the app or its command and push again.`;
 }
 
-/** Shown when an app without a web process fails its command health check (FR-6807). */
-function appCommandFailed(plan: DeployPlan, command: string): string {
-  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
+/** Shown when an app without a web process fails its command health check (FR-6807, #300). */
+function appCommandFailed(plan: DeployPlan, command: string, waitSeconds: number): string {
+  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${waitSeconds} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
 }
 
 /** The app's site as the server had it before this deploy, while the edge takes the new one. */
@@ -2585,7 +2586,10 @@ export function switchCommands(
       const cmdQuote = (text: string) => shellQuote(text).replaceAll("${{", "$''{{");
       const failedLines =
         noWebCheck.kind === "command"
-          ? [keepCmd, `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command))}`]
+          ? [
+              keepCmd,
+              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck)))}`,
+            ]
           : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(agent), {
         processFailed: [keepProc, procMsg],
