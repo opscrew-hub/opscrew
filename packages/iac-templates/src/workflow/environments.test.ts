@@ -451,6 +451,8 @@ function runScript(script: string, fakes: string, env: Record<string, string>, c
       RUNNER_TEMP: work,
       GITHUB_OUTPUT: `${work}/output`,
       GITHUB_STEP_SUMMARY: `${work}/summary`,
+      GITHUB_RUN_ID: "4242",
+      GITHUB_RUN_ATTEMPT: "1",
       ...env,
     },
     encoding: "utf8",
@@ -951,6 +953,7 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
     expect(stepOf(deploy(server), ROLLBACK).env).toEqual({
       IMAGE: "${{ needs.build.outputs.image || needs.verify.outputs.image }}",
       MODE: "${{ inputs.rollback && 'rollback' || 'deploy' }}",
+      STARTED: "${{ steps.start.outcome }}",
     });
     expect(runOf(server, ROLLBACK)).toContain(
       'outcome="$(sh -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"',
@@ -1108,6 +1111,8 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
         REGISTRY_TOKEN: "registry-placeholder",
         GITHUB_ACTOR: "octocat",
         RUNNER_TEMP: `${work}/lock-temp`,
+        // The start step's outcome, which the workflow gives the rollback step.
+        STARTED: "failure",
       };
       mkdirSync(`${env.OPSCREW_APPS_DIR}/shop-dev`, { recursive: true });
       mkdirSync(env.RUNNER_TEMP, { recursive: true });

@@ -17,7 +17,7 @@ describe("renderWorkflow honours the server's SSH port", () => {
   it("passes a port other than 22 to every ssh and scp call (deploy and rollback)", () => {
     const content = workflowWithScripts(ownPublic, testContext({ sshPort: 2222 })).content;
     const runs = sshRuns(content);
-    expect(runs).toHaveLength(3); // upload, start, roll back
+    expect(runs).toHaveLength(4); // upload, start, roll back, remove the values kept before the start
     for (const run of runs) {
       expect(run).toMatch(/ssh_opts=\([^)]* -o Port=2222\)/);
       for (const line of run.split("\n")) {

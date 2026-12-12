@@ -189,6 +189,12 @@ export const START_OUTCOME = ".start.outcome";
  */
 export const START_SWITCHED = ".start.switched";
 
+/**
+ * What {@link START_SWITCHED} says on a web copy the autoscaler keeps stopped (ADR 0042), whose
+ * switch created its container without starting it: its rollback leaves it so.
+ */
+const INACTIVE_SWITCH = "inactive";
+
 /** `writeEnv`, then {@link START_SWITCHED}. */
 function markSwitched(writeEnv: string): string {
   return `${writeEnv} && : > ${START_SWITCHED}`;
@@ -204,6 +210,48 @@ function markSwitched(writeEnv: string): string {
 export function appEnvWrite(dir: string): string {
   const path = `${dir}/app.env`;
   return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+}
+
+/**
+ * The folder in the app's folder where a step that writes `app.env` and `mask.re` before any start
+ * keeps them as they were ({@link keepValues}), owner-only, until the start ran.
+ */
+export const VALUES_BEFORE = ".values.before";
+
+/** The files {@link VALUES_BEFORE} keeps: the app's values and Grafana Alloy's masking file. */
+const KEPT_VALUES = "app.env mask.re";
+
+/** The file in {@link VALUES_BEFORE} that names the run that kept it (`<run id>.<attempt>`). */
+const KEPT_RUN = "run";
+
+/** What {@link valuesBack} exits with when the kept copy is not the run's own: it changed nothing. */
+export const OTHER_RUN_VALUES = 3;
+
+/**
+ * The command that keeps `app.env` and `mask.re` of the app's folder `dir` in {@link VALUES_BEFORE},
+ * with the run's id read from stdin ({@link KEPT_RUN}), last; an earlier copy goes first.
+ */
+export function keepValues(dir: string): string {
+  const kept = `${dir}/${VALUES_BEFORE}`;
+  return `rm -rf ${kept} && umask 077 && mkdir ${kept} && for f in ${KEPT_VALUES}; do if [ -f ${dir}/$f ]; then cp -p ${dir}/$f ${kept}/; fi; done && cat > ${kept}/${KEPT_RUN}`;
+}
+
+/**
+ * The command that puts `app.env` and `mask.re` of the app's folder `dir` back as {@link keepValues}
+ * found them, byte for byte (one that wasn't there goes), each written in place (Alloy follows the
+ * file), then removes the kept copy. It reads the run's id from stdin and puts back only a copy that
+ * run kept: another run's (or a copy never finished) stays, and the command exits
+ * {@link OTHER_RUN_VALUES} without changing anything, so it must run in a shell of its own. Without
+ * a kept copy it changes nothing.
+ */
+export function valuesBack(dir: string): string {
+  const kept = `${dir}/${VALUES_BEFORE}`;
+  return `IFS= read -r run; if [ -d ${kept} ]; then if [ -z "$run" ] || [ "$(cat ${kept}/${KEPT_RUN} 2> /dev/null)" != "$run" ]; then exit ${OTHER_RUN_VALUES}; fi; for f in ${KEPT_VALUES}; do if [ -f ${kept}/$f ]; then cp -p ${kept}/$f ${dir}/$f; else rm -f ${dir}/$f; fi; done && rm -rf ${kept}; fi`;
+}
+
+/** The command that removes the kept copy of {@link keepValues} in the app's folder `dir`. */
+export function dropValues(dir: string): string {
+  return `rm -rf ${dir}/${VALUES_BEFORE}`;
 }
 
 /**
@@ -3402,7 +3450,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const inactiveBranch = edgeCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
-        `  ${writeEnv}`,
+        `  ${writeEnvFor(plan, server)} && echo ${INACTIVE_SWITCH} > ${START_SWITCHED}`,
         "  docker compose up --no-start --no-deps app",
         ...startProcesses(workers, [
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -3471,7 +3519,8 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
  * prints `unchanged` if this copy never switched to `$1`, `no-previous` if `.env.previous` is
  * absent or identical, or switches the copy's web container and workers back to `.env.previous`
  * and prints `restored`. The values of `app.env` come back as on the app's server
- * ({@link BEFORE_SWITCH_BACK}).
+ * ({@link BEFORE_SWITCH_BACK}). A web copy the autoscaler keeps stopped ({@link INACTIVE_SWITCH})
+ * gets its container created again on the version and values from before, still not started.
  */
 export function copyServerRollbackCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
@@ -3486,12 +3535,23 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
         "fi",
       ]
     : [];
+  const switchBack = () =>
+    switchCopyApp(plan, server, hosts, [
+      `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
+    ]);
   const back = [
-    ...(isWebCopy
-      ? switchCopyApp(plan, server, hosts, [
-          `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
-        ])
-      : [writeEnvFor(plan, server)]),
+    ...(!isWebCopy
+      ? [writeEnvFor(plan, server)]
+      : usesManagedLoadBalancer(plan)
+        ? switchBack()
+        : [
+            `if [ "$(cat ${START_SWITCHED})" = ${INACTIVE_SWITCH} ]; then`,
+            `  ${writeEnvFor(plan, server)}`,
+            "  docker compose up --no-start --no-deps app",
+            "else",
+            ...switchBack().map((line) => `  ${line}`),
+            "fi",
+          ]),
     ...restoreProcesses(workers),
   ];
   return [

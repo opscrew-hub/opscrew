@@ -156,6 +156,8 @@ describe("the release's env file, release.db.env (047)", () => {
           '    *"cat > /srv/apps/shop/"*)',
           '      local name="${cmd##*cat > /srv/apps/shop/}"',
           '      name="${name%% *}"',
+          // The kept values' run id goes in a folder of its own.
+          `      mkdir -p "$(dirname "${toPosix(remoteDir)}/$name")"`,
           `      cat > "${toPosix(remoteDir)}/$name"`,
           "      ;;",
           "  esac",
@@ -170,6 +172,8 @@ describe("the release's env file, release.db.env (047)", () => {
         const baseEnv: NodeJS.ProcessEnv = {
           ...process.env,
           HOST: "203.0.113.10",
+          GITHUB_RUN_ID: "4242",
+          GITHUB_RUN_ATTEMPT: "1",
           OPSCREW_APP_ENV: "DATABASE_URL=postgres://app:runtime-secret-val@db:5432/app",
           OPSCREW_SERVICE_DB_ENV: "POSTGRES_PASSWORD=admin-secret-val",
         };

@@ -2,7 +2,15 @@
 // Feature 033 (T3307 & T3308): serial 1-by-1 rolling deploy, rollback, and secret rotation across
 // web and worker copy servers, keeping single-copy workflows unchanged.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP_SERVER, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -292,7 +300,7 @@ describe("033 copy-server deploy secrets & serial rolling workflow (T3307)", () 
     const rollback = steps.find((s) => s.name === "Roll back to the previous version");
     expect(rollback?.run).toContain("copy_server_sh()");
     // Copy rollback runs both on the stuck DB put-back path and on the normal rollback path.
-    const matches = rollback?.run?.match(/copy_server_sh "\$server"/g) ?? [];
+    const matches = rollback?.run?.match(/copy_server_sh "\$server" "\$IMAGE"/g) ?? [];
     expect(matches.length).toBe(2);
   });
 });
@@ -359,11 +367,13 @@ describe.skipIf(!shWorks())(
       work = mkdtempSync(join(tmpdir(), "opscrew-copy-rollback-")).replaceAll("\\", "/");
       fakeBin(work, {
         // `ssh … deploy@host <command>` runs the command here, /srv mapped to $WORK/srv; `sh -s`
-        // reads its script on stdin, as over SSH.
+        // reads its script on stdin, as over SSH. A command holding SSH_FAIL_ON fails, as does a
+        // `compose pull` with PULL_FAIL.
         ssh: [
           "#!/usr/bin/env bash",
           'while [[ "$1" != deploy@* ]]; do shift; done',
           "shift",
+          'if [[ -n "${SSH_FAIL_ON:-}" && "$*" == *"$SSH_FAIL_ON"* ]]; then exit 255; fi',
           'if [[ "$1" == sh && "$2" == -s ]]; then shift 3; exec sh -s -- "$@"; fi',
           'cmd="$*"',
           'exec sh -c "${cmd//\\/srv\\//$WORK/srv/}"',
@@ -374,6 +384,7 @@ describe.skipIf(!shWorks())(
           "#!/bin/sh",
           'echo "docker $*" >> "$WORK/docker.log"',
           'if [ "$1" = login ]; then cat > /dev/null; fi',
+          'if [ "$2" = pull ] && [ -n "${PULL_FAIL:-}" ]; then exit 1; fi',
         ].join("\n"),
       });
       mkdirSync(join(work, "srv", "apps", "shop"), { recursive: true });
@@ -384,6 +395,87 @@ describe.skipIf(!shWorks())(
     const read = (name: string) =>
       existsSync(appFile(name)) ? readFileSync(appFile(name), "utf8").trim() : undefined;
     const env = () => ({ WORK: work, OPSCREW_APPS_DIR: `${work}/srv/apps` });
+
+    /** Runs the deploy step `name` of `plan` as GitHub Actions does, with `extra` in its env. */
+    const runStep = (
+      plan: ReturnType<typeof scaledPlan>,
+      name: string,
+      extra: Record<string, string>,
+    ) => {
+      const step = deploySteps(plan).find((s) => s.name === name);
+      expect(step?.run, name).toBeDefined();
+      const script = join(work, "step.sh");
+      writeFileSync(script, step?.run ?? "");
+      const res = spawnSync("bash", [script], {
+        env: {
+          ...process.env,
+          ...env(),
+          PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+          HOST: "203.0.113.11",
+          IMAGE: RUNNING,
+          GITHUB_ACTOR: "octocat",
+          RUNNER_TEMP: `${work}/tmp`,
+          REGISTRY_TOKEN: "registry-token-placeholder",
+          GITHUB_RUN_ID: "4242",
+          GITHUB_RUN_ATTEMPT: "1",
+          ...extra,
+        },
+        encoding: "utf8",
+      });
+      return { status: res.status, output: `${res.stdout}${res.stderr}` };
+    };
+    const bytes = (name: string) =>
+      existsSync(appFile(name)) ? readFileSync(appFile(name), "utf8") : undefined;
+
+    it("a pre-pull that fails after writing the values puts app.env and mask.re back byte for byte (T7718)", () => {
+      const plan = monitoredScaledPlan({ withWorkerCopy: true });
+      const values = `${BEFORE}\r\nLAST=no-newline-at-the-end`;
+      const name = "Prepare and pre-pull on copy server worker-1";
+      const secret = copyServerEnvSecrets("worker-1").appEnv;
+      for (const first of [false, true]) {
+        rmSync(appFile("app.env"), { force: true });
+        rmSync(appFile("mask.re"), { force: true });
+        // A first deploy there has neither file yet.
+        if (!first) {
+          writeFileSync(appFile("app.env"), values);
+          writeFileSync(appFile("mask.re"), "(hello-from-before)");
+        }
+        const failed = runStep(plan, name, { [secret]: NOW, PULL_FAIL: "1" });
+        expect(failed.status).not.toBe(0);
+        expect(bytes("app.env")).toBe(first ? undefined : values);
+        expect(bytes("mask.re")).toBe(first ? undefined : "(hello-from-before)");
+        expect(existsSync(appFile(".values.before"))).toBe(false);
+        expect(failed.output).not.toContain("could not put back");
+      }
+
+      // The same step that succeeds writes them as before.
+      const written = runStep(plan, name, { [secret]: NOW });
+      expect(written.status, written.output).toBe(0);
+      expect(read("app.env")).toBe(NOW);
+      expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+      // The kept copy (no values: a first deploy there) stays for the rollback step until the
+      // start, with the run that kept it.
+      expect(readdirSync(appFile(".values.before"))).toEqual(["run"]);
+      expect(readFileSync(appFile(".values.before/run"), "utf8")).toBe("4242.1\n");
+    });
+
+    it("a services step on a copy that fails after writing app.env puts it back (T7718)", () => {
+      const plan = monitoredScaledPlan({ withHybridCache: true });
+      const values = `${BEFORE}\r\nLAST=no-newline-at-the-end`;
+      writeFileSync(appFile("app.env"), values);
+      writeFileSync(appFile("mask.re"), "(hello-from-before)");
+      const failed = runStep(plan, "Update the services on the server web-2", {
+        [copyServerEnvSecrets("web-2").appEnv]: NOW,
+        RUNNING,
+        MODE: "deploy",
+        SSH_FAIL_ON: "cat > /srv/apps/shop/mask.re",
+      });
+      expect(failed.status).not.toBe(0);
+      expect(bytes("app.env.previous"), failed.output).toBe(values);
+      expect(bytes("app.env")).toBe(values);
+      expect(bytes("mask.re")).toBe("(hello-from-before)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+    });
 
     it("puts the copy's values back and leaves it on the image it runs, after an earlier deploy finished there", () => {
       for (const monitored of [false, true]) {
@@ -412,6 +504,8 @@ describe.skipIf(!shWorks())(
             GITHUB_ACTOR: "octocat",
             RUNNER_TEMP: `${work}/tmp`,
             REGISTRY_TOKEN: "registry-token-placeholder",
+            GITHUB_RUN_ID: "4242",
+            GITHUB_RUN_ATTEMPT: "1",
             [copyServerEnvSecrets("worker-1").appEnv]: NOW,
           },
           encoding: "utf8",
@@ -444,6 +538,174 @@ describe.skipIf(!shWorks())(
       expect(rollback.stdout, rollback.output).toBe("unchanged");
       expect(read("app.env")).toBe(BEFORE);
       expect(read("mask.re")).toBe("(kept-by-the-cache-env|hello-from-before)");
+    });
+  },
+);
+
+describe.skipIf(!shWorks())(
+  "the values a step before the start kept, on several copy servers (077, T7718)",
+  () => {
+    const RUNNING = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+    const HOSTS = { "web-2": "203.0.113.12", "web-3": "203.0.113.13" } as const;
+    const BEFORE = { "web-2": "GREETING=web-2-before\r\nLAST=x", "web-3": "GREETING=web-3-before" };
+    const MASK = { "web-2": "(web-2-before)", "web-3": "(web-3-before)" };
+    const NOW = "GREETING=hello-from-the-new-run";
+    let work = "";
+
+    /** web-2 and web-3, two web copies with no services, with monitoring (so a mask.re). */
+    function twoCopies() {
+      const base = monitoredScaledPlan();
+      const web3 = { ...(base.servers?.[0] ?? {}), name: "web-3" };
+      return DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, servers: ["web-2", "web-3"] },
+        servers: [...(base.servers ?? []), web3],
+        network: {
+          ...base.network,
+          members: [
+            ...(base.network?.members ?? []),
+            { name: "web-3", address: "10.200.0.3", port: 51820, publicKey: WG_KEY(3) },
+          ],
+        },
+      });
+    }
+
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), "opscrew-kept-values-")).replaceAll("\\", "/");
+      fakeBin(work, {
+        // `ssh … deploy@<host> …` runs here in $WORK/hosts/<host>, /srv mapped there, a script on
+        // stdin (`sh -s`) included.
+        ssh: [
+          "#!/usr/bin/env bash",
+          'while [[ "$1" != deploy@* ]]; do shift; done',
+          'root="$WORK/hosts/${1#deploy@}"',
+          "shift",
+          'export OPSCREW_APPS_DIR="$root/srv/apps"',
+          'if [[ "$1" == sh && "$2" == -s ]]; then',
+          "  shift 3",
+          '  script="$(cat)"',
+          '  printf "%s\\n" "${script//\\/srv\\//$root/srv/}" | sh -s -- "$@"',
+          "  exit",
+          "fi",
+          'cmd="$*"',
+          'exec sh -c "${cmd//\\/srv\\//$root/srv/}"',
+        ].join("\n"),
+        scp: "#!/bin/sh\nexit 0",
+        flock: "#!/bin/sh\nexit 0",
+        docker: [
+          "#!/bin/sh",
+          'if [ "$1" = login ]; then cat > /dev/null; fi',
+          'if [ "$2" = pull ] && [ -n "${PULL_FAIL:-}" ]; then exit 1; fi',
+        ].join("\n"),
+      });
+      mkdirSync(join(work, "tmp"), { recursive: true });
+      for (const host of [...Object.values(HOSTS), "203.0.113.10"]) {
+        mkdirSync(join(work, "hosts", host, "srv", "apps", "shop"), { recursive: true });
+      }
+    });
+    afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+    const onHost = (server: keyof typeof HOSTS, name: string) =>
+      join(work, "hosts", HOSTS[server], "srv", "apps", "shop", name);
+    const bytes = (server: keyof typeof HOSTS, name: string) =>
+      existsSync(onHost(server, name)) ? readFileSync(onHost(server, name), "utf8") : undefined;
+    const runStep = (step: Step | undefined, extra: Record<string, string>) => {
+      expect(step?.run).toBeDefined();
+      const script = join(work, "step.sh");
+      writeFileSync(script, step?.run ?? "");
+      const res = spawnSync("bash", [script], {
+        env: {
+          ...process.env,
+          WORK: work,
+          PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+          HOST: "203.0.113.10",
+          SERVER_HOST_WEB_2: HOSTS["web-2"],
+          SERVER_HOST_WEB_3: HOSTS["web-3"],
+          IMAGE: RUNNING,
+          MODE: "deploy",
+          GITHUB_ACTOR: "octocat",
+          RUNNER_TEMP: `${work}/tmp`,
+          REGISTRY_TOKEN: "registry-token-placeholder",
+          GITHUB_RUN_ID: "4242",
+          GITHUB_RUN_ATTEMPT: "1",
+          ...extra,
+        },
+        encoding: "utf8",
+      });
+      return { status: res.status, output: `${res.stdout}${res.stderr}` };
+    };
+    /** web-2's pre-pull succeeds, web-3's fails at the pull (web-3 puts its own values back). */
+    const prepullBoth = (plan: ReturnType<typeof twoCopies>) => {
+      for (const server of ["web-2", "web-3"] as const) {
+        writeFileSync(onHost(server, "app.env"), BEFORE[server]);
+        writeFileSync(onHost(server, "mask.re"), MASK[server]);
+      }
+      const steps = deploySteps(plan);
+      const prepull = (server: keyof typeof HOSTS, extra: Record<string, string> = {}) =>
+        runStep(
+          steps.find((s) => s.name === `Prepare and pre-pull on copy server ${server}`),
+          { HOST: HOSTS[server], [copyServerEnvSecrets(server).appEnv]: NOW, ...extra },
+        );
+      const web2 = prepull("web-2");
+      expect(web2.status, web2.output).toBe(0);
+      expect(bytes("web-2", "app.env")).toBe(`${NOW}\n`);
+      expect(prepull("web-3", { PULL_FAIL: "1" }).status).not.toBe(0);
+      return steps;
+    };
+
+    it("when a later step fails before the start, the rollback step puts web-2's values back too", () => {
+      const plan = twoCopies();
+      const steps = prepullBoth(plan);
+      const rollback = steps.find((s) => s.name === "Roll back to the previous version");
+      expect(rollback?.if).toContain("steps.start.outcome == 'skipped'");
+      const back = runStep(rollback, { STARTED: "skipped" });
+      expect(back.status).toBe(1);
+      expect(back.output).toContain("the servers keep the version and the values they had");
+      for (const server of ["web-2", "web-3"] as const) {
+        expect(bytes(server, "app.env")).toBe(BEFORE[server]);
+        expect(bytes(server, "mask.re")).toBe(MASK[server]);
+        expect(existsSync(onHost(server, ".values.before"))).toBe(false);
+      }
+    });
+
+    it("a later run that fails before its start leaves the values an earlier run kept alone", () => {
+      const plan = twoCopies();
+      const steps = prepullBoth(plan);
+      const rollback = steps.find((s) => s.name === "Roll back to the previous version");
+      // Another run, and a retry of the same run, failed before their upload.
+      const later: Record<string, string>[] = [
+        { GITHUB_RUN_ID: "4243" },
+        { GITHUB_RUN_ATTEMPT: "2" },
+      ];
+      for (const other of later) {
+        const back = runStep(rollback, { STARTED: "skipped", ...other });
+        expect(back.status).toBe(1);
+        expect(back.output).toContain(
+          "::warning::The values kept on the copy server web-2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.",
+        );
+        expect(back.output).toContain("the servers keep the version and the values they had");
+        expect(bytes("web-2", "app.env")).toBe(`${NOW}\n`);
+        expect(existsSync(onHost("web-2", ".values.before"))).toBe(true);
+      }
+      // The run that kept them puts them back.
+      const same = runStep(rollback, { STARTED: "skipped" });
+      expect(same.status).toBe(1);
+      expect(same.output).not.toContain("::warning::");
+      expect(bytes("web-2", "app.env")).toBe(BEFORE["web-2"]);
+      expect(existsSync(onHost("web-2", ".values.before"))).toBe(false);
+    });
+
+    it("once the start ran, the kept values go", () => {
+      const plan = twoCopies();
+      const steps = prepullBoth(plan);
+      expect(existsSync(onHost("web-2", ".values.before"))).toBe(true);
+      const drop = steps.find((s) => s.name === "Remove the values kept before the start");
+      expect(drop?.if).toBe("always() && steps.start.outcome != 'skipped'");
+      const dropped = runStep(drop, {});
+      expect(dropped.status, dropped.output).toBe(0);
+      expect(dropped.output).toBe("");
+      expect(existsSync(onHost("web-2", ".values.before"))).toBe(false);
+      expect(bytes("web-2", "app.env")).toBe(`${NOW}\n`);
     });
   },
 );

@@ -359,7 +359,7 @@ const hasBash = bashWorks();
  * a file as GitHub Actions does: `bash -c` cuts a here-document over 8 KiB short (bash 5.2 on
  * MSYS), and the server script of an nginx deploy is longer.
  */
-function run(script: string, env: Record<string, string> = {}, app = "shop") {
+function run(script: string, env: Record<string, string | undefined> = {}, app = "shop") {
   const file = join(work, "step.sh");
   writeFileSync(file, `${PRELUDE}\n${script}`);
   const result = spawnSync("bash", [file], {
@@ -374,9 +374,13 @@ function run(script: string, env: Record<string, string> = {}, app = "shop") {
       GITHUB_STEP_SUMMARY: `${work}/summary`,
       RUNNER_TEMP: `${work}/tmp`,
       REGISTRY_TOKEN: "registry-token-placeholder",
+      GITHUB_RUN_ID: "4242",
+      GITHUB_RUN_ATTEMPT: "1",
       PROCESSES: "worker beat cron",
       // A push's, which the workflow gives every start and rollback step.
       MODE: "deploy",
+      // The start step's outcome, which the workflow gives the rollback step.
+      STARTED: "failure",
       ...env,
     },
     encoding: "utf8",
@@ -1428,6 +1432,92 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         expect(statSync(appFile("app.env.previous")).mode & 0o777).toBe(0o600);
       }
       expect(result.output).toBe("");
+    });
+
+    it("puts app.env and mask.re back byte for byte when it fails after writing them, before any start (T7718)", () => {
+      const guarded = scripts(withMonitoring(withPlan(plan, { deploy: { snapshots: true } })));
+      expect(guarded.upload).toContain("snapshot.sh");
+      const values = "GREETING=hello-from-before\r\nLAST=no-newline-at-the-end";
+      const mask = "(hello-from-before)";
+      const now = "GREETING=hello-from-the-new-run";
+      const arrange = () => {
+        writeFileSync(appFile("app.env"), values);
+        writeFileSync(appFile("mask.re"), mask);
+      };
+      arrange();
+      const written = run(guarded.upload, { OPSCREW_APP_ENV: now });
+      expect(written.status, written.output).toBe(0);
+      expect(written.output).toBe("");
+      expect(read("app.env")).toBe(now);
+      expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+      // The values before stay kept for the rollback step, until the start ran.
+      expect(readFileSync(appFile(".values.before/app.env"), "utf8")).toBe(values);
+      expect(readFileSync(appFile(".values.before/mask.re"), "utf8")).toBe(mask);
+      const calls = Number(file("ssh-count"));
+
+      // The last call, the snapshot script's upload, comes after both writes.
+      setUp();
+      arrange();
+      const failed = run(guarded.upload, {
+        OPSCREW_APP_ENV: now,
+        SSH_FAIL_AT: String(calls),
+      });
+      expect(failed.status).not.toBe(0);
+      // app.env was written: the one it replaced is app.env.previous.
+      expect(readFileSync(appFile("app.env.previous"), "utf8")).toBe(values);
+      expect(readFileSync(appFile("app.env"), "utf8")).toBe(values);
+      expect(readFileSync(appFile("mask.re"), "utf8")).toBe(mask);
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+      expect(failed.output).not.toContain("could not put back");
+    });
+
+    it("puts back only the values its own run kept, when a step before the start failed (T7718)", () => {
+      const guarded = scripts(withMonitoring(plan));
+      const values = "GREETING=hello-from-before";
+      const now = "GREETING=hello-from-the-new-run";
+      writeFileSync(appFile("app.env"), values);
+      writeFileSync(appFile("mask.re"), "(hello-from-before)");
+      const written = run(guarded.upload, { OPSCREW_APP_ENV: now });
+      expect(written.status, written.output).toBe(0);
+      // A later run fails before its upload: the kept copy is the earlier run's, so it stays.
+      const later = run(guarded.rollback, { GITHUB_RUN_ID: "4243", STARTED: "skipped" });
+      expect(later.status).toBe(1);
+      expect(later.output).toContain(
+        "::warning::The values kept on the app's server (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.",
+      );
+      expect(later.output).toContain("the servers keep the version and the values they had");
+      expect(read("app.env")).toBe(now);
+      expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+      expect(existsSync(appFile(".values.before"))).toBe(true);
+      // The run that kept it puts it back.
+      const same = run(guarded.rollback, { STARTED: "skipped" });
+      expect(same.status).toBe(1);
+      expect(same.output).not.toContain("::warning::");
+      expect(read("app.env")).toBe(values);
+      expect(read("mask.re")).toBe("(hello-from-before)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+    });
+
+    it("keeps and puts back the values as attempt 1 on a runner that sets no GITHUB_RUN_ATTEMPT (T7718)", () => {
+      const guarded = scripts(withMonitoring(plan));
+      const values = "GREETING=hello-from-before";
+      writeFileSync(appFile("app.env"), values);
+      writeFileSync(appFile("mask.re"), "(hello-from-before)");
+      // An undefined value leaves the variable out of the step's environment.
+      const noAttempt = { GITHUB_RUN_ATTEMPT: undefined };
+      const written = run(guarded.upload, {
+        ...noAttempt,
+        OPSCREW_APP_ENV: "GREETING=hello-from-the-new-run",
+      });
+      expect(written.status, written.output).toBe(0);
+      expect(read(".values.before/run")).toBe("4242.1");
+      const back = run(guarded.rollback, { ...noAttempt, STARTED: "skipped" });
+      expect(back.status).toBe(1);
+      expect(back.output).not.toContain("::warning::");
+      expect(back.output).toContain("the servers keep the version and the values they had");
+      expect(read("app.env")).toBe(values);
+      expect(read("mask.re")).toBe("(hello-from-before)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
     });
 
     it("removes an earlier app.env.previous when there is no app.env to keep", () => {

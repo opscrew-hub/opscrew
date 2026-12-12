@@ -68,6 +68,7 @@ describe("renderWorkflow for an own server in tunnel mode", () => {
       "Upload runtime files and environment",
       "Start the new version",
       "Roll back to the previous version",
+      "Remove the values kept before the start",
     ]);
     for (const step of sshSteps) {
       expect(step.env?.HOST).toBe("ssh-shop.example.com");
@@ -96,8 +97,8 @@ describe("renderWorkflow for an own server in tunnel mode", () => {
       // Only the ProxyCommand script names the variables, to hand the `_NEW` ones to cloudflared.
       if (step.name !== proxy) expect(run).not.toMatch(/TUNNEL_SERVICE_TOKEN/);
     }
-    expect(tunnel.match(/TUNNEL_SERVICE_TOKEN_(?:ID|SECRET):/g)).toHaveLength(6);
-    expect(tunnel.match(/TUNNEL_SERVICE_TOKEN_(?:ID|SECRET)_NEW:/g)).toHaveLength(6);
+    expect(tunnel.match(/TUNNEL_SERVICE_TOKEN_(?:ID|SECRET):/g)).toHaveLength(8);
+    expect(tunnel.match(/TUNNEL_SERVICE_TOKEN_(?:ID|SECRET)_NEW:/g)).toHaveLength(8);
   });
 
   it("checks health on the domain through Cloudflare", () => {

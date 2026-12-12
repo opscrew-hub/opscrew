@@ -1807,7 +1807,9 @@ describe("the deploy's upload of snapshot.sh", () => {
       `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'`,
     );
     expect(upload).toContain("          SNAPSHOT_PARTS='cache'");
-    expect(upload).toMatch(/\n {10}SNAPSHOT$/);
+    // The heredoc ends on its own line; the values kept before the upload stay for the rollback step
+    // (T7718).
+    expect(upload).toMatch(/\n {10}SNAPSHOT\n {10}trap - EXIT$/);
     expect(step(content, "Update the services on the server data")).toContain(
       "          SNAPSHOT_PARTS='db docs'",
     );

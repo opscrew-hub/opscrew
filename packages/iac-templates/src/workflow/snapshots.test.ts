@@ -1391,6 +1391,8 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
           SECRET_ROW: "row-value-from-the-database",
           GITHUB_RUN_ID: "4242",
           GITHUB_RUN_ATTEMPT: "1",
+          // The start step's outcome, which the workflow gives the rollback step.
+          STARTED: "failure",
           ...env,
         },
         encoding: "utf8",
@@ -1885,7 +1887,7 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
         const { common } = deploy(A, "rollback");
         expect(step(STEPS.others, common).status).toBe(0);
         // The start step was skipped: the rollback step runs next.
-        const back = step(STEPS.rollback, common);
+        const back = step(STEPS.rollback, { ...common, STARTED: "skipped", OTHERS: "success" });
         expect(back.status).toBe(1);
         expect(both()).toEqual(["rows of B\n", "docs of B\n"]);
         expect(callAt("compose start app")).toBeGreaterThan(callAt("compose stop app"));

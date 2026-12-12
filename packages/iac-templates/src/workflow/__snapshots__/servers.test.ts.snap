@@ -1115,6 +1115,9 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/services opscrew/runtime/edge "deploy@\${HOST}:/srv/apps/shop/"
+          printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before && umask 077 && mkdir /srv/apps/shop/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/shop/$f ]; then cp -p /srv/apps/shop/$f /srv/apps/shop/.values.before/; fi; done && cat > /srv/apps/shop/.values.before/run'
+          values_back() { printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/shop/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/shop/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_CACHE_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/cache.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'
@@ -1926,6 +1929,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               exit 1 ;;
           esac
           SNAPSHOT
+          trap - EXIT
       - id: others
         name: Change the data on the app's other servers
         if: inputs.rollback
@@ -2249,7 +2253,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             echo "::error::The app's server names no version by its image digest, so OpsCrew can't save the data on its other servers before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is."
             exit 1
           fi
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- hold "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" < "$RUNNER_TEMP/opscrew-hold.sh"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- hold "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-hold.sh"
           restored=""
           for entry in $got; do
             server="\${entry%%:*}"
@@ -2693,7 +2697,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           commit="\${TAG##*:}"
           echo "Rolled back to \\\`$IMAGE\\\` (built from \\\`\${commit%%-*}\\\`): no build, no release command." >> "$GITHUB_STEP_SUMMARY"
       - name: Roll back to the previous version
-        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure' || steps.others.outcome == 'failure' || steps.others.outcome == 'cancelled' || (steps.others.outcome == 'success' && steps.start.outcome == 'skipped'))
+        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped' || steps.health.outcome == 'failure' || steps.others.outcome == 'failure' || steps.others.outcome == 'cancelled')
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           SERVER_HOST_DATA: \${{ secrets.OPSCREW_SERVER_DATA_HOST }}
@@ -2701,9 +2705,22 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
           MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
           RUNNING: \${{ steps.outgoing.outputs.image }}
+          STARTED: \${{ steps.start.outcome }}
+          OTHERS: \${{ steps.others.outcome }}
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
+            back=ok
+            put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
+            printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/shop/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/shop/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi'; put_back $? "the app's server"
+            if [[ "$back" == ok ]]; then
+              echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
+            else
+              echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again."
+            fi
+            exit 1
+          fi
           held=none
           if [[ "$MODE" == rollback && "\${IMAGE:-}" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ && "\${RUNNING:-}" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
           server_sh() {
@@ -2992,7 +3009,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               exit 1 ;;
           esac
           REMOTE
-            held="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- held "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" < "$RUNNER_TEMP/opscrew-hold.sh")" || held=unknown
+            held="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- held "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-hold.sh")" || held=unknown
           fi
           if [[ "$held" != none ]]; then
             stuck=0
@@ -3195,6 +3212,14 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               echo "::error::The deploy failed and OpsCrew could not restore the previous version. Connect to the server and run \\\`docker compose ps\\\` in /srv/apps/shop." ;;
           esac
           exit 1
+      - name: Remove the values kept before the start
+        if: always() && steps.start.outcome != 'skipped'
+        env:
+          HOST: \${{ secrets.OPSCREW_HOST }}
+        run: |
+          set -uo pipefail
+          ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server. No other run puts it back, and the next deploy's upload replaces it."
       - name: Forget the app's hold for its other servers
         if: success() && steps.others.outputs.restored != ''
         env:
