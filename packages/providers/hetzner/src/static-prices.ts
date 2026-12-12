@@ -12,8 +12,17 @@
  * sin; they are the published hourly prices of https://www.hetzner.com/cloud/ without the primary
  * IPv4's €0.0008 an hour (the pages show both together). Hetzner bills each started hour up to the
  * monthly price (https://docs.hetzner.com/cloud/billing/faq/).
+ *
+ * Read again on 2026-12-12 (080 research, "Hetzner") from https://www.hetzner.com/cloud/cost-optimized/
+ * and https://www.hetzner.com/cloud/regular-performance/, whose prices hold the primary IPv4's €0.50:
+ * less that, the EU and Singapore prices of cx23 to cx53, cax11 to cax41 and cpx02 to cpx22 are the
+ * table's. HEL1 sells cpx02, cpx12 and cpx22 for less (Hetzner's HEL1 price cut of 2026-11-10, per
+ * its press page), so those three have HEL1's own price ({@link StaticServerType.hel1}).
  */
 export const STATIC_PRICES_AS_OF = "2026-10-14T00:00:00.000Z";
+
+/** When HEL1's own prices ({@link StaticServerType.hel1}) were read from hetzner.com. */
+export const STATIC_HEL1_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
 
 /** Price group a location belongs to in Hetzner's price list. */
 export type StaticPriceGroup = "eu" | "us" | "sin";
@@ -49,6 +58,12 @@ export interface StaticServerType {
    * not sold (or the price is unknown) there.
    */
   prices: Partial<Record<StaticPriceGroup, readonly [monthly: number, hourly: number]>>;
+  /**
+   * HEL1's own net EUR price, a month and an hour, where it is lower than the `eu` group's. The
+   * page gives monthly prices only; the hourly one is the monthly over {@link HOURS_TO_MONTHLY_CAP},
+   * to four decimals, as each hourly price the API gives is.
+   */
+  hel1?: readonly [monthly: number, hourly: number];
 }
 
 function type(
@@ -57,10 +72,35 @@ function type(
   memoryGb: number,
   diskGb: number,
   prices: StaticServerType["prices"],
+  hel1?: StaticServerType["hel1"],
 ): StaticServerType {
   const cpuType = name.startsWith("ccx") ? "dedicated" : "shared";
   const architecture = name.startsWith("cax") ? "arm" : "x86";
-  return { name, vcpus, memoryGb, diskGb, cpuType, architecture, prices };
+  return {
+    name,
+    vcpus,
+    memoryGb,
+    diskGb,
+    cpuType,
+    architecture,
+    prices,
+    ...(hel1 === undefined ? {} : { hel1 }),
+  };
+}
+
+/**
+ * A server type's static price in a location, a month and an hour, with the date it was read:
+ * HEL1's own where the table has one, else the location's group's; undefined where it isn't sold.
+ */
+export function staticPrice(
+  type: StaticServerType,
+  location: StaticLocation,
+): { price: readonly [monthly: number, hourly: number]; asOf: string; hel1: boolean } | undefined {
+  if (location.id === "hel1" && type.hel1 !== undefined) {
+    return { price: type.hel1, asOf: STATIC_HEL1_PRICES_AS_OF, hel1: true };
+  }
+  const price = type.prices[location.group];
+  return price === undefined ? undefined : { price, asOf: STATIC_PRICES_AS_OF, hel1: false };
 }
 
 /** Server types with their price per group (research.md "Hetzner prices", refreshed 2026-10-14). */
@@ -71,9 +111,9 @@ export const STATIC_SERVER_TYPES: readonly StaticServerType[] = [
   type("cx43", 8, 16, 160, { eu: [15.99, 0.0256] }),
   type("cx53", 16, 32, 320, { eu: [29.49, 0.0473] }),
   // Regular performance (shared, x86), current generation — EU and Singapore.
-  type("cpx02", 1, 1, 20, { eu: [5.99, 0.0096], sin: [7.49, 0.012] }),
-  type("cpx12", 1, 2, 40, { eu: [11.49, 0.0184], sin: [15.49, 0.0248] }),
-  type("cpx22", 2, 4, 80, { eu: [19.49, 0.0312], sin: [26.49, 0.0425] }),
+  type("cpx02", 1, 1, 20, { eu: [5.99, 0.0096], sin: [7.49, 0.012] }, [4.99, 0.008]),
+  type("cpx12", 1, 2, 40, { eu: [11.49, 0.0184], sin: [15.49, 0.0248] }, [9.49, 0.0152]),
+  type("cpx22", 2, 4, 80, { eu: [19.49, 0.0312], sin: [26.49, 0.0425] }, [16.49, 0.0264]),
   type("cpx32", 4, 8, 160, { eu: [35.49, 0.0569], sin: [48.99, 0.0785] }),
   type("cpx42", 8, 16, 320, { eu: [69.49, 0.1114], sin: [93.49, 0.1498] }),
   type("cpx52", 12, 24, 480, { eu: [100.49, 0.161], sin: [134.49, 0.2155] }),

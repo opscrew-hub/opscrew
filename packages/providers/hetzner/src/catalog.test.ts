@@ -4,7 +4,11 @@ import { describe, expect, it } from "vitest";
 import { fakeSleep, fixture, hetznerFetch } from "./__fixtures__/fixtures";
 import { HetznerCatalog, StaticHetznerCatalog } from "./catalog";
 import { HetznerClient } from "./client";
-import { HOURS_TO_MONTHLY_CAP, STATIC_PRICES_AS_OF } from "./static-prices";
+import {
+  HOURS_TO_MONTHLY_CAP,
+  STATIC_HEL1_PRICES_AS_OF,
+  STATIC_PRICES_AS_OF,
+} from "./static-prices";
 
 const NOW = new Date("2026-10-11T12:00:00.000Z");
 
@@ -106,12 +110,17 @@ describe("StaticHetznerCatalog", () => {
 
   it("is dated and labelled static", async () => {
     expect(catalog.asOf).toBe("2026-10-14T00:00:00.000Z");
+    expect(STATIC_HEL1_PRICES_AS_OF).toBe("2026-12-12T00:00:00.000Z");
     const offers = await catalog.listOffers();
     expect(offers.length).toBeGreaterThan(0);
+    const hel1Own = new Set(["cpx02", "cpx12", "cpx22"]);
     for (const offer of offers) {
       expect(offer).toMatchObject({
         source: "static",
-        asOf: STATIC_PRICES_AS_OF,
+        asOf:
+          offer.location === "hel1" && hel1Own.has(offer.id)
+            ? STATIC_HEL1_PRICES_AS_OF
+            : STATIC_PRICES_AS_OF,
         pricesIncludeVat: false,
         available: true,
         deprecated: false,
@@ -130,7 +139,7 @@ describe("StaticHetznerCatalog", () => {
       architecture: "x86",
       monthly: { amount: 5.49, currency: "EUR" },
     });
-    expect((await find("hel1", "cpx22"))?.monthly.amount).toBe(19.49);
+    expect((await find("hel1", "cpx22"))?.monthly.amount).toBe(16.49);
     expect((await find("sin", "cpx22"))?.monthly.amount).toBe(26.49);
     expect((await find("ash", "ccx13"))?.monthly.amount).toBe(43.49);
     expect(await find("hil", "ccx63")).toMatchObject({
@@ -138,6 +147,25 @@ describe("StaticHetznerCatalog", () => {
       monthly: { amount: 859.99 },
     });
     expect((await find("fsn1", "cax11"))?.architecture).toBe("arm");
+  });
+
+  it("prices HEL1 apart where it is lower than Falkenstein and Nuremberg, and as the EU group elsewhere", async () => {
+    const monthly = async (location: string, id: string) =>
+      (await catalog.listOffers(location)).find((o) => o.id === id)?.monthly.amount;
+    // hetzner.com's regular-performance page, read 2026-12-12, less the primary IPv4's €0.50.
+    expect(await monthly("hel1", "cpx02")).toBe(4.99);
+    expect(await monthly("hel1", "cpx12")).toBe(9.49);
+    expect(await monthly("hel1", "cpx22")).toBe(16.49);
+    for (const location of ["fsn1", "nbg1"]) {
+      expect(await monthly(location, "cpx02")).toBe(5.99);
+      expect(await monthly(location, "cpx12")).toBe(11.49);
+      expect(await monthly(location, "cpx22")).toBe(19.49);
+    }
+    // The cost-optimized and Arm lines cost the same in HEL1; the rest has no HEL1 figure read.
+    expect(await monthly("hel1", "cx23")).toBe(5.49);
+    expect(await monthly("hel1", "cax11")).toBe(5.99);
+    expect(await monthly("hel1", "cpx32")).toBe(35.49);
+    expect(await monthly("hel1", "ccx13")).toBe(42.99);
   });
 
   it("bills every offer hourly at Hetzner's hourly price per location group", async () => {
