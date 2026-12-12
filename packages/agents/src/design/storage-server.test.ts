@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CLOUD_PROVIDER_DECLARATIONS, type ProviderExtras } from "@opscrew/contracts";
 import { formatMoney } from "@opscrew/core";
-import { CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";
+import { STORAGE_CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";
 import type { CostEstimate, DeployPlan, StorageServer } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, MemoryCatalog, makeFacts, makeRequirements, offer } from "../testing";
@@ -118,11 +118,11 @@ function appCost(amount: number, currency: "EUR" | "USD"): CostEstimate {
 describe("the storage server's size", () => {
   it("holds Caddy and, for links, the verifier, beside Garage's own limit", () => {
     expect(storageEdgeLimits(SFTP)).toEqual([
-      { name: "the storage edge's Caddy", memoryMb: CADDY_MEMORY_MB },
+      { name: "the storage edge's Caddy", memoryMb: STORAGE_CADDY_MEMORY_MB },
       { name: "the link verifier", memoryMb: VERIFIER_MEMORY_MB },
     ]);
     expect(storageEdgeLimits({ kind: "s3" })).toEqual([
-      { name: "the storage edge's Caddy", memoryMb: CADDY_MEMORY_MB },
+      { name: "the storage edge's Caddy", memoryMb: STORAGE_CADDY_MEMORY_MB },
     ]);
     expect(storageEdgeLimits(undefined)).toEqual([]);
   });
