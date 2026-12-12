@@ -4,7 +4,12 @@
  * cost estimator.
  */
 import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contracts";
-import type { AwsTarget, Region } from "@opscrew/plan-schema";
+import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  type AwsTarget,
+  type Region,
+  type UserScale,
+} from "@opscrew/plan-schema";
 import {
   type AwsComputeShape,
   type AwsCpuArchitecture,
@@ -113,6 +118,57 @@ export const AWS_UNIT_RATES_USD = {
   managedGrafanaMonthly: 9.0,
   openSearchServerlessMinMonthly: 175.0,
 } as const;
+
+/**
+ * Amazon CloudFront pay-as-you-go rates for viewers in the United States, Mexico and Canada, and in
+ * Europe, Israel and Türkiye, first 10 TB (research R8.6, checked 2026-12-12), with the free tier
+ * every account gets each month. 1 TB is counted as 1,000 GB, the smaller reading.
+ */
+export const AWS_CLOUDFRONT_RATES_USD = {
+  perGbOut: 0.085,
+  freeGbOut: 1000,
+  perTenThousandHttpsRequests: { us: 0.01, europe: 0.012 },
+  freeRequests: 10_000_000,
+  perMillionFunctionCalls: 0.1,
+  freeFunctionCalls: 2_000_000,
+} as const;
+
+/** The monthly traffic a CloudFront price is estimated for. */
+export interface AwsCloudFrontTraffic {
+  readonly monthlyRequests: number;
+  readonly monthlyGbOut: number;
+}
+
+/**
+ * The traffic OpsCrew prices CloudFront for, from the interview's expected monthly users: about a
+ * thousand requests and 50 MB per user a month. Past 10 TB it over-estimates, since the rate there
+ * is lower.
+ */
+export const AWS_CLOUDFRONT_TRAFFIC: Readonly<Record<UserScale, AwsCloudFrontTraffic>> = {
+  "<1k": { monthlyRequests: 1_000_000, monthlyGbOut: 50 },
+  "1k-10k": { monthlyRequests: 10_000_000, monthlyGbOut: 500 },
+  "10k-100k": { monthlyRequests: 100_000_000, monthlyGbOut: 5_000 },
+  ">100k": { monthlyRequests: 1_000_000_000, monthlyGbOut: 50_000 },
+};
+
+/**
+ * CloudFront's monthly price for `traffic` in front of an app in `region`: data out per GB, HTTPS
+ * requests per 10,000 (Europe's rate for an app in an `eu-` region, else the US one), and one
+ * CloudFront Function call per request (the probe rule) per million, each past its free tier.
+ */
+export function cloudFrontMonthlyUsd(traffic: AwsCloudFrontTraffic, region: string): number {
+  const rates = AWS_CLOUDFRONT_RATES_USD;
+  const past = (used: number, free: number) => Math.max(0, used - free);
+  const perTenThousand = region.startsWith("eu-")
+    ? rates.perTenThousandHttpsRequests.europe
+    : rates.perTenThousandHttpsRequests.us;
+  return roundUsd(
+    past(traffic.monthlyGbOut, rates.freeGbOut) * rates.perGbOut +
+      (past(traffic.monthlyRequests, rates.freeRequests) / 10_000) * perTenThousand +
+      (past(traffic.monthlyRequests, rates.freeFunctionCalls) / 1_000_000) *
+        rates.perMillionFunctionCalls,
+  );
+}
 
 /** Seconds AWS bills in a 730-hour month. */
 const SECONDS_PER_MONTH = 730 * 3600;
@@ -334,6 +390,13 @@ function unpricedCompute(target: AwsTarget): string | undefined {
   }
 }
 
+/**
+ * What CloudFront in front of the app does to the running app (research R8.8), among the design's
+ * warnings whenever it's chosen.
+ */
+export const AWS_CLOUDFRONT_SWITCH_WARNING =
+  "CloudFront in front of the app replaces its internet-facing load balancer with an internal one in the apply that creates the distribution (once the domain's certificates are issued). From then on the app is unreachable at the load balancer's old address until the domain points at CloudFront: in that same apply on Route 53, and right after it on Cloudflare.";
+
 /** Itemizes monthly USD costs across all components and observability choices of an `AwsTarget`. */
 export function estimateAwsMonthlyCost(target: AwsTarget): {
   readonly lines: readonly ManagedCloudCostLine[];
@@ -356,6 +419,9 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
       warnings.push(
         `NAT Gateway is enabled (~$${roundUsd(comp.monthlyCostUsd)}/mo + $0.045/GB processed). Set \`pins.noNat: true\` or switch to the \`lean\` preset to avoid NAT charges.`,
       );
+    }
+    if (key === "edge" && comp.service === AWS_CLOUDFRONT_EDGE_SERVICE) {
+      warnings.push(AWS_CLOUDFRONT_SWITCH_WARNING);
     }
     if (key === "database" && /documentdb/i.test(comp.service)) {
       warnings.push(

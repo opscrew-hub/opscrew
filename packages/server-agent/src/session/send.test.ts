@@ -1,8 +1,11 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Redactor } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it, vi } from "vitest";
 import { type AgentMessage, AgentMessageSchema, type ErrorCode, LIMITS } from "../protocol";
-import { FakeConnection } from "./fakes";
+import { FakeConnection, filesUnder } from "./fakes";
+import { EnvRedaction } from "./redaction";
 import { CUT_MARK, encodeMessage, Outbox, UNSENDABLE } from "./send";
 
 const secret = fakeSecret("generic-password", "send");
@@ -74,6 +77,27 @@ describe("encodeMessage", () => {
       expect(message.line).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
       expectNoLeak([text]);
     }
+  });
+
+  it("masks a kamal-proxy request line's query, also a long one, and leaves an app's own query", async () => {
+    const root = await tempDir("agent-send-");
+    await mkdir(join(root, "env"));
+    await writeFile(join(root, "env", "app.env"), "RAILS_ENV=production\n");
+    const redaction = new EnvRedaction(filesUnder(root), secret);
+    await redaction.refresh();
+    const once = fakeSecret("generic-password", "send-query");
+    const request = (query: string) =>
+      JSON.stringify({ msg: "Request", request_id: "a1", status: 200, query });
+    for (const query of [`token=${once}`, `t=${once}&pad=${"q".repeat(70_000)}`]) {
+      const text = encodeMessage(log(request(query)), redaction.redact) ?? "";
+      expect(text).not.toContain(once);
+      const message = AgentMessageSchema.parse(JSON.parse(text));
+      expect(message.type === "log" && message.line).toBe(request("<opscrew:query>"));
+    }
+    const graphql = JSON.stringify({ msg: "graphql", query: "{ orders { id } }" });
+    const text = encodeMessage(log(graphql), redaction.redact) ?? "";
+    const message = AgentMessageSchema.parse(JSON.parse(text));
+    expect(message.type === "log" && message.line).toBe(graphql);
   });
 
   it("keeps a line that fits as it is", () => {

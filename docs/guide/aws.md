@@ -255,6 +255,121 @@ npx opscrew design --set edge.httpsListener=true
 The next apply attaches the certificate to the load balancer on port 443 and redirects HTTP to
 HTTPS.
 
+### Amazon CloudFront in front of the app
+
+On `ecs-fargate` and `ecs-ec2` (a web app behind the load balancer), design lists Amazon
+CloudFront as an alternative under `edge`, with its monthly price. To choose it:
+
+```bash
+npx opscrew design --set pins.cloudFront=true
+```
+
+Design refuses the pin on Lightsail Containers and Lambda Web Functions: the app could still be
+reached without CloudFront there. It refuses it on `ec2-compose` too for now; that comes in a later
+release. CloudFront needs the app's domain (`dns.domain`). With `dns.www: true` it serves
+`www.<domain>` too: CloudFront's certificate names it, the load balancer gets a certificate of its
+own for it, the distribution answers to it, and it gets its own record beside the domain's.
+
+**What OpsCrew sets up:**
+
+- **Only CloudFront reaches the app.** The load balancer is internal, in private subnets, and
+  CloudFront reaches it privately through a VPC origin. Only your account's distributions can use
+  that origin. The load balancer's security groups admit HTTPS only from CloudFront's managed
+  prefix list (`com.amazonaws.global.cloudfront.origin-facing`), in a group of its own because the
+  list counts as 55 of a group's 60 rules. Nothing is open to the internet, and no shared secret is
+  involved.
+- **Supported zones only.** AWS doesn't support VPC origins in a few availability zones
+  (`use1-az3`, `usw1-az2`, `apne1-az3`, `cac1-az3`). If a private subnet of the load balancer sits
+  in one, the plan stops before any change and names the zone. OpsCrew never moves subnets: pin a
+  VPC whose private subnets are in supported zones (`--set pins.existingVpcId=<vpc-id>`), or turn
+  CloudFront off.
+- **Probes are blocked at the edge.** A CloudFront Function answers 403 to common probes for
+  secrets and admin panels (`/.env`, `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`,
+  `/phpmyadmin`), with no AWS WAF.
+- **Nothing is cached.** The distribution uses AWS's `CachingDisabled` and `AllViewer` policies, so
+  your app sees every request with its `Host`, cookies and query string, and no visitor is ever
+  served another visitor's page.
+- **Certificates.** CloudFront's certificate is in `us-east-1`, as CloudFront requires, beside the
+  load balancer's in your region. All are free ACM certificates, validated by DNS. AWS gives every
+  certificate of one name the same validation record, so OpsCrew writes it once. If two ever gave
+  different values for one name, provision stops and writes neither, since one name holds only one
+  record. The load balancer's own certificate never changes, so its HTTPS listener keeps serving
+  while CloudFront's are issued.
+- **Security checks.** SecOps blocks the plan once the distribution exists if the load balancer is
+  internet-facing, if its security groups are open to `0.0.0.0/0` or `::/0`, or if they don't admit
+  CloudFront's prefix list.
+
+**No apply waits on a record that isn't in DNS.** ACM validates a certificate only once its
+record resolves in public DNS, and OpsCrew writes the record after the apply that creates the
+certificate. So new names take at least two runs of `npx opscrew provision`:
+
+1. **The first run only creates the certificates.** That's when you turn CloudFront on, and when
+   you change `dns.www` while it's on. The app keeps running as before, on the certificates it has.
+   After the apply, OpsCrew writes their validation records at Cloudflare (or lists them for you to
+   create at your DNS provider).
+2. **A later run switches.** It reads the new certificates' names from the last apply and looks up
+   their validation records in public DNS, as ACM does. Once every one resolves, it records the
+   names in `opscrew/plan.yaml` (`edge.validatedNames`). Its apply then waits until ACM issues the
+   certificates, moves the distribution to them (or creates it), and attaches `www.<domain>`'s
+   certificate to the load balancer. Until then, each run says which records it can't see yet and
+   where to write them, and changes nothing else about CloudFront.
+
+If an apply would still wait on a name whose record doesn't resolve, provision stops before you
+approve it and lists the records. The usual cause is HTTPS turned on before its certificate
+existed.
+
+On a new app, the load balancer serves HTTP until its certificate is issued. Once ACM shows the
+certificates as issued, turn on HTTPS:
+
+```bash
+npx opscrew design --set edge.httpsListener=true
+```
+
+The distribution exists only once the load balancer serves HTTPS. The apply that creates it also
+creates the VPC origin and **replaces the load balancer**. AWS can't turn an internet-facing load
+balancer into an internal one, so OpsCrew asks you to confirm that replacement before the apply.
+From that apply until the domain points at CloudFront, the app is unreachable at the load
+balancer's old address. Design and provision both say so. Then the domain points at the
+distribution (`app_endpoint` is the distribution's domain name):
+
+- **DNS at Cloudflare:** right after the apply, a DNS-only `CNAME` to the distribution, which
+  Cloudflare flattens at the zone apex. `www.<domain>` gets one too, once the distribution serves
+  it.
+- **DNS in Route 53** (`pins.keepCloudflareDns: false`): OpenTofu writes every record in the
+  domain's hosted zone. It writes the certificates' validation records when it creates them, and
+  the alias `A` and `AAAA` records, over any alias already there, in the apply that creates the
+  distribution. Provision asks you to create none.
+  - **The zone:** the domain itself, unless you name another with
+    `--set edge.route53Zone=example.com`. If OpsCrew can't read that zone, provision stops and says
+    so.
+  - **The domain's DNS:** it must be in Route 53. If `dns.provider` is still `cloudflare` in
+    `opscrew/plan.yaml`, provision stops. Set it to `none` once the domain's DNS is in Route 53.
+  - **A `CNAME` you created by hand** at the domain: delete it first, since an alias record can't
+    sit beside it.
+
+**Turning CloudFront off** (`--set pins.cloudFront=false`) deletes the distribution and replaces the
+internal load balancer with an internet-facing one. Provision warns before you approve. From that
+apply until the domain points at the new load balancer, the app is unreachable:
+
+- **At Cloudflare,** OpsCrew rewrites the domain's record right after the apply. The
+  `www.<domain>` record it wrote for CloudFront stays, so delete it there.
+- **In Route 53,** the apply deletes the alias records. Point the domain at `app_endpoint`
+  yourself.
+
+**Turning `dns.www` off** while CloudFront is on stops serving `www.<domain>` through it, and
+provision warns before you approve. Outside Route 53, the `www.<domain>` record stays: delete it at
+Cloudflare or your DNS provider, or its visitors get CloudFront's 403.
+
+**Price.** Pay as you go, for viewers in North America and Europe:
+
+- $0.085 per GB out;
+- $0.0100 per 10,000 HTTPS requests ($0.0120 in Europe);
+- $0.10 per million Function calls (one per request).
+
+Each month the first 1 TB, 10 million requests and 2 million Function calls are free. Design
+prices it for your expected monthly users: about 1,000 requests and 50 MB per user. The VPC origin
+has no charge of its own, and fetches from the load balancer are free.
+
 ### ECS Application Auto Scaling
 
 On `ecs-fargate` and `ecs-ec2`, you can let AWS Application Auto Scaling adjust the web service's

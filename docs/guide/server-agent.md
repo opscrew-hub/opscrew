@@ -74,6 +74,8 @@ It masks:
   not only those with a secret's name, since a framework's key often has none. The app's own
   addresses stay readable (the host lists and `APP_URL`), and so does a value under 8 characters;
 - **the agent's own token;**
+- **the query string of each kamal-proxy request line,** shown as `<opscrew:query>`, since a link's
+  query can hold a one-time token (kamal-proxy's container masks it already);
 - **anything shaped like a known kind of secret,** such as an API token or a private key.
 
 A masked value shows as `[REDACTED:<name>]`. The agent reads the env files again when a deploy
