@@ -187,6 +187,21 @@ export function canaryEnabled(plan: { readonly scaling?: Scaling | undefined }):
  */
 const EdgeSchema = z.enum(["caddy", "nginx", "openlitespeed"]).default("caddy");
 
+/** The smallest and largest memory limit of Caddy that `target.caddyMemoryMb` accepts, in MB. */
+export const CADDY_MEMORY_MB_RANGE = { min: 64, max: 4096 } as const;
+
+const CADDY_MEMORY_MB_MESSAGE = `must be a whole number of MB from ${CADDY_MEMORY_MB_RANGE.min} to ${CADDY_MEMORY_MB_RANGE.max} (128 when absent), such as 256`;
+
+/**
+ * The memory limit of Caddy in front of the app (`target.caddyMemoryMb`), in MB; absent: 128 MB.
+ * Caddy needs more with more traffic and connections. The apps on one server share its Caddy,
+ * which gets the largest value among them.
+ */
+const CaddyMemoryMbSchema = z
+  .int({ error: CADDY_MEMORY_MB_MESSAGE })
+  .min(CADDY_MEMORY_MB_RANGE.min, { error: CADDY_MEMORY_MB_MESSAGE })
+  .max(CADDY_MEMORY_MB_RANGE.max, { error: CADDY_MEMORY_MB_MESSAGE });
+
 /**
  * A server OpsCrew creates on Hetzner Cloud or DigitalOcean: provider, location, server size, image,
  * backups and the reverse proxy.
@@ -206,6 +221,7 @@ export const CloudTargetSchema = z.strictObject({
   /** The provider's automated daily backups. */
   backups: z.boolean(),
   edge: EdgeSchema,
+  caddyMemoryMb: CaddyMemoryMbSchema.optional(),
 });
 
 export { AppNameSchema, EnvironmentNameSchema };
@@ -276,6 +292,7 @@ export const OwnTargetSchema = z
      */
     created: CreatedServerSchema.optional(),
     edge: EdgeSchema,
+    caddyMemoryMb: CaddyMemoryMbSchema.optional(),
   })
   .superRefine((target, ctx) => {
     if (target.shares !== undefined && (target.access === "tunnel" || target.home !== undefined)) {
@@ -306,10 +323,10 @@ export const OwnTargetSchema = z
   });
 
 /**
- * An extra server OpsCrew creates: {@link CloudTargetSchema} without `edge`, as it serves no web
- * traffic.
+ * An extra server OpsCrew creates: {@link CloudTargetSchema} without `edge` and `caddyMemoryMb`,
+ * as it serves no web traffic.
  */
-const ExtraCloudTargetSchema = CloudTargetSchema.omit({ edge: true });
+const ExtraCloudTargetSchema = CloudTargetSchema.omit({ edge: true, caddyMemoryMb: true });
 
 /**
  * An extra server of the app (`servers[]`), for services placed on it (`services[].server`): one
@@ -374,6 +391,8 @@ export const PortainerTargetSchema = z.strictObject({
    */
   redeploy: z.enum(["updater", "cloudflare"]),
   web: PortainerWebSchema,
+  /** The memory limit of the Caddy in the app's stack, in MB; absent: 128 MB. */
+  caddyMemoryMb: CaddyMemoryMbSchema.optional(),
   /**
    * `true` when the environment is a Docker Swarm: design sets it when the environment's Docker
    * info reports an active Swarm, and the app deploys as a Swarm stack. Absent means a standalone
@@ -397,6 +416,7 @@ export const LocalhostTargetSchema = z.strictObject({
   /** `registry`: the production image. `local-build`: built on the computer for its architecture. */
   image: z.enum(["registry", "local-build"]),
   edge: EdgeSchema,
+  caddyMemoryMb: CaddyMemoryMbSchema.optional(),
 });
 
 /**
@@ -3202,6 +3222,19 @@ type DeployPlanFields = z.output<typeof DeployPlanFieldsSchema>;
 
 const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) => {
   const { environment } = plan;
+  const { target } = plan;
+  if (
+    "edge" in target &&
+    "caddyMemoryMb" in target &&
+    target.caddyMemoryMb !== undefined &&
+    target.edge !== "caddy"
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["target", "caddyMemoryMb"],
+      message: `is for Caddy only, and this server's proxy is ${target.edge} (target.edge): remove target.caddyMemoryMb, or set target.edge to "caddy"`,
+    });
+  }
   for (const name of Object.keys(plan.deployment.postgresDataGenerations ?? {})) {
     const service = plan.services.find((entry) => entry.name === name);
     if (

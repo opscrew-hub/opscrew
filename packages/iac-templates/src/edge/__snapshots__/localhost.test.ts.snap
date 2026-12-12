@@ -87,7 +87,7 @@ volumes:
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: Caddy and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026120401
+x-opscrew-edge-version: 2026121101
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -111,8 +111,8 @@ services:
   caddy:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 128m
+    memswap_limit: 128m
     ports:
       - 127.0.0.1:80:80
       - 127.0.0.1:443:443
@@ -307,7 +307,7 @@ volumes:
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: nginx and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026120401
+x-opscrew-edge-version: 2026121101
 x-opscrew-edge-proxy: nginx
 services:
   kamal-proxy:
@@ -504,7 +504,7 @@ exports[`snapshots > two localhost environments of the app on one caddy edge 1`]
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: Caddy and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026120401
+x-opscrew-edge-version: 2026121101
 x-opscrew-edge-proxy: caddy
 services:
   kamal-proxy:
@@ -528,8 +528,8 @@ services:
   caddy:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 128m
+    memswap_limit: 128m
     ports:
       - 127.0.0.1:80:80
       - 127.0.0.1:443:443
@@ -676,7 +676,7 @@ exports[`snapshots > two localhost environments of the app on one nginx edge 1`]
 # OpsCrew's shared edge on this computer (Compose project opscrew-edge), in front of
 # every OpsCrew app there: nginx and kamal-proxy. It listens on 127.0.0.1 only.
 name: opscrew-edge
-x-opscrew-edge-version: 2026120401
+x-opscrew-edge-version: 2026121101
 x-opscrew-edge-proxy: nginx
 services:
   kamal-proxy:

@@ -20,11 +20,20 @@ import {
   portainerStackEnvKeys,
   portainerStackTemplatePath,
   portainerTarget,
+  type RenderedSwarmStack,
   renderPlaceholderStack,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, ghcrImageFor, type PortainerDeployTarget } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { builderBranch } from "../environments/branches";
+import {
+  portainerSwarmStack,
+  readSwarmDataNode,
+  swarmDataNode,
+  swarmEnvKeys,
+  withSwarmStack,
+  withSwarmTemplate,
+} from "../portainer/swarm";
 import {
   type CloudflareSetup,
   portainerCloudflare,
@@ -91,6 +100,14 @@ const NO_CLOUDFLARE_NOTE =
 
 /** Said when the app's values cannot be read on this computer without asking for them. */
 const APP_VALUES_NOTE = `OpsCrew compared the names of the app stack's variables in Portainer, not their values: it reads the production values only from the file OPSCREW_APP_ENV_FILE names (as \`opscrew provision\` does in scripts), together with the values it generated on this computer. Set OPSCREW_APP_ENV_FILE and run \`opscrew drift\` again to compare the values too (by keyed fingerprints; no value is shown).`;
+
+/**
+ * Said on a Docker Swarm when OpsCrew's record of the node that keeps the app's data is missing:
+ * the stack file names that node, so it is not compared, and Portainer is compared with the
+ * node it reaches.
+ */
+export const SWARM_NO_PIN_NOTE =
+  "OpsCrew did not compare the app's Swarm stack file: its record of the Swarm node that keeps the app's data (portainer-swarm.json in .opscrew) is missing, and the file names that node. Your Portainer was compared as `opscrew provision` would set it up, on the node Portainer reaches; that run records the node again.";
 
 /** Said when provision's record of the values it generated cannot be read. */
 const DAMAGED_GENERATED_VALUES_NOTE =
@@ -228,6 +245,8 @@ interface ValueInputs {
   inspectCertificate: typeof inspectCertificate;
   /** The app's login to its bucket at a provider (see {@link knownStorageLogin}). */
   storage: StorageLogin | undefined;
+  /** On a Docker Swarm: the app's Swarm stack, whose variables its `Env` holds. */
+  swarm: RenderedSwarmStack | undefined;
 }
 
 /**
@@ -251,7 +270,10 @@ async function desiredFingerprints(
   const keys = portainerStackEnvKeys(plan, {
     previousValues: heldPreviousValues(plan, generated?.env),
   });
-  const envKeys = [...keys.app, ...keys.opscrew].sort();
+  const envKeys =
+    input.swarm === undefined
+      ? [...keys.app, ...keys.opscrew].sort()
+      : swarmEnvKeys(input.swarm, heldPreviousValues(plan, generated?.env));
 
   // The app stack: the production values only from OPSCREW_APP_ENV_FILE, never asked for, and the
   // values provision generated, read without writing anything.
@@ -540,17 +562,24 @@ export async function portainerDrift(
 
   // 2. The generated files against what OpsCrew renders (no deploy key on this target).
   deps.reporter.step("Comparing the generated files with what OpsCrew renders from the plan");
-  const files = deploymentFiles(
-    current,
-    await deploymentRenderContext(deps, {
-      plan: current,
-      builderBranch: await builderBranch(deps.paths, current),
-      requirements: await readRequirements(deps),
-      github,
-      deployPublicKey: "",
-      cloudflare,
-    }),
-  );
+  const ctx = await deploymentRenderContext(deps, {
+    plan: current,
+    builderBranch: await builderBranch(deps.paths, current),
+    requirements: await readRequirements(deps),
+    github,
+    deployPublicKey: "",
+    cloudflare,
+  });
+  const rendered = deploymentFiles(current, ctx);
+  // On a Swarm, the stack template is the Swarm stack on the node provision recorded; without
+  // that record there is no stack file to compare (SWARM_NO_PIN_NOTE).
+  const pinned = target.swarm === true ? await readSwarmDataNode(deps.paths) : undefined;
+  const files =
+    pinned !== undefined
+      ? withSwarmTemplate(rendered, portainerSwarmStack(current, ctx, pinned))
+      : target.swarm === true
+        ? rendered.filter((file) => file.path !== portainerStackTemplatePath(current))
+        : rendered;
   const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
   const changedFiles = diff.changed.map((file) => file.path);
   const editedFiles = diff.changed
@@ -568,6 +597,7 @@ export async function portainerDrift(
   let pending: ResourceChange[] = [];
   let outputs: Record<string, unknown> | undefined;
   const notes: string[] = [];
+  if (target.swarm === true && pinned === undefined) notes.push(SWARM_NO_PIN_NOTE);
   const differences: PortainerDifference[] = [];
   if (hasRoot) {
     if (root.webhook) setPortainerOrigin(deps.redactor, env, connection.url);
@@ -639,6 +669,16 @@ export async function portainerDrift(
       fallbackHint: again,
     });
   }
+  // On a Swarm, the stack provision sets up: on the recorded node (a refusal when Portainer now
+  // reaches another), else on the node Portainer reaches, which provision records.
+  const swarm =
+    target.swarm === true
+      ? portainerSwarmStack(
+          current,
+          ctx,
+          await swarmDataNode(deps.paths, current, facts, "opscrew provision"),
+        )
+      : undefined;
   const arch = facts.environment?.arch;
   if (arch !== undefined && arch !== target.arch) {
     differences.push({
@@ -666,12 +706,13 @@ export async function portainerDrift(
         imagePrivate: !publicImage,
         inspectCertificate: services.portainer?.inspectCertificate ?? inspectCertificate,
         storage: knownStorageLogin(plan, storageKey, cloudflare),
+        swarm,
       },
       notes,
       differences,
     );
   }
-  const desired = desiredStacks(current, {
+  const standalone = desiredStacks(current, {
     connection,
     github,
     committed: await committedStackPins(deps.paths.root, current),
@@ -684,6 +725,15 @@ export async function portainerDrift(
         }
       : {}),
   });
+  // On a Swarm, the stack's variables, configs and volumes are the Swarm stack's.
+  const desired =
+    swarm === undefined
+      ? standalone
+      : withSwarmStack(
+          standalone,
+          swarm,
+          fingerprints === undefined ? [] : heldPreviousValues(current, fingerprints.app),
+        );
   differences.push(...stackDifferences(planStacks(facts, desired)));
 
   // 5. The deploy branch's head against the committed template with its image.

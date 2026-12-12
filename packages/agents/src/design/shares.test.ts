@@ -282,6 +282,12 @@ describe("design for a second app on the server of another app", () => {
     /** `mb` as the inspected memory in GB, as design reads it (floored to 0.1 GB). */
     const gb = (mb: number) => Math.floor((mb / 1024) * 10) / 10;
 
+    it("leaves Caddy its 128 MB default, as the edge is the first app's too", async () => {
+      const { plan } = await design(await secondApp());
+      expect(plan.target).toMatchObject({ edge: "caddy" });
+      expect(plan.target).not.toHaveProperty("caddyMemoryMb");
+    });
+
     it("refuses an app that doesn't fit, counting the first app and the other records", async () => {
       const { first, mine, edge } = await limits();
       const others = first + 512 + 2 * KAMAL_PROXY_MEMORY_MB;

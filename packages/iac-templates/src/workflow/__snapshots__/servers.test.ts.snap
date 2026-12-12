@@ -2429,20 +2429,33 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
             current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
             proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
+            _edge_file=edge/compose.yaml
+            _caddy_mine="$(sed -n '/^  caddy:$/,/^ \\{0,2\\}[^ ]/s/^    mem_limit: \\([0-9][0-9]*\\)m$/\\1/p' edge/compose.yaml 2> /dev/null | head -n 1)"
+            _caddy_server="$(sed -n '/^  caddy:$/,/^ \\{0,2\\}[^ ]/s/^    mem_limit: \\([0-9][0-9]*\\)m$/\\1/p' "$EDGE_DIR"/compose.yaml 2> /dev/null | head -n 1)"
+            _caddy_others=""
+            for _site in "$EDGE_DIR"/sites/*.caddy; do
+              if [ -f "$_site" ] && [ "$_site" != "$EDGE_DIR"/sites/shop.caddy ]; then _caddy_others=1; fi
+            done
+            if [ -n "$_caddy_others" ] && [ -n "$_caddy_mine" ] && [ -n "$_caddy_server" ] && [ "$_caddy_server" -gt "$_caddy_mine" ]; then
+              sed -e '/^  caddy:$/,/^ \\{0,2\\}[^ ]/s/^    mem_limit: .*/    mem_limit: '"$_caddy_server"'m/' -e '/^  caddy:$/,/^ \\{0,2\\}[^ ]/s/^    memswap_limit: .*/    memswap_limit: '"$_caddy_server"'m/' edge/compose.yaml > .edge.resolved
+              _edge_file=.edge.resolved
+              echo "Caddy keeps this server's memory limit of $_caddy_server MB, which is larger than this app's $_caddy_mine MB (target.caddyMemoryMb): the OpsCrew apps on the server share it."
+            fi
             rm -f .edge.previous
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
               cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
-              cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."
-            elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s edge/compose.yaml "$EDGE_DIR"/compose.yaml; then
-              cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+            elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
+              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
             elif [ "$uploaded" -lt "\${current:-0}" ]; then
               echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
             fi
+            rm -f .edge.resolved
             for f in origin.pem origin.key pull.pem; do
               if [ -f "$EDGE_DIR"/tls/shop/$f ]; then mv -f "$EDGE_DIR"/tls/shop/$f "$EDGE_DIR"/tls/shop/$f.previous; else rm -f "$EDGE_DIR"/tls/shop/$f.previous; fi
             done

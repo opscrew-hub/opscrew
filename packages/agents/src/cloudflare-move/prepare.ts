@@ -8,7 +8,7 @@
  * after any interruption (or a script's run with `--approve <hash>`) goes on from where the last
  * one stopped and does nothing twice. A's account is only read.
  */
-import { listText, toPosixRelative } from "@opscrew/core";
+import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import type { CloudflareMove } from "@opscrew/plan-schema";
 import { usesUptimeWorker } from "../check/settings";
 import { readUptimeRecord } from "../check/uptime";
@@ -68,6 +68,7 @@ export async function prepareMove(
 ): Promise<MoveResult> {
   const session = await openMoveSession(deps, { ...options, command: MOVE_COMMAND });
   requirePreparing(session);
+  requireNoSwarm(session);
   await requireNoUptimeEntry(session);
   requireRecordedZone(session);
   await bSetup(session);
@@ -124,6 +125,21 @@ function requirePreparing(session: MoveSession): void {
       `The move of ${zone} is finishing: ${adopted.environment} runs on the new Cloudflare account already, so there is nothing left to prepare.`,
       `Run \`${FINISH_COMMAND}\` to go on with the finish.`,
     );
+  }
+}
+
+/**
+ * Stops before any change when a covered environment runs on a Docker Swarm in Portainer: the
+ * connectors beside the current ones have no Swarm form yet.
+ */
+function requireNoSwarm(session: MoveSession): void {
+  for (const { plan } of session.environments) {
+    if (plan.target.provider === "portainer" && plan.target.swarm === true) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "Moving an app on a Docker Swarm to another Cloudflare account isn't supported yet. Move it while the app runs on a standalone Docker environment, or move its DNS records by hand.",
+      );
+    }
   }
 }
 

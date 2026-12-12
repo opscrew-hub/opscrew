@@ -7,6 +7,9 @@ import { designComponents } from "./components";
 type Service = ProjectFacts["services"][number];
 const PG: Service = { kind: "postgres", evidence: ["dependency:pg"] };
 const facts = makeFacts({ services: [PG] });
+/** What design says of PostgreSQL `version`'s single login on a Docker Swarm. */
+const swarmLogins = (version: string) =>
+  `db runs PostgreSQL ${version} with one login for your app and its migrations: on a Docker Swarm, the stack cannot run the one-time setup that makes separate ones.`;
 const NOTICE_14 =
   "db runs PostgreSQL 14, so your app logs in as its superuser. Separate logins for the app and its migrations come with an upgrade to PostgreSQL 15 or later.";
 
@@ -40,6 +43,50 @@ describe("design and PostgreSQL's two logins (047)", () => {
     expect(components.services[0]?.options).toEqual({});
     expect(keptChanges.join("\n")).not.toContain("the service db");
     expect(lines.join("\n")).not.toContain("superuser");
+  });
+
+  it("writes neither logins nor the pooler on a Docker Swarm, whose stack runs no one-time setup (FR-7509)", () => {
+    const requirements = makeRequirements({ provider: "portainer", region: undefined });
+    const php = makeFacts({
+      languages: ["php"],
+      frameworks: [{ name: "laravel", path: "." }],
+      services: [PG],
+    });
+    for (const app of [facts, php]) {
+      const { components, lines } = designComponents({ facts: app, requirements, swarm: true });
+      expect(components.services).toEqual([
+        expect.objectContaining({ kind: "postgres", version: "17", options: {} }),
+      ]);
+      expect(lines).toContain(swarmLogins("17"));
+      expect(lines.join("\n")).not.toContain("PgBouncer");
+      // A single Docker host in Portainer still gets them.
+      expect(
+        designComponents({ facts: app, requirements }).components.services[0]?.options,
+      ).toEqual(app === php ? { logins: "separate", pooler: "pgbouncer" } : { logins: "separate" });
+    }
+  });
+
+  it("drops the logins and the pooler a previous plan had once the app moves to a Docker Swarm, and says so", () => {
+    const plan = testPlan();
+    const on = (db: Partial<PlanService>) =>
+      designComponents({
+        facts,
+        requirements: makeRequirements({ provider: "portainer", region: undefined }),
+        previous: {
+          ...plan,
+          services: plan.services.map((s) =>
+            s.name === "db" ? ({ ...s, ...db } as PlanService) : s,
+          ),
+        },
+        swarm: true,
+      });
+    const kept = on({ options: { logins: "separate", pooler: "pgbouncer" } });
+    expect(kept.components.services[0]).toMatchObject({ version: "17", options: {} });
+    expect(kept.lines).toContain(swarmLogins("17"));
+    // An older PostgreSQL has one login there too, and no upgrade would change that.
+    const old = on({ version: "14", options: {} });
+    expect(old.lines).toContain(swarmLogins("14"));
+    expect(old.lines).not.toContain(NOTICE_14);
   });
 
   it("keeps logins: separate on a design run again", () => {

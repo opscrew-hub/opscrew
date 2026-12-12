@@ -3,6 +3,7 @@
  * and the 2 GB its size starts from, its hostname, the refusals before any change, its volume's
  * cost line and what design says of the volume.
  */
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CLOUD_PROVIDER_DECLARATIONS,
@@ -19,6 +20,7 @@ import {
   orText,
   type ProjectPaths,
   readTextIfExists,
+  writeFileAtomic,
 } from "@opscrew/core";
 import {
   CADDY_MEMORY_MB,
@@ -40,6 +42,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import type { MemoryLimit } from "../shared/memory";
+import type { ServerAddress } from "../shared/server-record";
 import { priceLabel, roundCents } from "./cost";
 import type { PlacementEdits } from "./placement-edits";
 import type { DesignedServer } from "./servers";
@@ -160,25 +163,45 @@ export interface ProvisionedStorage {
 }
 
 /**
- * `.opscrew/storage-servers.json`: each storage server's kind and provider, by name, as
- * `opscrew provision` applied it. Neither is anywhere else design reads: plan.yaml holds what the
- * user wants next.
+ * `.opscrew/storage-servers.json`: each storage server's kind, provider, and (for created servers)
+ * location and volume size, by name, as `opscrew provision` applied it. None of these are trusted
+ * from rendered `terraform.tfvars.json` (which a declined or `--plan-only` run may overwrite).
  */
+const StorageServerEntrySchema = z.strictObject({
+  kind: StorageServerSchema.shape.kind,
+  provider: z.string().min(1),
+  location: z.string().min(1).optional(),
+  volumeGb: z.number().int().positive().optional(),
+});
+export type StorageServerEntry = z.output<typeof StorageServerEntrySchema>;
+
 const StorageServersRecordSchema = z.strictObject({
   version: z.literal(1),
-  servers: z.record(
-    z.string(),
-    z.strictObject({
-      kind: StorageServerSchema.shape.kind,
-      provider: z.string().min(1),
-    }),
-  ),
+  servers: z.record(z.string(), StorageServerEntrySchema),
 });
 export type StorageServersRecord = z.output<typeof StorageServersRecordSchema>;
 
 /** `.opscrew/storage-servers.json`. */
 export function storageServersFile(paths: Pick<ProjectPaths, "stateDir">): string {
   return join(paths.stateDir, "storage-servers.json");
+}
+
+/**
+ * Records an applied storage server in `.opscrew/storage-servers.json` (merging with any existing
+ * entries) so later `opscrew design` runs refuse shrinking, moving, or changing its kind/provider.
+ */
+export async function recordStorageServer(
+  paths: Pick<ProjectPaths, "stateDir">,
+  name: string,
+  entry: StorageServerEntry,
+): Promise<void> {
+  const existing = (await readStorageServers(paths)) ?? { version: 1 as const, servers: {} };
+  const next: StorageServersRecord = {
+    version: 1,
+    servers: { ...existing.servers, [name]: StorageServerEntrySchema.parse(entry) },
+  };
+  await mkdir(paths.stateDir, { recursive: true });
+  await writeFileAtomic(storageServersFile(paths), `${JSON.stringify(next, null, 2)}\n`);
 }
 
 /**
@@ -209,21 +232,21 @@ export async function readStorageServers(
 }
 
 /**
- * What is recorded of the provisioned storage server `name`: its kind and provider from
- * {@link readStorageServers}, and with `deployed` (an applied deployment) its location and its
- * volume's size as `deployedExtraServers` read them from provision's last render.
+ * What is recorded of the provisioned storage server `name`: its kind, provider, location, and
+ * volume size from {@link readStorageServers} (written only once provision applies the server,
+ * never from rendered `terraform.tfvars.json`).
  */
 export async function provisionedStorage(
-  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  paths: Pick<ProjectPaths, "stateDir">,
   name: string,
-  deployed: { location: string | undefined; volumeGb: number | undefined } | undefined,
 ): Promise<ProvisionedStorage> {
   const recorded = (await readStorageServers(paths))?.servers[name];
-  const size = deployed?.volumeGb;
+  if (recorded === undefined) return {};
   return {
-    ...(recorded === undefined ? {} : recorded),
-    ...(deployed?.location === undefined ? {} : { location: deployed.location }),
-    ...(typeof size === "number" && Number.isInteger(size) ? { volumeGb: size } : {}),
+    kind: recorded.kind,
+    provider: recorded.provider,
+    ...(recorded.location === undefined ? {} : { location: recorded.location }),
+    ...(recorded.volumeGb === undefined ? {} : { volumeGb: recorded.volumeGb }),
   };
 }
 
@@ -386,45 +409,67 @@ function offsiteLine(
   return [`Off-site copies of server ${name}'s files: ${what}, ${priced}.`];
 }
 
+/** Manual DNS records line for a storage server when `dns.provider` is `"none"`. */
+export function storageManualDnsLine(
+  name: string,
+  hostname: string,
+  address?: ServerAddress,
+): string {
+  if (address === undefined) {
+    return `DNS for ${hostname} (dns.provider: none): add an A record (and AAAA if the server has IPv6) pointing ${hostname} at server ${name}'s public address once provisioned.`;
+  }
+  const records = [`A ${hostname} -> ${address.ipv4}`];
+  if (address.ipv6 !== undefined) records.push(`AAAA ${hostname} -> ${address.ipv6}`);
+  return `DNS for ${hostname} (dns.provider: none): add ${records.join(" and ")} at your DNS provider (server ${name}).`;
+}
+
 /**
  * What design says of storage server `server`'s volume (plan design 14), for a server OpsCrew
  * creates: its cost line (FR-7637), how much of it the files can use beside the scheduled
  * snapshots kept on it, the off-site copies of its files (FR-7633), and with a provider whose
  * volume doesn't grow online (`resize` `stopped` or `unknown`), that growing it stops the server.
- * None for another server or one the user owns.
+ * When `dns.provider` is `"none"`, also shows the A and AAAA records to add for `storage.hostname`.
  */
 export function storageServerLines(
-  plan: Pick<DeployPlan, "snapshots">,
+  plan: Pick<DeployPlan, "snapshots"> & { dns?: Pick<DeployPlan["dns"], "provider"> },
   server: DesignedServer,
   offerOf: (provider: string) => VolumeOffer | undefined = volumeOfferOf,
+  address?: ServerAddress,
 ): string[] {
   const { name, target, storage } = server.server;
+  const lines: string[] = [];
   const volumeGb = storage?.volumeGb;
   const volume = server.volume;
-  if (target.provider === "own" || volumeGb === undefined || volume === undefined) return [];
-  const offer = offerOf(target.provider);
-  if (offer === undefined) return [];
-  const { cost, perGbMonth } = volume;
-  const billing = offer.pricing.billing === "hourly" ? "billed by the hour" : "billed by the month";
-  const lines = [
-    `Server ${name}: storage volume, ${volumeGb} GB, ${formatMoney(cost.monthly)}/month (${rateText(perGbMonth)} per GB, ${priceLabel(cost)}), ${billing}, and billed while detached.`,
-  ];
-  const schedule = snapshotScheduleOf(plan);
-  if (schedule !== undefined) {
-    const usable = Math.floor(volumeGb / (schedule.keep + 1));
-    lines.push(
-      `Each scheduled snapshot keeps a full copy of the files on server ${name}'s volume: with the last ${schedule.keep} kept, the files can use about ${usable} GB of its ${volumeGb} GB.`,
-    );
+  if (target.provider !== "own" && volumeGb !== undefined && volume !== undefined) {
+    const offer = offerOf(target.provider);
+    if (offer !== undefined) {
+      const { cost, perGbMonth } = volume;
+      const billing =
+        offer.pricing.billing === "hourly" ? "billed by the hour" : "billed by the month";
+      lines.push(
+        `Server ${name}: storage volume, ${volumeGb} GB, ${formatMoney(cost.monthly)}/month (${rateText(perGbMonth)} per GB, ${priceLabel(cost)}), ${billing}, and billed while detached.`,
+      );
+      const schedule = snapshotScheduleOf(plan);
+      if (schedule !== undefined) {
+        const usable = Math.floor(volumeGb / (schedule.keep + 1));
+        lines.push(
+          `Each scheduled snapshot keeps a full copy of the files on server ${name}'s volume: with the last ${schedule.keep} kept, the files can use about ${usable} GB of its ${volumeGb} GB.`,
+        );
+      }
+      lines.push(...offsiteLine(plan, name, volumeGb));
+      if (offer.resize !== "online") {
+        const why =
+          offer.resize === "stopped"
+            ? "the provider grows a volume only while its server is off"
+            : "the provider doesn't say it can grow a volume while its server runs";
+        lines.push(
+          `Growing server ${name}'s volume (a larger servers[].storage.volumeGb) stops the server for the resize: ${why}.`,
+        );
+      }
+    }
   }
-  lines.push(...offsiteLine(plan, name, volumeGb));
-  if (offer.resize !== "online") {
-    const why =
-      offer.resize === "stopped"
-        ? "the provider grows a volume only while its server is off"
-        : "the provider doesn't say it can grow a volume while its server runs";
-    lines.push(
-      `Growing server ${name}'s volume (a larger servers[].storage.volumeGb) stops the server for the resize: ${why}.`,
-    );
+  if (storage !== undefined && plan.dns?.provider === "none") {
+    lines.push(storageManualDnsLine(name, storage.hostname, address));
   }
   return lines;
 }

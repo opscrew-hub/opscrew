@@ -56,6 +56,22 @@ export const VolumeNameSchema = z
   .max(255)
   .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, { message: "must be a Docker volume name" });
 
+/** A Docker Swarm config's name: up to 64 letters, digits, `-`, `_` and `.`. */
+export const SwarmConfigNameSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}[a-zA-Z0-9]$/, {
+    message: "must be a Swarm config name",
+  });
+
+/**
+ * The label OpsCrew sets on each Swarm config it creates, its value the app's name: removal takes
+ * only configs labelled with the app, since `opscrew-shop-` also starts `shop-api`'s config names.
+ */
+export const OPSCREW_APP_LABEL = "opscrew.app";
+
+/** The label that names a Swarm stack's services, networks and volumes (`docker stack deploy`). */
+export const SWARM_STACK_LABEL = "com.docker.stack.namespace";
+
 /** What a scheduled drill's scratch volume's name ends with (iac-templates': `<service>_drill`). */
 const DRILL_SCRATCH_SUFFIX = "_drill";
 

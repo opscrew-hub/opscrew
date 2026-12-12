@@ -88,6 +88,6 @@ the cache and Caddy stay up. OpsCrew says so at design and records `deploy.strat
 The deploy workflow waits until the site serves the new version and its health route answers. If
 the new version does not answer in time, it writes the previous version back.
 
-A [Docker Swarm](https://docs.docker.com/engine/swarm/) environment in Portainer would give true rolling updates, with the new copy started
-before the old one stops. OpsCrew does not support Swarm environments yet; it is planned for a later
-release.
+A [Docker Swarm](https://docs.docker.com/engine/swarm/) environment in Portainer gives true
+rolling updates, with the new copy started before the old one stops and a rollback when it doesn't
+become healthy (see [Docker Swarm](docker-swarm.md)).

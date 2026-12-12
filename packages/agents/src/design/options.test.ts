@@ -540,7 +540,8 @@ describe("buildDesignOptions", () => {
     const promise = buildDesignOptions({
       facts: kafka,
       requirements: makeRequirements(),
-      // Only 1 GB servers: Kafka needs a 2 GB one.
+      // Only 1 GB servers: Kafka needs a 2 GB one, and its limits with the edge and the system
+      // 2112 MB.
       catalog: new MemoryCatalog([
         offer({ id: "cx12", vcpus: 2, memoryGb: 1, diskGb: 40, price: 3 }),
       ]),
@@ -548,7 +549,7 @@ describe("buildDesignOptions", () => {
     await expect(promise).rejects.toMatchObject({
       code: "INVALID_INPUT",
       message: expect.stringContaining(
-        "has the 1 vCPU, 2 GB memory and 40 GB disk this app needs (its containers' memory limits add up to 1536 MB, plus 512 MB for OpsCrew's edge and the system)",
+        "has the 1 vCPU, 2.1 GB memory and 40 GB disk this app needs (its containers' memory limits add up to 1536 MB, plus 576 MB for OpsCrew's edge and the system)",
       ),
       hint: expect.stringContaining("lower the memory limits in opscrew/plan.yaml"),
     });
@@ -562,6 +563,9 @@ describe("buildDesignOptions", () => {
         offer({ id: "cx22", vcpus: 2, memoryGb: 2, diskGb: 40, price: 4 }),
         offer({ id: "cx32", vcpus: 4, memoryGb: 8, diskGb: 80, price: 8 }),
       ]),
+      // Caddy at its smallest limit, so the edge (128 MB) and the system leave the stack exactly
+      // the 2 GB server.
+      caddyMb: 64,
     });
     const [lean, comfortable] = options;
     expect(lean?.target.serverType).toBe("cx22");

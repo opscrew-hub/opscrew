@@ -19,7 +19,12 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type PortainerDeployTarget, serviceOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { PORTAINER_HOST_NOTE, portainerBackupsNote, portainerHasData } from "../design/portainer";
+import {
+  PORTAINER_HOST_NOTE,
+  PORTAINER_SWARM_NOTE,
+  portainerBackupsNote,
+  portainerHasData,
+} from "../design/portainer";
 import { originTlsHostnames } from "../provision/origin-tls";
 import { portainerDnsRecordNote } from "../provision/publish";
 import { namedEnvironmentFlag, planFile } from "../runners/words";
@@ -127,6 +132,10 @@ function webLine(plan: DeployPlan, target: PortainerDeployTarget): string {
   return "Through Caddy in the app's stack on ports 80 and 443 of the host, with automatic certificates.";
 }
 
+/** The runbook's line on how a Docker Swarm in Portainer updates the app's stack. */
+export const PORTAINER_SWARM_RUNBOOK_LINE =
+  "Docker Swarm updates the stack's services one at a time and rolls a failed update back by itself; a service that keeps data stops before its new version starts, on the node it stays on.";
+
 function redeployLines(plan: DeployPlan, target: PortainerDeployTarget): string[] {
   const branch = plan.cicd.branch;
   const write = `Every push to \`${branch}\` runs \`${plan.cicd.workflowPath}\`: it builds the image, pushes it to GitHub Container Registry and writes \`compose.yaml\` with the new image to the \`${portainerDeployBranch(plan)}\` branch.`;
@@ -197,16 +206,21 @@ export function renderPortainerRunbook(
   const dns = portainerDnsRecordNote(plan);
   const { environments, flag = "" } = ctx;
   const branch = portainerDeployBranch(plan);
+  const swarm = target.swarm === true;
+  // Where provision records the node the app's data stays on (`swarmPinFile`).
+  const pin = `.opscrew/${plan.environment?.name === undefined ? "" : `environments/${plan.environment.name}/`}portainer-swarm.json`;
   const lines = [
     ...runbookHead(plan, ctx, url),
-    `| Runs on | ${cell(`Your Portainer, environment ${target.environmentId} (${target.arch}), as the stack \`${app}\``)} |`,
+    `| Runs on | ${cell(`Your Portainer, environment ${target.environmentId} (${target.arch}), as the ${swarm ? "Docker Swarm stack" : "stack"} \`${app}\``)} |`,
     `| Visitors | ${cell(webLine(plan, target))} |`,
     ...deployRows(plan, repo),
     `| Database | ${cell(database)} |`,
     "",
     "## How a change reaches your Portainer",
     "",
-    ...redeployLines(plan, target).map((line) => `- ${line}`),
+    ...[...redeployLines(plan, target), ...(swarm ? [PORTAINER_SWARM_RUNBOOK_LINE] : [])].map(
+      (line) => `- ${line}`,
+    ),
     `- The workflow reports success only once the site answers its health check with the new version; otherwise it writes the previous image back to the \`${branch}\` branch, so the previous version returns.`,
     "",
     "## Rolling back",
@@ -235,7 +249,12 @@ export function renderPortainerRunbook(
     ...recoverySection(plan, environments),
     "## Backups",
     "",
-    portainerBackupsNote(portainerHasData(plan)),
+    ...(swarm
+      ? [
+          PORTAINER_SWARM_NOTE,
+          `\`opscrew provision${flag}\` records that node in \`${pin}\` at the first deploy and refuses a deploy that would put the data on another node; its message says how to move the data on purpose.`,
+        ]
+      : [portainerBackupsNote(portainerHasData(plan))]),
     volumes.length > 0
       ? `The stack's volumes are ${volumes.map((name) => `\`${name}\``).join(", ")}; \`${version}\` holds only the version the site serves, with nothing to back up.`
       : `\`${version}\` holds only the version the site serves, with nothing to back up.`,
