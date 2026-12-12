@@ -265,7 +265,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(texts.runbook.snapshotFirst.join("\n")).toContain("per GB per month");
     // A Cube's disk can't be snapshotted: destroy says so, and what covers the data instead.
     expect(texts.runbook.snapshotFirst.join(" ").replace(/\s+/g, " ")).toContain(
-      "A Basic Cube's disk can't be snapshotted, so OpsCrew refuses that snapshot before anything is deleted: its own snapshots of the app's data and their off-site copies cover the data, so run `opscrew destroy --no-snapshot` for a Cube.",
+      "A Basic Cube's disk can't be snapshotted, so OpsCrew refuses that snapshot before the server is deleted: its own snapshots of the app's data and their off-site copies cover the data, so run `opscrew destroy --no-snapshot` for a Cube.",
     );
     expect(texts.runbook.noSnapshot.join("\n")).toContain("no database");
     expect(texts.runbook.connectNote).toEqual([]);
