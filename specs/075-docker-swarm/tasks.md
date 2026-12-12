@@ -114,7 +114,7 @@
 
 ## Wave 4: deploying to a Portainer Swarm (0.2.15)
 
-- [ ] T7506 [US4] The agents' wiring for a Portainer Swarm
+- [x] T7506 [US4] The agents' wiring for a Portainer Swarm
   - **Owns:** `packages/agents/src/portainer/**`, and the Portainer branches of
     `packages/agents/src/{design,provision,verify,drift,destroy}/**`, with their tests.
     Extended (lead, 2026-12-11): `packages/agents/src/cloudflare-move/**`'s Swarm refusal; the
@@ -142,7 +142,7 @@
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/portainer src/design src/provision src/verify src/drift src/destroy`.
   - **Effort:** xhigh.
 
-- [ ] T7511 [US4] The Swarm variants of the updater and webhook stacks
+- [x] T7511 [US4] The Swarm variants of the updater and webhook stacks
   - **Owns:** the Swarm branches in `packages/iac-templates/src/portainer-target/deployment.ts` and
     its tests; the template revisions it bumps.
   - **Accept:**
@@ -153,7 +153,7 @@
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/portainer-target`.
   - **Effort:** high.
 
-- [ ] T7514 [US2] Portainer's Swarm cleanup and stack binding
+- [x] T7514 [US2] Portainer's Swarm cleanup and stack binding
   - **Owns:** `packages/connectors/portainer/src/**`.
   - **Reads:** plan.md, "Wave 4 decisions"; ADR 0012's addendum.
   - **Accept:**
@@ -169,7 +169,7 @@
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/connector-portainer exec vitest run`.
   - **Effort:** high.
 
-- [ ] T7515 [US4] The Swarm stack's version endpoint and placeholder
+- [x] T7515 [US4] The Swarm stack's version endpoint and placeholder
   - **Owns:** `packages/iac-templates/src/swarm/**`; the Swarm branch of the placeholder stack in
     `packages/iac-templates/src/portainer-target/**`; the template revisions it bumps.
   - **Accept:**
@@ -181,7 +181,7 @@
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm src/portainer-target`.
   - **Effort:** high.
 
-- [ ] T7516 [US4] A failed Swarm rollout is never reported as deployed
+- [x] T7516 [US4] A failed Swarm rollout is never reported as deployed
   - **Owns:** `packages/iac-templates/src/swarm/**`; the Swarm branch of
     `packages/iac-templates/src/workflow/portainer.ts`'s wait; their tests and snapshots; the
     template revisions it bumps.
@@ -205,7 +205,7 @@
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm src/workflow src/portainer-target`.
   - **Effort:** xhigh.
 
-- [ ] T7508 [US4] The guide
+- [x] T7508 [US4] The guide
   - **Owns:** `docs/guide/portainer-target.md`'s Swarm section; a new `docs/guide/docker-swarm.md`.
   - **Accept:** what's supported, each refusal and what to do instead, the single manager, how data
     stays on its node, and how to move it.
