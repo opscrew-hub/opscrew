@@ -969,8 +969,8 @@ describe("storage server destroy and removal (T7614)", () => {
     const remote: RemoteExec = {
       host: "203.0.113.55",
       run: async (command) => {
-        if (!command.includes("/mnt/files/.snapshots")) {
-          return { exitCode: 1, stdout: "", stderr: "unexpected path", timedOut: false };
+        if (!command.includes("snapshot.sh 'list'") || !command.includes("/mnt/files/.snapshots")) {
+          return { exitCode: 1, stdout: "", stderr: "unexpected command", timedOut: false };
         }
         return {
           exitCode: 0,
@@ -1010,5 +1010,36 @@ describe("storage server destroy and removal (T7614)", () => {
     expect(ctx.recordedSizes).toEqual({ files: 80 });
     // Ignores 2026-12-12 (not copied off-site) and picks the newest off-site copy (2026-12-11).
     expect(ctx.offsiteCopyDates).toEqual({ files: "2026-12-11T03:00:00Z" });
+
+    // Unreachable storage server records "unknown" and never claims "no off-site copy" (R5).
+    const unreachable: RemoteExec = {
+      host: "203.0.113.55",
+      run: async () => ({
+        exitCode: 255,
+        stdout: "",
+        stderr: "connection refused",
+        timedOut: false,
+      }),
+    };
+    const unknownCtx = await readStorageRemovalContext(deps, plan, { remote: () => unreachable });
+    expect(unknownCtx.offsiteCopyDates).toEqual({ files: "unknown" });
+    const unknownNotes = removalNotes(
+      testPlan(),
+      {
+        changes: [
+          {
+            address: "module.volume_files.hcloud_volume.main",
+            type: "hcloud_volume",
+            name: "main",
+            provider: "hetzner",
+            action: "delete",
+          },
+        ],
+      },
+      [],
+      unknownCtx,
+    );
+    expect(unknownNotes[0]).toContain("off-site copy unknown (server files couldn't be read)");
+    expect(unknownNotes[0]).not.toContain("no off-site copy");
   });
 });

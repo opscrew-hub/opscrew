@@ -289,7 +289,7 @@ describe("rotateStorageLinks (T7613)", () => {
     await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
     await writeFile(
       generatedValuesFile(deps),
-      `${JSON.stringify({ services: { db: { password: fakeSecret("generic-password", "copy-db") } } })}\n`,
+      `${JSON.stringify({ dbPassword: fakeSecret("generic-password", "copy-db") })}\n`,
     );
     await writeAppValues(deps, plan, {
       app: {
@@ -394,7 +394,7 @@ describe("rotateStorageLinks (T7613)", () => {
     await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
     await writeFile(
       generatedValuesFile(deps),
-      `${JSON.stringify({ services: { db: { password: fakeSecret("generic-password", "copy-db") } } })}\n`,
+      `${JSON.stringify({ dbPassword: fakeSecret("generic-password", "copy-db") })}\n`,
     );
     await writeAppValues(deps, plan, {
       app: {
@@ -469,13 +469,40 @@ describe("rotateStorageLinks (T7613)", () => {
     expect(copyEnv).toContain(`AWS_ACCESS_KEY_ID=${bucketKey.accessKeyId}`);
   });
 
-  it("readPendingStorageRotation detects staged files and runProvision refuses mid-rotation (F6)", async () => {
+  it("readPendingStorageRotation ignores staged-only files and refuses mid-rotation past staged (F6, R4)", async () => {
     const deps = await createTestPhaseDeps();
     expect(await readPendingStorageRotation(deps)).toBeUndefined();
 
     const linksFile = nextStorageLinksFile(deps);
     await mkdir(dirname(linksFile), { recursive: true });
-    await writeFile(linksFile, '{"step":"staged"}\n', { mode: 0o600 });
+    // A staged-only file (from --plan-only or a refused approval) must NOT block provision (R4).
+    await writeFile(
+      linksFile,
+      `${JSON.stringify({
+        key: 2,
+        secret: "2".repeat(64),
+        previousKey: 1,
+        previousSecret: "1".repeat(64),
+        expiring: [],
+        step: "staged",
+      })}\n`,
+      { mode: 0o600 },
+    );
+    expect(await readPendingStorageRotation(deps)).toBeUndefined();
+
+    // Once dual-written, provision must refuse.
+    await writeFile(
+      linksFile,
+      `${JSON.stringify({
+        key: 2,
+        secret: "2".repeat(64),
+        previousKey: 1,
+        previousSecret: "1".repeat(64),
+        expiring: [],
+        step: "dual-written",
+      })}\n`,
+      { mode: 0o600 },
+    );
     expect(await readPendingStorageRotation(deps)).toBe("storage-links");
     await expect(runProvision(deps)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
@@ -485,7 +512,30 @@ describe("rotateStorageLinks (T7613)", () => {
     const deps2 = await createTestPhaseDeps();
     const sftpFile = nextStorageSftpFile(deps2);
     await mkdir(dirname(sftpFile), { recursive: true });
-    await writeFile(sftpFile, '{"step":"staged"}\n', { mode: 0o600 });
+    const fakePriv =
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n";
+    await writeFile(
+      sftpFile,
+      `${JSON.stringify({
+        sftpPrivateKey: fakePriv,
+        sftpPublicKey: "ssh-ed25519 AAAAnew opscrew-sftp@test",
+        previousPublicKey: "ssh-ed25519 AAAAold opscrew-sftp@test",
+        step: "staged",
+      })}\n`,
+      { mode: 0o600 },
+    );
+    expect(await readPendingStorageRotation(deps2)).toBeUndefined();
+
+    await writeFile(
+      sftpFile,
+      `${JSON.stringify({
+        sftpPrivateKey: fakePriv,
+        sftpPublicKey: "ssh-ed25519 AAAAnew opscrew-sftp@test",
+        previousPublicKey: "ssh-ed25519 AAAAold opscrew-sftp@test",
+        step: "both-applied",
+      })}\n`,
+      { mode: 0o600 },
+    );
     expect(await readPendingStorageRotation(deps2)).toBe("storage-sftp");
     await expect(runProvision(deps2)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",

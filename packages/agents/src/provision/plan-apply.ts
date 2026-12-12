@@ -97,7 +97,9 @@ export interface PlanAndApplyOptions {
    * from the plan about to be shown for approval (this run's plan, or the saved plan of
    * `approvePlanHash`). Not asked for when no approval is requested (`planOnly`, no changes).
    */
-  approvalNotes?: readonly string[] | ((plan: SavedPlan) => readonly string[]);
+  approvalNotes?:
+    | readonly string[]
+    | ((plan: SavedPlan) => readonly string[] | Promise<readonly string[]>);
   /**
    * Awaited once the approval is granted and checked, right before the engine applies the plan;
    * never on a refusal, with `planOnly` or for a plan without changes. It may throw to stop before
@@ -1048,7 +1050,7 @@ export async function planAndApply(
           : cloud();
   const notes =
     typeof options.approvalNotes === "function"
-      ? options.approvalNotes(saved)
+      ? await options.approvalNotes(saved)
       : (options.approvalNotes ?? []);
   const costDelta = movesOnly
     ? null

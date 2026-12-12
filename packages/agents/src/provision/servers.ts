@@ -263,7 +263,7 @@ export function removalNotes(
   saved: Pick<SavedPlan, "changes" | "planJson">,
   cancelled: readonly string[] = [],
   options: {
-    offsiteCopyDates?: Readonly<Record<string, string | undefined>>;
+    offsiteCopyDates?: Readonly<Record<string, string | "unknown" | undefined>>;
     recordedSizes?: Readonly<Record<string, number | undefined>>;
   } = {},
 ): string[] {
@@ -275,7 +275,11 @@ export function removalNotes(
     const sizeText = plannedSize !== undefined ? `${plannedSize} GB` : "unknown size";
     const copyDate = options.offsiteCopyDates?.[server];
     const copyText =
-      copyDate !== undefined ? `newest off-site copy: ${copyDate}` : "no off-site copy";
+      copyDate === "unknown"
+        ? `off-site copy unknown (server ${server} couldn't be read)`
+        : copyDate !== undefined
+          ? `newest off-site copy: ${copyDate}`
+          : "no off-site copy";
     return `Storage volume ${storageVolumeName(plan, server)} (${sizeText}, ${copyText}): this plan deletes or replaces the volume and all files on it.`;
   });
   const serverLines = removed.map((server) =>

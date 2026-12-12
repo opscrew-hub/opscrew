@@ -395,12 +395,3 @@ export async function storageServerSecurityChecks(
 
   return results;
 }
-
-/**
- * Extra filesystem paths that the scheduled check's disk alert must cover on `serverName`
- * (T7615): the storage folder's mount/root path on a storage server, none on other servers.
- */
-export function storageCheckPaths(plan: Pick<DeployPlan, "servers">, serverName: string): string[] {
-  const folder = storageFolder(plan, serverName);
-  return folder === undefined ? [] : [folder.root];
-}

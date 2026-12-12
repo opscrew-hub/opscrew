@@ -329,6 +329,7 @@ import {
 } from "./secrets";
 import { requireServerFit } from "./server-fit";
 import {
+  deletedStorageVolumes,
   liftRemovedProtection,
   readyExtraServers,
   recordExtraServers,
@@ -1634,7 +1635,6 @@ async function provisionFlow(
   let applied: Awaited<ReturnType<typeof planAndApply>>;
   let infraApprovalRecorded = false;
   try {
-    const storageRemoval = await readStorageRemovalContext(deps, plan, services);
     applied = await planAndApply(deps, {
       engine,
       dir,
@@ -1654,8 +1654,13 @@ async function provisionFlow(
       ...first.hooks,
       // An extra server no longer in the plan is deleted only with its name typed, as destroy asks.
       // A saved plan's servers taken over are named from its imports (it is not planned again).
-      approvalNotes: (saved) => {
+      approvalNotes: async (saved) => {
         refuseVolumeShrink(saved);
+        // Open SSH to the storage server only when the saved plan deletes a volume (R5).
+        const storageRemoval =
+          deletedStorageVolumes(saved.changes).length > 0
+            ? await readStorageRemovalContext(deps, plan, services)
+            : undefined;
         return [
           ...first.hooks.approvalNotes(saved),
           ...removalNotes(
@@ -3276,11 +3281,12 @@ export async function runProvision(
   if (plan !== undefined) requireNoMoveInProgress(plan);
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `A ${pendingStorageRotation} rotation is still in progress for ${deps.paths.environment}, so OpsCrew will not run provision until it finishes (provision would overwrite the staged keys).`,
       {
-        hint: `Finish the rotation first with \`opscrew rotate ${pendingStorageRotation}\`, then run \`opscrew provision\` again.`,
+        hint: `Finish the rotation first with \`opscrew rotate ${pendingStorageRotation}${flags}\`, then run \`opscrew provision${flags}\` again.`,
       },
     );
   }

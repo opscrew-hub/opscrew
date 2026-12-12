@@ -28,8 +28,11 @@ import { applyHostPlan } from "./apply";
 import {
   CHECK_KEY_COMMAND,
   CHECK_KEY_LINE_RE,
+  CONTROLLERS_CHECK_KEY_COMMAND,
   checkKeyLine,
+  DRILLS_CHECK_KEY_COMMAND,
   OLD_CHECK_KEY_LINE_RE,
+  SNAPSHOTS_CHECK_KEY_COMMAND,
 } from "./constants";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
@@ -158,24 +161,21 @@ describe("check-key", () => {
     expect(old.test(`restrict,command="df -P -B1 /; sh" ${check} opscrew-check:acme/shop`)).toBe(
       false,
     );
-    // The older forms (024 snapshots-only, and 029 snapshots+drills without controller alerts)
-    // are accepted by OLD_CHECK_KEY_LINE_RE and rejected by CHECK_KEY_LINE_RE.
-    const drillsOnly = CHECK_KEY_COMMAND.replace(
-      /if test -f \$l; then (.*) fi; echo scheduled \$a controller .*done$/,
-      "test -f $l || continue; $1 done",
-    );
-    expect(drillsOnly).not.toBe(CHECK_KEY_COMMAND);
-    const drillsOnlyLine = `restrict,command="${drillsOnly}" ${check} opscrew-check:acme/shop`;
-    expect(re.test(drillsOnlyLine)).toBe(false);
-    expect(old.test(drillsOnlyLine)).toBe(true);
-    expect(old.test(drillsOnlyLine.replace("$(stat", "X(stat"))).toBe(false);
+    // Custom storage roots validated by StorageRootSchema are accepted by CHECK_KEY_LINE_RE (L1).
+    expect(re.test(checkKeyLine(check, "acme/shop", "/mnt/files"))).toBe(true);
 
-    const drill = drillsOnly.match(/ echo scheduled \$a drill .*since[^;]*;/)?.[0];
-    expect(drill).toBeDefined();
-    const snapshotsOnly = drillsOnlyLine.replace(drill ?? "", "");
-    expect(re.test(snapshotsOnly)).toBe(false);
-    expect(old.test(snapshotsOnly)).toBe(true);
-    expect(old.test(snapshotsOnly.replace("$(stat", "X(stat"))).toBe(false);
+    // The older forms (024 snapshots-only, 029 snapshots+drills, and 058 controllers without
+    // storage df) are accepted by OLD_CHECK_KEY_LINE_RE and rejected by CHECK_KEY_LINE_RE (R1).
+    for (const command of [
+      SNAPSHOTS_CHECK_KEY_COMMAND,
+      DRILLS_CHECK_KEY_COMMAND,
+      CONTROLLERS_CHECK_KEY_COMMAND,
+    ]) {
+      const oldLine = `restrict,command="${command}" ${check} opscrew-check:acme/shop`;
+      expect(re.test(oldLine)).toBe(false);
+      expect(old.test(oldLine)).toBe(true);
+      expect(old.test(oldLine.replace("$(stat", "X(stat"))).toBe(false);
+    }
   });
 
   it("is removed alone by its undo, and by the last app's teardown (its own repository's only)", async () => {

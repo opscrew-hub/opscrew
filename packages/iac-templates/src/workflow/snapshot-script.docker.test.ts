@@ -392,8 +392,8 @@ describe.skipIf(reason !== undefined)("the off-server copy on Docker", { timeout
       writeFileSync(nestedB, contentB);
       chmodSync(nestedA, 0o640);
       chmodSync(nestedB, 0o600);
-      // Set a distinct numeric owner on one file so the tar round-trip proves owner preservation
-      // on Linux filesystems (F11; ignored on NTFS bind mounts where uid/gid are fixed by mount).
+      // Set a distinct unusual numeric owner on one file so the tar round-trip proves owner
+      // preservation on Linux filesystems (F11, N1; ignored on NTFS bind mounts on Windows).
       docker([
         "run",
         "--rm",
@@ -402,7 +402,7 @@ describe.skipIf(reason !== undefined)("the off-server copy on Docker", { timeout
         IMAGES.busybox.ref,
         "sh",
         "-c",
-        "chown 1000:1000 '/data/nested/deep/two words.txt' || true",
+        "chown 4321:4321 '/data/nested/deep/two words.txt' || true",
       ]);
       const beforeMeta = docker([
         "run",
@@ -414,6 +414,9 @@ describe.skipIf(reason !== undefined)("the off-server copy on Docker", { timeout
         "-c",
         "stat -c '%a %u:%g %s' '/data/nested/deep/two words.txt' '/data/nested/café-über.bin'",
       ]);
+      if (process.platform === "linux") {
+        expect(beforeMeta).toContain("4321:4321");
+      }
 
       const scriptText = snapshotScript(storagePlan, "data")
         .join("\n")

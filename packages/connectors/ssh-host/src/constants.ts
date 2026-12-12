@@ -423,8 +423,8 @@ const SNAPSHOTS_BODY = [
  * Nothing else of the logs. `CHECK_COMMAND` in `@opscrew/iac-templates`' `check.mjs` is a copy,
  * which the server's own runner runs, and its `scheduledLog` the same reading of a log's lines.
  */
-export const CHECK_KEY_COMMAND = [
-  "export LC_ALL=C; df -P -B1 / && (test -d /srv/storage && df -P -B1 /srv/storage | tail -n 1 || true) && echo scheduled &&",
+const CHECK_KEY_TAIL = [
+  "echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
   "a=${d%/}; a=${a##*/};",
@@ -434,22 +434,29 @@ export const CHECK_KEY_COMMAND = [
   CONTROLLER_READ,
   "done",
 ].join(" ");
+
+/** POSIX ERE / JS RegExp character class for a validated storage root path (no quotes or spaces). */
+const STORAGE_ROOT_ERE = "/[A-Za-z0-9._/-]+";
+const STORAGE_ROOT_VALID_RE = /^\/[A-Za-z0-9._/-]+$/;
+
+/**
+ * Renders the forced check-key command for a server, measuring `/` and `storageRoot` when present
+ * (defaults to `/srv/storage`; on an own storage server, its validated `storage.dir`, L1).
+ */
+export function checkKeyCommand(storageRoot = "/srv/storage"): string {
+  if (!STORAGE_ROOT_VALID_RE.test(storageRoot) || storageRoot.split("/").includes("..")) {
+    throw new Error(`Invalid storage root for check key command: ${storageRoot}`);
+  }
+  return `export LC_ALL=C; df -P -B1 / && (test -d ${storageRoot} && df -P -B1 ${storageRoot} | tail -n 1 || true) && ${CHECK_KEY_TAIL}`;
+}
+
+export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
 
 /** The check key's command before it also measured `/srv/storage` (feature 076): an older form. */
-const CONTROLLERS_CHECK_KEY_COMMAND = [
-  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
-  `for d in ${APPS_DIR}/*/; do`,
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
-  "a=${d%/}; a=${a##*/};",
-  "case $a in *[!a-z0-9-]*) continue;; esac;",
-  "l=$d.snapshots/scheduled.log;",
-  `if test -f $l; then ${SNAPSHOTS_BODY} ${DRILL_READ} fi;`,
-  CONTROLLER_READ,
-  "done",
-].join(" ");
+export const CONTROLLERS_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${CHECK_KEY_TAIL}`;
 
 /** The check key's command before it read restore drills (feature 024): an older form. */
-const SNAPSHOTS_CHECK_KEY_COMMAND = [
+export const SNAPSHOTS_CHECK_KEY_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -462,7 +469,7 @@ const SNAPSHOTS_CHECK_KEY_COMMAND = [
 ].join(" ");
 
 /** The check key's command before it read controller alerts (feature 029): an older form. */
-const DRILLS_CHECK_KEY_COMMAND = [
+export const DRILLS_CHECK_KEY_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -478,10 +485,10 @@ const DRILLS_CHECK_KEY_COMMAND = [
 /**
  * A repository's check key line in authorized_keys, as the spike tested it under OpsCrew's sshd
  * settings: `restrict` turns off terminals and forwarding, and the forced command runs only
- * {@link CHECK_KEY_COMMAND}. `publicKey` is `<type> <base64>`, `repository` is `owner/repo`.
+ * {@link checkKeyCommand}. `publicKey` is `<type> <base64>`, `repository` is `owner/repo`.
  */
-export function checkKeyLine(publicKey: string, repository: string): string {
-  return `restrict,command="${CHECK_KEY_COMMAND}" ${publicKey} ${checkKeyComment(repository)}`;
+export function checkKeyLine(publicKey: string, repository: string, storageRoot?: string): string {
+  return `restrict,command="${checkKeyCommand(storageRoot)}" ${publicKey} ${checkKeyComment(repository)}`;
 }
 
 /**
@@ -495,11 +502,11 @@ function literalRe(text: string): string {
 
 /**
  * ERE (and JavaScript RegExp) for a check key line in OpsCrew's form, of any repository, with
- * exactly {@link CHECK_KEY_COMMAND}: the deploy-key step keeps it, and inspection lists its
- * repository. A line with an older OpsCrew's command ({@link OLD_CHECK_KEY_LINE_RE}) is no check
- * key, so the check-key step writes the line again.
+ * {@link checkKeyCommand} for any valid storage root path (L1): the deploy-key step keeps it, and
+ * inspection lists its repository. A line with an older OpsCrew's command
+ * ({@link OLD_CHECK_KEY_LINE_RE}) is no check key, so the check-key step writes the line again.
  */
-export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe(CHECK_KEY_COMMAND)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=C; df -P -B1 / && (test -d ")}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(CHECK_KEY_TAIL)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /**
  * ERE (and JavaScript RegExp) for an older OpsCrew's check key line, which ran only `df`, read

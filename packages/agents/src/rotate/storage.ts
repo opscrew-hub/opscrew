@@ -94,15 +94,32 @@ const StagedStorageLinksSchema = z.strictObject({
 });
 
 /**
- * Returns `"storage-links"` or `"storage-sftp"` when a staged storage-server rotation is in
- * progress on this computer (`*.storage-links.next` or `*.storage-sftp.next`), else `undefined`
- * (F6). Used by `opscrew provision` to refuse overwriting keys mid-rotation.
+ * Returns `"storage-links"` or `"storage-sftp"` when a storage-server rotation is actively in
+ * progress past `staged` (`dual-written`, `both-applied`, `deployed`) on this computer (F6, R4).
+ * A `staged`-only `.next` file (from `--plan-only` or a refused approval) has changed nothing on
+ * the server or in GitHub, so it does not block `opscrew provision`.
  */
 export async function readPendingStorageRotation(
   deps: Pick<PhaseDeps, "paths">,
 ): Promise<"storage-links" | "storage-sftp" | undefined> {
-  if ((await readTextIfExists(nextStorageLinksFile(deps))) !== undefined) return "storage-links";
-  if ((await readTextIfExists(nextStorageSftpFile(deps))) !== undefined) return "storage-sftp";
+  const linksText = await readTextIfExists(nextStorageLinksFile(deps));
+  if (linksText !== undefined) {
+    try {
+      const parsed = StagedStorageLinksSchema.safeParse(JSON.parse(linksText));
+      if (!parsed.success || parsed.data.step !== "staged") return "storage-links";
+    } catch {
+      return "storage-links";
+    }
+  }
+  const sftpText = await readTextIfExists(nextStorageSftpFile(deps));
+  if (sftpText !== undefined) {
+    try {
+      const parsed = StagedStorageSftpSchema.safeParse(JSON.parse(sftpText));
+      if (!parsed.success || parsed.data.step !== "staged") return "storage-sftp";
+    } catch {
+      return "storage-sftp";
+    }
+  }
   return undefined;
 }
 
@@ -152,26 +169,35 @@ export async function pushStorageEnvAndRedeploy(
     }
   }
   const text = appEnvText(merged);
-  await setSecretAt(deps, github, deploySecretPlace(plan, "OPSCREW_APP_ENV"), text);
 
-  // Update each app copy server's env secret as well so copies use the rotated storage credentials (F2).
+  // Render every copy server's env before touching any GitHub secret so a missing secret fails
+  // atomically before OPSCREW_APP_ENV changes (F2, R3). Build the service secrets map the same way
+  // provision does (shared/app-env.ts:773-775), including Postgres's `dbPassword`.
   const copies = appCopyServers(plan);
+  const copySecrets: { name: string; text: string }[] = [];
   if (copies.length > 0) {
     const generated = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
-    const services = generated?.services ?? {};
+    const services: Record<string, Record<string, string>> = {};
+    for (const [svcName, svcValues] of Object.entries(generated?.services ?? {})) {
+      services[svcName] = { ...svcValues };
+    }
+    const postgres = plan.services.find((s) => s.enabled && s.kind === "postgres");
+    if (postgres !== undefined && generated?.dbPassword !== undefined) {
+      services[postgres.name] = { ...services[postgres.name], password: generated.dbPassword };
+    }
     for (const copyServer of copies) {
       const copyText = copyServerAppEnv(
         plan,
         { values: { app: merged, build: recorded.build, services } },
         copyServer,
       );
-      await setSecretAt(
-        deps,
-        github,
-        deploySecretPlace(plan, copyServerEnvSecrets(copyServer).appEnv),
-        copyText,
-      );
+      copySecrets.push({ name: copyServerEnvSecrets(copyServer).appEnv, text: copyText });
     }
+  }
+
+  await setSecretAt(deps, github, deploySecretPlace(plan, "OPSCREW_APP_ENV"), text);
+  for (const copy of copySecrets) {
+    await setSecretAt(deps, github, deploySecretPlace(plan, copy.name), copy.text);
   }
 
   await recordAppEnvText(deps, plan, appEnvText(nextRecordedApp));

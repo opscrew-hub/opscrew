@@ -751,10 +751,14 @@ function parseDf(output, diskPath) {
     .split("\n")
     .filter((line) => !line.startsWith("scheduled") && !line.startsWith("Filesystem"))
     .map((line) => {
-      const fields = line.trim().split(/\s+/);
-      if (fields.length < 6) return undefined;
-      const [total, used, free] = fields.slice(1, 4).map(Number);
-      const mount = fields.slice(5).join(" ");
+      // Match from both ends so filesystem names containing spaces (C:/Program Files/Git, CIFS,
+      // sshfs) parse cleanly and the mount point is taken from the trailing group (R2).
+      const match = /^(.*?)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$/.exec(line.trim());
+      if (match === null) return undefined;
+      const total = Number(match[2]);
+      const used = Number(match[3]);
+      const free = Number(match[4]);
+      const mount = match[5].trim();
       if (![total, used, free].every(Number.isFinite) || used + free <= 0) return undefined;
       return { total, free, percent: Math.ceil((used * 100) / (used + free)), mount };
     })

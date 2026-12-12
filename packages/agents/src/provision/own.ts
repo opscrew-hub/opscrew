@@ -33,6 +33,7 @@ import {
   renderTunnelConnectorCompose,
   siteHosts,
   sshHostname,
+  storageFolder,
   usesTunnel,
   wrongTarget,
 } from "@opscrew/iac-templates";
@@ -1766,12 +1767,16 @@ export async function addExtraServerCheckKey(
   const known = run.facts.deployUser?.checkKeys ?? [];
   if (known.some((name) => name.toLowerCase() === repository.toLowerCase())) return undefined;
   const server = `server ${run.name}`;
+  const storageRoot = storageFolder(input.plan, run.name)?.root;
   return approveAndApplyHostPlan(deps, {
     plan: planAddon("check-key", {
       app: input.plan.app.name,
       runAs: "root",
       repository,
-      enable: { publicKey: input.key.publicKeyOpenSsh },
+      enable: {
+        publicKey: input.key.publicKeyOpenSsh,
+        ...(storageRoot === undefined ? {} : { storageRoot }),
+      },
     }),
     remote: run.session.remote,
     apply: run.host.apply,

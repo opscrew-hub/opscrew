@@ -200,6 +200,7 @@ import {
   StorageFactsSchema,
   type StorageInput,
   StorageInputSchema,
+  StorageRootSchema,
   storageKeyLine,
   storageSftpDropIn,
 } from "./storage";
@@ -4565,7 +4566,10 @@ const AddonFilesSchema = z.record(z.string(), z.string());
 
 /** What `planAddon` turns on, by kind. */
 const AddonEnableSchemas = {
-  "check-key": z.strictObject({ publicKey: PublicKeyLineSchema }),
+  "check-key": z.strictObject({
+    publicKey: PublicKeyLineSchema,
+    storageRoot: StorageRootSchema.optional(),
+  }),
   beszel: z.discriminatedUnion("mode", [
     z.strictObject({
       files: AddonFilesSchema,
@@ -5050,7 +5054,7 @@ function refuseOtherApps(facts: HostFacts, app: string, shares?: string): void {
 
 /** Any kind's validated settings. */
 type AddonSettings =
-  | { publicKey: string }
+  | { publicKey: string; storageRoot?: string }
   | {
       files: Record<string, string>;
       mode?: "hub" | "agent";
@@ -5210,7 +5214,12 @@ function addonStep(
       "check-key",
       `Let the scheduled check of ${repository} read this server's disk usage and every app's scheduled snapshot results on it with its own key (${keyFingerprint(enable.publicKey)}), which can run only OpsCrew's fixed command`,
       "change",
-      { publicKey: keyId(enable.publicKey), repository, runAs },
+      {
+        publicKey: keyId(enable.publicKey),
+        repository,
+        runAs,
+        ...(enable.storageRoot === undefined ? {} : { storageRoot: enable.storageRoot }),
+      },
       `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 /) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text. A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
     );
   }

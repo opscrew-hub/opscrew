@@ -8,6 +8,7 @@
 import { join } from "node:path";
 import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
+  appDirs,
   type HostFacts,
   otherActiveApps,
   planTeardown,
@@ -47,6 +48,7 @@ import {
   hasExtraServers,
   loginShell,
 } from "../shared/servers";
+import { scriptCommand } from "../snapshot/hosts";
 import { offsiteLines, readListing } from "../snapshot/store";
 import { serverShell } from "../status/servers";
 import { deletesServer, serverData, serverIdsInPlan } from "./checks";
@@ -455,10 +457,9 @@ export async function snapshotServers(
 
 /**
  * Reads the recorded volume sizes (from `.opscrew/storage-servers.json`) and newest off-site copy
- * dates (from each storage server's own `<root>/.snapshots` listing, `offsite` set + `about.json`
- * `taken` dates) for `serverLines` and `removalNotes` (B6, F3). Read-only and best-effort: an
- * unreachable storage server leaves its off-site copy date unknown rather than blocking destroy or
- * provision.
+ * dates (via `snapshot.sh list` + `offsiteLines`, as `snapshot/list.ts` does) for `serverLines`
+ * and `removalNotes` (B6, F3, R5). Read-only and best-effort: an unreachable storage server
+ * records `"unknown"` rather than claiming `"no off-site copy"`.
  */
 export async function readStorageRemovalContext(
   deps: PhaseDeps,
@@ -466,13 +467,13 @@ export async function readStorageRemovalContext(
   services: { remote?: (host: string) => RemoteExec } = {},
 ): Promise<{
   recordedSizes: Record<string, number | undefined>;
-  offsiteCopyDates: Record<string, string | undefined>;
+  offsiteCopyDates: Record<string, string | "unknown" | undefined>;
 }> {
   const recorded = await readStorageServers(deps.paths).catch(() => undefined);
   const recordedSizes: Record<string, number | undefined> = Object.fromEntries(
     Object.entries(recorded?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
   );
-  const offsiteCopyDates: Record<string, string | undefined> = {};
+  const offsiteCopyDates: Record<string, string | "unknown" | undefined> = {};
   const storageNames = new Set<string>([
     ...(plan.servers ?? []).filter((s) => s.storage !== undefined).map((s) => s.name),
     ...Object.keys(recorded?.servers ?? {}),
@@ -482,11 +483,12 @@ export async function readStorageRemovalContext(
       const folder = storageFolder(plan, name)?.root ?? STORAGE_MOUNT;
       const snapDir = `${folder}/.snapshots`;
       const shell = await serverShell(deps, plan, name, services);
-      const result = await shell.remote.run(
-        `for f in ${snapDir}/*/about.json; do [ -f "$f" ] && cat "$f"; done; ${offsiteLines(snapDir)}`,
-        { timeoutMs: 15_000 },
-      );
-      if (result.exitCode !== 0) continue;
+      const command = `cd '${appDirs(plan.app.name).app}' && ${scriptCommand(["list"])} && ${offsiteLines(snapDir)}`;
+      const result = await shell.remote.run(command, { timeoutMs: 15_000 });
+      if (result.exitCode !== 0) {
+        offsiteCopyDates[name] = "unknown";
+        continue;
+      }
       const listing = readListing(result.stdout);
       const newest = listing.abouts
         .filter((about) => listing.offsite.has(about.id))
@@ -496,7 +498,7 @@ export async function readStorageRemovalContext(
         .at(-1);
       if (newest !== undefined) offsiteCopyDates[name] = newest;
     } catch {
-      // Unreachable storage server: report "no off-site copy" rather than blocking teardown.
+      offsiteCopyDates[name] = "unknown";
     }
   }
   return { recordedSizes, offsiteCopyDates };
@@ -504,13 +506,13 @@ export async function readStorageRemovalContext(
 
 /**
  * Summary lines for any storage volumes deleted by the teardown (listed FIRST, with size and
- * newest off-site copy date or "no off-site copy", plan design 15).
+ * newest off-site copy date, "off-site copy unknown", or "no off-site copy", plan design 15, R5).
  */
 export function storageVolumeLines(
   plan: DeployPlan,
   options: {
     changes?: readonly ResourceChange[];
-    offsiteCopyDates?: Readonly<Record<string, string | undefined>>;
+    offsiteCopyDates?: Readonly<Record<string, string | "unknown" | undefined>>;
     recordedSizes?: Readonly<Record<string, number | undefined>>;
   } = {},
 ): string[] {
@@ -529,7 +531,11 @@ export function storageVolumeLines(
     const sizeText = plannedSize !== undefined ? `${plannedSize} GB` : "unknown size";
     const copyDate = options.offsiteCopyDates?.[server];
     const copyText =
-      copyDate !== undefined ? `newest off-site copy: ${copyDate}` : "no off-site copy";
+      copyDate === "unknown"
+        ? `off-site copy unknown (server ${server} couldn't be read)`
+        : copyDate !== undefined
+          ? `newest off-site copy: ${copyDate}`
+          : "no off-site copy";
     return `Storage volume ${storageVolumeName(plan, server)} (${sizeText}, ${copyText}): deleted with all files on it.`;
   });
 }
@@ -544,7 +550,7 @@ export function serverLines(
   snapshots: readonly ServerSnapshot[] = [],
   options: {
     changes?: readonly ResourceChange[];
-    offsiteCopyDates?: Readonly<Record<string, string | undefined>>;
+    offsiteCopyDates?: Readonly<Record<string, string | "unknown" | undefined>>;
     recordedSizes?: Readonly<Record<string, number | undefined>>;
   } = {},
 ): string[] {

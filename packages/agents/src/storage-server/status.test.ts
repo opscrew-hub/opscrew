@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { linksPlan } from "./__fixtures__/plans";
 import {
   readStorageServerStatus,
-  storageCheckPaths,
   storageHostDrift,
   storageServerSecurityChecks,
   storageServerStatusLines,
@@ -251,13 +250,5 @@ describe("storage server security checks (T7615)", () => {
       ["storage-files-garage-admin-closed", "fail"],
     ]);
     expect(open[0]?.message).toContain("[admin]");
-  });
-});
-
-describe("scheduled check disk paths (T7615)", () => {
-  it("covers the storage folder's file system on storage servers only", () => {
-    expect(storageCheckPaths(linksPlan(), "files")).toEqual(["/mnt/files"]);
-    expect(storageCheckPaths(s3Plan(), "files")).toEqual(["/srv/storage"]);
-    expect(storageCheckPaths(s3Plan(), "app")).toEqual([]);
   });
 });
