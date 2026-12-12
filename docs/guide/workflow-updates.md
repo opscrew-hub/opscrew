@@ -69,8 +69,10 @@ npx opscrew workflows check
 
 This command needs no network access, reads no tokens, renders nothing, and sends nothing to
 OpsCrew. It discovers every generated pipeline file for the apps and environments in your checkout,
-plus any workflow or pipeline file carrying an OpsCrew marker (a step script under `opscrew/`
-counts only when a workflow runs it), and prints a table of `Path`, `State`, `Template`, and
+plus any workflow or pipeline file carrying an OpsCrew marker. A step script or `check.mjs` under
+`opscrew/` counts only when a workflow named by a readable `opscrew/plan.yaml` runs it: with the
+plan missing or broken, the table leaves them out, but the workflow that runs them is still checked,
+so an affected checkout still fails. It prints a table of `Path`, `State`, `Template`, and
 `Generator`:
 
 ```text
