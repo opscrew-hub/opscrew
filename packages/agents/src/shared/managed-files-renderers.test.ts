@@ -56,15 +56,24 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
     for (const preset of PRESETS) {
       const base = aws.designTarget?.({
         facts,
-        requirements: { provider: "aws", region: "eu-central", domain: "shop.example.com" },
+        requirements: {
+          provider: "aws",
+          region: "eu-central",
+          domain: "shop.example.com",
+          expectedMonthlyUsers: "<1k",
+        },
         preset,
       }).target;
       // Classic Lambda runs event jobs only and has no web root of its own to render.
-      for (const compute of AwsComputeKindSchema.options.filter((c) => c !== "lambda-event")) {
-        const target = aws.applyOverrides?.({
-          target: base,
-          setFlags: [`compute.service=${compute}`, "edge.httpsListener=true"],
-        }).target as AwsTarget;
+      // CloudFront in front of ECS adds `cloudfront.tf`, which must go again when it's turned off.
+      const variants = [
+        ...AwsComputeKindSchema.options
+          .filter((c) => c !== "lambda-event")
+          .map((compute) => [`compute.service=${compute}`, "edge.httpsListener=true"]),
+        ["compute.service=ecs-fargate", "edge.httpsListener=true", "pins.cloudFront=true"],
+      ];
+      for (const setFlags of variants) {
+        const target = aws.applyOverrides?.({ target: base, setFlags }).target as AwsTarget;
         awsSets.push([
           ...(aws.renderHcl?.({
             appName: "shop",

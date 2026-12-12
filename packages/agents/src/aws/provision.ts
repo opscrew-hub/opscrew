@@ -10,6 +10,7 @@
  * 6. The domain's records (ACM's validation CNAMEs and the record pointing the domain at
  *    `app_endpoint`) written in its Cloudflare zone through a records plan approved by its hash.
  */
+import { resolveCname } from "node:dns/promises";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
@@ -23,7 +24,7 @@ import type {
   PlanSummary,
   PolicyResult,
 } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { normalizeHostName, OpsCrewError } from "@opscrew/core";
 import {
   contentDigest,
   parseMarker,
@@ -36,7 +37,11 @@ import {
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
 import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  AWS_CLOUDFRONT_VALIDATED_NAMES,
   type AwsTarget,
+  awsCloudFrontLiveNames,
+  awsCloudFrontNames,
   type DeployPlan,
   readArtifact,
   requireWebProcess,
@@ -94,6 +99,8 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
    * `--plan-only`) is applied instead of planning again.
    */
   readonly approveHashes?: readonly string[];
+  /** CNAME lookups in public DNS, to see ACM's validation records (default `node:dns/promises`). */
+  readonly resolveCname?: CnameLookup;
 }
 
 /** One of the app's secret values, by its environment variable name. */
@@ -337,15 +344,204 @@ async function recordOidcProvider(
   plan: DeployPlan,
   target: AwsTarget,
   created: boolean,
-): Promise<void> {
+): Promise<DeployPlan> {
   if (target.compute === "ec2-compose") {
-    if (target.createOidcProvider === undefined) return;
+    if (target.createOidcProvider === undefined) return plan;
     const { createOidcProvider: _forgotten, ...rest } = target;
-    await writePlanIfChanged(deps, { ...plan, target: rest });
-    return;
+    const recorded = { ...plan, target: rest };
+    await writePlanIfChanged(deps, recorded);
+    return recorded;
   }
-  if (!created || target.createOidcProvider === true) return;
-  await writePlanIfChanged(deps, { ...plan, target: { ...target, createOidcProvider: true } });
+  if (!created || target.createOidcProvider === true) return plan;
+  const recorded = { ...plan, target: { ...target, createOidcProvider: true } };
+  await writePlanIfChanged(deps, recorded);
+  return recorded;
+}
+
+/**
+ * The outputs of the app's last apply, before this run changes anything: empty without a local
+ * `terraform.tfstate` (none yet, or a remote backend).
+ */
+async function previousOutputs(
+  engine: IacEngine,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<Record<string, unknown>> {
+  const exists = await stat(path.join(infraDir, "terraform.tfstate")).then(
+    (info) => info.isFile(),
+    () => false,
+  );
+  return exists ? await engine.output(infraDir, { env }) : {};
+}
+
+/** Looks up a name's CNAME targets in public DNS (`node:dns/promises`'s `resolveCname`). */
+export type CnameLookup = (name: string) => Promise<string[]>;
+
+/** One ACM validation record of the last apply's `acm_validation_records`. */
+export interface AcmValidationRecord {
+  /** The name it validates (derived from the record's name in outputs from before it was listed). */
+  readonly domain: string;
+  readonly name: string;
+  readonly value: string;
+}
+
+/** The validation records `acm_validation_records` lists. */
+function acmValidationRecords(output: unknown): AcmValidationRecord[] {
+  return (Array.isArray(output) ? output : []).flatMap((item: unknown) => {
+    const { domain, name, value } = (item ?? {}) as Record<string, unknown>;
+    if (typeof name !== "string" || typeof value !== "string") return [];
+    return [
+      {
+        domain: normalizeHostName(
+          typeof domain === "string" ? domain : name.replace(/^_[^.]+\./, ""),
+        ),
+        name: normalizeHostName(name),
+        value: normalizeHostName(value),
+      },
+    ];
+  });
+}
+
+/**
+ * The names of `names` ACM can't validate yet: their validation record, as the last apply listed
+ * it, doesn't resolve to its value in public DNS (or isn't listed at all), as ACM checks it. With
+ * the records of the listed ones, to say what to write.
+ */
+export async function unvalidatedNames(
+  names: readonly string[],
+  previous: unknown,
+  lookup: CnameLookup,
+): Promise<{ names: string[]; records: AcmValidationRecord[] }> {
+  const listed = acmValidationRecords(previous);
+  const missing: string[] = [];
+  const records: AcmValidationRecord[] = [];
+  for (const name of new Set(names.map(normalizeHostName))) {
+    const record = listed.find((r) => r.domain === name);
+    const found =
+      record === undefined
+        ? []
+        : await lookup(record.name).then(
+            (targets) => targets.map(normalizeHostName),
+            () => [],
+          );
+    if (record !== undefined && found.includes(record.value)) continue;
+    missing.push(name);
+    if (record !== undefined && !records.some((r) => r.name === record.name)) records.push(record);
+  }
+  return { names: missing, records };
+}
+
+/**
+ * `target` with the names CloudFront may serve (`edge.validatedNames`): the names it should serve,
+ * once the last apply created their certificate (the `cloudfront_certificate_names` output) and
+ * their validation records resolve in public DNS; else the names recorded before. Only then does
+ * an apply wait on that certificate and move the distribution to it. `waiting` holds what keeps
+ * the names back: their records not visible yet.
+ */
+export async function withValidatedNames(
+  plan: Pick<DeployPlan, "dns">,
+  target: AwsTarget,
+  previous: Readonly<Record<string, unknown>>,
+  lookup: CnameLookup,
+): Promise<{ target: AwsTarget; waiting?: Awaited<ReturnType<typeof unvalidatedNames>> }> {
+  const edge = target.components.edge;
+  const domain = plan.dns.domain;
+  if (edge?.service !== AWS_CLOUDFRONT_EDGE_SERVICE || domain === undefined) return { target };
+  const names = awsCloudFrontNames(domain, plan.dns.www);
+  const wanted = names.join(" ");
+  if (edge.config[AWS_CLOUDFRONT_VALIDATED_NAMES] === wanted) return { target };
+  const created = previous.cloudfront_certificate_names;
+  if (!Array.isArray(created) || !created.includes(wanted)) return { target };
+  const waiting = await unvalidatedNames(names, previous.acm_validation_records, lookup);
+  if (waiting.names.length > 0) return { target, waiting };
+  return {
+    target: {
+      ...target,
+      components: {
+        ...target.components,
+        edge: { ...edge, config: { ...edge.config, [AWS_CLOUDFRONT_VALIDATED_NAMES]: wanted } },
+      },
+    },
+  };
+}
+
+/** The records lines of a message: `  CNAME <name> → <value>`. */
+function recordLines(records: readonly AcmValidationRecord[]): string {
+  return records.map((r) => `  CNAME ${r.name} → ${r.value}`).join("\n");
+}
+
+/** Where the domain's validation records get written, for a message. */
+function whereRecordsGo(plan: Pick<DeployPlan, "dns">, target: AwsTarget): string {
+  if (cloudFrontInRoute53(target)) {
+    return "OpenTofu writes them in the domain's Route 53 zone: check that the zone it uses (edge.route53Zone) is the one the domain's name servers point at.";
+  }
+  return plan.dns.provider === "cloudflare"
+    ? "OpsCrew offers them at Cloudflare again after this run's apply; approve them, and the next run goes on."
+    : "Create them at your DNS provider, each DNS only, then run `npx opscrew provision` again.";
+}
+
+/** Records in the plan the names CloudFront may serve, as this run rendered them, for drift. */
+async function recordValidatedNames(
+  deps: Pick<PhaseDeps, "paths" | "clock">,
+  plan: DeployPlan,
+  rendered: AwsTarget,
+): Promise<void> {
+  const target = requireAwsTarget(plan);
+  const names = rendered.components.edge?.config[AWS_CLOUDFRONT_VALIDATED_NAMES];
+  const edge = target.components.edge;
+  if (edge === undefined || names === undefined) return;
+  if (edge.config[AWS_CLOUDFRONT_VALIDATED_NAMES] === names) return;
+  await writePlanIfChanged(deps, {
+    ...plan,
+    target: {
+      ...target,
+      components: {
+        ...target.components,
+        edge: { ...edge, config: { ...edge.config, [AWS_CLOUDFRONT_VALIDATED_NAMES]: names } },
+      },
+    },
+  });
+}
+
+/**
+ * The names an apply of `planJson` would wait on: each certificate validation it creates waits
+ * until ACM validates its certificate's names (`aws_acm_certificate_validation.<n>` validates
+ * `aws_acm_certificate.<n>`).
+ */
+export function waitedValidationNames(planJson: unknown): string[] {
+  const changes = z
+    .object({
+      resource_changes: z
+        .array(
+          z.object({
+            address: z.string(),
+            type: z.string(),
+            change: z.object({ actions: z.array(z.string()), after: z.unknown().optional() }),
+          }),
+        )
+        .default([]),
+    })
+    .safeParse(planJson);
+  if (!changes.success) return [];
+  const certificate = z.object({
+    domain_name: z.string(),
+    subject_alternative_names: z.array(z.string()).nullish(),
+  });
+  const names: string[] = [];
+  for (const change of changes.data.resource_changes) {
+    if (change.type !== "aws_acm_certificate_validation") continue;
+    if (!change.change.actions.includes("create")) continue;
+    const address = change.address.replace(
+      /^aws_acm_certificate_validation\./,
+      "aws_acm_certificate.",
+    );
+    const after = certificate.safeParse(
+      changes.data.resource_changes.find((c) => c.address === address)?.change.after,
+    );
+    if (!after.success) continue;
+    names.push(after.data.domain_name, ...(after.data.subject_alternative_names ?? []));
+  }
+  return names;
 }
 
 /** The host's public address among the outputs, when they name one. */
@@ -374,34 +570,93 @@ function safeRepoPath(root: string, rel: string): string {
 }
 
 /**
- * The domain's records from the outputs: ACM's validation CNAMEs, and `app_endpoint` (the load
- * balancer's DNS name, or another compute's address) for the domain to point at.
+ * ACM's validation CNAMEs from the `acm_validation_records` output, once per name. With CloudFront
+ * two certificates validate the domain (us-east-1's and the load balancer's), which AWS documents
+ * as one record per domain and account in every region (research R8.2): two different values at
+ * one name stop provision, since a name holds only one CNAME and writing either would leave the
+ * other certificate unissued.
  */
-function syncAwsDns(
+export function acmValidationPairs(output: unknown): { name: string; value: string }[] {
+  const byName = new Map<string, { name: string; value: string }>();
+  for (const pair of validationPairs(output)) {
+    const name = normalizeHostName(pair.name);
+    const kept = byName.get(name);
+    if (kept === undefined) {
+      byName.set(name, pair);
+    } else if (normalizeHostName(kept.value) !== normalizeHostName(pair.value)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `AWS Certificate Manager gave two different validation values for ${name}, one per certificate of the domain. A DNS name holds only one CNAME, so OpsCrew wrote neither: either would leave the other certificate unissued.`,
+        {
+          hint: "Compare the domain's certificates in AWS Certificate Manager (us-east-1 and the app's region). To go on with the load balancer's certificate alone, remove CloudFront (`npx opscrew design --set pins.cloudFront=false`) and run `npx opscrew provision` again.",
+        },
+      );
+    }
+  }
+  return [...byName.values()];
+}
+
+/** Whether CloudFront is in front of the app with its DNS in Route 53, where Terraform writes it. */
+function cloudFrontInRoute53(target: AwsTarget): boolean {
+  const edge = target.components.edge;
+  return edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE && edge.config.keepCloudflareDns === false;
+}
+
+/**
+ * The domain's records from the outputs: ACM's validation CNAMEs, and `app_endpoint` (the load
+ * balancer's DNS name, or another compute's address) for the domain to point at. With CloudFront
+ * and Route 53, Terraform writes them all in the domain's zone, so none is asked for here.
+ */
+async function syncAwsDns(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
-    compute: string;
+    target: AwsTarget;
     zone: ManagedDnsZone | undefined;
     outputs: Record<string, unknown>;
     planOnly: boolean;
   },
 ) {
-  const { outputs, plan } = input;
+  const { outputs, plan, target } = input;
+  if (plan.dns.domain !== undefined && cloudFrontInRoute53(target)) {
+    deps.reporter.info(
+      `OpenTofu writes ${plan.dns.domain}'s records in its Route 53 zone: the certificates' validation record, and the alias records to CloudFront once the distribution exists.`,
+    );
+    return { applied: false, records: [] as ManagedDnsRecord[] };
+  }
   const endpoint = outputs.app_endpoint;
+  const address = typeof endpoint === "string" ? endpoint : undefined;
+  // Once CloudFront's distribution serves www.<domain>, it points where the domain does; it goes
+  // with the records written before the domain's own.
+  const www: ManagedDnsRecord[] =
+    plan.dns.domain !== undefined &&
+    address !== undefined &&
+    awsCloudFrontLiveNames(target)?.includes(`www.${plan.dns.domain}`) === true
+      ? [
+          {
+            type: "CNAME",
+            name: `www.${plan.dns.domain}`,
+            content: address,
+            purpose: `Points www.${plan.dns.domain} at the app on AWS.`,
+          },
+        ]
+      : [];
   return syncManagedDns(deps, {
     plan,
     provider: "AWS",
     zone: input.zone,
-    validation: validationPairs(outputs.acm_validation_records).map((pair) => ({
-      type: "CNAME",
-      name: pair.name,
-      content: pair.value,
-      purpose:
-        "AWS Certificate Manager checks this record before it issues the domain's certificate.",
-    })),
-    address: typeof endpoint === "string" ? endpoint : undefined,
-    noAddress: `The AWS ${input.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    validation: [
+      ...acmValidationPairs(outputs.acm_validation_records).map((pair) => ({
+        type: "CNAME" as const,
+        name: pair.name,
+        content: pair.value,
+        purpose:
+          "AWS Certificate Manager checks this record before it issues the domain's certificate.",
+      })),
+      ...www,
+    ],
+    address,
+    noAddress: `The AWS ${target.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
   });
 }
@@ -462,6 +717,78 @@ async function awsWorkflowToReplace(deps: PhaseDeps, plan: DeployPlan): Promise<
   return copy === "untouched" ? [plan.cicd.workflowPath] : [];
 }
 
+/** The planned change of the resource at `address` in a plan JSON: its actions, before and after. */
+function plannedChange(
+  planJson: unknown,
+  address: string,
+): { actions: string[]; before: Record<string, unknown>; after: Record<string, unknown> } {
+  const changes = (planJson as { resource_changes?: unknown } | null)?.resource_changes;
+  const found = (Array.isArray(changes) ? changes : []).find(
+    (c: unknown) => (c as { address?: unknown } | null)?.address === address,
+  ) as { change?: { actions?: unknown; before?: unknown; after?: unknown } } | undefined;
+  const record = (value: unknown) =>
+    value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const actions = found?.change?.actions;
+  return {
+    actions: Array.isArray(actions)
+      ? actions.filter((a): a is string => typeof a === "string")
+      : [],
+    before: record(found?.change?.before),
+    after: record(found?.change?.after),
+  };
+}
+
+/**
+ * The warnings before the approval when the plan turns CloudFront on (the load balancer turns
+ * internal) or off (it deletes the distribution), or stops serving `www.<domain>` through it: the
+ * app, or its www name, is unreachable until its records point at the new address.
+ */
+function cloudFrontSwitchWarnings(
+  plan: Pick<DeployPlan, "dns">,
+  target: AwsTarget,
+  planJson: unknown,
+): string[] {
+  const domain = plan.dns.domain ?? "the domain";
+  const route53 = target.components.edge?.config.keepCloudflareDns === false;
+  const elsewhere =
+    plan.dns.provider === "cloudflare"
+      ? "OpsCrew rewrites its record at Cloudflare right after the apply"
+      : "change its record at your DNS provider, as OpsCrew lists it after the apply";
+  const warnings: string[] = [];
+  const lb = plannedChange(planJson, "aws_lb.app");
+  if (lb.before.internal === false && lb.after.internal === true) {
+    const where = route53 ? "OpenTofu points it there in Route 53 in the same apply" : elsewhere;
+    warnings.push(
+      `This plan replaces the app's internet-facing load balancer with an internal one that only CloudFront reaches. From this apply until ${domain} points at CloudFront, the app is unreachable at the load balancer's old address (${where}).`,
+    );
+  }
+  const distribution = plannedChange(planJson, "aws_cloudfront_distribution.app");
+  const www = `www.${domain}`;
+  const wwwRecord =
+    plan.dns.provider === "cloudflare"
+      ? `The ${www} record OpsCrew wrote at Cloudflare stays: delete it there, or its visitors get CloudFront's 403.`
+      : `Delete the ${www} record at your DNS provider, or its visitors get CloudFront's 403.`;
+  if (distribution.actions.includes("delete") && !distribution.actions.includes("create")) {
+    const where = route53
+      ? "this apply deletes its alias records in Route 53, so point it at the load balancer (the app_endpoint output) there yourself"
+      : elsewhere;
+    const replaced = lb.before.internal === true && lb.after.internal === false;
+    warnings.push(
+      `This plan turns CloudFront off: it deletes the distribution${replaced ? " and replaces the internal load balancer with an internet-facing one" : ""}. From this apply until ${domain} points at the load balancer, the app is unreachable (${where}).${plan.dns.www && !route53 ? ` ${wwwRecord}` : ""}`,
+    );
+  } else {
+    const aliases = (value: unknown) => (Array.isArray(value) ? value : []);
+    if (
+      !route53 &&
+      aliases(distribution.before.aliases).includes(www) &&
+      !aliases(distribution.after.aliases).includes(www)
+    ) {
+      warnings.push(`This plan stops serving ${www} through CloudFront. ${wwwRecord}`);
+    }
+  }
+  return warnings;
+}
+
 /**
  * Whether the plan deletes the ec2-compose host's old ECR repository, which AWS refuses to delete
  * while it holds images.
@@ -496,6 +823,15 @@ export async function runAwsProvision(
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
   requireManagedZone(plan, options.cloudflare, "AWS");
+  if (cloudFrontInRoute53(target) && plan.dns.provider === "cloudflare") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `CloudFront's records are set to go in Route 53 (pins.keepCloudflareDns: false), but ${plan.dns.domain ?? "the domain"}'s DNS is at Cloudflare (dns.provider: cloudflare in opscrew/plan.yaml), where nobody would see them. Nothing was changed.`,
+      {
+        hint: "Keep the records at Cloudflare (`npx opscrew design --set pins.keepCloudflareDns=true`), or, once the domain's DNS is in Route 53, set dns.provider to none in opscrew/plan.yaml. Then run `npx opscrew provision` again.",
+      },
+    );
+  }
   const ec2Compose = target.compute === "ec2-compose";
   // An ec2-compose host gets the app's settings with each deploy (OPSCREW_APP_ENV), as OpsCrew's
   // servers do, so nothing goes to SSM or Secrets Manager for it (#87).
@@ -541,11 +877,33 @@ export async function runAwsProvision(
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
     : "";
   const web = requireWebProcess(plan, "the AWS render");
+  const previous = await previousOutputs(
+    options.engine,
+    safeRepoPath(deps.paths.root, plan.infra.dir),
+    deps.env,
+  );
+  // The target as rendered: with the names CloudFront may serve now.
+  const lookup = options.resolveCname ?? resolveCname;
+  const staged = await withValidatedNames(plan, target, previous, lookup);
+  const rendered = staged.target;
+  if (staged.waiting !== undefined) {
+    const { names, records } = staged.waiting;
+    deps.reporter.warn(
+      deps.redactor.redact(
+        [
+          `CloudFront keeps its current names until ACM can validate ${names.join(" and ")}: ${records.length > 0 ? "these validation records don't resolve in public DNS yet" : "the last apply listed no validation record for them"}, so this run only keeps the certificates.`,
+          ...(records.length > 0 ? [recordLines(records)] : []),
+          whereRecordsGo(plan, target),
+        ].join("\n"),
+      ),
+    );
+  }
   const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
-    target,
+    target: rendered,
     ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
+    ...(plan.dns.www ? { wwwAlias: true } : {}),
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     ...(options.githubOrgId === undefined ? {} : { githubOrgId: options.githubOrgId }),
@@ -655,6 +1013,23 @@ export async function runAwsProvision(
     engine: options.engine,
     dir: infraDir,
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+  }).catch((error: unknown) => {
+    // CloudFront in Route 53 mode reads the domain's hosted zone while planning.
+    if (
+      cloudFrontInRoute53(target) &&
+      error instanceof OpsCrewError &&
+      error.message.includes("data.aws_route53_zone.app")
+    ) {
+      const zone = target.components.edge?.config.route53Zone ?? plan.dns.domain;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew couldn't read the Route 53 hosted zone ${String(zone)}, where CloudFront's records go, so it planned nothing and changed nothing.`,
+        {
+          hint: "Create the hosted zone in Route 53, or name the one that holds the domain with `npx opscrew design --set edge.route53Zone=<zone>` (example.com for app.example.com), then run `npx opscrew provision` again.",
+        },
+      );
+    }
+    throw error;
   });
   const planSummary = planned.summary;
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
@@ -665,6 +1040,38 @@ export async function runAwsProvision(
   if (ec2Compose && deletesEcrRepository(planSummary)) {
     deps.reporter.warn(
       `This plan deletes the ec2-compose host's old ECR repository, which ec2-compose no longer uses (its image comes from GitHub's container registry). AWS refuses to delete a repository that still holds images, and the apply then fails: before approving, delete its images in the ECR console or with \`aws ecr batch-delete-image\`.`,
+    );
+  }
+
+  for (const warning of cloudFrontSwitchWarnings(plan, target, planSummary.planJson)) {
+    deps.reporter.warn(warning);
+  }
+
+  // No apply waits on a validation record that isn't in public DNS: ACM's wait would end only
+  // after 75 minutes, with the app's old load balancer perhaps already gone. In Route 53 the
+  // apply writes them.
+  const waited = cloudFrontInRoute53(target) ? [] : waitedValidationNames(planSummary.planJson);
+  const unwritten =
+    waited.length === 0
+      ? { names: [], records: [] }
+      : await unvalidatedNames(waited, previous.acm_validation_records, lookup);
+  if (unwritten.names.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      deps.redactor.redact(
+        [
+          `This apply would wait for AWS Certificate Manager to validate ${unwritten.names.join(" and ")}, but ${unwritten.records.length > 0 ? "these validation records don't resolve in public DNS yet" : "the last apply listed no validation record for them"}. Nothing was changed.`,
+          ...(unwritten.records.length > 0 ? [recordLines(unwritten.records)] : []),
+        ].join("\n"),
+      ),
+      {
+        hint:
+          unwritten.records.length > 0
+            ? plan.dns.provider === "cloudflare"
+              ? "OpsCrew offers these records at Cloudflare only after an apply, and this run stopped before one. Undo the change that needs them (turn HTTPS off with `npx opscrew design --set edge.httpsListener=false`, or turn CloudFront off) and run `npx opscrew provision`, which offers them at Cloudflare again; approve them, then make the change again."
+              : `${whereRecordsGo(plan, target)} If you turned on HTTPS before the certificate existed, turn it off (\`npx opscrew design --set edge.httpsListener=false\`) and run \`npx opscrew provision\` first.`
+            : "Turn HTTPS off (`npx opscrew design --set edge.httpsListener=false`) and run `npx opscrew provision`, which creates the certificate and writes its records; once ACM shows it issued, turn HTTPS on again.",
+      },
     );
   }
 
@@ -693,7 +1100,7 @@ export async function runAwsProvision(
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
 
-  const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
+  const dnsInput = { plan, target: rendered, zone: options.cloudflare };
   if (options.planOnly === true) {
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
     const dns = await syncAwsDns(deps, {
@@ -717,7 +1124,8 @@ export async function runAwsProvision(
   // and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && secretWrites.length === 0) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
-    await recordOidcProvider(deps, plan, target, createOidcProvider);
+    const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
+    await recordValidatedNames(deps, recorded, rendered);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
@@ -783,7 +1191,8 @@ export async function runAwsProvision(
     result: applyResult,
   });
   await markManagedPlanApplied(deps, planned, policyResults);
-  await recordOidcProvider(deps, plan, target, createOidcProvider);
+  const recorded = await recordOidcProvider(deps, plan, target, createOidcProvider);
+  await recordValidatedNames(deps, recorded, rendered);
   if (ec2Compose && createOidcProvider) {
     // The provider has left the state: its `removed` block goes too, so drift sees no change.
     const forgotten = plugin
