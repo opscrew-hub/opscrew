@@ -44,6 +44,19 @@ entry and a second AWS signer. Instead, CloudFront becomes one more choice for t
 `components.edge`, as Azure Front Door is for Azure. Users get the same feature, and the change
 stays inside the AWS provider. The research is R8 in `research.md`.
 
+**Lead decision (2026-12-12, #330's review): a VPC origin, with no shared secret.**
+- **What broke:** Terraform's `ignore_changes` doesn't stop a refresh from reading CloudFront's
+  custom header and the ALB rule's header value back into state and every later plan. So a
+  secret origin header kept in Terraform-managed resources leaks into state, and SecOps then
+  blocks every provision.
+- **The fix:** T3413 uses a CloudFront VPC origin (`aws_cloudfront_vpc_origin`) to an internal
+  ALB in private subnets, which only distributions in the user's account reach. The origin
+  header, its write step, the `ManagedCloudConnector` change and T3414 are dropped.
+- **If R8 finds a blocker** on official AWS pages: keep a header, but with no custom header on
+  the distribution. The ALB rule is created by the connector, and a CloudFront Function reads
+  the value from a KeyValueStore key written under the plan's hash. The SecOps test then uses a
+  refreshed plan JSON.
+
 - [ ] **T3413** CloudFront in front of a whole AWS app (`Effort: high`)
   - **Owns:**
     - `packages/providers/aws/src/**`: design, HCL, pricing, and the connector call that writes the
@@ -57,7 +70,9 @@ stays inside the AWS provider. The research is R8 in `research.md`.
         `applyOriginHeader` on `ManagedCloudConnector`;
       - `packages/agents/src/aws/provision.ts` and its test: after apply, generate the value, keep
         it in `generated_values.json` as Bunny.net's is, plan, approve by hash, apply;
-      - the generated `packages/plan-schema/schemas/plan.schema.json`.
+      - the generated `packages/plan-schema/schemas/plan.schema.json`;
+      - with the VPC origin, the contract fields and the header step come out again;
+        `provision.ts` keeps only the DNS and certificate changes.
   - **Reads:** R8, `packages/providers/aws/src/design.ts` (`components.edge`) and `src/hcl/`,
     Azure's Front Door handling in `packages/plan-schema/src/azure.ts`, and Bunny.net's probe
     paths in `packages/edge-providers/bunny/`.
@@ -69,20 +84,22 @@ stays inside the AWS provider. The research is R8 in `research.md`.
     - **Where it's refused:** for `lightsail` and `lambda-web`, the pin is refused with a plain
       message: there is no security group to hold CloudFront's prefix list. Other providers never
       see the option.
-    - **Origin, network:** a dedicated security group admits only CloudFront's managed prefix
-      lists (IPv4 and IPv6) on 443.
-    - **Origin, header:**
-      - On an ALB, a listener rule forwards requests carrying the secret origin header, and the
-        default answers 403.
-      - On `ec2-compose`, Caddy checks the header.
-      - SecOps fails closed when either the prefix-list rule or the header check is missing.
-    - **The header's value** never reaches the plan, state, outputs, logs or the guide.
-      - It is generated at provision and written after apply by the AWS connector:
-        `GetDistributionConfig`, then `UpdateDistribution` with `If-Match`, and ELBv2 `ModifyRule`.
-      - That step runs only under the approved plan's hash.
-      - Terraform ignores those fields (`ignore_changes`).
+    - **Origin:** the ALB is internal, in private subnets, and reached only through a CloudFront
+      VPC origin. Its security group admits only CloudFront's VPC-origin traffic (as R8 states
+      it). Turning CloudFront on replaces an internet-facing ALB, and design and the guide say
+      so. SecOps fails closed when the ALB is internet-facing behind CloudFront, or when its
+      security group is open to `0.0.0.0/0` or `::/0`.
+    - **No secret:** no origin header, so nothing secret reaches the plan, state or logs.
+    - **Switching a live app** (#330's review): design, provision and the guide say that turning
+      CloudFront on replaces the ALB, and that the app is unreachable at its old address until
+      DNS points at CloudFront. `--set pins.keepCloudflareDns=…` rebuilds the edge as
+      `pins.cloudFront` does.
+    - **Route 53 mode:** provision asks the user to create no record that Terraform already
+      creates. The ACM validation records go into Route 53 as well.
+    - **Messages:** user-facing text never names a task ID.
     - **Certificates:** the viewer certificate is in `us-east-1` and the ALB's in its own region,
-      both validated by DNS. Every hostname is covered. When the two certificates give different
+      both validated by DNS. Every hostname is covered (with `dns.www`, `www.` too: a SAN, an alias
+      and its record). When the two certificates give different
       validation values at the same record name, provision stops with a plain message; it never
       writes one over the other.
     - **DNS:** Route 53 alias A and AAAA records, or a DNS-only CNAME at Cloudflare (flattened at
@@ -92,7 +109,7 @@ stays inside the AWS provider. The research is R8 in `research.md`.
     - **Price:** the cost estimate counts the price per GB, per 10,000 requests and per million
       Function calls, with their free tiers.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws --filter=@opscrew/plan-schema --filter=@opscrew/secops`
-- [ ] **T3414** Rotate CloudFront's origin header (`Effort: medium`, after T3413)
+- [ ] **T3414** ~~Rotate CloudFront's origin header~~: dropped with the VPC origin (lead, 2026-12-12), unless T3413 falls back to the header (`Effort: medium`, after T3413)
   - **Accept:**
     - `opscrew rotate` gains the origin header for an AWS app with CloudFront.
     - The ALB rule (or Caddy) accepts the old and the new value until the distribution sends the
