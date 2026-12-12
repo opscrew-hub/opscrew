@@ -415,9 +415,15 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
       puts the values back on every server that holds a copy; once the start succeeds, the
       copies are removed (a test: web-2's pre-pull succeeds, web-3's fails, both servers end with
       their old files);
-    - **`AFFECTED_REVISIONS`** lists the templates before this fix (`gha-deploy` ≤ 5,
-      `deploy-steps` ≤ 5, `forgejo-gitea-deploy` ≤ 6; 076 wave 3 took the revisions after 4, 4
-      and 5 first, so the fix ships at 6, 6 and 7), for the advisory the release publishes.
+    - **only this run's copy** (the lead, 2026-12-12): the kept copy carries its run
+      (`$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}`), and a rollback puts back only its own run's
+      copy. Another run's copy is left alone, with a warning. Tests: a later run that fails before
+      its start leaves an earlier run's copy alone, and so does a second attempt of the same run;
+      a runner without `GITHUB_RUN_ATTEMPT` still uploads and rolls back;
+    - **`AFFECTED_REVISIONS`** lists the templates before this fix (`gha-deploy` ≤ 6,
+      `deploy-steps` ≤ 7, `forgejo-gitea-deploy` ≤ 8), for the advisory the release publishes.
+      076 wave 3 and #283 took the revisions in between, and the wave's own fix rounds used some
+      that never shipped, so the fix ships at 7, 8 and 9.
   - **Verify:** as T7717.
   - **Effort:** high.
 
