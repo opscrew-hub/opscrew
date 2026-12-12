@@ -62,7 +62,6 @@ export {
   type SharedAlloyMeta,
   SharedAlloyMetaSchema,
 } from "./alloy-shared";
-export { applyHostPlan, HostApplyError } from "./apply";
 export {
   type AppControlContainer,
   AppControlContainerSchema,
@@ -82,6 +81,7 @@ export {
   type StoppedMarker,
   StoppedMarkerSchema,
 } from "./app-control";
+export { applyHostPlan, HostApplyError } from "./apply";
 export {
   AUTOSCALE_COPY_PROXY_PORT,
   AUTOSCALE_CREDENTIAL_DISCLOSURE,

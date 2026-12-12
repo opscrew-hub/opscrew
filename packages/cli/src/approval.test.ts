@@ -385,8 +385,11 @@ describe("NonInteractiveApprovalHandler with app-control (opscrew start/stop/res
   it("grants start and restart for their exact hash, and never with --yes alone", async () => {
     expect((await handler([CTRL]).request(startReq())).approved).toBe(true);
     expect(
-      (await handler([CTRL]).request(startReq({ title: "Restart the app shop-staging in staging" })))
-        .approved,
+      (
+        await handler([CTRL]).request(
+          startReq({ title: "Restart the app shop-staging in staging" }),
+        )
+      ).approved,
     ).toBe(true);
     expect((await handler([], true).request(startReq())).approved).toBe(false);
     expect((await handler([HASH]).request(startReq())).approved).toBe(false);

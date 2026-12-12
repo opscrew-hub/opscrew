@@ -227,7 +227,9 @@ describe("controlApp on servers and localhost (T7903)", () => {
 
     const startApplies = executed.filter((e) => e.kind === "apply");
     expect(startApplies.map((a) => a.host)).toEqual([DATA_IPV4, SERVER_IPV4]);
-    expect(startApplies[0]?.command).toContain("docker compose start --wait --wait-timeout 300 'db'");
+    expect(startApplies[0]?.command).toContain(
+      "docker compose start --wait --wait-timeout 300 'db'",
+    );
     expect(startApplies[0]?.command).toContain(`rm -f ${STOPPED_MARKER}`);
   });
 
@@ -263,7 +265,9 @@ describe("controlApp on servers and localhost (T7903)", () => {
           github: world.services.github,
         },
       }),
-    ).rejects.toSatisfy((e: unknown) => e instanceof OpsCrewError && e.code === "PLAN_HASH_MISMATCH");
+    ).rejects.toSatisfy(
+      (e: unknown) => e instanceof OpsCrewError && e.code === "PLAN_HASH_MISMATCH",
+    );
     expect(asked).toBe(false);
   });
 

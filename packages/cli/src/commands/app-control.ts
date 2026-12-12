@@ -4,11 +4,7 @@ import type { Command } from "commander";
 import { checkConfirmName, FlagConfirmation } from "../approval";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
-import {
-  collect,
-  refusePlanOnlyWithApprove,
-  runApprovalPlanOnly,
-} from "../ui/deploy";
+import { collect, refusePlanOnlyWithApprove, runApprovalPlanOnly } from "../ui/deploy";
 import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
 import { checkApproveFlags } from "./provision";
@@ -24,10 +20,7 @@ interface AppControlFlags extends AppEnvFlags {
   confirm?: string;
 }
 
-const META: Record<
-  AppControlVerb,
-  { summary: string; description: string[] }
-> = {
+const META: Record<AppControlVerb, { summary: string; description: string[] }> = {
   start: {
     summary: "Start a stopped environment's app (or one of its services)",
     description: [

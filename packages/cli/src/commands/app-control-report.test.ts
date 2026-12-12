@@ -4,7 +4,7 @@ import path from "node:path";
 import type { AppControlServices } from "@opscrew/agents";
 import { firstAppLook, noOtherApps, ScriptedRunner, testPlan } from "@opscrew/agents/testing";
 import type { FetchLike } from "@opscrew/contracts";
-import { resolveProjectPaths, RunReportSchema } from "@opscrew/core";
+import { RunReportSchema, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -219,7 +219,16 @@ describe("Feature 079 T7906: two-run Actions operate and report.json", () => {
     // Run 2 for start -> ok.
     const r4File = path.join(outDir, "r4-start-apply.json");
     expect(
-      await run(actionsCtx(), "--report", r4File, "start", "--env", "staging", "--approve", startHash),
+      await run(
+        actionsCtx(),
+        "--report",
+        r4File,
+        "start",
+        "--env",
+        "staging",
+        "--approve",
+        startHash,
+      ),
     ).toBe(0);
     const { report: r4 } = await readReport(r4File);
     expect(r4.status).toBe("ok");

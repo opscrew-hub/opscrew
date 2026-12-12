@@ -80,7 +80,13 @@ function multiServerPlan(): DeployPlan {
     },
     processes: {
       workers: [
-        { name: "mailer", command: "node worker.js", enabled: true, source: "user", servers: ["web-2"] },
+        {
+          name: "mailer",
+          command: "node worker.js",
+          enabled: true,
+          source: "user",
+          servers: ["web-2"],
+        },
         { name: "disabled-w", command: "node off.js", enabled: false, source: "user" },
       ],
       cron: [{ name: "nightly", schedule: "0 2 * * *", command: "node cron.js", enabled: true }],
@@ -623,11 +629,20 @@ describe("appControlHash, appControlRequest and isAppControlRequest (T7902, SC-7
       { ...baseInput, target: { provider: "portainer", stackId: 7 } },
       { ...baseInput, service: "app" },
       { ...baseInput, servers: [{ name: "data", containers: [c1, c2] }] },
-      { ...baseInput, servers: [{ name: "app", containers: [{ ...c1, id: "cccccccccccc333333333333" }, c2] }] },
+      {
+        ...baseInput,
+        servers: [{ name: "app", containers: [{ ...c1, id: "cccccccccccc333333333333" }, c2] }],
+      },
       { ...baseInput, servers: [{ name: "app", containers: [{ ...c1, service: "worker" }, c2] }] },
       { ...baseInput, servers: [{ name: "app", containers: [{ ...c1, state: "exited" }, c2] }] },
-      { ...baseInput, servers: [{ name: "app", containers: [{ ...c1, startedAt: "2026-12-11T09:05:00Z" }, c2] }] },
-      { ...baseInput, servers: [{ name: "app", containers: [{ ...c1, image: "sha256:999999999999" }, c2] }] },
+      {
+        ...baseInput,
+        servers: [{ name: "app", containers: [{ ...c1, startedAt: "2026-12-11T09:05:00Z" }, c2] }],
+      },
+      {
+        ...baseInput,
+        servers: [{ name: "app", containers: [{ ...c1, image: "sha256:999999999999" }, c2] }],
+      },
     ];
     for (const mutated of mutations) {
       expect(appControlHash(mutated)).not.toBe(baseHash);

@@ -233,7 +233,11 @@ export async function controlPortainerApp(
     servers: [{ name: stack.name, containers }],
   });
 
-  if (options.approved !== undefined && options.approved.length > 0 && !options.approved.includes(planHash)) {
+  if (
+    options.approved !== undefined &&
+    options.approved.length > 0 &&
+    !options.approved.includes(planHash)
+  ) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
       `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,

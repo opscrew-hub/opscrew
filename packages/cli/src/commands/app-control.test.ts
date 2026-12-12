@@ -172,9 +172,9 @@ describe("opscrew start, stop and restart CLI commands (T7905)", () => {
 
     // Without --confirm, stop is refused with exit code 1.
     const noConfirmCtx = makeCtx();
-    expect(await run(noConfirmCtx, "stop", "--env", "staging", "--approve", stopHash as string)).toBe(
-      1,
-    );
+    expect(
+      await run(noConfirmCtx, "stop", "--env", "staging", "--approve", stopHash as string),
+    ).toBe(1);
     expect(fake.applied).toHaveLength(0);
 
     // With --approve and --confirm <app>, stop succeeds (exit 0) and suggests `opscrew start`.

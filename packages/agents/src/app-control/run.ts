@@ -148,9 +148,7 @@ export async function controlApp(
       );
     }
     if (facts.held !== undefined) {
-      const reason = facts.held.startsWith("rotation ")
-        ? "A credential rotation"
-        : "A restore";
+      const reason = facts.held.startsWith("rotation ") ? "A credential rotation" : "A restore";
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `${reason} holds the app on server ${serverName}. ${NOTHING_CHANGED}`,
@@ -278,7 +276,8 @@ export async function controlApp(
     };
   }
 
-  const markerOnlyStop = verb === "stop" && sel.wholeApp && allSelectedStopped && !allHaveValidMarker;
+  const markerOnlyStop =
+    verb === "stop" && sel.wholeApp && allSelectedStopped && !allHaveValidMarker;
 
   // Read other OpsCrew apps on shared APP_SERVER (best-effort; skipped on localhost).
   let otherAppsOnAppServer: string[] = [];
@@ -331,7 +330,11 @@ export async function controlApp(
   });
 
   // Non-interactive hash mismatch check before asking (FR-7905).
-  if (options.approved !== undefined && options.approved.length > 0 && !options.approved.includes(planHash)) {
+  if (
+    options.approved !== undefined &&
+    options.approved.length > 0 &&
+    !options.approved.includes(planHash)
+  ) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
       `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,

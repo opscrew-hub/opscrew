@@ -14,11 +14,7 @@
 import type { AppControlStep } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { canonicalJson, isPlanHash, listText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import {
-  GAME_AGENT_PROXY_SERVICE,
-  GAME_AGENT_SERVICE,
-  serviceSpec,
-} from "@opscrew/iac-templates";
+import { GAME_AGENT_PROXY_SERVICE, GAME_AGENT_SERVICE, serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   appCopyServers,
@@ -419,11 +415,7 @@ export function targetRefusal(plan: DeployPlan, verb: AppControlVerb): OpsCrewEr
 
   if (isManagedCloudProvider(target.provider)) {
     const providerLabel =
-      target.provider === "aws"
-        ? "AWS"
-        : target.provider === "azure"
-          ? "Azure"
-          : "Google Cloud";
+      target.provider === "aws" ? "AWS" : target.provider === "azure" ? "Azure" : "Google Cloud";
     return refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${gerund} the app is not available on ${providerLabel}, nothing was changed.`,

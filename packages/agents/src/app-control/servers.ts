@@ -88,7 +88,11 @@ export function makeAppControlRunId(
     const parsed = AppControlRunIdSchema.safeParse(candidate);
     if (parsed.success) return parsed.data;
   }
-  const hex = randomHex().replace(/[^0-9a-f]/gi, "").toLowerCase().slice(0, 12).padEnd(12, "0");
+  const hex = randomHex()
+    .replace(/[^0-9a-f]/gi, "")
+    .toLowerCase()
+    .slice(0, 12)
+    .padEnd(12, "0");
   return `local-${hex}`;
 }
 

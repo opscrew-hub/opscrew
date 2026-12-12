@@ -435,7 +435,10 @@ function validateApplyInput(input: ApplyAppControlInput): {
   const app = assertAppName(input.app);
   const expected = Sha256Schema.safeParse(input.expected);
   if (!expected.success) {
-    throw new OpsCrewError("INVALID_INPUT", "Expected containers fingerprint must be a SHA-256 hex digest.");
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Expected containers fingerprint must be a SHA-256 hex digest.",
+    );
   }
 
   const steps = input.steps.map((step, index) => {
@@ -521,7 +524,7 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
       runId: valid.marker.write.runId,
     });
     markerLines.push(
-      '_tmp=$(mktemp .stopped.XXXXXX)',
+      "_tmp=$(mktemp .stopped.XXXXXX)",
       `printf '%s\\n' ${shellQuote(json)} > "$_tmp"`,
       `mv -f "$_tmp" ${STOPPED_MARKER}`,
     );
@@ -541,7 +544,7 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
     lockLine,
     "if [ -f .snapshots/.held ]; then exit 76; fi",
     CONTAINER_HELPERS,
-    '_actual=$(_list_containers | _sha256_stdin)',
+    "_actual=$(_list_containers | _sha256_stdin)",
     'if [ "$_actual" != "$EXPECTED" ]; then exit 77; fi',
     ...stepLines,
     ...markerLines,

@@ -227,6 +227,8 @@ describe("controlApp on standalone Portainer (T7904, US4)", () => {
         approved: ["0".repeat(64)],
         services: { portainer: { client: fake.clientFactory }, github },
       }),
-    ).rejects.toSatisfy((e: unknown) => e instanceof OpsCrewError && e.code === "PLAN_HASH_MISMATCH");
+    ).rejects.toSatisfy(
+      (e: unknown) => e instanceof OpsCrewError && e.code === "PLAN_HASH_MISMATCH",
+    );
   });
 });
