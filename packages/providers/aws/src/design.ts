@@ -373,9 +373,10 @@ function selectDatabase(
 /**
  * The app's edge (`components.edge`): its DNS (kept at Cloudflare, or Route 53) with free ACM
  * certificates, and Amazon CloudFront in front of the whole app when `pins.cloudFront` asks for it.
- * CloudFront is listed as an alternative, with its price, wherever the compute can admit CloudFront
- * alone (research R8.1); the pin on any other compute is refused. `traffic` is what CloudFront is
- * priced for, kept in the config so a later `--set` prices it the same way.
+ * CloudFront is listed as an alternative, with its price, in front of an ECS app's load balancer,
+ * which can admit CloudFront alone (research R8.1); the pin on any other compute is refused, on
+ * ec2-compose until T3415 builds the host's header check. `traffic` is what CloudFront is priced
+ * for, kept in the config so a later `--set` prices it the same way.
  */
 export function awsEdgeDecision(input: {
   readonly compute: AwsComputeKind;
@@ -386,7 +387,16 @@ export function awsEdgeDecision(input: {
 }): AwsComponentDecision {
   const { pins, region, traffic } = input;
   const keepCloudflareDns = pins.keepCloudflareDns ?? true;
-  const origin = awsCloudFrontOrigin(input);
+  if (pins.cloudFront === true && input.compute === "ec2-compose") {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      "OpsCrew can't put CloudFront in front of ec2-compose yet: the host's own check of CloudFront's secret origin header, and its certificate by DNS-01, come with task T3415. Until then the host could still be reached without CloudFront.",
+      {
+        hint: "Pick ecs-fargate or ecs-ec2 for now (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
+      },
+    );
+  }
+  const origin = awsCloudFrontOrigin(input) === "load balancer" ? "load balancer" : undefined;
   if (pins.cloudFront === true && origin === undefined) {
     throw new AwsProviderError(
       "INVALID_INPUT",
@@ -396,7 +406,7 @@ export function awsEdgeDecision(input: {
           : "it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"
       }.`,
       {
-        hint: "Pick ecs-fargate, ecs-ec2 or ec2-compose for a web app (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
+        hint: "Pick ecs-fargate or ecs-ec2 for a web app (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
       },
     );
   }

@@ -93,10 +93,9 @@ function client(fetch: FetchLike) {
 
 const input = (token: string) => ({
   region: REGION,
-  distributionId: DISTRIBUTION,
+  edgeId: DISTRIBUTION,
   originDomain: ALB,
-  ruleArn: RULE,
-  targetGroupArn: TARGET_GROUP,
+  gate: { id: RULE, forwardTo: TARGET_GROUP },
   token,
 });
 
@@ -108,7 +107,7 @@ describe("CloudFront's origin header is written after apply, under the plan's ha
 
     const plan = await origin.planOriginHeader(input(token));
     expect(plan.action).toBe("update");
-    expect(plan.etag).toBe("E1");
+    expect(plan.edgeVersion).toBe("E1");
     expect(JSON.stringify(plan)).not.toContain(token);
     expect(plan.summary).toContain("X-OpsCrew-Origin-Token");
     expect(red.literals).toContain(token);
@@ -145,7 +144,7 @@ describe("CloudFront's origin header is written after apply, under the plan's ha
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     await expect(
       origin.applyOriginHeader({
-        plan: { ...plan, distributionId: "E2OTHER" },
+        plan: { ...plan, edgeId: "E2OTHER" },
         token,
         approvedHash: plan.hash,
       }),
@@ -170,14 +169,14 @@ describe("CloudFront's origin header is written after apply, under the plan's ha
     });
   });
 
-  it("writes only the distribution on ec2-compose, which has no load balancer rule", async () => {
+  it("writes only the distribution when no load balancer rule gates the origin (T3415's host)", async () => {
     const token = randomBytes(32).toString("hex");
     const host = "ec2-203-0-113-10.eu-central-1.compute.amazonaws.com";
     const aws = fakeAws({ header: PLACEHOLDER, rule: PLACEHOLDER, action: "fixed-response" });
     const { origin } = client(aws.fetch);
     const plan = await origin.planOriginHeader({
       region: REGION,
-      distributionId: DISTRIBUTION,
+      edgeId: DISTRIBUTION,
       originDomain: host,
       token,
     });
@@ -198,8 +197,8 @@ describe("CloudFront's origin header is written after apply, under the plan's ha
     await expect(origin.planOriginHeader(input("not-a-token"))).rejects.toMatchObject({
       code: "INVALID_INPUT",
     });
-    const { ruleArn: _rule, ...withoutRule } = input(token);
-    await expect(origin.planOriginHeader(withoutRule)).rejects.toMatchObject({
+    const badGate = { ...input(token), gate: { id: RULE, forwardTo: "not-a-target-group" } };
+    await expect(origin.planOriginHeader(badGate)).rejects.toMatchObject({
       code: "INVALID_INPUT",
     });
   });

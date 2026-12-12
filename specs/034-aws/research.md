@@ -337,6 +337,12 @@ Two layers, matching the ALB guide's own recommendation:
   wildcard at the same level; CloudFront checks this when the name is added.
 - Validation is DNS (`validation_method = "DNS"`), the same CNAMEs R3 describes; on Cloudflare they
   stay DNS-only. ACM renews its own certificates. Both certificates are free (R3).
+- **Same validation record in both regions:** ACM's CNAME is "created specifically for your
+  domain and your account", and "since the CNAME validation token works for any AWS Region, you can
+  re-create the same certificate in multiple Regions". So the `us-east-1` certificate and the ALB's
+  give the same record for the same name in one account, and the output lists it once
+  (`distinct`). Should they ever differ, one DNS name can't hold both CNAMEs: provision stops with
+  a plain message and writes neither, rather than writing one over the other (T3413).
 
 ### R8.3 Pointing the app's hostnames at the distribution
 
@@ -420,6 +426,7 @@ drops to CloudFront's rate for traffic served through it.
 - Restricting an ALB origin to CloudFront (custom header, listener rule, HTTPS, rotation, prefix list): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html (checked 2026-12-12)
 - Origin custom headers and the names CloudFront can't add: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html (checked 2026-12-12)
 - Certificate requirements (`us-east-1`, SAN coverage): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cnames-and-https-requirements.html (checked 2026-12-12)
+- ACM DNS validation (record per domain and account, valid in any Region): https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html (checked 2026-12-12)
 - HTTPS to a custom origin (certificate names, no self-signed): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-https-cloudfront-to-custom-origin.html (checked 2026-12-12)
 - Route 53 alias to CloudFront: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-to-cloudfront-distribution.html (checked 2026-12-12)
 - CloudFront Functions event structure: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/functions-event-structure.html (checked 2026-12-12)

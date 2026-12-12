@@ -7,7 +7,7 @@
  * The origin header's value is never in this HCL, the plan or the state: the distribution and the
  * load balancer's rule start with a placeholder (the rule answers 403 to it), Terraform ignores
  * both afterwards, and OpsCrew writes the value through the AWS API after apply, under the approved
- * plan's hash (`planCloudFrontOriginHeader`).
+ * plan's hash (the connector's `planOriginHeader` and `applyOriginHeader`).
  */
 import {
   AWS_CLOUDFRONT_EDGE_SERVICE,
@@ -65,10 +65,15 @@ export const CLOUDFRONT_PREFIX_LISTS = {
   ipv6: "com.amazonaws.global.ipv6.cloudfront.origin-facing",
 } as const;
 
-/** What CloudFront fronts on `target` (its load balancer or its host), when its edge is CloudFront. */
-export function awsCloudFrontFronts(target: AwsTarget): "load balancer" | "host" | undefined {
-  if (target.components.edge?.service !== AWS_CLOUDFRONT_EDGE_SERVICE) return undefined;
-  return awsCloudFrontOrigin(target);
+/**
+ * Whether CloudFront is in front of `target`'s load balancer: its edge is CloudFront on an ECS web
+ * app. (The target refuses CloudFront on ec2-compose until T3415.)
+ */
+export function awsCloudFrontInFront(target: AwsTarget): boolean {
+  return (
+    target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE &&
+    awsCloudFrontOrigin(target) === "load balancer"
+  );
 }
 
 /** The app's domain, required with CloudFront: its certificate and aliases are for it. */
@@ -91,19 +96,13 @@ function cloudFrontDomain(ctx: RenderAwsHclContext): string {
  */
 export function cloudFrontLive(ctx: RenderAwsHclContext): boolean {
   return (
-    awsCloudFrontFronts(ctx.target) !== undefined &&
-    ctx.target.components.edge?.config.httpsListener === true
+    awsCloudFrontInFront(ctx.target) && ctx.target.components.edge?.config.httpsListener === true
   );
 }
 
 /** The security groups CloudFront's origin joins, beside its own. */
 export const CLOUDFRONT_SECURITY_GROUPS =
   "aws_security_group.cloudfront_ipv4.id, aws_security_group.cloudfront_ipv6.id";
-
-/** The address CloudFront reaches the origin on. */
-function originAddress(fronts: "load balancer" | "host"): string {
-  return fronts === "load balancer" ? "aws_lb.app.dns_name" : "aws_eip.app.public_dns";
-}
 
 /** A load balancer's 403 answer, for requests without CloudFront's origin header. */
 export const ACCESS_DENIED_ACTION = `type = "fixed-response"
@@ -163,8 +162,7 @@ resource "aws_lb_listener_rule" "cloudfront_origin" {
 
 /** `cloudfront.tf`: everything CloudFront adds, or `undefined` when the app's edge isn't it. */
 export function renderCloudFrontTf(ctx: RenderAwsHclContext): string | undefined {
-  const fronts = awsCloudFrontFronts(ctx.target);
-  if (fronts === undefined) return undefined;
+  if (!awsCloudFrontInFront(ctx.target)) return undefined;
   const domain = hclString(cloudFrontDomain(ctx));
   const edge = ctx.target.components.edge?.config ?? {};
   const group = (family: "ipv4" | "ipv6") => `resource "aws_security_group" "cloudfront_${family}" {
@@ -243,7 +241,7 @@ resource "aws_cloudfront_distribution" "app" {
 
   origin {
     origin_id   = "${AWS_CLOUDFRONT_ORIGIN_ID}"
-    domain_name = ${originAddress(fronts)}
+    domain_name = aws_lb.app.dns_name
 
     custom_origin_config {
       http_port              = 80
@@ -294,7 +292,7 @@ resource "aws_cloudfront_distribution" "app" {
 }
 ${route53}`
     : "";
-  return `# Amazon CloudFront in front of the app's ${fronts} (research R8). The ${fronts} admits only
+  return `# Amazon CloudFront in front of the app's load balancer (research R8), which admits only
 # CloudFront's origin-facing servers, and only requests carrying the secret origin header.
 data "aws_ec2_managed_prefix_list" "cloudfront_ipv4" {
   name = "${CLOUDFRONT_PREFIX_LISTS.ipv4}"
@@ -307,7 +305,7 @@ data "aws_ec2_managed_prefix_list" "cloudfront_ipv6" {
 # One group per list: CloudFront's list counts as 55 of a group's 60 rules.
 ${group("ipv4")}
 ${group("ipv6")}
-# CloudFront's certificates must be in us-east-1; validated by DNS like the ${fronts === "load balancer" ? "load balancer's" : "domain's"}.
+# CloudFront's certificates must be in us-east-1; validated by DNS like the load balancer's.
 resource "aws_acm_certificate" "cloudfront" {
   provider          = aws.us_east_1
   domain_name       = "${domain}"
@@ -322,11 +320,18 @@ ${distribution}`;
 
 /** The outputs CloudFront adds: what OpsCrew writes the origin header with after apply. */
 export function cloudFrontOutputs(ctx: RenderAwsHclContext): string {
-  const fronts = awsCloudFrontFronts(ctx.target);
-  if (fronts === undefined || !cloudFrontLive(ctx)) return "";
-  const rule =
-    fronts === "load balancer"
-      ? `
+  if (!cloudFrontLive(ctx)) return "";
+  return `
+output "cloudfront_distribution_id" {
+  description = "The CloudFront distribution in front of the app."
+  value       = aws_cloudfront_distribution.app.id
+}
+
+output "cloudfront_origin_domain" {
+  description = "The address CloudFront reaches the app's load balancer on."
+  value       = aws_lb.app.dns_name
+}
+
 output "cloudfront_origin_rule_arn" {
   description = "The load balancer rule that forwards requests carrying CloudFront's origin header."
   value       = aws_lb_listener_rule.cloudfront_origin.arn
@@ -336,17 +341,5 @@ output "alb_target_group_arn" {
   description = "The app's target group, which that rule forwards to."
   value       = aws_lb_target_group.app.arn
 }
-`
-      : "";
-  return `
-output "cloudfront_distribution_id" {
-  description = "The CloudFront distribution in front of the app."
-  value       = aws_cloudfront_distribution.app.id
-}
-
-output "cloudfront_origin_domain" {
-  description = "The address CloudFront reaches the app's ${fronts} on."
-  value       = ${originAddress(fronts)}
-}
-${rule}`;
+`;
 }

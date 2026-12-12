@@ -257,20 +257,22 @@ HTTPS.
 
 ### Amazon CloudFront in front of the app
 
-On `ecs-fargate` and `ecs-ec2` (a web app behind the load balancer) and on `ec2-compose`, design
-lists Amazon CloudFront as an alternative under `edge`, with its monthly price. To choose it:
+On `ecs-fargate` and `ecs-ec2` (a web app behind the load balancer), design lists Amazon
+CloudFront as an alternative under `edge`, with its monthly price. To choose it:
 
 ```bash
 npx opscrew design --set pins.cloudFront=true
 ```
 
 Lightsail Containers and Lambda Web Functions have no security group to hold CloudFront's address
-list, so the app could still be reached without CloudFront: design refuses the pin there. CloudFront
-needs the app's domain (`dns.domain`).
+list, so the app could still be reached without CloudFront: design refuses the pin there. It
+refuses it on `ec2-compose` too for now, until OpsCrew renders the host's own check of CloudFront's
+header and gets its certificate by DNS; that support is coming. CloudFront needs the app's domain
+(`dns.domain`).
 
 **What OpsCrew sets up:**
 
-- **Only CloudFront reaches the app.** Port 443 of the load balancer (or the host) admits only
+- **Only CloudFront reaches the app.** Port 443 of the load balancer admits only
   CloudFront's managed prefix lists (`com.amazonaws.global.cloudfront.origin-facing`, and its IPv6
   list), each in its own security group, since each counts as 55 of a group's 60 rules. Nothing else
   is open to the internet.
@@ -284,13 +286,21 @@ needs the app's domain (`dns.domain`).
   your app sees every request with its `Host`, cookies and query string, and no visitor is ever
   served another visitor's page.
 - **Certificates.** CloudFront's certificate is in `us-east-1`, as CloudFront requires, beside the
-  load balancer's in your region. Both are free ACM certificates, validated by DNS.
+  load balancer's in your region. Both are free ACM certificates, validated by DNS. AWS gives both
+  the same validation record, so OpsCrew writes it once; if the two ever gave different values for
+  one name, provision stops and writes neither, since one name holds only one record.
 
 **The header's value never reaches your files, the plan or the state.** Terraform creates the
-distribution and the load balancer's rule with a placeholder, which the rule answers 403 to. After
-the infrastructure apply, OpsCrew writes the value through the AWS API: on the distribution, and on
-the load balancer's rule, which then forwards to your app. This step has its own plan, shown with
-the value's fingerprint, and runs only once you approve that plan's hash. SecOps blocks the
+distribution and the load balancer's rule with a placeholder, which the rule answers 403 to. OpsCrew
+generates the value once (32 random bytes) and keeps it only on your computer, in
+`~/.opscrew/projects/<project>/generated_values.json` (`0600`). Once the distribution exists, each
+`npx opscrew provision` checks the header after the infrastructure apply and, when it isn't in
+place yet, writes the value through the AWS API: on the distribution, and on the load balancer's
+rule, which then forwards to your app. This step has its own plan, shown with the value's
+fingerprint, and runs only once you approve that plan's hash (in a script, `--plan-only` prints the
+hash to pass with `--approve`). If you decline it, nothing is written, and the app isn't reachable
+through CloudFront until a later run writes it. The header is written before the domain's records,
+so the domain points at CloudFront only once CloudFront can reach the app. SecOps blocks the
 infrastructure plan when the prefix lists or the header check are missing, or when the header has
 any value in the plan but the placeholder.
 
@@ -319,11 +329,9 @@ distribution's domain name):
 
 Each month the first 1 TB, 10 million requests and 2 million Function calls are free. Design
 prices it for your expected monthly users: about 1,000 requests and 50 MB per user. Origin
-fetches from the load balancer or host are free.
+fetches from the load balancer are free.
 
-On `ec2-compose`, OpsCrew doesn't yet render the host's own check of the header, so SecOps blocks
-the plan; put CloudFront in front of ECS for now. Rotating the header's value comes with a later
-release.
+Rotating the header's value comes with a later release.
 
 ### ECS Application Auto Scaling
 

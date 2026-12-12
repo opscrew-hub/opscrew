@@ -46,7 +46,7 @@ import {
   ecsWorkerTaskSettings,
 } from "../ecs-task";
 import {
-  awsCloudFrontFronts,
+  awsCloudFrontInFront,
   CLOUDFRONT_SECURITY_GROUPS,
   cloudFrontLive,
   cloudFrontOutputs,
@@ -962,7 +962,7 @@ function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
   const healthPath = hclString(ctx.healthPath ?? "/health");
   const https = ecsHttps(ctx);
   // Behind CloudFront, the load balancer admits only CloudFront, and only with its origin header.
-  const cloudFront = awsCloudFrontFronts(ctx.target) !== undefined;
+  const cloudFront = awsCloudFrontInFront(ctx.target);
   const forward = `  default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.app.arn
@@ -1477,8 +1477,6 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
   }
 
   if (compute === "ec2-compose") {
-    // Behind CloudFront, the host admits web traffic only from CloudFront (the cloudfront_* groups).
-    const cloudFront = awsCloudFrontFronts(ctx.target) !== undefined;
     const instanceType = hclString(
       typeof cfg.instanceType === "string" ? cfg.instanceType : "t4g.micro",
     );
@@ -1487,7 +1485,7 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
 # OpsCrew's servers, and deployed as they are: over SSH (from the plan's allowed networks only),
 # with the image pulled from GHCR. Caddy answers HTTP and HTTPS (HTTP/3 too).
-${renderAppSecurityGroupBlock(cloudFront ? ec2SshIngress(ctx.sshAllowedCidrs) : ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs) + ec2SshIngress(ctx.sshAllowedCidrs))}
+${renderAppSecurityGroupBlock(ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs) + ec2SshIngress(ctx.sshAllowedCidrs))}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
@@ -1499,7 +1497,7 @@ resource "aws_instance" "app" {
   ami                         = data.aws_ssm_parameter.ubuntu.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
-  vpc_security_group_ids      = [aws_security_group.app.id${cloudFront ? `, ${CLOUDFRONT_SECURITY_GROUPS}` : ""}]
+  vpc_security_group_ids      = [aws_security_group.app.id]
   associate_public_ip_address = true
   user_data                   = file("\${path.module}/cloud-init.yaml")
 
@@ -1955,16 +1953,53 @@ function renderOutputsTf(ctx: RenderAwsHclContext): string {
       value = dvo.resource_record_value
     }
   ]`;
-  const cloudFront = awsCloudFrontFronts(ctx.target);
+  const cloudFront = awsCloudFrontInFront(ctx.target);
   const acmOutput = hasDomain
     ? `
 output "acm_validation_records" {
   description = "DNS-01 validation CNAME records for ACM (must be proxied = false on Cloudflare)."
-  value = ${cloudFront === undefined ? records("app") : `distinct(concat(${records("app")}, ${records("cloudfront")}))`}
+  value = ${cloudFront ? `distinct(concat(${records("app")}, ${records("cloudfront")}))` : records("app")}
 }
 `
     : "";
-  const ec2Outputs = `
+  const cloudFrontEndpoint = cloudFrontLive(ctx)
+    ? `
+output "app_endpoint" {
+  description = "The CloudFront distribution's domain name: the app's address, and the CNAME target for its domain."
+  value       = aws_cloudfront_distribution.app.domain_name
+}
+`
+    : "";
+  const endpointOutput = cloudFront
+    ? `${cloudFrontEndpoint}${cloudFrontOutputs(ctx)}`
+    : ecsWeb(ctx.target)
+      ? `
+output "app_endpoint" {
+  description = "The load balancer's DNS name: the app's address, and the CNAME target for its domain."
+  value       = aws_lb.app.dns_name
+}
+`
+      : ctx.target.compute === "lightsail-containers"
+        ? `
+output "app_endpoint" {
+  description = "The container service's default domain: the app's address, and the CNAME target for its domain."
+  value       = ${hostOf("aws_lightsail_container_service.app.url")}
+}
+`
+        : ctx.target.compute === "lambda-web" && ctx.appImage !== undefined
+          ? `
+output "app_endpoint" {
+  description = "The function URL's host: the app's address, and the CNAME target for its domain."
+  value       = ${hostOf("aws_lambda_function_url.app.function_url")}
+}
+`
+          : ctx.target.compute === "ec2-compose"
+            ? `
+output "app_endpoint" {
+  description = "The host's public DNS name (its Elastic IP's): the app's address, and the CNAME target for its domain."
+  value       = aws_eip.app.public_dns
+}
+
 output "instance_public_ip" {
   description = "The host's Elastic IP address (the A record target for its domain)."
   value       = aws_eip.app.public_ip
@@ -1974,47 +2009,8 @@ output "instance_id" {
   description = "The host's EC2 instance id."
   value       = aws_instance.app.id
 }
-`;
-  const cloudFrontEndpoint = cloudFrontLive(ctx)
-    ? `
-output "app_endpoint" {
-  description = "The CloudFront distribution's domain name: the app's address, and the CNAME target for its domain."
-  value       = aws_cloudfront_distribution.app.domain_name
-}
 `
-    : "";
-  const endpointOutput =
-    cloudFront !== undefined
-      ? `${cloudFrontEndpoint}${ctx.target.compute === "ec2-compose" ? ec2Outputs : ""}${cloudFrontOutputs(ctx)}`
-      : ecsWeb(ctx.target)
-        ? `
-output "app_endpoint" {
-  description = "The load balancer's DNS name: the app's address, and the CNAME target for its domain."
-  value       = aws_lb.app.dns_name
-}
-`
-        : ctx.target.compute === "lightsail-containers"
-          ? `
-output "app_endpoint" {
-  description = "The container service's default domain: the app's address, and the CNAME target for its domain."
-  value       = ${hostOf("aws_lightsail_container_service.app.url")}
-}
-`
-          : ctx.target.compute === "lambda-web" && ctx.appImage !== undefined
-            ? `
-output "app_endpoint" {
-  description = "The function URL's host: the app's address, and the CNAME target for its domain."
-  value       = ${hostOf("aws_lambda_function_url.app.function_url")}
-}
-`
-            : ctx.target.compute === "ec2-compose"
-              ? `
-output "app_endpoint" {
-  description = "The host's public DNS name (its Elastic IP's): the app's address, and the CNAME target for its domain."
-  value       = aws_eip.app.public_dns
-}
-${ec2Outputs}`
-              : "";
+            : "";
 
   // ec2-compose has no deploy role or ECR repository: it deploys as OpsCrew's servers do (#87).
   const deployOutputs =

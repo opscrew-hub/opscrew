@@ -73,11 +73,6 @@ const VARIANTS: ReadonlyArray<{
     ],
   },
   {
-    name: "ec2-compose behind CloudFront",
-    preset: "lean",
-    sets: ["compute.service=ec2-compose", "pins.cloudFront=true", "edge.httpsListener=true"],
-  },
-  {
     name: "ecs-ec2 worker",
     preset: "balanced",
     sets: ["compute.service=ecs-ec2"],

@@ -34,8 +34,8 @@ function design(
   }).target;
 }
 
-function render(sets: readonly string[], compute: AwsComputeKind = "ecs-fargate") {
-  const target = applyAwsOverrides(design(compute), sets).target;
+function render(sets: readonly string[]) {
+  const target = applyAwsOverrides(design("ecs-fargate"), sets).target;
   const files = renderAwsHcl({
     appName: "shop",
     environment: "prod",
@@ -64,9 +64,9 @@ describe("CloudFront's price (research R8.6)", () => {
   });
 });
 
-describe("design offers CloudFront where the origin can admit CloudFront alone (T3413)", () => {
-  it("lists it with its price as an alternative on ECS behind the ALB and on ec2-compose", () => {
-    for (const compute of ["ecs-fargate", "ecs-ec2", "ec2-compose"] as const) {
+describe("design offers CloudFront in front of an ECS app's load balancer (T3413)", () => {
+  it("lists it with its price as an alternative on ECS behind the ALB", () => {
+    for (const compute of ["ecs-fargate", "ecs-ec2"] as const) {
       const edge = design(compute, { users: "10k-100k" }).components.edge;
       expect(edge?.service).toBe("cloudflare-dns-acm");
       const offer = edge?.alternatives.find((a) => a.service === "cloudfront-acm");
@@ -76,8 +76,8 @@ describe("design offers CloudFront where the origin can admit CloudFront alone (
     }
   });
 
-  it("doesn't offer it on Lightsail, Lambda or an ECS worker app", () => {
-    for (const compute of ["lightsail-containers", "lambda-web"] as const) {
+  it("doesn't offer it on ec2-compose, Lightsail, Lambda or an ECS worker app", () => {
+    for (const compute of ["ec2-compose", "lightsail-containers", "lambda-web"] as const) {
       expect(design(compute).components.edge?.alternatives).toEqual([]);
     }
     expect(design("ecs-fargate", { appKind: "worker" }).components.edge?.alternatives).toEqual([]);
@@ -106,6 +106,12 @@ describe("design offers CloudFront where the origin can admit CloudFront alone (
         "compute.service=lightsail-containers",
       ]),
     ).toThrow(/CloudFront/);
+  });
+
+  it("refuses the pin on ec2-compose until T3415, in plain words", () => {
+    expect(() => applyAwsOverrides(design("ec2-compose"), ["pins.cloudFront=true"])).toThrow(
+      /can't put CloudFront in front of ec2-compose yet.*T3415/,
+    );
   });
 
   it("turns back off with the pin, keeping the edge's other settings", () => {
@@ -220,23 +226,6 @@ describe("CloudFront's HCL in front of the load balancer (T3413)", () => {
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
       }),
     ).toThrow(/needs the app's domain/);
-  });
-});
-
-describe("CloudFront's HCL in front of an ec2-compose host (T3413)", () => {
-  it("drops the host's web ingress, keeps SSH, and points the distribution at its Elastic IP", () => {
-    const { file } = render(["pins.cloudFront=true", "edge.httpsListener=true"], "ec2-compose");
-    const compute = file("compute.tf");
-    expect(compute).not.toContain("to Caddy");
-    expect(compute).toContain("SSH for the OpsCrew deploy");
-    expect(compute).toContain(
-      "vpc_security_group_ids      = [aws_security_group.app.id, aws_security_group.cloudfront_ipv4.id, aws_security_group.cloudfront_ipv6.id]",
-    );
-    expect(file("cloudfront.tf")).toContain("domain_name = aws_eip.app.public_dns");
-    const outputs = file("outputs.tf");
-    expect(outputs).toContain("value       = aws_cloudfront_distribution.app.domain_name");
-    expect(outputs).toContain('output "instance_public_ip"');
-    expect(outputs).not.toContain("cloudfront_origin_rule_arn");
   });
 });
 

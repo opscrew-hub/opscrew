@@ -140,7 +140,8 @@ export const AWS_CLOUDFRONT_EDGE_SERVICE = "cloudfront-acm";
 /**
  * What CloudFront would reach on `target`: its load balancer (`ecs-*` serving the web), its host
  * (`ec2-compose`), or nothing, when the compute has no security group to hold CloudFront's
- * managed prefix list (Lightsail, Lambda) or no web port (an ECS worker app).
+ * managed prefix list (Lightsail, Lambda) or no web port (an ECS worker app). The target refuses
+ * `pins.cloudFront` on the host until T3415 builds its header check.
  */
 export function awsCloudFrontOrigin(target: {
   readonly compute: AwsComputeKind;
@@ -244,10 +245,15 @@ export const AwsTargetSchema = z
 
     // CloudFront in front of the app only where the origin can admit CloudFront alone (R8.1).
     const cloudFrontEdge = target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE;
-    if (target.pins.cloudFront === true && awsCloudFrontOrigin(target) === undefined) {
+    if (target.pins.cloudFront === true && target.compute === "ec2-compose") {
       issue(
         ["pins", "cloudFront"],
-        `refuses CloudFront on ${target.compute}${target.compute.startsWith("ecs-") ? " without a load balancer (a worker app has no web port)" : ": it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"}. Use ecs-fargate, ecs-ec2 or ec2-compose for a web app, or remove pins.cloudFront`,
+        "refuses CloudFront on ec2-compose for now: the host's check of CloudFront's secret origin header and its certificate by DNS-01 come with task T3415, and until then the host could still be reached without CloudFront. Use ecs-fargate or ecs-ec2, or remove pins.cloudFront",
+      );
+    } else if (target.pins.cloudFront === true && awsCloudFrontOrigin(target) === undefined) {
+      issue(
+        ["pins", "cloudFront"],
+        `refuses CloudFront on ${target.compute}${target.compute.startsWith("ecs-") ? " without a load balancer (a worker app has no web port)" : ": it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"}. Use ecs-fargate or ecs-ec2 for a web app, or remove pins.cloudFront`,
       );
     } else if (target.pins.cloudFront === true && !cloudFrontEdge) {
       issue(

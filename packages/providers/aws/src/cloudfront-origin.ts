@@ -6,7 +6,12 @@
  * app. The plan and its hash carry the value's fingerprint, never the value.
  */
 import { createHash } from "node:crypto";
-import type { ManagedCloudConnectorDeps } from "@opscrew/contracts";
+import type {
+  ManagedCloudConnector,
+  ManagedCloudConnectorDeps,
+  ManagedCloudOriginHeaderInput,
+  ManagedCloudOriginHeaderPlan,
+} from "@opscrew/contracts";
 import {
   AwsProviderError,
   callAwsQueryApi,
@@ -30,53 +35,20 @@ const HOSTNAME =
 const RULE_ARN = /^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:\d{12}:listener-rule\/app\/\S+$/;
 const TARGET_GROUP_ARN = /^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:\d{12}:targetgroup\/\S+$/;
 
-/** A plan to write CloudFront's origin header, approved by its `hash`. */
-export interface AwsCloudFrontOriginHeaderPlan {
-  readonly action: "update" | "noop";
-  readonly region: string;
-  readonly distributionId: string;
-  /** The distribution config's version the plan read; the write refuses any other. */
-  readonly etag: string;
-  /** The origin's address (Terraform's `cloudfront_origin_domain` output). */
-  readonly originDomain: string;
-  /** On ECS: the load balancer rule that forwards requests carrying the header. */
-  readonly ruleArn?: string;
-  /** On ECS: the app's target group that rule forwards to. */
-  readonly targetGroupArn?: string;
-  readonly headerName: string;
-  /** The first 12 hex characters of the value's SHA-256 (never the value). */
-  readonly tokenFingerprint: string;
-  /** Plain-English summary shown before approval (contains no secret). */
-  readonly summary: string;
-  /** SHA-256 binding the approval to everything above. */
-  readonly hash: string;
-}
-
-/** What the plan reads to write the header: Terraform's outputs, and the value OpsCrew keeps. */
-export interface AwsCloudFrontOriginHeaderInput {
-  readonly region: string;
-  readonly distributionId: string;
-  readonly originDomain: string;
-  readonly ruleArn?: string;
-  readonly targetGroupArn?: string;
-  /** 32 random bytes as 64 lower-case hex characters. */
-  readonly token: string;
-}
-
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 /** The plan's hash: every field the approval binds, in a fixed order. */
-function planHash(plan: Omit<AwsCloudFrontOriginHeaderPlan, "summary" | "hash">): string {
+function planHash(plan: Omit<ManagedCloudOriginHeaderPlan, "summary" | "hash">): string {
   return sha256Hex(
     JSON.stringify({
       op: "aws-cloudfront-origin-header",
       action: plan.action,
       region: plan.region,
-      distributionId: plan.distributionId,
-      etag: plan.etag,
+      edgeId: plan.edgeId,
+      edgeVersion: plan.edgeVersion,
       originDomain: plan.originDomain,
-      ruleArn: plan.ruleArn ?? null,
-      targetGroupArn: plan.targetGroupArn ?? null,
+      gateId: plan.gate?.id ?? null,
+      gateForwardTo: plan.gate?.forwardTo ?? null,
       headerName: plan.headerName,
       tokenFingerprint: plan.tokenFingerprint,
     }),
@@ -97,20 +69,17 @@ function checkedToken(deps: ManagedCloudConnectorDeps, token: string): string {
 }
 
 /** Refuses outputs that aren't what OpsCrew's HCL writes. */
-function checkInput(input: AwsCloudFrontOriginHeaderInput): void {
+function checkInput(input: ManagedCloudOriginHeaderInput): void {
   const bad = (what: string) =>
     new AwsProviderError(
       "INVALID_INPUT",
       `The infrastructure's ${what} is not one OpsCrew can write CloudFront's origin header for.`,
       { hint: "Run opscrew provision again so the outputs come from the latest apply." },
     );
-  if (!DISTRIBUTION_ID.test(input.distributionId)) throw bad("CloudFront distribution id");
+  if (!DISTRIBUTION_ID.test(input.edgeId)) throw bad("CloudFront distribution id");
   if (!HOSTNAME.test(input.originDomain)) throw bad("origin address");
-  if ((input.ruleArn === undefined) !== (input.targetGroupArn === undefined)) {
-    throw bad("load balancer rule and target group pair");
-  }
-  if (input.ruleArn !== undefined && !RULE_ARN.test(input.ruleArn)) throw bad("load balancer rule");
-  if (input.targetGroupArn !== undefined && !TARGET_GROUP_ARN.test(input.targetGroupArn)) {
+  if (input.gate !== undefined && !RULE_ARN.test(input.gate.id)) throw bad("load balancer rule");
+  if (input.gate !== undefined && !TARGET_GROUP_ARN.test(input.gate.forwardTo)) {
     throw bad("target group");
   }
 }
@@ -141,8 +110,13 @@ function customHeaders(origin: string): Map<string, string> {
   return headers;
 }
 
-/** Creates the plan and write of CloudFront's origin header. */
-export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps) {
+/**
+ * Creates the plan and write of CloudFront's origin header: the connector's `planOriginHeader`
+ * and `applyOriginHeader`. The gate is the load balancer rule, forwarding to the target group.
+ */
+export function createAwsCloudFrontOriginHeader(
+  deps: ManagedCloudConnectorDeps,
+): Required<Pick<ManagedCloudConnector, "planOriginHeader" | "applyOriginHeader">> {
   const now = () => deps.now?.() ?? new Date();
 
   /** Calls CloudFront's REST API (global, signed for us-east-1). */
@@ -193,16 +167,16 @@ export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps)
     return { ...config, origin };
   }
 
-  /** Whether the load balancer rule forwards to the target group only with `token`. */
-  async function ruleMatches(input: AwsCloudFrontOriginHeaderInput): Promise<boolean> {
-    if (input.ruleArn === undefined) return true;
+  /** Whether the load balancer rule (the gate) forwards to the target group only with `token`. */
+  async function ruleMatches(input: ManagedCloudOriginHeaderInput): Promise<boolean> {
+    if (input.gate === undefined) return true;
     const xml = await callAwsQueryApi(deps, {
       service: "elasticloadbalancing",
       region: input.region,
       params: {
         Action: "DescribeRules",
         Version: ELBV2_API,
-        "RuleArns.member.1": input.ruleArn,
+        "RuleArns.member.1": input.gate.id,
       },
       now,
     });
@@ -221,7 +195,7 @@ export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps)
       values[0] === input.token &&
       types.length === 1 &&
       types[0] === "forward" &&
-      xmlTag(actions, "TargetGroupArn") === input.targetGroupArn
+      xmlTag(actions, "TargetGroupArn") === input.gate.forwardTo
     );
   }
 
@@ -231,11 +205,11 @@ export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps)
      * value in the plan or its hash. Read-only.
      */
     async planOriginHeader(
-      input: AwsCloudFrontOriginHeaderInput,
-    ): Promise<AwsCloudFrontOriginHeaderPlan> {
+      input: ManagedCloudOriginHeaderInput,
+    ): Promise<ManagedCloudOriginHeaderPlan> {
       const token = checkedToken(deps, input.token);
       checkInput(input);
-      const config = await readConfig(input.distributionId);
+      const config = await readConfig(input.edgeId);
       const sent = customHeaders(config.origin.block).get(
         AWS_CLOUDFRONT_ORIGIN_HEADER.toLowerCase(),
       );
@@ -245,18 +219,19 @@ export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps)
       const fields = {
         action: done ? ("noop" as const) : ("update" as const),
         region: input.region,
-        distributionId: input.distributionId,
-        etag: config.etag,
+        edgeId: input.edgeId,
+        edgeVersion: config.etag,
         originDomain: input.originDomain,
-        ...(input.ruleArn === undefined ? {} : { ruleArn: input.ruleArn }),
-        ...(input.targetGroupArn === undefined ? {} : { targetGroupArn: input.targetGroupArn }),
+        ...(input.gate === undefined
+          ? {}
+          : { gate: { id: input.gate.id, forwardTo: input.gate.forwardTo } }),
         headerName: AWS_CLOUDFRONT_ORIGIN_HEADER,
         tokenFingerprint,
       };
       const where =
-        input.ruleArn === undefined
-          ? `CloudFront distribution ${input.distributionId}`
-          : `CloudFront distribution ${input.distributionId} and the load balancer rule that forwards to the app`;
+        input.gate === undefined
+          ? `CloudFront distribution ${input.edgeId}`
+          : `CloudFront distribution ${input.edgeId} and the load balancer rule that forwards to the app`;
       return {
         ...fields,
         summary: done
@@ -272,7 +247,7 @@ export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps)
      * planned config). Refuses, changing nothing, when either differs or the distribution changed.
      */
     async applyOriginHeader(input: {
-      readonly plan: AwsCloudFrontOriginHeaderPlan;
+      readonly plan: ManagedCloudOriginHeaderPlan;
       readonly token: string;
       readonly approvedHash: string;
     }): Promise<{ readonly applied: boolean }> {
@@ -290,23 +265,23 @@ export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps)
       }
       if (plan.action === "noop") return { applied: false };
       checkInput({ ...plan, token });
-      const config = await readConfig(plan.distributionId);
-      if (config.etag !== plan.etag) {
+      const config = await readConfig(plan.edgeId);
+      if (config.etag !== plan.edgeVersion) {
         throw refused("The CloudFront distribution changed after its origin header plan was made.");
       }
-      if (plan.ruleArn !== undefined && plan.targetGroupArn !== undefined) {
+      if (plan.gate !== undefined) {
         await callAwsQueryApi(deps, {
           service: "elasticloadbalancing",
           region: plan.region,
           params: {
             Action: "ModifyRule",
             Version: ELBV2_API,
-            RuleArn: plan.ruleArn,
+            RuleArn: plan.gate.id,
             "Conditions.member.1.Field": "http-header",
             "Conditions.member.1.HttpHeaderConfig.HttpHeaderName": AWS_CLOUDFRONT_ORIGIN_HEADER,
             "Conditions.member.1.HttpHeaderConfig.Values.member.1": token,
             "Actions.member.1.Type": "forward",
-            "Actions.member.1.TargetGroupArn": plan.targetGroupArn,
+            "Actions.member.1.TargetGroupArn": plan.gate.forwardTo,
           },
           now,
         });
@@ -321,7 +296,7 @@ export function createAwsCloudFrontOriginHeader(deps: ManagedCloudConnectorDeps)
         config.xml.slice(0, config.origin.start) +
         origin +
         config.xml.slice(config.origin.start + config.origin.block.length);
-      await cloudFront("PUT", plan.distributionId, xml, config.etag);
+      await cloudFront("PUT", plan.edgeId, xml, config.etag);
       return { applied: true };
     },
   };

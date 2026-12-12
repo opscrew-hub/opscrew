@@ -7,6 +7,7 @@ import {
   type ManagedCloudProviderDefinition,
 } from "@opscrew/contracts";
 import { AwsTargetSchema, type ProjectFacts, type Requirements } from "@opscrew/plan-schema";
+import { createAwsCloudFrontOriginHeader } from "./cloudfront-origin";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
 import { ecsAutoscaleConfig, ecsAutoscaleSummary } from "./ecs-autoscale";
@@ -16,11 +17,6 @@ import { AWS_REGIONS } from "./pricing";
 import { renderAwsDeployWorkflow } from "./workflow";
 
 export { type AwsCpuArchitecture, awsComputeArchitecture } from "./architecture";
-export {
-  type AwsCloudFrontOriginHeaderInput,
-  type AwsCloudFrontOriginHeaderPlan,
-  createAwsCloudFrontOriginHeader,
-} from "./cloudfront-origin";
 export {
   type AwsCredentials,
   AwsProviderError,
@@ -49,7 +45,6 @@ export {
   type RenderAwsHclContext,
   renderAwsHcl,
 } from "./hcl";
-export { AWS_CLOUDFRONT_ORIGIN_HEADER } from "./hcl/cloudfront";
 export {
   type AwsOverrideEntry,
   type AwsOverrideResult,
@@ -97,7 +92,11 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
   credentials: AWS_CREDENTIALS_SPEC,
   regions: AWS_REGIONS,
   presets: ["lean", "balanced", "production-ha"],
-  createConnector: createAwsConnector,
+  // The CloudFront origin header's plan and write (T3413) sit beside the connector's calls.
+  createConnector: (deps) => ({
+    ...createAwsConnector(deps),
+    ...createAwsCloudFrontOriginHeader(deps),
+  }),
   designTarget: (input) => {
     const res = designAwsTarget({
       facts: input.facts as ProjectFacts,

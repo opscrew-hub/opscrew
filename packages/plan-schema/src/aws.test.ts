@@ -198,8 +198,8 @@ describe("pins.cloudFront puts CloudFront in front of an AWS app (T3413)", () =>
     config: { alb: true },
   };
 
-  it("accepts the pin on a compute behind a security group", () => {
-    for (const compute of ["ecs-fargate", "ecs-ec2", "ec2-compose"] as const) {
+  it("accepts the pin on an ECS app behind its load balancer", () => {
+    for (const compute of ["ecs-fargate", "ecs-ec2"] as const) {
       const parsed = AwsTargetSchema.parse(
         baseAwsTarget({
           compute,
@@ -228,6 +228,23 @@ describe("pins.cloudFront puts CloudFront in front of an AWS app (T3413)", () =>
       expect(result.error.issues[0]?.path).toEqual(["pins", "cloudFront"]);
       expect(result.error.issues[0]?.message).toContain("no security group");
     }
+  });
+
+  it("refuses it on ec2-compose until T3415 builds the host's header check", () => {
+    const result = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "ec2-compose",
+        pins: { cloudFront: true },
+        components: {
+          compute: { ...ecsCompute, service: "ec2-compose" },
+          edge: cloudFrontEdge,
+        },
+      }),
+    );
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues[0]?.path).toEqual(["pins", "cloudFront"]);
+    expect(result.error.issues[0]?.message).toContain("T3415");
   });
 
   it("refuses it on an ECS worker app, which has no load balancer for CloudFront to reach", () => {
