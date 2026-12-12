@@ -38,7 +38,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
       least 1 vCPU, 2 GB and 30 GB in its catalogue today (a test lists every provider's pick).
     - Every changed expectation in other tests is a size or price only; any other change is
       reported.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents --filter=@opscrew/cli`
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents --filter=opscrew`
     (the agents run one folder at a time: `src/design`, `src/providers`).
 
 ## Wave 2: the cheaper lines
@@ -103,6 +103,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     monthly billing and its emailed termination.
     The IONOS page says a Basic Cube's disk can't be snapshotted, so at `destroy` the user declines
     the whole-server snapshot and relies on OpsCrew's data snapshots and off-site copies (#327, wave 2).
+    No page still says what T8002 and T8003 changed: `upcloud.md`'s "Only Premium plans" and
+    `ionos.md`'s "No Cubes" go (T8001's report).
   - **Verify:** `pnpm lint`.
 - [ ] **T8007** The catalogue pin across providers (FR-8003) (`Effort: medium`)
   - **Owns:** `packages/agents/src/providers/catalogue*.test.ts`.
