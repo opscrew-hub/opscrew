@@ -6,8 +6,6 @@
  * firewalls' rules, the deploy pause variable and the run's outage. No network, no processes;
  * unit-tested in `split-support.test.ts`.
  */
-import { posix } from "node:path";
-import { sha256Hex } from "@opscrew/core";
 import { parseDocument } from "yaml";
 
 /** The test's gate. */
@@ -109,18 +107,12 @@ export function devicePrivateKey(conf: string): string | undefined {
 }
 
 /**
- * The CLI's project id for the repository at the POSIX path `root` (as `projectIdFor` makes it on
- * Linux): the folder under `OPSCREW_HOME/projects` the CLI in the device container reads, while
- * this computer's CLI reads the one of the repository's own path.
+ * The CLI's project folder id for the repository in the device container: since project homes are
+ * keyed by repository identity rather than checkout path (#274), the container uses the same
+ * folder id as the host checkout (`hostProjectId`).
  */
-export function containerProjectId(root: string): string {
-  const slug = posix
-    .basename(root)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
-  return `${slug || "project"}-${sha256Hex(root).slice(0, 12)}`;
+export function containerProjectId(hostProjectId: string): string {
+  return hostProjectId;
 }
 
 /**

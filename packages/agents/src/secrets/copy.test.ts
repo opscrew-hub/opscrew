@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -16,6 +16,7 @@ import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { appPaths } from "../apps/list";
+import type { PhaseDeps } from "../context";
 import { environmentPaths } from "../environments/paths";
 import { ScriptedApprovalHandler, testPlan } from "../testing";
 import { FAKE_SOPS, type FakeSops } from "./__fixtures__/fake-sops";
@@ -1230,19 +1231,38 @@ describe("recoveryStatus", () => {
   });
 
   it("says when this computer has no local record instead of claiming up to date (#274)", async () => {
-    const { deps } = await withFirstCopy();
+    const { deps, root } = await withFirstCopy();
     await rm(deps.paths.projectHomeDir, { recursive: true, force: true });
     await rm(deps.paths.stateDir, { recursive: true, force: true });
 
     const status = await recoveryStatus(deps);
     expect(status.exists).toBe(true);
     expect(status.behind).toBe(false);
-    expect(status.noLocalFiles).toBe(true);
+    expect(status.noLocalFiles).toContain("opscrew secrets restore");
 
     const lines = recoveryStatusLines(status);
     expect(lines).not.toContain("Up to date with the files on this computer.");
     expect(lines.join("\n")).toContain("This computer has no local record");
     expect(lines.join("\n")).toContain("opscrew secrets restore");
+
+    // Outside prod, names the environment flag (`--env demo`, L4).
+    const demoDeps: PhaseDeps = {
+      ...deps,
+      paths: resolveProjectPaths(root, {
+        env: { OPSCREW_HOME: deps.paths.homeDir },
+        environment: "demo",
+      }),
+    };
+    const demoCopyDir = join(root, "opscrew", "environments", "demo");
+    await mkdir(demoCopyDir, { recursive: true });
+    await writeFile(
+      join(demoCopyDir, "secrets.sops.json"),
+      await readFile(join(root, "opscrew", "secrets.sops.json"), "utf8"),
+    );
+    const demoStatus = await recoveryStatus(demoDeps);
+    expect(recoveryStatusLines(demoStatus).join("\n")).toContain(
+      "opscrew secrets restore --env demo",
+    );
   });
 });
 

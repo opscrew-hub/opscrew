@@ -613,8 +613,11 @@ export interface RecoveryStatus {
   warning?: string;
   /** A file on this computer changed since the repository's copy was made. */
   behind: boolean;
-  /** This computer has no local files for this environment yet (for example on a new computer). */
-  noLocalFiles?: true;
+  /**
+   * Present when this computer has no local files for this environment yet (for example on a new
+   * computer), holding the restore command with any `--app` / `--env` flags.
+   */
+  noLocalFiles?: string;
   /**
    * Why the copy is behind its app's rule, with the command that encrypts it again: it is sealed to
    * other keys than `opscrew/.sops.yaml` names (another environment's rotation, 078 FR-7811).
@@ -653,7 +656,11 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const path = copyPath(deps.paths);
   const status = {
     behind,
-    ...(noLocalFiles ? { noLocalFiles: true as const } : {}),
+    ...(noLocalFiles
+      ? {
+          noLocalFiles: `This computer has no local record of this environment's files; run \`opscrew secrets restore${copyFlags(deps.paths)}\` to bring them here.`,
+        }
+      : {}),
     ...(folder !== undefined ? { folder } : {}),
     ...(path === COPY_PATH ? {} : { path }),
   };
@@ -719,10 +726,8 @@ export function recoveryStatusLines(copy: RecoveryStatus): string[] {
         ]
       : []),
     ...(copy.otherKeys !== undefined ? [`Behind: ${copy.otherKeys}`] : []),
-    ...(copy.noLocalFiles
-      ? [
-          "This computer has no local record of this environment's files; run `opscrew secrets restore` to bring them here.",
-        ]
+    ...(copy.noLocalFiles !== undefined
+      ? [copy.noLocalFiles]
       : !copy.behind && copy.otherKeys === undefined
         ? ["Up to date with the files on this computer."]
         : []),

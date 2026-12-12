@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir as osHomedir } from "node:os";
 import path from "node:path";
@@ -88,7 +88,11 @@ export interface ProjectPaths {
   app?: string;
   /** The environment these paths belong to: `prod` unless another one was asked for. */
   environment: string;
-  /** Stable id: `<slug(basename)>-<first 12 hex of sha256(normalised root)>`, one per repository. */
+  /**
+   * Stable project id written to server and localhost ownership records. For a fresh repository this
+   * equals its folder id under `<homeDir>/projects/`; for a migrated home it stays the legacy id
+   * recorded in `<home>/project-id` so existing server and localhost records keep matching.
+   */
   projectId: string;
   /**
    * `<root>/opscrew` (another environment: `<root>/opscrew/environments/<env>`; a further app:
@@ -124,6 +128,16 @@ export interface ResolveProjectPathsOptions extends ResolveHomeDirOptions {
   app?: string;
   /** The app's environment. Absent or `prod`: the app's prod paths. */
   environment?: string;
+  /**
+   * Folder name under `<homeDir>/projects/` (from {@link prepareProjectHome}); defaults to
+   * `projectId` or {@link projectIdFor}.
+   */
+  projectHomeId?: string;
+  /**
+   * Stable project id for ownership records (from {@link prepareProjectHome}); defaults to
+   * `projectHomeId` or {@link projectIdFor}.
+   */
+  projectId?: string;
 }
 
 /** Resolves OpsCrew's local per-user directory (`OPSCREW_HOME` or `<homedir>/.opscrew`). */
@@ -179,9 +193,10 @@ export const APP_KEY_MESSAGE = `${NAME_RULE} (prod, production, ${RESERVED_SHAPE
  * The repository's first app (no `app`) at prod (or no environment) gets today's paths; another
  * environment gets its own artefacts, state and project-home folders, and shares `files.shared`
  * with prod. A further app's folders are under `apps/<key>`, with its environments inside them;
- * its `files.shared` holds its own architecture and the repository's scan report. Reads no
- * files, so it does not check that the app or the environment exists; a key or a name the schema
- * refuses is `INVALID_INPUT`.
+ * its `files.shared` holds its own architecture and the repository's scan report. Performs no
+ * migration and writes no files (call {@link prepareProjectHome} once at command entry and pass
+ * its `projectHomeId` and `projectId` so path resolution stays free of I/O). A key or a name the
+ * schema refuses is `INVALID_INPUT`.
  */
 export function resolveProjectPaths(
   root: string,
@@ -203,14 +218,14 @@ export function resolveProjectPaths(
   }
   const absRoot = path.resolve(root);
   const homeDir = resolveOpsCrewHomeDir(options);
-  const projectId = projectIdFor(absRoot);
-  migrateProjectHome(absRoot, homeDir, projectId);
+  const projectHomeId = options.projectHomeId ?? options.projectId ?? projectIdFor(absRoot);
+  const projectId = options.projectId ?? projectHomeId;
   const repoArtefactsDir = path.join(absRoot, "opscrew");
   const repoStateDir = path.join(absRoot, ".opscrew");
   const ofApp = (dir: string) => (app === undefined ? dir : path.join(dir, "apps", app));
   const prodArtefactsDir = ofApp(repoArtefactsDir);
   const prodStateDir = ofApp(repoStateDir);
-  const prodProjectHomeDir = ofApp(path.join(homeDir, "projects", projectId));
+  const prodProjectHomeDir = ofApp(path.join(homeDir, "projects", projectHomeId));
   const own = (dir: string) =>
     environment === "prod" ? dir : path.join(dir, "environments", environment);
   const artefactsDir = own(prodArtefactsDir);
@@ -293,6 +308,78 @@ function slug(name: string): string {
   return value === "" ? "project" : value;
 }
 
+/** Name of the marker file inside `<homeDir>/projects/<folderId>/` preserving the stable projectId. */
+export const PROJECT_ID_MARKER = "project-id";
+
+/** Git repository facts used to derive a repository-keyed project id and discover sibling worktrees. */
+export interface GitRepoInfo {
+  /** Shared git directory (`git rev-parse --git-common-dir`), resolved to an absolute path. */
+  commonDir: string;
+  /** `origin` remote URL (`git config --get remote.origin.url`), when configured. */
+  originUrl?: string;
+  /** First (root) commit SHA (`git rev-list --max-parents=0 HEAD`), when the repository has commits. */
+  firstCommit?: string;
+  /** All worktree checkout roots (`git worktree list --porcelain`). */
+  worktrees: string[];
+}
+
+/** Injectable reader of git repository metadata for `absRoot` (`undefined` outside a git checkout). */
+export type GitRepoReader = (absRoot: string) => GitRepoInfo | undefined;
+
+const GIT_READ_TIMEOUT_MS = 10_000;
+
+/**
+ * Default {@link GitRepoReader}: checks for `<absRoot>/.git` first so non-git directories do not
+ * spawn `git`, then reads `--git-common-dir`, `remote.origin.url`, `worktree list --porcelain`,
+ * and `rev-list --max-parents=0 HEAD` via `execFileSync` (argv only, no shell, 10 s timeout).
+ */
+export function readGitRepo(absRoot: string): GitRepoInfo | undefined {
+  if (!existsSync(path.join(absRoot, ".git"))) return undefined;
+  const run = (args: string[]): string | undefined => {
+    try {
+      return execFileSync("git", ["-C", absRoot, ...args], {
+        encoding: "utf8",
+        timeout: GIT_READ_TIMEOUT_MS,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      return undefined;
+    }
+  };
+
+  const commonRaw = run(["rev-parse", "--git-common-dir"])?.trim();
+  if (!commonRaw) return undefined;
+  const commonDir = path.resolve(absRoot, commonRaw);
+
+  const originUrl = run(["config", "--get", "remote.origin.url"])?.trim() || undefined;
+
+  const rootOut = run(["rev-list", "--max-parents=0", "HEAD"]);
+  const firstCommit = rootOut
+    ?.split(/\r?\n/)
+    .map((line) => line.trim().toLowerCase())
+    .filter((line) => /^[0-9a-f]{40,64}$/.test(line))
+    .sort()[0];
+
+  const wtOut = run(["worktree", "list", "--porcelain"]);
+  const worktrees: string[] = [];
+  if (wtOut !== undefined) {
+    for (const line of wtOut.split(/\r?\n/)) {
+      if (line.startsWith("worktree ")) {
+        const dir = line.slice("worktree ".length).trim();
+        if (dir !== "") worktrees.push(path.resolve(dir));
+      }
+    }
+  }
+  if (worktrees.length === 0) worktrees.push(absRoot);
+
+  return {
+    commonDir,
+    ...(originUrl !== undefined ? { originUrl } : {}),
+    ...(firstCommit !== undefined ? { firstCommit } : {}),
+    worktrees,
+  };
+}
+
 /**
  * Legacy path-keyed project id: `<slug(basename)>-<first 12 hex of sha256(normalised root)>`.
  * Used for non-git directories (or repositories with neither an `origin` remote nor a commit) and
@@ -304,60 +391,6 @@ export function legacyProjectIdFor(root: string): string {
   return `${slug(path.basename(normalised))}-${hash}`;
 }
 
-/**
- * Resolves the shared git directory (`.git`, or the common git directory of a `git worktree`)
- * of the checkout at `absRoot`, or `undefined` when `absRoot` is not a git repository root.
- */
-function gitCommonDir(absRoot: string): string | undefined {
-  const dotGit = path.join(absRoot, ".git");
-  try {
-    const info = statSync(dotGit);
-    if (info.isDirectory()) return dotGit;
-    if (info.isFile()) {
-      const text = readFileSync(dotGit, "utf8");
-      const match = /^gitdir:\s*(.+)$/m.exec(text);
-      if (!match?.[1]) return undefined;
-      const gitDir = path.resolve(absRoot, match[1].trim());
-      const commonFile = path.join(gitDir, "commondir");
-      if (existsSync(commonFile)) {
-        const commonRel = readFileSync(commonFile, "utf8").trim();
-        if (commonRel !== "") return path.resolve(gitDir, commonRel);
-      }
-      return gitDir;
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
-/** Reads `[remote "origin"]` → `url` from `<commonDir>/config`, or `undefined` when absent. */
-function gitOriginUrl(commonDir: string): string | undefined {
-  let text: string;
-  try {
-    text = readFileSync(path.join(commonDir, "config"), "utf8");
-  } catch {
-    return undefined;
-  }
-  let inOrigin = false;
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
-    const section = /^\[(.+)\]$/.exec(line);
-    if (section?.[1]) {
-      inOrigin = /^remote\s+"origin"$/i.test(section[1].trim());
-      continue;
-    }
-    if (!inOrigin) continue;
-    const entry = /^url\s*=\s*(.+)$/i.exec(line);
-    if (entry?.[1]) {
-      const value = entry[1].trim().replace(/^"(.*)"$/, "$1");
-      if (value !== "") return value;
-    }
-  }
-  return undefined;
-}
-
 const DEFAULT_GIT_PORTS: Record<string, string> = {
   "https:": "443",
   "http:": "80",
@@ -367,13 +400,15 @@ const DEFAULT_GIT_PORTS: Record<string, string> = {
 
 /**
  * Normalises a git remote URL so HTTPS, SSH, SCP-like and local clones of one repository yield the
- * same canonical key and repository name (never including embedded credentials).
+ * same canonical key and repository name (never including embedded credentials). Returns
+ * `undefined` for malformed `scheme://` URLs so credentials never leak into a fallback key.
  */
 export function normaliseGitRemoteUrl(
   raw: string,
   baseDir?: string,
-): { key: string; name: string } {
+): { key: string; name: string } | undefined {
   const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
   const stripRepoSuffix = (p: string) => p.replace(/\/+$/, "").replace(/\.git$/i, "");
 
   if (/^file:\/\//i.test(trimmed)) {
@@ -381,17 +416,18 @@ export function normaliseGitRemoteUrl(
     try {
       fsPath = fileURLToPath(trimmed);
     } catch {
-      fsPath = trimmed.replace(/^file:\/\//i, "");
+      return undefined;
     }
     const norm = normaliseRoot(path.resolve(fsPath)).replaceAll("\\", "/");
     const key = stripRepoSuffix(norm);
     return { key, name: path.posix.basename(key) };
   }
 
-  if (/^(?:https?|ssh|git):\/\//i.test(trimmed)) {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
       const host = parsed.hostname.toLowerCase();
+      if (host === "") return undefined;
       const port =
         parsed.port !== "" && parsed.port !== DEFAULT_GIT_PORTS[parsed.protocol.toLowerCase()]
           ? `:${parsed.port}`
@@ -402,7 +438,8 @@ export function normaliseGitRemoteUrl(
         name: repoPath.split("/").at(-1) ?? "",
       };
     } catch {
-      // Fall through to raw normalisation.
+      // Never fall through to SCP parsing with credentials intact (L3).
+      return undefined;
     }
   }
 
@@ -424,104 +461,188 @@ export function normaliseGitRemoteUrl(
   return { key, name: path.posix.basename(key) };
 }
 
-/** First (root) commit SHA of the git repository at `absRoot`, or `undefined` when unavailable. */
-function gitFirstCommit(absRoot: string): string | undefined {
+/** First-commit project id for a git repository without an `origin` remote. */
+function commitProjectIdFor(firstCommit: string): string {
+  return `repo-${sha256Hex(`git-root:${firstCommit}`).slice(0, 12)}`;
+}
+
+/** Repository-keyed folder id from already-read {@link GitRepoInfo}, or `legacyProjectIdFor(absRoot)`. */
+function repoProjectIdFrom(absRoot: string, repo: GitRepoInfo | undefined): string {
+  if (repo !== undefined) {
+    if (repo.originUrl !== undefined) {
+      const normalised = normaliseGitRemoteUrl(repo.originUrl, path.dirname(repo.commonDir));
+      if (normalised !== undefined) {
+        return `${slug(normalised.name)}-${sha256Hex(`git-origin:${normalised.key}`).slice(0, 12)}`;
+      }
+    }
+    if (repo.firstCommit !== undefined) {
+      return commitProjectIdFor(repo.firstCommit);
+    }
+  }
+  return legacyProjectIdFor(absRoot);
+}
+
+/**
+ * Extracts the top-level project folder id (`<homeDir>/projects/<folderId>`) from an already
+ * resolved {@link ProjectPaths}, so sibling-app/environment path helpers do not re-read git.
+ */
+export function projectHomeFolderId(
+  paths: Pick<ProjectPaths, "homeDir" | "projectHomeDir">,
+): string | undefined {
+  const rel = path.relative(path.join(paths.homeDir, "projects"), paths.projectHomeDir);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+  return rel.split(path.sep)[0] || undefined;
+}
+
+/** Options for {@link prepareProjectHome}. */
+export interface PrepareProjectHomeOptions extends ResolveHomeDirOptions {
+  /** Injectable git repository reader (defaults to {@link readGitRepo}). */
+  readGitRepo?: GitRepoReader;
+  /** Injectable folder rename (defaults to `fs.renameSync`). */
+  rename?: (from: string, to: string) => void;
+}
+
+/** Resolved folder id and stable record id returned by {@link prepareProjectHome}. */
+export interface PreparedProjectHome {
+  /** Folder name under `<homeDir>/projects/`. */
+  projectHomeId: string;
+  /** Stable id written to server and localhost ownership records (from `<home>/project-id` when present). */
+  projectId: string;
+}
+
+/** Reads `<dir>/project-id` if present and non-empty, else `undefined`. */
+function readProjectIdMarker(dir: string): string | undefined {
   try {
-    const out = execFileSync("git", ["-C", absRoot, "rev-list", "--max-parents=0", "HEAD"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const roots = out
-      .split(/\r?\n/)
-      .map((line) => line.trim().toLowerCase())
-      .filter((line) => /^[0-9a-f]{40,64}$/.test(line))
-      .sort();
-    return roots[0];
+    const value = readFileSync(path.join(dir, PROJECT_ID_MARKER), "utf8").trim();
+    return value === "" ? undefined : value;
   } catch {
     return undefined;
   }
 }
 
-/**
- * Known checkout roots of the git repository at `absRoot`: `absRoot` itself, the main worktree,
- * and every linked `git worktree` recorded under `<commonDir>/worktrees`.
- */
-function gitCheckoutRoots(absRoot: string, commonDir: string | undefined): string[] {
-  const roots = new Set<string>();
-  const add = (dir: string) => {
-    const resolved = path.resolve(dir);
-    roots.add(resolved);
-    try {
-      roots.add(realpathSync(resolved));
-    } catch {
-      // Directory may not exist yet.
-    }
-  };
-  add(absRoot);
-  if (commonDir === undefined) return [...roots];
-  if (path.basename(commonDir) === ".git") add(path.dirname(commonDir));
-  const worktreesDir = path.join(commonDir, "worktrees");
+/** Writes `<dir>/project-id` once when missing. */
+function writeProjectIdMarkerIfMissing(dir: string, id: string): void {
+  const marker = path.join(dir, PROJECT_ID_MARKER);
+  if (existsSync(marker)) return;
   try {
-    for (const entry of readdirSync(worktreesDir)) {
-      const gitdirFile = path.join(worktreesDir, entry, "gitdir");
-      try {
-        const raw = readFileSync(gitdirFile, "utf8").trim();
-        if (raw !== "") {
-          const resolvedGitFile = path.resolve(worktreesDir, entry, raw);
-          add(path.dirname(resolvedGitFile));
-        }
-      } catch {
-        // Ignore stale worktree metadata.
-      }
-    }
-  } catch {
-    // No linked worktrees.
+    writeFileSync(marker, `${id}\n`, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  return [...roots];
 }
 
 /**
- * Migrates an existing path-keyed project home under `<homeDir>/projects/` to the repository-keyed
- * `projectId` on first use. When two or more homes exist for the same repository, stops and names
- * them without merging.
+ * Prepares the project home for `root` once at command entry (CLI / MCP server):
+ * - Computes the repository-keyed `projectHomeId` (`origin` URL → first commit → legacy path).
+ * - Migrates a single existing legacy path-keyed home (or earlier no-remote `repo-<hash>` home
+ *   once `origin` is added) to `<homeDir>/projects/<projectHomeId>` via one atomic rename,
+ *   recording the migrated id in `<home>/project-id` so deployed server and localhost ownership
+ *   records keep matching.
+ * - Stops with `OpsCrewError("PHASE_PRECONDITION")` naming every folder and its checkout when two
+ *   or more homes exist for the same repository, never merging silently.
  */
-function migrateProjectHome(absRoot: string, homeDir: string, projectId: string): void {
-  const commonDir = gitCommonDir(absRoot);
-  if (commonDir === undefined) return;
-  const legacyIds = new Set<string>();
-  for (const checkout of gitCheckoutRoots(absRoot, commonDir)) {
-    const id = legacyProjectIdFor(checkout);
-    if (id !== projectId) legacyIds.add(id);
-  }
-  if (legacyIds.size === 0) return;
+export function prepareProjectHome(
+  root: string,
+  options: PrepareProjectHomeOptions = {},
+): PreparedProjectHome {
+  const absRoot = path.resolve(root);
+  const homeDir = resolveOpsCrewHomeDir(options);
+  const reader = options.readGitRepo ?? readGitRepo;
+  const repo = reader(absRoot);
+  const projectHomeId = repoProjectIdFrom(absRoot, repo);
 
   const projectsDir = path.join(homeDir, "projects");
-  const targetDir = path.join(projectsDir, projectId);
-  const targetExists = existsSync(targetDir);
-  const existingLegacy = [...legacyIds]
-    .map((id) => path.join(projectsDir, id))
-    .filter((dir) => existsSync(dir));
+  const targetDir = path.join(projectsDir, projectHomeId);
 
-  if (existingLegacy.length === 0) return;
+  if (repo !== undefined) {
+    interface Candidate {
+      id: string;
+      dir: string;
+      label: string;
+    }
+    const candidates = new Map<string, Candidate>();
+    const addCandidate = (id: string, label: string) => {
+      if (id === projectHomeId || candidates.has(id)) return;
+      candidates.set(id, { id, dir: path.join(projectsDir, id), label });
+    };
 
-  const existing = [...(targetExists ? [targetDir] : []), ...existingLegacy];
-  if (existing.length > 1) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `This computer has ${existing.length} project records for this repository: ${existing.join(", ")}. OpsCrew will not merge them automatically.`,
-      {
-        hint: `Keep the folder with the current keys and secrets at ${targetDir}, move or remove the other folder(s) out of ${projectsDir}, then run the command again.`,
-      },
-    );
+    // Every known checkout root (current checkout + all git worktrees, plus realpaths).
+    const seenRoots = new Set<string>();
+    const checkouts = [absRoot, ...repo.worktrees];
+    for (const checkout of checkouts) {
+      const resolved = path.resolve(checkout);
+      if (!seenRoots.has(resolved)) {
+        seenRoots.add(resolved);
+        addCandidate(legacyProjectIdFor(resolved), `checkout ${resolved}`);
+      }
+      try {
+        const real = realpathSync(resolved);
+        if (!seenRoots.has(real)) {
+          seenRoots.add(real);
+          addCandidate(legacyProjectIdFor(real), `checkout ${resolved}`);
+        }
+      } catch {
+        // Directory may not exist yet.
+      }
+    }
+
+    // Earlier no-remote home (`repo-<firstCommit>`) once an `origin` remote is added (L2).
+    if (repo.firstCommit !== undefined) {
+      addCandidate(commitProjectIdFor(repo.firstCommit), "no-remote repository home");
+    }
+
+    const targetExists = existsSync(targetDir);
+    const existingLegacy = [...candidates.values()].filter((c) => existsSync(c.dir));
+
+    if (existingLegacy.length > 0) {
+      const existing: Candidate[] = [
+        ...(targetExists ? [{ id: projectHomeId, dir: targetDir, label: "repository home" }] : []),
+        ...existingLegacy,
+      ];
+      if (existing.length > 1) {
+        const listed = existing.map((c) => `${c.dir} (${c.label})`).join(", ");
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `This computer has ${existing.length} project records for this repository: ${listed}. OpsCrew will not merge them automatically.`,
+          {
+            hint: `Rename the one to keep to ${targetDir}, and move the others outside ${projectsDir} (don't delete them: they hold deploy keys and secrets), then run the command again.`,
+          },
+        );
+      }
+
+      const source = existingLegacy[0];
+      if (source !== undefined) {
+        const priorMarker = readProjectIdMarker(source.dir);
+        const move = options.rename ?? renameSync;
+        try {
+          move(source.dir, targetDir);
+        } catch (error) {
+          if (!existsSync(targetDir) || existsSync(source.dir)) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new OpsCrewError(
+              "PHASE_PRECONDITION",
+              `Could not move the project home from ${source.dir} to ${targetDir} (${detail}). Nothing was moved.`,
+              {
+                hint: "Close any other OpsCrew commands or programs using files in that folder, then run the command again.",
+                cause: error,
+              },
+            );
+          }
+        }
+        // Preserve the id already stored on servers/localhost (B1).
+        writeProjectIdMarkerIfMissing(targetDir, priorMarker ?? source.id);
+      }
+    }
   }
 
-  const source = existingLegacy[0];
-  if (source === undefined) return;
-  try {
-    renameSync(source, targetDir);
-  } catch (error) {
-    if (!existsSync(targetDir) || existsSync(source)) throw error;
+  if (existsSync(targetDir)) {
+    const marker = readProjectIdMarker(targetDir);
+    if (marker !== undefined) {
+      return { projectHomeId, projectId: marker };
+    }
+    writeProjectIdMarkerIfMissing(targetDir, projectHomeId);
   }
+  return { projectHomeId, projectId: projectHomeId };
 }
 
 /**
@@ -529,21 +650,9 @@ function migrateProjectHome(absRoot: string, homeDir: string, projectId: string)
  * its first commit (so worktrees and clones of one repository share one id), falling back to
  * {@link legacyProjectIdFor} outside a git repository.
  */
-export function projectIdFor(root: string): string {
+export function projectIdFor(root: string, readRepo: GitRepoReader = readGitRepo): string {
   const absRoot = path.resolve(root);
-  const commonDir = gitCommonDir(absRoot);
-  if (commonDir !== undefined) {
-    const origin = gitOriginUrl(commonDir);
-    if (origin !== undefined) {
-      const { key, name } = normaliseGitRemoteUrl(origin, path.dirname(commonDir));
-      return `${slug(name)}-${sha256Hex(`git-origin:${key}`).slice(0, 12)}`;
-    }
-    const firstCommit = gitFirstCommit(absRoot);
-    if (firstCommit !== undefined) {
-      return `repo-${sha256Hex(`git-root:${firstCommit}`).slice(0, 12)}`;
-    }
-  }
-  return legacyProjectIdFor(absRoot);
+  return repoProjectIdFrom(absRoot, readRepo(absRoot));
 }
 
 /** Creates `<root>/.opscrew/` and a `.gitignore` containing `*` inside it when missing. */

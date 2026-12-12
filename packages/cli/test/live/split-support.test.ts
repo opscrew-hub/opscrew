@@ -1,5 +1,4 @@
 /** Offline checks of the split placement live test's pure helpers (`split-support.ts`). No network. */
-import { sep } from "node:path";
 import { projectIdFor } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -105,12 +104,9 @@ describe("the split placement live test's helpers", () => {
     expect(devicePrivateKey("[Interface]\n")).toBeUndefined();
   });
 
-  it("names the project folder the CLI uses for the repository in the device container", () => {
-    expect(containerProjectId("/work/repo")).toMatch(/^repo-[0-9a-f]{12}$/);
-  });
-
-  it.runIf(sep === "/")("matches the CLI's own project id on a POSIX computer", () => {
-    expect(containerProjectId("/work/repo")).toBe(projectIdFor("/work/repo"));
+  it("uses the host project id for the device container (#274)", () => {
+    const id = projectIdFor("/work/repo");
+    expect(containerProjectId(id)).toBe(id);
   });
 
   it("measures the longest time the app did not answer", () => {
