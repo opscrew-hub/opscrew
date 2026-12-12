@@ -1,9 +1,7 @@
 # 081: the proposed constitution amendment and `AGENTS.md` sentence
 
-**Status**: proposed by the lead (2026-12-12), waiting on the founder's confirmation on the `[081]`
-issue (`needs-founder`). Once confirmed, the lead lands both in one commit (task T8101), with ADR
-0044 marked Accepted. Modelled on how feature 058 (constitution 1.13.0, ADR 0042) and #162
-(constitution 1.14.0, ADR 0043) were added.
+**Status**: approved by the founder as written (2026-12-12) and landed by T8101 (constitution
+1.15.0, ADR 0044 Accepted).
 
 ## Constitution, Principle I
 

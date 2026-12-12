@@ -1,13 +1,10 @@
 # ADR 0044: Encryption at rest on a server, and a bounded standing approval to unlock it after a reboot
 
-**Status**: Proposed (draft, 2026-12-12, feature 081, for 0.2.16). The founder chose the feature and
+**Status**: Accepted (2026-12-12, feature 081, for 0.2.16). The founder chose the feature and
 its unlocks on 2026-12-12 (`specs/roadmap.md`, 081): off by default, no usable key on the server's
 disk or its copies, unlocked after a reboot by `opscrew unlock`, the next deploy or the scheduled
-check, the scheduled unlock a new standing approval. The core's lead settled the research's open
-questions the same day. The constitution's new Principle I sentence
-(`specs/081-encryption-at-rest/constitution-amendment.md`) waits on the founder's confirmation.
-Follows the standing approvals of ADR 0026, 0033, 0034, 0042 and 0043. Details:
-`specs/081-encryption-at-rest/` (research R1-R8, plan).
+check, the scheduled unlock a new standing approval. The founder approved the constitution's new
+Principle I bullet as written the same day (constitution 1.15.0).
 
 ## Context
 
