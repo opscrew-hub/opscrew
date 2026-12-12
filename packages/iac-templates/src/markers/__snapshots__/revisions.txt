@@ -13,10 +13,10 @@ home-runner-machine:.github/workflows/opscrew-deploy.yml gha-deploy@5 sha256:9ec
 home-runner-machine:opscrew/deploy-steps/deploy-upload-runtime-files-and-environment.sh deploy-steps@5 sha256:e646ed03d5c4091afcc2d1428ebb3ad7f758bc9d4e08710cfd1877650ff631c4
 home-runner-machine:opscrew/deploy-steps/deploy-start.sh deploy-steps@5 sha256:8b8407fdc5562c6ee24b36c5e252e9e32ed9f837314686f82f1da5f612a7a92d
 home-runner-machine:opscrew/deploy-steps/.gitattributes deploy-steps@5 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
-storage-server:.github/workflows/opscrew-deploy.yml gha-deploy@5 sha256:f9c322742907497fa0e6b491156f282080f71c3d2b4a07f8fcbb4e582e8db403
-storage-server:opscrew/deploy-steps/deploy-update-the-services-on-the-server-files.sh deploy-steps@5 sha256:7d188f2c0aea883d9cd1828045ac69d30132d611576632363efeaa1aadcd5f9f
+storage-server:.github/workflows/opscrew-deploy.yml gha-deploy@5 sha256:59fe56a8ae08f432fe1a5c28e0d24d51c6de665643e789380ad21b5febce85af
+storage-server:opscrew/deploy-steps/deploy-update-the-services-on-the-server-files.sh deploy-steps@5 sha256:373dc6bb64477309f49ada7db8f1a7666f6be29de7c87caa00ac8e7cbd4092d0
 storage-server:opscrew/deploy-steps/deploy-start.sh deploy-steps@5 sha256:66c96e83a77d61524d6b52d9bf2a8e7053bbc758530343b287e9f49d15cc25be
-storage-server:opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh deploy-steps@5 sha256:e27b2f9a804ac0e982b31a85c032d805f9ba198d1b1f342c48671f733dec142d
+storage-server:opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh deploy-steps@5 sha256:3c73ff2d43adde26b84dde0a983f354aadef54d8aa16522a1585f73bcb0c2113
 storage-server:opscrew/deploy-steps/.gitattributes deploy-steps@5 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
 localhost:.github/workflows/opscrew-deploy.yml gha-deploy@5 sha256:44d0d410b2d4180fbd719a432355701c905876afbc4bfad5779c0fa5ade5e25d
 localhost:opscrew/deploy-steps/deploy-upload-runtime-files-and-environment.sh deploy-steps@5 sha256:5824357048a8f175b71f20f6107bbfe9487e8aab306b0e2954558cb13b34351a
