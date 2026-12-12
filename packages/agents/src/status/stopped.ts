@@ -1,0 +1,251 @@
+/**
+ * Feature 079 (T7910): reads whether an app was stopped on purpose (`.stopped` marker on servers /
+ * localhost, or stack status 2 on standalone Portainer) and formats the `opscrew status` lines.
+ */
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { appDirs, STOPPED_MARKER, StoppedMarkerSchema } from "@opscrew/connector-ssh-host";
+import { listText } from "@opscrew/core";
+import { portainerStackName, portainerTarget, shellQuote } from "@opscrew/iac-templates";
+import { APP_SERVER, type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
+import { formatUtc } from "@opscrew/secops";
+import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { localRoots } from "../localhost/services";
+import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
+import { portainerClientFor } from "../shared";
+import { appServers } from "../shared/servers";
+import type { ComponentStatusOptions } from "./run";
+import { serverShell } from "./servers";
+
+/** Sentinel printed by {@link stoppedReadCommand} when `.stopped` exists. */
+export const STOPPED_READ_PRESENT = "---OPSCREW-STOPPED-PRESENT---";
+/** Sentinel printed by {@link stoppedReadCommand} when `.stopped` is absent. */
+export const STOPPED_READ_ABSENT = "---OPSCREW-STOPPED-ABSENT---";
+
+const READ_TIMEOUT_MS = 15_000;
+
+/** What reading `.stopped` on one server found. */
+export type ServerStoppedReading =
+  | { kind: "absent" }
+  | { kind: "stopped"; since: string }
+  | { kind: "unreadable" };
+
+/** Overall stopped-on-purpose state for `opscrew status`. */
+export type AppStoppedStatus =
+  | { kind: "absent" }
+  | { kind: "stopped"; since: string; servers: string[]; unreadable: string[] }
+  | { kind: "unreadable"; servers: string[] }
+  | { kind: "portainer-stopped" };
+
+/**
+ * Read-only POSIX sh command that checks `<appDir>/.stopped` with unambiguous sentinels so
+ * arbitrary command output is never misread as an unreadable marker.
+ */
+export function stoppedReadCommand(app: string): string {
+  const path = shellQuote(`${appDirs(app).app}/${STOPPED_MARKER}`);
+  return [
+    `if [ -f ${path} ]; then`,
+    `  printf '%s\\n' ${shellQuote(STOPPED_READ_PRESENT)}`,
+    `  dd if=${path} bs=4096 count=1 2>/dev/null || true`,
+    "else",
+    `  printf '%s\\n' ${shellQuote(STOPPED_READ_ABSENT)}`,
+    "fi",
+  ].join("\n");
+}
+
+/** Parses raw `.stopped` text with {@link StoppedMarkerSchema}; never returns raw content. */
+export function parseStoppedMarkerText(text: string): ServerStoppedReading {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { kind: "unreadable" };
+  }
+  const parsed = StoppedMarkerSchema.safeParse(json);
+  return parsed.success
+    ? { kind: "stopped", since: parsed.data.stoppedAt }
+    : { kind: "unreadable" };
+}
+
+/** Parses stdout from {@link stoppedReadCommand}. */
+export function parseStoppedReadOutput(stdout: string): ServerStoppedReading {
+  const normalized = stdout.replace(/\r\n/g, "\n");
+  if (normalized.startsWith(`${STOPPED_READ_PRESENT}\n`)) {
+    return parseStoppedMarkerText(normalized.slice(STOPPED_READ_PRESENT.length + 1));
+  }
+  if (normalized.trim() === STOPPED_READ_PRESENT) {
+    return { kind: "unreadable" };
+  }
+  return { kind: "absent" };
+}
+
+async function readLocalStopped(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions,
+): Promise<ServerStoppedReading> {
+  if (options.services?.remote !== undefined) {
+    try {
+      const result = await options.services
+        .remote("localhost")
+        .run(stoppedReadCommand(plan.app.name), {
+          timeoutMs: READ_TIMEOUT_MS,
+        });
+      return result.exitCode === 0 ? parseStoppedReadOutput(result.stdout) : { kind: "absent" };
+    } catch {
+      return { kind: "absent" };
+    }
+  }
+  const file = join(localRoots(deps.paths).apps, plan.app.name, STOPPED_MARKER);
+  try {
+    const text = await readFile(file, "utf8");
+    return parseStoppedMarkerText(text);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
+    return { kind: "unreadable" };
+  }
+}
+
+async function readPortainerStopped(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions,
+): Promise<AppStoppedStatus> {
+  const target = portainerTarget(plan.target);
+  if (target.swarm === true) return { kind: "absent" };
+  try {
+    const client = portainerClientFor(deps, {
+      connection: await requirePortainerConnection(deps, plan),
+      token: requirePortainerToken(deps),
+      client: options.services?.portainer?.client,
+    });
+    const stacks = await client.listStacks(target.environmentId);
+    const stackName = portainerStackName(plan);
+    const stack = stacks.find((s) => s.name === stackName);
+    if (stack?.status === 2) return { kind: "portainer-stopped" };
+  } catch {
+    // Best-effort read; componentStatusReport already handles Portainer connection errors.
+  }
+  return { kind: "absent" };
+}
+
+async function readServerStopped(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  serverName: string,
+  options: ComponentStatusOptions,
+): Promise<ServerStoppedReading> {
+  try {
+    const { remote } = await serverShell(deps, plan, serverName, options.services);
+    const result = await remote.run(stoppedReadCommand(plan.app.name), {
+      timeoutMs: READ_TIMEOUT_MS,
+    });
+    return result.exitCode === 0 ? parseStoppedReadOutput(result.stdout) : { kind: "absent" };
+  } catch {
+    return { kind: "absent" };
+  }
+}
+
+/**
+ * Reads whether the environment's app was stopped on purpose (`.stopped` on servers / localhost,
+ * or stack status 2 on standalone Portainer). Never throws so `opscrew status` stays resilient.
+ */
+export async function readAppStoppedStatus(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions = {},
+): Promise<AppStoppedStatus> {
+  if (plan.target.provider === "portainer") {
+    return readPortainerStopped(deps, plan, options);
+  }
+  if (plan.target.provider === "localhost") {
+    const local = await readLocalStopped(deps, plan, options);
+    if (local.kind === "stopped") {
+      return { kind: "stopped", since: local.since, servers: [APP_SERVER], unreadable: [] };
+    }
+    if (local.kind === "unreadable") {
+      return { kind: "unreadable", servers: [APP_SERVER] };
+    }
+    return { kind: "absent" };
+  }
+  const stoppedServers: string[] = [];
+  const unreadableServers: string[] = [];
+  let since: string | undefined;
+  for (const name of appServers(plan)) {
+    const reading = await readServerStopped(deps, plan, name, options);
+    if (reading.kind === "stopped") {
+      stoppedServers.push(name);
+      if (name === APP_SERVER || since === undefined) since = reading.since;
+    } else if (reading.kind === "unreadable") {
+      unreadableServers.push(name);
+    }
+  }
+  if (stoppedServers.length > 0 && since !== undefined) {
+    return {
+      kind: "stopped",
+      since,
+      servers: stoppedServers,
+      unreadable: unreadableServers,
+    };
+  }
+  if (unreadableServers.length > 0) {
+    return { kind: "unreadable", servers: unreadableServers };
+  }
+  return { kind: "absent" };
+}
+
+/**
+ * Formats the app-stopped status lines for `opscrew status` (T7910):
+ * - empty when no marker / not stopped (output unchanged, including for a one-service stop);
+ * - valid marker: `"The app: stopped (since <time>) on <servers>. Start it with \`opscrew start<flags>\`."`
+ *   plus a site-check line explaining that not answering is expected while stopped, not a fault;
+ * - Portainer stack status 2: `"The app: stopped (Portainer reports the stack stopped). Start it with \`opscrew start<flags>\`."`
+ *   plus the expected site-check line;
+ * - unreadable marker: says the marker can't be read, without quoting any of its text.
+ */
+export function stoppedStatusLines(
+  plan: DeployPlan,
+  status: AppStoppedStatus,
+  flags: string,
+): string[] {
+  if (status.kind === "absent") return [];
+  const hasWeb = webProcessOf(plan) !== undefined;
+  const siteLine = hasWeb
+    ? ["  Site check: not answering (expected while the app is stopped, not a fault)."]
+    : [];
+  if (status.kind === "portainer-stopped") {
+    return [
+      `The app: stopped (Portainer reports the stack stopped). Start it with \`opscrew start${flags}\`.`,
+      ...siteLine,
+    ];
+  }
+  if (status.kind === "unreadable") {
+    return [
+      `The app: the stopped marker on ${listText(status.servers)} can't be read. Start it with \`opscrew start${flags}\` or stop it again with \`opscrew stop${flags}\`.`,
+    ];
+  }
+  const lines = [
+    `The app: stopped (since ${formatUtc(status.since)}) on ${listText(status.servers)}. Start it with \`opscrew start${flags}\`.`,
+    ...siteLine,
+  ];
+  if (status.unreadable.length > 0) {
+    lines.push(`  Note: the stopped marker on ${listText(status.unreadable)} can't be read.`);
+  }
+  return lines;
+}
+
+/** Reads the app's stopped state and renders its status lines for `status/run.ts`. */
+export async function appStoppedReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: ComponentStatusOptions = {},
+): Promise<{ status: AppStoppedStatus; lines: string[] }> {
+  const status = await readAppStoppedStatus(deps, plan, options);
+  if (status.kind === "absent") return { status, lines: [] };
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  return {
+    status,
+    lines: stoppedStatusLines(plan, status, flags).map((line) => deps.redactor.redact(line)),
+  };
+}

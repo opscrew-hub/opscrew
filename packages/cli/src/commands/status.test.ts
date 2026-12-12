@@ -261,8 +261,8 @@ describe("opscrew status and the server's address", () => {
         provision: { remote: ssh.remote },
       });
       expect(await main(argv("status"), ctx)).toBe(0);
-      // The components, then the snapshots (024).
-      expect(ssh.hosts).toEqual([SERVER_IPV4, SERVER_IPV4]);
+      // The components, the stopped marker (079), then the snapshots (024).
+      expect(ssh.hosts).toEqual([SERVER_IPV4, SERVER_IPV4, SERVER_IPV4]);
       expect(ctx.output).toContain(
         [
           "Components:",
@@ -740,5 +740,47 @@ describe("opscrew status and the server's address", () => {
       what: "the app's process",
       health: "healthy",
     });
+  });
+
+  it("shows the app stopped on purpose with its start command and expected site check (T7910)", async () => {
+    const paths = resolveProjectPaths(dir, { env: {} });
+    const base = testPlan({ deployed: true, userSecret: false });
+    await writeArtifact(
+      "plan",
+      paths.files.plan,
+      DeployPlanSchema.parse({
+        ...base,
+        deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+      }),
+    );
+    await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
+    await new ProjectStateStore(paths.files.state).markPhase("provision", "ok");
+
+    const marker = JSON.stringify({
+      stoppedAt: "2026-12-12T10:00:00Z",
+      runId: "local-0123456789ab",
+    });
+    const remote = (host: string): RemoteExec => ({
+      host,
+      run: async (command) => ({
+        exitCode: 0,
+        stdout: command.includes(".stopped")
+          ? `---OPSCREW-STOPPED-PRESENT---\n${marker}\n`
+          : "shop-app-1|exited\nshop-db-1|exited\n",
+        stderr: "",
+      }),
+    });
+
+    const ctx = withServices(createTestContext({ cwd: dir }), {
+      runner: new ScriptedRunner(),
+      provision: { remote },
+    });
+    expect(await main(argv("status"), ctx), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(
+      "The app: stopped (since 2026-12-12 10:00 UTC) on app. Start it with `opscrew start`.",
+    );
+    expect(ctx.output).toContain(
+      "Site check: not answering (expected while the app is stopped, not a fault).",
+    );
   });
 });

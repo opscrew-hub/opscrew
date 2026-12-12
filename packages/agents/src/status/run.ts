@@ -68,6 +68,7 @@ import {
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
+import { type AppStoppedStatus, appStoppedReport } from "./stopped";
 
 /** Options of {@link readServerContainers} and {@link readComponentStatus}. */
 export interface ComponentStatusOptions {
@@ -257,6 +258,8 @@ export interface ComponentStatusReport {
   snapshot?: SnapshotStatus;
   /** Scaling controllers (crash-loop rollback, autoscaler) on the app's server (058, ADR 0042). */
   controllers?: ControllersStatus;
+  /** Whether the app was stopped on purpose (`.stopped` marker or Portainer status 2, 079). */
+  stopped?: AppStoppedStatus;
 }
 
 /** One of the app's servers as `status` read it (feature 018). */
@@ -344,6 +347,10 @@ export async function componentStatusReport(
   } else {
     const home = await homeReport(deps, plan, options);
     const components = await componentsReport(deps, plan, home.options);
+    const stopped =
+      components.status !== undefined
+        ? await appStoppedReport(deps, plan, home.options)
+        : undefined;
     // The apps from other repositories on a server OpsCrew created, once it could be read (FR-3015).
     const others =
       isCloudTarget(plan.target) && components.status !== undefined
@@ -356,6 +363,7 @@ export async function componentStatusReport(
     report = {
       ...components,
       lines: joinBlocks(
+        stopped?.lines ?? [],
         components.lines,
         others.map((line) => deps.redactor.redact(line)),
         home.lines,
@@ -363,6 +371,9 @@ export async function componentStatusReport(
         monitoring.lines,
       ),
       ...(monitoring.monitoring !== undefined ? { monitoring: monitoring.monitoring } : {}),
+      ...(stopped !== undefined && stopped.status.kind !== "absent"
+        ? { stopped: stopped.status }
+        : {}),
     };
     // Nothing runs on a server, in Portainer or on this computer before provision ran.
     if (hasDeployment(plan)) {
