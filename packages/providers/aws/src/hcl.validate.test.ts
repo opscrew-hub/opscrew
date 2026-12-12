@@ -33,6 +33,8 @@ const VARIANTS: ReadonlyArray<{
   workers?: boolean;
   /** The app's image in its ECR repository (lambda-web plans its function only with it). */
   appImage?: true;
+  /** Also serve www.<domain> (the plan's dns.www). */
+  www?: true;
 }> = [
   {
     name: "lambda-web, before its first image",
@@ -80,6 +82,12 @@ const VARIANTS: ReadonlyArray<{
       "pins.cloudFront=true",
       "edge.httpsListener=true",
     ],
+  },
+  {
+    name: "ecs-fargate behind CloudFront with www, Route 53",
+    preset: "balanced",
+    sets: ["pins.keepCloudflareDns=false", "pins.cloudFront=true", "edge.httpsListener=true"],
+    www: true,
   },
   {
     name: "ecs-ec2 behind CloudFront, Route 53",
@@ -217,6 +225,7 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         infraDir: ".",
         target: applyAwsOverrides(target, variant.sets).target,
         domain: "shop.example.com",
+        ...(variant.www === true ? { wwwAlias: true } : {}),
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],

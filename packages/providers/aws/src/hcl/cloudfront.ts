@@ -92,6 +92,33 @@ export function cloudFrontLive(ctx: RenderAwsHclContext): boolean {
   );
 }
 
+/**
+ * The zone ids where CloudFront's VPC origins aren't supported (research R8.8, from
+ * https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html#vpc-origins-supported-regions,
+ * checked 2026-12-12): a private subnet the load balancer uses there stops the plan.
+ */
+export const VPC_ORIGIN_UNSUPPORTED_ZONE_IDS = [
+  "use1-az3",
+  "usw1-az2",
+  "apne1-az3",
+  "cac1-az3",
+] as const;
+
+/** The hostnames CloudFront serves: the domain, and `www.<domain>` with `wwwAlias`. */
+function cloudFrontHostnames(ctx: RenderAwsHclContext): string[] {
+  const domain = cloudFrontDomain(ctx);
+  return ctx.wwwAlias === true ? [domain, `www.${domain}`] : [domain];
+}
+
+/**
+ * The certificates' `subject_alternative_names` line for `www.<domain>`, with CloudFront in front
+ * and `wwwAlias`; empty otherwise (the load balancer's certificate stays as it was).
+ */
+export function cloudFrontWwwSans(ctx: RenderAwsHclContext): string {
+  if (!awsCloudFrontInFront(ctx.target) || ctx.wwwAlias !== true) return "";
+  return `  subject_alternative_names = ["www.${hclString(cloudFrontDomain(ctx))}"]\n`;
+}
+
 /** Whether Terraform writes the domain's records in its Route 53 zone (`pins.keepCloudflareDns: false`). */
 function inRoute53(ctx: RenderAwsHclContext): boolean {
   return ctx.target.components.edge?.config.keepCloudflareDns === false;
@@ -140,11 +167,14 @@ export function renderCloudFrontTf(ctx: RenderAwsHclContext): string | undefined
   if (!awsCloudFrontInFront(ctx.target)) return undefined;
   const name = cloudFrontDomain(ctx);
   const domain = hclString(name);
+  const hostnames = cloudFrontHostnames(ctx).map((h) => `"${hclString(h)}"`);
   const route53 = inRoute53(ctx);
   const alias = (type: "A" | "AAAA") => `
 resource "aws_route53_record" "app_${type.toLowerCase()}" {
+  for_each = toset([${hostnames.join(", ")}])
+
   zone_id = data.aws_route53_zone.app.zone_id
-  name    = "${domain}"
+  name    = each.value
   type    = "${type}"
 
   alias {
@@ -154,17 +184,25 @@ resource "aws_route53_record" "app_${type.toLowerCase()}" {
   }
 }
 `;
+  const vpcId = ctx.target.pins.existingVpcId;
+  // The zone ids of the load balancer's private subnets, read at plan time.
+  const zoneIds =
+    vpcId === undefined
+      ? "slice(data.aws_availability_zones.available.zone_ids, 0, 2)"
+      : "[for id in local.private_subnet_ids : data.aws_subnet.vpc[id].availability_zone_id]";
   const internetGateway =
-    ctx.target.pins.existingVpcId === undefined
+    vpcId === undefined
       ? ""
       : `
-  lifecycle {
     precondition {
       condition     = length(local.internet_route_table_ids) >= 1
-      error_message = "CloudFront reaches the app through a VPC origin, which needs the VPC ${hclString(ctx.target.pins.existingVpcId)} to have an internet gateway (a route table with a 0.0.0.0/0 route to it). Add one, or remove pins.existingVpcId to let OpsCrew create the VPC."
+      error_message = "CloudFront reaches the app through a VPC origin, which needs the VPC ${hclString(vpcId)} to have an internet gateway (a route table with a 0.0.0.0/0 route to it). Add one, or remove pins.existingVpcId to let OpsCrew create the VPC."
     }
-  }
 `;
+  const fix =
+    vpcId === undefined
+      ? "Pin a VPC whose private subnets are in supported zones (--set pins.existingVpcId=<vpc-id>)"
+      : "Move the VPC's private subnets out of that zone, or pin another VPC (--set pins.existingVpcId=<vpc-id>)";
   const live = cloudFrontLive(ctx)
     ? `
 # The internal load balancer admits HTTPS only from CloudFront's origin-facing servers, through
@@ -195,6 +233,9 @@ resource "aws_acm_certificate_validation" "cloudfront" {
 }
 
 locals {
+  # Zones where CloudFront's VPC origins aren't supported (research R8.8).
+  vpc_origin_unsupported_zone_ids = [${VPC_ORIGIN_UNSUPPORTED_ZONE_IDS.map((id) => `"${id}"`).join(", ")}]
+  vpc_origin_bad_zone_ids         = setintersection(${zoneIds}, local.vpc_origin_unsupported_zone_ids)
   # CloudFront Function names are limited to 64 characters.
   cloudfront_function_name = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-probes"
 }
@@ -227,14 +268,21 @@ resource "aws_cloudfront_vpc_origin" "app" {
       quantity = 1
     }
   }
-${internetGateway}}
+
+  lifecycle {
+    precondition {
+      condition     = length(local.vpc_origin_bad_zone_ids) == 0
+      error_message = "CloudFront's VPC origins aren't supported in availability zone \${join(", ", local.vpc_origin_bad_zone_ids)}, where the load balancer has a private subnet, so OpsCrew changed nothing. ${fix}, or remove CloudFront (--set pins.cloudFront=false)."
+    }
+${internetGateway}  }
+}
 
 resource "aws_cloudfront_distribution" "app" {
   enabled         = true
   is_ipv6_enabled = true
   http_version    = "http2and3"
   comment         = "OpsCrew \${var.app_name} \${var.environment}"
-  aliases         = ["${domain}"]
+  aliases         = [${hostnames.join(", ")}]
 
   origin {
     origin_id   = "${AWS_CLOUDFRONT_ORIGIN_ID}"
@@ -283,7 +331,7 @@ resource "aws_acm_certificate" "cloudfront" {
   provider          = aws.us_east_1
   domain_name       = "${domain}"
   validation_method = "DNS"
-
+${cloudFrontWwwSans(ctx)}
   lifecycle {
     create_before_destroy = true
   }

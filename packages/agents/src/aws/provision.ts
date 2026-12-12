@@ -430,18 +430,38 @@ async function syncAwsDns(
     return { applied: false, records: [] as ManagedDnsRecord[] };
   }
   const endpoint = outputs.app_endpoint;
+  const address = typeof endpoint === "string" ? endpoint : undefined;
+  // With CloudFront and dns.www, www.<domain> points where the domain does (both certificates and
+  // the distribution cover it); it goes with the records written before the domain's own.
+  const www: ManagedDnsRecord[] =
+    plan.dns.www &&
+    plan.dns.domain !== undefined &&
+    address !== undefined &&
+    target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE
+      ? [
+          {
+            type: "CNAME",
+            name: `www.${plan.dns.domain}`,
+            content: address,
+            purpose: `Points www.${plan.dns.domain} at the app on AWS.`,
+          },
+        ]
+      : [];
   return syncManagedDns(deps, {
     plan,
     provider: "AWS",
     zone: input.zone,
-    validation: acmValidationPairs(outputs.acm_validation_records).map((pair) => ({
-      type: "CNAME",
-      name: pair.name,
-      content: pair.value,
-      purpose:
-        "AWS Certificate Manager checks this record before it issues the domain's certificate.",
-    })),
-    address: typeof endpoint === "string" ? endpoint : undefined,
+    validation: [
+      ...acmValidationPairs(outputs.acm_validation_records).map((pair) => ({
+        type: "CNAME" as const,
+        name: pair.name,
+        content: pair.value,
+        purpose:
+          "AWS Certificate Manager checks this record before it issues the domain's certificate.",
+      })),
+      ...www,
+    ],
+    address,
     noAddress: `The AWS ${target.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
   });
@@ -544,15 +564,6 @@ export async function runAwsProvision(
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
   requireManagedZone(plan, options.cloudflare, "AWS");
-  if (target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE && plan.dns.www) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `CloudFront in front of the app covers ${plan.dns.domain ?? "the app's domain"} but not its www. alias yet; that comes in a later release. Nothing was changed.`,
-      {
-        hint: "Set dns.www to false in opscrew/plan.yaml, or remove CloudFront (`npx opscrew design --set pins.cloudFront=false`), then run `npx opscrew provision` again.",
-      },
-    );
-  }
   const ec2Compose = target.compute === "ec2-compose";
   // An ec2-compose host gets the app's settings with each deploy (OPSCREW_APP_ENV), as OpsCrew's
   // servers do, so nothing goes to SSM or Secrets Manager for it (#87).
@@ -603,6 +614,7 @@ export async function runAwsProvision(
     environment: deps.paths.environment,
     target,
     ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
+    ...(plan.dns.www ? { wwwAlias: true } : {}),
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     ...(options.githubOrgId === undefined ? {} : { githubOrgId: options.githubOrgId }),

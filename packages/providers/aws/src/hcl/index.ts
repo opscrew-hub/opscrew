@@ -49,6 +49,7 @@ import {
   awsCloudFrontInFront,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,
   cloudFrontLive,
+  cloudFrontWwwSans,
   renderCloudFrontTf,
 } from "./cloudfront";
 
@@ -134,6 +135,8 @@ export interface RenderAwsHclContext {
   readonly infraDir: string;
   readonly target: AwsTarget;
   readonly domain?: string;
+  /** Also serve `www.<domain>` (the plan's `dns.www`); CloudFront in front of the app covers it. */
+  readonly wwwAlias?: boolean;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -1862,7 +1865,7 @@ function renderAcmTf(ctx: RenderAwsHclContext): string | undefined {
 resource "aws_acm_certificate" "app" {
   domain_name       = "${domain}"
   validation_method = "DNS"
-
+${cloudFrontWwwSans(ctx)}
   lifecycle {
     create_before_destroy = true
   }

@@ -30,7 +30,7 @@ function design(
   }).target;
 }
 
-function render(sets: readonly string[]) {
+function render(sets: readonly string[], options: { www?: boolean } = {}) {
   const target = applyAwsOverrides(design("ecs-fargate"), sets).target;
   const files = renderAwsHcl({
     appName: "shop",
@@ -38,6 +38,7 @@ function render(sets: readonly string[]) {
     infraDir: ".",
     target,
     domain: "shop.example.com",
+    ...(options.www === true ? { wwwAlias: true } : {}),
     github: { owner: "acme", repo: "shop", environmentName: "prod" },
     containerPort: 3000,
     sshAllowedCidrs: ["0.0.0.0/0"],
@@ -254,6 +255,48 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
     expect(file("cloudfront.tf")).toContain(
       "condition     = length(local.internet_route_table_ids) >= 1",
     );
+  });
+
+  it("covers www.<domain> with wwwAlias: a SAN on both certificates, an alias and its records", () => {
+    const sets = ["pins.keepCloudflareDns=false", ...LIVE];
+    const www = render(sets, { www: true });
+    const san = 'subject_alternative_names = ["www.shop.example.com"]';
+    expect(www.file("acm.tf")).toContain(san);
+    const cloudfront = www.file("cloudfront.tf");
+    expect(cloudfront.match(/subject_alternative_names/g)).toHaveLength(1);
+    expect(cloudfront).toContain(san);
+    expect(cloudfront).toContain('aliases         = ["shop.example.com", "www.shop.example.com"]');
+    expect(cloudfront).toContain('for_each = toset(["shop.example.com", "www.shop.example.com"])');
+
+    const plain = render(sets);
+    expect(plain.file("acm.tf")).not.toContain("subject_alternative_names");
+    expect(plain.file("cloudfront.tf")).not.toContain("subject_alternative_names");
+    expect(plain.file("cloudfront.tf")).toContain('aliases         = ["shop.example.com"]');
+    expect(plain.file("cloudfront.tf")).toContain('for_each = toset(["shop.example.com"])');
+    // Without CloudFront the load balancer's certificate stays as it was.
+    expect(render([], { www: true }).file("acm.tf")).not.toContain("subject_alternative_names");
+  });
+
+  it("stops the plan when a private subnet of the load balancer is in a zone VPC origins don't support", () => {
+    const created = render(LIVE).file("cloudfront.tf");
+    expect(created).toContain(
+      'vpc_origin_unsupported_zone_ids = ["use1-az3", "usw1-az2", "apne1-az3", "cac1-az3"]',
+    );
+    expect(created).toContain(
+      "setintersection(slice(data.aws_availability_zones.available.zone_ids, 0, 2), local.vpc_origin_unsupported_zone_ids)",
+    );
+    expect(created).toContain("condition     = length(local.vpc_origin_bad_zone_ids) == 0");
+    expect(created).toContain(
+      `availability zone \${join(", ", local.vpc_origin_bad_zone_ids)}, where the load balancer has a private subnet`,
+    );
+    expect(created).toContain("Pin a VPC whose private subnets are in supported zones");
+    const pinned = render(["pins.existingVpcId=vpc-0123456789abcdef0", ...LIVE]).file(
+      "cloudfront.tf",
+    );
+    expect(pinned).toContain(
+      "[for id in local.private_subnet_ids : data.aws_subnet.vpc[id].availability_zone_id]",
+    );
+    expect(pinned).toContain("Move the VPC's private subnets out of that zone");
   });
 
   it("refuses CloudFront without the app's domain", () => {

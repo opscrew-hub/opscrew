@@ -142,6 +142,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       infraDir: ".",
       target: AwsTargetSchema.parse(input.target),
       ...(input.domain === undefined ? {} : { domain: input.domain }),
+      ...(input.wwwAlias === true ? { wwwAlias: true } : {}),
       github: {
         owner,
         repo,

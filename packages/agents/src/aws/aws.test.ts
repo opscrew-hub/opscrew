@@ -3303,17 +3303,31 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(warned).not.toContain("has no address");
   });
 
-  it("refuses dns.www with CloudFront before anything changes, in words that name no task", async () => {
-    const { engine, result } = await provision({ setFlags: CLOUDFRONT, www: true });
-    const error = (await result.then(
-      () => new Error("provision went on"),
-      (e: unknown) => e,
-    )) as Error;
-    expect(error.message).toMatch(
-      /www\. alias yet; that comes in a later release\. Nothing was changed/,
-    );
-    expect(error.message).not.toMatch(/T\d{4}/);
-    expect(engine.plan).not.toHaveBeenCalled();
+  it("passes dns.www to the render, which covers www.<domain>, and points www at CloudFront", async () => {
+    const { deps, designed, cloudflare, result } = await provision({
+      setFlags: CLOUDFRONT,
+      www: true,
+    });
+    await result;
+    const infra = path.join(deps.paths.root, designed.plan.infra.dir);
+    const san = 'subject_alternative_names = ["www.shop.example.com"]';
+    expect(await readFile(path.join(infra, "acm.tf"), "utf8")).toContain(san);
+    const cloudfront = await readFile(path.join(infra, "cloudfront.tf"), "utf8");
+    expect(cloudfront).toContain(san);
+    expect(cloudfront).toContain('aliases         = ["shop.example.com", "www.shop.example.com"]');
+    expect([...cloudflare.records()].sort()).toEqual([
+      "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
+      "CNAME shop.example.com d111111abcdef8.cloudfront.net",
+      "CNAME www.shop.example.com d111111abcdef8.cloudfront.net",
+    ]);
+  });
+
+  it("renders no www. without dns.www", async () => {
+    const { deps, designed, cloudflare, result } = await provision({ setFlags: CLOUDFRONT });
+    await result;
+    const infra = path.join(deps.paths.root, designed.plan.infra.dir);
+    expect(await readFile(path.join(infra, "cloudfront.tf"), "utf8")).not.toContain("www.");
+    expect(cloudflare.records().some((r) => r.includes("www."))).toBe(false);
   });
 
   it("says, before the approval, that the switch replaces the load balancer and where the app is unreachable", async () => {

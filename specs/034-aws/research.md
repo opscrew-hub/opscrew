@@ -454,9 +454,13 @@ drops to CloudFront's rate for traffic served through it.
   nothing, so only the account's own distributions reach the ALB.
 - **Regions:** VPC origins are supported in a listed set of commercial Regions, which includes all
   five OpsCrew offers (`us-east-1`, `us-west-2`, `eu-central-1`, `eu-north-1`, `ap-southeast-1`).
-  Some zones are excepted, among them `us-east-1`'s `use1-az3`. **Unverified:** what happens when
-  one of the ALB's two subnets is in an excepted zone (OpsCrew's VPC takes the Region's first two
-  zone names, which map to account-specific zone ids). To confirm in the live test.
+  Some zones are excepted: `use1-az3` (us-east-1), `usw1-az2` (us-west-1), `apne1-az3`
+  (ap-northeast-1) and `cac1-az3` (ca-central-1). What happens when one of the ALB's subnets is in
+  one is **unverified**, so OpsCrew stops the plan before any change when a private subnet the ALB
+  uses is in one (an OpenTofu precondition on the VPC origin, reading the zone ids at plan time).
+  OpsCrew's VPC takes the Region's first two zone names, which map to account-specific zone ids, so
+  in such an account the fix is a pinned VPC with private subnets in supported zones; existing
+  subnets are never moved.
 - **Cost:** no charge of its own on the pricing page; origin fetches from AWS origins are free,
   "including origins in private subnets through VPC origins".
 - **Terraform/OpenTofu:** `aws_cloudfront_vpc_origin` with one `vpc_origin_endpoint_config` block:

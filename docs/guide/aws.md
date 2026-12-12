@@ -266,8 +266,9 @@ npx opscrew design --set pins.cloudFront=true
 
 Design refuses the pin on Lightsail Containers and Lambda Web Functions: the app could still be
 reached without CloudFront there. It refuses it on `ec2-compose` too for now; that comes in a later
-release. CloudFront needs the app's domain (`dns.domain`), and for now covers the domain alone:
-provision refuses it with `dns.www: true`, which a later release adds.
+release. CloudFront needs the app's domain (`dns.domain`). With `dns.www: true` it serves
+`www.<domain>` too: both certificates name it, the distribution answers to it, and it gets its own
+record beside the domain's.
 
 **What OpsCrew sets up:**
 
@@ -277,6 +278,11 @@ provision refuses it with `dns.www: true`, which a later release adds.
   prefix list (`com.amazonaws.global.cloudfront.origin-facing`), in a group of its own because the
   list counts as 55 of a group's 60 rules. Nothing is open to the internet, and no shared secret is
   involved.
+- **Supported zones only.** AWS doesn't support VPC origins in a few availability zones
+  (`use1-az3`, `usw1-az2`, `apne1-az3`, `cac1-az3`). If a private subnet of the load balancer sits
+  in one, the plan stops before any change and names the zone. OpsCrew never moves subnets: pin a
+  VPC whose private subnets are in supported zones (`--set pins.existingVpcId=<vpc-id>`), or turn
+  CloudFront off.
 - **Probes are blocked at the edge.** A CloudFront Function answers 403 to common probes for
   secrets and admin panels (`/.env`, `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`,
   `/phpmyadmin`), with no AWS WAF.
