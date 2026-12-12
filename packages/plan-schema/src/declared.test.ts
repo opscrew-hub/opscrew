@@ -166,11 +166,37 @@ describe("DeclaredAppSchema", () => {
     expect(parseArtifact("declared", "schemaVersion: 1\ngame:\n  console: attach\n", FILE)).toEqual(
       { schemaVersion: 1, game: { console: "attach" } },
     );
-    expect(issuesOf("schemaVersion: 1\ngame:\n  console: linuxgsm\n  rcon: true\n")).toEqual([
-      { path: "game.rcon", message: "is not a known field (check the spelling or remove it)" },
+    expect(issuesOf("schemaVersion: 1\ngame:\n  console: linuxgsm\n  stdin: true\n")).toEqual([
+      { path: "game.stdin", message: "is not a known field (check the spelling or remove it)" },
     ]);
-    expect(issuesOf("schemaVersion: 1\ngame:\n  console: rcon\n")[0]?.path).toBe("game.console");
+    expect(issuesOf("schemaVersion: 1\ngame:\n  console: telnet\n")[0]?.path).toBe("game.console");
     expect(issuesOf("schemaVersion: 1\ngame: {}\n")[0]?.path).toBe("game.console");
+  });
+
+  it("takes rcon's port and password variable exactly when the console is rcon", () => {
+    expect(
+      parseArtifact(
+        "declared",
+        "schemaVersion: 1\ngame:\n  console: rcon\n  rcon:\n    port: 25575\n    passwordVar: RCON_PASSWORD\n",
+        FILE,
+      ),
+    ).toEqual({
+      schemaVersion: 1,
+      game: { console: "rcon", rcon: { port: 25575, passwordVar: "RCON_PASSWORD" } },
+    });
+    const missing = issuesOf("schemaVersion: 1\ngame:\n  console: rcon\n");
+    expect(missing.map((issue) => issue.path)).toEqual(["game.rcon"]);
+    expect(missing[0]?.message).toMatch(/is required with console: rcon/);
+    const refused = issuesOf(
+      "schemaVersion: 1\ngame:\n  console: linuxgsm\n  rcon:\n    port: 25575\n    passwordVar: RCON_PASSWORD\n",
+    );
+    expect(refused.map((issue) => issue.path)).toEqual(["game.rcon"]);
+    expect(refused[0]?.message).toMatch(/is only for console: rcon/);
+    expect(
+      issuesOf(
+        "schemaVersion: 1\ngame:\n  console: rcon\n  rcon:\n    port: 70000\n    passwordVar: RCON_PASSWORD\n",
+      )[0]?.path,
+    ).toBe("game.rcon.port");
   });
 
   it("needs only schemaVersion", () => {

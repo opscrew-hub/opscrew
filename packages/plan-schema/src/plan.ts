@@ -3541,6 +3541,7 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
  */
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
+  const skips = (plan.cicd.skipPaths?.length ?? 0) > 0;
   if (provider === "azure-pipelines") {
     checkAzurePipelines(plan, ctx);
   } else if (provider === "bitbucket-pipelines") {
@@ -3580,7 +3581,7 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     provider === "bitbucket-pipelines"
   ) {
     checkSshPipeline(plan, ctx);
-    if ((plan.cicd.skipPaths?.length ?? 0) > 0) {
+    if (skips) {
       const name = {
         "gitlab-ci": "GitLab CI",
         "azure-pipelines": "Azure Pipelines",
@@ -3593,7 +3594,7 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       });
     }
   }
-  if (isManagedCloudTarget(plan.target) && (plan.cicd.skipPaths?.length ?? 0) > 0) {
+  if (isManagedCloudTarget(plan.target) && skips) {
     ctx.addIssue({
       code: "custom",
       path: ["cicd", "skipPaths"],
