@@ -91,9 +91,10 @@ export function serverDataFolder(
 }
 
 /**
- * The service's data mounts: on a server the folder `/srv/data/<app>/<service>`, with a subfolder
- * per data folder when there are several; in Portainer, on this computer (the localhost target),
- * and on a server for an image that runs as its own user, the volume `<service>_data`
+ * The service's data mounts on `server`: on a server the folder `/srv/data/<app>/<service>`, with a
+ * subfolder per data folder when there are several; in Portainer, on this computer (the localhost
+ * target), on a server for an image that runs as its own user, and on the storage server (076,
+ * whose Compose file binds it to the storage folder), the volume `<service>_data`
  * (`<service>_<name>` when there are several).
  */
 function dataMounts(
@@ -101,6 +102,7 @@ function dataMounts(
   service: PlanService,
   spec: ServiceSpec,
   target: ComponentTarget,
+  server: string,
 ): {
   mounts: (
     | string
@@ -116,7 +118,12 @@ function dataMounts(
 } {
   const single = typeof spec.dataDir === "string";
   const dirs = dataDirs(spec);
-  if (target.kind === "portainer" || spec.namedVolume || plan.target.provider === "localhost") {
+  if (
+    target.kind === "portainer" ||
+    spec.namedVolume ||
+    plan.target.provider === "localhost" ||
+    storageFolder(plan, server) !== undefined
+  ) {
     const volumes = dirs.map(([name]) => `${service.name}_${name}`);
     return { mounts: dirs.map(([, dir], i) => `${volumes[i]}:${dir}`), volumes };
   }
@@ -205,6 +212,41 @@ export function extraServer(
   const server = plan.servers?.find((s) => s.name === name);
   if (server === undefined) throw new Error(`The plan has no extra server named ${name}.`);
   return server;
+}
+
+/** Where the `data-volume` step mounts a created storage server's volume (076). */
+const STORAGE_MOUNT = "/srv/storage";
+
+/**
+ * The storage folder of `server` when it is the plan's storage server (076): `root`, the volume's
+ * mount point on a server OpsCrew creates or the user's `dir` on their own, and `mount`, whether it
+ * must be a mount point there (always on a created server, with `storage.mount` on the user's).
+ * Undefined for any other server.
+ */
+export function storageFolder(
+  plan: Pick<DeployPlan, "servers">,
+  server: string,
+): { root: string; mount: boolean } | undefined {
+  const found = plan.servers?.find((s) => s.name === server);
+  const storage = found?.storage;
+  if (found === undefined || storage === undefined) return undefined;
+  if (found.target.provider !== "own") return { root: STORAGE_MOUNT, mount: true };
+  // plan-schema requires it on a server the user owns.
+  if (storage.dir === undefined) throw new Error(`The storage server ${server} has no dir.`);
+  return { root: storage.dir, mount: storage.mount === true };
+}
+
+/**
+ * The folder Garage's volume is bound to on `server` when it is the plan's storage server (076):
+ * `<root>/<app>/garage` in its storage folder ({@link storageFolder}). Undefined for any other
+ * server.
+ */
+export function garageFolder(
+  plan: Pick<DeployPlan, "servers" | "app">,
+  server: string,
+): string | undefined {
+  const storage = storageFolder(plan, server);
+  return storage === undefined ? undefined : `${storage.root}/${plan.app.name}/garage`;
 }
 
 /**
@@ -298,7 +340,7 @@ export function renderServices(
     }
     checkServiceVersion(plan, service, spec);
     const ctx = renderContext(plan, service);
-    const data = dataMounts(plan, service, spec, target);
+    const data = dataMounts(plan, service, spec, target, server);
     rendered.volumes.push(...data.volumes);
     const files = spec.configFiles?.(ctx) ?? [];
     const mounts: string[] = [];

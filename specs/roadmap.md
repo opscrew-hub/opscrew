@@ -210,6 +210,15 @@ Docker Swarm in Portainer.
     while it is there the scaling controller and the crash-loop rollback do nothing, `opscrew
     status` says "stopped (since <time>)", and the uptime check reports a stop on purpose, not an
     outage.
+- **`080` The cheapest server that runs the app** (the founder, 2026-12-12; for 0.2.15). Design
+  sized a small app with PostgreSQL at 2 vCPU, 4 GB and 60 GB, so it picked sizes three to ten
+  times what the app needs (OVHcloud b3-16 at EUR 74.68). Spec, plan and tasks:
+  [specs/080-cheapest-sizes/](080-cheapest-sizes/). Needed:
+  - **Sizing:** under 1,000 users, 1 vCPU and 2 GB, with 30 GB of disk with PostgreSQL; the memory
+    floor from the containers' limits stays.
+  - **Cheaper lines:** UpCloud Starter, IONOS Cloud Cubes and OVHcloud VPS; Contabo's and Hetzner's
+    prices re-read. IONOS's hosting VPS has no ordering API, so its users attach it as a server they
+    already have.
 
 
 ## 019 Rollback

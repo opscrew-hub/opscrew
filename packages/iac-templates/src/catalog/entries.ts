@@ -1681,7 +1681,13 @@ const GARAGE: ServiceSpec = {
     { name: "key-id", format: "garage-key-id" },
     { name: "secret-key", format: "hex32" },
   ],
-  address: (ctx) => `http://${serviceHost(ctx)}:3900`,
+  // On the storage server (076), the storage edge's name: the app's calls and the presigned links
+  // it hands out sign the host they use, and a browser can't reach a private address.
+  address: (ctx) => {
+    const server = appServerOf(ctx.plan, ctx.service);
+    const hostname = ctx.plan.servers?.find((s) => s.name === server)?.storage?.hostname;
+    return hostname === undefined ? `http://${serviceHost(ctx)}:3900` : `https://${hostname}`;
+  },
   conventionalVariables: (ctx, endpoint) => ({
     AWS_ACCESS_KEY_ID: ctx.secretRef("key-id"),
     AWS_SECRET_ACCESS_KEY: ctx.secretRef("secret-key"),

@@ -108,6 +108,7 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
+import { requireSwarmStack } from "../portainer/swarm";
 import { sharedPreviewsLimit } from "../previews/host";
 import {
   DEFAULT_CLOUD_PROVIDER,
@@ -210,6 +211,7 @@ import {
   componentsKeepData,
   PORTAINER_HOST_NOTE,
   PORTAINER_PRICE_NOTE,
+  PORTAINER_SWARM_NOTE,
   type PortainerDesignChoice,
   portainerBackupsNote,
   portainerChoiceProblem,
@@ -248,6 +250,7 @@ import {
 } from "./sizing";
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
+import { s3StorageServer, withStoragePlacement } from "./storage-server";
 import { keptDeploy, snapshotSettings } from "./strategy";
 import { designWording } from "./wording";
 
@@ -549,11 +552,24 @@ export async function previewDesignOptions(
       ? { previews: { cap: previews.cap } }
       : read === undefined
         ? {}
-        : {
-            placed: read.edits.placed,
-            ...(read.edits.monitoring === undefined ? {} : { monitoring: read.edits.monitoring }),
-          }),
+        : storageBasis(read.edits)),
   });
+}
+
+/**
+ * What a design's basis takes from plan.yaml's placement: the services it places on other servers,
+ * with the Garage of a storage server of kind `s3` on it (076), the monitoring, and that storage
+ * server.
+ */
+function storageBasis(
+  edits: PlacementEdits,
+): Pick<PlanBasis, "placed" | "monitoring" | "storageServer"> {
+  const storageServer = s3StorageServer(edits.servers);
+  return {
+    placed: withStoragePlacement(edits).placed,
+    ...(edits.monitoring === undefined ? {} : { monitoring: edits.monitoring }),
+    ...(storageServer === undefined ? {} : { storageServer }),
+  };
 }
 
 /**
@@ -747,18 +763,17 @@ async function priceOwnServer(
 
 /**
  * The single option in the user's existing Portainer, from the interview's answers in
- * `.opscrew/server.json`: no price, the environment's architecture, and the notes that OpsCrew
- * does not change the host and on what OpsCrew backs up.
- * @throws OpsCrewError `PHASE_PRECONDITION` when the answers are missing or the requirements no
- * longer allow them.
+ * `.opscrew/server.json` (`choice`): no price, the environment's architecture, and the notes that
+ * OpsCrew does not change the host and on what OpsCrew backs up.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the requirements no longer allow the answers.
  */
 async function pricePortainer(
   deps: PhaseDeps,
   { facts, requirements }: DesignInputs,
   warnings: string[],
   designed: Designed,
+  choice: PortainerDesignChoice,
 ): Promise<DesignPreview> {
-  const choice = portainerDesignChoice(await readPortainerConnection(deps.paths));
   const problem = portainerChoiceProblem(requirements, choice);
   if (problem !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", problem.message, { hint: problem.hint });
@@ -776,7 +791,11 @@ async function pricePortainer(
     ),
   );
   deps.reporter.info(PORTAINER_HOST_NOTE);
-  deps.reporter.info(portainerBackupsNote(componentsKeepData(designed.components)));
+  deps.reporter.info(
+    choice.swarm === true
+      ? PORTAINER_SWARM_NOTE
+      : portainerBackupsNote(componentsKeepData(designed.components)),
+  );
   appWarnings(facts, designed.components, warner(deps, warnings));
   return {
     options: [option],
@@ -837,12 +856,16 @@ async function componentsFor(
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
+  swarm: boolean,
+  storageServer: string | undefined,
 ): Promise<Designed> {
   const designed = designComponents({
     facts,
     requirements,
     previous,
     vcpus,
+    swarm,
+    storageServer,
     ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
       ? {}
@@ -883,6 +906,8 @@ interface PlanBasis {
   placed?: Readonly<Record<string, string>>;
   /** The self-hosted monitoring plan.yaml has: its containers on the app's server are sized for. */
   monitoring?: MonitoringSettings;
+  /** The storage server of kind `s3` plan.yaml has (076): its Garage holds the app's bucket. */
+  storageServer?: string;
   /**
    * A preview environment's cap, or the server type chosen for it (`opscrew env add --size`),
    * whose memory gives the cap: the server is sized for that many previews.
@@ -1109,19 +1134,26 @@ async function priceOptions(
         }).catalog())
       : undefined;
   const vcpus = (await ownCatalog?.listOffers())?.[0]?.vcpus;
+  // The interview's answers for the user's Portainer, and whether its environment is a Swarm.
+  const portainer =
+    requirements.provider === "portainer"
+      ? portainerDesignChoice(await readPortainerConnection(deps.paths))
+      : undefined;
   const designed = await componentsFor(
     deps,
     inputs,
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
+    portainer?.swarm === true,
+    basis.storageServer,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
   // Caddy's memory limit: the user's, else 64 MB for a lone small site.
   const caddyMb = plannedCaddyMb(requirements, basis, ownServer);
   const withCaddyMb = caddyMb === undefined ? {} : { caddyMb };
-  if (requirements.provider === "portainer") {
-    return { ...(await pricePortainer(deps, inputs, warnings, designed)), ...withCaddyMb };
+  if (portainer !== undefined) {
+    return { ...(await pricePortainer(deps, inputs, warnings, designed, portainer)), ...withCaddyMb };
   }
   if (requirements.provider === "localhost") {
     return { ...(await priceLocalhost(deps, inputs, warnings, designed, basis)), ...withCaddyMb };
@@ -1379,8 +1411,11 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   const leftOut =
     previews === undefined || read === undefined ? undefined : previewEdits(read.edits);
+  // An `s3` storage server's Garage runs there (076).
   const edits: PlacementEdits =
-    previews === undefined && read !== undefined ? read.edits : { servers: [], placed: {} };
+    previews === undefined && read !== undefined
+      ? withStoragePlacement(read.edits)
+      : { servers: [], placed: {} };
   requirePlacementTarget(edits, inputs.requirements);
   if (previous !== undefined) {
     requireSameProvider(
@@ -1485,8 +1520,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       environment:
         options.environment === undefined ? (previous ?? {}) : { environment: options.environment },
     },
-    placed: edits.placed,
-    ...(edits.monitoring === undefined ? {} : { monitoring: edits.monitoring }),
+    ...storageBasis(edits),
     ...(previews === undefined
       ? {}
       : {
@@ -1836,6 +1870,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
   }
+  // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
+  requireSwarmStack(plan);
   await requireOwnHostnames(paths, plan);
   requireCheckSettingsPlace(paths, plan);
   // The Cloudflare uptime Worker: not on a hosting account yet, and only with the webhook.

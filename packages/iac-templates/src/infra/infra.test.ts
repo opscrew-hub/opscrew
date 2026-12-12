@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText, NodeCommandRunner } from "@opscrew/core";
 import { checkDialect, detectEngines } from "@opscrew/iac-engine";
 import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -26,6 +27,7 @@ import { previewPlan } from "../previews/__fixtures__/plans";
 import type { RenderContext, RenderedFile } from "../types";
 import { splitPlan } from "./__fixtures__/servers";
 import { ADDRESS_PAIRS, movePlan, type SideName, sideTarget } from "./__fixtures__/sides";
+import { storagePlan } from "./__fixtures__/storage-server";
 import {
   MOVE_LAYOUTS,
   type MoveLayoutName,
@@ -297,6 +299,25 @@ const PORTAINER_SUBDOMAIN = {
 /** A cloud provider's plain root, with a domain. */
 const cloudPlan = (provider: CloudProvider) => () =>
   testPlan({ provider, domain: "example.com", www: true });
+/**
+ * The providers whose declaration has a volume (ADR 0029, D16): each gets a storage-server root,
+ * `<id> with a storage server`, so each provider's volume module is validated by both engines
+ * without editing this test.
+ */
+const VOLUME_PROVIDERS = CLOUD_PROVIDER_DECLARATIONS.filter(
+  ({ volume }) => volume !== undefined,
+).map(({ id }) => id as CloudProvider);
+if (VOLUME_PROVIDERS.length === 0) {
+  console.warn(
+    "[iac-templates] no storage-server root of a created server to validate: no provider declares a volume yet.",
+  );
+}
+const storagePlans = Object.fromEntries(
+  VOLUME_PROVIDERS.map((id) => [
+    `${id} with a storage server`,
+    () => storagePlan({ provider: id, app: { provider: id, domain: "example.com", www: true } }),
+  ]),
+);
 const validatedPlans = {
   ...Object.fromEntries(
     CLOUD_TARGET_PROVIDERS.map(({ id }) => [id, cloudPlan(id as CloudProvider)]),
@@ -350,6 +371,8 @@ const validatedPlans = {
   "hetzner preview environment below the app's zone": () => previewPlan({ appZone: true }),
   "own server preview environment on dev's server below the app's zone": () =>
     previewPlan({ provider: "own", server: "dev", appZone: true }),
+  "hetzner with a storage server you own": () => storagePlan({ provider: "own" }),
+  ...storagePlans,
 };
 /**
  * The roots of the moves with an address side, by label: every layout of every such move (DNS

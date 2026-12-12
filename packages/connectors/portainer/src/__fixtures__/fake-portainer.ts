@@ -81,6 +81,8 @@ export interface FakeStack {
   deploys: number;
   /** Swarm ID the stack was created with (`Type: 1` only). */
   swarmId?: string;
+  /** Swarm stacks: the configs its services' current spec uses (Docker refuses to remove them). */
+  swarmConfigs?: string[];
   /** Last `Prune` value sent to update/redeploy (for Swarm prune assertions). */
   lastPrune?: boolean;
   pending?: {
@@ -144,6 +146,10 @@ export interface FakeSwarmConfig {
   EndpointId: number;
   name: string;
   content: string;
+  /** Its labels, as created (OpsCrew's carry `opscrew.app`). */
+  labels?: Record<string, string>;
+  /** A service still uses it: Docker refuses to remove it (400, "… is in use …"). */
+  inUse?: true;
 }
 
 /** How a command run in a container ended. */
@@ -181,6 +187,8 @@ export interface FakeVolume {
   EndpointId: number;
   Name: string;
   project?: string;
+  /** A Swarm stack's volume: `project` is its `com.docker.stack.namespace` label, not Compose's. */
+  swarm?: true;
   /**
    * No container mounts it, even while its project's stack has containers (a scheduled drill's
    * scratch volume once its loop is gone). By default every container of the stack uses it.
@@ -604,6 +612,11 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
           Name: `${stack.Name}_app`,
           Labels: { "com.docker.stack.namespace": stack.Name },
           Mode: { Replicated: { Replicas: 1 } },
+          TaskTemplate: {
+            ContainerSpec: {
+              Configs: (stack.swarmConfigs ?? []).map((name) => ({ ConfigName: name })),
+            },
+          },
         },
         Endpoint: {
           Ports: stack.ports.map((port) => ({ PublishedPort: port, TargetPort: port })),
@@ -638,7 +651,11 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         .filter((config) => config.EndpointId === env.Id)
         .map((config, i) => ({
           ID: `cfg-${i}`,
-          Spec: { Name: config.name, Data: Buffer.from(config.content).toString("base64") },
+          Spec: {
+            Name: config.name,
+            Data: Buffer.from(config.content).toString("base64"),
+            ...(config.labels !== undefined && { Labels: config.labels }),
+          },
         })),
     );
   });
@@ -654,8 +671,35 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
       return reply(409, { message: `config ${name} already exists` });
     }
     const content = Buffer.from(String(body.Data ?? ""), "base64").toString("utf8");
-    state.swarmConfigs.push({ EndpointId: env.Id, name, content });
+    const labels = body.Labels as Record<string, string> | undefined;
+    state.swarmConfigs.push({
+      EndpointId: env.Id,
+      name,
+      content,
+      ...(labels !== undefined && { labels }),
+    });
     return reply(201, { ID: `cfg-${state.swarmConfigs.length}` });
+  });
+  route("DELETE", /^\/api\/endpoints\/(\d+)\/docker\/configs\/([^/]+)$/, ({ match, user }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    if (!env.swarm || env.swarmManager === false) {
+      return reply(503, { message: "This node is not a swarm manager" });
+    }
+    const name = decodeURIComponent(match[2] ?? "");
+    const config = (state.swarmConfigs ?? []).find(
+      (item) => item.EndpointId === env.Id && item.name === name,
+    );
+    if (config === undefined) return reply(404, { message: `config ${name} not found` });
+    // Swarmkit refuses with InvalidArgument, which Docker answers as 400.
+    const used = state.stacks.some(
+      (stack) => stack.EndpointId === env.Id && stack.swarmConfigs?.includes(name),
+    );
+    if (config.inUse || used) {
+      return reply(400, { message: `config '${name}' is in use by the following service: svc` });
+    }
+    state.swarmConfigs = (state.swarmConfigs ?? []).filter((item) => item !== config);
+    return reply(204);
   });
   route("GET", /^\/api\/endpoints\/(\d+)\/docker\/containers\/json$/, ({ match, user }) => {
     const env = envFor(user, match[1]);
@@ -772,7 +816,12 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
           Name: volume.Name,
           Driver: "local",
           Labels:
-            volume.project === undefined ? null : { "com.docker.compose.project": volume.project },
+            volume.project === undefined
+              ? null
+              : {
+                  [volume.swarm ? "com.docker.stack.namespace" : "com.docker.compose.project"]:
+                    volume.project,
+                },
         })),
       Warnings: null,
     });

@@ -10,7 +10,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
 import { recordOwnServerAnswers } from "../interview";
 import { MONITORING_VERSIONS } from "../monitoring/settings";
@@ -37,6 +37,47 @@ import {
 } from "../testing";
 import { placementEstimate } from "./placement";
 import { previewDesignOptions, runDesign } from "./run";
+import { storageServersFile } from "./storage-server";
+
+// Hetzner with an attached volume, as a provider that declares one does (076): the storage
+// server's tests below need one, and none declares it yet.
+vi.mock("@opscrew/contracts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@opscrew/contracts")>();
+  return {
+    ...actual,
+    CLOUD_PROVIDER_DECLARATIONS: actual.CLOUD_PROVIDER_DECLARATIONS.map((declaration) =>
+      declaration.id === "hetzner"
+        ? { ...declaration, volume: { minGb: 10, maxGb: 10240, resize: "online" } }
+        : declaration,
+    ),
+  };
+});
+vi.mock("@opscrew/provider-hetzner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@opscrew/provider-hetzner")>();
+  const { definition } = actual;
+  const files = Object.fromEntries(
+    ["main.tf", "variables.tf", "outputs.tf", "versions.tf"].map((file) => [file, "# stub\n"]),
+  );
+  return {
+    ...actual,
+    definition: {
+      ...definition,
+      offering: {
+        ...definition.offering,
+        volume: {
+          perGbMonth: 0.044,
+          pricesAsOf: "2026-11-11T00:00:00.000Z",
+          pricingSource: "https://www.hetzner.com/cloud",
+          billing: "hourly",
+        },
+      },
+      terraform: {
+        ...definition.terraform,
+        volumeModule: { name: "hetzner-volume", files, arguments: () => [] },
+      },
+    },
+  };
+});
 
 async function setup(
   facts: ProjectFacts = nextPostgresFacts(),
@@ -1304,5 +1345,166 @@ describe("placementEstimate", () => {
     await expect(
       placementEstimate({ plan, service: "nope", server: { provider: "own" } }),
     ).rejects.toMatchObject({ code: "INVALID_INPUT", hint: "Use one of: db." });
+  });
+});
+
+describe("the storage server (076)", () => {
+  /** 1 and 2 GB types in fsn1, and a 4 GB one for the app's server. */
+  const storageCatalog = () =>
+    new MemoryCatalog([
+      offer({ id: "s-1", vcpus: 1, memoryGb: 1, diskGb: 20, price: 2, location: "fsn1" }),
+      offer({ id: "s-2", vcpus: 1, memoryGb: 2, diskGb: 40, price: 3.5, location: "fsn1" }),
+      offer({ id: "cx33", vcpus: 2, memoryGb: 4, diskGb: 80, price: 4.19, location: "fsn1" }),
+    ]);
+
+  /** The first design with a domain on Cloudflare, then `storage` on server files in plan.yaml. */
+  async function withStorage(storage: Record<string, unknown>, budget = 100) {
+    const deps = await setup(
+      nextPostgresFacts(),
+      makeRequirements({
+        dnsProvider: "cloudflare",
+        domain: "shop.example.com",
+        budgetMonthly: { amount: budget, currency: "EUR" },
+      }),
+    );
+    await runDesign(deps, { catalog: storageCatalog() });
+    await editPlan(deps, (raw) => {
+      raw.servers = [{ name: "files", storage }];
+    });
+    return deps;
+  }
+
+  it("reads it from plan.yaml, sizes it for its edge from 2 GB, names it and prices its volume", async () => {
+    const deps = await withStorage({ kind: "sftp-links", volumeGb: 50 });
+    const keys = testKeyMaker();
+    const { plan, lines } = await runDesign(deps, { catalog: storageCatalog(), keys });
+    expect(plan.servers).toEqual([
+      {
+        name: "files",
+        target: {
+          provider: "hetzner",
+          mode: "vps-compose",
+          location: "fsn1",
+          serverType: "s-2",
+          image: "ubuntu-24.04",
+          backups: false,
+        },
+        storage: { kind: "sftp-links", hostname: "storage.shop.example.com", volumeGb: 50 },
+      },
+    ]);
+    expect(plan.cost.breakdown.slice(-2)).toEqual([
+      {
+        item: "Server files (s-2 in fsn1), with its IPv4 address",
+        provider: "hetzner",
+        monthly: { amount: 4, currency: "EUR" },
+      },
+      {
+        item: "Server files (storage volume, 50 GB)",
+        provider: "hetzner",
+        monthly: { amount: 2.2, currency: "EUR" },
+      },
+    ]);
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        "Memory limits on server files: the storage edge's Caddy 64 MB (€0.13/month), the link verifier 64 MB (€0.13/month); the system 384 MB; 1.5 GB of 2.0 GB free.",
+        "Server files: storage volume, 50 GB, €2.20/month (€0.044 per GB, estimate as of 2026-11-11), billed by the hour, and billed while detached.",
+      ]),
+    );
+    // A later design keeps it as written.
+    const again = await runDesign(deps, { catalog: storageCatalog(), keys });
+    expect(again.plan.servers).toEqual(plan.servers);
+    expect(deps.reporter.text()).toContain("opscrew/plan.yaml is up to date");
+  });
+
+  it("counts the volume in the budget", async () => {
+    // The two servers (€8.69) fit a €10 budget; with the €2.20 volume they don't.
+    const deps = await withStorage({ kind: "sftp-links", volumeGb: 50 }, 10);
+    const { plan, warnings } = await runDesign(deps, {
+      catalog: storageCatalog(),
+      keys: testKeyMaker(),
+    });
+    expect(plan.cost.monthly.amount).toBe(10.89);
+    expect(warnings).toContainEqual(
+      expect.stringMatching(
+        /^The app's 2 servers cost €\d+\.\d\d\/month together, over your budget of €10\.00\/month\./,
+      ),
+    );
+  });
+
+  it("refuses, before any change, what the recorded storage server can't do", async () => {
+    const deps = await withStorage({ kind: "sftp-links", volumeGb: 50 });
+    await runDesign(deps, { catalog: storageCatalog(), keys: testKeyMaker() });
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    const refused = async (message: RegExp) => {
+      await expect(runDesign(deps, { catalog: storageCatalog() })).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        message: expect.stringMatching(message),
+      });
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    };
+    // The kind and provider from provision's record, as soon as it is there.
+    await mkdir(deps.paths.stateDir, { recursive: true });
+    const record = (kind: string, provider: string) =>
+      writeFile(
+        storageServersFile(deps.paths),
+        JSON.stringify({ version: 1, servers: { files: { kind, provider } } }),
+      );
+    await record("s3", "hetzner");
+    await refused(
+      /^Server files keeps the app's files as "s3", and opscrew\/plan.yaml makes it "sftp-links"/,
+    );
+    await record("sftp-links", "digitalocean");
+    await refused(
+      /^Server files keeps the app's files on DigitalOcean, and opscrew\/plan.yaml moves it to Hetzner Cloud/,
+    );
+    await record("sftp-links", "hetzner");
+    // The location and size as provision last rendered them, once applied.
+    await deployed(deps, undefined);
+    const applied = await readFile(deps.paths.files.plan, "utf8");
+    await renderedTfvars(deps, {
+      files_location: "fsn1",
+      files_server_type: "s-2",
+      files_volume_gb: 80,
+    });
+    await expect(runDesign(deps, { catalog: storageCatalog() })).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /^Server files's volume is 80 GB, and opscrew\/plan.yaml makes it 50 GB/,
+      ),
+    });
+    await renderedTfvars(deps, {
+      files_location: "nbg1",
+      files_server_type: "s-2",
+      files_volume_gb: 50,
+    });
+    await expect(runDesign(deps, { catalog: storageCatalog() })).rejects.toMatchObject({
+      message: expect.stringMatching(/^Server files keeps the app's files on a volume in nbg1/),
+    });
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(applied);
+  });
+
+  it("puts Garage and the bucket on a storage server of kind s3", async () => {
+    const deps = await withStorage({ kind: "s3", volumeGb: 50 });
+    const { plan, lines } = await runDesign(deps, {
+      catalog: storageCatalog(),
+      keys: testKeyMaker(),
+    });
+    expect(plan.services.map((service) => [service.name, service.server])).toEqual([
+      ["db", undefined],
+      ["garage", "files"],
+    ]);
+    expect(plan.storage?.objectStorage).toMatchObject({
+      provider: "garage",
+      bucket: expect.any(String),
+    });
+    expect(plan.servers?.[0]?.storage).toEqual({
+      kind: "s3",
+      hostname: "storage.shop.example.com",
+      volumeGb: 50,
+    });
+    expect(lines).toContainEqual(
+      expect.stringMatching(
+        /^Memory limits on server files: garage \d+ MB \(.+\), the storage edge's Caddy 64 MB \(.+\); the system/,
+      ),
+    );
   });
 });

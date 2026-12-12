@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 
+import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { usesCloudflare } from "../predicates";
@@ -22,9 +23,17 @@ import {
  * - redeploy mode `cloudflare`: `opscrew-<app>-portainer-tunnel-next`, the webhook's connector
  *   stack's `next` variant ({@link renderPortainerConnectorStack}).
  * None for a plan with neither.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a Swarm (`target.swarm`): the move has no Swarm
+ * form yet, and is refused rather than done without the app's connector.
  */
 export function renderNextConnectorStacks(plan: DeployPlan): PortainerStackFile[] {
   const target = portainerTarget(plan.target);
+  if (target.swarm === true) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Moving an app on a Docker Swarm to another Cloudflare account isn't supported yet. Move it while the app runs on a standalone Docker environment, or move its DNS records by hand.",
+    );
+  }
   const stacks: PortainerStackFile[] = [];
   if (usesCloudflare(plan) && target.web.mode === "tunnel") stacks.push(appConnectorStack(plan));
   if (target.redeploy === "cloudflare") {

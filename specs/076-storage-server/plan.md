@@ -531,8 +531,10 @@ Research R9 Q3 as written, with these choices:
 - **Drift:** the volume's size, attachment and name from the plan JSON (the engine's), and the host
   check of design 4.
 - **Secure:** a request from the storage server itself to `https://<hostname>/x` without a link
-  gets 403; `sshd -T -C user=opscrew-sftp,...` shows the drop-in's values; Garage's admin port is
-  not listening.
+  gets 403; the drop-in `/etc/ssh/sshd_config.d/20-opscrew-storage.conf` (0644) matches what
+  OpsCrew wrote (`storageSftpDropIn`); Garage's admin port is not listening. (The lead, 2026-12-12,
+  #315 B4: `sshd -T` needs root to load the host keys and the check runs as `deploy` on a created
+  server, so it reads the file, as the hardening checks already do.)
 - **Scheduled check (017):** its disk alert covers the storage folder's file system; its drill
   check reads the storage server's record.
 

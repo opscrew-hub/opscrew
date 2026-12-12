@@ -41,6 +41,8 @@ import {
   loginsVersion,
   newPostgresOptions,
   poolerLine,
+  swarmLoginsLine,
+  swarmPostgres,
 } from "./postgres-logins";
 import {
   defaultStorageOffer,
@@ -1019,6 +1021,46 @@ interface StorageInput {
   answeredLater: boolean;
   /** The bucket's name when the plan has none: `<app>-uploads`. */
   appName: string;
+  /** The storage server of kind `s3` (076), whose Garage holds the app's bucket. */
+  storageServer?: string | undefined;
+}
+
+/**
+ * The app's bucket in the Garage of the storage server `server` of kind `s3` (076, plan design 8):
+ * the plan's Garage bucket kept, else `<app>-uploads`, whatever the interview answered; with a
+ * warning for a bucket at a provider it no longer plans.
+ */
+function storageServerBucket(
+  input: StorageInput,
+  server: string,
+): { storage: ObjectStorage; offers: StorageOffer[]; warning?: string } {
+  const old = input.previous?.storage?.objectStorage;
+  const expected =
+    old !== undefined && !input.answeredLater
+      ? old.expected
+      : expectedStorageUse(input.requirements.expectedMonthlyUsers);
+  const price = storagePrice("garage", expected);
+  return {
+    offers: [],
+    ...(old === undefined || old.provider === "garage"
+      ? {}
+      : {
+          warning: `opscrew/plan.yaml had the bucket ${old.bucket} at ${STORAGE_NAMES[old.provider]}; OpsCrew no longer plans it because the storage server ${server} has kind "s3", whose Garage holds the app's bucket. Its files stay there (destroy never deletes them); copy them to the new bucket yourself.`,
+        }),
+    storage: {
+      provider: "garage",
+      bucket: old?.provider === "garage" ? old.bucket : `${input.appName}-uploads`,
+      region: "garage",
+      cors: input.facts.objectStorage?.presignedUploads ?? false,
+      expected,
+      price: {
+        monthly: price.amount,
+        currency: price.currency,
+        source: price.source,
+        checkedOn: price.checkedOn,
+      },
+    },
+  };
 }
 
 /**
@@ -1037,6 +1079,7 @@ function objectStorageFor(input: StorageInput): {
   warning?: string;
 } {
   const { facts, requirements } = input;
+  if (input.storageServer !== undefined) return storageServerBucket(input, input.storageServer);
   const found = facts.objectStorage;
   const old = input.previous?.storage?.objectStorage;
   const s3 = requirements.keepExternalServices.s3;
@@ -1175,6 +1218,10 @@ export function designComponents(input: {
   merge?: ((components: Components) => Components) | undefined;
   /** The chosen image builder, when known: builders other than `own-dockerfile` drop absolute image folders. */
   builder?: ImageBuilder | undefined;
+  /** The app runs on a Docker Swarm in Portainer: PostgreSQL has one login ({@link swarmPostgres}). */
+  swarm?: boolean | undefined;
+  /** The storage server of kind `s3` (076): the bucket is its Garage's. */
+  storageServer?: string | undefined;
 }): DesignedComponents {
   const { facts, requirements, previous } = input;
   const lines: string[] = [];
@@ -1206,13 +1253,16 @@ export function designComponents(input: {
     previous,
     answeredLater,
     appName: appNameFor(facts),
+    storageServer: input.storageServer,
   });
   const garage =
     storage.storage?.provider === "garage"
       ? [
           entry(
             "garage",
-            `The app stores files through S3 (${facts.objectStorage?.client}), and Garage keeps them on this server only, with no copy elsewhere.`,
+            input.storageServer === undefined
+              ? `The app stores files through S3 (${facts.objectStorage?.client}), and Garage keeps them on this server only, with no copy elsewhere.`
+              : `The app's bucket is Garage on the storage server ${input.storageServer} (servers[].storage.kind "s3"), which keeps the files on that server's volume.`,
             {
               variable: facts.objectStorage?.variables.find((name) => name.includes("ENDPOINT")),
             },
@@ -1235,10 +1285,11 @@ export function designComponents(input: {
     dragonflyFits === false
       ? withoutChosenDragonfly(fresh, previous?.services, input.vcpus ?? 0, notes)
       : previous?.services;
-  const services = resolveVariables(
+  const resolved = resolveVariables(
     withBullmqLocks(keepServices(fresh, before, notes), usesBullmq(facts)),
     lines,
   );
+  const services = input.swarm === true ? resolved.map(swarmPostgres) : resolved;
   warnings.push(...hashtagWarnings(services));
   if (dragonflyFits === false) warnings.push(...oneThreadWarnings(services, input.vcpus ?? 0));
   const workers = workersFor(
@@ -1303,7 +1354,7 @@ export function designComponents(input: {
     ...(filtered.storage === undefined ? {} : { storage: filtered.storage }),
   };
 
-  lines.push(...componentLines(components, facts));
+  lines.push(...componentLines(components, facts, input.swarm === true));
   lines.push(...filtered.lines);
   lines.push(...externalLines(facts, externalServices, settingProblem));
   const bucketLine =
@@ -1337,8 +1388,11 @@ export function designComponents(input: {
   };
 }
 
-/** The components, one plain sentence each, with each licence that is not permissive (FR-1327). */
-function componentLines(components: Components, facts: ProjectFacts): string[] {
+/**
+ * The components, one plain sentence each, with each licence that is not permissive (FR-1327);
+ * on a Docker Swarm (`swarm`), PostgreSQL's single login.
+ */
+function componentLines(components: Components, facts: ProjectFacts, swarm: boolean): string[] {
   const lines: string[] = [];
   for (const service of components.services) {
     const spec = serviceSpec(service.kind);
@@ -1349,9 +1403,13 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
     lines.push(
       `${spec.title} ${service.version} (${service.name}, ${service.memoryMb} MB): ${service.reason}`,
       ...brokerLoginLine(service),
-      ...(service.kind === "postgres" && !loginsVersion(service.version)
-        ? [loginsUpgradeNotice(service)]
-        : []),
+      ...(service.kind !== "postgres"
+        ? []
+        : swarm
+          ? [swarmLoginsLine(service)]
+          : !loginsVersion(service.version)
+            ? [loginsUpgradeNotice(service)]
+            : []),
       ...(postgresPooler(service) ? [poolerLine(service)] : []),
     );
   }

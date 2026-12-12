@@ -1,6 +1,7 @@
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
+import { garageStoragePlan } from "../catalog/__fixtures__/plans";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { componentsSection, renderRunbook } from "./index";
 
@@ -245,5 +246,23 @@ describe("the runbook's components, edge and storage key", () => {
     );
     expect(storage).not.toContain("storage_key.json");
     expect(section(text, "Tear it down")).toContain("the data in `/srv/data/shop`");
+  });
+});
+
+describe("Garage on the storage server (076)", () => {
+  it.each([
+    ["a server OpsCrew creates", garageStoragePlan(), "/srv/storage/shop/garage"],
+    ["a server the user owns", garageStoragePlan({ dir: "/mnt/files" }), "/mnt/files/shop/garage"],
+  ])("says Garage keeps its files in the storage folder on %s", (_, plan, folder) => {
+    const text = renderRunbook(plan, ctx).content;
+    const where = `\`${folder}\` on the storage server \`files\``;
+    expect(section(text, "Components")).toContain(
+      `| \`bucket\` | Garage ${plan.services[0]?.version} (AGPL-3.0) | ${plan.services[0]?.memoryMb} MB | ${where} |`,
+    );
+    const storage = section(text, "Object storage").replace(/\s+/g, " ");
+    expect(storage).toContain(
+      `The app's files are in the bucket \`shop-uploads\` of Garage, the component \`bucket\`, which keeps them in ${where}.`,
+    );
+    expect(text).not.toContain("/srv/data/shop");
   });
 });

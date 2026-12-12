@@ -10,6 +10,8 @@ import {
   type SelfHostedServiceKind,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { type SwarmPortainer, swarmPlan } from "../portainer/__fixtures__/swarm";
+import { swarmPinFile } from "../portainer/swarm";
 import { portainerValueKeyFile } from "../provision/portainer";
 import { STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import { generatedValuesFile } from "../shared/app-secrets";
@@ -26,6 +28,7 @@ import {
   provisionPortainerProject,
   writeBranch,
 } from "./__fixtures__/portainer-project";
+import { SWARM_NO_PIN_NOTE } from "./portainer";
 import { renderDriftReport } from "./render";
 import { runDrift } from "./run";
 
@@ -99,6 +102,37 @@ describe.skipIf(!findExecutable("git"))("opscrew drift for the user's Portainer"
       "inspect Portainer (read-only)",
     );
     await expectNothingLeaked(s, report);
+  });
+
+  it("inspects a Docker Swarm for a plan on one, and is clean right after a deploy there", async () => {
+    const s = await deployed({ plan: swarmPlan(), swarm: true });
+    const report = await drift(s);
+    expect(report.portainer?.differences).toEqual([]);
+    expect(report).toMatchObject({ clean: true, provider: "portainer", drift: [], pending: [] });
+    expect(s.deps.audit.entries.map((entry) => entry.action)).toContain(
+      "inspect Portainer (read-only)",
+    );
+    await expectNothingLeaked(s, report);
+  });
+
+  it("on a Docker Swarm, reports a config of the app's stack gone from the Swarm", async () => {
+    const s = await deployed({ plan: swarmPlan(), swarm: true });
+    const fake = s.fake as SwarmPortainer;
+    const [name] = [...fake.configs.keys()];
+    fake.configs.delete(name as string);
+    const report = await drift(s);
+    expect(titles(report)).toEqual([
+      `Create the Swarm config ${name} (the app stack's settings files)`,
+    ]);
+    expect(report.clean).toBe(false);
+  });
+
+  it("on a Docker Swarm without the record of its data node, says so and compares no stack file", async () => {
+    const s = await deployed({ plan: swarmPlan(), swarm: true });
+    await rm(swarmPinFile(s.deps.paths));
+    const report = await drift(s);
+    expect(report.notes).toContain(SWARM_NO_PIN_NOTE);
+    expect(report.files).toEqual({ changed: [], created: [] });
   });
 
   it("audits its read-only inspection as drift, never as provision", async () => {

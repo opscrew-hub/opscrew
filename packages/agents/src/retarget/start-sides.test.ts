@@ -141,6 +141,21 @@ describe.skipIf(!findExecutable("git"))("startMove: every refusal comes before a
       says: "behind your own proxy with its DNS on Cloudflare",
     },
     {
+      what: "a Portainer Swarm old side",
+      target: { ...portainer({ mode: "caddy" }), swarm: true },
+      options: { to: "own", ownServer: OWN_ANSWERS },
+      says: "runs on a Docker Swarm in your Portainer, and OpsCrew doesn't move an app to or from a Swarm yet",
+    },
+    {
+      what: "a new Portainer on a Docker Swarm",
+      options: {
+        to: "portainer",
+        portainer: { ...PORTAINER_ANSWERS, swarm: true },
+        portainerAddress: { ipv4: NEW_IPV4 },
+      },
+      says: "The Portainer environment you picked is a Docker Swarm, and OpsCrew doesn't move an app to or from a Swarm yet",
+    },
+    {
       what: "a move to the user's server without its answers",
       options: { to: "own" },
       says: "OpsCrew needs the answers about your new server",

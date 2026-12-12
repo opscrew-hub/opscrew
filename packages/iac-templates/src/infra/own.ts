@@ -44,6 +44,7 @@ import {
   serverVariables,
   wireguardArgument,
 } from "./servers";
+import { type StorageServerRoot, storageServerRoot } from "./storage-server";
 import { type TunnelPieces, tunnelPieces } from "./tunnel";
 
 const OWN_NOTE = [
@@ -114,6 +115,7 @@ function variables(
   extras: readonly ExtraServerCall[],
   checkKey: boolean,
   zone: ZoneUse | undefined,
+  storage: StorageServerRoot | undefined,
 ): VariableSpec[] {
   const specs: VariableSpec[] = [APP_NAME_VARIABLE];
   if (ownAccessMode(plan) === "public") specs.push(...addressVariables("", "your server"));
@@ -127,6 +129,7 @@ function variables(
       ...keyVariables(checkKey && extras.length > 0),
     );
   }
+  specs.push(...(storage?.variables ?? []));
   if (created !== undefined) specs.push(...webVariables(plan));
   if (zone !== undefined) specs.push(...zoneVariables(zone));
   return [...specs, ...(pieces?.variables ?? [])];
@@ -176,6 +179,7 @@ function mainTf(
   providers: readonly CloudProviderDefinition[],
   checkKey: boolean,
   zone: ZoneUse | undefined,
+  storage: StorageServerRoot | undefined,
 ): string {
   const lines = [rootHeader(plan), ""];
   for (const provider of providers) lines.push(...providerBlock(provider));
@@ -205,6 +209,7 @@ function mainTf(
       ),
     );
   }
+  lines.push(...(storage?.main ?? []));
   lines.push(...(previewsCertificatePack(plan)?.main ?? []));
   if (pieces) lines.push(...pieces.main);
   return lines.join("\n");
@@ -246,6 +251,7 @@ function outputsTf(
   pieces: TunnelPieces | undefined,
   created: CreatedServerCall | undefined,
   extras: readonly ExtraServerCall[],
+  storage: StorageServerRoot | undefined,
 ): string {
   const lines = [rootHeader(plan), ""];
   const mode = ownAccessMode(plan);
@@ -281,6 +287,7 @@ function outputsTf(
   }
   lines.push(...createdOutputs(created));
   lines.push(...extraServersOutput(extras));
+  lines.push(...(storage?.outputs ?? []));
   lines.push(...(previewsCertificatePack(plan)?.outputs ?? []));
   if (pieces) lines.push(...pieces.outputs);
   return lines.join("\n");
@@ -311,6 +318,7 @@ export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const zone = zoneUse(plan);
   const created = createdServerCall(plan);
   const extras = extraServerCalls(plan);
+  const storage = storageServerRoot(plan, extras);
   const providers = [
     ...new Set([
       ...(created === undefined ? [] : [created.provider]),
@@ -326,13 +334,14 @@ export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
         .map((provider) => provider.terraform.provider),
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
     ]),
-    main: mainTf(plan, pieces, created, extras, providers, checkKey, zone),
-    variables: variablesTf(plan, variables(plan, pieces, created, extras, checkKey, zone)),
-    outputs: outputsTf(plan, pieces, created, extras),
+    main: mainTf(plan, pieces, created, extras, providers, checkKey, zone, storage),
+    variables: variablesTf(plan, variables(plan, pieces, created, extras, checkKey, zone, storage)),
+    outputs: outputsTf(plan, pieces, created, extras, storage),
     tfvars: {
       app_name: plan.app.name,
       ...(created === undefined ? {} : createdServerTfvars(created)),
       ...Object.assign({}, ...extras.map((extra) => serverTfvars(extra.prefix, extra.target))),
+      ...storage?.tfvars,
       ...(extras.length > 0 || created !== undefined
         ? keyTfvars(plan, ctx, extras.length > 0)
         : {}),
@@ -350,6 +359,7 @@ export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
     modules: [
       ...providers.map((provider) => provider.terraform.module.name),
       ...(zone === "records" || zone === "previews" ? ["cloudflare-dns"] : []),
+      ...(storage?.modules ?? []),
       ...(pieces?.modules ?? []),
     ],
   };

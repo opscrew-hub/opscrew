@@ -1,0 +1,223 @@
+# Deploy to a Docker Swarm in your Portainer
+
+When your [Portainer](portainer-target.md) manages a [Docker Swarm](https://docs.docker.com/engine/swarm/),
+OpsCrew can deploy your app there as a Swarm stack. New versions then roll out one task at a time,
+with the new copy started before the old one stops, and Swarm rolls a failed update back by itself.
+Everything else works as on [a single Docker host in your Portainer](portainer-target.md): the
+same interview, the same tokens, the same plans approved by their SHA-256 hash, and the same
+`verify`, `drift` and `destroy`.
+
+OpsCrew never creates a Swarm, never runs `docker swarm init` and never changes your Swarm's
+nodes. It deploys into the Swarm you already run.
+
+Deploying to your own Swarm over SSH, without Portainer, comes in the next release. Today OpsCrew
+reaches a Swarm only through Portainer.
+
+## What you need
+
+Everything [a Portainer target needs](portainer-target.md#what-you-need), and:
+
+- **A Swarm with one manager.** OpsCrew stops when the Swarm has more than one, and says so (see
+  [The single manager](#the-single-manager)). Worker nodes may stay, as many as you like.
+- **Portainer's environment pointing at that manager,** directly or through the Portainer agent
+  running on it. An environment that points at a worker node can't deploy Swarm stacks, and
+  OpsCrew stops with "points to a Docker Swarm worker node".
+- **No other stack with the app's name.** A stack `opscrew-<app>` deployed outside Portainer (with
+  `docker stack deploy`) stops OpsCrew, which never takes over services it didn't create. Remove
+  it yourself (`docker stack rm opscrew-<app>`) or choose another app name in
+  `npx opscrew interview`.
+
+In `npx opscrew interview`, pick the Swarm environment like any other. OpsCrew reads from Docker
+that it is a Swarm, and `npx opscrew design` then proposes a Swarm stack ("running … as a Docker
+Swarm stack in the environment you picked") with `target.swarm: true` in `opscrew/plan.yaml`.
+
+## What OpsCrew deploys on a Swarm
+
+- **The app and its workers** update with the new task started first, one at a time, 10 seconds
+  apart. Swarm watches each new task for 30 seconds and rolls the update back when one fails. An app
+  that must stop before its new version starts (`deploy.strategy: recreate`, which SQLite needs)
+  stops first, so it is briefly down during a deploy.
+- **The backing services** (databases, Valkey, queues and the other [components](components.md))
+  run once each and stay on one node, the one that keeps their data (see
+  [Your data stays on its node](#your-data-stays-on-its-node)).
+- **Two overlay networks:** `edge`, with a way out to the internet, carries the app, its workers,
+  cron, companions and the way in (Caddy, the Cloudflare Tunnel's connector); `internal`, with no
+  way out, carries the backing services and the services that talk to them. Plain containers
+  can't join either one.
+- **Every service has a memory limit and a restart policy,** as on a single Docker host.
+- **No secret in the stack file.** The values are only in the stack's environment in Portainer;
+  the stack file names them as `${VARIABLE}`. OpsCrew refuses to deploy a stack whose variable has
+  no value, so a missing value never becomes an empty password.
+- **How visitors reach the app** is one of the same three [web modes](portainer-target.md#how-visitors-reach-your-app):
+  the Cloudflare Tunnel, your own reverse proxy, or Caddy on ports 80 and 443. With your proxy or
+  Caddy, Swarm publishes the port on every node of the Swarm.
+- **The updater or webhook connector** (how new versions reach Portainer) runs as its own small
+  stack on the manager, where it reaches Portainer.
+
+## What OpsCrew can't deploy to a Swarm yet
+
+Some plan features have no Swarm form yet. OpsCrew never leaves one out to make the plan fit:
+leaving out a login, for example, would open your app. It refuses the plan instead, in one message
+that names every feature it can't carry and what to change. For each one:
+
+| Your plan uses | What to do instead |
+|---|---|
+| A release command (`app.releaseCommand`), which a Swarm stack can't run before the new version starts | Run the migrations in the app's start command, or yourself before each deploy, and remove `app.releaseCommand` from `opscrew/plan.yaml`. `npx opscrew design` stops here before it writes the plan. |
+| A service's one-time setup, which a Swarm stack can't run once the service is healthy: PostgreSQL with extensions or a replica, or a MongoDB replica set | Turn that service off in the plan (`services` → the service → `enabled: false`) and run it yourself, or use a hosted one. |
+| A service that needs a kernel setting on the host (OpenSearch and Elasticsearch need `vm.max_map_count = 262144`), which OpsCrew never sets on a Swarm's nodes | Use a hosted one, or turn the service off in the plan and run it yourself. |
+| HTTP Basic Auth (`security.basicAuth`) | Protect the app another way, then remove `security.basicAuth` from the plan. |
+| Cloudflare origin TLS between Cloudflare and the stack's Caddy | Serve the app through the Cloudflare Tunnel instead (`npx opscrew interview`). |
+| Snapshots (`deploy.snapshots`, `snapshots`) | Back the data up yourself (see [Backups](#backups)), set `deploy.snapshots: false` and remove `snapshots` from the plan. `npx opscrew design` already does this for a Swarm. |
+| App variables whose names start with `OPSCREW_` or `COMPOSE_`, which a Swarm stack can't keep apart from OpsCrew's and Docker Compose's own, since it has one environment for all its services | Rename them in the app and in the plan's `app.env`. |
+| An image that isn't a GitHub Container Registry image pinned by its digest (`ghcr.io/<owner>/<repo>@sha256:…`) | Use the digest the deploy workflow pushed; its build job reports it. |
+
+Then run the command again. If the app needs one of these as it is, deploy it to a server or a
+Docker host without Swarm.
+
+PostgreSQL's separate logins need a one-time setup too, so on a Swarm `npx opscrew design` plans
+PostgreSQL with one login, which the app and its migrations share, and no connection pooler, and
+says so. Each refusal above comes before anything changes: `npx opscrew design` checks the plan
+before it writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+
+## Moves
+
+OpsCrew doesn't move an app to or from a Swarm yet. [Moving to another provider](retarget.md) and
+[moving the Cloudflare setup to another account](cloudflare-move.md) stop before they change
+anything when either side runs on a Swarm.
+
+## The single manager
+
+OpsCrew deploys to a Swarm with one manager for now. With more, it stops before it changes anything:
+
+```text
+The Docker Swarm of environment "<environment>" has 3 managers; OpsCrew deploys only to a Swarm with one manager for now.
+```
+
+Demote the other managers to workers (`docker node demote <node>` on the manager), or pick a
+standalone Docker environment, then run the command again.
+
+This keeps what OpsCrew reads from Portainer coming from the same node every time: with several
+managers, Portainer's facts could come from another manager between two plans. The stack plan is
+also bound to the Swarm's cluster id, so a plan made for one Swarm is never applied to another.
+
+## Your data stays on its node
+
+A Swarm volume lives on one node. A database whose task moves to another node starts there on an
+empty volume. So every service that keeps data, the backing services and an app, worker or
+companion with a SQLite or files volume, runs once and stops before its new version starts, and is
+pinned to one node by the node's id (`node.id == <id>`). It is never pinned by the node's role or
+name: a second manager or a renamed node would move the data to an empty volume. The stack's Caddy
+and its small `stamp` service run on that node too. The app without data, its workers and the
+tunnel's connector may run on any node.
+
+The node is the one Portainer reaches, the manager, and OpsCrew records it at the app's first
+deploy, in `.opscrew/portainer-swarm.json` on your computer (`.opscrew/environments/<env>/` for
+another [environment](environments.md)). It holds only the node's id:
+
+```json
+{
+  "dataNodeId": "<the node's id>"
+}
+```
+
+Every later plan uses that node. When Portainer reaches another node, OpsCrew stops before it
+changes anything, with "OpsCrew never moves the app's data to another node", names both nodes and
+says what to do. Connect Portainer's environment to the recorded node again, then run the command
+again.
+
+If the file is damaged, OpsCrew can't tell where the data is and stops. Write the node's id back
+into it as above: `docker node ls` on the manager lists it, and Portainer shows it under **Swarm**
+→ the node that runs the app's database.
+
+Without the file, `npx opscrew drift` doesn't compare the Swarm stack's file (it says so), and the
+next `npx opscrew provision` records the node Portainer reaches.
+
+### Moving the data to another node on purpose
+
+OpsCrew never moves the data itself. To move it:
+
+1. Stop the app's stack in Portainer, so nothing writes to the data.
+2. Copy each of the app's volumes (`opscrew-<app>_…`) from the old node to the new one, under the
+   same names. A copy of the volume's folder works, for example with `tar` in a small container on
+   each node.
+3. Make the new node the one Portainer's environment reaches.
+4. Delete `.opscrew/portainer-swarm.json` (or the environment's copy).
+5. Run `npx opscrew provision`. It pins the data to the node Portainer reaches now, shows the stack
+   plan and applies it once you approve its hash.
+
+Once the app runs on the new node with its data, remove the old copies on the old node yourself.
+
+## Settings files are Swarm configs
+
+The settings files of the stack, such as the Caddyfile, the crontab and the services' own files,
+are [Swarm configs](https://docs.docker.com/engine/swarm/configs/), since a Swarm stack has no folder
+of its own in Portainer.
+
+- **Named by their content:** each one is `opscrew-<app>-<file>-<12 hex digits of its SHA-256>`,
+  shortened to fit Swarm's name limit. Swarm can't change a config in place, so a changed file
+  becomes a new config.
+- **Labelled with the app:** OpsCrew creates each one with the label `opscrew.app=<app>`, before
+  the stack, and the stack plan lists each name and SHA-256, so its hash covers the files. Before
+  creating one, OpsCrew checks its content against that SHA-256.
+- **Never someone else's:** a config of a planned name with other content stops OpsCrew. Remove or
+  rename it yourself (`docker config rm <name>`), then run the command again.
+- **Old ones removed after an update:** neither Swarm nor Portainer removes a stack's old configs.
+  After a successful update, OpsCrew removes the app's configs that the new stack no longer uses,
+  as part of the same stack plan. It removes only configs with the app's label and the app's name
+  at the start, since a name alone could be another app's (`shop` and `shop-api`).
+- **In-use ones left for the next run:** while Swarm still finishes the rolling update, an old task
+  may still use an old config, and Docker refuses to remove it. OpsCrew leaves it, says "stays for
+  now: a service still uses it while Swarm finishes the update", and the next
+  `npx opscrew provision` removes it. That is never an error.
+
+`npx opscrew destroy` removes all the app's configs after its stack.
+
+## When a new version fails
+
+The deploy workflow writes the new image to the `opscrew-deploy` branch, as on a single Docker
+host, and Portainer updates the stack. Because Swarm starts each new task before it stops the old
+one, the old version can keep answering the site's health check while Swarm restores it. So the
+workflow doesn't trust the health check alone: a small `swarm-status` service in the app's stack
+tells it how the rollout went.
+
+- **What it reads:** only two things, through a read-only proxy to Docker: the app's service and
+  that service's running tasks. Every other request is refused. It is the only service with access
+  to Docker, it has no ports and it is on a network of its own, shared only with `stamp`, which
+  writes the version the site reports.
+- **When the version counts as deployed:** only once Swarm says the update completed and every
+  running task runs the new image.
+- **When the rollout fails:** when Swarm pauses the update or rolls it back, the workflow fails at
+  once with a plain message and writes the previous image back, as it does when the health check
+  fails. It never reports a failed rollout as deployed.
+
+No new credential reaches GitHub Actions for this.
+
+## Backups
+
+OpsCrew takes no [snapshots](snapshots.md) on a Swarm, and design says so: each service's data is
+in a volume on its node, which OpsCrew's snapshots don't reach yet. `npx opscrew design` sets
+`deploy.snapshots: false` and proposes no snapshot schedule or off-server copy, so there is no
+snapshot to restore or drill.
+
+Back the data up yourself instead:
+
+- with the database's own dump tool, run on the data node (for example `pg_dump` for PostgreSQL),
+  on a schedule of your own, with a copy kept off that node;
+- with the backups of the data node itself, such as your NAS's snapshot feature or your provider's
+  server backups;
+- and back the Portainer host up too.
+
+## Moving to another Cloudflare account
+
+[Moving the app's Cloudflare setup to another account](cloudflare-move.md) isn't supported for an
+app on a Swarm yet: the move starts the app's next tunnel connector as a standalone stack beside
+the app's network, which has no Swarm form. `npx opscrew cloudflare move --to <account>` stops before it
+changes anything, with "Moving an app on a Docker Swarm to another Cloudflare account isn't supported yet".
+Move it while the app runs on a standalone Docker environment, or move its DNS records by hand.
+
+## Removing the app
+
+`npx opscrew destroy` works as on [a single Docker host](portainer-target.md#removing-the-app): you
+type the app's name, and it removes the app's stacks, then its Swarm configs, the registry entry
+and what OpsCrew created on Cloudflare and GitHub. The app's data volumes stay unless you add
+`--delete-data`.

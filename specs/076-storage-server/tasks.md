@@ -287,7 +287,7 @@ names the spec's user story it serves.
 
 ## Wave 3: infrastructure and the agents
 
-- [ ] T7608 [P] [US2] The volume in the infrastructure root
+- [x] T7608 [P] [US2] The volume in the infrastructure root
   - **Owns:** in `packages/iac-templates/src/infra/servers.ts`, the storage server's module call
     (`web`, `http_allowed_cidrs`, `volumeIds`, its comment) and `module "volume_<server>"`; a new
     `packages/iac-templates/src/infra/storage-server.ts` and `storage-server.test.ts` (the root
@@ -323,7 +323,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/infra/storage-server.test.ts src/infra/servers.test.ts src/infra/dns-plan.test.ts src/infra/infra.test.ts src/infra/layouts.test.ts src/infra/storage-replace.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T7609 [P] [US3] Garage on a storage server
+- [x] T7609 [P] [US3] Garage on a storage server
   - **Owns:** in `packages/iac-templates/src/catalog/entries.ts`, Garage's `address` for a storage
     server; in `packages/iac-templates/src/runtime/index.ts` (`renderServerCompose`), Garage's named
     volume bound to `<root>/<app>/garage` and its external network `opscrew-storage` on a storage
@@ -350,7 +350,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/catalog/placement.test.ts src/runtime/placement.test.ts src/runtime/components.test.ts src/workflow/servers.test.ts src/markers/revisions.test.ts`.
   - **Effort:** high.
 
-- [ ] T7610 [P] [US1] [US2] [US3] Design: the storage server's size, defaults, refusals and cost
+- [x] T7610 [P] [US1] [US2] [US3] Design: the storage server's size, defaults, refusals and cost
   - **Owns:** a new `packages/agents/src/design/storage-server.ts` and `storage-server.test.ts`; the
     lines in `design/run.ts`, `design/servers.ts` and `design/cost.ts` that call it; for `s3`, the
     Garage service and `storage.objectStorage` added in `design/components.ts`.
@@ -385,7 +385,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/design/storage-server.test.ts src/design/servers.test.ts src/design/run.test.ts src/design/snapshots.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T7611 [P] [US1] The app's values and the generated secrets
+- [x] T7611 [P] [US1] The app's values and the generated secrets
   - **Owns:** a new `packages/agents/src/storage-server/values.ts` and `values.test.ts`; in
     `packages/agents/src/shared/app-secrets.ts`, a `storage` entry in `generated_values.json`'s
     schema (the key id counter, the secret, the SFTP key pair), as `MonitoringValuesSchema` is
@@ -666,20 +666,20 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   - **Accept:** `upcloud_storage` attached by `storage_devices` on `upcloud_server`; min 1, max 4096,
     1 GiB steps; no token change; `device_path` by the storage's serial as UpCloud documents it, else
     marked for the live check.
-  - **Live confirm:** price, device path, resize.
+  - **Live confirm:** price, device path, resize, and the replaced server keeping its volume (the offline replacement plan is skipped: the provider reads the account when it is configured, #325).
   - **Effort:** high.
 
 - [ ] T7625 [P] [US2] IONOS Cloud
   - **Accept:** `ionoscloud_volume` with `server_id`, `disc_virtio_hot_plug` on the server and
     `expose_serial`; sizes, price and resize from IONOS's docs with dates; `device_path` by the serial.
-  - **Live confirm:** sizes, price, device path, resize, re-attaching to a replaced server.
+  - **Live confirm:** sizes, price, device path, resize, re-attaching to a replaced server, and the replaced server keeping its volume (the offline replacement plan is skipped: the module reads `ionoscloud_image`, #325).
   - **Effort:** high.
 
 - [ ] T7626 [P] [US2] OVHcloud
   - **Accept:** `ovh_cloud_storage_block_volume` attached by `volume_ids` on `ovh_cloud_instance`;
     min 10, max 12000; whether the project policy (`publicCloudProject:apiovh:*`) covers the volume
     API, from OVHcloud's docs.
-  - **Live confirm:** price, device path, the policy, resize.
+  - **Live confirm:** price, device path, the policy, resize, and the replaced server keeping its volume (the offline replacement plan is skipped: the module reads the flavour and image data sources, #325).
   - **Effort:** high.
 
 ## Wave 6: the guide

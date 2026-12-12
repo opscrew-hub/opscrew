@@ -243,26 +243,33 @@ export function headscaleStepScripts(step: HostStep): {
   const runAs: "root" | "login" = step.params.runAs === "login" ? "login" : "root";
   const owner = AppNameSchema.parse(step.params.owner);
   const dir = headscaleHostDir(runAs);
+  const otherDir = headscaleHostDir(runAs === "root" ? "login" : "root");
   const proxy = HeadscaleEdgeProxySchema.parse(step.params.proxy ?? "caddy");
   const remove = step.params.remove === true;
   const ownerGuard = ownerGuardLines(dir, owner, {
     title: "Self-hosted Headscale",
     noun: "Headscale coordinator",
+    command: "headscale",
+    otherDirs: [otherDir],
+    activeFiles: ["compose.yaml", "config/config.yaml"],
+    project: HEADSCALE_HOST_PROJECT,
   });
 
   if (remove) {
     const keepData = step.params.keepData !== false;
     const downFlags = keepData ? "" : " -v";
+    const stopFailedMsg =
+      "Could not stop Headscale's container, so nothing was removed. Check Docker on the server, then run the disable again.";
     return {
       doing: keepData
-        ? "removing self-hosted Headscale (keeping data volume, backups, policy, and version marker)"
+        ? "removing self-hosted Headscale (keeping data volume, backups, policy, owner, and version marker)"
         : "removing self-hosted Headscale and its data volume",
       timeoutMs: 180_000,
       check: [
         "set -eu",
         ...ownerGuard,
         keepData
-          ? `if [ -f ${shellQuote(`${dir}/compose.yaml`)} ] || [ -f ${shellQuote(`${dir}/config/config.yaml`)} ] || [ -f ${shellQuote(`${dir}/.owner`)} ] || [ -n "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ] || ls ${EDGE_DIR}/sites/opscrew-headscale.* >/dev/null 2>&1; then`
+          ? `if [ -f ${shellQuote(`${dir}/compose.yaml`)} ] || [ -f ${shellQuote(`${dir}/config/config.yaml`)} ] || [ -n "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ] || ls ${EDGE_DIR}/sites/opscrew-headscale.* >/dev/null 2>&1; then`
           : `if [ -d ${shellQuote(dir)} ] || [ -n "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ] || ls ${EDGE_DIR}/sites/opscrew-headscale.* >/dev/null 2>&1 || docker volume inspect ${HEADSCALE_HOST_VOLUME} >/dev/null 2>&1; then`,
         "  echo state=change",
         "else",
@@ -273,20 +280,31 @@ export function headscaleStepScripts(step: HostStep): {
         "set -eu",
         ...ownerGuard,
         `if [ -f ${shellQuote(`${dir}/compose.yaml`)} ]; then`,
-        `  docker compose -p ${HEADSCALE_HOST_PROJECT} -f ${shellQuote(`${dir}/compose.yaml`)} down${downFlags} >/dev/null 2>&1 || true`,
+        `  if ! docker compose -p ${HEADSCALE_HOST_PROJECT} -f ${shellQuote(`${dir}/compose.yaml`)} down${downFlags} >/dev/null 2>&1; then`,
+        `    echo ${shellQuote(stopFailedMsg)} >&2`,
+        "    exit 1",
+        "  fi",
         "else",
-        `  docker compose -p ${HEADSCALE_HOST_PROJECT} down${downFlags} >/dev/null 2>&1 || true`,
+        `  if ! docker compose -p ${HEADSCALE_HOST_PROJECT} down${downFlags} >/dev/null 2>&1; then`,
+        `    echo ${shellQuote(stopFailedMsg)} >&2`,
+        "    exit 1",
+        "  fi",
+        "fi",
+        `if [ -n "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ]; then`,
+        `  echo ${shellQuote(stopFailedMsg)} >&2`,
+        "  exit 1",
         "fi",
         ...(keepData
           ? []
           : [`docker volume rm -f ${HEADSCALE_HOST_VOLUME} >/dev/null 2>&1 || true`]),
         `rm -f ${EDGE_DIR}/sites/opscrew-headscale.caddy ${EDGE_DIR}/sites/opscrew-headscale.conf ${EDGE_DIR}/sites/opscrew-headscale.vhost ${EDGE_DIR}/sites/opscrew-headscale.map ${EDGE_DIR}/sites/opscrew-headscale.vhconf`,
         reloadEdgeCommand(proxy),
-        // Keep backups/, config/policy.hujson, and .version when keepData is true so re-enabling
-        // preserves the user's merged ACL policy, pre-upgrade backups, and upgrade guard.
+        // Keep backups/, config/policy.hujson, .owner, and .version when keepData is true so
+        // re-enabling preserves the user's merged ACL policy, pre-upgrade backups, upgrade guard,
+        // and ownership of the kept data (blocking another app from taking over the tailnet).
         ...(keepData
           ? [
-              `rm -f ${shellQuote(`${dir}/compose.yaml`)} ${shellQuote(`${dir}/config/config.yaml`)} ${shellQuote(`${dir}/.owner`)}`,
+              `rm -f ${shellQuote(`${dir}/compose.yaml`)} ${shellQuote(`${dir}/config/config.yaml`)}`,
             ]
           : [`rm -rf ${shellQuote(dir)}`]),
       ].join("\n"),
@@ -296,7 +314,6 @@ export function headscaleStepScripts(step: HostStep): {
           ? [
               `[ ! -f ${shellQuote(`${dir}/compose.yaml`)} ] || { echo "Headscale compose.yaml still present" >&2; exit 1; }`,
               `[ ! -f ${shellQuote(`${dir}/config/config.yaml`)} ] || { echo "Headscale config.yaml still present" >&2; exit 1; }`,
-              `[ ! -f ${shellQuote(`${dir}/.owner`)} ] || { echo "Headscale owner marker still present" >&2; exit 1; }`,
             ]
           : [
               `[ ! -d ${shellQuote(dir)} ] || { echo "Headscale directory still present" >&2; exit 1; }`,

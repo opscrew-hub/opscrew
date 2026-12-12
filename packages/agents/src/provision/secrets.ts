@@ -98,6 +98,7 @@ const KEPT_VALUES = [
   "network",
   "grants",
   "monitoring",
+  "storage",
   "postgresExtensions",
   "postgresDataGenerations",
   "generations",
@@ -203,6 +204,8 @@ export async function buildAppEnvironment(
   options: {
     portainer?: boolean;
     storage?: StorageLogin;
+    /** The app's `STORAGE_*` values for its storage server (`storageServerValues`). */
+    storageServer?: Readonly<Record<string, string>>;
     /**
      * Read by `opscrew rotate` itself (its Portainer stack plan), which the unfinished rotation
      * does not stop: it is that rotation.
@@ -269,6 +272,7 @@ export async function buildAppEnvironment(
     ...(serverHost !== undefined ? { serverHost } : {}),
     ...(previous ? { previous } : {}),
     ...(options.storage !== undefined ? { storage: options.storage } : {}),
+    ...(options.storageServer !== undefined ? { storageServer: options.storageServer } : {}),
     ...(recorded !== undefined
       ? { kept: { ...recorded.app, ...recorded.build }, hasRecordedValues: true }
       : {}),

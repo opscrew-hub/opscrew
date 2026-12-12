@@ -65,6 +65,21 @@ export const EdgeOriginTokenSchema = z.strictObject({
     .optional(),
 });
 
+/**
+ * The app's storage server's generated values (`storage`, feature 076, plan design 9): the number
+ * of the links' signing key (`STORAGE_SIGNING_KEY_ID` is `k<key>`), its secret, and the SFTP
+ * login's key pair (the server gets only its public half).
+ */
+export const StorageValuesSchema = z.strictObject({
+  key: z.int().positive(),
+  /** 32 random bytes as lower-case hex. */
+  secret: z.string().regex(/^[0-9a-f]{64}$/),
+  /** `-----BEGIN OPENSSH PRIVATE KEY-----` …, with its final newline. */
+  sftpPrivateKey: z.string().startsWith("-----BEGIN OPENSSH PRIVATE KEY-----\n"),
+  /** `ssh-ed25519 AAAA… <comment>`. */
+  sftpPublicKey: z.string().startsWith("ssh-ed25519 "),
+});
+
 /** The generated values provision keeps (`generated_values.json`), as far as they are secrets. */
 export const GeneratedValuesSchema = z.object({
   dbPassword: z.string().min(1).optional(),
@@ -85,6 +100,8 @@ export const GeneratedValuesSchema = z.object({
   edgeOriginToken: EdgeOriginTokenSchema.optional().catch(undefined),
   /** Opt-in HTTP Basic Auth htpasswd entry (`<username>:<bcrypt-hash>`, feature 055); never in git. */
   basicAuth: z.string().min(1).optional(),
+  /** The app's storage server's values; damaged ones read as none (writing them stops). */
+  storage: StorageValuesSchema.optional().catch(undefined),
 });
 
 /**
@@ -97,6 +114,7 @@ const GeneratedFileSchema = z.looseObject({
   networkPresharedKeys: z.record(z.string(), WireGuardKeySchema).optional(),
   grants: GeneratedValuesSchema.shape.grants,
   monitoring: MonitoringValuesSchema.optional(),
+  storage: StorageValuesSchema.optional(),
 });
 
 /**
@@ -123,9 +141,10 @@ interface AppSecrets {
  * build value except the app's address (host lists and `APP_URL`, `addressVariable`), the split
  * settings that hold no secret (`publicSplitSetting`: a host, a port, a database or user name) and
  * fixed production words, each service's generated secrets, and the private network's keys, the
- * device logins' passwords and the self-hosted monitoring's passwords this computer keeps.
- * `environment` is the one provision just assembled. Without it, the values this computer keeps:
- * the generated values, and the production values in the file `OPSCREW_APP_ENV_FILE` names.
+ * device logins' passwords, the self-hosted monitoring's passwords and the storage server's
+ * signing secret and SFTP key this computer keeps. `environment` is the one provision just
+ * assembled. Without it, the values this computer keeps: the generated values, and the production
+ * values in the file `OPSCREW_APP_ENV_FILE` names.
  * @throws OpsCrewError `INVALID_INPUT` when `OPSCREW_APP_ENV_FILE` names a file that does not exist.
  */
 export async function registerAppSecrets(
@@ -161,7 +180,31 @@ export async function registerAppSecrets(
   if (generated.basicAuth !== undefined) {
     deps.redactor.addLiteral(generated.basicAuth, "basic-auth");
   }
+  if (generated.storage !== undefined) registerStorageValues(deps.redactor, generated.storage);
 }
+
+/** Registers the storage server's signing secret and SFTP private key with the redactor. */
+export function registerStorageValues(
+  redactor: Pick<Redactor, "addLiteral">,
+  values: z.output<typeof StorageValuesSchema>,
+): void {
+  redactor.addLiteral(values.secret, "storage-signing-secret");
+  redactor.addLiteral(values.sftpPrivateKey, "storage-sftp-key");
+}
+
+/**
+ * The storage server's values of the app that hold no secret (plan, "The app's values"): its
+ * address, port, login name, host key and the signing key's id, which OpsCrew's text shows as
+ * usual.
+ */
+const PUBLIC_STORAGE_VALUES = new Set([
+  "STORAGE_URL",
+  "STORAGE_SIGNING_KEY_ID",
+  "STORAGE_SFTP_HOST",
+  "STORAGE_SFTP_PORT",
+  "STORAGE_SFTP_USER",
+  "STORAGE_SFTP_HOST_KEY",
+]);
 
 /**
  * Registers the app's values `named` (by variable name) with the redactor, except the app's
@@ -177,11 +220,13 @@ export function registerNamedValues(
     // Host lists and APP_URL hold the domain (or the address), and DB_HOST and the like (plus any
     // non-secret field mapped through `services[].variables`) hold a service's address or name,
     // which OpsCrew's own messages show as usual; a fixed production setting is a plain word
-    // (`production`). None is masked.
+    // (`production`), and the storage server's public values are its address and login. None is
+    // masked.
     if (
       !addressVariable(name) &&
       !publicSplitSetting(name) &&
       !publicNames.has(name) &&
+      !PUBLIC_STORAGE_VALUES.has(name) &&
       fixedProductionValue(name) !== value
     ) {
       redactor.addLiteral(value, "app-env");
