@@ -58,13 +58,17 @@ export interface CheckWorkflowsOptions {
   affected?: readonly AffectedRevision[];
 }
 
+/**
+ * The folders whose marked files are checked: the workflow and pipeline folders. Step scripts under
+ * `opscrew/` count only when a plan's workflow runs them ({@link planWorkflowPaths}), so a script a
+ * renamed step left behind is not reported.
+ */
 const SCAN_DIRS = [
   ".github/workflows",
   ".forgejo/workflows",
   ".gitea/workflows",
   ".gitlab",
   ".azure-pipelines",
-  "opscrew",
 ];
 const SCAN_ROOT_FILES = [".gitlab-ci.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml"];
 const SKIP_DIRS = new Set(["node_modules", ".git", ".opscrew", "dist", ".terraform"]);
@@ -80,7 +84,10 @@ function errorReason(root: string, error: unknown): string {
     .replace(/[.:]+$/, "");
 }
 
-/** Known generated pipeline paths declared by every app and environment plan in `root`. */
+/**
+ * Known generated pipeline paths declared by every app and environment plan in `root`, with the step
+ * scripts each plan's workflow runs (`workflowStepPaths`).
+ */
 async function planWorkflowPaths(root: string): Promise<{ paths: string[]; notes: string[] }> {
   const paths = new Set<string>();
   const notes: string[] = [];
@@ -149,7 +156,7 @@ async function collectFiles(root: string, dir: string, out: string[]): Promise<v
   }
 }
 
-/** Finds any file in the checkout's workflow/artefact folders carrying an OpsCrew marker. */
+/** Finds any file in the checkout's workflow and pipeline folders carrying an OpsCrew marker. */
 async function markedFilesInCheckout(root: string): Promise<string[]> {
   const candidates: string[] = [];
   for (const dir of SCAN_DIRS) {
@@ -169,10 +176,10 @@ async function markedFilesInCheckout(root: string): Promise<string[]> {
 }
 
 /**
- * Inspects every generated workflow and pipeline file in `options.root` offline (no rendering, no
- * network): classifies each file against its own marker (`recognized`, `edited`, `unknown`, or
- * `newer`) and checks its template revision against `options.affected` (default
- * {@link AFFECTED_REVISIONS}).
+ * Inspects every generated workflow and pipeline file in `options.root`, and each step script a
+ * plan's workflow runs, offline (no rendering, no network): classifies each file against its own
+ * marker (`recognized`, `edited`, `unknown`, or `newer`) and checks its template revision against
+ * `options.affected` (default {@link AFFECTED_REVISIONS}).
  */
 export async function checkWorkflows(options: CheckWorkflowsOptions): Promise<WorkflowCheckResult> {
   const { root, version } = options;

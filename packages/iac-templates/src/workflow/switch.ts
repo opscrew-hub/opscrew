@@ -267,7 +267,9 @@ const MASK_UNION_AWK = [
  * (Alloy follows the file, so it is written in place), which also masks values that already run
  * there, such as a copy's services'. It then removes the kept copy. A copy another run kept, or one
  * never finished, stays as it is ({@link OTHER_RUN_VALUES}), and without one nothing changes
- * ({@link NO_KEPT_VALUES}); a copy it could not put back stays too.
+ * ({@link NO_KEPT_VALUES}); a copy it could not put back stays too. A canary or move-waiting start
+ * doesn't mark the switch, so it leaves its run's copy there: a later run that fails before its own
+ * keep only warns that the copy is not its own, and changes nothing (accepted, #331's re-review).
  */
 export function valuesBackCommands(plan: DeployPlan): string[] {
   const kept = VALUES_BEFORE;
