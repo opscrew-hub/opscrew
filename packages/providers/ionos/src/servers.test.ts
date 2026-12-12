@@ -238,6 +238,17 @@ describe("snapshotServer", () => {
     expect(writes(calls)).toEqual([]);
   });
 
+  it("refuses to snapshot a Basic Cube, whose disk can't be snapshotted, before anything changes", async () => {
+    const { api, calls } = setup({ [SERVER]: { body: server(SRV_SHOP, { type: "CUBE" }) } });
+    const error = await failure(api.snapshotServer(SHOP, request()));
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toBe(
+      `The IONOS server ${SHOP} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: run the command again with --no-snapshot.`,
+    );
+    expect(error.hint).toBe("Run the command again with `--no-snapshot`.");
+    expect(requests(calls)).toEqual([SERVER]);
+  });
+
   it("stops at the request's own limit with the injected clock and sleep, saying it may still finish", async () => {
     const { api, time } = setup({
       [SERVER]: { body: server(SRV_SHOP) },

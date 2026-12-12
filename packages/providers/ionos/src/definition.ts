@@ -308,7 +308,9 @@ export const definition: CloudProviderDefinition = {
         "OpsCrew takes an IONOS Cloud snapshot of the server's disk",
         "  before deleting its data centre (skip it with `--no-snapshot`). IONOS keeps snapshots apart from data centres, so",
         "  it may keep it after the data centre is gone, and bills it per GB per month until you delete it in the Data Center",
-        "  Designer.",
+        "  Designer. A Basic Cube's disk can't be snapshotted, so OpsCrew refuses that snapshot before anything is deleted:",
+        "  its own snapshots of the app's data and their off-site copies cover the data, so run `opscrew destroy --no-snapshot`",
+        "  for a Cube.",
       ],
       noSnapshot: [
         "- **Snapshot:** this app keeps no database on the server, so OpsCrew does not take a snapshot before deleting it.",

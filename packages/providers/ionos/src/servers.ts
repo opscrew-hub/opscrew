@@ -97,12 +97,8 @@ export function ionosServerApi(
   const getServer = (ref: ServerRef) => client.get(serverPath(ref), serverSchema);
 
   /** The server's boot volume, to `verb`; refused when it has none. */
-  const bootVolume = async (
-    ref: ServerRef,
-    serverId: string,
-    verb: "snapshot" | "restore",
-  ): Promise<string> => {
-    const volume = (await getServer(ref)).properties.bootVolume?.id;
+  const bootVolume = (server: Server, serverId: string, verb: "snapshot" | "restore"): string => {
+    const volume = server.properties.bootVolume?.id;
     if (volume === undefined) {
       throw fail(
         `The IONOS server ${serverId} has no boot volume, so OpsCrew has no disk to ${verb}.`,
@@ -174,7 +170,8 @@ export function ionosServerApi(
      * Snapshots the server's boot volume as `opscrew-<app>-<server id>-<time>` (the app from
      * `request.labels.app`, the time from the injected clock, the server's id because
      * `GET /snapshots` lists the whole contract's), with the request's description, and awaits
-     * IONOS's request.
+     * IONOS's request. A Basic Cube is refused before anything changes: its disk can't be
+     * snapshotted.
      */
     async snapshotServer(
       serverId: string,
@@ -189,7 +186,16 @@ export function ionosServerApi(
           "INVALID_INPUT",
         );
       }
-      const volume = await bootVolume(ref, serverId, "snapshot");
+      const server = await getServer(ref);
+      // A Cube's disk (DAS) isn't block storage IONOS snapshots: refused before anything changes.
+      if (server.properties.type === "CUBE") {
+        throw fail(
+          `The IONOS server ${serverId} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: run the command again with --no-snapshot.`,
+          "Run the command again with `--no-snapshot`.",
+          "INVALID_INPUT",
+        );
+      }
+      const volume = bootVolume(server, serverId, "snapshot");
       const name = `${SNAPSHOT_PREFIX}${app}-${ref.server}-${timeStamp(now())}`;
       const created = await client.post(
         `/datacenters/${ref.datacenter}/volumes/${volume}/create-snapshot`,
@@ -238,7 +244,7 @@ export function ionosServerApi(
           "INVALID_INPUT",
         );
       }
-      const volume = await bootVolume(ref, serverId, "restore");
+      const volume = bootVolume(await getServer(ref), serverId, "restore");
       await client.post(
         `/datacenters/${ref.datacenter}/volumes/${volume}/restore-snapshot`,
         z.unknown(),
