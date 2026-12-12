@@ -1081,6 +1081,9 @@
                 },
                 "keepCloudflareDns": {
                   "type": "boolean"
+                },
+                "cloudFront": {
+                  "type": "boolean"
                 }
               },
               "additionalProperties": false

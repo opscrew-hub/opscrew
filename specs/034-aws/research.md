@@ -326,6 +326,13 @@ Two layers, matching the ALB guide's own recommendation:
   and CloudFront). Both certificates should match the domain name that is routed to your Application
   Load Balancer." With HTTPS to the origin, the `Host` header must reach it (managed origin request
   policy **AllViewer**, `216adef6-5c7f-47e4-b989-5492eafa07d3`).
+- The origin's certificate must name either the origin's domain or, "if the cache behavior is
+  configured to forward the `Host` header to the origin", the `Host` header's name; it must come
+  from a CA Mozilla trusts ("You can't use a self-signed certificate"), or CloudFront answers 502.
+  So the ALB's ACM certificate for the app's domain works with the ALB's own DNS name as the origin
+  address, since AllViewer forwards `Host`. An `ec2-compose` host's Caddy needs a publicly trusted
+  certificate for the domain while the domain points at CloudFront (HTTP-01 and TLS-ALPN-01 then
+  reach CloudFront, not the host), so DNS-01 is its way to one.
 - Every alternate domain name (apex and `www.`) must be in the certificate's SAN, exactly or by a
   wildcard at the same level; CloudFront checks this when the name is added.
 - Validation is DNS (`validation_method = "DNS"`), the same CNAMEs R3 describes; on Cloudflare they
@@ -403,12 +410,17 @@ drops to CloudFront's rate for traffic served through it.
   live in the AWS target's own HCL (`packages/providers/aws/src/hcl`), not in the edge contract's
   server-shaped root render (`EdgeRootInput.ipv4Expr` and friends).
 
+**Lead decision (2026-12-12):** CloudFront is built as one more choice of the AWS target's
+`components.edge` (`cloudfront-acm`, `pins.cloudFront`), not as an edge-provider package; see
+`tasks.md` wave 5.
+
 ### Citations (R8)
 - CloudFront managed prefix list: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html (checked 2026-12-12)
 - Managed prefix list weights (CloudFront 55): https://docs.aws.amazon.com/vpc/latest/userguide/working-with-aws-managed-prefix-lists.html (checked 2026-12-12)
 - Restricting an ALB origin to CloudFront (custom header, listener rule, HTTPS, rotation, prefix list): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html (checked 2026-12-12)
 - Origin custom headers and the names CloudFront can't add: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html (checked 2026-12-12)
 - Certificate requirements (`us-east-1`, SAN coverage): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cnames-and-https-requirements.html (checked 2026-12-12)
+- HTTPS to a custom origin (certificate names, no self-signed): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-https-cloudfront-to-custom-origin.html (checked 2026-12-12)
 - Route 53 alias to CloudFront: https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-to-cloudfront-distribution.html (checked 2026-12-12)
 - CloudFront Functions event structure: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/functions-event-structure.html (checked 2026-12-12)
 - Managed cache policies: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html (checked 2026-12-12)

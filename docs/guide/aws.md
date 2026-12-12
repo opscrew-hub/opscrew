@@ -255,6 +255,76 @@ npx opscrew design --set edge.httpsListener=true
 The next apply attaches the certificate to the load balancer on port 443 and redirects HTTP to
 HTTPS.
 
+### Amazon CloudFront in front of the app
+
+On `ecs-fargate` and `ecs-ec2` (a web app behind the load balancer) and on `ec2-compose`, design
+lists Amazon CloudFront as an alternative under `edge`, with its monthly price. To choose it:
+
+```bash
+npx opscrew design --set pins.cloudFront=true
+```
+
+Lightsail Containers and Lambda Web Functions have no security group to hold CloudFront's address
+list, so the app could still be reached without CloudFront: design refuses the pin there. CloudFront
+needs the app's domain (`dns.domain`).
+
+**What OpsCrew sets up:**
+
+- **Only CloudFront reaches the app.** Port 443 of the load balancer (or the host) admits only
+  CloudFront's managed prefix lists (`com.amazonaws.global.cloudfront.origin-facing`, and its IPv6
+  list), each in its own security group, since each counts as 55 of a group's 60 rules. Nothing else
+  is open to the internet.
+- **And only your distribution.** Any CloudFront distribution comes from those addresses, so
+  CloudFront also sends a secret header, `X-OpsCrew-Origin-Token`, with each request. The load
+  balancer answers 403 to any request without it.
+- **Probes are blocked at the edge.** A CloudFront Function answers 403 to common probes for
+  secrets and admin panels (`/.env`, `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`,
+  `/phpmyadmin`), with no AWS WAF.
+- **Nothing is cached.** The distribution uses AWS's `CachingDisabled` and `AllViewer` policies, so
+  your app sees every request with its `Host`, cookies and query string, and no visitor is ever
+  served another visitor's page.
+- **Certificates.** CloudFront's certificate is in `us-east-1`, as CloudFront requires, beside the
+  load balancer's in your region. Both are free ACM certificates, validated by DNS.
+
+**The header's value never reaches your files, the plan or the state.** Terraform creates the
+distribution and the load balancer's rule with a placeholder, which the rule answers 403 to. After
+the infrastructure apply, OpsCrew writes the value through the AWS API: on the distribution, and on
+the load balancer's rule, which then forwards to your app. This step has its own plan, shown with
+the value's fingerprint, and runs only once you approve that plan's hash. SecOps blocks the
+infrastructure plan when the prefix lists or the header check are missing, or when the header has
+any value in the plan but the placeholder.
+
+**Turning it on takes two runs.** The first apply creates the certificates; OpsCrew writes their
+validation records. Until the certificates are issued, there is no distribution, and the app has no
+address. Once ACM shows them as issued, run:
+
+```bash
+npx opscrew design --set edge.httpsListener=true
+```
+
+The next apply creates the distribution, and the domain points at it (`app_endpoint` is the
+distribution's domain name):
+
+- **DNS at Cloudflare:** a DNS-only `CNAME` to the distribution, which Cloudflare flattens at the
+  zone apex.
+- **DNS in Route 53** (`pins.keepCloudflareDns: false`): alias `A` and `AAAA` records in the
+  domain's hosted zone. The zone is the domain itself unless you name it with
+  `--set edge.route53Zone=example.com`.
+
+**Price.** Pay as you go, for viewers in North America and Europe:
+
+- $0.085 per GB out;
+- $0.0100 per 10,000 HTTPS requests ($0.0120 in Europe);
+- $0.10 per million Function calls (one per request).
+
+Each month the first 1 TB, 10 million requests and 2 million Function calls are free. Design
+prices it for your expected monthly users: about 1,000 requests and 50 MB per user. Origin
+fetches from the load balancer or host are free.
+
+On `ec2-compose`, OpsCrew doesn't yet render the host's own check of the header, so SecOps blocks
+the plan; put CloudFront in front of ECS for now. Rotating the header's value comes with a later
+release.
+
 ### ECS Application Auto Scaling
 
 On `ecs-fargate` and `ecs-ec2`, you can let AWS Application Auto Scaling adjust the web service's

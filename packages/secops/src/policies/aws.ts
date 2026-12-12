@@ -778,6 +778,186 @@ function checkEcsAutoscale(
   return out;
 }
 
+/** CloudFront's managed prefix lists, which the origin admits alone (research R8.1). */
+const CLOUDFRONT_PREFIX_LISTS = [
+  "com.amazonaws.global.cloudfront.origin-facing",
+  "com.amazonaws.global.ipv6.cloudfront.origin-facing",
+];
+/** The header CloudFront sends the origin (`AWS_CLOUDFRONT_ORIGIN_HEADER` in provider-aws). */
+const CLOUDFRONT_ORIGIN_HEADER = "x-opscrew-origin-token";
+/**
+ * The only value the header may have in a plan (`AWS_CLOUDFRONT_ORIGIN_PLACEHOLDER` in
+ * provider-aws): OpsCrew writes the secret after apply, through the AWS API.
+ */
+const CLOUDFRONT_ORIGIN_PLACEHOLDER = "opscrew-origin-token-not-set";
+
+/** Records of `value`'s list (a plan's nested blocks are lists of objects). */
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+/** Whether an ingress (inline or a rule resource) opens a web port, 80 or 443, to the internet. */
+function opensWebPort(rule: Record<string, unknown>): boolean {
+  const cidrs = [
+    ...stringList(rule.cidr_blocks),
+    ...stringList(rule.ipv6_cidr_blocks),
+    ...stringList(rule.cidr_ipv4),
+    ...stringList(rule.cidr_ipv6),
+  ];
+  if (!cidrs.some((c) => OPEN_CIDRS.has(c))) return false;
+  const protocol = rule.protocol ?? rule.ip_protocol;
+  if (protocol === "-1") return true;
+  const fromPort = typeof rule.from_port === "number" ? rule.from_port : 0;
+  const toPort = typeof rule.to_port === "number" ? rule.to_port : 65535;
+  return [80, 443].some((port) => fromPort <= port && port <= toPort);
+}
+
+/**
+ * With CloudFront in front of an AWS app (`components.edge.service: cloudfront-acm`), the origin
+ * must accept CloudFront alone, and the origin header's value must stay out of the plan (T3413,
+ * research R8.1). Each check fails closed:
+ * - `aws-cloudfront-origin-prefix-list`: an HTTPS ingress rule from each of CloudFront's managed
+ *   prefix lists (IPv4, IPv6), and no web port open to the internet anywhere;
+ * - `aws-cloudfront-origin-header`: once a distribution or HTTPS listener is planned, the load
+ *   balancer answers 403 by default and has the rule for the origin header; an `ec2-compose` host
+ *   fails, since OpsCrew doesn't render its check of the header yet;
+ * - `aws-cloudfront-origin-header-out-of-state`: the header has only the placeholder in the plan.
+ */
+function checkCloudFrontOrigin(
+  resources: readonly PlannedResourceJson[],
+  configExprs: ReadonlyMap<string, Record<string, unknown>>,
+  deployPlan: DeployPlan,
+): PolicyResult[] {
+  const { target } = deployPlan;
+  if (target.provider !== "aws" || target.components.edge?.service !== "cloudfront-acm") {
+    return [];
+  }
+  const out: PolicyResult[] = [];
+
+  // A rule resource on 443 whose prefix list is a data source named like CloudFront's list.
+  const admitted = new Set<string>();
+  for (const r of resources) {
+    if (r.type !== "aws_vpc_security_group_ingress_rule") continue;
+    const v = r.values;
+    if (v.from_port !== 443 || v.to_port !== 443 || v.ip_protocol !== "tcp") continue;
+    const expr = configExprs.get(r.address)?.prefix_list_id;
+    const refs = isRecord(expr) ? stringList(expr.references) : [];
+    for (const ref of refs) {
+      if (!ref.startsWith("data.aws_ec2_managed_prefix_list.")) continue;
+      const name = configExprs.get(ref.replace(/\.id$/, ""))?.name;
+      const list = isRecord(name) ? name.constant_value : undefined;
+      if (typeof list === "string" && CLOUDFRONT_PREFIX_LISTS.includes(list)) admitted.add(list);
+    }
+  }
+  const open = resources.filter(
+    (r) =>
+      (r.type === "aws_security_group" && records(r.values.ingress).some(opensWebPort)) ||
+      ((r.type === "aws_vpc_security_group_ingress_rule" ||
+        (r.type === "aws_security_group_rule" && r.values.type === "ingress")) &&
+        opensWebPort(r.values)),
+  );
+  const missing = CLOUDFRONT_PREFIX_LISTS.filter((list) => !admitted.has(list));
+  out.push(
+    policy(
+      "aws-cloudfront-origin-prefix-list",
+      "The app's origin admits only CloudFront's managed prefix lists",
+      "critical",
+      missing.length === 0 && open.length === 0,
+      missing.length > 0
+        ? `No HTTPS ingress rule admits CloudFront's managed prefix list ${missing.join(" and ")}, so the origin isn't limited to CloudFront. Run opscrew design again so the infrastructure is rendered with it.`
+        : open.length > 0
+          ? `${open.map((r) => r.address).join(", ")} opens a web port to the internet, so visitors could reach the app without CloudFront.`
+          : "HTTPS reaches the origin only from CloudFront's managed prefix lists (IPv4 and IPv6).",
+      open[0]?.address,
+    ),
+  );
+
+  const distributions = resources.filter((r) => r.type === "aws_cloudfront_distribution");
+  const httpsListeners = resources.filter(
+    (r) => r.type === "aws_lb_listener" && r.values.port === 443,
+  );
+  const headerRules = resources.filter(
+    (r) =>
+      r.type === "aws_lb_listener_rule" &&
+      records(r.values.condition).some((c) =>
+        records(c.http_header).some(
+          (h) =>
+            typeof h.http_header_name === "string" &&
+            h.http_header_name.toLowerCase() === CLOUDFRONT_ORIGIN_HEADER,
+        ),
+      ),
+  );
+  const denies = (listener: PlannedResourceJson) => {
+    const [action] = records(listener.values.default_action);
+    return (
+      action?.type === "fixed-response" &&
+      records(action.fixed_response).some((f) => f.status_code === "403")
+    );
+  };
+  if (target.compute === "ec2-compose") {
+    out.push(
+      policy(
+        "aws-cloudfront-origin-header",
+        "The origin accepts only requests carrying CloudFront's origin header",
+        "critical",
+        false,
+        "OpsCrew doesn't yet render the ec2-compose host's check of CloudFront's origin header, so any CloudFront distribution could reach the host. Put CloudFront in front of ECS (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
+      ),
+    );
+  } else {
+    const live = distributions.length > 0 || httpsListeners.length > 0;
+    const checked =
+      httpsListeners.length > 0 && httpsListeners.every(denies) && headerRules.length > 0;
+    out.push(
+      policy(
+        "aws-cloudfront-origin-header",
+        "The origin accepts only requests carrying CloudFront's origin header",
+        "critical",
+        !live || checked,
+        !live
+          ? "No CloudFront distribution yet (it waits for the domain's certificates): the load balancer has no HTTPS listener, and only CloudFront's prefix lists may reach it."
+          : checked
+            ? "The load balancer answers 403 to HTTPS requests without CloudFront's origin header."
+            : "The load balancer's HTTPS listener doesn't answer 403 by default with a rule for CloudFront's origin header, so other CloudFront distributions could reach the app. Run opscrew design again so the infrastructure is rendered with them.",
+        httpsListeners[0]?.address ?? distributions[0]?.address,
+      ),
+    );
+  }
+
+  const leaked = [
+    ...distributions.filter((r) =>
+      records(r.values.origin).some((o) =>
+        records(o.custom_header).some(
+          (h) =>
+            typeof h.name === "string" &&
+            h.name.toLowerCase() === CLOUDFRONT_ORIGIN_HEADER &&
+            h.value !== CLOUDFRONT_ORIGIN_PLACEHOLDER,
+        ),
+      ),
+    ),
+    ...headerRules.filter((r) =>
+      records(r.values.condition).some((c) =>
+        records(c.http_header).some((h) =>
+          stringList(h.values).some((v) => v !== CLOUDFRONT_ORIGIN_PLACEHOLDER),
+        ),
+      ),
+    ),
+  ];
+  out.push(
+    policy(
+      "aws-cloudfront-origin-header-out-of-state",
+      "CloudFront's origin header value stays out of the plan and state",
+      "critical",
+      leaked.length === 0,
+      leaked.length === 0
+        ? "The origin header has only its placeholder in the plan; OpsCrew writes the value after apply."
+        : `${leaked.map((r) => r.address).join(", ")} sets CloudFront's origin header to a value in the plan, which would keep it in the state. Leave the placeholder; OpsCrew writes the value after apply.`,
+      leaked[0]?.address,
+    ),
+  );
+  return out;
+}
+
 /** Evaluates all deterministic AWS SecOps policies against Terraform/OpenTofu plan JSON. */
 export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPlan): PolicyResult[] {
   const resources = plannedResources(planJson);
@@ -789,5 +969,6 @@ export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPla
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
     ...checkSecurityGroups(resources, deployPlan),
     ...checkEcsAutoscale(resources, deployPlan),
+    ...checkCloudFrontOrigin(resources, configExprs, deployPlan),
   ];
 }

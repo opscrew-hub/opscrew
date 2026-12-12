@@ -58,6 +58,26 @@ const VARIANTS: ReadonlyArray<{
   },
   { name: "ecs-ec2 production-ha", preset: "production-ha", sets: ["compute.service=ecs-ec2"] },
   {
+    name: "ecs-fargate behind CloudFront, before its certificates",
+    preset: "balanced",
+    sets: ["pins.cloudFront=true"],
+  },
+  {
+    name: "ecs-ec2 behind CloudFront, Route 53",
+    preset: "balanced",
+    sets: [
+      "compute.service=ecs-ec2",
+      "pins.keepCloudflareDns=false",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+    ],
+  },
+  {
+    name: "ec2-compose behind CloudFront",
+    preset: "lean",
+    sets: ["compute.service=ec2-compose", "pins.cloudFront=true", "edge.httpsListener=true"],
+  },
+  {
     name: "ecs-ec2 worker",
     preset: "balanced",
     sets: ["compute.service=ecs-ec2"],

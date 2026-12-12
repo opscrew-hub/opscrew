@@ -17,6 +17,11 @@ import { renderAwsDeployWorkflow } from "./workflow";
 
 export { type AwsCpuArchitecture, awsComputeArchitecture } from "./architecture";
 export {
+  type AwsCloudFrontOriginHeaderInput,
+  type AwsCloudFrontOriginHeaderPlan,
+  createAwsCloudFrontOriginHeader,
+} from "./cloudfront-origin";
+export {
   type AwsCredentials,
   AwsProviderError,
   createAwsConnector,
@@ -44,6 +49,7 @@ export {
   type RenderAwsHclContext,
   renderAwsHcl,
 } from "./hcl";
+export { AWS_CLOUDFRONT_ORIGIN_HEADER } from "./hcl/cloudfront";
 export {
   type AwsOverrideEntry,
   type AwsOverrideResult,

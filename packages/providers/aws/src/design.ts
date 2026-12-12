@@ -7,21 +7,27 @@
  * and cost-trap avoidance.
  */
 import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsComponentDecision,
   type AwsComputeKind,
   type AwsPins,
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
+  awsCloudFrontOrigin,
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
+import { AwsProviderError } from "./connector";
 import { checkEcsEc2Fit } from "./ecs-task";
 import {
+  AWS_CLOUDFRONT_TRAFFIC,
   AWS_REGIONS,
   AWS_UNIT_RATES_USD,
+  type AwsCloudFrontTraffic,
   awsComputeMonthlyPrice,
   awsRegionFor,
+  cloudFrontMonthlyUsd,
   ec2HostMonthlyUsd,
   estimateAwsMonthlyCost,
   fargateTaskMonthlyUsd,
@@ -364,6 +370,83 @@ function selectDatabase(
   return undefined;
 }
 
+/**
+ * The app's edge (`components.edge`): its DNS (kept at Cloudflare, or Route 53) with free ACM
+ * certificates, and Amazon CloudFront in front of the whole app when `pins.cloudFront` asks for it.
+ * CloudFront is listed as an alternative, with its price, wherever the compute can admit CloudFront
+ * alone (research R8.1); the pin on any other compute is refused. `traffic` is what CloudFront is
+ * priced for, kept in the config so a later `--set` prices it the same way.
+ */
+export function awsEdgeDecision(input: {
+  readonly compute: AwsComputeKind;
+  readonly components: Readonly<Record<string, AwsComponentDecision>>;
+  readonly region: string;
+  readonly pins: AwsPins;
+  readonly traffic: AwsCloudFrontTraffic;
+}): AwsComponentDecision {
+  const { pins, region, traffic } = input;
+  const keepCloudflareDns = pins.keepCloudflareDns ?? true;
+  const origin = awsCloudFrontOrigin(input);
+  if (pins.cloudFront === true && origin === undefined) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `OpsCrew can't put CloudFront in front of ${input.compute}: ${
+        input.compute.startsWith("ecs-")
+          ? "a worker app has no load balancer for CloudFront to reach"
+          : "it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"
+      }.`,
+      {
+        hint: "Pick ecs-fargate, ecs-ec2 or ec2-compose for a web app (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
+      },
+    );
+  }
+  const dnsUsd = keepCloudflareDns ? 0 : AWS_UNIT_RATES_USD.route53ZoneMonthly;
+  const dnsWhy = keepCloudflareDns
+    ? "Keeps DNS at Cloudflare ($0 Route 53 cost) with free AWS ACM certificates validated via DNS-only (`proxied = false`) CNAMEs."
+    : "Amazon Route 53 hosted zone ($0.50/mo) with automated free AWS ACM DNS-01 TLS validation.";
+  const dnsService = keepCloudflareDns ? "cloudflare-dns-acm" : "route53-acm";
+  const config = {
+    keepCloudflareDns,
+    acmFreePublicCert: true,
+    monthlyRequests: traffic.monthlyRequests,
+    monthlyGbOut: traffic.monthlyGbOut,
+  };
+  if (origin === undefined) {
+    return { service: dnsService, why: dnsWhy, alternatives: [], monthlyCostUsd: dnsUsd, config };
+  }
+  const cloudFrontUsd = roundUsd(cloudFrontMonthlyUsd(traffic, region) + dnsUsd);
+  const requestRate = region.startsWith("eu-") ? "0.0120" : "0.0100";
+  const priced = `priced for ${traffic.monthlyRequests.toLocaleString("en-US")} requests and ${traffic.monthlyGbOut.toLocaleString("en-US")} GB a month at $0.085/GB, $${requestRate} per 10,000 HTTPS requests and $0.10 per million Function calls, after the free 1 TB, 10 million requests and 2 million Function calls`;
+  if (pins.cloudFront === true) {
+    return {
+      service: AWS_CLOUDFRONT_EDGE_SERVICE,
+      why: `Amazon CloudFront in front of the app's ${origin}: the ${origin} admits only CloudFront's managed prefix list and requests carrying a secret origin header, a CloudFront Function blocks common probe paths (no AWS WAF), and nothing is cached by default; ${priced}. ${dnsWhy}`,
+      alternatives: [
+        {
+          service: dnsService,
+          monthlyCostUsd: dnsUsd,
+          whyNot: `Visitors reach the ${origin} directly, with no CDN in front of it.`,
+        },
+      ],
+      monthlyCostUsd: cloudFrontUsd,
+      config: { ...config, cloudFront: true },
+    };
+  }
+  return {
+    service: dnsService,
+    why: dnsWhy,
+    alternatives: [
+      {
+        service: AWS_CLOUDFRONT_EDGE_SERVICE,
+        monthlyCostUsd: cloudFrontUsd,
+        whyNot: `Off unless you ask for it (--set pins.cloudFront=true): CloudFront in front of the ${origin}, which then admits only CloudFront; ${priced}.`,
+      },
+    ],
+    monthlyCostUsd: dnsUsd,
+    config,
+  };
+}
+
 /** Builds a complete, validated AWS managed-services target from facts, requirements, preset, and pins. */
 export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   const preset = input.preset ?? defaultAwsPreset(input.requirements);
@@ -520,16 +603,13 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     };
   }
 
-  const keepCloudflareDns = pins.keepCloudflareDns ?? true;
-  components.edge = {
-    service: keepCloudflareDns ? "cloudflare-dns-acm" : "route53-acm",
-    why: keepCloudflareDns
-      ? "Keeps DNS at Cloudflare ($0 Route 53 cost) with free AWS ACM certificates validated via DNS-only (`proxied = false`) CNAMEs."
-      : "Amazon Route 53 hosted zone ($0.50/mo) with automated free AWS ACM DNS-01 TLS validation.",
-    alternatives: [],
-    monthlyCostUsd: keepCloudflareDns ? 0 : AWS_UNIT_RATES_USD.route53ZoneMonthly,
-    config: { keepCloudflareDns, acmFreePublicCert: true },
-  };
+  components.edge = awsEdgeDecision({
+    compute,
+    components,
+    region,
+    pins,
+    traffic: AWS_CLOUDFRONT_TRAFFIC[input.requirements.expectedMonthlyUsers],
+  });
 
   const target = AwsTargetSchema.parse({
     provider: "aws",

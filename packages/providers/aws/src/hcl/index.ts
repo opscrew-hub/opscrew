@@ -45,6 +45,14 @@ import {
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "../ecs-task";
+import {
+  awsCloudFrontFronts,
+  CLOUDFRONT_SECURITY_GROUPS,
+  cloudFrontLive,
+  cloudFrontOutputs,
+  renderCloudFrontListener,
+  renderCloudFrontTf,
+} from "./cloudfront";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -953,6 +961,8 @@ function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
   const targetType = ctx.target.compute === "ecs-ec2" ? "instance" : "ip";
   const healthPath = hclString(ctx.healthPath ?? "/health");
   const https = ecsHttps(ctx);
+  // Behind CloudFront, the load balancer admits only CloudFront, and only with its origin header.
+  const cloudFront = awsCloudFrontFronts(ctx.target) !== undefined;
   const forward = `  default_action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.app.arn
@@ -968,13 +978,17 @@ function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
     }
   }`
     : forward;
-  const httpsListener = https
-    ? `
+  const validation = `
 # Waits until ACM has issued the certificate (its acm_validation_records are in DNS).
 resource "aws_acm_certificate_validation" "app" {
   certificate_arn = aws_acm_certificate.app.arn
 }
-
+`;
+  const httpsListener = !https
+    ? ""
+    : cloudFront
+      ? `${validation}${renderCloudFrontListener("aws_acm_certificate_validation.app.certificate_arn")}`
+      : `${validation}
 resource "aws_lb_listener" "https" {
   load_balancer_arn = aws_lb.app.arn
   port              = 443
@@ -984,20 +998,12 @@ resource "aws_lb_listener" "https" {
 
 ${forward}
 }
+`;
+  const ingress = cloudFront
+    ? `
+  # No ingress here: CloudFront's prefix lists admit HTTPS through the cloudfront_* groups.
 `
-    : "";
-
-  return `# Internet-facing Application Load Balancer: the app's stable address in front of its tasks.
-locals {
-  # Load balancer names are limited to 32 characters.
-  lb_name = trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 32), "-")
-}
-
-resource "aws_security_group" "alb" {
-  name        = "opscrew-\${var.app_name}-\${var.environment}-alb"
-  description = "Internet-facing load balancer: HTTP and HTTPS in, the app port to the VPC out."
-  vpc_id      = local.vpc_id
-
+    : `
   ingress {
     description = "HTTP from the internet"
     from_port   = 80
@@ -1013,7 +1019,19 @@ resource "aws_security_group" "alb" {
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
+`;
 
+  return `# Internet-facing Application Load Balancer: the app's stable address in front of its tasks.
+locals {
+  # Load balancer names are limited to 32 characters.
+  lb_name = trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 32), "-")
+}
+
+resource "aws_security_group" "alb" {
+  name        = "opscrew-\${var.app_name}-\${var.environment}-alb"
+  description = "${cloudFront ? "Load balancer behind CloudFront: the app port to the VPC out." : "Internet-facing load balancer: HTTP and HTTPS in, the app port to the VPC out."}"
+  vpc_id      = local.vpc_id
+${ingress}
   egress {
     description = "To the app tasks on ${targets.from === targets.to ? "the container port" : "their host ports"}"
     from_port   = ${targets.from}
@@ -1027,7 +1045,7 @@ resource "aws_lb" "app" {
   name                       = local.lb_name
   internal                   = false
   load_balancer_type         = "application"
-  security_groups            = [aws_security_group.alb.id]
+  security_groups            = [aws_security_group.alb.id${cloudFront ? `, ${CLOUDFRONT_SECURITY_GROUPS}` : ""}]
   subnets                    = local.public_subnet_ids
   drop_invalid_header_fields = true
 ${existingVpcPrecondition(ctx, "public", "the load balancer")}}
@@ -1459,6 +1477,8 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
   }
 
   if (compute === "ec2-compose") {
+    // Behind CloudFront, the host admits web traffic only from CloudFront (the cloudfront_* groups).
+    const cloudFront = awsCloudFrontFronts(ctx.target) !== undefined;
     const instanceType = hclString(
       typeof cfg.instanceType === "string" ? cfg.instanceType : "t4g.micro",
     );
@@ -1467,7 +1487,7 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
 # OpsCrew's servers, and deployed as they are: over SSH (from the plan's allowed networks only),
 # with the image pulled from GHCR. Caddy answers HTTP and HTTPS (HTTP/3 too).
-${renderAppSecurityGroupBlock(ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs) + ec2SshIngress(ctx.sshAllowedCidrs))}
+${renderAppSecurityGroupBlock(cloudFront ? ec2SshIngress(ctx.sshAllowedCidrs) : ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs) + ec2SshIngress(ctx.sshAllowedCidrs))}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
@@ -1479,7 +1499,7 @@ resource "aws_instance" "app" {
   ami                         = data.aws_ssm_parameter.ubuntu.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
-  vpc_security_group_ids      = [aws_security_group.app.id]
+  vpc_security_group_ids      = [aws_security_group.app.id${cloudFront ? `, ${CLOUDFRONT_SECURITY_GROUPS}` : ""}]
   associate_public_ip_address = true
   user_data                   = file("\${path.module}/cloud-init.yaml")
 
@@ -1928,48 +1948,23 @@ function hostOf(urlExpr: string): string {
 
 function renderOutputsTf(ctx: RenderAwsHclContext): string {
   const hasDomain = ctx.domain !== undefined && ctx.domain.trim() !== "";
-  const acmOutput = hasDomain
-    ? `
-output "acm_validation_records" {
-  description = "DNS-01 validation CNAME records for ACM (must be proxied = false on Cloudflare)."
-  value = [
-    for dvo in aws_acm_certificate.app.domain_validation_options : {
+  const records = (certificate: string) => `[
+    for dvo in aws_acm_certificate.${certificate}.domain_validation_options : {
       name  = dvo.resource_record_name
       type  = dvo.resource_record_type
       value = dvo.resource_record_value
     }
-  ]
+  ]`;
+  const cloudFront = awsCloudFrontFronts(ctx.target);
+  const acmOutput = hasDomain
+    ? `
+output "acm_validation_records" {
+  description = "DNS-01 validation CNAME records for ACM (must be proxied = false on Cloudflare)."
+  value = ${cloudFront === undefined ? records("app") : `distinct(concat(${records("app")}, ${records("cloudfront")}))`}
 }
 `
     : "";
-  const endpointOutput = ecsWeb(ctx.target)
-    ? `
-output "app_endpoint" {
-  description = "The load balancer's DNS name: the app's address, and the CNAME target for its domain."
-  value       = aws_lb.app.dns_name
-}
-`
-    : ctx.target.compute === "lightsail-containers"
-      ? `
-output "app_endpoint" {
-  description = "The container service's default domain: the app's address, and the CNAME target for its domain."
-  value       = ${hostOf("aws_lightsail_container_service.app.url")}
-}
-`
-      : ctx.target.compute === "lambda-web" && ctx.appImage !== undefined
-        ? `
-output "app_endpoint" {
-  description = "The function URL's host: the app's address, and the CNAME target for its domain."
-  value       = ${hostOf("aws_lambda_function_url.app.function_url")}
-}
-`
-        : ctx.target.compute === "ec2-compose"
-          ? `
-output "app_endpoint" {
-  description = "The host's public DNS name (its Elastic IP's): the app's address, and the CNAME target for its domain."
-  value       = aws_eip.app.public_dns
-}
-
+  const ec2Outputs = `
 output "instance_public_ip" {
   description = "The host's Elastic IP address (the A record target for its domain)."
   value       = aws_eip.app.public_ip
@@ -1979,8 +1974,47 @@ output "instance_id" {
   description = "The host's EC2 instance id."
   value       = aws_instance.app.id
 }
+`;
+  const cloudFrontEndpoint = cloudFrontLive(ctx)
+    ? `
+output "app_endpoint" {
+  description = "The CloudFront distribution's domain name: the app's address, and the CNAME target for its domain."
+  value       = aws_cloudfront_distribution.app.domain_name
+}
 `
-          : "";
+    : "";
+  const endpointOutput =
+    cloudFront !== undefined
+      ? `${cloudFrontEndpoint}${ctx.target.compute === "ec2-compose" ? ec2Outputs : ""}${cloudFrontOutputs(ctx)}`
+      : ecsWeb(ctx.target)
+        ? `
+output "app_endpoint" {
+  description = "The load balancer's DNS name: the app's address, and the CNAME target for its domain."
+  value       = aws_lb.app.dns_name
+}
+`
+        : ctx.target.compute === "lightsail-containers"
+          ? `
+output "app_endpoint" {
+  description = "The container service's default domain: the app's address, and the CNAME target for its domain."
+  value       = ${hostOf("aws_lightsail_container_service.app.url")}
+}
+`
+          : ctx.target.compute === "lambda-web" && ctx.appImage !== undefined
+            ? `
+output "app_endpoint" {
+  description = "The function URL's host: the app's address, and the CNAME target for its domain."
+  value       = ${hostOf("aws_lambda_function_url.app.function_url")}
+}
+`
+            : ctx.target.compute === "ec2-compose"
+              ? `
+output "app_endpoint" {
+  description = "The host's public DNS name (its Elastic IP's): the app's address, and the CNAME target for its domain."
+  value       = aws_eip.app.public_dns
+}
+${ec2Outputs}`
+              : "";
 
   // ec2-compose has no deploy role or ECR repository: it deploys as OpsCrew's servers do (#87).
   const deployOutputs =
@@ -2033,6 +2067,10 @@ export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile
   const acmTf = renderAcmTf(ctx);
   if (acmTf !== undefined) {
     files.push({ path: `${dir}/acm.tf`, content: acmTf, kind: "iac" });
+  }
+  const cloudFrontTf = renderCloudFrontTf(ctx);
+  if (cloudFrontTf !== undefined) {
+    files.push({ path: `${dir}/cloudfront.tf`, content: cloudFrontTf, kind: "iac" });
   }
   const storageTf = renderStorageTf(ctx);
   if (storageTf !== undefined) {

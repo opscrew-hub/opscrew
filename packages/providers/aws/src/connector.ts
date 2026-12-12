@@ -150,7 +150,7 @@ function awsErrorType(text: string): string | undefined {
 }
 
 /** Reads AWS credentials from `env` and immediately registers secrets with core's redactor. */
-function readAwsCredentials(deps: ManagedCloudConnectorDeps): AwsCredentials {
+export function readAwsCredentials(deps: ManagedCloudConnectorDeps): AwsCredentials {
   const accessKeyId = deps.env.AWS_ACCESS_KEY_ID?.trim();
   const secretAccessKey = deps.env.AWS_SECRET_ACCESS_KEY?.trim();
   const sessionToken = deps.env.AWS_SESSION_TOKEN?.trim();
@@ -173,9 +173,15 @@ function readAwsCredentials(deps: ManagedCloudConnectorDeps): AwsCredentials {
   };
 }
 
-function endpointFor(deps: ManagedCloudConnectorDeps, service: string, region: string): string {
+export function endpointFor(
+  deps: ManagedCloudConnectorDeps,
+  service: string,
+  region: string,
+): string {
   const custom = deps.env.AWS_ENDPOINT_URL?.trim();
   if (custom) return custom.replace(/\/+$/, "");
+  // CloudFront is global: one endpoint, signed for us-east-1.
+  if (service === "cloudfront") return "https://cloudfront.amazonaws.com";
   if (service === "sts") return `https://sts.${region}.amazonaws.com`;
   // IAM is global: one endpoint, signed for us-east-1.
   if (service === "iam") return "https://iam.amazonaws.com";
@@ -184,18 +190,55 @@ function endpointFor(deps: ManagedCloudConnectorDeps, service: string, region: s
   return `https://${service}.${region}.amazonaws.com`;
 }
 
-function xmlTag(xml: string, tag: string): string | undefined {
+export function xmlTag(xml: string, tag: string): string | undefined {
   const match = new RegExp(`<${tag}>([^<]+)</${tag}>`).exec(xml);
   return match?.[1];
 }
 
-function xmlBlocks(xml: string, tag: string): string[] {
+export function xmlBlocks(xml: string, tag: string): string[] {
   const out: string[] = [];
   const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
   for (const match of xml.matchAll(re)) {
     if (match[1] !== undefined) out.push(match[1]);
   }
   return out;
+}
+
+/** One call to an AWS Query API (form-encoded POST, XML answer). */
+export interface AwsQueryCall {
+  readonly service: string;
+  readonly region: string;
+  readonly params: Record<string, string>;
+  readonly now: () => Date;
+}
+
+/** Calls an AWS Query API (STS, IAM, RDS, ELBv2) and answers its XML; errors are redacted. */
+export async function callAwsQueryApi(
+  deps: ManagedCloudConnectorDeps,
+  input: AwsQueryCall,
+): Promise<string> {
+  const credentials = readAwsCredentials(deps);
+  const url = `${endpointFor(deps, input.service, input.region)}/`;
+  const body = new URLSearchParams(input.params).toString();
+  const headers = signAwsV4Request({
+    method: "POST",
+    url,
+    service: input.service,
+    region: input.region,
+    body,
+    headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
+    credentials,
+    now: input.now(),
+  });
+  const res = await deps.fetch(url, { method: "POST", headers, body });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new AwsProviderError(
+      "PROVIDER_ERROR",
+      `AWS ${input.service} (${input.params.Action ?? "query"}) returned HTTP ${res.status}: ${deps.redactor.redact(text.slice(0, 200))}`,
+    );
+  }
+  return text;
 }
 
 /** Creates an injectable typed AWS connector implementing {@link ManagedCloudConnector}. */
@@ -262,34 +305,8 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     return parsed;
   }
 
-  async function callQueryApi(input: {
-    service: string;
-    region: string;
-    params: Record<string, string>;
-  }): Promise<string> {
-    const credentials = readAwsCredentials(deps);
-    const url = `${endpointFor(deps, input.service, input.region)}/`;
-    const body = new URLSearchParams(input.params).toString();
-    const headers = signAwsV4Request({
-      method: "POST",
-      url,
-      service: input.service,
-      region: input.region,
-      body,
-      headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
-      credentials,
-      now: now(),
-    });
-    const res = await deps.fetch(url, { method: "POST", headers, body });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new AwsProviderError(
-        "PROVIDER_ERROR",
-        `AWS ${input.service} (${input.params.Action ?? "query"}) returned HTTP ${res.status}: ${deps.redactor.redact(text.slice(0, 200))}`,
-      );
-    }
-    return text;
-  }
+  const callQueryApi = (input: Omit<AwsQueryCall, "now">) =>
+    callAwsQueryApi(deps, { ...input, now });
 
   async function verifyCredentials(): Promise<{
     readonly ok: boolean;

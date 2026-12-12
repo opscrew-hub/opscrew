@@ -75,6 +75,12 @@ export const AwsPinsSchema = z.strictObject({
     .optional(),
   existingDb: z.string().min(1).optional(),
   keepCloudflareDns: z.boolean().optional(),
+  /**
+   * Amazon CloudFront in front of the whole app (`components.edge.service: "cloudfront-acm"`):
+   * only on a compute whose origin sits behind a security group (`ecs-*` with its load balancer,
+   * `ec2-compose`), which then admits CloudFront's managed prefix lists alone.
+   */
+  cloudFront: z.boolean().optional(),
 });
 export type AwsPins = z.infer<typeof AwsPinsSchema>;
 
@@ -127,6 +133,25 @@ export const AwsObservabilitySchema = z.strictObject({
   otelCollector: z.boolean().default(false),
 });
 export type AwsObservability = z.infer<typeof AwsObservabilitySchema>;
+
+/** The `components.edge` service that puts Amazon CloudFront in front of the whole app. */
+export const AWS_CLOUDFRONT_EDGE_SERVICE = "cloudfront-acm";
+
+/**
+ * What CloudFront would reach on `target`: its load balancer (`ecs-*` serving the web), its host
+ * (`ec2-compose`), or nothing, when the compute has no security group to hold CloudFront's
+ * managed prefix list (Lightsail, Lambda) or no web port (an ECS worker app).
+ */
+export function awsCloudFrontOrigin(target: {
+  readonly compute: AwsComputeKind;
+  readonly components: Readonly<Record<string, Pick<AwsComponentDecision, "config">>>;
+}): "load balancer" | "host" | undefined {
+  if (target.compute === "ec2-compose") return "host";
+  if (target.compute === "ecs-fargate" || target.compute === "ecs-ec2") {
+    return target.components.compute?.config.alb === false ? undefined : "load balancer";
+  }
+  return undefined;
+}
 
 /** AWS managed-services target (`plan.target` when `provider: "aws"`). */
 export const AwsTargetSchema = z
@@ -214,6 +239,25 @@ export const AwsTargetSchema = z
       issue(
         ["components", "network", "config", "natGateway"],
         "conflicts with pins.noNat: remove pins.noNat or disable natGateway to avoid NAT Gateway charges",
+      );
+    }
+
+    // CloudFront in front of the app only where the origin can admit CloudFront alone (R8.1).
+    const cloudFrontEdge = target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE;
+    if (target.pins.cloudFront === true && awsCloudFrontOrigin(target) === undefined) {
+      issue(
+        ["pins", "cloudFront"],
+        `refuses CloudFront on ${target.compute}${target.compute.startsWith("ecs-") ? " without a load balancer (a worker app has no web port)" : ": it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"}. Use ecs-fargate, ecs-ec2 or ec2-compose for a web app, or remove pins.cloudFront`,
+      );
+    } else if (target.pins.cloudFront === true && !cloudFrontEdge) {
+      issue(
+        ["components", "edge", "service"],
+        `must be "${AWS_CLOUDFRONT_EDGE_SERVICE}" with pins.cloudFront: run opscrew design again, or remove pins.cloudFront`,
+      );
+    } else if (target.pins.cloudFront !== true && cloudFrontEdge) {
+      issue(
+        ["components", "edge", "service"],
+        `"${AWS_CLOUDFRONT_EDGE_SERVICE}" needs pins.cloudFront: true (opscrew design --set pins.cloudFront=true)`,
       );
     }
   });

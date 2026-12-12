@@ -181,3 +181,87 @@ describe("an AWS target records the GitHub OIDC provider OpsCrew created (#87)",
     );
   });
 });
+
+describe("pins.cloudFront puts CloudFront in front of an AWS app (T3413)", () => {
+  const cloudFrontEdge = {
+    service: "cloudfront-acm",
+    why: "CloudFront in front of the app.",
+    alternatives: [],
+    monthlyCostUsd: 0,
+    config: { cloudFront: true },
+  };
+  const ecsCompute = {
+    service: "ecs-fargate",
+    why: "ECS on Fargate behind an ALB.",
+    alternatives: [],
+    monthlyCostUsd: 30,
+    config: { alb: true },
+  };
+
+  it("accepts the pin on a compute behind a security group", () => {
+    for (const compute of ["ecs-fargate", "ecs-ec2", "ec2-compose"] as const) {
+      const parsed = AwsTargetSchema.parse(
+        baseAwsTarget({
+          compute,
+          pins: { cloudFront: true },
+          components: {
+            compute: { ...ecsCompute, service: compute },
+            edge: cloudFrontEdge,
+          },
+        }),
+      );
+      expect(parsed.pins.cloudFront).toBe(true);
+    }
+  });
+
+  it("refuses it on Lightsail and Lambda, which have no security group for its prefix list", () => {
+    for (const compute of ["lightsail-containers", "lambda-web"] as const) {
+      const result = AwsTargetSchema.safeParse(
+        baseAwsTarget({
+          compute,
+          pins: { cloudFront: true },
+          components: { compute: { ...ecsCompute, service: compute }, edge: cloudFrontEdge },
+        }),
+      );
+      expect(result.success).toBe(false);
+      if (result.success) continue;
+      expect(result.error.issues[0]?.path).toEqual(["pins", "cloudFront"]);
+      expect(result.error.issues[0]?.message).toContain("no security group");
+    }
+  });
+
+  it("refuses it on an ECS worker app, which has no load balancer for CloudFront to reach", () => {
+    const result = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "ecs-fargate",
+        pins: { cloudFront: true },
+        components: { compute: { ...ecsCompute, config: { alb: false } }, edge: cloudFrontEdge },
+      }),
+    );
+    expect(result.success).toBe(false);
+  });
+
+  it("refuses a CloudFront edge the pin doesn't ask for, and a pin the edge doesn't follow", () => {
+    const unpinned = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "ecs-fargate",
+        components: { compute: ecsCompute, edge: cloudFrontEdge },
+      }),
+    );
+    expect(unpinned.success).toBe(false);
+    if (!unpinned.success) {
+      expect(unpinned.error.issues[0]?.path).toEqual(["components", "edge", "service"]);
+    }
+    const ignored = AwsTargetSchema.safeParse(
+      baseAwsTarget({
+        compute: "ecs-fargate",
+        pins: { cloudFront: true },
+        components: {
+          compute: ecsCompute,
+          edge: { ...cloudFrontEdge, service: "cloudflare-dns-acm" },
+        },
+      }),
+    );
+    expect(ignored.success).toBe(false);
+  });
+});
