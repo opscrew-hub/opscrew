@@ -2,6 +2,7 @@ import { userInfo } from "node:os";
 import { confirm, isCancel, text } from "@clack/prompts";
 import {
   approvalRequestLines,
+  isAppControlRequest,
   isMaintenanceWindowRequest,
   isNewServerRepairRequest,
   isPostgresExtensionEnableRequest,
@@ -229,7 +230,8 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
       !APPROVE_BY_HASH_KINDS.includes(request.kind) &&
       !isPostgresRehearsalRequest(request) &&
       !isPostgresExtensionEnableRequest(request) &&
-      !isServerRebootRequest(request)
+      !isServerRebootRequest(request) &&
+      !isAppControlRequest(request)
     ) {
       // No --approve hash grants this kind, so the reason offers only the terminal.
       return `"${request.title}" needs a human approval and this run is not interactive. Run the command in an interactive terminal to review and approve it.`;

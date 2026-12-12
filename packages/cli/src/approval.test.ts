@@ -365,6 +365,42 @@ describe("NonInteractiveApprovalHandler with a server reboot (opscrew reboot)", 
   });
 });
 
+describe("NonInteractiveApprovalHandler with app-control (opscrew start/stop/restart, T7905)", () => {
+  const CTRL = "9a".repeat(32);
+  const startReq = (overrides: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+    kind: "remote-exec",
+    title: "Start the app shop-staging in staging",
+    details: `Starts the selected containers.\n- Containers: 2 on 1 server. This approval works once: a deploy changes the hash.\nPlan hash: ${CTRL}`,
+    planHash: CTRL,
+    ...overrides,
+  });
+  const handler = (hashes: string[], assumeYes = false) =>
+    new NonInteractiveApprovalHandler({
+      approvePlanHashes: hashes,
+      ...(assumeYes ? { assumeYes: true } : {}),
+      approver: "--approve flag",
+      clock,
+    });
+
+  it("grants start and restart for their exact hash, and never with --yes alone", async () => {
+    expect((await handler([CTRL]).request(startReq())).approved).toBe(true);
+    expect(
+      (await handler([CTRL]).request(startReq({ title: "Restart the app shop-staging in staging" })))
+        .approved,
+    ).toBe(true);
+    expect((await handler([], true).request(startReq())).approved).toBe(false);
+    expect((await handler([HASH]).request(startReq())).approved).toBe(false);
+  });
+
+  it("refuses stop without FlagConfirmation (confirmPhrase requires --confirm)", async () => {
+    const stopReq = startReq({
+      title: "Stop the app shop-staging in staging",
+      confirmPhrase: "shop-staging",
+    });
+    expect((await handler([CTRL]).request(stopReq)).approved).toBe(false);
+  });
+});
+
 describe("NonInteractiveApprovalHandler with a Pages plan (a GitHub Pages site)", () => {
   const PAGES = "78".repeat(32);
   const handler = (hashes: string[], assumeYes = false) =>
