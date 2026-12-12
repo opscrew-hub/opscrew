@@ -25,7 +25,10 @@ export const HOURS_PER_30_DAYS = 720;
 /**
  * The zones OpsCrew maps its regions to (decision 26): Frankfurt, Amsterdam and Warsaw
  * (eu-central), Helsinki 1 and 2 (eu-north), New York (us-east), San Jose (us-west) and Singapore
- * (ap-southeast). Each has the newer CPU generations Premium plans run on (research R6 §6).
+ * (ap-southeast). Each has the newer CPU generations Premium plans run on (research R6 §6). Starter
+ * plans run on the previous AMD generation, and UpCloud's plan list isn't per zone, so whether every
+ * zone offers them is unverified until the live pass: an apply UpCloud refuses takes the generic
+ * unavailable-size path.
  */
 export const UPCLOUD_ZONES = [
   "de-fra1",
