@@ -514,3 +514,257 @@ describe("034 ec2-compose SSH open only as the plan allows (#87)", () => {
     expect(sensitive(rule({ ...tcp22, ip_protocol: "-1" }), ec2Plan(OPEN))).toHaveLength(1);
   });
 });
+
+describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
+  const LIST = "com.amazonaws.global.cloudfront.origin-facing";
+  /** The internet-facing load balancer's rules, as the state holds them before the switch. */
+  const INTERNET = [80, 443].map((port) => ({
+    from_port: port,
+    to_port: port,
+    protocol: "tcp",
+    cidr_blocks: ["0.0.0.0/0"],
+    ipv6_cidr_blocks: [],
+    prefix_list_ids: [],
+    security_groups: [],
+    self: false,
+  }));
+
+  function cloudFrontPlan(): DeployPlan {
+    const plan = awsPlan();
+    return {
+      ...plan,
+      target: {
+        ...plan.target,
+        compute: "ecs-fargate",
+        pins: { cloudFront: true },
+        components: {
+          edge: {
+            service: "cloudfront-acm",
+            why: "CloudFront.",
+            alternatives: [],
+            monthlyCostUsd: 0,
+            config: {},
+          },
+        },
+      },
+    } as unknown as DeployPlan;
+  }
+
+  type Resource = { address: string; type: string; values: Record<string, unknown> };
+  type Options = {
+    /** The state is refreshed: every id is known, as on every provision after the first. */
+    refreshed?: boolean;
+    internal?: boolean;
+    listName?: string;
+    /** Inline ingress of the load balancer's own group. */
+    albIngress?: Record<string, unknown>[];
+    extra?: Resource[];
+    distribution?: boolean;
+  };
+
+  /**
+   * The plan JSON OpsCrew's HCL gives with CloudFront live: the internal load balancer in its own
+   * group and CloudFront's group, whose one rule admits the prefix list on 443. A refreshed plan
+   * carries the ids (security groups, rules) and the refreshed groups' inline view of their rules.
+   */
+  function planJson(options: Options = {}) {
+    const refreshed = options.refreshed === true;
+    const ids = refreshed ? { alb: "sg-0a1b2c3d4e5f60001", cf: "sg-0a1b2c3d4e5f60002" } : undefined;
+    const resources: Resource[] = [
+      {
+        address: "aws_lb.app",
+        type: "aws_lb",
+        values: {
+          internal: options.internal ?? true,
+          load_balancer_type: "application",
+          ...(ids === undefined ? {} : { security_groups: [ids.alb, ids.cf] }),
+        },
+      },
+      {
+        address: "aws_security_group.alb",
+        type: "aws_security_group",
+        values: {
+          ...(ids === undefined ? {} : { id: ids.alb }),
+          ingress: options.albIngress ?? [],
+          egress: [
+            { from_port: 3000, to_port: 3000, protocol: "tcp", cidr_blocks: ["10.0.0.0/16"] },
+          ],
+        },
+      },
+      {
+        address: "aws_security_group.cloudfront_origin",
+        type: "aws_security_group",
+        values: {
+          ...(ids === undefined ? {} : { id: ids.cf }),
+          ingress: refreshed
+            ? [
+                {
+                  from_port: 443,
+                  to_port: 443,
+                  protocol: "tcp",
+                  prefix_list_ids: ["pl-3b927c52"],
+                  cidr_blocks: [],
+                },
+              ]
+            : [],
+        },
+      },
+      {
+        address: "aws_vpc_security_group_ingress_rule.cloudfront_origin",
+        type: "aws_vpc_security_group_ingress_rule",
+        values: {
+          from_port: 443,
+          to_port: 443,
+          ip_protocol: "tcp",
+          ...(ids === undefined
+            ? {}
+            : { security_group_id: ids.cf, prefix_list_id: "pl-3b927c52" }),
+        },
+      },
+      ...(options.distribution === false
+        ? []
+        : [
+            {
+              address: "aws_cloudfront_distribution.app",
+              type: "aws_cloudfront_distribution",
+              values: {},
+            },
+          ]),
+      ...(options.extra ?? []),
+    ];
+    // The state before the switch: the load balancer's group still admits the internet. The HCL's
+    // `ingress = []` plans those rules away; without it they'd stay in the planned values too.
+    const prior = resources.map((resource) =>
+      resource.address === "aws_security_group.alb"
+        ? { ...resource, values: { ...resource.values, ingress: INTERNET } }
+        : resource,
+    );
+    return {
+      ...makePlanJson(resources),
+      ...(refreshed ? { prior_state: { values: { root_module: { resources: prior } } } } : {}),
+      configuration: {
+        root_module: {
+          resources: [
+            {
+              address: "data.aws_ec2_managed_prefix_list.cloudfront",
+              mode: "data",
+              type: "aws_ec2_managed_prefix_list",
+              expressions: { name: { constant_value: options.listName ?? LIST } },
+            },
+            {
+              address: "aws_lb.app",
+              mode: "managed",
+              type: "aws_lb",
+              expressions: {
+                security_groups: {
+                  references: [
+                    "aws_security_group.alb.id",
+                    "aws_security_group.alb",
+                    "aws_security_group.cloudfront_origin.id",
+                    "aws_security_group.cloudfront_origin",
+                  ],
+                },
+              },
+            },
+            {
+              address: "aws_vpc_security_group_ingress_rule.cloudfront_origin",
+              mode: "managed",
+              type: "aws_vpc_security_group_ingress_rule",
+              expressions: {
+                security_group_id: {
+                  references: [
+                    "aws_security_group.cloudfront_origin.id",
+                    "aws_security_group.cloudfront_origin",
+                  ],
+                },
+                prefix_list_id: {
+                  references: [
+                    "data.aws_ec2_managed_prefix_list.cloudfront.id",
+                    "data.aws_ec2_managed_prefix_list.cloudfront",
+                  ],
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+  }
+
+  const results = (json: unknown, plan = cloudFrontPlan()) =>
+    evaluateAwsPlanPolicies(json, plan).filter((r) => r.policyId.startsWith("aws-cloudfront-"));
+  const failed = (json: unknown) =>
+    results(json)
+      .filter((r) => !r.passed)
+      .map((r) => r.policyId);
+
+  it("passes the internal load balancer that admits only CloudFront, before and after a refresh", () => {
+    for (const refreshed of [false, true]) {
+      const json = planJson({ refreshed });
+      expect(results(json).map((r) => r.policyId)).toEqual([
+        "aws-cloudfront-origin-internal",
+        "aws-cloudfront-origin-security-group",
+      ]);
+      expect(failed(json)).toEqual([]);
+      expect(blockingPolicyFailures(evaluateAwsPlanPolicies(json, cloudFrontPlan()))).toEqual([]);
+    }
+  });
+
+  it("blocks an internet-facing load balancer behind CloudFront", () => {
+    for (const refreshed of [false, true]) {
+      expect(failed(planJson({ refreshed, internal: false }))).toEqual([
+        "aws-cloudfront-origin-internal",
+      ]);
+    }
+  });
+
+  it("blocks the load balancer's groups open to 0.0.0.0/0 or ::/0, found by reference or by id", () => {
+    const open = [{ from_port: 80, to_port: 80, protocol: "tcp", cidr_blocks: ["0.0.0.0/0"] }];
+    // A rule found only by its group's id, as in a refreshed state.
+    const ipv6Rule: Resource = {
+      address: "aws_vpc_security_group_ingress_rule.extra",
+      type: "aws_vpc_security_group_ingress_rule",
+      values: {
+        security_group_id: "sg-0a1b2c3d4e5f60001",
+        from_port: 8080,
+        to_port: 8080,
+        ip_protocol: "tcp",
+        cidr_ipv6: "::/0",
+      },
+    };
+    for (const json of [
+      planJson({ albIngress: open }),
+      planJson({ refreshed: true, albIngress: open }),
+      planJson({ refreshed: true, extra: [ipv6Rule] }),
+    ]) {
+      expect(failed(json)).toEqual(["aws-cloudfront-origin-security-group"]);
+      expect(results(json).find((r) => !r.passed)?.message).toContain("0.0.0.0/0 or ::/0");
+    }
+  });
+
+  it("blocks the internet rules a refreshed state keeps when the plan doesn't remove them", () => {
+    // ingress = [] in the HCL: the planned group admits nothing, whatever the state held.
+    expect(failed(planJson({ refreshed: true }))).toEqual([]);
+    // Without it, the rules in the state stay in the planned values.
+    expect(failed(planJson({ refreshed: true, albIngress: INTERNET }))).toEqual([
+      "aws-cloudfront-origin-security-group",
+    ]);
+  });
+
+  it("blocks a load balancer that doesn't admit CloudFront's prefix list", () => {
+    expect(failed(planJson({ listName: "com.amazonaws.us-east-1.s3" }))).toEqual([
+      "aws-cloudfront-origin-security-group",
+    ]);
+  });
+
+  it("checks nothing before the distribution exists, when the load balancer is still public", () => {
+    const open = [{ from_port: 443, to_port: 443, protocol: "tcp", cidr_blocks: ["0.0.0.0/0"] }];
+    expect(results(planJson({ distribution: false, internal: false, albIngress: open }))).toEqual(
+      [],
+    );
+  });
+
+  it("checks nothing for an AWS app without CloudFront", () => {
+    expect(results(planJson(), awsPlan())).toEqual([]);
+  });
+});

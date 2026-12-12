@@ -27,7 +27,8 @@ Hetzner's prices.
    spec's "Out" on 1 GB plans is about an app's own containers, and a static site has none.
 2. **A deployed server keeps its type.** Design already keeps the deployed type when it still
    meets the need, so no existing app shrinks. Only a new design picks the smaller size; to shrink
-   a deployed server, the user sets `target.created.serverType` in `opscrew/plan.yaml`, as today.
+   a deployed server, the user sets `target.serverType` in `opscrew/plan.yaml` (on a cloud target;
+   `target.created.serverType` on a server OpsCrew created for an own target), as today.
 3. **The Comfortable option** stays at twice the needed memory, so it's now a 4 GB size, which
    is today's small-app pick.
 4. **UpCloud Starter:** static sizes in `packages/providers/upcloud`, the same server resource
