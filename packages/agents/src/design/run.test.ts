@@ -10,6 +10,7 @@ import {
   type Architecture,
   type DeployPlan,
   DeployPlanSchema,
+  GAME_RCON_PASSWORD_MIN_LENGTH,
   type Requirements,
   readArtifact,
   serviceOf,
@@ -1213,6 +1214,112 @@ describe("runDesign", () => {
           });
           expect(result.plan.gameServer).toEqual(gameServer);
         }
+      });
+    });
+
+    describe("with console: rcon", () => {
+      const RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
+      const AGENT = {
+        enabled: true,
+        dataDir: "data",
+        allowedActions: ["status", "console-command"],
+      } as const;
+      const GENERATED = { name: "RCON_PASSWORD", secret: true, source: "generated" };
+      const design = (deps: TestPhaseDeps) =>
+        runDesign(deps, { catalog: euCatalog(), optionId: "hetzner-single-cx13-fsn1" });
+      const rconVariables = (plan: DeployPlan) =>
+        plan.app.env.filter((variable) => variable.name === RCON.passwordVar);
+
+      /** A plan with `agent` as its game settings and `env` among its variables, and `declared`. */
+      async function withRcon(
+        agent: Record<string, unknown>,
+        declared: Record<string, unknown> = {},
+        env: DeployPlan["app"]["env"] = [],
+      ): Promise<TestPhaseDeps> {
+        const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
+          ...plan,
+          app: { ...plan.app, env: [...plan.app.env, ...env] },
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          gameServer: {
+            agent: { ...AGENT, allowedActions: [...AGENT.allowedActions], ...agent },
+          } as DeployPlan["gameServer"],
+        }));
+        await writeArtifact("declared", deps.paths.files.declared, {
+          schemaVersion: 1,
+          ...declared,
+        });
+        return deps;
+      }
+
+      it("adds rcon's password variable to app.env as a generated secret, and a later design keeps it", async () => {
+        // A variable of that name the user had added by hand becomes OpsCrew's generated secret.
+        const deps = await withRcon({ console: "rcon", rcon: RCON }, {}, [
+          { name: "RCON_PASSWORD", secret: false, source: "user" },
+        ]);
+        const first = await design(deps);
+        expect(rconVariables(first.plan)).toEqual([GENERATED]);
+        expect(deps.reporter.text()).not.toContain("the variable RCON_PASSWORD");
+        const written = await readArtifact("plan", deps.paths.files.plan);
+        expect(rconVariables(written)).toEqual([GENERATED]);
+
+        const second = await design(deps);
+        expect(rconVariables(second.plan)).toEqual([GENERATED]);
+        expect(second.plan.app.env).toEqual(first.plan.app.env);
+        expect(second.plan.gameServer?.agent).toMatchObject({ console: "rcon", rcon: RCON });
+        // The summary says what the private network and the game's inspect reach.
+        expect(deps.reporter.text()).toContain(
+          "a tampered agent can reach any port of the game's container on it",
+        );
+
+        // Provision generates it once, long enough, and keeps it at the next run.
+        const values = await assembleAppEnv({ plan: second.plan, dotenvText: "" });
+        const password = values.values.app.RCON_PASSWORD ?? "";
+        expect(password.length).toBeGreaterThanOrEqual(GAME_RCON_PASSWORD_MIN_LENGTH);
+        const again = await assembleAppEnv({
+          plan: second.plan,
+          dotenvText: "",
+          previous: values.generated,
+        });
+        expect(again.values.app.RCON_PASSWORD).toBe(password);
+      });
+
+      it("takes the declared game.rcon into gameServer.agent, and drops it with another declared console", async () => {
+        const declaredRcon = { ...RCON, port: 27015 };
+        const deps = await withRcon(
+          { console: "attach" },
+          { game: { console: "rcon", rcon: declaredRcon } },
+        );
+        const result = await design(deps);
+        expect(result.plan.gameServer?.agent).toMatchObject({
+          console: "rcon",
+          rcon: declaredRcon,
+        });
+        expect(rconVariables(result.plan)).toEqual([GENERATED]);
+
+        await writeArtifact("declared", deps.paths.files.declared, {
+          schemaVersion: 1,
+          game: { console: "linuxgsm" },
+        });
+        const switched = await design(deps);
+        expect(switched.plan.gameServer?.agent?.console).toBe("linuxgsm");
+        expect(switched.plan.gameServer?.agent).not.toHaveProperty("rcon");
+        expect(rconVariables(switched.plan)).toEqual([]);
+      });
+
+      it("refuses a declared app that declares rcon's password variable itself, leaving plan.yaml as it was", async () => {
+        const deps = await withRcon(
+          { console: "rcon", rcon: RCON },
+          { app: { env: [{ name: "RCON_PASSWORD", secret: true }] } },
+        );
+        const before = await readFile(deps.paths.files.plan, "utf8");
+        const error = await design(deps).catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(OpsCrewError);
+        expect((error as OpsCrewError).code).toBe("INVALID_INPUT");
+        expect((error as OpsCrewError).message).toContain(
+          "opscrew/declared.yaml declares RCON_PASSWORD in app.env, but OpsCrew generates RCON's password in it",
+        );
+        expect((error as OpsCrewError).hint).toContain("Remove RCON_PASSWORD from app.env");
+        expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
       });
     });
   });

@@ -192,6 +192,24 @@ Docker Swarm in Portainer.
     - **(b) S3-compatible:** Garage (or MinIO) on that server, behind the same TLS subdomain.
   - **Backups:** snapshots of the storage volume (on the server and off it, as 024 and its off-site
     copies do), and a restore drill for that server's volume.
+- **`079` Start, stop and restart an environment's app** (the lead, 2026-12-11; for 0.2.15).
+  Today a user stops or restarts an app only by running `docker compose` on the server, which
+  OpsCrew neither plans nor records, and which the controllers and the uptime check read as an
+  outage. Spec, plan and tasks: [specs/079-app-start-stop/](079-app-start-stop/). Needed:
+  - **Commands:** top-level `opscrew start`, `stop` and `restart`, for the whole app or one
+    `--service`, each a plan of the containers it changes, approved by its SHA-256 hash (Constitution
+    I as written, no standing approval); stop needs the app's name typed. The same through 041's
+    two runs (`operate` ops `start`, `stop`, `restart`) with `report.json`.
+  - **Targets:** servers OpsCrew created, own servers, home servers and `localhost` (from the CLI)
+    through a new typed operation of the host adapter, the app's copy and extra servers in order;
+    a standalone Portainer through its stack API (whole stack only). Swarm, hosting accounts,
+    Cloudflare's and GitHub's sites and the managed clouds are refused before anything changes.
+  - **Data services:** never stopped or restarted alone; a whole-app stop stops them last and a
+    start starts them first; volumes stay.
+  - **The stopped marker:** written by a whole-app stop, removed by start, restart and every deploy;
+    while it is there the scaling controller and the crash-loop rollback do nothing, `opscrew
+    status` says "stopped (since <time>)", and the uptime check reports a stop on purpose, not an
+    outage.
 
 
 ## 019 Rollback

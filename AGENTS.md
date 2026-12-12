@@ -195,7 +195,10 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     keeps that "changes requested" state (not draft) while you fix them; once the fixes and their
     comment are posted, re-request the lead's review. Only the lead's own pull requests go back to
     draft instead, because the lead can't request changes on a pull request from its own account
-    (`CLAUDE.md`).
+    (`CLAUDE.md`). **A pull request in draft that you fix or take over** (the lead's included,
+    Mihailo, 2026-12-11): once your fixes and their comment are posted and `pnpm check` is green,
+    mark it ready yourself (`gh pr ready <n>`) in the same step; a comment saying it's ready is not
+    enough.
   - **Notes for the reviewer** (Mihailo, 2026-12-10): right before you mark it ready for review
     (or right after you open it ready), post one signed comment on it, but only when the reviewer
     would otherwise have to ask:
@@ -238,14 +241,25 @@ reviews and merges every pull request; nothing reaches `main` any other way.
   - **After a merge:** rebase your next branch onto `main`.
 - **Report honestly:** never mark something done that you didn't verify. Say plainly in the pull
   request what failed or was skipped.
-- **A bug you find outside your task** (Mihailo, 2026-12-11): report it, don't fix it in your
-  pull request and don't drop it.
-  - **Where:** in your feature, a comment on the feature's issue. Anywhere else, a new
-    `[core] …` issue labelled `bug` (and `security` when it is one), after searching the open
-    issues for it.
-  - **What:** the file and line, the steps or input that show it, what happens and what should
-    happen, and how sure you are. Sign it.
-  - **Then:** go on with your task. The lead triages it and says who fixes it and when.
+- **A bug you find while working** (Mihailo, 2026-12-11). Before opening any issue, search the
+  open issues and pull requests for a parent it belongs to.
+  - **It belongs to an open feature, issue or pull request** (you found it reviewing or building
+    that pull request, or in code an open feature is changing): report it there first, before
+    anyone works on it, with the steps to reproduce, what you expected, what happened, and the
+    file and line when you know them. Then it's fixed in that pull request, as a review addendum
+    ("finding N") its implementer fixes there; with no pull request open yet, it goes into the
+    feature's `tasks.md` (ask the lead on the feature's issue). Never open a separate issue for
+    it: that scatters the feature.
+  - **Nothing open covers it:** open one issue labelled `bug`, plus its feature or area label
+    (`feature/NNN` or `core`), with the steps to reproduce, what you expected and what happened.
+    Don't fix it inside an unrelated pull request unless it blocks that pull request's task, and
+    then say so in the pull request.
+  - **A security bug:** report it privately, as [SECURITY.md](SECURITY.md) says, never in a public
+    issue or pull request.
+  - **In someone else's open pull request:** one short comment on that pull request.
+  - **An issue you opened that belonged on an open parent:** close it with a one-line pointer to
+    the parent, and move its finding there.
+  - Sign every report, then go on with your task.
 - **Keep moving:** always pick up the next unblocked task from the active feature's `tasks.md`, an
   open issue, or the approved roadmap queue, until you reach a milestone or run out of unblocked
   work (pause only when everything left is blocked on a review, a live test, or a founder
