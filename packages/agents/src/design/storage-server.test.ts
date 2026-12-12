@@ -195,6 +195,7 @@ describe("the storage server's size", () => {
             provider: "ionos",
           }),
           note: "A Basic Cube can't be resized (a bigger size means a new server, with the data moved), and its disk can't be snapshotted.",
+          blockVolumes: false as const,
         },
         offer({
           id: "vcpu-2-2",
@@ -221,6 +222,45 @@ describe("the storage server's size", () => {
       volumeGb: 50,
     });
     expect(picked.server.target.serverType).toBe("vcpu-2-2");
+
+    // Explicit Basic Cube serverType on a storage server is refused before writing plan.yaml (B1).
+    await expect(
+      designCloudServer({
+        name: "files",
+        target: { serverType: "cube-xs" },
+        services: [],
+        addons: storageEdgeLimits(SFTP),
+        app: { ...app, provider: "ionos", location: "de/fra/1", serverType: "vcpu-2-2" },
+        region: "eu-central",
+        backups: false,
+        catalogFor: async () => cubeCatalog,
+        minMemoryMb: STORAGE_SERVER_MIN_MB,
+        volumeGb: 50,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringMatching(/Server files.*cube-xs.*vCPU size/),
+    });
+
+    // A deployed Basic Cube kept by design is also refused for a storage server (B1).
+    await expect(
+      designCloudServer({
+        name: "files",
+        target: undefined,
+        services: [],
+        addons: storageEdgeLimits(SFTP),
+        app: { ...app, provider: "ionos", location: "de/fra/1", serverType: "vcpu-2-2" },
+        region: "eu-central",
+        backups: false,
+        catalogFor: async () => cubeCatalog,
+        deployed: { location: "de/fra/1", serverType: "cube-xs" },
+        minMemoryMb: STORAGE_SERVER_MIN_MB,
+        volumeGb: 50,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringMatching(/Server files.*cube-xs.*vCPU size/),
+    });
   });
 });
 
@@ -333,6 +373,14 @@ describe("the storage server's hostname", () => {
     );
     // Double hyphen in app.name: hint says to change app.name.
     expect(() => requireValidVolumeName("my--shop", "files")).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message: expect.stringMatching(/cannot contain "--" or "__"/),
+        hint: expect.stringContaining("Change app.name in opscrew/plan.yaml"),
+      }),
+    );
+    // Trailing hyphen in app.name creates "--" with the separator: hint says to change app.name (N1).
+    expect(() => requireValidVolumeName("shop-", "files")).toThrow(
       expect.objectContaining({
         code: "INVALID_INPUT",
         message: expect.stringMatching(/cannot contain "--" or "__"/),

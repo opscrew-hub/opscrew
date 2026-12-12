@@ -130,7 +130,7 @@ export function requireValidVolumeName(app: string, server: string): void {
     const appStartsBad = !/^[a-zA-Z]/.test(app);
     const appHasDouble = /--|__/.test(app);
     const reason = appStartsBad ? "must start with a letter" : 'cannot contain "--" or "__"';
-    const appIsCause = appStartsBad || appHasDouble;
+    const appIsCause = appStartsBad || appHasDouble || app.endsWith("-");
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Server ${server} is the app's storage server, and its volume name "${volumeName}" ${reason}. plan.yaml was not changed.`,

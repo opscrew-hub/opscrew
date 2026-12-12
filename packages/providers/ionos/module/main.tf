@@ -130,7 +130,7 @@ resource "ionoscloud_server" "this" {
     size                 = local.size.cube == null ? local.size.disk_gb : null
     disk_type            = local.size.cube == null ? "ESSENTIAL" : "DAS"
     user_data            = local.user_data
-    disc_virtio_hot_plug = true
+    disc_virtio_hot_plug = local.size.cube == null ? true : null
   }
 
   # The reserved address on the public LAN. The firewall is on from the start with no rule, which

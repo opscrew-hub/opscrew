@@ -153,7 +153,7 @@ export async function sizeExtraServer(
   const sized = { ...need, memoryMb: Math.max(need.memoryMb, minMemoryMb) };
   const offers = await catalog.listOffers(location);
   const eligible = needsBlockVolume
-    ? offers.filter((offer) => offer.note === undefined || !/Basic Cube/i.test(offer.note))
+    ? offers.filter((offer) => offer.blockVolumes !== false)
     : offers;
   return cheapestServerOffer(eligible, location, sized, minDiskGb);
 }
@@ -278,6 +278,16 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
       ? current
       : undefined;
   const offer = kept ?? planned;
+  if (input.volumeGb !== undefined && offer.blockVolumes === false) {
+    const pick = sized === undefined ? "" : `, such as ${sized.id}`;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} is a storage server, and ${offer.id} cannot take an attached block volume: a storage server needs a vCPU size. plan.yaml was not changed.`,
+      {
+        hint: `Choose a vCPU size for server ${name}${pick} in servers[].target.serverType (or leave serverType out so OpsCrew picks one), then run \`opscrew design\` again.`,
+      },
+    );
+  }
   if (offer.architecture === "arm") {
     requirePostgisArch(services, "arm64", `server ${name} (${offer.id})`);
   }
@@ -301,6 +311,7 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
         kept.diskGb,
         addons,
         minMemoryMb,
+        input.volumeGb !== undefined,
       );
       const { profile } = wording;
       throw new OpsCrewError(

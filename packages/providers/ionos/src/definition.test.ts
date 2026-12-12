@@ -530,7 +530,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
       "    size                 = local.size.cube == null ? local.size.disk_gb : null",
       '    disk_type            = local.size.cube == null ? "ESSENTIAL" : "DAS"',
       "    user_data            = local.user_data",
-      "    disc_virtio_hot_plug = true",
+      "    disc_virtio_hot_plug = local.size.cube == null ? true : null",
       '    key   = "managedby"',
       '    value = "opscrew"',
       '    key   = "app"',
