@@ -460,6 +460,11 @@
               "default": "caddy",
               "type": "string",
               "enum": ["caddy", "nginx", "openlitespeed"]
+            },
+            "caddyMemoryMb": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 4096
             }
           },
           "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -562,6 +567,11 @@
               "default": "caddy",
               "type": "string",
               "enum": ["caddy", "nginx", "openlitespeed"]
+            },
+            "caddyMemoryMb": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 4096
             }
           },
           "required": ["provider", "mode", "arch", "access"],
@@ -636,6 +646,11 @@
                 }
               ]
             },
+            "caddyMemoryMb": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 4096
+            },
             "swarm": {
               "type": "boolean",
               "const": true
@@ -682,6 +697,11 @@
               "default": "caddy",
               "type": "string",
               "enum": ["caddy", "nginx", "openlitespeed"]
+            },
+            "caddyMemoryMb": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 4096
             }
           },
           "required": ["provider", "mode", "arch", "ports", "image"],
@@ -5337,6 +5357,11 @@
                       "default": "caddy",
                       "type": "string",
                       "enum": ["caddy", "nginx", "openlitespeed"]
+                    },
+                    "caddyMemoryMb": {
+                      "type": "integer",
+                      "minimum": 64,
+                      "maximum": 4096
                     }
                   },
                   "required": ["provider", "mode", "location", "serverType", "backups"],
@@ -5439,6 +5464,11 @@
                       "default": "caddy",
                       "type": "string",
                       "enum": ["caddy", "nginx", "openlitespeed"]
+                    },
+                    "caddyMemoryMb": {
+                      "type": "integer",
+                      "minimum": 64,
+                      "maximum": 4096
                     }
                   },
                   "required": ["provider", "mode", "arch", "access"],
@@ -5512,6 +5542,11 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "caddyMemoryMb": {
+                      "type": "integer",
+                      "minimum": 64,
+                      "maximum": 4096
                     },
                     "swarm": {
                       "type": "boolean",

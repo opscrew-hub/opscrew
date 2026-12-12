@@ -6,7 +6,7 @@
  */
 import type { ComputeOffer } from "@opscrew/contracts";
 import { plural } from "@opscrew/core";
-import { edgeMemoryMb, edgeProxy, serviceSpec } from "@opscrew/iac-templates";
+import { serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -17,7 +17,12 @@ import { onAppServer } from "../../design/placement";
 import { copyServerLimits } from "../../design/scaling";
 import { cheapestServerOffer, extraServerNeed } from "../../design/servers";
 import { providerProfile } from "../../providers";
-import { appMemoryMb, memoryHeadroom, monitoringLimits } from "../../shared/memory";
+import {
+  appMemoryMb,
+  memoryHeadroom,
+  monitoringLimits,
+  serverEdgeMemoryMb,
+} from "../../shared/memory";
 import {
   type Basis,
   type PlanChange,
@@ -526,7 +531,7 @@ function holdsContainers(
   const serverMb = offer.memoryGb * 1024;
   if (name === APP_SERVER) {
     const limitsMb = appMemoryMb(onAppServer(plan)) + besideAppMb;
-    return memoryHeadroom(serverMb, limitsMb, edgeMemoryMb(edgeProxy(plan))).fits;
+    return memoryHeadroom(serverMb, limitsMb, serverEdgeMemoryMb(plan, besideAppMb > 0)).fits;
   }
   const need = extraServerNeed(servicesOn(plan, name), [
     ...copyServerLimits(plan, name),

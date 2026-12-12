@@ -8,6 +8,7 @@ import { renderStorageCaddyfile } from "./caddyfile";
 import { renderStorageCompose, type StorageEdgeInput } from "./compose";
 
 export {
+  STORAGE_CADDY_MEMORY_MB,
   STORAGE_EDGE_NETWORK,
   STORAGE_EDGE_PROJECT,
   type StorageEdgeInput,

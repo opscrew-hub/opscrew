@@ -627,6 +627,7 @@ describe("DeployPlan target on a server the user owns", () => {
           }
         | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";
+      caddyMemoryMb?: number | undefined;
     }>();
     expectTypeOf<CloudDeployTarget["image"]>().toEqualTypeOf<string>();
     expect(
@@ -1088,6 +1089,7 @@ describe("DeployPlan target on an existing Portainer", () => {
         | { mode: "tunnel" }
         | { mode: "proxy"; port: number }
         | { mode: "caddy"; records?: boolean | undefined };
+      caddyMemoryMb?: number | undefined;
       swarm?: true | undefined;
     }>();
     for (const variant of [
@@ -1317,6 +1319,7 @@ describe("DeployPlan target on the localhost target", () => {
       ports: { https: 443 | 8443; http: 80 | 8080 };
       image: "registry" | "local-build";
       edge: "caddy" | "nginx" | "openlitespeed";
+      caddyMemoryMb?: number | undefined;
     }>();
     for (const variant of [
       target({ arch: "amd64", image: "registry", edge: "nginx" }),

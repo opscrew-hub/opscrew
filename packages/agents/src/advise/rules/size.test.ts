@@ -1,3 +1,4 @@
+import { EDGE_MEMORY_MB } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { STATIC_PRICES_AS_OF } from "@opscrew/provider-hetzner";
 import { describe, expect, it } from "vitest";
@@ -396,10 +397,11 @@ describe("sizeRules: a smaller server", () => {
           { servers: { app: server(reading({ cpus: 8 }), quiet) }, prices: [line] },
         ),
       );
-    // The web process and Postgres (512 MB), Caddy's 128 MB and the system's 384 MB: 8192 MB is
-    // exactly mid's memory; 1 MB more doesn't fit, though the p95 would with room to spare.
-    expect(ids(withApp(7168))).toEqual(["size.app.smaller"]);
-    expect(withApp(7169)).toEqual([]);
+    // The web process and Postgres (512 MB), the edge's 192 MB and the system's 384 MB: 7104 MB
+    // more is exactly mid's 8192 MB; 1 MB more doesn't fit, though the p95 would with room to spare.
+    const fits = 8192 - 512 - EDGE_MEMORY_MB - 384;
+    expect(ids(withApp(fits))).toEqual(["size.app.smaller"]);
+    expect(withApp(fits + 1)).toEqual([]);
   });
 
   it("counts the previews another environment runs on the app's server (US9)", () => {
@@ -412,10 +414,11 @@ describe("sizeRules: a smaller server", () => {
         ),
         besideAppMb,
       });
-    // The app and Postgres (4608 MB), Caddy's and the system's 512 MB: 3072 MB of previews fill
-    // mid's 8192 MB; 1 MB more doesn't fit.
-    expect(ids(withPreviews(3072))).toEqual(["size.app.smaller"]);
-    expect(withPreviews(3073)).toEqual([]);
+    // The app and Postgres (4608 MB), the edge's 192 MB and the system's 384 MB: 3008 MB of
+    // previews fill mid's 8192 MB; 1 MB more doesn't fit.
+    const fits = 8192 - 4608 - EDGE_MEMORY_MB - 384;
+    expect(ids(withPreviews(fits))).toEqual(["size.app.smaller"]);
+    expect(withPreviews(fits + 1)).toEqual([]);
   });
 
   it("keeps a type that holds an extra server's services, as design sizes it", () => {

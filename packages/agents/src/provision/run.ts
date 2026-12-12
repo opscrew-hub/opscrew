@@ -19,8 +19,6 @@ import {
   type CloudInitInputs,
   checkEnvironmentKey,
   DEPLOY_SECRETS,
-  edgeMemoryMb,
-  edgeProxy,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
@@ -168,7 +166,12 @@ import {
 } from "../shared/deploy-pause";
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
-import { appMemoryMb, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
+import {
+  appMemoryMb,
+  memoryHeadroom,
+  SYSTEM_RESERVE_MB,
+  serverEdgeMemoryMb,
+} from "../shared/memory";
 import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
 import { privateReach, serverRemote } from "../shared/server-address";
@@ -2955,7 +2958,8 @@ async function requireRoomForOtherApps(
   const memoryGb = offers.find((offer) => offer.id === resizeTo)?.memoryGb;
   const appMb = appMemoryMb(plan);
   const othersMb = active.reduce((sum, record) => sum + record.memoryMb + KAMAL_PROXY_MEMORY_MB, 0);
-  const edgeMb = edgeMemoryMb(edgeProxy(plan));
+  // The apps share the server's Caddy, which has at least its default limit.
+  const edgeMb = serverEdgeMemoryMb(plan, true);
   const needMb = appMb + othersMb + edgeMb + SYSTEM_RESERVE_MB;
   const instead = `Pick a server type with at least ${needMb} MB of memory with \`opscrew design\`, lower the memory limits in opscrew/plan.yaml, or remove an app from the server; then run \`${again}\` again.`;
   if (memoryGb === undefined) {

@@ -485,6 +485,14 @@ describe("renderSwarmStack", () => {
     });
   });
 
+  it("gives Caddy target.caddyMemoryMb, else its 128 MB default", () => {
+    const caddyDeploy = (plan: DeployPlan) => render(plan).doc.services.caddy?.deploy;
+    const plan = swarmPlan({ web: { mode: "caddy" } });
+    expect(caddyDeploy(plan)).toMatchObject({ resources: { limits: { memory: "128M" } } });
+    const set = DeployPlanSchema.parse({ ...plan, target: { ...plan.target, caddyMemoryMb: 256 } });
+    expect(caddyDeploy(set)).toMatchObject({ resources: { limits: { memory: "256M" } } });
+  });
+
   it("supports proxy mode publishing only the chosen port", () => {
     const { doc } = render(swarmPlan({ web: { mode: "proxy", port: 8080 } }));
     expect(doc.services.caddy?.ports).toEqual(["8080:80"]);

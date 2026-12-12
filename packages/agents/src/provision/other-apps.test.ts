@@ -416,6 +416,18 @@ describe.skipIf(!findExecutable("git"))(
         expect(error.hint).toContain("opscrew design");
       });
 
+      it("counts Caddy at its 128 MB default for a small site's 64 MB, as the apps share it", async () => {
+        const small = deployedPlan("cx33");
+        const t = await provisionWith(
+          { ...small, target: { ...small.target, caddyMemoryMb: 64 } } as DeployPlan,
+          before,
+          { records: [secondAppRecord({ memoryMb: 7000 })] },
+        );
+        const error = await refusedBeforeAnyChange(t);
+        // Caddy 128, kamal-proxy 32 and the connector 32.
+        expect(error.message).toContain("and 192 MB for OpsCrew's edge");
+      });
+
       it("says that the other apps restart with the server when it fits", async () => {
         const t = await provisionWith(plan(), before, { records: [secondAppRecord()] });
         wentOn(t);

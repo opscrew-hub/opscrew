@@ -17,7 +17,9 @@ import { CONNECTOR_MEMORY_MB, TUNNEL_ORIGIN_PORT } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { withMonitoring } from "../workflow/__fixtures__/plans";
 import {
+  CADDY_MEMORY_MB,
   CADDY_METRICS_PORT,
+  caddyMemoryMb,
   EDGE_MEMORY_MB,
   EDGE_UPSTREAM,
   EDGE_VERSION,
@@ -85,8 +87,8 @@ describe("the edge's Compose project", () => {
     expect(doc.networks).toEqual({ "opscrew-edge": { external: true } });
   });
 
-  it("limits the memory of Caddy (64 MB) and kamal-proxy (32 MB), without swap", () => {
-    expect(doc.services.caddy).toMatchObject({ mem_limit: "64m", memswap_limit: "64m" });
+  it("limits the memory of Caddy (128 MB) and kamal-proxy (32 MB), without swap", () => {
+    expect(doc.services.caddy).toMatchObject({ mem_limit: "128m", memswap_limit: "128m" });
     expect(doc.services["kamal-proxy"]).toMatchObject({ mem_limit: "32m", memswap_limit: "32m" });
   });
 
@@ -157,6 +159,54 @@ describe("the edge's Compose project", () => {
     }
   });
 
+  describe("Caddy's memory limit", () => {
+    /** `p` with `target.caddyMemoryMb: mb`. */
+    const withCaddy = (p: DeployPlan, mb: number) =>
+      DeployPlanSchema.parse({ ...p, target: { ...p.target, caddyMemoryMb: mb } });
+    const limits = (p: DeployPlan) => {
+      const caddy = edge(p).services.caddy;
+      return [caddy?.mem_limit, caddy?.memswap_limit];
+    };
+
+    it("is 128 MB, swap included, when the plan sets none", () => {
+      expect(CADDY_MEMORY_MB).toBe(128);
+      expect(caddyMemoryMb(shop)).toBe(128);
+      expect(limits(shop)).toEqual(["128m", "128m"]);
+    });
+
+    it("is the plan's target.caddyMemoryMb, swap included, on every access mode", () => {
+      for (const p of [shop, filtered, tunnelled]) {
+        expect(caddyMemoryMb(withCaddy(p, 256))).toBe(256);
+        expect(limits(withCaddy(p, 256))).toEqual(["256m", "256m"]);
+      }
+    });
+
+    it("changes only Caddy's two lines, in the form the deploy reads and sets", () => {
+      const lines = (p: DeployPlan) => renderEdgeCompose(p).content.split("\n");
+      const before = lines(shop);
+      const after = lines(withCaddy(shop, 256));
+      const changed = before
+        .map((line, i) => [line, after[i]])
+        .filter(([line, other]) => line !== other);
+      expect(after).toHaveLength(before.length);
+      expect(changed).toEqual([
+        ["    mem_limit: 128m", "    mem_limit: 256m"],
+        ["    memswap_limit: 128m", "    memswap_limit: 256m"],
+      ]);
+      // In Caddy's service, after kamal-proxy's (whose limit stays 32 MB).
+      const caddy = after.indexOf("  caddy:");
+      expect(after.indexOf("    mem_limit: 32m")).toBeLessThan(caddy);
+      expect(after.indexOf("    mem_limit: 256m")).toBeGreaterThan(caddy);
+    });
+
+    it("is the memory design counts for the edge", () => {
+      expect(edgeMemoryMb("caddy", 256)).toBe(EDGE_MEMORY_MB - CADDY_MEMORY_MB + 256);
+      // nginx and OpenLiteSpeed have no Caddy.
+      expect(edgeMemoryMb("nginx", 256)).toBe(edgeMemoryMb("nginx"));
+      expect(edgeMemoryMb("openlitespeed", 256)).toBe(edgeMemoryMb("openlitespeed"));
+    });
+  });
+
   it("carries its version stamp, OpsCrew's edge date and change number, right after its name", () => {
     expect(Object.keys(doc).slice(0, 2)).toEqual(["name", EDGE_VERSION_KEY]);
     expect(doc[EDGE_VERSION_KEY]).toBe(EDGE_VERSION);
@@ -195,8 +245,8 @@ describe("the edge's Compose project", () => {
       sha256: hash([...modes, ...modes.map(on("nginx"))]),
       openlitespeed: hash(modes.map(on("openlitespeed"))),
     }).toEqual({
-      version: 2026120401,
-      sha256: "a827e2528e6543bb570c0aeec419635fdda85e1b0bdf3c4547bebf573927c62d",
+      version: 2026121101,
+      sha256: "7c4cc3d8e25b33291c68cc966d69b4f8d0919691d4f1210d4c3ca19dd2a132d5",
       openlitespeed: "1cb6c4103660b634d9562d6458c69d38ec30654dc84a63c72c862edecf1f5933",
     });
   });

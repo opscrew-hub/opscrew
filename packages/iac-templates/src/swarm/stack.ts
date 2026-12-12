@@ -43,7 +43,7 @@ import {
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
-import { CADDY_MEMORY_MB } from "../edge";
+import { caddyMemoryMb } from "../edge";
 import { IMAGES } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
@@ -822,7 +822,7 @@ export function renderSwarmStack(
     // On the data node in every mode, where the stamp's volume is; only certificates of its own
     // make it stop its old task first.
     services.caddy = toSwarmService(caddyRaw, {
-      fallbackMemoryMb: CADDY_MEMORY_MB,
+      fallbackMemoryMb: caddyMemoryMb(plan),
       placement: { replicas: 1, stopFirst: web.mode === "caddy", pinned: true },
       dataNodeId,
       networks: ["edge"],

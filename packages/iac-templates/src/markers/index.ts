@@ -27,11 +27,11 @@ export const TEMPLATE_REVISIONS = {
   "gha-pages": 1,
   "gha-hosting": 1,
   "gha-sftp": 1,
-  "gitlab-deploy": 4,
-  "forgejo-gitea-deploy": 6,
-  "azure-pipelines-deploy": 4,
-  "bitbucket-deploy": 4,
-  "deploy-steps": 5,
+  "gitlab-deploy": 5,
+  "forgejo-gitea-deploy": 7,
+  "azure-pipelines-deploy": 5,
+  "bitbucket-deploy": 5,
+  "deploy-steps": 6,
   "check-script": 2,
 } as const satisfies Record<string, number>;
 

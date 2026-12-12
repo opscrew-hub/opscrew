@@ -10,7 +10,6 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ComputeCatalog, Money } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError, upperFirst } from "@opscrew/core";
-import { edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
 import {
   ADDON_MEMORY_DEFAULTS,
   APP_SERVER,
@@ -54,6 +53,7 @@ import {
   memoryHeadroom,
   monitoringLimits,
   SYSTEM_RESERVE_MB,
+  serverEdgeMemoryMb,
 } from "../shared/memory";
 import { writePlanIfChanged } from "../shared/plan-file";
 import { hasDeployment, serverWords } from "../shared/server-address";
@@ -241,7 +241,10 @@ function loadOf(draft: DeployPlan, room: Room): { limitsMb: number; edgeMb: numb
   if (room.name === APP_SERVER) {
     return {
       limitsMb: appMemoryMb(onAppServer(draft)) + othersMb(room, draft.app.name),
-      edgeMb: edgeMemoryMb(edgeProxy(draft)),
+      edgeMb: serverEdgeMemoryMb(
+        draft,
+        otherActiveApps(room.facts?.apps ?? [], draft.app.name).length > 0,
+      ),
     };
   }
   const services = draft.services.filter((s) => s.enabled && s.server === room.name);

@@ -188,6 +188,8 @@ describe("runDesign for an existing Portainer", () => {
       arch: "arm64",
       redeploy: "updater",
       web: { mode: "tunnel" },
+      // A lone small site: design's 64 MB for its Caddy (#285).
+      caddyMemoryMb: 64,
     });
     // Served through the tunnel, behind Cloudflare.
     expect(result.plan.dns).toMatchObject({ provider: "cloudflare", proxied: true });
@@ -395,6 +397,30 @@ describe("runDesign for an existing Portainer", () => {
     await recordPortainerConnection(deps.paths, CONNECTION);
     const switched = await runDesign(deps, { catalog: euCatalog() });
     expect(switched.plan.target.provider).toBe("hetzner");
+  });
+
+  it("takes design's 64 MB for Caddy along from a server, and away once the site is sized for more users", async () => {
+    const deps = await setup(makeRequirements());
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.target).toMatchObject({ provider: "hetzner", caddyMemoryMb: 64 });
+    await writeArtifact("requirements", deps.paths.files.requirements, onCloudflare());
+    expect((await runDesign(deps)).plan.target).toMatchObject({
+      provider: "portainer",
+      caddyMemoryMb: 64,
+    });
+    await writeArtifact(
+      "requirements",
+      deps.paths.files.requirements,
+      onCloudflare({ answeredAt: "2026-10-12T07:00:00.000Z", expectedMonthlyUsers: "10k-100k" }),
+    );
+    const later = await createTestPhaseDeps({
+      root: deps.paths.root,
+      env: deps.env,
+      clock: { now: () => new Date("2026-10-12T08:00:00.000Z") },
+    });
+    const { plan } = await runDesign(later);
+    expect(plan.target.provider).toBe("portainer");
+    expect(plan.target).not.toHaveProperty("caddyMemoryMb");
   });
 
   it("stops before a deployed Hetzner server is switched to a Portainer", async () => {

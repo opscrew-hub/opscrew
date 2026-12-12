@@ -16,6 +16,9 @@ target:
   edge: nginx # or openlitespeed, or caddy, the default
 ```
 
+When you choose nginx or OpenLiteSpeed, remove `target.caddyMemoryMb` from the plan if it has one
+(design writes it for a small site): only Caddy takes it ([Caddy's memory](#caddys-memory)).
+
 Visitors get the same protections from all three:
 
 - TLS 1.2 and 1.3 only, and HTTP redirected to HTTPS;
@@ -39,6 +42,25 @@ already holds other OpsCrew apps, provision refuses a different choice before ch
 While the server holds only this app, the proxy can be switched: the plan shows the switch and the
 short interruption it causes (a few seconds for proxied hostnames, under a minute for DNS-only ones,
 while the new proxy gets its certificates). Switching several apps at once is not supported yet.
+
+## Caddy's memory
+
+Caddy gets 128 MB of memory by default, with no swap beyond it. It needs more with more traffic and more open connections. When it runs out, the system stops it, and every site on the server goes down until it restarts. Five busy apps on one server used about 55 MB, so 128 MB leaves room for a typical server. Raise it when Caddy uses more than about three quarters of its limit at busy times (`docker stats opscrew-edge-caddy-1` on the server shows both), or when it was stopped for lack of memory (`docker inspect -f '{{.State.OOMKilled}}' opscrew-edge-caddy-1` says `true`). To give it more, set `target.caddyMemoryMb` in `opscrew/plan.yaml`, then run `npx opscrew provision`; the next deploy puts it live:
+
+```yaml
+target:
+  provider: hetzner
+  caddyMemoryMb: 256 # whole MB, from 64 to 4096; 128 when absent
+```
+
+- **A small site alone on its server** gets 64 MB. When the app is the only OpsCrew app on the server, with no previews there, and the interview sized it for under 1,000 users a month, design writes `caddyMemoryMb: 64`, so a static site still fits a 1 GB server. A later design takes it away once the app is sized for more users, or, on [your own server](own-server.md), once it finds another OpsCrew app there, and Caddy goes back to 128 MB. A second app's first deploy lifts Caddy to 128 MB on the server at once (below), and while other apps share the server, provision, [`advise`](advise.md) and turning on [monitoring](monitoring.md) count Caddy at 128 MB or more, whatever this app's plan says. Any other value you set is yours, and design keeps it: to keep 128 MB on a small site, set `caddyMemoryMb: 128`. A small site designed before Caddy's default became 128 MB has no such value: run `npx opscrew design` again to keep its Caddy at 64 MB.
+- **Several apps on one server** share its Caddy, which gets the largest value among them. Setting it in one app's plan is enough: while another OpsCrew app has a site on the server, a deploy of an app with a smaller value, or none, keeps the server's larger one, and says so. The apps' deploys never switch it back and forth.
+- **To lower it**, lower it in the plan. While the server holds only this app, its next deploy lowers it. With other apps there, lower it in every app's plan on the server, then edit `mem_limit` and `memswap_limit` under `caddy` in `/srv/edge/compose.yaml` on the server to the new value: the next deploy of any of them applies it.
+- **Only the app's own server runs Caddy.** Servers that run only [web copies](scaling.md) or [services placed on them](split-placement.md) have none, so the value applies to the app's server alone.
+- **In [your Portainer](portainer-target.md)**, the Caddy in the app's stack gets the value; each app's stack has its own.
+- **nginx and OpenLiteSpeed** have no Caddy: plans with `target.edge: nginx` or `openlitespeed` refuse `target.caddyMemoryMb`.
+
+Design, provision and [`advise`](advise.md) count the value when they check the server's memory.
 
 ## Your app's own headers
 

@@ -235,7 +235,7 @@ Before any change, OpsCrew refuses an app when:
 
 Design checks the memory: the server's memory, minus the memory limits of the apps already there
 (including 32 MB for each additional app's `kamal-proxy` and any tunnel connectors), OpsCrew's edge
-(128 MB on Caddy) and the system (384 MB), must hold the new app's components. It warns when less
+(192 MB on Caddy) and the system (384 MB), must hold the new app's components. It warns when less
 than 15% stays free. Provision runs the same check before it plans anything, so a memory limit
 raised by hand in the plan that no longer fits beside the other apps is refused before any change.
 

@@ -133,6 +133,33 @@ function deploySteps(plan: ReturnType<typeof scaledPlan>): Step[] {
   return wf.jobs.deploy.steps;
 }
 
+describe("Caddy's memory limit (target.caddyMemoryMb) with copies on other servers", () => {
+  it("sets the edge up on the app's server only: the copy servers run no edge and no Caddy", () => {
+    const base = scaledPlan({ withWorkerCopy: true, withHybridCache: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, caddyMemoryMb: 256 },
+    });
+    const steps = deploySteps(plan);
+    const start = steps.find((s) => s.id === "start");
+    expect(start?.run).toContain("_caddy_mine=");
+    expect(start?.run).toContain("x-opscrew-edge-version");
+    const onCopies = steps.filter(
+      (s) => s !== start && /web-2|web_2|worker-1|worker_1/.test(`${s.id ?? ""} ${s.name ?? ""}`),
+    );
+    expect(onCopies.map((s) => s.id ?? s.name)).toEqual(
+      expect.arrayContaining(["copy_web_2", "copy_worker_1"]),
+    );
+    // The web copy's own proxy, which the app server's Caddy reaches over the private network.
+    expect(onCopies.find((s) => s.id === "copy_web_2")?.run).toContain("app-proxy");
+    for (const step of onCopies) {
+      const name = step.id ?? step.name;
+      expect(step.run ?? "", name).not.toContain("_caddy_mine");
+      expect(step.run ?? "", name).not.toContain("x-opscrew-edge-version");
+    }
+  });
+});
+
 describe("033 copy-server deploy secrets & serial rolling workflow (T3307)", () => {
   it("lists per-copy-server app.env and optional worker.db.env deploy secrets", () => {
     const plan = scaledPlan({ withPooler: true, withWorkerCopy: true });
