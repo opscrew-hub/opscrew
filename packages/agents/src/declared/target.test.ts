@@ -167,6 +167,25 @@ describe("declaredForTarget (066 T6604)", () => {
     ]);
   });
 
+  it("strips app.capAdd on serverless, hosting and managed-cloud targets, which run no container of the app", () => {
+    const withCaps: DeclaredApp = {
+      schemaVersion: 1,
+      app: { port: 8080, capAdd: ["CHOWN", "SETUID"] },
+    };
+    for (const [kind, label] of [
+      ["hosting", "a hosting account"],
+      ["serverless", "Cloudflare hosting"],
+      ["serverless-static", "GitHub Pages"],
+      ["managed-cloud", "AWS"],
+    ] as const) {
+      const result = declaredForTarget(withCaps, kind, label, "opscrew/declared.yaml");
+      expect(result.declared?.app?.capAdd).toBeUndefined();
+      expect(result.notUsed).toContain(
+        `app.capAdd from opscrew/declared.yaml is not used on ${label}.`,
+      );
+    }
+  });
+
   it("strips companions on serverless, hosting, and managed-cloud targets with a clear note (070, FR-7006)", () => {
     const withCompanions: DeclaredApp = {
       schemaVersion: 1,
@@ -194,6 +213,19 @@ describe("declaredForTarget (066 T6604)", () => {
       expect(result.notUsed).toEqual([
         `companions from opscrew/declared.yaml is not used on ${label}.`,
       ]);
+    }
+  });
+
+  it("strips the game's console where the game-server agent cannot run, with a clear note (162)", () => {
+    const withGame: DeclaredApp = { schemaVersion: 1, game: { console: "linuxgsm" } };
+    for (const [kind, label] of [
+      ["hosting", "a hosting account"],
+      ["serverless", "Cloudflare hosting"],
+      ["managed-cloud", "AWS"],
+    ] as const) {
+      const result = declaredForTarget(withGame, kind, label, "opscrew/declared.yaml");
+      expect(result.declared).toBeUndefined();
+      expect(result.notUsed).toEqual([`game from opscrew/declared.yaml is not used on ${label}.`]);
     }
   });
 });

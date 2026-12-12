@@ -2,8 +2,11 @@
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
+  GAME_APP_TMUX_ROOT,
   type GameServerAction,
   type GameServerBackupLimits,
+  type GameServerConsole,
+  type GameServerRcon,
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
   gameServerAgentOf,
@@ -26,6 +29,7 @@ import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
+import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
 import { renderGameAgentScript } from "./game-agent-script";
 import { hardened } from "./services";
 
@@ -37,6 +41,14 @@ export const GAME_AGENT_PROXY_SERVICE = "opscrew-game-agent-proxy";
 
 /** Isolated outbound-only bridge network for the game-server action agent. */
 export const GAME_AGENT_NETWORK = "game-agent";
+
+/**
+ * With `console: rcon`, the network (`internal: true`, no way out) that only `app` and
+ * `opscrew-game-agent` join, on which the agent reaches the game's RCON port (ADR 0043,
+ * 2026-12-11 amendment). The game listens on all its networks, so the app's other services on
+ * `internal` reach that port too, behind the generated password.
+ */
+export const GAME_RCON_NETWORK = "game-rcon";
 
 /** Memory limit (MB) for the game-server action agent container. */
 export const GAME_AGENT_MEMORY_MB = 64;
@@ -63,6 +75,34 @@ export const GAME_AGENT_BACKUP_PREFIX = "game-backups";
  */
 export const GAME_AGENT_CONTROL_PREFIX = "game-control";
 
+/**
+ * The console relay's Compose service (`console: linuxgsm`, ADR 0043's 2026-12-10 amendment): the
+ * game's own image, as the game's user, with no network, holding the game's tmux socket.
+ */
+export const GAME_CONSOLE_RELAY_SERVICE = "opscrew-console-relay";
+
+/** Memory limit (MB) of the console relay. */
+export const GAME_CONSOLE_RELAY_MEMORY_MB = 32;
+
+/**
+ * Named volume of the game's tmux folder, mounted at {@link GAME_TMUX_PATH} in `app` and in the
+ * console relay alone. It sits at tmux's own default path, so every tmux call in the game's
+ * container finds it, the image's cron jobs too, which never see Compose's environment.
+ */
+export const GAME_TMUX_VOLUME = "game-tmux";
+
+/**
+ * Named volume of the relay's pipe and reply, mounted in the console relay (at
+ * {@link GAME_RELAY_CONSOLE_DIR}) and the agent alone.
+ */
+export const GAME_CONSOLE_VOLUME = "game-console";
+
+/** The console relay's script, relative to the runtime folder; mounted read-only. */
+export const GAME_CONSOLE_RELAY_SCRIPT_FILE = "game-agent/console-relay.sh";
+
+/** Where the console relay's script is mounted inside its container. */
+export const GAME_RELAY_SCRIPT_PATH = "/opscrew-console-relay.sh";
+
 /** File name of the redacted JSONL audit log on the target (ADR 0043 D4). */
 export const GAME_AGENT_AUDIT_LOG_FILE = "game-agent.audit.jsonl";
 
@@ -80,6 +120,12 @@ export const GAME_AGENT_CONTAINER_BACKUP_DIR = "/game-backups";
 
 /** Mount path of the control folder inside `opscrew-game-agent`, read-write. */
 export const GAME_AGENT_CONTAINER_CONTROL_DIR = "/game-control";
+
+/**
+ * Mount path, inside `opscrew-game-agent`, of the folder it shares with the console relay (with
+ * `console: linuxgsm`): the relay's pipe and its reply.
+ */
+export const GAME_AGENT_CONTAINER_CONSOLE_DIR = "/game-console";
 
 /**
  * Mount path of the control folder inside the game's `app` container, read-only: its entrypoint
@@ -111,6 +157,10 @@ export interface GameAgentBoundsManifest {
   writableConfigs: readonly GameServerWritableConfig[];
   updateLimits?: GameServerUpdateLimits;
   backupLimits?: GameServerBackupLimits;
+  /** How `console-command` reaches the game, when not the default `attach`. */
+  console?: Exclude<GameServerConsole, "attach">;
+  /** RCON's port and password variable, with `console: rcon`. */
+  rcon?: GameServerRcon;
   disclosure: string;
 }
 
@@ -125,10 +175,24 @@ export function gameAgentAuditLogPath(plan: DeployPlan): string {
 }
 
 /**
- * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
- * game-server action agent's standing-approval bounds.
+ * How `console-command` reaches the game in `plan`: `gameServer.agent.console`, `attach` when it
+ * is absent; `undefined` without an enabled agent that allows `console-command`.
  */
-export function gameServerBoundsDisclosure(plan?: Pick<DeployPlan, "app" | "environment">): string {
+export function gameConsoleOf(plan: Pick<DeployPlan, "gameServer">): GameServerConsole | undefined {
+  const agent = gameServerAgentOf(plan);
+  if (agent === undefined || !agent.allowedActions.includes("console-command")) return undefined;
+  return agent.console ?? "attach";
+}
+
+/**
+ * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
+ * game-server action agent's standing-approval bounds, with `console: linuxgsm` what the console
+ * relay's tmux socket reaches (the 2026-12-10 amendment), and with `console: rcon` what the private
+ * network and the game's inspect reach (the 2026-12-11 amendment).
+ */
+export function gameServerBoundsDisclosure(
+  plan?: Pick<DeployPlan, "app" | "environment" | "gameServer">,
+): string {
   const scope =
     plan === undefined ? "this app and environment" : `${plan.app.name} (${environmentName(plan)})`;
   const hostPath =
@@ -144,7 +208,24 @@ export function gameServerBoundsDisclosure(plan?: Pick<DeployPlan, "app" | "envi
     `\`docker\` group on that server), or anyone who can push to the deploy branch (whose CI ` +
     `workflow deploys as the deploy user and uploads \`game-agent/game-agent.mjs\` and ` +
     `\`game-agent/Caddyfile\`) can alter the agent, proxy, or game container directly and ` +
-    `exceed these bounds.`
+    `exceed these bounds.` +
+    (plan !== undefined && gameConsoleOf(plan) === "linuxgsm"
+      ? ` With \`console: linuxgsm\`, OpsCrew's console relay holds the game's tmux socket: a ` +
+        `tampered agent can only type one line at a time into the game's console, but a tampered ` +
+        `relay (its script \`${GAME_CONSOLE_RELAY_SCRIPT_FILE}\` ships with each deploy) can run ` +
+        `commands as the game's own user inside the game's container, though not as root, on the ` +
+        `host or in another container.`
+      : "") +
+    (plan !== undefined && gameConsoleOf(plan) === "rcon"
+      ? ` With \`console: rcon\`, the agent and the game share a network that no other container ` +
+        `joins: a tampered agent can reach any port of the game's container on it, not only ` +
+        `RCON's (Docker can't limit a network to one port), and gets the game's full RCON ` +
+        `console, the reach console-command already gives. And through the game container's ` +
+        `inspect, the agent can read the game's environment, RCON's password included, as ` +
+        `redaction already requires; it still mounts none of the app's env files. The game's RCON ` +
+        `port is also reachable from the app's other services on its internal network, as every ` +
+        `port the game listens on is, behind the generated 32-character password.`
+      : "")
   );
 }
 
@@ -193,7 +274,10 @@ export function checkGameServerAgent(plan: DeployPlan): void {
     ...plan.processes.cron.map((job) => ({ what: "cron job", name: job.name })),
   ];
   const taken = names.find(
-    ({ name }) => name === GAME_AGENT_SERVICE || name === GAME_AGENT_PROXY_SERVICE,
+    ({ name }) =>
+      name === GAME_AGENT_SERVICE ||
+      name === GAME_AGENT_PROXY_SERVICE ||
+      name === GAME_CONSOLE_RELAY_SERVICE,
   );
   if (taken !== undefined) {
     throw new OpsCrewError(
@@ -230,10 +314,28 @@ function safeRelativeMountPath(rawPath: string, label: string): string {
  * so the game container and `opscrew-game-agent` operate on the exact same isolated folder
  * (`./game-data/<dataDir>:<appDataPath>`, `/game-data` by default, never colliding with runtime
  * folders like `game-agent/` or `edge/`), and with `game-update` the agent's control folder read-only
- * (`./game-control/<dataDir>:/opscrew-control:ro`). Returns `[]` when `gameServer.agent` is absent
- * or disabled (keeping existing plans byte-identical).
+ * (`./game-control/<dataDir>:/opscrew-control:ro`), and with `console: linuxgsm` the game's tmux
+ * folder shared with the console relay (`game-tmux:/tmp/tmux-<the deploy user's UID>`). Returns
+ * `[]` when `gameServer.agent` is absent or disabled (keeping existing plans byte-identical).
  */
 export function gameAgentAppVolumes(plan: DeployPlan): string[] {
+  return [
+    ...gameDataVolumes(plan),
+    ...(gameConsoleOf(plan) === "linuxgsm" ? [`${GAME_TMUX_VOLUME}:${GAME_TMUX_PATH}`] : []),
+  ];
+}
+
+/**
+ * The networks of the game's `app` service with `console: rcon` (and `console-command`): its
+ * project's `internal` and {@link GAME_RCON_NETWORK}, on which the agent reaches RCON. `{}`
+ * otherwise, keeping `app` as it was.
+ */
+export function gameAgentAppNetworks(plan: DeployPlan): { networks?: string[] } {
+  return gameConsoleOf(plan) === "rcon" ? { networks: ["internal", GAME_RCON_NETWORK] } : {};
+}
+
+/** The game's data folder and, with `game-update`, the agent's control folder read-only. */
+function gameDataVolumes(plan: DeployPlan): string[] {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return [];
   const dataDir = safeDataMountSubpath(agent.dataDir);
@@ -246,14 +348,13 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
 }
 
 /**
- * {@link gameAgentAppVolumes}, all read-only: the mounts of the app's workers on the app's own
+ * The game's data and control folders, read-only: the mounts of the app's workers on the app's own
  * server, so a template's reader of the game's data folder (lock files, the console log) can run
- * as a worker and see the agent's update requests. `[]` without an enabled `gameServer.agent`.
+ * as a worker and see the agent's update requests. Never the game's tmux folder. `[]` without an
+ * enabled `gameServer.agent`.
  */
 export function gameAgentWorkerVolumes(plan: DeployPlan): string[] {
-  return gameAgentAppVolumes(plan).map((volume) =>
-    volume.endsWith(":ro") ? volume : `${volume}:ro`,
-  );
+  return gameDataVolumes(plan).map((volume) => (volume.endsWith(":ro") ? volume : `${volume}:ro`));
 }
 
 /**
@@ -280,6 +381,11 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
     })),
     ...(agent.updateLimits !== undefined ? { updateLimits: { ...agent.updateLimits } } : {}),
     ...(agent.backupLimits !== undefined ? { backupLimits: { ...agent.backupLimits } } : {}),
+    // Only when set (attach is the default), so the bounds of earlier plans keep their hash.
+    ...(agent.console !== undefined && agent.console !== "attach"
+      ? { console: agent.console }
+      : {}),
+    ...(agent.rcon !== undefined ? { rcon: { ...agent.rcon } } : {}),
     disclosure: gameServerBoundsDisclosure(plan),
   };
 }
@@ -333,8 +439,8 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
 
 /**
  * Renders the runtime files uploaded with Compose for the game-server action agent
- * (`game-agent/Caddyfile` and `game-agent/game-agent.mjs`), or `[]` when
- * `plan.gameServer?.agent?.enabled !== true`.
+ * (`game-agent/Caddyfile`, `game-agent/game-agent.mjs`, and with `console: linuxgsm` the console
+ * relay's `game-agent/console-relay.sh`), or `[]` when `plan.gameServer?.agent?.enabled !== true`.
  *
  * Deliberately excludes the bounds manifest: `/etc/opscrew/game-agent/<app>/bounds.json` is
  * installed only by the root-owned, SHA-256 hash-approved host plan (never uploaded from CI).
@@ -343,12 +449,14 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return [];
   checkGameServerAgent(plan);
+  const delivery = gameConsoleOf(plan);
   const caddyfile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/Caddyfile`,
     content: renderGameAgentCaddyfile({
       project: plan.app.name,
       service: "app",
       allowedActions: agent.allowedActions,
+      ...(delivery === undefined ? {} : { console: delivery }),
     }),
     kind: "runtime",
   };
@@ -357,12 +465,82 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
     content: renderGameAgentScript(),
     kind: "runtime",
   };
-  return [caddyfile, scriptFile];
+  const relayFile: RenderedFile[] =
+    delivery === "linuxgsm"
+      ? [
+          {
+            path: `${runtimeDir(plan)}/${GAME_CONSOLE_RELAY_SCRIPT_FILE}`,
+            content: renderConsoleRelayScript(),
+            kind: "runtime",
+          },
+        ]
+      : [];
+  return [caddyfile, scriptFile, ...relayFile];
+}
+
+/**
+ * A named volume in memory, owned by the game's user (the deploy user), holding one of the relay's
+ * folders: nothing on it runs, and it holds no setuid file or device.
+ */
+function relayTmpfs(mode: string): object {
+  const owner = `uid=${deployId("OPSCREW_DEPLOY_UID")},gid=${deployId("OPSCREW_DEPLOY_GID")}`;
+  return {
+    driver_opts: {
+      type: "tmpfs",
+      device: "tmpfs",
+      o: `size=1m,${owner},mode=${mode},noexec,nosuid,nodev`,
+    },
+  };
+}
+
+/**
+ * The console relay's Compose service (`console: linuxgsm`): the game's image (`appImage`, its
+ * digest included), as the game's user (the deploy user, {@link gameAgentAppEnvironment}), with
+ * no network, a read-only root and no capabilities, mounting only its script (read-only), the
+ * game's tmux folder and the folder it shares with the agent. No env file: it gets none of the
+ * app's secrets.
+ */
+function consoleRelayService(appImage: string): object {
+  return {
+    image: appImage,
+    entrypoint: ["/bin/sh", GAME_RELAY_SCRIPT_PATH],
+    restart: "unless-stopped",
+    user: DEPLOY_USER_IDS,
+    network_mode: "none",
+    volumes: [
+      `./${GAME_CONSOLE_RELAY_SCRIPT_FILE}:${GAME_RELAY_SCRIPT_PATH}:ro`,
+      `${GAME_TMUX_VOLUME}:${GAME_TMUX_PATH}`,
+      `${GAME_CONSOLE_VOLUME}:${GAME_RELAY_CONSOLE_DIR}`,
+    ],
+    read_only: true,
+    // The image's own health check is the game's, which the relay does not run.
+    healthcheck: { disable: true },
+    ...memoryLimit(GAME_CONSOLE_RELAY_MEMORY_MB),
+    ...hardened({ noCapabilities: true }),
+  };
 }
 
 /** A Compose variable the deploy writes into `.env`, required. */
 function deployId(name: string): string {
   return `\${${name}:?${name} is not set; deploy with the OpsCrew workflow}`;
+}
+
+/** The deploy user's `<uid>:<gid>`: the agent's user, and with `console: linuxgsm` the game's. */
+const DEPLOY_USER_IDS = `${deployId("OPSCREW_DEPLOY_UID")}:${deployId("OPSCREW_DEPLOY_GID")}`;
+
+/** The game's tmux folder with `console: linuxgsm`: tmux's default for the deploy user. */
+const GAME_TMUX_PATH = `${GAME_APP_TMUX_ROOT}/tmux-${deployId("OPSCREW_DEPLOY_UID")}`;
+
+/**
+ * The game's user on a LinuxGSM image (`console: linuxgsm`, whatever the actions): LinuxGSM's
+ * `UID` and `GID`, which its entrypoint gives `/data` to at each start and runs the game as, set
+ * to the deploy user's. So the agent edits the game's files as their owner, and the console relay
+ * reaches the game's tmux session. `{}` otherwise.
+ */
+export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string> {
+  return gameServerAgentOf(plan)?.console === "linuxgsm"
+    ? { UID: deployId("OPSCREW_DEPLOY_UID"), GID: deployId("OPSCREW_DEPLOY_GID") }
+    : {};
 }
 
 /**
@@ -378,11 +556,19 @@ function deployId(name: string): string {
  *   folder `./game-control/<dataDir>:/game-control` (read-only in `app`), and never mounts
  *   `/var/run/docker.sock`, `.env`, `app.env`, `agent.env`, or SSH keys;
  * - `opscrew-game-agent-proxy`: `network_mode: "none"` Caddy proxy exposing only the approved
- *   actions on the single game service container `<project>-app-1` (never `containers/json`).
+ *   actions on the single game service container `<project>-app-1` (never `containers/json`);
+ * - with `console: linuxgsm`, `opscrew-console-relay` on the game's image `appImage`, and the two
+ *   in-memory volumes it shares: the game's tmux folder with `app`, its pipe and reply with the
+ *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
+ *   user;
+ * - with `console: rcon`, the agent also joins {@link GAME_RCON_NETWORK} (`internal: true`), which
+ *   only `app` shares ({@link gameAgentAppNetworks}).
+ * The agent takes the console's delivery and RCON's settings from the approved bounds.
  */
 export function gameAgentServices(
   plan: DeployPlan,
-  opscrewVersion?: string,
+  opscrewVersion: string | undefined,
+  appImage: string,
 ): {
   services: Record<string, object>;
   networks: Record<string, object>;
@@ -435,12 +621,15 @@ export function gameAgentServices(
     const dataDir = safeDataMountSubpath(agent.dataDir);
     volumes.push(`./${GAME_AGENT_CONTROL_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_CONTROL_DIR}`);
   }
+  const relay = gameConsoleOf(plan) === "linuxgsm";
+  if (relay) volumes.push(`${GAME_CONSOLE_VOLUME}:${GAME_AGENT_CONTAINER_CONSOLE_DIR}`);
+  const rcon = gameConsoleOf(plan) === "rcon";
 
   const service = {
     image: IMAGES.nodeAlpine.ref,
     command: ["node", "--max-old-space-size=32", "/game-agent/game-agent.mjs"],
     restart: "unless-stopped",
-    user: `${deployId("OPSCREW_DEPLOY_UID")}:${deployId("OPSCREW_DEPLOY_GID")}`,
+    user: DEPLOY_USER_IDS,
     env_file: [{ path: GAME_AGENT_ENV_FILE, required: false }],
     environment: {
       OPSCREW_APP: plan.app.name,
@@ -455,7 +644,7 @@ export function gameAgentServices(
       ...(opscrewVersion !== undefined ? { OPSCREW_VERSION: opscrewVersion } : {}),
     },
     volumes,
-    networks: [GAME_AGENT_NETWORK],
+    networks: [GAME_AGENT_NETWORK, ...(rcon ? [GAME_RCON_NETWORK] : [])],
     read_only: true,
     ...memoryLimit(GAME_AGENT_MEMORY_MB),
     ...hardened({ noCapabilities: true }),
@@ -468,8 +657,17 @@ export function gameAgentServices(
         GAME_AGENT_PROXY_MEMORY_MB,
         "./game-agent/Caddyfile",
       ),
+      ...(relay ? { [GAME_CONSOLE_RELAY_SERVICE]: consoleRelayService(appImage) } : {}),
     },
-    networks: { [GAME_AGENT_NETWORK]: {} },
-    volumes: { [GAME_AGENT_PROXY_VOLUME]: {} },
+    networks: {
+      [GAME_AGENT_NETWORK]: {},
+      ...(rcon ? { [GAME_RCON_NETWORK]: { internal: true } } : {}),
+    },
+    volumes: {
+      [GAME_AGENT_PROXY_VOLUME]: {},
+      ...(relay
+        ? { [GAME_TMUX_VOLUME]: relayTmpfs("0700"), [GAME_CONSOLE_VOLUME]: relayTmpfs("0755") }
+        : {}),
+    },
   };
 }

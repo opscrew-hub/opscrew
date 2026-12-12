@@ -100,11 +100,26 @@ with an ADR for its second host-plan type.
   plan lists the app's `opscrew-<app>-` configs outside the new stack's set, and apply removes them
   after the stack update; one Docker still reports in use is left for the next run and said so,
   never an error. A teardown plan removes all of them after the stack.
+  Configs are labelled `opscrew.app=<app>` at creation, and removal takes only configs with that
+  exact label and the app's prefix: a prefix alone matches another app (`shop` and `shop-api`).
 - **Swarm volumes are the app's own:** the connector recognises volumes labelled
   `com.docker.stack.namespace=<stack>` as the stack's, so destroy removes them like Compose ones.
 - **The Swarm stack serves `/.well-known/opscrew-version`** like the standalone stack (T7515), or
   the deploy workflow's version wait would time out and roll back; and the placeholder stack has a
   Swarm variant that `docker stack deploy` accepts.
+- **A failed Swarm rollout is never reported as deployed** (T7516): with start-first updates, old
+  tasks keep answering the health route after Swarm keeps or restores them, while the stamp already
+  serves the new version. A `swarm-status` service in the app's stack (the read-only Docker proxy
+  pattern of ADR 0036: Caddy on a unix socket in a shared volume, GET/HEAD only, 403 for the rest)
+  answers exactly two reads about this app: `/services/<stack>_app` and `/tasks` filtered to that
+  service's running tasks. Only it mounts the Docker socket; it has no ports and its only network
+  is `status` (overlay, `internal`), shared with the stamp alone; it runs on the data node, which
+  is the manager in 0.2.15. The stamp writes the version only when the service's image is the new
+  one, `UpdateStatus` is `completed` (or absent on a create) and every running task runs it; it
+  writes `failed <state>` when, after seeing the new spec, the state turns `paused` or
+  `rollback_*`. The workflow's wait fails at once on `failed`, and its rollback runs. No new
+  credential reaches CI. Rejected: the updater (another stack, with a way out), a Portainer API key
+  in CI (Portainer CE has no read-only role), and the app reporting its own version (app changes).
 
 ## Delivery waves
 

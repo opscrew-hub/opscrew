@@ -3,6 +3,7 @@
  * to the dashboard (ADR 0036).
  */
 export { AGENT_SCRIPT } from "./generated/bundle";
+export { VERIFIER_SCRIPT } from "./generated/verifier";
 export { AGENT_VERSION } from "./generated/version";
 export {
   type AgentMessage,
@@ -18,3 +19,5 @@ export {
   parseDashboardMessage,
   protocolJsonSchema,
 } from "./protocol";
+export { VERIFIER_KEYS_DIR } from "./verifier/keys";
+export { signLink } from "./verifier/sign";

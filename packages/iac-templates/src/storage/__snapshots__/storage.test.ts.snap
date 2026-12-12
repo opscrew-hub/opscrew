@@ -1,0 +1,167 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`renderStorageEdge, s3 > renders compose.yaml and the Caddyfile, with no verifier (snapshot) > Caddyfile 1`] = `
+"# OpsCrew's storage edge for shop; \`opscrew provision\` regenerates it.
+# No log directive: Caddy keeps no access log.
+
+storage.example.com {
+	reverse_proxy files:3900
+}
+"
+`;
+
+exports[`renderStorageEdge, s3 > renders compose.yaml and the Caddyfile, with no verifier (snapshot) > compose.yaml 1`] = `
+"# OpsCrew's storage edge for shop; \`opscrew provision\` regenerates it.
+# Caddy serves https://storage.example.com from the Garage service files, on the network opscrew-storage.
+name: opscrew-storage
+services:
+  caddy:
+    image: <pin:IMAGES.caddy>
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 64m
+    ports:
+      - 80:80
+      - 443:443
+      - 443:443/udp
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    labels:
+      dev.opscrew.caddyfile-sha256: a0c3158021d66725d34f77aca84f0d4081c996c6b78a3865b64b54b0fad816be
+    networks:
+      - default
+      - opscrew-storage
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    cap_drop:
+      - ALL
+networks:
+  opscrew-storage:
+    external: true
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+"
+`;
+
+exports[`renderStorageEdge, sftp-links > renders compose.yaml, the Caddyfile and verifier.mjs (snapshot) > Caddyfile 1`] = `
+"# OpsCrew's storage edge for shop; \`opscrew provision\` regenerates it.
+# No log directive: Caddy keeps no access log.
+
+storage.example.com {
+	forward_auth verifier:8080 {
+		uri /verify
+		header_up X-Forwarded-Method {method}
+		header_up X-Forwarded-Uri {uri}
+	}
+	header {
+		Content-Security-Policy "sandbox"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Cache-Control "private"
+	}
+	root * /srv/files
+	file_server
+}
+"
+`;
+
+exports[`renderStorageEdge, sftp-links > renders compose.yaml, the Caddyfile and verifier.mjs (snapshot) > compose.yaml 1`] = `
+"# OpsCrew's storage edge for shop; \`opscrew provision\` regenerates it.
+# Caddy serves https://storage.example.com from /srv/storage/shop/files, read-only, each request checked by the link verifier first.
+# The verifier has no published port and no route out. Its keys are in keys/links.keys beside this file, never in it.
+name: opscrew-storage
+services:
+  caddy:
+    image: <pin:IMAGES.caddy>
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 64m
+    ports:
+      - 80:80
+      - 443:443
+      - 443:443/udp
+    group_add:
+      - "997"
+    volumes:
+      - type: bind
+        source: /srv/storage/shop/files
+        target: /srv/files
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    labels:
+      dev.opscrew.caddyfile-sha256: 2db0bed024daef453a65d976354ac809cbbd017bf952d5dd8a45447bd8258f6a
+    networks:
+      - default
+      - verify
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    cap_drop:
+      - ALL
+  verifier:
+    image: <pin:IMAGES.nodeAlpine>
+    restart: unless-stopped
+    command:
+      - node
+      - /opt/verifier.mjs
+    user: 1000:1001
+    volumes:
+      - ./verifier.mjs:/opt/verifier.mjs:ro
+      - ./keys:/etc/opscrew/keys:ro
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:8080/healthz
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    labels:
+      dev.opscrew.verifier-sha256: 67489611bb5fb9742dd6ba55d86752cd73bd91bf85428a9286d12bfc5db4d71f
+    networks:
+      - verify
+    read_only: true
+    mem_limit: 64m
+    memswap_limit: 64m
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    cap_drop:
+      - ALL
+networks:
+  verify:
+    internal: true
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+"
+`;

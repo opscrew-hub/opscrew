@@ -74,10 +74,13 @@ import {
 } from "./components";
 import {
   checkGameServerAgent,
+  gameAgentAppEnvironment,
+  gameAgentAppNetworks,
   gameAgentAppVolumes,
   gameAgentBoundsHash,
   gameAgentServices,
   gameAgentWorkerVolumes,
+  gameConsoleOf,
   renderGameAgentFiles,
 } from "./game-agent";
 import { appHealthcheck } from "./healthcheck";
@@ -265,10 +268,11 @@ export function renderCompose(
   // `files`: the env files a container reads after app.env (the release's own with logins, the
   // workers' own beside a pooler).
   const web = webProcessOf(plan);
-  const envMap =
-    web !== undefined
-      ? { PORT: String(web.port), ...imageEnvironment(plan) }
-      : imageEnvironment(plan);
+  const envMap = {
+    ...(web !== undefined ? { PORT: String(web.port) } : {}),
+    ...imageEnvironment(plan),
+    ...gameAgentAppEnvironment(plan),
+  };
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
@@ -285,9 +289,7 @@ export function renderCompose(
           ),
         }
       : {}),
-    ...(gameServerAgentOf(plan)?.allowedActions.includes("console-command") === true
-      ? { stdin_open: true }
-      : {}),
+    ...(gameConsoleOf(plan) === "attach" ? { stdin_open: true } : {}),
     ...environment(),
     ...appVolumes(plan, gameAgentAppVolumes(plan)),
     ...(healthcheck === undefined ? {} : { healthcheck }),
@@ -295,6 +297,7 @@ export function renderCompose(
     stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
+    ...gameAgentAppNetworks(plan),
     ...appCapAdd(plan),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };
@@ -383,7 +386,7 @@ export function renderCompose(
     Object.assign(volumes, agent.volumes);
   }
   if (gameServerAgentOf(plan) !== undefined) {
-    const gameAgent = gameAgentServices(plan, o.opscrewVersion);
+    const gameAgent = gameAgentServices(plan, o.opscrewVersion, image);
     Object.assign(services, gameAgent.services);
     Object.assign(networks, gameAgent.networks);
     Object.assign(volumes, gameAgent.volumes);

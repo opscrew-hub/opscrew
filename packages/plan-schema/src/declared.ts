@@ -7,7 +7,7 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
-import { CompanionsSchema, checkDeclaredCompanions } from "./companions";
+import { CapAddSchema, CompanionsSchema, checkDeclaredCompanions } from "./companions";
 import {
   ComponentNameSchema,
   CronJobSchema,
@@ -25,6 +25,7 @@ import {
   RepoPathSchema,
   UrlPathSchema,
 } from "./enums";
+import { checkGameRcon, GameServerConsoleSchema, GameServerRconSchema } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
@@ -169,12 +170,15 @@ const DeclaredWebSchema = z
     maxBodyMb: MaxBodyMbSchema.optional().describe(
       "The largest request body the proxy accepts, in MB, such as the upload limit.",
     ),
+    capAdd: CapAddSchema.optional().describe(
+      "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+    ),
     env: z
       .array(DeclaredVariableSchema)
       .optional()
       .describe("The app's variables, merged by name with the ones detection finds."),
     build: DeclaredBuildSchema.optional().describe("How the app's image is built."),
-    ...byDesign("name", "key", "sharedPaths", "migrations", "servers", "capAdd"),
+    ...byDesign("name", "key", "sharedPaths", "migrations", "servers"),
   })
   .superRefine((app, ctx) => {
     if (
@@ -325,6 +329,20 @@ export const DeclaredAppSchema = z
     companions: CompanionsSchema.optional().describe(
       "Additional digest-pinned container services running beside the app (1–24 entries).",
     ),
+    game: z
+      .strictObject({
+        console: GameServerConsoleSchema.describe(
+          "How console-command reaches the game: attach (the container's stdin), linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay) or rcon (the game's RCON).",
+        ),
+        rcon: GameServerRconSchema.optional().describe(
+          "With console: rcon only: the TCP port the game listens on for RCON in its container, and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env).",
+        ),
+      })
+      .superRefine(checkGameRcon)
+      .optional()
+      .describe(
+        "The game image's settings: game.console and game.rcon replace gameServer.agent's in opscrew/plan.yaml when it has gameServer.agent.",
+      ),
     ...byDesign(
       "createdAt",
       "updatedAt",

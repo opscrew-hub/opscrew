@@ -89,6 +89,12 @@ export interface ProviderExtras {
   snapshotRateAsOf?: IsoDateTime;
   /** True when snapshots are included in the server's price up to its offer's `includedSnapshots`. */
   snapshotsIncluded?: boolean;
+  /**
+   * An attached volume's live price per GB a month, where the provider's API has one (Hetzner's
+   * `GET /pricing`); design's storage server cost line reads it before the definition's static
+   * `offering.volume.perGbMonth` (ADR 0029, D16).
+   */
+  volumePerGbMonth?: Money;
   pricesIncludeVat: boolean;
   source: "live" | "static";
   asOf: IsoDateTime;

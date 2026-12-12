@@ -431,6 +431,107 @@ describe("validateCloudProvider", () => {
     );
   });
 
+  describe("an attached volume (ADR 0029 D16)", () => {
+    // Volume-free bases, whatever the real Hetzner package declares: the generated declarations
+    // with no volume (`undeclared`) or with only this definition's (`declarations`), and Hetzner's
+    // definition without a volume price or module (`bare`).
+    const undeclared = CLOUD_PROVIDER_DECLARATIONS.map(({ volume: _, ...declared }) => declared);
+    const declarations = undeclared.map((declared) =>
+      declared.id === hetzner.id
+        ? { ...declared, volume: { minGb: 10, maxGb: 10240, resize: "online" as const } }
+        : declared,
+    );
+    const { volume: _price, ...bareOffering } = hetzner.offering;
+    const { volumeModule: _module, ...bareTerraform } = terraform;
+    const bare = { ...hetzner, offering: bareOffering, terraform: bareTerraform };
+    const volumePricing = {
+      perGbMonth: 0.044,
+      pricesAsOf: "2026-12-10T00:00:00.000Z",
+      pricingSource: "https://www.hetzner.com/cloud",
+      billing: "hourly",
+    };
+    const volumeModule = {
+      name: "hcloud-volume",
+      files: { "main.tf": "x", "variables.tf": "x", "outputs.tf": "x", "versions.tf": "x" },
+      arguments: () => [],
+    };
+    const withVolume = {
+      ...bare,
+      offering: { ...bareOffering, volume: volumePricing },
+      terraform: { ...bareTerraform, volumeModule },
+    };
+
+    it("is accepted with its price and module when declared", () => {
+      expect(validateCloudProvider(withVolume, declarations)).toBe(withVolume);
+    });
+
+    it("refuses a declared volume without offering.volume", () => {
+      const unpriced = { ...withVolume, offering: bareOffering };
+      expect(failure(unpriced, declarations)).toContain(
+        "offering.volume: is required when declaration.json declares volume",
+      );
+    });
+
+    it("refuses a declared volume without terraform.volumeModule", () => {
+      const moduleless = { ...withVolume, terraform: bareTerraform };
+      expect(failure(moduleless, declarations)).toContain(
+        "terraform.volumeModule: is required when declaration.json declares volume",
+      );
+    });
+
+    it("refuses offering.volume without the declaration", () => {
+      const priced = { ...bare, offering: withVolume.offering };
+      expect(failure(priced, undeclared)).toContain(
+        "offering.volume: requires declaration.json to declare volume",
+      );
+    });
+
+    it("refuses terraform.volumeModule without the declaration", () => {
+      const moduled = { ...bare, terraform: withVolume.terraform };
+      expect(failure(moduled, undeclared)).toContain(
+        "terraform.volumeModule: requires declaration.json to declare volume",
+      );
+    });
+
+    it("refuses a price that isn't positive, dated, from a plain https page and billed as known", () => {
+      const priced = (edit: Record<string, unknown>) => ({
+        ...withVolume,
+        offering: { ...bareOffering, volume: { ...volumePricing, ...edit } },
+      });
+      expect(failure(priced({ perGbMonth: 0 }), declarations)).toContain(
+        "offering.volume.perGbMonth",
+      );
+      expect(failure(priced({ pricesAsOf: "December 2026" }), declarations)).toContain(
+        "offering.volume.pricesAsOf",
+      );
+      expect(
+        failure(priced({ pricingSource: "http://www.hetzner.com/cloud" }), declarations),
+      ).toContain("offering.volume.pricingSource");
+      expect(
+        failure(priced({ pricingSource: "https://www.hetzner.com/cloud?ref=x" }), declarations),
+      ).toContain("offering.volume.pricingSource");
+      expect(failure(priced({ billing: "yearly" }), declarations)).toContain(
+        "offering.volume.billing",
+      );
+    });
+
+    it("refuses a module that isn't a named folder of main, variables, outputs and versions", () => {
+      const moduled = (edit: Record<string, unknown>) => ({
+        ...withVolume,
+        terraform: { ...bareTerraform, volumeModule: { ...volumeModule, ...edit } },
+      });
+      expect(failure(moduled({ name: "Volume" }), declarations)).toContain(
+        "terraform.volumeModule.name",
+      );
+      expect(failure(moduled({ files: { "main.tf": "x" } }), declarations)).toContain(
+        "terraform.volumeModule.files",
+      );
+      expect(failure(moduled({ arguments: [] }), declarations)).toContain(
+        "terraform.volumeModule.arguments: must be a function",
+      );
+    });
+  });
+
   describe("a provider whose servers are set up by host plans (ADR 0029 D15)", () => {
     /** The generated declarations, with the definition built here declared `host-plan`. */
     const declarations = CLOUD_PROVIDER_DECLARATIONS.map((declared) =>

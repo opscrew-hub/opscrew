@@ -30,18 +30,22 @@ import {
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import { BESZEL_TOKEN_PLACEHOLDER, checkKeyLine, sshdDropIn } from "./constants";
 import {
+  dataVolumeInspectScript,
   inspectHost,
   inspectRunners,
   inspectRunnersScript,
   inspectScript,
   privilegeProbeScript,
+  storageServerInspectScript,
 } from "./inspect";
 import {
   planAddon,
+  planDataVolume,
   planHost,
   planPortainer,
   planRunner,
   planRunnerHost,
+  planStorage,
   planTeardown,
   planUndo,
 } from "./plan";
@@ -316,6 +320,47 @@ async function everyPlan(): Promise<HostPlan[]> {
       disable: {},
     }),
   );
+  // A storage server (feature 076): its volume or the user's folder, then SFTP and the edge.
+  const noVolume = {
+    mounted: false,
+    marker: null,
+    sizeBytes: null,
+    usedBytes: null,
+    diskBytes: null,
+    filesystemBytes: null,
+  };
+  const storage = { app: "shop", server: "files", hostname: "files.example.com" };
+  const storageFacts = {
+    owner: null,
+    user: false,
+    edge: false,
+    group: { gid: 999, exists: false },
+    deploy: { uid: 1000, gid: 1000 },
+    allowUsers: [],
+    allowGroups: [],
+  };
+  const edgeFiles = [
+    { path: "compose.yaml", content: "name: opscrew-storage\n" },
+    { path: "Caddyfile", content: "files.example.com {\n}\n" },
+  ];
+  plans.push(
+    planDataVolume(noVolume, {
+      app: "shop",
+      server: "files",
+      devicePath: "/dev/disk/by-id/scsi-0HC_Volume_1001",
+      sizeGb: 20,
+    }),
+    planDataVolume(noVolume, { app: "shop", server: "files", dir: "/srv/files", mount: true }),
+    planStorage(storageFacts, {
+      ...storage,
+      kind: "sftp-links",
+      root: "/srv/storage",
+      networkRange: "10.200.4.0/24",
+      publicKey: ed25519PublicKey(),
+      files: [...edgeFiles, { path: "verifier.mjs", content: "console.log('verifier');\n" }],
+    }),
+    planStorage(storageFacts, { ...storage, kind: "s3", root: "/srv/files", files: edgeFiles }),
+  );
   return plans;
 }
 
@@ -348,6 +393,8 @@ describe("generated scripts", () => {
         "setup/previews",
         "setup/beszel",
         "setup/alloy",
+        "setup/data-volume",
+        "setup/storage",
         "teardown/check-key",
         "teardown/beszel",
         "teardown/alloy",
@@ -380,6 +427,8 @@ describe("generated scripts", () => {
       const scripts = new Map<string, string>([
         ["inspect", inspectScript()],
         ["runners.inspect", inspectRunnersScript()],
+        ["data-volume.inspect", dataVolumeInspectScript("/srv/storage")],
+        ["storage.inspect", storageServerInspectScript()],
         ["privilege", privilegeProbeScript()],
         ["record.read", readRecordScript()],
         ["record.write", writeRecordScript(JSON.stringify({ app: "shop", note: "it's quoted" }))],

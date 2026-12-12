@@ -1,3 +1,6 @@
+import { GAME_RCON_PASSWORD_MIN_LENGTH } from "@opscrew/plan-schema";
+import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
+
 /**
  * Generates the self-contained Node 24 ESM script (`game-agent/game-agent.mjs`) installed into
  * `opscrew-game-agent` (ADR 0043 D2–D4).
@@ -11,15 +14,37 @@
  *   cannot exhaust disk space;
  * - confines config edits inside `/game-data` to allowlisted `key=value` files (`.properties`,
  *   `.ini`, `.cfg`, `.conf`, `.txt`) and keys using `O_NOFOLLOW`, `realpathSync`, preserved file
- *   modes, temp file + fsync + atomic rename;
+ *   modes, temp file + fsync + atomic rename. An edit keeps the file's owner and group: when the
+ *   agent's temp file would get another uid or gid, the file is left as it is and the edit refused;
  * - stores backups in the isolated `/game-backups` sibling mount (never mounted by `app`),
  *   enforcing `maxCount` and `minFreeDiskMb`;
  * - serializes `game-update` with an in-flight lock, stops the container before backing up for a
  *   consistent world snapshot, then writes the request id atomically to
  *   `/game-control/update-request` (never on a failed backup) and starts the container, whose
- *   entrypoint runs the game's own update once per new id, and records `backupId`, `updateRequestId`, `buildBefore`, and
- *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`);
- * - implements bounded redacted `console-stream` and single-line `console-command`;
+ *   entrypoint runs the game's own update once per new id, and audits `backupId`, `updateRequestId`, `buildBefore`, and
+ *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`); the reply carries the builds only
+ *   from `buildMarkerPath`;
+ * - implements bounded redacted `console-stream` and single-line `console-command`, refusing a
+ *   newline or a control character. How the line reaches the game follows the bounds' `console`
+ *   (`gameServer.agent.console`, absent for `attach`):
+ *   - `attach` (the default) writes it to the game container's stdin through Docker's attach API.
+ *     Its reply's `ok` means only that the attach call succeeded, so the reply and the audit entry
+ *     say `delivery: "unconfirmed"`;
+ *   - `linuxgsm` writes `<id> <command>` to the console relay's named pipe in `/game-console`
+ *     (one line at a time, opened without blocking) and waits up to 5 seconds for its
+ *     `<id> <exit>`. `ok` means exit 0: the relay typed the line into the game's tmux session.
+ *     Another exit, a relay that isn't running, or no reply is an error, never `ok`. The reply and
+ *     the audit entry say `delivery: "console"`;
+ *   - `rcon` opens one TCP connection to the game's RCON (`app:<rcon.port>`, on the private
+ *     network only the game and the agent join, though the app's other services on `internal` reach
+ *     the port too, behind the password) per command: it logs in with the password in the
+ *     game container's `rcon.passwordVar` (read from its inspect and redacted; missing or shorter
+ *     than {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters fails closed), sends the command and
+ *     reads the one packet that answers it (Valve's Source RCON framing, at most 4 KiB of text),
+ *     all within 5 seconds, then closes. `ok` means the game answered; a refused login, a timeout,
+ *     a malformed or oversized packet or a closed connection is an error, never `ok`. The reply
+ *     carries the game's answer, redacted, and says `delivery: "rcon"`; the audit entry records
+ *     the answer's length, never its text;
  * - recursively redacts secrets (including JSON-escaped forms) before serializing replies or
  *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`.
  */
@@ -29,6 +54,7 @@ export function renderGameAgentScript(): string {
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 
 const BOUNDS_PATH = process.env.OPSCREW_GAME_BOUNDS_FILE || "/etc/opscrew/game-agent.bounds.json";
@@ -37,17 +63,27 @@ const AUDIT_PATH = process.env.OPSCREW_GAME_AUDIT_LOG || "/var/log/opscrew/game-
 const DATA_ROOT = "/game-data";
 const BACKUP_ROOT = "/game-backups";
 const CONTROL_ROOT = "/game-control";
+const CONSOLE_ROOT = "/game-console";
+const RELAY_PIPE = "${CONSOLE_RELAY_PIPE}";
+const RELAY_REPLY = "${CONSOLE_RELAY_REPLY}";
+const RELAY_REPLY_TIMEOUT_MS = 5_000;
 const UPDATE_REQUEST_FILE = "update-request";
 const UPDATE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PROJECT = process.env.OPSCREW_PROJECT || "";
 const SERVICE = process.env.OPSCREW_GAME_SERVICE || "app";
 const CONTAINER_NAME = \`\${PROJECT}-\${SERVICE}-1\`;
+// The game's RCON, by its Compose service's name (on game-rcon, which only it and the agent join).
+const RCON_HOST = SERVICE;
+const RCON_TIMEOUT_MS = 5_000;
+const RCON_MAX_BODY_BYTES = 4096;
+const RCON_PASSWORD_MIN_LENGTH = ${GAME_RCON_PASSWORD_MIN_LENGTH};
 const DOCKER_SOCKET = (process.env.DOCKER_HOST || "unix:///run/opscrew-game-docker/docker.sock")
   .replace(/^unix:\\/\\//, "");
 const AGENT_URL = process.env.OPSCREW_GAME_AGENT_URL || "";
 const AGENT_TOKEN = process.env.OPSCREW_GAME_AGENT_TOKEN || "";
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 const ALLOWED_CONFIG_EXTS = new Set([".properties", ".ini", ".cfg", ".conf", ".txt"]);
 const MAX_WS_MESSAGE_BYTES = 65_536;
 const MAX_CONSOLE_OUTPUT_BYTES = 65_536;
@@ -244,6 +280,168 @@ async function refreshSecretsFromContainer() {
   }
 }
 
+// One line to the console relay at a time: it answers in a single reply file.
+let relayQueue = Promise.resolve();
+
+function relayCommand(command) {
+  const run = relayQueue.then(() => sendThroughRelay(command));
+  relayQueue = run.catch(() => {});
+  return run;
+}
+
+// Writes "<id> <command>" to the console relay's pipe and waits for its "<id> <exit>": the exit.
+// The pipe opens without blocking, so a relay that isn't running fails at once.
+async function sendThroughRelay(command) {
+  const id = randomBytes(8).toString("hex");
+  let fd;
+  try {
+    fd = fs.openSync(path.join(CONSOLE_ROOT, RELAY_PIPE), fs.constants.O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+  } catch {
+    throw new Error(
+      "The console relay is not running, so the command was not sent. Check docker compose logs opscrew-console-relay in the app's folder on the server.",
+    );
+  }
+  try {
+    fs.writeSync(fd, \`\${id} \${command}\\n\`, undefined, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+  const deadline = Date.now() + RELAY_REPLY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const reply = readRelayReply();
+    if (reply !== undefined && reply.id === id) return reply.exit;
+  }
+  throw new Error(
+    \`The console relay gave no reply within \${RELAY_REPLY_TIMEOUT_MS / 1000} seconds, so the command may not have reached the game.\`,
+  );
+}
+
+function readRelayReply() {
+  const raw = readUntrustedFile(path.join(CONSOLE_ROOT, RELAY_REPLY));
+  const match = raw === undefined ? null : /^([0-9a-f]{16}) ([0-9]{1,3})\\n$/.exec(raw);
+  return match ? { id: match[1], exit: Number(match[2]) } : undefined;
+}
+
+// The first 4 KiB of a regular file, else undefined. The game controls what the agent reads from
+// the relay's folder and the game's data, so a named pipe or a device there must neither block nor
+// be read, and a huge file must not exhaust the agent's memory.
+const UNTRUSTED_READ_BYTES = 4096;
+function readUntrustedFile(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (!fs.fstatSync(fd).isFile()) return undefined;
+    const buf = Buffer.alloc(UNTRUSTED_READ_BYTES);
+    return buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0));
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// RCON's password: the game's own variable, from its container's inspect. A missing or short one
+// fails closed; the password joins the redacted values.
+function rconPassword(bounds, info) {
+  const name = bounds.rcon.passwordVar;
+  if (!info) {
+    throw new Error("The agent could not read the game's container, so it has no RCON password to log in with.");
+  }
+  const envs = Array.isArray(info.Config?.Env) ? info.Config.Env : [];
+  const pair = envs.find((entry) => typeof entry === "string" && entry.startsWith(\`\${name}=\`));
+  if (pair === undefined) {
+    throw new Error(
+      \`The game's container has no \${name} in its environment, so the agent can't log in to its RCON. Run opscrew provision so the deploy sets it, then try again.\`,
+    );
+  }
+  const password = pair.slice(name.length + 1);
+  if (password.length < RCON_PASSWORD_MIN_LENGTH) {
+    throw new Error(
+      \`RCON's password in \${name} has fewer than \${RCON_PASSWORD_MIN_LENGTH} characters, so the agent won't use it. Leave \${name} to OpsCrew, which generates it, and run opscrew provision again.\`,
+    );
+  }
+  secretValues.add(password);
+  return password;
+}
+
+// A Source RCON packet (Valve's framing): size, id, type, the body and two NULs, little-endian.
+function rconPacket(id, type, body) {
+  const text = Buffer.from(body, "utf8");
+  const packet = Buffer.alloc(14 + text.length);
+  packet.writeInt32LE(10 + text.length, 0);
+  packet.writeInt32LE(id, 4);
+  packet.writeInt32LE(type, 8);
+  text.copy(packet, 12);
+  return packet;
+}
+
+// One command on its own connection to the game's RCON: log in (type 3), send the command (type
+// 2), take the first packet that answers it (type 0, the command's id) and close. A refused login
+// (an answer with id -1), a malformed or oversized packet, a closed connection or no answer within
+// RCON_TIMEOUT_MS is an error.
+function rconCommand(port, password, command) {
+  const AUTH_ID = 1;
+  const EXEC_ID = 2;
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: RCON_HOST, port });
+    let settled = false;
+    let authed = false;
+    let buffer = Buffer.alloc(0);
+    const finish = (err, reply) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) reject(err);
+      else resolve(reply);
+    };
+    const timer = setTimeout(
+      () => finish(new Error(\`The game's RCON gave no answer within \${RCON_TIMEOUT_MS / 1000} seconds, so the command may not have reached the game.\`)),
+      RCON_TIMEOUT_MS,
+    );
+    socket.on("connect", () => socket.write(rconPacket(AUTH_ID, 3, password)));
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (!settled && buffer.length >= 4) {
+        const size = buffer.readInt32LE(0);
+        if (size < 10 || size > RCON_MAX_BODY_BYTES + 10) {
+          finish(new Error(\`The game's RCON sent a malformed or oversized packet (\${size} bytes, at most \${RCON_MAX_BODY_BYTES + 10}), so its answer was not read.\`));
+          return;
+        }
+        if (buffer.length < 4 + size) return;
+        // Every packet ends with two NULs: the body's terminator and the empty string's.
+        if (buffer[4 + size - 2] !== 0 || buffer[4 + size - 1] !== 0) {
+          finish(new Error(\`The game's RCON sent a malformed packet (it does not end with the two NUL bytes RCON packets end with), so its answer was not read.\`));
+          return;
+        }
+        const id = buffer.readInt32LE(4);
+        const type = buffer.readInt32LE(8);
+        const body = buffer.toString("utf8", 12, 4 + size - 2);
+        buffer = buffer.subarray(4 + size);
+        if (!authed) {
+          // Source games send an empty answer (type 0) before the login's (type 2).
+          if (type !== 2) continue;
+          if (id !== AUTH_ID && id !== -1) {
+            finish(new Error(\`The game's RCON answered the login with an unexpected id (\${id}), so the command was not sent. Check that the port in gameServer.agent.rcon.port is the game's RCON port.\`));
+            return;
+          }
+          if (id === -1) {
+            finish(new Error(\`The game's RCON refused the password in the game's environment. Check that the game reads RCON's password from the variable gameServer.agent.rcon.passwordVar names.\`));
+            return;
+          }
+          authed = true;
+          socket.write(rconPacket(EXEC_ID, 2, command));
+        } else if (type === 0 && id === EXEC_ID) {
+          finish(undefined, body);
+        }
+      }
+    });
+    socket.on("error", (err) => finish(new Error(\`The agent could not reach the game's RCON on port \${port} (\${err.code || err.message}). Check that the game is running and listens for RCON on that port.\`)));
+    socket.on("close", () => finish(new Error("The game's RCON closed the connection before it answered the command.")));
+  });
+}
+
 function resolveInsideDataRoot(relPath) {
   const rootReal = fs.realpathSync(DATA_ROOT);
   const full = path.resolve(rootReal, relPath);
@@ -272,12 +470,19 @@ function resolveControlRoot() {
 }
 
 // Writes text to target whole: a new temp file beside it (mode kept), synced, renamed into
-// place. On any failure the temp file is removed before the error goes on.
-function writeAtomic(target, text, mode) {
+// place. With owner, a temp file of another uid or gid stops it first, since the rename would
+// give target that owner. On any failure the temp file is removed before the error goes on.
+function writeAtomic(target, text, mode, owner) {
   const tmp = \`\${target}.tmp-\${randomBytes(6).toString("hex")}\`;
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, mode);
   try {
     try {
+      const st = fs.fstatSync(fd);
+      if (owner !== undefined && (st.uid !== owner.uid || st.gid !== owner.gid)) {
+        throw new Error(
+          \`\${target} belongs to uid \${owner.uid} and gid \${owner.gid}, and the agent, as the deploy user, would give it to uid \${st.uid} and gid \${st.gid}, so it was left as it is. Make the game's files belong to the deploy user (with console: linuxgsm, the game's entrypoint does it each time the game starts), then try again.\`,
+        );
+      }
       fs.writeSync(fd, text, undefined, "utf8");
       fs.fchmodSync(fd, mode);
       fs.fsyncSync(fd);
@@ -301,23 +506,25 @@ function freeDiskMb(targetDir) {
   return Math.floor((Number(stats.bavail) * Number(stats.bsize)) / (1024 * 1024));
 }
 
-function readBuildId(bounds, info) {
+// The game's build from the first line of updateLimits.buildMarkerPath, or undefined when no
+// marker is set or its file can't be read.
+function readBuildMarker(bounds) {
   const marker = bounds.updateLimits && bounds.updateLimits.buildMarkerPath;
-  if (typeof marker === "string" && marker.length > 0) {
-    try {
-      const target = resolveInsideDataRoot(marker);
-      const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
-      try {
-        const raw = fs.readFileSync(fd, "utf8");
-        const firstLine = raw.split(/\\r?\\n/).map((line) => line.trim()).find((line) => line.length > 0);
-        if (firstLine) return redactString(firstLine, 128);
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {
-      // Fall back to container image + start timestamp when the optional marker is absent.
-    }
+  if (typeof marker !== "string" || marker.length === 0) return undefined;
+  let raw;
+  try {
+    raw = readUntrustedFile(resolveInsideDataRoot(marker));
+  } catch {
+    return undefined;
   }
+  const firstLine = raw?.split(/\\r?\\n/).map((line) => line.trim()).find((line) => line.length > 0);
+  return firstLine ? redactString(firstLine, 128) : undefined;
+}
+
+// The build the audit records: the marker's, else the container's image and start time, which
+// changes at every start and so names no build for the reply.
+function auditBuildId(marker, info) {
+  if (marker !== undefined) return marker;
   const image = info?.Image || "unknown";
   const startedAt = info?.State?.StartedAt || "unknown";
   return redactString(\`\${image}@\${startedAt}\`, 128);
@@ -337,11 +544,16 @@ function applyConfigEdit(bounds, relPath, updates) {
   const target = resolveInsideDataRoot(relPath);
   let current = "";
   let fileMode = 0o644;
+  let owner;
   try {
-    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
+    // Non-blocking and regular files only: the game owns its data, and a named pipe in a config's
+    // place must not stall the agent.
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     try {
       const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new Error(\`Config file is not a regular file: \${relPath}\`);
       if (st.mode) fileMode = st.mode & 0o777;
+      owner = { uid: st.uid, gid: st.gid };
       current = fs.readFileSync(fd, "utf8");
     } finally {
       fs.closeSync(fd);
@@ -349,7 +561,8 @@ function applyConfigEdit(bounds, relPath, updates) {
   } catch (err) {
     if (!err || err.code !== "ENOENT") throw err;
   }
-  const lines = current.length === 0 ? [] : current.split(/\\r?\\n/);
+  // The final newline ends the last line; it starts no empty one.
+  const lines = current.length === 0 ? [] : current.replace(/\\r?\\n$/, "").split(/\\r?\\n/);
   const remaining = new Map(Object.entries(updates || {}));
   const next = lines.map((line) => {
     const idx = line.indexOf("=");
@@ -363,7 +576,7 @@ function applyConfigEdit(bounds, relPath, updates) {
   for (const [key, val] of remaining.entries()) {
     next.push(\`\${key}=\${String(val).replace(/[\\r\\n\\0]/g, "")}\`);
   }
-  writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode);
+  writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
 
 function runWorldBackup(bounds) {
@@ -441,16 +654,80 @@ async function handleAction(bounds, request) {
       if (
         rawCmd.trim().length === 0 ||
         rawCmd.length > MAX_CONSOLE_CMD_CHARS ||
-        /[\\r\\n\\0\\x01-\\x1f\\x7f]/.test(rawCmd)
+        /[\\r\\n\\0\\x01-\\x1f\\x7f\\x80-\\x9f]/.test(rawCmd)
       ) {
         throw new Error(
           \`console-command must be a single printable non-empty line up to \${MAX_CONSOLE_CMD_CHARS} characters.\`,
         );
       }
+      if (bounds.console === "rcon") {
+        // ok: the game's RCON answered the command. The audit keeps the answer's length alone.
+        let answer;
+        try {
+          answer = await rconCommand(bounds.rcon.port, rconPassword(bounds, info), rawCmd);
+        } catch (err) {
+          const reason = redactString(err instanceof Error ? err.message : String(err));
+          appendAudit({
+            requestId,
+            action,
+            command: redactString(rawCmd),
+            delivery: "rcon",
+            outcome: "failed",
+            reason,
+          });
+          return { ok: false, requestId, delivery: "rcon", error: reason };
+        }
+        appendAudit({
+          requestId,
+          action,
+          command: redactString(rawCmd),
+          delivery: "rcon",
+          outcome: "ok",
+          replyLength: answer.length,
+        });
+        return { ok: true, requestId, delivery: "rcon", reply: redactString(answer) };
+      }
+      if (bounds.console === "linuxgsm") {
+        // ok: the relay typed the line into the game's tmux session (its exit 0).
+        let exit;
+        try {
+          exit = await relayCommand(rawCmd);
+        } catch (err) {
+          const reason = redactString(err instanceof Error ? err.message : String(err));
+          appendAudit({
+            requestId,
+            action,
+            command: redactString(rawCmd),
+            delivery: "console",
+            outcome: "failed",
+            reason,
+          });
+          return { ok: false, requestId, delivery: "console", error: reason };
+        }
+        const ok = exit === 0;
+        appendAudit({
+          requestId,
+          action,
+          command: redactString(rawCmd),
+          delivery: "console",
+          ...(ok ? {} : { exit }),
+          outcome: ok ? "ok" : "failed",
+        });
+        return ok
+          ? { ok, requestId, delivery: "console" }
+          : {
+              ok,
+              requestId,
+              delivery: "console",
+              error: \`The game's console did not take the command (the console relay answered exit \${exit}; 3 means the game's tmux session is not running).\`,
+            };
+      }
       const res = await dockerAttachCommand(rawCmd);
+      // ok: Docker took the line on the container's stdin. Nothing tells whether the game read it.
       const ok = res.status === 101 || (res.status >= 200 && res.status < 300);
-      appendAudit({ requestId, action, command: redactString(rawCmd), outcome: ok ? "ok" : "failed" });
-      return { ok, requestId, status: res.status };
+      const delivery = "unconfirmed";
+      appendAudit({ requestId, action, command: redactString(rawCmd), delivery, outcome: ok ? "ok" : "failed" });
+      return { ok, requestId, status: res.status, delivery };
     }
     if (action === "config-edit") {
       applyConfigEdit(bounds, request.path, request.updates);
@@ -494,7 +771,7 @@ async function handleAction(bounds, request) {
       updateInFlight = true;
       lastUpdateAt = now;
       try {
-        const buildBefore = readBuildId(bounds, info);
+        const markerBefore = readBuildMarker(bounds);
         const wasRunning = info?.State?.Running === true;
         const stopRes = await dockerRequest(
           "POST",
@@ -524,17 +801,24 @@ async function handleAction(bounds, request) {
           throw new Error(\`game-update start failed with status \${startRes.status}.\`);
         }
         const afterInfo = await refreshSecretsFromContainer();
-        const buildAfter = readBuildId(bounds, afterInfo);
+        const markerAfter = readBuildMarker(bounds);
         appendAudit({
           requestId,
           action,
           backupId,
           updateRequestId: requestId,
-          buildBefore,
-          buildAfter,
+          buildBefore: auditBuildId(markerBefore, info),
+          buildAfter: auditBuildId(markerAfter, afterInfo),
           outcome: "ok",
         });
-        return { ok: true, requestId, backupId, buildBefore, buildAfter };
+        // The reply names a build only from the marker.
+        return {
+          ok: true,
+          requestId,
+          backupId,
+          ...(markerBefore !== undefined ? { buildBefore: markerBefore } : {}),
+          ...(markerAfter !== undefined ? { buildAfter: markerAfter } : {}),
+        };
       } finally {
         updateInFlight = false;
       }

@@ -15,6 +15,7 @@ import {
   type RuntimeFileName,
   SHARED_DIRS,
 } from "./constants";
+import type { DataVolumeFacts } from "./data-volume";
 import {
   type AppRecord,
   AppRecordSchema,
@@ -33,6 +34,7 @@ import {
 } from "./facts";
 import { canonicalIpv4Cidr, canonicalSshSource, ipv4Value, ipv6Value } from "./ip-parse";
 import type { NetworkFilterRule } from "./network-filter";
+import type { StorageFacts } from "./storage";
 
 export { canonicalIpv4Cidr, canonicalSshSource, ipv4Value, ipv6Value };
 
@@ -1240,5 +1242,61 @@ export function parseDnsUpdaterFiles(text: string): DnsUpdaterFiles {
     service: hashed("service"),
     timer: hashed("timer"),
     dir: fileMode(values.get("dir")),
+  };
+}
+
+/** `data-volume.inspect`'s `key=value` lines; a value missing or not a whole number is null. */
+export function parseDataVolume(text: string): DataVolumeFacts {
+  const values = new Map<string, string>();
+  for (const line of linesOf(text)) {
+    const at = line.indexOf("=");
+    const key = line.slice(0, at);
+    if (at > 0 && !values.has(key)) values.set(key, line.slice(at + 1));
+  }
+  const bytes = (key: string) => {
+    const value = values.get(key);
+    return value !== undefined && /^\d{1,16}$/.test(value) ? Number(value) : null;
+  };
+  return {
+    mounted: values.get("mounted") === "yes",
+    marker: values.get("marker") ?? null,
+    sizeBytes: bytes("size"),
+    usedBytes: bytes("used"),
+    diskBytes: bytes("disk"),
+    filesystemBytes: bytes("filesystem"),
+  };
+}
+
+/**
+ * `storage.inspect`'s `key=value` lines: the record's app (null when empty), the SFTP user and the
+ * edge's folder, `group=<gid> existing|free`, `deploy=<uid>:<gid>`, and one `allowusers=` or
+ * `allowgroups=` line per sshd pattern. `planStorage` validates the ids.
+ */
+export function parseStorageServer(text: string): StorageFacts {
+  const values = new Map<string, string>();
+  const allowUsers: string[] = [];
+  const allowGroups: string[] = [];
+  for (const line of linesOf(text)) {
+    const at = line.indexOf("=");
+    if (at <= 0) continue;
+    const key = line.slice(0, at);
+    const words = line
+      .slice(at + 1)
+      .split(/\s+/)
+      .filter(Boolean);
+    if (key === "allowusers") allowUsers.push(...words);
+    else if (key === "allowgroups") allowGroups.push(...words);
+    else if (!values.has(key)) values.set(key, line.slice(at + 1));
+  }
+  const group = /^(\d{1,5}) (existing|free)$/.exec(values.get("group") ?? "");
+  const deploy = /^(\d{1,10}):(\d{1,10})$/.exec(values.get("deploy") ?? "");
+  return {
+    owner: values.get("owner") || null,
+    user: values.get("user") === "true",
+    edge: values.get("edge") === "true",
+    group: group === null ? null : { gid: Number(group[1]), exists: group[2] === "existing" },
+    deploy: deploy === null ? null : { uid: Number(deploy[1]), gid: Number(deploy[2]) },
+    allowUsers,
+    allowGroups,
   };
 }

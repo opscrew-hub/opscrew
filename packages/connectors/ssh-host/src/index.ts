@@ -253,6 +253,7 @@ export {
   planCrashLoopRearm,
   renderCrashLoopScript,
 } from "./crash-loop";
+export type { DataVolumeFacts, DataVolumeInput } from "./data-volume";
 export {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_ERRORS,
@@ -359,8 +360,10 @@ export {
   HomeNetworkSchema,
 } from "./home-network";
 export {
+  inspectDataVolume,
   inspectHost,
   inspectRunners,
+  inspectStorageServer,
   inspectUptimeReport,
   probePrivilege,
   readGrant,
@@ -381,6 +384,7 @@ export {
   type AddonEnable,
   type AddonPlanKind,
   planAddon,
+  planDataVolume,
   planGrant,
   planHost,
   planLoadBalancerPrivateFilter,
@@ -395,6 +399,7 @@ export {
   planRunner,
   planRunnerHost,
   planServerFirewall,
+  planStorage,
   planTailscaleMesh,
   planTeardown,
   planTunnelToken,
@@ -430,6 +435,13 @@ export {
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
 } from "./server-firewall";
+export {
+  STORAGE_EDGE_DIR,
+  STORAGE_KEYS_FOLDER,
+  STORAGE_SFTP_USER,
+  type StorageFacts,
+  type StorageInput,
+} from "./storage";
 export {
   type ApplySwarmDeployOptions,
   type ApplySwarmRemoveOptions,

@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation, not JavaScript templates.
 import { escapeRegExp } from "@opscrew/core";
-import type { GameServerAction } from "@opscrew/plan-schema";
+import type { GameServerAction, GameServerConsole } from "@opscrew/plan-schema";
 import { IMAGES } from "../pins";
 import { memoryLimit } from "../runtime/components";
 import { hardened } from "../runtime/services";
@@ -153,6 +153,11 @@ export interface GameAgentProxyScope {
   project: string;
   service: string;
   allowedActions: readonly GameServerAction[];
+  /**
+   * How `console-command` reaches the game: only `attach` (the default) attaches; `linuxgsm` goes
+   * through the console relay and `rcon` over the game's RCON.
+   */
+  console?: GameServerConsole;
 }
 
 /**
@@ -170,10 +175,11 @@ export function gameAgentReadPathPattern(scope: GameAgentProxyScope): string {
 
 /**
  * Docker API POST path regex for the game-server action agent: only the subset of `start`, `stop`,
- * `restart`, and `attach` (for `console-command`) explicitly permitted by `allowedActions`, on the
- * single approved game container `<project>-<service>-1` alone. `game-update` includes `restart`
- * (plus `stop`/`start`) so the game container's own entrypoint performs the update after the
- * mandatory pre-update world backup. Returns `undefined` when no POST action is allowed. Never
+ * `restart`, and `attach` (for `console-command` with `console: attach`, the default; `linuxgsm`
+ * sends it through the console relay and `rcon` over RCON) explicitly permitted by
+ * `allowedActions`, on the single approved game container `<project>-<service>-1` alone.
+ * `game-update` includes `restart` (plus `stop`/`start`) so the game container's own entrypoint
+ * performs the update after the mandatory pre-update world backup. Returns `undefined` when no POST action is allowed. Never
  * allows `exec`, `create`, `delete`, `kill`, images, volumes, networks, or other containers.
  */
 export function gameAgentPostPathPattern(scope: GameAgentProxyScope): string | undefined {
@@ -182,7 +188,12 @@ export function gameAgentPostPathPattern(scope: GameAgentProxyScope): string | u
   if (scope.allowedActions.includes("start") || hasUpdate) ops.push("start");
   if (scope.allowedActions.includes("stop") || hasUpdate) ops.push("stop");
   if (scope.allowedActions.includes("restart") || hasUpdate) ops.push("restart");
-  if (scope.allowedActions.includes("console-command")) ops.push("attach");
+  if (
+    scope.allowedActions.includes("console-command") &&
+    (scope.console ?? "attach") === "attach"
+  ) {
+    ops.push("attach");
+  }
   if (ops.length === 0) return undefined;
   const container = `${escapeRegExp(scope.project)}-${escapeRegExp(scope.service)}-1`;
   return `^(/v1\\.[0-9]+)?/containers/${container}/(${ops.join("|")})$`;
