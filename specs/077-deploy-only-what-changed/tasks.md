@@ -415,8 +415,9 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
       puts the values back on every server that holds a copy; once the start succeeds, the
       copies are removed (a test: web-2's pre-pull succeeds, web-3's fails, both servers end with
       their old files);
-    - **`AFFECTED_REVISIONS`** lists the templates before this fix (`gha-deploy` ≤ 4,
-      `deploy-steps` ≤ 4, `forgejo-gitea-deploy` ≤ 5), for the advisory the release publishes.
+    - **`AFFECTED_REVISIONS`** lists the templates before this fix (`gha-deploy` ≤ 5,
+      `deploy-steps` ≤ 5, `forgejo-gitea-deploy` ≤ 6; 076 wave 3 took the revisions after 4, 4
+      and 5 first, so the fix ships at 6, 6 and 7), for the advisory the release publishes.
   - **Verify:** as T7717.
   - **Effort:** high.
 
