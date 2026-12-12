@@ -514,8 +514,8 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/docs'
           scp -r "\${ssh_opts[@]}" opscrew/apps/docs/runtime/compose.yaml opscrew/apps/docs/runtime/edge opscrew/apps/docs/proxy/additions.caddy "deploy@\${HOST}:/srv/apps/docs/"
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/docs/.values.before && umask 077 && mkdir /srv/apps/docs/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/docs/$f ]; then cp -p /srv/apps/docs/$f /srv/apps/docs/.values.before/; fi; done'
-          values_back() { ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/docs/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/docs/.values.before/$f ]; then cp -p /srv/apps/docs/.values.before/$f /srv/apps/docs/$f; else rm -f /srv/apps/docs/$f; fi; done && rm -rf /srv/apps/docs/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          printf '%s\\n' "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/docs/.values.before && umask 077 && mkdir /srv/apps/docs/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/docs/$f ]; then cp -p /srv/apps/docs/$f /srv/apps/docs/.values.before/; fi; done && cat > /srv/apps/docs/.values.before/run'
+          values_back() { printf '%s\\n' "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/docs/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/docs/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/docs/.values.before/$f ]; then cp -p /srv/apps/docs/.values.before/$f /srv/apps/docs/$f; else rm -f /srv/apps/docs/$f; fi; done && rm -rf /srv/apps/docs/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
           trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/docs/.start.switched && umask 077 && { if [ -f /srv/apps/docs/app.env ]; then cp -p /srv/apps/docs/app.env /srv/apps/docs/app.env.previous; else rm -f /srv/apps/docs/app.env.previous; fi; } && cat > /srv/apps/docs/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/docs/db.env'
@@ -1746,7 +1746,8 @@ jobs:
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
             back=ok
-            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/docs/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/docs/.values.before/$f ]; then cp -p /srv/apps/docs/.values.before/$f /srv/apps/docs/$f; else rm -f /srv/apps/docs/$f; fi; done && rm -rf /srv/apps/docs/.values.before; fi' || back=failed
+            put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
+            printf '%s\\n' "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/docs/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/docs/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/docs/.values.before/$f ]; then cp -p /srv/apps/docs/.values.before/$f /srv/apps/docs/$f; else rm -f /srv/apps/docs/$f; fi; done && rm -rf /srv/apps/docs/.values.before; fi'; put_back $? "the app's server"
             if [[ "$back" == ok ]]; then
               echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
             else
@@ -1906,7 +1907,7 @@ jobs:
         run: |
           set -uo pipefail
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/docs/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server; the next deploy replaces it."
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/docs/.values.before' || echo "::warning::OpsCrew could not remove the copy of the app's earlier values (.values.before) on the app's server. No other run puts it back, and the next deploy's upload replaces it."
 
   prune:
     name: Delete old images

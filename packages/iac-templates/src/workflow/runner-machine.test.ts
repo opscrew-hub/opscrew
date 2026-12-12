@@ -207,6 +207,8 @@ describe.skipIf(!bashWorks())("the SSH steps on a runner machine", { timeout: 18
       env: {
         ...env,
         HOST: "ssh-shop-staging.example.com",
+        GITHUB_RUN_ID: "4242",
+        GITHUB_RUN_ATTEMPT: "1",
         OPSCREW_APP_ENV: "",
         OPSCREW_SERVICE_DB_ENV: "",
       },

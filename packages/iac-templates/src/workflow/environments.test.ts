@@ -451,6 +451,8 @@ function runScript(script: string, fakes: string, env: Record<string, string>, c
       RUNNER_TEMP: work,
       GITHUB_OUTPUT: `${work}/output`,
       GITHUB_STEP_SUMMARY: `${work}/summary`,
+      GITHUB_RUN_ID: "4242",
+      GITHUB_RUN_ATTEMPT: "1",
       ...env,
     },
     encoding: "utf8",
