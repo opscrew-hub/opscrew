@@ -159,9 +159,12 @@ export function selfHostedServices(run: { postgres: boolean; redis: boolean }): 
   ];
 }
 
-/** Base (vCPU, GB RAM) for the app by expected monthly users. */
+/**
+ * Base (vCPU, GB RAM) for the app by expected monthly users. Under 1,000 users the memory floor in
+ * {@link sizeFor} decides (about 1.1 GB for the app alone, so a 2 GB size).
+ */
 const APP_SIZE: Record<UserScale, readonly [number, number]> = {
-  "<1k": [1, 2],
+  "<1k": [1, 1],
   "1k-10k": [2, 4],
   "10k-100k": [4, 8],
   ">100k": [8, 16],
@@ -169,14 +172,27 @@ const APP_SIZE: Record<UserScale, readonly [number, number]> = {
 
 /** Extra (vCPU, GB RAM) for a self-hosted Postgres container. */
 const POSTGRES_SIZE: Record<UserScale, readonly [number, number]> = {
-  "<1k": [1, 2],
+  "<1k": [0, 1],
   "1k-10k": [2, 4],
   "10k-100k": [2, 8],
   ">100k": [2, 8],
 };
 
-const MIN_DISK_GB = 40;
-const POSTGRES_DISK_GB = 20;
+/** The server's disk by expected monthly users: the system, three releases' images and logs. */
+const MIN_DISK_GB: Record<UserScale, number> = {
+  "<1k": 20,
+  "1k-10k": 40,
+  "10k-100k": 40,
+  ">100k": 40,
+};
+
+/** Extra disk for a self-hosted Postgres container's data and its snapshots. */
+const POSTGRES_DISK_GB: Record<UserScale, number> = {
+  "<1k": 10,
+  "1k-10k": 20,
+  "10k-100k": 20,
+  ">100k": 20,
+};
 const REDIS_MEMORY_GB = 0.5;
 
 /**
@@ -375,12 +391,12 @@ export function sizeFor(
   const users = requirements.expectedMonthlyUsers;
   let [vcpus, memoryGb] = APP_SIZE[users];
   if (facts.appKind === "static-spa") memoryGb = Math.max(1, memoryGb / 2);
-  let diskGb = MIN_DISK_GB;
+  let diskGb = MIN_DISK_GB[users];
   if (postgres) {
     const [pgCpu, pgMemory] = POSTGRES_SIZE[users];
     vcpus += pgCpu;
     memoryGb += pgMemory;
-    diskGb += POSTGRES_DISK_GB;
+    diskGb += POSTGRES_DISK_GB[users];
   }
   if (redis) memoryGb += REDIS_MEMORY_GB;
   // Dragonfly is offered on 2 vCPUs or more (FR-1321a).

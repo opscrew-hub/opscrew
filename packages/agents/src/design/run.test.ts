@@ -1392,22 +1392,22 @@ describe("runDesign", () => {
     it("US1-2: writes a DigitalOcean plan with the provider, the Droplet image and USD prices", async () => {
       const deps = await setup(staticSpaFacts(), doRequirements());
       const result = await runDesign(deps, { catalog: doEuCatalog() });
-      expect(result.chosen.id).toBe("digitalocean-single-s-1vcpu-2gb-fra1");
+      expect(result.chosen.id).toBe("digitalocean-single-s-1vcpu-1gb-fra1");
       const plan = await readArtifact("plan", deps.paths.files.plan);
       expect(plan).toEqual(result.plan);
       expect(plan.target).toEqual({
         provider: "digitalocean",
         mode: "vps-compose",
         location: "fra1",
-        serverType: "s-1vcpu-2gb",
+        serverType: "s-1vcpu-1gb",
         image: "ubuntu-24-04-x64",
         backups: false,
         edge: "caddy",
         caddyMemoryMb: 64,
       });
-      expect(plan.cost.monthly).toEqual({ amount: 12, currency: "USD" });
+      expect(plan.cost.monthly).toEqual({ amount: 6, currency: "USD" });
       const text = deps.reporter.text();
-      expect(text).toContain("$12.00/month (about €10.91)");
+      expect(text).toContain("$6.00/month (about €5.45)");
       expect(text).toContain(
         "DigitalOcean prices are in USD and your budget is in EUR, so the budget comparison is approximate.",
       );

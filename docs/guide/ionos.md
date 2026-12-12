@@ -129,8 +129,9 @@ How IONOS's firewall behaves:
 
 The size names are OpsCrew's: the vCPUs and the GB of memory. IONOS sells each part of a vCPU
 server on its own, and OpsCrew offers these five. Each has at least 40 GB of disk, which is what
-design asks for at least. An app with a PostgreSQL database needs 60 GB, so on IONOS it gets at
-least a `vcpu-2-4`.
+design asks for at least from 1,000 users a month (20 GB below that). An app with a PostgreSQL
+database needs 60 GB from 1,000 users, so on IONOS it gets at least a `vcpu-2-4`; below 1,000
+users it needs 30 GB.
 
 - **Before VAT,** from IONOS CLOUD GmbH's EUR price list, version v2026-12-01. IONOS has no price
   API, so design shows this dated table and says so. OpsCrew checks it against IONOS's list before

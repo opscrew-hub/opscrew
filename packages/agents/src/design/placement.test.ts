@@ -628,7 +628,7 @@ describe("an extra server the user owns", () => {
  */
 function fsn1Catalog(): MemoryCatalog {
   return new MemoryCatalog([
-    offer({ id: "cx13", vcpus: 2, memoryGb: 4, diskGb: 40, price: 4.19, location: "fsn1" }),
+    offer({ id: "cx13", vcpus: 2, memoryGb: 4, diskGb: 20, price: 4.19, location: "fsn1" }),
     offer({ id: "cx33", vcpus: 4, memoryGb: 8, diskGb: 80, price: 8.49, location: "fsn1" }),
   ]);
 }
@@ -917,7 +917,10 @@ describe("a deployed extra server that changes", () => {
 
     // The app's server: when nothing is available where it runs, the options replace it.
     const app = await setup();
-    await runDesign(app, { catalog: euCatalog() });
+    // Designed where only nbg1 offers types, so the server runs in nbg1.
+    await runDesign(app, {
+      catalog: new MemoryCatalog(euCatalog().offers.filter((o) => o.location === "nbg1")),
+    });
     await deployed(app, { db: "app" });
     await editPlan(app, place("db", "db"));
     const elsewhere = new MemoryCatalog(euCatalog().offers.filter((o) => o.location === "fsn1"));
@@ -1298,20 +1301,20 @@ describe("design with a database replica (057)", () => {
       ["db", undefined, { server: "standby" }],
     ]);
     // The standby's server takes the app server's provider and location.
-    expect(result.plan.target).toMatchObject({ provider: "hetzner", location: "nbg1" });
+    expect(result.plan.target).toMatchObject({ provider: "hetzner", location: "fsn1" });
     expect(result.plan.servers).toEqual([
       {
         name: "standby",
         target: expect.objectContaining({
           provider: "hetzner",
-          location: "nbg1",
-          serverType: "cx23",
+          location: "fsn1",
+          serverType: "cx13",
         }),
       },
     ]);
     expect(result.plan.network?.members.map((m) => m.name)).toEqual(["app", "standby"]);
     expect(result.lines).toContain(
-      "Memory limits on server standby: db 512 MB (€0.75/month); the system 384 MB; 3.1 GB of 4.0 GB free.",
+      "Memory limits on server standby: db 512 MB (€0.59/month); the system 384 MB; 3.1 GB of 4.0 GB free.",
     );
   });
 });
@@ -1417,13 +1420,13 @@ describe("the storage server (076)", () => {
   });
 
   it("counts the volume in the budget", async () => {
-    // The two servers (€8.69) fit a €10 budget; with the €2.20 volume they don't.
+    // The two servers (€8.00) fit a €10 budget; with the €2.20 volume they don't.
     const deps = await withStorage({ kind: "sftp-links", volumeGb: 50 }, 10);
     const { plan, warnings } = await runDesign(deps, {
       catalog: storageCatalog(),
       keys: testKeyMaker(),
     });
-    expect(plan.cost.monthly.amount).toBe(10.89);
+    expect(plan.cost.monthly.amount).toBe(10.2);
     expect(warnings).toContainEqual(
       expect.stringMatching(
         /^The app's 2 servers cost €\d+\.\d\d\/month together, over your budget of €10\.00\/month\./,

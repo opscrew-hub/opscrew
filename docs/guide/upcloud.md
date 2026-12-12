@@ -169,8 +169,8 @@ won't, so it leaves UpCloud's firewall off and installs the server's own statefu
   UpCloud's fair transfer policy.
 - **Simple Backup,** when the plan asks for provider backups: UpCloud's week plan, a backup of the
   server's disk every day, each kept 7 days, for 20% more than the plan's price. Design shows it.
-- **An app with a PostgreSQL database** needs 60 GB of disk, so on UpCloud it gets a
-  `PREMIUM-2xCPU-8GB` at least.
+- **An app with a PostgreSQL database** needs 30 GB of disk under 1,000 users a month, which every
+  plan here has, and 60 GB from 1,000 users, so then it gets a `PREMIUM-2xCPU-8GB` at least.
 
 ## Billing
 

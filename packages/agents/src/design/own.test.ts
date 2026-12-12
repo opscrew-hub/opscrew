@@ -134,13 +134,13 @@ describe("buildOwnServerOption", () => {
     const options = await ownOptions({
       facts: nextPostgresFacts(),
       requirements: ownRequirements(),
-      catalog: catalogOf({ arch: "amd64", vcpus: 1, memoryGb: 1.95, diskFreeGb: 25 }),
+      catalog: catalogOf({ arch: "amd64", vcpus: 1, memoryGb: 1.5, diskFreeGb: 25 }),
     });
     const tradeoffs = options[0]?.tradeoffs.join("\n") ?? "";
-    // Next.js with Postgres for fewer than 1,000 users: 4 GB memory and 30 GB of free disk
+    // Next.js with Postgres for fewer than 1,000 users: 2 GB memory and 30 GB of free disk
     // (10 GB for the app and its images, 20 GB for the database; the OS is already installed).
     expect(tradeoffs).toMatch(
-      /Your server has 2 GB of memory, but OpsCrew plans at least 4 GB for the app and Postgres/,
+      /Your server has 1\.5 GB of memory, but OpsCrew plans at least 2 GB for the app and Postgres/,
     );
     expect(tradeoffs).toMatch(
       /Your server has 25 GB of free disk, but OpsCrew plans at least 30 GB of free disk/,
@@ -173,16 +173,16 @@ describe("buildOwnServerOption", () => {
       // 64 MB design gives its Caddy (its limits 512 MB, the edge 128 MB and the system 384 MB).
       expect(await warningsFor("static", { memoryGb: 0.95 }, SMALL_SITE_CADDY_MEMORY_MB)).toBe("");
       // Exactly the need is fine too.
-      expect(await warningsFor({}, { memoryGb: 4, diskFreeGb: 30 })).toBe("");
-      expect(await warningsFor({}, { memoryGb: 3.6, diskFreeGb: 30 })).toBe("");
+      expect(await warningsFor({}, { memoryGb: 2, diskFreeGb: 30 })).toBe("");
+      expect(await warningsFor({}, { memoryGb: 1.8, diskFreeGb: 30 })).toBe("");
     });
 
     it("warns about real shortfalls, with numbers that never read the same", async () => {
       expect(await warningsFor("static", { memoryGb: 0.89 }, SMALL_SITE_CADDY_MEMORY_MB)).toMatch(
         /Your server has 0\.9 GB of memory, but OpsCrew plans at least 1 GB/,
       );
-      expect(await warningsFor({}, { memoryGb: 3.5 })).toMatch(
-        /has 3\.5 GB of memory, but OpsCrew plans at least 4 GB/,
+      expect(await warningsFor({}, { memoryGb: 1.7 })).toMatch(
+        /has 1\.7 GB of memory, but OpsCrew plans at least 2 GB/,
       );
       expect(await warningsFor("static", { diskFreeGb: 9.6 })).toMatch(
         /has 9\.6 GB of free disk, but OpsCrew plans at least 10 GB of free disk/,
