@@ -6,6 +6,7 @@ import { designComponents } from "./components";
 import {
   containersText,
   designedCaddyMemoryMb,
+  ownServerFreeDiskGb,
   ownServerMemory,
   regionLocations,
   sizeFor,
@@ -121,6 +122,28 @@ describe("ownServerMemory", () => {
     expect(ownServerMemory(1024, 480, [], edgeMemoryMb("nginx"))?.refused?.message).toBe(
       "Your server has 1024 MB of memory. After 384 MB for the system and 192 MB for OpsCrew's edge, 448 MB are left, and this app's containers have 480 MB of memory limits. Nothing was written.",
     );
+  });
+});
+
+describe("ownServerFreeDiskGb", () => {
+  it("adds 20 GB for any service that keeps data, enabled, beside the app's 10 GB", () => {
+    const sized = (kind: "postgres" | "mysql" | "redis") =>
+      sizeFor(
+        makeFacts({ services: [{ kind, evidence: [`dependency:${kind}`] }] }),
+        makeRequirements(),
+      );
+    expect(ownServerFreeDiskGb({ services: [] })).toBe(10);
+    for (const kind of ["postgres", "mysql"] as const) {
+      const sizing = sized(kind);
+      expect(
+        sizing.services.map((s) => s.kind),
+        kind,
+      ).toEqual([kind]);
+      expect(ownServerFreeDiskGb(sizing), kind).toBe(30);
+      const off = sizing.services.map((service) => ({ ...service, enabled: false }));
+      expect(ownServerFreeDiskGb({ services: off }), kind).toBe(10);
+    }
+    expect(ownServerFreeDiskGb(sized("redis"))).toBe(10);
   });
 });
 

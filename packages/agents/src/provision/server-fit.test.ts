@@ -6,6 +6,8 @@
  * a 3789 MB server whose first app holds 1664 MB.
  */
 import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import {
@@ -19,7 +21,21 @@ import { onAppServer } from "../design/placement";
 import { replicaWorld } from "../replica/__fixtures__/world";
 import { appMemoryMb } from "../shared/memory";
 import type { FirstApp } from "../shares/first-app";
-import { freshFacts, MemoryReporter, SERVER_IPV4, testPlan } from "../testing";
+import {
+  createProject,
+  createTestPhaseDeps,
+  FakeEngine,
+  FakeGitHub,
+  fakeSharedCloudflare,
+  freshFacts,
+  MemoryReporter,
+  noOtherApps,
+  projectRunner,
+  readyRemote,
+  ScriptedApprovalHandler,
+  SERVER_IPV4,
+  testPlan,
+} from "../testing";
 import {
   everythingSeen,
   inventoryPlan,
@@ -28,6 +44,7 @@ import {
 } from "./__fixtures__/second-app";
 import { runProvision } from "./run";
 import { requireServerFit } from "./server-fit";
+import type { ProvisionServices } from "./types";
 
 /** The server's memory as inspection reports it: 3789 MB, as design rounds it. */
 const SERVER_BYTES = 3789 * 1024 ** 2;
@@ -255,6 +272,74 @@ describe("provision's memory check on a server holding this app alone", () => {
     expect(() => check(true)).toThrow(
       "Your server has 1024 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, 512 MB are left, and this app's containers have 608 MB of memory limits. Nothing was changed.",
     );
+  });
+});
+
+describe("provision's memory check on a cloud server OpsCrew creates (080)", () => {
+  /**
+   * A static site's DigitalOcean project as a first design leaves it: s-1vcpu-1gb (1 GB), 512 MB
+   * of limits and Caddy at 64 MB, sized without the agent, since no plan existed to read it from.
+   */
+  async function droplet(agent: boolean) {
+    const base = testPlan({ provider: "digitalocean", postgres: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, memoryMb: 512 },
+      services: [],
+      processes: { workers: [], cron: [] },
+      target: { ...base.target, serverType: "s-1vcpu-1gb", caddyMemoryMb: 64 },
+    });
+    expect(appMemoryMb(onAppServer(plan))).toBe(512);
+    const created = await createProject(plan);
+    const github = new FakeGitHub();
+    if (agent) {
+      github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+      github.variables.set("OPSCREW_AGENT_URL", "wss://app.example.com/agent");
+    }
+    const engine = new FakeEngine();
+    const deps = await createTestPhaseDeps({
+      root: created.root,
+      env: { ...process.env, OPSCREW_HOME: join(created.root, ".home-opscrew") },
+      runner: projectRunner(),
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const services: ProvisionServices = {
+      otherApps: { inspect: noOtherApps },
+      engine: async () => engine,
+      provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+      github,
+      tcpConnect: async () => true,
+      remote: readyRemote,
+      sleep: async () => undefined,
+      sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+    };
+    return { deps, services, engine };
+  }
+
+  it("refuses a first-designed 1 GB server that OpsCrew's agent would overfill, before any plan, saying to design again", async () => {
+    const s = await droplet(true);
+    const error = await runProvision(s.deps, { services: s.services, planOnly: true }).catch(
+      (e: unknown) => e,
+    );
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    const refusal = error as OpsCrewError;
+    expect(refusal.code).toBe("PHASE_PRECONDITION");
+    expect(refusal.message).toBe(
+      "s-1vcpu-1gb has 1024 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, 512 MB are left, and this app's containers have 608 MB of memory limits. Nothing was changed.",
+    );
+    expect(refusal.hint).toBe(
+      "OpsCrew's agent for the dashboard takes 96 MB, which a first design doesn't count. Run `opscrew design` again, which counts it now that opscrew/plan.yaml exists, then run `opscrew provision` again.",
+    );
+    expect(s.engine.calls).toEqual([]);
+    expect(await readdir(s.deps.paths.files.plansDir).catch(() => [])).toEqual([]);
+  });
+
+  it("lets the same server through without the agent", async () => {
+    const s = await droplet(false);
+    await runProvision(s.deps, { services: s.services, planOnly: true });
+
+    expect(s.engine.calls).toContain("plan");
   });
 });
 

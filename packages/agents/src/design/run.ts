@@ -3181,7 +3181,7 @@ export function extraCatalogs(
  * The provider's dated static price list (its connector without a token) and the list's date,
  * read from the static extras of `location`.
  */
-async function staticCatalog(
+export async function staticCatalog(
   deps: PhaseDeps,
   provider: VpsProviderId,
   location: string,

@@ -214,10 +214,15 @@ const DATA_DISK_KINDS: readonly SelfHostedServiceKind[] = [
 /**
  * Free disk a server the user already owns needs for the app, without the operating system (which
  * is already installed there, unlike `MIN_DISK_GB` on a new cloud server): the app's images, its
- * updates and logs, plus the database's data with Postgres.
+ * updates and logs, plus the data of the services that keep it ({@link DATA_DISK_KINDS}).
  */
 const OWN_SERVER_APP_FREE_DISK_GB = 10;
-const OWN_SERVER_POSTGRES_FREE_DISK_GB = 20;
+const OWN_SERVER_DATA_FREE_DISK_GB = 20;
+
+/** True when an enabled service of `services` keeps data ({@link DATA_DISK_KINDS}). */
+function keepsData(services: readonly PlanService[]): boolean {
+  return services.some((service) => service.enabled && DATA_DISK_KINDS.includes(service.kind));
+}
 
 /**
  * Inspected memory may sit a little below the nominal size (the kernel and firmware reserve some:
@@ -353,8 +358,7 @@ export function smallServerWarnings(services: readonly PlanService[], serverMb: 
 /** Free disk (GB) the app needs on a server the user already owns. */
 export function ownServerFreeDiskGb(sizing: Pick<Sizing, "services">): number {
   return (
-    OWN_SERVER_APP_FREE_DISK_GB +
-    (serviceOf(sizing, "postgres") ? OWN_SERVER_POSTGRES_FREE_DISK_GB : 0)
+    OWN_SERVER_APP_FREE_DISK_GB + (keepsData(sizing.services) ? OWN_SERVER_DATA_FREE_DISK_GB : 0)
   );
 }
 
@@ -416,9 +420,7 @@ export function sizeFor(
     vcpus += pgCpu;
     memoryGb += pgMemory;
   }
-  if (services.some((service) => service.enabled && DATA_DISK_KINDS.includes(service.kind))) {
-    diskGb += DATA_DISK_GB[users];
-  }
+  if (keepsData(services)) diskGb += DATA_DISK_GB[users];
   if (redis) memoryGb += REDIS_MEMORY_GB;
   // Dragonfly is offered on 2 vCPUs or more (FR-1321a).
   if (dragonfly) vcpus = Math.max(vcpus, DRAGONFLY_MIN_VCPUS);
