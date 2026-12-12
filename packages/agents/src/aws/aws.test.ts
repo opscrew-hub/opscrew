@@ -3204,225 +3204,126 @@ describe("opscrew destroy keeps the account's GitHub OIDC provider OpsCrew creat
   });
 });
 
-describe("CloudFront's origin header is written after apply, under its own plan's hash (T3413)", () => {
-  const HEADER_HASH = "c".repeat(64);
-  const DISTRIBUTION = "E2EXAMPLE123";
-  const ALB = "opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com";
-  const RULE =
-    "arn:aws:elasticloadbalancing:eu-central-1:123456789012:listener-rule/app/opscrew-shop/1/2/3";
-  const TARGET_GROUP =
-    "arn:aws:elasticloadbalancing:eu-central-1:123456789012:targetgroup/opscrew-shop/4";
-  const LISTS = {
-    ipv4: "com.amazonaws.global.cloudfront.origin-facing",
-    ipv6: "com.amazonaws.global.ipv6.cloudfront.origin-facing",
-  };
-
-  /** A plan JSON SecOps' CloudFront checks pass: HTTPS in only from CloudFront's prefix lists. */
-  const cloudFrontPlanJson = {
-    planned_values: {
-      root_module: {
-        resources: (["ipv4", "ipv6"] as const).map((family) => ({
-          address: `aws_vpc_security_group_ingress_rule.cloudfront_${family}`,
-          type: "aws_vpc_security_group_ingress_rule",
-          name: `cloudfront_${family}`,
-          mode: "managed",
-          values: { from_port: 443, to_port: 443, ip_protocol: "tcp", prefix_list_id: "pl-1" },
-        })),
-      },
-    },
-    configuration: {
-      root_module: {
-        resources: (["ipv4", "ipv6"] as const).flatMap((family) => [
-          {
-            address: `data.aws_ec2_managed_prefix_list.cloudfront_${family}`,
-            mode: "data",
-            type: "aws_ec2_managed_prefix_list",
-            expressions: { name: { constant_value: LISTS[family] } },
-          },
-          {
-            address: `aws_vpc_security_group_ingress_rule.cloudfront_${family}`,
-            mode: "managed",
-            type: "aws_vpc_security_group_ingress_rule",
-            expressions: {
-              prefix_list_id: {
-                references: [`data.aws_ec2_managed_prefix_list.cloudfront_${family}.id`],
-              },
-            },
-          },
-        ]),
-      },
-    },
-  };
-
-  const outputs = {
-    acm_validation_records: [
-      { name: "_abc.shop.example.com.", type: "CNAME", value: "_xyz.acm-validations.aws." },
-    ],
-    app_endpoint: "d111111abcdef8.cloudfront.net",
-    cloudfront_distribution_id: DISTRIBUTION,
-    cloudfront_origin_domain: ALB,
-    cloudfront_origin_rule_arn: RULE,
-    alb_target_group_arn: TARGET_GROUP,
-  };
-
-  /** A connector whose origin header calls land in `order`, beside the approvals asked. */
-  function headerConnector(order: string[]) {
-    const planOriginHeader = vi.fn<NonNullable<ManagedCloudConnector["planOriginHeader"]>>(
-      async (input) => {
-        order.push("plan");
-        return {
-          action: "update",
-          region: input.region,
-          edgeId: input.edgeId,
-          edgeVersion: "E1",
-          originDomain: input.originDomain,
-          ...(input.gate === undefined ? {} : { gate: input.gate }),
-          headerName: "X-OpsCrew-Origin-Token",
-          tokenFingerprint: createHash("sha256").update(input.token).digest("hex").slice(0, 12),
-          summary: `Write the origin header X-OpsCrew-Origin-Token to CloudFront distribution ${input.edgeId}.`,
-          hash: HEADER_HASH,
-        };
-      },
-    );
-    const applyOriginHeader = vi.fn<NonNullable<ManagedCloudConnector["applyOriginHeader"]>>(
-      async () => {
-        order.push("apply");
-        return { applied: true };
-      },
-    );
-    return {
-      connector: fakeConnector({ planOriginHeader, applyOriginHeader }),
-      planOriginHeader,
-      applyOriginHeader,
-    };
-  }
-
-  async function keptToken(deps: PhaseDeps): Promise<string | undefined> {
-    const text = await readFile(
-      path.join(deps.paths.projectHomeDir, "generated_values.json"),
-      "utf8",
-    ).catch(() => undefined);
-    return text === undefined ? undefined : JSON.parse(text).edgeOriginToken?.current;
-  }
-
-  async function provision(options: { setFlags?: string[]; refuseHeader?: boolean } = {}) {
-    const { deps, audit } = await createTestDeps();
-    const designed = await runAwsDesign(deps, {
-      optionId: "aws-balanced",
-      allowWorkspaceFallback: true,
-      ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
-    });
-    const order: string[] = [];
-    const header = headerConnector(order);
-    const original = deps.approvals.request.bind(deps.approvals);
-    vi.spyOn(deps.approvals, "request").mockImplementation(async (req) => {
-      order.push(`approve ${req.kind}${req.planHash === HEADER_HASH ? " (header)" : ""}`);
-      return options.refuseHeader === true && req.planHash === HEADER_HASH
-        ? {
-            id: "refused",
-            kind: req.kind,
-            title: req.title,
-            approved: false,
-            approver: "tester",
-            decidedAt: "2026-11-27T12:00:00.000Z",
-          }
-        : original(req);
-    });
-    const cloudflare = fakeManagedZone();
-    const result = runAwsProvision(deps, {
-      plan: designed.plan,
-      engine: fakeEngine({ outputs, planJson: cloudFrontPlanJson }),
-      githubRepo: "acme/shop",
-      connector: header.connector,
-      allowWorkspaceFallback: true,
-      cloudflare: cloudflare.managed,
-    });
-    return { deps, audit, designed, order, header, cloudflare, result };
-  }
-
+describe("CloudFront in front of an AWS app: the domain's records and the switch (T3413)", () => {
   const CLOUDFRONT = ["pins.cloudFront=true", "edge.httpsListener=true"];
+  const validation = {
+    name: "_abc.shop.example.com.",
+    type: "CNAME",
+    value: "_xyz.acm-validations.aws.",
+  };
 
-  it("does nothing without CloudFront", async () => {
-    const { deps, header, result } = await provision();
-    expect((await result).applied).toBe(true);
-    expect(header.planOriginHeader).not.toHaveBeenCalled();
-    expect(header.applyOriginHeader).not.toHaveBeenCalled();
-    expect(await keptToken(deps)).toBeUndefined();
-  });
-
-  it("with CloudFront, plans, asks approval by the plan's hash, then writes the kept value", async () => {
-    const { deps, designed, order, header, result } = await provision({ setFlags: CLOUDFRONT });
-    expect(designed.target.components.edge?.service).toBe("cloudfront-acm");
-    expect((await result).applied).toBe(true);
-    expect(order).toEqual([
-      "approve repo-write",
-      "approve iac-apply",
-      "plan",
-      "approve iac-apply (header)",
-      "apply",
-      "approve cloudflare-apply",
-    ]);
-    const token = await keptToken(deps);
-    expect(token).toMatch(/^[0-9a-f]{64}$/);
-    expect(header.planOriginHeader).toHaveBeenCalledWith({
-      region: designed.target.region,
-      edgeId: DISTRIBUTION,
-      originDomain: ALB,
-      gate: { id: RULE, forwardTo: TARGET_GROUP },
-      token,
-    });
-    expect(header.applyOriginHeader).toHaveBeenCalledWith(
-      expect.objectContaining({ token, approvedHash: HEADER_HASH }),
-    );
-  });
-
-  it("leaves the header unwritten when its approval is declined, and says so plainly", async () => {
-    const { header, result } = await provision({ setFlags: CLOUDFRONT, refuseHeader: true });
-    await expect(result).rejects.toThrow(
-      /CloudFront origin header plan was not approved.*origin header was not written/s,
-    );
-    expect(header.planOriginHeader).toHaveBeenCalledTimes(1);
-    expect(header.applyOriginHeader).not.toHaveBeenCalled();
-  });
-
-  it("never puts the value in audit entries or what OpsCrew reports", async () => {
-    const { deps, audit, result } = await provision({ setFlags: CLOUDFRONT });
-    await result;
-    const token = await keptToken(deps);
-    expect(token).toMatch(/^[0-9a-f]{64}$/);
-    const reported = JSON.stringify(
-      Object.values(deps.reporter).flatMap((fn) => vi.mocked(fn).mock.calls),
-    );
-    expect(audit.entries.some((e) => e.action === "aws-cloudfront-origin-header")).toBe(true);
-    expect(JSON.stringify(audit.entries)).not.toContain(token);
-    expect(reported).not.toContain(token);
-  });
-
-  it("stops, writing no record, when the two certificates give different values at one name", async () => {
+  async function provision(options: {
+    setFlags: string[];
+    records?: unknown[];
+    www?: boolean;
+    replacesLoadBalancer?: boolean;
+  }) {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {
       optionId: "aws-balanced",
       allowWorkspaceFallback: true,
-      setFlags: CLOUDFRONT,
+      setFlags: options.setFlags,
     });
+    const engine = fakeEngine({
+      outputs: {
+        acm_validation_records: options.records ?? [validation],
+        app_endpoint: "d111111abcdef8.cloudfront.net",
+      },
+    });
+    if (options.replacesLoadBalancer === true) {
+      const plan = engine.plan.bind(engine);
+      engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+        const summary = await plan(...args);
+        return {
+          ...summary,
+          changes: [
+            ...summary.changes,
+            {
+              address: "aws_lb.app",
+              type: "aws_lb",
+              name: "app",
+              provider: "registry.opentofu.org/hashicorp/aws",
+              action: "replace" as const,
+            },
+          ],
+        };
+      });
+    }
     const cloudflare = fakeManagedZone();
-    const records = [
-      { name: "_abc.shop.example.com.", type: "CNAME", value: "_xyz.acm-validations.aws." },
-      { name: "_abc.shop.example.com", type: "CNAME", value: "_other.acm-validations.aws." },
-    ];
-    await expect(
-      runAwsProvision(deps, {
-        plan: designed.plan,
-        engine: fakeEngine({
-          outputs: { ...outputs, acm_validation_records: records },
-          planJson: cloudFrontPlanJson,
-        }),
-        githubRepo: "acme/shop",
-        connector: headerConnector([]).connector,
-        allowWorkspaceFallback: true,
-        cloudflare: cloudflare.managed,
-      }),
-    ).rejects.toThrow(/two different validation values for _abc\.shop\.example\.com/);
+    const request = vi.spyOn(deps.approvals, "request");
+    const plan =
+      options.www === true
+        ? { ...designed.plan, dns: { ...designed.plan.dns, www: true } }
+        : designed.plan;
+    const result = runAwsProvision(deps, {
+      plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+    });
+    return { deps, designed, engine, cloudflare, request, result };
+  }
+
+  it("writes the validation record the two certificates share once", async () => {
+    const { cloudflare, result } = await provision({
+      setFlags: CLOUDFRONT,
+      records: [validation, { ...validation, name: "_ABC.shop.example.com" }],
+    });
+    await result;
+    expect(cloudflare.records()).toEqual([
+      "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
+      "CNAME shop.example.com d111111abcdef8.cloudfront.net",
+    ]);
+  });
+
+  it("stops, writing no record, when the two certificates give different values at one name", async () => {
+    const { cloudflare, result } = await provision({
+      setFlags: CLOUDFRONT,
+      records: [validation, { ...validation, value: "_other.acm-validations.aws." }],
+    });
+    await expect(result).rejects.toThrow(
+      /two different validation values for _abc\.shop\.example\.com/,
+    );
     expect(cloudflare.writes()).toEqual([]);
+  });
+
+  it("asks for no record in Route 53 mode, where OpenTofu writes them all", async () => {
+    const { deps, cloudflare, request, result } = await provision({
+      setFlags: ["pins.keepCloudflareDns=false", ...CLOUDFRONT],
+    });
+    const done = await result;
+    expect(done.applied).toBe(true);
+    expect(done.dnsRecords).toEqual([]);
+    expect(cloudflare.writes()).toEqual([]);
+    expect(request.mock.calls.map(([r]) => r.kind)).not.toContain("cloudflare-apply");
+    const warned = vi.mocked(deps.reporter.warn).mock.calls.flat().join("\n");
+    expect(warned).not.toContain("create these records");
+    expect(warned).not.toContain("has no address");
+  });
+
+  it("refuses dns.www with CloudFront before anything changes, in words that name no task", async () => {
+    const { engine, result } = await provision({ setFlags: CLOUDFRONT, www: true });
+    const error = (await result.then(
+      () => new Error("provision went on"),
+      (e: unknown) => e,
+    )) as Error;
+    expect(error.message).toMatch(
+      /www\. alias yet; that comes in a later release\. Nothing was changed/,
+    );
+    expect(error.message).not.toMatch(/T\d{4}/);
+    expect(engine.plan).not.toHaveBeenCalled();
+  });
+
+  it("says, before the approval, that the switch replaces the load balancer and where the app is unreachable", async () => {
+    const { deps, result } = await provision({
+      setFlags: CLOUDFRONT,
+      replacesLoadBalancer: true,
+    });
+    await result;
+    expect(vi.mocked(deps.reporter.warn).mock.calls.flat().join("\n")).toMatch(
+      /replaces the app's internet-facing load balancer with an internal one.*unreachable at the load balancer's old address/s,
+    );
   });
 });

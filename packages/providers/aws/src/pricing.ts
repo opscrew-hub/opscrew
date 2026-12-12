@@ -4,7 +4,12 @@
  * cost estimator.
  */
 import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contracts";
-import type { AwsTarget, Region, UserScale } from "@opscrew/plan-schema";
+import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  type AwsTarget,
+  type Region,
+  type UserScale,
+} from "@opscrew/plan-schema";
 import {
   type AwsComputeShape,
   type AwsCpuArchitecture,
@@ -385,6 +390,13 @@ function unpricedCompute(target: AwsTarget): string | undefined {
   }
 }
 
+/**
+ * What CloudFront in front of the app does to the running app (research R8.8), among the design's
+ * warnings whenever it's chosen.
+ */
+export const AWS_CLOUDFRONT_SWITCH_WARNING =
+  "CloudFront in front of the app replaces its internet-facing load balancer with an internal one in the apply that creates the distribution (once the domain's certificates are issued). From then on the app is unreachable at the load balancer's old address until the domain points at CloudFront: in that same apply on Route 53, and right after it on Cloudflare.";
+
 /** Itemizes monthly USD costs across all components and observability choices of an `AwsTarget`. */
 export function estimateAwsMonthlyCost(target: AwsTarget): {
   readonly lines: readonly ManagedCloudCostLine[];
@@ -407,6 +419,9 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
       warnings.push(
         `NAT Gateway is enabled (~$${roundUsd(comp.monthlyCostUsd)}/mo + $0.045/GB processed). Set \`pins.noNat: true\` or switch to the \`lean\` preset to avoid NAT charges.`,
       );
+    }
+    if (key === "edge" && comp.service === AWS_CLOUDFRONT_EDGE_SERVICE) {
+      warnings.push(AWS_CLOUDFRONT_SWITCH_WARNING);
     }
     if (key === "database" && /documentdb/i.test(comp.service)) {
       warnings.push(

@@ -63,6 +63,25 @@ const VARIANTS: ReadonlyArray<{
     sets: ["pins.cloudFront=true"],
   },
   {
+    name: "ecs-fargate behind CloudFront's VPC origin",
+    preset: "balanced",
+    sets: ["pins.cloudFront=true", "edge.httpsListener=true"],
+  },
+  {
+    name: "ecs-fargate behind CloudFront, Route 53, before its certificates",
+    preset: "balanced",
+    sets: ["pins.keepCloudflareDns=false", "pins.cloudFront=true"],
+  },
+  {
+    name: "ecs-fargate behind CloudFront in a pinned VPC",
+    preset: "balanced",
+    sets: [
+      "pins.existingVpcId=vpc-0123456789abcdef0",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+    ],
+  },
+  {
     name: "ecs-ec2 behind CloudFront, Route 53",
     preset: "balanced",
     sets: [

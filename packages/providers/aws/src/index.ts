@@ -7,7 +7,6 @@ import {
   type ManagedCloudProviderDefinition,
 } from "@opscrew/contracts";
 import { AwsTargetSchema, type ProjectFacts, type Requirements } from "@opscrew/plan-schema";
-import { createAwsCloudFrontOriginHeader } from "./cloudfront-origin";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
 import { ecsAutoscaleConfig, ecsAutoscaleSummary } from "./ecs-autoscale";
@@ -92,11 +91,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
   credentials: AWS_CREDENTIALS_SPEC,
   regions: AWS_REGIONS,
   presets: ["lean", "balanced", "production-ha"],
-  // The CloudFront origin header's plan and write (T3413) sit beside the connector's calls.
-  createConnector: (deps) => ({
-    ...createAwsConnector(deps),
-    ...createAwsCloudFrontOriginHeader(deps),
-  }),
+  createConnector: createAwsConnector,
   designTarget: (input) => {
     const res = designAwsTarget({
       facts: input.facts as ProjectFacts,

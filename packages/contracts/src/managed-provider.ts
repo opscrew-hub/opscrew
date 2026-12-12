@@ -151,46 +151,6 @@ export interface ManagedCloudConnectorDeps {
 }
 
 /**
- * The origin's check that forwards only requests carrying the secret origin header (a load
- * balancer rule), and where it forwards them.
- */
-export interface ManagedCloudOriginGate {
-  readonly id: string;
-  readonly forwardTo: string;
-}
-
-/** What writing the secret origin header of a cloud's edge in front of the app reads. */
-export interface ManagedCloudOriginHeaderInput {
-  readonly region: string;
-  /** The edge resource that sends the header (a CDN distribution's id). */
-  readonly edgeId: string;
-  /** The host name the edge fetches the app from. */
-  readonly originDomain: string;
-  /** The origin's check of the header, when the cloud checks it before the app. */
-  readonly gate?: ManagedCloudOriginGate;
-  /** The header's value: 32 random bytes as 64 lower-case hex characters. */
-  readonly token: string;
-}
-
-/** A plan to write the secret origin header, approved by its `hash`; it never holds the value. */
-export interface ManagedCloudOriginHeaderPlan {
-  readonly action: "update" | "noop";
-  readonly region: string;
-  readonly edgeId: string;
-  /** The edge configuration's version the plan read; the write refuses any other. */
-  readonly edgeVersion: string;
-  readonly originDomain: string;
-  readonly gate?: ManagedCloudOriginGate;
-  readonly headerName: string;
-  /** The first 12 hex characters of the value's SHA-256 (never the value). */
-  readonly tokenFingerprint: string;
-  /** Plain-English summary shown before approval (contains no secret). */
-  readonly summary: string;
-  /** SHA-256 binding the approval to everything above. */
-  readonly hash: string;
-}
-
-/**
  * Typed cloud API adapter created by a managed-cloud plugin.
  * Read-only methods run freely; mutating methods are called ONLY by core after plan-hash approval.
  */
@@ -262,20 +222,6 @@ export interface ManagedCloudConnector {
     readonly dbSubnetGroupName?: string;
     readonly vpcSecurityGroupIds?: readonly string[];
   }): Promise<ManagedCloudRestoreDrillResult>;
-  /**
-   * Plans writing the secret origin header that the cloud's edge in front of the app sends and
-   * its origin requires. Read-only. Optional: only a provider with such an edge has it.
-   */
-  planOriginHeader?(input: ManagedCloudOriginHeaderInput): Promise<ManagedCloudOriginHeaderPlan>;
-  /**
-   * Writes the planned header once `approvedHash` is the plan's hash and `token` the value it was
-   * planned for; refuses, changing nothing, otherwise. `applied` is false for a `noop` plan.
-   */
-  applyOriginHeader?(input: {
-    readonly plan: ManagedCloudOriginHeaderPlan;
-    readonly token: string;
-    readonly approvedHash: string;
-  }): Promise<{ readonly applied: boolean }>;
 }
 
 /** Plain-data definition exported as default / named export by `@opscrew/provider-<id>`. */

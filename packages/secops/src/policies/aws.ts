@@ -778,50 +778,41 @@ function checkEcsAutoscale(
   return out;
 }
 
-/** CloudFront's managed prefix lists, which the origin admits alone (research R8.1). */
-const CLOUDFRONT_PREFIX_LISTS = [
-  "com.amazonaws.global.cloudfront.origin-facing",
-  "com.amazonaws.global.ipv6.cloudfront.origin-facing",
-];
-/** The header CloudFront sends the origin (`AWS_CLOUDFRONT_ORIGIN_HEADER` in provider-aws). */
-const CLOUDFRONT_ORIGIN_HEADER = "x-opscrew-origin-token";
-/**
- * The only value the header may have in a plan (`AWS_CLOUDFRONT_ORIGIN_PLACEHOLDER` in
- * provider-aws): OpsCrew writes the secret after apply, through the AWS API.
- */
-const CLOUDFRONT_ORIGIN_PLACEHOLDER = "opscrew-origin-token-not-set";
+/** CloudFront's managed prefix list for an IPv4 VPC origin (research R8.8). */
+const CLOUDFRONT_PREFIX_LIST = "com.amazonaws.global.cloudfront.origin-facing";
 
 /** Records of `value`'s list (a plan's nested blocks are lists of objects). */
 function records(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
-/** Whether an ingress (inline or a rule resource) opens a web port, 80 or 443, to the internet. */
-function opensWebPort(rule: Record<string, unknown>): boolean {
-  const cidrs = [
+/** The resource addresses an expression of `config` refers to (`aws_x.y.id` read as `aws_x.y`). */
+function referencedAddresses(config: Record<string, unknown> | undefined, field: string): string[] {
+  const expr = config?.[field];
+  const refs = isRecord(expr) ? stringList(expr.references) : [];
+  return refs.map((ref) => ref.replace(/\.id$/, ""));
+}
+
+/** Whether an ingress (inline or a rule resource) is open to the whole internet, on any port. */
+function openToInternet(rule: Record<string, unknown>): boolean {
+  return [
     ...stringList(rule.cidr_blocks),
     ...stringList(rule.ipv6_cidr_blocks),
     ...stringList(rule.cidr_ipv4),
     ...stringList(rule.cidr_ipv6),
-  ];
-  if (!cidrs.some((c) => OPEN_CIDRS.has(c))) return false;
-  const protocol = rule.protocol ?? rule.ip_protocol;
-  if (protocol === "-1") return true;
-  const fromPort = typeof rule.from_port === "number" ? rule.from_port : 0;
-  const toPort = typeof rule.to_port === "number" ? rule.to_port : 65535;
-  return [80, 443].some((port) => fromPort <= port && port <= toPort);
+  ].some((cidr) => OPEN_CIDRS.has(cidr));
 }
 
 /**
- * With CloudFront in front of an AWS app (`components.edge.service: cloudfront-acm`), the origin
- * must accept CloudFront alone, and the origin header's value must stay out of the plan (T3413,
- * research R8.1). Each check fails closed:
- * - `aws-cloudfront-origin-prefix-list`: an HTTPS ingress rule from each of CloudFront's managed
- *   prefix lists (IPv4, IPv6), and no web port open to the internet anywhere;
- * - `aws-cloudfront-origin-header`: once a distribution or HTTPS listener is planned, the load
- *   balancer answers 403 by default and has the rule for the origin header; an `ec2-compose` host
- *   fails, since OpsCrew doesn't render its check of the header yet;
- * - `aws-cloudfront-origin-header-out-of-state`: the header has only the placeholder in the plan.
+ * With CloudFront in front of an AWS app (`components.edge.service: cloudfront-acm`), once its
+ * distribution is planned, the load balancer is reached only through CloudFront's VPC origin
+ * (research R8.8). Each check reads the plan's values (known once the state is refreshed) and its
+ * configuration's references (known before the first apply), and fails closed:
+ * - `aws-cloudfront-origin-internal`: every load balancer is internal;
+ * - `aws-cloudfront-origin-security-group`: the load balancer's security groups admit HTTPS from
+ *   CloudFront's managed prefix list and nothing from `0.0.0.0/0` or `::/0`.
+ * Before the distribution exists (the certificates aren't issued yet) the app keeps its
+ * internet-facing load balancer, and nothing here applies.
  */
 function checkCloudFrontOrigin(
   resources: readonly PlannedResourceJson[],
@@ -832,127 +823,74 @@ function checkCloudFrontOrigin(
   if (target.provider !== "aws" || target.components.edge?.service !== "cloudfront-acm") {
     return [];
   }
-  const out: PolicyResult[] = [];
+  if (!resources.some((r) => r.type === "aws_cloudfront_distribution")) return [];
 
-  // A rule resource on 443 whose prefix list is a data source named like CloudFront's list.
-  const admitted = new Set<string>();
-  for (const r of resources) {
-    if (r.type !== "aws_vpc_security_group_ingress_rule") continue;
-    const v = r.values;
-    if (v.from_port !== 443 || v.to_port !== 443 || v.ip_protocol !== "tcp") continue;
-    const expr = configExprs.get(r.address)?.prefix_list_id;
-    const refs = isRecord(expr) ? stringList(expr.references) : [];
-    for (const ref of refs) {
-      if (!ref.startsWith("data.aws_ec2_managed_prefix_list.")) continue;
-      const name = configExprs.get(ref.replace(/\.id$/, ""))?.name;
-      const list = isRecord(name) ? name.constant_value : undefined;
-      if (typeof list === "string" && CLOUDFRONT_PREFIX_LISTS.includes(list)) admitted.add(list);
-    }
-  }
-  const open = resources.filter(
-    (r) =>
-      (r.type === "aws_security_group" && records(r.values.ingress).some(opensWebPort)) ||
-      ((r.type === "aws_vpc_security_group_ingress_rule" ||
-        (r.type === "aws_security_group_rule" && r.values.type === "ingress")) &&
-        opensWebPort(r.values)),
-  );
-  const missing = CLOUDFRONT_PREFIX_LISTS.filter((list) => !admitted.has(list));
-  out.push(
+  const balancers = resources.filter((r) => r.type === "aws_lb");
+  const facing = balancers.filter((r) => r.values.internal !== true);
+  const out: PolicyResult[] = [
     policy(
-      "aws-cloudfront-origin-prefix-list",
-      "The app's origin admits only CloudFront's managed prefix lists",
+      "aws-cloudfront-origin-internal",
+      "The load balancer behind CloudFront is internal",
       "critical",
-      missing.length === 0 && open.length === 0,
-      missing.length > 0
-        ? `No HTTPS ingress rule admits CloudFront's managed prefix list ${missing.join(" and ")}, so the origin isn't limited to CloudFront. Run opscrew design again so the infrastructure is rendered with it.`
-        : open.length > 0
-          ? `${open.map((r) => r.address).join(", ")} opens a web port to the internet, so visitors could reach the app without CloudFront.`
-          : "HTTPS reaches the origin only from CloudFront's managed prefix lists (IPv4 and IPv6).",
-      open[0]?.address,
-    ),
-  );
-
-  const distributions = resources.filter((r) => r.type === "aws_cloudfront_distribution");
-  const httpsListeners = resources.filter(
-    (r) => r.type === "aws_lb_listener" && r.values.port === 443,
-  );
-  const headerRules = resources.filter(
-    (r) =>
-      r.type === "aws_lb_listener_rule" &&
-      records(r.values.condition).some((c) =>
-        records(c.http_header).some(
-          (h) =>
-            typeof h.http_header_name === "string" &&
-            h.http_header_name.toLowerCase() === CLOUDFRONT_ORIGIN_HEADER,
-        ),
-      ),
-  );
-  const denies = (listener: PlannedResourceJson) => {
-    const [action] = records(listener.values.default_action);
-    return (
-      action?.type === "fixed-response" &&
-      records(action.fixed_response).some((f) => f.status_code === "403")
-    );
-  };
-  if (target.compute === "ec2-compose") {
-    out.push(
-      policy(
-        "aws-cloudfront-origin-header",
-        "The origin accepts only requests carrying CloudFront's origin header",
-        "critical",
-        false,
-        "OpsCrew doesn't yet render the ec2-compose host's check of CloudFront's origin header, so any CloudFront distribution could reach the host. Put CloudFront in front of ECS (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
-      ),
-    );
-  } else {
-    const live = distributions.length > 0 || httpsListeners.length > 0;
-    const checked =
-      httpsListeners.length > 0 && httpsListeners.every(denies) && headerRules.length > 0;
-    out.push(
-      policy(
-        "aws-cloudfront-origin-header",
-        "The origin accepts only requests carrying CloudFront's origin header",
-        "critical",
-        !live || checked,
-        !live
-          ? "No CloudFront distribution yet (it waits for the domain's certificates): the load balancer has no HTTPS listener, and only CloudFront's prefix lists may reach it."
-          : checked
-            ? "The load balancer answers 403 to HTTPS requests without CloudFront's origin header."
-            : "The load balancer's HTTPS listener doesn't answer 403 by default with a rule for CloudFront's origin header, so other CloudFront distributions could reach the app. Run opscrew design again so the infrastructure is rendered with them.",
-        httpsListeners[0]?.address ?? distributions[0]?.address,
-      ),
-    );
-  }
-
-  const leaked = [
-    ...distributions.filter((r) =>
-      records(r.values.origin).some((o) =>
-        records(o.custom_header).some(
-          (h) =>
-            typeof h.name === "string" &&
-            h.name.toLowerCase() === CLOUDFRONT_ORIGIN_HEADER &&
-            h.value !== CLOUDFRONT_ORIGIN_PLACEHOLDER,
-        ),
-      ),
-    ),
-    ...headerRules.filter((r) =>
-      records(r.values.condition).some((c) =>
-        records(c.http_header).some((h) =>
-          stringList(h.values).some((v) => v !== CLOUDFRONT_ORIGIN_PLACEHOLDER),
-        ),
-      ),
+      balancers.length > 0 && facing.length === 0,
+      balancers.length === 0
+        ? "No load balancer is planned for CloudFront's VPC origin to reach. Run opscrew design again so the infrastructure is rendered with it."
+        : facing.length === 0
+          ? "The load balancer is internal: only CloudFront's VPC origin reaches it."
+          : `${facing.map((r) => r.address).join(", ")} is internet-facing, so visitors could reach the app without CloudFront. Run opscrew design again so it's rendered internal.`,
+      facing[0]?.address,
     ),
   ];
+
+  // The load balancers' security groups, by address (configuration) and by id (refreshed values).
+  const groupAddresses = new Set(
+    balancers.flatMap((r) => referencedAddresses(configExprs.get(r.address), "security_groups")),
+  );
+  const groupIds = new Set(balancers.flatMap((r) => stringList(r.values.security_groups)));
+  const groups = resources.filter(
+    (r) =>
+      r.type === "aws_security_group" &&
+      (groupAddresses.has(r.address) ||
+        (typeof r.values.id === "string" && groupIds.has(r.values.id))),
+  );
+  for (const group of groups) groupAddresses.add(group.address);
+  const ofGroups = (r: PlannedResourceJson) =>
+    (typeof r.values.security_group_id === "string" && groupIds.has(r.values.security_group_id)) ||
+    referencedAddresses(configExprs.get(r.address), "security_group_id").some((a) =>
+      groupAddresses.has(a),
+    );
+  const rules = resources.filter(
+    (r) =>
+      (r.type === "aws_vpc_security_group_ingress_rule" ||
+        (r.type === "aws_security_group_rule" && r.values.type === "ingress")) &&
+      ofGroups(r),
+  );
+  const open = [
+    ...groups.filter((g) => records(g.values.ingress).some(openToInternet)),
+    ...rules.filter((r) => openToInternet(r.values)),
+  ];
+  const admitsCloudFront = rules.some((r) => {
+    const v = r.values;
+    if (r.type !== "aws_vpc_security_group_ingress_rule") return false;
+    if (v.from_port !== 443 || v.to_port !== 443 || v.ip_protocol !== "tcp") return false;
+    return referencedAddresses(configExprs.get(r.address), "prefix_list_id").some((ref) => {
+      if (!ref.startsWith("data.aws_ec2_managed_prefix_list.")) return false;
+      const name = configExprs.get(ref)?.name;
+      return isRecord(name) && name.constant_value === CLOUDFRONT_PREFIX_LIST;
+    });
+  });
   out.push(
     policy(
-      "aws-cloudfront-origin-header-out-of-state",
-      "CloudFront's origin header value stays out of the plan and state",
+      "aws-cloudfront-origin-security-group",
+      "The load balancer behind CloudFront admits CloudFront's prefix list and nothing from the internet",
       "critical",
-      leaked.length === 0,
-      leaked.length === 0
-        ? "The origin header has only its placeholder in the plan; OpsCrew writes the value after apply."
-        : `${leaked.map((r) => r.address).join(", ")} sets CloudFront's origin header to a value in the plan, which would keep it in the state. Leave the placeholder; OpsCrew writes the value after apply.`,
-      leaked[0]?.address,
+      admitsCloudFront && open.length === 0,
+      open.length > 0
+        ? `${open.map((r) => r.address).join(", ")} opens the load balancer to 0.0.0.0/0 or ::/0. Behind CloudFront it admits only CloudFront's managed prefix list; run opscrew design again so it's rendered that way.`
+        : admitsCloudFront
+          ? "The load balancer admits HTTPS only from CloudFront's managed prefix list."
+          : `No HTTPS ingress rule of the load balancer admits CloudFront's managed prefix list (${CLOUDFRONT_PREFIX_LIST}), so CloudFront can't reach the app. Run opscrew design again so the infrastructure is rendered with it.`,
+      open[0]?.address,
     ),
   );
   return out;

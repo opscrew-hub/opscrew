@@ -122,7 +122,8 @@ export function applyAwsOverrides(
   const changes: string[] = [];
   let computeChanged = false;
   let desiredCountExplicit = false;
-  // The edge follows pins.cloudFront and the compute (whether CloudFront can front it).
+  // The edge follows pins.cloudFront, pins.keepCloudflareDns and the compute (whether CloudFront
+  // can front it).
   let edgeChanged = false;
 
   for (const expr of expressions) {
@@ -135,6 +136,7 @@ export function applyAwsOverrides(
     }
     if (
       entry.path === "pins.cloudFront" ||
+      entry.path === "pins.keepCloudflareDns" ||
       (parts.length === 1 && head === "compute") ||
       entry.path === "compute.service"
     ) {

@@ -2,11 +2,7 @@ import type { AwsComputeKind, UserScale } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { designAwsTarget } from "./design";
 import { renderAwsHcl } from "./hcl";
-import {
-  AWS_CLOUDFRONT_ORIGIN_PLACEHOLDER,
-  CLOUDFRONT_PROBE_FUNCTION_CODE,
-  CLOUDFRONT_PROBE_PATHS,
-} from "./hcl/cloudfront";
+import { CLOUDFRONT_PROBE_FUNCTION_CODE, CLOUDFRONT_PROBE_PATHS } from "./hcl/cloudfront";
 import { applyAwsOverrides } from "./overrides";
 import { AWS_CLOUDFRONT_TRAFFIC, cloudFrontMonthlyUsd } from "./pricing";
 
@@ -88,8 +84,7 @@ describe("design offers CloudFront in front of an ECS app's load balancer (T3413
     const edge = target.components.edge;
     expect(edge?.service).toBe("cloudfront-acm");
     expect(edge?.monthlyCostUsd).toBe(0.8);
-    expect(edge?.why).toContain("admits only CloudFront's managed prefix list");
-    expect(edge?.why).toContain("secret origin header");
+    expect(edge?.why).toContain("reached only through CloudFront's VPC origin");
     expect(edge?.alternatives[0]?.service).toBe("cloudflare-dns-acm");
     expect(target.pins.cloudFront).toBe(true);
   });
@@ -108,10 +103,35 @@ describe("design offers CloudFront in front of an ECS app's load balancer (T3413
     ).toThrow(/CloudFront/);
   });
 
-  it("refuses the pin on ec2-compose until T3415, in plain words", () => {
-    expect(() => applyAwsOverrides(design("ec2-compose"), ["pins.cloudFront=true"])).toThrow(
-      /can't put CloudFront in front of ec2-compose yet.*T3415/,
+  it("refuses the pin on ec2-compose for now, in plain words that name no task", () => {
+    let message = "";
+    try {
+      applyAwsOverrides(design("ec2-compose"), ["pins.cloudFront=true"]);
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/can't put CloudFront in front of ec2-compose yet.*a later release/);
+    expect(message).not.toMatch(/T\d{4}/);
+  });
+
+  it("says that turning it on replaces the load balancer, and where the app is unreachable", () => {
+    const { warnings } = applyAwsOverrides(design("ecs-fargate"), ["pins.cloudFront=true"]);
+    expect(warnings.join("\n")).toMatch(
+      /replaces its internet-facing load balancer with an internal one.*unreachable at the load balancer's old address until the domain points at CloudFront/s,
     );
+  });
+
+  it("rebuilds the edge when pins.keepCloudflareDns changes alone", () => {
+    const on = applyAwsOverrides(design("ecs-fargate"), ["pins.cloudFront=true"]).target;
+    expect(on.components.edge?.config.keepCloudflareDns).toBe(true);
+    const route53 = applyAwsOverrides(on, ["pins.keepCloudflareDns=false"]).target;
+    expect(route53.components.edge?.service).toBe("cloudfront-acm");
+    expect(route53.components.edge?.config.keepCloudflareDns).toBe(false);
+    expect(route53.components.edge?.monthlyCostUsd).toBe(
+      (on.components.edge?.monthlyCostUsd ?? 0) + 0.5,
+    );
+    const plain = applyAwsOverrides(design("ecs-fargate"), ["pins.keepCloudflareDns=false"]);
+    expect(plain.target.components.edge?.service).toBe("route53-acm");
   });
 
   it("turns back off with the pin, keeping the edge's other settings", () => {
@@ -126,57 +146,63 @@ describe("design offers CloudFront in front of an ECS app's load balancer (T3413
   });
 });
 
-describe("CloudFront's HCL in front of the load balancer (T3413)", () => {
-  it("admits only CloudFront's prefix lists, each in its own group, on 443", () => {
-    const { file } = render(["pins.cloudFront=true"]);
-    const cloudfront = file("cloudfront.tf");
-    expect(cloudfront).toContain('name = "com.amazonaws.global.cloudfront.origin-facing"');
-    expect(cloudfront).toContain('name = "com.amazonaws.global.ipv6.cloudfront.origin-facing"');
-    expect(cloudfront).toContain(
-      "prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_ipv4.id",
-    );
-    expect(cloudfront.match(/from_port {9}= 443/g)).toHaveLength(2);
-    const compute = file("compute.tf");
-    expect(compute).not.toContain('cidr_blocks = ["0.0.0.0/0"]\n  }\n\n  ingress');
-    expect(compute).not.toContain("HTTPS from the internet");
-    expect(compute).toContain(
-      "security_groups            = [aws_security_group.alb.id, aws_security_group.cloudfront_ipv4.id, aws_security_group.cloudfront_ipv6.id]",
-    );
-  });
+describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413)", () => {
+  const LIVE = ["pins.cloudFront=true", "edge.httpsListener=true"];
 
-  it("creates the viewer certificate in us-east-1 and waits for it before the distribution", () => {
+  it("keeps the load balancer as it was until the certificates are issued, adding only CloudFront's", () => {
     const before = render(["pins.cloudFront=true"]);
     const cloudfront = before.file("cloudfront.tf");
     expect(cloudfront).toContain(
       'provider          = aws.us_east_1\n  domain_name       = "shop.example.com"',
     );
     expect(cloudfront).not.toContain("aws_cloudfront_distribution");
-    expect(before.file("outputs.tf")).not.toContain("app_endpoint");
-    expect(before.file("outputs.tf")).toContain(
+    expect(cloudfront).not.toContain("aws_cloudfront_vpc_origin");
+    const compute = before.file("compute.tf");
+    expect(compute).toContain("internal                   = false");
+    expect(compute).toContain("HTTPS from the internet");
+    const outputs = before.file("outputs.tf");
+    expect(outputs).toContain("value       = aws_lb.app.dns_name");
+    expect(outputs).toContain(
       "distinct(concat([\n    for dvo in aws_acm_certificate.app.domain_validation_options",
     );
-    expect(before.file("outputs.tf")).toContain(
-      "aws_acm_certificate.cloudfront.domain_validation_options",
-    );
+    expect(outputs).toContain("aws_acm_certificate.cloudfront.domain_validation_options");
   });
 
-  it("answers 403 on the load balancer without the origin header, which never reaches the HCL", () => {
-    const { file, files } = render(["pins.cloudFront=true", "edge.httpsListener=true"]);
+  it("then makes the load balancer internal, in private subnets, admitting only CloudFront", () => {
+    const { file } = render(LIVE);
     const compute = file("compute.tf");
-    expect(compute).toMatch(/resource "aws_lb_listener" "https" \{[\s\S]*?status_code {2}= "403"/);
-    expect(compute).toContain('resource "aws_lb_listener_rule" "cloudfront_origin"');
-    expect(compute).toContain('http_header_name = "X-OpsCrew-Origin-Token"');
-    expect(compute).toContain("ignore_changes       = [action, condition]");
-    expect(compute).toContain("replace_triggered_by = [aws_lb_target_group.app.id]");
+    expect(compute).toContain("internal                   = true");
+    expect(compute).toContain("subnets                    = local.private_subnet_ids");
+    expect(compute).not.toContain("HTTP from the internet");
+    expect(compute).not.toContain("HTTPS from the internet");
+    expect(compute).toContain(
+      "security_groups            = [aws_security_group.alb.id, aws_security_group.cloudfront_origin.id]",
+    );
+    expect(compute).toMatch(/resource "aws_lb_listener" "https" \{[\s\S]*?type {13}= "forward"/);
     const cloudfront = file("cloudfront.tf");
-    expect(cloudfront).toContain(`value = "${AWS_CLOUDFRONT_ORIGIN_PLACEHOLDER}"`);
-    expect(cloudfront).toContain("ignore_changes = [origin]");
-    expect(compute).toContain(`values           = ["${AWS_CLOUDFRONT_ORIGIN_PLACEHOLDER}"]`);
-    expect(files.map((f) => f.content).join("\n")).not.toMatch(/[0-9a-f]{64}/);
+    expect(cloudfront).toContain('name = "com.amazonaws.global.cloudfront.origin-facing"');
+    expect(cloudfront).not.toContain("ipv6.cloudfront.origin-facing");
+    expect(cloudfront).toContain(
+      "prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront.id",
+    );
+    expect(cloudfront.match(/from_port {9}= 443/g)).toHaveLength(1);
+    expect(cloudfront).toContain('resource "aws_cloudfront_vpc_origin" "app"');
+    expect(cloudfront).toContain("arn                    = aws_lb.app.arn");
+    expect(cloudfront).toContain("vpc_origin_id = aws_cloudfront_vpc_origin.app.id");
+  });
+
+  it("holds no shared secret: no custom header, listener rule or ignore_changes", () => {
+    const all = render(LIVE)
+      .files.map((f) => f.content)
+      .join("\n");
+    expect(all).not.toContain("custom_header");
+    expect(all).not.toContain("X-OpsCrew-Origin-Token");
+    expect(all).not.toContain("aws_lb_listener_rule");
+    expect(all).not.toContain("ignore_changes = [origin]");
   });
 
   it("blocks the probe paths on viewer request and caches nothing by default", () => {
-    const { file } = render(["pins.cloudFront=true", "edge.httpsListener=true"]);
+    const { file } = render(LIVE);
     const cloudfront = file("cloudfront.tf");
     expect(cloudfront).toContain('runtime = "cloudfront-js-2.0"');
     expect(cloudfront).toContain('event_type   = "viewer-request"');
@@ -190,29 +216,44 @@ describe("CloudFront's HCL in front of the load balancer (T3413)", () => {
       "acm_certificate_arn      = aws_acm_certificate_validation.cloudfront.certificate_arn",
     );
     expect(cloudfront).toContain("domain_name = aws_lb.app.dns_name");
-    const outputs = file("outputs.tf");
-    expect(outputs).toContain("value       = aws_cloudfront_distribution.app.domain_name");
-    expect(outputs).toContain('output "cloudfront_origin_rule_arn"');
-    expect(outputs).toContain('output "alb_target_group_arn"');
+    expect(file("outputs.tf")).toContain(
+      "value       = aws_cloudfront_distribution.app.domain_name",
+    );
   });
 
-  it("points the domain at the distribution with Route 53 alias records when DNS is there", () => {
-    const { file } = render([
+  it("in Route 53 mode writes both certificates' validation record and the alias records itself", () => {
+    const before = render([
       "pins.keepCloudflareDns=false",
       "pins.cloudFront=true",
-      "edge.httpsListener=true",
       "edge.route53Zone=example.com",
-    ]);
-    const cloudfront = file("cloudfront.tf");
-    expect(cloudfront).toContain('data "aws_route53_zone" "app" {\n  name = "example.com"');
-    expect(cloudfront).toContain('type    = "A"');
-    expect(cloudfront).toContain('type    = "AAAA"');
-    expect(cloudfront).toContain(
+    ]).file("cloudfront.tf");
+    expect(before).toContain('data "aws_route53_zone" "app" {\n  name = "example.com"');
+    expect(before).toContain('resource "aws_route53_record" "acm_validation"');
+    expect(before).toContain("aws_acm_certificate.app.domain_validation_options");
+    expect(before).toContain("aws_acm_certificate.cloudfront.domain_validation_options");
+    expect(before).toContain(
+      "condition     = length(distinct([for dvo in each.value : dvo.resource_record_value])) == 1",
+    );
+    expect(before).not.toContain("app_a");
+    const live = render([
+      "pins.keepCloudflareDns=false",
+      ...LIVE,
+      "edge.route53Zone=example.com",
+    ]).file("cloudfront.tf");
+    expect(live).toContain('type    = "A"');
+    expect(live).toContain('type    = "AAAA"');
+    expect(live).toContain(
       "zone_id                = aws_cloudfront_distribution.app.hosted_zone_id",
     );
-    expect(
-      render(["pins.cloudFront=true", "edge.httpsListener=true"]).file("cloudfront.tf"),
-    ).not.toContain("aws_route53_record");
+    expect(render(LIVE).file("cloudfront.tf")).not.toContain("aws_route53_record");
+  });
+
+  it("checks a pinned VPC for private subnets and an internet gateway", () => {
+    const { file } = render(["pins.existingVpcId=vpc-0123456789abcdef0", ...LIVE]);
+    expect(file("compute.tf")).toContain("private subnets (no 0.0.0.0/0 route");
+    expect(file("cloudfront.tf")).toContain(
+      "condition     = length(local.internet_route_table_ids) >= 1",
+    );
   });
 
   it("refuses CloudFront without the app's domain", () => {

@@ -374,9 +374,9 @@ function selectDatabase(
  * The app's edge (`components.edge`): its DNS (kept at Cloudflare, or Route 53) with free ACM
  * certificates, and Amazon CloudFront in front of the whole app when `pins.cloudFront` asks for it.
  * CloudFront is listed as an alternative, with its price, in front of an ECS app's load balancer,
- * which can admit CloudFront alone (research R8.1); the pin on any other compute is refused, on
- * ec2-compose until T3415 builds the host's header check. `traffic` is what CloudFront is priced
- * for, kept in the config so a later `--set` prices it the same way.
+ * which turns internal behind CloudFront's VPC origin (research R8.8); the pin on any other compute
+ * is refused, on ec2-compose until a later release. `traffic` is what CloudFront is priced for,
+ * kept in the config so a later `--set` prices it the same way.
  */
 export function awsEdgeDecision(input: {
   readonly compute: AwsComputeKind;
@@ -390,13 +390,13 @@ export function awsEdgeDecision(input: {
   if (pins.cloudFront === true && input.compute === "ec2-compose") {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      "OpsCrew can't put CloudFront in front of ec2-compose yet: the host's own check of CloudFront's secret origin header, and its certificate by DNS-01, come with task T3415. Until then the host could still be reached without CloudFront.",
+      "OpsCrew can't put CloudFront in front of ec2-compose yet: that comes in a later release. Until then the host would still be reachable without CloudFront.",
       {
         hint: "Pick ecs-fargate or ecs-ec2 for now (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
       },
     );
   }
-  const origin = awsCloudFrontOrigin(input) === "load balancer" ? "load balancer" : undefined;
+  const origin = awsCloudFrontOrigin(input);
   if (pins.cloudFront === true && origin === undefined) {
     throw new AwsProviderError(
       "INVALID_INPUT",
@@ -430,7 +430,7 @@ export function awsEdgeDecision(input: {
   if (pins.cloudFront === true) {
     return {
       service: AWS_CLOUDFRONT_EDGE_SERVICE,
-      why: `Amazon CloudFront in front of the app's ${origin}: the ${origin} admits only CloudFront's managed prefix list and requests carrying a secret origin header, a CloudFront Function blocks common probe paths (no AWS WAF), and nothing is cached by default; ${priced}. ${dnsWhy}`,
+      why: `Amazon CloudFront in front of the app's ${origin}, which becomes internal, in private subnets, and is reached only through CloudFront's VPC origin; a CloudFront Function blocks common probe paths (no AWS WAF), and nothing is cached by default; ${priced}. ${dnsWhy}`,
       alternatives: [
         {
           service: dnsService,

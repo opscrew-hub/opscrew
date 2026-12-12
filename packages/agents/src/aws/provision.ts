@@ -9,8 +9,6 @@
  * 5. Out-of-band secret writes to AWS Secrets Manager / SSM (never in HCL, `.tfstate`, or logs).
  * 6. The domain's records (ACM's validation CNAMEs and the record pointing the domain at
  *    `app_endpoint`) written in its Cloudflare zone through a records plan approved by its hash.
- * 7. With CloudFront in front of the app, its secret origin header written through the connector
- *    under its own plan's hash (T3413), the value kept only in `generated_values.json`.
  */
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -47,11 +45,9 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { ensureEdgeOriginToken } from "../provision/edge-origin-token";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
-import { requestApproval } from "../shared/approvals";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -405,21 +401,34 @@ export function acmValidationPairs(output: unknown): { name: string; value: stri
   return [...byName.values()];
 }
 
+/** Whether CloudFront is in front of the app with its DNS in Route 53, where Terraform writes it. */
+function cloudFrontInRoute53(target: AwsTarget): boolean {
+  const edge = target.components.edge;
+  return edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE && edge.config.keepCloudflareDns === false;
+}
+
 /**
  * The domain's records from the outputs: ACM's validation CNAMEs, and `app_endpoint` (the load
- * balancer's DNS name, or another compute's address) for the domain to point at.
+ * balancer's DNS name, or another compute's address) for the domain to point at. With CloudFront
+ * and Route 53, Terraform writes them all in the domain's zone, so none is asked for here.
  */
-function syncAwsDns(
+async function syncAwsDns(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
-    compute: string;
+    target: AwsTarget;
     zone: ManagedDnsZone | undefined;
     outputs: Record<string, unknown>;
     planOnly: boolean;
   },
 ) {
-  const { outputs, plan } = input;
+  const { outputs, plan, target } = input;
+  if (plan.dns.domain !== undefined && cloudFrontInRoute53(target)) {
+    deps.reporter.info(
+      `OpenTofu writes ${plan.dns.domain}'s records in its Route 53 zone: the certificates' validation record, and the alias records to CloudFront once the distribution exists.`,
+    );
+    return { applied: false, records: [] as ManagedDnsRecord[] };
+  }
   const endpoint = outputs.app_endpoint;
   return syncManagedDns(deps, {
     plan,
@@ -433,103 +442,9 @@ function syncAwsDns(
         "AWS Certificate Manager checks this record before it issues the domain's certificate.",
     })),
     address: typeof endpoint === "string" ? endpoint : undefined,
-    noAddress: `The AWS ${input.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    noAddress: `The AWS ${target.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly: input.planOnly,
   });
-}
-
-/** The outputs CloudFront's origin header is written with, once its distribution exists. */
-const CloudFrontOutputsSchema = z.object({
-  cloudfront_distribution_id: z.string().min(1),
-  cloudfront_origin_domain: z.string().min(1),
-  cloudfront_origin_rule_arn: z.string().min(1),
-  alb_target_group_arn: z.string().min(1),
-});
-
-/**
- * Writes the secret origin header of CloudFront in front of the app (T3413): the value kept in
- * `generated_values.json` (generated once), a plan read from the outputs and AWS, approved by its
- * own hash, then the connector's write. Nothing happens without CloudFront, before its distribution
- * exists, or when the header is already in place; with `planOnly` the plan is only shown.
- * @throws PlanRefusedError when the approval is refused: the header stays unwritten.
- */
-async function syncAwsOriginHeader(
-  deps: PhaseDeps,
-  input: {
-    plan: DeployPlan;
-    target: AwsTarget;
-    connector: ManagedCloudConnector;
-    outputs: Record<string, unknown>;
-    planOnly: boolean;
-  },
-): Promise<void> {
-  const { plan, target, connector, outputs } = input;
-  if (target.components.edge?.service !== AWS_CLOUDFRONT_EDGE_SERVICE) return;
-  if (outputs.cloudfront_distribution_id === undefined) {
-    deps.reporter.info(
-      "CloudFront's distribution is created once the domain's certificates are issued (`npx opscrew design --set edge.httpsListener=true`, then `npx opscrew provision`); OpsCrew writes its origin header then.",
-    );
-    return;
-  }
-  const parsed = CloudFrontOutputsSchema.safeParse(outputs);
-  if (!parsed.success) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "The AWS outputs name a CloudFront distribution but not its origin and load balancer rule, so OpsCrew can't write CloudFront's origin header. Nothing was changed in AWS by this step.",
-      { hint: "Run `npx opscrew provision` again so the outputs come from the latest apply." },
-    );
-  }
-  if (connector.planOriginHeader === undefined || connector.applyOriginHeader === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "The installed AWS plugin can't write CloudFront's origin header, so the load balancer turns CloudFront's requests away.",
-      { hint: "Update @opscrew/provider-aws, then run `npx opscrew provision` again." },
-    );
-  }
-  const out = parsed.data;
-  const token = (await ensureEdgeOriginToken(deps)).current;
-  const planned = await connector.planOriginHeader({
-    region: target.region,
-    edgeId: out.cloudfront_distribution_id,
-    originDomain: out.cloudfront_origin_domain,
-    gate: { id: out.cloudfront_origin_rule_arn, forwardTo: out.alb_target_group_arn },
-    token,
-  });
-  if (planned.action === "noop") return;
-  const details = `${planned.summary}\nPlan hash: ${planned.hash}`;
-  deps.reporter.info(details);
-  if (input.planOnly) {
-    deps.reporter.info(
-      `CloudFront's origin header plan (hash ${planned.hash}) is not applied; nothing in AWS was changed by it. In a script, approve it with --approve ${planned.hash}.`,
-    );
-    return;
-  }
-  await requestApproval(deps, {
-    kind: "iac-apply",
-    title: `Write CloudFront's origin header for ${plan.app.name} (${target.region})`,
-    details,
-    hash: planned.hash,
-    refused: {
-      plan: "CloudFront origin header plan",
-      unchanged:
-        "CloudFront's origin header was not written, so the load balancer still turns CloudFront's requests away and the app isn't reachable through CloudFront yet.",
-      again: "npx opscrew provision",
-    },
-  });
-  await deps.approvals.assertApprovedPlan(planned.hash);
-  await connector.applyOriginHeader({ plan: planned, token, approvedHash: planned.hash });
-  await deps.audit.append({
-    at: deps.clock.now().toISOString(),
-    kind: "secret-set",
-    actor: "opscrew",
-    action: "aws-cloudfront-origin-header",
-    target: planned.hash,
-    decision: "allow",
-    detail: deps.redactor.redact(
-      `Wrote ${planned.headerName} (fingerprint ${planned.tokenFingerprint}) to CloudFront distribution ${planned.edgeId} and its load balancer rule.`,
-    ),
-  });
-  deps.reporter.success(`Wrote CloudFront's origin header for ${plan.app.name}.`);
 }
 
 /**
@@ -588,6 +503,13 @@ async function awsWorkflowToReplace(deps: PhaseDeps, plan: DeployPlan): Promise<
   return copy === "untouched" ? [plan.cicd.workflowPath] : [];
 }
 
+/** Whether the plan replaces the app's load balancer (to put it behind CloudFront's VPC origin). */
+function replacesLoadBalancer(summary: PlanSummary): boolean {
+  return summary.changes.some(
+    (change) => change.address === "aws_lb.app" && change.action === "replace",
+  );
+}
+
 /**
  * Whether the plan deletes the ec2-compose host's old ECR repository, which AWS refuses to delete
  * while it holds images.
@@ -622,6 +544,15 @@ export async function runAwsProvision(
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
   requireManagedZone(plan, options.cloudflare, "AWS");
+  if (target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE && plan.dns.www) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `CloudFront in front of the app covers ${plan.dns.domain ?? "the app's domain"} but not its www. alias yet; that comes in a later release. Nothing was changed.`,
+      {
+        hint: "Set dns.www to false in opscrew/plan.yaml, or remove CloudFront (`npx opscrew design --set pins.cloudFront=false`), then run `npx opscrew provision` again.",
+      },
+    );
+  }
   const ec2Compose = target.compute === "ec2-compose";
   // An ec2-compose host gets the app's settings with each deploy (OPSCREW_APP_ENV), as OpsCrew's
   // servers do, so nothing goes to SSM or Secrets Manager for it (#87).
@@ -794,6 +725,15 @@ export async function runAwsProvision(
     );
   }
 
+  if (
+    target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE &&
+    replacesLoadBalancer(planSummary)
+  ) {
+    deps.reporter.warn(
+      `This plan replaces the app's internet-facing load balancer with an internal one that only CloudFront reaches. From this apply until ${plan.dns.domain ?? "the domain"} points at CloudFront, the app is unreachable at the load balancer's old address. On Route 53 that happens in the same apply, on Cloudflare right after it; with the domain elsewhere, OpsCrew lists the record for you to change.`,
+    );
+  }
+
   const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
   const failures = blockingPolicyFailures(policyResults);
   if (failures.length > 0) {
@@ -819,13 +759,14 @@ export async function runAwsProvision(
   // Saved like a server target's plan, so the hash shown can be approved by a later run.
   await saveManagedPlan(deps, planned, policyResults);
 
-  const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
-  const headerInput = { plan, target, connector };
+  const dnsInput = { plan, target, zone: options.cloudflare };
   if (options.planOnly === true) {
     // The records plan of what an earlier apply left in the state, so a script can approve it too.
-    const outputs = await options.engine.output(infraDir, { env: deps.env });
-    await syncAwsOriginHeader(deps, { ...headerInput, outputs, planOnly: true });
-    const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: true });
+    const dns = await syncAwsDns(deps, {
+      ...dnsInput,
+      outputs: await options.engine.output(infraDir, { env: deps.env }),
+      planOnly: true,
+    });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -844,7 +785,6 @@ export async function runAwsProvision(
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
     await recordOidcProvider(deps, plan, target, createOidcProvider);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
-    await syncAwsOriginHeader(deps, { ...headerInput, outputs, planOnly: false });
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
     return {
@@ -945,12 +885,6 @@ export async function runAwsProvision(
     `Applied AWS plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );
 
-  // The header before the domain's records, so the domain reaches CloudFront once it lets it in.
-  await syncAwsOriginHeader(deps, {
-    ...headerInput,
-    outputs: applyResult.outputs,
-    planOnly: false,
-  });
   const dns = await syncAwsDns(deps, {
     ...dnsInput,
     outputs: applyResult.outputs,

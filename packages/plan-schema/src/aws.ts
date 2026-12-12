@@ -77,8 +77,8 @@ export const AwsPinsSchema = z.strictObject({
   keepCloudflareDns: z.boolean().optional(),
   /**
    * Amazon CloudFront in front of the whole app (`components.edge.service: "cloudfront-acm"`):
-   * only on a compute whose origin sits behind a security group (`ecs-*` with its load balancer,
-   * `ec2-compose`), which then admits CloudFront's managed prefix lists alone.
+   * only on `ecs-*` with its load balancer, which then turns internal and is reached only through
+   * CloudFront's VPC origin.
    */
   cloudFront: z.boolean().optional(),
 });
@@ -138,16 +138,13 @@ export type AwsObservability = z.infer<typeof AwsObservabilitySchema>;
 export const AWS_CLOUDFRONT_EDGE_SERVICE = "cloudfront-acm";
 
 /**
- * What CloudFront would reach on `target`: its load balancer (`ecs-*` serving the web), its host
- * (`ec2-compose`), or nothing, when the compute has no security group to hold CloudFront's
- * managed prefix list (Lightsail, Lambda) or no web port (an ECS worker app). The target refuses
- * `pins.cloudFront` on the host until T3415 builds its header check.
+ * What CloudFront would reach on `target`: its load balancer (`ecs-*` serving the web), or nothing
+ * on any other compute, or on an ECS worker app (no web port).
  */
 export function awsCloudFrontOrigin(target: {
   readonly compute: AwsComputeKind;
   readonly components: Readonly<Record<string, Pick<AwsComponentDecision, "config">>>;
-}): "load balancer" | "host" | undefined {
-  if (target.compute === "ec2-compose") return "host";
+}): "load balancer" | undefined {
   if (target.compute === "ecs-fargate" || target.compute === "ecs-ec2") {
     return target.components.compute?.config.alb === false ? undefined : "load balancer";
   }
@@ -243,12 +240,12 @@ export const AwsTargetSchema = z
       );
     }
 
-    // CloudFront in front of the app only where the origin can admit CloudFront alone (R8.1).
+    // CloudFront in front of the app only on ECS behind its load balancer (R8.8).
     const cloudFrontEdge = target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE;
     if (target.pins.cloudFront === true && target.compute === "ec2-compose") {
       issue(
         ["pins", "cloudFront"],
-        "refuses CloudFront on ec2-compose for now: the host's check of CloudFront's secret origin header and its certificate by DNS-01 come with task T3415, and until then the host could still be reached without CloudFront. Use ecs-fargate or ecs-ec2, or remove pins.cloudFront",
+        "refuses CloudFront on ec2-compose for now: it comes in a later release, and until then the host would still be reachable without CloudFront. Use ecs-fargate or ecs-ec2, or remove pins.cloudFront",
       );
     } else if (target.pins.cloudFront === true && awsCloudFrontOrigin(target) === undefined) {
       issue(

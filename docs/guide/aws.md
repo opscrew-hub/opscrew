@@ -264,21 +264,19 @@ CloudFront as an alternative under `edge`, with its monthly price. To choose it:
 npx opscrew design --set pins.cloudFront=true
 ```
 
-Lightsail Containers and Lambda Web Functions have no security group to hold CloudFront's address
-list, so the app could still be reached without CloudFront: design refuses the pin there. It
-refuses it on `ec2-compose` too for now, until OpsCrew renders the host's own check of CloudFront's
-header and gets its certificate by DNS; that support is coming. CloudFront needs the app's domain
-(`dns.domain`).
+Design refuses the pin on Lightsail Containers and Lambda Web Functions: the app could still be
+reached without CloudFront there. It refuses it on `ec2-compose` too for now; that comes in a later
+release. CloudFront needs the app's domain (`dns.domain`), and for now covers the domain alone:
+provision refuses it with `dns.www: true`, which a later release adds.
 
 **What OpsCrew sets up:**
 
-- **Only CloudFront reaches the app.** Port 443 of the load balancer admits only
-  CloudFront's managed prefix lists (`com.amazonaws.global.cloudfront.origin-facing`, and its IPv6
-  list), each in its own security group, since each counts as 55 of a group's 60 rules. Nothing else
-  is open to the internet.
-- **And only your distribution.** Any CloudFront distribution comes from those addresses, so
-  CloudFront also sends a secret header, `X-OpsCrew-Origin-Token`, with each request. The load
-  balancer answers 403 to any request without it.
+- **Only CloudFront reaches the app.** The load balancer is internal, in private subnets, and
+  CloudFront reaches it privately through a VPC origin. Only your account's distributions can use
+  that origin. The load balancer's security groups admit HTTPS only from CloudFront's managed
+  prefix list (`com.amazonaws.global.cloudfront.origin-facing`), in a group of its own because the
+  list counts as 55 of a group's 60 rules. Nothing is open to the internet, and no shared secret is
+  involved.
 - **Probes are blocked at the edge.** A CloudFront Function answers 403 to common probes for
   secrets and admin panels (`/.env`, `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`,
   `/phpmyadmin`), with no AWS WAF.
@@ -287,39 +285,37 @@ header and gets its certificate by DNS; that support is coming. CloudFront needs
   served another visitor's page.
 - **Certificates.** CloudFront's certificate is in `us-east-1`, as CloudFront requires, beside the
   load balancer's in your region. Both are free ACM certificates, validated by DNS. AWS gives both
-  the same validation record, so OpsCrew writes it once; if the two ever gave different values for
+  the same validation record, so OpsCrew writes it once. If the two ever gave different values for
   one name, provision stops and writes neither, since one name holds only one record.
+- **Security checks.** SecOps blocks the plan once the distribution exists if the load balancer is
+  internet-facing, if its security groups are open to `0.0.0.0/0` or `::/0`, or if they don't admit
+  CloudFront's prefix list.
 
-**The header's value never reaches your files, the plan or the state.** Terraform creates the
-distribution and the load balancer's rule with a placeholder, which the rule answers 403 to. OpsCrew
-generates the value once (32 random bytes) and keeps it only on your computer, in
-`~/.opscrew/projects/<project>/generated_values.json` (`0600`). Once the distribution exists, each
-`npx opscrew provision` checks the header after the infrastructure apply and, when it isn't in
-place yet, writes the value through the AWS API: on the distribution, and on the load balancer's
-rule, which then forwards to your app. This step has its own plan, shown with the value's
-fingerprint, and runs only once you approve that plan's hash (in a script, `--plan-only` prints the
-hash to pass with `--approve`). If you decline it, nothing is written, and the app isn't reachable
-through CloudFront until a later run writes it. The header is written before the domain's records,
-so the domain points at CloudFront only once CloudFront can reach the app. SecOps blocks the
-infrastructure plan when the prefix lists or the header check are missing, or when the header has
-any value in the plan but the placeholder.
-
-**Turning it on takes two runs.** The first apply creates the certificates; OpsCrew writes their
-validation records. Until the certificates are issued, there is no distribution, and the app has no
-address. Once ACM shows them as issued, run:
+**Turning it on takes two runs.** The first apply only adds CloudFront's certificate, and the app
+stays reachable at its load balancer as before. OpsCrew writes the certificates' validation record.
+Once ACM shows the certificates as issued, run:
 
 ```bash
 npx opscrew design --set edge.httpsListener=true
 ```
 
-The next apply creates the distribution, and the domain points at it (`app_endpoint` is the
-distribution's domain name):
+If `edge.httpsListener` is already set (the load balancer's certificate is issued), the same
+validation record also validates CloudFront's, so a single apply does everything below.
 
-- **DNS at Cloudflare:** a DNS-only `CNAME` to the distribution, which Cloudflare flattens at the
-  zone apex.
-- **DNS in Route 53** (`pins.keepCloudflareDns: false`): alias `A` and `AAAA` records in the
-  domain's hosted zone. The zone is the domain itself unless you name it with
-  `--set edge.route53Zone=example.com`.
+The next apply creates the VPC origin and the distribution, and **replaces the load balancer**: AWS
+can't turn an internet-facing load balancer into an internal one, so OpsCrew asks you to confirm
+that replacement before the apply. From that apply until the domain points at CloudFront, the app
+is unreachable at the load balancer's old address. Design and provision both say so. Then the
+domain points at the distribution (`app_endpoint` is the distribution's domain name):
+
+- **DNS at Cloudflare:** right after the apply, a DNS-only `CNAME` to the distribution, which
+  Cloudflare flattens at the zone apex.
+- **DNS in Route 53** (`pins.keepCloudflareDns: false`): OpenTofu writes every record in the
+  domain's hosted zone: the certificates' validation record from the first apply, then alias `A`
+  and `AAAA` records in the apply that creates the distribution. Provision asks you to create none.
+  The zone is the domain itself unless you name it with `--set edge.route53Zone=example.com`. If you
+  created a `CNAME` at the domain by hand earlier, delete it first: an alias record can't sit beside
+  it.
 
 **Price.** Pay as you go, for viewers in North America and Europe:
 
@@ -328,10 +324,8 @@ distribution's domain name):
 - $0.10 per million Function calls (one per request).
 
 Each month the first 1 TB, 10 million requests and 2 million Function calls are free. Design
-prices it for your expected monthly users: about 1,000 requests and 50 MB per user. Origin
-fetches from the load balancer are free.
-
-Rotating the header's value comes with a later release.
+prices it for your expected monthly users: about 1,000 requests and 50 MB per user. The VPC origin
+has no charge of its own, and fetches from the load balancer are free.
 
 ### ECS Application Auto Scaling
 

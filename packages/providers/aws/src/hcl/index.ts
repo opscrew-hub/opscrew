@@ -47,10 +47,8 @@ import {
 } from "../ecs-task";
 import {
   awsCloudFrontInFront,
-  CLOUDFRONT_SECURITY_GROUPS,
+  CLOUDFRONT_ORIGIN_SECURITY_GROUP,
   cloudFrontLive,
-  cloudFrontOutputs,
-  renderCloudFrontListener,
   renderCloudFrontTf,
 } from "./cloudfront";
 
@@ -954,56 +952,8 @@ function ecsSubnetPrecondition(
 `;
 }
 
-/** The internet-facing Application Load Balancer in front of the ECS web tasks. */
-function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
-  const targets = ecsTargetPorts(ctx, port);
-  // Fargate tasks register by their own IP (awsvpc); ECS on EC2 tasks by instance and host port.
-  const targetType = ctx.target.compute === "ecs-ec2" ? "instance" : "ip";
-  const healthPath = hclString(ctx.healthPath ?? "/health");
-  const https = ecsHttps(ctx);
-  // Behind CloudFront, the load balancer admits only CloudFront, and only with its origin header.
-  const cloudFront = awsCloudFrontInFront(ctx.target);
-  const forward = `  default_action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.app.arn
-  }`;
-  const httpAction = https
-    ? `  default_action {
-    type = "redirect"
-
-    redirect {
-      port        = "443"
-      protocol    = "HTTPS"
-      status_code = "HTTP_301"
-    }
-  }`
-    : forward;
-  const validation = `
-# Waits until ACM has issued the certificate (its acm_validation_records are in DNS).
-resource "aws_acm_certificate_validation" "app" {
-  certificate_arn = aws_acm_certificate.app.arn
-}
-`;
-  const httpsListener = !https
-    ? ""
-    : cloudFront
-      ? `${validation}${renderCloudFrontListener("aws_acm_certificate_validation.app.certificate_arn")}`
-      : `${validation}
-resource "aws_lb_listener" "https" {
-  load_balancer_arn = aws_lb.app.arn
-  port              = 443
-  protocol          = "HTTPS"
-  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
-  certificate_arn   = aws_acm_certificate_validation.app.certificate_arn
-
-${forward}
-}
-`;
-  const ingress = cloudFront
-    ? `
-  # No ingress here: CloudFront's prefix lists admit HTTPS through the cloudfront_* groups.
-`
-    : `
+/** The internet-facing load balancer's ingress: HTTP and HTTPS from anywhere. */
+const INTERNET_INGRESS = `
   ingress {
     description = "HTTP from the internet"
     from_port   = 80
@@ -1021,7 +971,59 @@ ${forward}
   }
 `;
 
-  return `# Internet-facing Application Load Balancer: the app's stable address in front of its tasks.
+/** Behind CloudFront the load balancer's own group admits nothing (see cloudfront_origin). */
+const CLOUDFRONT_NO_INGRESS = `
+  # No ingress: CloudFront's VPC origin reaches it through the cloudfront_origin group.
+`;
+
+/**
+ * The Application Load Balancer in front of the ECS web tasks: internet-facing, or internal behind
+ * CloudFront's VPC origin.
+ */
+function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
+  const targets = ecsTargetPorts(ctx, port);
+  // Fargate tasks register by their own IP (awsvpc); ECS on EC2 tasks by instance and host port.
+  const targetType = ctx.target.compute === "ecs-ec2" ? "instance" : "ip";
+  const healthPath = hclString(ctx.healthPath ?? "/health");
+  const https = ecsHttps(ctx);
+  // Behind CloudFront (once its distribution exists) the load balancer is internal, in private
+  // subnets, and admits only CloudFront's VPC origin (research R8.8).
+  const cloudFront = cloudFrontLive(ctx);
+  const forward = `  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app.arn
+  }`;
+  const httpAction = https
+    ? `  default_action {
+    type = "redirect"
+
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }`
+    : forward;
+  const httpsListener = https
+    ? `
+# Waits until ACM has issued the certificate (its acm_validation_records are in DNS).
+resource "aws_acm_certificate_validation" "app" {
+  certificate_arn = aws_acm_certificate.app.arn
+}
+
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.app.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = aws_acm_certificate_validation.app.certificate_arn
+
+${forward}
+}
+`
+    : "";
+
+  return `# ${cloudFront ? "Internal Application Load Balancer behind CloudFront's VPC origin" : "Internet-facing Application Load Balancer"}: the app's stable address in front of its tasks.
 locals {
   # Load balancer names are limited to 32 characters.
   lb_name = trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 32), "-")
@@ -1029,9 +1031,10 @@ locals {
 
 resource "aws_security_group" "alb" {
   name        = "opscrew-\${var.app_name}-\${var.environment}-alb"
-  description = "${cloudFront ? "Load balancer behind CloudFront: the app port to the VPC out." : "Internet-facing load balancer: HTTP and HTTPS in, the app port to the VPC out."}"
+  # The description stays as it was behind CloudFront too: changing it would replace the group.
+  description = "Internet-facing load balancer: HTTP and HTTPS in, the app port to the VPC out."
   vpc_id      = local.vpc_id
-${ingress}
+${cloudFront ? CLOUDFRONT_NO_INGRESS : INTERNET_INGRESS}
   egress {
     description = "To the app tasks on ${targets.from === targets.to ? "the container port" : "their host ports"}"
     from_port   = ${targets.from}
@@ -1043,12 +1046,12 @@ ${ingress}
 
 resource "aws_lb" "app" {
   name                       = local.lb_name
-  internal                   = false
+  internal                   = ${cloudFront}
   load_balancer_type         = "application"
-  security_groups            = [aws_security_group.alb.id${cloudFront ? `, ${CLOUDFRONT_SECURITY_GROUPS}` : ""}]
-  subnets                    = local.public_subnet_ids
+  security_groups            = [aws_security_group.alb.id${cloudFront ? `, ${CLOUDFRONT_ORIGIN_SECURITY_GROUP}` : ""}]
+  subnets                    = local.${cloudFront ? "private" : "public"}_subnet_ids
   drop_invalid_header_fields = true
-${existingVpcPrecondition(ctx, "public", "the load balancer")}}
+${existingVpcPrecondition(ctx, cloudFront ? "private" : "public", "the load balancer")}}
 
 resource "aws_lb_target_group" "app" {
   name_prefix          = "app-"
@@ -1944,34 +1947,34 @@ function hostOf(urlExpr: string): string {
   return `trimsuffix(trimprefix(${urlExpr}, "https://"), "/")`;
 }
 
-function renderOutputsTf(ctx: RenderAwsHclContext): string {
-  const hasDomain = ctx.domain !== undefined && ctx.domain.trim() !== "";
-  const records = (certificate: string) => `[
+/** One certificate's ACM validation records, as the `acm_validation_records` output lists them. */
+function validationRecords(certificate: string): string {
+  return `[
     for dvo in aws_acm_certificate.${certificate}.domain_validation_options : {
       name  = dvo.resource_record_name
       type  = dvo.resource_record_type
       value = dvo.resource_record_value
     }
   ]`;
-  const cloudFront = awsCloudFrontInFront(ctx.target);
+}
+
+function renderOutputsTf(ctx: RenderAwsHclContext): string {
+  const hasDomain = ctx.domain !== undefined && ctx.domain.trim() !== "";
   const acmOutput = hasDomain
     ? `
 output "acm_validation_records" {
   description = "DNS-01 validation CNAME records for ACM (must be proxied = false on Cloudflare)."
-  value = ${cloudFront ? `distinct(concat(${records("app")}, ${records("cloudfront")}))` : records("app")}
+  value = ${awsCloudFrontInFront(ctx.target) ? `distinct(concat(${validationRecords("app")}, ${validationRecords("cloudfront")}))` : validationRecords("app")}
 }
 `
     : "";
-  const cloudFrontEndpoint = cloudFrontLive(ctx)
+  const endpointOutput = cloudFrontLive(ctx)
     ? `
 output "app_endpoint" {
   description = "The CloudFront distribution's domain name: the app's address, and the CNAME target for its domain."
   value       = aws_cloudfront_distribution.app.domain_name
 }
 `
-    : "";
-  const endpointOutput = cloudFront
-    ? `${cloudFrontEndpoint}${cloudFrontOutputs(ctx)}`
     : ecsWeb(ctx.target)
       ? `
 output "app_endpoint" {

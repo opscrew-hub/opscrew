@@ -230,7 +230,7 @@ describe("pins.cloudFront puts CloudFront in front of an AWS app (T3413)", () =>
     }
   });
 
-  it("refuses it on ec2-compose until T3415 builds the host's header check", () => {
+  it("refuses it on ec2-compose for now, naming no task", () => {
     const result = AwsTargetSchema.safeParse(
       baseAwsTarget({
         compute: "ec2-compose",
@@ -244,7 +244,8 @@ describe("pins.cloudFront puts CloudFront in front of an AWS app (T3413)", () =>
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.issues[0]?.path).toEqual(["pins", "cloudFront"]);
-    expect(result.error.issues[0]?.message).toContain("T3415");
+    expect(result.error.issues[0]?.message).toContain("a later release");
+    expect(result.error.issues[0]?.message).not.toMatch(/T\d{4}/);
   });
 
   it("refuses it on an ECS worker app, which has no load balancer for CloudFront to reach", () => {
