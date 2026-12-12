@@ -1,6 +1,6 @@
 import { OpsCrewError } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
-import { IonosCatalog } from "./catalog";
+import { CUBE_NOTE, IonosCatalog } from "./catalog";
 import {
   HOURS_A_MONTH,
   HOURS_PER_30_DAYS,
@@ -48,6 +48,16 @@ const MONTHLY: [string, number][] = [
 ];
 
 describe("IonosCatalog offers", () => {
+  it("notes under each Basic Cube that it can't be resized or snapshotted, and nothing under a vCPU server (080)", async () => {
+    const offers = await new IonosCatalog().listOffers();
+    for (const offer of offers) {
+      if (offer.id.startsWith("cube-")) expect(offer.note).toBe(CUBE_NOTE);
+      else expect(offer.note).toBeUndefined();
+    }
+    expect(CUBE_NOTE).toMatch(/can't be resized/);
+    expect(CUBE_NOTE).toMatch(/can't be snapshotted/);
+  });
+
   it("offers the vCPU servers and the Basic Cubes in every mapped location, billed by the hour from the dated list", async () => {
     const offers = await new IonosCatalog().listOffers();
 

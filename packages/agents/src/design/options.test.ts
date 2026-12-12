@@ -99,6 +99,27 @@ describe("convertMoney", () => {
 });
 
 describe("buildDesignOptions", () => {
+  it("shows a size's note under its price, and nothing for a size without one (080)", async () => {
+    const note = "This size can't be resized.";
+    const catalog = new MemoryCatalog([
+      { ...offer({ id: "cx23", vcpus: 2, memoryGb: 4, diskGb: 40, price: 5.49 }), note },
+      offer({ id: "cx33", vcpus: 4, memoryGb: 8, diskGb: 80, price: 8.49 }),
+    ]);
+    const options = await buildDesignOptions({
+      facts: staticSpaFacts(),
+      requirements: makeRequirements(),
+      catalog,
+    });
+    const [lean, comfortable] = options;
+    expect(lean?.target.serverType).toBe("cx23");
+    expect(lean?.summary).toContain(note);
+    // Under the price line, before the terms.
+    expect(lean?.summary.indexOf(note)).toBeGreaterThan(
+      lean?.summary.indexOf("/month") ?? Infinity,
+    );
+    expect(comfortable?.summary).not.toContain(note);
+  });
+
   it("US3-1: a small static site gets the smallest available x86 server in Nuremberg or Falkenstein, within budget and recommended", async () => {
     const catalog = euCatalog();
     const options = await buildDesignOptions({

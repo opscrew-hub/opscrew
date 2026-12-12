@@ -16,6 +16,10 @@ import {
  * publishes no availability per account, so every offer is `available`; an apply IONOS refuses
  * takes the generic unavailable-size path.
  */
+/** What a Basic Cube can't do, which design says under its size. */
+export const CUBE_NOTE =
+  "A Basic Cube can't be resized (a bigger size means a new server, with the data moved), and its disk can't be snapshotted: OpsCrew's own snapshots of the app's data and their off-site copies cover it.";
+
 export class IonosCatalog implements ComputeCatalog {
   readonly provider = "ionos" as const;
 
@@ -42,6 +46,7 @@ export class IonosCatalog implements ComputeCatalog {
           available: true,
           source: "static",
           asOf: STATIC_PRICES_AS_OF,
+          ...(size.cube === undefined ? {} : { note: CUBE_NOTE }),
         });
       }
     }
