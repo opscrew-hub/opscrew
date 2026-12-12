@@ -1,0 +1,248 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000080",
+  "outputs": {},
+  "resources": [
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "scaleway_instance_ip",
+      "name": "ipv4",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "address": "203.0.113.10",
+            "id": "fr-par-1/00000000-0000-0000-0000-000000001001",
+            "prefix": "203.0.113.10/32",
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "routed_ipv4",
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "scaleway_instance_ip",
+      "name": "ipv6",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "address": "2001:db8::10",
+            "id": "fr-par-1/00000000-0000-0000-0000-000000001002",
+            "prefix": "2001:db8::/64",
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "routed_ipv6",
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "scaleway_instance_security_group",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "description": "OpsCrew stateful firewall for shop",
+            "enable_default_security": false,
+            "id": "fr-par-1/00000000-0000-0000-0000-000000002001",
+            "inbound_default_policy": "drop",
+            "inbound_rule": [],
+            "name": "shop-firewall",
+            "outbound_default_policy": "accept",
+            "outbound_rule": [],
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "stateful": true,
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "scaleway_instance_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "additional_volume_ids": [],
+            "cloud_init": "placeholder",
+            "id": "fr-par-1/00000000-0000-0000-0000-000000003001",
+            "image": "ubuntu_noble",
+            "ip_ids": [
+              "fr-par-1/00000000-0000-0000-0000-000000001001",
+              "fr-par-1/00000000-0000-0000-0000-000000001002"
+            ],
+            "name": "shop",
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "root_volume": [
+              {
+                "boot": false,
+                "delete_on_termination": true,
+                "name": "shop-root",
+                "sbs_iops": 0,
+                "size_in_gb": 20,
+                "volume_id": "fr-par-1/00000000-0000-0000-0000-000000005001",
+                "volume_type": "l_ssd"
+              }
+            ],
+            "security_group_id": "fr-par-1/00000000-0000-0000-0000-000000002001",
+            "state": "started",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "DEV1-S",
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "scaleway_instance_ip",
+      "name": "ipv4",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "address": "203.0.113.20",
+            "id": "fr-par-1/00000000-0000-0000-0000-000000001003",
+            "prefix": "203.0.113.20/32",
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "routed_ipv4",
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "scaleway_instance_ip",
+      "name": "ipv6",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "address": "2001:db8::20",
+            "id": "fr-par-1/00000000-0000-0000-0000-000000001004",
+            "prefix": "2001:db8::/64",
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "routed_ipv6",
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "scaleway_instance_security_group",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "description": "OpsCrew stateful firewall for shop-files",
+            "enable_default_security": false,
+            "id": "fr-par-1/00000000-0000-0000-0000-000000002002",
+            "inbound_default_policy": "drop",
+            "inbound_rule": [],
+            "name": "shop-files-firewall",
+            "outbound_default_policy": "accept",
+            "outbound_rule": [],
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "stateful": true,
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "scaleway_instance_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "additional_volume_ids": ["fr-par-1/00000000-0000-0000-0000-000000004001"],
+            "cloud_init": "placeholder",
+            "id": "fr-par-1/00000000-0000-0000-0000-000000003002",
+            "image": "ubuntu_noble",
+            "ip_ids": [
+              "fr-par-1/00000000-0000-0000-0000-000000001003",
+              "fr-par-1/00000000-0000-0000-0000-000000001004"
+            ],
+            "name": "shop-files",
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "root_volume": [
+              {
+                "boot": false,
+                "delete_on_termination": true,
+                "name": "shop-files-root",
+                "sbs_iops": 0,
+                "size_in_gb": 20,
+                "volume_id": "fr-par-1/00000000-0000-0000-0000-000000005002",
+                "volume_type": "l_ssd"
+              }
+            ],
+            "security_group_id": "fr-par-1/00000000-0000-0000-0000-000000002002",
+            "state": "started",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "DEV1-S",
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "scaleway_block_volume",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/scaleway/scaleway\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "fr-par-1/00000000-0000-0000-0000-000000004001",
+            "instance_volume_id": "fr-par-1/00000000-0000-0000-0000-000000004001",
+            "iops": 5000,
+            "name": "shop-files-volume",
+            "project_id": "00000000-0000-0000-0000-000000000001",
+            "size_in_gb": 50,
+            "snapshot_id": "",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "zone": "fr-par-1"
+          }
+        }
+      ]
+    }
+  ]
+}

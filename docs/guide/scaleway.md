@@ -12,8 +12,9 @@ prices.
 
 1. Create an account at [Scaleway](https://console.scaleway.com/register).
 2. In the [Scaleway Console](https://console.scaleway.com/iam/api-keys), create an API key scoped to
-   your target project with the **`InstancesFullAccess`** permission set (OpsCrew injects the deploy
-   public key through `cloud-init`, so no IAM SSH-key write permissions are required).
+   your target project with the **`InstancesFullAccess`** permission set (plus
+   **`BlockStorageFullAccess`** when using a storage server; OpsCrew injects the deploy public key
+   through `cloud-init`, so no IAM SSH-key write permissions are required).
 3. Export all three environment variables in your terminal:
 
 ```bash
@@ -54,6 +55,10 @@ to `scaleway`. In scripts, set `provider: scaleway` in your answers file.
   routed IPv6 is free. OpsCrew includes the IPv4 line in its cost estimates.
 - **Stopped instances still bill:** Standby/stopped instances, attached volumes, and reserved IPv4
   addresses keep billing until destroyed via `opscrew destroy`.
+- **Block storage:** 5 to 15,000 GB attached SBS 5K volumes (5,000 IOPS) for a storage server,
+  €0.0949 per GB a month before VAT (€0.000130/GB/hour, as of 2026-12-12, billed hourly); grow
+  behaviour unconfirmed live (`resize: "unknown"`); needs the **`BlockStorageFullAccess`** IAM
+  permission set above.
 
 ## Firewall (Security Group)
 

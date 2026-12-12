@@ -118,7 +118,13 @@ describe("a storage server's replacement keeps its volume", () => {
           }
           expect(init.exitCode, init.stdout + init.stderr).toBe(0);
           const server = serverResourceAddress(plan, STORAGE_SERVER) ?? "";
-          const token = "x".repeat(64);
+          const placeholderFor = (variable: string): string => {
+            if (variable === "SCW_ACCESS_KEY") return `SCW${"X".repeat(17)}`;
+            if (variable === "SCW_SECRET_KEY" || variable === "SCW_DEFAULT_PROJECT_ID") {
+              return "00000000-0000-0000-0000-000000000001";
+            }
+            return "x".repeat(64);
+          };
           const planned = await runner.run(
             bin,
             [
@@ -135,7 +141,10 @@ describe("a storage server's replacement keeps its volume", () => {
               env: {
                 ...process.env,
                 ...Object.fromEntries(
-                  cloudProvider(id).credentials.envVars.map((variable) => [variable, token]),
+                  cloudProvider(id).credentials.envVars.map((variable) => [
+                    variable,
+                    placeholderFor(variable),
+                  ]),
                 ),
               },
             },
