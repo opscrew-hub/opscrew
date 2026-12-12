@@ -38,7 +38,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
       least 1 vCPU, 2 GB and 30 GB in its catalogue today (a test lists every provider's pick).
     - Every changed expectation in other tests is a size or price only; any other change is
       reported.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents --filter=@opscrew/cli`
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents --filter=opscrew`
     (the agents run one folder at a time: `src/design`, `src/providers`).
 
 ## Wave 2: the cheaper lines
@@ -89,6 +89,9 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     - Destroy runs the termination and says the email must be confirmed. Status shows the VPS
       awaiting it. Tests use the fake client.
     - The approval stays bound to the plan's hash, as for every server.
+    - The Public Cloud flavour `d2-2` (1 vCPU, 2 GB, 25 GB) is added to `static-prices.ts`, with its
+      source and read date: its comment's reason for leaving it out (every app needs 40 GB or more)
+      stopped being true with T8001, and a plain small app (20 GB) fits it (#335's review, L3).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-ovhcloud --filter=@opscrew/contracts`,
     then `packages/agents` `src/destroy` and `src/status` one folder at a time, then
     `node scripts/provider-fixture-smoke.mjs`.
@@ -103,6 +106,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     monthly billing and its emailed termination.
     The IONOS page says a Basic Cube's disk can't be snapshotted, so at `destroy` the user declines
     the whole-server snapshot and relies on OpsCrew's data snapshots and off-site copies (#327, wave 2).
+    No page still says what T8002 and T8003 changed: `upcloud.md`'s "Only Premium plans" and
+    `ionos.md`'s "No Cubes" go (T8001's report).
   - **Verify:** `pnpm lint`.
 - [ ] **T8007** The catalogue pin across providers (FR-8003) (`Effort: medium`)
   - **Owns:** `packages/agents/src/providers/catalogue*.test.ts`.
@@ -118,5 +123,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
   whole-server snapshot of a Cube does; that after `opscrew reboot` on a Cube (suspend, then resume)
   `/proc/sys/kernel/random/boot_id` changes, since the reboot approval is bound to it; and that a Cube
   shut down from inside its system (`SHUTOFF`) comes back with `resume` (#329 re-review).
+  The IONOS live pass (`packages/cli/test/live/ionos.test.ts`) stays pinned to `vcpu-2-4`, since it
+  proves whole-server snapshots and restores, which a Cube can't take; a Cube's deploy, data
+  snapshot and destroy are covered here instead (T8001's report).
   And on UpCloud (minutes of a Starter server): which zones offer the Starter plans, since the plan
   list isn't per zone (#329 L5).
