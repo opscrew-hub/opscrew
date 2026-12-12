@@ -134,6 +134,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["linode-cli"],
       configDirs: [],
     },
+    volume: {
+      minGb: 10,
+      maxGb: 10240,
+      resize: "stopped",
+    },
   },
   {
     contractVersion: 1,

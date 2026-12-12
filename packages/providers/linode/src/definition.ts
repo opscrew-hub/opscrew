@@ -9,10 +9,14 @@ import declaration from "../declaration.json";
 import { LINODE_TOKEN_ENV, LINODE_TOKEN_HINT, LINODE_TOKEN_URL } from "./client";
 import { LINODE_CREDENTIALS, linodeConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import {
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
   STATIC_BACKUP_PERCENT,
+  STATIC_VOLUME_PER_GB_MONTH_USD,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
 } from "./static-prices";
 
 const CONSOLE = "Akamai Cloud Manager";
@@ -175,6 +179,12 @@ export const definition: CloudProviderDefinition = {
     unavailable:
       /type .* not available|not available in (this|the selected) region|out of capacity|sold out|(?<!service (temporarily )?)unavailable/i,
     serverLimit: /account limit|quota exceeded|too many linodes|maximum number of linodes/i,
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_USD,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: {
@@ -191,6 +201,18 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["metadata", "image", "authorized_keys"],
     module: { name: "linode-instance", files: MODULE_FILES },
+    volumeModule: {
+      name: "linode-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["label", `"\${var.app_name}-${call.server}-volume"`],
+        ["region", `var.${call.prefix}location`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+        ["linode_id", `tonumber(module.${call.serverModule}.server_id)`],
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
+        ["tags", '["managed-by:opscrew", "opscrew-app:${var.app_name}"]'],
+      ],
+    },
     credentialsComment:
       "Token from the LINODE_TOKEN environment variable (never stored in files or state).",
     deleteProtectionVariable: false,
