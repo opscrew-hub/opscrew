@@ -79,3 +79,12 @@ export const STATIC_RATES: UpCloudRates = {
   backupGbMonth: 0.056,
   weekPlanBackupPercent: 20,
 };
+
+/**
+ * Dated static published price for UpCloud MaxIOPS Block Storage (net EUR per GB-month, excl. VAT).
+ *
+ * Source: https://upcloud.com/pricing/ read 2026-12-12 (€0.22/GB/month, billed hourly).
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.22;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE = "https://upcloud.com/pricing/";

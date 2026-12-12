@@ -213,6 +213,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["upctl"],
       configDirs: ["upctl.yaml"],
     },
+    volume: {
+      minGb: 1,
+      maxGb: 4096,
+      resize: "unknown",
+    },
   },
   {
     contractVersion: 1,
