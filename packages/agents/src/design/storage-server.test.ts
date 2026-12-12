@@ -1,7 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { CLOUD_PROVIDER_DECLARATIONS, type ProviderExtras } from "@opscrew/contracts";
 import { formatMoney } from "@opscrew/core";
-import { CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";
+import { STORAGE_CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";
 import type { CostEstimate, DeployPlan, StorageServer } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, MemoryCatalog, makeFacts, makeRequirements, offer } from "../testing";
@@ -118,11 +119,11 @@ function appCost(amount: number, currency: "EUR" | "USD"): CostEstimate {
 describe("the storage server's size", () => {
   it("holds Caddy and, for links, the verifier, beside Garage's own limit", () => {
     expect(storageEdgeLimits(SFTP)).toEqual([
-      { name: "the storage edge's Caddy", memoryMb: CADDY_MEMORY_MB },
+      { name: "the storage edge's Caddy", memoryMb: STORAGE_CADDY_MEMORY_MB },
       { name: "the link verifier", memoryMb: VERIFIER_MEMORY_MB },
     ]);
     expect(storageEdgeLimits({ kind: "s3" })).toEqual([
-      { name: "the storage edge's Caddy", memoryMb: CADDY_MEMORY_MB },
+      { name: "the storage edge's Caddy", memoryMb: STORAGE_CADDY_MEMORY_MB },
     ]);
     expect(storageEdgeLimits(undefined)).toEqual([]);
   });
@@ -178,6 +179,49 @@ describe("the storage server's size", () => {
     expect((await design("s-1")).server.target.serverType).toBe("s-1");
     expect((await design("s-4")).server.target.serverType).toBe("s-4");
   });
+
+  it("never picks a Basic Cube size for a storage server needing an attached block volume", async () => {
+    const cubeCatalog = {
+      provider: "ionos" as const,
+      listOffers: async () => [
+        {
+          ...offer({
+            id: "cube-xs",
+            vcpus: 1,
+            memoryGb: 2,
+            diskGb: 50,
+            price: 4.9,
+            location: "de/fra/1",
+            provider: "ionos",
+          }),
+          note: "A Basic Cube can't be resized (a bigger size means a new server, with the data moved), and its disk can't be snapshotted.",
+        },
+        offer({
+          id: "vcpu-2-2",
+          vcpus: 2,
+          memoryGb: 2,
+          diskGb: 40,
+          price: 12.5,
+          location: "de/fra/1",
+          provider: "ionos",
+        }),
+      ],
+      extras: async () => extras(),
+    };
+    const picked = await designCloudServer({
+      name: "files",
+      target: undefined,
+      services: [],
+      addons: storageEdgeLimits(SFTP),
+      app: { ...app, provider: "ionos", location: "de/fra/1", serverType: "vcpu-2-2" },
+      region: "eu-central",
+      backups: false,
+      catalogFor: async () => cubeCatalog,
+      minMemoryMb: STORAGE_SERVER_MIN_MB,
+      volumeGb: 50,
+    });
+    expect(picked.server.target.serverType).toBe("vcpu-2-2");
+  });
 });
 
 describe("the storage server's Garage", () => {
@@ -189,7 +233,9 @@ describe("the storage server's Garage", () => {
       { name: "garage", kind: "garage" },
       { name: "cache", kind: "valkey" },
     ] as const;
-    expect(designedStorage("files", s3, dns, placed)).toEqual(s3);
+    expect(designedStorage("files", s3, dns, placed, { app: "shop", provider: "hetzner" })).toEqual(
+      s3,
+    );
   });
 
   it("refuses a second Garage on the storage server, naming both, before plan.yaml changes", () => {
@@ -197,7 +243,9 @@ describe("the storage server's Garage", () => {
       { name: "garage", kind: "garage" },
       { name: "media", kind: "garage" },
     ] as const;
-    expect(() => designedStorage("files", s3, dns, placed)).toThrow(
+    expect(() =>
+      designedStorage("files", s3, dns, placed, { app: "shop", provider: "hetzner" }),
+    ).toThrow(
       expect.objectContaining({
         code: "INVALID_INPUT",
         message:
@@ -212,16 +260,22 @@ describe("the storage server's hostname", () => {
   it("is storage.<dns.domain> unless the plan names one, and is otherwise kept as written", () => {
     const dns = { provider: "cloudflare", domain: "shop.example.com" } as const;
     const { hostname: _hostname, ...written } = SFTP;
-    expect(designedStorage("files", written, dns, [])).toEqual(SFTP);
+    const ctx = { app: "shop", provider: "hetzner" };
+    expect(designedStorage("files", written, dns, [], ctx)).toEqual(SFTP);
     const named = { ...SFTP, hostname: "files.shop.example.com" };
-    expect(designedStorage("files", named, dns, [])).toEqual(named);
+    expect(designedStorage("files", named, dns, [], ctx)).toEqual(named);
     expect(
-      designedStorage("files", named, { provider: "none", domain: "shop.example.com" }, []),
+      designedStorage("files", named, { provider: "none", domain: "shop.example.com" }, [], ctx),
     ).toEqual(named);
   });
 
   it("is refused without a domain", () => {
-    expect(() => designedStorage("files", SFTP, { provider: "none" }, [])).toThrow(
+    expect(() =>
+      designedStorage("files", SFTP, { provider: "none" }, [], {
+        app: "shop",
+        provider: "hetzner",
+      }),
+    ).toThrow(
       /Server files is the app's storage server, which visitors reach at a name in the app's domain, and the plan has no domain/,
     );
   });
@@ -230,7 +284,10 @@ describe("the storage server's hostname", () => {
     expect(STORAGE_DNS_PROVIDERS).toEqual(["cloudflare", "none"]);
     for (const provider of ["bunny", "gcore", "dnssrv"] as const) {
       expect(() =>
-        designedStorage("files", SFTP, { provider, domain: "shop.example.com" }, []),
+        designedStorage("files", SFTP, { provider, domain: "shop.example.com" }, [], {
+          app: "shop",
+          provider: "hetzner",
+        }),
       ).toThrow(
         expect.objectContaining({
           code: "INVALID_INPUT",
@@ -243,11 +300,11 @@ describe("the storage server's hostname", () => {
 
   it("refuses a cloud volume name over 32 characters, not starting with a letter, or containing -- or __", () => {
     const dns = { provider: "cloudflare", domain: "shop.example.com" } as const;
-    // 32 chars exact is allowed: "inventory-service" (17) + "-" + "storag" (6) + "-volume" (7) = 31; +1 = 32.
+    // 32 chars exact is allowed: "inventory-service-storage-volume" is 32 characters.
     expect(() =>
       designedStorage("storage", SFTP, dns, [], { app: "inventory-service", provider: "linode" }),
     ).not.toThrow();
-    // 36 chars: "inventory-service-eu-storage-volume"
+    // 35 chars: "inventory-service-eu-storage-volume"
     expect(() =>
       designedStorage("storage", SFTP, dns, [], {
         app: "inventory-service-eu",
@@ -264,26 +321,30 @@ describe("the storage server's hostname", () => {
         ),
       }),
     );
-    // Starting with a digit
-    expect(() => requireValidVolumeName("1shop", "files")).toThrow(
+    // Starting with a digit: app.name is the cause, so the hint says to change app.name.
+    expect(() => requireValidVolumeName("3dprint", "files")).toThrow(
       expect.objectContaining({
         code: "INVALID_INPUT",
         message: expect.stringMatching(
-          /Server files.*"1shop-files-volume" must start with a letter/,
+          /Server files.*"3dprint-files-volume" must start with a letter/,
         ),
+        hint: expect.stringContaining("Change app.name in opscrew/plan.yaml"),
       }),
     );
-    // Double hyphen or double underscore
+    // Double hyphen in app.name: hint says to change app.name.
     expect(() => requireValidVolumeName("my--shop", "files")).toThrow(
       expect.objectContaining({
         code: "INVALID_INPUT",
         message: expect.stringMatching(/cannot contain "--" or "__"/),
+        hint: expect.stringContaining("Change app.name in opscrew/plan.yaml"),
       }),
     );
-    expect(() => requireValidVolumeName("my__shop", "files")).toThrow(
+    // Double hyphen in server name alone: hint says to pick another server name.
+    expect(() => requireValidVolumeName("shop", "my--files")).toThrow(
       expect.objectContaining({
         code: "INVALID_INPUT",
         message: expect.stringMatching(/cannot contain "--" or "__"/),
+        hint: expect.stringContaining("Pick a server name for my--files in opscrew/plan.yaml"),
       }),
     );
     // Own servers have no cloud volume, so they are exempt.
@@ -370,25 +431,33 @@ describe("what a provisioned storage server can't do", () => {
     );
   });
 
-  it("reads the kind and provider from the record, and the location and size once applied", async () => {
+  it("reads kind, provider, location and volumeGb from the record rather than terraform.tfvars.json", async () => {
     const deps = await createTestPhaseDeps();
     expect(await readStorageServers(deps.paths)).toBeUndefined();
-    expect(await provisionedStorage(deps.paths, "files", undefined)).toEqual({});
+    expect(await provisionedStorage(deps.paths, "files")).toEqual({});
     await mkdir(deps.paths.stateDir, { recursive: true });
     await writeFile(
       storageServersFile(deps.paths),
-      JSON.stringify({ version: 1, servers: { files: { kind: "s3", provider: "hetzner" } } }),
+      JSON.stringify({
+        version: 1,
+        servers: { files: { kind: "s3", provider: "hetzner", location: "fsn1", volumeGb: 50 } },
+      }),
     );
-    expect(await provisionedStorage(deps.paths, "files", undefined)).toEqual({
+    // A declined or --plan-only run that wrote a smaller volumeGb or different location into
+    // terraform.tfvars.json must not override the applied record in .opscrew/storage-servers.json.
+    const infra = join(deps.paths.root, "infra");
+    await mkdir(infra, { recursive: true });
+    await writeFile(
+      join(infra, "terraform.tfvars.json"),
+      JSON.stringify({ files_location: "nbg1", files_volume_gb: 20 }),
+    );
+    expect(await provisionedStorage(deps.paths, "files")).toEqual({
       kind: "s3",
       provider: "hetzner",
+      location: "fsn1",
+      volumeGb: 50,
     });
-    expect(
-      await provisionedStorage(deps.paths, "files", { location: "fsn1", volumeGb: 50 }),
-    ).toEqual({ kind: "s3", provider: "hetzner", location: "fsn1", volumeGb: 50 });
-    expect(
-      await provisionedStorage(deps.paths, "other", { location: undefined, volumeGb: undefined }),
-    ).toEqual({});
+    expect(await provisionedStorage(deps.paths, "other")).toEqual({});
   });
 
   it("stops on a damaged record rather than guess", async () => {
@@ -435,7 +504,7 @@ describe("the storage server's cost (SC-7609)", () => {
         provider: id,
         ...(volume.pricing.billing === "monthly" ? { billing: "monthly" } : {}),
       });
-      expect(total.asOf).toBe([AS_OF, volume.pricing.pricesAsOf].sort()[0]);
+      expect(total.asOf).toBe(AS_OF);
     },
   );
 
@@ -487,6 +556,16 @@ describe("the storage server's cost (SC-7609)", () => {
     const server = storageServer("stub", stubOffer());
     expect(storageServerLines({}, { ...server, volume: undefined }, () => stubOffer())).toEqual([]);
     expect(storageServerLines({}, server, () => undefined)).toEqual([]);
+    expect(
+      storageServerLines(
+        { dns: { provider: "none" } },
+        { ...server, volume: undefined },
+        () => undefined,
+        { ipv4: "203.0.113.40", ipv6: "2001:db8::40" },
+      ),
+    ).toEqual([
+      "DNS for storage.shop.example.com (dns.provider: none): add A storage.shop.example.com -> 203.0.113.40 and AAAA storage.shop.example.com -> 2001:db8::40 at your DNS provider (server files).",
+    ]);
   });
 });
 

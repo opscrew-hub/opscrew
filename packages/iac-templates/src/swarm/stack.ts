@@ -17,7 +17,13 @@
  *   in Portainer
  * - Every service that keeps data on its node pinned to one node by its id (`node.id == <id>`),
  *   with `replicas: 1` and `order: stop-first`, so it never starts on another node's empty volume
+ * - A web app's image version served at `/.well-known/opscrew-version`, as in the standalone
+ *   Portainer stack, which the deploy workflow waits for: written only once Swarm has finished
+ *   updating the app's service to that image, and `failed <state> <version>` once Swarm paused the
+ *   update or rolled it back (the stamp reads the service through `swarm-status`, a read-only proxy
+ *   of the manager's Docker API that answers two reads about this app and nothing else)
  */
+import { isDeepStrictEqual } from "node:util";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -37,12 +43,15 @@ import {
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
-import { CADDY_MEMORY_MB } from "../edge";
+import { caddyMemoryMb } from "../edge";
 import { IMAGES } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
   PORTAINER_STACK_VARIABLES,
+  PORTAINER_VERSION_PLACEHOLDER,
+  portainerImageVersion,
   portainerServiceVariable,
+  portainerStackName,
 } from "../portainer-target/stack";
 import { previousValueVariables } from "../previous-values";
 import { imageEnvironment } from "../railpack-laravel";
@@ -56,7 +65,13 @@ import {
   renderServices,
   STACK_CRONTAB,
 } from "../runtime/components";
-import { caddyfile, cloudflaredService, serviceLogging, shellQuote } from "../runtime/services";
+import {
+  caddyfile,
+  cloudflaredService,
+  composeLiteral,
+  serviceLogging,
+  shellQuote,
+} from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
@@ -136,6 +151,40 @@ const NODE_ID = /^[a-z0-9]{25}$/;
 /** Docker's longest config name. */
 const CONFIG_NAME_MAX = 64;
 
+/**
+ * The stamp's volume, which Caddy reads: `<stack>_version`, as the standalone stack's, which
+ * destroy knows holds no data.
+ */
+const VERSION_VOLUME = "version";
+const CADDY_VERSION_DIR = "/srv/opscrew-version";
+
+/** The stamp's memory limit: a shell loop and one curl call at a time, as the updater's. */
+const STAMP_MEMORY_MB = 16;
+
+/** Seconds between two of the stamp's looks at the app's service. */
+const STAMP_INTERVAL = 5;
+
+/**
+ * The overlay network `swarm-status` and the stamp share, and nothing else: `internal`, so neither
+ * has a way out, and the stamp no longer shares a network with the backing services.
+ */
+const STATUS_NETWORK = "status";
+
+/** The port `swarm-status` answers on, inside {@link STATUS_NETWORK} only (no port is published). */
+const STATUS_PORT = 8080;
+
+/** The memory limit of `swarm-status`, as the add-ons' read-only Docker proxy's. */
+const STATUS_MEMORY_MB = 32;
+
+/**
+ * The service of the stack that reads the app's service for the stamp, through a proxy of Docker's
+ * socket that passes only those reads (ADR 0036's read-only Docker proxy).
+ */
+export const SWARM_STATUS_SERVICE = "swarm-status";
+
+/** The one capability Caddy's binary carries as a file capability: without it, it does not start. */
+const CADDY_CAPABILITIES = ["NET_BIND_SERVICE"];
+
 const DB_ENV = [
   ["POSTGRES_USER", PORTAINER_STACK_VARIABLES.dbUser],
   ["POSTGRES_DB", PORTAINER_STACK_VARIABLES.dbName],
@@ -191,7 +240,7 @@ function unsupported(
     found.push({
       problem:
         "a release command (app.releaseCommand), which a Swarm stack cannot run before the new version starts",
-      fix: `run it yourself before each deploy and remove app.releaseCommand from ${file}`,
+      fix: `run the migrations in the app's start command instead of app.releaseCommand (${file})`,
     });
   }
   for (const service of enabledServices(plan)) {
@@ -248,6 +297,28 @@ function unsupported(
   return found;
 }
 
+/**
+ * Refuses what `plan` asks for that a Swarm stack does not do yet (FR-7509), as
+ * {@link renderSwarmStack} does, without rendering: design runs it before it writes a plan, and
+ * provision before it changes anything.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming each feature and what to change.
+ */
+export function requireSwarmStackSupport(
+  plan: DeployPlan,
+  ctx: Pick<RuntimeContext, "originTls">,
+  options: Pick<SwarmStackOptions, "image" | "web"> = {},
+): void {
+  const refused = unsupported(plan, ctx, resolveSwarmWeb(plan, options.web), options.image);
+  if (refused.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew cannot deploy ${plan.app.name} to a Docker Swarm yet: it uses ${listText(refused.map((item) => item.problem))}.`,
+    {
+      hint: `To deploy it to the Swarm, ${listText(refused.map((item) => item.fix))}, then run the command again; or deploy it to a server or a Docker host without Swarm.`,
+    },
+  );
+}
+
 /** Normalizes Compose memory strings (`512m`, `1024m`) into Swarm deploy syntax (`512M`, `1024M`). */
 function normalizeSwarmMemory(raw: unknown, fallbackMb: number): string {
   if (typeof raw === "string") {
@@ -266,6 +337,11 @@ interface Placement {
   stopFirst: boolean;
   /** Pinned to the data node: it keeps data in a volume on that node. */
   pinned: boolean;
+  /**
+   * Also only on a manager, beside the pin: it reads the Swarm's services from the node's Docker,
+   * which only a manager answers.
+   */
+  manager?: boolean;
 }
 
 /**
@@ -296,7 +372,16 @@ function swarmDeployBlock(
     ...(stopFirst ? {} : { rollback_config: { parallelism: 1, order: "start-first" } }),
     restart_policy: { condition: "any", delay: "5s" },
     resources: { limits: { memory } },
-    ...(placement.pinned ? { placement: { constraints: [`node.id == ${dataNodeId}`] } } : {}),
+    ...(placement.pinned
+      ? {
+          placement: {
+            constraints: [
+              `node.id == ${dataNodeId}`,
+              ...(placement.manager ? ["node.role == manager"] : []),
+            ],
+          },
+        }
+      : {}),
   };
 }
 
@@ -360,6 +445,187 @@ function swarmCaddyPorts(web: PortainerWeb): string[] | undefined {
   return ["80:80", "443:443", "443:443/udp"];
 }
 
+/**
+ * Whether `spec`, a service of a Swarm stack file as parsed, has the capabilities of the stack's
+ * Caddy as OpsCrew renders it: Caddy's pinned image with every capability dropped but the one its
+ * binary needs ({@link CADDY_CAPABILITIES}).
+ */
+export function hasSwarmCaddyCapabilities(spec: Record<string, unknown>): boolean {
+  return (
+    spec.image === IMAGES.caddy.ref &&
+    isDeepStrictEqual(spec.cap_drop, ["ALL"]) &&
+    isDeepStrictEqual(spec.cap_add, CADDY_CAPABILITIES)
+  );
+}
+
+/**
+ * The two reads of Docker's API that `swarm-status` passes, about the app's service of the stack
+ * `stack` (`<stack>_app`): the service, and its tasks Swarm keeps running, with exactly this query
+ * string (the stamp sends it as it is here, and anything else gets 403).
+ */
+function statusReads(stack: string): { service: string; tasks: string; tasksQuery: string } {
+  const app = `${stack}_app`;
+  const filters = JSON.stringify({ service: { [app]: true }, "desired-state": { running: true } });
+  return {
+    service: `/services/${app}`,
+    tasks: "/tasks",
+    tasksQuery: `filters=${encodeURIComponent(filters)}`,
+  };
+}
+
+/**
+ * The Caddyfile of `swarm-status` (ADR 0036's read-only Docker proxy, on the `status` network):
+ * `GET` and `HEAD` of {@link statusReads} reach the manager's Docker socket, anything else gets
+ * 403. No admin API, no certificates and no saved configuration.
+ */
+function statusCaddyfile(stack: string): string {
+  const reads = statusReads(stack);
+  const pass = ["\t\treverse_proxy unix//var/run/docker.sock", "\t}"];
+  return [
+    `# Generated by OpsCrew: two reads of Docker's API about the service ${stack}_app, for the stamp`,
+    "# that serves the app's version. Anything else (another service, any change, a container, an",
+    "# unfiltered list of tasks) gets 403.",
+    "{",
+    "\tadmin off",
+    "\tauto_https off",
+    "\tpersist_config off",
+    "}",
+    "",
+    `http://:${STATUS_PORT} {`,
+    "\t@service {",
+    "\t\tmethod GET HEAD",
+    `\t\tpath ${reads.service}`,
+    "\t}",
+    "\t@tasks {",
+    "\t\tmethod GET HEAD",
+    `\t\tpath ${reads.tasks}`,
+    `\t\tvars {http.request.uri.query} ${reads.tasksQuery}`,
+    "\t}",
+    "\thandle @service {",
+    ...pass,
+    "\thandle @tasks {",
+    ...pass,
+    "\thandle {",
+    "\t\trespond 403",
+    "\t}",
+    "}",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The service `swarm-status`: Caddy as root (Docker's socket is root's), the only service of the
+ * stack that mounts the socket, with a read-only root, no capability but the one Caddy's binary
+ * carries (without it the binary does not start), no published port, and only the `status`
+ * network. It runs on the data node, which must be a manager: only a manager answers for services.
+ */
+function statusService(): Record<string, unknown> {
+  return {
+    image: IMAGES.caddy.ref,
+    configs: [{ source: SWARM_STATUS_SERVICE, target: "/etc/caddy/Caddyfile" }],
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"],
+    read_only: true,
+    tmpfs: ["/data", "/config"],
+    cap_drop: ["ALL"],
+    cap_add: CADDY_CAPABILITIES,
+  };
+}
+
+/**
+ * Whether `spec`, a service of a Swarm stack file as parsed, is {@link SWARM_STATUS_SERVICE} as
+ * OpsCrew renders it: Caddy's pinned image, Docker's socket as its only volume, its Caddyfile as its
+ * only config, a read-only root, every capability dropped but Caddy's one, no published port, only
+ * the `status` network, and not privileged.
+ */
+export function isSwarmStatusService(spec: Record<string, unknown>): boolean {
+  const rendered = statusService();
+  return (
+    hasSwarmCaddyCapabilities(spec) &&
+    isDeepStrictEqual(spec.volumes, rendered.volumes) &&
+    isDeepStrictEqual(spec.configs, rendered.configs) &&
+    spec.read_only === true &&
+    spec.ports === undefined &&
+    isDeepStrictEqual(spec.networks, [STATUS_NETWORK]) &&
+    spec.privileged !== true
+  );
+}
+
+/**
+ * The stamp's loop (sh, after Compose turned `$$` into `$`). Docker's API answers compact JSON,
+ * where `"` inside a value is always escaped, so `"ContainerSpec":{"Image":"…"` is a service's or
+ * task's image and nothing else. Every {@link STAMP_INTERVAL} seconds it reads the app's service
+ * (its spec, before `PreviousSpec`, and `UpdateStatus`) and running tasks through `swarm-status`,
+ * then writes (a temporary file, then `mv`, so Caddy never serves half a line):
+ * - the version, once the spec's image is the new one, the update is `completed` (or there is
+ *   none, as after a create or a deploy that changed nothing) and every running task runs it (at
+ *   least one);
+ * - `failed <state> <version>`, once the update is `paused` or `rollback_*` after it saw the new
+ *   spec (Swarm restores the previous spec when it rolls back), so the deploy workflow stops at once;
+ * - nothing otherwise, nor when a read fails: an update still running, tasks of both images, or a
+ *   rollback of an earlier deploy.
+ * A failure an earlier stamp wrote goes when it starts, so it never stops another deploy's wait.
+ */
+function stampLoop(stack: string): string {
+  const reads = statusReads(stack);
+  const api = `http://swarm-status:${STATUS_PORT}`;
+  return [
+    `api=${api}`,
+    'digest="@${OPSCREW_APP_IMAGE##*@}"',
+    'case "$(cat /version/version 2>/dev/null)" in failed\\ *) rm -f /version/version ;; esac',
+    "seen=",
+    "last=",
+    "write() {",
+    '  [ "$1" = "$last" ] && return',
+    '  printf \'%s\\n\' "$1" > /version/version.tmp && mv /version/version.tmp /version/version && last="$1"',
+    "}",
+    "images() {",
+    '  grep -o \'"ContainerSpec":{"Image":"[^"]*"\'',
+    "}",
+    "while true; do",
+    `  if service="$(curl -fsS --max-time 10 "$api${reads.service}")" &&`,
+    `    tasks="$(curl -fsS --max-time 10 "$api${reads.tasks}?${reads.tasksQuery}")"; then`,
+    '    spec="$(printf \'%s\' "$service" | sed \'s/"PreviousSpec":.*//\' | images)"',
+    '    case "$service" in',
+    '      *\'"UpdateStatus":\'*) state="$(printf \'%s\' "$service" | grep -o \'"UpdateStatus":{"State":"[a-z_]*"\' | cut -d \'"\' -f 6)" ;;',
+    "      *) state=none ;;",
+    "    esac",
+    '    running="$(printf \'%s\' "$tasks" | images)"',
+    "    new=",
+    '    case "$spec" in *"$digest\\"") new=yes seen=yes ;; esac',
+    // An empty list is one empty line, which is not the new image either: no task, no version.
+    '    if [ -n "$new" ] && { [ "$state" = none ] || [ "$state" = completed ]; } &&',
+    '      ! printf \'%s\\n\' "$running" | grep -qv "$digest\\"\\$"; then',
+    '      write "$OPSCREW_APP_VERSION"',
+    '    elif [ -n "$seen" ]; then',
+    '      case "$state" in paused | rollback_*) write "failed $state $OPSCREW_APP_VERSION" ;; esac',
+    "    fi",
+    "  fi",
+    `  sleep ${STAMP_INTERVAL}`,
+    "done",
+  ].join("\n");
+}
+
+/**
+ * The service `stamp`: the pinned curl image, with the app's `image` and its `version` in its own
+ * environment, writes the version to {@link VERSION_VOLUME}, where Caddy serves it at
+ * `/.well-known/opscrew-version`, only once Swarm runs that image ({@link stampLoop}). Swarm has no
+ * one-off service a stack waits for, so it keeps running. Only the stamp and the app's containers
+ * change from one image to the next, so Caddy keeps running. It runs as root, which owns the new
+ * volume, with no capabilities, and reaches only `swarm-status`.
+ */
+function stampService(stack: string, image: string, version: string): Record<string, unknown> {
+  return {
+    image: IMAGES.curl.ref,
+    user: "0:0",
+    environment: { OPSCREW_APP_VERSION: version, OPSCREW_APP_IMAGE: image },
+    entrypoint: ["/bin/sh", "-c", composeLiteral(stampLoop(stack))],
+    init: true,
+    volumes: [`${VERSION_VOLUME}:/version`],
+    read_only: true,
+    cap_drop: ["ALL"],
+  };
+}
+
 /** The settings file `key` of `plan`'s stack as a Swarm config named after its content. */
 function swarmConfig(plan: DeployPlan, key: string, content: string): SwarmConfig {
   const sha256 = sha256Hex(content);
@@ -374,10 +640,11 @@ function swarmConfig(plan: DeployPlan, key: string, content: string): SwarmConfi
  * Works for both a user's own Docker Swarm (`docker stack deploy -c ... --with-registry-auth --prune`)
  * and Portainer Swarm environments (`POST /api/stacks/create/swarm/*`). Every `${VAR}` it uses is
  * {@link swarmStackEnvKeys} of its content.
- * @throws OpsCrewError `INVALID_INPUT` for what a Swarm stack does not do yet (a release command, a
- * service's one-time setup, a service that needs a kernel setting, HTTP Basic Auth, origin TLS,
- * snapshots), an app variable named `OPSCREW_*` or `COMPOSE_*`, an image not pinned by digest, or a
- * data node that is not a Swarm node id.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for what a Swarm stack does not do yet
+ * ({@link requireSwarmStackSupport}: a release command, a service's one-time setup, a service that
+ * needs a kernel setting, HTTP Basic Auth, origin TLS, snapshots, an app variable named `OPSCREW_*`
+ * or `COMPOSE_*`, an image not pinned by digest); `INVALID_INPUT` for a data node that is not a
+ * Swarm node id.
  */
 export function renderSwarmStack(
   plan: DeployPlan,
@@ -403,16 +670,10 @@ export function renderSwarmStack(
       { hint: "Use the NodeID that `docker info` reports on the inspected Swarm node." },
     );
   }
-  const refused = unsupported(plan, ctx, web, options.image);
-  if (refused.length > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `OpsCrew cannot deploy ${plan.app.name} to a Docker Swarm yet: it uses ${listText(refused.map((item) => item.problem))}.`,
-      {
-        hint: `To deploy it to the Swarm, ${listText(refused.map((item) => item.fix))}, then run the command again; or deploy it to a server or a Docker host without Swarm.`,
-      },
-    );
-  }
+  requireSwarmStackSupport(plan, ctx, {
+    web,
+    ...(options.image === undefined ? {} : { image: options.image }),
+  });
 
   const appHasLocalVolumes =
     plan.storage?.sqlite !== undefined ||
@@ -537,6 +798,7 @@ export function renderSwarmStack(
         hosts: siteHosts(plan),
         upstream: `app:${appWeb.port}`,
         ...(ctx.acmeEmail === undefined ? {} : { acmeEmail: ctx.acmeEmail }),
+        versionDir: CADDY_VERSION_DIR,
       }).join("\n"),
     );
 
@@ -545,21 +807,45 @@ export function renderSwarmStack(
       image: IMAGES.caddy.ref,
       ...(ports === undefined ? {} : { ports }),
       configs: [{ source: "caddyfile", target: "/etc/caddy/Caddyfile" }],
-      ...(web.mode === "caddy"
-        ? { volumes: ["caddy_data:/data", "caddy_config:/config"] }
-        : { read_only: true, tmpfs: ["/data", "/config"] }),
+      volumes: [
+        ...(web.mode === "caddy" ? ["caddy_data:/data", "caddy_config:/config"] : []),
+        `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
+      ],
+      ...(web.mode === "caddy" ? {} : { read_only: true, tmpfs: ["/data", "/config"] }),
       cap_drop: ["ALL"],
-      ...(web.mode === "caddy" ? { cap_add: ["NET_BIND_SERVICE"] } : {}),
+      cap_add: CADDY_CAPABILITIES,
       logging: serviceLogging(),
     };
     if (web.mode === "caddy") extraVolumes.push("caddy_data", "caddy_config");
+    extraVolumes.push(VERSION_VOLUME);
 
-    const keepsCertificates = web.mode === "caddy";
+    // On the data node in every mode, where the stamp's volume is; only certificates of its own
+    // make it stop its old task first.
     services.caddy = toSwarmService(caddyRaw, {
-      fallbackMemoryMb: CADDY_MEMORY_MB,
-      placement: { replicas: 1, stopFirst: keepsCertificates, pinned: keepsCertificates },
+      fallbackMemoryMb: caddyMemoryMb(plan),
+      placement: { replicas: 1, stopFirst: web.mode === "caddy", pinned: true },
       dataNodeId,
       networks: ["edge"],
+    });
+    const version =
+      options.image === undefined
+        ? PORTAINER_VERSION_PLACEHOLDER
+        : portainerImageVersion(options.image);
+    // The stamp writes the version once Swarm runs the new image, reading the app's service
+    // through `swarm-status`; the two share the `status` network, and nothing else is on it.
+    const stack = portainerStackName(plan);
+    services.stamp = toSwarmService(stampService(stack, image, version), {
+      fallbackMemoryMb: STAMP_MEMORY_MB,
+      placement: { replicas: 1, stopFirst: true, pinned: true },
+      dataNodeId,
+      networks: [STATUS_NETWORK],
+    });
+    files.set(SWARM_STATUS_SERVICE, statusCaddyfile(stack));
+    services[SWARM_STATUS_SERVICE] = toSwarmService(statusService(), {
+      fallbackMemoryMb: STATUS_MEMORY_MB,
+      placement: { replicas: 1, stopFirst: true, pinned: true, manager: true },
+      dataNodeId,
+      networks: [STATUS_NETWORK],
     });
 
     if (web.mode === "tunnel") {
@@ -576,10 +862,13 @@ export function renderSwarmStack(
     }
   }
 
-  // 7. Top-level overlay networks: `edge` has a way out, `internal` none.
+  // 7. Top-level overlay networks: `edge` has a way out, `internal` and `status` none.
   const networks: Record<string, Record<string, unknown>> = {
-    edge: { driver: "overlay", attachable: true },
+    edge: { driver: "overlay" },
     internal: { driver: "overlay", internal: true },
+    ...(services.stamp === undefined
+      ? {}
+      : { [STATUS_NETWORK]: { driver: "overlay", internal: true } }),
   };
 
   // 8. Top-level named volumes

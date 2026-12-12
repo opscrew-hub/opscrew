@@ -26,6 +26,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
+import { swarmPinFile } from "../portainer/swarm";
 import { providerBucket } from "../provision";
 import { portainerCloudflare } from "../provision/credentials";
 import { recordedScratchVolumes } from "../provision/drill-scratch";
@@ -413,9 +414,10 @@ function remainingInPortainer(input: {
  * `allowDestroy` + typed app name) → the stack teardown plan (`stack-apply` by its hash,
  * `allowDestroy` + typed app name): the updater or connector stack first, then (with `deleteData`)
  * the recorded volumes, the app stack and the registry entry OpsCrew added → once the stacks are
- * gone, the webhook, the value key and the saved stack plans leave this computer → the Cloudflare
- * plan, once Cloudflare reports no active connections for a tunnel it deletes → the deploy secrets
- * and OpsCrew's record of the deployment. The app's volumes are deleted only with `deleteData`; a
+ * gone, the webhook, the value key and the saved stack plans leave this computer (and once the
+ * volumes are deleted too, the record of the Swarm node that kept them) → the Cloudflare plan,
+ * once Cloudflare reports no active connections for a tunnel it deletes → the deploy secrets and
+ * OpsCrew's record of the deployment. The app's volumes are deleted only with `deleteData`; a
  * later `--delete-data` run deletes the volumes an earlier teardown kept. A refusal or failure
  * leaves everything after it untouched; running it again continues.
  */
@@ -697,6 +699,15 @@ export async function destroyPortainer(
       });
     }
     if (connection.created.stacks.length === 0) await forgetLocalStackFiles(deps);
+    // The Swarm node the data was pinned to means nothing once the data is gone: a later
+    // provision starts on the node Portainer reaches then.
+    if (
+      deleteData &&
+      connection.created.stacks.length === 0 &&
+      connection.created.volumes.length === 0
+    ) {
+      await rm(swarmPinFile(deps.paths), { force: true });
+    }
     if (session !== undefined && removal?.tunnel === true) {
       destroyed = await applyCloudflareRemoval(session, removal, services.sleep);
     }

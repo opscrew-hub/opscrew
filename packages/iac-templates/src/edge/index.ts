@@ -109,7 +109,7 @@ export function appDir(plan: DeployPlan): string {
  * A deploy replaces the server's edge only with a larger one, or with the other proxy. Change it
  * with every change of the edge's Compose file; a test fails until it is changed.
  */
-export const EDGE_VERSION = 2026120401;
+export const EDGE_VERSION = 2026121101;
 
 /** The key of {@link EDGE_VERSION} in the edge's Compose file (a Compose extension field). */
 export const EDGE_VERSION_KEY = "x-opscrew-edge-version";
@@ -240,8 +240,8 @@ export function otherProxies(proxy: EdgeProxy): EdgeProxy[] {
   return (Object.keys(EDGE_PROXIES) as EdgeProxy[]).filter((other) => other !== proxy);
 }
 
-/** The memory limits of the edge's containers, in MB. */
-export const CADDY_MEMORY_MB = 64;
+/** The memory limits of the edge's containers, in MB: Caddy's when the plan sets none. */
+export const CADDY_MEMORY_MB = 128;
 export const KAMAL_PROXY_MEMORY_MB = 32;
 const NGINX_MEMORY_MB = 64;
 /** OpenLiteSpeed idles at 11 MB and buffers up to 60 MB of request bodies in memory (`inMemBufSize`). */
@@ -250,8 +250,9 @@ const OPENLITESPEED_MEMORY_MB = 128;
 const CERTBOT_MEMORY_MB = 64;
 
 /**
- * The edge's memory that design counts on every server, in MB: Caddy, kamal-proxy and one
- * tunnelled app's connector, 128 MB (data-model.md "Sizing figures").
+ * The edge's memory that design counts on every server, in MB: Caddy at its default, kamal-proxy
+ * and one tunnelled app's connector, 192 MB (data-model.md "Sizing figures"); 128 MB for a lone
+ * small site, whose Caddy design gives 64 MB (`target.caddyMemoryMb`).
  */
 export const EDGE_MEMORY_MB = CADDY_MEMORY_MB + KAMAL_PROXY_MEMORY_MB + CONNECTOR_MEMORY_MB;
 
@@ -263,12 +264,24 @@ const PROXY_MEMORY_MB: Record<EdgeProxy, number> = {
 };
 
 /**
- * The edge's memory design counts for `proxy`, in MB: {@link EDGE_MEMORY_MB} for Caddy, and the
- * same with nginx and certbot in Caddy's place for nginx (192 MB), or OpenLiteSpeed and certbot
- * (256 MB).
+ * The memory limit of the plan's Caddy, in MB: `target.caddyMemoryMb`, else
+ * {@link CADDY_MEMORY_MB}. On a server, its edge's Caddy gets the largest value among the apps
+ * there (the deploy's `install_edge`).
  */
-export function edgeMemoryMb(proxy: EdgeProxy): number {
-  return KAMAL_PROXY_MEMORY_MB + CONNECTOR_MEMORY_MB + PROXY_MEMORY_MB[proxy];
+export function caddyMemoryMb(plan: DeployPlan): number {
+  return (
+    ("caddyMemoryMb" in plan.target ? plan.target.caddyMemoryMb : undefined) ?? CADDY_MEMORY_MB
+  );
+}
+
+/**
+ * The edge's memory design counts for `proxy`, in MB: {@link EDGE_MEMORY_MB} for Caddy (with
+ * Caddy's `caddyMb`, {@link CADDY_MEMORY_MB} by default), and the same with nginx and certbot in
+ * Caddy's place for nginx (192 MB), or OpenLiteSpeed and certbot (256 MB).
+ */
+export function edgeMemoryMb(proxy: EdgeProxy, caddyMb = CADDY_MEMORY_MB): number {
+  const front = proxy === "caddy" ? caddyMb : PROXY_MEMORY_MB[proxy];
+  return KAMAL_PROXY_MEMORY_MB + CONNECTOR_MEMORY_MB + front;
 }
 
 /** The folder of the apps' site files in the Caddy container (the server's `/srv/edge/sites`). */
@@ -404,7 +417,8 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
       caddy: {
         image: IMAGES.caddy.ref,
         restart: "unless-stopped",
-        ...memoryLimit(CADDY_MEMORY_MB),
+        // The deploy reads and sets these two lines (`install_edge`): keep them in this form.
+        ...memoryLimit(caddyMemoryMb(plan)),
         ports: edgePorts(plan, 80, 443),
         configs: [{ source: "caddyfile", target: "/etc/caddy/Caddyfile" }],
         volumes: [
@@ -590,6 +604,12 @@ function header(plan: DeployPlan): string {
     `# every OpsCrew app there: ${front}. Each app's deploy brings this file and puts it`,
     `# in /srv/edge only when its ${EDGE_VERSION_KEY} is larger than the server's, or when its`,
     `# ${EDGE_PROXY_KEY} differs (the switch, while the server holds one OpsCrew app).`,
+    ...(proxy === "caddy"
+      ? [
+          "# Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other",
+          "# OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.",
+        ]
+      : []),
   ].join("\n");
 }
 

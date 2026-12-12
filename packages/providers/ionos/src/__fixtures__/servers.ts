@@ -52,7 +52,8 @@ export function datacenter(id: string, name: string, location = "de/fra") {
 /**
  * One server as `GET /datacenters/{id}/servers?depth=1` lists it, and as
  * `GET /datacenters/{id}/servers/{id}` answers it (the Cloud API v6's `Server`): its `vmState`
- * (`RUNNING`, `SHUTOFF`, …), absent while IONOS makes it, and its boot volume's reference.
+ * (`RUNNING`, `SHUTOFF`, a Cube's `SUSPENDED`, …), absent while IONOS makes it, its `type` (`VCPU`
+ * by default, `CUBE` for a Cube) and its boot volume's reference.
  */
 export function server(
   id: string,
@@ -61,6 +62,7 @@ export function server(
     vmState?: string | undefined;
     state?: string;
     bootVolume?: string | null;
+    type?: "VCPU" | "CUBE";
   } = {},
 ) {
   const bootVolume = options.bootVolume === undefined ? VOL_SHOP : options.bootVolume;
@@ -74,7 +76,7 @@ export function server(
       name: options.name ?? "shop",
       cores: 2,
       ram: 4096,
-      type: "VCPU",
+      type: options.type ?? "VCPU",
       ...(vmState !== undefined && { vmState }),
       ...(bootVolume !== null && {
         bootVolume: { id: bootVolume, type: "volume", href: `${IONOS_API_URL}/volumes` },

@@ -412,7 +412,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/storage-server`.
   - **Effort:** high.
 
-- [ ] T7612 [US1] [US2] [US3] [US6] Provision: the order, the host plans and the keys file
+- [x] T7612 [US1] [US2] [US3] [US6] Provision: the order, the host plans and the keys file
   - **Owns:** a new `packages/agents/src/storage-server/provision.ts` and `provision.test.ts`; the
     lines in `provision/run.ts` and `provision/servers.ts` that call it; the `data-volume` and
     `storage` host plans' inputs (device path from the `storage_volume` output, the network's range,
@@ -666,20 +666,20 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   - **Accept:** `upcloud_storage` attached by `storage_devices` on `upcloud_server`; min 1, max 4096,
     1 GiB steps; no token change; `device_path` by the storage's serial as UpCloud documents it, else
     marked for the live check.
-  - **Live confirm:** price, device path, resize.
+  - **Live confirm:** price, device path, resize, and the replaced server keeping its volume (the offline replacement plan is skipped: the provider reads the account when it is configured, #325).
   - **Effort:** high.
 
 - [ ] T7625 [P] [US2] IONOS Cloud
   - **Accept:** `ionoscloud_volume` with `server_id`, `disc_virtio_hot_plug` on the server and
     `expose_serial`; sizes, price and resize from IONOS's docs with dates; `device_path` by the serial.
-  - **Live confirm:** sizes, price, device path, resize, re-attaching to a replaced server.
+  - **Live confirm:** sizes, price, device path, resize, re-attaching to a replaced server, and the replaced server keeping its volume (the offline replacement plan is skipped: the module reads `ionoscloud_image`, #325).
   - **Effort:** high.
 
 - [ ] T7626 [P] [US2] OVHcloud
   - **Accept:** `ovh_cloud_storage_block_volume` attached by `volume_ids` on `ovh_cloud_instance`;
     min 10, max 12000; whether the project policy (`publicCloudProject:apiovh:*`) covers the volume
     API, from OVHcloud's docs.
-  - **Live confirm:** price, device path, the policy, resize.
+  - **Live confirm:** price, device path, the policy, resize, and the replaced server keeping its volume (the offline replacement plan is skipped: the module reads the flavour and image data sources, #325).
   - **Effort:** high.
 
 ## Wave 6: the guide

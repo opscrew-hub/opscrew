@@ -27,6 +27,22 @@ export function newPostgresOptions(
   return language === "php" ? { logins: "separate", pooler: "pgbouncer" } : { logins: "separate" };
 }
 
+/**
+ * `service` as design plans it on a Docker Swarm: a PostgreSQL with one login and no pooler, design's
+ * own choice there (as `logins` is everywhere), since the Swarm stack cannot run the one-time setup
+ * that makes the two logins (FR-7509); any other service as it is.
+ */
+export function swarmPostgres(service: PlanService): PlanService {
+  if (service.kind !== "postgres") return service;
+  const { logins: _logins, pooler: _pooler, ...options } = service.options;
+  return { ...service, options };
+}
+
+/** What design says of a PostgreSQL's single login on a Docker Swarm ({@link swarmPostgres}). */
+export function swarmLoginsLine(service: Pick<PlanService, "name" | "version">): string {
+  return `${service.name} runs PostgreSQL ${service.version} with one login for your app and its migrations: on a Docker Swarm, the stack cannot run the one-time setup that makes separate ones.`;
+}
+
 /** What design and provision say of a PostgreSQL below 15 (data-model.md). */
 export function loginsUpgradeNotice(service: Pick<PlanService, "name" | "version">): string {
   return `${service.name} runs PostgreSQL ${service.version}, so your app logs in as its superuser. Separate logins for the app and its migrations come with an upgrade to PostgreSQL ${LOGINS_MIN_VERSION} or later.`;

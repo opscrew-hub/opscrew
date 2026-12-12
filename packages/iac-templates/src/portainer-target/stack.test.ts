@@ -643,7 +643,7 @@ describe("the components in a stack", () => {
       "snapshot-mysql": ["512m", "512m"],
       snapshot: ["16m", "16m"],
       // As the server edge's Caddy and connector (SC-1304).
-      caddy: ["64m", "64m"],
+      caddy: ["128m", "128m"],
       // It only writes the version.
       stamp: ["16m", "16m"],
       cloudflared: ["32m", "32m"],
@@ -651,6 +651,16 @@ describe("the components in a stack", () => {
     for (const [name, service] of Object.entries(componentsStack.services)) {
       if (name !== "caddy") expect(service.ports).toBeUndefined();
     }
+  });
+
+  it("gives the stack's Caddy the plan's target.caddyMemoryMb, swap included", () => {
+    const base = portainerTestPlan();
+    const raised = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, caddyMemoryMb: 192 },
+    });
+    const { caddy } = stack(renderPortainerStack(raised, ctx).content).services;
+    expect([caddy?.mem_limit, caddy?.memswap_limit]).toEqual(["192m", "192m"]);
   });
 
   it("starts the workers and cron after the release command, from the image the stack runs", () => {

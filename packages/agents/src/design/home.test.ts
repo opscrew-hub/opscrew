@@ -141,6 +141,7 @@ describe("design for a server at home", () => {
       access: "public",
       home: { ipv4: true },
       edge: "caddy",
+      caddyMemoryMb: 64,
     });
     expect(result.plan.dns).toMatchObject({ provider: "cloudflare", proxied: true });
     expect(result.plan.security.httpAllowedFrom).toBe("edge");

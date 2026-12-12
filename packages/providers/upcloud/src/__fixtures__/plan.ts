@@ -56,6 +56,8 @@ export function userData(options: UpcloudPlanOptions = {}): string {
           web_sources: (options.httpCidrs ?? ["173.245.48.0/20"]).join(" "),
           wireguard_port: options.wireguardPort === undefined ? "" : String(options.wireguardPort),
           mesh_ssh_port: options.meshSshPort === undefined ? "" : String(options.meshSshPort),
+          // The module's public_ports, none in these plans.
+          public_ports: "",
         });
   return [
     `Content-Type: multipart/mixed; boundary="${MIME_BOUNDARY}"`,

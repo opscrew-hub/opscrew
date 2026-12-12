@@ -5,6 +5,7 @@ import { makeFacts, makeRequirements, nextPostgresFacts, staticSpaFacts } from "
 import { designComponents } from "./components";
 import {
   containersText,
+  designedCaddyMemoryMb,
   ownServerMemory,
   regionLocations,
   sizeFor,
@@ -47,7 +48,8 @@ describe("ownServerMemory", () => {
   const blog = { name: "blog", memoryMb: 1024, tunnel: false };
 
   it("fits this app next to the other apps' recorded limits, the edge and the system", () => {
-    // 4096 MB - 384 (system) - 128 (edge) - 1024 (blog) leaves 2560 MB, 1536 of them still free.
+    // 4096 MB - 384 (system) - 192 (edge) - 1056 (blog and its proxy) leaves 2464 MB, 1440 of them
+    // still free.
     expect(ownServerMemory(4096, 1024, [blog], CADDY_EDGE)).toBeUndefined();
     expect(ownServerMemory(4096, 2560, [], CADDY_EDGE)).toBeUndefined();
   });
@@ -60,14 +62,14 @@ describe("ownServerMemory", () => {
       CADDY_EDGE,
     );
     expect(result?.refused?.message).toBe(
-      'Your server has 2048 MB of memory. After 384 MB for the system and 128 MB for OpsCrew\'s edge, the other OpsCrew apps on it take 1344 MB of memory limits ("blog" 1024 MB and 32 MB for its proxy and "news" 256 MB and 32 MB for its proxy), which leaves 192 MB, and this app\'s containers have 1024 MB of memory limits. Nothing was written.',
+      'Your server has 2048 MB of memory. After 384 MB for the system and 192 MB for OpsCrew\'s edge, the other OpsCrew apps on it take 1344 MB of memory limits ("blog" 1024 MB and 32 MB for its proxy and "news" 256 MB and 32 MB for its proxy), which leaves 128 MB, and this app\'s containers have 1024 MB of memory limits. Nothing was written.',
     );
     expect(result?.refused?.hint).toBe(
       "Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), add memory to the server, or remove an app from it, then run `opscrew design` again.",
     );
     // Alone on a server too small for its limits.
     expect(ownServerMemory(1024, 640, [], CADDY_EDGE)?.refused?.message).toBe(
-      "Your server has 1024 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, 512 MB are left, and this app's containers have 640 MB of memory limits. Nothing was written.",
+      "Your server has 1024 MB of memory. After 384 MB for the system and 192 MB for OpsCrew's edge, 448 MB are left, and this app's containers have 640 MB of memory limits. Nothing was written.",
     );
   });
 
@@ -82,18 +84,18 @@ describe("ownServerMemory", () => {
   });
 
   it("warns below 15% free, with how much the other apps take", () => {
-    // 4096 - 384 = 3712 MB usable; 1024 + 32 (proxy) + 2048 + 128 leaves 480 MB, 12.9% of it.
+    // 4096 - 384 = 3712 MB usable; 1024 + 32 (proxy) + 2048 + 192 leaves 416 MB, 11.2% of it.
     expect(ownServerMemory(4096, 2048, [blog], CADDY_EDGE)?.warning).toBe(
-      'Your server keeps only 13% of its memory free after the memory limits of this app (2048 MB) and of the other OpsCrew app on it (1056 MB: "blog" 1024 MB and 32 MB for its proxy), OpsCrew\'s edge and the system, so a container that grows can make the server run out of memory. Lower a memory limit in opscrew/plan.yaml, or add memory to the server.',
+      'Your server keeps only 11% of its memory free after the memory limits of this app (2048 MB) and of the other OpsCrew app on it (1056 MB: "blog" 1024 MB and 32 MB for its proxy), OpsCrew\'s edge and the system, so a container that grows can make the server run out of memory. Lower a memory limit in opscrew/plan.yaml, or add memory to the server.',
     );
   });
 
   it("counts the tunnel connector and per-app proxy of each other tunnelled app (the edge's figure holds one)", () => {
-    // 2048 - 384 - 128 leaves 1536 MB; blog's 1024 MB, its proxy's 32 and its connector's 32 leave 448 MB.
+    // 2048 - 384 - 192 leaves 1472 MB; blog's 1024 MB, its proxy's 32 and its connector's 32 leave 384 MB.
     const tunnelled = { name: "blog", memoryMb: 1024, tunnel: true };
-    expect(ownServerMemory(2048, 448, [tunnelled], CADDY_EDGE)?.refused).toBeUndefined();
-    expect(ownServerMemory(2048, 480, [tunnelled], CADDY_EDGE)?.refused?.message).toBe(
-      "Your server has 2048 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, the other OpsCrew app on it takes 1088 MB of memory limits (\"blog\" 1024 MB, 32 MB for its proxy and 32 MB for its tunnel connector), which leaves 448 MB, and this app's containers have 480 MB of memory limits. Nothing was written.",
+    expect(ownServerMemory(2048, 384, [tunnelled], CADDY_EDGE)?.refused).toBeUndefined();
+    expect(ownServerMemory(2048, 416, [tunnelled], CADDY_EDGE)?.refused?.message).toBe(
+      "Your server has 2048 MB of memory. After 384 MB for the system and 192 MB for OpsCrew's edge, the other OpsCrew app on it takes 1088 MB of memory limits (\"blog\" 1024 MB, 32 MB for its proxy and 32 MB for its tunnel connector), which leaves 384 MB, and this app's containers have 416 MB of memory limits. Nothing was written.",
     );
   });
 
@@ -137,6 +139,29 @@ describe("regionLocations", () => {
   });
 });
 
+describe("designedCaddyMemoryMb", () => {
+  it("gives a lone small site's Caddy 64 MB", () => {
+    expect(designedCaddyMemoryMb("<1k", undefined, true)).toBe(64);
+    // Design's own 64 MB from an earlier plan stays while the site is still alone and small.
+    expect(designedCaddyMemoryMb("<1k", 64, true)).toBe(64);
+  });
+
+  it("leaves Caddy its 128 MB default for a bigger site or a shared edge", () => {
+    expect(designedCaddyMemoryMb("1k-10k", undefined, true)).toBeUndefined();
+    expect(designedCaddyMemoryMb(">100k", undefined, true)).toBeUndefined();
+    expect(designedCaddyMemoryMb("<1k", undefined, false)).toBeUndefined();
+    // Design's 64 MB goes once the site grows or shares its server.
+    expect(designedCaddyMemoryMb("1k-10k", 64, true)).toBeUndefined();
+    expect(designedCaddyMemoryMb("<1k", 64, false)).toBeUndefined();
+  });
+
+  it("keeps a value the user set", () => {
+    expect(designedCaddyMemoryMb("<1k", 128, true)).toBe(128);
+    expect(designedCaddyMemoryMb("<1k", 96, true)).toBe(96);
+    expect(designedCaddyMemoryMb("10k-100k", 256, false)).toBe(256);
+  });
+});
+
 describe("sizeFor", () => {
   it.each([
     ["<1k", 1, 2],
@@ -150,11 +175,15 @@ describe("sizeFor", () => {
   });
 
   it("halves memory for static sites with a 1 GB minimum", () => {
-    expect(sizeFor(staticSpaFacts(), makeRequirements())).toMatchObject({
-      vcpus: 1,
-      memoryGb: 1,
-      diskGb: 40,
-    });
+    // A lone small site's Caddy gets 64 MB, so the limits (512 MB), the edge (128 MB) and the
+    // system (384 MB) fit 1 GB.
+    const requirements = makeRequirements({ expectedMonthlyUsers: "<1k" });
+    const caddyMb = designedCaddyMemoryMb(requirements.expectedMonthlyUsers, undefined, true);
+    expect(
+      sizeFor(staticSpaFacts(), requirements, undefined, "caddy", undefined, undefined, caddyMb),
+    ).toMatchObject({ vcpus: 1, memoryGb: 1, diskGb: 40 });
+    // Caddy's default edge (192 MB) takes the site just over 1 GB: 512 + 192 + 384 = 1088 MB.
+    expect(sizeFor(staticSpaFacts(), requirements).memoryGb).toBe((512 + CADDY_EDGE + 384) / 1024);
     expect(
       sizeFor(staticSpaFacts(), makeRequirements({ expectedMonthlyUsers: "10k-100k" })),
     ).toMatchObject({ vcpus: 4, memoryGb: 4 });
@@ -222,13 +251,14 @@ describe("sizeFor", () => {
   });
 
   it("holds the containers' memory limits, the edge and the system, and each service's smallest server (FR-1325)", () => {
-    // Kafka (1 GB) and the app (512 MB) with 512 MB for the edge and the system: 2 GB, which is
-    // also Kafka's smallest server.
+    // Kafka (1 GB) and the app (512 MB) with the edge (192 MB) and the system (384 MB): 2112 MB,
+    // a little over Kafka's smallest server (2 GB).
     const kafka = makeFacts({ services: [{ kind: "kafka", evidence: ["dependency:kafkajs"] }] });
     const sizing = sizeFor(kafka, makeRequirements({ expectedMonthlyUsers: "<1k" }));
     expect(sizing.limitsMb).toBe(512 + 1024);
-    expect(sizing.memoryGb).toBe(2);
-    // A worker and cron add their limits: 512 + 2 × 256 + 512 (cron) + 1024 + 512 = 3 GB.
+    expect(sizing.memoryGb).toBe((512 + 1024 + CADDY_EDGE + 384) / 1024);
+    // A worker and cron add their limits: 512 + 2 × 256 + 512 (cron) + 1024 = 2560 MB, and with
+    // the edge and the system 3136 MB.
     const components = {
       ...sizing.components,
       processes: {
@@ -249,18 +279,35 @@ describe("sizeFor", () => {
     };
     const busy = sizeFor(kafka, makeRequirements(), components);
     expect(busy.limitsMb).toBe(512 + 512 + 512 + 1024);
-    expect(busy.memoryGb).toBe(3);
-    // The nginx edge's 192 MB: 2560 + 192 + 384 = 3136 MB.
-    const nginx = sizeFor(kafka, makeRequirements(), components, "nginx");
-    expect(nginx).toMatchObject({ edge: "nginx", edgeMb: 192, memoryGb: 3136 / 1024 });
-    expect(busy.edgeMb).toBe(128);
-    // Redpanda's smallest server is 2 GB, above what its limits need on a static site.
+    expect(busy.memoryGb).toBe((2560 + CADDY_EDGE + 384) / 1024);
+    expect(busy.edgeMb).toBe(CADDY_EDGE);
+    // The OpenLiteSpeed edge's 256 MB (nginx's 192 MB equals Caddy's default edge):
+    // 2560 + 256 + 384 = 3200 MB.
+    const openlitespeed = sizeFor(kafka, makeRequirements(), components, "openlitespeed");
+    expect(openlitespeed).toMatchObject({
+      edge: "openlitespeed",
+      edgeMb: 256,
+      memoryGb: 3200 / 1024,
+    });
+    // Caddy at 512 MB (target.caddyMemoryMb), so the edge's 576 MB: 2560 + 576 + 384 = 3520 MB.
+    const caddy = sizeFor(
+      kafka,
+      makeRequirements(),
+      components,
+      "caddy",
+      undefined,
+      undefined,
+      512,
+    );
+    expect(caddy).toMatchObject({ edge: "caddy", edgeMb: 576, memoryGb: 3520 / 1024 });
+    // Redpanda's smallest server is 2 GB, above what its limits need on a static site:
+    // 512 + 768 + 192 (edge) + 384 (system) = 1856 MB.
     const redpanda = sizeFor(staticSpaFacts(), makeRequirements(), {
       ...sizing.components,
       services: sizing.components.services.map((s) => ({
         ...s,
         kind: "redpanda" as const,
-        memoryMb: 1024,
+        memoryMb: 768,
         options: { login: false },
       })),
     });

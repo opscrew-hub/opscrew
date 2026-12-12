@@ -1,0 +1,164 @@
+import type { PinnedRequest } from "@opscrew/connector-portainer";
+import { sha256Hex } from "@opscrew/core";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type FakePortainer,
+  type FakePortainerOptions,
+  fakePortainer,
+  type PortainerPlanOptions,
+  portainerPlan,
+} from "../../testing/portainer";
+
+const COMPOSE_PROJECT_LABEL = "com.docker.compose.project";
+const STACK_NAMESPACE_LABEL = "com.docker.stack.namespace";
+/** The label OpsCrew puts on each Swarm config it creates (connector-portainer's). */
+const APP_LABEL = "opscrew.app";
+
+/** The Swarm node Portainer reaches in {@link swarmPortainer} (25 lower-case letters and digits). */
+export const NODE_ID = "n0de1d0f7hemanager0000001";
+/** Another node of the same Swarm. */
+export const OTHER_NODE_ID = "n0de1d0f7heotherone000002";
+export const SWARM_ID = "swarmcluster0000000000001";
+
+/**
+ * {@link portainerPlan} on a Swarm (`target.swarm`) as design plans it there: no snapshots, which
+ * a Swarm stack refuses.
+ */
+export function swarmPlan(options: PortainerPlanOptions = {}): DeployPlan {
+  const plan = portainerPlan(options);
+  const { snapshots: _snapshots, ...rest } = plan;
+  return DeployPlanSchema.parse({
+    ...rest,
+    target: { ...plan.target, swarm: true },
+    deploy: { ...plan.deploy, snapshots: false },
+  });
+}
+
+export interface SwarmPortainerOptions extends FakePortainerOptions {
+  /** The node Portainer reaches (default {@link NODE_ID}). */
+  nodeId?: string;
+  /** How many managers the Swarm has (default 1). */
+  managers?: number;
+  /** Configs the Swarm has already, by name (made elsewhere: no app label). */
+  configs?: Record<string, string>;
+  /** Configs a service uses: Docker refuses to remove them (400, "… is in use …"). */
+  inUse?: readonly string[];
+}
+
+/** {@link FakePortainer} as a Swarm, with what was asked of the Swarm. */
+export interface SwarmPortainer extends FakePortainer {
+  /** The Swarm's configs' contents, by name. */
+  readonly configs: Map<string, string>;
+  /** The app each config is labelled with (`opscrew.app`), by name. */
+  readonly configApps: Map<string, string>;
+  /** `METHOD path` of every request, as sent (Swarm paths included). */
+  readonly swarmCalls: string[];
+  /** The `SwarmID` each Swarm stack was created with, by name. */
+  readonly swarmIds: Map<string, string>;
+}
+
+/**
+ * The agents' fake Portainer ({@link fakePortainer}) as a Docker Swarm with one manager: Docker's
+ * info says so, the Swarm's configs can be listed, created (with their app label) and removed
+ * (but not those `inUse`), it has no services, a Swarm stack is created as the fake creates any
+ * stack (research R2, R3), and a Swarm stack's volumes carry its namespace label.
+ */
+export function swarmPortainer(options: SwarmPortainerOptions): SwarmPortainer {
+  const fake = fakePortainer(options);
+  const envId = options.environmentId ?? 3;
+  const configs = new Map(Object.entries(options.configs ?? {}));
+  const configApps = new Map<string, string>();
+  const inUse = new Set(options.inUse ?? []);
+  /** A Swarm stack's volumes are labelled with its namespace, not a Compose project. */
+  const relabel = () => {
+    for (const volume of fake.volumes) {
+      const stack = volume.Labels[COMPOSE_PROJECT_LABEL];
+      if (stack !== undefined && swarmIds.has(stack)) {
+        volume.Labels = { [STACK_NAMESPACE_LABEL]: stack };
+      }
+    }
+  };
+  const swarmCalls: string[] = [];
+  const swarmIds = new Map<string, string>();
+  const json = (status: number, body?: unknown) => ({
+    status,
+    body: body === undefined ? "" : JSON.stringify(body),
+  });
+  const request: PinnedRequest = async (init) => {
+    swarmCalls.push(`${init.method} ${init.path}`);
+    const path = new URL(`http://portainer${init.path}`).pathname;
+    const authorized = init.headers["X-API-Key"] === options.token;
+    const docker = `/api/endpoints/${envId}/docker`;
+    if (authorized && init.method === "GET" && path === `${docker}/info`) {
+      return json(200, {
+        Architecture: options.architecture ?? "x86_64",
+        OSType: "linux",
+        ServerVersion: "28.5.1",
+        Swarm: {
+          LocalNodeState: "active",
+          ControlAvailable: true,
+          NodeID: options.nodeId ?? NODE_ID,
+          Nodes: 3,
+          Managers: options.managers ?? 1,
+          Cluster: { ID: SWARM_ID },
+        },
+      });
+    }
+    if (authorized && init.method === "GET" && path === `${docker}/configs`) {
+      return json(
+        200,
+        [...configs].map(([name, content]) => {
+          const app = configApps.get(name);
+          return {
+            ID: sha256Hex(name).slice(0, 25),
+            Spec: {
+              Name: name,
+              ...(app === undefined ? {} : { Labels: { [APP_LABEL]: app } }),
+              Data: Buffer.from(content).toString("base64"),
+            },
+          };
+        }),
+      );
+    }
+    if (authorized && init.method === "POST" && path === `${docker}/configs/create`) {
+      const body = JSON.parse(init.body ?? "{}") as {
+        Name: string;
+        Data: string;
+        Labels?: Record<string, string>;
+      };
+      if (configs.has(body.Name)) return json(409, { message: "config already exists" });
+      configs.set(body.Name, Buffer.from(body.Data, "base64").toString("utf8"));
+      const app = body.Labels?.[APP_LABEL];
+      if (app !== undefined) configApps.set(body.Name, app);
+      return json(201, { ID: sha256Hex(body.Name).slice(0, 25) });
+    }
+    const removed = new RegExp(`^${docker}/configs/([^/]+)$`).exec(path);
+    if (authorized && init.method === "DELETE" && removed !== null) {
+      const name = decodeURIComponent(removed[1] as string);
+      if (!configs.has(name)) return json(404, { message: `config ${name} not found` });
+      if (inUse.has(name)) {
+        return json(400, { message: `config '${name}' is in use by the following service: svc` });
+      }
+      configs.delete(name);
+      configApps.delete(name);
+      return json(204);
+    }
+    if (authorized && init.method === "GET" && path === `${docker}/services`) return json(200, []);
+    const created = /^\/api\/stacks\/create\/swarm\/(repository|string)$/.exec(path);
+    if (authorized && init.method === "POST" && created !== null) {
+      const { SwarmID, ...body } = JSON.parse(init.body ?? "{}") as Record<string, unknown>;
+      swarmIds.set(String(body.Name), String(SwarmID));
+      const response = await fake.request({
+        ...init,
+        path: init.path.replace("/create/swarm/", "/create/standalone/"),
+        body: JSON.stringify(body),
+      });
+      relabel();
+      return response;
+    }
+    const response = await fake.request(init);
+    relabel();
+    return response;
+  };
+  return { ...fake, request, configs, configApps, swarmCalls, swarmIds };
+}

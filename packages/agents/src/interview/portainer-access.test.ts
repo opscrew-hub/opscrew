@@ -59,7 +59,7 @@ function fakeClient(
 }
 
 describe("createPortainerAccess", () => {
-  it("maps the adapter's kinds and reads each Docker host's architecture", async () => {
+  it("maps the adapter's kinds and reads each Docker host's and Swarm's architecture", async () => {
     const { factory, calls } = fakeClient(
       [
         { id: 1, name: "local", type: 1, status: 1 },
@@ -79,6 +79,7 @@ describe("createPortainerAccess", () => {
       {
         1: { architecture: "x86_64", swarmActive: false },
         2: { architecture: "aarch64", swarmActive: false },
+        3: { architecture: "aarch64", swarmActive: true },
         8: { architecture: "armv7l", swarmActive: false },
         9: { architecture: "x86_64", swarmActive: true },
       },
@@ -93,7 +94,7 @@ describe("createPortainerAccess", () => {
     expect(listed).toEqual([
       { id: 1, name: "local", kind: "docker", up: true, arch: "amd64" },
       { id: 2, name: "nas agent", kind: "docker", up: true, arch: "arm64" },
-      { id: 3, name: "cluster", kind: "swarm", up: true },
+      { id: 3, name: "cluster", kind: "swarm", up: true, arch: "arm64" },
       { id: 4, name: "edge", kind: "edge", up: true },
       { id: 5, name: "k8s", kind: "kubernetes", up: true },
       { id: 6, name: "aci", kind: "other", up: true },
@@ -105,8 +106,8 @@ describe("createPortainerAccess", () => {
       { id: 12, name: "future", kind: "other", up: true },
       { id: 13, name: "environment 13", kind: "docker", up: false },
     ]);
-    // Docker's info only for Docker hosts that are up (not Swarm, Edge, Kubernetes or down ones).
-    expect(calls.info.sort((a, b) => a - b)).toEqual([1, 2, 8, 9, 10]);
+    // Docker's info only for Docker hosts and Swarms that are up (not Edge, Kubernetes or down ones).
+    expect(calls.info.sort((a, b) => a - b)).toEqual([1, 2, 3, 8, 9, 10]);
     for (const environment of listed) {
       expect(PortainerEnvironmentSchema.safeParse(environment).success).toBe(true);
     }

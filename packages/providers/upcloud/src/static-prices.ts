@@ -25,7 +25,10 @@ export const HOURS_PER_30_DAYS = 720;
 /**
  * The zones OpsCrew maps its regions to (decision 26): Frankfurt, Amsterdam and Warsaw
  * (eu-central), Helsinki 1 and 2 (eu-north), New York (us-east), San Jose (us-west) and Singapore
- * (ap-southeast). Each has the newer CPU generations Premium plans run on (research R6 §6).
+ * (ap-southeast). Each has the newer CPU generations Premium plans run on (research R6 §6). Starter
+ * plans run on the previous AMD generation, and UpCloud's plan list isn't per zone, so whether every
+ * zone offers them is unverified until the live pass: an apply UpCloud refuses takes the generic
+ * unavailable-size path.
  */
 export const UPCLOUD_ZONES = [
   "de-fra1",
@@ -41,29 +44,43 @@ export const UPCLOUD_ZONES = [
 /** One of {@link UPCLOUD_ZONES}. */
 export type UpCloudZone = (typeof UPCLOUD_ZONES)[number];
 
-/** One Premium plan OpsCrew offers, with its included MaxIOPS disk. */
+/** One Starter or Premium plan OpsCrew offers, with its included disk. */
 export interface UpCloudPlan {
   /**
-   * UpCloud's plan name, `PREMIUM-<cores>xCPU-<GB of memory>GB`. Only `PREMIUM-1xCPU-1GB` and
-   * `PREMIUM-2xCPU-4GB` are confirmed in UpCloud's sources; the others follow the pattern
-   * (research R6 §7), so a plan lister drops any UpCloud doesn't list.
+   * UpCloud's plan name, `STARTER-<cores>xCPU-<GB of memory>GB` or `PREMIUM-…`. Only
+   * `PREMIUM-1xCPU-1GB` and `PREMIUM-2xCPU-4GB` are confirmed in UpCloud's sources; the others
+   * follow the pattern (research R6 §7), so a plan lister drops any UpCloud doesn't list.
    */
   id: string;
   vcpus: number;
   memoryGb: number;
-  /** The included MaxIOPS disk. */
+  /** The included disk. */
   diskGb: number;
+  /** The included disk's storage tier: Standard for a Starter plan, MaxIOPS for a Premium one. */
+  tier: "standard" | "maxiops";
   /** EUR a month: the cap of its hourly billing. */
   monthly: number;
 }
 
-/** The plans OpsCrew offers (decision 24), each with at least design's 40 GB of disk. */
+/**
+ * The plans OpsCrew offers: the Starter plans with 2 GB of memory or more (080 design 4; the 1 GB
+ * one is too small for an app with OpsCrew's edge), on Standard storage, then the Premium plans
+ * (decision 24), on MaxIOPS storage. Each is the plan's included disk, with no storage added.
+ */
 export const STATIC_PLANS: readonly UpCloudPlan[] = [
-  { id: "PREMIUM-2xCPU-2GB", vcpus: 2, memoryGb: 2, diskGb: 50, monthly: 16 },
-  { id: "PREMIUM-2xCPU-4GB", vcpus: 2, memoryGb: 4, diskGb: 50, monthly: 26 },
-  { id: "PREMIUM-2xCPU-8GB", vcpus: 2, memoryGb: 8, diskGb: 100, monthly: 38 },
-  { id: "PREMIUM-4xCPU-8GB", vcpus: 4, memoryGb: 8, diskGb: 100, monthly: 52 },
-  { id: "PREMIUM-4xCPU-16GB", vcpus: 4, memoryGb: 16, diskGb: 150, monthly: 92 },
+  { id: "STARTER-1xCPU-2GB", vcpus: 1, memoryGb: 2, diskGb: 20, tier: "standard", monthly: 6 },
+  { id: "STARTER-2xCPU-2GB", vcpus: 2, memoryGb: 2, diskGb: 30, tier: "standard", monthly: 8 },
+  { id: "STARTER-1xCPU-4GB", vcpus: 1, memoryGb: 4, diskGb: 30, tier: "standard", monthly: 10 },
+  { id: "STARTER-2xCPU-4GB", vcpus: 2, memoryGb: 4, diskGb: 30, tier: "standard", monthly: 12 },
+  { id: "STARTER-2xCPU-8GB", vcpus: 2, memoryGb: 8, diskGb: 40, tier: "standard", monthly: 18 },
+  { id: "STARTER-4xCPU-8GB", vcpus: 4, memoryGb: 8, diskGb: 40, tier: "standard", monthly: 20 },
+  { id: "STARTER-2xCPU-16GB", vcpus: 2, memoryGb: 16, diskGb: 50, tier: "standard", monthly: 24 },
+  { id: "STARTER-4xCPU-16GB", vcpus: 4, memoryGb: 16, diskGb: 50, tier: "standard", monthly: 28 },
+  { id: "PREMIUM-2xCPU-2GB", vcpus: 2, memoryGb: 2, diskGb: 50, tier: "maxiops", monthly: 16 },
+  { id: "PREMIUM-2xCPU-4GB", vcpus: 2, memoryGb: 4, diskGb: 50, tier: "maxiops", monthly: 26 },
+  { id: "PREMIUM-2xCPU-8GB", vcpus: 2, memoryGb: 8, diskGb: 100, tier: "maxiops", monthly: 38 },
+  { id: "PREMIUM-4xCPU-8GB", vcpus: 4, memoryGb: 8, diskGb: 100, tier: "maxiops", monthly: 52 },
+  { id: "PREMIUM-4xCPU-16GB", vcpus: 4, memoryGb: 16, diskGb: 150, tier: "maxiops", monthly: 92 },
 ];
 
 /** The list's rates besides the plans, EUR. */

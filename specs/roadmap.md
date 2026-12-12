@@ -210,6 +210,34 @@ Docker Swarm in Portainer.
     while it is there the scaling controller and the crash-loop rollback do nothing, `opscrew
     status` says "stopped (since <time>)", and the uptime check reports a stop on purpose, not an
     outage.
+- **`080` The cheapest server that runs the app** (the founder, 2026-12-12; for 0.2.15). Design
+  sized a small app with PostgreSQL at 2 vCPU, 4 GB and 60 GB, so it picked sizes three to ten
+  times what the app needs (OVHcloud b3-16 at EUR 74.68). Spec, plan and tasks:
+  [specs/080-cheapest-sizes/](080-cheapest-sizes/). Needed:
+  - **Sizing:** under 1,000 users, 1 vCPU and 2 GB, with 30 GB of disk with PostgreSQL; the memory
+    floor from the containers' limits stays.
+  - **Cheaper lines:** UpCloud Starter, IONOS Cloud Cubes and OVHcloud VPS; Contabo's and Hetzner's
+    prices re-read. IONOS's hosting VPS has no ordering API, so its users attach it as a server they
+    already have.
+- **`081` Encryption at rest for an app's data on a server target** (the founder, 2026-12-12; for
+  0.2.16). Research: [specs/081-encryption-at-rest/research.md](081-encryption-at-rest/research.md).
+  - **What:** an app's databases and kept data are encrypted on disk (LUKS2) for `vps-compose`, and
+    on a server the user owns where feasible.
+  - **Off by default:** opt-in per environment, from the requirements or a CLI switch.
+  - **No key on the server's disk:** neither the provider's disk, its whole-server backups or
+    images, nor a volume snapshot holds a usable key.
+  - **Unlocking after a reboot** (the founder's decision): the data stays locked until one of:
+    - `opscrew unlock` from the user's computer;
+    - the next deploy run;
+    - the scheduled check run.
+  - **The scheduled unlock is a new standing approval.** A hash-approved plan installs it, and
+    the target enforces it: it opens only this app's encrypted volume with its key, and does
+    nothing else. It needs an ADR and the constitution's Principle I text, as features 058 and
+    #162 did.
+  - **The plan shows it:** "after a reboot, the data stays locked until …".
+  - **Not built until the founder says so** (2026-12-12): after 0.2.15 is published and the
+    control plane ships with it. T8101 is done (constitution 1.15.0); no other 081 task starts
+    before then.
 
 
 ## 019 Rollback

@@ -1,4 +1,11 @@
-import { cronMemoryMb, POOLER_MEMORY_MB } from "@opscrew/iac-templates";
+import {
+  CADDY_MEMORY_MB,
+  caddyMemoryMb,
+  cronMemoryMb,
+  edgeMemoryMb,
+  edgeProxy,
+  POOLER_MEMORY_MB,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   companionsOf,
@@ -119,6 +126,16 @@ export function appMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
 /** The sum of the memory limits of the app's containers in MB ({@link appMemoryLimits}). */
 export function appMemoryMb(plan: AppMemoryInput): number {
   return appMemoryLimits(plan).reduce((sum, limit) => sum + limit.memoryMb, 0);
+}
+
+/**
+ * OpsCrew's edge memory the checks count for `plan` on its server (`edgeMemoryMb`): Caddy at the
+ * plan's limit, and at least Caddy's default ({@link CADDY_MEMORY_MB}) while other apps share the
+ * server (`shared`), whose Caddy takes the largest limit among them.
+ */
+export function serverEdgeMemoryMb(plan: DeployPlan, shared: boolean): number {
+  const caddyMb = caddyMemoryMb(plan);
+  return edgeMemoryMb(edgeProxy(plan), shared ? Math.max(caddyMb, CADDY_MEMORY_MB) : caddyMb);
 }
 
 /**

@@ -1444,10 +1444,14 @@ describe("the storage server (076)", () => {
     };
     // The kind and provider from provision's record, as soon as it is there.
     await mkdir(deps.paths.stateDir, { recursive: true });
-    const record = (kind: string, provider: string) =>
+    const record = (
+      kind: string,
+      provider: string,
+      extra?: { location?: string; volumeGb?: number },
+    ) =>
       writeFile(
         storageServersFile(deps.paths),
-        JSON.stringify({ version: 1, servers: { files: { kind, provider } } }),
+        JSON.stringify({ version: 1, servers: { files: { kind, provider, ...extra } } }),
       );
     await record("s3", "hetzner");
     await refused(
@@ -1457,25 +1461,16 @@ describe("the storage server (076)", () => {
     await refused(
       /^Server files keeps the app's files on DigitalOcean, and opscrew\/plan.yaml moves it to Hetzner Cloud/,
     );
-    await record("sftp-links", "hetzner");
-    // The location and size as provision last rendered them, once applied.
+    // The location and size from .opscrew/storage-servers.json, once applied.
     await deployed(deps, undefined);
     const applied = await readFile(deps.paths.files.plan, "utf8");
-    await renderedTfvars(deps, {
-      files_location: "fsn1",
-      files_server_type: "s-2",
-      files_volume_gb: 80,
-    });
+    await record("sftp-links", "hetzner", { location: "fsn1", volumeGb: 80 });
     await expect(runDesign(deps, { catalog: storageCatalog() })).rejects.toMatchObject({
       message: expect.stringMatching(
         /^Server files's volume is 80 GB, and opscrew\/plan.yaml makes it 50 GB/,
       ),
     });
-    await renderedTfvars(deps, {
-      files_location: "nbg1",
-      files_server_type: "s-2",
-      files_volume_gb: 50,
-    });
+    await record("sftp-links", "hetzner", { location: "nbg1", volumeGb: 50 });
     await expect(runDesign(deps, { catalog: storageCatalog() })).rejects.toMatchObject({
       message: expect.stringMatching(/^Server files keeps the app's files on a volume in nbg1/),
     });

@@ -71,6 +71,8 @@ describe("design for this computer", () => {
       ports: { https: 8443, http: 80 },
       image: "local-build",
       edge: "caddy",
+      // A lone small site: design's 64 MB for its Caddy (#285).
+      caddyMemoryMb: 64,
     });
     expect(plan.dns).toMatchObject({ provider: "none", proxied: false });
     expect(plan.dns.domain).toBeUndefined();

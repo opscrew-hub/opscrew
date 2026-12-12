@@ -32,9 +32,11 @@ import {
 } from "../network";
 import { databaseSize, serverOps } from "../retarget/server-ops";
 import { planFile } from "../runners/words";
+import { readServerAddresses } from "../shared";
 import { reasonOf } from "../shared/errors";
 import { monitoringLimits } from "../shared/memory";
 import { serverRemote, serverWords } from "../shared/server-address";
+import type { ServerAddress } from "../shared/server-record";
 import { backupsByDefault } from "./backups";
 import { memoryText, serverMemoryText } from "./components";
 import { convertMoney, EXCHANGE_RATE_NOTE } from "./cost";
@@ -279,10 +281,7 @@ export async function designPlacement(
       });
     }
     if (storage !== undefined) {
-      const prev = applied(input.previous) ? current.get(edited.name) : undefined;
-      const deployed =
-        prev === undefined ? undefined : { location: prev.location, volumeGb: prev.volumeGb };
-      const provisioned = await provisionedStorage(deps.paths, edited.name, deployed);
+      const provisioned = await provisionedStorage(deps.paths, edited.name);
       requireStorageKept(edited.name, provisioned, { storage, target: server.server.target });
       server = { ...server, server: { ...server.server, storage } };
     }
@@ -331,8 +330,12 @@ export async function designPlacement(
     ...pgbouncer.warnings,
     ...copyLatencyWarnings(plan),
   );
+  const storageAddresses =
+    plan.dns.provider === "none" && servers.some((server) => server.storage !== undefined)
+      ? (await readServerAddresses(deps.paths)).servers
+      : undefined;
   const lines = [
-    ...(servers.length === 0 ? [] : serverLines(plan, input, designed)),
+    ...(servers.length === 0 ? [] : serverLines(plan, input, designed, storageAddresses)),
     ...pgbouncer.lines,
     ...loadBalancerDesignLines(plan),
     ...autoscaleDesignLines(plan),
@@ -382,6 +385,7 @@ function serverLines(
   plan: DeployPlan,
   input: Pick<PlacementInput, "chosen" | "edgeMb">,
   designed: readonly DesignedServer[],
+  addresses?: Readonly<Record<string, ServerAddress>>,
 ): string[] {
   const { target, cost } = input.chosen;
   const provider = isCloudProvider(target.provider) ? target.provider : undefined;
@@ -433,7 +437,7 @@ function serverLines(
           ...storageEdgeLimits(server.server.storage),
         ],
       ),
-      ...storageServerLines(plan, server),
+      ...storageServerLines(plan, server, undefined, addresses?.[server.server.name]),
     ]),
     totalLine(plan.cost, designed, app),
   ];

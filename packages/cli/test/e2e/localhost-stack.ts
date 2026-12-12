@@ -44,6 +44,9 @@ export function onServer(plan: DeployPlan): DeployPlan {
       image: "ubuntu-24.04",
       backups: false,
       edge: plan.target.edge,
+      ...(plan.target.caddyMemoryMb === undefined
+        ? {}
+        : { caddyMemoryMb: plan.target.caddyMemoryMb }),
     },
     dns: {
       provider: "cloudflare",

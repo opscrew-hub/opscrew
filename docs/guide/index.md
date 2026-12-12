@@ -30,6 +30,7 @@ an app yet.
 - [Deploy to a server you already have](own-server.md)
 - [Host your app at home](home-hosting.md)
 - [Deploy to a Portainer you already run](portainer-target.md)
+- [Deploy to a Docker Swarm in Portainer](docker-swarm.md)
 - [Your app's production stack on your own computer](localhost.md)
 - [Host your site on Cloudflare, with no server](cloudflare-hosting.md)
 - [Publish your site on GitHub Pages](github-pages.md)

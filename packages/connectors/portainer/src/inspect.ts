@@ -182,6 +182,12 @@ export async function inspectPortainer(
         "list the environment's Swarm configs",
       );
       if (configs !== undefined) out.swarmConfigs = configs;
+      // With every token: a plan keeps the configs the services use (the running release's).
+      const services = await read(
+        () => client.listSwarmServices(env.id),
+        "list the environment's Swarm services",
+      );
+      if (services !== undefined) out.swarmServices = services;
     }
     const registries = await read(() => client.listEnvironmentRegistries(env.id));
     if (registries !== undefined) out.registries = registries;
@@ -203,14 +209,7 @@ export async function inspectPortainer(
       "list the registries (administrators only)",
     );
     if (entries !== undefined) out.registryEntries = entries;
-    const swarmServices =
-      out.environment.swarm !== undefined
-        ? await read(
-            () => client.listSwarmServices(env.id),
-            "list the environment's Swarm services",
-          )
-        : undefined;
-    if (swarmServices !== undefined) out.swarmServices = swarmServices;
+    const { swarmServices } = out;
     const containers = await read(
       () => client.listContainers(env.id),
       "list the environment's containers",

@@ -1461,6 +1461,48 @@ const PREVIOUS_ADDITIONS = ".additions.previous";
 /** The server's edge Compose file before this deploy switched its proxy. */
 const PREVIOUS_EDGE = ".edge.previous";
 
+/**
+ * The uploaded edge Compose file with the server's larger Caddy memory limit
+ * ({@link caddyLimitCommands}), which the deploy compares and installs in its place.
+ */
+const RESOLVED_EDGE = ".edge.resolved";
+
+/**
+ * Caddy's lines in the edge's Compose file, as a `sed` address: from its service's key to the next
+ * line indented less than its settings (the next service, or the file's next key).
+ */
+const CADDY_SERVICE = "/^  caddy:$/,/^ \\{0,2\\}[^ ]/";
+
+/**
+ * Before a deploy compares its uploaded edge file with the server's: Caddy's memory limit, the
+ * app's `target.caddyMemoryMb` in the uploaded file, else the server's when that is larger and
+ * another app has a site on the edge. Every app on a server shares its Caddy, so a deploy never
+ * lowers a limit another app raised, and the server's file stays the same whichever app deploys
+ * (a smaller copy would otherwise replace it at every deploy, and recreate Caddy). With no other
+ * app on the edge, the app's own limit is the server's, so lowering it takes effect.
+ * `$_edge_file` is then the file to compare and install: the upload, or {@link RESOLVED_EDGE}.
+ */
+function caddyLimitCommands(app: string): string[] {
+  const limit = (file: string) =>
+    `sed -n '${CADDY_SERVICE}s/^    mem_limit: \\([0-9][0-9]*\\)m$/\\1/p' ${file} 2> /dev/null | head -n 1`;
+  const set = (key: string) =>
+    `-e '${CADDY_SERVICE}s/^    ${key}: .*/    ${key}: '"$_caddy_server"'m/'`;
+  return [
+    "  _edge_file=edge/compose.yaml",
+    `  _caddy_mine="$(${limit("edge/compose.yaml")})"`,
+    `  _caddy_server="$(${limit(`${EDGE}/compose.yaml`)})"`,
+    '  _caddy_others=""',
+    `  for _site in ${EDGE}/sites/*.caddy; do`,
+    `    if [ -f "$_site" ] && [ "$_site" != ${EDGE}/sites/${app}.caddy ]; then _caddy_others=1; fi`,
+    "  done",
+    '  if [ -n "$_caddy_others" ] && [ -n "$_caddy_mine" ] && [ -n "$_caddy_server" ] && [ "$_caddy_server" -gt "$_caddy_mine" ]; then',
+    `    sed ${set("mem_limit")} ${set("memswap_limit")} edge/compose.yaml > ${RESOLVED_EDGE}`,
+    `    _edge_file=${RESOLVED_EDGE}`,
+    `    echo "Caddy keeps this server's memory limit of $_caddy_server MB, which is larger than this app's $_caddy_mine MB (target.caddyMemoryMb): the OpsCrew apps on the server share it."`,
+    "  fi",
+  ];
+}
+
 /** The app's site file in the repository, for the messages. */
 function siteFile(plan: DeployPlan): string {
   return `${runtimeDir(plan)}/edge/sites/${plan.app.name}.${EDGE_PROXIES[edgeProxy(plan)].site}`;
@@ -1714,6 +1756,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const { site: ext } = EDGE_PROXIES[proxy];
   const app = plan.app.name;
   const site = `${EDGE}/sites/${app}.${ext}`;
+  /** The edge file the deploy compares and installs: on Caddy, {@link caddyLimitCommands}'. */
+  const edgeUpload = proxy === "caddy" ? '"$_edge_file"' : "edge/compose.yaml";
   /**
    * OpenLiteSpeed's other site files, the same before and after certbot's first certificate: kept
    * as the server had them as `.site.previous.<file>`.
@@ -1890,23 +1934,25 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
             .join(" ")} *) from="$proxy" ;; esac`,
         ]
       : []),
+    ...(proxy === "caddy" ? caddyLimitCommands(app) : []),
     `  rm -f ${PREVIOUS_EDGE}`,
     `  if [ -n "$proxy" ] && [ "$proxy" != ${proxy} ]; then`,
     `    ${sayFrom(plan, (from) => switchNotice(plan, from))}`,
     `    cp ${EDGE}/compose.yaml ${PREVIOUS_EDGE}`,
     `    cp edge/compose.yaml ${EDGE}/compose.yaml`,
     '  elif [ "$uploaded" -gt "${current:-0}" ]; then',
-    `    cp edge/compose.yaml ${EDGE}/compose.yaml`,
+    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
     `    echo "OpsCrew's shared edge on this server is now version $uploaded."`,
     // The same version with other content: how the server's apps are served changed (they all are
     // served the same way, the host plan refuses anything else), or Cloudflare's addresses did, so
     // this app's copy is the one.
-    `  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s edge/compose.yaml ${EDGE}/compose.yaml; then`,
-    `    cp edge/compose.yaml ${EDGE}/compose.yaml`,
+    `  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s ${edgeUpload} ${EDGE}/compose.yaml; then`,
+    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
     `    echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."`,
     '  elif [ "$uploaded" -lt "${current:-0}" ]; then',
     `    echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."`,
     "  fi",
+    ...(proxy === "caddy" ? [`  rm -f ${RESOLVED_EDGE}`] : []),
     // Each file the server has is kept as `<file>.previous` (a stale one goes when it has none),
     // and the uploaded one, if any, takes its place.
     ...(o.originTls && !local ? [`  cp edge/tls/pull.pem ${tls}/pull.pem.new`] : []),

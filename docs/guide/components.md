@@ -74,8 +74,9 @@ When it reaches its limit, only that container is restarted. Design adds up:
 - every component's limit (a worker's limit counts once per copy; the cron container gets the
   app's limit when a job runs a command, since it runs the app's code, and 64 MB when every job
   calls a route);
-- 128 MB for OpsCrew's edge ([Caddy](https://caddyserver.com/), [kamal-proxy](https://github.com/basecamp/kamal-proxy), and the [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/) connector when the app
-  uses one);
+- 192 MB for OpsCrew's edge ([Caddy](https://caddyserver.com/), [kamal-proxy](https://github.com/basecamp/kamal-proxy), and the [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/) connector when the app
+  uses one) by default, and 128 MB for a lone small site, whose Caddy design gives 64 MB; more
+  when you give [Caddy more memory](reverse-proxy.md#caddys-memory);
 - 384 MB for the system.
 
 On a server OpsCrew creates at one of

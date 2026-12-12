@@ -20,6 +20,7 @@ import {
   STATIC_PRICES_AS_OF,
   STATIC_SERVER_TYPES,
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
+  staticPrice,
 } from "./static-prices";
 
 const token = process.env.OPSCREW_E2E_HCLOUD_TOKEN;
@@ -94,10 +95,12 @@ function compareWithLive(
     for (const ours of STATIC_SERVER_TYPES) {
       const live = liveTypes.get(ours.name);
       if (live === undefined) continue;
-      const table = ours.prices[location.group];
+      const found = staticPrice(ours, location);
+      const table = found?.price;
       const price = live.prices.find((p) => p.location === location.id);
       const sold = price !== undefined && !deprecatedIn(live, location.id);
-      const where = `${ours.name} in ${location.id} (${location.group} group)`;
+      const from = found?.hel1 === true ? "HEL1's own price" : `${location.group} group`;
+      const where = `${ours.name} in ${location.id} (${from})`;
       if (table === undefined) {
         if (sold) out.push(`${where}: sold live, missing from the table.`);
         continue;
@@ -184,7 +187,7 @@ function apiFromTable(): {
     cpu_type: type.cpuType,
     architecture: type.architecture,
     prices: STATIC_LOCATIONS.flatMap((location) => {
-      const price = type.prices[location.group];
+      const price = staticPrice(type, location)?.price;
       if (price === undefined) return [];
       const [monthly, hourly] = price;
       return [
@@ -246,6 +249,11 @@ describe("Hetzner price table comparison (offline)", () => {
         : p,
     );
     cx33.deprecation = { announced: "2026-01-01T00:00:00Z" };
+    const cpx22 = types.find((t) => t.name === "cpx22");
+    if (cpx22 === undefined) throw new Error("table changed");
+    cpx22.prices = cpx22.prices.map((p) =>
+      p.location === "hel1" ? { ...p, price_monthly: { net: 19.49, gross: 19.49 } } : p,
+    );
     const differences = compareWithLive(
       [
         ...types.filter((t) => t.name !== "cax11"),
@@ -264,6 +272,7 @@ describe("Hetzner price table comparison (offline)", () => {
         "cx23 in nbg1 (eu group): monthly €5.49 in the table, €6.49 live.",
         "cx23 in nbg1 (eu group): hourly €0.0088 in the table, €0.0104 live.",
         "cx33 in nbg1 (eu group): in the table, deprecated live.",
+        "cpx22 in hel1 (HEL1's own price): monthly €16.49 in the table, €19.49 live.",
         "Server type cx99: sold live in fsn1, nbg1, hel1, not in the table.",
         "Backup percentage: 20% in the table, 25% live.",
       ]),

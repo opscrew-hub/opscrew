@@ -21,9 +21,10 @@ to, see [Portainer: a web UI for your containers](portainer.md).
 
 - Portainer CE or Business Edition **2.45 or newer** with [Docker Compose](https://docs.docker.com/compose/) 2.23 or newer. OpsCrew
   checks both first and tells you when one is too old.
-- An environment that is **a single Docker host**, either local or through the Portainer agent, on
-  amd64 (x86-64) or arm64. OpsCrew refuses [Docker Swarm](https://docs.docker.com/engine/swarm/), [Kubernetes](https://kubernetes.io/) and Edge agent environments for
-  now.
+- An environment that is **a single Docker host**, either local or through the Portainer agent, or
+  **a [Docker Swarm](https://docs.docker.com/engine/swarm/) with one manager** (see
+  [On a Docker Swarm](#on-a-docker-swarm)), on amd64 (x86-64) or arm64. OpsCrew refuses
+  [Kubernetes](https://kubernetes.io/) and Edge agent environments for now.
 - Portainer's **HTTPS address**, for example `https://nas.local:9443`. OpsCrew sends the access
   token only over HTTPS. Plain `http://` works only for a Portainer on the same computer as OpsCrew.
 - The tokens listed below, in environment variables of your own shell.
@@ -295,6 +296,26 @@ prod keeps running. A promoted environment gets exactly the image its source run
 There is no [self-hosted runner](runners.md) here: Portainer redeploys the stack itself, so the
 deploys already need no SSH.
 
+## On a Docker Swarm
+
+When the environment you pick is a Docker Swarm, OpsCrew deploys the app as a Swarm stack, with
+rolling updates that start each new task before the old one stops. The rest of this page applies,
+with these differences, each explained in [Deploy to a Docker Swarm in your Portainer](docker-swarm.md):
+
+- **One manager:** OpsCrew stops when the Swarm has more than one, and when Portainer's
+  environment points at a worker node.
+- **Refused, never left out:** a plan feature a Swarm stack can't carry yet (a release command,
+  HTTP Basic Auth, snapshots, and a few more) stops the plan with what to change instead.
+- **Data stays on its node:** each service that keeps data is pinned to the node OpsCrew first
+  deployed it to, recorded in `.opscrew/portainer-swarm.json`; moving the data is a step you take
+  on purpose.
+- **Settings files are Swarm configs,** named by their content and labelled with the app; OpsCrew
+  removes the old ones after an update.
+- **No snapshots:** back the data up yourself.
+- **No Cloudflare account move** for an app on a Swarm yet.
+
+Deploying to your own Swarm over SSH, without Portainer, comes in the next release.
+
 ## Day 2
 
 - `npx opscrew verify` checks the site through its domain. Behind your own reverse proxy, add
@@ -325,6 +346,9 @@ interview says the data matters, design proposes both.
   last snapshot and its result, and the last [restore drills](#restore-drills).
 
 Your NAS's own snapshot or backup feature, if it has one, still covers the rest of the host.
+
+On a Docker Swarm OpsCrew takes no snapshots; see
+[Backups on a Swarm](docker-swarm.md#backups).
 
 ## Restore drills
 

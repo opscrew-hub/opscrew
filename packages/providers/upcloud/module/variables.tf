@@ -21,7 +21,7 @@ variable "location" {
 }
 
 variable "server_type" {
-  description = "UpCloud Premium plan, for example PREMIUM-2xCPU-4GB; main.tf maps it to the MaxIOPS disk its price includes."
+  description = "UpCloud Starter or Premium plan, for example STARTER-2xCPU-2GB; main.tf maps it to the disk its price includes."
   type        = string
 }
 

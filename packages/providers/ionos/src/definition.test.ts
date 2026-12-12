@@ -23,7 +23,13 @@ import {
   STATIC_RATES,
   STATIC_SIZES,
 } from "./index";
-import { HOURS_A_MONTH, HOURS_PER_30_DAYS } from "./static-prices";
+import {
+  HOURS_A_MONTH,
+  HOURS_PER_30_DAYS,
+  STATIC_PRICES_AS_OF,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PRICING_SOURCE,
+} from "./static-prices";
 
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
 /** OpsCrew's regions (plan-schema's `RegionSchema`, which a provider package does not import). */
@@ -175,9 +181,9 @@ describe("IONOS Cloud's cloud provider definition", () => {
       unavailable: expect.any(RegExp),
       serverLimit: expect.any(RegExp),
       volume: {
-        perGbMonth: 0.08,
-        pricesAsOf: "2026-12-12T00:00:00.000Z",
-        pricingSource: "https://cloud.ionos.com/prices",
+        perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
+        pricesAsOf: STATIC_PRICES_AS_OF,
+        pricingSource: STATIC_VOLUME_PRICING_SOURCE,
         billing: "hourly",
       },
     });
@@ -250,7 +256,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(texts.interview.label).toBe("IONOS Cloud");
     // IONOS has no price API: no variable turns live prices on.
     expect(texts.design).toEqual({
-      summaryNoun: "IONOS Cloud vCPU server",
+      summaryNoun: "IONOS Cloud server",
       titleSuffix: " on IONOS Cloud",
     });
     expect(texts.init.fix).toContain("IONOS_TOKEN");
@@ -269,6 +275,10 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(texts.runbook.console).toBe("IONOS's Data Center Designer");
     expect(texts.runbook.deleteProtectionNote.join("\n")).toContain("No delete protection");
     expect(texts.runbook.snapshotFirst.join("\n")).toContain("per GB per month");
+    // A Cube's disk can't be snapshotted: destroy says so, and what covers the data instead.
+    expect(texts.runbook.snapshotFirst.join(" ").replace(/\s+/g, " ")).toContain(
+      "A Basic Cube's disk can't be snapshotted, so OpsCrew refuses that snapshot before the server is deleted: its own snapshots of the app's data and their off-site copies cover the data, so run `opscrew destroy --no-snapshot` for a Cube.",
+    );
     expect(texts.runbook.noSnapshot.join("\n")).toContain("no database");
     expect(texts.runbook.connectNote).toEqual([]);
     expect(texts.destroy.console).toBe("IONOS's Data Center Designer");
@@ -407,26 +417,43 @@ describe("IONOS Cloud's cloud provider definition", () => {
     );
   });
 
-  it("maps each size to its cores, memory and disk, equal to the offers", async () => {
+  it("maps each vCPU size to its cores, memory and disk, and each Cube to its template, equal to the offers", async () => {
+    // Every size has its cores, memory and disk: a vCPU server's own, a Cube's to pin its template.
     const sizes = [
       ...mainTf().matchAll(
-        /^ {4}"(vcpu-\d+-\d+)" += \{ cores = (\d+), ram_mb = (\d+), disk_gb = (\d+) \}$/gm,
+        /^ {4}"([\w-]+)" += \{ cores = (\d+), ram_mb = (\d+), disk_gb = (\d+), cube = (null|"[^"]+") \}$/gm,
       ),
-    ].map(([, id, cores, ram, disk]) => ({
+    ].map(([, id, cores, ram, disk, cube]) => ({
       id,
       vcpus: Number(cores),
       memoryGb: Number(ram) / 1024,
       diskGb: Number(disk),
+      template: cube === "null" ? undefined : JSON.parse(cube ?? ""),
     }));
-    expect(sizes).toEqual(STATIC_SIZES.map((size) => ({ ...size })));
+    expect(sizes).toEqual(
+      STATIC_SIZES.map(({ id, vcpus, memoryGb, diskGb, cube }) => ({
+        id,
+        vcpus,
+        memoryGb,
+        diskGb,
+        template: cube?.template,
+      })),
+    );
+    expect(sizes.flatMap(({ id, template }) => (template === undefined ? [] : [id]))).toEqual([
+      "cube-xs",
+      "cube-s",
+      "cube-m",
+    ]);
     const offers = await definition.connector({ env: {}, fetch: offline }).catalog().listOffers();
     for (const offer of offers) {
-      expect(sizes, offer.id).toContainEqual({
-        id: offer.id,
-        vcpus: offer.vcpus,
-        memoryGb: offer.memoryGb,
-        diskGb: offer.diskGb,
-      });
+      expect(sizes, offer.id).toContainEqual(
+        expect.objectContaining({
+          id: offer.id,
+          vcpus: offer.vcpus,
+          memoryGb: offer.memoryGb,
+          diskGb: offer.diskGb,
+        }),
+      );
     }
     expect(mainTf()).toContain("  size = local.sizes[var.server_type]\n");
   });
@@ -460,17 +487,48 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(ipblock).toContain("  size     = 1\n");
   });
 
+  it("creates a Cube from its template read by name, on its own disk, and a vCPU server without one", () => {
+    expect(block('data "ionoscloud_template" "this" {')).toBe(
+      [
+        'data "ionoscloud_template" "this" {',
+        "  count        = local.size.cube == null ? 0 : 1",
+        "  name         = local.size.cube",
+        "  cores        = local.size.cores",
+        "  ram          = local.size.ram_mb",
+        "  storage_size = local.size.disk_gb",
+        "}",
+      ].join("\n"),
+    );
+    const server = block('resource "ionoscloud_server" "this" {');
+    for (const line of [
+      '  type          = local.size.cube == null ? "VCPU" : "CUBE"',
+      "  cores         = local.size.cube == null ? local.size.cores : null",
+      "  ram           = local.size.cube == null ? local.size.ram_mb : null",
+      "  template_uuid = one(data.ionoscloud_template.this[*].id)",
+      "    size                 = local.size.cube == null ? local.size.disk_gb : null",
+      '    disk_type            = local.size.cube == null ? "ESSENTIAL" : "DAS"',
+    ]) {
+      expect(server, line).toContain(`${line}\n`);
+    }
+  });
+
+  it("says a Cube can't be resized and its disk can't be snapshotted, and refuses every size change", () => {
+    expect(definition.terraform.descriptions.serverType).toContain(
+      "a Basic Cube (such as cube-xs), which can't be resized and whose disk can't be snapshotted",
+    );
+    // A larger size for a deployed Cube takes the path of every IONOS size: a new server.
+    expect(definition.offering.resize).toBe(false);
+    expect(definition.texts.resizeOffline).toBeUndefined();
+  });
+
   it("creates a vCPU server on an Essential disk, from the shared cloud-init, labelled with the app", () => {
     const server = block('resource "ionoscloud_server" "this" {');
     for (const line of [
       "  name          = var.name",
       "  datacenter_id = ionoscloud_datacenter.this.id",
-      '  type          = "VCPU"',
-      "  cores         = local.size.cores",
-      "  ram           = local.size.ram_mb",
       "  image_name    = data.ionoscloud_image.this.id",
-      "    size                 = local.size.disk_gb",
-      '    disk_type            = "ESSENTIAL"',
+      "    size                 = local.size.cube == null ? local.size.disk_gb : null",
+      '    disk_type            = local.size.cube == null ? "ESSENTIAL" : "DAS"',
       "    user_data            = local.user_data",
       "    disc_virtio_hot_plug = true",
       '    key   = "managedby"',
@@ -826,6 +884,11 @@ const SERVERS: PlannedServer[] = STATIC_SIZES.map((size, index) => {
   return { module: `server_${extra}`, prefix: `${extra}_`, extra, size, location };
 });
 
+/** The fake's id of a Basic Cube's template, by OpsCrew's size id (`cube-xs`). */
+function templateId(id: string): string {
+  return `7e3a0000-0000-4000-8000-${id.replace(/\W/g, "").padEnd(12, "0")}`;
+}
+
 /** The Ubuntu image ids of the fake, by location. */
 function imageId(location: string, version: string): string {
   return `1a9e0000-${version.replace(".", "")}-4000-8000-${location.replace(/\W/g, "").padEnd(12, "0")}`;
@@ -920,7 +983,8 @@ function rootValues(): Record<string, unknown> {
 
 /**
  * A local fake of IONOS's Cloud API: the public images of every location (Ubuntu 24.04 and 22.04
- * for cloud-init, and 24.04's ISO), 404 for anything else.
+ * for cloud-init, and 24.04's ISO), the Basic Cubes' templates and a Memory Cube's, 404 for
+ * anything else.
  */
 async function fakeIonos() {
   const requests: { method: string; url: string; authorization: unknown }[] = [];
@@ -943,6 +1007,49 @@ async function fakeIonos() {
     image(location, "22.04", ["ubuntu:22.04"]),
     image(location, "24.04", ["ubuntu:latest_iso", "ubuntu:24.04_iso"], "CDROM"),
   ]);
+  const templates = [
+    ...STATIC_SIZES.flatMap(({ id, vcpus, memoryGb, diskGb, cube }) =>
+      cube === undefined
+        ? []
+        : [
+            {
+              id: templateId(id),
+              type: "template",
+              properties: {
+                name: cube.template,
+                cores: vcpus,
+                ram: memoryGb * 1024,
+                storageSize: diskGb,
+                category: "Basic",
+              },
+            },
+          ],
+    ),
+    {
+      id: templateId("memory-s"),
+      type: "template",
+      properties: {
+        name: "Memory Cube S",
+        cores: 2,
+        ram: 8192,
+        storageSize: 120,
+        category: "Memory",
+      },
+    },
+    // A template whose name holds "Basic Cube S", which only the Cube's cores, memory and disk
+    // tell apart from the one OpsCrew prices.
+    {
+      id: templateId("basic-s-old"),
+      type: "template",
+      properties: {
+        name: "Basic Cube S (2023)",
+        cores: 2,
+        ram: 2048,
+        storageSize: 50,
+        category: "Basic",
+      },
+    },
+  ];
   const server = createServer((request, response) => {
     requests.push({
       method: request.method ?? "",
@@ -953,6 +1060,10 @@ async function fakeIonos() {
     response.setHeader("content-type", "application/json");
     if (request.method === "GET" && url.pathname === "/cloudapi/v6/images") {
       response.end(JSON.stringify({ id: "images", type: "collection", items: images }));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/cloudapi/v6/templates") {
+      response.end(JSON.stringify({ id: "templates", type: "collection", items: templates }));
       return;
     }
     response.statusCode = 404;
@@ -1066,11 +1177,19 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
               module,
             ).toEqual([expect.objectContaining({ location, size: 1 })]);
             const server = servers.find((s) => s.address.startsWith(`module.${module}.`));
+            // A vCPU server gets its cores and memory; a Cube, its template, which sets them.
+            expect(server?.values, module).toMatchObject(
+              size.cube === undefined
+                ? {
+                    type: "VCPU",
+                    cores: size.vcpus,
+                    ram: size.memoryGb * 1024,
+                    template_uuid: null,
+                  }
+                : { type: "CUBE", template_uuid: templateId(size.id) },
+            );
             expect(server?.values, module).toMatchObject({
               name: named,
-              type: "VCPU",
-              cores: size.vcpus,
-              ram: size.memoryGb * 1024,
               image_name: imageId(location, "24.04"),
               ssh_keys: [DEPLOY_KEY],
               allow_replace: false,
@@ -1089,7 +1208,11 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
               ]),
             );
             const [volume] = (server?.values.volume ?? []) as Record<string, unknown>[];
-            expect(volume, module).toMatchObject({ size: size.diskGb, disk_type: "ESSENTIAL" });
+            expect(volume, module).toMatchObject(
+              size.cube === undefined
+                ? { size: size.diskGb, disk_type: "ESSENTIAL" }
+                : { disk_type: "DAS" },
+            );
             // The shared cloud-config, base64-encoded as IONOS takes it, with the key and, on a
             // server that serves no web, no web ports.
             const cloudConfig = Buffer.from(String(volume?.user_data), "base64").toString("utf8");
@@ -1117,6 +1240,14 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
               expect(rule.values.type).toBe("INGRESS");
             }
           }
+          // Each vCPU server's planned values, recorded from the module before Cubes were added:
+          // a vCPU size plans exactly as it did then.
+          expect(
+            servers
+              .filter((server) => server.values.type === "VCPU")
+              .map(({ address, values }) => ({ address, values }))
+              .sort((a, b) => a.address.localeCompare(b.address)),
+          ).toMatchSnapshot("vCPU servers");
           // SecOps reads the real plan as it reads the fixture: every server has its firewall, SSH
           // is open only to the allowed network, nothing else is open besides the web, ping and
           // WireGuard.
@@ -1126,8 +1257,9 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
             sshOpen: false,
             otherOpen: [],
           });
-          // The provider read the images with the token, and changed nothing.
+          // The provider read the images and the templates with the token, and changed nothing.
           expect(fake.requests.some((r) => r.url.startsWith("/cloudapi/v6/images"))).toBe(true);
+          expect(fake.requests.some((r) => r.url.startsWith("/cloudapi/v6/templates"))).toBe(true);
           for (const request of fake.requests) {
             expect(request).toMatchObject({ method: "GET", authorization: `Bearer ${TOKEN}` });
           }
