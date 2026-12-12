@@ -7,9 +7,15 @@ import { type AppBuild, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { serviceSpec } from "../catalog";
-import { GARAGE_STORAGE, type ServiceEntry, withServices } from "../catalog/__fixtures__/plans";
+import {
+  GARAGE_STORAGE,
+  garageStoragePlan,
+  type ServiceEntry,
+  withServices,
+} from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { plainPhp, withBuild, withFiles, withSqlite } from "../workflow/__fixtures__/plans";
+import { renderServices } from "./components";
 import {
   CRON_ROUTE_MEMORY_MB,
   hostSettingsServices,
@@ -212,6 +218,16 @@ describe("the services on a server", () => {
       "kafka_secrets",
       "kafka_config",
     ]);
+  });
+
+  it("keeps the data of Garage on the storage server in its volume <service>_data, never under /srv/data (076)", () => {
+    for (const plan of [garageStoragePlan(), garageStoragePlan({ dir: "/mnt/files" })]) {
+      const rendered = renderServices(plan, { kind: "server" }, "files");
+      expect(rendered.volumes).toEqual(["bucket_data"]);
+      expect((rendered.services.bucket as Service).volumes?.[0]).toBe(
+        "bucket_data:/var/lib/garage",
+      );
+    }
   });
 
   const rehearsal = "a1".repeat(32);

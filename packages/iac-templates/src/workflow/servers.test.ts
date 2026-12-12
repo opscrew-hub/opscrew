@@ -2,7 +2,15 @@
 // Feature 018: the deploy updates the app's extra servers before the switch, and repairs a port
 // published on a private address that came up unpublished (T1807, research R5a).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
@@ -10,12 +18,16 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { garageStoragePlan } from "../catalog/__fixtures__/plans";
 import { POOLER_PORT } from "../catalog/pooler";
 import { renderCompose } from "../runtime";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, jobYaml, serverPlan, splitPlan } from "./__fixtures__/plans";
+import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
+import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
+import { runningCommands, serverRollbackCommands } from "./switch";
 
 type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
 
@@ -511,5 +523,347 @@ describe("a PostgreSQL standby on the app's servers (057, T5711)", () => {
     for (const server of ["app", "data", "box-2"]) {
       expect(standbysPublished(splitPlan(), server)).toEqual([]);
     }
+  });
+});
+
+/** Why the deploy stops on the storage server `files` without its volume (076). */
+const STOPPED = "The storage volume isn't mounted on files; run `npx opscrew status`";
+
+describe("the deploy on the storage server (076, T7609)", () => {
+  const STORAGE = "Update the services on the server files";
+
+  it("checks the volume on the server before it changes anything there", () => {
+    const run = stepOf(garageStoragePlan(), STORAGE).run ?? "";
+    const check = run.indexOf("mountpoint -q /srv/storage");
+    expect(check).toBeGreaterThan(-1);
+    expect(run).toContain("/srv/storage/.opscrew-volume");
+    expect(run).toContain("'opscrew-volume 1 shop files'");
+    expect(run).toContain("mounted on files; run `npx opscrew status`");
+    for (const change of ["mkdir -p", "scp ", "cat > ", "docker compose"]) {
+      expect(check).toBeLessThan(run.indexOf(change));
+    }
+  });
+
+  it.each([
+    ["a server OpsCrew creates", garageStoragePlan(), "/srv/storage"],
+    ["a server the user owns", garageStoragePlan({ dir: "/mnt/files" }), "/mnt/files"],
+  ])(
+    "creates no folder under the storage root on %s, so Garage can't start without the volume (SC-7603)",
+    (_, plan, root) => {
+      const text = content(plan);
+      const read = text.split("\n").filter((line) => line.includes(root));
+      // Only the check names the root; nothing makes <root>/<app>/garage or anything under it.
+      expect(read.length).toBeGreaterThan(0);
+      for (const line of read) {
+        expect(line).toMatch(/mountpoint -q |\/\.opscrew-volume |\[ -x |chmod o\+x /);
+      }
+      expect(text).not.toContain(`${root}/shop`);
+    },
+  );
+
+  it("checks that the storage folder is traversable before checking its marker (L3)", () => {
+    for (const [plan, root] of [
+      [garageStoragePlan(), "/srv/storage"],
+      [garageStoragePlan({ dir: "/mnt/files" }), "/mnt/files"],
+    ] as const) {
+      const run = stepOf(plan, "Update the services on the server files").run ?? "";
+      const dirCheck = run.indexOf(`if [ -d ${root} ] && ! [ -x ${root} ]; then`);
+      const markerCheck = run.indexOf(`if [ -e ${root}/.opscrew-volume ]`);
+      expect(dirCheck).toBeGreaterThan(-1);
+      expect(markerCheck).toBeGreaterThan(dirCheck);
+      expect(run).toContain(`sudo chmod o+x ${root}`);
+    }
+  });
+
+  it("checks no volume on the other servers", () => {
+    for (const plan of [splitPlan(), serverPlan()]) {
+      expect(content(plan)).not.toMatch(/mountpoint|\.opscrew-volume|isn't mounted/);
+    }
+  });
+});
+
+describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T7609)", () => {
+  /**
+   * The fake `ssh`: runs the command, or the script on its stdin, here, with `/srv/` and `/mnt/`
+   * in $WORK; each call is logged in $WORK/calls.log, as the fake tools log theirs.
+   */
+  const FAKE_SSH = [
+    "ssh() {",
+    '  while [[ "$1" != deploy@* ]]; do shift; done',
+    "  shift",
+    '  echo "ssh $*" >> "$WORK/calls.log"',
+    '  if [[ "$1" == sh && "$2" == -s ]]; then',
+    "    shift 2",
+    '    [[ "${1:-}" == -- ]] && shift',
+    '    local script; script="$(cat)"',
+    '    script="${script//\\/srv\\//$WORK/srv/}"',
+    '    printf "%s\\n" "${script//\\/mnt\\//$WORK/mnt/}" | sh -s -- "$@"',
+    "  else",
+    '    local command="$*"; command="${command//\\/srv\\//$WORK/srv/}"',
+    '    sh -c "${command//\\/mnt\\//$WORK/mnt/}"',
+    "  fi",
+    "}",
+  ].join("\n");
+
+  let work = "";
+  beforeEach(() => {
+    work = mkdtempSync(join(tmpdir(), "opscrew-storage-check-")).replaceAll("\\", "/");
+    const log = (name: string) => `echo "${name} $*" >> "$WORK/calls.log"`;
+    fakeBin(work, {
+      // A mount point once $WORK/mounted exists.
+      mountpoint: ["#!/bin/sh", log("mountpoint"), '[ -f "$WORK/mounted" ]'].join("\n"),
+      docker: [
+        "#!/bin/sh",
+        log("docker"),
+        'if [ "$1 $2" = "compose port" ]; then echo "10.200.4.2:$4"; fi',
+      ].join("\n"),
+      scp: ["#!/bin/sh", log("scp")].join("\n"),
+      crontab: ["#!/bin/sh", "exit 1"].join("\n"),
+      // The deploy user can't read the marker once $WORK/unreadable exists.
+      head: [
+        "#!/bin/sh",
+        'for arg; do case "$arg" in *.opscrew-volume) if [ -f "$WORK/unreadable" ]; then echo "head: $arg: Permission denied" >&2; exit 1; fi ;; esac; done',
+        'exec /usr/bin/head "$@"',
+      ].join("\n"),
+    });
+  });
+  afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+  /**
+   * Runs the storage server's step of `plan` on a fake server: its root `root` mounted or not,
+   * with `marker` in its marker file (none without), which the deploy user can't read with
+   * `unreadable`.
+   */
+  function deploy(
+    plan: DeployPlan,
+    root: string,
+    mounted: boolean,
+    marker?: string,
+    unreadable = false,
+    unenterable = false,
+  ) {
+    mkdirSync(`${work}${root}`, { recursive: true });
+    if (mounted) write(`${work}/mounted`, "");
+    if (unreadable) write(`${work}/unreadable`, "");
+    if (marker !== undefined) write(`${work}${root}/.opscrew-volume`, `${marker}\n`);
+    if (unenterable) chmodSync(`${work}${root}`, 0o600);
+    const file = join(work, "step.sh");
+    const run = stepOf(plan, "Update the services on the server files").run;
+    writeFileSync(file, `export PATH="$(cd "$WORK/bin" && pwd):$PATH"\n${FAKE_SSH}\n${run}`);
+    try {
+      const result = spawnSync("bash", [file], {
+        env: {
+          ...process.env,
+          WORK: work,
+          HOST: "203.0.113.20",
+          RUNNER_TEMP: `${work}/tmp`,
+          OPSCREW_SERVICE_BUCKET_ENV: "BUCKET=placeholder",
+        },
+        encoding: "utf8",
+      });
+      const calls = existsSync(`${work}/calls.log`)
+        ? readFileSync(`${work}/calls.log`, "utf8")
+        : "";
+      return {
+        status: result.status,
+        output: `${result.stdout}${result.stderr}`,
+        calls,
+        // Anything the step changes on the server: its folder, a copied file, a container.
+        changed: existsSync(`${work}/srv/apps`) || /^(scp|docker) /m.test(calls),
+      };
+    } finally {
+      if (unenterable) chmodSync(`${work}${root}`, 0o755);
+    }
+  }
+
+  const MARKER = "opscrew-volume 1 shop files";
+  const created = garageStoragePlan();
+  const own = garageStoragePlan({ dir: "/mnt/files" });
+  const ownMount = garageStoragePlan({ dir: "/mnt/files", mount: true });
+
+  it.each([
+    ["a created server, mounted and marked", created, "/srv/storage", true, MARKER],
+    ["a server the user owns, marked", own, "/mnt/files", false, MARKER],
+    [
+      "a server the user owns, a mount point as planned, marked",
+      ownMount,
+      "/mnt/files",
+      true,
+      MARKER,
+    ],
+  ] as const)("deploys on %s", (_, plan, root, mounted, marker) => {
+    const { status, output, calls, changed } = deploy(plan, root, mounted, marker);
+    expect(output).not.toContain("isn't mounted");
+    expect(status, output).toBe(0);
+    expect(changed).toBe(true);
+    expect(calls).toContain("docker compose up -d --wait --remove-orphans");
+    // `mountpoint` only where the volume must be one.
+    expect(calls.includes(`mountpoint -q ${work}${root}`)).toBe(plan !== own);
+  });
+
+  it.each([
+    ["a created server without its volume mounted", created, "/srv/storage", false, undefined],
+    [
+      "a created server's volume mounted without its marker",
+      created,
+      "/srv/storage",
+      true,
+      undefined,
+    ],
+    [
+      "a created server's volume marked for another app",
+      created,
+      "/srv/storage",
+      true,
+      "opscrew-volume 1 blog files",
+    ],
+    [
+      "a created server's volume marked for another server",
+      created,
+      "/srv/storage",
+      true,
+      "opscrew-volume 1 shop data",
+    ],
+    ["a server the user owns without the marker", own, "/mnt/files", false, undefined],
+    [
+      "a server the user owns whose folder isn't a mount point as planned",
+      ownMount,
+      "/mnt/files",
+      false,
+      MARKER,
+    ],
+  ] as const)("stops before any change on %s", (_, plan, root, mounted, marker) => {
+    const { status, output, changed } = deploy(plan, root, mounted, marker);
+    expect(status).toBe(1);
+    expect(output).toContain(`::error::${STOPPED}`);
+    expect(changed).toBe(false);
+  });
+
+  it.each([
+    ["a created server", created, "/srv/storage", true],
+    ["a server the user owns", own, "/mnt/files", false],
+  ] as const)(
+    "says so when the deploy user can't read the marker on %s",
+    (_, plan, root, mounted) => {
+      const { status, output, changed } = deploy(plan, root, mounted, MARKER, true);
+      expect(status).toBe(1);
+      // The fake server keeps its folders in $WORK.
+      expect(output.replaceAll(work, "")).toContain(
+        `::error::The storage volume's marker ${root}/.opscrew-volume on files can't be read by the deploy user; make ${root}/.opscrew-volume readable by the deploy user (for example \`sudo chmod o+r ${root}/.opscrew-volume\` on files), then deploy again. The deploy changed nothing on that server.`,
+      );
+      expect(output).not.toContain("isn't mounted");
+      expect(changed).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "says so when the deploy user can't enter the storage folder on a server the user owns",
+    () => {
+      const { status, output, changed } = deploy(own, "/mnt/files", false, MARKER, false, true);
+      expect(status).toBe(1);
+      expect(output.replaceAll(work, "")).toContain(
+        "::error::The storage volume's folder /mnt/files on files can't be entered by the deploy user; make /mnt/files traversable by the deploy user (for example `sudo chmod o+x /mnt/files` on files), then deploy again. The deploy changed nothing on that server.",
+      );
+      expect(output).not.toContain("isn't mounted");
+      expect(changed).toBe(false);
+    },
+  );
+});
+
+/**
+ * {@link garageStoragePlan} with the storage server's Garage in each release snapshot and the
+ * scheduled ones, so a rollback may change its data and the deploy records the running version
+ * there.
+ */
+function snapshottedStoragePlan(own?: { dir: string; mount?: boolean }): DeployPlan {
+  const plan = garageStoragePlan(own);
+  return {
+    ...plan,
+    deploy: { ...plan.deploy, snapshotStop: ["bucket"] },
+    snapshots: { schedule: { stop: ["bucket"] } },
+  };
+}
+
+describe("the storage volume's check before the rollback and the running record (076)", () => {
+  const IMAGE = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+  const OTHER = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+  const plan = snapshottedStoragePlan();
+
+  it("puts the check first in the storage server's rollback script, which the deploy's steps send", () => {
+    const script = serverRollbackCommands(plan, "files");
+    const check = script.findIndex((line) => line.includes("mountpoint -q /srv/storage"));
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(script.findIndex((line) => line.startsWith("cd ")));
+    for (const name of ["others", "Roll back to the previous version"]) {
+      expect(stepOf(plan, name).run).toContain(
+        'mountpoint -q /srv/storage || [ "$(head -c 256 /srv/storage/.opscrew-volume',
+      );
+    }
+  });
+
+  it("sends the storage server its own running record's script, with the check first", () => {
+    const run = stepOf(plan, "Record the running version on the app's other servers").run ?? "";
+    expect(run).toContain(`cat > "$RUNNER_TEMP/opscrew-running-files.sh" <<'REMOTE'`);
+    expect(run).toContain(
+      `server_sh files "$running" < "$RUNNER_TEMP/opscrew-running-files.sh" || echo`,
+    );
+    const script = runningCommands(plan, "files");
+    const check = script.findIndex((line) => line.includes("mountpoint -q /srv/storage"));
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(script.findIndex((line) => line.includes(".running")));
+  });
+
+  it("checks no volume in another server's scripts", () => {
+    expect(runningCommands(plan)).toEqual(runningCommands(plan, "app"));
+    expect(runningCommands(plan).join("\n")).not.toMatch(/mountpoint|\.opscrew-volume/);
+  });
+
+  describe.skipIf(!shWorks())("on a fake server", () => {
+    let work = "";
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), "opscrew-storage-scripts-")).replaceAll("\\", "/");
+      // A mount point once $WORK/mounted exists.
+      fakeBin(work, { mountpoint: ["#!/bin/sh", '[ -f "$WORK/mounted" ]'].join("\n") });
+      mkdirSync(`${work}/srv/apps/shop`, { recursive: true });
+      mkdirSync(`${work}/srv/storage`, { recursive: true });
+    });
+    afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+    /** Runs `script` on the fake server, its `/srv/` in $WORK, with the volume there or not. */
+    function onServer(script: string[], args: string[], volume: boolean) {
+      if (volume) {
+        write(`${work}/mounted`, "");
+        write(`${work}/srv/storage/.opscrew-volume`, "opscrew-volume 1 shop files\n");
+      }
+      return runSh(
+        script.map((line) => line.replaceAll("/srv/", `${work}/srv/`)),
+        args,
+        { WORK: work, OPSCREW_APPS_DIR: `${work}/srv/apps`, OPSCREW_EDGE_DIR: `${work}/srv/edge` },
+      );
+    }
+
+    it("keeps the rollback's one-time approval when the volume isn't mounted", () => {
+      const approval = `${work}/srv/apps/shop/${ROLLBACK_APPROVAL_FILE}`;
+      write(approval, "approved\n");
+      const { status, output } = onServer(
+        serverRollbackCommands(plan, "files"),
+        ["check", IMAGE],
+        false,
+      );
+      expect(status).toBe(1);
+      expect(output).toContain(`::error::${STOPPED}`);
+      expect(existsSync(approval)).toBe(true);
+    });
+
+    it("records the running version only on the mounted volume's server", () => {
+      const record = `${work}/srv/apps/shop/${RUNNING_FILE}`;
+      const missing = onServer(runningCommands(plan, "files"), [OTHER], false);
+      expect(missing.status).toBe(1);
+      expect(missing.output).toContain(`::error::${STOPPED}`);
+      expect(existsSync(record)).toBe(false);
+      const mounted = onServer(runningCommands(plan, "files"), [OTHER], true);
+      expect(mounted.status, mounted.output).toBe(0);
+      expect(readFileSync(record, "utf8")).toBe(`${OTHER}\n`);
+    });
   });
 });

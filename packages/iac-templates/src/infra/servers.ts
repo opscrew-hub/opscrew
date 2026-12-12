@@ -1,5 +1,10 @@
-import type { CloudProviderDefinition, VariablePrefix } from "@opscrew/contracts";
-import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
+import type {
+  CloudProviderDefinition,
+  ProviderVolumeCall,
+  ProviderVolumeModuleSpec,
+  VariablePrefix,
+} from "@opscrew/contracts";
+import type { CloudProvider, DeployPlan, StorageServer } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { usesCompactEdgeCidrs } from "../predicates";
 import type { RenderContext } from "../types";
@@ -21,6 +26,8 @@ export interface ExtraServerCall {
   prefix: VariablePrefix;
   target: ServerSettings;
   provider: CloudProviderDefinition;
+  /** Present when the server is the app's storage server (feature 076). */
+  storage?: StorageServer;
 }
 
 /** The prefix of an extra server's own root variables: `<name>_`. */
@@ -48,7 +55,7 @@ function serverVariableNames(prefix: VariablePrefix): { location: string; server
 
 /** The plan's extra servers OpsCrew creates, in plan order; servers the user owns have none. */
 export function extraServerCalls(plan: DeployPlan): ExtraServerCall[] {
-  return (plan.servers ?? []).flatMap(({ name, target }) =>
+  return (plan.servers ?? []).flatMap(({ name, target, storage }) =>
     target.provider === "own"
       ? []
       : [
@@ -58,6 +65,7 @@ export function extraServerCalls(plan: DeployPlan): ExtraServerCall[] {
             prefix: extraServerPrefix(name),
             target,
             provider: cloudProvider(target.provider),
+            ...(storage === undefined ? {} : { storage }),
           },
         ],
   );
@@ -285,7 +293,7 @@ export function rootVariables(
  * `TF_VAR_*` from `.opscrew/server.json`; they are never written to a committed file. `what`
  * names the server in the descriptions, for example `your server`.
  */
-export function addressVariables(prefix: "" | "previous_", what: string): VariableSpec[] {
+export function addressVariables(prefix: VariablePrefix, what: string): VariableSpec[] {
   const passed = (name: string) =>
     `OpsCrew passes it as TF_VAR_${name} from .opscrew/server.json; it is never written to a committed file.`;
   return [
@@ -464,7 +472,9 @@ export function sharedMoves(calls: readonly ExtraServerCall[], layout: SharedLay
 }
 
 /**
- * The extra servers' module blocks: named `<app>-<name>`, no web traffic, the network's port.
+ * The extra servers' module blocks: named `<app>-<name>`, no web traffic, the network's port. The
+ * storage server serves the web to all instead, takes its volume's id (`volumeIds`, for a provider
+ * whose server takes the attachment) and has `module "volume_<name>"` after it (feature 076).
  * Each gets the deploy key and DigitalOcean app tag where {@link sharedSource} says; on a provider
  * no server module holds them the root creates both once, before the modules, so removing or
  * reordering an extra server never deletes or moves them.
@@ -494,28 +504,83 @@ export function extraServerModules(
         isWebCopy && loadBalancer?.serverFirewallArg !== undefined
           ? [loadBalancer.serverFirewallArg]
           : [];
-      return moduleBlock({
-        comment: [
-          `# The ${call.name} ${call.provider.serverNoun}: no web traffic, only its services on the private network.`,
-        ],
-        name: call.module,
-        source: call.provider.terraform.module.name,
-        args: [
-          ...call.provider.terraform.moduleArguments({
-            prefix: call.prefix,
-            extra: call.name,
-            ...(shared.appTag === undefined ? {} : { appTag: shared.appTag }),
-          }),
-          ["web", "false"],
-          ...lbFirewallArg,
-          ...wireguardArgument(plan, call.name),
-          ...meshSshArgument(plan, call.provider),
-          ["ssh_key_id", shared.sshKeyId],
-          ...checkKeyArgument(checkKey),
-        ],
-      });
+      const volume = call.storage === undefined ? undefined : storageVolume(call);
+      const noun = call.provider.serverNoun;
+      return [
+        ...moduleBlock({
+          comment:
+            volume === undefined
+              ? [
+                  `# The ${call.name} ${noun}: no web traffic, only its services on the private network.`,
+                ]
+              : [
+                  `# The ${call.name} ${noun}: the storage server, its files on the volume below. Its web ports are open`,
+                  "# to all: its name is DNS only.",
+                ],
+          name: call.module,
+          source: call.provider.terraform.module.name,
+          args: [
+            ...call.provider.terraform.moduleArguments({
+              prefix: call.prefix,
+              extra: call.name,
+              ...(shared.appTag === undefined ? {} : { appTag: shared.appTag }),
+              ...(volume === undefined
+                ? {}
+                : { volumeIds: `[module.${volume.call.module}.volume_id]` }),
+            }),
+            ...(volume === undefined
+              ? [["web", "false"] as const]
+              : [
+                  ["web", "true"] as const,
+                  ["http_allowed_cidrs", '["0.0.0.0/0", "::/0"]'] as const,
+                ]),
+            ...lbFirewallArg,
+            ...wireguardArgument(plan, call.name),
+            ...meshSshArgument(plan, call.provider),
+            ["ssh_key_id", shared.sshKeyId],
+            ...checkKeyArgument(checkKey),
+          ],
+        }),
+        ...(volume === undefined
+          ? []
+          : moduleBlock({
+              comment: [
+                `# The ${call.name} ${noun}'s volume, a module of its own: replacing the ${noun} moves only the`,
+                "# attachment, and the files stay.",
+              ],
+              name: volume.call.module,
+              source: volume.spec.name,
+              args: volume.spec.arguments(volume.call),
+            })),
+      ];
     }),
   ];
+}
+
+/**
+ * The volume of the storage server `call` (ADR 0029, D16): its provider's volume module, and the
+ * names its call is rendered from (`module "volume_<server>"`, beside `module "server_<server>"`).
+ * @throws Error for a provider without one (plan-schema and design refuse such a plan first).
+ */
+export function storageVolume(call: ExtraServerCall): {
+  spec: ProviderVolumeModuleSpec;
+  call: ProviderVolumeCall;
+} {
+  const spec = call.provider.terraform.volumeModule;
+  if (spec === undefined) {
+    throw new Error(
+      `${call.provider.displayName} has no volume OpsCrew can attach, so the storage server "${call.name}" can't be created there: run \`opscrew design\`, which says what to do instead.`,
+    );
+  }
+  return {
+    spec,
+    call: {
+      prefix: call.prefix,
+      server: call.name,
+      module: `volume_${call.name}`,
+      serverModule: call.module,
+    },
+  };
 }
 
 /** `output "extra_servers"`: each extra server's addresses, id and name; none without one. */

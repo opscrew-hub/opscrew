@@ -238,6 +238,7 @@ import {
 import { ownServerMemory, regionLocations, type ServerApp, sizeFor } from "./sizing";
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
+import { s3StorageServer, withStoragePlacement } from "./storage-server";
 import { keptDeploy, snapshotSettings } from "./strategy";
 import { designWording } from "./wording";
 
@@ -539,11 +540,24 @@ export async function previewDesignOptions(
       ? { previews: { cap: previews.cap } }
       : read === undefined
         ? {}
-        : {
-            placed: read.edits.placed,
-            ...(read.edits.monitoring === undefined ? {} : { monitoring: read.edits.monitoring }),
-          }),
+        : storageBasis(read.edits)),
   });
+}
+
+/**
+ * What a design's basis takes from plan.yaml's placement: the services it places on other servers,
+ * with the Garage of a storage server of kind `s3` on it (076), the monitoring, and that storage
+ * server.
+ */
+function storageBasis(
+  edits: PlacementEdits,
+): Pick<PlanBasis, "placed" | "monitoring" | "storageServer"> {
+  const storageServer = s3StorageServer(edits.servers);
+  return {
+    placed: withStoragePlacement(edits).placed,
+    ...(edits.monitoring === undefined ? {} : { monitoring: edits.monitoring }),
+    ...(storageServer === undefined ? {} : { storageServer }),
+  };
 }
 
 /**
@@ -825,12 +839,14 @@ async function componentsFor(
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
+  storageServer: string | undefined,
 ): Promise<Designed> {
   const designed = designComponents({
     facts,
     requirements,
     previous,
     vcpus,
+    storageServer,
     ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
       ? {}
@@ -871,6 +887,8 @@ interface PlanBasis {
   placed?: Readonly<Record<string, string>>;
   /** The self-hosted monitoring plan.yaml has: its containers on the app's server are sized for. */
   monitoring?: MonitoringSettings;
+  /** The storage server of kind `s3` plan.yaml has (076): its Garage holds the app's bucket. */
+  storageServer?: string;
   /**
    * A preview environment's cap, or the server type chosen for it (`opscrew env add --size`),
    * whose memory gives the cap: the server is sized for that many previews.
@@ -1075,6 +1093,7 @@ async function priceOptions(
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
+    basis.storageServer,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
   if (requirements.provider === "portainer") {
@@ -1330,8 +1349,11 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   const leftOut =
     previews === undefined || read === undefined ? undefined : previewEdits(read.edits);
+  // An `s3` storage server's Garage runs there (076).
   const edits: PlacementEdits =
-    previews === undefined && read !== undefined ? read.edits : { servers: [], placed: {} };
+    previews === undefined && read !== undefined
+      ? withStoragePlacement(read.edits)
+      : { servers: [], placed: {} };
   requirePlacementTarget(edits, inputs.requirements);
   if (previous !== undefined) {
     requireSameProvider(
@@ -1436,8 +1458,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       environment:
         options.environment === undefined ? (previous ?? {}) : { environment: options.environment },
     },
-    placed: edits.placed,
-    ...(edits.monitoring === undefined ? {} : { monitoring: edits.monitoring }),
+    ...storageBasis(edits),
     ...(previews === undefined
       ? {}
       : {
