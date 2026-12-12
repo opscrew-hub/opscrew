@@ -1153,7 +1153,10 @@ async function priceOptions(
   const caddyMb = plannedCaddyMb(requirements, basis, ownServer);
   const withCaddyMb = caddyMb === undefined ? {} : { caddyMb };
   if (portainer !== undefined) {
-    return { ...(await pricePortainer(deps, inputs, warnings, designed, portainer)), ...withCaddyMb };
+    return {
+      ...(await pricePortainer(deps, inputs, warnings, designed, portainer)),
+      ...withCaddyMb,
+    };
   }
   if (requirements.provider === "localhost") {
     return { ...(await priceLocalhost(deps, inputs, warnings, designed, basis)), ...withCaddyMb };
