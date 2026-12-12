@@ -148,6 +148,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["vultr-cli"],
       configDirs: [],
     },
+    volume: {
+      minGb: 1,
+      maxGb: 10240,
+      resize: "unknown",
+    },
   },
   {
     contractVersion: 1,

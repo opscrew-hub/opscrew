@@ -33,6 +33,10 @@ redactor so it never appears in logs, plans, or audit files.
   tax), metered per started hour up to the monthly cap (672 hours).
 - **Stopped instances still bill:** Powering off (`halt`) a Vultr instance reserves its dedicated
   vCPU, RAM, disk, and IP and continues billing until the instance is destroyed via `opscrew destroy`.
+- **Block storage:** 1 to 10,240 GB attached NVMe volumes (`high_perf`) for a storage server, $0.10
+  per GB a month before tax (as of 2026-12-12, billed hourly up to the monthly cap); dynamic volume
+  grow is supported via API (online filesystem resize behaviour to confirm live); uses the same
+  `VULTR_API_KEY` with no extra token scope.
 
 ## Cloud Firewall & Cloudflare Proxy
 
