@@ -21,9 +21,14 @@ Hetzner's prices.
    releases' images (about 5 GB), PostgreSQL's data and its snapshots (under 2 GB for a small app),
    and logs, which are capped. 30 GB leaves room. The deploy's low-disk check (under 1 GiB or 10%
    free, no snapshot that time) already warns before the disk fills.
+   **A static site on a server** (T8001's report): with the 40 GB disk rule gone, its need is 1 vCPU,
+   20 GB and the memory floor, exactly 1 GB with Caddy at 64 MB. So it gets a 1 GB size where one
+   has 20 GB of disk (DigitalOcean `s-1vcpu-1gb`, Vultr, Linode, Hetzner). That is intended: the
+   spec's "Out" on 1 GB plans is about an app's own containers, and a static site has none.
 2. **A deployed server keeps its type.** Design already keeps the deployed type when it still
    meets the need, so no existing app shrinks. Only a new design picks the smaller size; to shrink
-   a deployed server, the user sets `target.created.serverType` in `opscrew/plan.yaml`, as today.
+   a deployed server, the user sets `target.serverType` in `opscrew/plan.yaml` (on a cloud target;
+   `target.created.serverType` on a server OpsCrew created for an own target), as today.
 3. **The Comfortable option** stays at twice the needed memory, so it's now a 4 GB size, which
    is today's small-app pick.
 4. **UpCloud Starter:** static sizes in `packages/providers/upcloud`, the same server resource

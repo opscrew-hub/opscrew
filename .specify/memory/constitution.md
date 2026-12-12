@@ -86,6 +86,24 @@ governs every specification, plan, task and line of code in this repository.
   secrets stay outside this approval and require a hash-approved plan. The plan, design summary
   and guide MUST state plainly who on the server (root, the deploy user, or a deploy runner in
   the `docker` group) can exceed those bounds.
+- A project owner MAY approve a scheduled unlock of one app and environment's encrypted data by the
+  hash of the host plan that installs it (ADR 0044). After the server restarts, the scheduled check
+  and the deploy run MAY send that environment's data key over SSH, on standard input only, to the
+  unlock script that plan installed. The script MAY only open that app's own encrypted volume with
+  the key it is given, mount it at its fixed mount point, start that app's own containers, and
+  record each attempt on the server with no key in it. The server MUST enforce this itself: the
+  check's unlock key runs only that script for that app (an SSH forced command), root is granted
+  for only that script and that app, and the script reads its volume from a root-owned file the
+  plan wrote. The installing plan MUST name every bound, including the volume, the mount point, the
+  script's hash and the key's identifier. Formatting, adding or removing a key slot, resizing,
+  moving data in or out and changing any bound stay outside this approval and require a
+  hash-approved plan; removing the encryption also requires the destructive approval above. The
+  key MUST never be written to the server's disk, a plan, a log, the audit log, IaC state or a
+  generated file, and it is kept only in the user's encrypted secrets and that environment's own CI
+  secrets. The plan, design summary and guide MUST say plainly that after a restart the data stays
+  locked until one of these unlocks or the owner's own unlock opens it, and that whoever controls
+  the repository's workflows or that environment's CI secrets, or has root on the running server,
+  can read the data.
 - Purchases (for example registering a domain) cost money and cannot be undone: they need an
   approval of their own kind with the price shown and a typed confirmation of the item, are never
   granted by a blanket flag, and in non-interactive mode need the exact item and a price bound.
@@ -241,4 +259,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.14.1 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-10
+**Version**: 1.15.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-12
