@@ -16,6 +16,9 @@ apply to a [Portainer](portainer-target.md), [your computer](localhost.md),
 [Cloudflare's hosting](cloudflare-hosting.md) or [GitHub Pages](github-pages.md): design refuses it
 there and says why.
 
+For an app's private files on a dedicated block volume (over SFTP with signed links, or S3 via
+Garage), see [A storage server for private files](storage-server.md).
+
 ## Place a service
 
 Add the server to `opscrew/plan.yaml` and name it on the service:

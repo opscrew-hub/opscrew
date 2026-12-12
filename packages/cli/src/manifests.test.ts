@@ -109,6 +109,7 @@ describe("the generated blocks", () => {
       "per-gb-snapshot-clouds",
       "included-snapshot-clouds",
       "server-bound-snapshot-clouds",
+      "volume-clouds",
     ]);
   });
 
@@ -134,6 +135,7 @@ describe("the generated blocks", () => {
     expect(names("server-bound-snapshot-clouds")).toEqual(
       ids((p) => !p.offering.serverSnapshotsOutliveServer),
     );
+    expect(names("volume-clouds")).toEqual(ids((p) => p.offering.volume !== undefined));
     expect(names("live-price-clouds")).toContain("hetzner");
     expect(names("no-price-api-clouds")).toContain("contabo");
     expect(renderBlock("resize-clouds")).toMatch(
