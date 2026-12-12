@@ -42,20 +42,24 @@ function kamalProxies(): [string, Record<string, unknown>][] {
 }
 
 /** The sed program of the entrypoint's script, as Compose hands it to the container. */
-function sedProgram(): { pattern: string; replacement: string } {
-  const script = (kamalProxyBase().entrypoint[2] ?? "").replaceAll("$$", "$");
+function sedProgram(): { pattern: string; replacement: string; flags: string } {
+  const script = (kamalProxyBase().entrypoint[2] ?? "").replaceAll("$", "$");
   const program = script.match(/sed -E '([^']*)'/)?.[1] ?? "";
-  const [, pattern = "", replacement = ""] = program.match(/^s\/(.*)\/(.*)\/g$/) ?? [];
-  return { pattern, replacement };
+  const [, pattern = "", replacement = "", flags = ""] =
+    program.match(/^s\/([^/]*)\/([^/]*)\/(g?)$/) ?? [];
+  return { pattern, replacement, flags };
 }
 
 /** What sed does with each line: the ERE is the same in JavaScript (no line holds a newline). */
 function filtered(line: string): string {
-  const { pattern, replacement } = sedProgram();
-  return line.replace(new RegExp(pattern, "g"), replacement);
+  const { pattern, replacement, flags } = sedProgram();
+  return line.replace(new RegExp(pattern, flags), replacement);
 }
 
-/** A kamal-proxy request line, as its JSON log handler writes it, with `query` (JSON-encoded). */
+/**
+ * A kamal-proxy request line, as v0.10.2's JSON log handler writes it: `query` (JSON-encoded) is
+ * its last field.
+ */
 function requestLine(query: string, fields: Record<string, string> = {}): string {
   return JSON.stringify({
     time: "2026-12-12T10:00:00.000Z",
@@ -64,9 +68,9 @@ function requestLine(query: string, fields: Record<string, string> = {}): string
     path: "/",
     request_id: "a1b2",
     status: 200,
-    query,
     user_agent: "curl/8",
     ...fields,
+    query,
   });
 }
 
@@ -94,8 +98,14 @@ describe("every kamal-proxy service", () => {
 
   it("gets a fresh entrypoint array each time, so the YAML has no anchors", () => {
     expect(kamalProxyBase().entrypoint).not.toBe(kamalProxyBase().entrypoint);
-    for (const [where, service] of kamalProxies()) {
-      expect(JSON.stringify(service.entrypoint), where).not.toContain("*");
+    const plan = copyPlan();
+    for (const { content } of [
+      renderEdgeCompose(plan),
+      renderCompose(plan),
+      renderServerCompose(plan, "web-2"),
+    ]) {
+      expect(content).toContain("    entrypoint:\n      - /bin/sh\n");
+      expect(content).not.toMatch(/entrypoint: [&*]/);
     }
   });
 });
@@ -107,6 +117,8 @@ describe("the kamal-proxy log filter", () => {
     ["backslashes", "path=C:\\Users\\x\\"],
     ["a forged closing quote", 'x=\\",\\"status\\":200'],
     ["a long query", `t=${"z".repeat(100_000)}`],
+    ["a long run of backslashes", "\\".repeat(100_000)],
+    ["a long run of quotes", '"'.repeat(100_000)],
   ])("replaces the query of a request line: %s", (_name, query) => {
     const line = requestLine(query);
     const out = filtered(line);
@@ -117,6 +129,19 @@ describe("the kamal-proxy log filter", () => {
   it("replaces a query whose ampersands Go's JSON writes as \\u0026", () => {
     const line = requestLine("a=1&b=2").replaceAll("&", "\\u0026");
     expect(line).toContain('"query":"a=1\\u0026b=2"');
+    expect(filtered(line)).toBe(requestLine("<opscrew:query>"));
+  });
+
+  it("masks a line cut short inside the query to its end, also right after a backslash", () => {
+    const whole = requestLine("t=abc\\def");
+    const start = whole.indexOf('"query":"') + '"query":"'.length;
+    for (const end of [start + 3, whole.indexOf("\\\\") + 1, whole.length - 2]) {
+      expect(filtered(whole.slice(0, end))).toBe(requestLine("<opscrew:query>"));
+    }
+  });
+
+  it("masks everything after the query, should a later kamal-proxy add a field there", () => {
+    const line = `${requestLine("t=abc").slice(0, -1)},"later":"x"}`;
     expect(filtered(line)).toBe(requestLine("<opscrew:query>"));
   });
 

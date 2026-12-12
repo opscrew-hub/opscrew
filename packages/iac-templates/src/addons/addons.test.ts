@@ -436,6 +436,9 @@ describe("Grafana Alloy", () => {
         `${cut.slice(0, cut.indexOf('"query":"') + 9)}<opscrew:query>`,
       );
     }
+    // A line the proxy's own filter masked already stays as it is.
+    const filtered = '{"msg":"Request","request_id":"a1","status":200,"query":"<opscrew:query>"}';
+    expect(alloyReplace(expression, filtered, "<opscrew:query>")).toBe(filtered);
     // An empty query stays, and a query field forged inside another field is not one.
     const forged = JSON.stringify({ query: "", path: '/"query":"x', user_agent: '"query":"y' });
     expect(alloyReplace(expression, forged, "<opscrew:query>")).toBe(forged);

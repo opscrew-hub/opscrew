@@ -66,7 +66,8 @@ export const IMAGES = {
   /**
    * The switch between app copies on a server (rolling deploys). The generated entrypoint
    * (`kamalProxyBase`) runs `/bin/sh`, `mkfifo`, `stdbuf` and GNU sed from this image and relies
-   * on its JSON request log's `query` field: when the pin changes, rerun
+   * on its JSON request log's `query` field staying the last field of each line (it masks from
+   * the key to the line's end): when the pin changes, rerun
    * `edge/kamal-proxy-log.docker.test.ts` with `OPSCREW_DOCKER_TESTS=1`.
    */
   kamalProxy: {

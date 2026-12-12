@@ -182,6 +182,7 @@ describe.skipIf(SKIP !== undefined)("kamal-proxy's request log in Docker", () =>
       projects.push({ name, file });
       const compose = (...args: string[]) => docker(["compose", "-p", name, "-f", file, ...args]);
       compose("up", "-d", "--quiet-pull");
+      const since = Math.floor(Date.now() / 1000) - 5;
       const container = compose("ps", "-q", "proxy");
       expect(container).not.toBe("");
 
@@ -201,6 +202,12 @@ describe.skipIf(SKIP !== undefined)("kamal-proxy's request log in Docker", () =>
         return true;
       });
 
+      // Docker's published port can take a moment to forward.
+      await until("the proxy on its published port", async () => {
+        const res = await get(port, "/ready");
+        return res.status === 200 ? res : undefined;
+      });
+
       // PID 1 is kamal-proxy itself, not the shell that started it.
       const pid1 = docker(["exec", container, "sh", "-c", "tr '\\0' ' ' < /proc/1/cmdline"]);
       expect(pid1).toBe("kamal-proxy run");
@@ -218,6 +225,9 @@ describe.skipIf(SKIP !== undefined)("kamal-proxy's request log in Docker", () =>
         `e=%22${secret("encoded")}%22&f=%5C`,
         `g=1&h=2&i=${secret("amp")}&j=4`,
         `k=${secret("long")}&pad=${"x".repeat(1_000_000)}`,
+        // About 1 MB that JSON doubles in the line sed reads: within the proxy's 32 MiB.
+        `l=${secret("backslashes")}&pad=${"\\".repeat(1_000_000)}`,
+        `m=${secret("quotes")}&pad=${'"'.repeat(1_000_000)}`,
       ];
       for (const query of queries) {
         expect((await get(port, `/reset?${query}`)).status, query.slice(0, 40)).toBe(200);
@@ -241,13 +251,36 @@ describe.skipIf(SKIP !== undefined)("kamal-proxy's request log in Docker", () =>
             return { line, entry: JSON.parse(line) as Record<string, unknown> };
           })
           .filter(({ entry }) => entry.msg === "Request");
+      const restarts = () => Number(docker(["inspect", "-f", "{{.RestartCount}}", container]));
       const lines = await until("the request lines", async () => {
         const found = requests(logs());
         return found.length >= queries.length + 1 ? found : undefined;
       });
       const text = logs();
       for (const value of secrets) expect(text).not.toContain(value);
+      // No large query ran the proxy out of memory.
+      expect(restarts()).toBe(0);
+      const ooms = docker([
+        "events",
+        "--since",
+        String(since),
+        "--until",
+        String(Math.ceil(Date.now() / 1000)),
+        "--filter",
+        "event=oom",
+        "--filter",
+        `container=${container}`,
+        "--format",
+        "{{.Action}} {{.Actor.ID}}",
+      ]);
+      expect(ooms).toBe("");
+      // The filter masks to the line's end: kamal-proxy writes `query` last, every other field
+      // before it, as the request line without a query shows.
+      const plain = lines.find(({ entry }) => entry.query === "");
+      expect(plain).toBeDefined();
       for (const { line, entry } of lines) {
+        expect(Object.keys(entry)).toEqual(Object.keys(plain?.entry ?? {}));
+        expect(Object.keys(entry).at(-1)).toBe("query");
         expect(entry).toHaveProperty("status");
         expect(entry).toHaveProperty("duration");
         expect(["<opscrew:query>", ""]).toContain(entry.query);
@@ -257,11 +290,8 @@ describe.skipIf(SKIP !== undefined)("kamal-proxy's request log in Docker", () =>
       expect(lines.filter(({ entry }) => entry.query === "<opscrew:query>")).toHaveLength(
         queries.length,
       );
-      expect(lines.some(({ entry }) => entry.query === "")).toBe(true);
 
       // sed dies: kamal-proxy's next line ends it, Docker restarts it, and it serves again.
-      const restarts = () => Number(docker(["inspect", "-f", "{{.RestartCount}}", container]));
-      expect(restarts()).toBe(0);
       docker([
         "exec",
         container,
@@ -283,12 +313,14 @@ describe.skipIf(SKIP !== undefined)("kamal-proxy's request log in Docker", () =>
       );
       expect(logs()).not.toContain(after);
 
-      // docker stop: kamal-proxy, PID 1, gets SIGTERM and lets the request in flight finish.
+      // docker stop: kamal-proxy, PID 1, gets SIGTERM and lets the request in flight finish, and
+      // its line still goes through sed before both stop.
       const slow = get(port, "/slow");
       await new Promise((r) => setTimeout(r, 1000));
       const stopped = execFileAsync("docker", ["stop", "-t", "30", container]);
       expect((await slow).status).toBe(200);
       await stopped;
+      expect(logs()).toContain('"path":"/slow"');
     },
     TIMEOUT,
   );

@@ -103,6 +103,8 @@ describe("EnvRedaction", () => {
       expect(masked).toBe(`${cut.slice(0, cut.indexOf('"query":"') + 9)}<opscrew:query>`);
     }
     expect(redaction.redact(request(""))).toBe(request(""));
+    // A line the proxy's own filter masked already stays as it is.
+    expect(redaction.redact(request("<opscrew:query>"))).toBe(request("<opscrew:query>"));
   });
 
   it("leaves an app's own query field alone, such as GraphQL's", async () => {
