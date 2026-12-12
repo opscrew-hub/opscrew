@@ -513,7 +513,7 @@ describe.skipIf(reason !== undefined)(
           names.map((name) => ({ name, status: "old", days: 400, source: "made" })),
         );
         expect(run.journal).toBe(
-          "uptime report: disk ok, snapshot none, drill none, controller ok, credential app:SECRET_KEY_BASE old, credential grant:laptop/cache old; sent a change report\n",
+          "uptime report: disk ok, snapshot none, drill none, controller ok, app running, credential app:SECRET_KEY_BASE old, credential grant:laptop/cache old; sent a change report\n",
         );
         expect(sh.read("/statedir/state")).toMatch(/^status credential:grant:laptop\/cache old$/m);
         // The next run reads them back from its state: no change, nothing sent.
@@ -649,7 +649,7 @@ describe.skipIf(reason !== undefined)(
           expect(text.toLowerCase()).not.toContain(KEY.slice(0, 16));
         }
         expect(run.journal).toBe(
-          "uptime report: disk ok, snapshot none, drill none, controller ok, certificate shop.example.com ok, certificate www.shop.example.com ok; sent a change report\n",
+          "uptime report: disk ok, snapshot none, drill none, controller ok, app running, certificate shop.example.com ok, certificate www.shop.example.com ok; sent a change report\n",
         );
       });
     });
@@ -677,6 +677,7 @@ describe.skipIf(reason !== undefined)(
             "snapshot",
             "drill",
             "controller",
+            "app",
             "certificates",
             "credentials",
           ]);
@@ -915,4 +916,50 @@ describe.skipIf(reason !== undefined)("parity with the scheduled check", () => {
       });
     });
   }
+
+  it("reports app stopped with since from a valid .stopped marker, sends on change, and treats invalid markers as running without leaking text (T7909)", () => {
+    on({}, (sh) => {
+      // Initially running (no marker).
+      const first = only(runReport(sh));
+      expect(first.body.app).toEqual({ status: "running" });
+
+      // Second run without change sends nothing.
+      const idle = runReport(sh);
+      expect(idle.status).toBe(0);
+      expect(idle.sent).toEqual([]);
+
+      // Write a valid .stopped marker -> sends a change report with stopped + since.
+      sh.write(
+        `${APP_DIR}/.stopped`,
+        '{"version":1,"stoppedAt":"2026-12-12T10:15:30.456Z","by":"opscrew"}\n',
+      );
+      const stopped = only(runReport(sh));
+      expect(stopped.body.kind).toBe("change");
+      expect(stopped.body.app).toEqual({ status: "stopped", since: "2026-12-12T10:15:30Z" });
+
+      // Unchanged stopped marker sends nothing.
+      expect(runReport(sh).sent).toEqual([]);
+
+      // Removing .stopped sends a change report back to running.
+      rmSync(sh.native(`${APP_DIR}/.stopped`));
+      const back = only(runReport(sh));
+      expect(back.body.kind).toBe("change");
+      expect(back.body.app).toEqual({ status: "running" });
+
+      // Invalid/corrupt marker counts as running and never leaks its raw text.
+      const leak = "SUPER_SECRET_MARKER_VALUE_12345";
+      sh.write(`${APP_DIR}/.stopped`, `not json ${leak}\n`);
+      const bad = runReport(sh);
+      expect(bad.status).toBe(0);
+      expect(bad.sent).toEqual([]); // still running -> no change
+      expect(bad.journal).not.toContain(leak);
+      expect(bad.state ?? "").not.toContain(leak);
+
+      // Even on a fresh state, an invalid marker reports running and never leaks its text.
+      rmSync(sh.native("/statedir/state"), { force: true });
+      const freshBad = only(runReport(sh));
+      expect(freshBad.body.app).toEqual({ status: "running" });
+      expect(freshBad.raw).not.toContain(leak);
+    });
+  });
 });

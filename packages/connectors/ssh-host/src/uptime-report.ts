@@ -16,6 +16,7 @@
  */
 import { sha256Hex } from "@opscrew/core";
 import { z } from "zod";
+import { STOPPED_MARKER } from "./app-control";
 import { APPS_DIR, CHECK_KEY_COMMAND, OPSCREW_DIR } from "./constants";
 import { type HostFacts, type UptimeReportFacts, UptimeReportFactsSchema } from "./facts";
 import { shellQuote } from "./shell";
@@ -27,7 +28,7 @@ import {
 } from "./types";
 
 /** The script and units' version: a step never replaces a newer copy on the server. */
-export const UPTIME_REPORT_VERSION = 2;
+export const UPTIME_REPORT_VERSION = 3;
 
 /** The shared script. */
 export const UPTIME_REPORT_SCRIPT = "/usr/local/lib/opscrew/uptime-report.sh";
@@ -358,8 +359,23 @@ if [ "$read_ok" = yes ] && [ "$c_seen" = yes ]; then
     esac
   fi
 fi
-statuses="disk $disk\${NL}snapshot $snapshot\${NL}drill $drill\${NL}controller $controller_state"
-said="disk $disk, snapshot $snapshot, drill $drill, controller $controller"
+app=running
+app_state=running
+app_json='{"status":"running"}'
+if [ -f "${APPS_DIR}/$APP/${STOPPED_MARKER}" ]; then
+  a_since=$(dd if="${APPS_DIR}/$APP/${STOPPED_MARKER}" bs=4096 count=1 2>/dev/null | awk -v Z=Z '{b=b $0} END {if (b ~ /^[ \\t\\r\\n]*\\{/ && b ~ /\\}[ \\t\\r\\n]*$/ && b ~ /[{,][ \\t]*\\042version\\042[ \\t]*:[ \\t]*1([ \\t]*[,}])/ && match(b, /[{,][ \\t]*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr(b,RSTART,RLENGTH); sub(/^.*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); print t Z}}') || a_since=''
+  case "$a_since" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
+      if epoch "$a_since"; then
+        app=stopped
+        app_state="stopped:$a_since"
+        app_json="{\\"status\\":\\"stopped\\",\\"since\\":\\"$a_since\\"}"
+      fi
+      ;;
+  esac
+fi
+statuses="disk $disk\${NL}snapshot $snapshot\${NL}drill $drill\${NL}controller $controller_state\${NL}app $app_state"
+said="disk $disk, snapshot $snapshot, drill $drill, controller $controller, app $app"
 
 # 4. The certificates this server serves for the app, as Caddy serves them on 127.0.0.1:443 with
 # each hostname as SNI: no file is read. No TLS answer is none.
@@ -476,7 +492,7 @@ EOF
 kind=heartbeat
 if [ "$changed" = yes ] || [ -z "$sent" ]; then kind=change; fi
 if [ "$kind" = change ] || [ $((NOW - sent)) -ge "$DAY" ]; then
-  body="{\\"version\\":1,\\"server\\":\\"$SERVER\\",\\"kind\\":\\"$kind\\",\\"disk\\":$disk_json,\\"snapshot\\":$snapshot_json,\\"drill\\":$drill_json,\\"controller\\":$controller_json,\\"certificates\\":[$certs]$creds_json}"
+  body="{\\"version\\":1,\\"server\\":\\"$SERVER\\",\\"kind\\":\\"$kind\\",\\"disk\\":$disk_json,\\"snapshot\\":$snapshot_json,\\"drill\\":$drill_json,\\"controller\\":$controller_json,\\"app\\":$app_json,\\"certificates\\":[$certs]$creds_json}"
   sign "$NOW$NL$body"
   code=$(printf '%s' "$body" | curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -A "$AGENT" \\
     -H 'Content-Type: application/json' -H "X-OpsCrew-Entry: $ENTRY" -H "X-OpsCrew-Time: $NOW" \\
