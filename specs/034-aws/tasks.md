@@ -35,29 +35,59 @@
 Added by the lead on 2026-12-12: the roadmap promised this with 034, but no task carried it, so 034 shipped
 CloudFront only in front of S3's files (T3404/T3405, `s3-cloudfront-oac`).
 
-- [ ] **T3413** CloudFront as an edge provider for an AWS app (`Effort: high`)
-  - **Owns:** `packages/edge-providers/cloudfront/**` (new `@opscrew/edge-provider-cloudfront`, on ADR 0038's
-    contract, with `packages/edge-providers/bunny/` as the example), its guide page
-    `docs/guide/edge-cloudfront.md`, and the files `pnpm gen:providers` writes.
-  - **Reads:** `docs/adr/0038-edge-provider-contract.md`, `packages/contracts/src/edge-provider.ts`,
-    `specs/036-edge-providers/` (spec, plan, research), `packages/providers/aws/src/design.ts` and
-    `src/hcl/`.
-  - **Research first** (official AWS sources only, into `specs/034-aws/research.md` as a new R-section): how the
-    origin is limited to CloudFront (the `com.amazonaws.global.cloudfront.origin-facing` managed prefix list on
-    the origin's security group, plus a secret origin header), ACM certificates in `us-east-1` with DNS
-    validation, how the apex and hostnames point at the distribution (Route 53 alias, or a CNAME at Cloudflare
-    DNS-only or the user's DNS host), blocking OpenTofu's probe paths for secrets and admin panels without paid
-    AWS WAF (a CloudFront Function on viewer request), keeping the cache off what must not be cached, and the
-    price per GB and per request.
+
+**Lead decision (2026-12-12): an AWS component, not an edge-provider package.** The roadmap said
+CloudFront "joins 036's contract", but that contract is shaped for an edge in front of a server: a
+root render built on server addresses, one API key, and no way to say an edge serves only AWS
+targets. Building it as a package would need a contract change, a new registry entry, a lockfile
+entry and a second AWS signer. Instead, CloudFront becomes one more choice for the AWS target's
+`components.edge`, as Azure Front Door is for Azure. Users get the same feature, and the change
+stays inside the AWS provider. The research is R8 in `research.md`.
+
+- [ ] **T3413** CloudFront in front of a whole AWS app (`Effort: high`)
+  - **Owns:**
+    - `packages/providers/aws/src/**`: design, HCL, pricing, and the connector call that writes the
+      origin header;
+    - `packages/plan-schema/src/aws.ts` and its test: one optional pin, `cloudFront: boolean`;
+    - `packages/secops/src/policies/aws.ts` and its test;
+    - `docs/guide/aws.md`: a CloudFront section;
+    - `specs/034-aws/research.md` (R8).
+  - **Reads:** R8, `packages/providers/aws/src/design.ts` (`components.edge`) and `src/hcl/`,
+    Azure's Front Door handling in `packages/plan-schema/src/azure.ts`, and Bunny.net's probe
+    paths in `packages/edge-providers/bunny/`.
   - **Accept:**
-    - Design offers CloudFront as the edge only for an app whose target is AWS, says why, and prices it;
-      a non-AWS target is refused with a plain message naming the edges it can use.
-    - The origin accepts traffic only from CloudFront (the managed prefix list and the origin header);
-      SecOps fails closed when either is missing.
-    - The probe rule and the no-cache rules are in the distribution; the app's hostnames get ACM certificates.
-    - Apply stays plan-hash-bound; no secret (the origin header's value included) reaches the plan, state
-      outputs, logs or the guide.
-    - **Contract change:** if the managed prefix list needs a new `EdgeOriginIpFiltering` value, stop and ask
-      the lead on the feature's issue first (`packages/contracts` is a shared file).
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/edge-provider-cloudfront --filter=@opscrew/edge-providers`
-    and `node scripts/provider-fixture-smoke.mjs`.
+    - **Where it's offered:** design lists `cloudfront-acm` as an alternative under
+      `components.edge`, with its price, for compute that has a security group (`ecs-*` behind the
+      ALB, and `ec2-compose`). It picks it when `pins.cloudFront` is true.
+    - **Where it's refused:** for `lightsail` and `lambda-web`, the pin is refused with a plain
+      message: there is no security group to hold CloudFront's prefix list. Other providers never
+      see the option.
+    - **Origin, network:** a dedicated security group admits only CloudFront's managed prefix
+      lists (IPv4 and IPv6) on 443.
+    - **Origin, header:**
+      - On an ALB, a listener rule forwards requests carrying the secret origin header, and the
+        default answers 403.
+      - On `ec2-compose`, Caddy checks the header.
+      - SecOps fails closed when either the prefix-list rule or the header check is missing.
+    - **The header's value** never reaches the plan, state, outputs, logs or the guide.
+      - It is generated at provision and written after apply by the AWS connector:
+        `GetDistributionConfig`, then `UpdateDistribution` with `If-Match`, and ELBv2 `ModifyRule`.
+      - That step runs only under the approved plan's hash.
+      - Terraform ignores those fields (`ignore_changes`).
+    - **Certificates:** the viewer certificate is in `us-east-1` and the ALB's in its own region,
+      both validated by DNS. Every hostname is covered.
+    - **DNS:** Route 53 alias A and AAAA records, or a DNS-only CNAME at Cloudflare (flattened at
+      the apex).
+    - **Rules:** a CloudFront Function on viewer request blocks Bunny.net's probe paths with a 403.
+      The default behaviour uses CachingDisabled with AllViewer.
+    - **Price:** the cost estimate counts the price per GB, per 10,000 requests and per million
+      Function calls, with their free tiers.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws --filter=@opscrew/plan-schema --filter=@opscrew/secops`
+- [ ] **T3414** Rotate CloudFront's origin header (`Effort: medium`, after T3413)
+  - **Accept:**
+    - `opscrew rotate` gains the origin header for an AWS app with CloudFront.
+    - The ALB rule (or Caddy) accepts the old and the new value until the distribution sends the
+      new one, then drops the old one (R8).
+    - The value never reaches logs or state.
+  - **Owns:** `packages/providers/aws/src/**`, and the rotate inventory entry in
+    `packages/agents/src/rotate/` (report the file first).
