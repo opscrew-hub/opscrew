@@ -10,6 +10,7 @@ import {
   type Architecture,
   type DeployPlan,
   DeployPlanSchema,
+  GAME_RCON_PASSWORD_MIN_LENGTH,
   type Requirements,
   readArtifact,
   serviceOf,
@@ -62,6 +63,12 @@ async function setup(
   await writeArtifact("architecture", deps.paths.files.architecture, architecture);
   await writeArtifact("requirements", deps.paths.files.requirements, requirements);
   return deps;
+}
+
+/** A server target without Caddy's memory limit, as the user leaves it when they switch to nginx. */
+function withoutCaddyMemory(target: DeployPlan["target"]) {
+  const { caddyMemoryMb: _caddy, ...rest } = cloudTarget(target);
+  return rest;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -730,9 +737,14 @@ describe("runDesign", () => {
     );
     const caddy = await readFile(join(deps.paths.root, "opscrew/proxy/additions.caddy"), "utf8");
     expect(caddy).toContain("handle @rewrite0 {");
+    // A lone small site's Caddy at 64 MB, so its edge differs from nginx's 192 MB.
+    expect(first.plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 64 });
     expect(first.lines.join("\n")).toContain("OpsCrew's edge and the system 512 MB");
     // The user moves the server to nginx: design writes nginx's additions and counts its 192 MB.
-    const nginx = { ...first.plan, target: { ...first.plan.target, edge: "nginx" } } as DeployPlan;
+    const nginx = {
+      ...first.plan,
+      target: { ...withoutCaddyMemory(first.plan.target), edge: "nginx" },
+    } as DeployPlan;
     await writeArtifact("plan", deps.paths.files.plan, nginx);
     const second = await runDesign(deps, { catalog: euCatalog() });
     expect(second.plan.target).toMatchObject({ edge: "nginx" });
@@ -1204,6 +1216,112 @@ describe("runDesign", () => {
         }
       });
     });
+
+    describe("with console: rcon", () => {
+      const RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
+      const AGENT = {
+        enabled: true,
+        dataDir: "data",
+        allowedActions: ["status", "console-command"],
+      } as const;
+      const GENERATED = { name: "RCON_PASSWORD", secret: true, source: "generated" };
+      const design = (deps: TestPhaseDeps) =>
+        runDesign(deps, { catalog: euCatalog(), optionId: "hetzner-single-cx13-fsn1" });
+      const rconVariables = (plan: DeployPlan) =>
+        plan.app.env.filter((variable) => variable.name === RCON.passwordVar);
+
+      /** A plan with `agent` as its game settings and `env` among its variables, and `declared`. */
+      async function withRcon(
+        agent: Record<string, unknown>,
+        declared: Record<string, unknown> = {},
+        env: DeployPlan["app"]["env"] = [],
+      ): Promise<TestPhaseDeps> {
+        const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
+          ...plan,
+          app: { ...plan.app, env: [...plan.app.env, ...env] },
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          gameServer: {
+            agent: { ...AGENT, allowedActions: [...AGENT.allowedActions], ...agent },
+          } as DeployPlan["gameServer"],
+        }));
+        await writeArtifact("declared", deps.paths.files.declared, {
+          schemaVersion: 1,
+          ...declared,
+        });
+        return deps;
+      }
+
+      it("adds rcon's password variable to app.env as a generated secret, and a later design keeps it", async () => {
+        // A variable of that name the user had added by hand becomes OpsCrew's generated secret.
+        const deps = await withRcon({ console: "rcon", rcon: RCON }, {}, [
+          { name: "RCON_PASSWORD", secret: false, source: "user" },
+        ]);
+        const first = await design(deps);
+        expect(rconVariables(first.plan)).toEqual([GENERATED]);
+        expect(deps.reporter.text()).not.toContain("the variable RCON_PASSWORD");
+        const written = await readArtifact("plan", deps.paths.files.plan);
+        expect(rconVariables(written)).toEqual([GENERATED]);
+
+        const second = await design(deps);
+        expect(rconVariables(second.plan)).toEqual([GENERATED]);
+        expect(second.plan.app.env).toEqual(first.plan.app.env);
+        expect(second.plan.gameServer?.agent).toMatchObject({ console: "rcon", rcon: RCON });
+        // The summary says what the private network and the game's inspect reach.
+        expect(deps.reporter.text()).toContain(
+          "a tampered agent can reach any port of the game's container on it",
+        );
+
+        // Provision generates it once, long enough, and keeps it at the next run.
+        const values = await assembleAppEnv({ plan: second.plan, dotenvText: "" });
+        const password = values.values.app.RCON_PASSWORD ?? "";
+        expect(password.length).toBeGreaterThanOrEqual(GAME_RCON_PASSWORD_MIN_LENGTH);
+        const again = await assembleAppEnv({
+          plan: second.plan,
+          dotenvText: "",
+          previous: values.generated,
+        });
+        expect(again.values.app.RCON_PASSWORD).toBe(password);
+      });
+
+      it("takes the declared game.rcon into gameServer.agent, and drops it with another declared console", async () => {
+        const declaredRcon = { ...RCON, port: 27015 };
+        const deps = await withRcon(
+          { console: "attach" },
+          { game: { console: "rcon", rcon: declaredRcon } },
+        );
+        const result = await design(deps);
+        expect(result.plan.gameServer?.agent).toMatchObject({
+          console: "rcon",
+          rcon: declaredRcon,
+        });
+        expect(rconVariables(result.plan)).toEqual([GENERATED]);
+
+        await writeArtifact("declared", deps.paths.files.declared, {
+          schemaVersion: 1,
+          game: { console: "linuxgsm" },
+        });
+        const switched = await design(deps);
+        expect(switched.plan.gameServer?.agent?.console).toBe("linuxgsm");
+        expect(switched.plan.gameServer?.agent).not.toHaveProperty("rcon");
+        expect(rconVariables(switched.plan)).toEqual([]);
+      });
+
+      it("refuses a declared app that declares rcon's password variable itself, leaving plan.yaml as it was", async () => {
+        const deps = await withRcon(
+          { console: "rcon", rcon: RCON },
+          { app: { env: [{ name: "RCON_PASSWORD", secret: true }] } },
+        );
+        const before = await readFile(deps.paths.files.plan, "utf8");
+        const error = await design(deps).catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(OpsCrewError);
+        expect((error as OpsCrewError).code).toBe("INVALID_INPUT");
+        expect((error as OpsCrewError).message).toContain(
+          "opscrew/declared.yaml declares RCON_PASSWORD in app.env, but OpsCrew generates RCON's password in it",
+        );
+        expect((error as OpsCrewError).hint).toContain("Remove RCON_PASSWORD from app.env");
+        expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+      });
+    });
   });
 
   describe("on DigitalOcean", () => {
@@ -1285,6 +1403,7 @@ describe("runDesign", () => {
         image: "ubuntu-24-04-x64",
         backups: false,
         edge: "caddy",
+        caddyMemoryMb: 64,
       });
       expect(plan.cost.monthly).toEqual({ amount: 12, currency: "USD" });
       const text = deps.reporter.text();
@@ -1685,7 +1804,7 @@ describe("runDesign: the image builder and the deploy strategy", () => {
         maxBodyMb: 512,
         capAdd: ["CHOWN", "SETUID"],
       },
-      target: { ...cloudTarget(first.plan.target), edge: "nginx" },
+      target: { ...withoutCaddyMemory(first.plan.target), edge: "nginx" },
       deploy: { strategy: "recreate", drainSeconds: 60 },
       supplyChain: { sign: true },
       cicd: {
@@ -1707,6 +1826,79 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     expect(plan.supplyChain).toEqual({ sign: true });
     expect(plan.cicd.deployTags).toEqual({ enabled: true, release: false });
     expect(plan.cicd.imageRetention).toEqual({ enabled: false, keep: 10 });
+  });
+
+  describe("Caddy's memory limit (target.caddyMemoryMb)", () => {
+    /** A provider that sells a 1 GB server type, beside a 4 GB one. */
+    const smallCatalog = () =>
+      new MemoryCatalog(
+        ["nbg1", "fsn1"].flatMap((location) => [
+          offer({ id: "cx12", vcpus: 1, memoryGb: 1, diskGb: 40, price: 3.29, location }),
+          offer({ id: "cx23", vcpus: 2, memoryGb: 4, diskGb: 40, price: 5.49, location }),
+        ]),
+      );
+
+    it("gives a lone small static site 64 MB, so it fits a 1 GB server type", async () => {
+      const deps = await setup(staticSpaFacts(), makeRequirements({ expectedMonthlyUsers: "<1k" }));
+      const { plan, lines } = await runDesign(deps, { catalog: smallCatalog() });
+      expect(plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 64, serverType: "cx12" });
+      expect(lines.join("\n")).toContain("OpsCrew's edge and the system 512 MB");
+    });
+
+    it("leaves a site for more users Caddy's 128 MB default", async () => {
+      const deps = await setup(
+        staticSpaFacts(),
+        makeRequirements({ expectedMonthlyUsers: "1k-10k" }),
+      );
+      const { plan, lines } = await runDesign(deps, { catalog: smallCatalog() });
+      expect(plan.target).not.toHaveProperty("caddyMemoryMb");
+      expect(lines.join("\n")).toContain("OpsCrew's edge and the system 576 MB");
+    });
+
+    it("takes design's 64 MB away once the site is sized for more users", async () => {
+      const deps = await setup();
+      const first = await runDesign(deps, { catalog: smallCatalog() });
+      expect(first.plan.target).toMatchObject({ caddyMemoryMb: 64 });
+      await writeArtifact(
+        "requirements",
+        deps.paths.files.requirements,
+        makeRequirements({
+          answeredAt: "2026-10-12T07:00:00.000Z",
+          expectedMonthlyUsers: "1k-10k",
+        }),
+      );
+      const { plan } = await runDesign(await later(deps), { catalog: smallCatalog() });
+      expect(plan.target).not.toHaveProperty("caddyMemoryMb");
+    });
+
+    it("keeps a value the user set, on a small site and a bigger one", async () => {
+      const deps = await setup();
+      const first = await runDesign(deps, { catalog: euCatalog() });
+      // The user keeps Caddy's default on a small site.
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        target: { ...cloudTarget(first.plan.target), caddyMemoryMb: 128 },
+      });
+      const again = await later(deps);
+      expect((await runDesign(again, { catalog: euCatalog() })).plan.target).toMatchObject({
+        edge: "caddy",
+        caddyMemoryMb: 128,
+      });
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        target: { ...cloudTarget(first.plan.target), caddyMemoryMb: 192 },
+      });
+      await writeArtifact(
+        "requirements",
+        deps.paths.files.requirements,
+        makeRequirements({
+          answeredAt: "2026-10-12T07:00:00.000Z",
+          expectedMonthlyUsers: "1k-10k",
+        }),
+      );
+      const { plan } = await runDesign(await later(deps), { catalog: euCatalog() });
+      expect(plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 192 });
+    });
   });
 
   it("keeps cicd.skipPaths in order on later designs, and adds none to a plan without it", async () => {

@@ -19,8 +19,6 @@ import {
   type CloudInitInputs,
   checkEnvironmentKey,
   DEPLOY_SECRETS,
-  edgeMemoryMb,
-  edgeProxy,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
@@ -168,7 +166,12 @@ import {
 } from "../shared/deploy-pause";
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
-import { appMemoryMb, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
+import {
+  appMemoryMb,
+  memoryHeadroom,
+  SYSTEM_RESERVE_MB,
+  serverEdgeMemoryMb,
+} from "../shared/memory";
 import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
 import { privateReach, serverRemote } from "../shared/server-address";
@@ -180,6 +183,7 @@ import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
 import {
+  recordAppliedStorageServer,
   refuseVolumeShrink,
   setOwnStorageServerAddress,
   storageServerHostPlans,
@@ -1648,7 +1652,7 @@ async function provisionFlow(
       // An extra server no longer in the plan is deleted only with its name typed, as destroy asks.
       // A saved plan's servers taken over are named from its imports (it is not planned again).
       approvalNotes: (saved) => {
-        refuseVolumeShrink(plan, saved);
+        refuseVolumeShrink(saved);
         return [
           ...first.hooks.approvalNotes(saved),
           ...removalNotes(
@@ -1715,6 +1719,9 @@ async function provisionFlow(
       { version: deps.version },
     );
   }
+  if (applied.applied && storageServerOf(plan) !== undefined) {
+    await recordAppliedStorageServer(deps, plan);
+  }
   if (applied.approval && !infraApprovalRecorded) approvals.push(approvalEntry(applied.approval));
   for (const outcome of applied.serverFirewallPlans ?? []) {
     if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
@@ -1738,7 +1745,7 @@ async function provisionFlow(
     phase,
   };
   if (options.planOnly && approveHash === undefined) {
-    refuseVolumeShrink(plan, applied.plan);
+    refuseVolumeShrink(applied.plan);
     if (dnssrv !== undefined) {
       const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
       if (known !== undefined) {
@@ -1855,24 +1862,23 @@ async function provisionFlow(
       planOnly: true,
       repository: machineRepository,
     });
-    // The app's servers' own host plans (feature 018), then the monitoring's (feature 020), shown
-    // and saved where the servers exist (including any in-place server firewall updates).
-    const storagePlanOnly =
-      storageServerOf(plan) === undefined
-        ? []
-        : (
-            await storageServerHostPlans(deps, plan, {
-              ...serverPlansInput,
-              outputs: await currentOutputs(applied, engine, dir, engineEnv),
-              planOnly: true,
-            })
-          ).outcomes;
+    // The app's servers' own host plans (feature 018), then the storage server's (feature 076),
+    // then the monitoring's (feature 020), shown and saved in apply order where the servers exist.
     const serverPlans = [
       ...(applied.serverFirewallPlans ?? []),
       ...(await serverHostPlans(deps, { ...serverPlansInput, plan, appPending, planOnly: true })),
-      ...storagePlanOnly,
-      ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true })),
     ];
+    if (storageServerOf(plan) !== undefined) {
+      const storagePlanOnly = await storageServerHostPlans(deps, plan, {
+        ...serverPlansInput,
+        outputs: await currentOutputs(applied, engine, dir, engineEnv),
+        planOnly: true,
+      });
+      serverPlans.push(...storagePlanOnly.outcomes);
+    }
+    serverPlans.push(
+      ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true })),
+    );
     // The only change such a run applies, a script's lift of delete protection, keeps its approval.
     if (approvals.length > 0) plan = { ...plan, approvals: [...plan.approvals, ...approvals] };
     if (learned.zoneLearned || approvals.length > 0) {
@@ -2952,7 +2958,8 @@ async function requireRoomForOtherApps(
   const memoryGb = offers.find((offer) => offer.id === resizeTo)?.memoryGb;
   const appMb = appMemoryMb(plan);
   const othersMb = active.reduce((sum, record) => sum + record.memoryMb + KAMAL_PROXY_MEMORY_MB, 0);
-  const edgeMb = edgeMemoryMb(edgeProxy(plan));
+  // The apps share the server's Caddy, which has at least its default limit.
+  const edgeMb = serverEdgeMemoryMb(plan, true);
   const needMb = appMb + othersMb + edgeMb + SYSTEM_RESERVE_MB;
   const instead = `Pick a server type with at least ${needMb} MB of memory with \`opscrew design\`, lower the memory limits in opscrew/plan.yaml, or remove an app from the server; then run \`${again}\` again.`;
   if (memoryGb === undefined) {

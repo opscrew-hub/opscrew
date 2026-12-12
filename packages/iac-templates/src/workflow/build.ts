@@ -856,6 +856,11 @@ export function dockerfileIgnorePath(plan: DeployPlan): string {
   return `${cleanRepoPath(plan.app.dockerfile)}.dockerignore`;
 }
 
+/** A Railpack build's settings file, `<context>/railpack.json`. */
+export function railpackConfigPath(plan: DeployPlan): string {
+  return posix.join(cleanRepoPath(plan.app.buildContext), "railpack.json");
+}
+
 /**
  * The repository files the build job reads besides `app.buildContext`: the Dockerfile
  * (`app.dockerfile`) of a build from one ({@link dockerfileSteps}), which may lie outside the

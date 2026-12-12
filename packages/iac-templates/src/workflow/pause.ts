@@ -80,7 +80,8 @@ export function unpaused(plan: DeployPlan, exempt?: string): string {
  */
 export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): string[] {
   exempt = exemption(plan, exempt);
-  const paused = `${postgresPauseVariable(plan) ? `vars.${postgresPauseVariable(plan)} || ` : ""}${exempt === undefined ? "" : `!(${exempt}) && `}${pausedTest(plan)}`;
+  const postgresPause = postgresPauseVariable(plan);
+  const paused = `${postgresPause ? `vars.${postgresPause} || ` : ""}${exempt === undefined ? "" : `!(${exempt}) && `}${pausedTest(plan)}`;
   const rollback = opscrew(plan, "rollback");
   // A values-only rollout of the running image (the `changes` job's digest) built nothing.
   const valuesOnly = changes && valuesOnlyRollout(plan);
@@ -108,9 +109,7 @@ export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): s
       "  env:",
       `    KEY: ${JSON.stringify(checkEnvironmentKey(plan))}`,
       `    PAUSED: \${{ vars.${DEPLOY_PAUSED_VARIABLE} }}`,
-      ...(postgresPauseVariable(plan)
-        ? [`    POSTGRES_PAUSE: \${{ vars.${postgresPauseVariable(plan)} }}`]
-        : []),
+      ...(postgresPause ? [`    POSTGRES_PAUSE: \${{ vars.${postgresPause} }}`] : []),
       ...(valuesOnly
         ? [
             `    VALUES_ONLY: \${{ inputs.${VALUES_ONLY_INPUT} && needs.changes.outputs.digest || '' }}`,
@@ -119,7 +118,7 @@ export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): s
       ...run([
         "set -euo pipefail",
         'field() { jq -r --arg key "$KEY" --arg field "$1" \'.[$key][$field] // empty\' <<< "$PAUSED"; }',
-        ...(postgresPauseVariable(plan)
+        ...(postgresPause
           ? [
               'if [[ -n "${POSTGRES_PAUSE:-}" ]]; then echo "PostgreSQL maintenance has paused deploys. Run opscrew provision to finish or recover the window." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi',
             ]

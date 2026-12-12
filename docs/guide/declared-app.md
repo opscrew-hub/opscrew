@@ -215,13 +215,27 @@ their own ports), declare `companions` in `opscrew/declared.yaml` — see
 
 | Field | What it declares |
 |---|---|
-| `game.console` | How the game image takes console commands: `attach` (its stdin) or `linuxgsm` (a LinuxGSM image's tmux session, through OpsCrew's console relay). |
+| `game.console` | How the game image takes console commands: `attach` (its stdin), `linuxgsm` (a LinuxGSM image's tmux session, through OpsCrew's console relay) or `rcon` (the game's RCON). |
+| `game.rcon` | With `console: rcon` only, where it is required: `port`, the TCP port the game listens on for RCON inside its container, and `passwordVar`, the variable the game reads RCON's password from (such as `RCON_PASSWORD`). |
 
-When `opscrew/plan.yaml` has `gameServer.agent`, design writes it into
-`gameServer.agent.console` there, replacing the plan's own like every declared field, so a later
-change to `game.console` reaches the plan at the next design. Without `gameServer.agent` design
-adds nothing. See
+When `opscrew/plan.yaml` has `gameServer.agent`, design writes them into
+`gameServer.agent.console` and `gameServer.agent.rcon` there, replacing the plan's own like every
+declared field, so a later change to `game` reaches the plan at the next design (a declared console
+other than `rcon` removes the plan's `rcon`). Without `gameServer.agent` design adds nothing. See
 [How a console command reaches the game](game-server-agent.md#how-a-console-command-reaches-the-game).
+
+RCON's password is OpsCrew's: design adds `passwordVar` to the plan's `app.env` as a generated
+secret, so `opscrew provision` generates it once and keeps it. Don't list that variable in
+`app.env` here: design refuses a declared app that does, and plan.yaml stays as it was.
+
+```yaml
+schemaVersion: 1
+game:
+  console: rcon
+  rcon:
+    port: 25575
+    passwordVar: RCON_PASSWORD
+```
 
 ## Precedence and how the phases use it
 

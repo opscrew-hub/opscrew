@@ -67,6 +67,8 @@ export interface BuildDesignOptionsInput {
   components?: Components;
   /** The server's proxy (`target.edge`), whose memory the sizing counts; Caddy by default. */
   edge?: EdgeProxy;
+  /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 128 MB by default. */
+  caddyMb?: number;
   /** The app's server as deployed on this provider (`deployedAppServer`), which keeps its disk. */
   deployed?: ServerSize;
   /** The self-hosted monitoring, whose containers on the app's server the sizing counts. */
@@ -145,7 +147,15 @@ export async function buildDesignOptionSet(
   const { profile } = wording;
   const region = requestedRegion(requirements);
   if (region === undefined) throw new Error(`${provider} requirements need a region.`);
-  const app = sizeFor(facts, requirements, input.components, input.edge, input.monitoring);
+  const app = sizeFor(
+    facts,
+    requirements,
+    input.components,
+    input.edge,
+    input.monitoring,
+    undefined,
+    input.caddyMb,
+  );
   const sizing =
     input.previewCap !== undefined
       ? previewSizing(app, input.previewCap)
@@ -418,6 +428,7 @@ function toOption(
   const summary = [
     `One ${offer.id} ${wording.summaryNoun} (${offer.vcpus} ${offer.cpuType} vCPU, ${offer.memoryGb} GB memory, ${offer.diskGb} GB disk) in ${place} (${offer.location}) running ${containersText(sizing)} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}.`,
     `${price}.`,
+    ...(offer.note === undefined ? [] : [offer.note]),
     ...terms,
     isCloudProvider(provider) && !wording.profile.providerBackups
       ? noProviderBackupsText(provider)

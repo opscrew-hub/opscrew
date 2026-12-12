@@ -1,6 +1,7 @@
 import type { PolicyResult, Severity } from "@opscrew/contracts";
 import {
   type DeployPlan,
+  GAME_RCON_PASSWORD_MIN_LENGTH,
   GAME_SERVER_ACTIONS,
   gamePathsOverlap,
   gameServerDataDirIssue,
@@ -20,6 +21,58 @@ function policy(
   message: string,
 ): PolicyResult {
   return { policyId, title, severity, passed, message, resource: "gameServer.agent" };
+}
+
+/**
+ * The RCON checks of an agent with `console: rcon`: its port is no public TCP port of the app (on
+ * either side of a mapping), and its password variable is a generated secret in `app.env`, which
+ * OpsCrew generates with at least {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters; a value the
+ * plan can't show is held to that length by the agent itself.
+ */
+function rconPolicies(
+  agent: Record<string, unknown>,
+  app: DeployPlan["app"] | undefined,
+): PolicyResult[] {
+  const rcon =
+    agent.rcon !== null && typeof agent.rcon === "object"
+      ? (agent.rcon as Record<string, unknown>)
+      : {};
+  const port = Number.isInteger(rcon.port) && Number(rcon.port) >= 1 ? Number(rcon.port) : 0;
+  const variable = typeof rcon.passwordVar === "string" ? rcon.passwordVar : undefined;
+  const publicPorts = Array.isArray(app?.publicPorts) ? app.publicPorts : [];
+  const exposed = publicPorts.filter(
+    (entry) =>
+      entry.protocol === "tcp" &&
+      (entry.port === port || (entry.containerPort ?? entry.port) === port),
+  );
+  const portOk = port > 0 && port <= 65535 && exposed.length === 0;
+  const env = Array.isArray(app?.env) ? app.env : [];
+  const generated =
+    variable !== undefined &&
+    env.some((entry) => entry.name === variable && entry.source === "generated" && entry.secret);
+  const name = variable ?? "gameServer.agent.rcon.passwordVar";
+  return [
+    policy(
+      "game-server-rcon-port-private",
+      "Game-server RCON port stays off the public ports",
+      "critical",
+      portOk,
+      portOk
+        ? `RCON's port ${port}/tcp is reached only on the game-server agent's private network.`
+        : port === 0 || port > 65535
+          ? "gameServer.agent.rcon.port must be a TCP port from 1 to 65535 with console: rcon."
+          : `RCON's port ${port}/tcp is also a public port in app.publicPorts (${exposed.map((entry) => `${entry.port}${entry.containerPort === undefined ? "" : `->${entry.containerPort}`}/tcp`).join(", ")}), which would let anyone on the internet try its password; remove it from app.publicPorts, or give RCON another port.`,
+    ),
+    policy(
+      "game-server-rcon-password-generated",
+      "Game-server RCON password is a generated secret",
+      "critical",
+      generated,
+      generated
+        ? `${name} is a generated secret in app.env: OpsCrew generates it with at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and the agent refuses a shorter one.`
+        : `${name} must be a generated secret in app.env (source: generated, secret: true), so RCON's password is OpsCrew's, at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and nobody else's; run \`opscrew design\`, which adds it that way.`,
+    ),
+  ];
 }
 
 /**
@@ -287,7 +340,11 @@ export function evaluateGameServerPolicies(
     ),
   );
 
-  // 6. Explicit ADR 0043 D7 / Constitution I disclosure naming who on the server can exceed bounds
+  // 6. With console: rcon, RCON stays on the agent's private network, behind OpsCrew's password
+  //    (the 2026-12-11 amendment).
+  if (agent.console === "rcon") results.push(...rconPolicies(agent, deployPlan.app));
+
+  // 7. Explicit ADR 0043 D7 / Constitution I disclosure naming who on the server can exceed bounds
   results.push(
     policy(
       "game-server-bounds-disclosure",

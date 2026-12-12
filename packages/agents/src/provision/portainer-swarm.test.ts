@@ -1,0 +1,275 @@
+import { readFile } from "node:fs/promises";
+import {
+  inspectPortainer,
+  opscrewStackNames,
+  type PortainerFacts,
+  portainerClient,
+} from "@opscrew/connector-portainer";
+import { sha256Hex } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { portainerSecretVariables } from "@opscrew/iac-templates";
+import {
+  type Architecture,
+  type DeployPlan,
+  type ProjectFacts,
+  serviceOf,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { runDesign } from "../design/run";
+import { NODE_ID, SWARM_ID, swarmPlan, swarmPortainer } from "../portainer/__fixtures__/swarm";
+import { portainerSwarmStack, readSwarmDataNode, swarmEnvKeys } from "../portainer/swarm";
+import { readPortainerConnection, recordPortainerConnection } from "../shared";
+import {
+  createTestPhaseDeps,
+  fakeCertificate,
+  makeRequirements,
+  nextPostgresFacts,
+  PORTAINER_URL,
+  portainerPlan,
+  ScriptedApprovalHandler,
+} from "../testing";
+import { preparePortainerStacks, swarmConfigsInUseText } from "./portainer-flow";
+
+const TOKEN = fakeSecret("generic-password", "portainer-token");
+const STRIPE = fakeSecret("stripe-live-key");
+const TUNNEL_TOKEN = fakeSecret("generic-password", "app tunnel token");
+const CERT = fakeCertificate();
+
+/** The app's stacks prepared for `plan` in a Swarm (or standalone) Portainer, auto-approved. */
+async function prepared(
+  plan: DeployPlan,
+  swarm?: { dataNodeId: string },
+  options: { inUse?: string[]; appNames?: string[] } = {},
+) {
+  const { appNames = ["STRIPE_SECRET_KEY"], ...portainer } = options;
+  const deps = await createTestPhaseDeps({
+    env: { PORTAINER_API_KEY: TOKEN },
+    approvalHandler: new ScriptedApprovalHandler(() => true),
+  });
+  const fake = swarmPortainer({ token: TOKEN, ...portainer });
+  const valueKey = new Uint8Array(32).fill(7);
+  const client = portainerClient({ url: PORTAINER_URL, certFingerprint: CERT.fingerprint }, TOKEN, {
+    redactor: deps.redactor,
+    valueKey,
+    request: fake.request,
+  });
+  const inspect = (): Promise<PortainerFacts> =>
+    inspectPortainer(client, {
+      environmentId: 3,
+      names: opscrewStackNames(plan.app.name),
+      allowSwarm: true,
+    });
+  await recordPortainerConnection(deps.paths, {
+    url: PORTAINER_URL,
+    certFingerprint: CERT.fingerprint,
+    environmentId: 3,
+    environmentName: "local",
+    arch: "amd64",
+    redeploy: "updater",
+    web: { mode: "tunnel" },
+  });
+  const connection = await readPortainerConnection(deps.paths);
+  if (connection === undefined) throw new Error("no connection recorded");
+  const secrets = Object.fromEntries(
+    portainerSecretVariables(plan).map(({ service, secret }) => [
+      service,
+      { [secret]: fakeSecret("generic-password", `${service} ${secret}`) },
+    ]),
+  );
+  const stacks = preparePortainerStacks(deps, {
+    plan,
+    phase: "provision",
+    command: "opscrew provision",
+    client,
+    connection,
+    valueKey,
+    facts: await inspect(),
+    inspect,
+    github: { owner: "acme", repo: "shop" },
+    repositoryPrivate: false,
+    publicImage: true,
+    committed: "",
+    services: {
+      inspectCertificate: async () => CERT,
+      randomUUID: () => "6f1c2d3e-4a5b-4c6d-8e7f-901a2b3c4d5e",
+      wait: { now: () => 0, sleep: async () => undefined },
+    },
+    appEnvironment: async () => ({
+      appEnv: "",
+      buildEnv: "",
+      buildSecrets: "",
+      names: appNames,
+      defaulted: [],
+      unresolved: [],
+      generated: {},
+      values: {
+        app: { STRIPE_SECRET_KEY: STRIPE },
+        build: {},
+        db: { user: "shop", name: "shop", password: secrets.db?.password ?? "" },
+        services: secrets,
+      },
+    }),
+    origin: () => ({}),
+    ...(swarm === undefined ? {} : { swarm }),
+  });
+  return { deps, fake, stacks };
+}
+
+/**
+ * The plan `opscrew design` writes for `facts` on the user's Portainer Swarm (Cloudflare Tunnel,
+ * the updater), or its refusal.
+ */
+async function designedOnSwarm(facts: ProjectFacts) {
+  const deps = await createTestPhaseDeps();
+  const architecture: Architecture = {
+    schemaVersion: 1,
+    generatedAt: "2026-10-11T10:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.0.0-test" },
+    facts,
+    summary: "A test app.",
+    risks: [],
+    aiEnriched: false,
+  };
+  await writeArtifact("architecture", deps.paths.files.architecture, architecture);
+  await writeArtifact(
+    "requirements",
+    deps.paths.files.requirements,
+    makeRequirements({
+      provider: "portainer",
+      region: undefined,
+      dnsProvider: "cloudflare",
+      domain: "app.example.com",
+    }),
+  );
+  await recordPortainerConnection(deps.paths, {
+    url: PORTAINER_URL,
+    environmentId: 3,
+    environmentName: "swarm",
+    arch: "amd64",
+    redeploy: "updater",
+    web: { mode: "tunnel" },
+    swarm: true,
+  });
+  return { deps, design: () => runDesign(deps) };
+}
+
+describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
+  it("deploys the plan design writes for an app with Postgres and no migrations", async () => {
+    const { design } = await designedOnSwarm(nextPostgresFacts());
+    const { plan } = await design();
+    expect(plan.target).toMatchObject({ provider: "portainer", swarm: true });
+    expect(plan.app.releaseCommand).toBeUndefined();
+    expect(serviceOf(plan, "postgres")?.options).toEqual({});
+
+    const { stacks, fake } = await prepared(
+      plan,
+      { dataNodeId: NODE_ID },
+      { appNames: plan.app.env.map((variable) => variable.name) },
+    );
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    expect(result.applied).toBe(true);
+    expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
+  });
+
+  it("stops at design for an app with Postgres and a migration command, so provision never gets the plan", async () => {
+    const { deps, design } = await designedOnSwarm(
+      nextPostgresFacts({
+        build: {
+          buildCommand: "npm run build",
+          startCommand: "npm start",
+          releaseCommand: "npm run migrate",
+        },
+      }),
+    );
+    await expect(design()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("it uses a release command (app.releaseCommand)"),
+      hint: expect.stringContaining("run the migrations in the app's start command"),
+    });
+    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+  });
+});
+
+describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
+  it("creates the stack's configs first, sends exactly its variables, and records the data node", async () => {
+    const plan = swarmPlan();
+    const { deps, fake, stacks } = await prepared(plan, { dataNodeId: NODE_ID });
+    const rendered = portainerSwarmStack(plan, {}, NODE_ID);
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+
+    const ids = result.plan.changes.map((change) => change.id);
+    expect(ids.indexOf("swarm-configs")).toBeLessThan(ids.indexOf("app-stack"));
+    const configs = result.plan.changes.find((change) => change.id === "swarm-configs");
+    expect(configs?.params.configs).toEqual(
+      rendered.configs.map(({ name, sha256 }) => `${name}=${sha256}`).sort(),
+    );
+    const app = result.plan.changes.find((change) => change.id === "app-stack");
+    expect(app?.params.envKeys).toEqual(swarmEnvKeys(rendered));
+    expect(app?.params.volumes).toEqual(["opscrew-shop_db_data", "opscrew-shop_version"]);
+    // The plan binds the stack file provision commits; apply was handed that file.
+    expect(app?.params.stackSha256).toBe(sha256Hex(rendered.stack.content));
+    expect(result.applied).toBe(true);
+    expect(result.plan.swarmId).toBe(SWARM_ID);
+
+    // The configs as rendered, then the app's Swarm stack with exactly its variables.
+    expect(Object.fromEntries(fake.configs)).toEqual(
+      Object.fromEntries(rendered.configs.map(({ name, content }) => [name, content])),
+    );
+    expect(fake.swarmIds.get("opscrew-shop")).toBe(SWARM_ID);
+    const stack = fake.stacks.find((item) => item.Name === "opscrew-shop");
+    expect(stack?.Env.map((entry) => entry.name).sort()).toEqual(swarmEnvKeys(rendered));
+    expect(stack?.Env.find((entry) => entry.name === "STRIPE_SECRET_KEY")?.value).toBe(STRIPE);
+
+    // The first deploy pins the app's data to the node.
+    expect(await readSwarmDataNode(deps.paths)).toBe(NODE_ID);
+    // No value in the plan, the output or the audit.
+    const published = [
+      JSON.stringify(result.plan),
+      deps.reporter.text(),
+      JSON.stringify(deps.audit.entries),
+    ].join("\n");
+    for (const value of [STRIPE, TUNNEL_TOKEN, TOKEN]) expect(published).not.toContain(value);
+  });
+
+  it("removes the app's configs the stack no longer names after an update, saying which are still in use", async () => {
+    const plan = swarmPlan();
+    const old = ["opscrew-shop-old-a", "opscrew-shop-old-b"];
+    const { deps, fake, stacks } = await prepared(
+      plan,
+      { dataNodeId: NODE_ID },
+      { inUse: ["opscrew-shop-old-b"] },
+    );
+    await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    // Configs of an earlier stack, labelled with the app, and one made elsewhere.
+    const label = [...fake.configApps.values()][0] as string;
+    for (const name of old) {
+      fake.configs.set(name, `earlier ${name}`);
+      fake.configApps.set(name, label);
+    }
+    fake.configs.set("opscrew-shop-theirs", "made elsewhere");
+    deps.reporter.lines.length = 0;
+
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    const removal = result.plan.changes.find(
+      (change) => change.id === "swarm-configs" && change.params.action === "remove",
+    );
+    expect(removal?.params.names).toEqual(old);
+    expect(result.plan.changes.map((change) => change.id).indexOf("swarm-configs")).toBeGreaterThan(
+      result.plan.changes.map((change) => change.id).indexOf("app-stack"),
+    );
+    expect([...fake.configs.keys()]).toContain("opscrew-shop-old-b");
+    expect([...fake.configs.keys()]).not.toContain("opscrew-shop-old-a");
+    expect([...fake.configs.keys()]).toContain("opscrew-shop-theirs");
+    expect(deps.reporter.text()).toContain(
+      swarmConfigsInUseText(["opscrew-shop-old-b"], "opscrew provision"),
+    );
+  });
+
+  it("fails closed when the plan's Swarm and the stacks' input disagree", async () => {
+    await expect(prepared(swarmPlan())).rejects.toMatchObject({ code: "INTERNAL" });
+    await expect(prepared(portainerPlan(), { dataNodeId: NODE_ID })).rejects.toMatchObject({
+      code: "INTERNAL",
+    });
+  });
+});

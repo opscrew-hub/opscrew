@@ -38,14 +38,16 @@ const datacenterSchema = z.looseObject({
 });
 
 /**
- * `Server` at depth 1: its `vmState` (`RUNNING`, `SHUTOFF`, …), absent while IONOS makes it, its
- * resource state in `metadata.state` (`AVAILABLE`, `BUSY`, …), and its boot volume's reference.
+ * `Server` at depth 1: its `vmState` (`RUNNING`, `SHUTOFF`, a Cube's `SUSPENDED`, …), absent while
+ * IONOS makes it, its resource state in `metadata.state` (`AVAILABLE`, `BUSY`, …), its `type`
+ * (`VCPU`, `CUBE`, …) and its boot volume's reference.
  */
 const serverSchema = z.looseObject({
   id: z.string(),
   metadata: z.looseObject({ state: z.string() }),
   properties: z.looseObject({
     vmState: z.string().nullish(),
+    type: z.string().nullish(),
     bootVolume: z.looseObject({ id: z.string() }).nullish(),
   }),
 });
@@ -95,12 +97,8 @@ export function ionosServerApi(
   const getServer = (ref: ServerRef) => client.get(serverPath(ref), serverSchema);
 
   /** The server's boot volume, to `verb`; refused when it has none. */
-  const bootVolume = async (
-    ref: ServerRef,
-    serverId: string,
-    verb: "snapshot" | "restore",
-  ): Promise<string> => {
-    const volume = (await getServer(ref)).properties.bootVolume?.id;
+  const bootVolume = (server: Server, serverId: string, verb: "snapshot" | "restore"): string => {
+    const volume = server.properties.bootVolume?.id;
     if (volume === undefined) {
       throw fail(
         `The IONOS server ${serverId} has no boot volume, so OpsCrew has no disk to ${verb}.`,
@@ -113,7 +111,7 @@ export function ionosServerApi(
   /** Sends `action` for the server and awaits its request; IONOS answers it with no body. */
   const powerAction = (
     ref: ServerRef,
-    action: "start" | "stop" | "reboot",
+    action: "start" | "stop" | "suspend" | "resume" | "reboot",
     what: string,
     timeoutMs: number,
   ) => client.post(`${serverPath(ref)}/${action}`, z.unknown(), { what, timeoutMs });
@@ -172,7 +170,8 @@ export function ionosServerApi(
      * Snapshots the server's boot volume as `opscrew-<app>-<server id>-<time>` (the app from
      * `request.labels.app`, the time from the injected clock, the server's id because
      * `GET /snapshots` lists the whole contract's), with the request's description, and awaits
-     * IONOS's request.
+     * IONOS's request. A Basic Cube is refused before anything changes: its disk can't be
+     * snapshotted.
      */
     async snapshotServer(
       serverId: string,
@@ -187,7 +186,16 @@ export function ionosServerApi(
           "INVALID_INPUT",
         );
       }
-      const volume = await bootVolume(ref, serverId, "snapshot");
+      const server = await getServer(ref);
+      // A Cube's disk (DAS) isn't block storage IONOS snapshots: refused before anything changes.
+      if (server.properties.type === "CUBE") {
+        throw fail(
+          `The IONOS server ${serverId} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: with \`opscrew destroy\` or \`opscrew retarget --finish\`, run it again with --no-snapshot; \`opscrew snapshot\` takes those data snapshots instead.`,
+          "With `opscrew destroy` or `opscrew retarget --finish`, run it again with `--no-snapshot`.",
+          "INVALID_INPUT",
+        );
+      }
+      const volume = bootVolume(server, serverId, "snapshot");
       const name = `${SNAPSHOT_PREFIX}${app}-${ref.server}-${timeStamp(now())}`;
       const created = await client.post(
         `/datacenters/${ref.datacenter}/volumes/${volume}/create-snapshot`,
@@ -236,7 +244,7 @@ export function ionosServerApi(
           "INVALID_INPUT",
         );
       }
-      const volume = await bootVolume(ref, serverId, "restore");
+      const volume = bootVolume(await getServer(ref), serverId, "restore");
       await client.post(
         `/datacenters/${ref.datacenter}/volumes/${volume}/restore-snapshot`,
         z.unknown(),
@@ -250,22 +258,27 @@ export function ionosServerApi(
 
     /**
      * Stops the server with IONOS's stop, which frees its cores and memory (a shutdown from its
-     * own system frees nothing), and awaits the request, 5 minutes at most. IONOS's documentation
-     * doesn't say whether its stop shuts the system down gracefully, and says it returns a public
-     * IPv4 address that isn't reserved to IONOS's pool: a start gives the server a new one.
+     * own system frees nothing), and awaits the request, 5 minutes at most. A Cube, which IONOS
+     * can't stop, is suspended instead. IONOS's documentation doesn't say whether its stop shuts
+     * the system down gracefully, and says it returns a public IPv4 address that isn't reserved to
+     * IONOS's pool: a start gives the server a new one.
      */
     async powerOff(serverId: string): Promise<void> {
       const ref = serverRef(serverId);
+      const { properties } = await getServer(ref);
       // Already off (a destroy run again after a stop): nothing to send.
-      if ((await getServer(ref)).properties.vmState === "SHUTOFF") return;
-      await powerAction(ref, "stop", `stop the server ${serverId}`, SHUTDOWN_TIMEOUT_MS);
+      if (properties.vmState === "SHUTOFF" || properties.vmState === "SUSPENDED") return;
+      const action = properties.type === "CUBE" ? "suspend" : "stop";
+      await powerAction(ref, action, `${action} the server ${serverId}`, SHUTDOWN_TIMEOUT_MS);
     },
 
-    /** Starts the server and awaits the request. */
+    /** Starts the server, or resumes a Cube, and awaits the request. */
     async powerOn(serverId: string): Promise<void> {
       const ref = serverRef(serverId);
-      if ((await getServer(ref)).properties.vmState === "RUNNING") return;
-      await powerAction(ref, "start", `start the server ${serverId}`, ACTION_TIMEOUT_MS);
+      const { properties } = await getServer(ref);
+      if (properties.vmState === "RUNNING") return;
+      const action = properties.type === "CUBE" ? "resume" : "start";
+      await powerAction(ref, action, `${action} the server ${serverId}`, ACTION_TIMEOUT_MS);
     },
 
     /** Reboots the server through IONOS (a hard reboot) and awaits the request. */

@@ -5,7 +5,11 @@
  */
 import { join, posix } from "node:path";
 import { readTextIfExists, sha256Hex } from "@opscrew/core";
-import { dockerfileIgnorePath, type RuntimeContext } from "@opscrew/iac-templates";
+import {
+  dockerfileIgnorePath,
+  type RuntimeContext,
+  railpackConfigPath,
+} from "@opscrew/iac-templates";
 import {
   cleanRepoPath,
   type DeployPlan,
@@ -50,7 +54,7 @@ export async function buildFilesContext(
     break;
   }
   if (builder !== "railpack") return { buildIgnore };
-  const config = await read(posix.join(context, "railpack.json"));
+  const config = await read(railpackConfigPath(plan));
   return {
     buildIgnore,
     railpackConfig: config === undefined ? { absent: true } : { sha256: fingerprint(config) },

@@ -326,13 +326,34 @@ export function ownServerFreeDiskGb(sizing: Pick<Sizing, "services">): number {
   );
 }
 
+/** Caddy's memory limit design writes for a lone small site, in MB (#285). */
+export const SMALL_SITE_CADDY_MEMORY_MB = 64;
+
+/**
+ * The memory limit design plans for the edge's Caddy (`target.caddyMemoryMb`), in MB: `previous`,
+ * the earlier plan's value, when the user set it (any value but
+ * {@link SMALL_SITE_CADDY_MEMORY_MB}, which is design's own); else 64 MB for a lone small site,
+ * the only app on its server's edge (`alone`) and sized for under 1,000 users (`users`); else none,
+ * and Caddy keeps its 128 MB default. The apps on a server share its Caddy, which gets the largest
+ * value among them (the deploy's `install_edge`), so a second app lifts it back to 128 MB.
+ */
+export function designedCaddyMemoryMb(
+  users: UserScale,
+  previous: number | undefined,
+  alone: boolean,
+): number | undefined {
+  if (previous !== undefined && previous !== SMALL_SITE_CADDY_MEMORY_MB) return previous;
+  return alone && users === "<1k" ? SMALL_SITE_CADDY_MEMORY_MB : undefined;
+}
+
 /**
  * Minimum server size for the app and what runs next to it (`components`, by default designed
  * from the facts and requirements alone): the plan.md sizing table by expected users (more with
  * Postgres and Redis), and at least the containers' memory limits plus OpsCrew's edge (`edge`'s
  * `edgeMemoryMb`) and the system's reserve (384 MB) (FR-1325), and at least the smallest
  * server of each service; with Dragonfly, at least 2 vCPUs. With the self-hosted `monitoring` on,
- * the limits count its containers on the app's server: Alloy, and the stack with `--on app`.
+ * the limits count its containers on the app's server: Alloy, and the stack with `--on app`. The
+ * edge counts Caddy at `caddyMb` (the plan's `target.caddyMemoryMb`; 128 MB when absent).
  */
 export function sizeFor(
   facts: ProjectFacts,
@@ -341,6 +362,7 @@ export function sizeFor(
   edge: EdgeProxy = "caddy",
   monitoring?: MonitoringSettings,
   noWeb?: boolean,
+  caddyMb?: number,
 ): Sizing {
   const { services } = components;
   const postgres = serviceOf(components, "postgres") !== undefined;
@@ -366,7 +388,7 @@ export function sizeFor(
   const limitsMb = appMemoryMb({ ...components, observability: { monitoring } });
   // An app without a web process runs neither the shared edge nor its own kamal-proxy (FR-6813).
   const withoutWeb = noWeb ?? facts.appKind === "worker";
-  const edgeMb = withoutWeb ? 0 : edgeMemoryMb(edge);
+  const edgeMb = withoutWeb ? 0 : edgeMemoryMb(edge, caddyMb);
   const smallestServerMb = Math.max(
     0,
     ...services

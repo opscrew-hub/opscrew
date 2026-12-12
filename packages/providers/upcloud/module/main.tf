@@ -1,11 +1,20 @@
 locals {
-  # The Premium plans OpsCrew offers, each with the MaxIOPS disk its price includes, in GB.
+  # The plans OpsCrew offers, each with the disk its price includes: its size in GB, and its
+  # storage tier (Standard for a Starter plan, MaxIOPS for a Premium one).
   plans = {
-    "PREMIUM-2xCPU-2GB"  = 50
-    "PREMIUM-2xCPU-4GB"  = 50
-    "PREMIUM-2xCPU-8GB"  = 100
-    "PREMIUM-4xCPU-8GB"  = 100
-    "PREMIUM-4xCPU-16GB" = 150
+    "STARTER-1xCPU-2GB"  = { size = 20, tier = "standard" }
+    "STARTER-2xCPU-2GB"  = { size = 30, tier = "standard" }
+    "STARTER-1xCPU-4GB"  = { size = 30, tier = "standard" }
+    "STARTER-2xCPU-4GB"  = { size = 30, tier = "standard" }
+    "STARTER-2xCPU-8GB"  = { size = 40, tier = "standard" }
+    "STARTER-4xCPU-8GB"  = { size = 40, tier = "standard" }
+    "STARTER-2xCPU-16GB" = { size = 50, tier = "standard" }
+    "STARTER-4xCPU-16GB" = { size = 50, tier = "standard" }
+    "PREMIUM-2xCPU-2GB"  = { size = 50, tier = "maxiops" }
+    "PREMIUM-2xCPU-4GB"  = { size = 50, tier = "maxiops" }
+    "PREMIUM-2xCPU-8GB"  = { size = 100, tier = "maxiops" }
+    "PREMIUM-4xCPU-8GB"  = { size = 100, tier = "maxiops" }
+    "PREMIUM-4xCPU-16GB" = { size = 150, tier = "maxiops" }
   }
 
   # UpCloud's public templates, by the title UpCloud gives them.
@@ -50,11 +59,11 @@ resource "upcloud_server" "this" {
   # cloud firewall: none; server firewall: on.
   firewall = false
 
-  # The plan's disk, on MaxIOPS storage, from Ubuntu's template.
+  # The plan's included disk, on its storage tier, from Ubuntu's template.
   template {
     storage = local.images[var.image]
-    size    = local.plans[var.server_type]
-    tier    = "maxiops"
+    size    = local.plans[var.server_type].size
+    tier    = local.plans[var.server_type].tier
   }
 
   # The public IPv4 address the plan includes, and UpCloud's utility network.

@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
+import { EnvVarNameSchema, PortSchema } from "./enums";
 
 /** Every day-to-day action the game-server standing approval may permit (ADR 0043 D2). */
 export const GAME_SERVER_ACTIONS = [
@@ -42,15 +43,60 @@ export const DEFAULT_GAME_APP_DATA_PATH = "/game-data";
 export const GAME_APP_CONTROL_PATH = "/opscrew-control";
 
 /**
- * How `console-command` reaches the game (ADR 0043, 2026-12-10 amendment): `attach` writes the
- * line to the game container's stdin; `linuxgsm` types it into a LinuxGSM image's tmux session
- * through OpsCrew's console relay. `linuxgsm` also runs the game as the deploy user (LinuxGSM's
- * `UID` and `GID`), so the agent can edit the game's files without changing their owner.
+ * How `console-command` reaches the game (ADR 0043, 2026-12-10 and 2026-12-11 amendments):
+ * `attach` writes the line to the game container's stdin; `linuxgsm` types it into a LinuxGSM
+ * image's tmux session through OpsCrew's console relay; `rcon` sends it over the game's RCON, on a
+ * private network only the game and the agent join. `linuxgsm` also runs the game as the deploy
+ * user (LinuxGSM's `UID` and `GID`), so the agent can edit the game's files without changing their
+ * owner.
  */
-export const GAME_SERVER_CONSOLES = ["attach", "linuxgsm"] as const;
+export const GAME_SERVER_CONSOLES = ["attach", "linuxgsm", "rcon"] as const;
 
 export const GameServerConsoleSchema = z.enum(GAME_SERVER_CONSOLES);
 export type GameServerConsole = z.output<typeof GameServerConsoleSchema>;
+
+/**
+ * The shortest RCON password SecOps and the game-server agent accept (ADR 0043, 2026-12-11
+ * amendment). OpsCrew generates 32 characters.
+ */
+export const GAME_RCON_PASSWORD_MIN_LENGTH = 24;
+
+/**
+ * RCON's settings with `console: rcon`: the TCP port the game listens on for RCON inside its
+ * container, and the app variable holding its password, which design adds to `app.env` as a
+ * generated secret.
+ */
+export const GameServerRconSchema = z.strictObject({
+  /** The TCP port of RCON in the game's container, reached only on the agent's private network. */
+  port: PortSchema,
+  /** The app variable the game reads RCON's password from, such as `RCON_PASSWORD`. */
+  passwordVar: EnvVarNameSchema,
+});
+export type GameServerRcon = z.output<typeof GameServerRconSchema>;
+
+/**
+ * Requires `rcon` exactly when `console` is `rcon`, for the plan's game settings and the declared
+ * app's `game`.
+ */
+export function checkGameRcon(
+  game: { readonly console?: GameServerConsole | undefined; readonly rcon?: unknown },
+  ctx: z.core.$RefinementCtx,
+): void {
+  if (game.console === "rcon" && game.rcon === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["rcon"],
+      message:
+        "is required with console: rcon: the port the game listens on for RCON and the variable holding its password, such as { port: 25575, passwordVar: RCON_PASSWORD }",
+    });
+  } else if (game.console !== "rcon" && game.rcon !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["rcon"],
+      message: "is only for console: rcon; remove it, or set console: rcon",
+    });
+  }
+}
 
 /**
  * The folder holding the game's tmux folder in a LinuxGSM image (`/tmp/tmux-<uid>`, for the
@@ -432,10 +478,12 @@ export const GameServerAgentSchema = z
      * How `console-command` reaches the game: `attach` (when absent) writes to the game
      * container's stdin; `linuxgsm` types into a LinuxGSM image's tmux session through OpsCrew's
      * console relay, and runs the game as the deploy user (LinuxGSM's `UID` and `GID`) whatever
-     * the actions. Set it explicitly; a declared app's `game.console` replaces it in
-     * `opscrew/plan.yaml` when it has `gameServer.agent`.
+     * the actions; `rcon` sends it over the game's RCON (`rcon`). Set it explicitly; a declared
+     * app's `game.console` replaces it in `opscrew/plan.yaml` when it has `gameServer.agent`.
      */
     console: GameServerConsoleSchema.optional(),
+    /** RCON's port and password variable: required with `console: rcon`, refused otherwise. */
+    rcon: GameServerRconSchema.optional(),
     /**
      * Relative path of the live world folder inside `/game-data` (for example `"world"`). Required
      * when `"world-backup"` or `"game-update"` is in `allowedActions`; must never overlap
@@ -458,6 +506,7 @@ export const GameServerAgentSchema = z
   })
   .superRefine((agent, ctx) => {
     const actions = new Set(agent.allowedActions);
+    checkGameRcon(agent, ctx);
     if (containerPathsOverlap(agent.appDataPath, GAME_APP_CONTROL_PATH)) {
       ctx.addIssue({
         code: "custom",

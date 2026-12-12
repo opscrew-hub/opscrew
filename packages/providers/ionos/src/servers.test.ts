@@ -43,6 +43,8 @@ const RESTORE = `POST /datacenters/${DC_SHOP}/volumes/${VOL_SHOP}/restore-snapsh
 const STOP = `POST /datacenters/${DC_SHOP}/servers/${SRV_SHOP}/stop`;
 const START = `POST /datacenters/${DC_SHOP}/servers/${SRV_SHOP}/start`;
 const REBOOT = `POST /datacenters/${DC_SHOP}/servers/${SRV_SHOP}/reboot`;
+const SUSPEND = `POST /datacenters/${DC_SHOP}/servers/${SRV_SHOP}/suspend`;
+const RESUME = `POST /datacenters/${DC_SHOP}/servers/${SRV_SHOP}/resume`;
 
 function setup(routes: Record<string, FakeReply | FakeReply[]>) {
   const fake = ionosFetch(routes);
@@ -234,6 +236,19 @@ describe("snapshotServer", () => {
       "Check the server in IONOS's Data Center Designer: OpsCrew's servers boot from their volume.",
     );
     expect(writes(calls)).toEqual([]);
+  });
+
+  it("refuses to snapshot a Basic Cube, whose disk can't be snapshotted, before anything changes", async () => {
+    const { api, calls } = setup({ [SERVER]: { body: server(SRV_SHOP, { type: "CUBE" }) } });
+    const error = await failure(api.snapshotServer(SHOP, request()));
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toBe(
+      `The IONOS server ${SHOP} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: with \`opscrew destroy\` or \`opscrew retarget --finish\`, run it again with --no-snapshot; \`opscrew snapshot\` takes those data snapshots instead.`,
+    );
+    expect(error.hint).toBe(
+      "With `opscrew destroy` or `opscrew retarget --finish`, run it again with `--no-snapshot`.",
+    );
+    expect(requests(calls)).toEqual([SERVER]);
   });
 
   it("stops at the request's own limit with the injected clock and sleep, saying it may still finish", async () => {
@@ -451,6 +466,58 @@ describe("power", () => {
       `IONOS's request to start the server ${SHOP} did not finish within 15 minutes.`,
     );
     expect(sum(time.waits)).toBe(15 * 60_000);
+  });
+
+  it("suspends a Cube with IONOS's suspend, since a Cube can't be stopped, and awaits it", async () => {
+    const { api, calls, time } = setup({
+      [SERVER]: { body: server(SRV_SHOP, { type: "CUBE" }) },
+      [SUSPEND]: accepted("req-7"),
+      "GET /requests/req-7/status": [requestStatus("RUNNING"), requestStatus("DONE")],
+    });
+    await api.powerOff(SHOP);
+    expect(writes(calls)).toEqual([SUSPEND]);
+    expect(calls[1]?.body).toBeUndefined();
+    expect(time.waits).toEqual([3000]);
+  });
+
+  it("sends no suspend to a Cube already suspended, and no stop to a server suspended", async () => {
+    const { api, calls } = setup({
+      [SERVER]: [
+        { body: server(SRV_SHOP, { type: "CUBE", vmState: "SUSPENDED" }) },
+        { body: server(SRV_SHOP, { vmState: "SUSPENDED" }) },
+      ],
+    });
+    await api.powerOff(SHOP);
+    await api.powerOff(SHOP);
+    expect(requests(calls)).toEqual([SERVER, SERVER]);
+  });
+
+  it("waits 5 minutes for a Cube's suspend, then says it may still finish", async () => {
+    const { api, time } = setup({
+      [SERVER]: { body: server(SRV_SHOP, { type: "CUBE" }) },
+      [SUSPEND]: accepted("req-7"),
+      "GET /requests/req-7/status": requestStatus("RUNNING"),
+    });
+    const error = await failure(api.powerOff(SHOP));
+    expect(error.message).toBe(
+      `IONOS's request to suspend the server ${SHOP} did not finish within 5 minutes.`,
+    );
+    expect(sum(time.waits)).toBe(5 * 60_000);
+  });
+
+  it("resumes a suspended Cube with IONOS's resume and awaits it; one running is left alone", async () => {
+    const { api, calls } = setup({
+      [SERVER]: [
+        { body: server(SRV_SHOP, { type: "CUBE", vmState: "SUSPENDED" }) },
+        { body: server(SRV_SHOP, { type: "CUBE", vmState: "RUNNING" }) },
+      ],
+      [RESUME]: accepted("req-8"),
+      "GET /requests/req-8/status": requestStatus("DONE"),
+    });
+    await api.powerOn(SHOP);
+    await api.powerOn(SHOP);
+    expect(requests(calls)).toEqual([SERVER, RESUME, "GET /requests/req-8/status", SERVER]);
+    expect(writes(calls)).toEqual([RESUME]);
   });
 
   it("reboots the server through IONOS and awaits it", async () => {

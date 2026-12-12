@@ -11,6 +11,7 @@
 export {
   type ApplySecrets,
   type ApplyStackOptions,
+  type ApplyStackResult,
   applyStackPlan,
   StackApplyError,
 } from "./apply";

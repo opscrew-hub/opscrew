@@ -182,14 +182,15 @@ const provenanceCheck = (plan: DeployPlan) => [
  * and `tag` stand for the build job's.
  */
 function verifyJob(plan: DeployPlan, ctx: Pick<RenderContext, "builderBranch">): string[] {
-  const branch = promoted(plan) ? builderBranchOf(plan, ctx) : plan.cicd.branch;
+  const promotion = promoted(plan);
+  const branch = promotion ? builderBranchOf(plan, ctx) : plan.cicd.branch;
   // A values-only rollout's digest comes from `changes`, which every other dispatch skips: hence
   // its own status check.
   return job({
     id: "verify",
     name: "Check where the image was built",
-    needs: promoted(plan) ? undefined : "changes",
-    if: deployBranchIf(plan, promoted(plan) ? undefined : `!cancelled() && (${GIVES_DIGEST})`),
+    needs: promotion ? undefined : "changes",
+    if: deployBranchIf(plan, promotion ? undefined : `!cancelled() && (${GIVES_DIGEST})`),
     permissions: ["actions: read", "packages: read"],
     outputs: [
       "image: ${{ steps.provenance.outputs.image }}",
@@ -200,7 +201,7 @@ function verifyJob(plan: DeployPlan, ctx: Pick<RenderContext, "builderBranch">):
       "- id: provenance",
       "  name: Check the image's provenance",
       "  env:",
-      `    DIGEST: ${promoted(plan) ? `\${{ inputs.${ROLLBACK_INPUTS.digest} }}` : DIGEST_TO_VERIFY}`,
+      `    DIGEST: ${promotion ? `\${{ inputs.${ROLLBACK_INPUTS.digest} }}` : DIGEST_TO_VERIFY}`,
       `    TAG: \${{ inputs.${ROLLBACK_INPUTS.tag} }}`,
       `    BUILD_BRANCH: ${JSON.stringify(branch)}`,
       "    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",

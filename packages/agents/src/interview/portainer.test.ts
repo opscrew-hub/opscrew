@@ -39,11 +39,16 @@ const TOKEN = fakeSecret("generic-password", "portainer-token");
 
 const ENVIRONMENTS: PortainerEnvironment[] = [
   { id: 3, name: "local", kind: "docker", up: true, arch: "arm64" },
-  { id: 4, name: "swarm", kind: "swarm", up: true, arch: "amd64" },
+  // A Swarm whose manager's architecture Portainer did not give: not offered.
+  { id: 4, name: "swarm", kind: "swarm", up: true },
   { id: 5, name: "edge-box", kind: "edge", up: true },
   { id: 6, name: "offline", kind: "docker", up: false },
   { id: 7, name: "k8s", kind: "kubernetes", up: true },
 ];
+/** {@link ENVIRONMENTS} with the Swarm's manager on amd64, so it can run the app. */
+const WITH_SWARM: PortainerEnvironment[] = ENVIRONMENTS.map((environment) =>
+  environment.kind === "swarm" ? { ...environment, arch: "amd64" } : environment,
+);
 
 const BASE: InterviewAnswers = {
   expectedMonthlyUsers: "<1k",
@@ -207,15 +212,27 @@ describe("answersToPortainer", () => {
     ).toEqual({ mode: "proxy", port: 8080 });
   });
 
+  it("takes a Docker Swarm with its manager's architecture, saying it is a Swarm (FR-7513)", () => {
+    const swarm = { ...listed, environments: WITH_SWARM, ...onCloudflare };
+    expect(answersToPortainer(split({ environment: "swarm" }), swarm)).toEqual({
+      url: URL_,
+      certFingerprint: CERT,
+      environmentId: 4,
+      environmentName: "swarm",
+      arch: "amd64",
+      swarm: true,
+      redeploy: "updater",
+      web: { mode: "tunnel" },
+    });
+    // A single Docker host says nothing of a Swarm.
+    expect(answersToPortainer(split({ environment: "local" }), swarm)).not.toHaveProperty("swarm");
+  });
+
   it("refuses environments OpsCrew cannot deploy to, naming why", () => {
     const refuse = (environment: string, why: RegExp) =>
       expect(() =>
         answersToPortainer(split({ environment }), { ...listed, ...onCloudflare }),
       ).toThrow(why);
-    refuse(
-      "swarm",
-      /"swarm" is a Docker Swarm environment; OpsCrew deploys only to a single Docker host/,
-    );
     refuse("5", /"edge-box" is an Edge agent environment, which OpsCrew does not support yet/);
     refuse("offline", /Portainer reports "offline" as down/);
     refuse("k8s", /"k8s" is a Kubernetes environment/);
@@ -310,14 +327,17 @@ describe("answersToPortainer", () => {
 
   it("offers only environments OpsCrew can deploy to", () => {
     const environments: PortainerEnvironment[] = [
-      ...ENVIRONMENTS,
+      ...WITH_SWARM,
       { id: 10, name: "no-arch", kind: "docker", up: true },
       { id: 11, name: "s390x", kind: "docker", up: true, arch: "other" },
     ];
     const question = buildPortainerQuestions({ environments }).find(
       (q) => q.id === "portainer.environment",
     );
-    expect(question?.options?.map((o) => o.label)).toEqual(["local"]);
+    expect(question?.options).toEqual([
+      { value: "3", label: "local", hint: "Docker, arm64" },
+      { value: "4", label: "swarm", hint: "Docker Swarm, amd64" },
+    ]);
   });
 });
 
@@ -367,6 +387,23 @@ describe("runInterview with an existing Portainer", () => {
     expect((await d.state.read()).phases.interview?.summary).not.toContain("nas.home");
     expect(d.reporter.text()).not.toContain(TOKEN);
     expect(d.redactor.redact(`token ${TOKEN}`)).not.toContain(TOKEN);
+  });
+
+  it("records a Docker Swarm in server.json, and forgets it for a single Docker host", async () => {
+    const d = await deps();
+    const answers = (environment: string) => ({
+      ...BASE,
+      portainer: { url: URL_, environment, web: "proxy", port: 8080 },
+    });
+    const portainer = { access: fakeAccess({ environments: WITH_SWARM }), certFingerprint: CERT };
+    await runInterview(d, { answers: answers("swarm"), portainer });
+    expect(await readPortainerConnection(d.paths)).toMatchObject({
+      environmentId: 4,
+      arch: "amd64",
+      swarm: true,
+    });
+    await runInterview(d, { answers: answers("local"), portainer });
+    expect(await readPortainerConnection(d.paths)).not.toHaveProperty("swarm");
   });
 
   it("asks the address first, then the rest with the listed environments", async () => {

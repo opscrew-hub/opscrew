@@ -81,17 +81,23 @@ describe("upcloudConnector", () => {
     const catalog = c.catalog();
     expect(c.catalog()).toBe(catalog);
     const offers = await catalog.listOffers("de-fra1");
-    expect(offers.length).toBe(5);
+    expect(offers.length).toBe(13);
     expect(offers.every((offer) => offer.available)).toBe(true);
     expect(calls).toEqual([]);
   });
 
   it("with the token, offers only the plans GET /plan lists, read once with the token", async () => {
     const { connector: c, calls } = connector({
-      "GET /plan": planList("PREMIUM-2xCPU-2GB", "PREMIUM-2xCPU-4GB", "STARTER-1xCPU-1GB"),
+      "GET /plan": planList(
+        "PREMIUM-2xCPU-2GB",
+        "PREMIUM-2xCPU-4GB",
+        "STARTER-1xCPU-1GB",
+        "STARTER-2xCPU-2GB",
+      ),
     });
     const offers = await c.catalog().listOffers("de-fra1");
     expect(offers.filter((offer) => offer.available).map((offer) => offer.id)).toEqual([
+      "STARTER-2xCPU-2GB",
       "PREMIUM-2xCPU-2GB",
       "PREMIUM-2xCPU-4GB",
     ]);

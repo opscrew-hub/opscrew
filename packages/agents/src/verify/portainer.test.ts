@@ -12,6 +12,8 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { PORTAINER_SWARM_NOTE } from "../design/portainer";
+import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import { recordPortainerConnection } from "../shared";
 import {
   CLOUDFLARE_IPV4,
@@ -26,7 +28,7 @@ import {
 } from "../testing";
 import { withBucket } from "../testing/storage";
 import type { DnsResolver, TlsConnect } from "./net";
-import { renderPortainerRunbook } from "./portainer";
+import { PORTAINER_SWARM_RUNBOOK_LINE, renderPortainerRunbook } from "./portainer";
 import { runVerify } from "./run";
 
 const NOW = "2026-10-11T12:00:00.000Z";
@@ -725,6 +727,21 @@ describe("renderPortainerRunbook", () => {
       projectId: "shop-0123456789ab",
     });
     expect(runbook.content).toMatchSnapshot();
+  });
+
+  it("on a Docker Swarm, names the Swarm stack, its rolling updates and the node its data stays on", () => {
+    const render = (plan: DeployPlan) =>
+      renderPortainerRunbook(plan, { opscrewVersion: "0.1.0", github }).content;
+    const swarm = render(swarmPlan());
+    expect(swarm).toContain("as the Docker Swarm stack `opscrew-shop`");
+    expect(swarm).toContain(PORTAINER_SWARM_RUNBOOK_LINE);
+    expect(swarm).toContain(PORTAINER_SWARM_NOTE);
+    expect(swarm).toContain("`.opscrew/portainer-swarm.json`");
+    // No snapshots on a Swarm: the runbook does not offer them.
+    expect(swarm).not.toContain("opscrew snapshot");
+    const standalone = render(portainerPlan());
+    expect(standalone).not.toContain("Docker Swarm");
+    expect(standalone).not.toContain(PORTAINER_SWARM_RUNBOOK_LINE);
   });
 
   it("describes the components of the app's stack, with their named volumes", () => {

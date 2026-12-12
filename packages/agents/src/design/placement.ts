@@ -278,10 +278,7 @@ export async function designPlacement(
       });
     }
     if (storage !== undefined) {
-      const prev = applied(input.previous) ? current.get(edited.name) : undefined;
-      const deployed =
-        prev === undefined ? undefined : { location: prev.location, volumeGb: prev.volumeGb };
-      const provisioned = await provisionedStorage(deps.paths, edited.name, deployed);
+      const provisioned = await provisionedStorage(deps.paths, edited.name);
       requireStorageKept(edited.name, provisioned, { storage, target: server.server.target });
       server = { ...server, server: { ...server.server, storage } };
     }

@@ -12,10 +12,12 @@ import {
   isDeployReference,
   isDrillScratchVolume,
   nextStackName,
+  OPSCREW_APP_LABEL,
   opscrewNames,
   ROLE_NAMES,
   ROLES,
   type Role,
+  SwarmConfigNameSchema,
   stackName,
 } from "./names";
 import {
@@ -79,6 +81,11 @@ export interface ApplyStackOptions {
    */
   swarmConfigs?: Readonly<Record<string, string>>;
   /**
+   * The Swarm app stack's file as provision commits it to the deploy branch: a Swarm plan that
+   * deploys the app stack needs it, with the SHA-256 the plan names, or the apply changes nothing.
+   */
+  stackFile?: string;
+  /**
    * The local value key. When the plan carries `valuesDigest`, the digest is recomputed from
    * `secrets` with it and a mismatch refuses before any request (a plan with a digest needs it).
    */
@@ -97,6 +104,8 @@ export interface ApplyStackResult {
   /** The changes that changed Portainer, in order. */
   applied: StackChangeId[];
   record: CreatedRecord;
+  /** The Swarm configs the plan removes that a service still used: left for the next run. */
+  swarmConfigsInUse?: string[];
 }
 
 /**
@@ -177,7 +186,9 @@ export async function applyStackPlan(
   );
   // Everything is checked before the first call: a bad plan or a missing secret changes nothing.
   const configs = opts.swarmConfigs ?? {};
-  for (const change of work) check(valid, change, secrets, client.pinned, configs);
+  for (const change of work) {
+    check(valid, change, secrets, client.pinned, configs, opts.stackFile);
+  }
   checkValuesDigest(valid, secrets, opts.valueKey);
   await checkBesideStacks(client, work);
 
@@ -192,6 +203,7 @@ export async function applyStackPlan(
     configs,
     record,
     wait,
+    inUse: [],
     done: (text) => done.push(text),
   };
 
@@ -208,7 +220,11 @@ export async function applyStackPlan(
     const volumes = app === undefined ? [] : list(app.params, "volumes");
     record.volumes = [...new Set([...record.volumes, ...volumes])].sort();
   }
-  return { applied, record };
+  return {
+    applied,
+    record,
+    ...(context.inUse.length > 0 && { swarmConfigsInUse: [...context.inUse] }),
+  };
 }
 
 /**
@@ -325,6 +341,8 @@ interface Context {
   configs: Readonly<Record<string, string>>;
   record: CreatedRecord;
   wait: DeployWait;
+  /** The Swarm configs a service still used, so they were left. */
+  inUse: string[];
   done: (text: string) => void;
 }
 
@@ -364,7 +382,7 @@ function invalid(message: string, hint?: string): OpsCrewError {
 
 /**
  * Refuses a change the plan should never contain, one whose secrets are missing, or a Swarm config
- * whose content is not the one the plan names.
+ * or Swarm stack file whose content is not the one the plan names.
  */
 function check(
   plan: StackPlan,
@@ -372,6 +390,7 @@ function check(
   secrets: ApplySecrets,
   pinned: boolean,
   configs: Readonly<Record<string, string>>,
+  stackFile: string | undefined,
 ): void {
   const names = opscrewNames(plan.app);
   const action = str(change.params, "action");
@@ -389,10 +408,17 @@ function check(
       throw notOurs();
     }
   }
-  if (change.id === "swarm-configs") {
+  if (change.id === "swarm-configs" && action === "remove") {
+    // Only the app stack's configs, on a Swarm.
+    if (plan.swarmId === undefined) throw notOurs();
+    for (const name of list(change.params, "names")) {
+      if (!isAppConfig(names.app, name)) throw notOurs();
+    }
+  } else if (change.id === "swarm-configs") {
     // Only the app stack's configs, created on a Swarm (a teardown or a drill stops above), with
-    // the planned content.
+    // the planned content, labelled with the app (removal goes by the label).
     if (plan.swarmId === undefined || action !== "create") throw notOurs();
+    if (str(change.params, "label") !== `${OPSCREW_APP_LABEL}=${plan.app}`) throw notOurs();
     for (const entry of list(change.params, "configs")) {
       const [name = "", sha256] = entry.split("=");
       if (!name.startsWith(`${names.app}-`)) throw notOurs();
@@ -469,6 +495,23 @@ function check(
       str(change.params, "composeFile") !== DEPLOY_COMPOSE_FILE
     ) {
       throw notOurs();
+    }
+    // On a Swarm, Portainer deploys only the stack file the plan is bound to.
+    if (plan.swarmId !== undefined) {
+      if (change.params.stackSha256 === undefined) throw notOurs();
+      if (stackFile === undefined) {
+        throw invalid(
+          "The Swarm stack's file is missing, so OpsCrew changes nothing.",
+          "Pass the stack file provision commits to the deploy branch (stackFile).",
+        );
+      }
+      if (sha256Hex(stackFile) !== str(change.params, "stackSha256")) {
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          "The Swarm stack's file is not the one the approved plan deploys, so OpsCrew changes nothing in Portainer.",
+          { hint: "Make a fresh stack plan with opscrew provision and approve it." },
+        );
+      }
     }
     // A redeploy sends the Env but not AutoUpdate, so it needs no webhook id.
     if (action !== "redeploy") requireWebhook(secrets.webhookId);
@@ -663,10 +706,45 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
     }
   }
 
+  if (change.id === "swarm-configs" && action === "remove") {
+    // Read again: a name that starts like the app's may be another app's (`shop-api`'s) or not
+    // OpsCrew's at all; every planned one still there must carry the app's label.
+    const live = new Map(
+      (await client.listSwarmConfigs(envId)).map((config) => [config.name, config.app]),
+    );
+    const names = list(params, "names");
+    for (const name of names) {
+      if (live.has(name) && live.get(name) !== ctx.plan.app) {
+        throw invalid(
+          `The Swarm config ${name} is not labelled as the app ${ctx.plan.app}'s (${OPSCREW_APP_LABEL}), so OpsCrew removes no config.`,
+          "Make a fresh stack plan with opscrew provision and approve it.",
+        );
+      }
+    }
+    let removed = false;
+    for (const name of names) {
+      const result = live.has(name) ? await client.removeSwarmConfig(envId, name) : "absent";
+      if (result === "in-use") ctx.inUse.push(name);
+      removed ||= result === "removed";
+      ctx.done(
+        result === "removed"
+          ? `Removed the Swarm config ${name}`
+          : result === "absent"
+            ? `Found the Swarm config ${name} already gone`
+            : `Left the Swarm config ${name}, which a service still uses`,
+      );
+    }
+    return removed;
+  }
+
   if (change.id === "swarm-configs") {
     for (const entry of list(params, "configs")) {
       const name = entry.slice(0, entry.indexOf("="));
-      await client.createSwarmConfig(envId, { name, content: ctx.configs[name] as string });
+      await client.createSwarmConfig(envId, {
+        name,
+        content: ctx.configs[name] as string,
+        app: ctx.plan.app,
+      });
       ctx.done(`Created the Swarm config ${name}`);
     }
     return true;
@@ -805,6 +883,11 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
   ctx.done(`${action === "redeploy" ? "Redeployed" : "Updated"} the stack ${name}`);
   await waitForDeploy(ctx, started, before, name);
   return true;
+}
+
+/** True for one of the app stack `app`'s Swarm configs: `<app>-…`, a valid config name. */
+function isAppConfig(app: string, name: string): boolean {
+  return name.startsWith(`${app}-`) && SwarmConfigNameSchema.safeParse(name).success;
 }
 
 function remember(record: CreatedRecord, id: number, name: string, role: Role): void {

@@ -12,6 +12,9 @@ import {
   COMPOSE_ONEOFF_LABEL,
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
+  OPSCREW_APP_LABEL,
+  SWARM_STACK_LABEL,
+  SwarmConfigNameSchema,
   VolumeNameSchema,
 } from "./names";
 import {
@@ -92,19 +95,26 @@ export interface DockerInfo {
   memoryBytes?: number;
 }
 
-/** A Docker Swarm service, reduced to its id, name, stack namespace and published ports. */
+/**
+ * A Docker Swarm service, reduced to its id, name, stack namespace, published ports and the configs
+ * its spec uses.
+ */
 export interface SwarmServiceSummary {
   id: string;
   name: string;
   /** Value of the `com.docker.stack.namespace` label, when the service belongs to a stack. */
   stack?: string;
   publishedPorts: number[];
+  /** The names of the Swarm configs its current spec uses (a failed update rolls back to them). */
+  configs: string[];
 }
 
-/** A Docker Swarm config, reduced to its name and the SHA-256 (hex) of its data. */
+/** A Docker Swarm config, reduced to its name, the SHA-256 (hex) of its data and its app. */
 export interface SwarmConfigSummary {
   name: string;
   sha256: string;
+  /** Its `opscrew.app` label: the app OpsCrew created it for (absent on one made elsewhere). */
+  app?: string;
 }
 
 /** A container, reduced to its id, Compose project and service and the host ports it publishes. */
@@ -143,9 +153,10 @@ export interface NetworkInspection {
   internal: boolean;
 }
 
-/** A Docker volume, reduced to its name and Compose project. */
+/** A Docker volume, reduced to its name and its Compose project or Swarm stack. */
 export interface VolumeSummary {
   name: string;
+  /** Its Compose project, or its Swarm stack (`com.docker.stack.namespace`). */
   project?: string;
 }
 
@@ -249,8 +260,19 @@ export interface PortainerClient {
   listSwarmServices(environmentId: number): Promise<SwarmServiceSummary[]>;
   /** `GET /api/endpoints/{id}/docker/configs` (Swarm manager only): those named `opscrew-…`. */
   listSwarmConfigs(environmentId: number): Promise<SwarmConfigSummary[]>;
-  /** `POST /api/endpoints/{id}/docker/configs/create` (Swarm manager only). */
-  createSwarmConfig(environmentId: number, input: { name: string; content: string }): Promise<void>;
+  /**
+   * `POST /api/endpoints/{id}/docker/configs/create` (Swarm manager only), labelled
+   * `opscrew.app=<app>`.
+   */
+  createSwarmConfig(
+    environmentId: number,
+    input: { name: string; content: string; app: string },
+  ): Promise<void>;
+  /**
+   * `DELETE /api/endpoints/{id}/docker/configs/{name}` (Swarm manager only): `in-use` when Docker
+   * refuses because a service still uses it (left for a later run), `absent` when it is gone.
+   */
+  removeSwarmConfig(environmentId: number, name: string): Promise<"removed" | "absent" | "in-use">;
   /** `GET /api/endpoints/{id}/docker/containers/json?all=1` (an administrator sees all). */
   listContainers(environmentId: number): Promise<ContainerSummary[]>;
   /**
@@ -283,7 +305,10 @@ export interface PortainerClient {
     containerId: string,
     input: { command: readonly string[]; env: Readonly<Record<string, string>> },
   ): Promise<number>;
-  /** `GET /api/endpoints/{id}/docker/volumes` (Compose volumes only). */
+  /**
+   * `GET /api/endpoints/{id}/docker/volumes`: every volume, with its Compose project or Swarm stack
+   * (`com.docker.stack.namespace`) as `project`.
+   */
   listVolumes(environmentId: number): Promise<VolumeSummary[]>;
   /** `DELETE /api/endpoints/{id}/docker/volumes/{name}`. */
   removeVolume(environmentId: number, name: string): Promise<"removed" | "absent">;
@@ -629,18 +654,22 @@ export function portainerClient(
         "list the environment's containers",
       );
       return list.map((svc) => {
-        const stack = svc.Spec?.Labels?.["com.docker.stack.namespace"];
+        const stack = svc.Spec?.Labels?.[SWARM_STACK_LABEL];
         const ports = new Set<number>();
         for (const port of svc.Endpoint?.Ports ?? []) {
           if (port.PublishedPort !== undefined && port.PublishedPort > 0) {
             ports.add(port.PublishedPort);
           }
         }
+        const configs = (svc.Spec?.TaskTemplate?.ContainerSpec?.Configs ?? []).flatMap((config) =>
+          config.ConfigName === undefined ? [] : [config.ConfigName],
+        );
         return {
           id: svc.ID,
           name: svc.Spec?.Name ?? svc.ID,
           ...(stack !== undefined && stack !== "" && { stack }),
           publishedPorts: [...ports].sort((a, b) => a - b),
+          configs: [...new Set(configs)].sort(),
         };
       });
     },
@@ -653,19 +682,53 @@ export function portainerClient(
       );
       return list
         .filter((config) => config.Spec.Name.startsWith("opscrew-"))
-        .map((config) => ({
-          name: config.Spec.Name,
-          sha256: sha256Hex(Buffer.from(config.Spec.Data ?? "", "base64")),
-        }));
+        .map((config) => {
+          const app = config.Spec.Labels?.[OPSCREW_APP_LABEL];
+          return {
+            name: config.Spec.Name,
+            sha256: sha256Hex(Buffer.from(config.Spec.Data ?? "", "base64")),
+            ...(app !== undefined && { app }),
+          };
+        });
     },
     async createSwarmConfig(environmentId, input) {
       await call({
         method: "POST",
         path: `/api/endpoints/${id(environmentId)}/docker/configs/create`,
-        body: { Name: input.name, Data: Buffer.from(input.content, "utf8").toString("base64") },
+        body: {
+          Name: input.name,
+          Labels: { [OPSCREW_APP_LABEL]: input.app },
+          Data: Buffer.from(input.content, "utf8").toString("base64"),
+        },
         action: `create the Swarm config ${input.name}`,
         access: "create Swarm configs on the environment",
       });
+    },
+    async removeSwarmConfig(environmentId, name) {
+      const valid = SwarmConfigNameSchema.safeParse(name);
+      if (!valid.success) {
+        throw new OpsCrewError("INVALID_INPUT", "That is not a Swarm config name.");
+      }
+      try {
+        const result = await call({
+          method: "DELETE",
+          path: `/api/endpoints/${id(environmentId)}/docker/configs/${encodeURIComponent(valid.data)}`,
+          action: `remove the Swarm config ${valid.data}`,
+          access: "remove Swarm configs on the environment",
+          notFound: "absent",
+        });
+        return result === "absent" ? "absent" : "removed";
+      } catch (error) {
+        // Docker answers 400 (swarmkit's InvalidArgument) for a config a service uses; 409 too.
+        if (
+          error instanceof PortainerApiError &&
+          (error.status === 400 || error.status === 409) &&
+          /\bin use\b/i.test(error.message)
+        ) {
+          return "in-use";
+        }
+        throw error;
+      }
     },
     async listContainers(environmentId) {
       const list = await get(
@@ -827,7 +890,9 @@ export function portainerClient(
         "list the environment's volumes",
       );
       return (body.Volumes ?? []).map((volume) => {
-        const project = volume.Labels?.[COMPOSE_PROJECT_LABEL];
+        // A Swarm stack's volume carries its stack's name instead of a Compose project.
+        const project =
+          volume.Labels?.[COMPOSE_PROJECT_LABEL] ?? volume.Labels?.[SWARM_STACK_LABEL];
         return { name: volume.Name, ...(project !== undefined && { project }) };
       });
     },
@@ -1301,16 +1366,30 @@ const dockerInfoSchema = z.object({
   MemTotal: z.int().positive().optional(),
 });
 const swarmSchema = z.object({ ID: z.string().min(1) });
-const swarmConfigSchema = z.object({
-  Spec: z.object({ Name: z.string().min(1), Data: z.string().optional() }),
-});
 const labelsSchema = z.record(z.string(), z.string()).nullable().optional();
+const swarmConfigSchema = z.object({
+  Spec: z.object({ Name: z.string().min(1), Labels: labelsSchema, Data: z.string().optional() }),
+});
 const swarmServiceSchema = z.object({
   ID: z.string().min(1),
   Spec: z
     .object({
       Name: z.string().optional(),
       Labels: labelsSchema,
+      TaskTemplate: z
+        .object({
+          ContainerSpec: z
+            .object({
+              Configs: z
+                .array(z.object({ ConfigName: z.string().optional() }))
+                .nullable()
+                .optional(),
+            })
+            .nullable()
+            .optional(),
+        })
+        .nullable()
+        .optional(),
     })
     .nullable()
     .optional(),

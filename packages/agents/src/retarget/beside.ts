@@ -5,7 +5,7 @@
  * plan before any change.
  */
 import { listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
-import { EDGE_PROXIES, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
+import { caddyMemoryMb, EDGE_PROXIES, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
 import {
   type CostEstimate,
   type DeployPlan,
@@ -150,7 +150,9 @@ export async function besideFirstApp(
     { name, memoryMb: hostDescription(first.plan).memoryMb, tunnel: false },
     ...otherAppsMemory(facts).filter((other) => other.name !== app),
   ];
-  const edgeMb = edgeMemoryMb(edgeProxy(first.plan));
+  // The apps on the server share its Caddy, which gets the larger of their limits.
+  const caddyMb = Math.max(caddyMemoryMb(first.plan), caddyMemoryMb(plan));
+  const edgeMb = edgeMemoryMb(edgeProxy(first.plan), caddyMb);
   const memory = ownServerMemory(serverMb, appMemoryMb(moving), others, edgeMb, undefined, {
     server: `The server of "${name}"`,
     hint: `Lower the memory limits in ${planFile(deps)} (app.memoryMb, and those of the workers and services), or name the folder of another app whose server has more memory free; then run \`${AGAIN}\` again.`,

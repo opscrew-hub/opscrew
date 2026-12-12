@@ -23,7 +23,7 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import {
-  CADDY_MEMORY_MB,
+  STORAGE_CADDY_MEMORY_MB,
   STORAGE_NAMES,
   scheduleHours,
   VERIFIER_MEMORY_MB,
@@ -78,7 +78,7 @@ const GARAGE_SERVICE = "garage";
 export function storageEdgeLimits(storage: Pick<StorageServer, "kind"> | undefined): MemoryLimit[] {
   if (storage === undefined) return [];
   return [
-    { name: "the storage edge's Caddy", memoryMb: CADDY_MEMORY_MB },
+    { name: "the storage edge's Caddy", memoryMb: STORAGE_CADDY_MEMORY_MB },
     ...(storage.kind === "sftp-links"
       ? [{ name: "the link verifier", memoryMb: VERIFIER_MEMORY_MB }]
       : []),
@@ -249,23 +249,19 @@ export async function readStorageServers(
 /**
  * What is recorded of the provisioned storage server `name`: its kind, provider, location, and
  * volume size from {@link readStorageServers} (written only once provision applies the server,
- * never from rendered `terraform.tfvars.json`), falling back to `deployed` only for fields not yet
- * recorded there.
+ * never from rendered `terraform.tfvars.json`).
  */
 export async function provisionedStorage(
-  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  paths: Pick<ProjectPaths, "stateDir">,
   name: string,
-  deployed:
-    | { infraDir?: string; location?: string | undefined; volumeGb?: number | undefined }
-    | undefined = undefined,
 ): Promise<ProvisionedStorage> {
   const recorded = (await readStorageServers(paths))?.servers[name];
-  const location = recorded?.location ?? deployed?.location;
-  const volumeGb = recorded?.volumeGb ?? deployed?.volumeGb;
+  if (recorded === undefined) return {};
   return {
-    ...(recorded === undefined ? {} : { kind: recorded.kind, provider: recorded.provider }),
-    ...(location === undefined ? {} : { location }),
-    ...(volumeGb === undefined ? {} : { volumeGb }),
+    kind: recorded.kind,
+    provider: recorded.provider,
+    ...(recorded.location === undefined ? {} : { location: recorded.location }),
+    ...(recorded.volumeGb === undefined ? {} : { volumeGb: recorded.volumeGb }),
   };
 }
 

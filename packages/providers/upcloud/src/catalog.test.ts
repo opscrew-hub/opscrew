@@ -10,11 +10,19 @@ import {
   UPCLOUD_ZONES,
 } from "./static-prices";
 
-/** Design's smallest disk for a new cloud server (`MIN_DISK_GB` in agents' sizing). */
-const DESIGN_MIN_DISK_GB = 40;
-
-/** Decision 24's plans, as `[id, vCPUs, GB of memory, GB of MaxIOPS disk, EUR a month]`. */
+/**
+ * The plans OpsCrew offers, as `[id, vCPUs, GB of memory, GB of included disk, EUR a month]`: the
+ * Starter plans with 2 GB or more (080 design 4), then decision 24's Premium plans.
+ */
 const PLANS: [string, number, number, number, number][] = [
+  ["STARTER-1xCPU-2GB", 1, 2, 20, 6],
+  ["STARTER-2xCPU-2GB", 2, 2, 30, 8],
+  ["STARTER-1xCPU-4GB", 1, 4, 30, 10],
+  ["STARTER-2xCPU-4GB", 2, 4, 30, 12],
+  ["STARTER-2xCPU-8GB", 2, 8, 40, 18],
+  ["STARTER-4xCPU-8GB", 4, 8, 40, 20],
+  ["STARTER-2xCPU-16GB", 2, 16, 50, 24],
+  ["STARTER-4xCPU-16GB", 4, 16, 50, 28],
   ["PREMIUM-2xCPU-2GB", 2, 2, 50, 16],
   ["PREMIUM-2xCPU-4GB", 2, 4, 50, 26],
   ["PREMIUM-2xCPU-8GB", 2, 8, 100, 38],
@@ -23,7 +31,7 @@ const PLANS: [string, number, number, number, number][] = [
 ];
 
 describe("UpCloudCatalog offers", () => {
-  it("offers the five Premium plans in every mapped zone, billed by the hour from the dated list", async () => {
+  it("offers the Starter and Premium plans in every mapped zone, billed by the hour from the dated list", async () => {
     const offers = await new UpCloudCatalog().listOffers();
 
     expect(UPCLOUD_ZONES).toEqual([
@@ -57,7 +65,6 @@ describe("UpCloudCatalog offers", () => {
       });
       expect(offer.monthly.currency).toBe("EUR");
       expect(offer.setupFee).toBeUndefined();
-      expect(offer.diskGb).toBeGreaterThanOrEqual(DESIGN_MIN_DISK_GB);
     }
     expect(STATIC_PRICES_AS_OF).toBe("2026-10-24T00:00:00.000Z");
   });
@@ -82,21 +89,45 @@ describe("UpCloudCatalog offers", () => {
     expect(await catalog.listOffers("se-sto1")).toEqual([]);
   });
 
-  it("keeps the table's plan sizes in step with their names", () => {
+  it("keeps the table's plan sizes in step with their names, on each line's storage tier", () => {
     for (const plan of STATIC_PLANS) {
-      expect(plan.id).toBe(`PREMIUM-${plan.vcpus}xCPU-${plan.memoryGb}GB`);
+      const line = plan.tier === "standard" ? "STARTER" : "PREMIUM";
+      expect(plan.id).toBe(`${line}-${plan.vcpus}xCPU-${plan.memoryGb}GB`);
+    }
+    expect(STATIC_PLANS.filter((p) => p.tier === "standard")).toHaveLength(8);
+  });
+
+  it("leaves out the Starter plan with 1 GB of memory", () => {
+    expect(STATIC_PLANS.map((p) => p.id)).not.toContain("STARTER-1xCPU-1GB");
+    expect(Math.min(...STATIC_PLANS.map((p) => p.memoryGb))).toBe(2);
+  });
+
+  it("makes STARTER-2xCPU-2GB the cheapest plan of at least 1 vCPU, 2 GB and 30 GB in every zone", async () => {
+    const offers = await new UpCloudCatalog().listOffers();
+
+    for (const zone of UPCLOUD_ZONES) {
+      const fits = offers
+        .filter((o) => o.location === zone && o.vcpus >= 1 && o.memoryGb >= 2 && o.diskGb >= 30)
+        .sort((a, b) => a.monthly.amount - b.monthly.amount);
+      expect(fits[0]).toMatchObject({ id: "STARTER-2xCPU-2GB", monthly: { amount: 8 } });
     }
   });
 });
 
 describe("UpCloudCatalog with a plan lister", () => {
-  it("marks unavailable each offer whose plan UpCloud doesn't list", async () => {
-    const listPlans = vi.fn(async () => ["PREMIUM-2xCPU-4GB", "PREMIUM-4xCPU-8GB", "STARTER-1"]);
+  it("marks unavailable each offer whose plan UpCloud doesn't list, Starter and Premium alike", async () => {
+    const listPlans = vi.fn(async () => [
+      "STARTER-1xCPU-1GB",
+      "STARTER-2xCPU-2GB",
+      "PREMIUM-2xCPU-4GB",
+      "PREMIUM-4xCPU-8GB",
+      "STARTER-1",
+    ]);
     const offers = await new UpCloudCatalog({ listPlans }).listOffers();
 
     expect(offers).toHaveLength(PLANS.length * UPCLOUD_ZONES.length);
     const available = new Set(offers.filter((o) => o.available).map((o) => o.id));
-    expect([...available]).toEqual(["PREMIUM-2xCPU-4GB", "PREMIUM-4xCPU-8GB"]);
+    expect([...available]).toEqual(["STARTER-2xCPU-2GB", "PREMIUM-2xCPU-4GB", "PREMIUM-4xCPU-8GB"]);
     for (const offer of offers) {
       expect(offer.source).toBe("static");
     }

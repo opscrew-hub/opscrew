@@ -23,8 +23,9 @@ export const CLOUDFLARED_METRICS = "127.0.0.1:20241";
 export const CONNECTOR_METRICS = "127.0.0.1:0";
 
 /**
- * The memory limit of an app's tunnel connector on a server, in MB. The shared edge's 128 MB that
- * design counts on every server includes one; each further tunnelled app adds its own.
+ * The memory limit of an app's tunnel connector on a server, in MB. The shared edge's memory that
+ * design counts on every server (`EDGE_MEMORY_MB`, 192 MB) includes one; each further tunnelled
+ * app adds its own.
  */
 export const CONNECTOR_MEMORY_MB = 32;
 

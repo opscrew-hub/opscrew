@@ -18,6 +18,7 @@ import {
   type SiteDetection,
 } from "@opscrew/detect";
 import {
+  caddyMemoryMb,
   type EdgeProxy,
   edgeMemoryMb,
   edgeProxy,
@@ -46,10 +47,13 @@ import {
   isManagedCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
+  type LocalhostDeployTarget,
   type MonitoringSettings,
   type Observability,
+  type OwnDeployTarget,
   onOneServer,
   type PlanService,
+  type PortainerDeployTarget,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -74,6 +78,7 @@ import {
 import type { PhaseDeps } from "../context";
 import {
   applyDeclared,
+  declaredFile,
   declaredForTarget,
   readDeclared,
   withDeclaredComponents,
@@ -103,6 +108,7 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
+import { requireSwarmStack } from "../portainer/swarm";
 import { sharedPreviewsLimit } from "../previews/host";
 import {
   DEFAULT_CLOUD_PROVIDER,
@@ -205,6 +211,7 @@ import {
   componentsKeepData,
   PORTAINER_HOST_NOTE,
   PORTAINER_PRICE_NOTE,
+  PORTAINER_SWARM_NOTE,
   type PortainerDesignChoice,
   portainerBackupsNote,
   portainerChoiceProblem,
@@ -234,7 +241,13 @@ import {
   serverlessDeployLine,
   serverlessSecretWarnings,
 } from "./serverless";
-import { ownServerMemory, regionLocations, type ServerApp, sizeFor } from "./sizing";
+import {
+  designedCaddyMemoryMb,
+  ownServerMemory,
+  regionLocations,
+  type ServerApp,
+  sizeFor,
+} from "./sizing";
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
 import { s3StorageServer, withStoragePlacement } from "./storage-server";
@@ -692,6 +705,7 @@ async function priceOwnServer(
   designed: Designed,
   onApp: Components,
   edge: EdgeProxy,
+  caddyMb: number | undefined,
   previews: PlanBasis["previews"],
   noWeb: HealthCheck | undefined,
 ): Promise<DesignPreview> {
@@ -713,6 +727,7 @@ async function priceOwnServer(
     serving,
     components: onApp,
     edge,
+    ...(caddyMb === undefined ? {} : { caddyMb }),
     ...(previews === undefined ? {} : { previewCap: previews.cap }),
     ...(previews?.host === undefined ? {} : { previewHost: previews.host }),
     ...(first === undefined ? {} : { shares: sharedServerOption(first, input?.apps ?? []) }),
@@ -748,18 +763,17 @@ async function priceOwnServer(
 
 /**
  * The single option in the user's existing Portainer, from the interview's answers in
- * `.opscrew/server.json`: no price, the environment's architecture, and the notes that OpsCrew
- * does not change the host and on what OpsCrew backs up.
- * @throws OpsCrewError `PHASE_PRECONDITION` when the answers are missing or the requirements no
- * longer allow them.
+ * `.opscrew/server.json` (`choice`): no price, the environment's architecture, and the notes that
+ * OpsCrew does not change the host and on what OpsCrew backs up.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the requirements no longer allow the answers.
  */
 async function pricePortainer(
   deps: PhaseDeps,
   { facts, requirements }: DesignInputs,
   warnings: string[],
   designed: Designed,
+  choice: PortainerDesignChoice,
 ): Promise<DesignPreview> {
-  const choice = portainerDesignChoice(await readPortainerConnection(deps.paths));
   const problem = portainerChoiceProblem(requirements, choice);
   if (problem !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", problem.message, { hint: problem.hint });
@@ -777,7 +791,11 @@ async function pricePortainer(
     ),
   );
   deps.reporter.info(PORTAINER_HOST_NOTE);
-  deps.reporter.info(portainerBackupsNote(componentsKeepData(designed.components)));
+  deps.reporter.info(
+    choice.swarm === true
+      ? PORTAINER_SWARM_NOTE
+      : portainerBackupsNote(componentsKeepData(designed.components)),
+  );
   appWarnings(facts, designed.components, warner(deps, warnings));
   return {
     options: [option],
@@ -838,6 +856,7 @@ async function componentsFor(
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
+  swarm: boolean,
   storageServer: string | undefined,
 ): Promise<Designed> {
   const designed = designComponents({
@@ -845,6 +864,7 @@ async function componentsFor(
     requirements,
     previous,
     vcpus,
+    swarm,
     storageServer,
     ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
@@ -909,6 +929,8 @@ type PricedPreview = DesignPreview & {
   kept?: ReadonlyMap<string, string>;
   /** A preview server OpsCrew creates: the cap it was sized for. */
   previewCap?: number;
+  /** Caddy's memory limit design plans ({@link plannedCaddyMb}); none for Caddy's default. */
+  caddyMb?: number;
 };
 
 /**
@@ -1058,6 +1080,32 @@ async function priceHosting(
   };
 }
 
+/**
+ * The memory limit design plans for the edge's Caddy ({@link designedCaddyMemoryMb}): the user's
+ * value in the previous plan, else 64 MB for a small site alone on its server's edge. It is alone
+ * when it has a web process, shares no server another app was created for, runs no previews on
+ * its server and has none of another environment there, and the server's records name no other
+ * OpsCrew app.
+ */
+function plannedCaddyMb(
+  requirements: Requirements,
+  basis: PlanBasis,
+  ownServer: OwnServerDesignInput | undefined,
+): number | undefined {
+  const { previous } = basis;
+  const alone =
+    basis.noWeb === undefined &&
+    basis.previews === undefined &&
+    basis.sharedPreviews === undefined &&
+    ownServer?.shares === undefined &&
+    (ownServer?.apps ?? []).every((app) => app.name === previous?.app.name);
+  const set =
+    previous !== undefined && "caddyMemoryMb" in previous.target
+      ? previous.target.caddyMemoryMb
+      : undefined;
+  return designedCaddyMemoryMb(requirements.expectedMonthlyUsers, set, alone);
+}
+
 async function priceOptions(
   deps: PhaseDeps,
   inputs: DesignInputs,
@@ -1086,20 +1134,32 @@ async function priceOptions(
         }).catalog())
       : undefined;
   const vcpus = (await ownCatalog?.listOffers())?.[0]?.vcpus;
+  // The interview's answers for the user's Portainer, and whether its environment is a Swarm.
+  const portainer =
+    requirements.provider === "portainer"
+      ? portainerDesignChoice(await readPortainerConnection(deps.paths))
+      : undefined;
   const designed = await componentsFor(
     deps,
     inputs,
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
+    portainer?.swarm === true,
     basis.storageServer,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
-  if (requirements.provider === "portainer") {
-    return pricePortainer(deps, inputs, warnings, designed);
+  // Caddy's memory limit: the user's, else 64 MB for a lone small site.
+  const caddyMb = plannedCaddyMb(requirements, basis, ownServer);
+  const withCaddyMb = caddyMb === undefined ? {} : { caddyMb };
+  if (portainer !== undefined) {
+    return {
+      ...(await pricePortainer(deps, inputs, warnings, designed, portainer)),
+      ...withCaddyMb,
+    };
   }
   if (requirements.provider === "localhost") {
-    return priceLocalhost(deps, inputs, warnings, designed, basis);
+    return { ...(await priceLocalhost(deps, inputs, warnings, designed, basis)), ...withCaddyMb };
   }
   if (isServerlessProvider(requirements.provider)) {
     return priceServerless(deps, requirements.provider, inputs, warnings, designed, previous);
@@ -1125,7 +1185,7 @@ async function priceOptions(
   };
   // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15).
   if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
-    return priceCreated(deps, {
+    const created = await priceCreated(deps, {
       facts,
       requirements,
       provider: requirements.provider,
@@ -1133,15 +1193,17 @@ async function priceOptions(
       designed,
       components,
       edge,
+      ...withCaddyMb,
       previous,
       warn: warner(deps, warnings),
       warnings,
       appWarnings: () => appWarnings(facts, designed.components, warner(deps, warnings)),
       ...(override === undefined ? {} : { catalog: override }),
     });
+    return { ...created, ...withCaddyMb };
   }
   if (ownCatalog !== undefined) {
-    return priceOwnServer(
+    const own = await priceOwnServer(
       deps,
       inputs,
       ownCatalog,
@@ -1150,9 +1212,11 @@ async function priceOptions(
       designed,
       components,
       edge,
+      caddyMb,
       basis.previews,
       noWeb,
     );
+    return { ...own, ...withCaddyMb };
   }
   const provider = requestedProvider(requirements);
   const { reporter } = deps;
@@ -1185,7 +1249,7 @@ async function priceOptions(
         : await previewCapacity(
             from,
             previews,
-            sizeFor(sizedFacts, requirements, components, edge),
+            sizeFor(sizedFacts, requirements, components, edge, undefined, undefined, caddyMb),
             regionLocations(region, provider),
           );
     const options = await buildDesignOptionSet({
@@ -1195,6 +1259,7 @@ async function priceOptions(
       now,
       components,
       edge,
+      ...withCaddyMb,
       deployed,
       environment: deps.paths.environment,
       ...(planned === undefined ? {} : { backups: planned }),
@@ -1253,6 +1318,7 @@ async function priceOptions(
     catalog,
     kept: set.options.kept,
     ...(set.cap === undefined ? {} : { previewCap: set.cap }),
+    ...withCaddyMb,
   };
 }
 
@@ -1447,7 +1513,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
           ),
         };
   const sharedPreviews = previews === undefined ? await sharedPreviewsLimit(paths) : undefined;
-  const preview = await priceOptions(deps, inputs, options.catalog, warnings, ownServer, {
+  const planBasis: PlanBasis = {
     previous,
     shared: basis?.plan,
     ...(noWeb === undefined ? {} : { noWeb }),
@@ -1467,8 +1533,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
             ...(previewHost === undefined ? {} : { host: previewHost }),
           },
         }),
-  });
-  const { facts, requirements, priceSource, components } = preview;
+  };
+  const preview = await priceOptions(deps, inputs, options.catalog, warnings, ownServer, planBasis);
+  const { facts, requirements, priceSource, components, caddyMb } = preview;
   // A new preview environment on a chosen server type takes the cap that type holds.
   const named =
     options.environment?.previews === undefined || preview.previewCap === undefined
@@ -1660,19 +1727,25 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const added = fromSource?.added ?? ownAdded;
   // The scheduled check: on for prod and off elsewhere, unless the plan already says; the
   // snapshots: the previous plan's, else proposed on an own server or Portainer (FR-2410).
-  const kept = withDesignedSnapshots(
-    withDesignedCheck(
-      name === "prod" && source === undefined ? own : environmentPlan(shared, source, keep, paths),
-      name,
+  const kept = withCaddyMemory(
+    withDesignedSnapshots(
+      withDesignedCheck(
+        name === "prod" && source === undefined
+          ? own
+          : environmentPlan(shared, source, keep, paths),
+        name,
+      ),
+      previous,
+      requirements,
     ),
-    previous,
-    requirements,
+    caddyMb,
   );
   // The services placed on other servers, those servers, the private network and a move (018).
   // Neither a server-less site nor a hosting account has a server: no proxy of OpsCrew's runs.
   // An app without a web process runs no edge and no kamal-proxy either (FR-6813).
   const noServer = serverless !== undefined || hosting !== undefined;
-  const edgeMb = noServer || noWeb !== undefined ? 0 : edgeMemoryMb(edgeProxy(kept));
+  const edgeMb =
+    noServer || noWeb !== undefined ? 0 : edgeMemoryMb(edgeProxy(kept), caddyMemoryMb(kept));
   const placement = await designPlacement(
     deps,
     {
@@ -1735,7 +1808,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       chosen.target.memoryGb * 1024,
       cap,
       appMemoryMb(onApp),
-      edgeMemoryMb(edgeProxy(plan)),
+      edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan)),
       previewHost,
     );
   } else if (chosen.target.provider === "own") {
@@ -1744,7 +1817,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const ownEdgeMb =
       noWeb !== undefined && (shares === undefined || webProcessOf(shares.first) === undefined)
         ? 0
-        : edgeMemoryMb(edgeProxy(plan));
+        : edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan));
     const memory = ownServerMemory(
       chosen.target.memoryGb * 1024,
       appMemoryMb(onApp),
@@ -1800,6 +1873,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
   }
+  // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
+  requireSwarmStack(plan);
   await requireOwnHostnames(paths, plan);
   requireCheckSettingsPlace(paths, plan);
   // The Cloudflare uptime Worker: not on a hosting account yet, and only with the webhook.
@@ -2545,6 +2620,58 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
   );
 }
 
+type GameAgent = NonNullable<NonNullable<DeployPlan["gameServer"]>["agent"]>;
+
+/** `agent` with the declared app's `game`: its console, and its `rcon` (none without one). */
+function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"]>): GameAgent {
+  const { rcon: _rcon, ...rest } = agent;
+  return {
+    ...rest,
+    console: game.console,
+    ...(game.rcon === undefined ? {} : { rcon: game.rcon }),
+  };
+}
+
+/**
+ * The name of RCON's password variable with `console: rcon` (ADR 0043, 2026-12-11 amendment),
+ * else undefined. The password is OpsCrew's, so a declared app that names the variable itself is
+ * refused.
+ * @throws OpsCrewError `INVALID_INPUT` when `declared`'s `app.env` names the variable.
+ */
+function rconPasswordVariable(
+  gameServer: DeployPlan["gameServer"],
+  declared: DeclaredApp | undefined,
+  plan: DeployPlan,
+): string | undefined {
+  const agent = gameServer?.agent;
+  if (agent?.console !== "rcon" || agent.rcon === undefined) return undefined;
+  const name = agent.rcon.passwordVar;
+  if (declared?.app?.env?.some((variable) => variable.name === name)) {
+    const file = declaredFile(plan.app.key);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${file} declares ${name} in app.env, but OpsCrew generates RCON's password in it (gameServer.agent.rcon.passwordVar, with console: rcon). plan.yaml was not changed.`,
+      { hint: `Remove ${name} from app.env in ${file}, then run \`opscrew design\` again.` },
+    );
+  }
+  return name;
+}
+
+/**
+ * `env` with the variable `name` as a generated secret, in place of any of that name: OpsCrew
+ * generates its value once at provision and keeps it from then on. `env` as it is without `name`.
+ */
+function withRconPassword(
+  env: DeployPlan["app"]["env"],
+  name: string | undefined,
+): DeployPlan["app"]["env"] {
+  if (name === undefined) return env;
+  const generated = { name, secret: true, source: "generated" as const };
+  return env.some((variable) => variable.name === name)
+    ? env.map((variable) => (variable.name === name ? generated : variable))
+    : [...env, generated];
+}
+
 /**
  * Carries what the user and later phases put into the previous plan over to the new one, every
  * field design does not derive from the requirements or the facts: `deployment`, `approvals`,
@@ -2574,7 +2701,8 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * written, and missing stays missing (prod's list never comes in). The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan. `gameServer` is kept too (not on a server-less
- * target), its agent taking `declared`'s `game.console` when it is set.
+ * target), its agent taking `declared`'s `game` when it is set ({@link withDeclaredGame}); with
+ * `console: rcon`, RCON's password variable is a generated secret ({@link rconPasswordVariable}).
  */
 function keepPlanSettings(
   fresh: DeployPlan,
@@ -2623,13 +2751,14 @@ function keepPlanSettings(
   const proxied = userProxy ? previous.dns.proxied : fresh.dns.proxied;
   const keptSecurity = previous.dns.proxied === proxied ? previous.security : security;
   const { registration } = previous.dns;
-  // The game image's console the app declares (the dashboard's catalog sets it) wins, like every
-  // declared field; without one, plan.yaml's own stays.
+  // The game image's console and RCON the app declares (the dashboard's catalog sets them) win,
+  // like every declared field; without them, plan.yaml's own stay.
   const gameAgent = previous.gameServer?.agent;
   const gameServer =
     gameAgent === undefined || declared?.game === undefined
       ? previous.gameServer
-      : { ...previous.gameServer, agent: { ...gameAgent, console: declared.game.console } };
+      : { ...previous.gameServer, agent: withDeclaredGame(gameAgent, declared.game) };
+  const rconPassword = serverless ? undefined : rconPasswordVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
     ...fresh,
@@ -2646,21 +2775,26 @@ function keepPlanSettings(
         : { capAdd: previous.app.capAdd }),
       ...(userDockerfile ? { dockerfile: previous.app.dockerfile } : {}),
       ...(sharedPaths.length > 0 ? { sharedPaths } : {}),
-      env: [
-        ...fresh.app.env.map((variable) => {
-          const before = variables.get(variable.name);
-          if (before === undefined) return variable;
-          // A service turned on or off decides the variables OpsCrew fills from it.
-          // What runs decides the variables it fills, and one it filled that nothing fills now (a
-          // service turned off) is the user's again.
-          const filled = filledBefore.has(variable.name) || filledNow.has(variable.name);
-          const unfilled = before.source === "derived" && variable.source !== "derived";
-          if (filled || unfilled) return { ...variable, secret: before.secret || variable.secret };
-          // Fail closed: a name now detected as secret stays secret, never a build argument.
-          return { ...before, secret: before.secret || variable.secret };
-        }),
-        ...added,
-      ],
+      env: withRconPassword(
+        [
+          ...fresh.app.env.map((variable) => {
+            const before = variables.get(variable.name);
+            if (before === undefined) return variable;
+            // A service turned on or off decides the variables OpsCrew fills from it.
+            // What runs decides the variables it fills, and one it filled that nothing fills now (a
+            // service turned off) is the user's again.
+            const filled = filledBefore.has(variable.name) || filledNow.has(variable.name);
+            const unfilled = before.source === "derived" && variable.source !== "derived";
+            if (filled || unfilled) {
+              return { ...variable, secret: before.secret || variable.secret };
+            }
+            // Fail closed: a name now detected as secret stays secret, never a build argument.
+            return { ...before, secret: before.secret || variable.secret };
+          }),
+          ...added,
+        ],
+        rconPassword,
+      ),
     },
     // `www` is the user's for the same domain; the zone, with a registration `opscrew domain buy`
     // recorded, stays while the domain is inside it.
@@ -2710,7 +2844,11 @@ function keepPlanSettings(
     },
     supplyChain: answeredLater || serverless ? fresh.supplyChain : previous.supplyChain,
   });
-  if (kept.success) return { plan: kept.data, added: added.map((variable) => variable.name) };
+  if (kept.success) {
+    // RCON's password is OpsCrew's now, never one the user added by hand.
+    const names = added.map((variable) => variable.name).filter((name) => name !== rconPassword);
+    return { plan: kept.data, added: names };
+  }
   const portainer = previous.portainer;
   const issue = kept.error.issues[0];
   const field = issue?.path.join(".") || "plan";
@@ -2757,6 +2895,27 @@ function keptObservability(fresh: DeployPlan, kept: Observability): Observabilit
   if (fresh.target.provider !== "localhost" || kept.check === undefined) return kept;
   const { check: _check, ...rest } = kept;
   return rest;
+}
+
+/**
+ * `plan` with Caddy's memory limit design planned (`caddyMb`, {@link plannedCaddyMb}) on a target
+ * that runs Caddy ({@link runsCaddy}); none leaves Caddy its default.
+ */
+function withCaddyMemory(plan: DeployPlan, caddyMb: number | undefined): DeployPlan {
+  const { target } = plan;
+  if (!runsCaddy(target)) return plan;
+  const { caddyMemoryMb: _kept, ...rest } = target;
+  return { ...plan, target: caddyMb === undefined ? rest : { ...rest, caddyMemoryMb: caddyMb } };
+}
+
+/**
+ * True when `target` runs Caddy in front of the app: a server's or this computer's edge with
+ * `edge: caddy`, and a Portainer stack.
+ */
+function runsCaddy(
+  target: DeployTarget,
+): target is CloudDeployTarget | OwnDeployTarget | PortainerDeployTarget | LocalhostDeployTarget {
+  return "edge" in target ? target.edge === "caddy" : target.provider === "portainer";
 }
 
 /**

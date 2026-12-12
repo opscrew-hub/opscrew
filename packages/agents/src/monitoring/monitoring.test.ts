@@ -557,7 +557,7 @@ describe("monitoringEnable --on app", () => {
     const error = await failure(
       monitoringEnable(deps, plan, { on: "app", services: new FakeServers().services() }),
     );
-    expect(error.message).toContain("would come to 4064 MB");
+    expect(error.message).toContain("would come to 4128 MB");
     expect(error.hint).toContain("such as cx33,");
   });
 });

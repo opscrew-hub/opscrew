@@ -27,5 +27,19 @@
     "typescript": "^7.0.2",
     "vitest": "^5.0.3",
     "zod": "^4.6.5"
+  },
+  "pnpm": {
+    "overrides": {
+      "@hono/node-server": "^2.1.6",
+      "body-parser": "^2.4.0",
+      "cross-spawn": "^7.1.1",
+      "esbuild": "^0.28.2",
+      "fast-uri": "^3.1.9",
+      "fast-xml-parser": "^5.12.1",
+      "hono": "^4.13.16",
+      "ip-address": "^10.7.4",
+      "qs": "^6.16.1",
+      "zod": "^4.6.6"
+    }
   }
 }

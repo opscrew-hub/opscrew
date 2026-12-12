@@ -12,6 +12,7 @@ import {
   snapshotOffsiteOf,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { swarmPortainer } from "../../portainer/__fixtures__/swarm";
 import { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR } from "../../provision/portainer";
 import { runProvision } from "../../provision/run";
 import { OFFSITE_KEY_VARS } from "../../provision/storage";
@@ -140,6 +141,8 @@ export interface PortainerProjectOptions {
   answer?: (request: ApprovalRequest) => boolean | { approved: boolean; confirmation?: string };
   env?: Record<string, string | undefined>;
   connection?: Partial<PortainerConnectionInput>;
+  /** Portainer's environment is a Docker Swarm with one manager (`swarmPortainer`). */
+  swarm?: true;
 }
 
 /**
@@ -168,7 +171,10 @@ export async function portainerProject(o: PortainerProjectOptions = {}) {
     });
   }
   await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${secrets.stripe}\n`);
-  const fake = fakePortainer({ token: secrets.portainerToken, ...o.portainer });
+  const fake = (o.swarm ? swarmPortainer : fakePortainer)({
+    token: secrets.portainerToken,
+    ...o.portainer,
+  });
   const github = new PortainerLifecycleGitHub(project.bare);
   const handler = new ScriptedApprovalHandler(o.answer ?? (() => true));
   const inherited = { ...process.env };

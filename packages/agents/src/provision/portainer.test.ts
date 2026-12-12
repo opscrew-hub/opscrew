@@ -34,6 +34,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
+import { swarmPortainer } from "../portainer/__fixtures__/swarm";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
 import { knownRecipients, sopsConfigFile } from "../secrets/store";
 import {
@@ -2388,6 +2389,29 @@ describe.skipIf(!findExecutable("git"))(
       const base = portainerPlan({ web: { mode: "caddy" } });
       return DeployPlanSchema.parse({ ...base, dns: { ...base.dns, proxied: true } });
     };
+
+    it("on a Docker Swarm, refuses the stack Caddy's origin TLS before anything is planned or applied in Cloudflare (FR-7509)", async () => {
+      const plan = proxied();
+      const s = await setup({
+        plan: DeployPlanSchema.parse({
+          ...plan,
+          target: { ...plan.target, swarm: true },
+          deploy: { ...plan.deploy, snapshots: false },
+        }),
+        fake: swarmPortainer({ token: PORTAINER_TOKEN }),
+      });
+      await expect(s.run()).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(
+          "Cloudflare origin TLS between Cloudflare and the stack's Caddy",
+        ),
+      });
+      // Cloudflare was not even read: no origin certificate, client certificate or rule planned.
+      expect(s.zone.calls).toEqual([]);
+      expect(s.handler.requests).toEqual([]);
+      expect(s.fake.mutations()).toEqual([]);
+      expect(await readOriginTlsValues(s.deps)).toEqual({});
+    });
 
     it("web mode caddy behind Cloudflare's proxy: Cloudflare first, then the stack holds the certificates in one variable", async () => {
       const s = await setup({ plan: proxied() });

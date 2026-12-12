@@ -117,7 +117,7 @@ export function storageVolumeCheck(plan: DeployPlan, server: string): string[] {
   const file = `${storage.root}/.opscrew-volume`;
   const marker = `opscrew-volume 1 ${plan.app.name} ${server}`;
   const read = `"$(head -c 256 ${file} 2> /dev/null | head -n 1)"`;
-  const unenterable = `::error::The storage volume's folder ${storage.root} on ${server} can't be read by the deploy user; make ${storage.root} traversable by the deploy user (for example \`sudo chmod o+x ${storage.root}\` on ${server}), then deploy again. The deploy changed nothing on that server.`;
+  const unenterable = `::error::The storage volume's folder ${storage.root} on ${server} can't be entered by the deploy user; make ${storage.root} traversable by the deploy user (for example \`sudo chmod o+x ${storage.root}\` on ${server}), then deploy again. The deploy changed nothing on that server.`;
   const unreadable = `::error::The storage volume's marker ${file} on ${server} can't be read by the deploy user; make ${file} readable by the deploy user (for example \`sudo chmod o+r ${file}\` on ${server}), then deploy again. The deploy changed nothing on that server.`;
   const stopped = `::error::The storage volume isn't mounted on ${server}; run \`npx ${opscrew(plan, "status")}\`. The deploy changed nothing on that server.`;
   return [

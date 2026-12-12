@@ -158,7 +158,7 @@ export const definition: CloudProviderDefinition = {
   displayName: "IONOS Cloud",
   name: "IONOS",
   serverNoun: "server",
-  // OpsCrew's own ids for the vCPU servers it offers (`vcpu-2-4`).
+  // OpsCrew's own ids for the vCPU servers and Basic Cubes it offers (`vcpu-2-4`, `cube-xs`).
   sizeNoun: "size",
   consoleUrl: DCD_URL,
   accountUrl: DCD_URL,
@@ -259,7 +259,7 @@ export const definition: CloudProviderDefinition = {
     descriptions: {
       location: "IONOS Cloud location of the server's data centre.",
       serverType:
-        "OpsCrew's size for an IONOS Cloud vCPU server (vCPUs and GB of memory, such as vcpu-2-4).",
+        "OpsCrew's size for an IONOS Cloud server: a vCPU server (vCPUs and GB of memory, such as vcpu-2-4), or a Basic Cube (such as cube-xs), which can't be resized and whose disk can't be snapshotted.",
       backups:
         "IONOS Cloud's backups, which OpsCrew doesn't turn on: always false, OpsCrew's own snapshots cover the data.",
     },
@@ -287,7 +287,7 @@ export const definition: CloudProviderDefinition = {
       label: "IONOS Cloud",
       hint: `for businesses only; servers in Frankfurt, Berlin, Newark and Lenexa; billed by the minute until deleted (${STOPPED}); a reserved IPv4 address (${STATIC_RATES.reservedIpv4Per30Days} EUR per 30 days) in each price; prices in EUR (a US contract with IONOS CLOUD Inc. bills in USD, at its own prices)`,
     },
-    design: { summaryNoun: "IONOS Cloud vCPU server", titleSuffix: " on IONOS Cloud" },
+    design: { summaryNoun: "IONOS Cloud server", titleSuffix: " on IONOS Cloud" },
     init: {
       fix: `${IONOS_CREDENTIALS_HINT} A token can't be limited: it acts as the user who made it, so make it as a sub-user, and give it at most 90 days. IONOS Cloud sells to businesses only.`,
       scopeNote: "",
@@ -308,7 +308,9 @@ export const definition: CloudProviderDefinition = {
         "OpsCrew takes an IONOS Cloud snapshot of the server's disk",
         "  before deleting its data centre (skip it with `--no-snapshot`). IONOS keeps snapshots apart from data centres, so",
         "  it may keep it after the data centre is gone, and bills it per GB per month until you delete it in the Data Center",
-        "  Designer.",
+        "  Designer. A Basic Cube's disk can't be snapshotted, so OpsCrew refuses that snapshot before the server is deleted:",
+        "  its own snapshots of the app's data and their off-site copies cover the data, so run `opscrew destroy --no-snapshot`",
+        "  for a Cube.",
       ],
       noSnapshot: [
         "- **Snapshot:** this app keeps no database on the server, so OpsCrew does not take a snapshot before deleting it.",

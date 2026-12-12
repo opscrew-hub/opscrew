@@ -790,16 +790,60 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
 });
 
 describe("gameServer.agent.console: how console-command reaches the game", () => {
-  it("stays absent when not set, and takes attach or linuxgsm", () => {
+  it("stays absent when not set, and takes attach, linuxgsm or rcon", () => {
     expect(GameServerAgentSchema.parse(VALID_FULL_AGENT)).not.toHaveProperty("console");
     for (const kind of GAME_SERVER_CONSOLES) {
-      expect(GameServerAgentSchema.parse({ ...VALID_FULL_AGENT, console: kind }).console).toBe(
-        kind,
-      );
+      const rcon = kind === "rcon" ? { rcon: { port: 25575, passwordVar: "RCON_PASSWORD" } } : {};
+      expect(
+        GameServerAgentSchema.parse({ ...VALID_FULL_AGENT, console: kind, ...rcon }).console,
+      ).toBe(kind);
     }
-    const parsed = GameServerAgentSchema.safeParse({ ...VALID_FULL_AGENT, console: "rcon" });
+    const parsed = GameServerAgentSchema.safeParse({ ...VALID_FULL_AGENT, console: "telnet" });
     expect(parsed.success).toBe(false);
     expect(parsed.error?.issues[0]?.path).toEqual(["console"]);
+  });
+
+  it("takes rcon's port and password variable exactly when console is rcon", () => {
+    expect(GAME_SERVER_CONSOLES).toContain("rcon");
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD" };
+    expect(
+      GameServerAgentSchema.parse({ ...VALID_FULL_AGENT, console: "rcon", rcon }),
+    ).toMatchObject({ console: "rcon", rcon });
+    expect(GameServerAgentSchema.parse(VALID_FULL_AGENT)).not.toHaveProperty("rcon");
+
+    const missing = GameServerAgentSchema.safeParse({ ...VALID_FULL_AGENT, console: "rcon" });
+    expect(missing.error?.issues.map((i) => i.path)).toEqual([["rcon"]]);
+    expect(missing.error?.issues[0]?.message).toMatch(/is required with console: rcon/);
+
+    for (const kind of ["attach", "linuxgsm", undefined]) {
+      const parsed = GameServerAgentSchema.safeParse({ ...VALID_FULL_AGENT, console: kind, rcon });
+      expect(
+        parsed.error?.issues.map((i) => i.path),
+        String(kind),
+      ).toEqual([["rcon"]]);
+      expect(parsed.error?.issues[0]?.message).toMatch(/is only for console: rcon/);
+    }
+  });
+
+  it("refuses an rcon port outside 1–65535, a password variable that isn't a variable name, or another field", () => {
+    const withRcon = (rcon: Record<string, unknown>) =>
+      GameServerAgentSchema.safeParse({ ...VALID_FULL_AGENT, console: "rcon", rcon });
+    for (const port of [0, 65536, 25575.5, "25575"]) {
+      expect(withRcon({ port, passwordVar: "RCON_PASSWORD" }).error?.issues[0]?.path).toEqual([
+        "rcon",
+        "port",
+      ]);
+    }
+    for (const passwordVar of ["RCON-PASSWORD", "1PASS", "", "RCON PASSWORD"]) {
+      expect(withRcon({ port: 25575, passwordVar }).error?.issues[0]?.path).toEqual([
+        "rcon",
+        "passwordVar",
+      ]);
+    }
+    expect(withRcon({ port: 25575 }).error?.issues[0]?.path).toEqual(["rcon", "passwordVar"]);
+    expect(
+      withRcon({ port: 25575, passwordVar: "RCON_PASSWORD", password: "x" }).error?.issues[0]?.code,
+    ).toBe("unrecognized_keys");
   });
 
   it("keeps appDataPath apart from the game's tmux folder, whatever the deploy user's UID, with linuxgsm alone", () => {

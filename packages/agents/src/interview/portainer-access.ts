@@ -64,7 +64,8 @@ function oneLine(name: string, id: number): string {
  * fingerprint read without trusting it (shown to the user before any token is sent), and the
  * environments listed with the certificate pinned. Each environment's kind follows the adapter's
  * `environmentKind` (`docker-agent` is a Docker host; a Swarm snapshot or Docker's Swarm mode is
- * `swarm`), and its architecture comes from Docker's `info` (only for a Docker host that is up).
+ * `swarm`), and its architecture comes from Docker's `info` (only for a Docker host or Swarm that
+ * is up; a Swarm's is its manager's).
  * A rejected token stops with its own plain message; other failures pass the adapter's error on.
  * The interview hides Portainer's address before it calls these.
  */
@@ -96,9 +97,10 @@ export function createPortainerAccess(options: PortainerAccessOptions): Portaine
         environments.map(async (env): Promise<PortainerEnvironment> => {
           const up = env.status === 1;
           const kind = adapterKind(env.type);
-          const dockerHost = (kind === "docker" || kind === "docker-agent") && env.swarm !== true;
-          // Docker's info is read only from a Docker host that is up; a failure leaves the
-          // architecture unknown, and the interview says so for that environment only.
+          // A Swarm's environment reaches its manager, whose Docker info gives its architecture.
+          const dockerHost = kind === "docker" || kind === "docker-agent";
+          // Docker's info is read only from a Docker host or Swarm that is up; a failure leaves
+          // the architecture unknown, and the interview says so for that environment only.
           const info =
             dockerHost && up ? await client.dockerInfo(env.id).catch(() => undefined) : undefined;
           const arch = architecture(info?.architecture);

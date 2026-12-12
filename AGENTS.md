@@ -121,6 +121,11 @@ checkout.
   rollback per release. Use its limits when implementing either controller. For #162 (ADR 0043),
   Principle I also permits a bounded game-server action agent installed by a hash-approved plan
   with target-enforced bounds, redacted auditing, and a pre-update world backup.
+  For feature 081 (ADR 0044), Principle I also permits a scheduled unlock of an environment's
+  encrypted data after a restart: through a forced-command SSH key and a script a hash-approved host
+  plan installed, the scheduled check and the deploy may only open that app's own encrypted volume
+  with its key, sent on standard input, mount it, start that app, and record the attempt with no
+  key in it. The key never goes on the server's disk.
 - Secrets never go into prompts, logs, audit entries, reports, generated files or fixtures.
 - Mutations go through typed adapters or the IaC engine, never ad-hoc shell commands.
 
@@ -195,7 +200,10 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     keeps that "changes requested" state (not draft) while you fix them; once the fixes and their
     comment are posted, re-request the lead's review. Only the lead's own pull requests go back to
     draft instead, because the lead can't request changes on a pull request from its own account
-    (`CLAUDE.md`).
+    (`CLAUDE.md`). **A pull request in draft that you fix or take over** (the lead's included,
+    Mihailo, 2026-12-11): once your fixes and their comment are posted and `pnpm check` is green,
+    mark it ready yourself (`gh pr ready <n>`) in the same step; a comment saying it's ready is not
+    enough.
   - **Notes for the reviewer** (Mihailo, 2026-12-10): right before you mark it ready for review
     (or right after you open it ready), post one signed comment on it, but only when the reviewer
     would otherwise have to ask:

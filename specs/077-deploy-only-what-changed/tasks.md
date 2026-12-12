@@ -396,7 +396,8 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
 
 - [ ] T7718 A step that fails before the start leaves the values as they were
   - **Owns:** in `packages/iac-templates/src/workflow/index.ts`, the upload step; in `switch.ts`,
-    the copies' pre-pull and services steps (`appEnvWrite`); their tests; `TEMPLATE_REVISIONS`,
+    the copies' pre-pull and services steps (`appEnvWrite`); in `index.ts`, `rollbackStep` and its
+    `if:` (widened by the lead, 2026-12-11); `AFFECTED_REVISIONS`; their tests; `TEMPLATE_REVISIONS`,
     `revisions.txt` and the snapshots it changes.
   - **Reads:** #296's `restore_values`; constitution IV; `SECURITY.md` (a private advisory
     tracks it).
@@ -409,6 +410,22 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
       back as they were, the way `restore_values` does, on the app server and on each copy;
     - **tests:** a failure injected after the write leaves both files byte-identical to before,
       on the app server and on a copy; a step that succeeds writes them as today.
+    - **an earlier step that succeeded** (the lead, 2026-12-11): a pre-start step keeps its
+      copy of the values on success; when a later step fails before the start, the rollback step
+      puts the values back on every server that holds a copy; once the start succeeds, the
+      copies are removed (a test: web-2's pre-pull succeeds, web-3's fails, both servers end with
+      their old files);
+    - **only this run's copy** (the lead, 2026-12-12): the kept copy carries its run
+      (`$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}`), and a rollback puts back only its own run's
+      copy. Another run's copy is left alone, with a warning. Tests: a later run that fails before
+      its start leaves an earlier run's copy alone, and so does a second attempt of the same run;
+      a runner without `GITHUB_RUN_ATTEMPT` still uploads and rolls back;
+    - **`AFFECTED_REVISIONS`** lists the templates before this fix (`gha-deploy` ≤ 6,
+      `deploy-steps` ≤ 7, `forgejo-gitea-deploy` ≤ 8), for the advisory the release publishes.
+      076 wave 3 and #283 took the revisions in between, and the wave's own fix rounds used some
+      that never shipped, so the fix ships at 7, 8 and 9. The advisory's `id` in `affected.ts` is a
+      placeholder (`opscrew-077-values-before-start`); the lead replaces it with the private
+      advisory's GHSA id before the 0.2.15 release (#331's review, N2).
   - **Verify:** as T7717.
   - **Effort:** high.
 
