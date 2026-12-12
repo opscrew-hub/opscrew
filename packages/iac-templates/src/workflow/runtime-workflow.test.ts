@@ -193,17 +193,20 @@ describe("renderWorkflow", () => {
     expect(rollback?.run).toContain(".env.previous");
   });
 
-  it("rolls back only when starting or checking the new version failed, or the start was cancelled", () => {
+  it("rolls back only when starting or checking the new version failed, the start was cancelled, or a step before it failed", () => {
     const deploy = steps("deploy");
     expect(deploy.find((s) => s.id === "start")?.name).toBe("Start the new version");
     expect(deploy.find((s) => s.id === "health")?.name).toBe("Check that the app is healthy");
     const rollback = deploy.find((s) => s.name?.startsWith("Roll back"));
     // A cancel during a rollback's database step reaches the rollback script, which puts the
-    // database back and starts the app again.
+    // database back and starts the app again. A skipped start (a step before it failed) puts back
+    // only the values the upload kept (T7718).
     expect(rollback?.if).toBe(
-      "(failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure')",
+      "(failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped' || steps.health.outcome == 'failure')",
     );
-    expect(deploy.at(-1)).toBe(rollback);
+    // Only the removal of those kept values comes after it, once the start ran.
+    expect(deploy.at(-2)).toBe(rollback);
+    expect(deploy.at(-1)?.name).toBe("Remove the values kept before the start");
     expect(rollback?.run).toMatch(/exit 1\s*$/);
   });
 
