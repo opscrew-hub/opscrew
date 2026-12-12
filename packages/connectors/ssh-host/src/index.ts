@@ -64,6 +64,25 @@ export {
 } from "./alloy-shared";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {
+  type AppControlContainer,
+  AppControlContainerSchema,
+  type AppControlFacts,
+  AppControlFactsSchema,
+  type AppControlMarkerAction,
+  AppControlRunIdSchema,
+  type AppControlStep,
+  type ApplyAppControlInput,
+  applyAppControl,
+  containersFingerprint,
+  parseReadAppControlOutput,
+  readAppControl,
+  renderApplyAppControlScript,
+  renderReadAppControlScript,
+  STOPPED_MARKER,
+  type StoppedMarker,
+  StoppedMarkerSchema,
+} from "./app-control";
+export {
   AUTOSCALE_COPY_PROXY_PORT,
   AUTOSCALE_CREDENTIAL_DISCLOSURE,
   AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
