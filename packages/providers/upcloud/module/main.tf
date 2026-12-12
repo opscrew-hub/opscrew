@@ -118,6 +118,14 @@ resource "upcloud_server" "this" {
     }
   }
 
+  # Attached block storage volumes for a storage server (076).
+  dynamic "storage_devices" {
+    for_each = var.volume_ids
+    content {
+      storage = storage_devices.value
+    }
+  }
+
   lifecycle {
     # A changed user data, login or template would make UpCloud build the server and its disk
     # again; OpsCrew never does that silently. A server taken over with an import block has no user

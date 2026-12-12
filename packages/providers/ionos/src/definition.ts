@@ -10,7 +10,15 @@ import declaration from "../declaration.json";
 import { IONOS_CREDENTIALS_HINT, IONOS_ENV, IONOS_TOKEN_MANAGER_URL } from "./client";
 import { IONOS_CREDENTIALS, ionosConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
-import { HOURS_A_MONTH, HOURS_PER_30_DAYS, STATIC_RATES } from "./static-prices";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import {
+  HOURS_A_MONTH,
+  HOURS_PER_30_DAYS,
+  STATIC_RATES,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
+} from "./static-prices";
 
 /** IONOS's Data Center Designer: the data centres, their servers, the snapshots and the tokens. */
 const DCD_URL = "https://dcd.ionos.com/";
@@ -240,6 +248,12 @@ export const definition: CloudProviderDefinition = {
       /no (?:\w+ )?capacity|not enough capacity|insufficient capacity|out of stock|not available in (?:this|the) location|(?<!service (?:temporarily )?)unavailable/i,
     // Unverified until the live pass: a contract's limits on cores, memory, disks and addresses.
     serverLimit: /contract limit|resource limit|limit of the contract|quota exceeded/i,
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: { name: "ionoscloud", source: "ionos-cloud/ionoscloud", version: "~> 6.7.42" },
@@ -254,6 +268,15 @@ export const definition: CloudProviderDefinition = {
     // change: the provider keeps it from the state.
     lifecycleIgnored: ["image_name", "ssh_keys"],
     module: { name: "ionos-instance", files: MODULE_FILES },
+    volumeModule: {
+      name: "ionos-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["name", `"\${var.app_name}-${call.server}-volume"`],
+        ["server_id", `module.${call.serverModule}.server_id`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+      ],
+    },
     credentialsComment: `Token from the ${IONOS_ENV.token} environment variable (never stored in files or state).`,
     deleteProtectionVariable: false,
     descriptions: {

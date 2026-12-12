@@ -16,6 +16,10 @@ and `<location>.your-objectstorage.com` for Hetzner Object Storage.
   [Changing the size](#changing-the-size)).
 - **Hetzner's backups:** a daily copy of the whole server, the last seven kept (see
   [Backups](#backups)).
+- **Block storage:** 10 to 10,240 GB attached volumes for a storage server, €0.0572 per GB a month
+  before VAT (as of 2026-12-11, billed hourly up to the monthly cap; live price read from
+  `GET /pricing`), grown online while mounted without stopping the server, using the same Read &
+  Write project token (no extra token scope).
 - **Live prices and stock:** with the token set, design reads both from Hetzner's API.
 - **Prices in EUR, before VAT,** with servers in Germany, Finland, the US and Singapore.
 

@@ -105,6 +105,8 @@ const pricingSchema = z.looseObject({
   server_backup: z.looseObject({ percentage: decimal }).optional(),
   /** Snapshots (and other custom images) per GB per month. */
   image: z.looseObject({ price_per_gb_month: priceSchema }).optional(),
+  /** Attached block storage volumes per GB per month. */
+  volume: z.looseObject({ price_per_gb_month: priceSchema }).optional(),
 });
 export type HetznerPricing = z.infer<typeof pricingSchema>;
 

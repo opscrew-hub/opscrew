@@ -17,6 +17,10 @@ servers, security groups, SSH keys and snapshots in your Public Cloud project, a
   it runs until it is deleted. Deleting it stops its billing at once: there is no term to run out, unlike
   [Contabo](contabo.md).
 - **Prices in EUR, before VAT.**
+- **Block storage:** 10 to 12,000 GB attached High Speed volumes for a storage server, €0.0964 per
+  GB a month before VAT (€0.000132/GB/hour, as of 2026-12-12, billed hourly); grow behaviour
+  unconfirmed live (`resize: "unknown"`); covered by the same `publicCloudProject:apiovh:*` project
+  policy (to confirm live).
 
 ## Before you start
 

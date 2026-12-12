@@ -88,11 +88,19 @@ describe("a storage server's replacement keeps its volume", () => {
     });
   }
 
+  /**
+   * Providers whose Terraform provider calls the live API during configure or plan even with
+   * `-refresh=false` (UpCloud `GET /1.3/account`, IONOS `data.ionoscloud_image`, OVHcloud
+   * `data.ovh_cloud_instance_flavors` / `images`); their server-replacement check moves to the live
+   * list (076 tasks.md Wave 5).
+   */
+  const NEEDS_LIVE_API_AT_PLAN = new Set<CloudProvider>(["upcloud", "ionos", "ovhcloud"]);
+
   for (const name of ["tofu", "terraform"] as const) {
     const engine = detected.find((d) => d.name === name && d.supported);
     const bin = engine?.binary ?? name;
     for (const id of VOLUME_PROVIDERS) {
-      it.skipIf(!engine)(
+      it.skipIf(!engine || NEEDS_LIVE_API_AT_PLAN.has(id))(
         `${id}: plans the storage server's replacement offline with no delete or replace of its volume, with ${name}`,
         async (test) => {
           const state = await readFile(stateFile(id), "utf8");
@@ -118,7 +126,13 @@ describe("a storage server's replacement keeps its volume", () => {
           }
           expect(init.exitCode, init.stdout + init.stderr).toBe(0);
           const server = serverResourceAddress(plan, STORAGE_SERVER) ?? "";
-          const token = "x".repeat(64);
+          const placeholderFor = (variable: string): string => {
+            if (variable === "SCW_ACCESS_KEY") return `SCW${"X".repeat(17)}`;
+            if (variable === "SCW_SECRET_KEY" || variable === "SCW_DEFAULT_PROJECT_ID") {
+              return "00000000-0000-0000-0000-000000000001";
+            }
+            return "x".repeat(64);
+          };
           const planned = await runner.run(
             bin,
             [
@@ -135,7 +149,10 @@ describe("a storage server's replacement keeps its volume", () => {
               env: {
                 ...process.env,
                 ...Object.fromEntries(
-                  cloudProvider(id).credentials.envVars.map((variable) => [variable, token]),
+                  cloudProvider(id).credentials.envVars.map((variable) => [
+                    variable,
+                    placeholderFor(variable),
+                  ]),
                 ),
               },
             },

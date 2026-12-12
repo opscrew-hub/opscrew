@@ -15,7 +15,14 @@ import {
 } from "./client";
 import { ovhcloudConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
-import { STATIC_SNAPSHOT_PER_GB_HOUR_EUR, STATIC_SNAPSHOT_PER_GB_MONTH_EUR } from "./static-prices";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import {
+  STATIC_SNAPSHOT_PER_GB_HOUR_EUR,
+  STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
+} from "./static-prices";
 
 const ENV_VARS = Object.values(OVHCLOUD_ENV);
 /** OVHcloud Europe's control panel. */
@@ -241,6 +248,12 @@ export const definition: CloudProviderDefinition = {
     // Unverified until the live pass: "Quota exceeded" is OpenStack's wording, INSUFFICIENT the
     // availability API's quota status. A refused right ("insufficient rights") is not a limit.
     serverLimit: /quota exceeded|insufficient quota|quota\w*\W+insufficient/i,
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: { name: "ovh", source: "ovh/ovh", version: "~> 2.25.0" },
@@ -253,6 +266,16 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["user_data", "image_id", "ssh_key_name"],
     module: { name: "ovhcloud-instance", files: MODULE_FILES },
+    volumeModule: {
+      name: "ovhcloud-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["name", `"\${var.app_name}-${call.server}-volume"`],
+        ["project_id", `var.${PROJECT_VARIABLE}`],
+        ["location", `var.${call.prefix}location`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+      ],
+    },
     credentialsComment: `Credentials from the ${listText([OVHCLOUD_ENV.endpoint, OVHCLOUD_ENV.clientId, OVHCLOUD_ENV.clientSecret])} environment variables (never stored in files or state); the Public Cloud project's id from TF_VAR_${PROJECT_VARIABLE}.`,
     deleteProtectionVariable: false,
     descriptions: {
@@ -270,6 +293,7 @@ export const definition: CloudProviderDefinition = {
       ["ssh_public_key", "var.deploy_ssh_public_key"],
       ["ssh_allowed_cidrs", "var.ssh_allowed_cidrs"],
       ...httpArguments(call),
+      ...(call.volumeIds === undefined ? [] : ([["volume_ids", call.volumeIds]] as const)),
     ],
     extraShared: {
       resources: [
