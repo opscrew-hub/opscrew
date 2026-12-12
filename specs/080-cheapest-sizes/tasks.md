@@ -113,3 +113,5 @@ after T8001. T8006 after T8002–T8005. T8007 last.
   Costs one month of `vps-2027-model1` (EUR 4.49), so it needs the founder's go-ahead.
   Also, on IONOS (no cost beyond minutes of a Cube): the Cube templates' API names ("Basic Cube XS",
   …), whether a Cube's reserved IPv4 is billed apart, and what a whole-server snapshot of a Cube does.
+  And on UpCloud (minutes of a Starter server): which zones offer the Starter plans, since the plan
+  list isn't per zone (#329 L5).
