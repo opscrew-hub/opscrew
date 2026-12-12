@@ -120,5 +120,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
   whole-server snapshot of a Cube does; that after `opscrew reboot` on a Cube (suspend, then resume)
   `/proc/sys/kernel/random/boot_id` changes, since the reboot approval is bound to it; and that a Cube
   shut down from inside its system (`SHUTOFF`) comes back with `resume` (#329 re-review).
+  The IONOS live pass (`packages/cli/test/live/ionos.test.ts`) stays pinned to `vcpu-2-4`, since it
+  proves whole-server snapshots and restores, which a Cube can't take; a Cube's deploy, data
+  snapshot and destroy are covered here instead (T8001's report).
   And on UpCloud (minutes of a Starter server): which zones offer the Starter plans, since the plan
   list isn't per zone (#329 L5).
