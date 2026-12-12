@@ -190,8 +190,8 @@ export function ionosServerApi(
       // A Cube's disk (DAS) isn't block storage IONOS snapshots: refused before anything changes.
       if (server.properties.type === "CUBE") {
         throw fail(
-          `The IONOS server ${serverId} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: run the command again with --no-snapshot.`,
-          "Run the command again with `--no-snapshot`.",
+          `The IONOS server ${serverId} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: with \`opscrew destroy\` or \`opscrew retarget --finish\`, run it again with --no-snapshot; \`opscrew snapshot\` takes those data snapshots instead.`,
+          "With `opscrew destroy` or `opscrew retarget --finish`, run it again with `--no-snapshot`.",
           "INVALID_INPUT",
         );
       }

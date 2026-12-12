@@ -243,9 +243,11 @@ describe("snapshotServer", () => {
     const error = await failure(api.snapshotServer(SHOP, request()));
     expect(error.code).toBe("INVALID_INPUT");
     expect(error.message).toBe(
-      `The IONOS server ${SHOP} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: run the command again with --no-snapshot.`,
+      `The IONOS server ${SHOP} is a Basic Cube, whose disk can't be snapshotted. OpsCrew's own snapshots of the app's data and their off-site copies cover its data: with \`opscrew destroy\` or \`opscrew retarget --finish\`, run it again with --no-snapshot; \`opscrew snapshot\` takes those data snapshots instead.`,
     );
-    expect(error.hint).toBe("Run the command again with `--no-snapshot`.");
+    expect(error.hint).toBe(
+      "With `opscrew destroy` or `opscrew retarget --finish`, run it again with `--no-snapshot`.",
+    );
     expect(requests(calls)).toEqual([SERVER]);
   });
 
