@@ -43,7 +43,7 @@ function kamalProxies(): [string, Record<string, unknown>][] {
 
 /** The sed program of the entrypoint's script, as Compose hands it to the container. */
 function sedProgram(): { pattern: string; replacement: string; flags: string } {
-  const script = (kamalProxyBase().entrypoint[2] ?? "").replaceAll("$", "$");
+  const script = (kamalProxyBase().entrypoint[2] ?? "").replaceAll("$$", "$");
   const program = script.match(/sed -E '([^']*)'/)?.[1] ?? "";
   const [, pattern = "", replacement = "", flags = ""] =
     program.match(/^s\/([^/]*)\/([^/]*)\/(g?)$/) ?? [];
