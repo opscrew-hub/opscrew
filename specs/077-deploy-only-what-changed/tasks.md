@@ -396,7 +396,8 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
 
 - [ ] T7718 A step that fails before the start leaves the values as they were
   - **Owns:** in `packages/iac-templates/src/workflow/index.ts`, the upload step; in `switch.ts`,
-    the copies' pre-pull and services steps (`appEnvWrite`); their tests; `TEMPLATE_REVISIONS`,
+    the copies' pre-pull and services steps (`appEnvWrite`); in `index.ts`, `rollbackStep` and its
+    `if:` (widened by the lead, 2026-12-11); `AFFECTED_REVISIONS`; their tests; `TEMPLATE_REVISIONS`,
     `revisions.txt` and the snapshots it changes.
   - **Reads:** #296's `restore_values`; constitution IV; `SECURITY.md` (a private advisory
     tracks it).
@@ -409,6 +410,14 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
       back as they were, the way `restore_values` does, on the app server and on each copy;
     - **tests:** a failure injected after the write leaves both files byte-identical to before,
       on the app server and on a copy; a step that succeeds writes them as today.
+    - **an earlier step that succeeded** (the lead, 2026-12-11): a pre-start step keeps its
+      copy of the values on success; when a later step fails before the start, the rollback step
+      puts the values back on every server that holds a copy; once the start succeeds, the
+      copies are removed (a test: web-2's pre-pull succeeds, web-3's fails, both servers end with
+      their old files);
+    - **`AFFECTED_REVISIONS`** lists the templates before this fix (`gha-deploy` ≤ 5,
+      `deploy-steps` ≤ 5, `forgejo-gitea-deploy` ≤ 6; 076 wave 3 took the revisions after 4, 4
+      and 5 first, so the fix ships at 6, 6 and 7), for the advisory the release publishes.
   - **Verify:** as T7717.
   - **Effort:** high.
 

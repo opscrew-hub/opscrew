@@ -756,13 +756,13 @@ describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T
     },
   );
 
-  it.skipIf(process.getuid?.() === 0)(
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "says so when the deploy user can't enter the storage folder on a server the user owns",
     () => {
       const { status, output, changed } = deploy(own, "/mnt/files", false, MARKER, false, true);
       expect(status).toBe(1);
       expect(output.replaceAll(work, "")).toContain(
-        "::error::The storage volume's folder /mnt/files on files can't be read by the deploy user; make /mnt/files traversable by the deploy user (for example `sudo chmod o+x /mnt/files` on files), then deploy again. The deploy changed nothing on that server.",
+        "::error::The storage volume's folder /mnt/files on files can't be entered by the deploy user; make /mnt/files traversable by the deploy user (for example `sudo chmod o+x /mnt/files` on files), then deploy again. The deploy changed nothing on that server.",
       );
       expect(output).not.toContain("isn't mounted");
       expect(changed).toBe(false);

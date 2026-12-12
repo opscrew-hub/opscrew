@@ -58,7 +58,7 @@ describe("the links' keys file", () => {
     expect(calls).toHaveLength(1);
     const [call] = calls;
     expect(call?.host).toBe(FILES_HOST);
-    expect(call?.input).toContain(linkKeysText(lines));
+    expect(call?.input).toBe(linkKeysText(lines));
     expect(call?.command).toBe(
       [
         "set -eu",

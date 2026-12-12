@@ -1,5 +1,4 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { CLOUD_PROVIDER_DECLARATIONS, type ProviderExtras } from "@opscrew/contracts";
 import { formatMoney } from "@opscrew/core";
 import { CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";

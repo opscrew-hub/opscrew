@@ -1584,13 +1584,30 @@
       }
     },
     "game": {
-      "description": "The game image's settings: game.console replaces gameServer.agent.console in opscrew/plan.yaml when it has gameServer.agent.",
+      "description": "The game image's settings: game.console and game.rcon replace gameServer.agent's in opscrew/plan.yaml when it has gameServer.agent.",
       "type": "object",
       "properties": {
         "console": {
           "type": "string",
-          "enum": ["attach", "linuxgsm"],
-          "description": "How console-command reaches the game: attach (the container's stdin) or linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay)."
+          "enum": ["attach", "linuxgsm", "rcon"],
+          "description": "How console-command reaches the game: attach (the container's stdin), linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay) or rcon (the game's RCON)."
+        },
+        "rcon": {
+          "description": "With console: rcon only: the TCP port the game listens on for RCON in its container, and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env).",
+          "type": "object",
+          "properties": {
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "passwordVar": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            }
+          },
+          "required": ["port", "passwordVar"],
+          "additionalProperties": false
         }
       },
       "required": ["console"],

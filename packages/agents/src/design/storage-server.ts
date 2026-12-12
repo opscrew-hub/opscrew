@@ -234,8 +234,7 @@ export async function readStorageServers(
 /**
  * What is recorded of the provisioned storage server `name`: its kind, provider, location, and
  * volume size from {@link readStorageServers} (written only once provision applies the server,
- * never from rendered `terraform.tfvars.json`), falling back to `deployed` only for fields not yet
- * recorded there.
+ * never from rendered `terraform.tfvars.json`).
  */
 export async function provisionedStorage(
   paths: Pick<ProjectPaths, "stateDir">,

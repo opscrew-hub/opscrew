@@ -77,6 +77,7 @@ import {
 import {
   checkGameServerAgent,
   gameAgentAppEnvironment,
+  gameAgentAppNetworks,
   gameAgentAppVolumes,
   gameAgentBoundsHash,
   gameAgentServices,
@@ -299,6 +300,7 @@ export function renderCompose(
     stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
+    ...gameAgentAppNetworks(plan),
     ...appCapAdd(plan),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };

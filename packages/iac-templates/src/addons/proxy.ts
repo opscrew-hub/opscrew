@@ -153,7 +153,10 @@ export interface GameAgentProxyScope {
   project: string;
   service: string;
   allowedActions: readonly GameServerAction[];
-  /** How `console-command` reaches the game: `linuxgsm` goes through the console relay, not attach. */
+  /**
+   * How `console-command` reaches the game: only `attach` (the default) attaches; `linuxgsm` goes
+   * through the console relay and `rcon` over the game's RCON.
+   */
   console?: GameServerConsole;
 }
 
@@ -172,11 +175,11 @@ export function gameAgentReadPathPattern(scope: GameAgentProxyScope): string {
 
 /**
  * Docker API POST path regex for the game-server action agent: only the subset of `start`, `stop`,
- * `restart`, and `attach` (for `console-command`, unless `console: linuxgsm` sends it through the
- * console relay) explicitly permitted by `allowedActions`, on the
- * single approved game container `<project>-<service>-1` alone. `game-update` includes `restart`
- * (plus `stop`/`start`) so the game container's own entrypoint performs the update after the
- * mandatory pre-update world backup. Returns `undefined` when no POST action is allowed. Never
+ * `restart`, and `attach` (for `console-command` with `console: attach`, the default; `linuxgsm`
+ * sends it through the console relay and `rcon` over RCON) explicitly permitted by
+ * `allowedActions`, on the single approved game container `<project>-<service>-1` alone.
+ * `game-update` includes `restart` (plus `stop`/`start`) so the game container's own entrypoint
+ * performs the update after the mandatory pre-update world backup. Returns `undefined` when no POST action is allowed. Never
  * allows `exec`, `create`, `delete`, `kill`, images, volumes, networks, or other containers.
  */
 export function gameAgentPostPathPattern(scope: GameAgentProxyScope): string | undefined {
@@ -185,7 +188,10 @@ export function gameAgentPostPathPattern(scope: GameAgentProxyScope): string | u
   if (scope.allowedActions.includes("start") || hasUpdate) ops.push("start");
   if (scope.allowedActions.includes("stop") || hasUpdate) ops.push("stop");
   if (scope.allowedActions.includes("restart") || hasUpdate) ops.push("restart");
-  if (scope.allowedActions.includes("console-command") && scope.console !== "linuxgsm") {
+  if (
+    scope.allowedActions.includes("console-command") &&
+    (scope.console ?? "attach") === "attach"
+  ) {
     ops.push("attach");
   }
   if (ops.length === 0) return undefined;

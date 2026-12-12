@@ -405,3 +405,105 @@ describe("evaluateGameServerPolicies (ADR 0043 D6 & D7)", () => {
     }
   });
 });
+
+describe("evaluateGameServerPolicies with console: rcon (ADR 0043, 2026-12-11 amendment)", () => {
+  const RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
+  const GENERATED = { name: "RCON_PASSWORD", secret: true, source: "generated" as const };
+
+  /** A valid plan whose agent sends console commands over RCON, with `app` and `agent` changes. */
+  function rconPlan(
+    app: Record<string, unknown> = {},
+    agent: Record<string, unknown> = {},
+  ): DeployPlan {
+    const base = validDeployPlan();
+    return {
+      ...base,
+      app: { ...base.app, env: [GENERATED], ...app },
+      gameServer: {
+        agent: {
+          enabled: true,
+          dataDir: "data",
+          appDataPath: "/game-data",
+          console: "rcon",
+          rcon: RCON,
+          allowedActions: ["status", "console-command"],
+          ...agent,
+        },
+      },
+    } as unknown as DeployPlan;
+  }
+  const rule = (plan: DeployPlan, policyId: string) =>
+    evaluateGameServerPolicies(plan).find((result) => result.policyId === policyId);
+
+  it("passes a private RCON port and a generated password, and adds nothing without rcon", () => {
+    const plan = rconPlan({ publicPorts: [{ port: 25565, protocol: "tcp" }] });
+    expect(DeployPlanSchema.safeParse(plan).success).toBe(true);
+    const results = evaluateGameServerPolicies(plan);
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(rule(plan, "game-server-rcon-port-private")).toMatchObject({
+      passed: true,
+      severity: "critical",
+    });
+    expect(rule(plan, "game-server-rcon-password-generated")).toMatchObject({
+      passed: true,
+      severity: "critical",
+    });
+    expect(rule(plan, "game-server-rcon-password-generated")?.message).toContain(
+      "at least 24 characters",
+    );
+
+    const attach = rawPlanWithAgent({});
+    const ids = evaluateGameServerPolicies(attach).map((result) => result.policyId);
+    expect(ids.filter((id) => id.startsWith("game-server-rcon"))).toEqual([]);
+  });
+
+  it("blocks an RCON port that is also a public TCP port, either side of the mapping", () => {
+    for (const publicPort of [
+      { port: 25575, protocol: "tcp" },
+      { port: 25575, containerPort: 25565, protocol: "tcp" },
+      { port: 35575, containerPort: 25575, protocol: "tcp" },
+    ]) {
+      const result = rule(rconPlan({ publicPorts: [publicPort] }), "game-server-rcon-port-private");
+      expect(result?.passed, JSON.stringify(publicPort)).toBe(false);
+      expect(result?.message).toContain("25575/tcp");
+    }
+    // Source games serve UDP on the port number RCON takes over TCP.
+    const udp = rconPlan({ publicPorts: [{ port: 25575, protocol: "udp" }] });
+    expect(rule(udp, "game-server-rcon-port-private")?.passed).toBe(true);
+    for (const rcon of [
+      undefined,
+      { port: 0, passwordVar: "RCON_PASSWORD" },
+      { passwordVar: "X" },
+    ]) {
+      const result = rule(rconPlan({}, { rcon }), "game-server-rcon-port-private");
+      expect(result?.passed, JSON.stringify(rcon)).toBe(false);
+      expect(result?.message).toContain("must be a TCP port from 1 to 65535");
+    }
+  });
+
+  it("blocks a password variable that isn't a generated secret in app.env, whose value could be short", () => {
+    for (const env of [
+      [],
+      [{ ...GENERATED, source: "user" }],
+      [{ ...GENERATED, secret: false }],
+      [{ name: "OTHER_PASSWORD", secret: true, source: "generated" }],
+    ]) {
+      const result = rule(rconPlan({ env }), "game-server-rcon-password-generated");
+      expect(result?.passed, JSON.stringify(env)).toBe(false);
+      expect(result?.message).toContain("RCON_PASSWORD");
+      expect(result?.message).toContain("opscrew design");
+    }
+    for (const rcon of [undefined, { port: 25575 }]) {
+      const result = rule(rconPlan({}, { rcon }), "game-server-rcon-password-generated");
+      expect(result?.passed, JSON.stringify(rcon)).toBe(false);
+    }
+  });
+
+  it("blocks through evaluatePlanPolicies too", () => {
+    const plan = rconPlan({ env: [] });
+    const blocking = blockingPolicyFailures(evaluatePlanPolicies({}, plan));
+    expect(blocking.map((result) => result.policyId)).toContain(
+      "game-server-rcon-password-generated",
+    );
+  });
+});
