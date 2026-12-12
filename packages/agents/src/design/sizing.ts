@@ -14,10 +14,11 @@ import type {
   ProjectFacts,
   Region,
   Requirements,
+  SelfHostedServiceKind,
   ServiceKind,
   UserScale,
 } from "@opscrew/plan-schema";
-import { serviceOf } from "@opscrew/plan-schema";
+import { DATABASE_KINDS, serviceOf } from "@opscrew/plan-schema";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
 import { appMemoryMb, type MemoryLimit, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { type Components, designComponents } from "./components";
@@ -186,14 +187,28 @@ const MIN_DISK_GB: Record<UserScale, number> = {
   ">100k": 40,
 };
 
-/** Extra disk for a self-hosted Postgres container's data and its snapshots. */
-const POSTGRES_DISK_GB: Record<UserScale, number> = {
+/**
+ * Extra disk for the data of the services that keep it ({@link DATA_DISK_KINDS}) and its
+ * snapshots, once for all of them.
+ */
+const DATA_DISK_GB: Record<UserScale, number> = {
   "<1k": 10,
   "1k-10k": 20,
   "10k-100k": 20,
   ">100k": 20,
 };
 const REDIS_MEMORY_GB = 0.5;
+
+/**
+ * The services whose data gets {@link DATA_DISK_GB}: the databases a snapshot dumps, ClickHouse and
+ * Neo4j (which count as databases, ADR 0028) and Garage's object storage.
+ */
+const DATA_DISK_KINDS: readonly SelfHostedServiceKind[] = [
+  ...DATABASE_KINDS,
+  "clickhouse",
+  "neo4j",
+  "garage",
+];
 
 /**
  * Free disk a server the user already owns needs for the app, without the operating system (which
@@ -396,7 +411,9 @@ export function sizeFor(
     const [pgCpu, pgMemory] = POSTGRES_SIZE[users];
     vcpus += pgCpu;
     memoryGb += pgMemory;
-    diskGb += POSTGRES_DISK_GB[users];
+  }
+  if (services.some((service) => service.enabled && DATA_DISK_KINDS.includes(service.kind))) {
+    diskGb += DATA_DISK_GB[users];
   }
   if (redis) memoryGb += REDIS_MEMORY_GB;
   // Dragonfly is offered on 2 vCPUs or more (FR-1321a).

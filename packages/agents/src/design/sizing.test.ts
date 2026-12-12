@@ -204,6 +204,21 @@ describe("sizeFor", () => {
     expect(sizing.externalServices).toEqual([]);
   });
 
+  it.each([
+    ["<1k", 30],
+    ["1k-10k", 60],
+    ["10k-100k", 60],
+    [">100k", 60],
+  ] as const)(
+    "adds the data disk for another database that keeps data, for %s users",
+    (users, diskGb) => {
+      const mysql = makeFacts({ services: [{ kind: "mysql", evidence: ["dependency:mysql2"] }] });
+      const sizing = sizeFor(mysql, makeRequirements({ expectedMonthlyUsers: users }));
+      expect(sizing.services.map((s) => s.kind)).toEqual(["mysql"]);
+      expect(sizing.diskGb).toBe(diskGb);
+    },
+  );
+
   it("lets the memory floor win over a small app's 2 GB (FR-8002)", () => {
     // The app at 1 GB and PostgreSQL's 512 MB, with the edge and the system: 2112 MB.
     const components = designComponents({
