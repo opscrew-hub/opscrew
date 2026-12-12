@@ -77,7 +77,7 @@ export function requireServerFit(
             appServerMb(plan),
             edgeMb,
             again,
-            "add memory to the server",
+            `add memory to the server, then run \`opscrew design\` and \`${again}\` again`,
           ),
         },
   );
@@ -119,7 +119,8 @@ export async function requireCloudServerFit(
       appMb,
       edgeMb,
       again,
-      "set a server type with more memory in target.serverType",
+      // A type set by hand: design would pick its own again, so provision alone applies it.
+      `set a server type with more memory in target.serverType, then run \`${again}\` again`,
     ),
   });
   if (memory?.refused !== undefined) {
@@ -133,18 +134,18 @@ export async function requireCloudServerFit(
 /**
  * The hint when a server holding this app alone, with OpsCrew's agent, has too little memory: when
  * the app fits without the agent, a first design didn't count the agent's 96 MB and designing again
- * does; else lower the limits or `bigger` (more memory for the server).
+ * does; else lower the limits or `otherwise` (more memory for the server, and what to run then).
  */
 function loneServerHint(
   serverMb: number,
   appMb: number,
   edgeMb: number,
   again: string,
-  bigger: string,
+  otherwise: string,
 ): string {
   return ownServerMemory(serverMb, appMb, [], edgeMb)?.refused === undefined
     ? `OpsCrew's agent for the dashboard takes ${AGENT_TOTAL_MEMORY_MB} MB, which a first design doesn't count. Run \`opscrew design\` again, which counts it now that opscrew/plan.yaml exists, then run \`${again}\` again.`
-    : `Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), or ${bigger}, then run \`opscrew design\` and \`${again}\` again.`;
+    : `Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), or ${otherwise}.`;
 }
 
 /** The memory limits on the app's server: its containers and a PostgreSQL standby there (057). */

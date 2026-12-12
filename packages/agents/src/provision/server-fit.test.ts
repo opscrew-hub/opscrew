@@ -396,7 +396,7 @@ describe("provision's memory check on a cloud server OpsCrew creates (080)", () 
     );
 
     expect((error as OpsCrewError).hint).toBe(
-      "Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), or set a server type with more memory in target.serverType, then run `opscrew design` and `opscrew provision` again.",
+      "Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), or set a server type with more memory in target.serverType, then run `opscrew provision` again.",
     );
   });
 });
