@@ -235,6 +235,9 @@ Docker Swarm in Portainer.
     nothing else. It needs an ADR and the constitution's Principle I text, as features 058 and
     #162 did.
   - **The plan shows it:** "after a reboot, the data stays locked until …".
+  - **Not built until the founder says so** (2026-12-12): after 0.2.15 is published and the
+    control plane ships with it. T8101 is done (constitution 1.15.0); no other 081 task starts
+    before then.
 
 
 ## 019 Rollback
