@@ -219,6 +219,22 @@ Docker Swarm in Portainer.
   - **Cheaper lines:** UpCloud Starter, IONOS Cloud Cubes and OVHcloud VPS; Contabo's and Hetzner's
     prices re-read. IONOS's hosting VPS has no ordering API, so its users attach it as a server they
     already have.
+- **`081` Encryption at rest for an app's data on a server target** (the founder, 2026-12-12; for
+  0.2.16). Research: [specs/081-encryption-at-rest/research.md](081-encryption-at-rest/research.md).
+  - **What:** an app's databases and kept data are encrypted on disk (LUKS2) for `vps-compose`, and
+    on a server the user owns where feasible.
+  - **Off by default:** opt-in per environment, from the requirements or a CLI switch.
+  - **No key on the server's disk:** neither the provider's disk, its whole-server backups or
+    images, nor a volume snapshot holds a usable key.
+  - **Unlocking after a reboot** (the founder's decision): the data stays locked until one of:
+    - `opscrew unlock` from the user's computer;
+    - the next deploy run;
+    - the scheduled check run.
+  - **The scheduled unlock is a new standing approval.** A hash-approved plan installs it, and
+    the target enforces it: it opens only this app's encrypted volume with its key, and does
+    nothing else. It needs an ADR and the constitution's Principle I text, as features 058 and
+    #162 did.
+  - **The plan shows it:** "after a reboot, the data stays locked until …".
 
 
 ## 019 Rollback
