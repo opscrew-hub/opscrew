@@ -230,10 +230,15 @@ describe("the deploy job with extra servers", () => {
     expect(stepOf(staging, DATA).run).toContain(
       `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$RUNNING" <<'REMOTE'`,
     );
-    // The rollback step also runs after a cancel between the change on the other servers and start.
-    expect(content(staging)).toContain(
-      "|| (steps.others.outcome == 'success' && steps.start.outcome == 'skipped'))",
+    // The rollback step also runs after a cancel between the change on the other servers and start:
+    // a skipped start runs it, whatever came before (T7718).
+    expect(stepOf(staging, "Roll back to the previous version").if).toContain(
+      "steps.start.outcome == 'skipped'",
     );
+    expect(stepOf(staging, "Roll back to the previous version").env).toMatchObject({
+      OTHERS: "${{ steps.others.outcome }}",
+      STARTED: "${{ steps.start.outcome }}",
+    });
     expect(stepOf(staging, "start").run).toContain(
       `sh -s -- "$IMAGE" "$MODE" "$RESTORED" < "$RUNNER_TEMP/opscrew-start.sh"`,
     );

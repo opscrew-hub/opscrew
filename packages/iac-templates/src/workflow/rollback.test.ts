@@ -377,6 +377,8 @@ function run(script: string, env: Record<string, string> = {}, app = "shop") {
       PROCESSES: "worker beat cron",
       // A push's, which the workflow gives every start and rollback step.
       MODE: "deploy",
+      // The start step's outcome, which the workflow gives the rollback step.
+      STARTED: "failure",
       ...env,
     },
     encoding: "utf8",
