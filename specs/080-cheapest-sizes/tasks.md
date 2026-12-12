@@ -112,6 +112,9 @@ after T8001. T8006 after T8002–T8005. T8007 last.
   research Q1: does `tofu destroy` finish without the emailed token, and when does billing stop?
   Costs one month of `vps-2027-model1` (EUR 4.49), so it needs the founder's go-ahead.
   Also, on IONOS (no cost beyond minutes of a Cube): the Cube templates' API names ("Basic Cube XS",
-  …), whether a Cube's reserved IPv4 is billed apart, and what a whole-server snapshot of a Cube does.
+  …), cores, memory (MB) and disk (GB); whether a Cube's reserved IPv4 is billed apart; what a
+  whole-server snapshot of a Cube does; that after `opscrew reboot` on a Cube (suspend, then resume)
+  `/proc/sys/kernel/random/boot_id` changes, since the reboot approval is bound to it; and that a Cube
+  shut down from inside its system (`SHUTOFF`) comes back with `resume` (#329 re-review).
   And on UpCloud (minutes of a Starter server): which zones offer the Starter plans, since the plan
   list isn't per zone (#329 L5).
