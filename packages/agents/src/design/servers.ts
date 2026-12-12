@@ -280,12 +280,14 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
   const offer = kept ?? planned;
   if (input.volumeGb !== undefined && offer.blockVolumes === false) {
     const pick = sized === undefined ? "" : `, such as ${sized.id}`;
+    const hint =
+      kept !== undefined || fixed
+        ? `Server ${name} must be replaced with a size that can take an attached block volume${pick}. ${resizeWaysText(provider)}.`
+        : `Choose a size that can take an attached block volume for server ${name}${pick} in servers[].target.serverType (or leave serverType out so OpsCrew picks one), then run \`opscrew design\` again.`;
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `Server ${name} is a storage server, and ${offer.id} cannot take an attached block volume: a storage server needs a vCPU size. plan.yaml was not changed.`,
-      {
-        hint: `Choose a vCPU size for server ${name}${pick} in servers[].target.serverType (or leave serverType out so OpsCrew picks one), then run \`opscrew design\` again.`,
-      },
+      `Server ${name} is a storage server, and ${offer.id} cannot take an attached block volume: a storage server needs a size that can take an attached block volume. plan.yaml was not changed.`,
+      { hint },
     );
   }
   if (offer.architecture === "arm") {

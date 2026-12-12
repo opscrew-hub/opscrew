@@ -223,7 +223,7 @@ describe("the storage server's size", () => {
     });
     expect(picked.server.target.serverType).toBe("vcpu-2-2");
 
-    // Explicit Basic Cube serverType on a storage server is refused before writing plan.yaml (B1).
+    // Explicit Basic Cube serverType on a storage server is refused before writing plan.yaml (B1, N1).
     await expect(
       designCloudServer({
         name: "files",
@@ -239,10 +239,11 @@ describe("the storage server's size", () => {
       }),
     ).rejects.toMatchObject({
       code: "INVALID_INPUT",
-      message: expect.stringMatching(/Server files.*cube-xs.*vCPU size/),
+      message: expect.stringMatching(/Server files.*cube-xs.*attached block volume/),
+      hint: expect.stringContaining("such as vcpu-2-2"),
     });
 
-    // A deployed Basic Cube kept by design is also refused for a storage server (B1).
+    // A deployed Basic Cube kept by design is also refused, with the replacement hint (B1, L1).
     await expect(
       designCloudServer({
         name: "files",
@@ -259,7 +260,8 @@ describe("the storage server's size", () => {
       }),
     ).rejects.toMatchObject({
       code: "INVALID_INPUT",
-      message: expect.stringMatching(/Server files.*cube-xs.*vCPU size/),
+      message: expect.stringMatching(/Server files.*cube-xs.*attached block volume/),
+      hint: expect.stringMatching(/must be replaced.*such as vcpu-2-2/s),
     });
   });
 });
