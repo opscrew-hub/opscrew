@@ -29,7 +29,13 @@ import { portRepair, standbysPublished } from "./servers";
 import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
 import { runningCommands, serverRollbackCommands } from "./switch";
 
-type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
+type Step = {
+  id?: string;
+  name?: string;
+  if?: string;
+  run?: string;
+  env?: Record<string, string>;
+};
 
 const ctx = testContext();
 const content = (plan: DeployPlan) => workflowWithScripts(plan, ctx).content;
