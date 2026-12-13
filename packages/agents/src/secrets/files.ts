@@ -6,7 +6,9 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   isRecord,
+  PROJECT_ID_MARKER,
   type ProjectPaths,
+  projectHomeFolderId,
   type Redactor,
   readTextIfExists,
   toPosixRelative,
@@ -45,7 +47,17 @@ const HOME_FILES = [
   "grafana_cloud_token",
   // The uptime Worker's report key (feature 046), which the entry's secret and the servers hold.
   "uptime_report_key",
+  // Preserved legacy project id marker (#274 L5), restored on a new computer so server records match.
+  PROJECT_ID_MARKER,
 ] as const;
+
+/** Copy paths that are home metadata rather than secret/state payloads (ignored by noLocalFiles and behind). */
+export const METADATA_COPY_PATHS: ReadonlySet<string> = new Set([`home/${PROJECT_ID_MARKER}`]);
+
+/** True when `path` is a metadata file rather than a secret/state payload. */
+export function isMetadataCopyPath(path: string): boolean {
+  return METADATA_COPY_PATHS.has(path);
+}
 
 /**
  * From the project's `.opscrew/`, besides `tfstate/*.tfstate`. Not `state.json`: it only records
@@ -75,7 +87,18 @@ export function isCopyPath(path: string): boolean {
 }
 
 /** Where a copy path (checked with {@link isCopyPath}) lives on this computer. */
-export function localPath(paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir">, path: string) {
+export function localPath(
+  paths: Pick<ProjectPaths, "homeDir" | "projectHomeDir" | "stateDir">,
+  path: string,
+) {
+  // The project-id marker lives once at `<homeDir>/projects/<folderId>/project-id`, never inside
+  // per-environment or per-app subfolders (#274 NL2).
+  if (path === `home/${PROJECT_ID_MARKER}`) {
+    const folderId = projectHomeFolderId(paths);
+    if (folderId !== undefined) {
+      return join(paths.homeDir, "projects", folderId, PROJECT_ID_MARKER);
+    }
+  }
   const [root, ...rest] = path.split("/");
   return join(root === "home" ? paths.projectHomeDir : paths.stateDir, ...rest);
 }
@@ -113,7 +136,7 @@ export async function planPublicNames(
  * service variables left readable ({@link planPublicNames}).
  */
 export async function readLocalFiles(
-  paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir" | "files">,
+  paths: Pick<ProjectPaths, "homeDir" | "projectHomeDir" | "stateDir" | "files">,
   redactor: Redactor,
 ): Promise<Record<string, string>> {
   const tfstate = await readdir(join(paths.stateDir, "tfstate")).catch((error) => {

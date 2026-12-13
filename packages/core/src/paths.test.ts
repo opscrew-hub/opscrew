@@ -1,12 +1,20 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  clearProjectHomeCache,
   ensureStateDir,
   exists,
+  FIRST_COMMIT_MARKER,
+  legacyProjectIdFor,
+  normaliseGitRemoteUrl,
+  PROJECT_ID_MARKER,
   type ProjectPaths,
+  prepareProjectHome,
   projectIdFor,
   readTextIfExists,
   resolveProjectPaths,
@@ -20,6 +28,7 @@ const isWindows = process.platform === "win32";
 let tmp: string;
 
 beforeEach(async () => {
+  clearProjectHomeCache();
   tmp = await mkdtemp(path.join(tmpdir(), "opscrew-paths-"));
 });
 
@@ -661,6 +670,452 @@ describe("projectIdFor", () => {
   it.runIf(isWindows)("lower-cases the Windows drive letter", () => {
     expect(projectIdFor("D:\\Work\\My App")).toBe(projectIdFor("d:\\Work\\My App\\"));
     expect(projectIdFor("D:\\Work\\My App")).toBe(`my-app-${sha12("d:\\Work\\My App")}`);
+  });
+});
+
+function runGit(cwd: string, args: string[], emptyConfig: string): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: emptyConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+describe("repository-keyed projectIdFor and home migration (#274)", () => {
+  let gitConfig: string;
+
+  beforeEach(async () => {
+    gitConfig = path.join(tmp, "empty-gitconfig");
+    await writeFile(gitConfig, "");
+  });
+
+  it("normalises HTTPS, SSH, SCP-like and credentialed remote URLs to the same key", () => {
+    const urls = [
+      "https://github.com/OpsCrew-Hub/MyApp.git",
+      "https://github.com/opscrew-hub/myapp",
+      "https://github.com:443/opscrew-hub/myapp.git/",
+      "https://token@github.com/opscrew-hub/myapp.git",
+      "git@github.com:OpsCrew-Hub/MyApp.git",
+      "ssh://git@github.com:22/opscrew-hub/myapp.git",
+    ];
+    const normalised = urls.map((u) => normaliseGitRemoteUrl(u));
+    for (const item of normalised) {
+      expect(item).toEqual({ key: "github.com/opscrew-hub/myapp", name: "myapp" });
+    }
+    // Malformed credentialed URLs must never leak credentials into a fallback key (L3).
+    expect(normaliseGitRemoteUrl("https://user:tok3n@git hub.com/a/b.git")).toBeUndefined();
+    const id = projectIdFor(path.join(tmp, "x"), () => ({
+      commonDir: path.join(tmp, "x", ".git"),
+      originUrl: "https://user:tok3n@git hub.com/a/b.git",
+      firstCommit: "0123456789abcdef0123456789abcdef01234567",
+      worktrees: [path.join(tmp, "x")],
+    }));
+    expect(id).toMatch(/^repo-[0-9a-f]{12}$/);
+  });
+
+  it("gives a git worktree and a second clone the same project id as the first checkout", async () => {
+    const bare = path.join(tmp, "origin.git");
+    await mkdir(bare, { recursive: true });
+    runGit(bare, ["init", "--bare"], gitConfig);
+
+    const first = path.join(tmp, "checkout-one");
+    runGit(tmp, ["clone", bare, first], gitConfig);
+    await writeFile(path.join(first, "README.md"), "# app\n");
+    runGit(first, ["add", "README.md"], gitConfig);
+    runGit(first, ["commit", "-m", "init"], gitConfig);
+    runGit(first, ["push", "-u", "origin", "HEAD"], gitConfig);
+
+    // A linked git worktree in a different folder with a different basename.
+    const worktree = path.join(tmp, "other-branch-wt");
+    runGit(first, ["worktree", "add", "-b", "feature", worktree], gitConfig);
+
+    // A second independent clone of the same origin.
+    const second = path.join(tmp, "completely-different-name");
+    runGit(tmp, ["clone", bare, second], gitConfig);
+
+    const idFirst = projectIdFor(first);
+    expect(idFirst).toMatch(/^origin-[0-9a-f]{12}$/);
+    expect(projectIdFor(worktree)).toBe(idFirst);
+    expect(projectIdFor(second)).toBe(idFirst);
+
+    const home = path.join(tmp, "home");
+    prepareProjectHome(first, { env: {}, homedir: home });
+    prepareProjectHome(worktree, { env: {}, homedir: home });
+    prepareProjectHome(second, { env: {}, homedir: home });
+    const p1 = resolveProjectPaths(first, { env: {}, homedir: home });
+    const p2 = resolveProjectPaths(worktree, { env: {}, homedir: home });
+    const p3 = resolveProjectPaths(second, { env: {}, homedir: home });
+    expect(p2.projectHomeDir).toBe(p1.projectHomeDir);
+    expect(p3.projectHomeDir).toBe(p1.projectHomeDir);
+  });
+
+  it("uses the first commit when a repository has no origin remote", async () => {
+    const first = path.join(tmp, "local-repo");
+    await mkdir(first, { recursive: true });
+    runGit(first, ["init"], gitConfig);
+    await writeFile(path.join(first, "README.md"), "# local\n");
+    runGit(first, ["add", "README.md"], gitConfig);
+    runGit(first, ["commit", "-m", "initial"], gitConfig);
+
+    const worktree = path.join(tmp, "local-wt");
+    runGit(first, ["worktree", "add", "-b", "wt", worktree], gitConfig);
+
+    const second = path.join(tmp, "local-clone");
+    runGit(tmp, ["clone", first, second], gitConfig);
+    runGit(second, ["remote", "remove", "origin"], gitConfig);
+
+    const id = projectIdFor(first);
+    expect(id).toMatch(/^repo-[0-9a-f]{12}$/);
+    expect(id).not.toBe(legacyProjectIdFor(first));
+    expect(projectIdFor(worktree)).toBe(id);
+    expect(projectIdFor(second)).toBe(id);
+  });
+
+  it("migrates an existing path-keyed home in prepareProjectHome, preserving projectId in marker (B1, L1)", async () => {
+    const repo = path.join(tmp, "my-app");
+    await mkdir(repo, { recursive: true });
+    runGit(repo, ["init"], gitConfig);
+    runGit(repo, ["remote", "add", "origin", "https://github.com/example/my-app.git"], gitConfig);
+
+    const home = path.join(tmp, "home");
+    const legacyId = legacyProjectIdFor(repo);
+    const legacyDir = path.join(home, ".opscrew", "projects", legacyId);
+    await mkdir(path.join(legacyDir, "environments", "demo"), { recursive: true });
+    await writeFile(path.join(legacyDir, "environments", "demo", "values.json"), '{"A":"1"}\n');
+
+    // resolveProjectPaths alone does NOT migrate or touch the filesystem (L1).
+    resolveProjectPaths(repo, { env: {}, homedir: home, environment: "demo" });
+    expect(await exists(legacyDir)).toBe(true);
+
+    // prepareProjectHome migrates once and records the legacy id in <home>/project-id (B1).
+    const prepared = prepareProjectHome(repo, { env: {}, homedir: home });
+    expect(prepared.projectHomeId).toBe(projectIdFor(repo));
+    expect(prepared.projectHomeId).not.toBe(legacyId);
+    expect(prepared.projectId).toBe(legacyId);
+    expect(await exists(legacyDir)).toBe(false);
+
+    const paths = resolveProjectPaths(repo, {
+      env: {},
+      homedir: home,
+      environment: "demo",
+      projectHomeId: prepared.projectHomeId,
+      projectId: prepared.projectId,
+    });
+    expect(paths.projectId).toBe(legacyId);
+    expect(await readFile(path.join(paths.projectHomeDir, "values.json"), "utf8")).toBe(
+      '{"A":"1"}\n',
+    );
+    expect(
+      (
+        await readFile(
+          path.join(home, ".opscrew", "projects", prepared.projectHomeId, PROJECT_ID_MARKER),
+          "utf8",
+        )
+      ).trim(),
+    ).toBe(legacyId);
+  });
+
+  it("migrates an earlier no-remote repo-<hash> home when origin is later added (L2)", async () => {
+    const repo = path.join(tmp, "no-remote-then-origin");
+    await mkdir(repo, { recursive: true });
+    runGit(repo, ["init"], gitConfig);
+    await writeFile(path.join(repo, "README.md"), "# app\n");
+    runGit(repo, ["add", "README.md"], gitConfig);
+    runGit(repo, ["commit", "-m", "init"], gitConfig);
+
+    const home = path.join(tmp, "home");
+    const commitId = projectIdFor(repo);
+    expect(commitId).toMatch(/^repo-[0-9a-f]{12}$/);
+    const commitDir = path.join(home, ".opscrew", "projects", commitId);
+    await mkdir(commitDir, { recursive: true });
+    await writeFile(path.join(commitDir, "deploy_key"), "commit-key\n");
+
+    // Now add an origin remote: prepareProjectHome must migrate repo-<hash> to the origin id.
+    runGit(repo, ["remote", "add", "origin", "https://github.com/example/later.git"], gitConfig);
+    const prepared = prepareProjectHome(repo, { env: {}, homedir: home });
+    expect(prepared.projectHomeId).toMatch(/^later-[0-9a-f]{12}$/);
+    expect(prepared.projectId).toBe(commitId);
+    expect(await exists(commitDir)).toBe(false);
+    expect(
+      await readFile(
+        path.join(home, ".opscrew", "projects", prepared.projectHomeId, "deploy_key"),
+        "utf8",
+      ),
+    ).toBe("commit-key\n");
+  });
+
+  it("stops and names both homes with their checkouts and next steps when two homes exist (L5)", async () => {
+    const repo = path.join(tmp, "shop");
+    await mkdir(repo, { recursive: true });
+    runGit(repo, ["init"], gitConfig);
+    runGit(repo, ["remote", "add", "origin", "https://github.com/example/shop.git"], gitConfig);
+    await writeFile(path.join(repo, "README.md"), "# shop\n");
+    runGit(repo, ["add", "README.md"], gitConfig);
+    runGit(repo, ["commit", "-m", "init"], gitConfig);
+
+    const worktree = path.join(tmp, "shop-wt");
+    runGit(repo, ["worktree", "add", "-b", "wt", worktree], gitConfig);
+
+    const home = path.join(tmp, "home");
+    const projectsDir = path.join(home, ".opscrew", "projects");
+    const legacyA = path.join(projectsDir, legacyProjectIdFor(repo));
+    const legacyB = path.join(projectsDir, legacyProjectIdFor(worktree));
+    const targetDir = path.join(projectsDir, projectIdFor(repo));
+    await mkdir(legacyA, { recursive: true });
+    await mkdir(legacyB, { recursive: true });
+    await writeFile(path.join(legacyA, "deploy_key"), "key-a\n");
+    await writeFile(path.join(legacyB, "deploy_key"), "key-b\n");
+
+    let caught: unknown;
+    try {
+      prepareProjectHome(repo, { env: {}, homedir: home });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(legacyA),
+      hint: expect.stringContaining(`Rename the one to keep to ${targetDir}`),
+    });
+    expect((caught as Error).message).toContain(legacyB);
+    expect((caught as Error).message).toContain(`checkout ${repo}`);
+    expect((caught as { hint?: string }).hint).toContain(
+      `move the others outside ${projectsDir} (don't delete them: they hold deploy keys and secrets)`,
+    );
+    // Neither home was modified or merged.
+    expect(await readFile(path.join(legacyA, "deploy_key"), "utf8")).toBe("key-a\n");
+    expect(await readFile(path.join(legacyB, "deploy_key"), "utf8")).toBe("key-b\n");
+
+    // Also stops when the migrated target home and a second checkout's legacy home both exist.
+    await rm(legacyA, { recursive: true, force: true });
+    await mkdir(targetDir, { recursive: true });
+    await writeFile(path.join(targetDir, "deploy_key"), "key-target\n");
+
+    let caughtTarget: unknown;
+    try {
+      prepareProjectHome(worktree, { env: {}, homedir: home });
+    } catch (error) {
+      caughtTarget = error;
+    }
+    expect(caughtTarget).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(targetDir),
+    });
+    expect((caughtTarget as Error).message).toContain(legacyB);
+    expect(await readFile(path.join(targetDir, "deploy_key"), "utf8")).toBe("key-target\n");
+    expect(await readFile(path.join(legacyB, "deploy_key"), "utf8")).toBe("key-b\n");
+  });
+
+  it("wraps a failed rename in an OpsCrewError saying nothing moved (L6)", async () => {
+    const repo = path.join(tmp, "locked-app");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    const legacyDir = path.join(home, ".opscrew", "projects", legacyProjectIdFor(repo));
+    await mkdir(legacyDir, { recursive: true });
+
+    expect(() =>
+      prepareProjectHome(repo, {
+        env: {},
+        homedir: home,
+        readGitRepo: () => ({
+          commonDir: path.join(repo, ".git"),
+          originUrl: "https://github.com/example/locked-app.git",
+          worktrees: [repo],
+        }),
+        rename: () => {
+          throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+        },
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("Nothing was moved"),
+        hint: expect.stringContaining("Close any other OpsCrew commands"),
+      }),
+    );
+  });
+
+  it("caches prepared home so resolveProjectPaths reads git zero times (B2)", async () => {
+    const repo = path.join(tmp, "cached-app");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    let gitReads = 0;
+    const prepared = prepareProjectHome(repo, {
+      env: {},
+      homedir: home,
+      readGitRepo: () => {
+        gitReads += 1;
+        return {
+          commonDir: path.join(repo, ".git"),
+          originUrl: "https://github.com/example/cached-app.git",
+          firstCommit: "a".repeat(40),
+          worktrees: [repo],
+        };
+      },
+    });
+    expect(gitReads).toBe(1);
+
+    const p1 = resolveProjectPaths(repo, { env: {}, homedir: home });
+    const p2 = resolveProjectPaths(repo, { env: {}, homedir: home, environment: "staging" });
+    expect(p1.projectHomeDir).toBe(path.join(home, ".opscrew", "projects", prepared.projectHomeId));
+    expect(p1.projectId).toBe(prepared.projectId);
+    expect(p2.projectHomeDir).toBe(
+      path.join(home, ".opscrew", "projects", prepared.projectHomeId, "environments", "staging"),
+    );
+    expect(gitReads).toBe(1);
+  });
+
+  it("writes the project-id marker before rename so a concurrent command sees the legacy id (L1)", async () => {
+    const repo = path.join(tmp, "concurrent-app");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    const legacyId = legacyProjectIdFor(repo);
+    const legacyDir = path.join(home, ".opscrew", "projects", legacyId);
+    await mkdir(legacyDir, { recursive: true });
+    await writeFile(path.join(legacyDir, "deploy_key"), "k\n");
+
+    let concurrentSeen: string | undefined;
+    const prepared = prepareProjectHome(repo, {
+      env: {},
+      homedir: home,
+      readGitRepo: () => ({
+        commonDir: path.join(repo, ".git"),
+        originUrl: "https://github.com/example/concurrent-app.git",
+        firstCommit: "b".repeat(40),
+        worktrees: [repo],
+      }),
+      rename: (from, to) => {
+        renameSync(from, to);
+        // Simulate a concurrent process entering prepareProjectHome immediately after rename.
+        const second = prepareProjectHome(repo, {
+          env: {},
+          homedir: home,
+          readGitRepo: () => ({
+            commonDir: path.join(repo, ".git"),
+            originUrl: "https://github.com/example/concurrent-app.git",
+            firstCommit: "b".repeat(40),
+            worktrees: [repo],
+          }),
+        });
+        concurrentSeen = second.projectId;
+      },
+    });
+
+    expect(prepared.projectId).toBe(legacyId);
+    expect(concurrentSeen).toBe(legacyId);
+    const markerText = await readFile(
+      path.join(home, ".opscrew", "projects", prepared.projectHomeId, PROJECT_ID_MARKER),
+      "utf8",
+    );
+    expect(markerText.trim()).toBe(legacyId);
+  });
+
+  it("stops and names the earlier home when origin is renamed or removed via first-commit marker (L2)", async () => {
+    const repo = path.join(tmp, "renamed-origin");
+    await mkdir(repo, { recursive: true });
+    runGit(repo, ["init"], gitConfig);
+    runGit(repo, ["remote", "add", "origin", "https://github.com/org-a/shop.git"], gitConfig);
+    await writeFile(path.join(repo, "README.md"), "# shop\n");
+    runGit(repo, ["add", "README.md"], gitConfig);
+    runGit(repo, ["commit", "-m", "init"], gitConfig);
+
+    const home = path.join(tmp, "home");
+    const oldId = projectIdFor(repo);
+    const oldDir = path.join(home, ".opscrew", "projects", oldId);
+    await mkdir(oldDir, { recursive: true });
+    // First prepare records project-id and first-commit inside oldDir.
+    prepareProjectHome(repo, { env: {}, homedir: home });
+    expect(await exists(path.join(oldDir, FIRST_COMMIT_MARKER))).toBe(true);
+
+    // Now rename origin: targetDir is missing, so prepareProjectHome must stop and name oldDir.
+    runGit(repo, ["remote", "set-url", "origin", "https://github.com/org-b/shop.git"], gitConfig);
+    const newId = projectIdFor(repo);
+    const newDir = path.join(home, ".opscrew", "projects", newId);
+    expect(newId).not.toBe(oldId);
+
+    expect(() => prepareProjectHome(repo, { env: {}, homedir: home })).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(oldDir),
+        hint: expect.stringContaining(newDir),
+      }),
+    );
+    // Never moved automatically.
+    expect(await exists(oldDir)).toBe(true);
+    expect(await exists(newDir)).toBe(false);
+  });
+
+  it("stops on an unmigrated <slug>-<12hex> home without a marker, but ignores unrelated <slug>-<other>-<12hex> homes (L3, NL1)", async () => {
+    const repo = path.join(tmp, "second-clone");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    const projectsDir = path.join(home, ".opscrew", "projects");
+    const readRepo = () => ({
+      commonDir: path.join(repo, ".git"),
+      originUrl: "https://github.com/example/shop.git",
+      firstCommit: "c".repeat(40),
+      worktrees: [repo],
+    });
+
+    // Unrelated repository whose name starts with `shop-` must NOT stop `shop`.
+    const unrelatedLegacy = path.join(projectsDir, "shop-admin-1234567890ab");
+    await mkdir(unrelatedLegacy, { recursive: true });
+    await writeFile(path.join(unrelatedLegacy, "deploy_key"), "admin-key\n");
+
+    const ok = prepareProjectHome(repo, { env: {}, homedir: home, readGitRepo: readRepo });
+    expect(ok.projectHomeId).toBe(projectIdFor(repo, readRepo));
+    expect(ok.projectId).toBe(ok.projectHomeId);
+
+    // Exact legacy `<slug>-<12hex>` without a marker STILL stops `shop`.
+    clearProjectHomeCache();
+    const firstCloneLegacy = path.join(projectsDir, "shop-1234567890ab");
+    await mkdir(firstCloneLegacy, { recursive: true });
+    await writeFile(path.join(firstCloneLegacy, "deploy_key"), "old-key\n");
+
+    expect(() =>
+      prepareProjectHome(repo, { env: {}, homedir: home, readGitRepo: readRepo }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(firstCloneLegacy),
+      }),
+    );
+    expect(await exists(firstCloneLegacy)).toBe(true);
+  });
+
+  it("rejects a damaged project-id marker with ARTIFACT_INVALID naming the file (L4)", async () => {
+    const repo = path.join(tmp, "bad-marker");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    const readRepo = () => ({
+      commonDir: path.join(repo, ".git"),
+      originUrl: "https://github.com/example/bad-marker.git",
+      worktrees: [repo],
+    });
+    const id = projectIdFor(repo, readRepo);
+    const targetDir = path.join(home, ".opscrew", "projects", id);
+    await mkdir(targetDir, { recursive: true });
+    const markerFile = path.join(targetDir, PROJECT_ID_MARKER);
+    await writeFile(markerFile, "../invalid id!\n");
+
+    expect(() =>
+      prepareProjectHome(repo, { env: {}, homedir: home, readGitRepo: readRepo }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "ARTIFACT_INVALID",
+        message: expect.stringContaining(markerFile),
+        hint: expect.stringContaining("opscrew secrets restore"),
+      }),
+    );
   });
 });
 
