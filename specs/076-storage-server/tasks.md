@@ -454,7 +454,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/storage-server src/provision/servers.test.ts src/provision/provision.test.ts src/provision/split.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T7613 [P] [US7] Rotation: `storage-links` and `storage-sftp`
+- [x] T7613 [P] [US7] Rotation: `storage-links` and `storage-sftp`
   - **Owns:** a new `packages/agents/src/rotate/storage.ts` and `storage.test.ts`; the two entries in
     `rotate/inventory.ts` and its test; their names in `packages/cli/src/commands/rotate.ts` and its
     test.
@@ -473,7 +473,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/rotate/storage.test.ts src/rotate/inventory.test.ts && pnpm --filter opscrew exec vitest run src/commands/rotate.test.ts`.
   - **Effort:** high.
 
-- [ ] T7614 [P] [US2] [US6] Destroy and removal: the volume's typed name
+- [x] T7614 [P] [US2] [US6] Destroy and removal: the volume's typed name
   - **Owns:** in `packages/agents/src/provision/servers.ts`, `removalConfirmPhrase` and
     `removalNotes`; in `packages/agents/src/destroy/servers.ts` and `destroy/own.ts`, the volume line
     and the own server's undo of the storage step; their tests; a new
@@ -496,7 +496,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/provision/servers.test.ts src/destroy/servers.test.ts src/destroy/own.test.ts && pnpm --filter opscrew exec vitest run src/commands/destroy-storage-server.test.ts src/commands/destroy-servers.test.ts`.
   - **Effort:** high.
 
-- [ ] T7615 [P] [US1] [US2] Status, drift, secure and the scheduled check
+- [x] T7615 [P] [US1] [US2] Status, drift, secure and the scheduled check
   - **Owns:** a new `packages/agents/src/storage-server/status.ts` and its test; the lines in
     `status/servers.ts`, `drift/`, `secure/servers.ts` and `check/host.ts` that call it; their tests.
   - **Reads:** design 16; spec FR-7639-FR-7641; the `data-volume` step's read-only facts.
@@ -514,13 +514,13 @@ names the spec's user story it serves.
 
 ## Wave 4: backups and drills
 
-- [ ] T7616 (lead) ADR 0034 addendum: the storage server's drill
+- [x] T7616 (lead) ADR 0034 addendum: the storage server's drill
   - **Accept:** D3 gains the storage server's row (`sftp-links`: the archive restores intact and one
     file is served by a signed link from the copy; `s3`: Garage starts on the copy and holds the
     recorded objects and size); D4's typed name `<app>-storage-drill`; D1, D2 and D5's bounds named
     as covering it unchanged, so it stays the same standing approval (plan, lead task L2).
 
-- [ ] T7617 [P] [US4] Snapshots on the storage server
+- [x] T7617 [P] [US4] Snapshots on the storage server
   - **Owns:** in `packages/iac-templates/src/workflow/snapshot-script.ts`, the `storage-files` part
     and the storage server's snapshot folder; Garage's bucket figures before its stop; the space check
     on the volume; their tests, `snapshot-script.docker.test.ts` cases, snapshots and `revisions.txt`;
@@ -711,7 +711,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   - **Verify:** `pnpm --filter opscrew gen:manifests && pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts src/manifests.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7628 [P] [US1] The signing scheme, exactly
+- [x] T7628 [P] [US1] The signing scheme, exactly
   - **Owns:** a new `docs/guide/signed-links.md`; a new
     `packages/server-agent/src/verifier/guide-vector.test.ts` that reads the page's vector.
   - **Reads:** spec FR-7617-FR-7622; plan design 6; T7604's report (the vector).
