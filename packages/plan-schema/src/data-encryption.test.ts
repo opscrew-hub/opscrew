@@ -204,6 +204,7 @@ describe("DeployPlanSchema dataEncryption rules (081, FR-8101–FR-8104)", () =>
 
     it("refuses a managed-cloud target that is not vps-compose (AWS, Azure, GCP)", async () => {
       const base = await loadPlanFixture("plan.yaml");
+      const names = { aws: "an AWS", azure: "an Azure", gcp: "a Google Cloud" } as const;
       for (const provider of ["aws", "azure", "gcp"] as const) {
         const found = checked({
           ...base,
@@ -211,6 +212,7 @@ describe("DeployPlanSchema dataEncryption rules (081, FR-8101–FR-8104)", () =>
           dataEncryption: { backing: "file", sizeGb: 20 },
         });
         expectIssue(found, "dataEncryption", "vps-compose", "remove dataEncryption");
+        expectIssue(found, "dataEncryption", names[provider]);
       }
     });
   });

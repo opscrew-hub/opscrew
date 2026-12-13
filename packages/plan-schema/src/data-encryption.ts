@@ -102,9 +102,11 @@ function refusedTargetLabel(target: DataEncryptionFields["target"]): string {
     case "github-pages":
       return "GitHub Pages";
     case "aws":
+      return "an AWS managed-cloud target (not vps-compose)";
     case "azure":
+      return "an Azure managed-cloud target (not vps-compose)";
     case "gcp":
-      return `a managed-cloud target (${target.provider.toUpperCase()}, not vps-compose)`;
+      return "a Google Cloud managed-cloud target (not vps-compose)";
     default:
       return target.provider;
   }
