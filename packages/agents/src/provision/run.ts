@@ -1,7 +1,10 @@
 import { join, posix } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
+  appDirs,
   applyHostPlan,
+  cryptConfigPath,
+  cryptMountPoint,
   inspectCryptMoveInventory,
   inspectDataCrypt,
   otherActiveApps,
@@ -2513,37 +2516,43 @@ async function provisionFlow(
     const cryptRemote =
       ownRun !== undefined ? ownRun.session.remote : await deployShell(deps, plan, services);
     if (cryptRemote !== undefined) {
-      const existingCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
-        rootImage: IMAGES.caddy.ref,
-      });
-      if (existingCrypt.backing !== null && existingCrypt.backing !== undefined) {
-        const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
-        const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "out", {
+      const appDir = appDirs(plan.app.name).app;
+      const probe = await cryptRemote.run(
+        `if [ -d '${appDir}/.crypt' ] || [ -d '${cryptMountPoint(plan.app.name)}' ] || [ -e '${cryptConfigPath(plan.app.name)}' ]; then printf 'present\\n'; else printf 'absent\\n'; fi`,
+      );
+      if (probe.exitCode === 0 && probe.stdout.trim() === "present") {
+        const existingCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
           rootImage: IMAGES.caddy.ref,
         });
-        const removed = await removeDataEncryption(deps, {
-          plan,
-          previousBacking: existingCrypt.backing,
-          remote: cryptRemote,
-          apply: cryptApply,
-          repository,
-          serverKind: ownRun !== undefined ? "own" : "created",
-          ...(ownRun?.facts === undefined ? {} : { hostFacts: ownRun.facts }),
-          ...(github !== undefined
-            ? { github: { owner: github.owner, repo: github.repo, api: github.api } }
-            : {}),
-          items: inv.items,
-          snapshotsBytes: inv.snapshotsBytes,
-          composeYaml: renderedCompose,
-          command,
-          phase,
-        });
-        if (removed.unlockKeyRemoved?.approval !== undefined) {
-          approvals.push(approvalEntry(removed.unlockKeyRemoved.approval));
-        }
-        if (removed.moveOut.applied || removed.unlockKeyRemoved?.applied === true) {
-          plan = record(true);
-          await writePlanIfChanged(deps, persisted(plan));
+        if (existingCrypt.backing !== null && existingCrypt.backing !== undefined) {
+          const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
+          const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "out", {
+            rootImage: IMAGES.caddy.ref,
+          });
+          const removed = await removeDataEncryption(deps, {
+            plan,
+            previousBacking: existingCrypt.backing,
+            remote: cryptRemote,
+            apply: cryptApply,
+            repository,
+            serverKind: ownRun !== undefined ? "own" : "created",
+            ...(ownRun?.facts === undefined ? {} : { hostFacts: ownRun.facts }),
+            ...(github !== undefined
+              ? { github: { owner: github.owner, repo: github.repo, api: github.api } }
+              : {}),
+            items: inv.items,
+            snapshotsBytes: inv.snapshotsBytes,
+            composeYaml: renderedCompose,
+            command,
+            phase,
+          });
+          if (removed.unlockKeyRemoved?.approval !== undefined) {
+            approvals.push(approvalEntry(removed.unlockKeyRemoved.approval));
+          }
+          if (removed.moveOut.applied || removed.unlockKeyRemoved?.applied === true) {
+            plan = record(true);
+            await writePlanIfChanged(deps, persisted(plan));
+          }
         }
       }
     }
