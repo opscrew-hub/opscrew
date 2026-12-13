@@ -76,6 +76,14 @@ export const CREATED_SERVER_FIELDS = [
 /** One follow-up answer for a new server OpsCrew creates on the user's own hardware. */
 export type CreatedServerField = (typeof CREATED_SERVER_FIELDS)[number];
 /**
+ * The follow-up answers for a new server OpsCrew orders in a declared provider location and sets
+ * up by host plans (OVHcloud VPS): only the SSH key OpsCrew logs in with and how the site is
+ * served (no LAN address, gateway or home network).
+ */
+export const ORDERED_CREATED_SERVER_FIELDS = ["key", "serve"] as const;
+/** One follow-up answer for a new server OpsCrew orders in a declared provider location. */
+export type OrderedCreatedServerField = (typeof ORDERED_CREATED_SERVER_FIELDS)[number];
+/**
  * The follow-up answers for a server the user ordered in its provider's portal, which OpsCrew
  * adopts and sets up by host plans (ADR 0029, D14 and D15): its id in the provider's panel, the key
  * of its root login and how it serves the site.
@@ -955,7 +963,7 @@ export function addressHost(address: string): string | undefined {
 function createdAccess(context: CreatedServerContext): AccessContext {
   const { provider: _provider, previous, address: _address, ...rest } = context;
   if (previous === undefined) return rest;
-  const host = addressHost(previous.address);
+  const host = previous.address === undefined ? undefined : addressHost(previous.address);
   return { ...rest, previous: { ...previous, ...(host === undefined ? {} : { host }) } };
 }
 
@@ -1154,6 +1162,104 @@ export function answersToCreatedServer(
     ...(agent ? {} : { keyPath }),
     agent,
     ...access,
+  });
+}
+
+/**
+ * The follow-up questions for a new server OpsCrew orders in a declared provider location and sets
+ * up by host plans (OVHcloud VPS): the SSH key OpsCrew logs in with and how the site is served.
+ * Never asks for a LAN address, gateway, home network, password or passphrase.
+ */
+export function buildOrderedCreatedServerQuestions(
+  context: Pick<
+    CreatedServerContext,
+    "provider" | "previous" | "cloudflareDomain" | "domain" | "noWeb"
+  >,
+): ServerQuestion[] {
+  const { displayName, serverNoun } = cloudProvider(context.provider);
+  const { previous } = context;
+  const access: AccessContext = {
+    ...(context.cloudflareDomain !== undefined
+      ? { cloudflareDomain: context.cloudflareDomain }
+      : {}),
+    ...(context.domain !== undefined ? { domain: context.domain } : {}),
+    ...(context.noWeb !== undefined ? { noWeb: context.noWeb } : {}),
+    ...(previous !== undefined ? { previous: { reachable: true, serve: previous.serve } } : {}),
+  };
+  return [
+    {
+      id: "server.key",
+      prompt: `Which SSH key should OpsCrew log in to the new ${serverNoun} with?`,
+      help: `The path to the private key whose public half OpsCrew gives ${displayName} when ordering the ${serverNoun}, for example ~/.ssh/id_ed25519, or \`agent\` to use the key in your SSH agent. OpsCrew sets the ${serverNoun} up over SSH with it and never asks for a password or passphrase.`,
+      kind: "text",
+      default: previous?.keyPath ?? "agent",
+      required: true,
+    },
+    ...serveQuestions(access, false),
+  ];
+}
+
+/**
+ * Validates the follow-up answers for a new server OpsCrew orders in a declared provider location
+ * (OVHcloud VPS): only `server.key` and `server.serve`, never a LAN address or gateway.
+ */
+export function answersToOrderedCreatedServer(
+  split: Pick<FollowUps<OrderedCreatedServerField>, "values" | "unknown">,
+  context: Pick<
+    CreatedServerContext,
+    "provider" | "previous" | "cloudflareDomain" | "domain" | "noWeb"
+  >,
+): CreatedServer {
+  const { serverNoun } = cloudProvider(context.provider);
+  const { previous } = context;
+  const problems: string[] = [];
+  refuseSecretAnswers(split.unknown);
+  if (split.unknown.length > 0) {
+    problems.push(
+      `${split.unknown.join(", ")}: not asked for a ${serverNoun} ordered at its provider (use ${ORDERED_CREATED_SERVER_FIELDS.map((f) => `server.${f}`).join(", ")})`,
+    );
+  }
+  const { agent, keyPath } = keyAnswer(
+    split.values.key,
+    { agent: previous?.agent ?? true, keyPath: previous?.keyPath },
+    problems,
+  );
+  const accessContext: AccessContext = {
+    ...(context.cloudflareDomain !== undefined
+      ? { cloudflareDomain: context.cloudflareDomain }
+      : {}),
+    ...(context.domain !== undefined ? { domain: context.domain } : {}),
+    ...(context.noWeb !== undefined ? { noWeb: context.noWeb } : {}),
+    ...(previous !== undefined ? { previous: { reachable: true, serve: previous.serve } } : {}),
+  };
+  const access = accessAnswers(
+    { reachable: "yes", serve: split.values.serve },
+    accessContext,
+    undefined,
+    false,
+    problems,
+  );
+  if (problems.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Some answers about the ${serverNoun} are missing or not valid: ${problems.join("; ")}.`,
+      { hint: FIX_ANSWERS_HINT },
+    );
+  }
+  const sameProvider = previous?.provider === context.provider;
+  return CreatedServerSchema.parse({
+    provider: context.provider,
+    ...(sameProvider && previous?.imageId !== undefined ? { imageId: previous.imageId } : {}),
+    ...(sameProvider && previous?.imageServerId !== undefined
+      ? { imageServerId: previous.imageServerId }
+      : {}),
+    ...(sameProvider && previous?.adminKeyFingerprint !== undefined
+      ? { adminKeyFingerprint: previous.adminKeyFingerprint }
+      : {}),
+    ...(agent ? {} : { keyPath }),
+    agent,
+    reachable: true,
+    serve: access.serve,
   });
 }
 

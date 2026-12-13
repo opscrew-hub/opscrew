@@ -1,6 +1,7 @@
 import type { HostFacts } from "@opscrew/connector-ssh-host";
-import { OpsCrewError, type ProjectPaths, resolveProjectPaths } from "@opscrew/core";
+import { OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import { type DeployPlan, monitoringOf, networkInterface } from "@opscrew/plan-schema";
+import { appPaths } from "../apps/list";
 
 /**
  * Where an environment's plan is kept: `opscrew/[apps/<key>/][environments/<name>/]plan.yaml`,
@@ -27,7 +28,8 @@ export interface MonitoringOwner {
  * OpsCrew writes it (prod's is `opscrew/plan.yaml`, never `opscrew/environments/prod/plan.yaml`).
  */
 export function monitoringOwner(
-  paths: Pick<ProjectPaths, "root" | "homeDir">,
+  paths: Pick<ProjectPaths, "root" | "homeDir"> &
+    Partial<Pick<ProjectPaths, "projectId" | "projectHomeDir">>,
   plan: Pick<DeployPlan, "observability">,
 ): MonitoringOwner | undefined {
   const where = monitoringOf(plan)?.where;
@@ -45,11 +47,7 @@ export function monitoringOwner(
   const [, app, environment] = match;
   return {
     ...where.owner,
-    paths: resolveProjectPaths(paths.root, {
-      env: { OPSCREW_HOME: paths.homeDir },
-      ...(app === undefined ? {} : { app }),
-      ...(environment === undefined ? {} : { environment }),
-    }),
+    paths: appPaths(paths, app, environment),
   };
 }
 

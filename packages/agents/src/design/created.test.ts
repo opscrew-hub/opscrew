@@ -695,3 +695,37 @@ describe("a server the user orders, which OpsCrew adopts (ADR 0029, D14)", () =>
     expect(text).not.toContain("123456");
   });
 });
+
+describe("a host-plan server ordered in a declared provider location (ovhcloudvps, Finding 6)", () => {
+  it("picks vps-2027-model1 in DE at EUR 4.49/mo from the static catalogue and shows its price and location", async () => {
+    const definition = cloudProvider("ovhcloudvps");
+    const catalog = definition.connector({ env: {} }).catalog();
+    const requirements: Requirements = {
+      ...makeRequirements(),
+      provider: "ovhcloudvps",
+      region: "eu-central",
+    };
+    const design = await buildCreatedServerOption({
+      provider: "ovhcloudvps",
+      facts: makeFacts(),
+      requirements,
+      catalog,
+      access: "public",
+    });
+    expect(design.created).toEqual({
+      provider: "ovhcloudvps",
+      location: "DE",
+      serverType: "vps-2027-model1",
+    });
+    expect(design.option.cost).toMatchObject({
+      monthly: { amount: 4.49, currency: "EUR" },
+      source: "static",
+      breakdown: [
+        { provider: "ovhcloudvps", monthly: { amount: 4.49, currency: "EUR" }, billing: "monthly" },
+      ],
+    });
+    expect(design.option.summary).toContain("4.49");
+    expect(design.option.summary).toContain("Limburg");
+    expect(design.option.summary).not.toContain(CREATED_SERVER_PRICE_NOTE);
+  });
+});

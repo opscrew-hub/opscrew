@@ -171,7 +171,7 @@ import {
   failIfBucketListed,
   planBucketDeletion,
 } from "./storage";
-import { destroyConfirmPrompt, snapshotsOutlive } from "./texts";
+import { confirmsRemovalByEmail, destroyConfirmPrompt, snapshotsOutlive } from "./texts";
 import type { DestroyOptions, DestroyResult } from "./types";
 
 /** Said wherever the teardown of a server the user owns is described (FR-912, FR-913). */
@@ -292,6 +292,8 @@ interface CreatedWords {
   it: string;
   /** True for a server OpsCrew adopted: released, never deleted. */
   released: boolean;
+  /** True when the provider's destroy confirms termination through the account's emails. */
+  confirmByEmail?: boolean;
   /** What the teardown's plan does to it, as in "this deletes …" or "this releases …". */
   fate: string;
   /** What stays where it was created, said with each approval and in what remains. */
@@ -315,6 +317,17 @@ function createdWords(created: CreatedTarget, name: string): CreatedWords {
     };
   }
   const it = `the ${noun} ${name} on ${on}`;
+  if (confirmsRemovalByEmail(created.provider)) {
+    return {
+      noun,
+      on,
+      it,
+      released: false,
+      confirmByEmail: true,
+      fate: `terminates ${it} with everything on it; Terraform requests termination and confirms it from the account's emails, which can take up to 30 minutes`,
+      stays: `Everything else on ${on} stays: Terraform requested and confirmed termination for ${it}. If destroy stopped after the request, the ${noun} awaits the email's confirmation (${provider.texts.destroy.console}).`,
+    };
+  }
   return {
     noun,
     on,
@@ -336,6 +349,9 @@ function createdDataLoss(plan: DeployPlan, vm: CreatedWords): string {
   ];
   if (vm.released) {
     return `OpsCrew releases the ${vm.noun} and never deletes it, so ${listText(lost)} stay on its disk until you cancel it at ${vm.on}, which deletes everything on it.${offsiteCopiesStay(plan)}`;
+  }
+  if (vm.confirmByEmail) {
+    return `Terminating the ${vm.noun} deletes everything on it: ${listText(lost)}.${offsiteCopiesStay(plan)} Terraform requests termination from ${vm.on} and confirms it from the account's emails, which can take up to 30 minutes.`;
   }
   return `Deleting the ${vm.noun} also deletes everything on it: ${listText(lost)}.${offsiteCopiesStay(plan)} Its own snapshots go with it, so this cannot be undone unless you have your own backup.`;
 }
@@ -929,8 +945,12 @@ export async function destroyOwnServer(
     const setup = early ?? (await setupEngine(deps, plan, options));
     const dir = join(deps.paths.root, plan.infra.dir);
     // The server's address reaches the engine only as TF_VAR_* (FR-902).
-    await ownEngineEnv(deps, { target: ownTarget(plan) }, setup.env, () =>
-      setup.engine.output(dir, { env: setup.env }).catch(() => undefined),
+    await ownEngineEnv(
+      deps,
+      { target: ownTarget(plan) },
+      setup.env,
+      () => setup.engine.output(dir, { env: setup.env }).catch(() => undefined),
+      { destroying: true },
     );
     iac = deletionSession(scope, { ...setup, dir });
     const preview = await previewCloudflareRemoval(iac, words, {
@@ -1122,7 +1142,14 @@ export async function destroyOwnServer(
       confirmPrompt: destroyConfirmPrompt(
         name,
         "own",
-        vm === undefined ? undefined : { noun: vm.noun, gone, released: vm.released },
+        vm === undefined
+          ? undefined
+          : {
+              noun: vm.noun,
+              gone,
+              released: vm.released,
+              ...(vm.confirmByEmail ? { confirmByEmail: true } : {}),
+            },
       ),
       provider: "own" as const,
       deleteProtection: false,

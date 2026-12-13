@@ -44,9 +44,9 @@ export interface StaticFlavor {
   hourly: number;
 }
 
-/** The plans OpsCrew offers (research R2.3). */
+/** The plans OpsCrew offers (research R2.3; d2-2 added in 080 T8005 from the same 2026-11-21 IE catalogue). */
 export const STATIC_FLAVORS: readonly StaticFlavor[] = [
-  // No d2-2 (25 GB): design sizes every app at 40 GB of disk or more, so it could never be picked.
+  { name: "d2-2", vcpus: 1, memoryGb: 2, diskGb: 25, cpuType: "shared", hourly: 0.0104 },
   { name: "d2-4", vcpus: 2, memoryGb: 4, diskGb: 50, cpuType: "shared", hourly: 0.0206 },
   { name: "d2-8", vcpus: 4, memoryGb: 8, diskGb: 50, cpuType: "shared", hourly: 0.0372 },
   { name: "b3-8", vcpus: 2, memoryGb: 8, diskGb: 50, cpuType: "dedicated", hourly: 0.0512 },

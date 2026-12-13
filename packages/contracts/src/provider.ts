@@ -127,7 +127,12 @@ export type ProviderRemoval =
    * Cancelled: the provider ends the contract at the end of its term and bills it until then
    * (Contabo). OpsCrew shuts the server down and shows the end date the provider answers.
    */
-  | { kind: "cancel-at-term-end"; minimumTermMonths: number };
+  | { kind: "cancel-at-term-end"; minimumTermMonths: number }
+  /**
+   * Termination requested through the API; Terraform confirms it from the account's emails (up to
+   * 30 minutes) (OVHcloud VPS).
+   */
+  | { kind: "confirm-by-email" };
 
 /**
  * How the provider bills a server (031, research R4). `setupFee`: true when creating a server can
@@ -392,6 +397,13 @@ export interface ProviderSecOps {
    * absent, `ssh_keys` (OVHcloud's instance takes one key by its name, `ssh_key_name`).
    */
   sshKeyAttribute?: string;
+  /**
+   * Optional boolean server attribute (for example `do_not_send_password` on `ovh_vps`) that
+   * permits the initial creation plan of a two-plan order to run without `sshKeyAttribute` before
+   * the second plan rebuilds the server with the SSH key. Existing servers still require
+   * `sshKeyAttribute`.
+   */
+  keylessOrderAttribute?: string;
   backupsText: string;
   /**
    * True when `server` has the provider's automated backups on, read from `resources` (the plan's

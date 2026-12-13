@@ -100,6 +100,10 @@ availability isn't checked.
 | s-2vcpu-4gb | 2 | 4 GB | 80 GB | 24 |
 | s-4vcpu-8gb | 4 | 8 GB | 160 GB | 48 |
 
+- **Cheapest line OpsCrew creates:** Basic Droplets (`s-*`), starting at `s-1vcpu-2gb` (1 vCPU,
+  2 GB, 50 GB, $12 a month before tax) for a small app with or without PostgreSQL. The $4 (512 MB)
+  and $6 (`s-1vcpu-1gb`, 1 GB) Basic Droplets are below the 2 GB memory floor for a full app with
+  OpsCrew's edge.
 - **The IPv4 address is included** in the Droplet's price.
 - **The list's date:** 2026-10-12, from
   [DigitalOcean's Droplet pricing](https://www.digitalocean.com/pricing/droplets). Design shows the

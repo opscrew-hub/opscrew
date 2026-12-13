@@ -47,6 +47,7 @@
         "ionos",
         "netcup",
         "proxmox",
+        "ovhcloudvps",
         "own",
         "portainer",
         "localhost",

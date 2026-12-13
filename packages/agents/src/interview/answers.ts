@@ -9,9 +9,9 @@ import {
   type Requirements,
   RequirementsSchema,
 } from "@opscrew/plan-schema";
-import { setsUpByHostPlan } from "@opscrew/providers";
+import { ordersInLocation, setsUpByHostPlan } from "@opscrew/providers";
 import { hostedKinds } from "../design/components";
-import { adoptsServers, deepDomainProblem } from "../shared";
+import { deepDomainProblem } from "../shared";
 import { isBlank } from "./follow-ups";
 import {
   defaultProvider,
@@ -230,10 +230,10 @@ export function answersToRequirements(
   // Nor does a hosting account, which stays where it is, or a new server OpsCrew creates on the
   // user's own hardware (ADR 0029, D15).
   const createdServer = chosenProvider !== undefined && setsUpByHostPlan(chosenProvider);
-  // One the user orders in its provider's portal is placed by the region, as a cloud server is
-  // (ADR 0029, D14).
+  // One ordered in a declared provider location (adopted or API-ordered) is placed by the region,
+  // as a cloud server is (ADR 0029, D14/D15).
   const ownHardware =
-    createdServer && chosenProvider !== undefined && !adoptsServers(chosenProvider);
+    createdServer && chosenProvider !== undefined && !ordersInLocation(chosenProvider);
   const ownServer =
     chosenProvider === "own" ||
     ownHardware ||

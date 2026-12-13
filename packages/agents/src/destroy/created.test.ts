@@ -39,6 +39,7 @@ import {
 } from "../testing";
 import { previewsRemovalIntro } from "./own";
 import { runDestroy } from "./run";
+import { confirmsRemovalByEmail, destroyConfirmPrompt } from "./texts";
 import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
 
 /** The first provider whose servers are set up by host plans, as the registry lists it. */
@@ -71,13 +72,13 @@ const SERVER_RESOURCES: ResourceChange[] = [
  */
 class CreatedEngine extends OwnEngine {
   readonly events: string[];
-  constructor(events: string[]) {
+  constructor(events: string[], wanted: typeof WANTED | null = WANTED) {
     super([...PUBLIC_CHANGES, ...SERVER_RESOURCES], {
       ...publicOutputs(),
       created_ipv4: OWN_IPV4,
       server_id: "101",
       created_admin_user: "module-admin",
-      wanted_firewalls: { server: WANTED },
+      ...(wanted !== null ? { wanted_firewalls: { server: wanted } } : {}),
     });
     this.events = events;
   }
@@ -371,5 +372,99 @@ describe("the removal of a preview environment's previews", () => {
     expect(created.at(-1)).toBe(stays);
     expect(created.join("\n")).not.toContain("Your server itself stays");
     expect(previewsRemovalIntro("shop").at(-1)).toContain("Your server itself stays");
+  });
+});
+
+describe("confirm-by-email removal wording (ovhcloudvps, T8005)", () => {
+  it("flags ovhcloudvps as confirm-by-email and warns in the typed destroy prompt", () => {
+    expect(confirmsRemovalByEmail("ovhcloudvps")).toBe(true);
+    expect(confirmsRemovalByEmail("hetzner")).toBe(false);
+    expect(confirmsRemovalByEmail("proxmox")).toBe(false);
+    const prompt = destroyConfirmPrompt("shop", "own", {
+      noun: "VPS",
+      confirmByEmail: true,
+    });
+    expect(prompt).toContain("terminate the VPS");
+    expect(prompt).toContain(
+      "Terraform requests termination and confirms it from the account's emails, up to 30 minutes",
+    );
+  });
+
+  it("allows opscrew destroy for an ordered ovhcloudvps server even after the admin SSH key changed", async () => {
+    const events: string[] = [];
+    const plan = createdPlan(ownPlan({ proxied: false }), {
+      provider: "ovhcloudvps",
+      location: "DE",
+      serverType: "vps-2027-model1",
+    });
+    const project = await createProject(plan);
+    const home = await mkdtemp(join(tmpdir(), "opscrew-ovh-destroy-"));
+    const key = await placeholderKey(home);
+    await writeFile(`${key}.pub`, `${ADMIN_KEY} me@laptop\n`);
+    const handler = new ScriptedApprovalHandler((request) => {
+      events.push(request.kind);
+      return true;
+    });
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      OPSCREW_HOME: join(project.root, ".home-opscrew"),
+    };
+    for (const name of Object.keys(env)) if (name.startsWith("TF_VAR_")) delete env[name];
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env,
+      runner: ownRunner(),
+      approvalHandler: handler,
+      interactive: false,
+    });
+    await recordCreatedServer(deps.paths, {
+      provider: "ovhcloudvps",
+      keyPath: key,
+      agent: false,
+      reachable: true,
+      serve: "dns-only",
+    });
+    const host = new HeardHost(freshFacts());
+    const engine = new CreatedEngine(events, null);
+    const github = new FakeGitHub();
+    const sharedCloudflare = fakeSharedCloudflare(new FakeZone());
+    await runProvision(deps, {
+      hostKey: ED25519_FINGERPRINT,
+      services: {
+        engine: async () => engine,
+        github,
+        cloudflare: ownCloudflare(),
+        tcpConnect: async () => true,
+        sleep: async () => undefined,
+        own: { host, homeDir: home },
+        sharedCloudflare,
+        provider: {
+          configured: true,
+          verify: async () => ({ ok: true, message: "OVHcloud VPS ready." }),
+          servers: { findAppServers: async () => [] } as unknown as ServerSnapshotApi,
+          resolveServerImageId: async () => "img-ubuntu-2404-uuid",
+        },
+      },
+    });
+    await project.git(project.root, "checkout", "-q", "main");
+    await project.git(project.root, "merge", "-q", "opscrew/deploy-setup");
+    // Rotate the local admin SSH key after Plan 2 recorded the earlier fingerprint.
+    const rotatedKey = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "rotated-ovh-admin")}`;
+    await writeFile(`${key}.pub`, `${rotatedKey} me@laptop\n`);
+    await runDestroy(deps, {
+      confirm: async (preview) => preview.name === plan.app.name,
+      services: {
+        engine: async () => engine,
+        github,
+        cloudflare: ownCloudflare(),
+        sharedCloudflare,
+        own: { host, homeDir: home },
+        provider: {
+          configured: true,
+          verify: async () => ({ ok: true, message: "OVHcloud VPS ready." }),
+        },
+      },
+    });
+    expect(engine.applies.at(-1)?.destroy).toBe(true);
   });
 });
