@@ -969,4 +969,13 @@ describe.skipIf(reason !== undefined)("parity with the scheduled check", () => {
       expect(freshBad.raw).not.toContain(leak);
     });
   });
+
+  it("omits app from the report when the read-only check fails so stopped:<id> is not cleared (L2)", () => {
+    on({}, (sh) => {
+      rmSync(sh.native("/state/df"));
+      const run = runReport(sh);
+      expect(only(run).body).not.toHaveProperty("app");
+      expect(run.journal).toContain("app unknown");
+    });
+  });
 });

@@ -404,8 +404,17 @@ function pauseText(pause) {
  * read ({@link readRecords}).
  */
 function checksOf(environment, servers, records) {
+  const appServer =
+    environment.server ??
+    (environment.appServerId !== undefined ? servers.get(environment.appServerId) : undefined);
   const checks = environment.hosts.flatMap((host) => [
-    { key: `${environment.key}/https/${host.hostname}`, kind: "https", environment, host },
+    {
+      key: `${environment.key}/https/${host.hostname}`,
+      kind: "https",
+      environment,
+      host,
+      ...(appServer !== undefined ? { appServer } : {}),
+    },
     {
       key: `${environment.key}/certificate/${host.hostname}`,
       kind: "certificate",
@@ -660,8 +669,11 @@ function appStoppedSince(output, app) {
 /** The health path over HTTPS: any status below 400 passes, after up to `tries` tries. */
 async function checkHttps(check, t, read, io) {
   const { hostname, healthPath } = check.host;
-  if (check.environment.server !== undefined) {
-    const output = await read(check.environment.server);
+  const appServer = check.appServer ?? check.environment.server;
+  // Only read `.stopped` when the check key is reachable from this GitHub-hosted job (`via: "github"`).
+  // Self-hosted / own-runner servers cannot be read via `io.local()` from GitHub's runner.
+  if (appServer !== undefined && appServer.via === "github") {
+    const output = await read(appServer);
     if (output !== undefined) {
       const since = appStoppedSince(output, appFolderName(check.environment));
       if (since !== undefined) {
@@ -991,8 +1003,7 @@ const STOPPED_SNAPSHOT_LINE = "skipped: the app is stopped";
 export function scheduledLog(lines) {
   const at = lines.findLastIndex((line) => SCHEDULED_ID.test(line));
   const after = lines.slice(at + 1).filter((line) => line.trim() !== "");
-  const skipped =
-    at === -1 && after.length > 0 && after.every((line) => line.trim() === STOPPED_SNAPSHOT_LINE);
+  const skipped = at === -1 && after.length === 1 && after[0].trim() === STOPPED_SNAPSHOT_LINE;
   return {
     ...(at === -1 ? {} : { id: lines[at] }),
     ...(skipped ? { skipped: true } : {}),

@@ -262,6 +262,9 @@ describe("renderCheck", () => {
         undefined,
         undefined,
       ]);
+      expect(
+        configOf(files).environments.map((e: { appServerId?: string }) => e.appServerId),
+      ).toEqual([undefined, "own-1", "own-1"]);
       expect(Object.keys(parse(workflowOf(files)).jobs)).toEqual(["check"]);
     });
 

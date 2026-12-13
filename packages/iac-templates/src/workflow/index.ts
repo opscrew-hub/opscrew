@@ -157,6 +157,7 @@ import {
   rollbackCommands,
   runningCommands,
   SCRIPT_ROOTS,
+  STOPPED_MARKER,
   serverCommands,
   serverRollbackCommands,
   switchCommands,
@@ -1571,6 +1572,18 @@ function outgoingStep(plan: DeployPlan, reach: Reach): string[] {
     ...reach.prelude,
     ...heldCheck(plan, reach.held),
     ...pauseCheck(plan, reach.paused),
+    ...(canaryOnServer(plan)
+      ? [
+          '    if [[ "${MODE:-deploy}" = canary ]]; then',
+          `      ${reach.sh} <<'REMOTE'`,
+          `if [ -f ${appDir(plan)}/${STOPPED_MARKER} ]; then`,
+          `  echo ${shellQuote("::error::The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.")}`,
+          "  exit 1",
+          "fi",
+          "REMOTE",
+          "    fi",
+        ]
+      : []),
     `    running="$(${reach.readRunning})"`,
     `    if [[ ! "$running" =~ ${DIGEST_REF_PATTERN} ]]; then running=; fi`,
     '    echo "image=$running" >> "$GITHUB_OUTPUT"',

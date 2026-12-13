@@ -233,8 +233,14 @@ export async function runUptime(env, io) {
       if (current?.status === "stopped") {
         if (e.appStopped !== null) continue;
         // The server reported running (stopped:<id> cleared), yet the probe still fails:
-        // treat as a new failure so a real outage after a failed deploy is never swallowed.
-        e.next[hostname] = { status: "suspect", since: iso(now), reason };
+        // treat as a new failure so a real outage after a failed deploy is never swallowed,
+        // while keeping `stoppedSince` so a prompt recovery still posts "runs again" (N2).
+        e.next[hostname] = {
+          status: "suspect",
+          since: iso(now),
+          reason,
+          stoppedSince: current.since,
+        };
         e.changed = true;
         continue;
       }
@@ -271,6 +277,16 @@ export async function runUptime(env, io) {
     }
     if (current === undefined) continue;
     if (current.status === "suspect") {
+      if (current.stoppedSince !== undefined) {
+        if (budget === 0) continue;
+        budget--;
+        const message = {
+          down: false,
+          title: `OpsCrew uptime check: ${name} runs again`,
+          text: `OpsCrew uptime check: ${name} runs again on ${hostname}, after ${duration(now - Date.parse(current.stoppedSince))}.`,
+        };
+        if (!(await post(e, message, io.fetch))) continue;
+      }
       delete e.next[hostname];
       e.changed = true;
       continue;

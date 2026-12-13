@@ -360,10 +360,13 @@ if [ "$read_ok" = yes ] && [ "$c_seen" = yes ]; then
     esac
   fi
 fi
-app=running
-app_state=running
-app_json='{"status":"running"}'
+app=unknown
+app_state=unknown
+app_field=''
 if [ "$read_ok" = yes ]; then
+  app=running
+  app_state=running
+  app_json='{"status":"running"}'
   case "$a_since" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
       if epoch "$a_since"; then
@@ -373,6 +376,7 @@ if [ "$read_ok" = yes ]; then
       fi
       ;;
   esac
+  app_field=",\\"app\\":$app_json"
 fi
 statuses="disk $disk\${NL}snapshot $snapshot\${NL}drill $drill\${NL}controller $controller_state\${NL}app $app_state"
 said="disk $disk, snapshot $snapshot, drill $drill, controller $controller, app $app"
@@ -492,7 +496,7 @@ EOF
 kind=heartbeat
 if [ "$changed" = yes ] || [ -z "$sent" ]; then kind=change; fi
 if [ "$kind" = change ] || [ $((NOW - sent)) -ge "$DAY" ]; then
-  body="{\\"version\\":1,\\"server\\":\\"$SERVER\\",\\"kind\\":\\"$kind\\",\\"disk\\":$disk_json,\\"snapshot\\":$snapshot_json,\\"drill\\":$drill_json,\\"controller\\":$controller_json,\\"app\\":$app_json,\\"certificates\\":[$certs]$creds_json}"
+  body="{\\"version\\":1,\\"server\\":\\"$SERVER\\",\\"kind\\":\\"$kind\\",\\"disk\\":$disk_json,\\"snapshot\\":$snapshot_json,\\"drill\\":$drill_json,\\"controller\\":$controller_json$app_field,\\"certificates\\":[$certs]$creds_json}"
   sign "$NOW$NL$body"
   code=$(printf '%s' "$body" | curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -A "$AGENT" \\
     -H 'Content-Type: application/json' -H "X-OpsCrew-Entry: $ENTRY" -H "X-OpsCrew-Time: $NOW" \\

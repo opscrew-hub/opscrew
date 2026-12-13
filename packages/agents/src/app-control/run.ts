@@ -134,12 +134,12 @@ export async function controlApp(
     try {
       facts = await readAppControl(docker, plan.app.name, { serverName });
     } catch (error) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        deps.redactor.redact(
-          `Could not read the app's containers on server ${serverName}: ${errorText(error)}. ${NOTHING_CHANGED}`,
-        ),
-      );
+      const detail = errorText(error).replace(/\.$/, "");
+      const prefix = `Could not read the app's containers on server ${serverName}`;
+      const message = detail.startsWith(prefix)
+        ? `${detail}. ${NOTHING_CHANGED}`
+        : `${prefix}: ${detail}. ${NOTHING_CHANGED}`;
+      throw new OpsCrewError("PHASE_PRECONDITION", deps.redactor.redact(message));
     }
     if (facts.locked) {
       throw new OpsCrewError(
@@ -245,6 +245,11 @@ export async function controlApp(
     return f !== undefined && hasValidMarker(f);
   });
 
+  const markerState = (facts: AppControlFacts | undefined): "absent" | "valid" | "invalid" => {
+    if (facts === undefined || !hasAnyMarker(facts)) return "absent";
+    return hasValidMarker(facts) ? "valid" : "invalid";
+  };
+
   const planHash = appControlHash({
     verb,
     app: plan.app.name,
@@ -253,6 +258,7 @@ export async function controlApp(
     ...(service !== undefined ? { service } : {}),
     servers: involvedServers.map((name) => ({
       name,
+      marker: markerState(factsByServer.get(name)),
       containers: factsByServer.get(name)?.containers ?? [],
     })),
   });

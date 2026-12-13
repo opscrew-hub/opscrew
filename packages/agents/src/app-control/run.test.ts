@@ -541,7 +541,7 @@ describe("controlApp on servers and localhost (T7903)", () => {
       environment: "staging",
       target: { provider: plan.target.provider },
       service: "app",
-      servers: [{ name: "app", containers }],
+      servers: [{ name: "app", marker: "absent", containers }],
     });
     const { remote } = makeFakeHostFactory({ [SERVER_IPV4]: { containers } });
     const res = await controlApp(world.deps, {
@@ -577,7 +577,7 @@ describe("controlApp on servers and localhost (T7903)", () => {
       app: plan.app.name,
       environment: "staging",
       target: { provider: plan.target.provider },
-      servers: [{ name: "app", containers: state.containers }],
+      servers: [{ name: "app", marker: "absent", containers: state.containers }],
     });
     const { remote } = makeFakeHostFactory({ [SERVER_IPV4]: state });
     const first = await controlApp(world.deps, {
@@ -966,5 +966,114 @@ describe("controlApp on servers and localhost (T7903)", () => {
       }),
     ).rejects.toThrow(/Already changed: copy1\. Not yet changed: app and data\./);
     expect(fake.executed.some((e) => e.host === DATA_IPV4 && e.kind === "apply")).toBe(false);
+  });
+
+  it("includes marker state in the hash so marker-only stop/start replays fail with PLAN_HASH_MISMATCH (L3) and avoids duplicated read error prefix (N1)", async () => {
+    const plan = stagingPlan([]);
+    const world = await snapshotWorld(plan, { answer: () => true });
+    world.deps.fetch = okFetch;
+    // Marker-only stop: containers already exited, marker absent -> writes .stopped.
+    const exitedContainers = [
+      {
+        id: "aaaaaaaaaaaa111111111111",
+        service: "app",
+        state: "exited",
+        startedAt: "2026-12-11T08:00:00Z",
+        image: "sha256:111111111111",
+      },
+    ];
+    const stopFake = makeFakeHostFactory({
+      [SERVER_IPV4]: { containers: exitedContainers },
+    });
+    const stopHash = appControlHash({
+      verb: "stop",
+      app: plan.app.name,
+      environment: "staging",
+      target: { provider: plan.target.provider },
+      servers: [{ name: "app", marker: "absent", containers: exitedContainers }],
+    });
+    const appliedStop = await controlApp(world.deps, {
+      verb: "stop",
+      approved: [stopHash],
+      services: {
+        remote: stopFake.remote,
+        otherApps: otherAppsStub(stopFake.remote),
+        github: world.services.github,
+      },
+    });
+    expect(appliedStop.changed).toBe(true);
+    // Replaying Run 2 with the same hash must throw PLAN_HASH_MISMATCH, not exit 0 "nothing to do".
+    await expect(
+      controlApp(world.deps, {
+        verb: "stop",
+        approved: [stopHash],
+        services: {
+          remote: stopFake.remote,
+          otherApps: otherAppsStub(stopFake.remote),
+          github: world.services.github,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+
+    // Marker-only start: containers already running, stale .stopped present -> removes .stopped.
+    const runningContainers = [
+      {
+        id: "aaaaaaaaaaaa111111111111",
+        service: "app",
+        state: "running",
+        startedAt: "2026-12-11T08:00:00Z",
+        image: "sha256:111111111111",
+      },
+    ];
+    const startFake = makeFakeHostFactory({
+      [SERVER_IPV4]: {
+        containers: runningContainers,
+        marker: { stoppedAt: "2026-12-12T10:00:00Z", runId: "local-1234567890ab" },
+      },
+    });
+    const startHash = appControlHash({
+      verb: "start",
+      app: plan.app.name,
+      environment: "staging",
+      target: { provider: plan.target.provider },
+      servers: [{ name: "app", marker: "valid", containers: runningContainers }],
+    });
+    const appliedStart = await controlApp(world.deps, {
+      verb: "start",
+      approved: [startHash],
+      services: {
+        remote: startFake.remote,
+        otherApps: otherAppsStub(startFake.remote),
+        github: world.services.github,
+      },
+    });
+    expect(appliedStart.changed).toBe(true);
+    await expect(
+      controlApp(world.deps, {
+        verb: "start",
+        approved: [startHash],
+        services: {
+          remote: startFake.remote,
+          otherApps: otherAppsStub(startFake.remote),
+          github: world.services.github,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+
+    // N1: read error does not duplicate "Could not read the app's containers on server app:".
+    const err = await controlApp(world.deps, {
+      verb: "stop",
+      services: {
+        remote: (host: string) => ({
+          host,
+          run: async () => ({ exitCode: 255, stdout: "", stderr: "boom", timedOut: false }),
+        }),
+        otherApps: otherAppsStub(startFake.remote),
+        github: world.services.github,
+      },
+    }).catch((e: unknown) => e);
+    expect(String((err as Error).message)).not.toContain(
+      "Could not read the app's containers on server app: Could not read",
+    );
   });
 });

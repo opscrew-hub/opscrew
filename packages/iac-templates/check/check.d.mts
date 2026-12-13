@@ -33,6 +33,11 @@ export interface CheckEnvironment {
   hosts: { hostname: string; healthPath: string }[];
   /** The server whose disk is checked; absent for Portainer, Cloudflare and GitHub Pages. */
   server?: CheckServer;
+  /**
+   * The id of the app's server when `server` was deduplicated into an earlier environment on the
+   * same host, so HTTPS checks can still look up the server in `servers` to read `.stopped` (079).
+   */
+  appServerId?: string;
   /** The app's extra servers (`plan.servers`), each with its `name`; absent without them. */
   extraServers?: CheckServer[];
   /**

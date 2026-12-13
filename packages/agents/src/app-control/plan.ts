@@ -80,6 +80,7 @@ export interface AppControlHashInput {
   readonly servers: readonly {
     readonly name: string;
     readonly containers: readonly PlannedContainer[];
+    readonly marker?: "absent" | "valid" | "invalid";
   }[];
 }
 
@@ -467,6 +468,7 @@ export function appControlHash(input: AppControlHashInput): string {
     selection: input.service ?? null,
     servers: input.servers.map((server) => ({
       name: server.name,
+      ...(server.marker !== undefined ? { marker: server.marker } : {}),
       containers: [...server.containers].sort(compareContainer).map((c) => ({
         id: c.id,
         service: c.service,

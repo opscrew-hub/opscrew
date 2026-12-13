@@ -947,5 +947,26 @@ describe("the storage volume's check before the rollback and the running record 
         log.some((l) => l.startsWith("docker compose start --wait") && l.includes("docs")),
       ).toBe(false);
     });
+
+    it("refuses a canary rollout on a stopped app before updating any extra server (L4)", () => {
+      const plan = DeployPlanSchema.parse({
+        ...splitPlan(),
+        scaling: { canary: { enabled: true } },
+      });
+      const { content: deployYml } = workflowWithScripts(plan, testContext());
+      const outgoingIdx = deployYml.indexOf("- id: outgoing");
+      const guardIdx = deployYml.indexOf(
+        "The app is stopped; run `opscrew start` before starting a canary rollout",
+      );
+      const extraIdx = deployYml.indexOf("- name: Update the services on the server data");
+      expect(outgoingIdx).toBeGreaterThan(-1);
+      expect(guardIdx).toBeGreaterThan(outgoingIdx);
+      expect(extraIdx).toBeGreaterThan(-1);
+      expect(guardIdx).toBeLessThan(extraIdx);
+      expect(deployYml.slice(outgoingIdx, extraIdx)).toContain(
+        'if [[ "${MODE:-deploy}" = canary ]]',
+      );
+      expect(deployYml.slice(outgoingIdx, extraIdx)).toContain(STOPPED_MARKER);
+    });
   });
 });

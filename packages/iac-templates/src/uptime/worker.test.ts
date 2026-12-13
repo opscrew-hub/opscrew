@@ -1699,5 +1699,31 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
     expect(stDown.hosts["shop.example.com"]?.status).toBe("down");
     expect(w2.posts).toHaveLength(1);
     expect(w2.posts[0]?.body).toContain("shop (prod) is down on shop.example.com");
+
+    // 5) N2: if a host goes stopped -> suspect (one transient failure after running cleared
+    // stopped:<id>) and the next probe succeeds, the Worker still posts "runs again".
+    w2.posts.length = 0;
+    w2.kv.data.set(
+      `state:${ID}`,
+      JSON.stringify({
+        hosts: {
+          "shop.example.com": {
+            status: "stopped",
+            since: "2026-11-25T10:00:00Z",
+            reason: "answered with status 502",
+          },
+        },
+      }),
+    );
+    w2.answers.set("shop.example.com", 502);
+    w2.answers.set("api.example.com", 200);
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    expect(w2.posts).toHaveLength(0);
+    w2.answers.set("shop.example.com", 200);
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    expect(w2.posts).toHaveLength(1);
+    expect(w2.posts[0]?.body).toContain("shop (prod) runs again on shop.example.com");
   });
 });

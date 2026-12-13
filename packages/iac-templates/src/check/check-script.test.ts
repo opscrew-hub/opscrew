@@ -1822,7 +1822,40 @@ describe("stopped apps (T7911)", () => {
     );
   });
 
-  it("also skips the health probe on an own-runner server when .stopped is reported", async () => {
+  it("skips the health probe for a second environment sharing a server via appServerId (L1)", async () => {
+    const world = new World();
+    world.config = config({
+      environments: [
+        {
+          key: "example-app/prod",
+          app: "example-app",
+          hosts: [{ hostname: "example.com", healthPath: "/health" }],
+          server: { id: "own-1", secret: "OPSCREW_CHECK_SERVER", via: "github" },
+        },
+        {
+          key: "example-app/staging",
+          app: "example-app-staging",
+          hosts: [{ hostname: "staging.example.com", healthPath: "/health" }],
+          appServerId: "own-1",
+        },
+      ],
+    });
+    world.answer("example.com", 200);
+    world.answer("staging.example.com", 502);
+    world.disks.set(
+      SERVER_HOST,
+      `${df(40)}scheduled example-app-staging stopped 2026-10-28T10:15:00Z\n`,
+    );
+
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.hostRequests).toEqual(["https://example.com/health"]);
+    expect(world.open()).toEqual([]);
+    expect(world.logs).toContain(
+      "staging.example.com: example-app (staging) is stopped on purpose (since 2026-10-28 10:15 UTC); skipping health probe.",
+    );
+  });
+
+  it("does not read io.local() from the main GitHub job for an own-runner server (L1)", async () => {
     const world = new World();
     world.config = config({
       environments: [
@@ -1837,11 +1870,12 @@ describe("stopped apps (T7911)", () => {
     world.localDisk = `${df(40)}scheduled example-app stopped 2026-10-28T10:15:00Z\n`;
 
     expect(await run(env(), world.io())).toBe(0);
-    expect(world.hostRequests).toEqual([]);
-    expect(world.open()).toEqual([]);
-    expect(world.logs).toContain(
-      "example.com: example-app (prod) is stopped on purpose (since 2026-10-28 10:15 UTC); skipping health probe.",
-    );
+    expect(world.hostRequests).toEqual([
+      "https://example.com/health",
+      "https://example.com/health",
+      "https://example.com/health",
+    ]);
+    expect(world.open()).toHaveLength(1);
   });
 
   it("passes the scheduled snapshot check without alerting when the server reports scheduled skipped", async () => {
@@ -1877,6 +1911,11 @@ describe("stopped apps (T7911)", () => {
     const mixed = scheduledLog(["skipped: the app is stopped", "error: something broke"]);
     expect(mixed.skipped).toBeUndefined();
     expect(scheduledFailed({ ...mixed, after: mixed.after.length })).toBe(true);
+
+    // N3: matches CHECK_COMMAND's strict single-non-blank-line rule.
+    const dup = scheduledLog(["skipped: the app is stopped", "skipped: the app is stopped"]);
+    expect(dup.skipped).toBeUndefined();
+    expect(scheduledFailed({ ...dup, after: dup.after.length })).toBe(true);
   });
 
   it("uses environment.app when a further app's folder name differs from its key", async () => {

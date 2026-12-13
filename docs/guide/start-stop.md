@@ -159,8 +159,11 @@ While `.stopped` is present:
   noting that the app was stopped on purpose as soon as the report arrives with a `stoppedAt` time
   before the failure. When the app starts again, it clears the stopped state.
 - **The scheduled check (`opscrew-check.yml`)** sees `.stopped` through the server's read-only
-  check key, logs that the app is stopped on purpose (since `<time>`), skips the HTTPS health probe
-  and opens no down issue.
+  check key (including for additional environments sharing the same server), logs that the app is
+  stopped on purpose (since `<time>`), skips the HTTPS health probe and opens no down issue. On
+  self-hosted / own-runner checks where the GitHub-hosted HTTPS job cannot reach the server over
+  SSH, pause the check (`opscrew check pause`) or rely on the Cloudflare uptime Worker's server
+  reports instead.
 - **Scheduled snapshots** write `skipped: the app is stopped` to `.snapshots/scheduled.log`, take
   no snapshot and exit cleanly without triggering a snapshot-failed alert in the scheduled check or
   uptime Worker.
@@ -172,14 +175,17 @@ raw contents and warns you in `opscrew status`.
 > controllers (v2), `uptime-report.sh` (v3) and the updated read-only check key take effect only
 > after the next `opscrew provision`.
 
-## Deploys start a stopped app (except pushed deploys on Portainer)
+## Deploys start a stopped app (except canary rollouts and pushed deploys on Portainer)
 
-Deploying the environment always wakes a stopped app:
+Normal deploys wake a stopped app:
 
 - On a server, the deploy script wakes stopped data services (leaving cache services and
   PostgreSQL standbys to their own rules), removes `.stopped`, and starts the new release. This
   applies to normal branch pushes as well as `opscrew provision`, `opscrew values set --redeploy`,
   `opscrew rollback` and `opscrew promote`.
+- **Exception — canary rollouts:** starting a canary rollout (`mode: canary`) while the app is
+  stopped is refused before any server is changed. Run `opscrew start` first before starting a
+  canary rollout.
 - **Exception — Portainer:** a pushed deploy to [Portainer](portainer-target.md) triggers
   Portainer's stack webhook, which updates a running stack's image but does **not** start a stack
   that Portainer has stopped. If your Portainer stack was stopped with `opscrew stop`, run
