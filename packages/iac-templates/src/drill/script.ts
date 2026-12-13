@@ -18,6 +18,7 @@ import { IMAGES } from "../pins";
 import type { PreviewEnvTemplates } from "../previews";
 import { PREVIEW_SECRET_PLACEHOLDER, previewGenerate, previewSecretFill } from "../previews/script";
 import { wrongTarget } from "../providers";
+import { drillDataHostMount, drillDataRoot } from "../runtime/data-root";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { gameAgentFolders } from "../workflow/game-agent";
@@ -220,7 +221,8 @@ export function drillCommand(plan: DeployPlan): string[] {
   const compose = `docker compose -p ${name} -f ${project.file}`;
   const log = project.log;
   const label = `"label=com.docker.compose.project=${name}"`;
-  const data = `/srv/data/${name}`;
+  const data = drillDataRoot(plan, name);
+  const dataMount = drillDataHostMount(plan);
   const appServices = servicesOn(plan, APP_SERVER);
   const services = appServices.map((service) => service.name);
   const serviceParts = parts.filter((part) => services.includes(part.name));
@@ -356,7 +358,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     ...(local
       ? []
       : [
-          `    if [ -e ${data} ]; then docker run --rm --network none --user 0:0 --entrypoint rm -v /srv/data:/d ${IMAGES.busybox.ref} -rf /d/${name} > /dev/null 2>&1 || return 1; fi`,
+          `    if [ -e ${data} ]; then docker run --rm --network none --user 0:0 --entrypoint rm -v ${dataMount}:/d ${IMAGES.busybox.ref} -rf /d/${name} > /dev/null 2>&1 || return 1; fi`,
         ]),
     ...gameRemoval,
     `    rm -rf ${DRILL_DIR}`,

@@ -74,6 +74,7 @@ import {
   SERVER_CRONTAB,
   STACK_CRONTAB,
 } from "./components";
+import { cryptVolumeDevice } from "./crypt-paths";
 import {
   checkGameServerAgent,
   gameAgentAppEnvironment,
@@ -100,6 +101,27 @@ export {
   serverDataFolder,
   sqliteVolumeOwner,
 } from "./components";
+export {
+  CRYPT_DIR,
+  CRYPT_FILE_DIR,
+  CRYPT_LOG,
+  CRYPT_MARKER_FILE,
+  CRYPT_TMPFILES_LINE,
+  cryptDrillDir,
+  cryptMountPoint,
+  cryptUnlockedMarker,
+  cryptVolumeDevice,
+  HEADER_SCRIPT,
+  UNLOCK_SCRIPT,
+  UNLOCKED_DIR,
+} from "./crypt-paths";
+export {
+  DATA_DIR,
+  dataRoot,
+  drillDataHostMount,
+  drillDataRoot,
+  postgresDataFolder,
+} from "./data-root";
 
 import {
   type CaddySite,
@@ -235,9 +257,13 @@ function canaryServiceOf(
 
 export function renderCompose(
   plan: DeployPlan,
-  o: { seed?: string } & Partial<
-    Pick<RenderContext, "serverAgent" | "opscrewVersion" | "loadBalancerStage">
-  > = {},
+  o: {
+    seed?: string;
+    /** Internal override for restore drills of encrypted apps: host root for service binds. */
+    dataRoot?: string;
+    /** Internal override for restore drills of encrypted apps: host root for named-volume binds. */
+    volumesRoot?: string;
+  } & Partial<Pick<RenderContext, "serverAgent" | "opscrewVersion" | "loadBalancerStage">> = {},
 ): RenderedFile {
   checkServerAgent(plan, o.serverAgent);
   checkGameServerAgent(plan);
@@ -267,7 +293,9 @@ export function renderCompose(
   const canaryImage =
     "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
   const healthcheck = appHealthcheck(plan);
-  const backing = renderServices(plan, { kind: "server" });
+  const backing = renderServices(plan, { kind: "server" }, APP_SERVER, {
+    dataRoot: o.dataRoot,
+  });
   // `files`: the env files a container reads after app.env (the release's own with logins, the
   // workers' own beside a pooler).
   const web = webProcessOf(plan);
@@ -364,12 +392,28 @@ export function renderCompose(
       ? { [STACK_CRONTAB.source]: { content: composeLiteral(crontab(plan)) } }
       : {}),
   };
+  const dataVolumes = new Set([...backing.volumes, ...companions.volumes]);
+  const volumeOptions = (volume: string): object => {
+    if (plan.dataEncryption === undefined || !dataVolumes.has(volume)) return {};
+    const device =
+      o.volumesRoot !== undefined
+        ? `${o.volumesRoot}/${volume}`
+        : cryptVolumeDevice(plan.app.name, volume);
+    return {
+      driver: "local",
+      driver_opts: {
+        type: "none",
+        o: "bind",
+        device,
+      },
+    };
+  };
   const volumes: Record<string, object> = Object.fromEntries(
     [
       ...(web !== undefined ? ["kamal-proxy-config"] : []),
       ...backing.volumes,
       ...companions.volumes,
-    ].map((volume) => [volume, {}]),
+    ].map((volume) => [volume, volumeOptions(volume)]),
   );
   const networks: Record<string, object> = {
     internal: {},

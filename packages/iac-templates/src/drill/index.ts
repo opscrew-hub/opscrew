@@ -23,6 +23,7 @@ import { wrongTarget } from "../providers";
 import { noStartMigrations } from "../railpack-laravel";
 import { renderCompose } from "../runtime";
 import { renderServices } from "../runtime/components";
+import { drillDataRoot } from "../runtime/data-root";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
@@ -208,7 +209,14 @@ export function renderDrill(
   }
   const dir = drillDir(snapshot.id);
   const drill = drillPlan(plan, snapshot);
-  const rendered = parse(renderCompose(drill).content) as {
+  const drillRoot =
+    plan.dataEncryption === undefined ? undefined : drillDataRoot(plan, drill.app.name);
+  const rendered = parse(
+    renderCompose(
+      drill,
+      drillRoot === undefined ? {} : { dataRoot: drillRoot, volumesRoot: `${drillRoot}/volumes` },
+    ).content,
+  ) as {
     services: Record<string, ComposeService>;
     volumes?: Record<string, unknown>;
   };
