@@ -104,6 +104,7 @@ import {
 import {
   buildQuestions,
   describesRoot,
+  encryptDataQuestion,
   type InterviewAnswers,
   type InterviewContext,
   signingPublicLog,
@@ -649,10 +650,27 @@ export async function runInterview(
         "The answers about a server you already have (server.*) were ignored, because the app does not run on your own server.",
       );
     }
+    const encryptQuestion = onOneServer(requirements.provider)
+      ? encryptDataQuestion(previous)
+      : undefined;
+    let encryptAnswer: InterviewAnswers = {};
+    if (
+      encryptQuestion !== undefined &&
+      askBudget !== undefined &&
+      !Object.hasOwn(answers, "encryptData")
+    ) {
+      encryptAnswer = await askBudget([encryptQuestion]);
+      requirements = applyComponentAnswers(parse(encryptAnswer, true), componentSplit);
+    }
     if (first === undefined && ownFirst === undefined) {
       const budget = askBudget === undefined ? {} : await askBudget(budgetQuestion);
-      requirements = applyComponentAnswers(parse(budget, false), componentSplit);
+      requirements = applyComponentAnswers(
+        parse({ ...encryptAnswer, ...budget }, false),
+        componentSplit,
+      );
     }
+    const appliedQuestions =
+      encryptQuestion === undefined ? questions : [...questions, encryptQuestion];
     let portainer: PortainerAnswers | undefined;
     if (requirements.provider === "portainer") {
       // A damaged record stops here: it lists what OpsCrew created in Portainer, never set aside.
@@ -830,7 +848,7 @@ export async function runInterview(
     );
     return {
       requirements,
-      questions,
+      questions: appliedQuestions,
       reanalyzed,
       ...(ownServer ? { ownServer } : {}),
       ...(created ? { created } : {}),

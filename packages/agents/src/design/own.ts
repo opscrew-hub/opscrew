@@ -307,6 +307,8 @@ export interface OwnServerOptionInput {
   previewHost?: PreviewHost;
   /** A second app beside the first app on the server OpsCrew created for it. */
   shares?: SharedServerOption;
+  /** Extra free disk in GB required on the server (e.g. file-backed `dataEncryption`: `sizeGb + 2`). */
+  extraDiskGb?: number;
 }
 
 export interface OwnServerDesign {
@@ -400,6 +402,7 @@ export function ownServerOption(
     undefined,
     input.caddyMb,
     input.agent,
+    input.extraDiskGb,
   );
   const containers = containersText(sizing);
   const arch = server.architecture === "arm" ? "arm64" : "amd64";
@@ -418,7 +421,7 @@ export function ownServerOption(
       `Your server has ${has} GB of memory, but OpsCrew plans at least ${needs} GB for ${containers} at the number of users you expect. The app may slow down or stop when memory runs out: add memory to the server, or expect fewer users.`,
     );
   }
-  const freeDiskNeed = ownServerFreeDiskGb(sizing);
+  const freeDiskNeed = ownServerFreeDiskGb(sizing, input.extraDiskGb);
   if (created === undefined && server.diskGb < freeDiskNeed) {
     const [has, needs] = distinctAmounts(server.diskGb, freeDiskNeed);
     warnings.push(

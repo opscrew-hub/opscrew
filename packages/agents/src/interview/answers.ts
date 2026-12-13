@@ -3,6 +3,7 @@ import { normalizeAppDir } from "@opscrew/detect";
 import {
   isServerlessProvider,
   type Money,
+  onOneServer,
   type ProjectFacts,
   type QuestionId,
   QuestionIdSchema,
@@ -254,6 +255,10 @@ export function answersToRequirements(
     if (given(id)) return answers[id];
     // An explicit empty answer clears an optional field instead of reusing the previous value.
     if (Object.hasOwn(answers, id) && !required.includes(id)) return undefined;
+    // Switching away from a server target does not carry over an earlier server's encryptData.
+    if (id === "encryptData" && chosenProvider !== undefined && !onOneServer(chosenProvider)) {
+      return undefined;
+    }
     if (id === "appDir") return inferred.appDir ?? previous?.appDir;
     // An earlier budget of 0 (an app on another app's server) stays on a server of the user's;
     // a server OpsCrew creates, or any other target, is asked for one.

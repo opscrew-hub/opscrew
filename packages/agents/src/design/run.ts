@@ -1,4 +1,4 @@
-import type { HomeNetwork, HostFacts } from "@opscrew/connector-ssh-host";
+import type { HomeNetwork, HostFacts, SwapDeviceFact } from "@opscrew/connector-ssh-host";
 import type { ComputeCatalog, VpsProviderId } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -31,6 +31,7 @@ import {
   type CloudDeployTarget,
   type CloudProvider,
   CloudProviderSchema,
+  type DataEncryption,
   type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
@@ -179,6 +180,12 @@ import {
   createdServerUnknown,
   priceCreated,
 } from "./created";
+import {
+  dataEncryptionSummaryLines,
+  designDataEncryption,
+  requireDataEncryptionSupported,
+  resolveEncryptDataChoice,
+} from "./data-encryption";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -271,6 +278,12 @@ export interface RunDesignOptions extends PlacementOptions {
   /** Repeatable `--set <component>.<field>=<value>` overrides for managed-cloud targets (e.g. AWS). */
   setFlags?: readonly string[];
   /**
+   * Explicit `--encrypt-data` (`true`) or `--no-encrypt-data` (`false`) override for this
+   * environment (feature 081, FR-8102). When omitted, an existing plan keeps its own setting and
+   * a new environment inherits `requirements.encryptData`.
+   */
+  encryptData?: boolean;
+  /**
    * Catalogue override (tests, MCP). Default: the requested provider's live catalogue when its
    * token works, else its dated static price list.
    */
@@ -354,6 +367,8 @@ export interface OwnServerDesignInput {
    * follows how it is served.
    */
   shares?: SharedServerDesignInput;
+  /** Active swap devices read during own-server inspection (feature 081, FR-8113). */
+  swap?: readonly SwapDeviceFact[];
 }
 
 /** A second app's server as design reads it ({@link OwnServerDesignInput.shares}). */
@@ -573,10 +588,15 @@ export async function previewDesignOptions(
   if (noWeb !== undefined && previews !== undefined) {
     throw refuseNoWebTarget("Preview environments", declaredPath);
   }
+  const encryptData = resolveEncryptDataChoice({
+    previousPlan: previous,
+    requirements: inputs.requirements,
+  });
   return priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
     shared: source?.plan,
     agent: await designAgent(deps, previous, inputs.facts.git),
+    ...(encryptData ? { encryptData: true } : {}),
     ...(noWeb === undefined ? {} : { noWeb }),
     localhost: { services: options.localhost, environment: previous ?? {} },
     ...(previews !== undefined
@@ -740,6 +760,7 @@ async function priceOwnServer(
   previews: PlanBasis["previews"],
   noWeb: HealthCheck | undefined,
   agent: boolean | undefined,
+  extraDiskGb?: number,
 ): Promise<DesignPreview> {
   const say = (text: string) => deps.redactor.redact(text);
   const warn = warner(deps, warnings);
@@ -764,6 +785,7 @@ async function priceOwnServer(
     ...(previews === undefined ? {} : { previewCap: previews.cap }),
     ...(previews?.host === undefined ? {} : { previewHost: previews.host }),
     ...(first === undefined ? {} : { shares: sharedServerOption(first, input?.apps ?? []) }),
+    ...(extraDiskGb === undefined || extraDiskGb <= 0 ? {} : { extraDiskGb }),
   });
   for (const warning of own.warnings) warn(warning);
   const { option } = own;
@@ -955,6 +977,8 @@ interface PlanBasis {
   sharedPreviews?: MemoryLimit;
   /** OpsCrew's agent runs on the app's server ({@link designAgent}): the sizing counts it. */
   agent?: boolean;
+  /** Whether encryption at rest (`dataEncryption`) is enabled for this design run (feature 081). */
+  encryptData?: boolean;
 }
 
 /** A preview, with the catalogue a server OpsCrew creates was priced from. */
@@ -966,6 +990,8 @@ type PricedPreview = DesignPreview & {
   previewCap?: number;
   /** Caddy's memory limit design plans ({@link plannedCaddyMb}); none for Caddy's default. */
   caddyMb?: number;
+  /** Designed encryption at rest settings when enabled (feature 081). */
+  dataEncryption?: DataEncryption;
 };
 
 /**
@@ -1218,6 +1244,33 @@ async function priceOptions(
     ...designed.components,
     services: designed.components.services.filter((s) => placed[s.name] === undefined),
   };
+  const designedCrypt =
+    basis.encryptData === true
+      ? (() => {
+          requireDataEncryptionSupported({
+            provider: requirements.provider,
+            isPreview: basis.previews !== undefined,
+            cicdProvider: previous?.cicd.provider,
+            services: designed.components.services,
+            placement: placed,
+            move: previous?.move,
+            swap: ownServer?.swap,
+            unencryptedSwap: previous?.dataEncryption?.unencryptedSwap,
+          });
+          return designDataEncryption({
+            provider: requirements.provider,
+            userScale: requirements.expectedMonthlyUsers,
+            services: components.services,
+            hasKeptStorage:
+              components.storage?.sqlite !== undefined ||
+              components.storage?.files !== undefined ||
+              (components.storage?.volumes?.length ?? 0) > 0,
+            previous: previous?.dataEncryption,
+          });
+        })()
+      : undefined;
+  const withCrypt =
+    designedCrypt === undefined ? {} : { dataEncryption: designedCrypt.dataEncryption };
   // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15).
   if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
     const created = await priceCreated(deps, {
@@ -1236,7 +1289,7 @@ async function priceOptions(
       appWarnings: () => appWarnings(facts, designed.components, warner(deps, warnings)),
       ...(override === undefined ? {} : { catalog: override }),
     });
-    return { ...created, ...withCaddyMb };
+    return { ...created, ...withCaddyMb, ...withCrypt };
   }
   if (ownCatalog !== undefined) {
     const own = await priceOwnServer(
@@ -1252,8 +1305,9 @@ async function priceOptions(
       basis.previews,
       noWeb,
       agent,
+      designedCrypt?.extraServerDiskGb,
     );
-    return { ...own, ...withCaddyMb };
+    return { ...own, ...withCaddyMb, ...withCrypt };
   }
   const provider = requestedProvider(requirements);
   const { reporter } = deps;
@@ -1313,6 +1367,12 @@ async function priceOptions(
       ...(monitoring === undefined ? {} : { monitoring }),
       ...(sized === undefined ? {} : { previewCap: sized.cap }),
       ...(basis.sharedPreviews === undefined ? {} : { sharedPreviews: basis.sharedPreviews }),
+      ...(designedCrypt === undefined
+        ? {}
+        : {
+            extraDiskGb: designedCrypt.extraServerDiskGb,
+            dataEncryption: designedCrypt.dataEncryption,
+          }),
     });
     return { options, cap: sized?.cap };
   };
@@ -1366,6 +1426,7 @@ async function priceOptions(
     kept: set.options.kept,
     ...(set.cap === undefined ? {} : { previewCap: set.cap }),
     ...withCaddyMb,
+    ...withCrypt,
   };
 }
 
@@ -1376,6 +1437,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const warn = warner(deps, warnings);
 
   const inputs = await readInputs(deps);
+  if (
+    (inputs.requirements.provider === "aws" ||
+      inputs.requirements.provider === "azure" ||
+      inputs.requirements.provider === "gcp") &&
+    resolveEncryptDataChoice({ flag: options.encryptData, requirements: inputs.requirements })
+  ) {
+    requireDataEncryptionSupported({ provider: inputs.requirements.provider, services: [] });
+  }
   if (inputs.requirements.provider === "aws") {
     const awsRes = await runAwsDesign(deps, {
       facts: inputs.rawFacts,
@@ -1498,6 +1567,24 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   if (noWeb !== undefined && previews !== undefined) {
     throw refuseNoWebTarget("Preview environments", declaredPath);
   }
+  const encryptData = resolveEncryptDataChoice({
+    flag: options.encryptData,
+    previousPlan: previous,
+    requirements: inputs.requirements,
+  });
+  if (encryptData) {
+    requireDataEncryptionSupported({
+      provider: inputs.requirements.provider,
+      isPreview: previews !== undefined,
+      cicdProvider: previous?.cicd.provider,
+      servers: edits.servers,
+      services: previous?.services ?? [],
+      placement: edits.placed,
+      move: previous?.move,
+      swap: options.ownServer?.swap,
+      unencryptedSwap: previous?.dataEncryption?.unencryptedSwap,
+    });
+  }
 
   let ownServer = options.ownServer;
   let home: HomeDesign | undefined;
@@ -1564,6 +1651,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     previous,
     shared: basis?.plan,
     agent: await designAgent(deps, previous, inputs.facts.git, options.agentGitHub),
+    ...(encryptData ? { encryptData: true } : {}),
     ...(noWeb === undefined ? {} : { noWeb }),
     ...(sharedPreviews === undefined ? {} : { sharedPreviews }),
     localhost: {
@@ -1675,6 +1763,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...(hosting !== undefined ? { hosting } : {}),
       ...(build !== undefined ? { build } : {}),
       ...(noWeb === undefined ? {} : { noWeb }),
+      ...(preview.dataEncryption === undefined ? {} : { dataEncryption: preview.dataEncryption }),
       components: planned,
       placed: edits.placed,
     });
@@ -2087,16 +2176,26 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   for (const line of additionLines) reporter.info(line);
   for (const warning of additions.warnings) warn(warning);
   // The scheduled check: its interval and Actions minutes against the repository's plan.
-  const check = checkDesignText(
-    plan,
-    await repositoryCheckSettings(paths, plan),
-    plan.observability?.check?.enabled === true
+  const repoCheckSettings = await repositoryCheckSettings(paths, plan);
+  const checkRepo =
+    plan.observability?.check?.enabled === true || plan.dataEncryption !== undefined
       ? await readCheckRepository(deps, facts.git, options.github)
-      : {},
-  );
+      : {};
+  const check = checkDesignText(plan, repoCheckSettings, checkRepo);
   const checkLines = check.lines.map(say);
   for (const line of checkLines) reporter.info(line);
   for (const warning of check.warnings) warn(warning);
+  // Encryption at rest (feature 081, FR-8106): container summary and the shared locked sentence.
+  const cryptVolumeLine =
+    plan.dataEncryption?.backing === "volume"
+      ? plan.cost.breakdown.find((item) => item.item.startsWith("Encrypted data volume ("))
+      : undefined;
+  const cryptLines = dataEncryptionSummaryLines(plan, {
+    checkSettings: repoCheckSettings,
+    ...(checkRepo.public === undefined ? {} : { isPublic: checkRepo.public }),
+    ...(cryptVolumeLine === undefined ? {} : { volumeMonthly: cryptVolumeLine.monthly }),
+  }).map(say);
+  for (const line of cryptLines) reporter.info(line);
   // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds
   // in the design summary whenever gameServer.agent is enabled.
   const gameAgentLines =
@@ -2140,6 +2239,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...supplyLines,
       ...additionLines,
       ...checkLines,
+      ...cryptLines,
       ...gameAgentLines,
     ],
   };

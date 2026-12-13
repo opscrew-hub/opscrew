@@ -741,8 +741,9 @@ describe("runInterview", () => {
         return Object.fromEntries(questions.map((q) => [q.id, q.default]));
       },
     });
-    // The budget is asked last, once the server is known (FR-3026).
-    expect(ids(asked[4] ?? [])).toEqual(["budgetMonthly"]);
+    // The server encryption question is asked once for server targets, then the budget last (FR-3026, 081).
+    expect(ids(asked[4] ?? [])).toEqual(["encryptData"]);
+    expect(ids(asked[5] ?? [])).toEqual(["budgetMonthly"]);
     const defaults = Object.fromEntries(
       asked.slice(2).flatMap((round) => round.map((q) => [q.id, q.default])),
     );
@@ -751,12 +752,14 @@ describe("runInterview", () => {
       domain: "app.example.com",
       "keepExternalServices.supabase": true,
       budgetMonthly: { amount: 10, currency: "EUR" },
+      encryptData: false,
     });
-    // The signing and deploy-tag defaults are recorded as answered: off.
+    // The signing, deploy-tag and encryption defaults are recorded as answered: off.
     expect(second.requirements).toEqual({
       ...first.requirements,
       signImages: false,
       deployTags: "off",
+      encryptData: false,
     });
   });
 
@@ -792,6 +795,50 @@ describe("runInterview", () => {
     });
     const answered = await runInterview(deps, { answers: BASE_ANSWERS });
     expect(answered.requirements).toMatchObject({ signImages: false, deployTags: "tag" });
+  });
+
+  it("asks encryptData once (default no) for server targets and never for non-server targets (081)", async () => {
+    const root = await project("static-vite");
+    // Server target (hetzner): asked once, default false, help mentions restart/locked.
+    const deps = await createTestPhaseDeps({ root });
+    const askedServer: Question[] = [];
+    const serverRes = await runInterview(deps, {
+      ask: async (questions) => {
+        askedServer.push(...questions);
+        return Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "budgetMonthly" ? "10 EUR" : q.id === "encryptData" ? true : q.default,
+          ]),
+        );
+      },
+    });
+    const encryptQs = askedServer.filter((q) => q.id === "encryptData");
+    expect(encryptQs).toHaveLength(1);
+    expect(encryptQs[0]).toMatchObject({
+      kind: "confirm",
+      default: false,
+      required: false,
+      help: expect.stringMatching(/restart.*unlocked/i),
+    });
+    expect(serverRes.requirements.encryptData).toBe(true);
+
+    // Non-server target (localhost): never asked encryptData.
+    const localAsked: Question[] = [];
+    const localRes = await runInterview(deps, {
+      ask: async (questions) => {
+        localAsked.push(...questions);
+        return Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "provider" ? "localhost" : q.id === "budgetMonthly" ? "10 EUR" : q.default,
+          ]),
+        );
+      },
+    });
+    expect(localAsked.some((q) => q.id === "encryptData")).toBe(false);
+    expect(localRes.questions.some((q) => q.id === "encryptData")).toBe(false);
+    expect(localRes.requirements.encryptData).toBeUndefined();
   });
 
   it("keeps answers newer than the plan: plan.yaml wins only once design wrote it later", async () => {
