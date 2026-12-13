@@ -1,4 +1,4 @@
-import { type ProjectPaths, resolveProjectPaths } from "@opscrew/core";
+import { type ProjectPaths, projectHomeFolderId, resolveProjectPaths } from "@opscrew/core";
 import { appsOf, environmentsOf, readArtifact } from "@opscrew/plan-schema";
 import { environmentDeployed } from "../environments/list";
 
@@ -17,14 +17,21 @@ export interface AppSummary {
  * `environment` (prod by default), beside `paths`: the same project and OpsCrew home.
  */
 export function appPaths(
-  paths: Pick<ProjectPaths, "root" | "homeDir">,
+  paths: Pick<ProjectPaths, "root" | "homeDir"> &
+    Partial<Pick<ProjectPaths, "projectId" | "projectHomeDir">>,
   key: string | undefined,
   environment?: string,
 ): ProjectPaths {
+  const projectHomeId =
+    paths.projectHomeDir === undefined
+      ? undefined
+      : projectHomeFolderId({ homeDir: paths.homeDir, projectHomeDir: paths.projectHomeDir });
   return resolveProjectPaths(paths.root, {
     env: { OPSCREW_HOME: paths.homeDir },
     ...(key === undefined ? {} : { app: key }),
     ...(environment === undefined ? {} : { environment }),
+    ...(projectHomeId === undefined ? {} : { projectHomeId }),
+    ...(paths.projectId === undefined ? {} : { projectId: paths.projectId }),
   });
 }
 

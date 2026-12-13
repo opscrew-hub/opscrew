@@ -35,6 +35,7 @@
     "ionos",
     "netcup",
     "proxmox",
+    "ovhcloudvps",
     "cloudflare",
     "security",
     "supabase"

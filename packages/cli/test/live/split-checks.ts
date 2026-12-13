@@ -37,7 +37,6 @@ import {
 import type { AppEnvironments } from "./environment-checks";
 import { type CliRun, type LiveRun, REPO_ROOT } from "./harness";
 import {
-  containerProjectId,
   DATABASE,
   devicePrivateKey,
   EXTRA_SERVER,
@@ -660,17 +659,8 @@ export class DeviceComputer {
     return { exitCode: result.exitCode, stdout: result.stdout, output };
   };
 
-  /** The project's folder under the OpsCrew home on this computer, and in the container. */
-  private projectFolders(): { host: string; container: string } {
-    return {
-      host: this.run.paths().projectId,
-      container: containerProjectId(CONTAINER_REPO),
-    };
-  }
-
   private async copyIn(): Promise<void> {
     const { run } = this;
-    const { host, container } = this.projectFolders();
     await this.execOk(`rm -rf ${WORK} && mkdir -p ${WORK}`, "Emptying the device's folder");
     await this.dockerOk(
       ["cp", run.repo, `${this.container}:${CONTAINER_REPO}`],
@@ -687,10 +677,7 @@ export class DeviceComputer {
       "Copying the app's values in",
     );
     // ssh refuses a key others may read; the copy arrives with this computer's modes.
-    await this.execOk(
-      `mv ${WORK}/home/projects/${host} ${WORK}/home/projects/${container} && chmod -R u+rwX,go-rwx ${WORK}/home`,
-      "Preparing the OpsCrew folder",
-    );
+    await this.execOk(`chmod -R u+rwX,go-rwx ${WORK}/home`, "Preparing the OpsCrew folder");
     await this.execOk(
       `${moveTerraformFolders(KEPT_TERRAFORM, CONTAINER_REPO)} && rm -rf ${KEPT_TERRAFORM}`,
       "Putting the device's provider folders back",
@@ -700,9 +687,8 @@ export class DeviceComputer {
   /** Copies the repository and the OpsCrew folder back, replacing this computer's only once whole. */
   private async copyOut(): Promise<void> {
     const { run } = this;
-    const { host, container } = this.projectFolders();
     await this.execOk(
-      `mv ${WORK}/home/projects/${container} ${WORK}/home/projects/${host} && rm -rf ${KEPT_TERRAFORM} && mkdir -p ${KEPT_TERRAFORM} && ${moveTerraformFolders(CONTAINER_REPO, KEPT_TERRAFORM)}`,
+      `rm -rf ${KEPT_TERRAFORM} && mkdir -p ${KEPT_TERRAFORM} && ${moveTerraformFolders(CONTAINER_REPO, KEPT_TERRAFORM)}`,
       "Preparing the copy back",
     );
     const back = join(run.work, "device-copy");

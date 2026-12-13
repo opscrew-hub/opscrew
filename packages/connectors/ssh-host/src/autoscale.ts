@@ -42,7 +42,7 @@ import {
 } from "./types";
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
-export const AUTOSCALE_SCRIPT_VERSION = 1;
+export const AUTOSCALE_SCRIPT_VERSION = 2;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC = 60;
@@ -374,8 +374,8 @@ if ! flock -n 9; then
   exit 0
 fi
 
-# Skip while a canary rollout is active or deploys are paused (e.g. after crash-loop rollback).
-if [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ]; then
+# Skip while the app is stopped on purpose (079), a canary rollout is active, or deploys are paused.
+if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ]; then
   exit 0
 fi
 

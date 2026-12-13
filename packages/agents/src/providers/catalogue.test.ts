@@ -191,6 +191,62 @@ describe("the provider catalogue", () => {
     }
   });
 
+  it("pins each priced cloud provider's cheapest small-app pick and price, including ovhcloudvps and plain apps without PostgreSQL (T8007, FR-8003)", async () => {
+    const { providers } = await providerCatalogue("1.2.3");
+    const priced = providers.filter(
+      (p) => p.kind === "cloud-server" && p.sizes.some((s) => s.monthly > 0),
+    );
+    const cheapestLine = (entry: (typeof priced)[number], minDiskGb: number): string => {
+      if (entry.kind !== "cloud-server") throw new Error("expected cloud-server");
+      const definition = CLOUD_PROVIDERS.find(({ id }) => id === entry.id);
+      const location = definition?.regions.locations["eu-central"]?.[0] ?? "";
+      const eligible = entry.sizes
+        .filter(
+          (s) =>
+            s.locations.includes(location) &&
+            s.vcpu >= 1 &&
+            s.memoryMb >= 2048 &&
+            s.diskGb >= minDiskGb,
+        )
+        .sort((a, b) => a.monthly - b.monthly || a.id.localeCompare(b.id));
+      const pick = eligible[0];
+      if (pick === undefined) throw new Error(`no eligible size for ${entry.id} in ${location}`);
+      return `${entry.id} ${pick.id} ${location} ${pick.monthly.toFixed(2)} ${entry.currency}`;
+    };
+
+    // With PostgreSQL (1 vCPU, 2 GB RAM, >= 30 GB disk) in central Europe:
+    expect(priced.map((entry) => cheapestLine(entry, 30))).toEqual([
+      "hetzner cx23 nbg1 5.49 EUR",
+      "digitalocean s-1vcpu-2gb fra1 12.00 USD",
+      "contabo V153 EU 5.50 EUR",
+      "ovhcloud d2-4 DE1 15.04 EUR",
+      "kamatera A-1-2 EU-FR 9.00 USD",
+      "linode g6-standard-1 eu-central 12.00 USD",
+      "vultr vc2-1c-2gb fra 10.00 USD",
+      "scaleway DEV1-M fr-par-1 16.17 EUR",
+      "upcloud STARTER-2xCPU-2GB de-fra1 8.00 EUR",
+      "ionos cube-xs de/fra/1 10.18 EUR",
+      "netcup vps-500-g12.5 NUE 7.29 EUR",
+      "ovhcloudvps vps-2027-model1 DE 4.49 EUR",
+    ]);
+
+    // Without PostgreSQL (1 vCPU, 2 GB RAM, >= 20 GB disk) in central Europe:
+    expect(priced.map((entry) => cheapestLine(entry, 20))).toEqual([
+      "hetzner cx23 nbg1 5.49 EUR",
+      "digitalocean s-1vcpu-2gb fra1 12.00 USD",
+      "contabo V153 EU 5.50 EUR",
+      "ovhcloud d2-2 DE1 7.59 EUR",
+      "kamatera A-1-2 EU-FR 9.00 USD",
+      "linode g6-standard-1 eu-central 12.00 USD",
+      "vultr vc2-1c-2gb fra 10.00 USD",
+      "scaleway DEV1-S fr-par-1 7.27 EUR",
+      "upcloud STARTER-1xCPU-2GB de-fra1 6.00 EUR",
+      "ionos cube-xs de/fra/1 10.18 EUR",
+      "netcup vps-500-g12.5 NUE 7.29 EUR",
+      "ovhcloudvps vps-2027-model1 DE 4.49 EUR",
+    ]);
+  });
+
   it("gives a size's setup fee where creating the server charges one", async () => {
     const { providers } = await providerCatalogue("1.2.3");
     const sizes = (id: string) => {
@@ -204,7 +260,13 @@ describe("the provider catalogue", () => {
     expect(cx23).toBeDefined();
     expect(cx23?.setupFee).toBeUndefined();
     // OVHcloud bills by the hour, with no setup fee, at one price in every location.
-    expect(sizes("ovhcloud").map((size) => size.id)).toEqual(["d2-4", "d2-8", "b3-8", "b3-16"]);
+    expect(sizes("ovhcloud").map((size) => size.id)).toEqual([
+      "d2-2",
+      "d2-4",
+      "d2-8",
+      "b3-8",
+      "b3-16",
+    ]);
     const d24 = sizes("ovhcloud").find((size) => size.id === "d2-4");
     expect(d24).toMatchObject({
       vcpu: 2,

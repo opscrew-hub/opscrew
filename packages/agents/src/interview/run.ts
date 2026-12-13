@@ -18,7 +18,7 @@ import {
   readOptionalArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
+import { cloudProvider, ordersInLocation, setsUpByHostPlan } from "@opscrew/providers";
 import { appDetectOptions, runAnalyze } from "../analyze";
 import { appFlag } from "../apps/choice";
 import { recordedAppDir } from "../apps/record";
@@ -75,13 +75,16 @@ import {
   type AdoptedServerContext,
   answersToAdoptedServer,
   answersToCreatedServer,
+  answersToOrderedCreatedServer,
   answersToOwnServer,
   answersToSharedServer,
   askCreatedServerQuestions,
   askServerQuestions,
   buildAdoptedServerQuestions,
+  buildOrderedCreatedServerQuestions,
   CREATED_SERVER_FIELDS,
   type CreatedServerContext,
+  ORDERED_CREATED_SERVER_FIELDS,
   type OwnServerAnswers,
   recordOwnServerAnswers,
   recordSharedServerAnswers,
@@ -615,7 +618,6 @@ export async function runInterview(
       }
       adopted = answersToAdoptedServer(adoptedSplit, adoptedContext);
     } else if (setsUpByHostPlan(requirements.provider)) {
-      // A new server OpsCrew creates on the user's own hardware (ADR 0029, D15).
       const { damaged, ...loaded } = await loadPreviousRecord(() => readCreatedServer(paths));
       // Only answered for this provider last time: after your own server, its login isn't the VM's.
       createdBefore = loaded.previous !== undefined && previous?.provider === requirements.provider;
@@ -625,26 +627,53 @@ export async function runInterview(
           "OpsCrew's record of your server (.opscrew/server.json) is damaged, so your earlier answers are not pre-filled.",
         );
       }
-      const createdContext: CreatedServerContext = {
-        provider: requirements.provider,
-        ...loaded,
-        ...(options.suggestedReachable !== undefined
-          ? { suggestedReachable: options.suggestedReachable }
-          : {}),
-        cloudflareDomain:
-          !noWeb && requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined,
-        ...(!noWeb && requirements.domain !== undefined ? { domain: requirements.domain } : {}),
-        ...(noWeb ? { noWeb: true } : {}),
-      };
-      let createdSplit = splitFollowUps(answers, "server", CREATED_SERVER_FIELDS);
-      if (!hasFollowUps(createdSplit) && options.askServer !== undefined) {
-        createdSplit = splitFollowUps(
-          await askCreatedServerQuestions(options.askServer, createdContext),
-          "server",
-          CREATED_SERVER_FIELDS,
-        );
+      if (ordersInLocation(requirements.provider)) {
+        // A new server OpsCrew orders in a declared provider location and sets up by host plans
+        // (OVHcloud VPS): no LAN address or gateway is asked.
+        const orderedContext = {
+          provider: requirements.provider,
+          ...loaded,
+          cloudflareDomain:
+            !noWeb &&
+            requirements.dnsProvider === "cloudflare" &&
+            requirements.domain !== undefined,
+          ...(!noWeb && requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+          ...(noWeb ? { noWeb: true } : {}),
+        };
+        let orderedSplit = splitFollowUps(answers, "server", ORDERED_CREATED_SERVER_FIELDS);
+        if (!hasFollowUps(orderedSplit) && options.askServer !== undefined) {
+          orderedSplit = splitFollowUps(
+            await options.askServer(buildOrderedCreatedServerQuestions(orderedContext)),
+            "server",
+            ORDERED_CREATED_SERVER_FIELDS,
+          );
+        }
+        created = answersToOrderedCreatedServer(orderedSplit, orderedContext);
+      } else {
+        // A new server OpsCrew creates on the user's own hardware (ADR 0029, D15).
+        const createdContext: CreatedServerContext = {
+          provider: requirements.provider,
+          ...loaded,
+          ...(options.suggestedReachable !== undefined
+            ? { suggestedReachable: options.suggestedReachable }
+            : {}),
+          cloudflareDomain:
+            !noWeb &&
+            requirements.dnsProvider === "cloudflare" &&
+            requirements.domain !== undefined,
+          ...(!noWeb && requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+          ...(noWeb ? { noWeb: true } : {}),
+        };
+        let createdSplit = splitFollowUps(answers, "server", CREATED_SERVER_FIELDS);
+        if (!hasFollowUps(createdSplit) && options.askServer !== undefined) {
+          createdSplit = splitFollowUps(
+            await askCreatedServerQuestions(options.askServer, createdContext),
+            "server",
+            CREATED_SERVER_FIELDS,
+          );
+        }
+        created = answersToCreatedServer(createdSplit, createdContext);
       }
-      created = answersToCreatedServer(createdSplit, createdContext);
     } else if (hasFollowUps(split)) {
       reporter.warn(
         "The answers about a server you already have (server.*) were ignored, because the app does not run on your own server.",

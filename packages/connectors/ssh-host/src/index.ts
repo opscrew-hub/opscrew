@@ -62,6 +62,25 @@ export {
   type SharedAlloyMeta,
   SharedAlloyMetaSchema,
 } from "./alloy-shared";
+export {
+  type AppControlContainer,
+  AppControlContainerSchema,
+  type AppControlFacts,
+  AppControlFactsSchema,
+  type AppControlMarkerAction,
+  AppControlRunIdSchema,
+  type AppControlStep,
+  type ApplyAppControlInput,
+  applyAppControl,
+  containersFingerprint,
+  parseReadAppControlOutput,
+  readAppControl,
+  renderApplyAppControlScript,
+  renderReadAppControlScript,
+  STOPPED_MARKER,
+  type StoppedMarker,
+  StoppedMarkerSchema,
+} from "./app-control";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {
   AUTOSCALE_COPY_PROXY_PORT,

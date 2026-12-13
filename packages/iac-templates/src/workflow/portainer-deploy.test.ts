@@ -595,4 +595,24 @@ describe.skipIf(!bashWorks())("the Portainer deploy job's scripts (bash + git)",
     },
     timeout,
   );
+
+  it(
+    "tells the user to run opscrew start when the health check fails on a stopped Portainer app (T7908 Q1)",
+    () => {
+      const checkStep = steps.health ?? "";
+      expect(checkStep).toContain("opscrew start");
+      const run = sh(checkStep, {
+        IMAGE: NEW,
+        URL: "https://shop.example.com/health",
+        VERSION_URL: "https://shop.example.com/.well-known/opscrew-version",
+        VERSION: "down",
+        HEALTH: "down",
+      });
+      expect(run.status).toBe(1);
+      expect(run.output).toContain(
+        "If the app was stopped with `opscrew stop`, run `opscrew start` first.",
+      );
+    },
+    timeout,
+  );
 });

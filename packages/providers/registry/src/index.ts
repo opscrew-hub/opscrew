@@ -26,6 +26,16 @@ export function setsUpByHostPlan(id: string): boolean {
 }
 
 /**
+ * True when the built-in cloud server provider `id` orders its servers in declared locations
+ * (priced, with a public address) rather than on the user's own hardware: derived from the
+ * definition's declared location coordinates, never from a provider id.
+ */
+export function ordersInLocation(id: string): boolean {
+  const found = CLOUD_PROVIDERS.find((provider) => provider.id === id);
+  return found !== undefined && Object.keys(found.regions.coordinates).length > 0;
+}
+
+/**
  * The built-in cloud server providers a plan may name as a cloud target, in order: every one but
  * those set up by host plans (ADR 0029, D15), as plan-schema's `CLOUD_TARGET_PROVIDER_IDS` says.
  */

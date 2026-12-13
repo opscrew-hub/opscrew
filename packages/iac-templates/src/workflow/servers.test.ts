@@ -27,7 +27,7 @@ import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
 import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
-import { runningCommands, serverRollbackCommands } from "./switch";
+import { runningCommands, STOPPED_MARKER, serverCommands, serverRollbackCommands } from "./switch";
 
 type Step = {
   id?: string;
@@ -875,6 +875,154 @@ describe("the storage volume's check before the rollback and the running record 
       const mounted = onServer(runningCommands(plan, "files"), [OTHER], true);
       expect(mounted.status, mounted.output).toBe(0);
       expect(readFileSync(record, "utf8")).toBe(`${OTHER}\n`);
+    });
+
+    it("wakes stopped data services on an extra server before snapshot and up, and removes .stopped (T7908)", () => {
+      const split = splitPlan();
+      const script = serverCommands(split, "data", []);
+      expect(script.join("\n")).toContain(`if [ -f ${STOPPED_MARKER} ]; then`);
+      expect(script.join("\n")).toContain("for _s in db docs; do");
+      expect(script.join("\n")).toContain("docker compose start --wait $_wake_svcs");
+      expect(script.join("\n")).toContain(`rm -f ${STOPPED_MARKER}`);
+
+      fakeBin(work, {
+        docker: [
+          "#!/bin/sh",
+          'echo "docker $*" >> "$WORK/docker.log"',
+          'if [ "$1" = compose ] && [ "$2" = ps ]; then echo c1; fi',
+          'if [ "$1" = compose ] && [ "$2" = port ] && [ "$3" = db ]; then echo 10.200.4.2:5432; fi',
+          'if [ "$1" = compose ] && [ "$2" = port ] && [ "$3" = docs ]; then echo 10.200.4.2:27017; fi',
+        ].join("\n"),
+      });
+      const snapScript = `${work}/srv/apps/shop/snapshot.sh`;
+      write(snapScript, '#!/bin/sh\necho "snapshot $*" >> "$WORK/docker.log"\n');
+      chmodSync(snapScript, 0o755);
+      const marker = `${work}/srv/apps/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      const res = runSh(script, [IMAGE, "deploy", OTHER], {
+        WORK: work,
+        OPSCREW_APPS_DIR: `${work}/srv/apps`,
+        OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+      });
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      const log = readFileSync(`${work}/docker.log`, "utf8").split("\n");
+      const startIdx = log.indexOf("docker compose start --wait db docs");
+      const snapIdx = log.findIndex((l) => l.startsWith("snapshot take release"));
+      const upIdx = log.indexOf("docker compose up -d --wait --remove-orphans");
+      expect(startIdx).toBeGreaterThanOrEqual(0);
+      expect(snapIdx).toBeGreaterThan(startIdx);
+      expect(upIdx).toBeGreaterThan(snapIdx);
+    });
+
+    it("on an extra server skips a newly added data service with no container yet", () => {
+      const split = splitPlan();
+      const script = serverCommands(split, "data", []);
+      fakeBin(work, {
+        docker: [
+          "#!/bin/sh",
+          'echo "docker $*" >> "$WORK/docker.log"',
+          'if [ "$1" = compose ] && [ "$2" = ps ] && [ "$3" = -aq ]; then if [ "$4" = db ]; then echo c1; fi; exit 0; fi',
+          'if [ "$1" = compose ] && [ "$2" = ps ]; then echo c1; fi',
+          'if [ "$1" = compose ] && [ "$2" = start ]; then for _a in "$@"; do if [ "$_a" = docs ]; then echo "no container docs" >&2; exit 1; fi; done; fi',
+          'if [ "$1" = compose ] && [ "$2" = port ] && [ "$3" = db ]; then echo 10.200.4.2:5432; fi',
+          'if [ "$1" = compose ] && [ "$2" = port ] && [ "$3" = docs ]; then echo 10.200.4.2:27017; fi',
+        ].join("\n"),
+      });
+      const snapScript = `${work}/srv/apps/shop/snapshot.sh`;
+      write(snapScript, '#!/bin/sh\necho "snapshot $*" >> "$WORK/docker.log"\n');
+      chmodSync(snapScript, 0o755);
+      const marker = `${work}/srv/apps/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      const res = runSh(script, [IMAGE, "deploy", OTHER], {
+        WORK: work,
+        OPSCREW_APPS_DIR: `${work}/srv/apps`,
+        OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+      });
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      const log = readFileSync(`${work}/docker.log`, "utf8").split("\n");
+      expect(log).toContain("docker compose start --wait db");
+      expect(
+        log.some((l) => l.startsWith("docker compose start --wait") && l.includes("docs")),
+      ).toBe(false);
+    });
+
+    it("refuses a canary rollout on a stopped app before updating any extra server (L4)", () => {
+      const plan = DeployPlanSchema.parse({
+        ...splitPlan(),
+        scaling: { canary: { enabled: true } },
+      });
+      const parsed = steps(plan);
+      const outgoingIdx = parsed.findIndex((s) => s.id === HELD);
+      const extraIdx = parsed.findIndex((s) => s.name === DATA);
+      expect(outgoingIdx).toBeGreaterThan(-1);
+      expect(extraIdx).toBeGreaterThan(outgoingIdx);
+      const outgoingRun = parsed[outgoingIdx]?.run ?? "";
+      expect(outgoingRun).toContain('if [[ "${MODE:-deploy}" = canary ]]; then');
+      expect(outgoingRun).toContain(STOPPED_MARKER);
+      expect(outgoingRun).toContain(
+        "The app is stopped; run `opscrew start` before starting a canary rollout",
+      );
+
+      // Run the parsed outgoing step with bash and a stub ssh that executes the remote check
+      // against our temp app folder.
+      fakeBin(work, {
+        ssh: [
+          "#!/bin/sh",
+          // heldCheck / pauseCheck / readRunning pass a command string; the canary guard passes
+          // no remote command and pipes a heredoc on stdin.
+          'if [ "$#" -gt 0 ]; then last=""; for a in "$@"; do last="$a"; done; case "$last" in *restore.hold*|*paused*) exit 0 ;; *.env*) exit 0 ;; esac; fi',
+          'sed "s|/srv/apps|$WORK/srv/apps|g" | sh -s',
+        ].join("\n"),
+      });
+      const posixWork = work.replaceAll("\\", "/");
+      const marker = `${work}/srv/apps/shop/${STOPPED_MARKER}`;
+      const ghOut = `${work}/gh-output`;
+      write(ghOut, "");
+      const scriptFile = `${work}/outgoing.sh`;
+      write(scriptFile, outgoingRun);
+
+      // With .stopped present -> exits 1 with the refusal message.
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      const refused = spawnSync("bash", [scriptFile], {
+        env: {
+          ...process.env,
+          PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+          WORK: posixWork,
+          HOST: "198.51.100.10",
+          SSH_KEY: "fake-key",
+          KNOWN_HOSTS: "198.51.100.10 ssh-ed25519 AAAA",
+          RUNNER_TEMP: posixWork,
+          GITHUB_OUTPUT: ghOut,
+          MODE: "canary",
+        },
+        encoding: "utf8",
+      });
+      const refusedOut = `${refused.stdout ?? ""}${refused.stderr ?? ""}`;
+      expect(refused.status, refusedOut).toBe(1);
+      expect(refusedOut).toContain(
+        "The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.",
+      );
+
+      // Without .stopped -> exits 0.
+      rmSync(marker);
+      const allowed = spawnSync("bash", [scriptFile], {
+        env: {
+          ...process.env,
+          PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+          WORK: posixWork,
+          HOST: "198.51.100.10",
+          SSH_KEY: "fake-key",
+          KNOWN_HOSTS: "198.51.100.10 ssh-ed25519 AAAA",
+          RUNNER_TEMP: posixWork,
+          GITHUB_OUTPUT: ghOut,
+          MODE: "canary",
+        },
+        encoding: "utf8",
+      });
+      const allowedOut = `${allowed.stdout ?? ""}${allowed.stderr ?? ""}`;
+      expect(allowed.status, allowedOut).toBe(0);
     });
   });
 });

@@ -802,7 +802,11 @@ function providerPolicies(
           ? options?.serverFirewallNetworks?.[server.address] !== undefined ||
             storedServerScript(planJson, server.address) !== undefined
           : serverRules !== undefined);
-    const hasKeys = isSet(server, provider.sshKeyAttribute ?? "ssh_keys");
+    const twoPlanOrder =
+      provider.keylessOrderAttribute !== undefined &&
+      !serverExists(planJson, server.address) &&
+      server.values[provider.keylessOrderAttribute] === true;
+    const hasKeys = isSet(server, provider.sshKeyAttribute ?? "ssh_keys") || twoPlanOrder;
     const attachedText = imported
       ? `The plan imports the ${noun}, which OpsCrew didn't create, so the firewall its first boot set can't be read from the plan: after the apply, \`opscrew secure\` checks the rules live on the ${noun}, and fails when there are none of OpsCrew's.`
       : existing
@@ -823,7 +827,9 @@ function providerPolicies(
         "high",
         hasKeys,
         hasKeys
-          ? `The ${noun} is created with an SSH key, so no root password is emailed or used.`
+          ? twoPlanOrder && !isSet(server, provider.sshKeyAttribute ?? "ssh_keys")
+            ? `The ${noun} order suppresses password emails; the second plan rebuilds it with the SSH key.`
+            : `The ${noun} is created with an SSH key, so no root password is emailed or used.`
           : provider.keylessText,
         server.address,
       ),

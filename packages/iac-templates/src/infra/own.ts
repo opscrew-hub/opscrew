@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import type { CloudProviderDefinition } from "@opscrew/contracts";
 import { APP_SERVER, allPublicPortsOf, type DeployPlan } from "@opscrew/plan-schema";
+import { ordersInLocation } from "@opscrew/providers";
 import { usesCloudflare } from "../predicates";
 import { ownAccessMode, tunnelMode, webFilterMode } from "../tunnel";
 import type { RenderContext } from "../types";
@@ -70,6 +71,17 @@ const ADOPTED_NOTE = [
   "# (.opscrew/server.json) as TF_VAR_* when it runs the engine.",
 ];
 
+const ORDERED_NOTE = [
+  `# The app's server is one OpsCrew orders at its provider (module "server") and then sets up over`,
+  "# SSH as a server you own. Its admin key and resolved image id are never committed: OpsCrew passes",
+  "# them as TF_VAR_* from .opscrew/server.json when it runs the engine.",
+];
+
+/** True when `created` is ordered in a declared provider location (adopted or Terraform-ordered), not own hardware. */
+function isOrderedCreated(created: CreatedServerCall | undefined): boolean {
+  return created !== undefined && ordersInLocation(created.provider.id);
+}
+
 const CREATED_EXTRAS_NOTE = "# The app's extra servers below are ones OpsCrew creates too.";
 
 const ADDRESS_NOTE = [
@@ -118,7 +130,9 @@ function variables(
   storage: StorageServerRoot | undefined,
 ): VariableSpec[] {
   const specs: VariableSpec[] = [APP_NAME_VARIABLE];
-  if (ownAccessMode(plan) === "public") specs.push(...addressVariables("", "your server"));
+  if (ownAccessMode(plan) === "public" && !isOrderedCreated(created)) {
+    specs.push(...addressVariables("", "your server"));
+  }
   if (created !== undefined) specs.push(...createdServerVariables(created));
   const servers = [...(created === undefined ? [] : [created]), ...extras];
   if (servers.length > 0) {
@@ -165,7 +179,11 @@ function createdServerModule(plan: DeployPlan, created: CreatedServerCall): stri
 /** The note at the top of `main.tf` on who creates the servers. */
 function serversNote(created: CreatedServerCall | undefined, extras: boolean): string[] {
   if (created !== undefined) {
-    const note = created.location === undefined ? CREATED_NOTE : ADOPTED_NOTE;
+    const note = !isOrderedCreated(created)
+      ? CREATED_NOTE
+      : created.provider.terraform.connectorServerAdoption === true
+        ? ADOPTED_NOTE
+        : ORDERED_NOTE;
     return extras ? [...note, CREATED_EXTRAS_NOTE] : note;
   }
   return extras ? OWN_NOTE_WITH_EXTRAS : OWN_NOTE;
@@ -186,9 +204,10 @@ function mainTf(
   if (zone !== undefined) lines.push(...CLOUDFLARE_PROVIDER_BLOCK);
   lines.push(...serversNote(created, extras.length > 0));
   const mode = ownAccessMode(plan);
+  const ordered = isOrderedCreated(created);
   if (mode === "home") {
     if (zone === "records") lines.push("#", ...HOME_NOTE);
-  } else if (mode === "public") {
+  } else if (mode === "public" && !ordered) {
     lines.push("#", ...ADDRESS_NOTE);
   }
   lines.push("");
@@ -197,13 +216,15 @@ function mainTf(
   if (zone === "records" && mode === "home") {
     lines.push(...HOME_DNS_MODULE);
   } else if (zone === "records" || zone === "previews") {
+    const ipv4Expr = ordered ? "module.server.ipv4" : "var.server_ipv4";
+    const ipv6Expr = ordered ? "module.server.ipv6" : "var.server_ipv6";
     lines.push(
       ...dnsModule(
         zone,
-        "var.server_ipv4",
-        "var.server_ipv6",
+        ipv4Expr,
+        ipv6Expr,
         // Behind OpsCrew's web filter the site is published on IPv4 only: no AAAA record.
-        webFilterMode(plan) ? "false" : "var.server_ipv6 != null",
+        webFilterMode(plan) ? "false" : `${ipv6Expr} != null`,
         undefined,
         { dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined },
       ),
@@ -269,16 +290,19 @@ function outputsTf(
       lines.push(...output("url", JSON.stringify(`https://${plan.dns.domain}`)));
     }
   } else {
+    const ordered = isOrderedCreated(created);
+    const ipv4Expr = ordered ? "module.server.ipv4" : "var.server_ipv4";
+    const ipv6Expr = ordered ? "module.server.ipv6" : "var.server_ipv6";
     lines.push(
-      ...output("server_ipv4", "var.server_ipv4"),
-      ...output("server_ipv6", "var.server_ipv6"),
-      ...output("url", usesCloudflare(plan) ? "module.dns.url" : '"http://${var.server_ipv4}"'),
+      ...output("server_ipv4", ipv4Expr),
+      ...output("server_ipv6", ipv6Expr),
+      ...output("url", usesCloudflare(plan) ? "module.dns.url" : `"http://\${${ipv4Expr}}"`),
       "# Same shape as on OpsCrew-created servers, keyed by provider; an own server has no id.",
       'output "servers" {',
       "  value = {",
       "    own = {",
-      "      ipv4 = var.server_ipv4",
-      "      ipv6 = var.server_ipv6",
+      `      ipv4 = ${ipv4Expr}`,
+      `      ipv6 = ${ipv6Expr}`,
       "    }",
       "  }",
       "}",

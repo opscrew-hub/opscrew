@@ -5,7 +5,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { type DeployPlan, DeployPlanSchema, type ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { homePlan, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
+import {
+  homePlan,
+  noWebCommandPlan,
+  testCloudflare,
+  testContext,
+  testPlan,
+} from "../__fixtures__/plans";
 import { garageStoragePlan } from "../catalog/__fixtures__/plans";
 import { renderCheck } from "../check";
 import { renderDependabot } from "../dependabot";
@@ -86,6 +92,7 @@ const FIXTURES: readonly {
           }),
         ),
       ],
+      ["no-web-command", noWebCommandPlan("python -m bot.health")],
       ["several-servers", withDrills(splitPlan())],
       ["home-runner-machine", withDrills(homePlan({ runner: "host" }))],
       ["storage-server", storagePlan()],

@@ -22,6 +22,7 @@ import {
   isServerlessProvider,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { destroyTexts } from "../destroy/texts";
@@ -34,6 +35,11 @@ import { READ_TIMEOUT_MS } from "../snapshot/hosts";
 import { requireNoDeployOrMove, type SnapshotRun, snapshotRun } from "../snapshot/run";
 import { appHealth, type ServerSnapshotServices, serverToSnapshot } from "../snapshot/server";
 import { serverShell } from "../status/servers";
+import {
+  parseStoppedReadOutput,
+  type ServerStoppedReading,
+  stoppedReadCommand,
+} from "../status/stopped";
 
 /** Read-only over SSH as the deploy user: the kernel's id of the server's current boot. */
 export const BOOT_ID_CMD = "cat /proc/sys/kernel/random/boot_id";
@@ -137,16 +143,17 @@ function noServerToReboot(run: SnapshotRun, which: string): OpsCrewError {
   );
 }
 
-/** The server's boot ID, read-only over SSH as the deploy user; `undefined` when unreadable. */
-async function readBootId(
+/** The server's boot ID and stopped marker, read-only over SSH as the deploy user. */
+async function readServerState(
   run: SnapshotRun,
   which: string,
   server: AppServer,
   noun: string,
   services: RebootServices,
-): Promise<string | undefined> {
+): Promise<{ bootId: string | undefined; stopped: ServerStoppedReading }> {
   const { deps, plan } = run;
   let bootId: string | undefined;
+  let stopped: ServerStoppedReading = { kind: "absent" };
   try {
     const { remote } = await serverShell(
       deps,
@@ -157,6 +164,12 @@ async function readBootId(
     const result = await remote.run(BOOT_ID_CMD, { timeoutMs: READ_TIMEOUT_MS });
     const parsed = z.string().regex(BOOT_ID).safeParse(result.stdout.trim());
     if (result.exitCode === 0 && parsed.success) bootId = parsed.data;
+    const stopRead = await remote
+      .run(stoppedReadCommand(plan.app.name), { timeoutMs: READ_TIMEOUT_MS })
+      .catch(() => undefined);
+    if (stopRead !== undefined && stopRead.exitCode === 0) {
+      stopped = parseStoppedReadOutput(stopRead.stdout);
+    }
   } catch {
     // Unreachable or no deploy login here: the approval is left to the terminal.
   }
@@ -168,7 +181,7 @@ async function readBootId(
     decision: "allow",
     detail: bootId === undefined ? "boot id: not read" : `boot id: ${bootId}`,
   });
-  return bootId;
+  return { bootId, stopped };
 }
 
 /** The other OpsCrew apps on the app's server, sorted, or why they could not be looked for. */
@@ -281,7 +294,7 @@ export async function rebootServer(
   const profile = providerProfile(provider);
   const { noun, console: where } = destroyTexts(provider);
 
-  const bootId = await readBootId(run, which, server, noun, services);
+  const { bootId, stopped } = await readServerState(run, which, server, noun, services);
   const beside = await appsBeside(run, which, services);
   const others = "apps" in beside ? beside.apps : undefined;
   const bound = bootId !== undefined && others !== undefined;
@@ -299,12 +312,17 @@ export async function rebootServer(
     }),
   );
 
-  const checksApp = wait && which === APP_SERVER && webProcessOf(plan) !== undefined;
+  const appStopped = stopped.kind === "stopped";
+  const checksApp = wait && which === APP_SERVER && webProcessOf(plan) !== undefined && !appStopped;
   const details = [
     `Reboot the ${noun} ${server.name} of ${environment} at ${profile.displayName} (id ${server.id}):`,
     `- ${profile.displayName} reports the ${noun} as "${server.status}".`,
-    `- OpsCrew shuts it down gracefully, as its power button would, waits until ${profile.displayName} reports it off (up to 5 minutes), then starts it again. It never forces it off. The app's containers start again on their own.`,
-    `- The app is offline until the ${noun} is back, usually a few minutes.`,
+    appStopped
+      ? `- OpsCrew shuts it down gracefully, as its power button would, waits until ${profile.displayName} reports it off (up to 5 minutes), then starts it again. It never forces it off. The app is stopped (since ${formatUtc(stopped.since)}) and stays stopped.`
+      : `- OpsCrew shuts it down gracefully, as its power button would, waits until ${profile.displayName} reports it off (up to 5 minutes), then starts it again. It never forces it off. The app's containers start again on their own.`,
+    ...(appStopped
+      ? []
+      : [`- The app is offline until the ${noun} is back, usually a few minutes.`]),
     ...("apps" in beside
       ? beside.apps.length === 0
         ? []
@@ -316,11 +334,13 @@ export async function rebootServer(
         ]),
     checksApp
       ? "- OpsCrew then waits up to 5 minutes for the app's health endpoint to answer."
-      : !wait
-        ? "- The app's health is not checked (--no-wait)."
-        : which !== APP_SERVER
-          ? `- The app's health is not checked on an extra server: run \`opscrew verify${flags}\` once it is back.`
-          : "- The app's health is not checked: it has no public web endpoint.",
+      : appStopped
+        ? "- The app's health is not checked: the app is stopped and stays stopped."
+        : !wait
+          ? "- The app's health is not checked (--no-wait)."
+          : which !== APP_SERVER
+            ? `- The app's health is not checked on an extra server: run \`opscrew verify${flags}\` once it is back.`
+            : "- The app's health is not checked: it has no public web endpoint.",
     bound
       ? `- Boot ID: ${bootId}. This approval works once: after the reboot, or once another app joins the ${noun}, its hash no longer matches.`
       : `- OpsCrew could not read ${bootId === undefined ? `the ${noun}'s boot ID` : `which apps are on the ${noun}`} over SSH, so only a terminal can approve this reboot: --approve does not work for it.`,

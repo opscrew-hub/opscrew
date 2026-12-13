@@ -38,6 +38,10 @@ answers file.
   London, `eu-north` → Stockholm / Amsterdam, `us-east` → Newark / Washington DC / Atlanta /
   Chicago, `us-west` → Fremont / Seattle / Los Angeles, `ap-southeast` → Singapore / Sydney /
   Tokyo).
+- **Cheapest line OpsCrew creates:** Shared CPU (`g6-standard-*`), starting at `g6-standard-1`
+  (Linode 2GB: 1 vCPU, 2 GB RAM, 50 GB SSD, $12 a month before tax) for a small app with or without
+  PostgreSQL. The 1 GB `g6-nanode-1` ($5/month) is below the 2 GB memory floor for a full app
+  with OpsCrew's edge.
 - **Live prices:** Linode's `/v4/linode/types` catalog is public, so `opscrew design` fetches live
   USD prices even before `LINODE_TOKEN` is set, and falls back to a dated table when offline.
 - **Billing:** Billed hourly up to each plan's monthly cap (USD, excluding tax). **Stopped

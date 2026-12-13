@@ -2,6 +2,7 @@ export * from "./adapt";
 export * from "./addons";
 export * from "./advise";
 export * from "./analyze";
+export * from "./app-control";
 export * from "./apps";
 export * from "./aws";
 export * from "./azure";

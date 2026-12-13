@@ -365,12 +365,20 @@ export function keptEdits(
 function sameHealthCheck(a: HealthCheck | undefined, b: HealthCheck | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
   if (a.kind !== b.kind) return false;
-  return a.kind === "process" || (b.kind === "command" && a.command === b.command);
+  return (
+    a.kind === "process" ||
+    (b.kind === "command" &&
+      a.command === b.command &&
+      a.startPeriodSeconds === b.startPeriodSeconds)
+  );
 }
 
-/** `app.healthCheck` in a line: `process`, or `command (\`...\`)`. */
+/** `app.healthCheck` in a line: `process`, or `command (\`...\`)` (with start period when set). */
 function showHealthCheck(check: HealthCheck): string {
-  return check.kind === "process" ? "process" : `command (\`${check.command}\`)`;
+  if (check.kind === "process") return "process";
+  const start =
+    check.startPeriodSeconds === undefined ? "" : `, start period ${check.startPeriodSeconds}s`;
+  return `command (\`${check.command}\`${start})`;
 }
 
 /** True when both are absent or list the exact same public ports in order. */

@@ -12,13 +12,19 @@ import {
 } from "@opscrew/core";
 import {
   AppKeySchema,
+  CloudProviderSchema,
   type DeployTarget,
   DeviceNameSchema,
   EnvironmentNameSchema,
   PortainerWebSchema,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import {
+  CLOUD_PROVIDERS,
+  CLOUD_TARGET_PROVIDERS,
+  ordersInLocation,
+  setsUpByHostPlan,
+} from "@opscrew/providers";
 import { z } from "zod";
 
 /** A server's public addresses. */
@@ -285,9 +291,35 @@ export function gatewayInNetwork(address: string, gateway: string): boolean {
  */
 export const CreatedServerSchema = z
   .strictObject({
-    /** The IPv4 address with its network's prefix (`192.168.1.50/24`), or `dhcp`. */
-    address: z.union([z.literal("dhcp"), z.cidrv4()]),
-    /** The gateway of a static address, in its network; absent with `dhcp`. */
+    /**
+     * Creator provider id for a server ordered in a declared location (for example `ovhcloudvps`);
+     * absent for servers on the user's own hardware (Proxmox VE), where `address` is required.
+     */
+    provider: CloudProviderSchema.optional(),
+    /**
+     * Provider image UUID resolved once after the initial order plan (OVHcloud VPS two-plan order)
+     * and kept locally so later engine runs (rebuild, drift, destroy) do not query the API again.
+     */
+    imageId: z.string().min(1).optional(),
+    /**
+     * The provider server id (`server_id` output, e.g. `vps-00000001.vps.ovh.net`) that
+     * {@link imageId} and {@link adminKeyFingerprint} belong to, so a replacement VPS resolves its
+     * own image id instead of reusing an earlier VPS's cache.
+     */
+    imageServerId: z.string().min(1).optional(),
+    /**
+     * SHA-256 hex digest of the OpenSSH admin public key installed during Plan 2 (rebuild), so a
+     * later run with a different SSH key refuses before Terraform would silently rebuild (wipe)
+     * the VPS as an in-place update.
+     */
+    adminKeyFingerprint: z.string().min(1).optional(),
+    /**
+     * The IPv4 address with its network's prefix (`192.168.1.50/24`), or `dhcp`, for a server on
+     * the user's own hardware. Absent only when `provider` orders servers in a declared location
+     * (`ordersInLocation(provider)`).
+     */
+    address: z.union([z.literal("dhcp"), z.cidrv4()]).optional(),
+    /** The gateway of a static address, in its network; absent with `dhcp` or provider-assigned address. */
     gateway: z.ipv4().optional(),
     /** Path to the private key OpsCrew logs in with; absent when the SSH agent holds it. */
     keyPath: KeyPathSchema.optional(),
@@ -302,7 +334,29 @@ export const CreatedServerSchema = z
   })
   .refine((created) => created.agent || created.keyPath !== undefined, KEY_OR_AGENT)
   .superRefine((created, ctx) => {
-    if (created.address === "dhcp") {
+    if (created.address === undefined) {
+      if (created.provider === undefined || !ordersInLocation(created.provider)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["address"],
+          message: "is required unless the provider orders servers in a location",
+        });
+      }
+      if (created.gateway !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["gateway"],
+          message: "is only for a static address on your own network",
+        });
+      }
+      if (created.home !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["home"],
+          message: "is only for a server on your own hardware",
+        });
+      }
+    } else if (created.address === "dhcp") {
       if (created.gateway !== undefined) {
         ctx.addIssue({
           code: "custom",

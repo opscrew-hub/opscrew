@@ -19,6 +19,7 @@ import { createdPlan } from "../design/created";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { recordOwnServer } from "../shared";
 import { snapshotWorld, splitStagingPlan, stagingPlan } from "../snapshot/__fixtures__/world";
+import { STOPPED_READ_ABSENT, STOPPED_READ_PRESENT, stoppedReadCommand } from "../status/stopped";
 import {
   firstAppLook,
   noOtherApps,
@@ -84,13 +85,22 @@ function fakeServerApi(
 }
 
 /** The deploy login's shell: answers the boot ID read with `bootId` (a failure when `undefined`). */
-function fakeRemote(bootId: string | undefined): (host: string) => RemoteExec {
+function fakeRemote(
+  bootId: string | undefined,
+  stopped?: { app: string; raw: string },
+): (host: string) => RemoteExec {
   return (host) => ({
     host,
     async run(command) {
       if (command === BOOT_ID_CMD) {
         if (bootId === undefined) throw new Error("ssh: connect timed out");
         return { exitCode: 0, stdout: `${bootId}\n`, stderr: "" };
+      }
+      if (stopped !== undefined && command === stoppedReadCommand(stopped.app)) {
+        return { exitCode: 0, stdout: `${STOPPED_READ_PRESENT}\n${stopped.raw}\n`, stderr: "" };
+      }
+      if (command.includes(STOPPED_READ_PRESENT)) {
+        return { exitCode: 0, stdout: `${STOPPED_READ_ABSENT}\n`, stderr: "" };
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     },
@@ -138,15 +148,20 @@ type World = Awaited<ReturnType<typeof keyedWorld>>;
 function services(
   world: World,
   api: ServerSnapshotApi,
-  o: { bootId?: string | undefined; others?: string[]; sleeps?: number[] } = {},
+  o: {
+    bootId?: string | undefined;
+    stopped?: { app: string; raw: string };
+    others?: string[];
+    sleeps?: number[];
+  } = {},
 ): RebootServices {
   const bootId = "bootId" in o ? o.bootId : BOOT_A;
   return {
     serverSnapshots: () => api,
     github: world.services.github as RebootServices["github"],
-    remote: fakeRemote(bootId),
+    remote: fakeRemote(bootId, o.stopped),
     otherApps: {
-      remote: fakeRemote(bootId),
+      remote: fakeRemote(bootId, o.stopped),
       inspect: async () => ({
         ...(await noOtherApps()),
         apps: (o.others ?? []).map((app) => ({ name: app, record: secondAppRecord({ app }) })),
@@ -592,6 +607,36 @@ describe("rebootServer", () => {
       }),
     );
     expect(error.code).toBe("CREDENTIALS_MISSING");
+  });
+
+  it("says the app is stopped and stays stopped, and skips the health check when .stopped is present (T7911)", async () => {
+    const { fetch, calls } = healthyFetch(100);
+    const plan = stagingPlan([]);
+    const world = await keyedWorld(plan, { fetch });
+    const provider = fakeServerApi();
+
+    const result = await rebootServer(world.deps, {
+      services: services(world, provider.api, {
+        stopped: {
+          app: plan.app.name,
+          raw: JSON.stringify({ stoppedAt: "2026-12-12T10:15:30Z", runId: "local-0123456789ab" }),
+        },
+      }),
+    });
+
+    expect(result).toEqual({
+      server: { provider: "hetzner", id: "42", name: "shop-staging" },
+      checked: false,
+    });
+    expect(provider.events).toEqual(["find:shop-staging", "powerOff:42", "powerOn:42"]);
+    expect(calls).toEqual([]);
+    const [request] = world.handler.requests;
+    expect(request?.details).toContain(
+      "The app is stopped (since 2026-12-12 10:15 UTC) and stays stopped.",
+    );
+    expect(request?.details).toContain(
+      "The app's health is not checked: the app is stopped and stays stopped.",
+    );
   });
 });
 

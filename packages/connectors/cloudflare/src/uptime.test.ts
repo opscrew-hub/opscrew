@@ -840,4 +840,19 @@ describe("server reports", () => {
       ["opscrew:worker", uptimeEntryKey(BLOG), uptimeReportKey(BLOG, "hetzner-blog")].sort(),
     );
   });
+
+  it("parses stopped hostname states written by the uptime Worker (T7909)", () => {
+    const parsed = parseUptimeState(
+      JSON.stringify({
+        hosts: {
+          "shop.example.com": {
+            status: "stopped",
+            since: "2026-12-12T10:00:00Z",
+            reason: "not reachable",
+          },
+        },
+      }),
+    );
+    expect(parsed?.hosts["shop.example.com"]?.status).toBe("stopped");
+  });
 });

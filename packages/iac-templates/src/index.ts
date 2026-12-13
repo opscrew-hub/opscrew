@@ -145,6 +145,10 @@ export {
   renderGameAgentFiles,
 } from "./runtime/game-agent";
 export { renderGameAgentScript } from "./runtime/game-agent-script";
+export {
+  commandHealthStartPeriodSeconds,
+  commandHealthWaitSeconds,
+} from "./runtime/healthcheck";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./storage";
@@ -154,6 +158,7 @@ export * from "./types";
 export * from "./uptime";
 export * from "./workflow";
 export { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE, agentReload } from "./workflow/agent";
+export { azureImageBase } from "./workflow/azure-pipelines";
 export {
   bitbucketEnvironmentName,
   bitbucketImageBase,
@@ -223,4 +228,5 @@ export {
   RELEASE_RECORD,
   RESTORE_HELD,
   ROTATION_HOLDER,
+  STOPPED_MARKER,
 } from "./workflow/switch";

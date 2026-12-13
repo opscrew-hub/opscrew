@@ -11,8 +11,10 @@ import {
   generateAgeIdentity,
   isAgeRecipient,
   OpsCrewError,
+  PROJECT_ID_MARKER,
   type ProjectPaths,
   plural,
+  projectHomeFolderId,
   readTextIfExists,
   sha256Hex,
   shortAgeRecipient,
@@ -24,7 +26,7 @@ import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { COPY_PATH, copyPath, readLocalFiles } from "./files";
+import { COPY_PATH, copyPath, isMetadataCopyPath, readLocalFiles } from "./files";
 import {
   CopyMetadataSchema,
   checkedRecipients,
@@ -364,7 +366,7 @@ export async function refreshRecoveryCopy(
   const record = await readRecord(deps.paths);
   requireOwnCopy(deps.paths, repositoryCopy, record);
   const files = await readLocalFiles(deps.paths, deps.redactor);
-  if (Object.keys(files).length === 0) return { changed: false };
+  if (Object.keys(files).every(isMetadataCopyPath)) return { changed: false };
   const hashes = hashesOf(files);
   const inCheckout = await readCopyRule(deps.paths);
   // The repository's copy is up to date when it is in this checkout, holds these files and is
@@ -511,7 +513,7 @@ export async function rotateRecoveryKey(
   // It holds every app's rule: one that does not parse stops the rotation here.
   await readSopsConfig(deps.paths);
   const files = await readLocalFiles(deps.paths, deps.redactor);
-  if (Object.keys(files).length === 0) {
+  if (Object.keys(files).every(isMetadataCopyPath)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "OpsCrew keeps nothing for this app on this computer yet, so there is nothing to encrypt to a new key.",
@@ -614,6 +616,11 @@ export interface RecoveryStatus {
   /** A file on this computer changed since the repository's copy was made. */
   behind: boolean;
   /**
+   * Present when this computer has no local files for this environment yet (for example on a new
+   * computer), holding the restore command with any `--app` / `--env` flags.
+   */
+  noLocalFiles?: string;
+  /**
    * Why the copy is behind its app's rule, with the command that encrypts it again: it is sealed to
    * other keys than `opscrew/.sops.yaml` names (another environment's rotation, 078 FR-7811).
    */
@@ -641,7 +648,25 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const folder = await readFolder(deps.paths);
   const record = await readRecord(deps.paths);
   const files = await readLocalFiles(deps.paths, deps.redactor);
-  const behind = Object.keys(files).length > 0 && !sameHashes(hashesOf(files), record.hashes);
+  const withoutMeta = (record: Readonly<Record<string, string>>): Record<string, string> =>
+    Object.fromEntries(Object.entries(record).filter(([key]) => !isMetadataCopyPath(key)));
+  const contentFiles = withoutMeta(files);
+  const noLocalFiles = Object.keys(contentFiles).length === 0;
+  const projectHomeId = projectHomeFolderId(deps.paths);
+  const localMarker = files[`home/${PROJECT_ID_MARKER}`]?.trim();
+  // Ignore the marker in `behind` only when it equals `projectHomeId` (unmigrated home). A migrated
+  // home whose marker differs counts as behind so `secrets status` asks for a refresh until the
+  // copy carries it (#274 NL2).
+  const ignoreMarkerInBehind =
+    localMarker !== undefined && projectHomeId !== undefined && localMarker === projectHomeId;
+  const behindFiles = ignoreMarkerInBehind ? contentFiles : files;
+  const behindRecordHashes =
+    record.hashes === undefined
+      ? undefined
+      : ignoreMarkerInBehind
+        ? withoutMeta(record.hashes)
+        : record.hashes;
+  const behind = !noLocalFiles && !sameHashes(hashesOf(behindFiles), behindRecordHashes);
   const repositoryCopy = await readRepositoryCopy(deps.paths);
   let copy = repositoryCopy;
   if (copy === undefined && folder !== undefined) {
@@ -650,6 +675,11 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const path = copyPath(deps.paths);
   const status = {
     behind,
+    ...(noLocalFiles
+      ? {
+          noLocalFiles: `This computer has no local record of this environment's files; run \`opscrew secrets restore${copyFlags(deps.paths)}\` to bring them here.`,
+        }
+      : {}),
     ...(folder !== undefined ? { folder } : {}),
     ...(path === COPY_PATH ? {} : { path }),
   };
@@ -715,9 +745,11 @@ export function recoveryStatusLines(copy: RecoveryStatus): string[] {
         ]
       : []),
     ...(copy.otherKeys !== undefined ? [`Behind: ${copy.otherKeys}`] : []),
-    ...(!copy.behind && copy.otherKeys === undefined
-      ? ["Up to date with the files on this computer."]
-      : []),
+    ...(copy.noLocalFiles !== undefined
+      ? [copy.noLocalFiles]
+      : !copy.behind && copy.otherKeys === undefined
+        ? ["Up to date with the files on this computer."]
+        : []),
     ...(copy.warning !== undefined ? [`Warning: ${copy.warning}`] : []),
     folder,
   ];

@@ -12,7 +12,7 @@ import type {
 } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret, fakeToken } from "@opscrew/core/testing";
-import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
+import { type CloudProvider, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
 import { createdPlan } from "../design/created";
@@ -22,6 +22,7 @@ import { driftEngine } from "../drift/infra";
 import { projectEngine } from "../shared/engine";
 import {
   type CreatedServerInput,
+  readCreatedServer,
   readOwnServer,
   recordCreatedServer,
   recordOwnServer,
@@ -60,7 +61,11 @@ import {
   adminPublicKey,
   createdHandOffPending,
   handOffCreated,
+  ORDERED_VARIABLES,
+  recordOrderedAdminKey,
   requireNoUnknownServer,
+  resolveOrderedServerImage,
+  setCreatedVariables,
   withCurrentAddress,
 } from "./created";
 import { applyOwnHostPlan, ownEngineEnv, ownTarget, prepareOwnServer } from "./own";
@@ -1079,5 +1084,296 @@ describe("whether provision hands a created server off", () => {
     expect(
       createdHandOffPending(home, lan, { host: LAN_IPV4, home: { sshFrom: ["192.168.1.0/24"] } }),
     ).toBe(false);
+  });
+});
+
+describe("ordered host-plan server variables and two-plan image resolution (ovhcloudvps, T8005, Findings 3 & 7)", () => {
+  it("sets TF_VAR_admin_ssh_public_key and empty TF_VAR_created_image_id on plan 1 without calling the provider API, resolves image_id once after plan 1 into server.json, and reuses it on plan 2 and later runs", async () => {
+    const { root } = await createProject();
+    const keyPath = join(root, "admin-key");
+    const pubKey = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "ovh-admin")}`;
+    await writeFile(keyPath, "placeholder-key\n");
+    await writeFile(`${keyPath}.pub`, `${pubKey}\n`);
+    const deps = await createTestPhaseDeps({ root });
+    await recordCreatedServer(deps.paths, {
+      provider: "ovhcloudvps",
+      keyPath,
+      agent: false,
+      reachable: true,
+      serve: "proxy",
+    });
+    const created = {
+      provider: "ovhcloudvps" as const,
+      location: "DE",
+      serverType: "vps-2027-model1",
+    };
+
+    // Plan 1 (order): TF_VAR_created_image_id is empty and zero provider calls run.
+    const env1: Record<string, string | undefined> = {};
+    await setCreatedVariables(deps, created, env1);
+    expect(env1[ORDERED_VARIABLES.adminKey]).toBe(pubKey);
+    expect(env1[ORDERED_VARIABLES.imageId]).toBe("");
+    expect(env1.TF_VAR_created_address).toBeUndefined();
+    expect(env1.TF_VAR_created_gateway).toBeUndefined();
+
+    // After Plan 1 applies: resolveOrderedServerImage queries /vps/{serviceName}/images/available once and caches in server.json.
+    const resolveServerImageId = vi.fn(async () => "img-ubuntu-2404-uuid");
+    const plan = {
+      target: {
+        provider: "own" as const,
+        mode: "vps-compose" as const,
+        arch: "amd64" as const,
+        access: "public" as const,
+        edge: "caddy" as const,
+        created,
+      },
+    };
+    const resolved = await resolveOrderedServerImage(deps, {
+      plan,
+      outputs: { server_id: "vps-0001.vps.ovh.net" },
+      connector: { resolveServerImageId },
+    });
+    expect(resolved).toBe("img-ubuntu-2404-uuid");
+    expect(resolveServerImageId).toHaveBeenCalledTimes(1);
+    expect(resolveServerImageId).toHaveBeenCalledWith("vps-0001.vps.ovh.net", "Ubuntu 24.04");
+    expect((await readCreatedServer(deps.paths))?.imageId).toBe("img-ubuntu-2404-uuid");
+
+    // Re-calling resolveOrderedServerImage reuses server.json without calling the API again.
+    expect(
+      await resolveOrderedServerImage(deps, {
+        plan,
+        outputs: { server_id: "vps-0001.vps.ovh.net" },
+        connector: { resolveServerImageId },
+      }),
+    ).toBe("img-ubuntu-2404-uuid");
+    expect(resolveServerImageId).toHaveBeenCalledTimes(1);
+
+    // Plan 2 (rebuild) and later runs (drift, destroy) read the cached imageId from server.json.
+    const env2: Record<string, string | undefined> = {};
+    await setCreatedVariables(deps, created, env2, { serverId: "vps-0001.vps.ovh.net" });
+    expect(env2[ORDERED_VARIABLES.imageId]).toBe("img-ubuntu-2404-uuid");
+
+    // Replacement VPS (different server_id) does NOT reuse the old VPS's cached imageId (L2).
+    const envReplaced: Record<string, string | undefined> = {};
+    await setCreatedVariables(deps, created, envReplaced, { serverId: "vps-0002.vps.ovh.net" });
+    expect(envReplaced[ORDERED_VARIABLES.imageId]).toBe("");
+    const resolved2 = await resolveOrderedServerImage(deps, {
+      plan,
+      outputs: { server_id: "vps-0002.vps.ovh.net" },
+      connector: { resolveServerImageId },
+    });
+    expect(resolved2).toBe("img-ubuntu-2404-uuid");
+    expect(resolveServerImageId).toHaveBeenCalledTimes(2);
+    expect((await readCreatedServer(deps.paths))?.imageServerId).toBe("vps-0002.vps.ovh.net");
+
+    // After Plan 2 records the admin key fingerprint, a different admin key is refused before any
+    // plan runs so Terraform never silently wipes/rebuilds the VPS (B2).
+    await recordOrderedAdminKey(deps, "vps-0002.vps.ovh.net", pubKey);
+    const otherKey = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "different-ovh-admin")}`;
+    await expect(
+      setCreatedVariables(
+        { ...deps, env: { ...deps.env, OPSCREW_ADMIN_SSH_PUBLIC_KEY: otherKey } },
+        created,
+        {},
+        { serverId: "vps-0002.vps.ovh.net" },
+      ),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("rebuilds and wipes"),
+    });
+
+    // Destroy skips the key-change guard (and even tolerates a missing key file) since a destroy
+    // plan never rebuilds the VPS in place (Round 2 Low-1).
+    const destroyEnv: Record<string, string | undefined> = {};
+    await setCreatedVariables(
+      { ...deps, env: { ...deps.env, OPSCREW_ADMIN_SSH_PUBLIC_KEY: otherKey } },
+      created,
+      destroyEnv,
+      { serverId: "vps-0002.vps.ovh.net", destroying: true },
+    );
+    expect(destroyEnv[ORDERED_VARIABLES.adminKey]).toBe(otherKey);
+    expect(destroyEnv[ORDERED_VARIABLES.imageId]).toBe("img-ubuntu-2404-uuid");
+
+    await recordCreatedServer(deps.paths, {
+      provider: "ovhcloudvps",
+      keyPath: join(root, "deleted-key"),
+      agent: false,
+      reachable: true,
+      serve: "proxy",
+      imageId: "img-ubuntu-2404-uuid",
+      imageServerId: "vps-0002.vps.ovh.net",
+      adminKeyFingerprint: "a".repeat(64),
+    });
+    const missingKeyDestroyEnv: Record<string, string | undefined> = {};
+    await setCreatedVariables(deps, created, missingKeyDestroyEnv, {
+      serverId: "vps-0002.vps.ovh.net",
+      destroying: true,
+    });
+    expect(missingKeyDestroyEnv[ORDERED_VARIABLES.adminKey]).toBe("");
+  });
+
+  it("runs Plan 1 -> resolveServerImageId -> hash-approved Plan 2 in runProvision, recovers if resolver fails after Plan 1, and skips Plan 2 once cached (B1, B2, L4)", async () => {
+    const ovhPlan = createdPlan(ownPlan({ proxied: false }), {
+      provider: "ovhcloudvps",
+      location: "DE",
+      serverType: "vps-2027-model1",
+    });
+    const events: string[] = [];
+    const w = await world({
+      plan: ovhPlan,
+      record: {
+        provider: "ovhcloudvps",
+        address: undefined,
+        gateway: undefined,
+        reachable: true,
+        serve: "dns-only",
+      },
+      answer: (request) => {
+        events.push(request.kind);
+        return true;
+      },
+    });
+    const VPS_CHANGE = {
+      address: "module.server.ovh_vps.this",
+      type: "ovh_vps",
+      name: "this",
+      provider: "registry.opentofu.org/ovh/ovh",
+      action: "create" as const,
+    };
+    const engine = new OwnEngine([...PUBLIC_CHANGES, VPS_CHANGE], {
+      ...publicOutputs(),
+      server_id: "vps-00000001.vps.ovh.net",
+      created_ipv4: OWN_IPV4,
+      created_admin_user: "ubuntu",
+    });
+    let attempts = 0;
+    const resolveServerImageId = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("OVHcloud API returned HTTP 429");
+      return "img-ubuntu-2404-uuid";
+    });
+    const servers: AppServer[] = [];
+    const services: ProvisionServices = {
+      engine: async () => engine,
+      github: new FakeGitHub(),
+      cloudflare: ownCloudflare(),
+      tcpConnect: async () => true,
+      sleep: async () => undefined,
+      now: () => 0,
+      own: { host: w.host, homeDir: w.home },
+      sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+      provider: {
+        configured: true,
+        verify: async () => ({ ok: true, message: "OVHcloud VPS ready." }),
+        servers: { findAppServers: async () => servers } as unknown as ServerSnapshotApi,
+        resolveServerImageId,
+      },
+    };
+
+    // Run 1: Plan 1 applies with empty image_id, then resolveServerImageId throws HTTP 429 (B1).
+    await expect(runProvision(w.deps, { services, hostKey: ED25519_FINGERPRINT })).rejects.toThrow(
+      /HTTP 429/,
+    );
+    expect(engine.applies).toHaveLength(1);
+    expect(engine.plans[0]?.env?.[ORDERED_VARIABLES.imageId]).toBe("");
+    expect((await readCreatedServer(w.deps.paths))?.imageId).toBeUndefined();
+
+    // Run 2 (B1 recovery): VPS now exists in state; provision resolves image_id BEFORE the main
+    // plan, runs the rebuild plan with image_id set, records adminKeyFingerprint, and hands off.
+    servers.push({ id: "vps-00000001.vps.ovh.net", name: "shop", status: "running" });
+    engine.changes = [{ ...VPS_CHANGE, action: "update" as const }];
+    engine.nextOutputs = {
+      ...publicOutputs(),
+      server_id: "vps-00000001.vps.ovh.net",
+      created_ipv4: "198.51.100.99",
+      created_admin_user: "ubuntu",
+    };
+    const recovered = await runProvision(w.deps, { services, hostKey: ED25519_FINGERPRINT });
+    expect(resolveServerImageId).toHaveBeenCalledTimes(2);
+    expect(engine.plans[1]?.env?.[ORDERED_VARIABLES.imageId]).toBe("img-ubuntu-2404-uuid");
+    expect(engine.applies).toHaveLength(2);
+    expect(recovered.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    const saved = await readCreatedServer(w.deps.paths);
+    expect(saved?.imageId).toBe("img-ubuntu-2404-uuid");
+    expect(saved?.imageServerId).toBe("vps-00000001.vps.ovh.net");
+    expect(saved?.adminKeyFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(await readOwnServer(w.deps.paths)).toMatchObject({ host: "198.51.100.99" });
+
+    // Fresh two-plan happy path (no prior failure): both Plan 1 and Plan 2 apply under separate
+    // hash-bound approvals, both recorded in plan.yaml, and handoff reads Plan 2's outputs (L4).
+    const w2 = await world({
+      plan: ovhPlan,
+      record: {
+        provider: "ovhcloudvps",
+        address: undefined,
+        gateway: undefined,
+        reachable: true,
+        serve: "dns-only",
+      },
+    });
+    const engine2 = new OwnEngine([...PUBLIC_CHANGES, VPS_CHANGE], {
+      ...publicOutputs(),
+      server_id: "vps-00000002.vps.ovh.net",
+      created_ipv4: OWN_IPV4,
+      created_admin_user: "ubuntu",
+    });
+    const resolve2 = vi.fn(async () => "img-ubuntu-2404-fresh");
+    const result2 = await runProvision(w2.deps, {
+      hostKey: ED25519_FINGERPRINT,
+      services: {
+        ...services,
+        engine: async () => engine2,
+        github: new FakeGitHub(),
+        sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+        own: { host: w2.host, homeDir: w2.home },
+        provider: {
+          configured: true,
+          verify: async () => ({ ok: true, message: "OVHcloud VPS ready." }),
+          servers: { findAppServers: async () => [] } as unknown as ServerSnapshotApi,
+          resolveServerImageId: resolve2,
+        },
+      },
+    });
+    expect(resolve2).toHaveBeenCalledTimes(1);
+    expect(engine2.plans).toHaveLength(2);
+    expect(engine2.plans[0]?.env?.[ORDERED_VARIABLES.imageId]).toBe("");
+    expect(engine2.plans[1]?.env?.[ORDERED_VARIABLES.imageId]).toBe("img-ubuntu-2404-fresh");
+    expect(engine2.applies).toHaveLength(2);
+    const persistedPlan2 = await readArtifact("plan", w2.deps.paths.files.plan);
+    expect(
+      persistedPlan2.approvals.filter((a) => a.kind === "iac-apply").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(result2.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect((await readCreatedServer(w2.deps.paths))?.adminKeyFingerprint).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("fails closed when the connector exposes no resolveServerImageId hook (Finding 7)", async () => {
+    const { root } = await createProject();
+    const deps = await createTestPhaseDeps({ root });
+    await recordCreatedServer(deps.paths, {
+      provider: "ovhcloudvps",
+      agent: true,
+      reachable: true,
+      serve: "proxy",
+    });
+    await expect(
+      resolveOrderedServerImage(deps, {
+        plan: {
+          target: {
+            provider: "own",
+            mode: "vps-compose",
+            arch: "amd64",
+            access: "public",
+            edge: "caddy",
+            created: { provider: "ovhcloudvps", location: "DE", serverType: "vps-2027-model1" },
+          },
+        },
+        outputs: { server_id: "vps-0001.vps.ovh.net" },
+        connector: {},
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("does not expose an image resolver"),
+    });
   });
 });

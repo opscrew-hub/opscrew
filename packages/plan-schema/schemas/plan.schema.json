@@ -191,6 +191,12 @@
                   "type": "string",
                   "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$",
                   "description": "One-line command run inside the app container (exit 0 is healthy); never put a secret in it."
+                },
+                "startPeriodSeconds": {
+                  "description": "Seconds Docker allows the container to start before failed checks count toward retries (0–900; default 60 when omitted).",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 900
                 }
               },
               "required": ["kind", "command"],
@@ -434,7 +440,8 @@
                 "upcloud",
                 "ionos",
                 "netcup",
-                "proxmox"
+                "proxmox",
+                "ovhcloudvps"
               ]
             },
             "mode": {
@@ -520,7 +527,8 @@
                     "upcloud",
                     "ionos",
                     "netcup",
-                    "proxmox"
+                    "proxmox",
+                    "ovhcloudvps"
                   ]
                 }
               },
@@ -544,7 +552,8 @@
                     "upcloud",
                     "ionos",
                     "netcup",
-                    "proxmox"
+                    "proxmox",
+                    "ovhcloudvps"
                   ]
                 },
                 "serverType": {
@@ -1694,7 +1703,8 @@
                       "upcloud",
                       "ionos",
                       "netcup",
-                      "proxmox"
+                      "proxmox",
+                      "ovhcloudvps"
                     ]
                   },
                   "mode": {
@@ -5334,7 +5344,8 @@
                         "upcloud",
                         "ionos",
                         "netcup",
-                        "proxmox"
+                        "proxmox",
+                        "ovhcloudvps"
                       ]
                     },
                     "mode": {
@@ -5420,7 +5431,8 @@
                             "upcloud",
                             "ionos",
                             "netcup",
-                            "proxmox"
+                            "proxmox",
+                            "ovhcloudvps"
                           ]
                         }
                       },
@@ -5444,7 +5456,8 @@
                             "upcloud",
                             "ionos",
                             "netcup",
-                            "proxmox"
+                            "proxmox",
+                            "ovhcloudvps"
                           ]
                         },
                         "serverType": {

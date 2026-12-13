@@ -1,11 +1,37 @@
 import {
   type AppBuild,
   type DeployPlan,
+  type HealthCheck,
   requireWebProcess,
   type WebProcess,
 } from "@opscrew/plan-schema";
 import { plainWords } from "./components";
 import { composeLiteral, scriptLiteral, shellQuote } from "./services";
+
+/** Docker health-check timings for `app.healthCheck.kind: "command"` (#300, FR-6806). */
+const COMMAND_HEALTHCHECK_INTERVAL_SECONDS = 30;
+const COMMAND_HEALTHCHECK_TIMEOUT_SECONDS = 10;
+const COMMAND_HEALTHCHECK_RETRIES = 3;
+const COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT = 60;
+const COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS = 2;
+
+/** Effective Docker `start_period` in seconds for a command health check (default 60). */
+export function commandHealthStartPeriodSeconds(
+  check: Extract<HealthCheck, { kind: "command" }>,
+): number {
+  return check.startPeriodSeconds ?? COMMAND_HEALTHCHECK_START_PERIOD_DEFAULT;
+}
+
+/**
+ * Seconds OpsCrew waits for Docker to report a command-checked app `healthy`:
+ * its `start_period` plus `interval × retries` (`30 × 3 = 90` s).
+ */
+export function commandHealthWaitSeconds(check: Extract<HealthCheck, { kind: "command" }>): number {
+  return (
+    commandHealthStartPeriodSeconds(check) +
+    COMMAND_HEALTHCHECK_INTERVAL_SECONDS * COMMAND_HEALTHCHECK_RETRIES
+  );
+}
 
 type Probe = NonNullable<AppBuild["probe"]>;
 
@@ -61,9 +87,10 @@ const LAUNCHER = ["/cnb/lifecycle/launcher", "--"];
 
 /**
  * The app service's Compose healthcheck:
- * - for an app without a web process (`app.healthCheck`, FR-6806): `{ disable: true }` for
+ * - for an app without a web process (`app.healthCheck`, FR-6806, #300): `{ disable: true }` for
  *   `process`, or the command (plain words in exec form, else `sh -c`, through the Buildpacks
- *   launcher where it applies) with fixed timings (30s / 10s / 3 / 60s / 2s);
+ *   launcher where it applies) with fixed timings (30s / 10s / 3 / 2s) and `start_period` from
+ *   `startPeriodSeconds` (default 60s);
  * - for a web app: from the probe design recorded (`app.build.probe`), through the launcher for
  *   Buildpacks; `undefined` for the probe `none` or a plan without one.
  */
@@ -77,11 +104,11 @@ export function appHealthcheck(plan: DeployPlan): object | undefined {
       words !== undefined ? words.map(composeLiteral) : ["sh", "-c", composeLiteral(check.command)];
     return {
       test: ["CMD", ...(build?.builder === "buildpacks" ? LAUNCHER : []), ...args],
-      interval: "30s",
-      timeout: "10s",
-      retries: 3,
-      start_period: "60s",
-      start_interval: "2s",
+      interval: `${COMMAND_HEALTHCHECK_INTERVAL_SECONDS}s`,
+      timeout: `${COMMAND_HEALTHCHECK_TIMEOUT_SECONDS}s`,
+      retries: COMMAND_HEALTHCHECK_RETRIES,
+      start_period: `${commandHealthStartPeriodSeconds(check)}s`,
+      start_interval: `${COMMAND_HEALTHCHECK_START_INTERVAL_SECONDS}s`,
     };
   }
   const probe = build?.probe ?? "none";

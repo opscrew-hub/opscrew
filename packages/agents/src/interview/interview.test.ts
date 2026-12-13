@@ -13,7 +13,12 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import {
+  CLOUD_PROVIDERS,
+  CLOUD_TARGET_PROVIDERS,
+  ordersInLocation,
+  setsUpByHostPlan,
+} from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { runAnalyze } from "../analyze";
 import { runDesign } from "../design";
@@ -23,6 +28,7 @@ import { setupNote } from "../environments/setup";
 import { createTestPhaseDeps, euCatalog, ScriptedRunner, testPlan } from "../testing";
 import { answersToRequirements, normaliseDomain, parseMoney } from "./answers";
 import { buildComponentQuestions } from "./components";
+import { answersToOrderedCreatedServer, buildOrderedCreatedServerQuestions } from "./own-server";
 import { buildQuestions, type InterviewAnswers, inferredAnswers } from "./questions";
 import { IMAGE_RETENTION_NOTE, runInterview } from "./run";
 
@@ -381,7 +387,9 @@ describe("provider question", () => {
     });
 
     it("records no region, and leaves the domain's check to the server's answers", () => {
-      for (const { id } of hostPlan) {
+      const ownHardware = hostPlan.filter(({ id }) => !ordersInLocation(id));
+      expect(ownHardware.length).toBeGreaterThan(0);
+      for (const { id } of ownHardware) {
         // The region answered is dropped: the server is on the user's own hardware.
         const requirements = answersToRequirements(
           { ...BASE_ANSWERS, provider: id.toUpperCase() },
@@ -401,6 +409,34 @@ describe("provider question", () => {
             { now, facts: facts() },
           ),
         ).toMatchObject({ provider: id, domain: "api.shop.example.com" });
+      }
+    });
+
+    it("records the region of a host-plan provider that orders in a location and asks only server.key and server.serve (Findings 2 & 6)", () => {
+      const ordered = hostPlan.filter(({ id }) => ordersInLocation(id));
+      expect(ordered.map(({ id }) => id)).toContain("ovhcloudvps");
+      for (const { id } of ordered) {
+        const requirements = answersToRequirements(
+          { ...BASE_ANSWERS, provider: id },
+          { now, facts: facts() },
+        );
+        expect(requirements).toMatchObject({ provider: id, region: "eu-central" });
+        const questions = buildOrderedCreatedServerQuestions({
+          provider: id,
+          cloudflareDomain: true,
+          domain: "shop.example.com",
+        });
+        expect(questions.map((q) => q.id)).toEqual(["server.key", "server.serve"]);
+        const recorded = answersToOrderedCreatedServer(
+          { values: { key: "agent", serve: "proxy" }, unknown: [] },
+          { provider: id, cloudflareDomain: true, domain: "shop.example.com" },
+        );
+        expect(recorded).toEqual({
+          provider: id,
+          agent: true,
+          reachable: true,
+          serve: "proxy",
+        });
       }
     });
 

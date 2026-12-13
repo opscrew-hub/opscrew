@@ -5,16 +5,25 @@
  * Docker's API through it; on this computer, local Docker. Figures past a threshold are flagged
  * with what they mean and what to do.
  */
+import { parseGitHubRepo } from "@opscrew/connector-github";
 import { PortainerApiError } from "@opscrew/connector-portainer";
 import type { RemoteExec } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, plural, upperFirst } from "@opscrew/core";
 import {
+  azureImageBase,
+  bitbucketImageBase,
   localComposeProject,
   portainerStackName,
   portainerTarget,
   shellQuote,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  ghcrImageFor,
+  isServerlessProvider,
+  readOptionalArtifact,
+} from "@opscrew/plan-schema";
 import { DISK_HIGH_PERCENT, DISK_WARN_PERCENT } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -23,7 +32,7 @@ import { cloudflareWorkerAccount } from "../logs/cloudflare";
 import { previewServer } from "../previews/host";
 import { providerProfile } from "../providers";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
-import { portainerClientFor } from "../shared";
+import { gitClient, portainerClientFor } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { hasExtraServers } from "../shared/servers";
 import { deployShell } from "./certificates";
@@ -588,15 +597,89 @@ function diskPercent(disk: NonNullable<NonNullable<ResourceReading["server"]>["d
   return size === 0 ? 0 : Math.ceil((disk.usedBytes * 100) / size);
 }
 
+function normalizeHost(raw: string | undefined, fallback: string): string {
+  const cleaned = raw
+    ?.trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .toLowerCase();
+  return cleaned && cleaned.length > 0 ? cleaned : fallback;
+}
+
 /**
- * The thresholds of US2: memory at 90% of a limit, the disk at 85% and 95%, any restart. With
- * extra servers, the disk's flag names its server (`server`, default the app's).
+ * Container image repository built by `plan`'s CI/CD pipeline (for plain-English disk cleanup
+ * hints): `opscrew-local/<app>` for local-build localhost plans, or the exact repository name
+ * built by the plan's CI/CD provider (`github-actions`, `gitlab-ci`, `forgejo-actions`,
+ * `gitea-actions`, `azure-pipelines`, `bitbucket-pipelines`).
+ */
+export function appImageRepository(
+  plan: Pick<DeployPlan, "app" | "target" | "cicd">,
+  git?: { owner?: string; repo?: string },
+): string {
+  if (plan.target.provider === "localhost" && plan.target.image === "local-build") {
+    return `opscrew-local/${plan.app.name}`;
+  }
+  const owner = git?.owner ?? "<owner>";
+  const repo = git?.repo ?? "<repo>";
+  const key = plan.app.key;
+  const suffix = key === undefined ? "" : `/${key}`;
+  switch (plan.cicd.provider) {
+    case "bitbucket-pipelines":
+      if (plan.cicd.registry === "bitbucket-packages" || plan.cicd.registryHost !== undefined) {
+        return bitbucketImageBase(plan, { github: { owner, repo } });
+      }
+      return ghcrImageFor(`${owner}/${repo}`, key);
+    case "azure-pipelines":
+      if (plan.cicd.registryHost) {
+        return azureImageBase(plan, git?.repo ?? plan.app.name);
+      }
+      return ghcrImageFor(`${owner}/${repo}`, key);
+    case "forgejo-actions":
+    case "gitea-actions": {
+      const fallback = plan.cicd.provider === "forgejo-actions" ? "codeberg.org" : "gitea.com";
+      const host = normalizeHost(plan.cicd.registryHost ?? plan.cicd.host, fallback);
+      return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
+    }
+    case "gitlab-ci": {
+      const host = (plan.cicd.registryHost?.trim() || "registry.gitlab.com")
+        .replace(/^https?:\/\//i, "")
+        .replace(/\/+$/, "");
+      return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
+    }
+    default:
+      return ghcrImageFor(`${owner}/${repo}`, key);
+  }
+}
+
+async function resolveImageRepo(
+  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
+  plan: DeployPlan,
+): Promise<string> {
+  const arch = await readOptionalArtifact("architecture", deps.paths.files.architecture).catch(
+    () => undefined,
+  );
+  if (arch?.facts.git.owner && arch.facts.git.repo) {
+    return appImageRepository(plan, arch.facts.git);
+  }
+  const remote = await gitClient(deps)
+    .remoteUrl("origin")
+    .catch(() => undefined);
+  const parsed = remote ? parseGitHubRepo(remote) : undefined;
+  return appImageRepository(plan, parsed);
+}
+
+/**
+ * Flags the figures past the thresholds of US2: memory at 90% of a container's limit, the disk
+ * at or above 85% (`DISK_WARN_PERCENT`, warning) and 95% (`DISK_HIGH_PERCENT`, high), and any
+ * container restarts. With extra servers, the disk's flag names its server (`server`, default the
+ * app's).
  */
 export function resourceFlags(
   plan: DeployPlan,
   figures: Figures,
   flag = "",
   server = APP_SERVER,
+  imageRepo?: string,
 ): ResourceFlag[] {
   const words = componentWords(plan);
   const flags: ResourceFlag[] = [];
@@ -605,11 +688,12 @@ export function resourceFlags(
   if (disk !== undefined) {
     const percent = diskPercent(disk);
     if (percent >= DISK_WARN_PERCENT) {
+      const repo = imageRepo ?? appImageRepository(plan);
       flags.push({
         figure: named === undefined ? "the server's disk" : `server ${named}'s disk`,
         severity: percent >= DISK_HIGH_PERCENT ? "high" : "warning",
         meaning: `${named === undefined ? "The server's" : `Server ${named}'s`} disk is ${percent}% full (${bytesText(disk.freeBytes)} free). When it is full, the database and the app can no longer write, and deploys fail.`,
-        fix: "Free space: old images (`docker image prune` as the deploy user) and logs usually fill it. Or give the server a bigger disk.",
+        fix: `Each deploy now removes this app's older images. To free more space from old images or logs, list this app's images with \`docker images ${repo}\` as the deploy user and pass older ones to \`docker rmi\`. You can also run \`docker image prune -a\`, which removes every unused image on the server (including other apps' unused images and this app's rollback image). Or give the server a bigger disk.`,
       });
     }
   }
@@ -662,11 +746,16 @@ export async function readResources(
       : provider === "localhost"
         ? await localFigures(deps, plan)
         : await serverFigures(deps, plan, options);
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const needsImageRepo =
+    figures.server?.disk !== undefined && diskPercent(figures.server.disk) >= DISK_WARN_PERCENT;
+  const [flag, imageRepo] = await Promise.all([
+    commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    needsImageRepo ? resolveImageRepo(deps, plan) : Promise.resolve(undefined),
+  ]);
   return {
     takenAt: deps.clock.now().toISOString(),
     ...figures,
-    flags: resourceFlags(plan, figures, flag),
+    flags: resourceFlags(plan, figures, flag, APP_SERVER, imageRepo),
   };
 }
 
@@ -684,11 +773,16 @@ export async function readServerResources(
 ): Promise<ResourceReading> {
   const command = serverFiguresCommand(plan.app.name);
   const figures = await figuresOver(deps, plan, remote, own ? asAdmin(command) : command, server);
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const needsImageRepo =
+    figures.server?.disk !== undefined && diskPercent(figures.server.disk) >= DISK_WARN_PERCENT;
+  const [flag, imageRepo] = await Promise.all([
+    commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    needsImageRepo ? resolveImageRepo(deps, plan) : Promise.resolve(undefined),
+  ]);
   return {
     takenAt: deps.clock.now().toISOString(),
     ...figures,
-    flags: resourceFlags(plan, figures, flag, server),
+    flags: resourceFlags(plan, figures, flag, server, imageRepo),
   };
 }
 

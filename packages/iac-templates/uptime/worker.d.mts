@@ -38,8 +38,8 @@ export interface UptimeHook {
 
 /** A hostname that isn't up. */
 export interface UptimeHostState {
-  status: "suspect" | "down";
-  /** The first failure of this outage, `2026-11-25T10:05:00Z`. */
+  status: "suspect" | "down" | "stopped";
+  /** The first failure of this outage (or when the app was stopped), `2026-11-25T10:05:00Z`. */
   since: string;
   reason: string;
 }
@@ -88,6 +88,11 @@ export interface UptimeReport {
     action?: string;
     /** When the alerting action was recorded, `2026-12-04T20:10:00Z`. */
     at?: string;
+    since?: string;
+  };
+  /** Optional app stop-on-purpose state from `.stopped` (feature 079). */
+  app?: {
+    status: "running" | "stopped";
     since?: string;
   };
   certificates: {

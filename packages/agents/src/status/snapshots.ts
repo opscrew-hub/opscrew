@@ -101,10 +101,16 @@ function failureOn(
   const lines = stdout.split(/\r?\n/);
   const seconds = Number(lines.find((line) => line.startsWith(`${AT} `))?.slice(AT.length + 1));
   if (!Number.isFinite(seconds) || lines.includes(RUNNING)) return undefined;
-  const { id, after } = scheduledLog(
+  const { id, skipped, after } = scheduledLog(
     lines.filter((line) => line.startsWith(`${SAID} `)).map((line) => line.slice(SAID.length + 1)),
   );
-  if (!scheduledFailed({ ...(id === undefined ? {} : { id }), after: after.length })) {
+  if (
+    !scheduledFailed({
+      ...(id === undefined ? {} : { id }),
+      ...(skipped ? { skipped } : {}),
+      after: after.length,
+    })
+  ) {
     return undefined;
   }
   // What its copy off the server said after the id, or else the last line.

@@ -83,6 +83,7 @@ exports[`renderCheck > renders a private repository's server runner, Portainer e
   "environments": [
     {
       "key": "shop/prod",
+      "app": "shop",
       "hosts": [
         {
           "hostname": "shop.example.com",
@@ -175,6 +176,7 @@ exports[`renderCheck > renders the workflow, check.json and check.mjs for a publ
   "environments": [
     {
       "key": "shop/prod",
+      "app": "shop",
       "hosts": [
         {
           "hostname": "example.com",
@@ -212,6 +214,7 @@ exports[`renderCheck: the credentials' ages > includes controller check target i
   "environments": [
     {
       "key": "shop/prod",
+      "app": "shop",
       "hosts": [
         {
           "hostname": "example.com",

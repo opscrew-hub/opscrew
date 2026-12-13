@@ -183,7 +183,9 @@ export function homePlan(o: HomePlanOptions = {}): DeployPlan {
 
 export interface NoWebPlanOptions {
   provider?: CloudProvider | "own";
-  healthCheck?: { kind: "process" } | { kind: "command"; command: string };
+  healthCheck?:
+    | { kind: "process" }
+    | { kind: "command"; command: string; startPeriodSeconds?: number | undefined };
   builder?: AppBuild["builder"];
   postgres?: boolean;
 }
@@ -250,9 +252,17 @@ export function noWebProcessPlan(o: Omit<NoWebPlanOptions, "healthCheck"> = {}):
 /** Fixture plan without a web process using the `command` health check (T6803). */
 export function noWebCommandPlan(
   command = "python -m bot.health",
-  o: Omit<NoWebPlanOptions, "healthCheck"> = {},
+  o: Omit<NoWebPlanOptions, "healthCheck"> & { startPeriodSeconds?: number | undefined } = {},
 ): DeployPlan {
-  return noWebPlan({ ...o, healthCheck: { kind: "command", command } });
+  const { startPeriodSeconds, ...rest } = o;
+  return noWebPlan({
+    ...rest,
+    healthCheck: {
+      kind: "command",
+      command,
+      ...(startPeriodSeconds === undefined ? {} : { startPeriodSeconds }),
+    },
+  });
 }
 
 /** Render context with the fixed test deploy key. */

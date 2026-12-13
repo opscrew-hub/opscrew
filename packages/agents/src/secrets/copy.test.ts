@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -7,6 +7,7 @@ import {
   ageRecipientOf,
   generateAgeIdentity,
   isAgeRecipient,
+  projectHomeFolderId,
   resolveProjectPaths,
   sha256Hex,
   shortAgeRecipient,
@@ -16,6 +17,7 @@ import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { appPaths } from "../apps/list";
+import type { PhaseDeps } from "../context";
 import { environmentPaths } from "../environments/paths";
 import { ScriptedApprovalHandler, testPlan } from "../testing";
 import { FAKE_SOPS, type FakeSops } from "./__fixtures__/fake-sops";
@@ -1228,6 +1230,41 @@ describe("recoveryStatus", () => {
     await writeArtifact("plan", deps.paths.files.plan, testPlan());
     expect(await recoveryStatus(deps)).toMatchObject({ exists: true, recipients: 2 });
   });
+
+  it("says when this computer has no local record instead of claiming up to date (#274)", async () => {
+    const { deps, root } = await withFirstCopy();
+    await rm(deps.paths.projectHomeDir, { recursive: true, force: true });
+    await rm(deps.paths.stateDir, { recursive: true, force: true });
+
+    const status = await recoveryStatus(deps);
+    expect(status.exists).toBe(true);
+    expect(status.behind).toBe(false);
+    expect(status.noLocalFiles).toContain("opscrew secrets restore");
+
+    const lines = recoveryStatusLines(status);
+    expect(lines).not.toContain("Up to date with the files on this computer.");
+    expect(lines.join("\n")).toContain("This computer has no local record");
+    expect(lines.join("\n")).toContain("opscrew secrets restore");
+
+    // Outside prod, names the environment flag (`--env demo`, L4).
+    const demoDeps: PhaseDeps = {
+      ...deps,
+      paths: resolveProjectPaths(root, {
+        env: { OPSCREW_HOME: deps.paths.homeDir },
+        environment: "demo",
+      }),
+    };
+    const demoCopyDir = join(root, "opscrew", "environments", "demo");
+    await mkdir(demoCopyDir, { recursive: true });
+    await writeFile(
+      join(demoCopyDir, "secrets.sops.json"),
+      await readFile(join(root, "opscrew", "secrets.sops.json"), "utf8"),
+    );
+    const demoStatus = await recoveryStatus(demoDeps);
+    expect(recoveryStatusLines(demoStatus).join("\n")).toContain(
+      "opscrew secrets restore --env demo",
+    );
+  });
 });
 
 describe("the legacy warning and the copy's kind (078 FR-7808, FR-7809)", () => {
@@ -1527,5 +1564,71 @@ describe("each environment's copy follows its app's rule (078 FR-7811)", () => {
     const runs = sops.calls.length;
     expect(await refreshRecoveryCopy(pay, { app: { name: "pay" } })).toEqual({ changed: false });
     expect(sops.calls).toHaveLength(runs);
+  });
+
+  it("carries home/project-id in the recovery copy, handles behind for migrated vs unmigrated homes, and maps it to projects/<id>/project-id for other environments (#274 L5, NL2)", async () => {
+    const world = await recoveryWorld();
+    const folderId = projectHomeFolderId(world.deps.paths);
+    expect(folderId).toBeDefined();
+    const rootMarkerFile = join(world.deps.paths.homeDir, "projects", folderId ?? "", "project-id");
+
+    // Only project-id locally: treated as no local files yet (not behind, nothing to encrypt).
+    await writeLocal(world.deps, { "home/project-id": "shop-legacy123456\n" });
+    const emptyStatus = await recoveryStatus(world.deps);
+    expect(emptyStatus.noLocalFiles).toContain("opscrew secrets restore");
+    expect(emptyStatus.behind).toBe(false);
+    expect(
+      await refreshRecoveryCopy(world.deps, PLAN, { repositoryPrivate: async () => true }),
+    ).toEqual({ changed: false });
+
+    // Create a copy before the marker exists (unmigrated home).
+    await rm(rootMarkerFile, { force: true });
+    await writeLocal(world.deps, provisionedFiles());
+    const saved = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        keyOut: async () => join(world.keys, "key.txt"),
+      }),
+    );
+    await writeRepositoryFiles(world.root, saved.repositoryFiles);
+
+    // Unmigrated marker (equals projectHomeId): ignored in `behind`.
+    await writeLocal(world.deps, { "home/project-id": `${folderId}\n` });
+    const unmigratedStatus = await recoveryStatus(world.deps);
+    expect(unmigratedStatus.behind).toBe(false);
+    expect(unmigratedStatus.noLocalFiles).toBeUndefined();
+
+    // Migrated marker (differs from projectHomeId): counts as behind until refreshed.
+    await writeLocal(world.deps, { "home/project-id": "shop-legacy123456\n" });
+    const migratedBehind = await recoveryStatus(world.deps);
+    expect(migratedBehind.behind).toBe(true);
+    const refreshed = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, { repositoryPrivate: async () => true }),
+    );
+    await writeRepositoryFiles(world.root, refreshed.repositoryFiles);
+    expect((await recoveryStatus(world.deps)).behind).toBe(false);
+
+    // Restoring prod onto a fresh computer restores projects/<id>/project-id.
+    const keyLines = (await readFile(join(world.keys, "key.txt"), "utf8")).split(/\r?\n/);
+    const identity = keyLines.find((line) => line.startsWith("AGE-SECRET-KEY-")) ?? "";
+    await rm(world.deps.paths.projectHomeDir, { recursive: true, force: true });
+    await restoreRecoveryCopy(world.deps, { identity });
+    expect(await readFile(rootMarkerFile, "utf8")).toBe("shop-legacy123456\n");
+
+    // Another environment (`--env demo`): localPath and readLocalFiles map home/project-id to
+    // `projects/<id>/project-id` (not the environment subfolder) and round-trip it on restore.
+    const demoDeps = { ...world.deps, paths: environmentPaths(world.deps.paths, "demo") };
+    expect(localPath(demoDeps.paths, "home/project-id")).toBe(rootMarkerFile);
+    await writeLocal(demoDeps, provisionedFiles());
+    const demoSaved = changed(
+      await refreshRecoveryCopy(demoDeps, PLAN, { repositoryPrivate: async () => true }),
+    );
+    await writeRepositoryFiles(world.root, demoSaved.repositoryFiles);
+    await rm(join(world.deps.paths.homeDir, "projects", folderId ?? ""), {
+      recursive: true,
+      force: true,
+    });
+    await restoreRecoveryCopy(demoDeps, { identity });
+    expect(await readFile(rootMarkerFile, "utf8")).toBe("shop-legacy123456\n");
   });
 });

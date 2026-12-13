@@ -107,7 +107,8 @@ migration the release command already ran stays applied; see
 For an [app without a web process](apps-without-web.md) (`app.healthCheck` instead of `app.port`),
 deploys always use `deploy.strategy: recreate`. With `kind: process`, the deploy fails if the
 container exits or restarts within 30 seconds of starting; with `kind: command`, it fails if
-Docker does not report `healthy` within the deploy timeout or if the container restarts during the
+Docker does not report `healthy` within `startPeriodSeconds` + 90 seconds (150 by default; see
+[Choosing a health check](apps-without-web.md#choosing-a-health-check)) or if the container restarts during the
 30-second stability window. In both cases OpsCrew saves the failed container's last 500 lines for
 `npx opscrew logs --failed` and automatically rolls back to the previous image.
 

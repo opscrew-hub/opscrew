@@ -58,30 +58,52 @@ Hetzner's prices.
      `OVH_APPLICATION_SECRET` and `OVH_CONSUMER_KEY`. OVHcloud's IAM doesn't cover the order routes,
      so a Public Cloud service account can't order a VPS. The `ovhcloud` provider and its
      credential check stay as they are.
-   - **The image:** `ovh_vps` needs `image_id` with `public_ssh_key`. The pinned `ovh/ovh` has no
-     VPS image data source (only `ovh_vps` and `ovh_vpss`), so the connector reads the image's id
-     for the default image (Ubuntu 24.04) from OVHcloud's API before the plan and passes it in, so
-     the plan, and its hash, hold it.
+   - **The image (revised 2026-12-13, #343's review):** `ovh_vps` needs `image_id` with
+     `public_ssh_key`, and the provider then rebuilds the new VPS with them
+     (`POST /vps/{serviceName}/rebuild`). OVHcloud lists a VPS's images only for a VPS that exists
+     (`/vps/{serviceName}/images/available`); the order picks the OS by name (`vps_os` from
+     `/order/catalog/public/vps`). So a new VPS takes two hash-approved plans:
+     1. The order: `plan.configuration` with `vps_datacenter` and `vps_os` (Ubuntu 24.04),
+        `do_not_send_password = true`, and no `image_id` or key.
+     2. Provision reads the new VPS's images, finds Ubuntu 24.04's id, and a second plan sets
+        `image_id` and `public_ssh_key`. The provider's update rebuilds the VPS with the key.
+        `image_id` and `public_ssh_key` leave `lifecycle.ignore_changes`.
+
+     The id is read once and kept in `.opscrew/server.json`, not on every engine run. There is no
+     `OPSCREW_OVHCLOUDVPS_IMAGE_ID` override.
    - **A server ordered in a location:** before this, every host-plan provider that doesn't adopt
      servers was a node on the user's own hardware (Proxmox): no price, no location, a LAN address
      and gateway. An `ovhcloudvps` server has a price, a location and a public address. One
-     registry helper tells the two apart from the definition's declared locations, never from a
-     provider id. The created-server path (iac-templates' created-server call, design, the
-     interview, provision) takes the ordered case from it, and Proxmox's and netcup's paths stay
-     as they are.
+     registry helper (`ordersInLocation`) tells the two apart from the definition's declared
+     locations, never from a provider id. The created-server path (iac-templates' created-server
+     call, design, the interview, provision) takes the ordered case from it, and Proxmox's and
+     netcup's paths stay as they are. The server record's address stays required for every
+     provider that doesn't order in a location.
+   - **Firewall:** as for Proxmox, the module records the host plan's UFW rules in a
+     `terraform_data` firewall resource (the root's SSH and HTTP sources), which is the provider's
+     `firewallResourceType`. It is not `firewallCheck: "server"`, which needs a first boot.
    - **Contract (pre-approved here, additive):** only a new `ProviderRemoval` kind,
      `confirm-by-email`. The `line` and `removalByLine` fields planned before aren't needed. No
      other contract change without asking on the feature's issue.
-   - **Removal:** with `confirm-by-email`, destroy runs OVHcloud's termination, then says that the
-     account's admin contact gets an email to confirm, and that billing stops only once it's
-     confirmed. `opscrew status` shows "termination awaiting the email confirmation" until the VPS
-     is gone.
-   - **Token:** the package's credential help names the order routes and the `/vps` routes the
-     consumer key needs. A key without them gets a plain message naming the routes, before any
-     plan.
-   - **Live check:** whether `tofu destroy` finishes without the emailed token is a live question
-     (research Q1). T8008 is the founder's live pass. Until it runs, the guide says the VPS line is
-     new and that termination needs the email.
+   - **Removal (revised 2026-12-13, #343's review):** the provider's destroy confirms the
+     termination itself. It requests it (`POST /vps/{serviceName}/terminate`), reads the token from
+     the account's emails (`/me/notification/email/history`, up to 30 minutes), and calls
+     `confirmTermination` (`ovh/order.go`, `orderDelete`). So destroy says that OVHcloud's
+     termination is requested and confirmed from the account's emails, which can take up to 30
+     minutes. Only when destroy stops after the request (a timeout, a failure) does it say the
+     termination awaits the email's confirmation; `opscrew status` then shows that until the VPS is
+     gone (`plan.deployment.destroyedAt` and the VPS still there, no status-string guessing).
+   - **Token:** the consumer key needs the routes in terraform-provider-ovh's guide "Consumer key
+     access rules for resources that place orders": `GET /me`, `GET /me/payment/method`,
+     `POST /order/cart`, `GET` and `POST /order/cart/*`, `GET /me/order/*`,
+     `POST /me/order/*/pay`, `POST /me/order/*/payWithRegisteredPaymentMean`, the destroy routes
+     `GET /me/notification/email/history` and `GET /me/notification/email/history/*`, and
+     `/vps/*`. A key without any of them gets a plain message naming the missing routes, before
+     any plan. When `OVH_CLIENT_ID` or `OVH_ACCESS_TOKEN` is also set (the `ovhcloud` provider's
+     credentials, which Terraform's `ovh` provider prefers), the check refuses and says to unset
+     them for this app's runs.
+   - **Live check:** T8008 is the founder's live pass. It confirms the two-plan order and that
+     destroy finishes by itself.
 7. **Prices:** Contabo's and Hetzner's static tables are re-read (research, Contabo and Hetzner).
    Hetzner gets HEL1's own prices where they're lower. Whether the primary IPv4's EUR 0.50 is in the
    catalogue's price gets settled from Hetzner's API docs and written in research.md.
