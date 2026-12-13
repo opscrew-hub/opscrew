@@ -1,0 +1,206 @@
+# Encryption at rest for your app's data
+
+OpsCrew can encrypt an environment's persistent data on its server with
+[LUKS2](https://gitlab.com/cryptsetup/cryptsetup) (`dm-crypt`), keeping the 32-byte key off the
+server's disk so that a raw copy of the disk or volume is unreadable without your key.
+
+```bash
+npx opscrew design --encrypt-data        # turn encryption on for this environment
+npx opscrew unlock                       # unlock after a reboot when you want to do it yourself
+npx opscrew rotate data-key              # rotate the LUKS2 key while the app keeps running
+npx opscrew rotate unlock-key            # replace the dedicated unlock SSH key
+```
+
+## What it protects — and what it doesn't
+
+It closes the "someone gets a copy of the disk" gap — a stolen or mis-handled provider volume
+snapshot, a returned server drive, or an image of your home server's disk. It isn't a defence
+against someone on the running server: while the app is running, the kernel holds the decrypted
+volume key in memory so your databases and files work normally.
+
+### What stays unencrypted
+
+Only the environment's persistent data under `/srv/crypt/<app>` (database files, caches, kept
+folders, named volumes, snapshots and restore drill copies) is inside the LUKS2 container. The
+following stay on the root disk unencrypted:
+
+- the Linux operating system, installed packages and container images;
+- Compose files, reverse-proxy config (`Caddyfile` / `nginx`), and systemd units;
+- runtime environment files in `/srv/apps/<app>` (`.env`, `app.env`, service `.env` files);
+- system logs and `/srv/apps/<app>/.crypt/unlock.log` (which records only
+  `<UTC time> <source> <outcome>`, never a key).
+
+## Turning it on and off
+
+### On a new environment
+
+Answer **yes** to the encryption question in `npx opscrew interview` (which writes
+`encryptData: true` to `opscrew/requirements.yaml`), or pass `--encrypt-data` to
+`npx opscrew design` (`--no-encrypt-data` overrides it for one environment):
+
+```bash
+npx opscrew design --encrypt-data
+npx opscrew provision
+```
+
+Encryption at rest applies to a single-server deployment (a cloud server OpsCrew creates, or
+[your own server](own-server.md)) deployed with GitHub Actions. It is not available for preview
+environments, managed cloud platforms, Portainer, shared hosting, static sites, or multi-server
+data placement (extra data servers or read replicas).
+
+### Turning it on for an already-deployed app
+
+Run `npx opscrew design --encrypt-data` and `npx opscrew provision`. After the `data-crypt` step
+creates and mounts `/srv/crypt/<app>`, OpsCrew shows a one-time move-in plan listing every data
+folder and named volume, their byte sizes, and an **estimated downtime** (total bytes ÷ 100 MB/s,
+at least 1 minute). You confirm by typing `<app>-encrypt`.
+
+OpsCrew stops the app, copies and verifies file counts and byte totals into `/srv/crypt/<app>`,
+switches `compose.yaml` and `.snapshots`, starts the app and checks its health, and only then
+removes the old unencrypted folders and runs `fstrim`. Any failure before cleanup restores the old
+`compose.yaml` and restarts the app on the original data.
+
+> Older provider backups and whole-server snapshots taken before you enabled encryption still hold
+> the data unencrypted. Delete them in your provider's console once the encrypted deployment is
+> healthy.
+
+### Turning it off
+
+Run `npx opscrew design --no-encrypt-data` and `npx opscrew provision`. Moving data back out is a
+destroy-class change: OpsCrew requires `allowDestroy` and typing `<app>-encryption`, copies and
+verifies your data back to `/srv/data/<app>`, checks health, and then removes the LUKS2 container,
+scripts' app lines, unit, sudoers rule, config, unlock key line and immutable mount point (an
+attached cloud volume is removed through the infrastructure plan with its own typed confirmation).
+
+OpsCrew deletes both `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY` from the GitHub environment,
+but **keeps `OPSCREW_DATA_KEY` in your local [SOPS recovery copy](secrets-recovery.md)** so older
+off-site snapshots and provider backups can still be decrypted.
+
+## How the data unlocks after a reboot
+
+Whenever the server restarts, the LUKS2 key is gone from memory and `/srv/crypt/<app>` is an empty
+immutable directory (`chattr +i`), so no container can start or accidentally write unencrypted files
+to the root disk. While locked, visitors see a plain **503 maintenance page** served by Caddy or
+nginx (checking `/run/opscrew/unlocked/<app>` mounted read-only).
+
+Three paths unlock the container — each pipes the key over standard input straight to
+`cryptsetup open --type luks2 --key-file=-` and never writes the key to the server's disk:
+
+1. **You, from your computer:** `npx opscrew unlock` (or `npx opscrew reboot`, which unlocks
+   automatically once the server comes back).
+2. **A deploy:** the deploy workflow unlocks the container before switching the app, using
+   `OPSCREW_DATA_KEY` from the GitHub environment.
+3. **The scheduled check (automatic):** when the [scheduled check](alerts.md) detects a locked
+   environment, its `unlock-<env>` job connects with the dedicated `OPSCREW_UNLOCK_SSH_KEY` and
+   pipes `OPSCREW_DATA_KEY` to `/usr/local/sbin/opscrew-unlock <app> check`.
+
+### Scheduled check interval, GitHub delays and required reviewers
+
+- The scheduled check runs every **15 minutes** by default (configurable in `opscrew/plan.yaml`;
+  GitHub Actions' shortest cron interval is 5 minutes).
+- As documented in
+  [GitHub Actions' schedule event docs](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#schedule),
+  scheduled workflows can be delayed during periods of high GitHub Actions load, so automatic
+  unlock after an unexpected reboot is best-effort rather than instant.
+- If your GitHub environment requires **manual reviewers**, the `unlock-<env>` job waits in GitHub
+  until a reviewer approves it; run `npx opscrew unlock` from your terminal if you want it back
+  sooner.
+
+## Where the keys live and who can use them
+
+- **`OPSCREW_DATA_KEY`** (32 random bytes, base64): stored in your local
+  [SOPS/age recovery copy](secrets-recovery.md) and in the environment's GitHub environment
+  secrets. It never sits on the server's disk and never enters plans, logs, audit entries or
+  rendered files.
+- **`OPSCREW_UNLOCK_SSH_KEY`** (a dedicated Ed25519 key per encrypted environment): installed in
+  `authorized_keys` with a forced command
+  `restrict,command="sudo -n /usr/local/sbin/opscrew-unlock <app> check"`. The sudoers rule allows
+  only exact arguments for that app's unlock and header-backup scripts.
+
+**Who can exceed these bounds:** root on the running unlocked server and anything that can become
+root there (the `deploy` user via the `docker` group, a self-hosted runner on the server, or a
+container escape); anyone who controls the repository's workflows or the GitHub environment's
+secrets; and anyone holding an age identity of the recovery copy together with a copy of the disk.
+The unlock SSH key by itself can do nothing except unlock this app's data when given the data key.
+
+## Rotating the keys
+
+```bash
+npx opscrew rotate data-key      # adds a new LUKS2 slot, updates SOPS & GitHub, kills the old slot
+npx opscrew rotate unlock-key    # replaces the authorized_keys line and GitHub secret together
+```
+
+`npx opscrew rotate data-key` runs online while the app keeps running: it adds the new key to a
+free LUKS2 slot via file descriptors (`/dev/fd/3` and `/dev/fd/4`), tests it with
+`cryptsetup open --test-passphrase`, saves it to your SOPS copy and GitHub environment, removes
+the old slot with `luksKillSlot`, and writes a fresh header backup. If interrupted after adding
+the new slot, both keys open the container and running `npx opscrew rotate data-key` again detects
+the two slots and finishes cleanly.
+
+> Backups and provider snapshots made before a `data-key` rotation still open with the old key;
+> rotating a LUKS2 keyslot changes the passphrase protecting the volume key, not the underlying
+> volume key itself.
+
+## LUKS2 header backup and restore
+
+If the LUKS2 header on disk is damaged, even the right key cannot open the container without a
+header backup. OpsCrew keeps two copies:
+
+1. **Local:** age-encrypted to your recovery recipients in
+   `.opscrew/crypt/<env>/header-<UTC>.img.age` at provision and after every `rotate data-key`.
+2. **Off-site:** every [snapshot](snapshots.md) includes a `crypt-header` part
+   (`opscrew-crypt-header <app>`, gzipped and age-encrypted with the rest of the off-site copy).
+
+`opscrew restore` never overwrites a LUKS2 header automatically. To restore a damaged header by
+hand on the server (after decrypting the `.img.age` file with `age -d` and decompressing if from a
+snapshot):
+
+```bash
+sudo cryptsetup luksHeaderRestore --header-backup-file header.img /dev/loopN   # or /dev/disk/by-id/...
+```
+
+## Swap
+
+Unencrypted swap can write pieces of decrypted memory to disk:
+
+- **Servers OpsCrew creates:** `data-crypt` turns off active unencrypted swap and comments its
+  `/etc/fstab` line with `# opscrew-crypt:`. Encrypted swap (`zram` and random-key `dm-crypt` in
+  `/etc/crypttab`) is left enabled.
+- **Your own server:** OpsCrew refuses to enable encryption while unencrypted swap is active. Turn
+  swap off or switch to `zram`, or explicitly set `unencryptedSwap: accepted` in `opscrew/plan.yaml`
+  and type `<app>-swap` to approve the host plan.
+
+## Opening the data by hand without OpsCrew
+
+You never need OpsCrew to recover your data. Decrypt `home/OPSCREW_DATA_KEY` from your
+`opscrew/secrets.sops.json` recovery copy with `sops -d`, then on the server as root:
+
+```bash
+# 1. File backing (skip for a provider block volume, where DEV=/dev/disk/by-id/...):
+DEV=$(losetup --find --show --nooverlap /srv/opscrew-crypt/<app>.luks)
+
+# 2. Open the LUKS2 container (reads the key from standard input):
+printf '%s\n' "$OPSCREW_DATA_KEY" | cryptsetup open --type luks2 --key-file=- "$DEV" "opscrew-<app>"
+
+# 3. Mount read-write (or add ,ro for read-only inspection):
+mount -o nodev,nosuid "/dev/mapper/opscrew-<app>" "/srv/crypt/<app>"
+```
+
+When finished, unmount and close it:
+
+```bash
+umount "/srv/crypt/<app>"
+cryptsetup close "opscrew-<app>"
+losetup -d "$DEV"   # file backing only
+```
+
+## Cost and performance overhead
+
+- **Cost:** on cloud providers with attachable block volumes (such as Hetzner Cloud), OpsCrew
+  provisions a dedicated encrypted block volume sized for your data plus snapshots (shown as a
+  separate volume line in `opscrew design`). On providers without attachable volumes and on your
+  own server, OpsCrew uses a pre-allocated LUKS2 file on the server's disk (`sizeGb + 2` GiB free
+  required) at no extra volume charge.
+- **Memory and CPU overhead:** Argon2id key derivation is capped at 64 MiB (`--pbkdf-memory 65536`)
+  so unlocks fit safely on small servers. End-to-end CPU/I/O overhead on a live server is **not
+  measured yet** (scheduled for the live verification pass).

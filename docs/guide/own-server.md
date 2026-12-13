@@ -194,7 +194,10 @@ It names what it found and what you can do when:
 - another OpsCrew app on the server already uses the app's name or one of its hostnames, or the
   apps would reach visitors in different ways (see
   [Several apps on one server](#several-apps-on-one-server));
-- the app runs [MongoDB](https://www.mongodb.com/) and the server's x86 CPU lacks AVX, which MongoDB needs.
+- the app runs [MongoDB](https://www.mongodb.com/) and the server's x86 CPU lacks AVX, which MongoDB needs;
+- [encryption at rest](encryption-at-rest.md#swap) is turned on and the server has active
+  unencrypted swap (turn swap off or switch to `zram`, or explicitly accept it with
+  `unencryptedSwap: accepted` and type `<app>-swap`).
 
 ## Several apps on one server
 

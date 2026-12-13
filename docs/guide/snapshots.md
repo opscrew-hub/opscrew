@@ -36,6 +36,7 @@ one for its kept folder:
 | The game's shared data folder (`game-data/<dataDir>`, whenever the [game-server agent](game-server-agent.md) runs) | The folder as it is, in one archive (`game-data.tar`), while the game runs; copied and put back by a container as root, so files the game wrote as its own user keep their owners |
 | The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
+| Encrypted data LUKS2 header (`crypt-header`, when [encryption at rest](encryption-at-rest.md) is on) | Read-only header backup (`opscrew-crypt-header`), gzipped and carried off-site with the snapshot; never applied automatically by `opscrew restore` |
 
 A snapshot's id is the UTC time it was taken, for example `20261106T190000Z`. It records the
 version that ran (the image digest), and each service's size and file. It stays on the machine
@@ -79,8 +80,11 @@ your Portainer, the summary also shows the size of its data. In a script, `--all
 approves the stop; without it, a script stops before anything stops. `--skip <service>` (repeat it
 for several) leaves a service out.
 
-OpsCrew refuses a snapshot while a deploy of the environment is queued or running, and while the
-app [moves](retarget.md). Let the run end, then try again.
+OpsCrew refuses a snapshot while a deploy of the environment is queued or running, while the app
+[moves](retarget.md), or while [encrypted data](encryption-at-rest.md) is locked (run
+`npx opscrew unlock` first). Scheduled snapshots and scheduled restore drills also skip cleanly
+without writing while the encrypted container is locked. Let the run end or unlock the data, then
+try again.
 
 ## Listing and deleting
 
