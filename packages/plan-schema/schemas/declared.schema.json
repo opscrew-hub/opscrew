@@ -1724,6 +1724,10 @@
     "move": {
       "description": "Set by design, not declared.",
       "not": {}
+    },
+    "dataEncryption": {
+      "description": "Set by design, not declared.",
+      "not": {}
     }
   },
   "required": ["schemaVersion"],

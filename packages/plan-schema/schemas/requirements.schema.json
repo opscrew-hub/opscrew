@@ -145,6 +145,9 @@
       "type": "string",
       "enum": ["off", "tag", "tag-and-release"]
     },
+    "encryptData": {
+      "type": "boolean"
+    },
     "notes": {
       "type": "string"
     }
