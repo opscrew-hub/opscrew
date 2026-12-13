@@ -293,7 +293,7 @@ export async function destroyLocalhost(
           ]
         : []),
       `The local stack's files in the repository (${runtimeDir(plan)}/) and the plan, so \`opscrew provision\` can run it again.`,
-      "The app's images in Docker: `docker image prune` removes those no container uses.",
+      `The app's images in Docker: list them with \`docker images opscrew-local/${plan.app.name}\` (or your registry image repository) and remove them with \`docker rmi\`, or run \`docker image prune -a\` (which also removes other apps' unused images).`,
       (await caTrusted(deps.paths))
         ? "OpsCrew's local CA, trusted on this computer: `opscrew localhost untrust` takes the trust back."
         : "OpsCrew's local CA in your OpsCrew folder, for the next local deploy.",

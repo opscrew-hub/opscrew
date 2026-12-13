@@ -1995,12 +1995,17 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         walk(root);
         return files;
       };
+      const BLOG_NEW = NEW.replace("/shop@", "/blog@");
       const deploy = (p: DeployPlan) => {
         repo(p);
         const steps = scripts(p);
         const upload = run(steps.upload, { OPSCREW_APP_ENV: `APP=${p.app.name}` }, p.app.name);
         expect(upload.status, upload.output).toBe(0);
-        const start = run(steps.start, {}, p.app.name);
+        const start = run(
+          steps.start,
+          p.app.name === "blog" ? { IMAGE: BLOG_NEW } : {},
+          p.app.name,
+        );
         expect(start.status, start.output).toBe(0);
         return steps;
       };
@@ -2031,8 +2036,8 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         expect(file("containers-shop")).toBe(shopContainers);
         expect(file("routes/shop")).toBe(shopRoute);
         // blog runs in its own project, with its own route and hostname on the same edge.
-        expect(containers("blog")).toEqual([NEW]);
-        expect(routed("blog")).toBe(NEW);
+        expect(containers("blog")).toEqual([BLOG_NEW]);
+        expect(routed("blog")).toBe(BLOG_NEW);
         expect(file("routes/blog")).toMatch(/^blog-app-\d+:3000$/);
         expect(processImages()).toEqual({});
         expect(file("processes-blog")).toMatch(/^p\d+ worker /);

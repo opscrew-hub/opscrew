@@ -469,7 +469,7 @@ function diskReasons(reasons: readonly Reason[]): Reason[] {
   return [
     ...reasons,
     {
-      text: "Old images and logs usually fill a disk: `docker image prune`, run on the server as the deploy user, deletes the images no container uses",
+      text: "Old images and logs usually fill a disk: `docker image prune -a`, run on the server as the deploy user, deletes every image no container uses (including other apps' unused images on the server; to remove only one app's, list `docker images <repo>` and pass older ones to `docker rmi`)",
       basis: PLAN,
     },
   ];
@@ -511,7 +511,7 @@ function diskRule(
     reasons,
     apply: {
       kind: "manual",
-      text: `On server ${name}, as the deploy user, run \`docker image prune\`: it deletes the images no container uses`,
+      text: `On server ${name}, as the deploy user, run \`docker image prune -a\`: it deletes every image no container uses (including other apps' unused images on the server; to remove only one app's, list \`docker images <repo>\` and pass older ones to \`docker rmi\`)`,
     },
   };
 }

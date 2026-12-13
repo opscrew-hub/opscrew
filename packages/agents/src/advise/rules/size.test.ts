@@ -273,7 +273,9 @@ describe("sizeRules: a larger server", () => {
     expect(why).toContain(
       "Server app's disk is filling at the pace of the last 7 days [full in 5 days]",
     );
-    expect(why).toContain("docker image prune");
+    expect(why).toContain("docker image prune -a");
+    expect(why).toContain("docker images <repo>");
+    expect(why).toContain("docker rmi");
   });
 
   it("adds CPUs when the load passed them for loadHighShare of the period", async () => {
@@ -548,7 +550,8 @@ describe("sizeRules: the disk", () => {
       figure: "full in 16 days",
       basis: { kind: "history", days: 14 },
     });
-    expect(texts(disk)).toContain("docker image prune");
+    expect(texts(disk)).toContain("docker image prune -a");
+    expect(texts(disk)).toContain("docker images <repo>");
   });
 
   it("is soon within diskFullDays and now within diskFullDaysNow", async () => {
@@ -607,7 +610,7 @@ describe("sizeRules: targets", () => {
         // It runs on the server, so there is nothing to type here.
         apply: {
           kind: "manual",
-          text: "On server app, as the deploy user, run `docker image prune`: it deletes the images no container uses",
+          text: "On server app, as the deploy user, run `docker image prune -a`: it deletes every image no container uses (including other apps' unused images on the server; to remove only one app's, list `docker images <repo>` and pass older ones to `docker rmi`)",
         },
       }),
     ]);

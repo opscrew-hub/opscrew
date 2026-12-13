@@ -609,7 +609,7 @@ export function resourceFlags(
         figure: named === undefined ? "the server's disk" : `server ${named}'s disk`,
         severity: percent >= DISK_HIGH_PERCENT ? "high" : "warning",
         meaning: `${named === undefined ? "The server's" : `Server ${named}'s`} disk is ${percent}% full (${bytesText(disk.freeBytes)} free). When it is full, the database and the app can no longer write, and deploys fail.`,
-        fix: "Free space: old images (`docker image prune` as the deploy user) and logs usually fill it. Or give the server a bigger disk.",
+        fix: "Free space: old images (`docker image prune -a` as the deploy user — note it also removes other apps' unused images on the server; or `docker images <repo>` and `docker rmi` for one app) and logs usually fill it. Or give the server a bigger disk.",
       });
     }
   }

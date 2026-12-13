@@ -226,7 +226,7 @@ describe("readResources on a server OpsCrew created", () => {
       "  Server: load 0.52, 0.40, 0.31 (1, 5 and 15 minutes) on 2 CPUs; memory 1.5 GB used of 3.7 GB; disk 33.5 GB used, 3.7 GB free of 37.3 GB (90% full)",
       "  The web process (app): CPU 3.3%, memory 486 MB of 512 MB (95%), 0 restarts, started 2 hours ago",
       "  The worker (worker): CPU 0.1%, memory 40 MB (no limit), 2 restarts, started 30 minutes ago",
-      "  Warning: The server's disk is 90% full (3.7 GB free). When it is full, the database and the app can no longer write, and deploys fail. Free space: old images (`docker image prune` as the deploy user) and logs usually fill it. Or give the server a bigger disk.",
+      "  Warning: The server's disk is 90% full (3.7 GB free). When it is full, the database and the app can no longer write, and deploys fail. Free space: old images (`docker image prune -a` as the deploy user — note it also removes other apps' unused images on the server; or `docker images <repo>` and `docker rmi` for one app) and logs usually fill it. Or give the server a bigger disk.",
       "  Warning: The web process (app) uses 95% of its 512 MB memory limit. At the limit, the system stops it and Docker starts it again. Raise its `memoryMb` in opscrew/plan.yaml and run `opscrew provision` (it shows the plan first), or find what in the app holds on to memory.",
       "  Warning: The worker (worker) restarted 2 times since the last deploy: it stopped (it crashed or ran out of memory) and Docker started it again. See why in its logs: `opscrew logs --service worker`.",
     ]);
