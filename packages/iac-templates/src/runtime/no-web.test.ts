@@ -6,7 +6,11 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { noWebCommandPlan, noWebProcessPlan } from "../__fixtures__/plans";
 import { withPlacement } from "../catalog/__fixtures__/plans";
-import { appHealthcheck } from "./healthcheck";
+import {
+  appHealthcheck,
+  commandHealthStartPeriodSeconds,
+  commandHealthWaitSeconds,
+} from "./healthcheck";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles, renderServerCompose } from "./index";
 
 describe("apps without a web process: Compose and runtime files (FR-6806, SC-6803)", () => {
@@ -111,6 +115,28 @@ describe("apps without a web process: Compose and runtime files (FR-6806, SC-680
     });
   });
 
+  it("renders app.healthCheck.startPeriodSeconds as start_period (default 60s, bounds 0s–900s, #300)", () => {
+    for (const [startPeriodSeconds, expected] of [
+      [undefined, "60s"],
+      [0, "0s"],
+      [300, "300s"],
+      [900, "900s"],
+    ] as const) {
+      const plan = noWebCommandPlan("python -m bot.health", { startPeriodSeconds });
+      expect(appHealthcheck(plan)).toMatchObject({
+        interval: "30s",
+        timeout: "10s",
+        retries: 3,
+        start_period: expected,
+        start_interval: "2s",
+      });
+      const doc = parse(renderCompose(plan).content) as {
+        services: Record<string, { healthcheck?: { start_period?: string } }>;
+      };
+      expect(doc.services.app?.healthcheck?.start_period).toBe(expected);
+    }
+  });
+
   it("leaves out edge/compose.yaml and site files from renderRuntimeFiles and renderEdgeSite", () => {
     const processPlan = noWebProcessPlan();
     const commandPlan = noWebCommandPlan("python -m bot.health", { postgres: true });
@@ -150,5 +176,26 @@ describe("apps without a web process: Compose and runtime files (FR-6806, SC-680
     expect(Object.keys(doc.services)).toContain("jobs");
     expect(Object.keys(doc.services)).not.toContain("app-proxy");
     expect(doc.services.jobs?.environment).toBeUndefined();
+  });
+
+  it("computes command health start period and deploy wait from startPeriodSeconds (#300)", () => {
+    expect(commandHealthStartPeriodSeconds({ kind: "command", command: "true" })).toBe(60);
+    expect(commandHealthWaitSeconds({ kind: "command", command: "true" })).toBe(150);
+    expect(
+      commandHealthStartPeriodSeconds({ kind: "command", command: "true", startPeriodSeconds: 0 }),
+    ).toBe(0);
+    expect(
+      commandHealthWaitSeconds({ kind: "command", command: "true", startPeriodSeconds: 0 }),
+    ).toBe(90);
+    expect(
+      commandHealthStartPeriodSeconds({
+        kind: "command",
+        command: "true",
+        startPeriodSeconds: 900,
+      }),
+    ).toBe(900);
+    expect(
+      commandHealthWaitSeconds({ kind: "command", command: "true", startPeriodSeconds: 900 }),
+    ).toBe(990);
   });
 });

@@ -79,6 +79,10 @@ export CNTB_OAUTH2_CLIENT_ID=… CNTB_OAUTH2_CLIENT_SECRET=… CNTB_OAUTH2_USER=
 
 ## Plans and prices
 
+**Cloud VPS (`V153` / Cloud VPS 4 and up) is Contabo's cheapest line OpsCrew creates**, starting at
+Cloud VPS 4 (4 vCPU, 8 GB, 100 GB SSD) for €5.50 a month before VAT plus a €2.00 one-time setup
+fee.
+
 | Plan | vCPU | Memory | Disk (SSD) | Snapshots included | EUR a month, before VAT |
 |---|---|---|---|---|---|
 | Cloud VPS 4 | 4 | 8 GB | 100 GB | 1 | 5.50 |

@@ -310,19 +310,48 @@ describe("feature 068 T6806: design without a web process", () => {
         command: "python -m bot.health",
       });
       expect(synced.lines.join("\n")).toContain("Set app.healthCheck");
+
+      // #300: same command with a custom startPeriodSeconds is kept on later designs.
+      const withStartPeriod = noWebPlan({
+        kind: "command",
+        command: "python -m bot.health",
+        startPeriodSeconds: 300,
+      });
+      const keptStart = keptEdits(commandShared, undefined, withStartPeriod);
+      expect(keptStart.plan.app.healthCheck).toEqual({
+        kind: "command",
+        command: "python -m bot.health",
+        startPeriodSeconds: 300,
+      });
+      expect(keptStart.lines[0]).toContain("Kept app.healthCheck");
+      expect(keptStart.lines[0]).toContain("start period 300s");
     });
 
     it("compares and copies app.healthCheck in shared-parts beside app.port", () => {
       const a = noWebPlan({ kind: "process" });
       const b = noWebPlan({ kind: "command", command: "python -m bot.health" });
+      const c = noWebPlan({
+        kind: "command",
+        command: "python -m bot.health",
+        startPeriodSeconds: 300,
+      });
       expect(sharedPartsDiffer(a, a)).toEqual([]);
       expect(sharedPartsDiffer(a, b)).toEqual(["app.healthCheck"]);
+      expect(sharedPartsDiffer(b, c)).toEqual(["app.healthCheck"]);
 
       const copied = withSharedParts(a, b);
       expect(copied.app.healthCheck).toEqual({ kind: "command", command: "python -m bot.health" });
       expect(copied.app.port).toBeUndefined();
       expect(copied.app.healthPath).toBeUndefined();
       expect(sharedPartsDiffer(b, copied)).toEqual([]);
+
+      const copiedStart = withSharedParts(b, c);
+      expect(copiedStart.app.healthCheck).toEqual({
+        kind: "command",
+        command: "python -m bot.health",
+        startPeriodSeconds: 300,
+      });
+      expect(sharedPartsDiffer(c, copiedStart)).toEqual([]);
 
       // Web plan stays unchanged.
       const web = testPlan();
@@ -410,6 +439,36 @@ describe("feature 068 T6806: design without a web process", () => {
       expect(second.plan.app.healthCheck).toEqual({ kind: "command", command: "node check.js" });
       expect(second.plan.app.port).toBeUndefined();
       expect(second.plan.deploy.strategy).toBe("recreate");
+    });
+
+    it("keeps app.healthCheck.startPeriodSeconds across re-design (#300)", async () => {
+      const { deps } = await setupFacts(
+        makeFacts({ port: 3000 }),
+        makeRequirements({
+          provider: "hetzner",
+          region: "eu-central",
+          budgetMonthly: { amount: 40, currency: "EUR" },
+        }),
+      );
+      await writeDeclared(
+        deps.paths.files.declared,
+        "schemaVersion: 1\napp:\n  healthCheck:\n    kind: command\n    command: node check.js\n    startPeriodSeconds: 300\n",
+      );
+      const first = await runDesign(deps, { catalog: euCatalog() });
+      expect(first.plan.app.healthCheck).toEqual({
+        kind: "command",
+        command: "node check.js",
+        startPeriodSeconds: 300,
+      });
+
+      // Remove healthCheck from declared.yaml; previous plan's startPeriodSeconds is kept.
+      await writeDeclared(deps.paths.files.declared, "schemaVersion: 1\n");
+      const second = await runDesign(deps, { catalog: euCatalog() });
+      expect(second.plan.app.healthCheck).toEqual({
+        kind: "command",
+        command: "node check.js",
+        startPeriodSeconds: 300,
+      });
     });
 
     it("fixture 3: proposes healthCheck process for a repository whose facts say appKind: worker", async () => {

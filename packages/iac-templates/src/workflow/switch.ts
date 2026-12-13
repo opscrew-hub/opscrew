@@ -2,6 +2,7 @@
 import {
   APP_SERVER,
   appCopyServers,
+  companionsOf,
   type DeployPlan,
   gameServerAgentOf,
   hasRemoteAppCopies,
@@ -50,6 +51,7 @@ import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balanc
 import { hostSettingsServices, siteHosts } from "../runtime";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
+import { commandHealthWaitSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -491,6 +493,83 @@ function edgeAutoscaleCopies(plan: DeployPlan): boolean {
 export const CONTROLLER_PAUSED_FILE = `${CONTROLLERS_DIR}/paused`;
 
 /**
+ * The marker written by `opscrew stop` in the app's folder on each server (feature 079). While it
+ * exists, controllers skip the app and status/uptime treat it as stopped on purpose. Any deploy
+ * starts stopped data services first and removes this marker. Must match `@opscrew/connector-ssh-host`'s
+ * `STOPPED_MARKER` (checked by an agents test).
+ */
+export const STOPPED_MARKER = ".stopped";
+
+const CACHE_KINDS: ReadonlySet<string> = new Set(["valkey", "redis", "dragonfly"]);
+
+/**
+ * Data services on `server` that a deploy starts first when waking a stopped app (feature 079,
+ * T7908): enabled catalog services except cache-mode Valkey/Redis/Dragonfly, and (on `APP_SERVER`)
+ * enabled companions mounting `storage.volumes`. Standbys are never started here: they start only
+ * through `standbyStart`'s own safety rule.
+ */
+function stoppedDataServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  const services =
+    server === APP_SERVER ? servicesOn(plan, APP_SERVER) : servicesRunningOn(plan, server);
+  const names: string[] = [];
+  for (const s of services) {
+    if (CACHE_KINDS.has(s.kind) && !("mode" in s.options && s.options.mode === "queue")) continue;
+    if (!names.includes(s.name)) names.push(s.name);
+  }
+  if (server === APP_SERVER) {
+    for (const c of companionsOf(plan)) {
+      if ((c.volumes?.length ?? 0) > 0 && !names.includes(c.name)) names.push(c.name);
+    }
+  }
+  return names;
+}
+
+/**
+ * POSIX sh lines that wake a stopped app ({@link STOPPED_MARKER}, feature 079 T7908): when the
+ * marker exists, starts any data services on `server` (`docker compose start --wait ...`) before
+ * the pre-release snapshot and release command, then removes the marker. Without the marker,
+ * nothing runs.
+ */
+export function wakeStoppedLines(
+  plan: DeployPlan,
+  server: string = APP_SERVER,
+  o: { canary?: boolean } = {},
+): string[] {
+  const data = stoppedDataServices(plan, server);
+  const wakeBody =
+    data.length === 0
+      ? [`  rm -f ${STOPPED_MARKER}`]
+      : [
+          '  _wake_svcs=""',
+          `  for _s in ${data.join(" ")}; do`,
+          '    if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then',
+          '      _wake_svcs="${_wake_svcs:+$_wake_svcs }$_s"',
+          "    fi",
+          "  done",
+          '  if [ -n "$_wake_svcs" ]; then',
+          "    docker compose start --wait $_wake_svcs",
+          "  fi",
+          `  rm -f ${STOPPED_MARKER}`,
+        ];
+  if (o.canary === true) {
+    return [
+      'if [ "$MODE" = canary ]; then',
+      `  if [ -f ${STOPPED_MARKER} ]; then`,
+      `    echo ${shellQuote("::error::The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.")}`,
+      "    exit 1",
+      "  fi",
+      `elif [ -f ${STOPPED_MARKER} ]; then`,
+      ...wakeBody,
+      "fi",
+    ];
+  }
+  if (data.length === 0) {
+    return [`if [ -f ${STOPPED_MARKER} ]; then rm -f ${STOPPED_MARKER}; fi`];
+  }
+  return [`if [ -f ${STOPPED_MARKER} ]; then`, ...wakeBody, "fi"];
+}
+
+/**
  * POSIX awk program that extracts candidate `from`, `to` and `at` fields from
  * {@link CONTROLLER_PAUSED_FILE} (JSON or `key=value` lines), one per line. Uses no `{n}` interval
  * expressions so `mawk`, `gawk`, BSD `awk` and BusyBox `awk` all parse it identically; every
@@ -655,6 +734,47 @@ function writeReleaseRecord(o: ScriptOptions): string[] {
     "  esac",
     `  if [ -f ${RELEASE_RECORD} ]; then (umask 077; cat ${RELEASE_RECORD} > ${PREVIOUS_RELEASE_RECORD}.new && mv -f ${PREVIOUS_RELEASE_RECORD}.new ${PREVIOUS_RELEASE_RECORD}); fi`,
     `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
+    "fi",
+  ];
+}
+
+/**
+ * Removes older unused images of this app's own repository on the server after a successful switch
+ * (#341): builds a keep set of image IDs from `$APP_IMAGE` and every app folder's `.env` and
+ * `.env.previous` on the server (parent apps dir) so environments sharing a server never delete
+ * each other's running or rollback images. Lists only the app's repository by image ID
+ * (`docker images --no-trunc --format '{{.ID}}' <repo> | sort -u`), calls `docker rmi` without
+ * `-f` (which also refuses any image tagged in another repository or used by a container), and
+ * prints a warning instead of failing the deploy if any removal fails.
+ */
+export function pruneAppImagesCommands(): string[] {
+  return [
+    '_img_repo="${APP_IMAGE%%@*}"',
+    'case "${_img_repo##*/}" in *:*) _img_repo="${_img_repo%:*}" ;; esac',
+    'if [ -n "$_img_repo" ]; then',
+    '  _keep_ids=" "',
+    '  _cur_id="$(docker image inspect --format \'{{.Id}}\' "$APP_IMAGE" 2> /dev/null || true)"',
+    '  if [ -n "$_cur_id" ]; then _keep_ids="${_keep_ids}${_cur_id} "; fi',
+    "  for _env_file in ../*/.env ../*/.env.previous; do",
+    '    [ -f "$_env_file" ] || continue',
+    '    _ref="$(sed -n \'s/^APP_IMAGE=//p\' "$_env_file" 2> /dev/null | head -n 1 || true)"',
+    '    [ -n "$_ref" ] || continue',
+    '    _ref_repo="${_ref%%@*}"',
+    '    case "${_ref_repo##*/}" in *:*) _ref_repo="${_ref_repo%:*}" ;; esac',
+    '    [ "$_ref_repo" = "$_img_repo" ] || continue',
+    '    _ref_id="$(docker image inspect --format \'{{.Id}}\' "$_ref" 2> /dev/null || true)"',
+    '    if [ -n "$_ref_id" ]; then _keep_ids="${_keep_ids}${_ref_id} "; fi',
+    "  done",
+    "  _prune_failed=0",
+    '  _old_ids="$(docker images --no-trunc --format \'{{.ID}}\' "$_img_repo" 2> /dev/null | sort -u || true)"',
+    "  for _img_id in $_old_ids; do",
+    '    [ -n "$_img_id" ] || continue',
+    '    case "$_keep_ids" in *" $_img_id "*) continue ;; esac',
+    '    if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi',
+    "  done",
+    '  if [ "$_prune_failed" -ne 0 ]; then',
+    '    echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."',
+    "  fi",
     "fi",
   ];
 }
@@ -1410,7 +1530,7 @@ function switchLines(
             "  exit 1",
             "fi",
             'start_restarts="$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
-            `_deadline=$(( $(date +%s) + ${DEPLOY_TIMEOUT_SECONDS} ))`,
+            `_deadline=$(( $(date +%s) + ${commandHealthWaitSeconds(healthCheck)} ))`,
             "_healthy=0",
             'while [ "$(date +%s)" -lt "$_deadline" ]; do',
             `  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"`,
@@ -1531,9 +1651,9 @@ function appProcessFailed(plan: DeployPlan): string {
   return `::error::The app container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`${failedLogs(plan)}\`, then fix the app or its command and push again.`;
 }
 
-/** Shown when an app without a web process fails its command health check (FR-6807). */
-function appCommandFailed(plan: DeployPlan, command: string): string {
-  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
+/** Shown when an app without a web process fails its command health check (FR-6807, #300). */
+function appCommandFailed(plan: DeployPlan, command: string, waitSeconds: number): string {
+  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${waitSeconds} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
 }
 
 /** The app's site as the server had it before this deploy, while the edge takes the new one. */
@@ -2585,7 +2705,10 @@ export function switchCommands(
       const cmdQuote = (text: string) => shellQuote(text).replaceAll("${{", "$''{{");
       const failedLines =
         noWebCheck.kind === "command"
-          ? [keepCmd, `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command))}`]
+          ? [
+              keepCmd,
+              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck)))}`,
+            ]
           : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(agent), {
         processFailed: [keepProc, procMsg],
@@ -2678,6 +2801,7 @@ export function switchCommands(
     ...(data ? approvalCheck(plan, others) : []),
     ...activeRolloutRefusal(plan, o),
     ...(canary ? canaryPercentCheck() : []),
+    ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER, { canary })),
     ...keepFailed(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,
@@ -2741,6 +2865,15 @@ export function switchCommands(
       'keep_failed "$service" "$id" "process $service"',
     ]),
     ...writeReleaseRecord(o),
+    ...(o.preview === true
+      ? []
+      : canary
+        ? [
+            'if [ "$MODE" != canary ]; then',
+            ...pruneAppImagesCommands().map((line) => `  ${line}`),
+            "fi",
+          ]
+        : pruneAppImagesCommands()),
     ...(autoscaleCopies
       ? [
           `if [ -f ${ACTIVE_COPIES_FILE} ]; then`,
@@ -2890,6 +3023,7 @@ export function serverCommands(
           ]
         : []),
     ...(isCopy ? [`docker compose pull ${steady.join(" ")}`] : ["docker compose pull"]),
+    ...wakeStoppedLines(plan, server),
     ...(release ? serverSnapshotStep(plan, server) : []),
     ...(isCopy
       ? [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]
@@ -3492,6 +3626,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
           'keep_failed "$service" "$id" "process $service"',
         ]).map((line) => `  ${line}`),
+        ...pruneAppImagesCommands().map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
         "fi",
@@ -3525,6 +3660,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',
     ...keepFailed(plan),
+    ...wakeStoppedLines(plan, server),
     ...inactiveBranch,
     ...(canary ? canaryStartLines(plan, false) : []),
     ...recordProcesses(workers),
@@ -3546,6 +3682,13 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',
     ]),
+    ...(canary
+      ? [
+          'if [ "$MODE" != canary ]; then',
+          ...pruneAppImagesCommands().map((line) => `  ${line}`),
+          "fi",
+        ]
+      : pruneAppImagesCommands()),
     `echo finished > ${START_OUTCOME}`,
   ];
 }

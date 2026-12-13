@@ -126,10 +126,11 @@ resource "ionoscloud_server" "this" {
 
   # A vCPU server's Essential disk, or a Cube's own (DAS), whose size its template sets.
   volume {
-    name      = var.name
-    size      = local.size.cube == null ? local.size.disk_gb : null
-    disk_type = local.size.cube == null ? "ESSENTIAL" : "DAS"
-    user_data = local.user_data
+    name                 = var.name
+    size                 = local.size.cube == null ? local.size.disk_gb : null
+    disk_type            = local.size.cube == null ? "ESSENTIAL" : "DAS"
+    user_data            = local.user_data
+    disc_virtio_hot_plug = local.size.cube == null ? true : null
   }
 
   # The reserved address on the public LAN. The firewall is on from the start with no rule, which

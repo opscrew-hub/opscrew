@@ -12,6 +12,11 @@ describe("Vultr's declaration", () => {
       defaultImage: "2284",
       credentials: { envPrefixes: ["VULTR"], redaction: [] },
       agentPolicy: { commands: ["vultr-cli"], configDirs: [] },
+      volume: {
+        minGb: 1,
+        maxGb: 10240,
+        resize: "unknown",
+      },
     });
   });
 

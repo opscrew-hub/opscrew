@@ -60,4 +60,42 @@ describe("vultr provider definition", () => {
       ),
     ).toBe(false);
   });
+
+  it("declares volume pricing and builds volume module arguments", () => {
+    expect(definition.offering.volume).toEqual({
+      perGbMonth: 0.1,
+      pricesAsOf: "2026-12-12T00:00:00.000Z",
+      pricingSource: "https://www.vultr.com/products/block-storage/",
+      billing: "hourly",
+    });
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("vultr-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "label",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "region",
+          "var.files_location",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+        [
+          "instance_id",
+          "module.server_files.server_id",
+        ],
+      ]
+    `);
+  });
 });

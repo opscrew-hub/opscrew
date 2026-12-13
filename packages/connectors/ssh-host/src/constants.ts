@@ -378,6 +378,16 @@ export const CONTROLLER_ACTIONS_LOG = ".controllers/actions.log";
 const CONTROLLER_READ = `echo scheduled $a controller $(test -f $d${CONTROLLER_ACTIONS_LOG} && tail -n 200 $d${CONTROLLER_ACTIONS_LOG} 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|disarmed|already-rolled-back|recipe-changed|refused-state|refused-budget)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');`;
 
 /**
+ * The part of {@link CHECK_KEY_COMMAND} that reads an app's `.stopped` marker (feature 079,
+ * T7911). Bounded to 4 KiB; prints only `<ISO UTC time>` when the marker matches
+ * `StoppedMarkerSchema` (`stoppedAt` + `runId`), or nothing after `stopped` when absent or
+ * unreadable (never quoting raw text). Uses zero double quotes so it sits inside OpenSSH's
+ * `command="..."`.
+ */
+const STOPPED_READ =
+  "echo scheduled $a stopped $(test -f $d.stopped && dd if=$d.stopped bs=4096 count=1 2>/dev/null | awk '{b=b $0} END {if (b ~ /^[ \\t\\r\\n]*\\{/ && b ~ /\\}[ \\t\\r\\n]*$/ && b ~ /[{,][ \\t]*\\042runId\\042[ \\t]*:[ \\t]*\\042[A-Za-z0-9][A-Za-z0-9-]*\\042([ \\t]*[,}])/ && match(b, /[{,][ \\t]*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\\042/)) {t=substr(b,RSTART,RLENGTH); sub(/^.*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/\\042$/,z,t); print t}}');";
+
+/**
  * The part of {@link CHECK_KEY_COMMAND} that reads an app's last scheduled restore drill, and
  * since when its schedule has had a scheduled snapshot to restore.
  */
@@ -426,6 +436,20 @@ const SNAPSHOTS_BODY = [
  */
 const CHECK_KEY_TAIL = [
   "echo scheduled &&",
+  `for d in ${APPS_DIR}/*/; do`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "a=${d%/}; a=${a##*/};",
+  "case $a in *[!a-z0-9-]*) continue;; esac;",
+  "l=$d.snapshots/scheduled.log;",
+  `if test -f $l; then if grep -qxF 'skipped: the app is stopped' $l && test $(grep -c '[^[:space:]]' $l) -eq 1; then echo scheduled $a skipped; else ${SNAPSHOTS_BODY} fi; ${DRILL_READ} fi;`,
+  CONTROLLER_READ,
+  STOPPED_READ,
+  "done",
+].join(" ");
+
+/** The check key's command before it read `.stopped` and stopped snapshot skips (feature 058). */
+export const PRE_STOPPED_CHECK_KEY_COMMAND = [
+  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
   "a=${d%/}; a=${a##*/};",
@@ -527,7 +551,7 @@ export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=
  * deploy-key step keeps it too, and inspection lists it with neither the deploy keys nor the check
  * keys, so the check reads what it reads until the check-key step replaces it.
  */
-export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(PRE_STOPPED_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /** The recipe file that is the preview command, the only one written runnable (0755). */
 export const PREVIEW_COMMAND_FILE = "bin/opscrew-preview";

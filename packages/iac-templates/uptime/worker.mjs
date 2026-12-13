@@ -38,6 +38,7 @@ const WEBHOOK_LIMITS = { slack: 4000, discord: 2000, ntfy: 4096 };
 const ENTRY = "entry:";
 const STATE = "state:";
 const REPORT = "report:";
+const STOPPED = "stopped:";
 
 /**
  * The most a report's body holds, in bytes: the largest report the servers' step allows (40
@@ -155,21 +156,25 @@ export async function runUptime(env, io) {
       .filter(({ name }) => name.startsWith(REPORT))
       .map(({ name, metadata }) => [name, metadata]),
   );
+  const stoppedKeys = new Set(
+    keys.filter(({ name }) => name.startsWith(STOPPED)).map(({ name }) => name),
+  );
   const loaded = await Promise.all(
     keys
       .filter(({ name }) => name.startsWith(ENTRY))
       .map(async ({ name }) => {
         const id = name.slice(ENTRY.length);
-        const [entry, state] = await Promise.all([
+        const [entry, state, appStopped] = await Promise.all([
           kv.get(name, "json"),
           kv.get(STATE + id, "json"),
+          stoppedKeys.has(STOPPED + id) ? kv.get(STOPPED + id, "json") : Promise.resolve(null),
         ]);
-        return { id, entry, state };
+        return { id, entry, state, appStopped };
       }),
   );
 
   const entries = [];
-  for (const { id, entry, state } of loaded) {
+  for (const { id, entry, state, appStopped } of loaded) {
     if (entry === null) continue; // removed since the list
     const secret = env[entry.secret];
     if (typeof secret !== "string") {
@@ -193,7 +198,18 @@ export async function runUptime(env, io) {
     const changed =
       Object.keys(old).some((hostname) => next[hostname] === undefined) ||
       Object.keys(wasStopped).some((server) => stopped[server] === undefined);
-    entries.push({ id, entry, hook, old, next, stopped, changed, tried: new Set() });
+    entries.push({
+      id,
+      entry,
+      hook,
+      old,
+      next,
+      stopped,
+      appStopped: typeof appStopped?.since === "string" ? appStopped : null,
+      clearStopped: false,
+      changed,
+      tried: new Set(),
+    });
   }
 
   const tries = entries.flatMap((e) => e.entry.hosts.map((host) => ({ e, host })));
@@ -211,37 +227,88 @@ export async function runUptime(env, io) {
     const { hostname } = host;
     const reason = reasons[i];
     const current = e.old[hostname];
-    if (current === undefined) {
-      if (reason === null) continue;
-      e.next[hostname] = { status: "suspect", since: iso(now), reason };
+    const name = label(e.entry);
+    if (reason !== null) {
+      if (current?.status === "down") continue;
+      if (current?.status === "stopped") {
+        if (e.appStopped !== null) continue;
+        // The server reported running (stopped:<id> cleared), yet the probe still fails:
+        // treat as a new failure so a real outage after a failed deploy is never swallowed,
+        // while keeping `stoppedSince` so a prompt recovery still posts "runs again" (N2).
+        e.next[hostname] = {
+          status: "suspect",
+          since: iso(now),
+          reason,
+          stoppedSince: current.since,
+        };
+        e.changed = true;
+        continue;
+      }
+      if (e.appStopped !== null) {
+        if (budget === 0) continue;
+        budget--;
+        const message = {
+          down: false,
+          title: `OpsCrew uptime check: ${name} is stopped on purpose`,
+          text: `OpsCrew uptime check: ${name} is stopped on purpose on ${hostname} (since ${utc(e.appStopped.since)}).`,
+        };
+        if (!(await post(e, message, io.fetch))) continue;
+        e.next[hostname] = { status: "stopped", since: e.appStopped.since, reason };
+        e.changed = true;
+        continue;
+      }
+      if (current === undefined) {
+        e.next[hostname] = { status: "suspect", since: iso(now), reason };
+        e.changed = true;
+        continue;
+      }
+      // From suspect to down: the change counts once its post is accepted.
+      if (budget === 0) continue;
+      budget--;
+      const message = {
+        down: true,
+        title: `OpsCrew uptime check: ${name} is down`,
+        text: `OpsCrew uptime check: ${name} is down on ${hostname}: ${reason}, since ${utc(current.since)}. Run npx opscrew status to see more.`,
+      };
+      if (!(await post(e, message, io.fetch))) continue;
+      e.next[hostname] = { status: "down", since: current.since, reason };
       e.changed = true;
       continue;
     }
-    if (reason === null && current.status === "suspect") {
+    if (current === undefined) continue;
+    if (current.status === "suspect") {
+      if (current.stoppedSince !== undefined) {
+        if (budget === 0) continue;
+        budget--;
+        const message = {
+          down: false,
+          title: `OpsCrew uptime check: ${name} runs again`,
+          text: `OpsCrew uptime check: ${name} runs again on ${hostname}, after ${duration(now - Date.parse(current.stoppedSince))}.`,
+        };
+        if (!(await post(e, message, io.fetch))) continue;
+      }
       delete e.next[hostname];
       e.changed = true;
       continue;
     }
-    if (reason !== null && current.status === "down") continue;
-    // From suspect to down, or from down to up: the change counts once its post is accepted.
+    // From down or stopped to up: the change counts once its post is accepted.
     if (budget === 0) continue;
     budget--;
-    const name = label(e.entry);
     const message =
-      reason === null
+      current.status === "stopped"
         ? {
+            down: false,
+            title: `OpsCrew uptime check: ${name} runs again`,
+            text: `OpsCrew uptime check: ${name} runs again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
+          }
+        : {
             down: false,
             title: `OpsCrew uptime check: ${name} is up again`,
             text: `OpsCrew uptime check: ${name} is up again on ${hostname}, after ${duration(now - Date.parse(current.since))}.`,
-          }
-        : {
-            down: true,
-            title: `OpsCrew uptime check: ${name} is down`,
-            text: `OpsCrew uptime check: ${name} is down on ${hostname}: ${reason}, since ${utc(current.since)}. Run npx opscrew status to see more.`,
           };
     if (!(await post(e, message, io.fetch))) continue;
-    if (reason === null) delete e.next[hostname];
-    else e.next[hostname] = { status: "down", since: current.since, reason };
+    delete e.next[hostname];
+    if (current.status === "stopped") e.clearStopped = true;
     e.changed = true;
   }
 
@@ -272,13 +339,15 @@ export async function runUptime(env, io) {
       if (Object.keys(e.next).length === 0 && stopped === undefined) await kv.delete(STATE + e.id);
       else await kv.put(STATE + e.id, JSON.stringify({ hosts: e.next, stopped }));
     }
+    if (e.clearStopped && e.appStopped !== null) await kv.delete(STOPPED + e.id);
     // The counts are of the hostnames this run tried; those past the cap are not checked.
     const states = [...e.tried].flatMap((hostname) => e.next[hostname] ?? []);
     const suspect = states.filter((s) => s.status === "suspect").length;
-    const down = states.length - suspect;
+    const stoppedHosts = states.filter((s) => s.status === "stopped").length;
+    const down = states.length - suspect - stoppedHosts;
     const unchecked = e.entry.hosts.length - e.tried.size;
     console.log(
-      `${e.id}: ${e.tried.size - states.length} up, ${suspect} suspect, ${down} down${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
+      `${e.id}: ${e.tried.size - states.length} up, ${suspect} suspect, ${down} down${stoppedHosts === 0 ? "" : `, ${stoppedHosts} stopped`}${unchecked === 0 ? "" : `, ${unchecked} not checked`}.`,
     );
   }
 }
@@ -369,6 +438,39 @@ export async function handleReport(request, env, io) {
   const e = { id, entry, hook };
   for (const change of changes) {
     if (!(await post(e, serverMessage(entry, server, change, at), io.fetch))) return answer(502);
+  }
+  if (report.app?.status === "stopped") {
+    const stoppedSince = report.app.since;
+    const stoppedMs = Date.parse(stoppedSince);
+    const state = await kv.get(STATE + id, "json");
+    if (state?.hosts !== undefined) {
+      const nextHosts = { ...state.hosts };
+      let switched = false;
+      for (const [hostname, hostState] of Object.entries(state.hosts)) {
+        if (hostState?.status !== "down") continue;
+        if (Date.parse(hostState.since) < stoppedMs) continue;
+        const name = label(entry);
+        const correction = {
+          down: false,
+          title: `OpsCrew uptime check: ${name} is stopped on purpose`,
+          text: `OpsCrew uptime check: ${name} on ${hostname} is stopped on purpose (since ${utc(stoppedSince)}): the down message at ${utc(hostState.since)} was this stop.`,
+        };
+        if (!(await post(e, correction, io.fetch))) return answer(502);
+        nextHosts[hostname] = {
+          status: "stopped",
+          since: stoppedSince,
+          reason: hostState.reason,
+        };
+        switched = true;
+      }
+      if (switched) {
+        await kv.put(STATE + id, JSON.stringify({ ...state, hosts: nextHosts }));
+      }
+    }
+    await kv.put(STOPPED + id, JSON.stringify({ since: stoppedSince, at }));
+  } else if (report.app?.status === "running") {
+    const existing = await kv.get(STOPPED + id, "json");
+    if (existing !== null) await kv.delete(STOPPED + id);
   }
   await kv.put(key, JSON.stringify(kept), { metadata: { at } });
   console.log(
@@ -509,6 +611,14 @@ const REPORT_FIELDS = {
     },
     [],
     { alert: ["controller", "action", "at"] },
+  ),
+  app: check(
+    {
+      status: oneOf("running", "stopped"),
+      since: matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
+    },
+    [],
+    { stopped: ["since"] },
   ),
   certificates: listOf(
     check(

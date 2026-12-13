@@ -20,6 +20,11 @@ reads no live prices.
   company, is billed in USD, at its own prices.
 - **A cloud firewall on the server's network card,** which OpsCrew sets and checks (see
   [The firewall](#the-firewall)).
+- **Block storage:** 1 to 4,096 GB attached Essential block volumes (`expose_serial = true`) for a
+  storage server, €0.04 per GB per 30 days (€0.0406 per 730-hour month before VAT, as of
+  2026-12-01, billed by the minute); grow behaviour unconfirmed live (`resize: "unknown"`); uses
+  the same `IONOS_TOKEN` and **Create Data Center** privilege with no extra token scope. A storage
+  server always gets a vCPU size, since a Basic Cube can't take an attached volume.
 
 ## The token
 
@@ -75,9 +80,9 @@ everything that user may do. So make it as a sub-user that may do only what OpsC
    - **a data centre of its own,** named `opscrew-<server>`, in the location design chose. IONOS
      doesn't bill a data centre by itself;
    - a public network in it, and a reserved IPv4 address (see [Sizes and prices](#sizes-and-prices));
-   - the server: a vCPU server with Ubuntu 24.04 on an Essential disk, with that address, and the
-     same first-boot hardening as on the other providers, which IONOS runs from the disk's
-     cloud-init;
+   - the server: a Basic Cube (from `cube-xs`, IONOS Cloud's cheapest line OpsCrew creates) or a
+     vCPU server with Ubuntu 24.04, with that address, and the same first-boot hardening as on the
+     other providers, which IONOS runs from cloud-init;
    - the deploy key, which IONOS puts on the disk when it creates it. IONOS keeps no SSH keys of
      its own, and OpsCrew sets no password;
    - the firewall on the server's network card (see [The firewall](#the-firewall)).
@@ -119,26 +124,37 @@ How IONOS's firewall behaves:
 
 ## Sizes and prices
 
-| Size | vCPU | Memory | Disk | EUR an hour | 730 hours |
-|---|---|---|---|---|---|
-| vcpu-1-2 | 1 | 2 GB | 40 GB | 0.0252 | 18.37 |
-| vcpu-2-4 | 2 | 4 GB | 80 GB | 0.0434 | 31.67 |
-| vcpu-4-8 | 4 | 8 GB | 160 GB | 0.0798 | 58.28 |
-| vcpu-2-8 | 2 | 8 GB | 80 GB | 0.0514 | 37.51 |
-| vcpu-4-16 | 4 | 16 GB | 160 GB | 0.0958 | 69.96 |
+| Size | Line | vCPU | Memory | Disk | EUR an hour | 730 hours |
+|---|---|---|---|---|---|---|
+| `cube-xs` | Basic Cube | 1 | 2 GB | 60 GB NVMe | 0.0139 | 10.18 |
+| `cube-s` | Basic Cube | 2 | 4 GB | 120 GB NVMe | 0.0199 | 14.56 |
+| `cube-m` | Basic Cube | 4 | 8 GB | 240 GB NVMe | 0.0309 | 22.59 |
+| `vcpu-1-2` | vCPU | 1 | 2 GB | 40 GB Essential | 0.0252 | 18.37 |
+| `vcpu-2-4` | vCPU | 2 | 4 GB | 80 GB Essential | 0.0434 | 31.67 |
+| `vcpu-4-8` | vCPU | 4 | 8 GB | 160 GB Essential | 0.0798 | 58.28 |
+| `vcpu-2-8` | vCPU | 2 | 8 GB | 80 GB Essential | 0.0514 | 37.51 |
+| `vcpu-4-16` | vCPU | 4 | 16 GB | 160 GB Essential | 0.0958 | 69.96 |
 
-The size names are OpsCrew's: the vCPUs and the GB of memory. IONOS sells each part of a vCPU
-server on its own, and OpsCrew offers these five. Each has at least 40 GB of disk, which is what
-design asks for at least from 1,000 users a month (20 GB below that). An app with a PostgreSQL
-database needs 1 vCPU, 2 GB and 30 GB below 1,000 users, and 4 vCPU, 8 GB and 60 GB from 1,000
-users, which among these vCPU servers is a `vcpu-4-8`.
+**Basic Cubes (`cube-xs`, `cube-s`, `cube-m`) are IONOS Cloud's cheapest line OpsCrew creates**
+(from `cube-xs` at €0.0070/hour for the Cube itself plus €5/30 days for its reserved IPv4 = €10.18
+for 730 hours, before VAT). An app with a PostgreSQL database needs 1 vCPU, 2 GB and 30 GB below
+1,000 users, so design picks `cube-xs`; from 1,000 users it needs 4 vCPU, 8 GB and 60 GB, so design
+picks `cube-m` (€22.59 for 730 hours). The `vcpu-*` names are OpsCrew's names for IONOS's vCPU
+servers (sold by their parts), kept for larger apps, whole-server snapshots, and attached block
+volumes.
 
+- **Basic Cube limits:** a Basic Cube's NVMe disk is built into the Cube, so **a Cube cannot be
+  resized** (a larger size means a new server), **its disk cannot be snapshotted** at IONOS, and it
+  cannot take an attached block volume. At `npx opscrew destroy`, decline the whole-server snapshot
+  on a Cube and rely on OpsCrew's own data snapshots and encrypted off-site copies instead (see
+  [Snapshots and restores](snapshots.md)).
 - **Before VAT,** from IONOS CLOUD GmbH's EUR price list, version v2026-12-01. IONOS has no price
   API, so design shows this dated table and says so. OpsCrew checks it against IONOS's list before
   each release.
-- **What each price holds:** the vCPUs (0.012 EUR an hour each), the memory (0.002 EUR a GB an
-  hour), the Essential disk (0.04 EUR a GB per 30 days) and **a reserved IPv4 address (5 EUR per
-  30 days).**
+- **What each price holds:** for a Basic Cube, the Cube's hourly rate (disk included) and **a
+  reserved IPv4 address (€5 per 30 days)**; for a vCPU server, the vCPUs (€0.012 an hour each), the
+  memory (€0.002 a GB an hour), the Essential disk (€0.04 a GB per 30 days) and the same reserved
+  IPv4 address.
 - **Why the address is reserved:** IONOS gives a stopped server's address back to its pool, and the
   server gets a new one when it starts again. Your app's DNS would then point at an address that
   isn't yours any more. A reserved address stays the server's through a stop.
@@ -248,8 +264,14 @@ Each of these is a limit of OpsCrew on IONOS Cloud for now, with what to do inst
 - **No delete protection.** Deleting the server's data centre in the Data Center Designer deletes
   the server and its disk at once. Use `npx opscrew destroy` instead, which shows the plan, offers a
   snapshot and asks for the typed name first.
-- **No Cubes and no Dedicated Core servers.** OpsCrew offers vCPU servers only: a Cube's disk can't
-  be resized or snapshotted like a separate disk, and Dedicated Core costs more.
+- **No IONOS hosting VPS (S+ to XL+).** IONOS's cheap retail VPS plans have no API to order or
+  cancel them, so OpsCrew can't create them. If you already rent one, deploy to it as
+  [a server you already have](own-server.md).
+- **No Dedicated Core servers.** OpsCrew offers Basic Cubes and vCPU servers only; Dedicated Core
+  costs more.
+- **No whole-server snapshots on Basic Cubes.** A Cube's built-in disk can't be snapshotted at
+  IONOS, so decline the whole-server snapshot at `npx opscrew destroy` and rely on OpsCrew's data
+  snapshots and off-site copies instead (see [Snapshots and restores](snapshots.md)).
 - **No takeover of a lost create** (see [A create that stopped halfway](#a-create-that-stopped-halfway)).
 
 ## Still to be confirmed

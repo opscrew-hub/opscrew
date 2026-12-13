@@ -119,3 +119,14 @@ export function hourlyPrice(size: IonosSize): number {
       (size.diskGb * STATIC_RATES.essentialDiskGbPer30Days) / HOURS_PER_30_DAYS;
   return server + STATIC_RATES.reservedIpv4Per30Days / HOURS_PER_30_DAYS;
 }
+
+/**
+ * Essential block storage price per GB for OpsCrew's 730-hour month, EUR net of VAT, converted
+ * from IONOS's 30-day rate (`STATIC_RATES.essentialDiskGbPer30Days`) in the EUR price list above.
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = Number(
+  ((STATIC_RATES.essentialDiskGbPer30Days * HOURS_A_MONTH) / HOURS_PER_30_DAYS).toFixed(4),
+);
+export const STATIC_VOLUME_PRICES_AS_OF = STATIC_PRICES_AS_OF;
+export const STATIC_VOLUME_PRICING_SOURCE =
+  "https://docs.ionos.com/cloud/support/general-information/price-list/ionos-cloud-eur-en";

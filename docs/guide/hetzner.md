@@ -16,6 +16,10 @@ and `<location>.your-objectstorage.com` for Hetzner Object Storage.
   [Changing the size](#changing-the-size)).
 - **Hetzner's backups:** a daily copy of the whole server, the last seven kept (see
   [Backups](#backups)).
+- **Block storage:** 10 to 10,240 GB attached volumes for a storage server, €0.0572 per GB a month
+  before VAT (as of 2026-12-11, billed hourly up to the monthly cap; live price read from
+  `GET /pricing`), grown online while mounted without stopping the server, using the same Read &
+  Write project token (no extra token scope).
 - **Live prices and stock:** with the token set, design reads both from Hetzner's API.
 - **Prices in EUR, before VAT,** with servers in Germany, Finland, the US and Singapore.
 
@@ -73,20 +77,23 @@ Without the token, or when it doesn't work or Hetzner's API doesn't answer, desi
 dated list instead and says so. Each price is then marked as an estimate with the list's date, and
 availability isn't checked.
 
-The dated list has these lines of x86 types:
+The dated list has these lines of x86 types (**Cost-optimized `cx23`–`cx53` is Hetzner's cheapest
+line OpsCrew creates**, starting at `cx23` for €5.49 a month plus €0.50 for IPv4 in Germany and
+Finland, fitting a small app with or without PostgreSQL):
 
 | Types | CPU | Sold in | The smallest | EUR a month, before VAT |
 |---|---|---|---|---|
 | cx23 to cx53 | shared | Germany and Finland | cx23: 2 vCPU, 4 GB memory, 40 GB disk | from 5.49 |
-| cpx02 to cpx62 | shared | Germany, Finland and Singapore | cpx02: 1 vCPU, 1 GB, 20 GB | from 5.99; 7.49 in Singapore |
+| cpx02 to cpx62 | shared | Germany, Finland and Singapore | cpx02: 1 vCPU, 1 GB, 20 GB | from 5.99 (4.99 in Helsinki); 7.49 in Singapore |
 | cpx11 to cpx51 | shared | the US | cpx11: 2 vCPU, 2 GB, 40 GB | from 17.49 |
-| ccx13 to ccx63 | dedicated | every location | ccx13: 2 vCPU, 8 GB, 80 GB | from 42.99; 43.49 in the US, 53.99 in Singapore |
+| ccx13 to ccx63 | dedicated | every location | ccx13: 2 vCPU, 8 GB, 80 GB | from 42.99 (36.49 in Helsinki); 43.49 in the US, 53.99 in Singapore |
 
 - **Plus the IPv4 address:** Hetzner bills the server's public IPv4 address on its own, €0.50 a
   month in the dated list. Design adds it to every price.
-- **The list's date:** 2026-10-14. It holds the prices Hetzner set from 15 June 2026, checked
-  against Hetzner's API that day. Design shows the date next to each price from it, and says how
-  old the list is once it is more than 180 days old.
+- **Lower Helsinki (`hel1`) prices:** CPX and CCX server types cost less in `hel1` than in
+  Nuremberg (`nbg1`) or Falkenstein (`fsn1`); the static table carries `hel1`'s separate prices
+  (read 2026-12-12) alongside the main EU prices (checked 2026-10-14). Design shows the date next
+  to each price from it, and says how old the list is once it is more than 180 days old.
 - **Before VAT,** as OpsCrew shows every provider's prices.
 
 ## Regions

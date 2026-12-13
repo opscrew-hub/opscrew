@@ -94,6 +94,7 @@ describe("renderCheck", () => {
     expect(configOf(files).environments).toEqual([
       {
         key: "shop/prod",
+        app: "shop",
         hosts: [
           { hostname: "example.com", healthPath: "/api/health" },
           { hostname: "www.example.com", healthPath: "/api/health" },
@@ -114,6 +115,7 @@ describe("renderCheck", () => {
     expect(config.environments).toEqual([
       {
         key: "shop/prod",
+        app: "shop",
         hosts: [{ hostname: "shop.example.com", healthPath: "/api/health" }],
         server: { id: "own-shop", via: "own-runner" },
       },
@@ -146,6 +148,7 @@ describe("renderCheck", () => {
     const files = renderCheck({ plans: [cloud, staging], repo: PRIVATE });
     expect(configOf(files).environments[1]).toEqual({
       key: "shop/staging",
+      app: "shop-staging",
       hosts: [{ hostname: "staging-shop.example.com", healthPath: "/api/health" }],
       server: {
         id: "hetzner-shop-staging",
@@ -259,6 +262,9 @@ describe("renderCheck", () => {
         undefined,
         undefined,
       ]);
+      expect(
+        configOf(files).environments.map((e: { appServerId?: string }) => e.appServerId),
+      ).toEqual([undefined, "own-1", "own-1"]);
       expect(Object.keys(parse(workflowOf(files)).jobs)).toEqual(["check"]);
     });
 

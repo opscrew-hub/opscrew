@@ -1578,4 +1578,152 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
     const badBody = rollbackBody.replace("crash-loop", "unknown-ctrl");
     expect(await curl(world, badBody)).toBe(400);
   });
+
+  it("handles app stopped reports: stopped message once, runs again on recovery, race correction for down >= stoppedAt, earlier down stays down, running clears entry (T7909)", async () => {
+    // 1) stopped report -> failing probe writes stopped and posts stopped message once (never down)
+    const w1 = reporting();
+    const stoppedAt = "2026-11-25T10:00:00Z";
+    expect(
+      await curl(w1, JSON.stringify(report({ app: { status: "stopped", since: stoppedAt } }))),
+    ).toBe(204);
+    expect(w1.kv.data.has(`stopped:${ID}`)).toBe(true);
+    expect(w1.posts).toEqual([]);
+
+    w1.answers.set("shop.example.com", 502);
+    w1.now += FIVE_MINUTES;
+    await w1.run();
+    expect(w1.posts).toHaveLength(1);
+    expect(w1.posts[0]?.headers.title).toBe(
+      "OpsCrew uptime check: shop (prod) is stopped on purpose",
+    );
+    expect(w1.posts[0]?.body).toContain(
+      "stopped on purpose on shop.example.com (since 2026-11-25 10:00 UTC)",
+    );
+    expect(w1.posts[0]?.body).not.toContain("is down");
+    const st1 = JSON.parse(w1.kv.data.get(`state:${ID}`) ?? "{}") as UptimeState;
+    expect(st1.hosts["shop.example.com"]?.status).toBe("stopped");
+
+    // Second failing probe posts nothing further and never switches to down.
+    w1.now += FIVE_MINUTES;
+    await w1.run();
+    expect(w1.posts).toHaveLength(1);
+    expect(
+      (JSON.parse(w1.kv.data.get(`state:${ID}`) ?? "{}") as UptimeState).hosts["shop.example.com"]
+        ?.status,
+    ).toBe("stopped");
+
+    // Success from stopped posts "runs again" and clears stopped:<id>.
+    w1.answers.set("shop.example.com", 200);
+    w1.now += FIVE_MINUTES;
+    await w1.run();
+    expect(w1.posts).toHaveLength(2);
+    expect(w1.posts[1]?.headers.title).toBe("OpsCrew uptime check: shop (prod) runs again");
+    expect(w1.posts[1]?.body).toContain("runs again on shop.example.com");
+    expect(w1.kv.data.has(`state:${ID}`)).toBe(false);
+    expect(w1.kv.data.has(`stopped:${ID}`)).toBe(false);
+
+    // 2) Race: down beginning AT or AFTER stoppedAt gets one correction and switches to stopped;
+    //    down beginning BEFORE stoppedAt stays down with no correction.
+    const w2 = reporting();
+    w2.kv.data.set(
+      `entry:${ID}`,
+      JSON.stringify(
+        entry({
+          hostnames: ["shop.example.com", "api.example.com"],
+          servers: [{ id: SERVER, since: "2026-11-25T09:00:00Z" }],
+        }),
+      ),
+    );
+    w2.kv.data.set(
+      `state:${ID}`,
+      JSON.stringify({
+        hosts: {
+          "shop.example.com": {
+            status: "down",
+            since: "2026-11-25T10:05:00Z",
+            reason: "not reachable",
+          },
+          "api.example.com": {
+            status: "down",
+            since: "2026-11-25T09:50:00Z",
+            reason: "answered with status 500",
+          },
+        },
+      }),
+    );
+    w2.now = Date.parse("2026-11-25T10:06:00Z");
+    expect(
+      await curl(
+        w2,
+        JSON.stringify(report({ app: { status: "stopped", since: "2026-11-25T10:00:00Z" } })),
+      ),
+    ).toBe(204);
+    expect(w2.posts).toHaveLength(1);
+    expect(w2.posts[0]?.body).toContain(
+      "shop.example.com is stopped on purpose (since 2026-11-25 10:00 UTC): the down message at 2026-11-25 10:05 UTC was this stop.",
+    );
+    const st2 = JSON.parse(w2.kv.data.get(`state:${ID}`) ?? "{}") as UptimeState;
+    expect(st2.hosts["shop.example.com"]?.status).toBe("stopped");
+    expect(st2.hosts["api.example.com"]?.status).toBe("down");
+
+    // A duplicate stopped report does not post the correction a second time.
+    w2.now += FIVE_MINUTES;
+    expect(
+      await curl(
+        w2,
+        JSON.stringify(report({ app: { status: "stopped", since: "2026-11-25T10:00:00Z" } })),
+      ),
+    ).toBe(204);
+    expect(w2.posts).toHaveLength(1);
+
+    // 3) running report clears stopped:<id>.
+    w2.now += FIVE_MINUTES;
+    expect(await curl(w2, JSON.stringify(report({ app: { status: "running" } })))).toBe(204);
+    expect(w2.kv.data.has(`stopped:${ID}`)).toBe(false);
+
+    // 4) If the site still fails after running cleared stopped:<id> (e.g., failed release command
+    // after deploy removed .stopped), probes must transition stopped -> suspect -> down instead of
+    // staying silent.
+    w2.posts.length = 0;
+    w2.answers.set("shop.example.com", 502);
+    w2.answers.set("api.example.com", 502);
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    const stSuspect = JSON.parse(w2.kv.data.get(`state:${ID}`) ?? "{}") as UptimeState;
+    expect(stSuspect.hosts["shop.example.com"]?.status).toBe("suspect");
+    expect(w2.posts).toHaveLength(0);
+
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    const stDown = JSON.parse(w2.kv.data.get(`state:${ID}`) ?? "{}") as UptimeState;
+    expect(stDown.hosts["shop.example.com"]?.status).toBe("down");
+    expect(w2.posts).toHaveLength(1);
+    expect(w2.posts[0]?.body).toContain("shop (prod) is down on shop.example.com");
+
+    // 5) N2: if a host goes stopped -> suspect (one transient failure after running cleared
+    // stopped:<id>) and the next probe succeeds, the Worker still posts "runs again".
+    w2.posts.length = 0;
+    w2.kv.data.set(
+      `state:${ID}`,
+      JSON.stringify({
+        hosts: {
+          "shop.example.com": {
+            status: "stopped",
+            since: "2026-11-25T10:00:00Z",
+            reason: "answered with status 502",
+          },
+        },
+      }),
+    );
+    w2.answers.set("shop.example.com", 502);
+    w2.answers.set("api.example.com", 200);
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    expect(w2.posts).toHaveLength(0);
+    w2.answers.set("shop.example.com", 200);
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    expect(w2.posts).toHaveLength(1);
+    expect(w2.posts[0]?.body).toContain("shop (prod) runs again on shop.example.com");
+  });
 });

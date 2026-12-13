@@ -11,7 +11,7 @@ export const SCALEWAY_ENV = {
   projectId: "SCW_DEFAULT_PROJECT_ID",
 } as const;
 
-export const SCALEWAY_CREDENTIALS_HINT = `Create a Scaleway API key with InstancesFullAccess on your project at ${SCALEWAY_KEYS_URL}, then export ${SCALEWAY_ENV.accessKey}, ${SCALEWAY_ENV.secretKey} and ${SCALEWAY_ENV.projectId}.`;
+export const SCALEWAY_CREDENTIALS_HINT = `Create a Scaleway API key with InstancesFullAccess and BlockStorageFullAccess on your project at ${SCALEWAY_KEYS_URL}, then export ${SCALEWAY_ENV.accessKey}, ${SCALEWAY_ENV.secretKey} and ${SCALEWAY_ENV.projectId}.`;
 
 const ScalewayErrorSchema = z.object({
   message: z.string().optional(),

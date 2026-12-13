@@ -45,6 +45,7 @@ import {
   type OwnDeployTarget,
   servicesOn,
 } from "@opscrew/plan-schema";
+import { ordersInLocation } from "@opscrew/providers";
 import {
   blockingPolicyFailures,
   evaluateCompanionPolicies,
@@ -1065,11 +1066,24 @@ export async function ownEngineEnv(
   run: Pick<OwnServerRun, "address" | "target">,
   env: Record<string, string | undefined>,
   outputs?: () => Promise<Record<string, unknown> | undefined>,
+  options?: { destroying?: boolean },
 ): Promise<void> {
+  const knownOutputs = outputs === undefined ? undefined : await outputs();
+  const knownServerId =
+    knownOutputs !== undefined && typeof knownOutputs.server_id === "string"
+      ? knownOutputs.server_id
+      : undefined;
+  const createdOptions =
+    knownServerId !== undefined || options?.destroying === true
+      ? {
+          ...(knownServerId !== undefined ? { serverId: knownServerId } : {}),
+          ...(options?.destroying === true ? { destroying: true } : {}),
+        }
+      : undefined;
   const created =
     run.target.created === undefined
       ? undefined
-      : await setCreatedVariables(deps, run.target.created, env);
+      : await setCreatedVariables(deps, run.target.created, env, createdOptions);
   if (run.target.access === "public" && run.target.home !== undefined) {
     setAddressVariables(env, undefined);
     return;
@@ -1078,8 +1092,16 @@ export async function ownEngineEnv(
   const address =
     run.address ??
     recorded ??
-    (outputs === undefined ? undefined : addressFromOutputs((await outputs()) ?? {}));
+    (knownOutputs === undefined ? undefined : addressFromOutputs(knownOutputs));
   if (address === undefined && created !== undefined && run.target.access === "public") {
+    const orderedProvider =
+      run.target.created !== undefined &&
+      ordersInLocation(run.target.created.provider) &&
+      !("serverId" in created);
+    if (orderedProvider) {
+      setAddressVariables(env, undefined);
+      return;
+    }
     setAddressVariables(env, createdPublicAddress(created));
     return;
   }
@@ -1097,7 +1119,10 @@ function createdPublicAddress(
   created: CreatedServer | (AdoptedServer & { ipv4: string }),
 ): ServerAddress {
   if ("serverId" in created) return { ipv4: created.ipv4 };
-  const ipv4 = created.address === "dhcp" ? undefined : created.address.split("/")[0];
+  const ipv4 =
+    created.address === undefined || created.address === "dhcp"
+      ? undefined
+      : created.address.split("/")[0];
   if (ipv4 !== undefined && isPublicAddress(ipv4)) return { ipv4 };
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

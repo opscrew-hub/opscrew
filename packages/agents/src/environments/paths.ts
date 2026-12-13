@@ -1,4 +1,4 @@
-import { type ProjectPaths, resolveProjectPaths } from "@opscrew/core";
+import { type ProjectPaths, projectHomeFolderId, resolveProjectPaths } from "@opscrew/core";
 import { type DeployPlan, environmentsOf, readOptionalArtifact } from "@opscrew/plan-schema";
 
 /**
@@ -6,10 +6,13 @@ import { type DeployPlan, environmentsOf, readOptionalArtifact } from "@opscrew/
  * key, kept), beside `paths`: the same project and OpsCrew home.
  */
 export function environmentPaths(paths: ProjectPaths, name: string): ProjectPaths {
+  const projectHomeId = projectHomeFolderId(paths);
   return resolveProjectPaths(paths.root, {
     env: { OPSCREW_HOME: paths.homeDir },
     ...(paths.app === undefined ? {} : { app: paths.app }),
     environment: name,
+    ...(projectHomeId === undefined ? {} : { projectHomeId }),
+    projectId: paths.projectId,
   });
 }
 

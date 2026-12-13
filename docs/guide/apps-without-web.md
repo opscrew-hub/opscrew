@@ -14,9 +14,12 @@ OpsCrew supports two health checks for apps without a web process:
   without restarting. Docker's own health check is disabled (`disable: true`). Best when the
   process exits on fatal errors.
 - **`kind: command`** — runs a one-line command inside the container on Docker's health-check
-  schedule (every 30 s, 10 s timeout, 3 retries, 60 s start period, 2 s start interval). During a
-  deploy, OpsCrew waits for Docker to report `healthy` within the deploy timeout and then verifies
-  the container stays running for 30 seconds without restarting.
+  schedule (every 30 s, 10 s timeout, 3 retries, 2 s start interval, and a 60 s start period by
+  default). Set optional `startPeriodSeconds` (`0`–`900`, whole seconds) for containers that need
+  longer to warm up before failed checks count (for example downloading game-server files or
+  generating a world on first boot). During a deploy, OpsCrew waits
+  `startPeriodSeconds + 90` seconds (the start period plus `interval × retries`) for Docker to
+  report `healthy` and then verifies the container stays running for 30 seconds without restarting.
 
 > **Never put secrets in `app.healthCheck.command`.** The command is written into `compose.yaml`
 > and committed in git. Read any token or password from environment variables inside the container
@@ -76,6 +79,8 @@ For a command check, replace `healthCheck` with:
   healthCheck:
     kind: command
     command: python -m bot.health
+    # Optional: 0–900 seconds before failed checks count (default 60).
+    startPeriodSeconds: 300
 ```
 
 ## Supported targets

@@ -80,8 +80,27 @@ describe("apps without a web process: start, rollback, hold scripts (FR-6807, FR
     expect(start).toContain("{{.State.Health.Status}}");
     expect(start).toContain("python -m bot.health");
     expect(start).toContain("did not pass its health check");
+    expect(start).toContain("_deadline=$(( $(date +%s) + 150 ))");
+    expect(start).toContain("within 150 seconds");
+    expect(rollback).toContain("_deadline=$(( $(date +%s) + 150 ))");
     expect(start).toMatchSnapshot("start-command");
     expect(rollback).toMatchSnapshot("rollback-command");
+  });
+
+  it("sizes the deploy and rollback health wait to startPeriodSeconds + interval * retries (#300)", () => {
+    for (const [startPeriodSeconds, expectedWait] of [
+      [undefined, 150],
+      [0, 90],
+      [300, 390],
+      [900, 990],
+    ] as const) {
+      const plan = noWebCommandPlan("python -m bot.health", { startPeriodSeconds });
+      const start = switchCommands(plan, []).join("\n");
+      const rollback = rollbackCommands(plan).join("\n");
+      expect(start).toContain(`_deadline=$(( $(date +%s) + ${expectedWait} ))`);
+      expect(start).toContain(`within ${expectedWait} seconds`);
+      expect(rollback).toContain(`_deadline=$(( $(date +%s) + ${expectedWait} ))`);
+    }
   });
 });
 

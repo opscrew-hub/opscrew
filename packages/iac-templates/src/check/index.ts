@@ -202,8 +202,10 @@ export function renderCheck(input: {
       plan,
       environment: {
         key,
+        ...(app === undefined ? {} : { app: plan.app.name }),
         hosts: checkHosts(plan),
         ...(server === undefined ? {} : { server }),
+        ...(app !== undefined && server === undefined ? { appServerId: app.id } : {}),
         ...(extraServers.length === 0 ? {} : { extraServers }),
         ...(snapshots === undefined ? {} : { snapshots }),
         ...(controller === undefined ? {} : { controller }),

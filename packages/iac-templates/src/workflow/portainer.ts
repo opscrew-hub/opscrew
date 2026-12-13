@@ -198,6 +198,10 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
           "    exit 1",
         ]
       : [];
+  const stoppedHint =
+    swarm === true
+      ? ""
+      : " If the app was stopped with \\`opscrew stop\\`, run \\`opscrew start\\` first.";
   return [
     "set -euo pipefail",
     'digest="${IMAGE##*@sha256:}"',
@@ -220,7 +224,7 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
     'if [[ "$state" == previous ]]; then',
     `  echo "::error::After ${minutes} minutes the site at $URL still runs the previous version: Portainer did not deploy the new one. ${where}"`,
     "else",
-    `  echo "::error::The new version did not answer at $URL within ${minutes} minutes. ${where}"`,
+    `  echo "::error::The new version did not answer at $URL within ${minutes} minutes. ${where}${stoppedHint}"`,
     "fi",
     "exit 1",
   ];

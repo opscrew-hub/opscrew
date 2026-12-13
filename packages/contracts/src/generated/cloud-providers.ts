@@ -16,6 +16,7 @@ export const CLOUD_PROVIDER_IDS = [
   "ionos",
   "netcup",
   "proxmox",
+  "ovhcloudvps",
 ] as const;
 
 /** The id of a built-in cloud server provider. */
@@ -50,6 +51,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       isolation: "project",
       envVar: "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
     },
+    volume: {
+      minGb: 10,
+      maxGb: 10240,
+      resize: "online",
+    },
   },
   {
     contractVersion: 1,
@@ -77,6 +83,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       currency: "USD",
       minHealthIntervalSeconds: 3,
       sourceFiltering: true,
+    },
+    volume: {
+      minGb: 1,
+      maxGb: 16384,
+      resize: "unknown",
     },
   },
   {
@@ -106,6 +117,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["ovhcloud", "openstack"],
       configDirs: [],
     },
+    volume: {
+      minGb: 10,
+      maxGb: 12000,
+      resize: "unknown",
+    },
   },
   {
     contractVersion: 1,
@@ -134,6 +150,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["linode-cli"],
       configDirs: [],
     },
+    volume: {
+      minGb: 10,
+      maxGb: 10240,
+      resize: "stopped",
+    },
   },
   {
     contractVersion: 1,
@@ -147,6 +168,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["vultr-cli"],
       configDirs: [],
+    },
+    volume: {
+      minGb: 1,
+      maxGb: 10240,
+      resize: "unknown",
     },
   },
   {
@@ -168,6 +194,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["scw"],
       configDirs: ["scw"],
     },
+    volume: {
+      minGb: 5,
+      maxGb: 15000,
+      resize: "unknown",
+    },
   },
   {
     contractVersion: 1,
@@ -188,6 +219,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["upctl"],
       configDirs: ["upctl.yaml"],
     },
+    volume: {
+      minGb: 1,
+      maxGb: 4096,
+      resize: "stopped",
+    },
   },
   {
     contractVersion: 1,
@@ -201,6 +237,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["ionosctl"],
       configDirs: ["ionosctl"],
+    },
+    volume: {
+      minGb: 1,
+      maxGb: 4096,
+      resize: "unknown",
     },
   },
   {
@@ -236,6 +277,21 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     },
     agentPolicy: {
       commands: ["qm", "pvesh", "pveum"],
+      configDirs: [],
+    },
+  },
+  {
+    contractVersion: 1,
+    id: "ovhcloudvps",
+    order: 130,
+    defaultImage: "Ubuntu 24.04",
+    serverSetup: "host-plan",
+    credentials: {
+      envPrefixes: ["OVH"],
+      redaction: [],
+    },
+    agentPolicy: {
+      commands: ["ovhcloud"],
       configDirs: [],
     },
   },

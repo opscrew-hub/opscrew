@@ -14,6 +14,7 @@ import { runtimeDir } from "../runtime-dir";
 import { NIGHTLY, splitPlan, withPlan, withProcesses } from "./__fixtures__/plans";
 import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import {
+  CONTROLLER_PAUSED_FILE,
   copyServerRollbackCommands,
   copyServerSwitchCommands,
   type EdgeFiles,
@@ -21,7 +22,9 @@ import {
   MOVE_COPIED_NOTICE,
   MOVE_WAITING,
   MOVE_WAITING_NOTICE,
+  RESTORE_HELD,
   rollbackCommands,
+  STOPPED_MARKER,
   switchCommands,
 } from "./switch";
 
@@ -734,6 +737,226 @@ describe.skipIf(!shWorks())(
       expect(calls()).toContain("docker compose up -d --no-deps --no-recreate --scale");
       expect(calls()).toContain("kamal-proxy deploy shop");
       expect(calls()).not.toContain("--no-start");
+    });
+
+    it("removes .stopped on a copy server during switch, and keeps it when held (T7908)", () => {
+      write(file(".env"), `APP_IMAGE=${OLD}\n`);
+      write(file(STOPPED_MARKER), '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      // Held refusal leaves .stopped intact.
+      write(file(RESTORE_HELD), "restore\n");
+      const held = switchCopy(IMAGE, "inactive");
+      expect(held.status).not.toBe(0);
+      expect(existsSync(file(STOPPED_MARKER))).toBe(true);
+
+      // Once unheld, switch removes .stopped.
+      rmSync(file(RESTORE_HELD));
+      const start = switchCopy(IMAGE, "inactive");
+      expect(start.status, start.output).toBe(0);
+      expect(existsSync(file(STOPPED_MARKER))).toBe(false);
+    });
+  },
+);
+
+describe.skipIf(!shWorks())(
+  "waking a stopped app on deploy, rollback and promote (T7908)",
+  { timeout: 180_000 },
+  () => {
+    const WAKE_DOCKER = FAKE_DOCKER.replace(
+      '  "compose ps") cut -d " " -f 1 "$state" ;;',
+      [
+        '  "compose ps")',
+        '    if [ "$3" = -aq ] && [ -n "${4:-}" ]; then',
+        '      case " ${EXISTING_SERVICES:-db} " in *" $4 "*) echo "c-$4" ;; esac',
+        "    else",
+        '      cut -d " " -f 1 "$state"',
+        "    fi ;;",
+        '  "compose start")',
+        "    shift 2",
+        '    for _a in "$@"; do',
+        '      case "$_a" in -*) continue ;; esac',
+        '      case " ${EXISTING_SERVICES:-db} " in *" $_a "*) ;; *) echo "no such service container: $_a" >&2; exit 1 ;; esac',
+        "    done ;;",
+      ].join("\n"),
+    ).replace(
+      '  "compose run") echo "a one-off container ran: $*" >&2; exit 1 ;;',
+      '  "compose run") exit 0 ;;',
+    );
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), "opscrew-wake-")).replaceAll("\\", "/");
+      fakeBin(work, { docker: WAKE_DOCKER, flock: FAKE_FLOCK });
+    });
+    afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+    function dbAndCachePlan(extra: Record<string, unknown> = {}): DeployPlan {
+      const base = localhostPlan();
+      return DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, releaseCommand: "npm run migrate" },
+        services: [
+          {
+            name: "db",
+            kind: "postgres",
+            version: "17",
+            enabled: true,
+            memoryMb: 256,
+            reason: "test",
+            licence: "PostgreSQL",
+            options: {},
+          },
+          {
+            name: "cache",
+            kind: "valkey",
+            version: "8",
+            enabled: true,
+            memoryMb: 64,
+            reason: "test",
+            licence: "BSD-3-Clause",
+            options: { mode: "cache" },
+          },
+        ],
+        ...extra,
+      });
+    }
+
+    it("starts data services with docker compose start --wait before release and removes .stopped", () => {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+
+      const res = run(switchCommands(plan, [], localFiles("shop.localhost")));
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+
+      const docker = (read(`${work}/docker.log`) ?? "").split("\n");
+      const startIdx = docker.indexOf("docker compose start --wait db");
+      const upIdx = docker.findIndex((l) => l.startsWith("docker compose up -d --no-deps --wait"));
+      const releaseIdx = docker.findIndex((l) => l.startsWith("docker compose run --rm --no-deps"));
+      expect(startIdx).toBeGreaterThanOrEqual(0);
+      expect(upIdx).toBeGreaterThan(startIdx);
+      expect(releaseIdx).toBeGreaterThan(startIdx);
+      // Cache-mode Valkey is not a data service and is not named in `compose start --wait`.
+      expect(docker[startIdx]).not.toContain("cache");
+    });
+
+    it("skips a newly added data service with no container yet instead of failing compose start", () => {
+      const plan = dbAndCachePlan({
+        services: [
+          ...dbAndCachePlan().services,
+          {
+            name: "queue",
+            kind: "valkey",
+            version: "8",
+            enabled: true,
+            memoryMb: 64,
+            reason: "test",
+            licence: "BSD-3-Clause",
+            options: { mode: "queue" },
+          },
+        ],
+      });
+      upload(plan, "shop.localhost");
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+
+      // Only `db` already has a container; `queue` is newly added (compose start fails if called for it).
+      const res = run(switchCommands(plan, [], localFiles("shop.localhost")), {
+        EXISTING_SERVICES: "db",
+      });
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      const docker = (read(`${work}/docker.log`) ?? "").split("\n");
+      expect(docker).toContain("docker compose start --wait db");
+      expect(
+        docker.some((l) => l.startsWith("docker compose start --wait") && l.includes("queue")),
+      ).toBe(false);
+    });
+
+    it("refuses a canary deploy while the app is stopped and leaves .stopped intact", () => {
+      const base = testPlan({ domain: "example.com" });
+      const canaryPlan = DeployPlanSchema.parse({
+        ...base,
+        scaling: { canary: { enabled: true } },
+      });
+      upload(canaryPlan, "example.com", false);
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+
+      const res = runSh(switchCommands(canaryPlan, []), [IMAGE, "canary", "10"], {
+        WORK: work,
+        OPSCREW_APPS_DIR: appsDir(),
+        OPSCREW_EDGE_DIR: edgeDir(),
+      });
+      expect(res.status).not.toBe(0);
+      expect(res.output).toContain("opscrew start");
+      expect(existsSync(marker)).toBe(true);
+      expect(read(`${work}/docker.log`) ?? "").not.toContain("docker compose start --wait");
+    });
+
+    it("does not run docker compose start --wait when .stopped is absent", () => {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+
+      const res = run(switchCommands(plan, [], localFiles("shop.localhost")));
+      expect(res.status, res.output).toBe(0);
+      expect(read(`${work}/docker.log`) ?? "").not.toContain("docker compose start --wait");
+    });
+
+    it("leaves .stopped untouched when refused by paused or held check", () => {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+
+      const paused = `${appsDir()}/shop/${CONTROLLER_PAUSED_FILE}`;
+      write(paused, '{"pausedAt":"2026-12-12T09:00:00Z"}\n');
+      const refusedPaused = run(switchCommands(plan, [], localFiles("shop.localhost")));
+      expect(refusedPaused.status).not.toBe(0);
+      expect(existsSync(marker)).toBe(true);
+      rmSync(paused);
+
+      const held = `${appsDir()}/shop/${RESTORE_HELD}`;
+      write(held, "restore\n");
+      const refusedHeld = run(switchCommands(plan, [], localFiles("shop.localhost")));
+      expect(refusedHeld.status).not.toBe(0);
+      expect(existsSync(marker)).toBe(true);
+    });
+
+    it("wakes a stopped app on rollback dispatch and on a promoted environment (same script)", () => {
+      const plan = dbAndCachePlan();
+      upload(plan, "shop.localhost");
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+
+      const rb = runSh(
+        switchCommands(plan, [], localFiles("shop.localhost")),
+        [IMAGE, "rollback"],
+        {
+          WORK: work,
+          OPSCREW_APPS_DIR: appsDir(),
+          OPSCREW_EDGE_DIR: edgeDir(),
+        },
+      );
+      expect(rb.status, rb.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(read(`${work}/docker.log`) ?? "").toContain("docker compose start --wait db");
+
+      // Promoted environment uses the exact same switchCommands wake logic.
+      const stagingBase = localhostPlan({ environment: "staging" });
+      const promotedPlan = DeployPlanSchema.parse({
+        ...stagingBase,
+        app: { ...stagingBase.app, releaseCommand: "npm run migrate" },
+        environment: { name: "staging", deploySource: { from: "promote", source: "dev" } },
+        services: plan.services,
+      });
+      upload(promotedPlan, "shop-staging.localhost");
+      const promotedMarker = `${appsDir()}/shop-staging/${STOPPED_MARKER}`;
+      write(promotedMarker, '{"version":1,"stoppedAt":"2026-12-12T10:05:00Z"}\n');
+      rmSync(`${work}/docker.log`);
+      const prom = run(switchCommands(promotedPlan, [], localFiles("shop-staging.localhost")));
+      expect(prom.status, prom.output).toBe(0);
+      expect(existsSync(promotedMarker)).toBe(false);
+      expect(read(`${work}/docker.log`) ?? "").toContain("docker compose start --wait db");
     });
   },
 );

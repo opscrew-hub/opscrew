@@ -44,11 +44,22 @@ export interface StaticFlavor {
   hourly: number;
 }
 
-/** The plans OpsCrew offers (research R2.3). */
+/** The plans OpsCrew offers (research R2.3; d2-2 added in 080 T8005 from the same 2026-11-21 IE catalogue). */
 export const STATIC_FLAVORS: readonly StaticFlavor[] = [
-  // No d2-2 (25 GB): design sizes every app at 40 GB of disk or more, so it could never be picked.
+  { name: "d2-2", vcpus: 1, memoryGb: 2, diskGb: 25, cpuType: "shared", hourly: 0.0104 },
   { name: "d2-4", vcpus: 2, memoryGb: 4, diskGb: 50, cpuType: "shared", hourly: 0.0206 },
   { name: "d2-8", vcpus: 4, memoryGb: 8, diskGb: 50, cpuType: "shared", hourly: 0.0372 },
   { name: "b3-8", vcpus: 2, memoryGb: 8, diskGb: 50, cpuType: "dedicated", hourly: 0.0512 },
   { name: "b3-16", vcpus: 4, memoryGb: 16, diskGb: 100, cpuType: "dedicated", hourly: 0.1023 },
 ];
+
+/**
+ * Dated static published price for OVHcloud High Speed Block Storage (net EUR per GB-month, excl.
+ * VAT).
+ *
+ * Source: https://www.ovhcloud.com/en-ie/public-cloud/prices/ read 2026-12-12 (€0.000132/GB/hour
+ * × 730h ≈ €0.0964/GB/month, billed hourly).
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0964;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE = "https://www.ovhcloud.com/en-ie/public-cloud/prices/";

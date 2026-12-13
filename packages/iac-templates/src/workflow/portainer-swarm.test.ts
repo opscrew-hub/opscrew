@@ -47,15 +47,21 @@ const FAILED = [
   "    exit 1",
 ];
 
+/** The standalone-only hint reminding the user to start a stopped stack before deploying (079). */
+const STANDALONE_STOPPED_HINT =
+  " If the app was stopped with \\`opscrew stop\\`, run \\`opscrew start\\` first.";
+
 describe("the Swarm's deploy wait", () => {
-  it("adds only the failed branch to the standalone wait, and changes nothing else", () => {
+  it("adds only the failed branch (and omits the standalone stopped hint) relative to the standalone wait", () => {
     const standalone = workflow(standalonePlan);
     const swarm = workflow(swarmPlan);
     const lines = (health(swarmPlan).run ?? "").split("\n");
     const at = lines.indexOf(FAILED[0] ?? "");
     expect(lines.slice(at, at + FAILED.length)).toEqual(FAILED);
     lines.splice(at, FAILED.length);
-    expect(lines.join("\n")).toBe(health(standalonePlan).run);
+    const standaloneRun = health(standalonePlan).run ?? "";
+    expect(standaloneRun).toContain(STANDALONE_STOPPED_HINT);
+    expect(lines.join("\n")).toBe(standaloneRun.replace(STANDALONE_STOPPED_HINT, ""));
     expect({ ...health(swarmPlan), run: "" }).toEqual({ ...health(standalonePlan), run: "" });
     const others = (doc: Workflow) => ({
       ...doc,

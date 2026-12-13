@@ -436,6 +436,52 @@ describe("opscrew db promote's failures", () => {
       ),
     ).toBe(true);
   });
+
+  it("reports and honors the extended wait on replica promotion when startPeriodSeconds is 600 (#300)", async () => {
+    const w = await switchWorld();
+    const { port: _port, healthPath: _healthPath, ...appRest } = w.plan.app;
+    const noWeb = DeployPlanSchema.parse({
+      ...w.plan,
+      app: {
+        ...appRest,
+        healthCheck: { kind: "command", command: "python -m bot.health", startPeriodSeconds: 600 },
+      },
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...w.plan.security, httpAllowedFrom: "any" },
+    });
+    await writeArtifact("plan", w.deps.paths.files.plan, noWeb);
+    const steps: string[] = [];
+    const origStep = w.deps.reporter.step.bind(w.deps.reporter);
+    w.deps.reporter.step = (msg) => {
+      steps.push(msg);
+      origStep(msg);
+    };
+    let clock = 0;
+    const baseRun = w.servers.app.run.bind(w.servers.app);
+    w.servers.app.run = async (command, options) => {
+      if (command.includes("docker inspect")) {
+        return {
+          exitCode: 0,
+          stdout: clock < 360_000 ? "running false 0 starting\n" : "running false 0 healthy\n",
+          stderr: "",
+        };
+      }
+      return baseRun(command, options);
+    };
+    const services = {
+      ...w.services,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+      now: () => clock,
+    };
+
+    const promoted = await promoteReplica(w.deps, { services });
+    expect(promoted.deployment.placement?.db).toBe("standby");
+    expect(steps).toContain("Checking that the app passes its process check (up to 12 minutes)");
+    expect(clock).toBeGreaterThanOrEqual(390_000);
+  });
 });
 
 describe("choosing the database", () => {

@@ -304,6 +304,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -325,11 +326,11 @@ stages:
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           exit 1
                         fi
                         start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        _deadline=$(( $(date +%s) + 60 ))
+                        _deadline=$(( $(date +%s) + 150 ))
                         _healthy=0
                         while [ "$(date +%s)" -lt "$_deadline" ]; do
                           _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -341,7 +342,7 @@ stages:
                         done
                         if [ "$_healthy" -ne 1 ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           docker rm -f "$id" > /dev/null 2>&1 || true
                           exit 1
                         fi
@@ -406,6 +407,33 @@ stages:
                           esac
                           if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                           (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                        fi
+                        _img_repo="\${APP_IMAGE%%@*}"
+                        case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                        if [ -n "$_img_repo" ]; then
+                          _keep_ids=" "
+                          _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                          if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                          for _env_file in ../*/.env ../*/.env.previous; do
+                            [ -f "$_env_file" ] || continue
+                            _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                            [ -n "$_ref" ] || continue
+                            _ref_repo="\${_ref%%@*}"
+                            case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                            [ "$_ref_repo" = "$_img_repo" ] || continue
+                            _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                            if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                          done
+                          _prune_failed=0
+                          _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                          for _img_id in $_old_ids; do
+                            [ -n "$_img_id" ] || continue
+                            case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                            if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                          done
+                          if [ "$_prune_failed" -ne 0 ]; then
+                            echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                          fi
                         fi
                         echo finished > .start.outcome
                         OPSCREW_SWITCH_EOF
@@ -623,6 +651,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -644,11 +673,11 @@ stages:
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           exit 1
                         fi
                         start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        _deadline=$(( $(date +%s) + 60 ))
+                        _deadline=$(( $(date +%s) + 150 ))
                         _healthy=0
                         while [ "$(date +%s)" -lt "$_deadline" ]; do
                           _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -660,7 +689,7 @@ stages:
                         done
                         if [ "$_healthy" -ne 1 ]; then
                           if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                           docker rm -f "$id" > /dev/null 2>&1 || true
                           exit 1
                         fi
@@ -725,6 +754,33 @@ stages:
                           esac
                           if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                           (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                        fi
+                        _img_repo="\${APP_IMAGE%%@*}"
+                        case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                        if [ -n "$_img_repo" ]; then
+                          _keep_ids=" "
+                          _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                          if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                          for _env_file in ../*/.env ../*/.env.previous; do
+                            [ -f "$_env_file" ] || continue
+                            _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                            [ -n "$_ref" ] || continue
+                            _ref_repo="\${_ref%%@*}"
+                            case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                            [ "$_ref_repo" = "$_img_repo" ] || continue
+                            _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                            if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                          done
+                          _prune_failed=0
+                          _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                          for _img_id in $_old_ids; do
+                            [ -n "$_img_id" ] || continue
+                            case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                            if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                          done
+                          if [ "$_prune_failed" -ne 0 ]; then
+                            echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                          fi
                         fi
                         echo finished > .start.outcome
                         OPSCREW_SWITCH_EOF
@@ -1092,6 +1148,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -1171,6 +1228,33 @@ stages:
                           esac
                           if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                           (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                        fi
+                        _img_repo="\${APP_IMAGE%%@*}"
+                        case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                        if [ -n "$_img_repo" ]; then
+                          _keep_ids=" "
+                          _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                          if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                          for _env_file in ../*/.env ../*/.env.previous; do
+                            [ -f "$_env_file" ] || continue
+                            _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                            [ -n "$_ref" ] || continue
+                            _ref_repo="\${_ref%%@*}"
+                            case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                            [ "$_ref_repo" = "$_img_repo" ] || continue
+                            _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                            if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                          done
+                          _prune_failed=0
+                          _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                          for _img_id in $_old_ids; do
+                            [ -n "$_img_id" ] || continue
+                            case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                            if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                          done
+                          if [ "$_prune_failed" -ne 0 ]; then
+                            echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                          fi
                         fi
                         echo finished > .start.outcome
                         OPSCREW_SWITCH_EOF
@@ -1388,6 +1472,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -1467,6 +1552,33 @@ stages:
                           esac
                           if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                           (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                        fi
+                        _img_repo="\${APP_IMAGE%%@*}"
+                        case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                        if [ -n "$_img_repo" ]; then
+                          _keep_ids=" "
+                          _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                          if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                          for _env_file in ../*/.env ../*/.env.previous; do
+                            [ -f "$_env_file" ] || continue
+                            _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                            [ -n "$_ref" ] || continue
+                            _ref_repo="\${_ref%%@*}"
+                            case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                            [ "$_ref_repo" = "$_img_repo" ] || continue
+                            _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                            if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                          done
+                          _prune_failed=0
+                          _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                          for _img_id in $_old_ids; do
+                            [ -n "$_img_id" ] || continue
+                            case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                            if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                          done
+                          if [ "$_prune_failed" -ne 0 ]; then
+                            echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                          fi
                         fi
                         echo finished > .start.outcome
                         OPSCREW_SWITCH_EOF
@@ -1760,6 +1872,7 @@ pipelines:
                     RUN_IMAGE="$1"
                     MODE="\${2:-deploy}"
                     _release_ran=false
+                    if [ -f .stopped ]; then rm -f .stopped; fi
                     keep_failed() {
                       (
                         umask 077
@@ -1781,11 +1894,11 @@ pipelines:
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
                       if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                       exit 1
                     fi
                     start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                    _deadline=$(( $(date +%s) + 60 ))
+                    _deadline=$(( $(date +%s) + 150 ))
                     _healthy=0
                     while [ "$(date +%s)" -lt "$_deadline" ]; do
                       _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -1797,7 +1910,7 @@ pipelines:
                     done
                     if [ "$_healthy" -ne 1 ]; then
                       if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                       docker rm -f "$id" > /dev/null 2>&1 || true
                       exit 1
                     fi
@@ -1862,6 +1975,33 @@ pipelines:
                       esac
                       if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                       (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    fi
+                    _img_repo="\${APP_IMAGE%%@*}"
+                    case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                    if [ -n "$_img_repo" ]; then
+                      _keep_ids=" "
+                      _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                      if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                      for _env_file in ../*/.env ../*/.env.previous; do
+                        [ -f "$_env_file" ] || continue
+                        _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                        [ -n "$_ref" ] || continue
+                        _ref_repo="\${_ref%%@*}"
+                        case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                        [ "$_ref_repo" = "$_img_repo" ] || continue
+                        _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                        if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                      done
+                      _prune_failed=0
+                      _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                      for _img_id in $_old_ids; do
+                        [ -n "$_img_id" ] || continue
+                        case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                        if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                      done
+                      if [ "$_prune_failed" -ne 0 ]; then
+                        echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                      fi
                     fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
@@ -2016,6 +2156,7 @@ pipelines:
               RUN_IMAGE="$1"
               MODE="\${2:-deploy}"
               _release_ran=false
+              if [ -f .stopped ]; then rm -f .stopped; fi
               keep_failed() {
                 (
                   umask 077
@@ -2037,11 +2178,11 @@ pipelines:
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
                 if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                 exit 1
               fi
               start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-              _deadline=$(( $(date +%s) + 60 ))
+              _deadline=$(( $(date +%s) + 150 ))
               _healthy=0
               while [ "$(date +%s)" -lt "$_deadline" ]; do
                 _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -2053,7 +2194,7 @@ pipelines:
               done
               if [ "$_healthy" -ne 1 ]; then
                 if [ -n "$id" ]; then keep_failed app "$id" health; fi
-                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
                 docker rm -f "$id" > /dev/null 2>&1 || true
                 exit 1
               fi
@@ -2118,6 +2259,33 @@ pipelines:
                 esac
                 if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                 (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
+              _img_repo="\${APP_IMAGE%%@*}"
+              case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+              if [ -n "$_img_repo" ]; then
+                _keep_ids=" "
+                _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                for _env_file in ../*/.env ../*/.env.previous; do
+                  [ -f "$_env_file" ] || continue
+                  _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                  [ -n "$_ref" ] || continue
+                  _ref_repo="\${_ref%%@*}"
+                  case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                  [ "$_ref_repo" = "$_img_repo" ] || continue
+                  _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                  if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                done
+                _prune_failed=0
+                _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                for _img_id in $_old_ids; do
+                  [ -n "$_img_id" ] || continue
+                  case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                  if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                done
+                if [ "$_prune_failed" -ne 0 ]; then
+                  echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                fi
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
@@ -2381,6 +2549,7 @@ pipelines:
                     RUN_IMAGE="$1"
                     MODE="\${2:-deploy}"
                     _release_ran=false
+                    if [ -f .stopped ]; then rm -f .stopped; fi
                     keep_failed() {
                       (
                         umask 077
@@ -2460,6 +2629,33 @@ pipelines:
                       esac
                       if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                       (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    fi
+                    _img_repo="\${APP_IMAGE%%@*}"
+                    case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                    if [ -n "$_img_repo" ]; then
+                      _keep_ids=" "
+                      _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                      if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                      for _env_file in ../*/.env ../*/.env.previous; do
+                        [ -f "$_env_file" ] || continue
+                        _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                        [ -n "$_ref" ] || continue
+                        _ref_repo="\${_ref%%@*}"
+                        case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                        [ "$_ref_repo" = "$_img_repo" ] || continue
+                        _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                        if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                      done
+                      _prune_failed=0
+                      _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                      for _img_id in $_old_ids; do
+                        [ -n "$_img_id" ] || continue
+                        case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                        if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                      done
+                      if [ "$_prune_failed" -ne 0 ]; then
+                        echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                      fi
                     fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
@@ -2614,6 +2810,7 @@ pipelines:
               RUN_IMAGE="$1"
               MODE="\${2:-deploy}"
               _release_ran=false
+              if [ -f .stopped ]; then rm -f .stopped; fi
               keep_failed() {
                 (
                   umask 077
@@ -2693,6 +2890,33 @@ pipelines:
                 esac
                 if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                 (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
+              _img_repo="\${APP_IMAGE%%@*}"
+              case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+              if [ -n "$_img_repo" ]; then
+                _keep_ids=" "
+                _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                for _env_file in ../*/.env ../*/.env.previous; do
+                  [ -f "$_env_file" ] || continue
+                  _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                  [ -n "$_ref" ] || continue
+                  _ref_repo="\${_ref%%@*}"
+                  case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                  [ "$_ref_repo" = "$_img_repo" ] || continue
+                  _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                  if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                done
+                _prune_failed=0
+                _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                for _img_id in $_old_ids; do
+                  [ -n "$_img_id" ] || continue
+                  case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                  if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                done
+                if [ "$_prune_failed" -ne 0 ]; then
+                  echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                fi
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
@@ -3283,6 +3507,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -3304,11 +3529,11 @@ jobs:
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             exit 1
           fi
           start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-          _deadline=$(( $(date +%s) + 60 ))
+          _deadline=$(( $(date +%s) + 150 ))
           _healthy=0
           while [ "$(date +%s)" -lt "$_deadline" ]; do
             _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -3320,7 +3545,7 @@ jobs:
           done
           if [ "$_healthy" -ne 1 ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             docker rm -f "$id" > /dev/null 2>&1 || true
             exit 1
           fi
@@ -3385,6 +3610,33 @@ jobs:
             esac
             if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
             (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+          fi
+          _img_repo="\${APP_IMAGE%%@*}"
+          case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+          if [ -n "$_img_repo" ]; then
+            _keep_ids=" "
+            _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+            if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+            for _env_file in ../*/.env ../*/.env.previous; do
+              [ -f "$_env_file" ] || continue
+              _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+              [ -n "$_ref" ] || continue
+              _ref_repo="\${_ref%%@*}"
+              case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+              [ "$_ref_repo" = "$_img_repo" ] || continue
+              _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+              if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+            done
+            _prune_failed=0
+            _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+            for _img_id in $_old_ids; do
+              [ -n "$_img_id" ] || continue
+              case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+              if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+            done
+            if [ "$_prune_failed" -ne 0 ]; then
+              echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+            fi
           fi
           echo finished > .start.outcome
           REMOTE
@@ -3492,7 +3744,7 @@ jobs:
               exit 1
             fi
             start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-            _deadline=$(( $(date +%s) + 60 ))
+            _deadline=$(( $(date +%s) + 150 ))
             _healthy=0
             while [ "$(date +%s)" -lt "$_deadline" ]; do
               _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -4394,6 +4646,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -4473,6 +4726,33 @@ jobs:
             esac
             if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
             (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+          fi
+          _img_repo="\${APP_IMAGE%%@*}"
+          case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+          if [ -n "$_img_repo" ]; then
+            _keep_ids=" "
+            _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+            if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+            for _env_file in ../*/.env ../*/.env.previous; do
+              [ -f "$_env_file" ] || continue
+              _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+              [ -n "$_ref" ] || continue
+              _ref_repo="\${_ref%%@*}"
+              case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+              [ "$_ref_repo" = "$_img_repo" ] || continue
+              _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+              if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+            done
+            _prune_failed=0
+            _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+            for _img_id in $_old_ids; do
+              [ -n "$_img_id" ] || continue
+              case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+              if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+            done
+            if [ "$_prune_failed" -ne 0 ]; then
+              echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+            fi
           fi
           echo finished > .start.outcome
           REMOTE
@@ -5485,6 +5765,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -5506,11 +5787,11 @@ jobs:
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             exit 1
           fi
           start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-          _deadline=$(( $(date +%s) + 60 ))
+          _deadline=$(( $(date +%s) + 150 ))
           _healthy=0
           while [ "$(date +%s)" -lt "$_deadline" ]; do
             _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -5522,7 +5803,7 @@ jobs:
           done
           if [ "$_healthy" -ne 1 ]; then
             if [ -n "$id" ]; then keep_failed app "$id" health; fi
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
             docker rm -f "$id" > /dev/null 2>&1 || true
             exit 1
           fi
@@ -5587,6 +5868,33 @@ jobs:
             esac
             if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
             (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+          fi
+          _img_repo="\${APP_IMAGE%%@*}"
+          case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+          if [ -n "$_img_repo" ]; then
+            _keep_ids=" "
+            _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+            if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+            for _env_file in ../*/.env ../*/.env.previous; do
+              [ -f "$_env_file" ] || continue
+              _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+              [ -n "$_ref" ] || continue
+              _ref_repo="\${_ref%%@*}"
+              case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+              [ "$_ref_repo" = "$_img_repo" ] || continue
+              _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+              if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+            done
+            _prune_failed=0
+            _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+            for _img_id in $_old_ids; do
+              [ -n "$_img_id" ] || continue
+              case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+              if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+            done
+            if [ "$_prune_failed" -ne 0 ]; then
+              echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+            fi
           fi
           echo finished > .start.outcome
           REMOTE
@@ -5694,7 +6002,7 @@ jobs:
               exit 1
             fi
             start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-            _deadline=$(( $(date +%s) + 60 ))
+            _deadline=$(( $(date +%s) + 150 ))
             _healthy=0
             while [ "$(date +%s)" -lt "$_deadline" ]; do
               _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -6620,6 +6928,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -6699,6 +7008,33 @@ jobs:
             esac
             if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
             (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+          fi
+          _img_repo="\${APP_IMAGE%%@*}"
+          case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+          if [ -n "$_img_repo" ]; then
+            _keep_ids=" "
+            _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+            if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+            for _env_file in ../*/.env ../*/.env.previous; do
+              [ -f "$_env_file" ] || continue
+              _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+              [ -n "$_ref" ] || continue
+              _ref_repo="\${_ref%%@*}"
+              case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+              [ "$_ref_repo" = "$_img_repo" ] || continue
+              _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+              if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+            done
+            _prune_failed=0
+            _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+            for _img_id in $_old_ids; do
+              [ -n "$_img_id" ] || continue
+              case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+              if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+            done
+            if [ "$_prune_failed" -ne 0 ]; then
+              echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+            fi
           fi
           echo finished > .start.outcome
           REMOTE
@@ -7425,6 +7761,7 @@ deploy:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -7446,11 +7783,11 @@ deploy:
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         exit 1
       fi
       start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-      _deadline=$(( $(date +%s) + 60 ))
+      _deadline=$(( $(date +%s) + 150 ))
       _healthy=0
       while [ "$(date +%s)" -lt "$_deadline" ]; do
         _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -7462,7 +7799,7 @@ deploy:
       done
       if [ "$_healthy" -ne 1 ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         docker rm -f "$id" > /dev/null 2>&1 || true
         exit 1
       fi
@@ -7527,6 +7864,33 @@ deploy:
         esac
         if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
         (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+      fi
+      _img_repo="\${APP_IMAGE%%@*}"
+      case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+      if [ -n "$_img_repo" ]; then
+        _keep_ids=" "
+        _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+        if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+        for _env_file in ../*/.env ../*/.env.previous; do
+          [ -f "$_env_file" ] || continue
+          _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+          [ -n "$_ref" ] || continue
+          _ref_repo="\${_ref%%@*}"
+          case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+          [ "$_ref_repo" = "$_img_repo" ] || continue
+          _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+          if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+        done
+        _prune_failed=0
+        _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+        for _img_id in $_old_ids; do
+          [ -n "$_img_id" ] || continue
+          case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+          if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+        done
+        if [ "$_prune_failed" -ne 0 ]; then
+          echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+        fi
       fi
       echo finished > .start.outcome
       OPSCREW_SWITCH_EOF
@@ -7685,6 +8049,7 @@ rollback:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -7706,11 +8071,11 @@ rollback:
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         exit 1
       fi
       start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-      _deadline=$(( $(date +%s) + 60 ))
+      _deadline=$(( $(date +%s) + 150 ))
       _healthy=0
       while [ "$(date +%s)" -lt "$_deadline" ]; do
         _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -7722,7 +8087,7 @@ rollback:
       done
       if [ "$_healthy" -ne 1 ]; then
         if [ -n "$id" ]; then keep_failed app "$id" health; fi
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
         docker rm -f "$id" > /dev/null 2>&1 || true
         exit 1
       fi
@@ -7787,6 +8152,33 @@ rollback:
         esac
         if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
         (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+      fi
+      _img_repo="\${APP_IMAGE%%@*}"
+      case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+      if [ -n "$_img_repo" ]; then
+        _keep_ids=" "
+        _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+        if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+        for _env_file in ../*/.env ../*/.env.previous; do
+          [ -f "$_env_file" ] || continue
+          _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+          [ -n "$_ref" ] || continue
+          _ref_repo="\${_ref%%@*}"
+          case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+          [ "$_ref_repo" = "$_img_repo" ] || continue
+          _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+          if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+        done
+        _prune_failed=0
+        _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+        for _img_id in $_old_ids; do
+          [ -n "$_img_id" ] || continue
+          case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+          if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+        done
+        if [ "$_prune_failed" -ne 0 ]; then
+          echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+        fi
       fi
       echo finished > .start.outcome
       OPSCREW_SWITCH_EOF
@@ -8142,6 +8534,7 @@ deploy:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -8221,6 +8614,33 @@ deploy:
         esac
         if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
         (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+      fi
+      _img_repo="\${APP_IMAGE%%@*}"
+      case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+      if [ -n "$_img_repo" ]; then
+        _keep_ids=" "
+        _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+        if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+        for _env_file in ../*/.env ../*/.env.previous; do
+          [ -f "$_env_file" ] || continue
+          _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+          [ -n "$_ref" ] || continue
+          _ref_repo="\${_ref%%@*}"
+          case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+          [ "$_ref_repo" = "$_img_repo" ] || continue
+          _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+          if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+        done
+        _prune_failed=0
+        _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+        for _img_id in $_old_ids; do
+          [ -n "$_img_id" ] || continue
+          case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+          if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+        done
+        if [ "$_prune_failed" -ne 0 ]; then
+          echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+        fi
       fi
       echo finished > .start.outcome
       OPSCREW_SWITCH_EOF
@@ -8379,6 +8799,7 @@ rollback:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -8458,6 +8879,33 @@ rollback:
         esac
         if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
         (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+      fi
+      _img_repo="\${APP_IMAGE%%@*}"
+      case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+      if [ -n "$_img_repo" ]; then
+        _keep_ids=" "
+        _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+        if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+        for _env_file in ../*/.env ../*/.env.previous; do
+          [ -f "$_env_file" ] || continue
+          _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+          [ -n "$_ref" ] || continue
+          _ref_repo="\${_ref%%@*}"
+          case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+          [ "$_ref_repo" = "$_img_repo" ] || continue
+          _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+          if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+        done
+        _prune_failed=0
+        _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+        for _img_id in $_old_ids; do
+          [ -n "$_img_id" ] || continue
+          case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+          if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+        done
+        if [ "$_prune_failed" -ne 0 ]; then
+          echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+        fi
       fi
       echo finished > .start.outcome
       OPSCREW_SWITCH_EOF
@@ -8915,7 +9363,7 @@ restore_values
     exit 1
   fi
   start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-  _deadline=$(( $(date +%s) + 60 ))
+  _deadline=$(( $(date +%s) + 150 ))
   _healthy=0
   while [ "$(date +%s)" -lt "$_deadline" ]; do
     _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -9015,6 +9463,7 @@ export APP_IMAGE="$1"
 RUN_IMAGE="$1"
 MODE="\${2:-deploy}"
 _release_ran=false
+if [ -f .stopped ]; then rm -f .stopped; fi
 keep_failed() {
   (
     umask 077
@@ -9036,11 +9485,11 @@ docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
   if [ -n "$id" ]; then keep_failed app "$id" health; fi
-  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
   exit 1
 fi
 start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-_deadline=$(( $(date +%s) + 60 ))
+_deadline=$(( $(date +%s) + 150 ))
 _healthy=0
 while [ "$(date +%s)" -lt "$_deadline" ]; do
   _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
@@ -9052,7 +9501,7 @@ while [ "$(date +%s)" -lt "$_deadline" ]; do
 done
 if [ "$_healthy" -ne 1 ]; then
   if [ -n "$id" ]; then keep_failed app "$id" health; fi
-  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 150 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
   docker rm -f "$id" > /dev/null 2>&1 || true
   exit 1
 fi
@@ -9117,6 +9566,33 @@ if [ "$_rel_sec" -gt 0 ]; then
   esac
   if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
   (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+fi
+_img_repo="\${APP_IMAGE%%@*}"
+case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+if [ -n "$_img_repo" ]; then
+  _keep_ids=" "
+  _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+  if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+  for _env_file in ../*/.env ../*/.env.previous; do
+    [ -f "$_env_file" ] || continue
+    _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+    [ -n "$_ref" ] || continue
+    _ref_repo="\${_ref%%@*}"
+    case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+    [ "$_ref_repo" = "$_img_repo" ] || continue
+    _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+    if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+  done
+  _prune_failed=0
+  _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+  for _img_id in $_old_ids; do
+    [ -n "$_img_id" ] || continue
+    case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+    if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+  done
+  if [ "$_prune_failed" -ne 0 ]; then
+    echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+  fi
 fi
 echo finished > .start.outcome"
 `;
@@ -9249,6 +9725,7 @@ export APP_IMAGE="$1"
 RUN_IMAGE="$1"
 MODE="\${2:-deploy}"
 _release_ran=false
+if [ -f .stopped ]; then rm -f .stopped; fi
 keep_failed() {
   (
     umask 077
@@ -9328,6 +9805,33 @@ if [ "$_rel_sec" -gt 0 ]; then
   esac
   if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
   (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+fi
+_img_repo="\${APP_IMAGE%%@*}"
+case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+if [ -n "$_img_repo" ]; then
+  _keep_ids=" "
+  _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+  if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+  for _env_file in ../*/.env ../*/.env.previous; do
+    [ -f "$_env_file" ] || continue
+    _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+    [ -n "$_ref" ] || continue
+    _ref_repo="\${_ref%%@*}"
+    case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+    [ "$_ref_repo" = "$_img_repo" ] || continue
+    _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+    if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+  done
+  _prune_failed=0
+  _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+  for _img_id in $_old_ids; do
+    [ -n "$_img_id" ] || continue
+    case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+    if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+  done
+  if [ "$_prune_failed" -ne 0 ]; then
+    echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+  fi
 fi
 echo finished > .start.outcome"
 `;

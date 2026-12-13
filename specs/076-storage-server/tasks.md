@@ -616,7 +616,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
 
 **Every provider task's Verify:** `pnpm gen:providers && pnpm turbo run typecheck --filter=@opscrew/provider-<id> --filter=@opscrew/providers && pnpm --filter @opscrew/provider-<id> exec vitest run && pnpm --filter @opscrew/providers exec vitest run src/index.test.ts src/validate.test.ts && OPSCREW_IT=1 PATH="$PWD/.tools/bin:$PATH" pnpm --filter @opscrew/iac-templates exec vitest run src/infra/infra.test.ts src/infra/storage-replace.test.ts -t <id>`, with `<id>` the provider's id.
 
-- [ ] T7619 [P] [US2] Hetzner Cloud
+- [x] T7619 [P] [US2] Hetzner Cloud
   - **Accept (beyond the common list):** `hcloud_volume` with `delete_protection` from the server's
     variable and `hcloud_volume_attachment`; min 10, max 10240, `resize: "online"`; `device_path` from
     `linux_device`; no token scope beyond today's; the live price from `GET /pricing`
@@ -626,7 +626,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   - **Live confirm:** the static price; `linux_device` on the server; a grow while mounted.
   - **Effort:** high.
 
-- [ ] T7620 [P] [US2] DigitalOcean
+- [x] T7620 [P] [US2] DigitalOcean
   - **Accept:** `digitalocean_volume` and `digitalocean_volume_attachment`; min 1, max 16384; $0.10
     per GiB-month (2026-11-11, `docs.digitalocean.com/products/volumes/details/pricing/`);
     `resize: "unknown"` (the docs say to unmount first); the token's added scopes
@@ -636,7 +636,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   - **Live confirm:** the device path's prefix; whether a grow works mounted (then `online`).
   - **Effort:** high.
 
-- [ ] T7621 [P] [US2] Linode (Akamai)
+- [x] T7621 [P] [US2] Linode (Akamai)
   - **Accept:** `linode_volume` with `linode_id`; min 10, max 10240 (the API's); $0.10 per GB-month;
     `resize: "stopped"`; `volumes:read_write` added to the connector's `scopes` (`src/connector.ts`)
     and the guide; `device_path` from
@@ -645,14 +645,14 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
     the offline plan can't show it; the price page's date.
   - **Effort:** high.
 
-- [ ] T7622 [P] [US2] Vultr
+- [x] T7622 [P] [US2] Vultr
   - **Accept:** `vultr_block_storage` with `attached_to_instance` and `live = true`; min 1 (NVMe), max
     10240; price, `resize` and the token's needs from Vultr's official pages with dates, or as R9's
     "not read" rule says.
   - **Live confirm:** price, device path, token scope, resize, and re-attaching to a replaced server.
   - **Effort:** high.
 
-- [ ] T7623 [P] [US2] Scaleway
+- [x] T7623 [P] [US2] Scaleway
   - **Accept:** `scaleway_block_volume`, attached by `additional_volume_ids` on
     `scaleway_instance_server` (the server module's `volume_ids`); min 5, max 15000; the IAM
     permission set from Scaleway's docs; **the replacement:** the offline plan shows the server's
@@ -662,20 +662,20 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   - **Live confirm:** price, device path, the permission set, resize, the replacement.
   - **Effort:** high.
 
-- [ ] T7624 [P] [US2] UpCloud
+- [x] T7624 [P] [US2] UpCloud
   - **Accept:** `upcloud_storage` attached by `storage_devices` on `upcloud_server`; min 1, max 4096,
     1 GiB steps; no token change; `device_path` by the storage's serial as UpCloud documents it, else
     marked for the live check.
   - **Live confirm:** price, device path, resize, and the replaced server keeping its volume (the offline replacement plan is skipped: the provider reads the account when it is configured, #325).
   - **Effort:** high.
 
-- [ ] T7625 [P] [US2] IONOS Cloud
+- [x] T7625 [P] [US2] IONOS Cloud
   - **Accept:** `ionoscloud_volume` with `server_id`, `disc_virtio_hot_plug` on the server and
     `expose_serial`; sizes, price and resize from IONOS's docs with dates; `device_path` by the serial.
   - **Live confirm:** sizes, price, device path, resize, re-attaching to a replaced server, and the replaced server keeping its volume (the offline replacement plan is skipped: the module reads `ionoscloud_image`, #325).
   - **Effort:** high.
 
-- [ ] T7626 [P] [US2] OVHcloud
+- [x] T7626 [P] [US2] OVHcloud
   - **Accept:** `ovh_cloud_storage_block_volume` attached by `volume_ids` on `ovh_cloud_instance`;
     min 10, max 12000; whether the project policy (`publicCloudProject:apiovh:*`) covers the volume
     API, from OVHcloud's docs.
@@ -684,7 +684,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
 
 ## Wave 6: the guide
 
-- [ ] T7627 [P] [US1] [US2] [US3] [US6] [US7] The storage server page
+- [x] T7627 [P] [US1] [US2] [US3] [US6] [US7] The storage server page
   - **Owns:** a new `docs/guide/storage-server.md`; in `docs/guide/split-placement.md`, one
     pointer paragraph; in `docs/guide/index.md`, its link; in `packages/cli/src/manifests.ts`, the
     generated block `volume-clouds` (`offering.volume !== undefined`) and its test.

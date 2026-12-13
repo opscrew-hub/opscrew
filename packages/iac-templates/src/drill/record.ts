@@ -3,6 +3,8 @@
  * R18, R19, R29): its one-time approval, and the one line each drill leaves in
  * `.snapshots/drills.log` and prints on stdout, with no value in it.
  */
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { commandHealthWaitSeconds } from "../runtime/healthcheck";
 import { SNAPSHOTS_DIR } from "../workflow/snapshots";
 
 /**
@@ -34,6 +36,17 @@ export const DRILL_LIMIT_SECONDS = 30 * 60;
 
 /** How long the app's health check may take to pass on a drill's copy (R17). */
 export const DRILL_HEALTH_SECONDS = 5 * 60;
+
+/**
+ * Seconds a restore drill waits for the app's health check (#300): at least
+ * {@link DRILL_HEALTH_SECONDS} (300 s), extended to `startPeriodSeconds + 90` when a command
+ * health check's wait is longer.
+ */
+export function drillHealthSeconds(plan: Pick<DeployPlan, "app">): number {
+  const check = plan.app.healthCheck;
+  if (check?.kind !== "command") return DRILL_HEALTH_SECONDS;
+  return Math.max(DRILL_HEALTH_SECONDS, commandHealthWaitSeconds(check));
+}
 
 /** How long an app with no health check must keep running on a drill's copy (R17). */
 export const DRILL_RUNNING_SECONDS = 60;

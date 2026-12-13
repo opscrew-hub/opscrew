@@ -11,6 +11,7 @@ import {
   CLOUD_PROVIDERS,
   CLOUD_TARGET_PROVIDERS,
   cloudProvider,
+  ordersInLocation,
   setsUpByHostPlan,
 } from "./index";
 import { validateCloudProvider } from "./validate";
@@ -80,6 +81,17 @@ describe("providers whose servers are set up by host plans (ADR 0029 D15)", () =
     for (const provider of CLOUD_TARGET_PROVIDERS) {
       expect(CLOUD_PROVIDERS).toContain(provider);
     }
+  });
+
+  it("tells providers that order in declared locations from own-hardware host-plan providers", () => {
+    for (const provider of CLOUD_PROVIDERS) {
+      expect(ordersInLocation(provider.id), provider.id).toBe(
+        Object.keys(provider.regions.coordinates).length > 0,
+      );
+    }
+    expect(ordersInLocation("netcup")).toBe(true);
+    expect(ordersInLocation("proxmox")).toBe(false);
+    expect(ordersInLocation("nosuchcloud")).toBe(false);
   });
 
   it("leave a provider declared host-plan out of the cloud targets, but in the registry", async () => {

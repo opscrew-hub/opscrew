@@ -4,11 +4,12 @@
  * version the copy runs, the approval's shared lines, and the copy's env files.
  */
 import { join } from "node:path";
-import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { durationText, listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import {
   DRILL_HEALTH_SECONDS,
   DRILL_RUNNING_SECONDS,
   databaseCount,
+  drillHealthSeconds,
   localBuildImage,
   type SnapshotPart,
 } from "@opscrew/iac-templates";
@@ -196,7 +197,7 @@ export function drillApprovalLines(c: {
         ? `the app's own health check (${web.healthPath}) until healthy, at most ${DRILL_HEALTH_SECONDS / 60} minutes`
         : `the app has none, so it must still run after ${DRILL_RUNNING_SECONDS} seconds`
       : check?.kind === "command" && c.checked
-        ? `the app's own health check (${check.command}) until healthy, at most ${DRILL_HEALTH_SECONDS / 60} minutes`
+        ? `the app's own health check (${check.command}) until healthy, at most ${durationText(drillHealthSeconds(plan) * 1000)}`
         : `the process keeps running for ${DRILL_RUNNING_SECONDS} seconds`;
   return {
     memory: `  Memory: ${listText(limits.map((limit) => `${limit.name} ${limit.mb} MB`))} (${total} MB in all)`,

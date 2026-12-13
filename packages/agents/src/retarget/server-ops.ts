@@ -3,6 +3,7 @@ import { durationText, errorMessage, listText, OpsCrewError, type Redactor } fro
 import {
   appDir,
   CADDY_RELOAD,
+  commandHealthWaitSeconds,
   EDGE_DIR,
   EDGE_PROXIES,
   type EdgeProxy,
@@ -400,7 +401,7 @@ const PROCESS_STABLE_MS = 30_000;
 export interface WaitAppReadyOptions extends ServerOpOptions {
   /** The server's proxy, whose image runs the HTTP check for a web app (default `edgeProxy(plan)`). */
   edge?: EdgeProxy;
-  /** Default 5 minutes. */
+  /** Default `appReadyTimeoutMs(plan)` (5 minutes, extended for `app.healthCheck.startPeriodSeconds`). */
   timeoutMs?: number;
   /** Pause between checks; default 5 seconds. */
   intervalMs?: number;
@@ -429,6 +430,19 @@ export async function isAppReady(remote: RemoteExec, plan: DeployPlan): Promise<
 }
 
 /**
+ * Default timeout for {@link waitAppReady} on an app without a web process (#300): at least 5
+ * minutes, extended to `(startPeriodSeconds + 90s) + stableMs` for a command health check.
+ */
+export function appReadyTimeoutMs(
+  plan: Pick<DeployPlan, "app">,
+  stableMs: number = PROCESS_STABLE_MS,
+): number {
+  const check = plan.app.healthCheck;
+  if (check?.kind !== "command") return 5 * MINUTE;
+  return Math.max(5 * MINUTE, commandHealthWaitSeconds(check) * 1000 + stableMs);
+}
+
+/**
  * Waits until the app is ready (FR-6812, design 7.): calls {@link waitAppHealthy} for a web app,
  * and without one polls the same `docker inspect` as verify until the container stays running
  * without restarting (and `healthy` for `app.healthCheck.kind === "command"`) for 30 seconds.
@@ -447,8 +461,8 @@ export async function waitAppReady(
     });
   }
   const app = options.app ?? plan.app.name;
-  const timeoutMs = options.timeoutMs ?? 5 * MINUTE;
   const stableMs = options.stableMs ?? PROCESS_STABLE_MS;
+  const timeoutMs = options.timeoutMs ?? appReadyTimeoutMs(plan, stableMs);
   const now = options.now ?? Date.now;
   const isCommand = plan.app.healthCheck?.kind === "command";
   let detail = "";

@@ -273,6 +273,18 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      _wake_svcs=""
+                      for _s in db; do
+                        if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                          _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                        fi
+                      done
+                      if [ -n "$_wake_svcs" ]; then
+                        docker compose start --wait $_wake_svcs
+                      fi
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -522,6 +534,33 @@ pipelines:
                       if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                       (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
                     fi
+                    _img_repo="\${APP_IMAGE%%@*}"
+                    case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                    if [ -n "$_img_repo" ]; then
+                      _keep_ids=" "
+                      _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                      if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                      for _env_file in ../*/.env ../*/.env.previous; do
+                        [ -f "$_env_file" ] || continue
+                        _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                        [ -n "$_ref" ] || continue
+                        _ref_repo="\${_ref%%@*}"
+                        case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                        [ "$_ref_repo" = "$_img_repo" ] || continue
+                        _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                        if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                      done
+                      _prune_failed=0
+                      _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                      for _img_id in $_old_ids; do
+                        [ -n "$_img_id" ] || continue
+                        case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                        if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                      done
+                      if [ "$_prune_failed" -ne 0 ]; then
+                        echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                      fi
+                    fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
                     ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$APP_IMAGE" < "$START_SCRIPT_TMP"
@@ -716,6 +755,18 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                _wake_svcs=""
+                for _s in db; do
+                  if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                    _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                  fi
+                done
+                if [ -n "$_wake_svcs" ]; then
+                  docker compose start --wait $_wake_svcs
+                fi
+                rm -f .stopped
               fi
               keep_failed() {
                 (
@@ -965,6 +1016,33 @@ pipelines:
                 esac
                 if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                 (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
+              _img_repo="\${APP_IMAGE%%@*}"
+              case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+              if [ -n "$_img_repo" ]; then
+                _keep_ids=" "
+                _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                for _env_file in ../*/.env ../*/.env.previous; do
+                  [ -f "$_env_file" ] || continue
+                  _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                  [ -n "$_ref" ] || continue
+                  _ref_repo="\${_ref%%@*}"
+                  case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                  [ "$_ref_repo" = "$_img_repo" ] || continue
+                  _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                  if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                done
+                _prune_failed=0
+                _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                for _img_id in $_old_ids; do
+                  [ -n "$_img_id" ] || continue
+                  case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                  if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                done
+                if [ "$_prune_failed" -ne 0 ]; then
+                  echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                fi
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
@@ -1271,6 +1349,18 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      _wake_svcs=""
+                      for _s in db; do
+                        if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                          _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                        fi
+                      done
+                      if [ -n "$_wake_svcs" ]; then
+                        docker compose start --wait $_wake_svcs
+                      fi
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -1520,6 +1610,33 @@ pipelines:
                       if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                       (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
                     fi
+                    _img_repo="\${APP_IMAGE%%@*}"
+                    case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                    if [ -n "$_img_repo" ]; then
+                      _keep_ids=" "
+                      _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                      if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                      for _env_file in ../*/.env ../*/.env.previous; do
+                        [ -f "$_env_file" ] || continue
+                        _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                        [ -n "$_ref" ] || continue
+                        _ref_repo="\${_ref%%@*}"
+                        case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                        [ "$_ref_repo" = "$_img_repo" ] || continue
+                        _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                        if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                      done
+                      _prune_failed=0
+                      _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                      for _img_id in $_old_ids; do
+                        [ -n "$_img_id" ] || continue
+                        case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                        if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                      done
+                      if [ "$_prune_failed" -ne 0 ]; then
+                        echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                      fi
+                    fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
                     ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$APP_IMAGE" < "$START_SCRIPT_TMP"
@@ -1714,6 +1831,18 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                _wake_svcs=""
+                for _s in db; do
+                  if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                    _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                  fi
+                done
+                if [ -n "$_wake_svcs" ]; then
+                  docker compose start --wait $_wake_svcs
+                fi
+                rm -f .stopped
               fi
               keep_failed() {
                 (
@@ -1963,6 +2092,33 @@ pipelines:
                 esac
                 if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                 (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
+              _img_repo="\${APP_IMAGE%%@*}"
+              case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+              if [ -n "$_img_repo" ]; then
+                _keep_ids=" "
+                _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                for _env_file in ../*/.env ../*/.env.previous; do
+                  [ -f "$_env_file" ] || continue
+                  _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                  [ -n "$_ref" ] || continue
+                  _ref_repo="\${_ref%%@*}"
+                  case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                  [ "$_ref_repo" = "$_img_repo" ] || continue
+                  _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                  if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                done
+                _prune_failed=0
+                _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                for _img_id in $_old_ids; do
+                  [ -n "$_img_id" ] || continue
+                  case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                  if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                done
+                if [ "$_prune_failed" -ne 0 ]; then
+                  echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                fi
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
@@ -2269,6 +2425,18 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      _wake_svcs=""
+                      for _s in db; do
+                        if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                          _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                        fi
+                      done
+                      if [ -n "$_wake_svcs" ]; then
+                        docker compose start --wait $_wake_svcs
+                      fi
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -2518,6 +2686,33 @@ pipelines:
                       if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                       (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
                     fi
+                    _img_repo="\${APP_IMAGE%%@*}"
+                    case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+                    if [ -n "$_img_repo" ]; then
+                      _keep_ids=" "
+                      _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                      if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                      for _env_file in ../*/.env ../*/.env.previous; do
+                        [ -f "$_env_file" ] || continue
+                        _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                        [ -n "$_ref" ] || continue
+                        _ref_repo="\${_ref%%@*}"
+                        case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                        [ "$_ref_repo" = "$_img_repo" ] || continue
+                        _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                        if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                      done
+                      _prune_failed=0
+                      _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                      for _img_id in $_old_ids; do
+                        [ -n "$_img_id" ] || continue
+                        case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                        if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                      done
+                      if [ "$_prune_failed" -ne 0 ]; then
+                        echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                      fi
+                    fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
                     ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$APP_IMAGE" < "$START_SCRIPT_TMP"
@@ -2712,6 +2907,18 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                _wake_svcs=""
+                for _s in db; do
+                  if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                    _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                  fi
+                done
+                if [ -n "$_wake_svcs" ]; then
+                  docker compose start --wait $_wake_svcs
+                fi
+                rm -f .stopped
               fi
               keep_failed() {
                 (
@@ -2961,6 +3168,33 @@ pipelines:
                 esac
                 if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
                 (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
+              _img_repo="\${APP_IMAGE%%@*}"
+              case "\${_img_repo##*/}" in *:*) _img_repo="\${_img_repo%:*}" ;; esac
+              if [ -n "$_img_repo" ]; then
+                _keep_ids=" "
+                _cur_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE" 2> /dev/null || true)"
+                if [ -n "$_cur_id" ]; then _keep_ids="\${_keep_ids}\${_cur_id} "; fi
+                for _env_file in ../*/.env ../*/.env.previous; do
+                  [ -f "$_env_file" ] || continue
+                  _ref="$(sed -n 's/^APP_IMAGE=//p' "$_env_file" 2> /dev/null | head -n 1 || true)"
+                  [ -n "$_ref" ] || continue
+                  _ref_repo="\${_ref%%@*}"
+                  case "\${_ref_repo##*/}" in *:*) _ref_repo="\${_ref_repo%:*}" ;; esac
+                  [ "$_ref_repo" = "$_img_repo" ] || continue
+                  _ref_id="$(docker image inspect --format '{{.Id}}' "$_ref" 2> /dev/null || true)"
+                  if [ -n "$_ref_id" ]; then _keep_ids="\${_keep_ids}\${_ref_id} "; fi
+                done
+                _prune_failed=0
+                _old_ids="$(docker images --no-trunc --format '{{.ID}}' "$_img_repo" 2> /dev/null | sort -u || true)"
+                for _img_id in $_old_ids; do
+                  [ -n "$_img_id" ] || continue
+                  case "$_keep_ids" in *" $_img_id "*) continue ;; esac
+                  if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi
+                done
+                if [ "$_prune_failed" -ne 0 ]; then
+                  echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."
+                fi
               fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF

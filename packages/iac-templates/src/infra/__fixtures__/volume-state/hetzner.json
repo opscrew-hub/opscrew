@@ -1,0 +1,297 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000076",
+  "outputs": {},
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "hcloud_ssh_key",
+      "name": "deploy",
+      "provider": "provider[\"registry.terraform.io/hetznercloud/hcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "fingerprint": "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:01",
+            "id": "1001",
+            "labels": {
+              "app": "shop",
+              "managed-by": "opscrew"
+            },
+            "name": "shop-deploy",
+            "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000001 opscrew@test"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "hcloud_firewall",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/hetznercloud/hcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "apply_to": [],
+            "id": "2001",
+            "labels": {
+              "app": "shop",
+              "managed-by": "opscrew"
+            },
+            "name": "shop-firewall",
+            "rule": [
+              {
+                "description": "SSH",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "22",
+                "protocol": "tcp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              },
+              {
+                "description": "HTTP",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "80",
+                "protocol": "tcp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              },
+              {
+                "description": "HTTPS",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "443",
+                "protocol": "tcp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              },
+              {
+                "description": "HTTP/3",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "443",
+                "protocol": "udp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              },
+              {
+                "description": "Ping",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "",
+                "protocol": "icmp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              },
+              {
+                "description": "WireGuard",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "51820",
+                "protocol": "udp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "hcloud_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/hetznercloud/hcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "allow_deprecated_images": false,
+            "backup_window": "",
+            "backups": false,
+            "datacenter": "nbg1-dc3",
+            "delete_protection": true,
+            "firewall_ids": [2001],
+            "id": "3001",
+            "ignore_remote_firewall_ids": false,
+            "image": "ubuntu-24.04",
+            "ipv4_address": "203.0.113.10",
+            "ipv6_address": "2001:db8::10",
+            "ipv6_network": "2001:db8::/64",
+            "iso": null,
+            "keep_disk": false,
+            "labels": {
+              "app": "shop",
+              "managed-by": "opscrew"
+            },
+            "location": "nbg1",
+            "name": "shop",
+            "network": [],
+            "placement_group_id": 0,
+            "primary_disk_size": 40,
+            "public_net": [
+              {
+                "ipv4": 0,
+                "ipv4_enabled": true,
+                "ipv6": 0,
+                "ipv6_enabled": true
+              }
+            ],
+            "rebuild_protection": true,
+            "rescue": null,
+            "server_type": "cx23",
+            "shutdown_before_deletion": false,
+            "ssh_keys": ["1001"],
+            "status": "running",
+            "user_data": "placeholder"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "hcloud_firewall",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/hetznercloud/hcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "apply_to": [],
+            "id": "2002",
+            "labels": {
+              "app": "shop",
+              "managed-by": "opscrew"
+            },
+            "name": "shop-files-firewall",
+            "rule": [
+              {
+                "description": "SSH",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "22",
+                "protocol": "tcp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              },
+              {
+                "description": "Ping",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "",
+                "protocol": "icmp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              },
+              {
+                "description": "WireGuard",
+                "destination_ips": [],
+                "direction": "in",
+                "port": "51820",
+                "protocol": "udp",
+                "source_ips": ["0.0.0.0/0", "::/0"]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "hcloud_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/hetznercloud/hcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "allow_deprecated_images": false,
+            "backup_window": "",
+            "backups": false,
+            "datacenter": "nbg1-dc3",
+            "delete_protection": true,
+            "firewall_ids": [2002],
+            "id": "3002",
+            "ignore_remote_firewall_ids": false,
+            "image": "ubuntu-24.04",
+            "ipv4_address": "203.0.113.20",
+            "ipv6_address": "2001:db8::20",
+            "ipv6_network": "2001:db8::/64",
+            "iso": null,
+            "keep_disk": false,
+            "labels": {
+              "app": "shop",
+              "managed-by": "opscrew"
+            },
+            "location": "nbg1",
+            "name": "shop-files",
+            "network": [],
+            "placement_group_id": 0,
+            "primary_disk_size": 40,
+            "public_net": [
+              {
+                "ipv4": 0,
+                "ipv4_enabled": true,
+                "ipv6": 0,
+                "ipv6_enabled": true
+              }
+            ],
+            "rebuild_protection": true,
+            "rescue": null,
+            "server_type": "cx23",
+            "shutdown_before_deletion": false,
+            "ssh_keys": ["1001"],
+            "status": "running",
+            "user_data": "placeholder"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "hcloud_volume",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/hetznercloud/hcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "automount": null,
+            "delete_protection": true,
+            "format": null,
+            "id": "4001",
+            "labels": {
+              "app": "shop",
+              "managed-by": "opscrew"
+            },
+            "linux_device": "/dev/disk/by-id/scsi-0HC_Volume_4001",
+            "location": "nbg1",
+            "name": "shop-files-volume",
+            "server_id": null,
+            "size": 50
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "hcloud_volume_attachment",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/hetznercloud/hcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "automount": false,
+            "id": "4001",
+            "server_id": 3002,
+            "volume_id": 4001
+          }
+        }
+      ]
+    }
+  ]
+}

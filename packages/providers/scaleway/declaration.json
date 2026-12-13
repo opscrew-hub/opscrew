@@ -16,5 +16,10 @@
   "agentPolicy": {
     "commands": ["scw"],
     "configDirs": ["scw"]
+  },
+  "volume": {
+    "minGb": 5,
+    "maxGb": 15000,
+    "resize": "unknown"
   }
 }

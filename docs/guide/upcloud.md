@@ -16,6 +16,10 @@ backups and the plan list, with your token. UpCloud's Terraform provider reaches
   monthly price. No setup fee. When the credits run out, UpCloud disables your servers (see
   [Billing](#billing)).
 - **A stopped server still bills its plan:** only deleting it ends the cost.
+- **Block storage:** 1 to 4,096 GiB attached MaxIOPS volumes in 1 GiB steps for a storage server,
+  €0.22 per GB per 30 days (€0.2231 per 730-hour month before VAT, as of 2026-12-12, billed
+  hourly); growing a volume stops the server (`resize: "stopped"`); uses the same `UPCLOUD_TOKEN`
+  with no extra token change.
 - **No cloud firewall:** UpCloud's own firewall can't do what OpsCrew needs, so the server's own
   firewall protects it instead (see [The firewall](#the-firewall)).
 - **Not tested on a real UpCloud account yet.** OpsCrew's UpCloud support is tested against fakes
@@ -65,14 +69,14 @@ expiry. So make it under a sub-account that may reach only servers and storage:
 
 1. `npx opscrew interview`: choose **UpCloud**. When only `UPCLOUD_TOKEN` is set, OpsCrew chooses
    it without asking. In scripts, put `provider: upcloud` in your answers file.
-2. `npx opscrew design` shows UpCloud's Premium plans with their hourly price and the monthly
-   price, which is also the most a month costs (see [Plans and prices](#plans-and-prices)).
+2. `npx opscrew design` shows UpCloud's Starter and Premium plans with their hourly price and the
+   monthly price, which is also the most a month costs (see [Plans and prices](#plans-and-prices)).
 3. `npx opscrew adapt` prepares the app for a container, as for any other deployment.
 4. `npx opscrew provision` shows the plan and creates, only after you approve that exact plan, for
    each server:
-   - the server: a Premium plan with Ubuntu 24.04 on the plan's MaxIOPS disk, its public IPv4
-     address and UpCloud's utility network, named `<app>` (or `<app>-<name>` for one of its
-     [other servers](split-placement.md)) and labelled `opscrew-app=<app>`;
+   - the server: a Starter plan (Standard disk) or Premium plan (MaxIOPS disk) with Ubuntu 24.04,
+     its public IPv4 address and UpCloud's utility network, named `<app>` (or `<app>-<name>` for
+     one of its [other servers](split-placement.md)) and labelled `opscrew-app=<app>`;
    - the same first-boot hardening as on the other providers, through UpCloud's cloud-init;
    - the server's own firewall, the first step of that first boot (see
      [The firewall](#the-firewall));
@@ -152,13 +156,26 @@ won't, so it leaves UpCloud's firewall off and installs the server's own statefu
 
 ## Plans and prices
 
-| Plan | vCPU | Memory | MaxIOPS disk | EUR an hour | A month at most |
+**Starter plans (`STARTER-*`) are UpCloud's cheapest line OpsCrew creates** (from
+`STARTER-1xCPU-2GB` at €6.00 a month on Standard storage; `STARTER-2xCPU-2GB` at €8.00 a month with
+30 GB disk for a small app with PostgreSQL). Premium plans (`PREMIUM-*`, on MaxIOPS storage) are
+also offered for larger disks or higher I/O.
+
+| Plan | vCPU | Memory | Included disk | EUR an hour | A month at most |
 |---|---|---|---|---|---|
-| `PREMIUM-2xCPU-2GB` | 2 | 2 GB | 50 GB | 0.0238 | 16.00 |
-| `PREMIUM-2xCPU-4GB` | 2 | 4 GB | 50 GB | 0.0387 | 26.00 |
-| `PREMIUM-2xCPU-8GB` | 2 | 8 GB | 100 GB | 0.0565 | 38.00 |
-| `PREMIUM-4xCPU-8GB` | 4 | 8 GB | 100 GB | 0.0774 | 52.00 |
-| `PREMIUM-4xCPU-16GB` | 4 | 16 GB | 150 GB | 0.1369 | 92.00 |
+| `STARTER-1xCPU-2GB` | 1 | 2 GB | 20 GB Standard | 0.0089 | 6.00 |
+| `STARTER-2xCPU-2GB` | 2 | 2 GB | 30 GB Standard | 0.0119 | 8.00 |
+| `STARTER-1xCPU-4GB` | 1 | 4 GB | 30 GB Standard | 0.0149 | 10.00 |
+| `STARTER-2xCPU-4GB` | 2 | 4 GB | 30 GB Standard | 0.0179 | 12.00 |
+| `STARTER-2xCPU-8GB` | 2 | 8 GB | 40 GB Standard | 0.0268 | 18.00 |
+| `STARTER-4xCPU-8GB` | 4 | 8 GB | 40 GB Standard | 0.0298 | 20.00 |
+| `STARTER-2xCPU-16GB` | 2 | 16 GB | 50 GB Standard | 0.0357 | 24.00 |
+| `STARTER-4xCPU-16GB` | 4 | 16 GB | 50 GB Standard | 0.0417 | 28.00 |
+| `PREMIUM-2xCPU-2GB` | 2 | 2 GB | 50 GB MaxIOPS | 0.0238 | 16.00 |
+| `PREMIUM-2xCPU-4GB` | 2 | 4 GB | 50 GB MaxIOPS | 0.0387 | 26.00 |
+| `PREMIUM-2xCPU-8GB` | 2 | 8 GB | 100 GB MaxIOPS | 0.0565 | 38.00 |
+| `PREMIUM-4xCPU-8GB` | 4 | 8 GB | 100 GB MaxIOPS | 0.0774 | 52.00 |
+| `PREMIUM-4xCPU-16GB` | 4 | 16 GB | 150 GB MaxIOPS | 0.1369 | 92.00 |
 
 - **Before VAT,** dated 2026-10-24, from UpCloud's price list. UpCloud gives one price for every
   zone. Design shows this dated table; with the token set, it leaves out any plan UpCloud doesn't
@@ -169,8 +186,10 @@ won't, so it leaves UpCloud's firewall off and installs the server's own statefu
   UpCloud's fair transfer policy.
 - **Simple Backup,** when the plan asks for provider backups: UpCloud's week plan, a backup of the
   server's disk every day, each kept 7 days, for 20% more than the plan's price. Design shows it.
-- **An app with a PostgreSQL database** needs 1 vCPU, 2 GB and 30 GB under 1,000 users a month,
-  and 4 vCPU, 8 GB and 60 GB from 1,000 users, so then it gets a `PREMIUM-4xCPU-8GB`.
+- **Small apps:** under 1,000 users a month, an app without a database fits `STARTER-1xCPU-2GB`
+  (€6.00/month), and an app with PostgreSQL (needs 30 GB disk) gets `STARTER-2xCPU-2GB`
+  (€8.00/month). From 1,000 users with PostgreSQL (needs 4 vCPU, 8 GB and 60 GB disk), it gets
+  `PREMIUM-4xCPU-8GB` (€52.00/month).
 
 ## Billing
 
@@ -258,8 +277,8 @@ Each of these is a limit of OpsCrew on UpCloud for now, with what to do instead:
 
 - **No cloud firewall that OpsCrew manages.** UpCloud's firewall is stateless, so it stays off, and
   the server's own firewall protects the server (see [The firewall](#the-firewall)).
-- **Only Premium plans.** Starter plans hold too small a disk, or cost more than
-  `PREMIUM-2xCPU-2GB` where they fit; Cloud Native plans come without a disk or an address.
+- **No 1 GB Starter or Cloud Native plans.** A 1 GB Starter plan is too small for an app with
+  OpsCrew's edge (2 GB minimum); Cloud Native plans come without a disk or an address.
 - **No resizing.** UpCloud resizes only a stopped server, and a disk only grows, so design and
   advise refuse a new size on UpCloud. Instead:
   - **move to another provider** with `npx opscrew retarget --to <provider>`, with a short

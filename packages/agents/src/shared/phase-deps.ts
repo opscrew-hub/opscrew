@@ -12,6 +12,7 @@ import {
   JsonlApprovalStore,
   JsonlAuditLog,
   ProjectStateStore,
+  prepareProjectHome,
   type Redactor,
   resolveProjectPaths,
 } from "@opscrew/core";
@@ -55,11 +56,17 @@ export interface PhaseDepsInput {
  */
 export function buildPhaseDeps(input: PhaseDepsInput): PhaseDeps {
   const { env, clock, redactor } = input;
+  const prepared = prepareProjectHome(input.root, {
+    env,
+    ...(input.homedir === undefined ? {} : { homedir: input.homedir }),
+  });
   const paths = resolveProjectPaths(input.root, {
     env,
     ...(input.homedir === undefined ? {} : { homedir: input.homedir }),
     ...(input.app === undefined ? {} : { app: input.app }),
     ...(input.environment === undefined ? {} : { environment: input.environment }),
+    projectHomeId: prepared.projectHomeId,
+    projectId: prepared.projectId,
   });
   const audit = new JsonlAuditLog({ dir: paths.auditDir, redact: redactor.redact, clock });
   return {

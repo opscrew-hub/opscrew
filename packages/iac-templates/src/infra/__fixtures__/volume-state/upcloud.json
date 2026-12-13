@@ -1,0 +1,152 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000081",
+  "outputs": {},
+  "resources": [
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "upcloud_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/upcloudltd/upcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "firewall": false,
+            "hostname": "shop",
+            "id": "00000000-0000-0000-0000-000000003001",
+            "labels": {
+              "opscrew-app": "shop"
+            },
+            "login": [
+              {
+                "create_password": false,
+                "keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000005 opscrew@test"],
+                "password_delivery": "none",
+                "user": "root"
+              }
+            ],
+            "metadata": true,
+            "network_interface": [
+              {
+                "index": 1,
+                "ip_address": "203.0.113.10",
+                "ip_address_family": "IPv4",
+                "type": "public"
+              },
+              {
+                "index": 2,
+                "ip_address": "10.10.0.10",
+                "ip_address_family": "IPv4",
+                "type": "utility"
+              }
+            ],
+            "plan": "PREMIUM-2xCPU-4GB",
+            "simple_backup": [],
+            "storage_devices": [],
+            "template": [
+              {
+                "size": 50,
+                "storage": "Ubuntu Server 24.04 LTS (Noble Numbat)",
+                "tier": "maxiops"
+              }
+            ],
+            "title": "shop",
+            "user_data": "placeholder",
+            "zone": "de-fra1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "upcloud_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/upcloudltd/upcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "firewall": false,
+            "hostname": "shop-files",
+            "id": "00000000-0000-0000-0000-000000003002",
+            "labels": {
+              "opscrew-app": "shop"
+            },
+            "login": [
+              {
+                "create_password": false,
+                "keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000005 opscrew@test"],
+                "password_delivery": "none",
+                "user": "root"
+              }
+            ],
+            "metadata": true,
+            "network_interface": [
+              {
+                "index": 1,
+                "ip_address": "203.0.113.20",
+                "ip_address_family": "IPv4",
+                "type": "public"
+              },
+              {
+                "index": 2,
+                "ip_address": "10.10.0.20",
+                "ip_address_family": "IPv4",
+                "type": "utility"
+              }
+            ],
+            "plan": "PREMIUM-2xCPU-4GB",
+            "simple_backup": [],
+            "storage_devices": [
+              {
+                "address": "virtio:1",
+                "storage": "00000000-0000-0000-0000-000000004001",
+                "type": "disk"
+              }
+            ],
+            "template": [
+              {
+                "size": 50,
+                "storage": "Ubuntu Server 24.04 LTS (Noble Numbat)",
+                "tier": "maxiops"
+              }
+            ],
+            "title": "shop-files",
+            "user_data": "placeholder",
+            "zone": "de-fra1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "upcloud_storage",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/upcloudltd/upcloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "delete_autoresize_backup": false,
+            "encrypt": false,
+            "id": "00000000-0000-0000-0000-000000004001",
+            "labels": {
+              "opscrew-app": "shop"
+            },
+            "size": 50,
+            "tier": "maxiops",
+            "title": "shop-files-volume",
+            "type": "normal",
+            "zone": "de-fra1"
+          }
+        }
+      ]
+    }
+  ]
+}

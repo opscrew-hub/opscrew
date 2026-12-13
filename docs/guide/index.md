@@ -20,6 +20,7 @@ an app yet.
 - [Deploy to IONOS Cloud](ionos.md)
 - [Deploy to netcup](netcup.md)
 - [Deploy to Proxmox VE](proxmox.md)
+- [Deploy to OVHcloud VPS](ovhcloudvps.md)
 <!-- /opscrew:generated -->
 
 ### Managed clouds, your own servers, and sites
@@ -43,6 +44,7 @@ an app yet.
 - [Several apps in one repository](several-apps.md)
 - [A second app on another app's server](shared-server.md)
 - [A server of its own for a service: split placement](split-placement.md)
+- [How OpsCrew sizes your server](sizing.md)
 - [Scaling across servers: web and worker copies](scaling.md)
 - [Your devices on the private network](private-network.md)
 - [Portainer: a web UI for your containers](portainer.md)
@@ -101,6 +103,7 @@ catalogue. Its schema is
 ## Once your app runs
 
 - [Your app's logs and resource figures](logs-and-status.md)
+- [Starting, stopping and restarting your app](start-stop.md)
 - [OpsCrew's agent on the server: live logs for the dashboard](server-agent.md)
 - [Game-server action agent: bounded day-to-day actions](game-server-agent.md)
 - [Advice on size, cost and upkeep](advise.md)

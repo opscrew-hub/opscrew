@@ -72,7 +72,7 @@ export function azureSecureFileName(plan: DeployPlan, repo: string): string {
  * (FR-5915): the slug of the resource names ({@link azureRepoSlug}), which an image name always
  * holds. The Azure DevOps definition's `containerImage` names it the same way.
  */
-function imageBase(plan: DeployPlan, repo: string): string {
+export function azureImageBase(plan: Pick<DeployPlan, "app" | "cicd">, repo: string): string {
   const key = plan.app.key === undefined ? "" : `-${plan.app.key}`;
   return `${plan.cicd.registryHost}/${azureRepoSlug(repo)}${key}`.toLowerCase();
 }
@@ -149,7 +149,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       `Azure Pipelines currently support only cloud server and own-server targets (got "${plan.target.provider}").`,
     );
   }
-  const image = imageBase(plan, ctx.github.repo);
+  const image = azureImageBase(plan, ctx.github.repo);
   const registryHost = (plan.cicd.registryHost as string).split("/")[0] as string;
   // The group's name is the deployment environment's too.
   const group = azureVariableGroupName(plan, ctx.github.repo);

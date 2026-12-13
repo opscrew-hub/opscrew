@@ -3,6 +3,7 @@ import declaration from "../declaration.json";
 import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import { SECOPS } from "./secops";
 import {
   BACKUP_PERCENT,
@@ -11,6 +12,9 @@ import {
   STATIC_LB_PRICES_AS_OF,
   STATIC_LB_PRICES_USD,
   STATIC_LB_PRICING_SOURCE,
+  STATIC_VOLUME_PER_GB_MONTH_USD,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
 } from "./static-prices";
 
 const DISPLAY_NAME = "DigitalOcean";
@@ -141,6 +145,12 @@ export const definition: CloudProviderDefinition = {
       pricingSource: STATIC_LB_PRICING_SOURCE,
       monthly: STATIC_LB_PRICES_USD,
     },
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_USD,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: {
@@ -185,6 +195,18 @@ export const definition: CloudProviderDefinition = {
           ],
         ];
       },
+    },
+    volumeModule: {
+      name: "digitalocean-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["name", `"\${var.app_name}-${call.server}-volume"`],
+        ["region", `var.${call.prefix}location`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+        ["droplet_id", `tonumber(module.${call.serverModule}.server_id)`],
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
+        ["tags", '["managed-by:opscrew", "opscrew-app:${var.app_name}"]'],
+      ],
     },
     credentialsComment:
       "Token from the DIGITALOCEAN_TOKEN environment variable (never stored in files or state).",

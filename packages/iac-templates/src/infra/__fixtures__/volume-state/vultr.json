@@ -1,0 +1,152 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000079",
+  "outputs": {},
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "vultr_ssh_key",
+      "name": "deploy",
+      "provider": "provider[\"registry.terraform.io/vultr/vultr\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "date_created": "2026-12-12T00:00:00Z",
+            "id": "00000000-0000-0000-0000-000000001001",
+            "name": "shop-deploy",
+            "ssh_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000004 opscrew@test"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "vultr_firewall_group",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/vultr/vultr\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "date_created": "2026-12-12T00:00:00Z",
+            "date_modified": "2026-12-12T00:00:00Z",
+            "description": "shop-firewall",
+            "id": "00000000-0000-0000-0000-000000002001",
+            "instance_count": 1,
+            "max_rule_count": 50,
+            "rule_count": 6
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "vultr_instance",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/vultr/vultr\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "backups": "disabled",
+            "enable_ipv6": true,
+            "firewall_group_id": "00000000-0000-0000-0000-000000002001",
+            "hostname": "shop",
+            "id": "00000000-0000-0000-0000-000000003001",
+            "label": "shop",
+            "main_ip": "203.0.113.10",
+            "os_id": 2284,
+            "plan": "vc2-1c-2gb",
+            "region": "fra",
+            "ssh_key_ids": ["00000000-0000-0000-0000-000000001001"],
+            "status": "active",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "user_data": "placeholder",
+            "v6_main_ip": "2001:db8::10"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "vultr_firewall_group",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/vultr/vultr\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "date_created": "2026-12-12T00:00:00Z",
+            "date_modified": "2026-12-12T00:00:00Z",
+            "description": "shop-files-firewall",
+            "id": "00000000-0000-0000-0000-000000002002",
+            "instance_count": 1,
+            "max_rule_count": 50,
+            "rule_count": 3
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "vultr_instance",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/vultr/vultr\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "backups": "disabled",
+            "enable_ipv6": true,
+            "firewall_group_id": "00000000-0000-0000-0000-000000002002",
+            "hostname": "shop-files",
+            "id": "00000000-0000-0000-0000-000000003002",
+            "label": "shop-files",
+            "main_ip": "203.0.113.20",
+            "os_id": 2284,
+            "plan": "vc2-1c-2gb",
+            "region": "fra",
+            "ssh_key_ids": ["00000000-0000-0000-0000-000000001001"],
+            "status": "active",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "user_data": "placeholder",
+            "v6_main_ip": "2001:db8::20"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "vultr_block_storage",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/vultr/vultr\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "attached_to_instance": "00000000-0000-0000-0000-000000003002",
+            "block_type": "high_perf",
+            "bootable": false,
+            "cost": 5,
+            "date_created": "2026-12-12T00:00:00Z",
+            "id": "00000000-0000-0000-0000-000000004001",
+            "label": "shop-files-volume",
+            "live": true,
+            "mount_id": "fra-4001",
+            "region": "fra",
+            "size_gb": 50,
+            "status": "active"
+          }
+        }
+      ]
+    }
+  ]
+}

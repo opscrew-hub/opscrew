@@ -12,8 +12,9 @@ prices.
 
 1. Create an account at [Scaleway](https://console.scaleway.com/register).
 2. In the [Scaleway Console](https://console.scaleway.com/iam/api-keys), create an API key scoped to
-   your target project with the **`InstancesFullAccess`** permission set (OpsCrew injects the deploy
-   public key through `cloud-init`, so no IAM SSH-key write permissions are required).
+   your target project with the **`InstancesFullAccess`** permission set (plus
+   **`BlockStorageFullAccess`** when using a storage server; OpsCrew injects the deploy public key
+   through `cloud-init`, so no IAM SSH-key write permissions are required).
 3. Export all three environment variables in your terminal:
 
 ```bash
@@ -38,9 +39,13 @@ to `scaleway`. In scripts, set `provider: scaleway` in your answers file.
   (`pl-waw-1`, `pl-waw-2`) consistently across quotes, provisioning, and whole-server commands.
   Non-European OpsCrew regions (`us-east`, `us-west`, `ap-southeast`) map to Paris or Amsterdam with
   a note during design.
-- **Plans:** OpsCrew offers `DEV1-*` (shared vCPU with `l_ssd` local SSD root volume) and `GP1-*`
-  (dedicated vCPU with `l_ssd` local SSD root volume), priced in **EUR** (excluding VAT) per started
-  hour.
+- **Plans (cheapest line):** OpsCrew offers Development `DEV1-*` (shared vCPU with `l_ssd` local
+  SSD root volume) and General Purpose `GP1-*` (dedicated vCPU with `l_ssd` local SSD root volume),
+  priced in **EUR** (excluding VAT) per started hour. `DEV1-*` is Scaleway's cheapest line OpsCrew
+  creates: `DEV1-S` (2 vCPU, 2 GB, 20 GB local SSD, €7.27/month + €3.65 IPv4) fits a small app
+  without a database, and `DEV1-M` (3 vCPU, 4 GB, 40 GB local SSD, €16.17/month + €3.65 IPv4) fits
+  a small app with PostgreSQL (30 GB disk). `STARDUST` (1 GB, too small for OpsCrew's edge) and
+  `PLAY2` (absent from `fr-par` / `nl-ams-1` and not cheaper than `DEV1`) are not offered.
 - **Root storage and live prices:** Scaleway bills instance compute, the provisioned local SSD
   (`l_ssd`) root volume (`€0.000049/GB/hour`), and routed IPv4 (`€0.005/hour`) separately. OpsCrew
   joins Scaleway's public unauthenticated Product Catalog API
@@ -54,6 +59,10 @@ to `scaleway`. In scripts, set `provider: scaleway` in your answers file.
   routed IPv6 is free. OpsCrew includes the IPv4 line in its cost estimates.
 - **Stopped instances still bill:** Standby/stopped instances, attached volumes, and reserved IPv4
   addresses keep billing until destroyed via `opscrew destroy`.
+- **Block storage:** 5 to 15,000 GB attached SBS 5K volumes (5,000 IOPS) for a storage server,
+  €0.0949 per GB a month before VAT (€0.000130/GB/hour, as of 2026-12-12, billed hourly); grow
+  behaviour unconfirmed live (`resize: "unknown"`); needs the **`BlockStorageFullAccess`** IAM
+  permission set above.
 
 ## Firewall (Security Group)
 

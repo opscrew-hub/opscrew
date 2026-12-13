@@ -10,6 +10,11 @@ servers, security groups, SSH keys and snapshots in your Public Cloud project, a
 
 ## What OVHcloud is here
 
+- **Looking for OVHcloud's cheaper VPS line?** OVHcloud's 2027 VPS plans (`vps-2027-model1` from
+  €4.49 a month before VAT) are offered as a separate OpsCrew provider,
+  [Deploy to OVHcloud VPS](ovhcloudvps.md) (`ovhcloudvps`). They bill by the month (`P1M`) rather
+  than by the hour, and `opscrew destroy` terminates them through OVHcloud's emailed confirmation
+  flow (up to 30 minutes).
 - **Servers in your Public Cloud project.** OVHcloud keeps servers in a Public Cloud project, which
   you create once. OpsCrew puts the app's server, its SSH key and its security group (OVHcloud's
   firewall) in that project, and touches nothing else in your account.
@@ -17,6 +22,11 @@ servers, security groups, SSH keys and snapshots in your Public Cloud project, a
   it runs until it is deleted. Deleting it stops its billing at once: there is no term to run out, unlike
   [Contabo](contabo.md).
 - **Prices in EUR, before VAT.**
+- **Block storage:** 10 to 12,000 GB attached High Speed volumes for a storage server, €0.0964 per
+  GB a month before VAT (€0.000132/GB/hour, as of 2026-12-12, billed hourly); grow behaviour
+  unconfirmed live (`resize: "unknown"`). OVHcloud's IAM policy docs do not enumerate per-endpoint
+  block-volume actions under `publicCloudProject:apiovh:*` (checked 2026-12-12), so volume creation
+  under that policy is confirmed live on first use.
 
 ## Before you start
 
@@ -84,17 +94,24 @@ quota, OpsCrew shows OVHcloud's answer in plain English with what to try next.
 
 ## Models and prices
 
+**Discovery (`d2-*`) is OVHcloud Public Cloud's cheapest line OpsCrew creates** (from `d2-2` at
+€7.59 for 730 hours for a small app without a database, and `d2-4` at €15.04 for a small app with
+PostgreSQL). For a lower monthly price on OVHcloud, see [OVHcloud VPS](ovhcloudvps.md) (from
+`vps-2027-model1` at €4.49/month, billed monthly with emailed termination).
+
 | Model | vCPU | Memory | Disk (NVMe) | EUR an hour | 730 hours |
 |---|---|---|---|---|---|
+| d2-2 | 1, shared | 2 GB | 25 GB | 0.0104 | 7.59 |
 | d2-4 | 2, shared | 4 GB | 50 GB | 0.0206 | 15.04 |
 | d2-8 | 4, shared | 8 GB | 50 GB | 0.0372 | 27.16 |
 | b3-8 | 2, dedicated | 8 GB | 50 GB | 0.0512 | 37.38 |
 | b3-16 | 4, dedicated | 16 GB | 100 GB | 0.1023 | 74.68 |
 
-An app with a PostgreSQL database for under 1,000 users a month needs 1 vCPU, 2 GB of memory and
-a 30 GB disk, so it fits a `d2-4` (€15.04 for 730 hours before VAT), as does an app without a
-database. From 1,000 users it needs a 60 GB disk, and every model but `b3-16` has at most 50 GB,
-so on OVHcloud it gets `b3-16`: €74.68 for 730 hours before VAT.
+An app without a database for under 1,000 users a month needs 1 vCPU, 2 GB of memory and a 20 GB
+disk, so it fits `d2-2` (€7.59 for 730 hours before VAT). An app with a PostgreSQL database needs
+a 30 GB disk under 1,000 users, so it fits `d2-4` (€15.04 for 730 hours before VAT). From 1,000
+users it needs a 60 GB disk, and every model but `b3-16` has at most 50 GB, so on OVHcloud Public
+Cloud it gets `b3-16`: €74.68 for 730 hours before VAT.
 
 - **Before VAT,** dated 2026-11-21, from OVHcloud's public catalogue. OVHcloud adds your country's
   VAT on the invoice. OpsCrew shows every provider's prices before VAT.

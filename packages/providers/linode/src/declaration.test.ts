@@ -12,6 +12,11 @@ describe("Linode's declaration", () => {
       defaultImage: "linode/ubuntu24.04",
       credentials: { envPrefixes: ["LINODE"], redaction: [] },
       agentPolicy: { commands: ["linode-cli"], configDirs: [] },
+      volume: {
+        minGb: 10,
+        maxGb: 10240,
+        resize: "stopped",
+      },
     });
   });
 

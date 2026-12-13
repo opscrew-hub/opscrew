@@ -53,3 +53,8 @@ export {
   type ServerStatus,
 } from "./run";
 export type { ScheduledFailure, SnapshotStatus } from "./snapshots";
+export {
+  type EmailTerminationStatus,
+  emailTerminationStatusReport,
+  type PendingEmailTermination,
+} from "./termination";

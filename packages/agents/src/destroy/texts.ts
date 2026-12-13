@@ -61,6 +61,16 @@ export function cancelTerm(provider: string): number | undefined {
   return removal.kind === "cancel-at-term-end" ? removal.minimumTermMonths : undefined;
 }
 
+/**
+ * True when `provider` terminates a server through email confirmation: Terraform requests
+ * termination and confirms it from the account's emails (up to 30 minutes) (its definition's
+ * `removal`, OVHcloud VPS).
+ */
+export function confirmsRemovalByEmail(provider: string): boolean {
+  if (!isCloudProvider(provider)) return false;
+  return cloudProvider(provider).offering.removal.kind === "confirm-by-email";
+}
+
 /** True when `provider`'s whole-server snapshots outlive the server, so one is worth taking first. */
 export function snapshotsOutlive(provider: CloudProvider): boolean {
   return cloudProvider(provider).offering.serverSnapshotsOutliveServer;
@@ -95,14 +105,18 @@ export function destroyConfirmPrompt(
   /**
    * An own server OpsCrew created, which the teardown deletes: what its provider calls it, and
    * whether an earlier run deleted it already (`gone`); `released` for one the user ordered that
-   * OpsCrew adopted, which the teardown releases and never deletes.
+   * OpsCrew adopted, which the teardown releases and never deletes; `confirmByEmail` when
+   * Terraform requests termination and confirms it from the account's emails (up to 30 minutes).
    */
-  created?: { noun: string; gone?: boolean; released?: boolean },
+  created?: { noun: string; gone?: boolean; released?: boolean; confirmByEmail?: boolean },
 ): string {
   if (provider === "own" && created !== undefined) {
     const done = created.released === true ? "released" : "deleted";
     if (created.gone === true) {
       return `Type ${name} (the app's name) to remove what is left of it as listed above; its ${created.noun} is ${done} already (anything else cancels)`;
+    }
+    if (created.confirmByEmail === true) {
+      return `Type ${name} (the ${created.noun}'s name) to terminate the ${created.noun} (Terraform requests termination and confirms it from the account's emails, up to 30 minutes) and delete the rest listed above (anything else cancels)`;
     }
     return created.released === true
       ? `Type ${name} (the app's name) to release the ${created.noun} you ordered, never deleting it, and delete the rest listed above (anything else cancels)`
