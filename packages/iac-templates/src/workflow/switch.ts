@@ -660,6 +660,47 @@ function writeReleaseRecord(o: ScriptOptions): string[] {
 }
 
 /**
+ * Removes older unused images of this app's own repository on the server after a successful switch
+ * (#341): builds a keep set of image IDs from `$APP_IMAGE` and every app folder's `.env` and
+ * `.env.previous` on the server (parent apps dir) so environments sharing a server never delete
+ * each other's running or rollback images. Lists only the app's repository by image ID
+ * (`docker images --no-trunc --format '{{.ID}}' <repo> | sort -u`), calls `docker rmi` without
+ * `-f` (which also refuses any image tagged in another repository or used by a container), and
+ * prints a warning instead of failing the deploy if any removal fails.
+ */
+export function pruneAppImagesCommands(): string[] {
+  return [
+    '_img_repo="${APP_IMAGE%%@*}"',
+    'case "${_img_repo##*/}" in *:*) _img_repo="${_img_repo%:*}" ;; esac',
+    'if [ -n "$_img_repo" ]; then',
+    '  _keep_ids=" "',
+    '  _cur_id="$(docker image inspect --format \'{{.Id}}\' "$APP_IMAGE" 2> /dev/null || true)"',
+    '  if [ -n "$_cur_id" ]; then _keep_ids="${_keep_ids}${_cur_id} "; fi',
+    "  for _env_file in ../*/.env ../*/.env.previous; do",
+    '    [ -f "$_env_file" ] || continue',
+    '    _ref="$(sed -n \'s/^APP_IMAGE=//p\' "$_env_file" 2> /dev/null | head -n 1 || true)"',
+    '    [ -n "$_ref" ] || continue',
+    '    _ref_repo="${_ref%%@*}"',
+    '    case "${_ref_repo##*/}" in *:*) _ref_repo="${_ref_repo%:*}" ;; esac',
+    '    [ "$_ref_repo" = "$_img_repo" ] || continue',
+    '    _ref_id="$(docker image inspect --format \'{{.Id}}\' "$_ref" 2> /dev/null || true)"',
+    '    if [ -n "$_ref_id" ]; then _keep_ids="${_keep_ids}${_ref_id} "; fi',
+    "  done",
+    "  _prune_failed=0",
+    '  _old_ids="$(docker images --no-trunc --format \'{{.ID}}\' "$_img_repo" 2> /dev/null | sort -u || true)"',
+    "  for _img_id in $_old_ids; do",
+    '    [ -n "$_img_id" ] || continue',
+    '    case "$_keep_ids" in *" $_img_id "*) continue ;; esac',
+    '    if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi',
+    "  done",
+    '  if [ "$_prune_failed" -ne 0 ]; then',
+    '    echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."',
+    "  fi",
+    "fi",
+  ];
+}
+
+/**
  * Restores {@link PREVIOUS_RELEASE_RECORD} back to {@link RELEASE_RECORD} during a workflow
  * rollback only when {@link RELEASE_RECORD} already recorded the failed image `$1`.
  */
@@ -2741,6 +2782,15 @@ export function switchCommands(
       'keep_failed "$service" "$id" "process $service"',
     ]),
     ...writeReleaseRecord(o),
+    ...(o.preview === true
+      ? []
+      : canary
+        ? [
+            'if [ "$MODE" != canary ]; then',
+            ...pruneAppImagesCommands().map((line) => `  ${line}`),
+            "fi",
+          ]
+        : pruneAppImagesCommands()),
     ...(autoscaleCopies
       ? [
           `if [ -f ${ACTIVE_COPIES_FILE} ]; then`,
@@ -3492,6 +3542,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
           'keep_failed "$service" "$id" "process $service"',
         ]).map((line) => `  ${line}`),
+        ...pruneAppImagesCommands().map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
         "fi",
@@ -3546,6 +3597,13 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',
     ]),
+    ...(canary
+      ? [
+          'if [ "$MODE" != canary ]; then',
+          ...pruneAppImagesCommands().map((line) => `  ${line}`),
+          "fi",
+        ]
+      : pruneAppImagesCommands()),
     `echo finished > ${START_OUTCOME}`,
   ];
 }

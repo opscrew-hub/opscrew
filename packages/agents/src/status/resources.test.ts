@@ -29,6 +29,7 @@ import {
 import { sitePlan } from "../testing/serverless";
 import { withoutDeploys } from "./__fixtures__/deploys";
 import {
+  appImageRepository,
   INSPECT_FORMAT,
   type ResourceReading,
   readResources,
@@ -226,7 +227,7 @@ describe("readResources on a server OpsCrew created", () => {
       "  Server: load 0.52, 0.40, 0.31 (1, 5 and 15 minutes) on 2 CPUs; memory 1.5 GB used of 3.7 GB; disk 33.5 GB used, 3.7 GB free of 37.3 GB (90% full)",
       "  The web process (app): CPU 3.3%, memory 486 MB of 512 MB (95%), 0 restarts, started 2 hours ago",
       "  The worker (worker): CPU 0.1%, memory 40 MB (no limit), 2 restarts, started 30 minutes ago",
-      "  Warning: The server's disk is 90% full (3.7 GB free). When it is full, the database and the app can no longer write, and deploys fail. Free space: old images (`docker image prune` as the deploy user) and logs usually fill it. Or give the server a bigger disk.",
+      "  Warning: The server's disk is 90% full (3.7 GB free). When it is full, the database and the app can no longer write, and deploys fail. Each deploy now removes this app's older images. To free more space from old images or logs, list this app's images with `docker images ghcr.io/<owner>/<repo>` as the deploy user and pass older ones to `docker rmi`. You can also run `docker image prune -a`, which removes every unused image on the server (including other apps' unused images and this app's rollback image). Or give the server a bigger disk.",
       "  Warning: The web process (app) uses 95% of its 512 MB memory limit. At the limit, the system stops it and Docker starts it again. Raise its `memoryMb` in opscrew/plan.yaml and run `opscrew provision` (it shows the plan first), or find what in the app holds on to memory.",
       "  Warning: The worker (worker) restarted 2 times since the last deploy: it stopped (it crashed or ran out of memory) and Docker started it again. See why in its logs: `opscrew logs --service worker`.",
     ]);
@@ -647,5 +648,147 @@ describe("componentStatusReport with the figures", () => {
     ]);
     expect(report.status).toBeDefined();
     expect(report.resources).toBeUndefined();
+  });
+
+  it("names the plan's real image repository in disk advice when git coordinates are known", () => {
+    const plan = withWorker();
+    expect(appImageRepository(plan, { owner: "acme", repo: "shop" })).toBe("ghcr.io/acme/shop");
+    const further = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...plan.app, key: "docs" },
+    });
+    expect(appImageRepository(further, { owner: "acme", repo: "shop" })).toBe(
+      "ghcr.io/acme/shop/docs",
+    );
+    const [flag] = resourceFlags(
+      plan,
+      {
+        server: {
+          cpus: 2,
+          memory: { usedBytes: 1000 * MIB, totalBytes: 4000 * MIB },
+          disk: {
+            usedBytes: 36 * 1024 * MIB,
+            freeBytes: 4 * 1024 * MIB,
+            totalBytes: 40 * 1024 * MIB,
+          },
+        },
+        containers: [],
+        unavailable: [],
+      },
+      "",
+      undefined,
+      "ghcr.io/acme/shop",
+    );
+    expect(flag?.fix).toContain("Each deploy now removes this app's older images.");
+    expect(flag?.fix).toContain("docker images ghcr.io/acme/shop");
+    expect(flag?.fix).toContain("rollback image");
+  });
+
+  it("matches the exact image repository built by every CI/CD provider and registry pair", () => {
+    const base = withWorker();
+    const git = { owner: "Acme", repo: "Shop_Web" };
+
+    // GitHub Actions (GHCR)
+    expect(appImageRepository(base, git)).toBe("ghcr.io/acme/shop_web");
+
+    // GitLab CI (default registry.gitlab.com and custom registryHost)
+    const gitlab = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "gitlab-ci",
+        registry: "gitlab-registry",
+        workflowPath: ".gitlab-ci.yml",
+      },
+    });
+    expect(appImageRepository(gitlab, git)).toBe("registry.gitlab.com/acme/shop_web");
+    const gitlabCustom = DeployPlanSchema.parse({
+      ...gitlab,
+      cicd: { ...gitlab.cicd, registryHost: "registry.example.com" },
+    });
+    expect(appImageRepository(gitlabCustom, git)).toBe("registry.example.com/acme/shop_web");
+
+    // Forgejo & Gitea Actions
+    const forgejo = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "forgejo-actions",
+        registry: "forgejo-registry",
+        host: "codeberg.org",
+        workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+      },
+    });
+    expect(appImageRepository(forgejo, git)).toBe("codeberg.org/acme/shop_web");
+    const gitea = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "gitea-actions",
+        registry: "gitea-registry",
+        host: "https://git.example.org",
+        workflowPath: ".gitea/workflows/opscrew-deploy.yml",
+      },
+    });
+    expect(appImageRepository(gitea, git)).toBe("git.example.org/acme/shop_web");
+
+    // Bitbucket Pipelines: Bitbucket Packages, external GHCR, external Docker Hub + app.key
+    const bbPackages = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "bitbucket-pipelines",
+        registry: "bitbucket-packages",
+        workflowPath: "bitbucket-pipelines.yml",
+      },
+    });
+    expect(appImageRepository(bbPackages, git)).toBe("crg.apkg.io/acme/shop_web");
+    const bbGhcr = DeployPlanSchema.parse({
+      ...bbPackages,
+      cicd: { ...bbPackages.cicd, registry: "ghcr", registryHost: "ghcr.io/acme" },
+    });
+    expect(appImageRepository(bbGhcr, git)).toBe("ghcr.io/acme/shop_web");
+    const bbDockerHub = DeployPlanSchema.parse({
+      ...bbPackages,
+      cicd: { ...bbPackages.cicd, registry: "docker-hub", registryHost: "docker.io/acme" },
+    });
+    expect(appImageRepository(bbDockerHub, git)).toBe("docker.io/acme/shop_web");
+    expect(
+      appImageRepository({ ...bbDockerHub, app: { ...bbDockerHub.app, key: "docs" } }, git),
+    ).toBe("docker.io/acme/shop_web/docs");
+
+    // Azure Pipelines: ACR and Docker Hub + app.key (slugified repo + -key)
+    const azAcr = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        workflowPath: "azure-pipelines.yml",
+      },
+    });
+    expect(appImageRepository(azAcr, git)).toBe("acmeshop.azurecr.io/shop-web");
+    const azDockerHubFurther = DeployPlanSchema.parse({
+      ...azAcr,
+      app: { ...base.app, key: "docs" },
+      cicd: { ...azAcr.cicd, registry: "docker-hub", registryHost: "docker.io/acme" },
+    });
+    expect(appImageRepository(azDockerHubFurther, git)).toBe("docker.io/acme/shop-web-docs");
+
+    // Localhost local-build
+    const local = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "localhost",
+        mode: "local-compose",
+        arch: "amd64",
+        image: "local-build",
+        edge: "caddy",
+        ports: { http: 8080, https: 8443 },
+      },
+      dns: { provider: "none", proxied: false },
+    });
+    expect(appImageRepository(local, git)).toBe("opscrew-local/shop");
   });
 });
