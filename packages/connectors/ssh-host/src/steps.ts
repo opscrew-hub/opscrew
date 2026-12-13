@@ -5387,15 +5387,24 @@ function drillsScripts(plan: HostPlan, step: HostStep): StepScripts {
     RUN_AS: login ? "login" : "root",
   };
   if (step.params.remove === true) {
-    const { image } = params(
+    const { image, storageRoot } = params(
       step,
       z.strictObject({
         app: AppNameSchema,
         remove: z.literal(true),
         runAs: RunAsSchema.optional(),
         image: z.string().regex(PINNED_IMAGE_RE).optional(),
+        storageRoot: z
+          .string()
+          .regex(/^\/[a-zA-Z0-9._/-]+$/)
+          .refine((v) => !v.split("/").includes(".."))
+          .optional(),
       }),
     );
+    const removeProject =
+      storageRoot !== undefined
+        ? { name: `${p.app}-storage-drill`, data: `${storageRoot}/.drill` }
+        : project;
     // The login's removal needs the pinned image; root's has none.
     if (login !== (image !== undefined)) throw invalid(step, "image");
     if (plan.purpose === "undo") throw invalid(step, "purpose");
@@ -5417,8 +5426,9 @@ elif [ -d "$DATA" ]; then
   docker run --rm --network none --user 0:0 --entrypoint rm -v "$DATA_ROOT:/d" "$IMAGE" -rf "/d/$DATA_NAME" >/dev/null 2>&1 || fail "OpsCrew could not remove $DATA completely."
 fi`,
             params: {
-              DATA_ROOT: project.data.slice(0, project.data.lastIndexOf("/")),
-              DATA_NAME: project.name,
+              DATA_ROOT:
+                storageRoot ?? removeProject.data.slice(0, removeProject.data.lastIndexOf("/")),
+              DATA_NAME: storageRoot !== undefined ? ".drill" : removeProject.name,
               IMAGE: image,
             },
           };
@@ -5428,8 +5438,8 @@ fi`,
         ...shared,
         DRILLS: `${dir}/${DRILL_DIR}`,
         LOCK: `${dir}/.start.lock`,
-        PROJECT: project.name,
-        DATA: project.data,
+        PROJECT: removeProject.name,
+        DATA: removeProject.data,
         ...data.params,
       },
       helpers: `${PROJECT_HELPERS}

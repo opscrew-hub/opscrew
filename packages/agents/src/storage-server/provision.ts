@@ -9,9 +9,12 @@
  *   records when `dns.provider` is `"none"`, and returns the `STORAGE_*` values for the app.
  */
 import {
+  appDirs,
   inspectDataVolume,
+  inspectRunners,
   inspectStorageServer,
   planDataVolume,
+  planRunner,
   planStorage,
   type StorageFacts,
   type StorageInput,
@@ -19,9 +22,12 @@ import {
 import type { PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, type ProjectPaths, sha256Hex } from "@opscrew/core";
 import {
+  IMAGES,
+  renderStorageDrill,
   renderStorageEdge,
   STORAGE_MOUNT,
   shellQuote,
+  storageDrillName,
   storageFolder,
 } from "@opscrew/iac-templates";
 import type { DeployPlan, ExtraServer, StorageServer } from "@opscrew/plan-schema";
@@ -463,6 +469,63 @@ export async function storageServerHostPlans(
     secrets: async () => ({}),
   });
   outcomes.push(storOutcome);
+
+  // 2b. `drills` host plan on the storage server: install/update when scheduled drills are on,
+  // or remove any previously installed storage-server drill schedule when turned off (076, T7618).
+  const drillSchedule = plan.snapshots?.drills?.schedule;
+  const appFolder = appDirs(plan.app.name).app;
+  let needsDrillsPlan = drillSchedule !== undefined;
+  if (!needsDrillsPlan) {
+    const drillProbe = await reached.remote.run(
+      `if [ -d '${appFolder}/.drill-recipe' ] || crontab -l 2> /dev/null | grep -q ' # opscrew-drill ${plan.app.name}$'; then printf 'present\\n'; else printf 'absent\\n'; fi`,
+    );
+    needsDrillsPlan = drillProbe.exitCode === 0 && drillProbe.stdout.trim() === "present";
+  }
+  if (needsDrillsPlan) {
+    const runnerFacts = await inspectRunners(reached.remote);
+    const drillsPlan = planRunner(runnerFacts, {
+      app: plan.app.name,
+      ...(drillSchedule !== undefined
+        ? {
+            drills: {
+              files: {
+                ...Object.fromEntries(
+                  renderStorageDrill(plan, server, "scheduled").map((f) => [f.path, f.content]),
+                ),
+                schedule: `${drillSchedule}\n`,
+              },
+              valuesSha256: sha256Hex(""),
+              storageRoot: rootDir,
+            },
+          }
+        : { drillsStorageRoot: rootDir }),
+      drillImage: IMAGES.busybox.ref,
+    });
+    if (drillsPlan.steps.length > 0) {
+      const drillOutcome = await approveAndApplyHostPlan(deps, {
+        plan: drillsPlan,
+        remote: reached.remote,
+        apply: reached.apply,
+        verifyLogin: reached.verifyLogin,
+        title:
+          drillSchedule !== undefined
+            ? `Configure scheduled restore drills on storage server ${words}`
+            : `Remove scheduled restore drills from storage server ${words}`,
+        server: words,
+        planOf: words,
+        upToDate:
+          drillSchedule !== undefined
+            ? `Scheduled restore drills on ${words} are already configured; nothing on it changes.`
+            : `Scheduled restore drills on ${words} are already removed; nothing on it changes.`,
+        command: input.command,
+        phase: input.phase,
+        planOnly: input.planOnly,
+        confirmPhrase: storageDrillName(plan.app.name),
+        secrets: async () => ({ previewValues: "" }),
+      });
+      outcomes.push(drillOutcome);
+    }
+  }
 
   if (input.planOnly) {
     return { outcomes, keysWritten: false };

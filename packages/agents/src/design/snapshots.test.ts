@@ -121,4 +121,34 @@ describe("snapshotDesignLines: the services stopped for the snapshot before each
       /^stream \(Apache Kafka\) stops for a moment/,
     );
   });
+
+  it("includes storage server scheduled drill bounds and who can exceed them (076, T7618)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan(),
+      dns: { provider: "cloudflare", domain: "example.com" },
+      snapshots: { schedule: { every: "weekly", keep: 4 }, drills: { schedule: "weekly" } },
+      network: {
+        range: "10.200.4.0/24",
+        members: [
+          { name: "app", address: "10.200.4.1", port: 51820, publicKey: `${"A".repeat(43)}=` },
+          { name: "files", address: "10.200.4.2", port: 51820, publicKey: `${"B".repeat(42)}E=` },
+        ],
+        grants: [],
+      },
+      servers: [
+        {
+          name: "files",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: { kind: "sftp-links", hostname: "files.example.com", dir: "/srv/storage" },
+        },
+      ],
+    });
+    const lines = snapshotDesignLines(plan, "");
+    expect(lines.some((l) => l.includes(`${plan.app.name}-storage-drill`))).toBe(true);
+    expect(
+      lines.some((l) =>
+        l.includes("root and the deploy user on the storage server can exceed these bounds"),
+      ),
+    ).toBe(true);
+  });
 });

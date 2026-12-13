@@ -5,7 +5,12 @@
  * says the data matters, as it turns on a cloud provider's backups.
  */
 import { listText } from "@opscrew/core";
-import { serviceSpec } from "@opscrew/iac-templates";
+import {
+  drillSlotText,
+  serviceSpec,
+  storageDrillName,
+  storageDrillPartName,
+} from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
@@ -22,6 +27,7 @@ import { planFile } from "../runners/words";
 import { dataServers } from "../snapshot/hosts";
 import { backupsBucketName, offsitePriceText, offsiteText } from "../snapshot/offsite";
 import { scheduleText } from "../snapshot/schedule";
+import { storageServerOf } from "../storage-server/provision";
 
 /**
  * True where no provider backs the app's data up, so OpsCrew's snapshots are proposed for it: the
@@ -136,6 +142,13 @@ export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
   if (snapshots.schedule !== undefined) {
     lines.push(
       `Scheduled snapshots of the app's data (snapshots.schedule): ${scheduleText(plan)}, on ${where}; \`opscrew snapshot schedule off${flags}\` turns them off.`,
+    );
+  }
+  const storageServer = storageServerOf(plan);
+  if (snapshots.drills?.schedule !== undefined && storageServer !== undefined) {
+    const storagePart = storageDrillPartName(plan, storageServer.name) ?? storageServer.name;
+    lines.push(
+      `Scheduled restore drills on storage server ${storageServer.name} (${storagePart}): ${drillSlotText(snapshots.drills.schedule)} in throwaway project ${storageDrillName(plan.app.name)} with no internet; root and the deploy user on the storage server can exceed these bounds.`,
     );
   }
   if (snapshots.offsite !== undefined) {

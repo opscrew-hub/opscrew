@@ -729,4 +729,43 @@ esac`,
       h.dispose();
     }
   });
+
+  it("plans storage server scheduled drills with <app>-storage-drill and bounds disclosure (076, T7618)", async () => {
+    const fake = cloudServer();
+    const facts = await inspectRunners(fake);
+    const plan = planRunner(facts, {
+      app: APP,
+      drills: {
+        files: { "compose.yaml": "name: shop-storage-drill\n", schedule: "weekly\n" },
+        valuesSha256: sha256Hex(""),
+        storageRoot: "/srv/storage",
+      },
+      drillImage: `alpine:3.21@sha256:${"0".repeat(64)}`,
+    });
+    expect(plan.deleteData).toBe(true);
+    const step = drillsOf(plan);
+    expect(step.reason).toContain(`${APP}-storage-drill`);
+    expect(step.reason).toContain("/srv/storage/.snapshots/drills.log");
+    expect(step.reason).toContain(
+      "Root and the deploy user on the storage server can exceed these bounds.",
+    );
+
+    // Turning the schedule off removes <app>-storage-drill and /srv/storage/.drill (L2).
+    await applyApproved(fake, plan, { secrets: { previewValues: "" } });
+    const removePlan = planRunner(await inspectRunners(fake), {
+      app: APP,
+      drillsStorageRoot: "/srv/storage",
+      drillImage: `alpine:3.21@sha256:${"0".repeat(64)}`,
+    });
+    expect(removePlan.deleteData).toBe(true);
+    const rmStep = drillsOf(removePlan);
+    expect(rmStep.params).toMatchObject({
+      app: APP,
+      remove: true,
+      runAs: "login",
+      storageRoot: "/srv/storage",
+    });
+    expect(rmStep.reason).toContain(`${APP}-storage-drill`);
+    expect(rmStep.reason).toContain("/srv/storage/.drill");
+  });
 });

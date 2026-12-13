@@ -301,3 +301,13 @@ export {
   drillSlotText,
   scheduledDrillParts,
 } from "./script";
+export {
+  type PlanStorageServerEntry,
+  renderStorageDrill,
+  storageDrillCommand,
+  storageDrillMemoryMb,
+  storageDrillName,
+  storageDrillPartName,
+  storageDrillRoot,
+  storageDrillsLog,
+} from "./storage";
