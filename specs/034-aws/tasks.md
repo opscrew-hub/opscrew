@@ -57,7 +57,7 @@ stays inside the AWS provider. The research is R8 in `research.md`.
   the value from a KeyValueStore key written under the plan's hash. The SecOps test then uses a
   refreshed plan JSON.
 
-- [ ] **T3413** CloudFront in front of a whole AWS app (`Effort: high`)
+- [x] **T3413** CloudFront in front of a whole AWS app (`Effort: high`)
   - **Owns:**
     - `packages/providers/aws/src/**`: design, HCL, pricing, and the connector call that writes the
       origin header;

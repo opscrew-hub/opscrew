@@ -200,6 +200,11 @@ describe("nginx's main configuration", () => {
     expect(conf).toContain("\n\thttp2 on;\n");
   });
 
+  it("logs only critical errors, so no request line (with its query) reaches the log", () => {
+    expect(conf).toContain("\nerror_log stderr crit;\n");
+    expect(conf.match(/error_log/g)).toHaveLength(1);
+  });
+
   it("keeps the site's headers in blocks of the user's additions that add their own", () => {
     expect(conf).toContain("\n\tadd_header_inherit merge;\n");
   });

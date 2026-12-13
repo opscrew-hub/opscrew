@@ -107,7 +107,8 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     The IONOS page says a Basic Cube's disk can't be snapshotted, so at `destroy` the user declines
     the whole-server snapshot and relies on OpsCrew's data snapshots and off-site copies (#327, wave 2).
     No page still says what T8002 and T8003 changed: `upcloud.md`'s "Only Premium plans" and
-    `ionos.md`'s "No Cubes" go (T8001's report).
+    `ionos.md`'s "No Cubes" go (T8001's report). From 1,000 users with PostgreSQL, design picks
+    `cube-m` on IONOS (T8001's #335 fixes); the page says so once it lists the Cubes.
   - **Verify:** `pnpm lint`.
 - [ ] **T8007** The catalogue pin across providers (FR-8003) (`Effort: medium`)
   - **Owns:** `packages/agents/src/providers/catalogue*.test.ts`.

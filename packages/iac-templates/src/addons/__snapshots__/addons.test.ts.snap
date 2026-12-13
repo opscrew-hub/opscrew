@@ -357,7 +357,15 @@ local.file "mask" {
 }
 
 loki.process "mask" {
-  // The app's known values first, as the masking file lists them.
+  // The query of each request line of the app's kamal-proxy, also in a line cut short.
+  stage.match {
+    selector = "{service=\\"app-proxy\\"}"
+    stage.replace {
+      expression = "\\"query\\":\\"((?:[^\\"\\\\\\\\]|\\\\\\\\.)+\\\\\\\\?)"
+      replace    = "<opscrew:query>"
+    }
+  }
+  // The app's known values, as the masking file lists them.
   stage.replace {
     expression = convert.nonsensitive(local.file.mask.content)
     replace    = "<opscrew:known-value>"
@@ -639,7 +647,15 @@ local.file "mask" {
 }
 
 loki.process "mask" {
-  // The app's known values first, as the masking file lists them.
+  // The query of each request line of the app's kamal-proxy, also in a line cut short.
+  stage.match {
+    selector = "{service=\\"app-proxy\\"}"
+    stage.replace {
+      expression = "\\"query\\":\\"((?:[^\\"\\\\\\\\]|\\\\\\\\.)+\\\\\\\\?)"
+      replace    = "<opscrew:query>"
+    }
+  }
+  // The app's known values, as the masking file lists them.
   stage.replace {
     expression = convert.nonsensitive(local.file.mask.content)
     replace    = "<opscrew:known-value>"

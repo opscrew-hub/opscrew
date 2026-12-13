@@ -88,7 +88,7 @@ export const NGINX_CONF = [
   "# OpsCrew's shared edge: each OpsCrew app on this server has its site in /srv/edge/sites/<app>.conf.",
   "worker_processes auto;",
   `pid ${NGINX_PID};`,
-  "error_log stderr notice;",
+  "error_log stderr crit;",
   "",
   "events {",
   "\tworker_connections 1024;",

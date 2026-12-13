@@ -247,6 +247,7 @@ export async function runAwsDrift(
     environment: deps.paths.environment,
     target,
     ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
+    ...(plan.dns.www ? { wwwAlias: true } : {}),
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,

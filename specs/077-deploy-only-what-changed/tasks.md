@@ -378,7 +378,7 @@ to the research.
 Both bugs predate 077 but sit in the paths wave 3 now runs a values-only rollout through, so they
 are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGENTS.md`).
 
-- [ ] T7717 A rollback leaves an inactive web copy stopped
+- [x] T7717 A rollback leaves an inactive web copy stopped
   - **Owns:** in `packages/iac-templates/src/workflow/switch.ts`, the copy rollback's switch-back;
     its tests; `TEMPLATE_REVISIONS`, `revisions.txt` and the snapshots it changes.
   - **Reads:** ADR 0042 (edge autoscaling); `switchCopyApp`; #296's L3 (inactive copies marked
@@ -394,7 +394,7 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/switch.test.ts src/workflow/rollback.test.ts src/markers/revisions.test.ts`.
   - **Effort:** high.
 
-- [ ] T7718 A step that fails before the start leaves the values as they were
+- [x] T7718 A step that fails before the start leaves the values as they were
   - **Owns:** in `packages/iac-templates/src/workflow/index.ts`, the upload step; in `switch.ts`,
     the copies' pre-pull and services steps (`appEnvWrite`); in `index.ts`, `rollbackStep` and its
     `if:` (widened by the lead, 2026-12-11); `AFFECTED_REVISIONS`; their tests; `TEMPLATE_REVISIONS`,

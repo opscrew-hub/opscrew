@@ -7,6 +7,7 @@ import {
   renderWorkflowFiles,
   stampMarker,
   TEMPLATE_REVISIONS,
+  workflowStepPaths,
 } from "@opscrew/iac-templates";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -25,6 +26,14 @@ jobs:
       - uses: ${ACTIONS.checkout}
       - run: echo deploy
 `;
+
+/** The render context of a re-render with OpsCrew 0.2.15. */
+const RENDER_CONTEXT = {
+  opscrewVersion: "0.2.15",
+  github: { owner: "acme", repo: "shop" },
+  deploySshPublicKey: "ssh-ed25519 AAAA",
+  projectId: "test-project",
+};
 
 async function writeProjectFile(root: string, rel: string, content: string) {
   const full = join(root, rel);
@@ -256,12 +265,7 @@ describe("checkWorkflows (T6108 / FR-6106)", () => {
     });
 
     // Re-render through the real workflow renderer + writeRenderedFiles.
-    const rendered = renderWorkflowFiles(prod, {
-      opscrewVersion: "0.2.15",
-      github: { owner: "acme", repo: "shop" },
-      deploySshPublicKey: "ssh-ed25519 AAAA",
-      projectId: "test-project",
-    });
+    const rendered = renderWorkflowFiles(prod, RENDER_CONTEXT);
     await writeRenderedFiles(root, rendered, { version: "0.2.15" });
 
     const after = await checkWorkflows({ root, version: "0.2.15", affected: advisories });
@@ -275,6 +279,48 @@ describe("checkWorkflows (T6108 / FR-6106)", () => {
       revision: currentRev,
       generator: "0.2.15",
       affected: false,
+    });
+  });
+
+  it("checks only the step scripts the workflow runs: a renamed step's old script is ignored, one it runs at an affected revision is reported (T7718)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-wf-step-scripts-"));
+    const prod = testPlan({ deployed: true });
+    await writeArtifact("plan", join(root, "opscrew", "plan.yaml"), prod);
+    const rendered = renderWorkflowFiles(prod, RENDER_CONTEXT);
+    await writeRenderedFiles(root, rendered, { version: "0.2.15" });
+    const workflow = rendered.find((f) => f.path === prod.cicd.workflowPath)?.content ?? "";
+    const scripts = workflowStepPaths(prod, workflow).filter((path) => path.endsWith(".sh"));
+    const [run] = scripts;
+    if (run === undefined) throw new Error("The rendered workflow runs no step script.");
+    /** A step script an earlier release wrote, at deploy-steps revision 6 (an affected one). */
+    const earlier = (path: string) =>
+      stampMarker(
+        {
+          path,
+          content: "#!/usr/bin/env bash\necho earlier\n",
+          template: { id: "deploy-steps", revision: 6 },
+        },
+        "0.2.14",
+      ).content;
+
+    // A step the workflow now names by its id left its old-named script behind.
+    const stale = `${dirname(run)}/deploy-upload-runtime-files-and-environment.sh`;
+    expect(scripts).not.toContain(stale);
+    await writeProjectFile(root, stale, earlier(stale));
+    const ignored = await checkWorkflows({ root, version: "0.2.15" });
+    expect(ignored).toMatchObject({ ok: true, affectedCount: 0 });
+    const paths = ignored.files.map((f) => f.path);
+    expect(paths).not.toContain(stale);
+    expect(paths).toEqual(expect.arrayContaining([prod.cicd.workflowPath, ...scripts]));
+
+    // A script the workflow runs is still checked.
+    await writeProjectFile(root, run, earlier(run));
+    const reported = await checkWorkflows({ root, version: "0.2.15" });
+    expect(reported).toMatchObject({ ok: false, affectedCount: 1 });
+    expect(reported.files.find((f) => f.path === run)).toMatchObject({
+      template: "deploy-steps",
+      revision: 6,
+      affected: true,
     });
   });
 

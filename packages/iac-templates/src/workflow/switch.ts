@@ -189,9 +189,27 @@ export const START_OUTCOME = ".start.outcome";
  */
 export const START_SWITCHED = ".start.switched";
 
-/** `writeEnv`, then {@link START_SWITCHED}. */
-function markSwitched(writeEnv: string): string {
-  return `${writeEnv} && : > ${START_SWITCHED}`;
+/**
+ * What {@link START_SWITCHED} says on a web copy the autoscaler keeps stopped (ADR 0042), whose
+ * switch created its container without starting it: its rollback leaves it so.
+ */
+const INACTIVE_SWITCH = "inactive";
+
+/**
+ * The folder in the app's folder where a step that writes `app.env` and `mask.re` before any start
+ * keeps them as they were ({@link keepValues}), owner-only, until the switch there
+ * ({@link markSwitched}) removes it: a kept copy that is still there holds the values the app runs
+ * with, which the rollback step puts back when a later step fails before the start
+ * ({@link valuesBackCommands}).
+ */
+export const VALUES_BEFORE = ".values.before";
+
+/**
+ * `writeEnv`, then `mark`, the line that writes {@link START_SWITCHED}, then the values kept before
+ * the start go ({@link VALUES_BEFORE}): from the switch on, the app runs this run's values.
+ */
+function markSwitched(writeEnv: string, mark = `: > ${START_SWITCHED}`): string {
+  return `${writeEnv} && ${mark} && rm -rf ${VALUES_BEFORE}`;
 }
 
 /**
@@ -204,6 +222,72 @@ function markSwitched(writeEnv: string): string {
 export function appEnvWrite(dir: string): string {
   const path = `${dir}/app.env`;
   return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+}
+
+/** The files {@link VALUES_BEFORE} keeps: the app's values and Grafana Alloy's masking file. */
+const KEPT_VALUES = "app.env mask.re";
+
+/** The file in {@link VALUES_BEFORE} that names the run that kept it (`<run id>.<attempt>`). */
+const KEPT_RUN = "run";
+
+/** What {@link valuesBackCommands} exits with when the kept copy is another run's: it changed nothing. */
+export const OTHER_RUN_VALUES = 3;
+
+/** What {@link valuesBackCommands} exits with when no copy is kept there: it changed nothing. */
+export const NO_KEPT_VALUES = 4;
+
+/**
+ * The command that keeps `app.env` and `mask.re` of the app's folder `dir` in {@link VALUES_BEFORE},
+ * with the run's id read from stdin ({@link KEPT_RUN}) written last, once both are kept; an earlier
+ * copy goes first.
+ */
+export function keepValues(dir: string): string {
+  const kept = `${dir}/${VALUES_BEFORE}`;
+  return `rm -rf ${kept} && umask 077 && mkdir ${kept} && for f in ${KEPT_VALUES}; do if [ -f ${dir}/$f ]; then cp -p ${dir}/$f ${kept}/ || exit 1; fi; done && cat > ${kept}/${KEPT_RUN}`;
+}
+
+/**
+ * Grafana Alloy's masking file `mask.re` ({@link maskFileScript}) holding both alternations of the
+ * files it reads (the kept one and the current one), as one RE2 group: each value once, longest
+ * first, or `[^\s\S]` when neither has any. The values stay as they are escaped; the group splits
+ * only at a `|` no backslash escapes.
+ */
+const MASK_UNION_AWK = [
+  'function add(v) { if (v != "" && !(v in seen)) { seen[v] = 1; items[++n] = v } }',
+  String.raw`$0 != "[^\\s\\S]" { s = $0; if (substr(s, 1, 1) == "(") s = substr(s, 2, length(s) - 2); v = "";`,
+  String.raw`for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); if (c == "\\") { v = v c substr(s, i + 1, 1); i++ } else if (c == "|") { add(v); v = "" } else v = v c }; add(v) }`,
+  "END { for (i = 2; i <= n; i++) { v = items[i]; for (j = i - 1; j > 0 && length(items[j]) < length(v); j--) items[j + 1] = items[j]; items[j + 1] = v };",
+  String.raw`out = ""; for (i = 1; i <= n; i++) out = out (i > 1 ? "|" : "") items[i]; printf "%s", (n > 0 ? "(" out ")" : "[^\\s\\S]") }`,
+].join(" ");
+
+/**
+ * The script (POSIX sh, `$1` = the run's id) that puts back, in the app's folder, the values a step
+ * of that run kept before the start ({@link keepValues}): `app.env` byte for byte, with its mode and
+ * owner (gone when there was none), and `mask.re` as the union of the kept one and the current one
+ * (Alloy follows the file, so it is written in place), which also masks values that already run
+ * there, such as a copy's services'. It then removes the kept copy. A copy another run kept, or one
+ * never finished, stays as it is ({@link OTHER_RUN_VALUES}), and without one nothing changes
+ * ({@link NO_KEPT_VALUES}); a copy it could not put back stays too. A canary or move-waiting start
+ * doesn't mark the switch, so it leaves its run's copy there: a later run that fails before its own
+ * keep only warns that the copy is not its own, and changes nothing (accepted, #331's re-review).
+ */
+export function valuesBackCommands(plan: DeployPlan): string[] {
+  const kept = VALUES_BEFORE;
+  return [
+    ...SCRIPT_ROOTS,
+    "set -u",
+    `if [ ! -d ${appFolder(plan)}/${kept} ]; then exit ${NO_KEPT_VALUES}; fi`,
+    `cd ${appFolder(plan)} || exit 1`,
+    `if [ -z "\${1:-}" ] || [ "$(cat ${kept}/${KEPT_RUN} 2> /dev/null)" != "$1" ]; then exit ${OTHER_RUN_VALUES}; fi`,
+    `if [ -f ${kept}/app.env ]; then cp -p ${kept}/app.env app.env || exit 1; else rm -f app.env || exit 1; fi`,
+    `if [ -f ${kept}/mask.re ] && [ -f mask.re ]; then`,
+    `  mask="$(LC_ALL=C awk ${shellQuote(MASK_UNION_AWK)} ${kept}/mask.re mask.re)" || exit 1`,
+    `  printf '%s' "$mask" > mask.re || exit 1`,
+    `elif [ -f ${kept}/mask.re ]; then`,
+    `  cp -p ${kept}/mask.re mask.re || exit 1`,
+    "fi",
+    `rm -rf ${kept}`,
+  ];
 }
 
 /**
@@ -3402,7 +3486,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const inactiveBranch = edgeCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
-        `  ${writeEnv}`,
+        `  ${markSwitched(writeEnvFor(plan, server), `echo ${INACTIVE_SWITCH} > ${START_SWITCHED}`)}`,
         "  docker compose up --no-start --no-deps app",
         ...startProcesses(workers, [
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -3471,7 +3555,8 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
  * prints `unchanged` if this copy never switched to `$1`, `no-previous` if `.env.previous` is
  * absent or identical, or switches the copy's web container and workers back to `.env.previous`
  * and prints `restored`. The values of `app.env` come back as on the app's server
- * ({@link BEFORE_SWITCH_BACK}).
+ * ({@link BEFORE_SWITCH_BACK}). A web copy the autoscaler keeps stopped ({@link INACTIVE_SWITCH})
+ * gets its container created again on the version and values from before, still not started.
  */
 export function copyServerRollbackCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
@@ -3486,12 +3571,23 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
         "fi",
       ]
     : [];
+  const switchBack = () =>
+    switchCopyApp(plan, server, hosts, [
+      `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
+    ]);
   const back = [
-    ...(isWebCopy
-      ? switchCopyApp(plan, server, hosts, [
-          `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
-        ])
-      : [writeEnvFor(plan, server)]),
+    ...(!isWebCopy
+      ? [writeEnvFor(plan, server)]
+      : usesManagedLoadBalancer(plan)
+        ? switchBack()
+        : [
+            `if [ "$(cat ${START_SWITCHED})" = ${INACTIVE_SWITCH} ]; then`,
+            `  ${writeEnvFor(plan, server)}`,
+            "  docker compose up --no-start --no-deps app",
+            "else",
+            ...switchBack().map((line) => `  ${line}`),
+            "fi",
+          ]),
     ...restoreProcesses(workers),
   ];
   return [
