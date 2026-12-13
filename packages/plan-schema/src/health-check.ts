@@ -10,6 +10,9 @@ import { z } from "zod";
 import { CommandLineSchema, isManagedCloudProvider, onOneServer } from "./enums";
 import { targetName } from "./placement";
 
+/** Maximum allowed Docker `start_period` in seconds for a command health check (#300). */
+const COMMAND_HEALTHCHECK_START_PERIOD_MAX = 900;
+
 /**
  * Health check for an app without a web process (`app.healthCheck`):
  * - `process`: checks that the app container keeps running without restarting;
@@ -29,6 +32,14 @@ export const HealthCheckSchema = z
       command: CommandLineSchema.describe(
         "One-line command run inside the app container (exit 0 is healthy); never put a secret in it.",
       ),
+      startPeriodSeconds: z
+        .int()
+        .min(0)
+        .max(COMMAND_HEALTHCHECK_START_PERIOD_MAX)
+        .optional()
+        .describe(
+          "Seconds Docker allows the container to start before failed checks count toward retries (0–900; default 60 when omitted).",
+        ),
     }),
   ])
   .describe(

@@ -31,7 +31,10 @@ export function bitbucketEnvironmentName(plan: DeployPlan): string {
  * - External registries (`ghcr.io/<owner>`, `docker.io/<user>`, `<name>.azurecr.io`):
  *   `<registryHost>/<repo>` (never duplicating `<workspace>`).
  */
-export function bitbucketImageBase(plan: DeployPlan, ctx: RuntimeContext): string {
+export function bitbucketImageBase(
+  plan: Pick<DeployPlan, "app" | "cicd">,
+  ctx: Pick<RuntimeContext, "github">,
+): string {
   const suffix = plan.app.key === undefined ? "" : `/${plan.app.key}`;
   if (plan.cicd.registry === "bitbucket-packages") {
     const host = (plan.cicd.registryHost?.trim() || BITBUCKET_PACKAGES_HOST)

@@ -219,8 +219,8 @@ Docker Swarm in Portainer.
   - **Cheaper lines:** UpCloud Starter, IONOS Cloud Cubes and OVHcloud VPS; Contabo's and Hetzner's
     prices re-read. IONOS's hosting VPS has no ordering API, so its users attach it as a server they
     already have.
-- **`081` Encryption at rest for an app's data on a server target** (the founder, 2026-12-12; for
-  0.2.16). Research: [specs/081-encryption-at-rest/research.md](081-encryption-at-rest/research.md).
+- **`081` Encryption at rest for an app's data on a server target** (the founder, 2026-12-12; in
+  0.2.15 if it's done soon, else 0.2.16). Research: [specs/081-encryption-at-rest/research.md](081-encryption-at-rest/research.md).
   - **What:** an app's databases and kept data are encrypted on disk (LUKS2) for `vps-compose`, and
     on a server the user owns where feasible.
   - **Off by default:** opt-in per environment, from the requirements or a CLI switch.
@@ -235,9 +235,9 @@ Docker Swarm in Portainer.
     nothing else. It needs an ADR and the constitution's Principle I text, as features 058 and
     #162 did.
   - **The plan shows it:** "after a reboot, the data stays locked until …".
-  - **Not built until the founder says so** (2026-12-12): after 0.2.15 is published and the
-    control plane ships with it. T8101 is done (constitution 1.15.0); no other 081 task starts
-    before then.
+  - **Being built** (the founder, 2026-12-13): it ships in 0.2.15 if it's reviewed and merged
+    before the release is cut; the release doesn't wait for it, else it ships in 0.2.16. T8101 is
+    done (constitution 1.15.0).
 
 
 ## 019 Rollback

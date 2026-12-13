@@ -43,6 +43,11 @@ describe("DigitalOcean's declaration", () => {
         minHealthIntervalSeconds: 3,
         sourceFiltering: true,
       },
+      volume: {
+        minGb: 1,
+        maxGb: 16384,
+        resize: "unknown",
+      },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,

@@ -69,6 +69,7 @@ const DESCRIPTIONS: Record<QuestionId, string> = {
   appDir: "app to deploy",
   signImages: "sign images",
   deployTags: "tag deploys",
+  encryptData: "encrypt the app's data at rest",
 };
 
 /** Fields whose values are lower-cased enum strings. */

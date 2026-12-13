@@ -46,6 +46,8 @@ export interface ComputeOffer {
   description?: string;
   /** A sentence design shows under this size: what it can't do that other sizes can (an IONOS Cube). */
   note?: string;
+  /** This size can't take an attached block volume (for example an IONOS Basic Cube). */
+  blockVolumes?: false;
   vcpus: number;
   memoryGb: number;
   diskGb: number;

@@ -51,8 +51,13 @@ describe("IonosCatalog offers", () => {
   it("notes under each Basic Cube that it can't be resized or snapshotted, and nothing under a vCPU server (080)", async () => {
     const offers = await new IonosCatalog().listOffers();
     for (const offer of offers) {
-      if (offer.id.startsWith("cube-")) expect(offer.note).toBe(CUBE_NOTE);
-      else expect(offer.note).toBeUndefined();
+      if (offer.id.startsWith("cube-")) {
+        expect(offer.note).toBe(CUBE_NOTE);
+        expect(offer.blockVolumes).toBe(false);
+      } else {
+        expect(offer.note).toBeUndefined();
+        expect(offer.blockVolumes).toBeUndefined();
+      }
     }
     expect(CUBE_NOTE).toMatch(/can't be resized/);
     expect(CUBE_NOTE).toMatch(/can't be snapshotted/);

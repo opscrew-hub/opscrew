@@ -303,6 +303,7 @@ exports[`IONOS Cloud's module validates and plans (integration) > validates, for
       "type": "VCPU",
       "volume": [
         {
+          "disc_virtio_hot_plug": true,
           "disk_type": "ESSENTIAL",
           "image_password": null,
           "name": "my-shop-vcpu24",
@@ -354,6 +355,7 @@ exports[`IONOS Cloud's module validates and plans (integration) > validates, for
       "type": "VCPU",
       "volume": [
         {
+          "disc_virtio_hot_plug": true,
           "disk_type": "ESSENTIAL",
           "image_password": null,
           "name": "my-shop-vcpu28",
@@ -405,6 +407,7 @@ exports[`IONOS Cloud's module validates and plans (integration) > validates, for
       "type": "VCPU",
       "volume": [
         {
+          "disc_virtio_hot_plug": true,
           "disk_type": "ESSENTIAL",
           "image_password": null,
           "name": "my-shop-vcpu416",
@@ -456,6 +459,7 @@ exports[`IONOS Cloud's module validates and plans (integration) > validates, for
       "type": "VCPU",
       "volume": [
         {
+          "disc_virtio_hot_plug": true,
           "disk_type": "ESSENTIAL",
           "image_password": null,
           "name": "my-shop-vcpu48",
@@ -507,6 +511,7 @@ exports[`IONOS Cloud's module validates and plans (integration) > validates, for
       "type": "VCPU",
       "volume": [
         {
+          "disc_virtio_hot_plug": true,
           "disk_type": "ESSENTIAL",
           "image_password": null,
           "name": "my-shop",

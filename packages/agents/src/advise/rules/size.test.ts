@@ -273,7 +273,11 @@ describe("sizeRules: a larger server", () => {
     expect(why).toContain(
       "Server app's disk is filling at the pace of the last 7 days [full in 5 days]",
     );
-    expect(why).toContain("docker image prune");
+    expect(why).toContain("Each deploy now removes this app's older images");
+    expect(why).toContain("docker image prune -a");
+    expect(why).toContain("docker images ghcr.io/<owner>/<repo>");
+    expect(why).toContain("rollback image");
+    expect(why).toContain("docker rmi");
   });
 
   it("adds CPUs when the load passed them for loadHighShare of the period", async () => {
@@ -548,7 +552,10 @@ describe("sizeRules: the disk", () => {
       figure: "full in 16 days",
       basis: { kind: "history", days: 14 },
     });
-    expect(texts(disk)).toContain("docker image prune");
+    expect(texts(disk)).toContain("Each deploy now removes this app's older images");
+    expect(texts(disk)).toContain("docker image prune -a");
+    expect(texts(disk)).toContain("docker images ghcr.io/<owner>/<repo>");
+    expect(texts(disk)).toContain("rollback image");
   });
 
   it("is soon within diskFullDays and now within diskFullDaysNow", async () => {
@@ -607,7 +614,7 @@ describe("sizeRules: targets", () => {
         // It runs on the server, so there is nothing to type here.
         apply: {
           kind: "manual",
-          text: "On server app, as the deploy user, run `docker image prune`: it deletes the images no container uses",
+          text: "Each deploy now removes this app's older images. On server app, as the deploy user, list `docker images ghcr.io/<owner>/<repo>` and pass older ones to `docker rmi`, or run `docker image prune -a` (which also removes other apps' unused images and this app's rollback image)",
         },
       }),
     ]);

@@ -286,7 +286,7 @@ describe("buildDesignOptions", () => {
     const fsn1 = (...more: Parameters<typeof offer>[0][]) =>
       new MemoryCatalog(
         [
-          { id: "cx11", vcpus: 1, memoryGb: 2, diskGb: 20, price: 2 },
+          { id: "cx11", vcpus: 1, memoryGb: 2, diskGb: 10, price: 2 },
           { id: "cx13", vcpus: 2, memoryGb: 4, diskGb: 40, price: 4.19 },
           { id: "cx33", vcpus: 4, memoryGb: 8, diskGb: 80, price: 8.49 },
           { id: "cx43", vcpus: 8, memoryGb: 16, diskGb: 160, price: 15.99 },
@@ -394,7 +394,7 @@ describe("buildDesignOptions", () => {
         facts: staticSpaFacts(),
         requirements: makeRequirements({ budgetMonthly: { amount: 10, currency: "EUR" } }),
         catalog: new MemoryCatalog([
-          offer({ id: "cx11", vcpus: 1, memoryGb: 2, diskGb: 20, price: 2, location: "fsn1" }),
+          offer({ id: "cx11", vcpus: 1, memoryGb: 2, diskGb: 10, price: 2, location: "fsn1" }),
           offer({ id: "cx13", vcpus: 2, memoryGb: 4, diskGb: 40, price: 4.19, location: "nbg1" }),
           offer({ id: "cx33", vcpus: 4, memoryGb: 8, diskGb: 80, price: 8.49, location: "nbg1" }),
         ]),
@@ -534,8 +534,8 @@ describe("buildDesignOptions", () => {
     const second = await buildDesignOptions(input());
     expect(second).toEqual(first);
     expect(first.map((o) => o.id)).toEqual([
+      "hetzner-single-cx13-fsn1",
       "hetzner-single-cx33-nbg1",
-      "hetzner-single-cx43-nbg1",
       "hetzner-single-ccx13-nbg1",
     ]);
   });
@@ -570,7 +570,7 @@ describe("buildDesignOptions", () => {
     await expect(promise).rejects.toMatchObject({
       code: "INVALID_INPUT",
       message: expect.stringContaining(
-        "has the 1 vCPU, 2.1 GB memory and 40 GB disk this app needs (its containers' memory limits add up to 1536 MB, plus 576 MB for OpsCrew's edge and the system)",
+        "has the 1 vCPU, 2.1 GB memory and 30 GB disk this app needs (its containers' memory limits add up to 1536 MB, plus 576 MB for OpsCrew's edge and the system)",
       ),
       hint: expect.stringContaining("lower the memory limits in opscrew/plan.yaml"),
     });

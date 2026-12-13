@@ -1,8 +1,11 @@
 import { fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { scalewayConnector } from "./connector";
+import { SCALEWAY_CREDENTIALS, scalewayConnector } from "./connector";
 
 describe("scalewayConnector", () => {
+  it("requests both InstancesFullAccess and BlockStorageFullAccess scopes", () => {
+    expect(SCALEWAY_CREDENTIALS.scopes).toEqual(["InstancesFullAccess", "BlockStorageFullAccess"]);
+  });
   it("reports missing Scaleway credentials cleanly while keeping static fallback available", async () => {
     const connector = scalewayConnector({
       env: { SCW_ACCESS_KEY: fakeToken("SCW{{upper:17}}", "partial") },

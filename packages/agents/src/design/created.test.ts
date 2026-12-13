@@ -218,7 +218,11 @@ describe("buildCreatedServerOption", () => {
   const newerInterview = () => createdRequirements({ answeredAt: "2026-12-07T00:00:00.000Z" });
 
   it("picks the size again after a newer interview", async () => {
-    const previous = await plannedWith({});
+    // From 1,000 users, so the size picked is above the ladder's smallest rung.
+    const users = "1k-10k" as const;
+    const previous = await plannedWith({
+      requirements: createdRequirements({ expectedMonthlyUsers: users }),
+    });
     const offers = await rungs();
     const picked = createdOf(previous)?.serverType ?? "";
     const disk = offers.find((offer) => offer.id === picked)?.diskGb ?? 0;
@@ -227,7 +231,10 @@ describe("buildCreatedServerOption", () => {
     expect(smaller).toBeDefined();
     const plan = await plannedWith({
       previous: plannedAs(previous, smaller?.id ?? ""),
-      requirements: newerInterview(),
+      requirements: createdRequirements({
+        answeredAt: "2026-12-07T00:00:00.000Z",
+        expectedMonthlyUsers: users,
+      }),
     });
     expect(plan.target).toMatchObject({ created: { serverType: picked } });
   });

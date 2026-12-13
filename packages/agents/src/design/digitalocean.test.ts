@@ -136,8 +136,8 @@ describe("buildDesignOptions on DigitalOcean", () => {
       catalog: doEuCatalog(),
     });
     const dedicated = options.filter((o) => o.target.cpuType === "dedicated");
-    // c-2 has too little disk; c-4 is the cheapest dedicated size that fits.
-    expect(dedicated.map((o) => o.id)).toEqual(["digitalocean-single-c-4-fra1"]);
+    // c-2 (25 GB disk) is the cheapest dedicated size that fits a small app's 20 GB.
+    expect(dedicated.map((o) => o.id)).toEqual(["digitalocean-single-c-2-fra1"]);
     expect(dedicated[0]?.title.startsWith("Dedicated")).toBe(true);
   });
 

@@ -1,0 +1,356 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000077",
+  "outputs": {},
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "digitalocean_ssh_key",
+      "name": "deploy",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "fingerprint": "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:02",
+            "id": "1001",
+            "name": "shop-deploy",
+            "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000002 opscrew@test"
+          }
+        }
+      ]
+    },
+    {
+      "mode": "managed",
+      "type": "digitalocean_tag",
+      "name": "app",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "opscrew-app:shop",
+            "name": "opscrew-app:shop"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "digitalocean_droplet",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 1,
+          "attributes": {
+            "backups": false,
+            "created_at": "2026-12-11T00:00:00Z",
+            "disk": 50,
+            "droplet_agent": null,
+            "graceful_shutdown": false,
+            "id": "3001",
+            "image": "ubuntu-24-04-x64",
+            "ipv4_address": "203.0.113.10",
+            "ipv4_address_private": "10.10.0.10",
+            "ipv6": true,
+            "ipv6_address": "2001:db8::10",
+            "locked": false,
+            "memory": 2048,
+            "monitoring": true,
+            "name": "shop",
+            "price_hourly": 0.01786,
+            "price_monthly": 12,
+            "private_networking": true,
+            "region": "fra1",
+            "resize_disk": true,
+            "size": "s-1vcpu-2gb",
+            "ssh_keys": ["1001"],
+            "status": "active",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "urn": "do:droplet:3001",
+            "user_data": "placeholder",
+            "vcpus": 1,
+            "volume_ids": [],
+            "vpc_uuid": "00000000-0000-0000-0000-000000000001"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "digitalocean_firewall",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "created_at": "2026-12-11T00:00:00Z",
+            "droplet_ids": [3001],
+            "id": "fw-2001",
+            "inbound_rule": [
+              {
+                "port_range": "22",
+                "protocol": "tcp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              },
+              {
+                "port_range": "80",
+                "protocol": "tcp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              },
+              {
+                "port_range": "443",
+                "protocol": "tcp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              },
+              {
+                "port_range": "443",
+                "protocol": "udp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              },
+              {
+                "port_range": "",
+                "protocol": "icmp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              },
+              {
+                "port_range": "51820",
+                "protocol": "udp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              }
+            ],
+            "name": "shop-firewall",
+            "outbound_rule": [
+              {
+                "destination_addresses": ["0.0.0.0/0", "::/0"],
+                "destination_droplet_ids": [],
+                "destination_kubernetes_ids": [],
+                "destination_load_balancer_uids": [],
+                "destination_tags": [],
+                "port_range": "1-65535",
+                "protocol": "tcp"
+              },
+              {
+                "destination_addresses": ["0.0.0.0/0", "::/0"],
+                "destination_droplet_ids": [],
+                "destination_kubernetes_ids": [],
+                "destination_load_balancer_uids": [],
+                "destination_tags": [],
+                "port_range": "1-65535",
+                "protocol": "udp"
+              },
+              {
+                "destination_addresses": ["0.0.0.0/0", "::/0"],
+                "destination_droplet_ids": [],
+                "destination_kubernetes_ids": [],
+                "destination_load_balancer_uids": [],
+                "destination_tags": [],
+                "port_range": "",
+                "protocol": "icmp"
+              }
+            ],
+            "pending_changes": [],
+            "status": "succeeded",
+            "tags": []
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "digitalocean_droplet",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 1,
+          "attributes": {
+            "backups": false,
+            "created_at": "2026-12-11T00:00:00Z",
+            "disk": 50,
+            "droplet_agent": null,
+            "graceful_shutdown": false,
+            "id": "3002",
+            "image": "ubuntu-24-04-x64",
+            "ipv4_address": "203.0.113.20",
+            "ipv4_address_private": "10.10.0.20",
+            "ipv6": true,
+            "ipv6_address": "2001:db8::20",
+            "locked": false,
+            "memory": 2048,
+            "monitoring": true,
+            "name": "shop-files",
+            "price_hourly": 0.01786,
+            "price_monthly": 12,
+            "private_networking": true,
+            "region": "fra1",
+            "resize_disk": true,
+            "size": "s-1vcpu-2gb",
+            "ssh_keys": ["1001"],
+            "status": "active",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "urn": "do:droplet:3002",
+            "user_data": "placeholder",
+            "vcpus": 1,
+            "volume_ids": [],
+            "vpc_uuid": "00000000-0000-0000-0000-000000000001"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "digitalocean_firewall",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "created_at": "2026-12-11T00:00:00Z",
+            "droplet_ids": [3002],
+            "id": "fw-2002",
+            "inbound_rule": [
+              {
+                "port_range": "22",
+                "protocol": "tcp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              },
+              {
+                "port_range": "",
+                "protocol": "icmp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              },
+              {
+                "port_range": "51820",
+                "protocol": "udp",
+                "source_addresses": ["0.0.0.0/0", "::/0"],
+                "source_droplet_ids": [],
+                "source_kubernetes_ids": [],
+                "source_load_balancer_uids": [],
+                "source_tags": []
+              }
+            ],
+            "name": "shop-files-firewall",
+            "outbound_rule": [
+              {
+                "destination_addresses": ["0.0.0.0/0", "::/0"],
+                "destination_droplet_ids": [],
+                "destination_kubernetes_ids": [],
+                "destination_load_balancer_uids": [],
+                "destination_tags": [],
+                "port_range": "1-65535",
+                "protocol": "tcp"
+              },
+              {
+                "destination_addresses": ["0.0.0.0/0", "::/0"],
+                "destination_droplet_ids": [],
+                "destination_kubernetes_ids": [],
+                "destination_load_balancer_uids": [],
+                "destination_tags": [],
+                "port_range": "1-65535",
+                "protocol": "udp"
+              },
+              {
+                "destination_addresses": ["0.0.0.0/0", "::/0"],
+                "destination_droplet_ids": [],
+                "destination_kubernetes_ids": [],
+                "destination_load_balancer_uids": [],
+                "destination_tags": [],
+                "port_range": "",
+                "protocol": "icmp"
+              }
+            ],
+            "pending_changes": [],
+            "status": "succeeded",
+            "tags": []
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "digitalocean_volume",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "description": "",
+            "droplet_ids": [3002],
+            "filesystem_label": "",
+            "filesystem_type": "",
+            "id": "00000000-0000-0000-0000-000000004001",
+            "initial_filesystem_label": "",
+            "initial_filesystem_type": "",
+            "name": "shop-files-volume",
+            "region": "fra1",
+            "size": 50,
+            "snapshot_id": null,
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "urn": "do:volume:00000000-0000-0000-0000-000000004001"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "digitalocean_volume_attachment",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/digitalocean/digitalocean\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "droplet_id": 3002,
+            "id": "3002-00000000-0000-0000-0000-000000004001",
+            "volume_id": "00000000-0000-0000-0000-000000004001"
+          }
+        }
+      ]
+    }
+  ]
+}

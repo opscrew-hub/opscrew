@@ -46,6 +46,12 @@ export {
 export * from "./components";
 export * from "./controller-policies";
 export * from "./credentials";
+export {
+  DATA_ENCRYPTION_FILE_SIZE_GB_RANGE,
+  DATA_KEY_ENV_VAR,
+  type DataEncryption,
+  DataEncryptionSchema,
+} from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
 export * from "./enums";

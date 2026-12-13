@@ -17,6 +17,10 @@ and `<region>.digitaloceanspaces.com` for Spaces.
   [Changing the size](#changing-the-size)).
 - **DigitalOcean's backups:** a daily copy of the whole Droplet, each kept four weeks (see
   [Backups](#backups)).
+- **Block storage:** 1 to 16,384 GiB attached volumes for a storage server, $0.10 per GiB a month
+  before tax (as of 2026-11-11, billed hourly up to the monthly cap); DigitalOcean's docs advise
+  unmounting before resizing (resize behaviour unconfirmed live); needs the `block_storage:*` and
+  `block_storage_action:create` token scopes below.
 - **Prices in USD, before tax,** with the IPv4 address included, and data centres in Germany, the
   Netherlands, the US and Singapore.
 
@@ -38,6 +42,7 @@ and select only these scopes:
 | Firewalls | `firewall:create`, `firewall:read`, `firewall:update`, `firewall:delete` |
 | Tags | `tag:create`, `tag:read`, `tag:delete` |
 | Images and snapshots | `image:create`, `image:read`, `snapshot:read` |
+| Block storage volumes | `block_storage:create`, `block_storage:read`, `block_storage:update`, `block_storage:delete`, `block_storage_action:create` |
 
 Two more, `snapshot:delete` and `droplet:admin`, are needed only to delete or restore
 [whole-server snapshots](snapshots.md#whole-server-snapshots).

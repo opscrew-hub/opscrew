@@ -51,6 +51,7 @@ import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balanc
 import { hostSettingsServices, siteHosts } from "../runtime";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
+import { commandHealthWaitSeconds } from "../runtime/healthcheck";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -733,6 +734,47 @@ function writeReleaseRecord(o: ScriptOptions): string[] {
     "  esac",
     `  if [ -f ${RELEASE_RECORD} ]; then (umask 077; cat ${RELEASE_RECORD} > ${PREVIOUS_RELEASE_RECORD}.new && mv -f ${PREVIOUS_RELEASE_RECORD}.new ${PREVIOUS_RELEASE_RECORD}); fi`,
     `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
+    "fi",
+  ];
+}
+
+/**
+ * Removes older unused images of this app's own repository on the server after a successful switch
+ * (#341): builds a keep set of image IDs from `$APP_IMAGE` and every app folder's `.env` and
+ * `.env.previous` on the server (parent apps dir) so environments sharing a server never delete
+ * each other's running or rollback images. Lists only the app's repository by image ID
+ * (`docker images --no-trunc --format '{{.ID}}' <repo> | sort -u`), calls `docker rmi` without
+ * `-f` (which also refuses any image tagged in another repository or used by a container), and
+ * prints a warning instead of failing the deploy if any removal fails.
+ */
+export function pruneAppImagesCommands(): string[] {
+  return [
+    '_img_repo="${APP_IMAGE%%@*}"',
+    'case "${_img_repo##*/}" in *:*) _img_repo="${_img_repo%:*}" ;; esac',
+    'if [ -n "$_img_repo" ]; then',
+    '  _keep_ids=" "',
+    '  _cur_id="$(docker image inspect --format \'{{.Id}}\' "$APP_IMAGE" 2> /dev/null || true)"',
+    '  if [ -n "$_cur_id" ]; then _keep_ids="${_keep_ids}${_cur_id} "; fi',
+    "  for _env_file in ../*/.env ../*/.env.previous; do",
+    '    [ -f "$_env_file" ] || continue',
+    '    _ref="$(sed -n \'s/^APP_IMAGE=//p\' "$_env_file" 2> /dev/null | head -n 1 || true)"',
+    '    [ -n "$_ref" ] || continue',
+    '    _ref_repo="${_ref%%@*}"',
+    '    case "${_ref_repo##*/}" in *:*) _ref_repo="${_ref_repo%:*}" ;; esac',
+    '    [ "$_ref_repo" = "$_img_repo" ] || continue',
+    '    _ref_id="$(docker image inspect --format \'{{.Id}}\' "$_ref" 2> /dev/null || true)"',
+    '    if [ -n "$_ref_id" ]; then _keep_ids="${_keep_ids}${_ref_id} "; fi',
+    "  done",
+    "  _prune_failed=0",
+    '  _old_ids="$(docker images --no-trunc --format \'{{.ID}}\' "$_img_repo" 2> /dev/null | sort -u || true)"',
+    "  for _img_id in $_old_ids; do",
+    '    [ -n "$_img_id" ] || continue',
+    '    case "$_keep_ids" in *" $_img_id "*) continue ;; esac',
+    '    if ! docker rmi "$_img_id" > /dev/null 2>&1; then _prune_failed=1; fi',
+    "  done",
+    '  if [ "$_prune_failed" -ne 0 ]; then',
+    '    echo "::warning::Could not remove one or more old images of $_img_repo (they may still be used by another container on this server)."',
+    "  fi",
     "fi",
   ];
 }
@@ -1488,7 +1530,7 @@ function switchLines(
             "  exit 1",
             "fi",
             'start_restarts="$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
-            `_deadline=$(( $(date +%s) + ${DEPLOY_TIMEOUT_SECONDS} ))`,
+            `_deadline=$(( $(date +%s) + ${commandHealthWaitSeconds(healthCheck)} ))`,
             "_healthy=0",
             'while [ "$(date +%s)" -lt "$_deadline" ]; do',
             `  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"`,
@@ -1609,9 +1651,9 @@ function appProcessFailed(plan: DeployPlan): string {
   return `::error::The app container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`${failedLogs(plan)}\`, then fix the app or its command and push again.`;
 }
 
-/** Shown when an app without a web process fails its command health check (FR-6807). */
-function appCommandFailed(plan: DeployPlan, command: string): string {
-  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
+/** Shown when an app without a web process fails its command health check (FR-6807, #300). */
+function appCommandFailed(plan: DeployPlan, command: string, waitSeconds: number): string {
+  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${waitSeconds} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
 }
 
 /** The app's site as the server had it before this deploy, while the edge takes the new one. */
@@ -2663,7 +2705,10 @@ export function switchCommands(
       const cmdQuote = (text: string) => shellQuote(text).replaceAll("${{", "$''{{");
       const failedLines =
         noWebCheck.kind === "command"
-          ? [keepCmd, `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command))}`]
+          ? [
+              keepCmd,
+              `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command, commandHealthWaitSeconds(noWebCheck)))}`,
+            ]
           : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(agent), {
         processFailed: [keepProc, procMsg],
@@ -2820,6 +2865,15 @@ export function switchCommands(
       'keep_failed "$service" "$id" "process $service"',
     ]),
     ...writeReleaseRecord(o),
+    ...(o.preview === true
+      ? []
+      : canary
+        ? [
+            'if [ "$MODE" != canary ]; then',
+            ...pruneAppImagesCommands().map((line) => `  ${line}`),
+            "fi",
+          ]
+        : pruneAppImagesCommands()),
     ...(autoscaleCopies
       ? [
           `if [ -f ${ACTIVE_COPIES_FILE} ]; then`,
@@ -3572,6 +3626,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
           'keep_failed "$service" "$id" "process $service"',
         ]).map((line) => `  ${line}`),
+        ...pruneAppImagesCommands().map((line) => `  ${line}`),
         `  echo finished > ${START_OUTCOME}`,
         "  exit 0",
         "fi",
@@ -3627,6 +3682,13 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',
     ]),
+    ...(canary
+      ? [
+          'if [ "$MODE" != canary ]; then',
+          ...pruneAppImagesCommands().map((line) => `  ${line}`),
+          "fi",
+        ]
+      : pruneAppImagesCommands()),
     `echo finished > ${START_OUTCOME}`,
   ];
 }

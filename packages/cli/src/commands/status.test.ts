@@ -261,8 +261,8 @@ describe("opscrew status and the server's address", () => {
         provision: { remote: ssh.remote },
       });
       expect(await main(argv("status"), ctx)).toBe(0);
-      // The components, the stopped marker (079), then the snapshots (024).
-      expect(ssh.hosts).toEqual([SERVER_IPV4, SERVER_IPV4, SERVER_IPV4]);
+      // The components (reusing the same shell for the 079 stopped marker), then the snapshots (024).
+      expect(ssh.hosts).toEqual([SERVER_IPV4, SERVER_IPV4]);
       expect(ctx.output).toContain(
         [
           "Components:",
@@ -780,7 +780,7 @@ describe("opscrew status and the server's address", () => {
       "The app: stopped (since 2026-12-12 10:00 UTC) on app. Start it with `opscrew start`.",
     );
     expect(ctx.output).toContain(
-      "Site check: not answering (expected while the app is stopped, not a fault).",
+      "Site check: a failing site check is expected while the app is stopped, not a fault.",
     );
   });
 });

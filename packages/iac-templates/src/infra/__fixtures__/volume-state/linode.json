@@ -1,0 +1,221 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000078",
+  "outputs": {},
+  "resources": [
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "linode_firewall",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/linode/linode\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "disabled": false,
+            "id": "2001",
+            "inbound": [
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-ssh",
+                "ports": "22",
+                "protocol": "TCP"
+              },
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-http",
+                "ports": "80",
+                "protocol": "TCP"
+              },
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-https",
+                "ports": "443",
+                "protocol": "TCP"
+              },
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-http3",
+                "ports": "443",
+                "protocol": "UDP"
+              },
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-icmp",
+                "ports": "",
+                "protocol": "ICMP"
+              },
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-wireguard",
+                "ports": "51820",
+                "protocol": "UDP"
+              }
+            ],
+            "inbound_policy": "DROP",
+            "label": "shop-firewall",
+            "linodes": [3001],
+            "outbound": [],
+            "outbound_policy": "ACCEPT",
+            "status": "enabled",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"]
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "linode_instance",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/linode/linode\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "authorized_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000003 opscrew@test"],
+            "backups_enabled": false,
+            "firewall_id": 2001,
+            "id": "3001",
+            "image": "linode/ubuntu24.04",
+            "ip_address": "203.0.113.10",
+            "ipv4": ["203.0.113.10"],
+            "ipv6": "2001:db8::10/128",
+            "label": "shop",
+            "metadata": [
+              {
+                "user_data": "cGxhY2Vob2xkZXI="
+              }
+            ],
+            "region": "eu-central",
+            "resize_disk": true,
+            "status": "running",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "g6-standard-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "linode_firewall",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/linode/linode\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "disabled": false,
+            "id": "2002",
+            "inbound": [
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-ssh",
+                "ports": "22",
+                "protocol": "TCP"
+              },
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-icmp",
+                "ports": "",
+                "protocol": "ICMP"
+              },
+              {
+                "action": "ACCEPT",
+                "ipv4": ["0.0.0.0/0"],
+                "ipv6": ["::/0"],
+                "label": "allow-wireguard",
+                "ports": "51820",
+                "protocol": "UDP"
+              }
+            ],
+            "inbound_policy": "DROP",
+            "label": "shop-files-firewall",
+            "linodes": [3002],
+            "outbound": [],
+            "outbound_policy": "ACCEPT",
+            "status": "enabled",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"]
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "linode_instance",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/linode/linode\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "authorized_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000003 opscrew@test"],
+            "backups_enabled": false,
+            "firewall_id": 2002,
+            "id": "3002",
+            "image": "linode/ubuntu24.04",
+            "ip_address": "203.0.113.20",
+            "ipv4": ["203.0.113.20"],
+            "ipv6": "2001:db8::20/128",
+            "label": "shop-files",
+            "metadata": [
+              {
+                "user_data": "cGxhY2Vob2xkZXI="
+              }
+            ],
+            "region": "eu-central",
+            "resize_disk": true,
+            "status": "running",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"],
+            "type": "g6-standard-1"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "linode_volume",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/linode/linode\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "encryption": "enabled",
+            "filesystem_path": "/dev/disk/by-id/scsi-0Linode_Volume_shop-files-volume",
+            "id": "4001",
+            "label": "shop-files-volume",
+            "linode_id": 3002,
+            "region": "eu-central",
+            "size": 50,
+            "source_volume_id": null,
+            "status": "active",
+            "tags": ["managed-by:opscrew", "opscrew-app:shop"]
+          }
+        }
+      ]
+    }
+  ]
+}

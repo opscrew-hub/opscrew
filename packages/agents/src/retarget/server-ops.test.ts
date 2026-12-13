@@ -926,6 +926,44 @@ describe("waitAppReady and isAppReady (FR-6812)", () => {
     expect(error.code).toBe("COMMAND_FAILED");
     expect(error.message).toContain("unhealthy");
   });
+
+  it("extends waitAppReady default timeout to max(5m, startPeriodSeconds + 90s + 30s) for command checks (#300)", async () => {
+    const plan = noWebPlan({
+      kind: "command",
+      command: "python -m bot.health",
+      startPeriodSeconds: 600,
+    });
+    // Becomes healthy at 10 minutes (600_000 ms), past the 5-minute default, then stays stable 30s.
+    let t = 0;
+    const remote = new FakeRemote("203.0.113.10", () =>
+      ok(t < 600_000 ? "running false 0 starting\n" : "running false 0 healthy\n"),
+    );
+    await waitAppReady(remote, plan, {
+      redact: identity,
+      folder: "/srv/apps/bot",
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+    });
+    expect(t).toBe(630_000);
+
+    // Never becomes healthy -> times out at 12 minutes (600 + 90 + 30 = 720s).
+    let t2 = 0;
+    const stuck = new FakeRemote("203.0.113.10", () => ok("running false 0 starting\n"));
+    const error = await caught(
+      waitAppReady(stuck, plan, {
+        redact: identity,
+        folder: "/srv/apps/bot",
+        now: () => t2,
+        sleep: async (ms) => {
+          t2 += ms;
+        },
+      }),
+    );
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toContain("12 minutes");
+  });
 });
 
 describe("the edge's Caddy reload", () => {

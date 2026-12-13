@@ -18,6 +18,11 @@ import {
   serviceOf,
 } from "./components";
 import { AutoscalePolicySchema, CrashLoopRollbackPolicySchema } from "./controller-policies";
+import {
+  checkDataEncryption,
+  DATA_ENCRYPTION_RESERVED_ENV_VARS,
+  DataEncryptionSchema,
+} from "./data-encryption";
 import { CostEstimateSchema, CostItemSchema } from "./design";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
@@ -2799,6 +2804,13 @@ export const AppVariableSchema = z
     buildArg: z.boolean().optional(),
   })
   .superRefine((variable, ctx) => {
+    if (DATA_ENCRYPTION_RESERVED_ENV_VARS.has(variable.name)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["name"],
+        message: `"${variable.name}" is OpsCrew's own encryption key name and cannot be declared as an app variable; choose another variable name`,
+      });
+    }
     if (variable.buildArg !== true) return;
     const why = variable.secret
       ? "is secret"
@@ -3215,6 +3227,13 @@ const DeployPlanFieldsSchema = z.strictObject({
   cloudflareMove: CloudflareMoveSchema.optional(),
   /** A service's move between the app's servers in progress; absent when none. */
   move: MoveSchema.optional(),
+  /**
+   * Opt-in LUKS2 encryption at rest for the environment's databases, persistent volumes,
+   * snapshots and drill copies on a server target (feature 081, FR-8103). Absent by default.
+   * Read by design, provision, `iac-templates`, `connector-ssh-host`, unlock, status, drift,
+   * rotate, and SecOps.
+   */
+  dataEncryption: DataEncryptionSchema.optional(),
 });
 
 /** A parsed plan before its cross-field rules and its defaults that depend on other fields. */
@@ -3406,6 +3425,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
   checkEnvironmentProtection(plan, ctx);
+  checkDataEncryption(plan, ctx);
 });
 
 const SAFE_PROTECTION_HEALTH_PATH = /^\/[A-Za-z0-9._~/-]*$/;

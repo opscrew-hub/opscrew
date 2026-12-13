@@ -46,7 +46,7 @@ export class IonosCatalog implements ComputeCatalog {
           available: true,
           source: "static",
           asOf: STATIC_PRICES_AS_OF,
-          ...(size.cube === undefined ? {} : { note: CUBE_NOTE }),
+          ...(size.cube === undefined ? {} : { note: CUBE_NOTE, blockVolumes: false as const }),
         });
       }
     }

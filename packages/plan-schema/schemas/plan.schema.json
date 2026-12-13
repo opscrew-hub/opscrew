@@ -191,6 +191,12 @@
                   "type": "string",
                   "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$",
                   "description": "One-line command run inside the app container (exit 0 is healthy); never put a secret in it."
+                },
+                "startPeriodSeconds": {
+                  "description": "Seconds Docker allows the container to start before failed checks count toward retries (0–900; default 60 when omitted).",
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 900
                 }
               },
               "required": ["kind", "command"],
@@ -6088,6 +6094,26 @@
         }
       },
       "required": ["service", "from", "to", "step", "copy"],
+      "additionalProperties": false
+    },
+    "dataEncryption": {
+      "type": "object",
+      "properties": {
+        "backing": {
+          "type": "string",
+          "enum": ["volume", "file"]
+        },
+        "sizeGb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "unencryptedSwap": {
+          "type": "string",
+          "const": "accepted"
+        }
+      },
+      "required": ["backing", "sizeGb"],
       "additionalProperties": false
     }
   },
