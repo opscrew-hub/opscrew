@@ -200,6 +200,14 @@ const LISTED: readonly ListedDifference[] = [
     server: new RegExp(`^${SCRIPT}: if crontab -l 2> /dev/null \\| grep -q ' # opscrew-snapshots `),
   },
   {
+    // Server-side shared edge preserves `/run/opscrew/unlocked:ro` when another app on the server
+    // uses encryption at rest; localhost never encrypts data at rest (081).
+    item: "081: no encryption at rest on localhost, so switch script omits the shared-edge /run/opscrew/unlocked mount check",
+    server: new RegExp(
+      String.raw`^${SCRIPT}: (?:_edge_crypt=""|for _cd in \.\./\*/\.crypt; do|if \[ -d "\$_cd" \]; then _edge_crypt=1; break; fi|.*\/run\/opscrew\/unlocked:\/run\/opscrew\/unlocked:ro.*|_edge_file=\.edge\.resolved|done|fi)$`,
+    ),
+  },
+  {
     item: "R4: the data folders become named volumes",
     server: new RegExp(`^${COMPOSE}: services\\.[\\w-]+\\.volumes\\[\\] = /srv/data/`),
     local: new RegExp(
