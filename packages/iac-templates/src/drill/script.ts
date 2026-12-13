@@ -12,18 +12,24 @@ import {
   postgresPooler,
   servicesOn,
   snapshotScheduleOf,
+  storageVolumeKey,
+  storageVolumesOf,
 } from "@opscrew/plan-schema";
+import { dataDirs, serviceSpec } from "../catalog";
 import { POOLER_MEMORY_MB } from "../catalog/pooler";
 import { IMAGES } from "../pins";
 import type { PreviewEnvTemplates } from "../previews";
 import { PREVIEW_SECRET_PLACEHOLDER, previewGenerate, previewSecretFill } from "../previews/script";
 import { wrongTarget } from "../providers";
+import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime/components";
+import { CRYPT_DIR, UNLOCKED_DIR } from "../runtime/crypt-paths";
 import { drillDataHostMount, drillDataRoot } from "../runtime/data-root";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { gameAgentFolders } from "../workflow/game-agent";
 import { planFilePath, said } from "../workflow/shared";
 import {
+  CRYPT_HEADER_PART,
   databaseCount,
   type RestoreProject,
   restoreFunctions,
@@ -96,7 +102,7 @@ export function drillSlotText(every: "weekly" | "daily"): string {
 export function scheduledDrillParts(plan: DeployPlan): string[] {
   const stop = snapshotScheduleOf(plan)?.stop ?? [];
   return snapshotParts(plan)
-    .filter((part) => part.online || stop.includes(part.name))
+    .filter((part) => part.kind !== "crypt-header" && (part.online || stop.includes(part.name)))
     .map((part) => part.name);
 }
 
@@ -209,8 +215,9 @@ export function drillWatchdog(prefix: string, timedOut: string, kill: string): s
  * hand.
  */
 export function drillCommand(plan: DeployPlan): string[] {
-  const parts = snapshotParts(plan);
+  const parts = snapshotParts(plan).filter((part) => part.name !== CRYPT_HEADER_PART);
   if (parts.length === 0) return [];
+  const encrypted = plan.dataEncryption !== undefined;
   const name = drillName(plan.app.name);
   const local = plan.target.provider === "localhost";
   const project: RestoreProject = {
@@ -262,6 +269,35 @@ export function drillCommand(plan: DeployPlan): string[] {
       : [
           `    if [ -d ${DRILL_DIR} ] && [ ! -L ${DRILL_DIR} ]; then docker run --rm --network none --user 0:0 --entrypoint find -v "$PWD"/${DRILL_DIR}:/d ${IMAGES.busybox.ref} /d -mindepth 1 -delete > /dev/null 2>&1 || return 1; fi`,
         ];
+  const cryptDrillDirs = encrypted
+    ? (() => {
+        const dirs = new Set<string>();
+        const root = `\${OPSCREW_CRYPT_DIR:-${CRYPT_DIR}}/${plan.app.name}/drill/${name}`;
+        for (const service of appServices) {
+          const spec = serviceSpec(service.kind);
+          const entries = dataDirs(spec);
+          if (spec.namedVolume) {
+            for (const [volName] of entries) {
+              dirs.add(`${root}/volumes/${service.name}_${volName}`);
+            }
+          } else if (typeof spec.dataDir === "string") {
+            dirs.add(`${root}/${service.name}`);
+          } else {
+            for (const [sub] of entries) {
+              dirs.add(`${root}/${service.name}/${sub}`);
+            }
+          }
+        }
+        if (plan.storage?.sqlite !== undefined) dirs.add(`${root}/volumes/${SQLITE_VOLUME}`);
+        if (plan.storage?.files !== undefined) dirs.add(`${root}/volumes/${FILES_VOLUME}`);
+        for (const volume of storageVolumesOf(plan)) {
+          dirs.add(`${root}/volumes/${storageVolumeKey(volume.name)}`);
+        }
+        return dirs.size === 0
+          ? []
+          : [`  mkdir -p ${[...dirs].map((d) => `"${d}"`).join(" ")} || drill_finish failed files`];
+      })()
+    : [];
   const fill = `${DRILL_DIR}/.fill.sed`;
   const secrets = `${DRILL_DIR}/.secrets.env`;
   const timedOut = `${DRILL_DIR}/.timed-out`;
@@ -342,6 +378,11 @@ export function drillCommand(plan: DeployPlan): string[] {
       ([reason, words]) =>
         `      ${reason}) echo ${shellQuote(`OpsCrew skipped this drill: ${words} Nothing was changed.`)} >&2 ;;`,
     ),
+    ...(encrypted
+      ? [
+          `      crypt_locked) echo ${shellQuote("OpsCrew skipped this drill: the data is locked. Nothing was changed.")} >&2 ;;`,
+        ]
+      : []),
     "    esac",
     '    drill_record skipped "$1"',
     "    exit 3",
@@ -450,6 +491,11 @@ export function drillCommand(plan: DeployPlan): string[] {
           "  fi",
         ]),
     // 6. No overlap with a deploy, a snapshot or a restore: their lock, never waited for.
+    ...(encrypted
+      ? [
+          `  if [ ! -f "\${OPSCREW_UNLOCKED_DIR:-${UNLOCKED_DIR}}/${plan.app.name}" ]; then drill_skip crypt_locked; fi`,
+        ]
+      : []),
     `  exec 7> ${START_LOCK}`,
     local
       ? "  if command -v flock > /dev/null 2>&1 && ! flock -n 7; then drill_skip locked; fi"
@@ -489,7 +535,9 @@ export function drillCommand(plan: DeployPlan): string[] {
     `    ${said("There is no complete snapshot %s here to drill, so nothing was changed. opscrew snapshot list shows the snapshots.")} "$_drill_id" >&2`,
     "    exit 1",
     "  fi",
-    '  _drill_list="$(snapshot_parts "$_drill_id")"',
+    ...(encrypted
+      ? [`  _drill_list="$(snapshot_parts "$_drill_id" | grep -vxF ${CRYPT_HEADER_PART} || true)"`]
+      : ['  _drill_list="$(snapshot_parts "$_drill_id")"']),
     '  _drill_list="$(echo $_drill_list)"',
     '  if [ -n "$_drill_only" ]; then',
     '    case " $_drill_list " in',
@@ -504,7 +552,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     `  _drill_version="$(sed -n 's/.*"version":"sha256:\\([0-9a-f]\\{12\\}\\).*/\\1/p' ${SNAPSHOTS_DIR}/"$_drill_id"/about.json)"`,
     // 7. Room for the copy.
     `  _drill_size="$(du -sk ${SNAPSHOTS_DIR}/"$_drill_id" | cut -f 1)"`,
-    `  if ! df -Pk . | awk -v s="$_drill_size" 'NR == 2 { m = $2 / 10; if (m < 1048576) m = 1048576; exit !($4 >= s + m) }'; then drill_skip disk; fi`,
+    `  if ! df -Pk ${encrypted ? `"\${OPSCREW_CRYPT_DIR:-${CRYPT_DIR}}/${plan.app.name}/drill"` : "."} | awk -v s="$_drill_size" 'NR == 2 { m = $2 / 10; if (m < 1048576) m = 1048576; exit !($4 >= s + m) }'; then drill_skip disk; fi`,
     `  _drill_need=${plan.app.memoryMb}`,
     '  for _drill_p in $_drill_list; do _drill_need=$((_drill_need + $(drill_memory "$_drill_p"))); done',
     '  _drill_free=""',
@@ -551,6 +599,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     "    esac",
     "  fi",
     ...gameFolders,
+    ...cryptDrillDirs,
     `  ${compose} create >> ${log} 2>&1 || drill_finish failed start`,
     "  drill_cut_off || drill_finish failed network",
     '  _drill_up=""',

@@ -82,7 +82,9 @@ export function partWords(part: Pick<SnapshotPart, "name" | "kind">): string {
                 ? "the game-server agent's world backups"
                 : part.kind === "game-data"
                   ? "the game's data folder"
-                  : serviceSpec(part.kind).title;
+                  : part.kind === "crypt-header"
+                    ? "the encrypted container's LUKS2 header backup"
+                    : serviceSpec(part.kind).title;
   return `${part.name} (${kind})`;
 }
 
@@ -105,7 +107,10 @@ export function chooseParts(
         holder.about.services.filter((entry) => "file" in entry).map((entry) => entry.name),
       );
       const parts = holder.planParts.filter(
-        (part) => copied.has(part.name) && (only === undefined || part.name === only),
+        (part) =>
+          part.kind !== "crypt-header" &&
+          copied.has(part.name) &&
+          (only === undefined || part.name === only),
       );
       return { ...holder, parts };
     })

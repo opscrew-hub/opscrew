@@ -21,6 +21,7 @@ import {
 } from "../offsite";
 import { IMAGES } from "../pins";
 import { extraServer } from "../runtime/components";
+import { UNLOCKED_DIR } from "../runtime/crypt-paths";
 import { shellQuote } from "../runtime/services";
 import { planFilePath, printfFormat, said } from "./shared";
 import {
@@ -292,6 +293,15 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
     "snapshot_cmd_take() {",
     '  _kind="${1:-}"',
     '  case "$_kind" in manual | release | scheduled) shift ;; *) snapshot_usage; return 1 ;; esac',
+    ...(plan.dataEncryption !== undefined && server === APP_SERVER
+      ? [
+          `  if [ ! -f "\${OPSCREW_UNLOCKED_DIR:-${UNLOCKED_DIR}}/${plan.app.name}" ]; then`,
+          '    if [ "$_kind" = scheduled ]; then return 0; fi',
+          `    echo ${shellQuote("the data is locked; run opscrew unlock")} >&2`,
+          "    return 1",
+          "  fi",
+        ]
+      : []),
     `  if [ "$_kind" = manual ] && snapshot_rotation_held ${shellQuote("OpsCrew took no snapshot: ")}; then return 1; fi`,
     '  case "$_kind" in',
     `    release) _stop=${shellQuote(stopOnly(plan, server, snapshotStopOf(plan)))} ;;`,
@@ -426,6 +436,14 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     "    esac",
     "    shift 2",
     "  done",
+    ...(plan.dataEncryption !== undefined && server === APP_SERVER
+      ? [
+          `  if [ ! -f "\${OPSCREW_UNLOCKED_DIR:-${UNLOCKED_DIR}}/${plan.app.name}" ]; then`,
+          `    echo ${shellQuote("the data is locked; run opscrew unlock")} >&2`,
+          "    return 1",
+          "  fi",
+        ]
+      : []),
     `  if [ ! -f ${file} ]; then`,
     `    echo ${shellQuote(`A restore needs its one-time approval on this server (${file}), which opscrew restore writes once you approve it, so nothing was changed. Run opscrew restore.`)} >&2`,
     "    return 1",

@@ -28,7 +28,7 @@ import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/gam
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, planFilePath } from "../workflow/shared";
-import type { RestoreProject } from "../workflow/snapshots";
+import { CRYPT_HEADER_PART, type RestoreProject } from "../workflow/snapshots";
 
 /** The folder in the app's folder on the server that holds each drill's copy, `<id>/`. */
 export const DRILL_DIR = ".drill";
@@ -143,6 +143,7 @@ export function drillPlan(plan: DeployPlan, snapshot: DrillSnapshot): DeployPlan
     ...(gitea?.database === "postgres" ? ["gitea-db"] : []),
     ...(gameServerAgentOf(plan) === undefined ? [] : [GAME_AGENT_DATA_PREFIX]),
     ...(gameServerAgentOf(plan)?.backupLimits === undefined ? [] : [GAME_AGENT_BACKUP_PREFIX]),
+    ...(plan.dataEncryption === undefined ? [] : [CRYPT_HEADER_PART]),
   ];
   for (const part of snapshot.parts) {
     if (!services.some((s) => s.name === part) && !volumes.includes(part)) {
