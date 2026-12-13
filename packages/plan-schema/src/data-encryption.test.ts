@@ -5,13 +5,14 @@ import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
-import { checkDataEncryption, DATA_KEY_ENV_VAR } from "./data-encryption";
+import { checkDataEncryption, DATA_KEY_ENV_VAR, UNLOCK_SSH_KEY_ENV_VAR } from "./data-encryption";
 import {
   DataEncryptionSchema,
   DeclaredAppSchema,
   DeployPlanSchema,
   parseArtifact,
   RequirementsSchema,
+  serializeArtifact,
 } from "./index";
 import { toJsonSchemas } from "./json-schema";
 
@@ -106,7 +107,7 @@ describe("DataEncryptionSchema", () => {
 });
 
 describe("DeployPlanSchema dataEncryption rules (081, FR-8101–FR-8104)", () => {
-  it("is absent by default and every existing fixture plan parses to the same value", async () => {
+  it("is absent by default and every existing fixture plan serializes unchanged", async () => {
     const fixtureNames = [
       "plan.yaml",
       "plan-no-web.yaml",
@@ -119,10 +120,18 @@ describe("DeployPlanSchema dataEncryption rules (081, FR-8101–FR-8104)", () =>
       "before-placement/plan-github-pages.yaml",
     ];
     for (const name of fixtureNames) {
-      const parsed = await loadPlanFixture(name);
+      const raw = await readFile(new URL(name, FIXTURES), "utf8");
+      const parsed = parseArtifact("plan", raw, name);
       expect(parsed.dataEncryption, name).toBeUndefined();
-      // Re-parsing produces the exact same value with no dataEncryption added.
-      expect(DeployPlanSchema.parse(parsed)).toEqual(parsed);
+      const serialized = serializeArtifact("plan", parsed);
+      expect(serialized, name).not.toContain("dataEncryption");
+      if (name === "plan.yaml") {
+        expect(serialized, name).toBe(raw.replaceAll("\r\n", "\n"));
+      } else {
+        expect(serializeArtifact("plan", parseArtifact("plan", serialized, name)), name).toBe(
+          serialized,
+        );
+      }
     }
   });
 
@@ -305,6 +314,47 @@ describe("DeployPlanSchema dataEncryption rules (081, FR-8101–FR-8104)", () =>
       expectIssue(found, "dataEncryption", "replica", "standby");
     });
 
+    it("refuses a service recorded in deployment.placement on another server (even without services[].server)", async () => {
+      const base = await loadPlanFixture("plan.yaml");
+      const withPlacement = {
+        ...base,
+        deployment: { ...base.deployment, placement: { postgres: "data" } },
+        dataEncryption: { backing: "file", sizeGb: 20 },
+      };
+      const found = planIssues(withPlacement);
+      expectIssue(found, "dataEncryption", "postgres", "data");
+    });
+
+    it("refuses an in-progress move between servers (even moving back to app)", async () => {
+      const base = await loadPlanFixture("plan.yaml");
+      const withMove = {
+        ...base,
+        servers: [
+          {
+            name: "data",
+            target: {
+              provider: "hetzner",
+              mode: "vps-compose",
+              location: "nbg1",
+              serverType: "cpx22",
+              backups: false,
+            },
+          },
+        ],
+        network: {
+          range: "10.200.4.0/24",
+          members: [
+            { name: "app", address: "10.200.4.1", port: 51820, publicKey: wgKey() },
+            { name: "data", address: "10.200.4.2", port: 51820, publicKey: wgKey() },
+          ],
+        },
+        move: { service: "db", from: "data", to: "app", step: "started", copy: "dump" },
+        dataEncryption: { backing: "file", sizeGb: 20 },
+      };
+      const found = planIssues(withMove);
+      expectIssue(found, "dataEncryption", "db", "data");
+    });
+
     it("allows an extra server that holds only monitoring (no app data)", async () => {
       const base = await loadPlanFixture("plan.yaml");
       const withMonitor = {
@@ -421,28 +471,30 @@ describe("RequirementsSchema encryptData (081, FR-8101–FR-8102)", () => {
   });
 });
 
-describe("OPSCREW_DATA_KEY reservation", () => {
-  it("refuses an app variable named OPSCREW_DATA_KEY in DeployPlanSchema", async () => {
-    const base = await loadPlanFixture("plan.yaml");
-    const found = planIssues({
-      ...base,
-      app: {
-        ...base.app,
-        env: [...base.app.env, { name: DATA_KEY_ENV_VAR, secret: true, source: "user" }],
-      },
+describe("OPSCREW_DATA_KEY and OPSCREW_UNLOCK_SSH_KEY reservation", () => {
+  for (const reserved of [DATA_KEY_ENV_VAR, UNLOCK_SSH_KEY_ENV_VAR]) {
+    it(`refuses an app variable named ${reserved} in DeployPlanSchema`, async () => {
+      const base = await loadPlanFixture("plan.yaml");
+      const found = planIssues({
+        ...base,
+        app: {
+          ...base.app,
+          env: [...base.app.env, { name: reserved, secret: true, source: "user" }],
+        },
+      });
+      expectIssue(found, `app.env.${base.app.env.length}.name`, reserved, "OpsCrew");
     });
-    expectIssue(found, `app.env.${base.app.env.length}.name`, DATA_KEY_ENV_VAR, "OpsCrew");
-  });
 
-  it("refuses an app variable named OPSCREW_DATA_KEY in DeclaredAppSchema", () => {
-    const result = DeclaredAppSchema.safeParse({
-      schemaVersion: 1,
-      app: { env: [{ name: DATA_KEY_ENV_VAR, secret: true }] },
+    it(`refuses an app variable named ${reserved} in DeclaredAppSchema`, () => {
+      const result = DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        app: { env: [{ name: reserved, secret: true }] },
+      });
+      expect(result.success).toBe(false);
+      const messages = result.success ? [] : result.error.issues.map((issue) => issue.message);
+      expect(messages.some((m) => m.includes(reserved) && m.includes("OpsCrew"))).toBe(true);
     });
-    expect(result.success).toBe(false);
-    const messages = result.success ? [] : result.error.issues.map((issue) => issue.message);
-    expect(messages.some((m) => m.includes(DATA_KEY_ENV_VAR) && m.includes("OpsCrew"))).toBe(true);
-  });
+  }
 });
 
 describe("Generated JSON schemas diff for 081", () => {

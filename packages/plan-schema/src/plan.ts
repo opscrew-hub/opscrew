@@ -18,7 +18,11 @@ import {
   serviceOf,
 } from "./components";
 import { AutoscalePolicySchema, CrashLoopRollbackPolicySchema } from "./controller-policies";
-import { checkDataEncryption, DATA_KEY_ENV_VAR, DataEncryptionSchema } from "./data-encryption";
+import {
+  checkDataEncryption,
+  DATA_ENCRYPTION_RESERVED_ENV_VARS,
+  DataEncryptionSchema,
+} from "./data-encryption";
 import { CostEstimateSchema, CostItemSchema } from "./design";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
@@ -2800,11 +2804,11 @@ export const AppVariableSchema = z
     buildArg: z.boolean().optional(),
   })
   .superRefine((variable, ctx) => {
-    if (variable.name === DATA_KEY_ENV_VAR) {
+    if (DATA_ENCRYPTION_RESERVED_ENV_VARS.has(variable.name)) {
       ctx.addIssue({
         code: "custom",
         path: ["name"],
-        message: `"${DATA_KEY_ENV_VAR}" is OpsCrew's own encryption key name and cannot be declared as an app variable; choose another variable name`,
+        message: `"${variable.name}" is OpsCrew's own encryption key name and cannot be declared as an app variable; choose another variable name`,
       });
     }
     if (variable.buildArg !== true) return;

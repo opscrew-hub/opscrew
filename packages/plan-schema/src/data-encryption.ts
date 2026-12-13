@@ -7,7 +7,7 @@ import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { APP_SERVER, type PlanService } from "./components";
 import { isCloudProvider } from "./enums";
-import type { Move, ReplicaRecord } from "./placement";
+import type { Move } from "./placement";
 import type { StorageServer } from "./storage-server";
 
 /**
@@ -17,15 +17,21 @@ import type { StorageServer } from "./storage-server";
  */
 export const DATA_KEY_ENV_VAR = "OPSCREW_DATA_KEY" as const;
 
+/**
+ * Reserved secret name OpsCrew uses for an environment's forced-command unlock SSH private key
+ * (kept in the user's SOPS/age copy and GitHub environment secrets; never an app variable).
+ * Read by `AppVariableSchema`, provision, unlock, rotate, and SecOps.
+ */
+export const UNLOCK_SSH_KEY_ENV_VAR = "OPSCREW_UNLOCK_SSH_KEY" as const;
+
+/** All secret/variable names reserved by feature 081 (never valid in `app.env[]`). */
+export const DATA_ENCRYPTION_RESERVED_ENV_VARS: ReadonlySet<string> = new Set([
+  DATA_KEY_ENV_VAR,
+  UNLOCK_SSH_KEY_ENV_VAR,
+]);
+
 /** Allowed size range in GB for file-backed LUKS2 containers (`dataEncryption.backing: "file"`). */
 export const DATA_ENCRYPTION_FILE_SIZE_GB_RANGE = { min: 1, max: 1024 } as const;
-
-/**
- * Backing storage kind for an encrypted data container (`dataEncryption.backing`).
- * Read by design, provision, `iac-templates`, `connector-ssh-host`, and status.
- */
-export const DataEncryptionBackingSchema = z.enum(["volume", "file"]);
-export type DataEncryptionBacking = z.output<typeof DataEncryptionBackingSchema>;
 
 /**
  * `plan.dataEncryption`: opt-in LUKS2 encryption at rest for an environment's databases,
@@ -39,7 +45,7 @@ export const DataEncryptionSchema = z.strictObject({
    * whose provider declares `volume`) or a pre-allocated file under `/srv/opscrew-crypt/` (`file`).
    * Read by design, provision, `iac-templates`, `connector-ssh-host`, and status.
    */
-  backing: DataEncryptionBackingSchema,
+  backing: z.enum(["volume", "file"]),
   /**
    * Encrypted container size in whole GB (`volume.minGb..maxGb` for `volume`, `1..1024` for `file`).
    * Read by design, provision, `iac-templates` (volume module), `connector-ssh-host`, and drift.
@@ -61,7 +67,6 @@ export interface DataEncryptionFields {
   dataEncryption?: DataEncryption | undefined;
   target: {
     provider: string;
-    mode?: string | undefined;
     swarm?: boolean | undefined;
   };
   environment?: { previews?: unknown } | undefined;
@@ -76,7 +81,6 @@ export interface DataEncryptionFields {
   deployment?:
     | {
         placement?: Readonly<Record<string, string>> | undefined;
-        replicas?: Readonly<Record<string, ReplicaRecord>> | undefined;
       }
     | undefined;
 }
@@ -98,13 +102,11 @@ function refusedTargetLabel(target: DataEncryptionFields["target"]): string {
     case "github-pages":
       return "GitHub Pages";
     case "aws":
-      return "an AWS managed-cloud target (not vps-compose)";
     case "azure":
-      return "an Azure managed-cloud target (not vps-compose)";
     case "gcp":
-      return "a GCP managed-cloud target (not vps-compose)";
+      return `a managed-cloud target (${target.provider.toUpperCase()}, not vps-compose)`;
     default:
-      return `target "${target.provider}" (mode "${target.mode ?? "none"}", not vps-compose)`;
+      return target.provider;
   }
 }
 
@@ -131,9 +133,7 @@ export function checkDataEncryption(
   const issue: Issue = (path, message) => ctx.addIssue({ code: "custom", path, message });
 
   const { target } = plan;
-  const isVpsComposeServer =
-    (isCloudProvider(target.provider) || target.provider === "own") &&
-    target.mode === "vps-compose";
+  const isVpsComposeServer = isCloudProvider(target.provider) || target.provider === "own";
 
   if (!isVpsComposeServer) {
     issue(
@@ -195,18 +195,6 @@ function checkDataPlacement(plan: DataEncryptionFields, issue: Issue): void {
       issue(
         ["dataEncryption"],
         `is refused while service "${serviceName}" is currently placed on server "${server}": in v1, dataEncryption encrypts data on the app's server only; move "${serviceName}" back to the app's server before enabling dataEncryption, or remove dataEncryption`,
-      );
-    }
-  }
-
-  for (const [serviceName, replica] of Object.entries(plan.deployment?.replicas ?? {})) {
-    const declaredOnService = plan.services.some(
-      (service) => service.enabled && service.name === serviceName && service.replica !== undefined,
-    );
-    if (!declaredOnService && replica.server !== APP_SERVER) {
-      issue(
-        ["dataEncryption"],
-        `is refused while service "${serviceName}" has an active replica on server "${replica.server}": in v1, dataEncryption encrypts data on the app's server only; remove the replica before enabling dataEncryption, or remove dataEncryption`,
       );
     }
   }

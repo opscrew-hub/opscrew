@@ -47,13 +47,9 @@ export * from "./components";
 export * from "./controller-policies";
 export * from "./credentials";
 export {
-  checkDataEncryption,
   DATA_ENCRYPTION_FILE_SIZE_GB_RANGE,
   DATA_KEY_ENV_VAR,
   type DataEncryption,
-  type DataEncryptionBacking,
-  DataEncryptionBackingSchema,
-  type DataEncryptionFields,
   DataEncryptionSchema,
 } from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
