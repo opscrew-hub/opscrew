@@ -129,7 +129,9 @@ names the spec's user story it serves.
     - **the unit:** `Type=oneshot`, `RemainAfterExit=yes`, `Requires=` and `After=docker.service`,
       `RequiresMountsFor=/srv/crypt/<app>`, `ExecStartPre=/usr/bin/mountpoint -q …`, start and stop of
       the app's Compose project, no `[Install]`;
-    - **sudoers:** exactly four command lines with fixed arguments; `visudo -cf` accepts it where
+    - **sudoers:** exactly four command lines with fixed arguments, plus
+      `Defaults!/usr/local/sbin/opscrew-unlock !log_input, !log_output` so sudo's I/O logging never
+      records the key (the lead, 2026-12-13, #339's review); `visudo -cf` accepts it where
       `visudo` exists (skipped otherwise); a test with sudo's matching rules (or `sudo -l` in Docker)
       shows another app, another source or an extra argument refused (SC-8103);
     - **Docker** (`crypt.docker.test.ts`, design 14 points 1, 4, 5, 7, 8 and 10's header size): each

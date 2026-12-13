@@ -372,8 +372,9 @@ builtin, so the key is in no process's arguments). Exit 0 (unlocked or already)
 goes on; anything else stops the job with "the data is locked and the deploy couldn't unlock it:
 <outcome>", before anything changes. The key never appears in `run:` text, `with:`, `GITHUB_ENV`,
 `GITHUB_OUTPUT`, an artifact or a cache. On a server deployed by its own runner, the same step runs
-there (the key goes to `ssh localhost`'s standard input, design 14 point 10 checks the runner's
-folders).
+there without SSH (the runner holds no key for its own login): `printf '%s\n' "$KEY" | sudo -n
+/usr/local/sbin/opscrew-unlock <app> deploy`, under the same sudoers rule (corrected by the lead on
+2026-12-13, #339's review; design 14 point 10 checks the runner's folders).
 
 ### 9. The scheduled check's unlock (the standing approval)
 
