@@ -2,6 +2,7 @@
 import {
   APP_SERVER,
   appCopyServers,
+  companionsOf,
   type DeployPlan,
   gameServerAgentOf,
   hasRemoteAppCopies,
@@ -10,8 +11,11 @@ import {
   postgresPooler,
   requireWebProcess,
   servicesOn,
+  storageVolumeKey,
+  storageVolumesOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { dataDirs, serviceSpec } from "../catalog";
 import { standbyStart } from "../catalog/replica";
 import {
   APP_COPY_PROXY_PORT,
@@ -47,7 +51,14 @@ import {
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
-import { hostSettingsServices, siteHosts } from "../runtime";
+import {
+  cryptVolumeDevice,
+  FILES_VOLUME,
+  hostSettingsServices,
+  SQLITE_VOLUME,
+  serverDataFolder,
+  siteHosts,
+} from "../runtime";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import { servicesRunningOn } from "../runtime/move";
@@ -2484,6 +2495,45 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
 }
 
 /**
+ * Host directories inside `/srv/crypt/<app>` that must exist before `docker compose up` on an
+ * encrypted environment (since binds use `create_host_path: false` and named volumes use
+ * `driver: local` with `o: bind`). Empty when `plan.dataEncryption` is absent.
+ */
+function cryptHostDirs(plan: DeployPlan): string[] {
+  if (plan.dataEncryption === undefined) return [];
+  const dirs = new Set<string>();
+  for (const service of servicesRunningOn(plan, APP_SERVER)) {
+    const spec = serviceSpec(service.kind);
+    const entries = dataDirs(spec);
+    if (spec.namedVolume) {
+      for (const [name] of entries) {
+        dirs.add(cryptVolumeDevice(plan.app.name, `${service.name}_${name}`));
+      }
+    } else {
+      const base = serverDataFolder(plan, service.name);
+      if (typeof spec.dataDir === "string") {
+        dirs.add(base);
+      } else {
+        for (const [name] of entries) {
+          dirs.add(`${base}/${name}`);
+        }
+      }
+    }
+  }
+  if (plan.storage?.sqlite !== undefined) dirs.add(cryptVolumeDevice(plan.app.name, SQLITE_VOLUME));
+  if (plan.storage?.files !== undefined) dirs.add(cryptVolumeDevice(plan.app.name, FILES_VOLUME));
+  for (const volume of storageVolumesOf(plan)) {
+    dirs.add(cryptVolumeDevice(plan.app.name, storageVolumeKey(volume.name)));
+  }
+  for (const companion of companionsOf(plan)) {
+    for (const mount of companion.volumes ?? []) {
+      dirs.add(cryptVolumeDevice(plan.app.name, storageVolumeKey(mount.volume)));
+    }
+  }
+  return [...dirs];
+}
+
+/**
  * The server script of the start step (POSIX sh, in the app's folder `/srv/apps/<app>`; the image
  * is `$1`, already checked to be a GHCR digest reference, and `$2` the mode, `deploy` (the default)
  * or `rollback`), in this order:
@@ -2633,7 +2683,9 @@ export function switchCommands(
         `  ${pullCmd}`,
         "fi",
       ];
+  const cryptDirs = cryptHostDirs(plan);
   const preReleaseServices = [
+    ...(cryptDirs.length === 0 ? [] : [`mkdir -p ${cryptDirs.map(shellQuote).join(" ")}`]),
     // A standby there (after a promotion) starts only by its own rule, before the other services.
     ...standbyStart(plan, APP_SERVER),
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),

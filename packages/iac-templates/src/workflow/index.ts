@@ -6,6 +6,7 @@ import {
   APP_SERVER,
   activeEdgeProvider,
   appCopyServers,
+  DATA_KEY_ENV_VAR,
   type DeployPlan,
   type ExtraServer,
   gameServerAgentOf,
@@ -59,6 +60,7 @@ import {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
+import { cryptUnlockStep } from "./crypt-unlock";
 import { edgeCheckStep } from "./edge-check";
 import {
   APP_ENV_FILE,
@@ -2222,6 +2224,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     ...(tunnel ? [] : [DEPLOY_SECRETS.originTls]),
     ...(usesSharedOriginHeader(plan) && !tunnel ? [DEPLOY_SECRETS.edgeOriginToken] : []),
     ...(plan.security.basicAuth !== undefined ? [DEPLOY_SECRETS.basicAuth] : []),
+    ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),
     ...build,
   ];
 }
@@ -2410,6 +2413,7 @@ function renderVpsFiles(
     ...(early ? [] : connect),
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
+    ...cryptUnlockStep(plan, { inPlace: own, env: reach.env, prelude: reach.prelude }),
     ...startStep(plan, ctx, edgeFiles, reach, others),
     ...copySwitchSteps(plan, ctx, copies),
     ...(webProcessOf(plan) === undefined
