@@ -90,7 +90,7 @@ const STOPPED_READ =
  * `.controllers/actions.log` (time, controller and action only), if any.
  */
 export const CHECK_COMMAND = [
-  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
+  "export LC_ALL=C; df -P -B1 / && (test -d /srv/storage && df -P -B1 /srv/storage | tail -n 1 || true) && echo scheduled &&",
   "for d in /srv/apps/*/; do",
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
   "a=${d%/}; a=${a##*/};",
@@ -770,12 +770,12 @@ async function readServer(server, env, io) {
   }
 }
 
-/** The server's disk, from the `df -P -B1 /` part of its answer. */
+/** The server's disk, from the `df -P -B1` part of its answer (storage path when present, else `/`). */
 async function checkDisk(check, t, read, io) {
   const { server } = check;
   const output = await read(server);
   if (output === undefined) return undefined;
-  const disk = parseDf(output);
+  const disk = parseDf(output, server.diskPath);
   if (disk === undefined) {
     io.log(`::warning::The disk of ${server.id} answered in a form the check cannot read.`);
     return undefined;
@@ -783,27 +783,45 @@ async function checkDisk(check, t, read, io) {
   io.log(`${server.id}: the disk is ${disk.percent}% full.`);
   if (disk.percent < t.diskWarn) return null;
   const threshold = disk.percent >= t.diskHigh ? t.diskHigh : t.diskWarn;
+  const mountSuffix =
+    server.diskPath && disk.mount === server.diskPath ? ` (${server.diskPath})` : "";
   return {
     title: `OpsCrew check: ${appLabel(check.key)} disk over ${threshold}% full on ${server.id}`,
-    what: `The disk of the server ${server.id} is ${disk.percent}% full: ${gigabytes(disk.free)} free of ${gigabytes(disk.total)}.`,
+    what: `The disk of the server ${server.id}${mountSuffix} is ${disk.percent}% full: ${gigabytes(disk.free)} free of ${gigabytes(disk.total)}.`,
     hint: DISK_HINT,
   };
 }
 
 /**
- * The sizes in the last line of `df -P -B1` output, among the server's answer's lines other than
- * the scheduled snapshots' (`scheduled...`), or undefined when it has none.
+ * The sizes in the `df -P -B1` lines of the server's answer (excluding `scheduled...` lines and
+ * the `Filesystem` header). When `diskPath` is given, prefers the line mounted on `diskPath` so
+ * a storage server's alert measures the storage volume itself rather than `/` (F5); falls back
+ * to the `/` line when `diskPath` is absent or an older check key did not emit it.
  */
-function parseDf(output) {
-  const lines = output
+function parseDf(output, diskPath) {
+  const parsed = output
     .trim()
     .split("\n")
-    .filter((line) => !line.startsWith("scheduled"));
-  const fields = lines.at(-1)?.trim().split(/\s+/) ?? [];
-  if (fields.length < 6) return undefined;
-  const [total, used, free] = fields.slice(-5, -2).map(Number);
-  if (![total, used, free].every(Number.isFinite) || used + free <= 0) return undefined;
-  return { total, free, percent: Math.ceil((used * 100) / (used + free)) };
+    .filter((line) => !line.startsWith("scheduled") && !line.startsWith("Filesystem"))
+    .map((line) => {
+      // Match from both ends so filesystem names containing spaces (C:/Program Files/Git, CIFS,
+      // sshfs) parse cleanly and the mount point is taken from the trailing group (R2).
+      const match = /^(.*?)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$/.exec(line.trim());
+      if (match === null) return undefined;
+      const total = Number(match[2]);
+      const used = Number(match[3]);
+      const free = Number(match[4]);
+      const mount = match[5].trim();
+      if (![total, used, free].every(Number.isFinite) || used + free <= 0) return undefined;
+      return { total, free, percent: Math.ceil((used * 100) / (used + free)), mount };
+    })
+    .filter((entry) => entry !== undefined);
+  if (parsed.length === 0) return undefined;
+  if (diskPath) {
+    const matched = parsed.find((entry) => entry.mount === diskPath);
+    if (matched !== undefined) return matched;
+  }
+  return parsed.find((entry) => entry.mount === "/") ?? parsed.at(-1);
 }
 
 /**

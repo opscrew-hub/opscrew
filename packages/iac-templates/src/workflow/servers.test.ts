@@ -562,7 +562,11 @@ describe("the deploy on the storage server (076, T7609)", () => {
     "creates no folder under the storage root on %s, so Garage can't start without the volume (SC-7603)",
     (_, plan, root) => {
       const text = content(plan);
-      const read = text.split("\n").filter((line) => line.includes(root));
+      // T7617 keeps snapshots in <root>/.snapshots/<id>/, guarded by snapshot_take's volume mount
+      // and marker check before mkdir -p <root>/.snapshots.
+      const read = text
+        .split("\n")
+        .filter((line) => line.includes(root) && !line.includes(`${root}/.snapshots`));
       // Only the check names the root; nothing makes <root>/<app>/garage or anything under it.
       expect(read.length).toBeGreaterThan(0);
       for (const line of read) {
@@ -571,6 +575,28 @@ describe("the deploy on the storage server (076, T7609)", () => {
       expect(text).not.toContain(`${root}/shop`);
     },
   );
+
+  it("checks the storage volume mount and marker in snapshot_take before mkdir -p <root>/.snapshots (SC-7603)", () => {
+    for (const [plan, root, needsMountpoint] of [
+      [garageStoragePlan(), "/srv/storage", true],
+      [garageStoragePlan({ dir: "/mnt/files" }), "/mnt/files", false],
+    ] as const) {
+      const text = content(plan);
+      const takeStart = text.indexOf("snapshot_take()");
+      expect(takeStart).toBeGreaterThan(-1);
+      const takeBody = text.slice(takeStart);
+      const markerCheck = takeBody.indexOf(`${root}/.opscrew-volume`);
+      const mkdirSnapshots = takeBody.indexOf(`mkdir -p ${root}/.snapshots`);
+      expect(markerCheck).toBeGreaterThan(-1);
+      expect(mkdirSnapshots).toBeGreaterThan(markerCheck);
+      if (needsMountpoint) {
+        const mountCheck = takeBody.indexOf(`mountpoint -q ${root}`);
+        expect(mountCheck).toBeGreaterThan(-1);
+        expect(mountCheck).toBeLessThan(mkdirSnapshots);
+      }
+      expect(takeBody).toContain("npx opscrew status");
+    }
+  });
 
   it("checks that the storage folder is traversable before checking its marker (L3)", () => {
     for (const [plan, root] of [

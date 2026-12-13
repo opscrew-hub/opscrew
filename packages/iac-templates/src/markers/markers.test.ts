@@ -224,8 +224,8 @@ describe("TEMPLATE_REVISIONS", () => {
       "forgejo-gitea-deploy": 12,
       "azure-pipelines-deploy": 9,
       "bitbucket-deploy": 9,
-      "deploy-steps": 11,
-      "check-script": 3,
+      "deploy-steps": 12,
+      "check-script": 4,
     });
   });
 });

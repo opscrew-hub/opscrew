@@ -200,6 +200,7 @@ import {
   StorageFactsSchema,
   type StorageInput,
   StorageInputSchema,
+  StorageRootSchema,
   storageKeyLine,
   storageSftpDropIn,
 } from "./storage";
@@ -3075,7 +3076,10 @@ function rulesToRemove(
  */
 export function planUndo(
   facts: HostFacts,
-  opts: { repositoryUrl?: string },
+  opts: {
+    repositoryUrl?: string;
+    storage?: { app: string; dir: string; deleteData?: boolean };
+  },
   command: string,
 ): HostPlan {
   const f = parseFacts(facts);
@@ -3095,18 +3099,50 @@ export function planUndo(
   const steps: HostStep[] = [];
   const app = "";
   if (record === null) {
+    if (opts.storage !== undefined) {
+      const storageApp = opts.storage.app;
+      const storageDir = opts.storage.dir;
+      const deleteData = opts.storage.deleteData === true;
+      steps.push(
+        step(
+          "storage",
+          deleteData
+            ? `Remove the storage edge, SFTP user and group, sshd drop-in, and stored files under ${storageDir}/${storageApp}`
+            : `Remove the storage edge, SFTP user and group, and sshd drop-in (files in ${storageDir} stay)`,
+          "change",
+          { remove: true, app: storageApp, dir: storageDir, deleteData },
+        ),
+      );
+    }
     return {
       schemaVersion: HOST_PLAN_SCHEMA_VERSION,
       purpose: "undo",
       app,
       steps,
       findings: found,
+      ...(opts.storage?.deleteData === true ? { deleteData: true } : {}),
     };
   }
   const entry = (id: HostStepId) => setupEntry(f, id);
   const repair = packageRepairStep(f);
   if (repair) steps.push(repair);
 
+  const storageEntry = entry("storage");
+  if (storageEntry || opts.storage !== undefined) {
+    const storageApp = opts.storage?.app ?? String(storageEntry?.previous.app ?? "");
+    const storageDir = opts.storage?.dir ?? String(storageEntry?.previous.dir ?? "/srv/storage");
+    const deleteData = opts.storage?.deleteData === true;
+    steps.push(
+      step(
+        "storage",
+        deleteData
+          ? `Remove the storage edge, SFTP user and group, sshd drop-in, and stored files under ${storageDir}/${storageApp}`
+          : `Remove the storage edge, SFTP user and group, and sshd drop-in (files in ${storageDir} stay)`,
+        "change",
+        { remove: true, app: storageApp, dir: storageDir, deleteData },
+      ),
+    );
+  }
   if (entry("portainer") && (f.portainer.installed || f.portainer.running)) {
     steps.push(
       step(
@@ -3364,6 +3400,7 @@ export function planUndo(
     steps,
     findings: found,
     otherApps: assumedApps(others),
+    ...(opts.storage?.deleteData === true ? { deleteData: true } : {}),
   };
 }
 
@@ -3922,6 +3959,9 @@ export function planStorage(facts: StorageFacts, input: StorageInput): HostPlan 
       ? {
           dropIn: storageSftpDropIn(i.root, i.app),
           keyLine: storageKeyLine(i.networkRange, i.publicKey),
+          ...(i.previousPublicKey !== undefined
+            ? { previousKeyLine: storageKeyLine(i.networkRange, i.previousPublicKey) }
+            : {}),
         }
       : {}),
     ...Object.fromEntries(i.files.map((file) => [`${ADDON_FILE_PARAM}${file.path}`, file.content])),
@@ -4526,7 +4566,10 @@ const AddonFilesSchema = z.record(z.string(), z.string());
 
 /** What `planAddon` turns on, by kind. */
 const AddonEnableSchemas = {
-  "check-key": z.strictObject({ publicKey: PublicKeyLineSchema }),
+  "check-key": z.strictObject({
+    publicKey: PublicKeyLineSchema,
+    storageRoot: StorageRootSchema.optional(),
+  }),
   beszel: z.discriminatedUnion("mode", [
     z.strictObject({
       files: AddonFilesSchema,
@@ -5011,7 +5054,7 @@ function refuseOtherApps(facts: HostFacts, app: string, shares?: string): void {
 
 /** Any kind's validated settings. */
 type AddonSettings =
-  | { publicKey: string }
+  | { publicKey: string; storageRoot?: string }
   | {
       files: Record<string, string>;
       mode?: "hub" | "agent";
@@ -5167,12 +5210,18 @@ function addonStep(
   enable: AddonSettings,
 ): HostStep {
   if ("publicKey" in enable) {
+    const storageRoot = enable.storageRoot ?? "/srv/storage";
     return step(
       "check-key",
       `Let the scheduled check of ${repository} read this server's disk usage and every app's scheduled snapshot results on it with its own key (${keyFingerprint(enable.publicKey)}), which can run only OpsCrew's fixed command`,
       "change",
-      { publicKey: keyId(enable.publicKey), repository, runAs },
-      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 /) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text. A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
+      {
+        publicKey: keyId(enable.publicKey),
+        repository,
+        runAs,
+        ...(enable.storageRoot === undefined ? {} : { storageRoot: enable.storageRoot }),
+      },
+      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 / and, when present, ${storageRoot}) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text. A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
     );
   }
   const addon = kind as AddonKind;

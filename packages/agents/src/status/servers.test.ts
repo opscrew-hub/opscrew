@@ -293,4 +293,66 @@ describe("status of an app on two servers", () => {
       "  Public SSH: closed on every server (SSH answers only on the private network)",
     ]);
   });
+
+  it("includes storage server status lines in componentStatusReport (B3)", async () => {
+    const w = await splitWorld({ data: "own" });
+    const dataServer = w.servers[DATA_HOST];
+    if (dataServer !== undefined) dataServer.privilege = "root";
+    const storagePlan = DeployPlanSchema.parse({
+      ...w.plan,
+      dns: { ...w.plan.dns, domain: "example.com" },
+      services: w.plan.services.filter((s) => s.server !== "data"),
+      network: w.plan.network ? { ...w.plan.network, grants: [] } : undefined,
+      servers: [
+        {
+          name: "data",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: {
+            kind: "sftp-links",
+            hostname: "files.example.com",
+            dir: "/srv/storage",
+          },
+        },
+      ],
+    });
+    const baseRemote = w.remote;
+    const remote = (host: string): RemoteExec => {
+      const inner = baseRemote(host);
+      return {
+        host,
+        async run(command, options) {
+          if (host === DATA_HOST && options?.input?.includes("data-volume.inspect")) {
+            return {
+              exitCode: 0,
+              stdout: [
+                "mounted=yes",
+                "marker=opscrew-volume:shop:data",
+                "size=214748364800",
+                "used=53687091200",
+                "",
+              ].join("\n"),
+              stderr: "",
+            };
+          }
+          if (host === DATA_HOST && command.includes("curl -sS")) {
+            return { exitCode: 0, stdout: "403\n", stderr: "" };
+          }
+          if (host === DATA_HOST && command.includes("scheduled.log")) {
+            return { exitCode: 0, stdout: "2026-12-10T03:00:00Z ok\n", stderr: "" };
+          }
+          if (host === DATA_HOST && command.includes("drills.log")) {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          return inner.run(command, options);
+        },
+      };
+    };
+    const report = await componentStatusReport(w.deps, storagePlan, {
+      services: { remote },
+      network: w.network,
+    });
+    expect(report.lines).toContain("Storage server (data):");
+    expect(report.lines).toContain("  Kind: sftp-links");
+    expect(report.lines).toContain("  Hostname: files.example.com");
+  });
 });

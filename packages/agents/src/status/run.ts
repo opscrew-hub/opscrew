@@ -36,6 +36,7 @@ import {
 } from "../shared";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
+import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
 import { readAppProcessState } from "../verify/process";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { deployShell } from "./certificates";
@@ -624,16 +625,32 @@ async function extraServerReport(
       unpublished: unpublishedOnNetwork(plan, name, published),
     };
     const lines = componentStatusLines(plan, status, name, below);
+    const isStorage =
+      plan.servers?.some((s) => s.name === name && s.storage !== undefined) ?? false;
+    let storageLines: string[] = [];
+    if (isStorage) {
+      try {
+        const storage = await readStorageServerStatus(plan, remote);
+        if (storage !== undefined) storageLines = storageServerStatusLines(storage);
+      } catch (error) {
+        if (!isUserFacingError(error)) throw error;
+        storageLines = [
+          deps.redactor.redact(
+            `OpsCrew could not read the storage status of server ${name}. ${errorText(error)}`,
+          ),
+        ];
+      }
+    }
     try {
       const resources = await readServerResources(deps, plan, name, remote, login.own);
       return {
         reading: { ...reading, resources },
-        lines: joinBlocks(lines, readingLines(deps, plan, resources, name)),
+        lines: joinBlocks(lines, storageLines, readingLines(deps, plan, resources, name)),
       };
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
       const note = `OpsCrew could not read the resource figures of server ${name}. ${errorText(error)}`;
-      return { reading, lines: joinBlocks(lines, [deps.redactor.redact(note)]) };
+      return { reading, lines: joinBlocks(lines, storageLines, [deps.redactor.redact(note)]) };
     }
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

@@ -116,6 +116,7 @@ import {
   extraServersRemaining,
   forgetExtraCloudServers,
   readEarlierSnapshots,
+  readStorageRemovalContext,
   removeExtraOwnServers,
   reopenPublicSsh,
   type ServerSnapshot,
@@ -841,7 +842,12 @@ async function destroyDeployment(
   } else {
     deps.reporter.info("The infrastructure is already deleted; OpsCrew finishes the cleanup.");
   }
-  const servers = serverLines(plan, snapshots);
+  const { recordedSizes, offsiteCopyDates } = await readStorageRemovalContext(deps, plan, services);
+  const servers = serverLines(plan, snapshots, {
+    changes: preview.changes,
+    offsiteCopyDates,
+    recordedSizes,
+  });
   ctx.servers = servers;
   if (servers.length > 0) deps.reporter.info(["The app's servers:", ...servers].join("\n"));
   if (cloudflarePlan !== undefined) deps.reporter.info(cloudflarePlan);

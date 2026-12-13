@@ -5,8 +5,10 @@
  * never its address. Read-only.
  */
 import {
+  type DataVolumeFacts,
   type HostFacts,
   type HostStep,
+  inspectDataVolume,
   inspectHost,
   otherActiveApps,
 } from "@opscrew/connector-ssh-host";
@@ -19,8 +21,10 @@ import {
   keepNewerPins,
   processServices,
   renderServerCompose,
+  STORAGE_MOUNT,
   serviceEnvSecret,
   serviceSpec,
+  storageFolder,
   WORKER_DB_ENV,
 } from "@opscrew/iac-templates";
 import {
@@ -47,6 +51,7 @@ import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secret
 import { networkSshPort } from "../shared/server-address";
 import { appServers, hasExtraServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
+import { storageHostDrift } from "../storage-server/status";
 import {
   AREA_TITLES,
   containerDifferences,
@@ -62,6 +67,8 @@ export interface ServersDriftOptions {
   services?: Pick<ProvisionServices, "remote">;
   /** Inspects a server read-only (default ssh-host's `inspectHost`). */
   inspect?: (remote: RemoteExec, options: { rootImage?: string }) => Promise<HostFacts>;
+  /** Inspects a storage server's data volume read-only (default ssh-host's `inspectDataVolume`). */
+  inspectDataVolume?: (remote: RemoteExec, dir: string) => Promise<DataVolumeFacts>;
 }
 
 /**
@@ -377,6 +384,21 @@ export async function serversDrift(
           : []),
         ...meshDifferences(plan, name, facts, { sshPort, own }),
         ...(name === APP_SERVER ? [] : await extraServerFiles(deps, plan, name, facts)),
+        ...(plan.servers?.some((s) => s.name === name && s.storage !== undefined)
+          ? storageHostDrift(
+              plan,
+              name,
+              await (options.inspectDataVolume ?? inspectDataVolume)(
+                shell.remote,
+                storageFolder(plan, name)?.root ?? STORAGE_MOUNT,
+              ),
+            ).map((item) => ({
+              area: "data-volume" as const,
+              title: `Storage volume (${item.kind})`,
+              detail: `${item.message} ${item.fix}`,
+              restoredByProvision: true,
+            }))
+          : []),
       ];
       differences.push(...namedDifferences(plan, name, found));
     } catch (error) {

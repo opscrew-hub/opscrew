@@ -6,7 +6,7 @@
 import { checkKeyLine, previewKeyLine } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { shellQuote } from "@opscrew/iac-templates";
+import { shellQuote, storageFolder } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { otherPlans } from "../check/files";
 import { checkReachesOverSsh } from "../check/provision";
@@ -115,8 +115,12 @@ export function keyLine(
   publicKey: string,
   repository: string,
   plan: DeployPlan,
+  server?: string,
 ): string {
-  if (which === "check-key") return checkKeyLine(bareKey(publicKey), repository);
+  if (which === "check-key") {
+    const root = server === undefined ? undefined : storageFolder(plan, server)?.root;
+    return checkKeyLine(bareKey(publicKey), repository, root);
+  }
   if (which === "preview-key") return previewKeyLine(bareKey(publicKey), repository, plan.app.name);
   return publicKey.trim();
 }

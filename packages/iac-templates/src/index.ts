@@ -111,6 +111,7 @@ export {
   filterCompanionEnv,
   writeCompanionEnvFilesScript,
 } from "./runtime/companions";
+export { STORAGE_MOUNT, storageFolder } from "./runtime/components";
 export {
   buildGameAgentBounds,
   checkGameServerAgent,
@@ -214,6 +215,7 @@ export {
   SNAPSHOT_GENERATIONS,
   scheduleHours,
   snapshotTakenPath,
+  storageSnapshotsDir,
 } from "./workflow/snapshots";
 export {
   ACTIVE_COPIES_FILE,

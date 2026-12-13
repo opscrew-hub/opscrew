@@ -585,4 +585,59 @@ describe("credentialListLines", () => {
       "- github (GITHUB_TOKEN): first seen on this computer 2026-10-01, 39 days ago; expires 2026-11-30, in 21 days.",
     ]);
   });
+
+  it("lists storage-links and storage-sftp for sftp-links storage servers, and omits them for s3 (T7613)", async () => {
+    const deps = await createTestPhaseDeps();
+    const base = testPlan({ domain: "shop.example.com", deployed: true });
+    const links: DeployPlan = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: {
+            kind: "sftp-links",
+            hostname: "storage.shop.example.com",
+            dir: "/mnt/files",
+          },
+        },
+      ],
+    };
+    await put(
+      generatedValuesFile(deps),
+      JSON.stringify({
+        storage: {
+          key: 1,
+          secret: "a".repeat(64),
+          sftpPrivateKey:
+            "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----\n",
+          sftpPublicKey:
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        },
+      }),
+    );
+    const list = await credentialInventory(deps, links);
+    expect(byName(list, "storage-links")).toMatchObject({
+      rotation: { mode: "seamless" },
+    });
+    expect(byName(list, "storage-links")?.changes).toContain("expires the old key 15 minutes");
+    expect(byName(list, "storage-sftp")).toMatchObject({
+      rotation: { mode: "seamless" },
+    });
+    expect(byName(list, "storage-sftp")?.changes).toContain("both the old and new SFTP keys");
+
+    const s3: DeployPlan = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: { kind: "s3", hostname: "storage.shop.example.com", dir: "/mnt/files" },
+        },
+      ],
+    };
+    const s3List = await credentialInventory(deps, s3);
+    expect(names(s3List)).not.toContain("storage-links");
+    expect(names(s3List)).not.toContain("storage-sftp");
+  });
 });

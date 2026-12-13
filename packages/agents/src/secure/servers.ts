@@ -35,6 +35,7 @@ import { type ServerLogin, serverLogin } from "../shared/server-address";
 import { extraServers } from "../shared/servers";
 import { serviceWords } from "../status/network";
 import { readPublishedPorts, serverShell } from "../status/servers";
+import { storageServerSecurityChecks } from "../storage-server/status";
 import { ownServerHardening } from "./own";
 import { serverFirewallCheck } from "./server-firewall";
 import { serverServiceChecks, servicePorts } from "./services";
@@ -143,6 +144,8 @@ export async function extraServerChecks(
         deps.reporter.step(`Checking server ${server}'s hardening over SSH`);
         const results = await runHostChecks(shell.docker, hostChecksFor(plan, server, hardening));
         hostChecks.push(...results.map((check) => onExtraServer(check, server)));
+        const storageChecks = await storageServerSecurityChecks(plan, server, shell.docker);
+        hostChecks.push(...storageChecks);
       }
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
@@ -160,15 +163,20 @@ export async function extraServerChecks(
     }
     hosts.push({ server, host: login.host });
     deps.reporter.step(`Probing server ${server} from outside`);
-    const target = plan.servers?.find((s) => s.name === server)?.target;
+    const serverSpec = plan.servers?.find((s) => s.name === server);
+    const target = serverSpec?.target;
+    const isStorageServer = serverSpec?.storage !== undefined;
     const providerName =
       target === undefined || target.provider === "own"
         ? "ufw"
         : providerProfile(target.provider).displayName;
     const outside = [
       ...(await probePorts(login.host, {
-        // The sensitive ports, the server's services' and the web's: none may answer.
-        services: { ...servicePorts(plan, server), 80: "HTTP", 443: "HTTPS" },
+        // The sensitive ports, the server's services' and the web's (except a storage server,
+        // whose Caddy serves https://<hostname> on 80 and 443).
+        services: isStorageServer
+          ? { ...servicePorts(plan, server) }
+          : { ...servicePorts(plan, server), 80: "HTTP", 443: "HTTPS" },
         connect: options.connect,
         timeoutMs: options.timeoutMs,
         providerName,

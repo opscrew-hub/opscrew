@@ -1,4 +1,5 @@
 import { sha256Hex } from "@opscrew/core";
+import { z } from "zod";
 
 /** The parent of each app's folder: its Compose project and env files (see {@link appDirs}). */
 export const APPS_DIR = "/srv/apps";
@@ -433,8 +434,8 @@ const SNAPSHOTS_BODY = [
  * Nothing else of the logs. `CHECK_COMMAND` in `@opscrew/iac-templates`' `check.mjs` is a copy,
  * which the server's own runner runs, and its `scheduledLog` the same reading of a log's lines.
  */
-export const CHECK_KEY_COMMAND = [
-  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
+const CHECK_KEY_TAIL = [
+  "echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
   "a=${d%/}; a=${a##*/};",
@@ -447,7 +448,7 @@ export const CHECK_KEY_COMMAND = [
 ].join(" ");
 
 /** The check key's command before it read `.stopped` and stopped snapshot skips (feature 058). */
-const CONTROLLERS_CHECK_KEY_COMMAND = [
+export const PRE_STOPPED_CHECK_KEY_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -459,8 +460,38 @@ const CONTROLLERS_CHECK_KEY_COMMAND = [
   "done",
 ].join(" ");
 
+/** The storage folder: absolute, not `/`, without a `.` or `..` segment. */
+export const StorageRootSchema = z
+  .string()
+  .regex(/^(\/[A-Za-z0-9._-]{1,255}){1,32}$/, {
+    message: "must be an absolute folder such as /srv/storage",
+  })
+  .refine((dir) => dir.split("/").every((part) => part !== "." && part !== ".."), {
+    message: "must not have a . or .. segment",
+  });
+
+/**
+ * POSIX ERE / JS RegExp mirroring {@link StorageRootSchema}: 1 to 32 segments starting with
+ * `[A-Za-z0-9_-]` (so `.` and `..` segments and `//` are rejected, Low 2).
+ */
+const STORAGE_ROOT_ERE = "(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}){1,32}";
+
+/**
+ * Renders the forced check-key command for a server, measuring `/` and `storageRoot` when present
+ * (defaults to `/srv/storage`; on an own storage server, its validated `storage.dir`, L1).
+ */
+export function checkKeyCommand(storageRoot = "/srv/storage"): string {
+  const root = StorageRootSchema.parse(storageRoot);
+  return `export LC_ALL=C; df -P -B1 / && (test -d ${root} && df -P -B1 ${root} | tail -n 1 || true) && ${CHECK_KEY_TAIL}`;
+}
+
+export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
+
+/** The check key's command before it also measured `/srv/storage` (feature 076): an older form. */
+export const CONTROLLERS_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${CHECK_KEY_TAIL}`;
+
 /** The check key's command before it read restore drills (feature 024): an older form. */
-const SNAPSHOTS_CHECK_KEY_COMMAND = [
+export const SNAPSHOTS_CHECK_KEY_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -473,7 +504,7 @@ const SNAPSHOTS_CHECK_KEY_COMMAND = [
 ].join(" ");
 
 /** The check key's command before it read controller alerts (feature 029): an older form. */
-const DRILLS_CHECK_KEY_COMMAND = [
+export const DRILLS_CHECK_KEY_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -489,10 +520,10 @@ const DRILLS_CHECK_KEY_COMMAND = [
 /**
  * A repository's check key line in authorized_keys, as the spike tested it under OpsCrew's sshd
  * settings: `restrict` turns off terminals and forwarding, and the forced command runs only
- * {@link CHECK_KEY_COMMAND}. `publicKey` is `<type> <base64>`, `repository` is `owner/repo`.
+ * {@link checkKeyCommand}. `publicKey` is `<type> <base64>`, `repository` is `owner/repo`.
  */
-export function checkKeyLine(publicKey: string, repository: string): string {
-  return `restrict,command="${CHECK_KEY_COMMAND}" ${publicKey} ${checkKeyComment(repository)}`;
+export function checkKeyLine(publicKey: string, repository: string, storageRoot?: string): string {
+  return `restrict,command="${checkKeyCommand(storageRoot)}" ${publicKey} ${checkKeyComment(repository)}`;
 }
 
 /**
@@ -506,11 +537,13 @@ function literalRe(text: string): string {
 
 /**
  * ERE (and JavaScript RegExp) for a check key line in OpsCrew's form, of any repository, with
- * exactly {@link CHECK_KEY_COMMAND}: the deploy-key step keeps it, and inspection lists its
- * repository. A line with an older OpsCrew's command ({@link OLD_CHECK_KEY_LINE_RE}) is no check
- * key, so the check-key step writes the line again.
+ * {@link checkKeyCommand} for any valid storage root path (L1, Low 2): the deploy-key step keeps
+ * it, and inspection lists its repository. POSIX ERE (`grep -E`) does not support backreferences
+ * (`\1`), so the two storage-root positions are validated independently with
+ * {@link STORAGE_ROOT_ERE} rather than tied together. A line with an older OpsCrew's command
+ * ({@link OLD_CHECK_KEY_LINE_RE}) is no check key, so the check-key step writes the line again.
  */
-export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe(CHECK_KEY_COMMAND)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=C; df -P -B1 / && (test -d ")}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(CHECK_KEY_TAIL)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /**
  * ERE (and JavaScript RegExp) for an older OpsCrew's check key line, which ran only `df`, read
@@ -518,7 +551,7 @@ export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe(CHECK_KEY_COMMA
  * deploy-key step keeps it too, and inspection lists it with neither the deploy keys nor the check
  * keys, so the check reads what it reads until the check-key step replaces it.
  */
-export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(PRE_STOPPED_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /** The recipe file that is the preview command, the only one written runnable (0755). */
 export const PREVIEW_COMMAND_FILE = "bin/opscrew-preview";

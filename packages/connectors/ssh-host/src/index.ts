@@ -455,11 +455,17 @@ export {
   serverFirewallRulesFile,
 } from "./server-firewall";
 export {
+  STORAGE_DROP_IN,
   STORAGE_EDGE_DIR,
+  STORAGE_EDGE_PROJECT,
+  STORAGE_GROUP,
+  STORAGE_KEYS_FILE,
   STORAGE_KEYS_FOLDER,
+  STORAGE_OWNER_FILE,
   STORAGE_SFTP_USER,
   type StorageFacts,
   type StorageInput,
+  storageSftpDropIn,
 } from "./storage";
 export {
   type ApplySwarmDeployOptions,

@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { appDirs, type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
+import { appDirs, type HostFacts, HostFactsSchema, planUndo } from "@opscrew/connector-ssh-host";
 import type {
   ApprovalRequest,
   CommandResult,
@@ -11,8 +11,10 @@ import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, networkInterface, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { readStorageServers, recordStorageServer } from "../design/storage-server";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { removalNotes } from "../provision/servers";
 import { ensureStatePassphrase } from "../shared";
 import { readServerAddresses, updateServerAddresses } from "../shared/server-record";
 import {
@@ -32,11 +34,20 @@ import {
   SERVER_IPV4,
   serverAttributes,
   testKeyMaker,
+  testPlan,
 } from "../testing";
 import { firstAppLook } from "../testing/other-apps";
+import { freshFacts } from "../testing/own";
 import { dataSnapshotOffer } from "./cancel";
+import { unprotectPlanProblems } from "./checks";
 import { runDestroy } from "./run";
-import { serverLines, serverSnapshots } from "./servers";
+import {
+  confirmExtraServers,
+  forgetExtraCloudServers,
+  readStorageRemovalContext,
+  serverLines,
+  serverSnapshots,
+} from "./servers";
 import type { DestroyPreview, DestroyServices } from "./types";
 
 const DATA_HOST = "203.0.113.20";
@@ -709,5 +720,344 @@ describe("serverSnapshots and dataSnapshotOffer for dropped extra servers (#57)"
     const contaboOnly = autoSnapshots.filter((s) => s.server === "archive");
     const offer = dataSnapshotOffer(plan, contaboOnly, "");
     expect(offer).toContain("To keep any data on server archive,");
+  });
+});
+
+describe("storage server destroy and removal (T7614)", () => {
+  it("asks for <app>-<server>-volume beside the server's name, skips attachment-only changes, lists volume first, allows volume protection lift, and cleans storage-servers.json", async () => {
+    const base = deployedSplit("cloud");
+    const plan: DeployPlan = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+          storage: {
+            kind: "sftp-links",
+            hostname: "storage.shop.example.com",
+            volumeGb: 80,
+          },
+        },
+      ],
+    };
+
+    const resources = [
+      {
+        address: "module.server_files.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "delete" as const,
+      },
+      {
+        address: "module.volume_files.hcloud_volume.this",
+        type: "hcloud_volume",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "delete" as const,
+      },
+    ];
+
+    // Summary lists the volume first with its size and newest off-site copy date (or "no off-site copy").
+    const lines = serverLines(plan, [], {
+      changes: resources,
+      offsiteCopyDates: { files: "2026-12-10" },
+    });
+    expect(lines[0]).toContain(
+      "Storage volume shop-files-volume (80 GB, newest off-site copy: 2026-12-10)",
+    );
+    expect(serverLines(plan, [], { changes: resources })[0]).toContain("no off-site copy");
+
+    // confirmExtraServers asks for both shop-files and shop-files-volume.
+    const deps = await createTestPhaseDeps();
+    const asked: string[] = [];
+    await confirmExtraServers(
+      {
+        deps,
+        provider: "hetzner",
+        app: "shop",
+        command: "opscrew destroy",
+        what: "destroy",
+        phase: "provision",
+      },
+      plan,
+      { name: "shop", provider: "hetzner", deleteProtection: true, resources, snapshot: false },
+      async (p) => {
+        asked.push(p.name);
+        return true;
+      },
+    );
+    expect(asked).toEqual(["shop-files", "shop-files-volume"]);
+
+    // Attachment-only change does NOT ask for shop-files-volume.
+    const askedAttach: string[] = [];
+    await confirmExtraServers(
+      {
+        deps,
+        provider: "hetzner",
+        app: "shop",
+        command: "opscrew destroy",
+        what: "destroy",
+        phase: "provision",
+      },
+      plan,
+      {
+        name: "shop",
+        provider: "hetzner",
+        deleteProtection: true,
+        resources: [
+          {
+            address: "module.volume_files.hcloud_volume_attachment.this",
+            type: "hcloud_volume_attachment",
+            name: "this",
+            provider: "registry.opentofu.org/hetznercloud/hcloud",
+            action: "replace",
+          },
+        ],
+        snapshot: false,
+      },
+      async (p) => {
+        askedAttach.push(p.name);
+        return true;
+      },
+    );
+    expect(askedAttach).toEqual([]);
+
+    // Hetzner volume protection is allowed in the same lift plan as the server's.
+    expect(
+      unprotectPlanProblems(
+        [
+          {
+            address: "module.server_files.hcloud_server.this",
+            type: "hcloud_server",
+            name: "this",
+            provider: "registry.opentofu.org/hetznercloud/hcloud",
+            action: "update",
+          },
+          {
+            address: "module.volume_files.hcloud_volume.this",
+            type: "hcloud_volume",
+            name: "this",
+            provider: "registry.opentofu.org/hetznercloud/hcloud",
+            action: "update",
+          },
+        ],
+        {
+          format_version: "1.2",
+          resource_changes: [
+            {
+              address: "module.server_files.hcloud_server.this",
+              mode: "managed",
+              type: "hcloud_server",
+              change: {
+                actions: ["update"],
+                before: { delete_protection: true, rebuild_protection: true },
+                after: { delete_protection: false, rebuild_protection: false },
+                after_unknown: {},
+              },
+            },
+            {
+              address: "module.volume_files.hcloud_volume.this",
+              mode: "managed",
+              type: "hcloud_volume",
+              change: {
+                actions: ["update"],
+                before: { delete_protection: true },
+                after: { delete_protection: false },
+                after_unknown: {},
+              },
+            },
+          ],
+        },
+        { within: ["module.server_files.", "module.volume_files."] },
+      ),
+    ).toEqual([]);
+
+    // Removing a storage server cleans up `.opscrew/storage-servers.json`.
+    await recordStorageServer(deps.paths, "files", {
+      kind: "sftp-links",
+      provider: "hetzner",
+      location: "fsn1",
+      volumeGb: 80,
+    });
+    expect((await readStorageServers(deps.paths))?.servers.files).toBeDefined();
+    await forgetExtraCloudServers(deps, plan);
+    expect((await readStorageServers(deps.paths))?.servers.files).toBeUndefined();
+  });
+
+  it("planUndo includes a hash-approved storage removal step that keeps <dir> unless deleteData is true (B5)", () => {
+    const facts = freshFacts();
+    const keepPlan = planUndo(
+      facts,
+      { storage: { app: "shop", dir: "/mnt/files", deleteData: false } },
+      "opscrew destroy",
+    );
+    const keepStep = keepPlan.steps.find((s) => s.id === "storage");
+    expect(keepStep).toMatchObject({
+      id: "storage",
+      state: "change",
+      params: { remove: true, app: "shop", dir: "/mnt/files", deleteData: false },
+    });
+    expect(keepStep?.title).toContain("files in /mnt/files stay");
+
+    const deletePlan = planUndo(
+      facts,
+      { storage: { app: "shop", dir: "/mnt/files", deleteData: true } },
+      "opscrew destroy",
+    );
+    const deleteStep = deletePlan.steps.find((s) => s.id === "storage");
+    expect(deleteStep).toMatchObject({
+      id: "storage",
+      state: "change",
+      params: { remove: true, app: "shop", dir: "/mnt/files", deleteData: true },
+    });
+    expect(deleteStep?.title).toContain("/mnt/files/shop");
+  });
+
+  it("removalNotes reads recorded volumeGb when the storage server is already removed from plan.servers (B6)", () => {
+    const planWithoutStorage = testPlan();
+    const saved = {
+      changes: [
+        {
+          address: "module.volume_files.hcloud_volume.main",
+          type: "hcloud_volume",
+          name: "main",
+          provider: "hetzner",
+          action: "delete" as const,
+        },
+      ],
+    };
+    const notes = removalNotes(planWithoutStorage, saved, [], {
+      recordedSizes: { files: 80 },
+      offsiteCopyDates: { files: "2026-12-11T03:00:00Z" },
+    });
+    expect(notes[0]).toContain("80 GB");
+    expect(notes[0]).toContain("newest off-site copy: 2026-12-11T03:00:00Z");
+  });
+
+  it("readStorageRemovalContext reads recordedSizes and newest off-site copy dates from <root>/.snapshots (F3)", async () => {
+    const deps = await createTestPhaseDeps();
+    const base = testPlan();
+    const planWithoutOffsite: DeployPlan = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: { kind: "sftp-links", hostname: "storage.shop.example.com", dir: "/mnt/files" },
+        },
+      ],
+    };
+    const plan: DeployPlan = {
+      ...planWithoutOffsite,
+      snapshots: { offsite: { provider: "r2", bucket: "shop-backups" } },
+    };
+    await recordStorageServer(deps.paths, "files", {
+      kind: "sftp-links",
+      provider: "own",
+      location: "own",
+      volumeGb: 80,
+    });
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      servers: { files: { ipv4: "203.0.113.55" } },
+      ownServers: { files: { host: "203.0.113.55", port: 22, user: "deploy", agent: true } },
+    }));
+
+    // When snapshots.offsite is not configured, skip SSH and report "no off-site copy" (Low 4).
+    let sshCalls = 0;
+    const noOffsiteCtx = await readStorageRemovalContext(deps, planWithoutOffsite, {
+      remote: () => {
+        sshCalls += 1;
+        return {
+          host: "203.0.113.55",
+          run: async () => ({ exitCode: 1, stdout: "", stderr: "should not run", timedOut: false }),
+        };
+      },
+    });
+    expect(sshCalls).toBe(0);
+    expect(noOffsiteCtx.offsiteCopyDates).toEqual({});
+
+    const remote: RemoteExec = {
+      host: "203.0.113.55",
+      run: async (command) => {
+        if (!command.includes("snapshot.sh 'list'") || !command.includes("/mnt/files/.snapshots")) {
+          return { exitCode: 1, stdout: "", stderr: "unexpected command", timedOut: false };
+        }
+        return {
+          exitCode: 0,
+          stdout: [
+            JSON.stringify({
+              id: "20261210T030000Z",
+              kind: "scheduled",
+              taken: "2026-12-10T03:00:00Z",
+              version: "",
+              services: [],
+            }),
+            JSON.stringify({
+              id: "20261211T030000Z",
+              kind: "scheduled",
+              taken: "2026-12-11T03:00:00Z",
+              version: "",
+              services: [],
+            }),
+            JSON.stringify({
+              id: "20261212T030000Z",
+              kind: "manual",
+              taken: "2026-12-12T03:00:00Z",
+              version: "",
+              services: [],
+            }),
+            "offsite 20261210T030000Z",
+            "offsite 20261211T030000Z",
+            "",
+          ].join("\n"),
+          stderr: "",
+          timedOut: false,
+        };
+      },
+    };
+
+    const ctx = await readStorageRemovalContext(deps, plan, { remote: () => remote });
+    expect(ctx.recordedSizes).toEqual({ files: 80 });
+    // Ignores 2026-12-12 (not copied off-site) and picks the newest off-site copy (2026-12-11).
+    expect(ctx.offsiteCopyDates).toEqual({ files: "2026-12-11T03:00:00Z" });
+
+    // Unreachable storage server records "unknown" and never claims "no off-site copy" (R5).
+    const unreachable: RemoteExec = {
+      host: "203.0.113.55",
+      run: async () => ({
+        exitCode: 255,
+        stdout: "",
+        stderr: "connection refused",
+        timedOut: false,
+      }),
+    };
+    const unknownCtx = await readStorageRemovalContext(deps, plan, { remote: () => unreachable });
+    expect(unknownCtx.offsiteCopyDates).toEqual({ files: "unknown" });
+    const unknownNotes = removalNotes(
+      testPlan(),
+      {
+        changes: [
+          {
+            address: "module.volume_files.hcloud_volume.main",
+            type: "hcloud_volume",
+            name: "main",
+            provider: "hetzner",
+            action: "delete",
+          },
+        ],
+      },
+      [],
+      unknownCtx,
+    );
+    expect(unknownNotes[0]).toContain("off-site copy unknown (server files couldn't be read)");
+    expect(unknownNotes[0]).not.toContain("no off-site copy");
   });
 });

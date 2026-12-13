@@ -18,7 +18,7 @@
  *   then a check that Caddy answers.
  */
 import { z } from "zod";
-import { OPSCREW_DIR } from "./constants";
+import { OPSCREW_DIR, StorageRootSchema } from "./constants";
 import { canonicalIpv4Cidr } from "./ip-parse";
 import {
   AddonFileNameSchema,
@@ -91,15 +91,7 @@ export function storageKeyLine(networkRange: string, publicKey: string): string 
   return `restrict,from="${networkRange}" ${publicKey}`;
 }
 
-/** The storage folder: absolute, not `/`, without a `.` or `..` segment. */
-const StorageRootSchema = z
-  .string()
-  .regex(/^(\/[A-Za-z0-9._-]{1,255}){1,32}$/, {
-    message: "must be an absolute folder such as /srv/storage",
-  })
-  .refine((dir) => dir.split("/").every((part) => part !== "." && part !== ".."), {
-    message: "must not have a . or .. segment",
-  });
+export { StorageRootSchema };
 
 /** The private network's range in its canonical form, such as `10.200.4.0/24`. */
 const NetworkRangeSchema = z
@@ -174,6 +166,8 @@ export const StorageInputSchema = z.discriminatedUnion("kind", [
     ...InputBase,
     networkRange: NetworkRangeSchema,
     publicKey: SftpPublicKeySchema,
+    /** Optional second key accepted alongside `publicKey` during `storage-sftp` key rotation. */
+    previousPublicKey: SftpPublicKeySchema.optional(),
   }),
   z.strictObject({ kind: z.literal("s3"), ...InputBase }),
 ]);
@@ -198,6 +192,7 @@ export const StorageParamsSchema = z.discriminatedUnion("kind", [
       ...ParamsBase,
       dropIn: z.string(),
       keyLine: StorageKeyLineSchema,
+      previousKeyLine: StorageKeyLineSchema.optional(),
     })
     .refine((p) => p.dropIn === storageSftpDropIn(p.root, p.app), {
       message: "must be the SFTP drop-in for the storage folder and app",

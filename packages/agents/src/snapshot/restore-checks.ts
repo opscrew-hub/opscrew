@@ -82,7 +82,9 @@ export function partWords(part: Pick<SnapshotPart, "name" | "kind">): string {
                 ? "the game-server agent's world backups"
                 : part.kind === "game-data"
                   ? "the game's data folder"
-                  : serviceSpec(part.kind).title;
+                  : part.kind === "storage-files"
+                    ? "the storage server's files"
+                    : serviceSpec(part.kind).title;
   return `${part.name} (${kind})`;
 }
 

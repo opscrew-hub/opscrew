@@ -582,7 +582,7 @@ async function addEverywhere(
       continue;
     }
     const shell = await holderShell(holder, holder.deps.paths.files.deployKey, services.remote);
-    const line = keyLine(which, next.publicKeyOpenSsh, repository, holder.plan);
+    const line = keyLine(which, next.publicKeyOpenSsh, repository, holder.plan, holder.server);
     await runKeyScript(holder, shell, addKeyScript(line), `add the new ${name}`);
     await auditChange(deps, holder, `add the new ${name} to the deploy user's authorized_keys`);
   }
@@ -613,7 +613,7 @@ async function removeEverywhere(
     const shell = await holderShell(holder, holder.deps.paths.files.deployKey, services.remote);
     const script = removeKeyScript(
       bareKey(stage.previousPublicKey),
-      keyLine(which, fresh, repository, holder.plan),
+      keyLine(which, fresh, repository, holder.plan, holder.server),
     );
     await runKeyScript(holder, shell, script, `remove the old ${name}`);
     await auditChange(

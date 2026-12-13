@@ -8,13 +8,15 @@
 import { join } from "node:path";
 import { parseGitHubRepo } from "@opscrew/connector-github";
 import {
+  appDirs,
   type HostFacts,
   otherActiveApps,
   planTeardown,
   planUndo,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRecord, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import { listText, plural, readTextIfExists } from "@opscrew/core";
+import { STORAGE_MOUNT, shellQuote, storageFolder } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -22,12 +24,15 @@ import {
   isCloudProvider,
   isCloudTarget,
   servicesOn,
+  snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { readStorageServers, removeStorageServerRecord } from "../design/storage-server";
 import { publicSshHostPlan } from "../network";
 import { providerProfile } from "../providers";
+import { deletedStorageVolumes, storageVolumeName } from "../provision/servers";
 import { repositoryUrl } from "../runners";
 import { gitClient, type HostAdapterApi, withApprovals, writePlan } from "../shared";
 import {
@@ -44,6 +49,8 @@ import {
   hasExtraServers,
   loginShell,
 } from "../shared/servers";
+import { scriptCommand } from "../snapshot/hosts";
+import { offsiteLines, readListing } from "../snapshot/store";
 import { serverShell } from "../status/servers";
 import { deletesServer, serverData, serverIdsInPlan } from "./checks";
 import { COMMAND, SHOWS_PLAN_AGAIN } from "./common";
@@ -450,13 +457,110 @@ export async function snapshotServers(
 }
 
 /**
- * The confirmation's line for each server of an app with extra servers, by name (none without):
- * what happens to it, and for a server OpsCrew created what is deleted with it and whether it gets
- * a snapshot first (`snapshots`).
+ * Reads the recorded volume sizes (from `.opscrew/storage-servers.json`) and newest off-site copy
+ * dates (via `snapshot.sh list` + `offsiteLines`, as `snapshot/list.ts` does) for `serverLines`
+ * and `removalNotes` (B6, F3, R5). Read-only and best-effort: an unreachable storage server
+ * records `"unknown"` rather than claiming `"no off-site copy"`.
  */
-export function serverLines(plan: DeployPlan, snapshots: readonly ServerSnapshot[] = []): string[] {
+export async function readStorageRemovalContext(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: { remote?: (host: string) => RemoteExec } = {},
+): Promise<{
+  recordedSizes: Record<string, number | undefined>;
+  offsiteCopyDates: Record<string, string | "unknown" | undefined>;
+}> {
+  const recorded = await readStorageServers(deps.paths).catch(() => undefined);
+  const recordedSizes: Record<string, number | undefined> = Object.fromEntries(
+    Object.entries(recorded?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
+  );
+  const offsiteCopyDates: Record<string, string | "unknown" | undefined> = {};
+  if (snapshotOffsiteOf(plan) === undefined) {
+    return { recordedSizes, offsiteCopyDates };
+  }
+  const storageNames = new Set<string>([
+    ...(plan.servers ?? []).filter((s) => s.storage !== undefined).map((s) => s.name),
+    ...Object.keys(recorded?.servers ?? {}),
+  ]);
+  for (const name of storageNames) {
+    try {
+      const folder = storageFolder(plan, name)?.root ?? STORAGE_MOUNT;
+      const snapDir = `${folder}/.snapshots`;
+      const shell = await serverShell(deps, plan, name, services);
+      const command = `cd ${shellQuote(appDirs(plan.app.name).app)} && ${scriptCommand(["list"])} && ${offsiteLines(snapDir)}`;
+      const result = await shell.remote.run(command, { timeoutMs: 15_000 });
+      if (result.exitCode !== 0) {
+        offsiteCopyDates[name] = "unknown";
+        continue;
+      }
+      const listing = readListing(result.stdout);
+      const newest = listing.abouts
+        .filter((about) => listing.offsite.has(about.id))
+        .map((about) => about.taken)
+        .filter((taken) => taken !== "")
+        .sort()
+        .at(-1);
+      if (newest !== undefined) offsiteCopyDates[name] = newest;
+    } catch {
+      offsiteCopyDates[name] = "unknown";
+    }
+  }
+  return { recordedSizes, offsiteCopyDates };
+}
+
+/**
+ * Summary lines for any storage volumes deleted by the teardown (listed FIRST, with size and
+ * newest off-site copy date, "off-site copy unknown", or "no off-site copy", plan design 15, R5).
+ */
+export function storageVolumeLines(
+  plan: DeployPlan,
+  options: {
+    changes?: readonly ResourceChange[];
+    offsiteCopyDates?: Readonly<Record<string, string | "unknown" | undefined>>;
+    recordedSizes?: Readonly<Record<string, number | undefined>>;
+  } = {},
+): string[] {
+  const fromChanges =
+    options.changes !== undefined ? deletedStorageVolumes(options.changes) : undefined;
+  const servers =
+    fromChanges !== undefined
+      ? fromChanges
+      : (plan.servers ?? [])
+          .filter((s) => s.target.provider !== "own" && s.storage !== undefined)
+          .map((s) => s.name);
+  return servers.map((server) => {
+    const plannedSize =
+      plan.servers?.find((s) => s.name === server)?.storage?.volumeGb ??
+      options.recordedSizes?.[server];
+    const sizeText = plannedSize !== undefined ? `${plannedSize} GB` : "unknown size";
+    const copyDate = options.offsiteCopyDates?.[server];
+    const copyText =
+      copyDate === "unknown"
+        ? `off-site copy unknown (server ${server} couldn't be read)`
+        : copyDate !== undefined
+          ? `newest off-site copy: ${copyDate}`
+          : "no off-site copy";
+    return `Storage volume ${storageVolumeName(plan, server)} (${sizeText}, ${copyText}): deleted with all files on it.`;
+  });
+}
+
+/**
+ * The confirmation's line for each server of an app with extra servers, by name (none without):
+ * any deleted storage volume is listed FIRST with its size and newest off-site copy date (or
+ * "no off-site copy"), then what happens to each server.
+ */
+export function serverLines(
+  plan: DeployPlan,
+  snapshots: readonly ServerSnapshot[] = [],
+  options: {
+    changes?: readonly ResourceChange[];
+    offsiteCopyDates?: Readonly<Record<string, string | "unknown" | undefined>>;
+    recordedSizes?: Readonly<Record<string, number | undefined>>;
+  } = {},
+): string[] {
   const dropped = droppedSnapshots(plan, snapshots);
   if (!hasExtraServers(plan) && dropped.length === 0) return [];
+  const volumeLines = storageVolumeLines(plan, options);
   const snapshot = (server: string) =>
     snapshots.some((s) => s.server === server && s.wanted)
       ? "a snapshot of it is taken first"
@@ -469,6 +573,7 @@ export function serverLines(plan: DeployPlan, snapshots: readonly ServerSnapshot
       : `Server ${APP_SERVER}: the ${appTexts.displayName} ${appTexts.noun} ${plan.app.name} ${goes(app)}${dataOn(plan, APP_SERVER)}; ${snapshot(APP_SERVER)}.`;
   const cloud = new Map(extraCloudServers(plan).map((server) => [server.name, server]));
   return [
+    ...volumeLines,
     appLine,
     ...(plan.servers ?? []).map(({ name }) => {
       const server = cloud.get(name);
@@ -524,6 +629,21 @@ export async function confirmExtraServers(
           cancelTerm(server.provider) === undefined
             ? `Type ${server.resource} to delete server ${server.name} (the ${texts.displayName} ${texts.noun} ${server.resource}) and everything on it (anything else cancels)`
             : `Type ${server.resource} to cancel server ${server.name} (the ${texts.displayName} ${texts.noun} ${server.resource}, billed until the end of its term) and everything on it; ${goneAtTermEnd(server.provider)} (anything else stops with nothing changed)`,
+      },
+      confirm,
+    );
+  }
+  for (const volumeServer of deletedStorageVolumes(preview.resources)) {
+    const volName = storageVolumeName(plan, volumeServer);
+    const plannedSize = plan.servers?.find((s) => s.name === volumeServer)?.storage?.volumeGb;
+    const sizeNote = plannedSize !== undefined ? ` (${plannedSize} GB)` : "";
+    await confirmDeletion(
+      scope,
+      {
+        ...preview,
+        name: volName,
+        server: `${volumeServer}-volume`,
+        confirmPrompt: `Type ${volName} to delete storage volume ${volName}${sizeNote} and ALL files on it (anything else cancels)`,
       },
       confirm,
     );
@@ -689,7 +809,23 @@ export async function removeExtraOwnServers(
       );
       continue;
     }
-    const undo = planUndo(after, repository, COMMAND);
+    const planServer = plan.servers?.find((s) => s.name === name);
+    const undo = planUndo(
+      after,
+      {
+        ...repository,
+        ...(planServer?.storage !== undefined
+          ? {
+              storage: {
+                app,
+                dir: storageFolder(plan, name)?.root ?? STORAGE_MOUNT,
+                deleteData: options.deleteData,
+              },
+            }
+          : {}),
+      },
+      COMMAND,
+    );
     const undoChanges = undo.steps.filter((item) => item.state === "change").length;
     const undone = await approveAndApplyHostPlan(deps, {
       ...step,
@@ -707,6 +843,9 @@ export async function removeExtraOwnServers(
       auditAs: "host undo",
     });
     if (undone.approval !== undefined) approvals.push(undone.approval);
+    if (planServer?.storage !== undefined) {
+      await removeStorageServerRecord(deps.paths, name);
+    }
     deps.reporter.success(`Removed what OpsCrew installed on server ${name}; the server stays.`);
   }
   return approvals;
@@ -741,4 +880,7 @@ export async function forgetExtraCloudServers(
     );
     return Object.keys(kept).length === 0 ? rest : { ...rest, servers: kept };
   });
+  for (const name of names) {
+    await removeStorageServerRecord(deps.paths, name);
+  }
 }
