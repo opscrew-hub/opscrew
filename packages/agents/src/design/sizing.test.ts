@@ -6,6 +6,7 @@ import { designComponents } from "./components";
 import {
   containersText,
   designedCaddyMemoryMb,
+  ownServerFreeDiskGb,
   ownServerMemory,
   regionLocations,
   sizeFor,
@@ -124,6 +125,28 @@ describe("ownServerMemory", () => {
   });
 });
 
+describe("ownServerFreeDiskGb", () => {
+  it("adds 20 GB for any service that keeps data, enabled, beside the app's 10 GB", () => {
+    const sized = (kind: "postgres" | "mysql" | "redis") =>
+      sizeFor(
+        makeFacts({ services: [{ kind, evidence: [`dependency:${kind}`] }] }),
+        makeRequirements(),
+      );
+    expect(ownServerFreeDiskGb({ services: [] })).toBe(10);
+    for (const kind of ["postgres", "mysql"] as const) {
+      const sizing = sized(kind);
+      expect(
+        sizing.services.map((s) => s.kind),
+        kind,
+      ).toEqual([kind]);
+      expect(ownServerFreeDiskGb(sizing), kind).toBe(30);
+      const off = sizing.services.map((service) => ({ ...service, enabled: false }));
+      expect(ownServerFreeDiskGb({ services: off }), kind).toBe(10);
+    }
+    expect(ownServerFreeDiskGb(sized("redis"))).toBe(10);
+  });
+});
+
 describe("regionLocations", () => {
   it("maps regions to Hetzner locations in preference order", () => {
     expect(regionLocations("eu-central")).toEqual(["nbg1", "fsn1"]);
@@ -164,13 +187,15 @@ describe("designedCaddyMemoryMb", () => {
 
 describe("sizeFor", () => {
   it.each([
-    ["<1k", 1, 2],
-    ["1k-10k", 2, 4],
-    ["10k-100k", 4, 8],
-    [">100k", 8, 16],
-  ] as const)("sizes a plain app for %s users", (users, vcpus, memoryGb) => {
+    // Under 1,000 users the row asks 1 GB, so the floor decides: the app's 512 MB, the edge and
+    // the system's 384 MB (FR-8001, FR-8002).
+    ["<1k", 1, (512 + CADDY_EDGE + 384) / 1024, 20],
+    ["1k-10k", 2, 4, 40],
+    ["10k-100k", 4, 8, 40],
+    [">100k", 8, 16, 40],
+  ] as const)("sizes a plain app for %s users", (users, vcpus, memoryGb, diskGb) => {
     const sizing = sizeFor(makeFacts(), makeRequirements({ expectedMonthlyUsers: users }));
-    expect(sizing).toMatchObject({ vcpus, memoryGb, diskGb: 40 });
+    expect(sizing).toMatchObject({ vcpus, memoryGb, diskGb });
     expect(sizing.services).toEqual([]);
   });
 
@@ -181,7 +206,7 @@ describe("sizeFor", () => {
     const caddyMb = designedCaddyMemoryMb(requirements.expectedMonthlyUsers, undefined, true);
     expect(
       sizeFor(staticSpaFacts(), requirements, undefined, "caddy", undefined, undefined, caddyMb),
-    ).toMatchObject({ vcpus: 1, memoryGb: 1, diskGb: 40 });
+    ).toMatchObject({ vcpus: 1, memoryGb: 1, diskGb: 20 });
     // Caddy's default edge (192 MB) takes the site just over 1 GB: 512 + 192 + 384 = 1088 MB.
     expect(sizeFor(staticSpaFacts(), requirements).memoryGb).toBe((512 + CADDY_EDGE + 384) / 1024);
     expect(
@@ -189,16 +214,58 @@ describe("sizeFor", () => {
     ).toMatchObject({ vcpus: 4, memoryGb: 4 });
   });
 
+  it("counts OpsCrew's agent in the floor when provision installs it", () => {
+    // A lone small static site: its limits (512 MB), Caddy at 64 MB (128 MB of edge) and the
+    // system (384 MB) fit 1 GB exactly; the agent's 96 MB take it over.
+    const requirements = makeRequirements({ expectedMonthlyUsers: "<1k" });
+    const sized = (agent: boolean) =>
+      sizeFor(staticSpaFacts(), requirements, undefined, "caddy", undefined, undefined, 64, agent);
+    expect(sized(false).memoryGb).toBe(1);
+    expect(sized(true).memoryGb).toBe((512 + 128 + 384 + 96) / 1024);
+  });
+
   it.each([
-    ["<1k", 2, 4],
-    ["1k-10k", 4, 8],
-    ["10k-100k", 6, 16],
-    [">100k", 10, 24],
-  ] as const)("adds self-hosted Postgres for %s users", (users, vcpus, memoryGb) => {
+    // A small app with PostgreSQL: 1 vCPU, 2 GB and 30 GB (FR-8001).
+    ["<1k", 1, 2, 30],
+    ["1k-10k", 4, 8, 60],
+    ["10k-100k", 6, 16, 60],
+    [">100k", 10, 24, 60],
+  ] as const)("adds self-hosted Postgres for %s users", (users, vcpus, memoryGb, diskGb) => {
     const sizing = sizeFor(nextPostgresFacts(), makeRequirements({ expectedMonthlyUsers: users }));
-    expect(sizing).toMatchObject({ vcpus, memoryGb, diskGb: 60 });
+    expect(sizing).toMatchObject({ vcpus, memoryGb, diskGb });
     expect(serviceOf(sizing, "postgres")).toBeDefined();
     expect(sizing.externalServices).toEqual([]);
+  });
+
+  it.each([
+    ["<1k", 30],
+    ["1k-10k", 60],
+    ["10k-100k", 60],
+    [">100k", 60],
+  ] as const)(
+    "adds the data disk for another database that keeps data, for %s users",
+    (users, diskGb) => {
+      const mysql = makeFacts({ services: [{ kind: "mysql", evidence: ["dependency:mysql2"] }] });
+      const sizing = sizeFor(mysql, makeRequirements({ expectedMonthlyUsers: users }));
+      expect(sizing.services.map((s) => s.kind)).toEqual(["mysql"]);
+      expect(sizing.diskGb).toBe(diskGb);
+    },
+  );
+
+  it("lets the memory floor win over a small app's 2 GB (FR-8002)", () => {
+    // The app at 1 GB and PostgreSQL's 512 MB, with the edge and the system: 2112 MB.
+    const components = designComponents({
+      facts: nextPostgresFacts(),
+      requirements: makeRequirements(),
+    }).components;
+    const sizing = sizeFor(nextPostgresFacts(), makeRequirements(), {
+      ...components,
+      app: { ...components.app, memoryMb: 1024 },
+    });
+    expect(sizing.limitsMb).toBe(1024 + 512);
+    expect(sizing).toMatchObject({ vcpus: 1, diskGb: 30 });
+    expect(sizing.memoryGb).toBe((1024 + 512 + CADDY_EDGE + 384) / 1024);
+    expect(sizing.memoryGb).toBeGreaterThan(2);
   });
 
   it("adds 0.5 GB for self-hosted Redis", () => {
@@ -213,11 +280,12 @@ describe("sizeFor", () => {
       sizeFor(makeFacts({ services: [{ kind: "redis", evidence }] }), makeRequirements());
     expect(sized("dependency:redis-om", "redis-modules:redis-om")).toMatchObject({
       vcpus: 1,
-      memoryGb: 2.5,
+      memoryGb: 1.5,
     });
     const dragonfly = sized("dependency:ioredis", "compose-image:dragonfly");
     expect(dragonfly.services.map((s) => s.kind)).toEqual(["dragonfly"]);
-    expect(dragonfly).toMatchObject({ vcpus: 2, memoryGb: 2.5 });
+    // Dragonfly's smallest server (2 GB) is above the 1.5 GB the small app's row gives.
+    expect(dragonfly).toMatchObject({ vcpus: 2, memoryGb: 2 });
     expect(containersText(dragonfly)).toBe("the app and Dragonfly");
   });
 
@@ -236,7 +304,7 @@ describe("sizeFor", () => {
       makeRequirements({ keepExternalServices: { supabase: true, redis: true } }),
     );
     expect(kept.services).toEqual([]);
-    expect(kept).toMatchObject({ vcpus: 1, memoryGb: 2, diskGb: 40 });
+    expect(kept).toMatchObject({ vcpus: 1, memoryGb: (512 + CADDY_EDGE + 384) / 1024, diskGb: 20 });
     expect(kept.externalServices).toEqual(["postgres", "redis", "supabase", "stripe"]);
 
     // Supabase is kept unless the interview says otherwise.

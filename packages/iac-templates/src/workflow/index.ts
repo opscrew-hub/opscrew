@@ -145,8 +145,11 @@ import {
   heldProbe,
   heldSaid,
   KEPT_START_SCRIPT,
+  keepValues,
   MOVE_COPIED_NOTICE,
   MOVE_WAITING_NOTICE,
+  NO_KEPT_VALUES,
+  OTHER_RUN_VALUES,
   OTHERS_HELD,
   pausedProbe,
   pausedRefusalLines,
@@ -157,6 +160,8 @@ import {
   serverCommands,
   serverRollbackCommands,
   switchCommands,
+  VALUES_BEFORE,
+  valuesBackCommands,
 } from "./switch";
 import { templateOf } from "./template";
 
@@ -724,9 +729,41 @@ function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): strin
   });
 }
 
+/**
+ * This run's id and attempt (1 on a runner that doesn't set it), which {@link keepValues} records,
+ * {@link valuesBackCommands} checks and the hold of the app's other servers names.
+ */
+const THIS_RUN = '"$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}"';
+
+/**
+ * The line before a step's writes of `app.env` and `mask.re` in the app's folder `dir` on the
+ * machine `on` reaches, before any start there: it keeps both as they are, for this run
+ * ({@link keepValues}). When this or a later step fails before the start, the rollback step puts
+ * them back ({@link valuesBackBeforeStart}); the switch there removes them ({@link VALUES_BEFORE}).
+ */
+function keepValuesLine(dir: string, on: On): string {
+  return `    printf '%s\\n' ${THIS_RUN} | ${on(keepValues(dir))}`;
+}
+
+/** The `id` of the upload, the step that keeps the values on the app's machine. */
+const UPLOAD_STEP = "upload";
+
 /** Valid GitHub Actions step `id` for the copy server `server`. */
 function copyStepId(server: string): string {
   return `copy_${server.replaceAll("-", "_")}`;
+}
+
+/**
+ * The `id` of the step that keeps the values on the copy server `server`: its services' step when it
+ * runs any, else its pre-pull ({@link keepValuesLine}).
+ */
+function valuesStepId(server: string): string {
+  return `values_${server.replaceAll("-", "_")}`;
+}
+
+/** The rollback step's variable with the outcome of {@link valuesStepId}'s step. */
+function valuesOutcomeVariable(server: string): string {
+  return `VALUES_${server.toUpperCase().replaceAll("-", "_")}`;
 }
 
 /**
@@ -797,6 +834,8 @@ interface Reach {
   shWithRunId: string;
   /** What to do when the rollback failed. */
   stuck: string;
+  /** How messages name the app's machine: the app's server, or this computer. */
+  machine: string;
 }
 
 /**
@@ -932,9 +971,11 @@ function rolledBackStep(plan: DeployPlan): string[] {
 }
 
 /**
- * The rollback step: runs only when starting or checking the new version failed (not for upload
- * or setup errors), or the run was cancelled while it started, so a cancelled database step still
- * gets its database back and the app started; it always fails the job. `localhost` is the app's
+ * The rollback step: runs when starting or checking the new version failed, or the run was
+ * cancelled while it started, so a cancelled database step still gets its database back and the app
+ * started; it always fails the job. When a step before the start failed (the start step skipped,
+ * and no change on the other servers began), it only puts back the values the steps that ran kept
+ * there ({@link valuesBackBeforeStart}). `localhost` is the app's
  * hostname on the localhost target, as the start script has it. In a rollback dispatch (`MODE`
  * `rollback`) its messages say that the rollback failed, and that the version restored is the one
  * that ran before it.
@@ -1004,7 +1045,7 @@ function rollbackStep(
           `    if ${valid}; then`,
           // At the block's indentation: each here-document ends at the line's start.
           ...otherServerScripts(plan, ctx, others),
-          `      held="$(${hold('held "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"')})" || held=unknown`,
+          `      held="$(${hold(`held ${THIS_RUN}`)})" || held=unknown`,
           "    fi",
           // Without this run's hold, no extra server's data was changed.
           '    if [[ "$held" != none ]]; then',
@@ -1058,7 +1099,7 @@ function rollbackStep(
   const otherOutcomes =
     others.length === 0
       ? ""
-      : " || steps.others.outcome == 'failure' || steps.others.outcome == 'cancelled' || (steps.others.outcome == 'success' && steps.start.outcome == 'skipped')";
+      : " || steps.others.outcome == 'failure' || steps.others.outcome == 'cancelled'";
   const copyOutcomes = copies
     .map(
       (server) =>
@@ -1087,17 +1128,26 @@ function rollbackStep(
     webProcessOf(plan) === undefined ? "" : " || steps.health.outcome == 'failure'";
   return [
     "- name: Roll back to the previous version",
-    `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled'${healthOutcome}${otherOutcomes}${copyOutcomes})`,
+    // A skipped start: a step before it failed, or a cancel came between the change on the other
+    // servers and the start step.
+    `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.start.outcome == 'skipped'${healthOutcome}${otherOutcomes}${copyOutcomes})`,
     "  env:",
     ...reach.env,
     ...(allExtra.length === 0 ? [] : otherServersEnv(plan, allExtra)),
     `    IMAGE: ${imageOutput(plan, "image")}`,
     modeEnv(plan),
     ...(others.length === 0 ? [] : [RUNNING_ENV]),
+    "    STARTED: ${{ steps.start.outcome }}",
+    ...(others.length === 0 ? [] : ["    OTHERS: ${{ steps.others.outcome }}"]),
+    `    UPLOAD: \${{ steps.${UPLOAD_STEP}.outcome }}`,
+    ...copies.map(
+      (name) => `    ${valuesOutcomeVariable(name)}: \${{ steps.${valuesStepId(name)}.outcome }}`,
+    ),
     "  run: |",
     "    set -uo pipefail",
     ...reach.prelude,
     ...copyRollbackSetup,
+    ...valuesBackBeforeStart(plan, reach, copies),
     ...canaryCleanupBlock,
     ...putBack,
     "    cat > \"$RUNNER_TEMP/rollback.sh\" <<'REMOTE'",
@@ -1128,6 +1178,48 @@ function rollbackStep(
     `        echo "::error::The deploy failed and OpsCrew could not restore the previous version. ${reach.stuck}" ;;`,
     "    esac",
     "    exit 1",
+  ];
+}
+
+/**
+ * The rollback step's lines when the start step never ran (`STARTED`) and no change on the other
+ * servers began (`OTHERS`): only the values go back ({@link valuesBackCommands}), on the app's
+ * machine and each copy server whose step that keeps them ran (`UPLOAD`, {@link valuesStepId}),
+ * where a step of this run kept them. A server without a kept copy stays as it is, and so does one
+ * whose copy another run kept ({@link OTHER_RUN_VALUES}), with a warning. The job stops there,
+ * failed, and says so only when it put values back or could not: after a failure that wrote nothing
+ * (the SSH setup, a held or paused app), the failed step's own message is the only one.
+ */
+function valuesBackBeforeStart(
+  plan: DeployPlan,
+  reach: Reach,
+  copies: readonly string[],
+): string[] {
+  const script = '"$RUNNER_TEMP/opscrew-values-back.sh"';
+  const back = (variable: string, sh: string, where: string) => [
+    `      if [[ "$${variable}" != skipped ]]; then`,
+    `        ${sh} ${THIS_RUN} < ${script}; put_back $? "${where}"`,
+    "      fi",
+  ];
+  return [
+    '    if [[ "$STARTED" == skipped && "${OTHERS:-skipped}" == skipped ]]; then',
+    // At the block's indentation: the here-document ends at the line's start.
+    `    cat > ${script} <<'REMOTE'`,
+    ...remote(valuesBackCommands(plan)),
+    "      back=none",
+    `      put_back() { case "$1" in 0) if [[ "$back" == none ]]; then back=ok; fi ;; ${OTHER_RUN_VALUES}) echo "::warning::The values kept on $2 (${VALUES_BEFORE}) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; ${NO_KEPT_VALUES}) ;; *) back=failed ;; esac; }`,
+    ...back("UPLOAD", `${reach.sh} -s --`, reach.machine),
+    ...copies.flatMap((name) =>
+      back(valuesOutcomeVariable(name), `copy_server_sh ${name}`, `the copy server ${name}`),
+    ),
+    '      case "$back" in',
+    "        ok)",
+    '          echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had." ;;',
+    "        failed)",
+    '          echo "::error::The deploy stopped before the new version started, and OpsCrew could not put back the values the app runs with (app.env and mask.re) on every server where this run wrote them. Run the deploy again." ;;',
+    "      esac",
+    "      exit 1",
+    "    fi",
   ];
 }
 
@@ -1233,7 +1325,8 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...sshConfig,
   ];
   const setup = [
-    "- name: Upload runtime files and environment",
+    `- id: ${UPLOAD_STEP}`,
+    "  name: Upload runtime files and environment",
     "  env:",
     ...hostEnv,
     ...upload.env,
@@ -1245,6 +1338,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
+    keepValuesLine(dir, OVER_SSH),
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
@@ -1273,6 +1367,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
         `umask 077 && mkdir -p ${dir}/${CONTROLLERS_DIR} && cat > ${dir}/${KEPT_START_SCRIPT}.new && chmod 700 ${dir}/${KEPT_START_SCRIPT}.new && mv -f ${dir}/${KEPT_START_SCRIPT}.new ${dir}/${KEPT_START_SCRIPT}`,
       ),
       readRunning: OVER_SSH(readRunning(dir)),
+      machine: "the app's server",
       held,
       paused,
       login: [
@@ -1543,7 +1638,7 @@ function othersStep(
     `      echo "::error::The app's server names no version by its image digest, so OpsCrew can't save the data on its other servers before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is."`,
     "      exit 1",
     "    fi",
-    `    ${reach.sh} -s -- hold "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" < "$RUNNER_TEMP/opscrew-hold.sh"`,
+    `    ${reach.sh} -s -- hold ${THIS_RUN} < "$RUNNER_TEMP/opscrew-hold.sh"`,
     '    restored=""',
     "    for entry in $got; do",
     '      server="${entry%%:*}"',
@@ -1717,8 +1812,12 @@ function extraServerSteps(
       const modeCheck = canary
         ? `( "$MODE" != deploy && "$MODE" != rollback && "$MODE" != canary )`
         : `( "$MODE" != deploy && "$MODE" != rollback )`;
+      const name = `Update the services on the server ${server.name}`;
       return [
-        `- name: Update the services on the server ${server.name}`,
+        // On a copy, this step keeps the copy's values.
+        ...(isCopy
+          ? [`- id: ${valuesStepId(server.name)}`, `  name: ${name}`]
+          : [`- name: ${name}`]),
         "  env:",
         `    HOST: ${extraServerHost(plan, server)}`,
         ...envFileEnv(plan, mask.length > 0 ? [...maskFiles, ...offsite] : envFiles),
@@ -1756,6 +1855,7 @@ function extraServerSteps(
           : [
               `    scp -r "\${ssh_opts[@]}" ${folders.join(" ")} "deploy@\${HOST}:${dir}/services/"`,
             ]),
+        ...(isCopy ? [keepValuesLine(dir, OVER_SSH)] : []),
         ...envFileWrites(envFiles, dir, OVER_SSH),
         ...mask.map((line) => `    ${line}`),
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
@@ -1839,8 +1939,10 @@ function copyPrepullSteps(
     const canary = canaryOnServer(plan);
     const envFiles = hasServices ? [] : copyServerEnvFiles(plan, name);
     const mask = hasServices ? [] : maskFileWrite(plan, name, envFiles, dir, OVER_SSH);
+    const title = `Prepare and pre-pull on copy server ${name}`;
     return [
-      `- name: Prepare and pre-pull on copy server ${name}`,
+      // Without services there, this step keeps the copy's values.
+      ...(hasServices ? [`- name: ${title}`] : [`- id: ${valuesStepId(name)}`, `  name: ${title}`]),
       ...(canary && !isWebCopy ? [`  if: inputs.${CANARY_INPUTS.mode} != 'canary'`] : []),
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
@@ -1856,6 +1958,7 @@ function copyPrepullSteps(
         : [
             `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
             `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
+            keepValuesLine(dir, OVER_SSH),
             ...envFileWrites(envFiles, dir, OVER_SSH),
             ...mask.map((line) => `    ${line}`),
           ]),
@@ -1991,7 +2094,8 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
   const held = heldProbe('"$dir"');
   const paused = pausedProbe('"$dir"');
   const setup = [
-    "- name: Copy the runtime files and environment into the app's folder",
+    `- id: ${UPLOAD_STEP}`,
+    "  name: Copy the runtime files and environment into the app's folder",
     "  env:",
     ...upload.env,
     ...(upload.held ? [modeEnv(plan)] : []),
@@ -2010,6 +2114,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
+    keepValuesLine('"$dir"', HERE),
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
@@ -2037,6 +2142,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
         `umask 077 && mkdir -p "$dir"/${CONTROLLERS_DIR} && cat > "$dir"/${KEPT_START_SCRIPT}.new && chmod 700 "$dir"/${KEPT_START_SCRIPT}.new && mv -f "$dir"/${KEPT_START_SCRIPT}.new "$dir"/${KEPT_START_SCRIPT}`,
       ),
       readRunning: `(${readRunning('"$dir"')})`,
+      machine: local ? "this computer" : "the app's server",
       held,
       paused,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's

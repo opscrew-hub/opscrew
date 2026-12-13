@@ -131,9 +131,11 @@ export function appMemoryMb(plan: AppMemoryInput): number {
 /**
  * OpsCrew's edge memory the checks count for `plan` on its server (`edgeMemoryMb`): Caddy at the
  * plan's limit, and at least Caddy's default ({@link CADDY_MEMORY_MB}) while other apps share the
- * server (`shared`), whose Caddy takes the largest limit among them.
+ * server (`shared`), whose Caddy takes the largest limit among them. An app without a web process
+ * alone on its server runs no edge and no kamal-proxy (FR-6813): 0, as design counts it.
  */
 export function serverEdgeMemoryMb(plan: DeployPlan, shared: boolean): number {
+  if (!shared && plan.app.healthCheck !== undefined) return 0;
   const caddyMb = caddyMemoryMb(plan);
   return edgeMemoryMb(edgeProxy(plan), shared ? Math.max(caddyMb, CADDY_MEMORY_MB) : caddyMb);
 }

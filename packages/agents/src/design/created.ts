@@ -204,6 +204,7 @@ export async function buildCreatedServerOption(
     undefined,
     undefined,
     input.caddyMb,
+    input.agent,
   );
   const kept = keptCreated(input.previous, provider, requirements);
 
@@ -288,6 +289,8 @@ export interface CreatedPricing {
   edge: EdgeProxy;
   /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 128 MB by default. */
   caddyMb?: number;
+  /** OpsCrew's agent runs on the server (`serverAgentOf`), so the sizing counts its memory. */
+  agent?: boolean;
   previous: DeployPlan | undefined;
   /** Says a warning (redacted) and keeps it. */
   warn: (text: string) => void;
@@ -317,6 +320,7 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
     components: input.components,
     edge: input.edge,
     ...(input.caddyMb === undefined ? {} : { caddyMb: input.caddyMb }),
+    ...(input.agent === undefined ? {} : { agent: input.agent }),
     ...(input.previous === undefined ? {} : { previous: input.previous }),
   });
   for (const warning of design.warnings) warn(warning);

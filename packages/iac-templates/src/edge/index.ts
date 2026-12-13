@@ -22,7 +22,7 @@ import { trustsCompactEdgeRealIp, usesCloudflare } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { memoryLimit } from "../runtime/components";
 import { privateAddress } from "../runtime/network";
-import { CATCH_ALL_SITES, composeLiteral, hardened } from "../runtime/services";
+import { CATCH_ALL_SITES, composeLiteral, hardened, shellQuote } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import {
   CONNECTOR_MEMORY_MB,
@@ -109,7 +109,7 @@ export function appDir(plan: DeployPlan): string {
  * A deploy replaces the server's edge only with a larger one, or with the other proxy. Change it
  * with every change of the edge's Compose file; a test fails until it is changed.
  */
-export const EDGE_VERSION = 2026121101;
+export const EDGE_VERSION = 2026121201;
 
 /** The key of {@link EDGE_VERSION} in the edge's Compose file (a Compose extension field). */
 export const EDGE_VERSION_KEY = "x-opscrew-edge-version";
@@ -248,6 +248,48 @@ const NGINX_MEMORY_MB = 64;
 const OPENLITESPEED_MEMORY_MB = 128;
 /** certbot used under 48 MB to obtain and renew certificates (certbot 5.8, 2026-10-21). */
 const CERTBOT_MEMORY_MB = 64;
+
+/**
+ * kamal-proxy logs each request as JSON with its raw `query`, which can hold one-time tokens, and
+ * has no setting to leave it out: sed (GNU, from kamal-proxy's image) replaces each request's
+ * query with `<opscrew:query>` before Docker stores the line. kamal-proxy v0.10.2 writes `query`
+ * as the line's last field, so the filter masks from its key to the line's end: no group, so sed's
+ * memory stays a few MB on a 1 MB query (a grouped pattern took up to 37 MB, past the proxy's
+ * 32 MiB), a line cut short is masked too, and a field a later kamal-proxy adds after `query` is
+ * masked rather than kept. JSON escapes every quote inside a string, so no other field can forge the
+ * key. An empty query stays `""`.
+ */
+const KAMAL_PROXY_LOG_FILTER = String.raw`s/"query":"[^"].*$/"query":"<opscrew:query>"}/`;
+
+/**
+ * kamal-proxy's start: its log (standard output) goes through a FIFO into
+ * {@link KAMAL_PROXY_LOG_FILTER} (sed, line-buffered by stdbuf), and `exec` keeps kamal-proxy as
+ * PID 1, so it still drains on SIGTERM. If sed stops, kamal-proxy's next line ends it on the broken
+ * pipe and Docker restarts the container: no request line reaches Docker unfiltered.
+ */
+const KAMAL_PROXY_SCRIPT = [
+  "fifo=/tmp/opscrew-kamal-proxy.log",
+  'rm -f "$fifo" && mkfifo -m 600 "$fifo" || exit 1',
+  `LC_ALL=C stdbuf -oL sed -E ${shellQuote(KAMAL_PROXY_LOG_FILTER)} < "$fifo" &`,
+  'exec kamal-proxy run > "$fifo"',
+].join("\n");
+
+/**
+ * The start of every kamal-proxy Compose service (the edge's, an app's and a copy's): the pinned
+ * image, restarted unless stopped, and the entrypoint that masks each request's query in its log.
+ * A fresh object each time, so the YAML has no anchors.
+ */
+export function kamalProxyBase(): {
+  image: string;
+  restart: "unless-stopped";
+  entrypoint: string[];
+} {
+  return {
+    image: IMAGES.kamalProxy.ref,
+    restart: "unless-stopped",
+    entrypoint: ["/bin/sh", "-c", composeLiteral(KAMAL_PROXY_SCRIPT)],
+  };
+}
 
 /**
  * The edge's memory that design counts on every server, in MB: Caddy at its default, kamal-proxy
@@ -643,8 +685,7 @@ export function renderEdgeCompose(
     [EDGE_PROXY_KEY]: proxy,
     services: {
       "kamal-proxy": {
-        image: IMAGES.kamalProxy.ref,
-        restart: "unless-stopped",
+        ...kamalProxyBase(),
         volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
         ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
         ...hardened({ noCapabilities: true }),

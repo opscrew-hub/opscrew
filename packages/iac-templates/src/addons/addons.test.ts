@@ -384,7 +384,15 @@ describe("Grafana Alloy", () => {
     expect(text).toContain(
       [
         'loki.process "mask" {',
-        "  // The app's known values first, as the masking file lists them.",
+        "  // The query of each request line of the app's kamal-proxy, also in a line cut short.",
+        "  stage.match {",
+        '    selector = "{service=\\"app-proxy\\"}"',
+        "    stage.replace {",
+        `      expression = ${JSON.stringify(proxyQueryExpression(text))}`,
+        '      replace    = "<opscrew:query>"',
+        "    }",
+        "  }",
+        "  // The app's known values, as the masking file lists them.",
         "  stage.replace {",
         "    expression = convert.nonsensitive(local.file.mask.content)",
         '    replace    = "<opscrew:known-value>"',
@@ -398,6 +406,42 @@ describe("Grafana Alloy", () => {
     );
     expect(text).toContain("  forward_to  = [loki.write.grafana_cloud.receiver]");
     expect(text).not.toContain("stage.sampling");
+  });
+
+  it("masks the query of the app's kamal-proxy's request lines, also in a line cut short", () => {
+    const expression = proxyQueryExpression(config());
+    const secret = fakeSecret("generic-password", "proxy-query");
+    const line = (query: string) =>
+      JSON.stringify({ msg: "Request", request_id: "a1", status: 200, query, user_agent: "x" });
+    const masked = line("<opscrew:query>");
+    for (const query of [
+      `token=${secret}`,
+      `a="${secret}"&b=\\`,
+      `x=\\",\\"status\\":1&t=${secret}`,
+    ]) {
+      expect(alloyReplace(expression, line(query), "<opscrew:query>")).toBe(masked);
+    }
+    expect(
+      alloyReplace(
+        expression,
+        line(`a=1&t=${secret}`).replaceAll("&", "\\u0026"),
+        "<opscrew:query>",
+      ),
+    ).toBe(masked);
+    // A line cut inside the query, also right after a backslash: masked to its end.
+    const whole = line(`t=${secret}\\${secret}`);
+    for (const end of [whole.indexOf(secret) + 4, whole.indexOf("\\\\") + 1]) {
+      const cut = whole.slice(0, end);
+      expect(alloyReplace(expression, cut, "<opscrew:query>")).toBe(
+        `${cut.slice(0, cut.indexOf('"query":"') + 9)}<opscrew:query>`,
+      );
+    }
+    // A line the proxy's own filter masked already stays as it is.
+    const filtered = '{"msg":"Request","request_id":"a1","status":200,"query":"<opscrew:query>"}';
+    expect(alloyReplace(expression, filtered, "<opscrew:query>")).toBe(filtered);
+    // An empty query stays, and a query field forged inside another field is not one.
+    const forged = JSON.stringify({ query: "", path: '/"query":"x', user_agent: '"query":"y' });
+    expect(alloyReplace(expression, forged, "<opscrew:query>")).toBe(forged);
   });
 
   it("samples the log lines when logSampling is below 100", () => {
@@ -494,6 +538,15 @@ function sampleOf(id: string): { secret: string; before: string } {
   return { secret: fakeSecret(kind), before };
 }
 
+/** The RE2 expression of the stage masking kamal-proxy's queries in Alloy's `config`. */
+function proxyQueryExpression(config: string): string {
+  const match = config.match(
+    /selector = "\{service=\\"app-proxy\\"\}"\n {4}stage\.replace \{\n {6}expression = (".*")\n/,
+  );
+  if (match?.[1] === undefined) throw new Error("No stage masking kamal-proxy's queries.");
+  return JSON.parse(match[1]) as string;
+}
+
 /** What Alloy's `stage.replace` does: each match's capture groups replaced, the rest kept. */
 function alloyReplace(expression: string, line: string, replace: string): string {
   const insensitive = expression.startsWith("(?i)");
@@ -561,6 +614,7 @@ describe("OpsCrew's token patterns in RE2", () => {
     const dir = await mkdtemp(join(tmpdir(), "opscrew-re2-"));
     const expressions = [
       ...patterns.map((p) => p.expression),
+      proxyQueryExpression(files(plans["Grafana Cloud"](), "grafana-cloud")["config.alloy"] ?? ""),
       allowedPathPattern("beszel"),
       allowedPathPattern("grafana-cloud"),
     ];

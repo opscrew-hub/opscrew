@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { generateP256, selfSignedClientCertificate } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
@@ -201,6 +202,15 @@ describe.skipIf(reason !== undefined)("the nginx edge (OPSCREW_DOCKER_TESTS=1)",
     );
     expect(run.stdout.toLowerCase()).toMatch(/^http\/2 502/);
     expect(run.stdout.toLowerCase()).toContain("\nx-robots-tag: noindex\n");
+  }, 180_000);
+
+  it("keeps a request's query out of its log when the upstream is down", () => {
+    const token = fakeSecret("generic-password", "nginx-query");
+    const run = curl(https("blog.example.com", "", `/reset?token=${token}`));
+    expect(run.stdout.toLowerCase()).toMatch(/^http\/2 502/);
+    const logs = spawnSync("docker", ["logs", id], { encoding: "utf8" });
+    expect(logs.status).toBe(0);
+    expect(`${logs.stdout}${logs.stderr}`).not.toContain(token);
   }, 180_000);
 
   it("keeps HSTS and the baseline headers in an addition's location with headers of its own", () => {

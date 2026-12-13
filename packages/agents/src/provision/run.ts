@@ -327,7 +327,7 @@ import {
   type ServerReach,
   setDeploySecrets,
 } from "./secrets";
-import { requireServerFit } from "./server-fit";
+import { requireCloudServerFit, requireServerFit } from "./server-fit";
 import {
   deletedStorageVolumes,
   liftRemovedProtection,
@@ -891,10 +891,13 @@ async function provisionFlow(
           fullPath: `${(github as GitHubSetup).owner}/${(github as GitHubSetup).repo}`,
         };
   // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
-  // its 96 MB count in the memory check.
+  // its 96 MB count in the memory check, on the user's server and on one OpsCrew creates alone.
   const agent = await serverAgentOf(deps, plan, github);
   reportServerAgent(deps, agent);
   if (early !== undefined) requireServerFit(deps, plan, early, rerun, agent.serverAgent === "on");
+  else if (agent.serverAgent === "on" && sharedHost === undefined) {
+    await requireCloudServerFit(deps, plan, rerun);
+  }
   // A rollback pins the environment (ADR 0023): a move's deploy and window need its deploys, and
   // what this run merges deploys only once the pin ends. Only a move needs the variable read; the
   // note doesn't ask a token for a new permission.

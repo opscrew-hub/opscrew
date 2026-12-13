@@ -274,6 +274,8 @@ export interface ManagedCloudProviderDefinition {
     readonly environment: string;
     readonly target: unknown;
     readonly domain?: string;
+    /** Also serve `www.<domain>` (the plan's `dns.www`). Absent or false: the domain alone. */
+    readonly wwwAlias?: boolean;
     readonly dnsProvider?: string;
     readonly githubRepo: string;
     readonly githubOrgId?: string;

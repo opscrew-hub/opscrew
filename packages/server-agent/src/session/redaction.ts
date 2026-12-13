@@ -34,8 +34,11 @@ export class EnvRedaction {
     this.add(token, "OPSCREW_AGENT_TOKEN");
   }
 
-  /** `text` with every registered value and the core's patterns masked. */
-  readonly redact = (text: string): string => this.redactor.redact(text);
+  /**
+   * `text` with a kamal-proxy request line's query masked, then every registered value and the
+   * core's patterns.
+   */
+  readonly redact = (text: string): string => this.redactor.redact(withoutProxyQuery(text));
 
   /**
    * A capped line's `text` (its rest left out) without the end where the cap could have cut a
@@ -109,6 +112,19 @@ export class EnvRedaction {
     this.values.add(value);
     this.values.add(encodeURIComponent(value));
   }
+}
+
+/** A kamal-proxy request line's query: up to its closing quote, or the end of a line cut short. */
+const PROXY_QUERY = /("query":")(?:[^"\\]|\\.)+\\?/g;
+
+/**
+ * `line` with its query masked when it is a kamal-proxy request line (its entrypoint masks it
+ * already; this also covers a proxy an older deploy started). An app's own `query` field, such as
+ * GraphQL's, stays.
+ */
+function withoutProxyQuery(line: string): string {
+  if (!line.includes('"msg":"Request"') || !line.includes('"request_id":')) return line;
+  return line.replace(PROXY_QUERY, "$1<opscrew:query>");
 }
 
 /** Each `NAME=value` line of an env file, its value as Compose reads it. */

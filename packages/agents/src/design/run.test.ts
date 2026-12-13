@@ -5,7 +5,7 @@ import type { FetchLike } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { detectProject } from "@opscrew/detect";
-import { cloudTarget } from "@opscrew/iac-templates";
+import { AGENT_SERVICE, cloudTarget, runtimeDir } from "@opscrew/iac-templates";
 import {
   type Architecture,
   type DeployPlan,
@@ -1392,26 +1392,38 @@ describe("runDesign", () => {
     it("US1-2: writes a DigitalOcean plan with the provider, the Droplet image and USD prices", async () => {
       const deps = await setup(staticSpaFacts(), doRequirements());
       const result = await runDesign(deps, { catalog: doEuCatalog() });
-      expect(result.chosen.id).toBe("digitalocean-single-s-1vcpu-2gb-fra1");
+      expect(result.chosen.id).toBe("digitalocean-single-s-1vcpu-1gb-fra1");
       const plan = await readArtifact("plan", deps.paths.files.plan);
       expect(plan).toEqual(result.plan);
       expect(plan.target).toEqual({
         provider: "digitalocean",
         mode: "vps-compose",
         location: "fra1",
-        serverType: "s-1vcpu-2gb",
+        serverType: "s-1vcpu-1gb",
         image: "ubuntu-24-04-x64",
         backups: false,
         edge: "caddy",
         caddyMemoryMb: 64,
       });
-      expect(plan.cost.monthly).toEqual({ amount: 12, currency: "USD" });
+      expect(plan.cost.monthly).toEqual({ amount: 6, currency: "USD" });
       const text = deps.reporter.text();
-      expect(text).toContain("$12.00/month (about €10.91)");
+      expect(text).toContain("$6.00/month (about €5.45)");
       expect(text).toContain(
         "DigitalOcean prices are in USD and your budget is in EUR, so the budget comparison is approximate.",
       );
       expect(text).toContain("1 EUR = 1.10 USD");
+    });
+
+    it("counts OpsCrew's agent where provision would install it: a 1 GB static site gets 2 GB", async () => {
+      const deps = await setup(staticSpaFacts(), doRequirements());
+      const first = await runDesign(deps, { catalog: doEuCatalog() });
+      expect(cloudTarget(first.plan.target).serverType).toBe("s-1vcpu-1gb");
+      // The committed Compose file runs the agent: without GitHub, provision keeps it on.
+      const compose = join(deps.paths.root, runtimeDir(first.plan), "compose.yaml");
+      await mkdir(dirname(compose), { recursive: true });
+      await writeFile(compose, `services:\n  ${AGENT_SERVICE}:\n    image: agent\n`);
+      const again = await runDesign(deps, { catalog: doEuCatalog() });
+      expect(cloudTarget(again.plan.target).serverType).toBe("s-1vcpu-2gb");
     });
 
     it("US3-1: without a token, uses the dated static price list and says how to get live prices", async () => {

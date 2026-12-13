@@ -3,9 +3,15 @@
  * (Feature 034, US2, ADR 0040 D6). Re-validates guardrails, re-prices, and returns a plain-English
  * cost & field diff before apply.
  */
-import { type AwsTarget, AwsTargetSchema } from "@opscrew/plan-schema";
+import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  AWS_CLOUDFRONT_VALIDATED_NAMES,
+  type AwsTarget,
+  AwsTargetSchema,
+} from "@opscrew/plan-schema";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
+import { awsEdgeDecision } from "./design";
 import {
   checkEcsAutoscaleBudget,
   ecsAutoscaleConfig,
@@ -13,6 +19,7 @@ import {
 } from "./ecs-autoscale";
 import { checkEcsEc2Fit } from "./ecs-task";
 import {
+  AWS_CLOUDFRONT_TRAFFIC,
   AWS_UNIT_RATES_USD,
   awsComputeMonthlyPrice,
   estimateAwsMonthlyCost,
@@ -120,6 +127,9 @@ export function applyAwsOverrides(
   const changes: string[] = [];
   let computeChanged = false;
   let desiredCountExplicit = false;
+  // The edge follows pins.cloudFront, pins.keepCloudflareDns and the compute (whether CloudFront
+  // can front it).
+  let edgeChanged = false;
 
   for (const expr of expressions) {
     const entry = parseAwsSetFlag(expr);
@@ -128,6 +138,14 @@ export function applyAwsOverrides(
     // The compute's price reads the network too: instances behind a NAT Gateway have no IPv4.
     if (head === "compute" || head === "network" || entry.path === "pins.noNat") {
       computeChanged = true;
+    }
+    if (
+      entry.path === "pins.cloudFront" ||
+      entry.path === "pins.keepCloudflareDns" ||
+      (parts.length === 1 && head === "compute") ||
+      entry.path === "compute.service"
+    ) {
+      edgeChanged = true;
     }
     if (
       head === "compute" &&
@@ -209,6 +227,30 @@ export function applyAwsOverrides(
     }
 
     throw new AwsProviderError("INVALID_INPUT", `Unsupported --set override "${expr}".`);
+  }
+
+  const edge = draft.components.edge;
+  if (edgeChanged && edge !== undefined) {
+    const fallback = AWS_CLOUDFRONT_TRAFFIC["<1k"];
+    const { monthlyRequests, monthlyGbOut } = edge.config;
+    const rebuilt = awsEdgeDecision({
+      compute: draft.compute,
+      components: draft.components,
+      region: draft.region,
+      pins: draft.pins,
+      traffic: {
+        monthlyRequests:
+          typeof monthlyRequests === "number" ? monthlyRequests : fallback.monthlyRequests,
+        monthlyGbOut: typeof monthlyGbOut === "number" ? monthlyGbOut : fallback.monthlyGbOut,
+      },
+    });
+    // Without CloudFront its validated names go too: turned on again, it starts over.
+    const { cloudFront: _dropped, [AWS_CLOUDFRONT_VALIDATED_NAMES]: names, ...kept } = edge.config;
+    const validated: Record<string, string | number | boolean> =
+      rebuilt.service === AWS_CLOUDFRONT_EDGE_SERVICE && names !== undefined
+        ? { [AWS_CLOUDFRONT_VALIDATED_NAMES]: names }
+        : {};
+    draft.components.edge = { ...rebuilt, config: { ...kept, ...validated, ...rebuilt.config } };
   }
 
   const parsed = AwsTargetSchema.safeParse(draft);
