@@ -22,7 +22,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
 
 ## Wave 1: the sizing table
 
-- [ ] **T8001** Lower the rows for under 1,000 users (design 1–3, FR-8001, FR-8002) (`Effort: high`)
+- [x] **T8001** Lower the rows for under 1,000 users (design 1–3, FR-8001, FR-8002) (`Effort: high`)
   - **Owns:** `packages/agents/src/design/sizing.ts` and its tests; the design, catalogue and CLI
     tests and snapshots whose expected sizes change (`packages/agents/src/design/**`,
     `packages/agents/src/providers/catalogue*.ts`, `packages/cli/**` tests); `docs/guide/` pages that
