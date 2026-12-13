@@ -158,13 +158,24 @@ describe("check-key", () => {
     expect(old.test(`restrict,command="df -P -B1 /; sh" ${check} opscrew-check:acme/shop`)).toBe(
       false,
     );
-    // The older forms (024 snapshots-only, and 029 snapshots+drills without controller alerts)
-    // are accepted by OLD_CHECK_KEY_LINE_RE and rejected by CHECK_KEY_LINE_RE.
-    const drillsOnly = CHECK_KEY_COMMAND.replace(
+    // The older forms (024 snapshots-only, 029 snapshots+drills, and 058 controllers without
+    // stopped-marker / skipped-snapshot reading) are accepted by OLD_CHECK_KEY_LINE_RE and
+    // rejected by CHECK_KEY_LINE_RE.
+    const controllersOnly = CHECK_KEY_COMMAND.replace(
+      /if grep -qxF 'skipped: the app is stopped' \$l && test \$\(grep -c '\[\^\[:space:\]\]' \$l\) -eq 1; then echo scheduled \$a skipped; else (.*) fi; (echo scheduled \$a drill)/,
+      "$1 $2",
+    ).replace(/ echo scheduled \$a stopped .*done$/, " done");
+    expect(controllersOnly).not.toBe(CHECK_KEY_COMMAND);
+    const controllersOnlyLine = `restrict,command="${controllersOnly}" ${check} opscrew-check:acme/shop`;
+    expect(re.test(controllersOnlyLine)).toBe(false);
+    expect(old.test(controllersOnlyLine)).toBe(true);
+    expect(old.test(controllersOnlyLine.replace("$(stat", "X(stat"))).toBe(false);
+
+    const drillsOnly = controllersOnly.replace(
       /if test -f \$l; then (.*) fi; echo scheduled \$a controller .*done$/,
       "test -f $l || continue; $1 done",
     );
-    expect(drillsOnly).not.toBe(CHECK_KEY_COMMAND);
+    expect(drillsOnly).not.toBe(controllersOnly);
     const drillsOnlyLine = `restrict,command="${drillsOnly}" ${check} opscrew-check:acme/shop`;
     expect(re.test(drillsOnlyLine)).toBe(false);
     expect(old.test(drillsOnlyLine)).toBe(true);

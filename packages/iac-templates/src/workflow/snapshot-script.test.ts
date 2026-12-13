@@ -728,6 +728,21 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
       expect(calls().filter((call) => !call.startsWith("flock"))).toEqual([]);
     });
 
+    it("skips a scheduled snapshot with 'skipped: the app is stopped' when .stopped is present (T7911)", () => {
+      const plan = withSnapshots(BASE, {
+        snapshots: { schedule: { every: "6h", keep: 2, stop: ["mq"] } },
+      });
+      server(plan);
+      write(at(".stopped"), '{"stoppedAt":"2026-11-06T12:00:00Z","runId":"local-0123456789ab"}\n');
+      const slot = Date.UTC(2026, 10, 6, 18) / 1000;
+      const result = snap(["take", "scheduled"], { FAKE_NOW: String(slot + 120) }, plan);
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toBe("");
+      expect(read(at(".snapshots/scheduled.log"))).toBe("skipped: the app is stopped\n");
+      expect(snapshots()).toEqual([]);
+      expect(calls().filter((call) => !call.startsWith("flock"))).toEqual([]);
+    });
+
     it("says scheduled snapshots are off without snapshots.schedule", () => {
       server();
       const result = snap(["take", "scheduled"]);

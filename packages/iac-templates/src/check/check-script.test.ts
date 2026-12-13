@@ -1489,7 +1489,8 @@ describe.skipIf(!inShell("stat") || !inShell("tail"))("CHECK_COMMAND in a real s
         (line) =>
           line.startsWith(`scheduled ${app} `) &&
           !line.startsWith(`scheduled ${app} since `) &&
-          !line.startsWith(`scheduled ${app} controller`),
+          !line.startsWith(`scheduled ${app} controller`) &&
+          !line.startsWith(`scheduled ${app} stopped`),
       );
       expect(printed[0]).toMatch(new RegExp(`^scheduled ${app} at \\d+$`));
       const expected = scheduled(app, new Date(0), lines, app === "blog").split("\n");
@@ -1804,6 +1805,80 @@ describe("old credentials", () => {
     expect(world.logs).toContain(
       "::warning::opscrew/credentials.yaml is not in the form OpsCrew writes, so the credentials of example-app (prod) were not checked. Restore it from the repository's history.",
     );
+  });
+});
+
+describe("stopped apps (T7911)", () => {
+  it("reports stopped on purpose, skips the health probe and opens no issue when the server reports .stopped", async () => {
+    const world = new World();
+    world.answer("example.com", 502);
+    world.disks.set(SERVER_HOST, `${df(40)}scheduled example-app stopped 2026-10-28T10:15:00Z\n`);
+
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.hostRequests).toEqual([]);
+    expect(world.open()).toEqual([]);
+    expect(world.logs).toContain(
+      "example.com: example-app (prod) is stopped on purpose (since 2026-10-28 10:15 UTC); skipping health probe.",
+    );
+  });
+
+  it("also skips the health probe on an own-runner server when .stopped is reported", async () => {
+    const world = new World();
+    world.config = config({
+      environments: [
+        {
+          key: "example-app/prod",
+          hosts: [{ hostname: "example.com", healthPath: "/health" }],
+          server: { id: "own-example-app", via: "own-runner" },
+        },
+      ],
+    });
+    world.answer("example.com", 502);
+    world.localDisk = `${df(40)}scheduled example-app stopped 2026-10-28T10:15:00Z\n`;
+
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.hostRequests).toEqual([]);
+    expect(world.open()).toEqual([]);
+    expect(world.logs).toContain(
+      "example.com: example-app (prod) is stopped on purpose (since 2026-10-28 10:15 UTC); skipping health probe.",
+    );
+  });
+
+  it("passes the scheduled snapshot check without alerting when the server reports scheduled skipped", async () => {
+    const world = new World();
+    world.config = config({
+      environments: [
+        {
+          ...PROD,
+          snapshots: { app: "example-app", servers: ["hetzner-example-app"] },
+        },
+      ],
+    });
+    world.disks.set(
+      SERVER_HOST,
+      `${df(40)}scheduled example-app skipped\nscheduled example-app stopped 2026-10-28T10:15:00Z\n`,
+    );
+
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.open()).toEqual([]);
+    expect(world.logs).toContain(
+      "hetzner-example-app: the last scheduled snapshot of example-app was skipped because the app is stopped.",
+    );
+    expect(world.summaries.at(-1)).toContain(
+      "- example-app/prod/snapshot/hetzner-example-app: passed",
+    );
+  });
+
+  it("leaves the health probe unchanged when the server reports no stopped timestamp", async () => {
+    const world = new World();
+    world.answer("example.com", 502);
+    world.disks.set(SERVER_HOST, `${df(40)}scheduled example-app stopped\n`);
+
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.hostRequests).toHaveLength(3);
+    expect(world.open().map((issue) => issue.title)).toEqual([
+      "OpsCrew check: example-app (prod) answers HTTP 502 on example.com",
+    ]);
   });
 });
 

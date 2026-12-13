@@ -32,7 +32,7 @@ export const TEMPLATE_REVISIONS = {
   "azure-pipelines-deploy": 7,
   "bitbucket-deploy": 7,
   "deploy-steps": 9,
-  "check-script": 2,
+  "check-script": 3,
 } as const satisfies Record<string, number>;
 
 /** A template id of {@link TEMPLATE_REVISIONS}. */

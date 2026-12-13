@@ -16,7 +16,6 @@
  */
 import { sha256Hex } from "@opscrew/core";
 import { z } from "zod";
-import { STOPPED_MARKER } from "./app-control";
 import { APPS_DIR, CHECK_KEY_COMMAND, OPSCREW_DIR } from "./constants";
 import { type HostFacts, type UptimeReportFacts, UptimeReportFactsSchema } from "./facts";
 import { shellQuote } from "./shell";
@@ -226,7 +225,7 @@ answer=$(${UPTIME_REPORT_READ}) || answer=''
 read_ok=no
 case "$NL$answer$NL" in *"\${NL}scheduled$NL"*) read_ok=yes ;; esac
 # The answer's lines: df's last one, and this app's \`scheduled <app> \` ones.
-dfline='' s_at='' s_id='' s_after='' s_running=no d_seen=no d_line='' d_since='' c_seen=no c_line=''
+dfline='' s_at='' s_id='' s_after='' s_running=no s_skipped=no d_seen=no d_line='' d_since='' c_seen=no c_line='' a_since=''
 while IFS= read -r l; do
   case "$l" in
     "scheduled $APP "*) l=\${l#"scheduled $APP "} ;;
@@ -241,11 +240,13 @@ while IFS= read -r l; do
     'id '*) s_id=\${l#id } ;;
     'after '*) s_after=\${l#after } ;;
     running) s_running=yes ;;
+    skipped) s_skipped=yes ;;
     drill) d_seen=yes ;;
     'drill '*) d_seen=yes d_line=\${l#drill } ;;
     'since '*) d_since=\${l#since } ;;
     controller) c_seen=yes ;;
     'controller '*) c_seen=yes c_line=\${l#controller } ;;
+    'stopped '*) a_since=\${l#stopped } ;;
   esac
 done <<EOF
 $answer
@@ -275,7 +276,7 @@ snapshot=unknown
 snapshot_json='{"status":"unknown"}'
 if [ "$read_ok" != yes ]; then
   :
-elif [ -z "$s_at" ]; then
+elif [ "$s_skipped" = yes ] || [ -z "$s_at" ]; then
   snapshot=none
   snapshot_json='{"status":"none"}'
 elif [ "$s_running" = no ] && digits "$s_at" && digits "$s_after"; then
@@ -362,8 +363,7 @@ fi
 app=running
 app_state=running
 app_json='{"status":"running"}'
-if [ -f "${APPS_DIR}/$APP/${STOPPED_MARKER}" ]; then
-  a_since=$(dd if="${APPS_DIR}/$APP/${STOPPED_MARKER}" bs=4096 count=1 2>/dev/null | awk -v Z=Z '{b=b $0} END {if (b ~ /^[ \\t\\r\\n]*\\{/ && b ~ /\\}[ \\t\\r\\n]*$/ && b ~ /[{,][ \\t]*\\042version\\042[ \\t]*:[ \\t]*1([ \\t]*[,}])/ && match(b, /[{,][ \\t]*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr(b,RSTART,RLENGTH); sub(/^.*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); print t Z}}') || a_since=''
+if [ "$read_ok" = yes ]; then
   case "$a_since" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
       if epoch "$a_since"; then

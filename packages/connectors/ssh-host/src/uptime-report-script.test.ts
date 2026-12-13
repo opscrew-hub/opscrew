@@ -931,11 +931,18 @@ describe.skipIf(reason !== undefined)("parity with the scheduled check", () => {
       // Write a valid .stopped marker -> sends a change report with stopped + since.
       sh.write(
         `${APP_DIR}/.stopped`,
-        '{"version":1,"stoppedAt":"2026-12-12T10:15:30.456Z","by":"opscrew"}\n',
+        '{"stoppedAt":"2026-12-12T10:15:30Z","runId":"local-0123456789ab"}\n',
       );
       const stopped = only(runReport(sh));
       expect(stopped.body.kind).toBe("change");
       expect(stopped.body.app).toEqual({ status: "stopped", since: "2026-12-12T10:15:30Z" });
+
+      // A scheduled snapshot skipped because the app is stopped reports none, not failed (T7911).
+      snapshotLog(sh, ["skipped: the app is stopped"]);
+      rmSync(sh.native("/statedir/state"), { force: true });
+      const skipped = only(runReport(sh));
+      expect(skipped.body.snapshot).toEqual({ status: "none" });
+      expect(skipped.body.app).toEqual({ status: "stopped", since: "2026-12-12T10:15:30Z" });
 
       // Unchanged stopped marker sends nothing.
       expect(runReport(sh).sent).toEqual([]);
