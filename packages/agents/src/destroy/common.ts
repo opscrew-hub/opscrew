@@ -18,6 +18,7 @@ import {
   CHECK_PAUSED_VARIABLE,
   checkEnvironmentKey,
   deploySecretName,
+  githubEnvironment,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, ghcrImageFor, isServerlessTarget } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
@@ -28,6 +29,11 @@ import { applyUptimeTeardown, type UptimeStep, uptimeTeardownNote } from "../che
 import type { PhaseDeps } from "../context";
 import { VPS_PROVIDERS } from "../providers";
 import { agentTokenPlaces } from "../provision/agent";
+import {
+  dataEncryptionSecretNames,
+  destroyDataEncryptionLines,
+  readDataKey,
+} from "../provision/data-encryption";
 import {
   deploySecretNames,
   deploySecretPlaces,
@@ -701,13 +707,36 @@ export async function removeDeploySecrets(
   const environment = ownSecretsEnvironment(input.plan);
   const created =
     environment !== undefined && (await readSecretsRecord(deps))?.createdEnvironment === true;
+  const cryptEnv =
+    input.plan.dataEncryption === undefined
+      ? undefined
+      : (githubEnvironment(input.plan) ?? input.plan.environment?.name ?? "production");
+  const cryptNames =
+    input.plan.dataEncryption === undefined ? undefined : dataEncryptionSecretNames(input.plan);
+  const cryptSecretSet =
+    cryptNames === undefined ? undefined : new Set([cryptNames.dataKey, cryptNames.unlockSshKey]);
+  const cryptPlaces: SecretPlace[] =
+    cryptEnv === undefined || cryptNames === undefined
+      ? []
+      : [
+          { name: cryptNames.dataKey, environment: cryptEnv },
+          { name: cryptNames.unlockSshKey, environment: cryptEnv },
+        ];
   // The scheduled check's repository secrets go with them (its server's holds the address), and
   // OpsCrew's agent's token where GitHub has it (the dashboard stores it; FR-4019).
+  // For encrypted environments, OPSCREW_DATA_KEY and OPSCREW_UNLOCK_SSH_KEY always live in the
+  // GitHub environment (ADR 0044 D2/D4).
   const places: SecretPlace[] = [
-    ...deploySecretPlaces(input.plan, environment),
+    ...deploySecretPlaces(input.plan, environment).filter(
+      (place) => !(cryptSecretSet?.has(place.name) ?? false),
+    ),
+    ...cryptPlaces,
     ...(await teardownCheckSecretNames(deps.paths, input.plan)).map((name) => ({ name })),
     ...(await agentTokenOf(deps, { api, owner, repo }, input.plan)),
   ];
+  const cryptKeyId =
+    input.plan.dataEncryption === undefined ? undefined : (await readDataKey(deps))?.keyId;
+  const cryptLines = destroyDataEncryptionLines(input.plan, cryptKeyId);
   const inEnvironment = places.filter((place) => place.environment !== undefined);
   const oneByOne = created ? places.filter((place) => place.environment === undefined) : places;
   const repository = oneByOne.filter((place) => place.environment === undefined);
@@ -734,6 +763,7 @@ export async function removeDeploySecrets(
             ...inEnvironment.map((place) => `  ${place.name}`),
           ]
         : []),
+      ...cryptLines,
       `Without them the deploy workflow cannot reach ${input.reach}; \`opscrew provision\` stores new ones.`,
     ].join("\n"),
   });

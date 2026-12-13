@@ -232,6 +232,8 @@ export interface HostPlanOutcome extends HostChangeResult {
   steps: readonly string[];
   /** The apps whose runner was removed while GitHub kept its registration (`ApplyResult`). */
   stillRegistered?: readonly string[];
+  /** Base64 LUKS2 header backup emitted by a `data-crypt` step (`ApplyResult`). */
+  cryptHeaderBackup?: string;
 }
 
 /** The hashes of the host plans shown (`outcomes`, in order), and whether any was applied. */
@@ -400,5 +402,8 @@ export async function applyApprovedHostPlan(
     approval,
     steps: result.applied,
     ...(result.stillRegistered !== undefined ? { stillRegistered: result.stillRegistered } : {}),
+    ...(result.cryptHeaderBackup !== undefined
+      ? { cryptHeaderBackup: result.cryptHeaderBackup }
+      : {}),
   };
 }

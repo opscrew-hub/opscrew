@@ -216,6 +216,7 @@ import {
   withCurrentAddress,
 } from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
+import { provisionDataEncryption } from "./data-encryption";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
 import {
@@ -2266,6 +2267,43 @@ async function provisionFlow(
         crashLoopHost.applied || gameAgentHost?.applied === true || host?.applied === true,
       );
       await writePlanIfChanged(deps, persisted(plan));
+    }
+  }
+  // 7b-4. Encryption at rest (feature 081, T8114, ADR 0044): sets up the LUKS2 container,
+  // installs the forced-command unlock key, writes GitHub environment secrets, and stores the
+  // local age-encrypted LUKS2 header backup before the recovery copy seals the keys.
+  if (plan.dataEncryption !== undefined) {
+    const cryptRemote =
+      ownRun !== undefined ? ownRun.session.remote : await deployShell(deps, plan, services);
+    if (cryptRemote !== undefined) {
+      const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
+      const cryptOutputs = await currentOutputs(applied, engine, dir, engineEnv);
+      const cryptVolumeOut = cryptOutputs.crypt_volume as { device_path?: unknown } | undefined;
+      const cryptDevicePath =
+        typeof cryptVolumeOut?.device_path === "string" ? cryptVolumeOut.device_path : undefined;
+      const cryptResult = await provisionDataEncryption(deps, {
+        plan,
+        remote: cryptRemote,
+        apply: cryptApply,
+        repository,
+        serverKind: ownRun !== undefined ? "own" : "created",
+        ...(cryptDevicePath === undefined ? {} : { devicePath: cryptDevicePath }),
+        ...(github !== undefined
+          ? { github: { owner: github.owner, repo: github.repo, api: github.api } }
+          : {}),
+        command,
+        phase,
+      });
+      if (cryptResult.dataCrypt.approval !== undefined) {
+        approvals.push(approvalEntry(cryptResult.dataCrypt.approval));
+      }
+      if (cryptResult.unlockKey?.approval !== undefined) {
+        approvals.push(approvalEntry(cryptResult.unlockKey.approval));
+      }
+      if (cryptResult.dataCrypt.applied || cryptResult.unlockKey?.applied === true) {
+        plan = record(true);
+        await writePlanIfChanged(deps, persisted(plan));
+      }
     }
   }
   // 7c. The environment's runner: removed from each runner machine it left, then installed on its

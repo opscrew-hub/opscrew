@@ -45,6 +45,9 @@ const HOME_FILES = [
   "grafana_cloud_token",
   // The uptime Worker's report key (feature 046), which the entry's secret and the servers hold.
   "uptime_report_key",
+  // Encryption at rest (feature 081): the 32-byte LUKS2 data key and the unlock SSH private key.
+  "OPSCREW_DATA_KEY",
+  "OPSCREW_UNLOCK_SSH_KEY",
 ] as const;
 
 /**
@@ -87,7 +90,12 @@ export function fileMode(path: string): number {
 
 /** True for SSH private key files in the recovery copy, whose Windows NTFS ACLs must be locked down. */
 export function isPrivateKeyCopyPath(path: string): boolean {
-  return path === "home/deploy_key" || path === "home/check_key" || path === "home/preview_key";
+  return (
+    path === "home/deploy_key" ||
+    path === "home/check_key" ||
+    path === "home/preview_key" ||
+    path === "home/OPSCREW_UNLOCK_SSH_KEY"
+  );
 }
 
 /**
@@ -185,6 +193,19 @@ export function registerGeneratedValues(
   }
   for (const [, value] of generatedLeaves(files[GITEA_SECRETS])) {
     redactor.addLiteral(value, "gitea-secret");
+  }
+  const dataKey = files["home/OPSCREW_DATA_KEY"]?.trim();
+  if (dataKey !== undefined && dataKey !== "") {
+    redactor.addLiteral(dataKey, "crypt-data-key");
+    const decoded = Buffer.from(dataKey, "base64");
+    if (decoded.length === 32) {
+      redactor.addLiteral(decoded.toString("hex"), "crypt-data-key");
+    }
+  }
+  const unlockKey = files["home/OPSCREW_UNLOCK_SSH_KEY"]?.trim();
+  if (unlockKey !== undefined && unlockKey !== "") {
+    redactor.addLiteral(unlockKey, "unlock-key");
+    redactor.addLiteral(`${unlockKey}\n`, "unlock-key");
   }
 }
 
