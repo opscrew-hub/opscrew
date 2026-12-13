@@ -91,8 +91,10 @@ Three paths unlock the container — each pipes the key over standard input stra
 2. **A deploy:** the deploy workflow unlocks the container before switching the app, using
    `OPSCREW_DATA_KEY` from the GitHub environment.
 3. **The scheduled check (automatic):** when the [scheduled check](alerts.md) detects a locked
-   environment, its `unlock-<env>` job connects with the dedicated `OPSCREW_UNLOCK_SSH_KEY` and
-   pipes `OPSCREW_DATA_KEY` to `/usr/local/sbin/opscrew-unlock <app> check`.
+   environment, its `unlock-<env>` job pipes `OPSCREW_DATA_KEY` to
+   `/usr/local/sbin/opscrew-unlock <app> check` — over SSH with the dedicated
+   `OPSCREW_UNLOCK_SSH_KEY` for GitHub-hosted runs, or directly via `sudo -n` without SSH when the
+   server deploys with its own runner.
 
 ### Scheduled check interval, GitHub delays and required reviewers
 

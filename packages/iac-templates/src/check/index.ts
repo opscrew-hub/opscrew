@@ -519,7 +519,7 @@ function workflow(
     const server = allServers.get(crypt.server);
     if (server === undefined) continue;
     const checkJobId = server.via === "github" ? "check" : `disk-${server.id}`;
-    const jobId = `unlock-${plan.app.key ? `${plan.app.key}-` : ""}${environmentName(plan)}`;
+    const jobId = `unlock-${plan.app.key ? `${plan.app.key}--` : ""}${environmentName(plan)}`;
     const runsOn = selfHosted(plan) ? `[self-hosted, ${runnerLabel(plan)}]` : CHECK_RUNNER;
     const dataKeySecret = deploySecretName(plan, DATA_KEY_ENV_VAR);
     const unlockKeySecret = deploySecretName(plan, UNLOCK_SSH_KEY_SECRET);
@@ -551,7 +551,7 @@ function workflow(
         id: jobId,
         name: `Unlock encrypted data (${environment.key})`,
         needs: checkJobId,
-        guard: `${guard} && contains(needs.${checkJobId}.outputs.locked, ',${environment.key},')`,
+        guard: `(${guard}) && !cancelled() && contains(needs.${checkJobId}.outputs.locked, ',${environment.key},')`,
         environment: githubEnvironment(plan),
         runsOn,
         concurrency: `opscrew-unlock-${plan.app.name}`,

@@ -1,4 +1,4 @@
-import { cryptUnlockedMarker } from "@opscrew/connector-ssh-host";
+import { cryptMountPoint, cryptUnlockedMarker } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -18,8 +18,9 @@ export async function readUnlockedState(
   app: string,
 ): Promise<"unlocked" | "locked"> {
   const marker = cryptUnlockedMarker(app);
+  const mount = cryptMountPoint(app);
   const res = await remote.run(
-    `if [ -f '${marker}' ]; then printf 'unlocked\\n'; else printf 'locked\\n'; fi`,
+    `if [ -f '${marker}' ] && mountpoint -q '${mount}'; then printf 'unlocked\\n'; else printf 'locked\\n'; fi`,
     { timeoutMs: READ_TIMEOUT_MS },
   );
   return res.exitCode === 0 && res.stdout.trim() === "unlocked" ? "unlocked" : "locked";
@@ -62,8 +63,9 @@ export async function requireUnlockedHost(
 ): Promise<void> {
   if (host.local || !isDataEncrypted(plan)) return;
   const marker = cryptUnlockedMarker(plan.app.name);
+  const mount = cryptMountPoint(plan.app.name);
   const res = await host.run(
-    `if [ -f '${marker}' ]; then printf 'unlocked\\n'; else printf 'locked\\n'; fi`,
+    `if [ -f '${marker}' ] && mountpoint -q '${mount}'; then printf 'unlocked\\n'; else printf 'locked\\n'; fi`,
     READ_TIMEOUT_MS,
   );
   if (res.exitCode === 0 && res.stdout.trim() === "unlocked") return;

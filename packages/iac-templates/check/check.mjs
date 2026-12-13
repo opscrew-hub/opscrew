@@ -814,7 +814,7 @@ async function checkHttps(check, t, read, io) {
       }
       if (
         check.environment.crypt !== undefined &&
-        parseCryptState(output, folder)?.state === "locked"
+        parseCryptState(output, check.environment.crypt.app)?.state === "locked"
       ) {
         io.log(
           `${hostname}: ${appLabel(check.key)} encrypted data is locked (503 locked page); skipping health probe.`,
@@ -830,6 +830,12 @@ async function checkHttps(check, t, read, io) {
     outcome = await httpsOnce(url, t.timeoutSeconds, io.fetch);
     io.log(`${url}: ${outcome.text} (try ${attempt} of ${t.tries})`);
     if (outcome.status !== undefined && outcome.status < 400) return null;
+    if (check.environment.crypt !== undefined && outcome.lockedPage === true) {
+      io.log(
+        `${hostname}: ${appLabel(check.key)} answered with OpsCrew's 503 locked page; skipping site-down alert.`,
+      );
+      return undefined;
+    }
   }
   const label = appLabel(check.key);
   return {
@@ -851,7 +857,11 @@ async function httpsOnce(url, timeoutSeconds, fetch) {
       signal: AbortSignal.timeout(timeoutSeconds * 1000),
     });
     await response.body?.cancel();
-    return { status: response.status, text: `HTTP ${response.status}` };
+    const lockedPage =
+      response.status === 503 &&
+      response.headers.get("retry-after") === "300" &&
+      response.headers.get("cache-control") === "no-store";
+    return { status: response.status, text: `HTTP ${response.status}`, lockedPage };
   } catch (error) {
     const code = errorCode(error);
     return {

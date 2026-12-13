@@ -2457,8 +2457,8 @@ async function provisionFlow(
       if (hadDeployment && renderedCompose !== undefined) {
         const preCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
           rootImage: IMAGES.caddy.ref,
-        }).catch(() => undefined);
-        if (preCrypt !== undefined && !preCrypt.backingPresent && !preCrypt.mounted) {
+        });
+        if (!preCrypt.backingPresent && !preCrypt.mounted) {
           const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "in", {
             rootImage: IMAGES.caddy.ref,
           });
@@ -2515,8 +2515,8 @@ async function provisionFlow(
     if (cryptRemote !== undefined) {
       const existingCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
         rootImage: IMAGES.caddy.ref,
-      }).catch(() => undefined);
-      if (existingCrypt?.backing !== null && existingCrypt?.backing !== undefined) {
+      });
+      if (existingCrypt.backing !== null && existingCrypt.backing !== undefined) {
         const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
         const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "out", {
           rootImage: IMAGES.caddy.ref,

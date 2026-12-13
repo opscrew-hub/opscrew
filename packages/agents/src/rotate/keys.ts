@@ -495,7 +495,9 @@ export async function rotateSshKey(
       : which === "unlock-key"
         ? {
             name: dataEncryptionSecretNames(plan).unlockSshKey,
-            environment: githubEnvironment(plan) ?? plan.environment?.name ?? "production",
+            ...(githubEnvironment(plan) !== undefined
+              ? { environment: githubEnvironment(plan) }
+              : {}),
           }
         : deploySecretPlace(plan, DEPLOY_SECRETS.sshKey);
   let stage = await keyStage(deps.paths, which, deps.redactor);

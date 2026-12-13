@@ -563,19 +563,10 @@ export async function provisionDataEncryption(
     },
   });
 
-  // Finding 7: persist GitHub environment secrets and seal the SOPS recovery copy BEFORE
-  // formatting/modifying the LUKS2 container on the server so a store failure leaves no
-  // unrecoverable encrypted container.
+  // Finding 7 & L4: persist GitHub environment secrets and seal the SOPS recovery copy ONLY after
+  // the user approves the data-crypt host plan (inside the `secrets` callback), and still BEFORE
+  // `applyHostPlan` formats/modifies the LUKS2 container on the server.
   let secretsSet: string[] = [];
-  if (input.planOnly !== true) {
-    if (input.github !== undefined) {
-      secretsSet = await setDataEncryptionSecrets(input.github, input.plan, {
-        dataKey: dataKey.key,
-        unlockPrivateKey: unlock.privateKeyOpenSsh,
-      });
-    }
-    await (input.refreshRecovery ?? refreshRecoveryCopy)(deps, input.plan);
-  }
 
   const needsSwapConfirm =
     input.serverKind === "own" &&
@@ -602,9 +593,30 @@ export async function provisionDataEncryption(
     intro,
     ...(needsSwapConfirm ? { confirmPhrase: `${app}-swap` } : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => ({ cryptDataKey: dataKey.key }),
+    secrets: async () => {
+      if (input.github !== undefined) {
+        secretsSet = await setDataEncryptionSecrets(input.github, input.plan, {
+          dataKey: dataKey.key,
+          unlockPrivateKey: unlock.privateKeyOpenSsh,
+        });
+      }
+      await (input.refreshRecovery ?? refreshRecoveryCopy)(deps, input.plan);
+      return { cryptDataKey: dataKey.key };
+    },
     applying: `Setting up the encrypted data container for ${app}`,
   });
+
+  // If the container was already up-to-date (`applied === false`, `secrets` callback not invoked),
+  // ensure GitHub environment secrets and the SOPS recovery copy are still synced on non-plan-only runs.
+  if (input.planOnly !== true && !dataCrypt.applied && dataCrypt.approval === undefined) {
+    if (input.github !== undefined) {
+      secretsSet = await setDataEncryptionSecrets(input.github, input.plan, {
+        dataKey: dataKey.key,
+        unlockPrivateKey: unlock.privateKeyOpenSsh,
+      });
+    }
+    await (input.refreshRecovery ?? refreshRecoveryCopy)(deps, input.plan);
+  }
 
   let headerPath: string | undefined;
   if (dataCrypt.applied && dataCrypt.cryptHeaderBackup !== undefined) {

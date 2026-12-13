@@ -170,12 +170,18 @@ describe("check-key", () => {
     }
 
     // The older forms (024 snapshots-only, 029 snapshots+drills, 058 controllers without
-    // stopped-marker/storage df, and 079 without crypt lock) are accepted by OLD_CHECK_KEY_LINE_RE
-    // and rejected by CHECK_KEY_LINE_RE (R1).
+    // stopped-marker/storage df, 079 without crypt lock, and 076 storage df without crypt lock)
+    // are accepted by OLD_CHECK_KEY_LINE_RE and rejected by CHECK_KEY_LINE_RE (R1, B2).
+    const preCryptStorageCmd = CHECK_KEY_COMMAND.replace(
+      / if test -d \$d\.crypt; .* done$/,
+      " done",
+    );
+    expect(preCryptStorageCmd).not.toBe(CHECK_KEY_COMMAND);
     for (const command of [
       SNAPSHOTS_CHECK_KEY_COMMAND,
       DRILLS_CHECK_KEY_COMMAND,
       CONTROLLERS_CHECK_KEY_COMMAND,
+      preCryptStorageCmd,
     ]) {
       const oldLine = `restrict,command="${command}" ${check} opscrew-check:acme/shop`;
       expect(re.test(oldLine)).toBe(false);

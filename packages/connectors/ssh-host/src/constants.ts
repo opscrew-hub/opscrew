@@ -447,6 +447,19 @@ const CRYPT_READ =
  * Nothing else of the logs. `CHECK_COMMAND` in `@opscrew/iac-templates`' `check.mjs` is a copy,
  * which the server's own runner runs, and its `scheduledLog` the same reading of a log's lines.
  */
+const STOPPED_CHECK_KEY_TAIL = [
+  "echo scheduled &&",
+  `for d in ${APPS_DIR}/*/; do`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "a=${d%/}; a=${a##*/};",
+  "case $a in *[!a-z0-9-]*) continue;; esac;",
+  "l=$d.snapshots/scheduled.log;",
+  `if test -f $l; then if grep -qxF 'skipped: the app is stopped' $l && test $(grep -c '[^[:space:]]' $l) -eq 1; then echo scheduled $a skipped; else ${SNAPSHOTS_BODY} fi; ${DRILL_READ} fi;`,
+  CONTROLLER_READ,
+  STOPPED_READ,
+  "done",
+].join(" ");
+
 const CHECK_KEY_TAIL = [
   "echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
@@ -462,18 +475,7 @@ const CHECK_KEY_TAIL = [
 ].join(" ");
 
 /** The check key's command before it read encrypted data lock state (feature 079). */
-const STOPPED_CHECK_KEY_COMMAND = [
-  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
-  `for d in ${APPS_DIR}/*/; do`,
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
-  "a=${d%/}; a=${a##*/};",
-  "case $a in *[!a-z0-9-]*) continue;; esac;",
-  "l=$d.snapshots/scheduled.log;",
-  `if test -f $l; then if grep -qxF 'skipped: the app is stopped' $l && test $(grep -c '[^[:space:]]' $l) -eq 1; then echo scheduled $a skipped; else ${SNAPSHOTS_BODY} fi; ${DRILL_READ} fi;`,
-  CONTROLLER_READ,
-  STOPPED_READ,
-  "done",
-].join(" ");
+export const STOPPED_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${STOPPED_CHECK_KEY_TAIL}`;
 
 /** The check key's command before it read `.stopped` and stopped snapshot skips (feature 058). */
 export const PRE_STOPPED_CHECK_KEY_COMMAND = [
@@ -515,8 +517,8 @@ export function checkKeyCommand(storageRoot = "/srv/storage"): string {
 
 export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
 
-/** The check key's command before it also measured `/srv/storage` (feature 076): an older form. */
-export const CONTROLLERS_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${CHECK_KEY_TAIL}`;
+/** The check key's command before it also measured `/srv/storage` or crypt lock (feature 076/079): an older form. */
+export const CONTROLLERS_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${STOPPED_CHECK_KEY_TAIL}`;
 
 /** The check key's command before it read restore drills (feature 024): an older form. */
 export const SNAPSHOTS_CHECK_KEY_COMMAND = [
@@ -579,7 +581,9 @@ export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=
  * deploy-key step keeps it too, and inspection lists it with neither the deploy keys nor the check
  * keys, so the check reads what it reads until the check-key step replaces it.
  */
-export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(PRE_STOPPED_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)}|${literalRe(STOPPED_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+const STORAGE_PRE_CRYPT_CMD_RE = `${literalRe("export LC_ALL=C; df -P -B1 / && (test -d ")}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(STOPPED_CHECK_KEY_TAIL)}`;
+
+export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(PRE_STOPPED_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)}|${STORAGE_PRE_CRYPT_CMD_RE})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /** The recipe file that is the preview command, the only one written runnable (0755). */
 export const PREVIEW_COMMAND_FILE = "bin/opscrew-preview";

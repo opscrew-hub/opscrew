@@ -708,9 +708,7 @@ export async function removeDeploySecrets(
   const created =
     environment !== undefined && (await readSecretsRecord(deps))?.createdEnvironment === true;
   const cryptEnv =
-    input.plan.dataEncryption === undefined
-      ? undefined
-      : (githubEnvironment(input.plan) ?? input.plan.environment?.name ?? "production");
+    input.plan.dataEncryption === undefined ? undefined : githubEnvironment(input.plan);
   const cryptNames =
     input.plan.dataEncryption === undefined ? undefined : dataEncryptionSecretNames(input.plan);
   const cryptSecretSet =

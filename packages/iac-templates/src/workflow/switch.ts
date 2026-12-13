@@ -1733,6 +1733,7 @@ function cryptEdgeMountCommands(initializeEdgeFile: boolean): string[] {
     "  done",
     `  if [ -n "$_edge_crypt" ] && ! grep -Fq ${shellQuote(UNLOCKED_EDGE_MOUNT)} "$_edge_file" 2> /dev/null; then`,
     `    awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - ${UNLOCKED_EDGE_MOUNT}"; next } { print }' "$_edge_file" > ${RESOLVED_EDGE}.crypt && mv -f ${RESOLVED_EDGE}.crypt ${RESOLVED_EDGE}`,
+    `    if ! grep -Fq ${shellQuote(UNLOCKED_EDGE_MOUNT)} ${RESOLVED_EDGE} 2> /dev/null; then echo "::error::Could not add ${UNLOCKED_EDGE_MOUNT} to the shared edge Compose file." >&2; exit 1; fi`,
     `    _edge_file=${RESOLVED_EDGE}`,
     "  fi",
   ];

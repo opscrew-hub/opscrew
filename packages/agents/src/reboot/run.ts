@@ -306,20 +306,6 @@ export async function rebootServer(
   const beside = await appsBeside(run, which, services);
   const others = "apps" in beside ? beside.apps : undefined;
   const bound = bootId !== undefined && others !== undefined;
-  const planHash = sha256Hex(
-    canonicalJson({
-      action: "server-reboot",
-      app: plan.app.name,
-      environment,
-      serverName: which,
-      provider,
-      serverId: server.id,
-      server: server.name,
-      bootId: bootId ?? null,
-      otherApps: others ?? null,
-    }),
-  );
-
   const appStopped = stopped.kind === "stopped";
   const encrypted = which === APP_SERVER && isDataEncrypted(plan);
   let dataKey: DataEncryptionKey | undefined;
@@ -336,6 +322,20 @@ export async function rebootServer(
       );
     }
   }
+  const planHash = sha256Hex(
+    canonicalJson({
+      action: "server-reboot",
+      app: plan.app.name,
+      environment,
+      serverName: which,
+      provider,
+      serverId: server.id,
+      server: server.name,
+      bootId: bootId ?? null,
+      otherApps: others ?? null,
+      ...(encrypted ? { encrypted: true, dataKeyId: dataKey?.keyId ?? null } : {}),
+    }),
+  );
   const checksApp = wait && which === APP_SERVER && webProcessOf(plan) !== undefined && !appStopped;
   const details = [
     `Reboot the ${noun} ${server.name} of ${environment} at ${profile.displayName} (id ${server.id}):`,
