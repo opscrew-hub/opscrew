@@ -71,7 +71,7 @@ names the spec's user story it serves.
   - **Depends:** the founder's answer. Waves 2-6 may build meanwhile; nothing merges to `main`
     before this lands.
 
-- [ ] T8102 (shared: plan-schema) [US1] [US4] [US5] `dataEncryption` and `encryptData`
+- [x] T8102 (shared: plan-schema) [US1] [US4] [US5] `dataEncryption` and `encryptData`
   - **Owns:** a new `packages/plan-schema/src/data-encryption.ts` and `data-encryption.test.ts`; in
     `plan.ts`, only the plan's optional `dataEncryption` field and one call to the new cross-field
     check from the plan's refinement; in `requirements.ts`, only `encryptData`; the reserved-name
