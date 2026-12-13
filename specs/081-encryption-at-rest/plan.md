@@ -359,7 +359,10 @@ it runs only after the unlock step (design 8) and leaves the unit active.
   device: /srv/crypt/<app>/volumes/<service>_<name> }`.
 - `.snapshots` becomes a symlink to `/srv/crypt/<app>/snapshots`, made by the `data-crypt` step;
   while locked it dangles, and `mkdir` through it fails (the immutable folder).
-- Template revisions bump; every plan without the field renders byte for byte as before (SC-8106).
+- Template revisions bump; every plan without the field renders byte for byte as before (SC-8106),
+  apart from the revision marker itself, which every release's bumps change anyway (the lead,
+  2026-12-13, #339's review). An encrypted fixture in `markers/revisions.test.ts` guards the
+  encrypted output.
 - The path constants (`/srv/crypt`, the script paths, the marker folder) live in ssh-host; iac-templates
   keeps a copy, and an agents test checks they are equal (as 079's `marker-name.test.ts`).
 

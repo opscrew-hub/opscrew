@@ -46,6 +46,10 @@ names the spec's user story it serves.
 - Wave 6: T8119 after wave 4.
 - Wave 7: T8120 (lead), then T8121 (founder).
 - 079 merged before T8110, T8115 and T8116 (the `.stopped` marker and the controllers' skip).
+- One pull request (the lead, 2026-12-13): T8110, T8115 and T8116 land in #339 itself once 079
+  merges, not in a follow-up. Until they're in, #339 isn't ready: its guide, its approved sentence
+  and `--encrypt-data` promise the unlock they build. 081 ships in the release cut after #339
+  merges.
 
 **Spec coverage** (each FR and SC has at least one task):
 - FR-8101: T8102, T8107, T8113; FR-8102, FR-8103: T8102, T8113; FR-8104: T8102, T8113;
