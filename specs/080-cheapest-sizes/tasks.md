@@ -93,6 +93,10 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     (the JSON schema `pnpm gen:providers` refreshes), and the controllers' and server-agent's
     `gen:bundle` output after the generated provider list changes. The id is `ovhcloudvps`, with no
     hyphen, as ADR 0041 D3's id rule asks.
+    Also (#343's review): `packages/agents/src/interview/own-server.ts`, `provision/own.ts`,
+    `shared/server-record.ts` (the address optional only for a provider that orders in a location),
+    `packages/iac-templates/src/infra/own.ts`, and `docs/guide/ovhcloudvps.md` (the provider's page;
+    T8006 links it).
   - **Accept:**
     - `vps-2027-model1` to `model4` are the `ovhcloudvps` provider's offers, with
       `billing: "monthly"`. The `ovhcloud` provider's flavours are unchanged.
