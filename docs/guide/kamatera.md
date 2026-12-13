@@ -131,11 +131,14 @@ installs the server's own firewall instead:
 | B-2-4 | 2, dedicated | 4 GB | 40 GB | 0.0575 | 42.00 |
 | B-4-8 | 4, dedicated | 8 GB | 80 GB | 0.1233 | 90.00 |
 
-The plan names are OpsCrew's: Kamatera's CPU type, the vCPUs and the GB of memory. Kamatera sells
-each part on its own, and OpsCrew offers these six. The smallest disk is 40 GB, which is what
-design asks for at least from 1,000 users a month (20 GB below that). An app with a PostgreSQL
-database needs 30 GB below 1,000 users, so it gets an `A-1-2` ($9 for 730 hours), and 60 GB from
-1,000 users, so it gets at least an `A-4-8` ($42 for 730 hours).
+The plan names are OpsCrew's: Kamatera's CPU type, the vCPUs and the GB of memory. **Type A
+(`A-*`, shared CPU) is Kamatera's cheapest line OpsCrew creates**, starting at `A-1-2` (1 vCPU,
+2 GB, 40 GB, $9.00 for 730 hours before tax). Smaller 1 GB type A configurations are not offered
+because an app with OpsCrew's edge needs 2 GB. Kamatera sells each part on its own, and OpsCrew
+offers these six. The smallest disk is 40 GB, which is what design asks for at least from 1,000
+users a month (20 GB below that). An app with a PostgreSQL database needs 30 GB below 1,000 users,
+so it gets an `A-1-2` ($9 for 730 hours), and 60 GB from 1,000 users, so it gets at least an
+`A-4-8` ($42 for 730 hours).
 
 - **Before any tax,** dated 2026-11-22, from Kamatera's public price list. Design reads that list
   when it can reach it, without the key, and shows this dated table when it can't, and says which.
