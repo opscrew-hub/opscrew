@@ -336,6 +336,25 @@ export {
   UNLOCKED_DIR,
   unlockScriptSha256,
 } from "./crypt-files";
+export {
+  type ApplyCryptMoveOptions,
+  applyCryptMoveIn,
+  applyCryptMoveOut,
+  CRYPT_MOVE_BACKUP_NOTICE,
+  CRYPT_MOVE_BYTES_PER_SECOND,
+  type CryptMoveInput,
+  CryptMoveInputSchema,
+  type CryptMoveItem,
+  CryptMoveItemSchema,
+  type CryptMovePlan,
+  CryptMovePlanSchema,
+  cryptMovePlanHash,
+  estimateCryptMoveMinutes,
+  planCryptMoveIn,
+  planCryptMoveOut,
+  renderCryptMoveInScript,
+  renderCryptMoveOutScript,
+} from "./crypt-move";
 export type { DataVolumeFacts, DataVolumeInput } from "./data-volume";
 export {
   DNS_UPDATER_CONFIG_DIR,

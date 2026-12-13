@@ -1,0 +1,537 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are POSIX sh, not JS templates.
+/**
+ * Moving an encrypted environment's data in and out of `/srv/crypt/<app>` (feature 081, T8106;
+ * Plan design 12, FR-8126, FR-8127):
+ * - {@link planCryptMoveIn} and {@link planCryptMoveOut}: hash-bound plans listing every data
+ *   folder and named volume by path with byte counts, downtime estimate (bytes ÷ 100 MB/s, at
+ *   least 1 minute, explicitly labelled an estimate), typed confirmation (`<app>-encrypt` for in;
+ *   `allowDestroy` + `<app>-encryption` for out), and the unencrypted-backups notice;
+ * - {@link renderCryptMoveInScript} and {@link renderCryptMoveOutScript}: POSIX `sh` scripts using
+ *   `.start.lock` (`flock`), byte-and-file-count verification, rollback on any pre-removal failure,
+ *   preservation of feature 079's `.stopped` state, and full cleanup on move-out;
+ * - {@link applyCryptMoveIn} and {@link applyCryptMoveOut}: enforce plan hash, typed confirmation,
+ *   `allowDestroy` (for out), and Compose digest before running on the server.
+ */
+import type { RemoteExec } from "@opscrew/contracts";
+import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { z } from "zod";
+import { APPS_DIR, DATA_DIR } from "./constants";
+import {
+  CRYPT_MARKER_FILE,
+  CRYPT_TMPFILES_PATH,
+  CryptAppNameSchema,
+  CryptDeployUserSchema,
+  cryptConfigPath,
+  cryptFilePath,
+  cryptLockPath,
+  cryptMapperName,
+  cryptMarkerText,
+  cryptMountPoint,
+  cryptSudoersPath,
+  cryptUnitName,
+  cryptUnitPath,
+  cryptUnlockedMarker,
+} from "./crypt-files";
+import { buildScript, shellQuote } from "./shell";
+
+/** Copy throughput assumed for the downtime estimate: 100 MB/s (design 12). */
+export const CRYPT_MOVE_BYTES_PER_SECOND = 100 * 1024 * 1024;
+
+/** Required notice about older provider backups and snapshots (T8106 Accept, FR-8126). */
+export const CRYPT_MOVE_BACKUP_NOTICE =
+  "older provider backups and snapshots still hold the data unencrypted; delete them in the provider's console";
+
+const SafePathSchema = z
+  .string()
+  .regex(/^\/[A-Za-z0-9/_.-]{1,255}$/, { message: "must be a safe absolute path" })
+  .refine((p) => !p.split("/").includes(".."), { message: "must not contain .." });
+
+const DockerVolumeNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/, { message: "must be a valid Docker volume name" });
+
+const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** One data folder or named volume included in a move-in or move-out plan. */
+export const CryptMoveItemSchema = z.strictObject({
+  kind: z.enum(["data", "volume"]),
+  name: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/),
+  sourcePath: SafePathSchema,
+  destPath: SafePathSchema,
+  /** Optional Docker named volume to remove after a move-in succeeds. */
+  dockerVolume: DockerVolumeNameSchema.optional(),
+  bytes: z.int().nonnegative(),
+});
+export type CryptMoveItem = z.infer<typeof CryptMoveItemSchema>;
+
+/** Input to {@link planCryptMoveIn} and {@link planCryptMoveOut}. */
+export const CryptMoveInputSchema = z.strictObject({
+  app: CryptAppNameSchema,
+  backing: z.enum(["file", "volume"]),
+  deployUser: CryptDeployUserSchema.default("deploy"),
+  items: z.array(CryptMoveItemSchema),
+  snapshotsBytes: z.int().nonnegative().default(0),
+  composeYaml: z.string().min(1),
+});
+export type CryptMoveInput = z.input<typeof CryptMoveInputSchema>;
+
+/** Hash-bound plan for moving an app's data into or out of `/srv/crypt/<app>`. */
+export const CryptMovePlanSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  direction: z.enum(["in", "out"]),
+  app: CryptAppNameSchema,
+  backing: z.enum(["file", "volume"]),
+  deployUser: CryptDeployUserSchema,
+  allowDestroy: z.boolean(),
+  confirmPhrase: z.string().min(1),
+  items: z.array(CryptMoveItemSchema),
+  snapshotsBytes: z.int().nonnegative(),
+  totalBytes: z.int().nonnegative(),
+  downtimeEstimateMinutes: z.int().min(1),
+  backupNotice: z.string().min(1),
+  composeSha256: Sha256Schema,
+  summary: z.string().min(1),
+});
+export type CryptMovePlan = z.infer<typeof CryptMovePlanSchema>;
+
+/** Estimates downtime in whole minutes from `totalBytes` at 100 MB/s, at least 1 minute. */
+export function estimateCryptMoveMinutes(totalBytes: number): number {
+  const seconds = totalBytes / CRYPT_MOVE_BYTES_PER_SECOND;
+  return Math.max(1, Math.ceil(seconds / 60));
+}
+
+/** Deterministic SHA-256 hash of a {@link CryptMovePlan}. */
+export function cryptMovePlanHash(plan: CryptMovePlan): string {
+  return sha256Hex(canonicalJson(CryptMovePlanSchema.parse(plan)));
+}
+
+function buildMovePlan(
+  direction: "in" | "out",
+  rawInput: CryptMoveInput,
+): { plan: CryptMovePlan; planHash: string } {
+  const input = CryptMoveInputSchema.parse(rawInput);
+  const items = [...input.items].sort((a, b) => a.sourcePath.localeCompare(b.sourcePath));
+  const itemsBytes = items.reduce((sum, item) => sum + item.bytes, 0);
+  const totalBytes = itemsBytes + input.snapshotsBytes;
+  const downtimeEstimateMinutes = estimateCryptMoveMinutes(totalBytes);
+  const allowDestroy = direction === "out";
+  const confirmPhrase = direction === "in" ? `${input.app}-encrypt` : `${input.app}-encryption`;
+  const composeSha256 = sha256Hex(input.composeYaml);
+
+  const itemLines =
+    items.length === 0
+      ? ["  (no data folders or named volumes)"]
+      : items.map(
+          (item) =>
+            `  - ${item.kind} ${item.name}: ${item.sourcePath} -> ${item.destPath} (${item.bytes} bytes)`,
+        );
+  if (input.snapshotsBytes > 0) {
+    itemLines.push(`  - snapshots: ${input.snapshotsBytes} bytes`);
+  }
+
+  const heading =
+    direction === "in"
+      ? `Move "${input.app}" data into encrypted mount ${cryptMountPoint(input.app)}`
+      : `Turn off encryption for "${input.app}" and move data back to ${DATA_DIR}/${input.app}`;
+
+  const summary = [
+    `${heading}:`,
+    ...itemLines,
+    `Estimated downtime: about ${downtimeEstimateMinutes} ${downtimeEstimateMinutes === 1 ? "minute" : "minutes"} (estimate based on ${totalBytes} bytes at 100 MB/s).`,
+    `Notice: ${CRYPT_MOVE_BACKUP_NOTICE}.`,
+    `Confirmation required: type "${confirmPhrase}"${allowDestroy ? " (destroy-class change: requires allowDestroy)" : ""}.`,
+  ].join("\n");
+
+  const plan = CryptMovePlanSchema.parse({
+    schemaVersion: 1,
+    direction,
+    app: input.app,
+    backing: input.backing,
+    deployUser: input.deployUser,
+    allowDestroy,
+    confirmPhrase,
+    items,
+    snapshotsBytes: input.snapshotsBytes,
+    totalBytes,
+    downtimeEstimateMinutes,
+    backupNotice: CRYPT_MOVE_BACKUP_NOTICE,
+    composeSha256,
+    summary,
+  });
+  return { plan, planHash: cryptMovePlanHash(plan) };
+}
+
+/** Plans moving an existing app's data into `/srv/crypt/<app>` (FR-8126). */
+export function planCryptMoveIn(input: CryptMoveInput): { plan: CryptMovePlan; planHash: string } {
+  return buildMovePlan("in", input);
+}
+
+/** Plans moving an encrypted app's data back out and removing encryption artifacts (FR-8127). */
+export function planCryptMoveOut(input: CryptMoveInput): { plan: CryptMovePlan; planHash: string } {
+  return buildMovePlan("out", input);
+}
+
+const MOVE_HELPERS = `fail() { echo "opscrew: $1" >&2; exit "\${2:-1}"; }
+
+# Counts regular files and sums their byte sizes deterministically across filesystems.
+dir_stats() {
+  _dir="$1"
+  if [ ! -d "$_dir" ]; then
+    echo "0 0"
+    return 0
+  fi
+  _count=$(find "$_dir" -type f 2>/dev/null | wc -l | tr -d ' ')
+  _bytes=$(find "$_dir" -type f -exec stat -c %s {} + 2>/dev/null | awk '{ s += $1 } END { printf "%.0f", s + 0 }')
+  echo "$_count $_bytes"
+}
+
+copy_and_verify() {
+  _src="$1" _dst="$2"
+  [ -d "$_src" ] || return 0
+  mkdir -p "$_dst"
+  cp -a "$_src/." "$_dst/" || return 1
+  _s=$(dir_stats "$_src")
+  _d=$(dir_stats "$_dst")
+  [ "$_s" = "$_d" ] || return 1
+  return 0
+}`;
+
+/**
+ * Renders the POSIX `sh` script that moves an app's data into `/srv/crypt/<app>` (FR-8126):
+ * lock -> stop -> copy & verify counts/bytes -> switch compose & `.snapshots` -> start & health
+ * check (unless `.stopped`) -> remove old data folders, old named volumes, `fstrim -v /`.
+ * Any failure before removal restores the previous `compose.yaml` and `.snapshots` and restarts
+ * the app on the old data.
+ */
+export function renderCryptMoveInScript(plan: CryptMovePlan): string {
+  const p = CryptMovePlanSchema.parse(plan);
+  if (p.direction !== "in") {
+    throw new OpsCrewError("INVALID_INPUT", "Expected a move-in plan for renderCryptMoveInScript.");
+  }
+  const appDir = `${APPS_DIR}/${p.app}`;
+  const dataDir = `${DATA_DIR}/${p.app}`;
+  const mountPoint = cryptMountPoint(p.app);
+
+  const copySteps = p.items.map(
+    (item) =>
+      `copy_and_verify ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)} || { rollback_in; fail ${shellQuote(`Failed to copy or verify ${item.sourcePath} -> ${item.destPath}; previous app restored.`)}; }`,
+  );
+  const cleanupSteps = [
+    ...p.items
+      .filter((item) => item.kind === "data")
+      .map((item) => `rm -rf ${shellQuote(item.sourcePath)}`),
+    ...p.items
+      .filter((item) => item.kind === "volume" && item.dockerVolume !== undefined)
+      .map(
+        (item) => `docker volume rm ${shellQuote(item.dockerVolume ?? "")} >/dev/null 2>&1 || true`,
+      ),
+    `rmdir ${shellQuote(dataDir)} 2>/dev/null || true`,
+  ];
+
+  return buildScript(
+    "crypt-move-in",
+    {
+      APP: p.app,
+      APP_DIR: appDir,
+      MOUNT_POINT: mountPoint,
+      MARKER: cryptMarkerText(p.app),
+      COMPOSE_SHA256: p.composeSha256,
+      DEPLOY_USER: p.deployUser,
+    },
+    `${MOVE_HELPERS}
+_COMPOSE_B64=''
+IFS= read -r _COMPOSE_B64 || true
+[ -n "$_COMPOSE_B64" ] || fail "Missing compose.yaml payload on standard input." 2
+
+mkdir -p "$APP_DIR"
+exec 7>"$APP_DIR/.start.lock"
+flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
+
+mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container first."
+[ -f "$MOUNT_POINT/${CRYPT_MARKER_FILE}" ] && [ "$(head -c 256 "$MOUNT_POINT/${CRYPT_MARKER_FILE}" | head -n 1)" = "$MARKER" ] || fail "$MOUNT_POINT does not hold the expected OpsCrew marker ($MARKER)."
+
+was_stopped=no
+[ -f "$APP_DIR/.stopped" ] && was_stopped=yes
+
+had_compose=no
+if [ -f "$APP_DIR/compose.yaml" ]; then
+  cp -a "$APP_DIR/compose.yaml" "$APP_DIR/compose.yaml.crypt-move.bak"
+  had_compose=yes
+fi
+moved_snap_bak=no
+
+rollback_in() {
+  if [ "$moved_snap_bak" = yes ] && [ -d "$APP_DIR/.snapshots.crypt-move.bak" ]; then
+    rm -f "$APP_DIR/.snapshots"
+    mv "$APP_DIR/.snapshots.crypt-move.bak" "$APP_DIR/.snapshots"
+  fi
+  if [ "$had_compose" = yes ] && [ -f "$APP_DIR/compose.yaml.crypt-move.bak" ]; then
+    mv -f "$APP_DIR/compose.yaml.crypt-move.bak" "$APP_DIR/compose.yaml"
+  fi
+  if [ "$was_stopped" = no ]; then
+    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 >/dev/null 2>&1 || true
+  fi
+}
+
+if [ "$was_stopped" = no ]; then
+  docker compose --project-directory "$APP_DIR" stop -t 120 || { rollback_in; fail "Could not stop the app before moving data."; }
+fi
+
+${copySteps.join("\n")}
+
+# Move .snapshots content into the encrypted mount if it is currently a real directory.
+if [ -d "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
+  copy_and_verify "$APP_DIR/.snapshots" "$MOUNT_POINT/snapshots" || { rollback_in; fail "Failed to copy or verify .snapshots into $MOUNT_POINT/snapshots; previous app restored."; }
+  mv "$APP_DIR/.snapshots" "$APP_DIR/.snapshots.crypt-move.bak"
+  ln -s "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots"
+  moved_snap_bak=yes
+elif [ ! -e "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
+  mkdir -p "$MOUNT_POINT/snapshots"
+  ln -s "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots"
+fi
+
+# Switch compose.yaml to the encrypted definition verified against the approved SHA-256.
+_ctmp=$(mktemp "$APP_DIR/.compose.crypt-move.XXXXXX")
+printf '%s' "$_COMPOSE_B64" | base64 -d > "$_ctmp" || { rm -f "$_ctmp"; rollback_in; fail "Could not decode compose.yaml payload."; }
+if [ "$(sha256sum "$_ctmp" | cut -d ' ' -f 1)" != "$COMPOSE_SHA256" ]; then
+  rm -f "$_ctmp"
+  rollback_in
+  fail "compose.yaml SHA-256 does not match the approved plan." 2
+fi
+chmod 0644 "$_ctmp"
+mv -f "$_ctmp" "$APP_DIR/compose.yaml"
+
+# Start on encrypted paths and wait for health (unless the app was stopped on purpose).
+if [ "$was_stopped" = no ]; then
+  if ! docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120; then
+    rollback_in
+    fail "The app did not become healthy on the encrypted data, so OpsCrew restored the previous compose.yaml and restarted it on the old data."
+  fi
+fi
+
+# Cleanup old unencrypted copies only after the new copy is healthy.
+rm -f "$APP_DIR/compose.yaml.crypt-move.bak"
+rm -rf "$APP_DIR/.snapshots.crypt-move.bak"
+${cleanupSteps.join("\n")}
+fstrim -v / >/dev/null 2>&1 || true`,
+  );
+}
+
+/**
+ * Renders the POSIX `sh` script that moves an encrypted app's data back to unencrypted paths and
+ * removes the server-side encryption artifacts (FR-8127):
+ * lock -> stop -> reverse copy & verify counts/bytes -> replace `.snapshots` symlink & switch
+ * compose -> start & health check (unless `.stopped`) -> stop unit, unmount, close mapper, detach
+ * loop, remove backing file (if file backing), config, unit, sudoers, tmpfiles (if last encrypted
+ * app), `chattr -i` and remove mount point.
+ */
+export function renderCryptMoveOutScript(plan: CryptMovePlan): string {
+  const p = CryptMovePlanSchema.parse(plan);
+  if (p.direction !== "out") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Expected a move-out plan for renderCryptMoveOutScript.",
+    );
+  }
+  const appDir = `${APPS_DIR}/${p.app}`;
+  const mountPoint = cryptMountPoint(p.app);
+  const filePath = cryptFilePath(p.app);
+
+  const copySteps = p.items.map(
+    (item) =>
+      `copy_and_verify ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)} || { rollback_out; fail ${shellQuote(`Failed to copy or verify ${item.sourcePath} -> ${item.destPath}; encrypted app restored.`)}; }`,
+  );
+
+  return buildScript(
+    "crypt-move-out",
+    {
+      APP: p.app,
+      APPS_DIR,
+      APP_DIR: appDir,
+      BACKING: p.backing,
+      FILE_PATH: filePath,
+      MOUNT_POINT: mountPoint,
+      MAPPER: cryptMapperName(p.app),
+      UNIT_NAME: cryptUnitName(p.app),
+      UNIT_PATH: cryptUnitPath(p.app),
+      CONFIG_PATH: cryptConfigPath(p.app),
+      SUDOERS_PATH: cryptSudoersPath(p.app),
+      TMPFILES_PATH: CRYPT_TMPFILES_PATH,
+      UNLOCKED_FILE: cryptUnlockedMarker(p.app),
+      LOCK_FILE: cryptLockPath(p.app),
+      COMPOSE_SHA256: p.composeSha256,
+    },
+    `${MOVE_HELPERS}
+_COMPOSE_B64=''
+IFS= read -r _COMPOSE_B64 || true
+[ -n "$_COMPOSE_B64" ] || fail "Missing compose.yaml payload on standard input." 2
+
+mkdir -p "$APP_DIR"
+exec 7>"$APP_DIR/.start.lock"
+flock -w 120 7 || fail "Could not acquire $APP_DIR/.start.lock within 120 seconds."
+
+mountpoint -q "$MOUNT_POINT" || fail "$MOUNT_POINT is not mounted; unlock the encrypted container before turning encryption off."
+
+was_stopped=no
+[ -f "$APP_DIR/.stopped" ] && was_stopped=yes
+
+had_compose=no
+if [ -f "$APP_DIR/compose.yaml" ]; then
+  cp -a "$APP_DIR/compose.yaml" "$APP_DIR/compose.yaml.crypt-move.bak"
+  had_compose=yes
+fi
+replaced_snap_link=no
+
+rollback_out() {
+  if [ "$replaced_snap_link" = yes ]; then
+    rm -rf "$APP_DIR/.snapshots"
+    ln -s "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots"
+  fi
+  rm -rf "$APP_DIR/.snapshots.crypt-move.new"
+  if [ "$had_compose" = yes ] && [ -f "$APP_DIR/compose.yaml.crypt-move.bak" ]; then
+    mv -f "$APP_DIR/compose.yaml.crypt-move.bak" "$APP_DIR/compose.yaml"
+  fi
+  if [ "$was_stopped" = no ]; then
+    docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 >/dev/null 2>&1 || true
+  fi
+}
+
+if [ "$was_stopped" = no ]; then
+  docker compose --project-directory "$APP_DIR" stop -t 120 || { rollback_out; fail "Could not stop the app before moving data out."; }
+fi
+
+${copySteps.join("\n")}
+
+# Replace .snapshots symlink with a real folder containing the copied snapshots.
+if [ -L "$APP_DIR/.snapshots" ]; then
+  mkdir -p "$APP_DIR/.snapshots.crypt-move.new"
+  if [ -d "$MOUNT_POINT/snapshots" ]; then
+    copy_and_verify "$MOUNT_POINT/snapshots" "$APP_DIR/.snapshots.crypt-move.new" || { rollback_out; fail "Failed to copy or verify snapshots back to $APP_DIR/.snapshots."; }
+  fi
+  rm -f "$APP_DIR/.snapshots"
+  mv "$APP_DIR/.snapshots.crypt-move.new" "$APP_DIR/.snapshots"
+  replaced_snap_link=yes
+fi
+
+_ctmp=$(mktemp "$APP_DIR/.compose.crypt-move.XXXXXX")
+printf '%s' "$_COMPOSE_B64" | base64 -d > "$_ctmp" || { rm -f "$_ctmp"; rollback_out; fail "Could not decode compose.yaml payload."; }
+if [ "$(sha256sum "$_ctmp" | cut -d ' ' -f 1)" != "$COMPOSE_SHA256" ]; then
+  rm -f "$_ctmp"
+  rollback_out
+  fail "compose.yaml SHA-256 does not match the approved plan." 2
+fi
+chmod 0644 "$_ctmp"
+mv -f "$_ctmp" "$APP_DIR/compose.yaml"
+
+if [ "$was_stopped" = no ]; then
+  if ! docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120; then
+    rollback_out
+    fail "The app did not become healthy on the unencrypted data, so OpsCrew restored the encrypted compose.yaml and kept the encrypted container intact."
+  fi
+fi
+
+# Tear down the encrypted container and artifacts only after health succeeded.
+rm -f "$APP_DIR/compose.yaml.crypt-move.bak"
+systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
+umount "$MOUNT_POINT" || fail "Could not unmount $MOUNT_POINT."
+cryptsetup close "$MAPPER" || fail "Could not close LUKS2 mapper $MAPPER."
+if [ "$BACKING" = "file" ]; then
+  _loop=$(losetup -j "$FILE_PATH" 2>/dev/null | awk -F: 'NR==1{print $1}')
+  [ -z "$_loop" ] || losetup -d "$_loop" >/dev/null 2>&1 || true
+  rm -f "$FILE_PATH"
+fi
+rm -f "$CONFIG_PATH" "$UNIT_PATH" "$SUDOERS_PATH" "$UNLOCKED_FILE" "$LOCK_FILE"
+rm -rf "$APP_DIR/.crypt"
+
+_other_crypt=no
+for _d in "$APPS_DIR"/*/.crypt; do
+  if [ -d "$_d" ]; then
+    _other_crypt=yes
+    break
+  fi
+done
+if [ "$_other_crypt" = no ]; then
+  rm -f "$TMPFILES_PATH"
+fi
+
+chattr -i "$MOUNT_POINT" >/dev/null 2>&1 || true
+rmdir "$MOUNT_POINT" >/dev/null 2>&1 || true
+systemctl daemon-reload >/dev/null 2>&1 || true`,
+  );
+}
+
+export interface ApplyCryptMoveOptions {
+  approvedHash: string;
+  confirmPhrase: string;
+  composeYaml: string;
+  /** Required (`true`) when applying a move-out plan (destroy-class). */
+  allowDestroy?: boolean;
+  timeoutMs?: number;
+}
+
+async function applyMove(
+  direction: "in" | "out",
+  remote: RemoteExec,
+  plan: CryptMovePlan,
+  options: ApplyCryptMoveOptions,
+): Promise<void> {
+  const valid = CryptMovePlanSchema.parse(plan);
+  if (valid.direction !== direction) {
+    throw new OpsCrewError("INVALID_INPUT", `Expected a move-${direction} plan.`);
+  }
+  const hash = cryptMovePlanHash(valid);
+  if (!isPlanHash(options.approvedHash) || options.approvedHash.toLowerCase() !== hash) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "This data move plan is not the one that was approved, so OpsCrew changed nothing.",
+      { hint: "Review the current plan and approve it by its SHA-256 hash." },
+    );
+  }
+  if (direction === "out" && options.allowDestroy !== true) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Turning encryption off is a destroy-class change and requires allowDestroy.",
+      { hint: `Confirm with allowDestroy and type "${valid.confirmPhrase}".` },
+    );
+  }
+  if (options.confirmPhrase !== valid.confirmPhrase) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Expected confirmation "${valid.confirmPhrase}", got "${options.confirmPhrase}", so OpsCrew changed nothing.`,
+      { hint: `Type "${valid.confirmPhrase}" to confirm.` },
+    );
+  }
+  if (sha256Hex(options.composeYaml) !== valid.composeSha256) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The supplied compose.yaml does not match the digest approved in the move plan.",
+      { hint: "Make a fresh move plan from the current rendered compose.yaml." },
+    );
+  }
+  const script =
+    direction === "in" ? renderCryptMoveInScript(valid) : renderCryptMoveOutScript(valid);
+  const input = `${Buffer.from(options.composeYaml, "utf8").toString("base64")}\n`;
+  const res = await remote.run(script, { input, timeoutMs: options.timeoutMs ?? 30 * 60_000 });
+  if (res.exitCode !== 0) {
+    const detail = res.stderr.trim() || `exited with code ${res.exitCode}`;
+    throw new OpsCrewError("COMMAND_FAILED", `Data move (${direction}) failed: ${detail}`);
+  }
+}
+
+/** Applies an approved move-in plan on `remote` (FR-8126). */
+export function applyCryptMoveIn(
+  remote: RemoteExec,
+  plan: CryptMovePlan,
+  options: ApplyCryptMoveOptions,
+): Promise<void> {
+  return applyMove("in", remote, plan, options);
+}
+
+/** Applies an approved move-out plan on `remote` (FR-8127, requires `allowDestroy`). */
+export function applyCryptMoveOut(
+  remote: RemoteExec,
+  plan: CryptMovePlan,
+  options: ApplyCryptMoveOptions,
+): Promise<void> {
+  return applyMove("out", remote, plan, options);
+}
