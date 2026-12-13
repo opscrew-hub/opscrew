@@ -9,6 +9,7 @@ import { listText, OpsCrewError } from "@opscrew/core";
 import { SNAPSHOT_SCRIPT, type SnapshotPart, snapshotParts } from "@opscrew/iac-templates";
 import { APP_SERVER, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { requireUnlockedHost } from "../crypt";
 import { takeHostingSnapshot } from "../hosting/snapshot";
 import { STOP_SECONDS } from "../retarget/sides/types";
 import { MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
@@ -267,6 +268,14 @@ async function takeOnHosts(
     run,
     places.map((place) => place.server),
   );
+  const appHost = hosts.get(APP_SERVER);
+  if (appHost !== undefined) {
+    await requireUnlockedHost(run.plan, appHost, {
+      what: "take a snapshot",
+      environment: run.environment,
+      flags: run.flags,
+    });
+  }
   const hostOf = (place: Place) => hosts.get(place.server) as ScriptHost;
   // 1. The disks and the running version, before anything is approved or stops.
   let version = "";

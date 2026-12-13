@@ -318,6 +318,15 @@ const storagePlans = Object.fromEntries(
     () => storagePlan({ provider: id, app: { provider: id, domain: "example.com", www: true } }),
   ]),
 );
+const cryptVolumePlans = Object.fromEntries(
+  VOLUME_PROVIDERS.map((id) => [
+    `${id} with encrypted data volume`,
+    () => ({
+      ...testPlan({ provider: id, domain: "example.com", www: true }),
+      dataEncryption: { backing: "volume" as const, sizeGb: 20 },
+    }),
+  ]),
+);
 const validatedPlans = {
   ...Object.fromEntries(
     CLOUD_TARGET_PROVIDERS.map(({ id }) => [id, cloudPlan(id as CloudProvider)]),
@@ -373,6 +382,7 @@ const validatedPlans = {
     previewPlan({ provider: "own", server: "dev", appZone: true }),
   "hetzner with a storage server you own": () => storagePlan({ provider: "own" }),
   ...storagePlans,
+  ...cryptVolumePlans,
 };
 /**
  * The roots of the moves with an address side, by label: every layout of every such move (DNS

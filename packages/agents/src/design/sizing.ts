@@ -363,9 +363,11 @@ export function smallServerWarnings(services: readonly PlanService[], serverMb: 
 }
 
 /** Free disk (GB) the app needs on a server the user already owns. */
-export function ownServerFreeDiskGb(sizing: Pick<Sizing, "services">): number {
+export function ownServerFreeDiskGb(sizing: Pick<Sizing, "services">, extraDiskGb = 0): number {
   return (
-    OWN_SERVER_APP_FREE_DISK_GB + (keepsData(sizing.services) ? OWN_SERVER_DATA_FREE_DISK_GB : 0)
+    OWN_SERVER_APP_FREE_DISK_GB +
+    (keepsData(sizing.services) ? OWN_SERVER_DATA_FREE_DISK_GB : 0) +
+    extraDiskGb
   );
 }
 
@@ -409,6 +411,7 @@ export function sizeFor(
   noWeb?: boolean,
   caddyMb?: number,
   agent = false,
+  extraDiskGb = 0,
 ): Sizing {
   const { services } = components;
   const postgres = serviceOf(components, "postgres") !== undefined;
@@ -428,6 +431,7 @@ export function sizeFor(
     memoryGb += pgMemory;
   }
   if (keepsData(services)) diskGb += DATA_DISK_GB[users];
+  if (extraDiskGb > 0) diskGb += extraDiskGb;
   if (redis) memoryGb += REDIS_MEMORY_GB;
   // Dragonfly is offered on 2 vCPUs or more (FR-1321a).
   if (dragonfly) vcpus = Math.max(vcpus, DRAGONFLY_MIN_VCPUS);

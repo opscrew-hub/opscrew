@@ -36,6 +36,12 @@ export {
   recordApprovedControllerHash,
   syncControllerActionsToAudit,
 } from "./controllers";
+export {
+  type CryptStatus,
+  cryptStatusLines,
+  cryptStatusReport,
+  toCryptStatus,
+} from "./crypt";
 export { renewalStatusReport } from "./renewals";
 export {
   type ContainerReading,

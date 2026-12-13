@@ -19,6 +19,8 @@ interface DesignFlags {
   option?: string;
   set?: string[];
   hostKey?: string;
+  /** `--encrypt-data` true, `--no-encrypt-data` false, neither undefined (feature 081). */
+  encryptData?: boolean;
   /** `--app <key>`: the repository's app. */
   app?: string;
   /** `--env <name>`: the app's environment (one `opscrew env add` added, or prod). */
@@ -45,7 +47,9 @@ export function register(program: Command, ctx: CliContext): void {
       "Override a managed-cloud component setting (e.g. compute.service=ec2-compose); repeatable",
       (value: string, previous: string[]) => [...previous, value],
       [] as string[],
-    );
+    )
+    .option("--encrypt-data", "Encrypt the app's data at rest on the server for this environment")
+    .option("--no-encrypt-data", "Do not encrypt the app's data at rest for this environment");
   addEnvOption(command);
   addHostKeyOption(command).action(async (flags: DesignFlags) => {
     checkApproveFlags("design", flags);
@@ -65,6 +69,7 @@ export function register(program: Command, ctx: CliContext): void {
       ownServer = await inspectOwnServerForDesign(deps, {
         ...(hostKey === undefined ? {} : { hostKey }),
         ...(own === undefined ? {} : { services: own }),
+        ...(flags.encryptData === undefined ? {} : { encryptData: flags.encryptData }),
       });
     }
     const prompts = promptsOf(ctx);
@@ -73,6 +78,7 @@ export function register(program: Command, ctx: CliContext): void {
     const result = await runDesign(deps, {
       ...(optionId === undefined ? {} : { optionId }),
       ...(setFlags !== undefined && setFlags.length > 0 ? { setFlags } : {}),
+      ...(flags.encryptData === undefined ? {} : { encryptData: flags.encryptData }),
       ...(ownServer === undefined ? {} : { ownServer }),
       // An extra server of the user's that this computer has no login for: asked once.
       ...(ctx.isInteractive

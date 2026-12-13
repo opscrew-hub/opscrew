@@ -1,8 +1,10 @@
 import {
   type HostFacts,
   inspectHost,
+  inspectSwap,
   planHost,
   readableRecords,
+  type SwapDeviceFact,
   tunnelOf,
 } from "@opscrew/connector-ssh-host";
 import { listText } from "@opscrew/core";
@@ -41,6 +43,8 @@ import { ensureDeployKey } from "./ssh-keys";
 interface DesignInspectOptions {
   hostKey?: string;
   services?: OwnServerServices;
+  /** Explicit `--encrypt-data` / `--no-encrypt-data` flag from `opscrew design` (feature 081). */
+  encryptData?: boolean;
 }
 
 /** What design reads a server with: a second app's login also needs the clock. */
@@ -98,6 +102,21 @@ export async function inspectOwnServerForDesign(
     session.connection.home === undefined
       ? undefined
       : await boundHostAdapter(host).detectHomeNetwork(session.remote);
+  // Encryption at rest (feature 081, FR-8113): read active swap devices on the own server when
+  // encryption is requested so design can refuse unencrypted swap before writing plan.yaml.
+  const requirements = await readOptionalArtifact(
+    "requirements",
+    deps.paths.files.requirements,
+  ).catch(() => undefined);
+  const wantsCrypt =
+    options.encryptData ??
+    (plan !== undefined ? plan.dataEncryption !== undefined : requirements?.encryptData === true);
+  let swap: SwapDeviceFact[] | undefined;
+  if (wantsCrypt) {
+    swap = await inspectSwap(session.remote, { rootImage: IMAGES.caddy.ref }).catch(
+      () => undefined,
+    );
+  }
   return {
     facts: inspected.server,
     apps: activeApps(facts),
@@ -106,6 +125,7 @@ export async function inspectOwnServerForDesign(
     board: facts.board,
     storage: facts.storage,
     ...(homeNetwork === undefined ? {} : { homeNetwork }),
+    ...(swap === undefined ? {} : { swap }),
   };
 }
 

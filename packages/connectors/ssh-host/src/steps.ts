@@ -100,10 +100,26 @@ import {
   UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
+  UNLOCK_KEY_LINE_RE,
+  unlockKeyComment,
+  unlockKeyLine,
   WEB_RULES,
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, copyControlStepScripts } from "./copy-control";
 import { crashLoopStepScripts } from "./crash-loop";
+import { dataCryptStepScripts } from "./crypt";
+import {
+  CRYPT_TMPFILES_PATH,
+  cryptConfigPath,
+  cryptFilePath,
+  cryptLockPath,
+  cryptMapperName,
+  cryptMountPoint,
+  cryptSudoersPath,
+  cryptUnitName,
+  cryptUnitPath,
+  cryptUnlockedMarker,
+} from "./crypt-files";
 import {
   DATA_VOLUME_FSTAB_OPTIONS,
   DATA_VOLUME_GROW_SLACK,
@@ -593,7 +609,7 @@ function deployKeyScripts(step: HostStep): StepScripts {
       USER_NAME: p.user,
       KEYS_B64: base64(keys),
       KEYS_SHA256: sha256Hex(keys),
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
+      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`,
     },
     helpers: `user_home() { getent passwd "$USER_NAME" | cut -d: -f6; }`,
     verify: `  getent passwd "$USER_NAME" >/dev/null 2>&1 || return 1
@@ -682,7 +698,7 @@ function appKeyScripts(step: HostStep): StepScripts {
       COUNT: keys.length,
       DROP: p.drop,
       OTHERS_SHA256: p.others,
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
+      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`,
     },
     helpers: APP_KEY_HELPERS,
     verify: `  k=$(keys_file)
@@ -3021,6 +3037,7 @@ fi`
     params: {
       APP: p.app,
       DELETE_DATA: p.deleteData,
+      RUN_AS_LOGIN: login,
       APP_DIR: dirs.app,
       APP_COMPOSE: `${dirs.app}/compose.yaml`,
       // OpsCrew's agent's token file and the deploy's progress lines (feature 040).
@@ -3041,6 +3058,18 @@ fi`
       // `#` mean themselves in an extended pattern).
       CRON_RE: `${snapshotScheduleTag(p.app)}$`,
       SNAPSHOTS_DIR: snapshotsDir(p.app),
+      // Encryption-at-rest paths (Finding 8: own-server destroy --delete-data closes and removes
+      // the LUKS2 container, artifacts, and unlock-key line when present).
+      CRYPT_CONFIG: cryptConfigPath(p.app),
+      CRYPT_MOUNT: cryptMountPoint(p.app),
+      CRYPT_FILE: cryptFilePath(p.app),
+      CRYPT_MAPPER: cryptMapperName(p.app),
+      CRYPT_UNIT: cryptUnitName(p.app),
+      CRYPT_UNIT_PATH: cryptUnitPath(p.app),
+      CRYPT_SUDOERS: cryptSudoersPath(p.app),
+      CRYPT_TMPFILES: CRYPT_TMPFILES_PATH,
+      CRYPT_UNLOCKED: cryptUnlockedMarker(p.app),
+      CRYPT_LOCK: cryptLockPath(p.app),
       ...loginForm.params,
     },
     helpers: `${PROJECT_HELPERS}
@@ -3064,6 +3093,7 @@ app_dir_gone() {
     [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
   done
   if [ "$DELETE_DATA" = true ] && [ -e "$DATA_DIR" ]; then return 1; fi
+  if [ "$DELETE_DATA" = true ] && { [ -f "$CRYPT_CONFIG" ] || [ -e "$CRYPT_MOUNT" ] || [ -f "$CRYPT_FILE" ]; }; then return 1; fi
   read_schedule || return 1
   [ "$(cron_count)" = 0 ]`,
     snapshot: `echo "prev.appFiles=$(ls -A "$APP_DIR" 2>/dev/null | wc -l)"
@@ -3114,6 +3144,36 @@ else
   remove_dir "$APP_DIR"
 fi
 ${loginForm.data}
+if [ "$DELETE_DATA" = true ] && [ "$RUN_AS_LOGIN" != true ] && { [ -f "$CRYPT_CONFIG" ] || [ -e "$CRYPT_MOUNT" ] || [ -f "$CRYPT_FILE" ]; }; then
+  systemctl stop "$CRYPT_UNIT" >/dev/null 2>&1 || true
+  if mountpoint -q "$CRYPT_MOUNT" 2>/dev/null; then
+    umount "$CRYPT_MOUNT" || fail "OpsCrew could not unmount $CRYPT_MOUNT."
+  fi
+  if [ -e "/dev/mapper/$CRYPT_MAPPER" ]; then
+    cryptsetup close "$CRYPT_MAPPER" || fail "OpsCrew could not close LUKS2 mapper $CRYPT_MAPPER."
+  fi
+  if [ -f "$CRYPT_FILE" ]; then
+    _cloop=$(losetup -j "$CRYPT_FILE" 2>/dev/null | awk -F: 'NR==1{print $1}')
+    [ -z "$_cloop" ] || losetup -d "$_cloop" >/dev/null 2>&1 || true
+    rm -f "$CRYPT_FILE"
+  fi
+  rm -f "$CRYPT_CONFIG" "$CRYPT_UNIT_PATH" "$CRYPT_SUDOERS" "$CRYPT_UNLOCKED" "$CRYPT_LOCK"
+  _other_crypt=no
+  for _d in /srv/apps/*/.crypt; do
+    if [ -d "$_d" ]; then _other_crypt=yes; break; fi
+  done
+  if [ "$_other_crypt" = no ]; then rm -f "$CRYPT_TMPFILES"; fi
+  chattr -i "$CRYPT_MOUNT" >/dev/null 2>&1 || true
+  rmdir "$CRYPT_MOUNT" >/dev/null 2>&1 || true
+  if [ -f /home/deploy/.ssh/authorized_keys ]; then
+    _aktmp=$(mktemp /home/deploy/.ssh/.authorized_keys.opscrew.XXXXXX)
+    grep -v "opscrew-unlock $APP check" /home/deploy/.ssh/authorized_keys > "$_aktmp" || true
+    chmod 0600 "$_aktmp"
+    chown deploy:deploy "$_aktmp" 2>/dev/null || true
+    mv -f "$_aktmp" /home/deploy/.ssh/authorized_keys
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
 if [ "$DELETE_DATA" = true ] && ! project_gone "$APP" true; then
   fail 'Some Docker volumes of the app could not be removed.'
 fi`,
@@ -4296,6 +4356,68 @@ read_others "$k"
     failed: "The scheduled check's key is not in the deploy user's authorized_keys as planned.",
     asDeploy: true,
     doing: "adding the scheduled check's key",
+    timeoutMs: 2 * MINUTE,
+  });
+}
+
+/**
+ * `unlock-key` (feature 081, ADR 0044): the deploy user's authorized_keys holds one line with
+ * the app's unlock comment (`opscrew-unlock:<owner>/<repo>:<app>`), bound to
+ * `sudo -n /usr/local/sbin/opscrew-unlock <app> check`. Removed, only that line goes.
+ */
+function unlockKeyScripts(step: HostStep): StepScripts {
+  const remove = step.params.remove === true;
+  const p = params(
+    step,
+    z.object({ runAs: RunAsSchema, repository: RepositoryNameSchema, app: AppNameSchema }),
+  );
+  const shared = {
+    USER_NAME: "deploy",
+    KEY_RE: commentRe(unlockKeyComment(p.repository, p.app)),
+    RUN_AS: p.runAs,
+  };
+  if (remove) {
+    return scripts({
+      name: "unlock-key.remove",
+      params: shared,
+      helpers: KEY_HELPERS,
+      verify: `  k=$(keys_file)
+  [ ! -f "$k" ] || ! grep -qE "$KEY_RE" "$k"`,
+      apply: `k=$(keys_file)
+if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
+if [ -f "$k" ] && grep -qE "$KEY_RE" "$k"; then
+  read_others "$k"
+  if [ -n "$others" ]; then printf '%s\\n' "$others"; fi | write_file "$k" 0600
+fi`,
+      failed: "The encryption unlock key is still in the deploy user's authorized_keys.",
+      asDeploy: true,
+      doing: "removing the encryption unlock key",
+      timeoutMs: 2 * MINUTE,
+    });
+  }
+  const { publicKey } = params(step, z.object({ publicKey: BareKeySchema }));
+  return scripts({
+    name: "unlock-key",
+    params: { ...shared, LINE: unlockKeyLine(publicKey, p.repository, p.app) },
+    helpers: KEY_HELPERS,
+    verify: `  k=$(keys_file)
+  [ -f "$k" ] && [ ! -L "$k" ] || return 1
+  [ "$(grep -cE "$KEY_RE" "$k")" = 1 ] || return 1
+  grep -qxF "$LINE" "$k"`,
+    apply: `h=$(getent passwd "$USER_NAME" | cut -d: -f6)
+if [ -z "$h" ] || [ "$h" = / ]; then fail "The $USER_NAME user has no home directory."; fi
+if [ -L "$h/.ssh" ]; then fail "$h/.ssh is a symbolic link; OpsCrew does not follow it."; fi
+install -d -m 0700 "$h/.ssh"
+k="$h/.ssh/authorized_keys"
+if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
+read_others "$k"
+{
+  if [ -n "$others" ]; then printf '%s\\n' "$others"; fi
+  printf '%s\\n' "$LINE"
+} | write_file "$k" 0600`,
+    failed: "The encryption unlock key is not in the deploy user's authorized_keys as planned.",
+    asDeploy: true,
+    doing: "adding the encryption unlock key",
     timeoutMs: 2 * MINUTE,
   });
 }
@@ -5713,6 +5835,7 @@ const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "tunnel-connector",
   "github-runner",
   "check-key",
+  "unlock-key",
   "previews",
   "drills",
   "beszel",
@@ -5785,6 +5908,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return drillsScripts(plan, step);
     case "data-volume":
       return dataVolumeScripts(step);
+    case "data-crypt":
+      return dataCryptStepScripts(step);
     case "storage":
       return storageScripts(plan, step);
     case "github-runner":
@@ -5797,6 +5922,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return portainerScripts(plan, step);
     case "check-key":
       return checkKeyScripts(step);
+    case "unlock-key":
+      return unlockKeyScripts(step);
     case "postgres-cold-fence":
       return postgresColdFenceScripts(plan, step);
     case "uptime-report":

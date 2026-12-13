@@ -1,6 +1,14 @@
 import { join, posix } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
-import { applyHostPlan, otherActiveApps } from "@opscrew/connector-ssh-host";
+import {
+  appDirs,
+  applyHostPlan,
+  cryptConfigPath,
+  cryptMountPoint,
+  inspectCryptMoveInventory,
+  inspectDataCrypt,
+  otherActiveApps,
+} from "@opscrew/connector-ssh-host";
 import type { IacEngine } from "@opscrew/contracts";
 import {
   exists,
@@ -19,7 +27,9 @@ import {
   type CloudInitInputs,
   checkEnvironmentKey,
   DEPLOY_SECRETS,
+  githubEnvironment,
   homeMode,
+  IMAGES,
   KAMAL_PROXY_MEMORY_MB,
   loadBalancerCertificateName,
   previewRecipeDir,
@@ -28,6 +38,7 @@ import {
   renderCloudInit,
   renderStorage,
   rootMainFile,
+  runtimeDir,
   tunnelMode,
   usesManagedLoadBalancer,
   usesOriginMtls,
@@ -63,7 +74,11 @@ import {
   renderedCheckKeyLine,
   resumeCheck,
 } from "../check/provision";
-import { requireCheckSettingsPlace, requireUptimeSettings } from "../check/settings";
+import {
+  repositoryCheckSettings,
+  requireCheckSettingsPlace,
+  requireUptimeSettings,
+} from "../check/settings";
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { setupFeeOf } from "../design/cost";
@@ -224,6 +239,12 @@ import {
   withCurrentAddress,
 } from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
+import {
+  provisionDataEncryption,
+  readDataKey,
+  removeDataEncryption,
+  requireValidDataEncryptionPolicies,
+} from "./data-encryption";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
 import {
@@ -1099,10 +1120,11 @@ async function provisionFlow(
         })
       : undefined;
   await extras.ready?.();
+  const hadDeployment = hasDeployment(plan);
   // The note's advice (a new server for a fresh address) is for servers OpsCrew creates.
   const addressWasPublic =
     !ownServer && (extras.addressWasPublic ?? (await tfvarsShowPublicAddress(root, plan)));
-  if (addressWasPublic && hasDeployment(plan) && hidesServerAddress(plan)) {
+  if (addressWasPublic && hadDeployment && hidesServerAddress(plan)) {
     deps.reporter.warn(ADDRESS_MAY_BE_PUBLIC_NOTE);
   }
   const learned = withLearnedZone(deps, plan, cloudflare, command);
@@ -1534,6 +1556,16 @@ async function provisionFlow(
   ];
   // The servers the state lost are imported by the plan made from these files.
   const files = withServerImports(rendered, plan, lost.takeovers);
+  // Finding 9: evaluate data-encryption SecOps policies on rendered workflows & runtime files
+  // with the in-memory data key before writing anything to disk.
+  if (plan.dataEncryption !== undefined) {
+    const existingDataKey = await readDataKey(deps);
+    requireValidDataEncryptionPolicies({
+      plan,
+      dataKey: existingDataKey?.key,
+      renderedFiles: Object.fromEntries(files.map((f) => [f.path, f.content])),
+    });
+  }
   // Applying a saved plan keeps the infrastructure code the --plan-only run wrote, which that plan
   // was made from. The other files are in no hashed plan (the pull request and the deploy bring
   // them), so they get the site Cloudflare has now, as in a single run: the client certificate is
@@ -2383,6 +2415,146 @@ async function provisionFlow(
         crashLoopHost.applied || gameAgentHost?.applied === true || host?.applied === true,
       );
       await writePlanIfChanged(deps, persisted(plan));
+    }
+  }
+  // 7b-4. Encryption at rest (feature 081, T8114, ADR 0044): sets up the LUKS2 container,
+  // installs the forced-command unlock key, writes GitHub environment secrets & recovery copy
+  // before formatting, moves existing data in when enabling on a deployed app, or moves data out
+  // and removes encryption artifacts when encryption is turned off.
+  const renderedCompose = files.find(
+    (file) => file.path === `${runtimeDir(plan)}/compose.yaml`,
+  )?.content;
+  const renderedFileMap = Object.fromEntries(files.map((file) => [file.path, file.content]));
+  if (plan.dataEncryption !== undefined) {
+    const cryptRemote =
+      ownRun !== undefined ? ownRun.session.remote : await deployShell(deps, plan, services);
+    if (cryptRemote !== undefined) {
+      const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
+      const cryptOutputs = await currentOutputs(applied, engine, dir, engineEnv);
+      const cryptVolumeOut = cryptOutputs.crypt_volume as { device_path?: unknown } | undefined;
+      const cryptDevicePath =
+        typeof cryptVolumeOut?.device_path === "string" ? cryptVolumeOut.device_path : undefined;
+      const checkSettings = await repositoryCheckSettings(deps.paths, plan);
+      const isPublic =
+        github === undefined
+          ? undefined
+          : await github.api
+              .getRepo(github.owner, github.repo)
+              .then((repo) => !repo.private)
+              .catch(() => undefined);
+      const ghEnvName = githubEnvironment(plan);
+      const hasReviewers =
+        github !== undefined && ghEnvName !== undefined
+          ? await github.api
+              .getEnvironment(github.owner, github.repo, ghEnvName)
+              .then((env) => (env?.reviewers.length ?? 0) > 0)
+              .catch(() => undefined)
+          : undefined;
+      let moveIn:
+        | {
+            items: readonly import("@opscrew/connector-ssh-host").CryptMoveItem[];
+            snapshotsBytes: number;
+            composeYaml: string;
+          }
+        | undefined;
+      if (hadDeployment && renderedCompose !== undefined) {
+        const preCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
+          rootImage: IMAGES.caddy.ref,
+        });
+        if (!preCrypt.backingPresent && !preCrypt.mounted) {
+          const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "in", {
+            rootImage: IMAGES.caddy.ref,
+          });
+          if (inv.items.length > 0 || inv.snapshotsBytes > 0) {
+            moveIn = {
+              items: inv.items,
+              snapshotsBytes: inv.snapshotsBytes,
+              composeYaml: renderedCompose,
+            };
+          }
+        }
+      }
+      const cryptResult = await provisionDataEncryption(deps, {
+        plan,
+        remote: cryptRemote,
+        apply: cryptApply,
+        repository,
+        serverKind: ownRun !== undefined ? "own" : "created",
+        ...(ownRun?.facts === undefined ? {} : { hostFacts: ownRun.facts }),
+        ...(cryptDevicePath === undefined ? {} : { devicePath: cryptDevicePath }),
+        ...(github !== undefined
+          ? { github: { owner: github.owner, repo: github.repo, api: github.api } }
+          : {}),
+        renderedFiles: renderedFileMap,
+        ...(checkSettings === undefined ? {} : { checkSettings }),
+        ...(isPublic === undefined ? {} : { isPublic }),
+        ...(hasReviewers === undefined ? {} : { hasReviewers }),
+        ...(moveIn === undefined ? {} : { moveIn }),
+        command,
+        phase,
+      });
+      if (cryptResult.dataCrypt.approval !== undefined) {
+        approvals.push(approvalEntry(cryptResult.dataCrypt.approval));
+      }
+      if (cryptResult.unlockKey?.approval !== undefined) {
+        approvals.push(approvalEntry(cryptResult.unlockKey.approval));
+      }
+      if (
+        cryptResult.dataCrypt.applied ||
+        cryptResult.unlockKey?.applied === true ||
+        cryptResult.moveIn?.applied === true
+      ) {
+        plan = record(true);
+        await writePlanIfChanged(deps, persisted(plan));
+      }
+    }
+  } else if (
+    hadDeployment &&
+    renderedCompose !== undefined &&
+    (ownRun !== undefined || isCloudTarget(plan.target))
+  ) {
+    const cryptRemote =
+      ownRun !== undefined ? ownRun.session.remote : await deployShell(deps, plan, services);
+    if (cryptRemote !== undefined) {
+      const appDir = appDirs(plan.app.name).app;
+      const probe = await cryptRemote.run(
+        `if [ -d '${appDir}/.crypt' ] || [ -d '${cryptMountPoint(plan.app.name)}' ] || [ -e '${cryptConfigPath(plan.app.name)}' ]; then printf 'present\\n'; else printf 'absent\\n'; fi`,
+      );
+      if (probe.exitCode === 0 && probe.stdout.trim() === "present") {
+        const existingCrypt = await inspectDataCrypt(cryptRemote, plan.app.name, {
+          rootImage: IMAGES.caddy.ref,
+        });
+        if (existingCrypt.backing !== null && existingCrypt.backing !== undefined) {
+          const cryptApply = ownRun !== undefined ? ownRun.host.apply : applyHostPlan;
+          const inv = await inspectCryptMoveInventory(cryptRemote, plan.app.name, "out", {
+            rootImage: IMAGES.caddy.ref,
+          });
+          const removed = await removeDataEncryption(deps, {
+            plan,
+            previousBacking: existingCrypt.backing,
+            remote: cryptRemote,
+            apply: cryptApply,
+            repository,
+            serverKind: ownRun !== undefined ? "own" : "created",
+            ...(ownRun?.facts === undefined ? {} : { hostFacts: ownRun.facts }),
+            ...(github !== undefined
+              ? { github: { owner: github.owner, repo: github.repo, api: github.api } }
+              : {}),
+            items: inv.items,
+            snapshotsBytes: inv.snapshotsBytes,
+            composeYaml: renderedCompose,
+            command,
+            phase,
+          });
+          if (removed.unlockKeyRemoved?.approval !== undefined) {
+            approvals.push(approvalEntry(removed.unlockKeyRemoved.approval));
+          }
+          if (removed.moveOut.applied || removed.unlockKeyRemoved?.applied === true) {
+            plan = record(true);
+            await writePlanIfChanged(deps, persisted(plan));
+          }
+        }
+      }
     }
   }
   // 7c. The environment's runner: removed from each runner machine it left, then installed on its

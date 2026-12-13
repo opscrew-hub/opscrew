@@ -54,6 +54,7 @@ import {
   serviceContainers,
 } from "./components";
 import { type ControllersStatus, controllerStatusReport } from "./controllers";
+import { type CryptStatus, cryptStatusReport } from "./crypt";
 import { type DeployState, deployStateReport } from "./deploys";
 import { drillStatusReport } from "./drill";
 import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } from "./home";
@@ -268,6 +269,8 @@ export interface ComponentStatusReport {
   stopped?: AppStoppedStatus;
   /** Servers at a `confirm-by-email` provider still awaiting email confirmation of termination. */
   awaitingTermination?: PendingEmailTermination[];
+  /** Encryption at rest container state when `plan.dataEncryption` is enabled (081, FR-8119). */
+  crypt?: CryptStatus;
 }
 
 /** One of the app's servers as `status` read it (feature 018). */
@@ -428,11 +431,13 @@ export async function componentStatusReport(
     plan,
     options.services?.provider?.servers,
   );
+  const crypt = serverless ? { lines: [] } : await cryptStatusReport(deps, plan, options);
   return {
     ...report,
     lines: joinBlocks(
       report.lines,
       termination.lines,
+      crypt.lines,
       deploys.lines,
       [...snapshots.lines, ...drills.lines],
       controllers.lines,
@@ -443,6 +448,7 @@ export async function componentStatusReport(
     ...(controllers.controllers !== undefined ? { controllers: controllers.controllers } : {}),
     ...(state.check !== undefined ? { check: state.check } : {}),
     ...(termination.awaiting.length > 0 ? { awaitingTermination: termination.awaiting } : {}),
+    ...(crypt.crypt !== undefined ? { crypt: crypt.crypt } : {}),
   };
 }
 

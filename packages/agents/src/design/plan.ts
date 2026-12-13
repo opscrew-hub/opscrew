@@ -8,6 +8,7 @@ import {
   serviceUrlKind,
 } from "@opscrew/iac-templates";
 import {
+  type DataEncryption,
   type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
@@ -161,6 +162,8 @@ export interface OptionToPlanInput {
    * {@link NO_WEB_RECREATE_NOTE}, and `app.build.probe: "none"`.
    */
   noWeb?: HealthCheck | undefined;
+  /** Encryption at rest for the app's data on a server target (feature 081). */
+  dataEncryption?: DataEncryption | undefined;
 }
 
 /**
@@ -499,6 +502,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       : components.services,
     externalServices: [...components.externalServices],
     ...(plannedStorage === undefined ? {} : { storage: plannedStorage }),
+    ...(input.dataEncryption === undefined ? {} : { dataEncryption: input.dataEncryption }),
     cost: option.cost,
     codeChanges: input.codeChanges,
     dns,

@@ -8,6 +8,7 @@ import {
 import { providerBucket } from "../infra/storage";
 import { usesCloudflare } from "../predicates";
 import { siteHosts } from "../runtime";
+import { dataRoot } from "../runtime/data-root";
 import { artefactsFolder } from "../runtime-dir";
 import {
   homeIpv4,
@@ -256,7 +257,7 @@ export function renderOwnRunbook(
     `${cloudflare ? `Cloudflare ${tunnel ? "tunnel, Access applications and DNS records" : "DNS records and rules"} OpsCrew created, the ` : ""}app's containers and runtime`,
     "files on the server, and the GitHub deploy secrets. It **never** deletes, rebuilds or reinstalls your server.",
     "",
-    `- **App data:** the data in \`/srv/data/${name}\`${bucket === undefined ? " and" : ","} the app's Docker volumes${bucket === undefined ? "" : ` and the bucket \`${bucket}\``} stay unless you add`,
+    `- **App data:** the data in \`${dataRoot(plan)}\`${bucket === undefined ? " and" : ","} the app's Docker volumes${bucket === undefined ? "" : ` and the bucket \`${bucket}\``} stay unless you add`,
     `  \`--delete-data\`, which needs the destroy approval and the typed app name (\`${name}\`; \`--confirm ${name}\` in scripts).`,
     "  There is no snapshot: back up first if you want to keep it. Other apps on the server keep their data.",
     `- **Undo OpsCrew's host changes:** \`${opscrew(plan, "destroy --undo-host", environments)}\` also plans the reverse of what OpsCrew changed on the`,

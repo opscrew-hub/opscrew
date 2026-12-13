@@ -136,13 +136,15 @@ describe("the deploy on the nginx edge", () => {
   it("switches the proxy when the server's edge runs the other one, and states the interruption", () => {
     const part = edgePart(dnsOnly, ctx);
     expect(part).toContain(
+      `  proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"\n`,
+    );
+    expect(part).toContain(
       [
-        `  proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"`,
         "  rm -f .edge.previous",
         '  if [ -n "$proxy" ] && [ "$proxy" != nginx ]; then',
         "    echo '::notice::OpsCrew switches this server'\\''s proxy from Caddy to nginx (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while nginx starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.'",
         '    cp "$EDGE_DIR"/compose.yaml .edge.previous',
-        '    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml',
+        '    cp "$_edge_file" "$EDGE_DIR"/compose.yaml',
         '  elif [ "$uploaded" -gt "${current:-0}" ]; then',
       ].join("\n"),
     );

@@ -137,6 +137,7 @@ catalogue. Its schema is
 - [Your production database from your device](database-access.md)
 - [Certificates, CAA records and the minimum TLS version](tls-and-caa.md)
 - [The recovery copy of your app's secrets](secrets-recovery.md)
+- [Encryption at rest for your app's data](encryption-at-rest.md)
 - [Rotating your app's credentials](credential-rotation.md)
 - [Deeper security checks](deeper-checks.md)
 

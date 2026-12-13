@@ -11,6 +11,7 @@ import {
   APP_SERVER,
   type CloudProvider,
   type CostEstimate,
+  type DataEncryption,
   type DesignOption,
   DesignOptionListSchema,
   isCloudProvider,
@@ -36,7 +37,9 @@ import {
   offerTerms,
   pricedOffer,
   priceLabel,
+  roundCents,
 } from "./cost";
+import { dataEncryptionVolumeCost } from "./data-encryption";
 import { previewMemoryText } from "./previews";
 import {
   keptTypeText,
@@ -83,6 +86,10 @@ export interface BuildDesignOptionsInput {
   environment?: string;
   /** The plan's own `target.backups`, which decides over the default. */
   backups?: boolean;
+  /** Extra root disk in GB (e.g. file-backed `dataEncryption`: `sizeGb + 2` GiB). */
+  extraDiskGb?: number;
+  /** Encrypted data container for this environment (adds a volume cost line when volume-backed). */
+  dataEncryption?: DataEncryption;
 }
 
 /** Option tiers, in display order. */
@@ -158,6 +165,7 @@ export async function buildDesignOptionSet(
     undefined,
     input.caddyMb,
     input.agent,
+    input.extraDiskGb,
   );
   const sizing =
     input.previewCap !== undefined
@@ -215,9 +223,33 @@ export async function buildDesignOptionSet(
   for (const offer of offered) {
     if (!meets(offer, sizing)) continue;
     const extras = await extrasFor(offer.location);
+    const priced = pricedOffer(offer, extras, pricing);
+    const vol =
+      input.dataEncryption === undefined
+        ? undefined
+        : dataEncryptionVolumeCost({
+            provider,
+            dataEncryption: input.dataEncryption,
+            extras,
+          });
+    const cost: CostEstimate =
+      vol === undefined
+        ? priced.cost
+        : {
+            ...priced.cost,
+            monthly: {
+              amount: roundCents(
+                priced.cost.monthly.amount +
+                  convertMoney(vol.cost.monthly, priced.cost.monthly.currency).amount,
+              ),
+              currency: priced.cost.monthly.currency,
+            },
+            breakdown: [...priced.cost.breakdown, ...vol.cost.breakdown],
+          };
     const candidate = {
       offer,
-      ...pricedOffer(offer, extras, pricing),
+      cost,
+      rates: priced.rates,
       terms: offerTerms(offer, extras),
     };
     const shrinks =

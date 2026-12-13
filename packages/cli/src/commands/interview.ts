@@ -92,6 +92,7 @@ function describe(requirements: Requirements): string[] {
     ...(requirements.region === undefined ? [] : [`Region: ${requirements.region}`]),
     `Uptime: ${requirements.uptime}`,
     `Data criticality: ${requirements.dataCriticality}`,
+    ...(requirements.encryptData === true ? ["Data encryption: yes (at rest on the server)"] : []),
     `Domain: ${requirements.domain ?? "none yet"}${requirements.domain === undefined ? "" : ` (DNS: ${requirements.dnsProvider})`}`,
     ...componentAnswerLines(requirements),
   ];

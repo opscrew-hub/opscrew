@@ -13,6 +13,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { APP_SERVER, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { requireUnlocked } from "../crypt";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint } from "../shared";
 import { otherAppsOnServer } from "../shares/guard";
@@ -130,6 +131,13 @@ export async function controlApp(
       );
     }
     shells.set(serverName, docker);
+    if (serverName === APP_SERVER && (verb === "start" || verb === "restart")) {
+      await requireUnlocked(plan, docker, {
+        what: `${verb} the app`,
+        environment,
+        flags,
+      });
+    }
     let facts: AppControlFacts;
     try {
       facts = await readAppControl(docker, plan.app.name, { serverName });

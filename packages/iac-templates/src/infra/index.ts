@@ -45,6 +45,7 @@ import { managesPortainerRecords, portainerRoot } from "./portainer";
 import { siteRootModule } from "./serverless";
 import {
   addressVariables,
+  appCryptVolume,
   borrowedShared,
   checkKeyArgument,
   type ExtraServerCall,
@@ -432,6 +433,7 @@ function mainTf(
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
   storage: StorageServerRoot | undefined,
+  cryptVol: ReturnType<typeof appCryptVolume>,
 ): string {
   const lines = [rootHeader(plan), ""];
   if (shape.moving) lines.push(moveNote(shape.addresses.length > 0 ? "server" : "provider"), "");
@@ -461,6 +463,9 @@ function mainTf(
           ...server.provider.terraform.moduleArguments({
             prefix: server.prefix,
             ...(shared?.appTag === undefined ? {} : { appTag: shared.appTag }),
+            ...(!previous && cryptVol !== undefined
+              ? { volumeIds: `[module.${cryptVol.call.module}.volume_id]` }
+              : {}),
           }),
           ...lbFirewallArg,
           ...(publicPorts.length > 0 ? [["public_ports", "var.public_ports"] as const] : []),
@@ -471,6 +476,9 @@ function mainTf(
         ],
       }),
     );
+    if (!previous && cryptVol !== undefined) {
+      lines.push(...cryptVol.main);
+    }
   }
   lines.push(
     ...extraServerModules(
@@ -530,6 +538,7 @@ function variables(
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
   storage: StorageServerRoot | undefined,
+  cryptVol: ReturnType<typeof appCryptVolume>,
 ): VariableSpec[] {
   const base: VariableSpec[] = [
     APP_NAME_VARIABLE,
@@ -539,6 +548,7 @@ function variables(
       const noun = side.target.provider === "own" ? "server" : "Portainer environment";
       return addressVariables(side.prefix, `${previous ? "the previous" : "your"} ${noun}`);
     }),
+    ...(cryptVol?.variables ?? []),
     ...shape.extras.flatMap((extra) => serverVariables(extra, extra.name)),
     ...(storage?.variables ?? []),
     ...rootVariables([...shape.servers, ...shape.extras]),
@@ -662,6 +672,7 @@ function outputsTf(
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
   storage: StorageServerRoot | undefined,
+  cryptVol: ReturnType<typeof appCryptVolume>,
 ): string {
   const { live } = shape;
   const { ipv4, ipv6 } = addressesOf(live);
@@ -688,6 +699,7 @@ function outputsTf(
     ...edgeRoots.flatMap((entry) => entry.contribution.outputLines),
     ...serversOutput(shape),
     ...extraServersOutput(shape.extras),
+    ...(cryptVol?.outputs ?? []),
     ...(storage?.outputs ?? []),
     ...wantedFirewallsOutput(shape),
     ...wantedBackupsOutput(shape),
@@ -706,10 +718,13 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const pieces = tunnelPieces(plan, ctx);
   const lbRoot = managedLoadBalancerRoot(plan, ctx);
   const storage = storageServerRoot(plan, shape.extras);
+  const appServer = shape.servers.find((s) => s.slot !== "server_previous");
+  const cryptVol = appCryptVolume(plan, appServer);
   const values: Record<string, unknown> = { app_name: plan.app.name };
   for (const { prefix, target } of [...shape.servers, ...shape.extras]) {
     Object.assign(values, serverTfvars(prefix, target));
   }
+  Object.assign(values, cryptVol?.tfvars);
   Object.assign(values, storage?.tfvars);
   if (hasModules(shape)) Object.assign(values, keyTfvars(plan, ctx));
   const publicPorts = allPublicPortsOf(plan);
@@ -737,12 +752,12 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
       ...edgeRoots.map((entry) => entry.def.terraform.provider),
     ]),
-    main: mainTf(plan, shape, ctx, pieces, checkKey, edgeRoots, lbRoot, storage),
+    main: mainTf(plan, shape, ctx, pieces, checkKey, edgeRoots, lbRoot, storage, cryptVol),
     variables: variablesTf(
       plan,
-      variables(plan, shape, pieces, checkKey, edgeRoots, lbRoot, storage),
+      variables(plan, shape, pieces, checkKey, edgeRoots, lbRoot, storage, cryptVol),
     ),
-    outputs: outputsTf(plan, shape, pieces, edgeRoots, lbRoot, storage),
+    outputs: outputsTf(plan, shape, pieces, edgeRoots, lbRoot, storage, cryptVol),
     tfvars: {
       ...values,
       ...(zone !== undefined ? zoneTfvars(plan, ctx, zone) : {}),
@@ -755,6 +770,7 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? ["cloudflare-dns"] : []),
       ...edgeModuleNames,
       ...(lbRoot !== undefined ? [lbRoot.moduleName] : []),
+      ...(cryptVol !== undefined ? [cryptVol.spec.name] : []),
       ...(storage?.modules ?? []),
       ...(pieces?.modules ?? []),
     ],

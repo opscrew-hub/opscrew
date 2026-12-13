@@ -37,6 +37,7 @@ const MOVED = [
   "/usr/local/sbin/opscrew-network-filter",
   "/etc/systemd/system",
   "/etc/wireguard",
+  "/run/opscrew/",
   "/run/opscrew-",
   "/proc/",
   "/sys/block",

@@ -411,6 +411,16 @@ const SNAPSHOTS_BODY = [
 ].join(" ");
 
 /**
+ * The part of {@link CHECK_KEY_COMMAND} that reads an encrypted app's lock state from
+ * `/run/opscrew/unlocked/<app>` (feature 081, ADR 0044 D2). Emits nothing for apps without
+ * `.crypt/`. When locked, also emits the server's boot uptime in seconds (`scheduled <app> crypt
+ * boot <seconds>`) so the scheduled check alerts once locked longer than two intervals.
+ * Double-quote-free so it fits inside OpenSSH `command="..."`.
+ */
+const CRYPT_READ =
+  "if test -d $d.crypt; then if test -f /run/opscrew/unlocked/$a; then echo scheduled $a crypt unlocked $(stat -c %Y /run/opscrew/unlocked/$a 2>/dev/null || echo 0); else echo scheduled $a crypt locked; echo scheduled $a crypt boot $(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0); fi; fi;";
+
+/**
  * The only command the check's key can run (OpenSSH's forced command), whatever the client asks.
  * It only reads, and it is one line with no `"`, as it sits inside `command="..."`. In the C
  * locale (any byte is text to grep), it prints
@@ -429,12 +439,15 @@ const SNAPSHOTS_BODY = [
  *     folder's, in Unix seconds;
  * - `controller`, followed by `<ISO UTC time> <controller> <action>` when `.controllers/actions.log`
  *   has an unresolved alerting line (feature 058, ADR 0042 D9), or nothing after `controller` when
- *   none is open.
+ *   none is open;
+ * - `stopped`, followed by `<ISO UTC time>` when `.stopped` is present (feature 079);
+ * - `crypt`, when `.crypt/` exists (feature 081, ADR 0044): `crypt locked` (plus `crypt boot
+ *   <seconds>`) or `crypt unlocked <seconds>`; nothing for unencrypted apps.
  *
  * Nothing else of the logs. `CHECK_COMMAND` in `@opscrew/iac-templates`' `check.mjs` is a copy,
  * which the server's own runner runs, and its `scheduledLog` the same reading of a log's lines.
  */
-const CHECK_KEY_TAIL = [
+const STOPPED_CHECK_KEY_TAIL = [
   "echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -446,6 +459,23 @@ const CHECK_KEY_TAIL = [
   STOPPED_READ,
   "done",
 ].join(" ");
+
+const CHECK_KEY_TAIL = [
+  "echo scheduled &&",
+  `for d in ${APPS_DIR}/*/; do`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "a=${d%/}; a=${a##*/};",
+  "case $a in *[!a-z0-9-]*) continue;; esac;",
+  "l=$d.snapshots/scheduled.log;",
+  `if test -f $l; then if grep -qxF 'skipped: the app is stopped' $l && test $(grep -c '[^[:space:]]' $l) -eq 1; then echo scheduled $a skipped; else ${SNAPSHOTS_BODY} fi; ${DRILL_READ} fi;`,
+  CONTROLLER_READ,
+  STOPPED_READ,
+  CRYPT_READ,
+  "done",
+].join(" ");
+
+/** The check key's command before it read encrypted data lock state (feature 079). */
+export const STOPPED_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${STOPPED_CHECK_KEY_TAIL}`;
 
 /** The check key's command before it read `.stopped` and stopped snapshot skips (feature 058). */
 export const PRE_STOPPED_CHECK_KEY_COMMAND = [
@@ -487,8 +517,8 @@ export function checkKeyCommand(storageRoot = "/srv/storage"): string {
 
 export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
 
-/** The check key's command before it also measured `/srv/storage` (feature 076): an older form. */
-export const CONTROLLERS_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${CHECK_KEY_TAIL}`;
+/** The check key's command before it also measured `/srv/storage` or crypt lock (feature 076/079): an older form. */
+export const CONTROLLERS_CHECK_KEY_COMMAND = `export LC_ALL=C; df -P -B1 / && ${STOPPED_CHECK_KEY_TAIL}`;
 
 /** The check key's command before it read restore drills (feature 024): an older form. */
 export const SNAPSHOTS_CHECK_KEY_COMMAND = [
@@ -551,7 +581,9 @@ export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=
  * deploy-key step keeps it too, and inspection lists it with neither the deploy keys nor the check
  * keys, so the check reads what it reads until the check-key step replaces it.
  */
-export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(PRE_STOPPED_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+const STORAGE_PRE_CRYPT_CMD_RE = `${literalRe("export LC_ALL=C; df -P -B1 / && (test -d ")}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(STOPPED_CHECK_KEY_TAIL)}`;
+
+export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(PRE_STOPPED_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)}|${STORAGE_PRE_CRYPT_CMD_RE})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /** The recipe file that is the preview command, the only one written runnable (0755). */
 export const PREVIEW_COMMAND_FILE = "bin/opscrew-preview";
@@ -614,6 +646,35 @@ export function previewKeyLine(publicKey: string, repository: string, app: strin
 
 /** ERE for a preview key line in OpsCrew's form, of any app: the deploy-key step keeps it. */
 export const PREVIEW_KEY_LINE_RE = `^restrict,command="${APPS_DIR}/[a-z0-9][a-z0-9-]*/${PREVIEW_COMMAND_FILE}" [^ ]+ [^ ]+ ${PREVIEW_KEY_COMMENT}[^ ]+$`;
+
+/**
+ * The comment that marks an encrypted environment's unlock key in the deploy user's
+ * authorized_keys (feature 081, ADR 0044), followed by `<owner>/<repo>:<app>`.
+ */
+export const UNLOCK_KEY_COMMENT = "opscrew-unlock:";
+
+/** The unlock key's comment for a repository (`owner/repo`) and app (`<app>`). */
+export function unlockKeyComment(repository: string, app: string): string {
+  return `${UNLOCK_KEY_COMMENT}${repository}:${app}`;
+}
+
+/** Forced command for an encrypted app's scheduled-check unlock key (ADR 0044 D3). */
+export function unlockKeyCommand(app: string): string {
+  return `sudo -n /usr/local/sbin/opscrew-unlock ${app} check`;
+}
+
+/**
+ * An encrypted environment's unlock key line in authorized_keys (feature 081, FR-8115):
+ * `restrict` turns off terminals and forwarding, and whatever the client asks
+ * (`SSH_ORIGINAL_COMMAND` is ignored), OpenSSH runs only `sudo -n /usr/local/sbin/opscrew-unlock
+ * <app> check`. `publicKey` is `<type> <base64>`.
+ */
+export function unlockKeyLine(publicKey: string, repository: string, app: string): string {
+  return `restrict,command="${unlockKeyCommand(app)}" ${publicKey} ${unlockKeyComment(repository, app)}`;
+}
+
+/** ERE for an unlock key line in OpsCrew's form, of any app: the deploy-key step keeps it. */
+export const UNLOCK_KEY_LINE_RE = `^restrict,command="sudo -n /usr/local/sbin/opscrew-unlock [a-z0-9][a-z0-9-]* check" [^ ]+ [^ ]+ ${UNLOCK_KEY_COMMENT}[^ ]+$`;
 
 /**
  * The deploy user's cron line that removes a preview environment's idle previews, hourly at a

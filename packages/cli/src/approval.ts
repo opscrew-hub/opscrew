@@ -3,6 +3,7 @@ import { confirm, isCancel, text } from "@clack/prompts";
 import {
   approvalRequestLines,
   isAppControlRequest,
+  isCryptUnlockRequest,
   isMaintenanceWindowRequest,
   isNewServerRepairRequest,
   isPostgresExtensionEnableRequest,
@@ -231,6 +232,7 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
       !isPostgresRehearsalRequest(request) &&
       !isPostgresExtensionEnableRequest(request) &&
       !isServerRebootRequest(request) &&
+      !isCryptUnlockRequest(request) &&
       !isAppControlRequest(request)
     ) {
       // No --approve hash grants this kind, so the reason offers only the terminal.

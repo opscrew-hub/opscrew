@@ -25,11 +25,14 @@ import {
 import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { isDataEncrypted, lockedSentenceForPlan, runUnlockScript } from "../crypt";
 import { destroyTexts } from "../destroy/texts";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { providerProfile } from "../providers";
+import { type DataEncryptionKey, readDataKey } from "../provision/data-encryption";
 import { provisionedElsewhereHint } from "../shared";
+import { pollUntil } from "../shared/wait";
 import { otherAppsOnServer } from "../shares/guard";
 import { READ_TIMEOUT_MS } from "../snapshot/hosts";
 import { requireNoDeployOrMove, type SnapshotRun, snapshotRun } from "../snapshot/run";
@@ -78,7 +81,10 @@ export function isServerRebootRequest(request: ApprovalRequest): boolean {
 export type RebootServices = Pick<
   ServerSnapshotServices,
   "serverSnapshots" | "github" | "remote" | "otherApps" | "sleep" | "now"
->;
+> & {
+  /** Test seam to supply the local data key for an encrypted environment. */
+  readDataKey?: () => Promise<DataEncryptionKey | undefined>;
+};
 
 export interface RebootOptions {
   /** `--server-name <name>`: one of the app's extra servers instead of the app's server. */
@@ -92,6 +98,8 @@ export interface RebootResult {
   server: { provider: CloudProvider; id: string; name: string };
   /** True when the app's health endpoint answered after the reboot. */
   checked: boolean;
+  /** True when an encrypted environment's data was unlocked after the reboot. */
+  unlocked?: boolean;
 }
 
 /** The refusal where OpsCrew created no server (`which`: `app` or an extra server's name). */
@@ -298,6 +306,22 @@ export async function rebootServer(
   const beside = await appsBeside(run, which, services);
   const others = "apps" in beside ? beside.apps : undefined;
   const bound = bootId !== undefined && others !== undefined;
+  const appStopped = stopped.kind === "stopped";
+  const encrypted = which === APP_SERVER && isDataEncrypted(plan);
+  let dataKey: DataEncryptionKey | undefined;
+  if (encrypted) {
+    dataKey =
+      services.readDataKey !== undefined ? await services.readDataKey() : await readDataKey(deps);
+    if (dataKey === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew does not have the encryption key for ${environment} on this computer, so it cannot unlock the data after rebooting the ${noun}. ${NOTHING_CHANGED}`,
+        {
+          hint: `Run \`opscrew secrets restore${flags}\` to restore the key from your SOPS recovery copy, or run \`opscrew reboot${flags}\` from the computer that provisioned ${environment}.`,
+        },
+      );
+    }
+  }
   const planHash = sha256Hex(
     canonicalJson({
       action: "server-reboot",
@@ -309,17 +333,23 @@ export async function rebootServer(
       server: server.name,
       bootId: bootId ?? null,
       otherApps: others ?? null,
+      ...(encrypted ? { encrypted: true, dataKeyId: dataKey?.keyId ?? null } : {}),
     }),
   );
-
-  const appStopped = stopped.kind === "stopped";
   const checksApp = wait && which === APP_SERVER && webProcessOf(plan) !== undefined && !appStopped;
   const details = [
     `Reboot the ${noun} ${server.name} of ${environment} at ${profile.displayName} (id ${server.id}):`,
     `- ${profile.displayName} reports the ${noun} as "${server.status}".`,
     appStopped
       ? `- OpsCrew shuts it down gracefully, as its power button would, waits until ${profile.displayName} reports it off (up to 5 minutes), then starts it again. It never forces it off. The app is stopped (since ${formatUtc(stopped.since)}) and stays stopped.`
-      : `- OpsCrew shuts it down gracefully, as its power button would, waits until ${profile.displayName} reports it off (up to 5 minutes), then starts it again. It never forces it off. The app's containers start again on their own.`,
+      : encrypted
+        ? `- OpsCrew shuts it down gracefully, as its power button would, waits until ${profile.displayName} reports it off (up to 5 minutes), then starts it again. It never forces it off. ${lockedSentenceForPlan(plan)} OpsCrew unlocks the encrypted data automatically once the ${noun} is back.`
+        : `- OpsCrew shuts it down gracefully, as its power button would, waits until ${profile.displayName} reports it off (up to 5 minutes), then starts it again. It never forces it off. The app's containers start again on their own.`,
+    ...(encrypted && appStopped
+      ? [
+          `- ${lockedSentenceForPlan(plan)} OpsCrew unlocks the encrypted data once the ${noun} is back, and the app stays stopped.`,
+        ]
+      : []),
     ...(appStopped
       ? []
       : [`- The app is offline until the ${noun} is back, usually a few minutes.`]),
@@ -368,10 +398,61 @@ export async function rebootServer(
   await deps.approvals.assertApprovedRemoteExec(planHash);
 
   await powerCycle(run, provider, api, server, planHash);
-  const result = { server: { provider, id: server.id, name: server.name } };
+  let unlocked = false;
+  if (encrypted && dataKey !== undefined) {
+    deps.reporter.step("Waiting for SSH and unlocking the encrypted data (up to 5 minutes)");
+    const remote = await pollUntil(
+      async () => {
+        try {
+          const shell = await serverShell(
+            deps,
+            plan,
+            which,
+            services.remote === undefined ? {} : { remote: services.remote },
+          );
+          const probe = await shell.remote.run(BOOT_ID_CMD, { timeoutMs: READ_TIMEOUT_MS });
+          return probe.exitCode === 0 ? shell.remote : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      {
+        timeoutMs: 5 * 60_000,
+        intervalMs: 5_000,
+        ...(services.sleep !== undefined ? { sleep: services.sleep } : {}),
+        ...(services.now !== undefined ? { now: services.now } : {}),
+      },
+    );
+    if (remote === undefined) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `Rebooted the ${noun} ${server.name}, but SSH did not answer within 5 minutes, so the encrypted data is still locked.`,
+        {
+          hint: `Check the ${noun} in ${where}, then run \`opscrew unlock${flags}\`.`,
+        },
+      );
+    }
+    await runUnlockScript(deps, {
+      remote,
+      app: plan.app.name,
+      key: dataKey.key,
+      keyId: dataKey.keyId,
+      source: "user",
+      flags,
+    });
+    unlocked = true;
+  }
+  const result = {
+    server: { provider, id: server.id, name: server.name },
+    ...(encrypted ? { unlocked } : {}),
+  };
   const rebooted = `Rebooted the ${noun} ${server.name} of ${environment} at ${profile.displayName}`;
   if (!checksApp) {
-    deps.reporter.success(`${rebooted}.`);
+    deps.reporter.success(
+      encrypted && appStopped
+        ? `${rebooted}, unlocked the encrypted data, and kept the app stopped.`
+        : `${rebooted}.`,
+    );
     return { ...result, checked: false };
   }
   deps.reporter.step("Checking that the app answers (up to 5 minutes)");

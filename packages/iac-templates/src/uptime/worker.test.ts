@@ -1726,4 +1726,33 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
     expect(w2.posts).toHaveLength(1);
     expect(w2.posts[0]?.body).toContain("shop (prod) runs again on shop.example.com");
   });
+
+  it("accepts app.status=locked (081, B1), softens the 503 alert, and recovers to runs again when unlocked", async () => {
+    const w = reporting();
+    const res = await w.send(report({ app: { status: "locked" } }));
+    expect(res).toBe(204);
+    expect(w.kv.data.has(`stopped:${ID}`)).toBe(true);
+
+    // Probing a 503 locked page posts "is locked after a restart" (not "is down").
+    w.answers.set("shop.example.com", 503);
+    w.answers.set("api.example.com", 200);
+    w.now += FIVE_MINUTES;
+    await w.run();
+    expect(w.posts).toHaveLength(1);
+    expect(w.posts[0]?.body).toContain(
+      "shop (prod) on shop.example.com is waiting for its encrypted data to unlock",
+    );
+
+    // Once unlocked (app.status=running) and answering 200, stopped:<id> clears and Worker posts "runs again".
+    w.posts.length = 0;
+    w.now += FIVE_MINUTES;
+    const res2 = await w.send(report({ app: { status: "running" } }));
+    expect(res2).toBe(204);
+    expect(w.kv.data.has(`stopped:${ID}`)).toBe(false);
+    w.answers.set("shop.example.com", 200);
+    w.now += FIVE_MINUTES;
+    await w.run();
+    expect(w.posts).toHaveLength(1);
+    expect(w.posts[0]?.body).toContain("shop (prod) runs again on shop.example.com");
+  });
 });

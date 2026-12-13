@@ -135,8 +135,11 @@ OpsCrew checks that no deploy or move is running, reads the server's boot ID and
 apps on the server (read-only over SSH), and shows the reboot plan with its SHA-256 hash for your
 approval. It then shuts the server down gracefully, as its power button would, waits until the
 provider reports it off (up to 5 minutes) and starts it again. It never forces the power off. Once
-the server is on, OpsCrew waits up to 5 minutes for the app's health endpoint to answer. When a
-step fails, it says what state the server is in and points at the provider's console.
+the server is on, OpsCrew waits up to 5 minutes for the app's health endpoint to answer. If
+[encryption at rest](encryption-at-rest.md) is enabled for the environment, the reboot plan notes
+that the data locks across the reboot and OpsCrew automatically unlocks it with your key from the
+recovery copy once the server comes back before waiting for health. When a step fails, it says what
+state the server is in and points at the provider's console.
 
 - Pass `--server-name <name>` to reboot one of the app's extra servers instead of the app's server.
 - Pass `--plan-only` to see the reboot plan and its hash without rebooting.
