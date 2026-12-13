@@ -6,7 +6,8 @@
  * The app is named after the run, so nothing of an earlier run is ever taken for this one's. Steps,
  * in order:
  * 1. the token check, and the interview chooses IONOS from its token alone;
- * 2. design: one `vcpu-2-4` in `de/fra/1`, priced in EUR, with no provider backups;
+ * 2. design: a `cube-s` in `de/fra/1`, priced in EUR, with no provider backups, then the plan
+ *    pinned to `vcpu-2-4` as a user edits opscrew/plan.yaml (below, `SIZE`);
  * 3. provision: one server in its own data centre, its reserved address, first boot finished;
  * 4. the first deploy, verify, status, and the app on its domain;
  * 5. a whole-server snapshot, billed per GB per month; 6. its restore, and verify again;
@@ -61,8 +62,14 @@ const VARIABLES = [
   "OPSCREW_E2E_DOMAIN",
 ];
 /**
- * The size the pass runs and its location. Design sizes 2 vCPU and 4 GB for 1,000 to 10,000 users
- * a month, which the `vcpu-2-4` holds with its 80 GB disk; `eu-central` maps to `de/fra/1` first.
+ * The size design picks for the pass: 2 vCPU, 4 GB and 40 GB for 1,000 to 10,000 users a month,
+ * which a Basic Cube S holds most cheaply; `eu-central` maps to `de/fra/1` first.
+ */
+const DESIGNED = "cube-s";
+/**
+ * The size the pass runs, pinned in opscrew/plan.yaml after design: the pass proves whole-server
+ * snapshots and their restore (steps 5 and 6), and a Cube's disk can't take those. The Cube's own
+ * live check is T8008's.
  */
 const SIZE = "vcpu-2-4";
 const LOCATION = "de/fra/1";
@@ -279,7 +286,7 @@ describe.skipIf(MISSING.length > 0)(
     );
 
     run.step(
-      `2. design: one ${SIZE} in ${LOCATION}, priced in EUR, with no IONOS backups`,
+      `2. design: one ${DESIGNED} in ${LOCATION}, priced in EUR, with no IONOS backups, then ${SIZE} pinned in the plan`,
       minutes(10),
       async () => {
         await run.opscrewOk("design");
@@ -294,8 +301,16 @@ describe.skipIf(MISSING.length > 0)(
             backups: target.backups,
           },
           "the server design planned",
-        ).toEqual({ provider: "ionos", size: SIZE, location: LOCATION, backups: false });
+        ).toEqual({ provider: "ionos", size: DESIGNED, location: LOCATION, backups: false });
         expect(plan.cost.monthly.currency, "the price's currency").toBe("EUR");
+        log(
+          `observed: design chose ${DESIGNED} in ${target.location} at ${plan.cost.monthly.amount} ${plan.cost.monthly.currency} a month (${plan.cost.source} prices); the plan now says ${SIZE}`,
+        );
+        // As a user edits opscrew/plan.yaml: a vCPU server, whose disk takes whole-server snapshots.
+        await writeArtifact("plan", envs.paths("prod").files.plan, {
+          ...plan,
+          target: { ...target, serverType: SIZE },
+        });
         await run.snapshotCloudflare(() => [run.appHost, `www.${run.appHost}`]);
         // The pass tests IONOS, not off-server copies, whose R2 bucket needs a key only the user
         // can make in Cloudflare's dashboard; the recovery copy still needs its age key.
@@ -304,9 +319,6 @@ describe.skipIf(MISSING.length > 0)(
         await mkdir(copies, { recursive: true });
         await run.opscrewOk("secrets", "folder", copies);
         run.provisionFlags = ["--key-out", ageKey()];
-        log(
-          `observed: ${SIZE} in ${target.location} at ${plan.cost.monthly.amount} ${plan.cost.monthly.currency} a month (${plan.cost.source} prices)`,
-        );
       },
     );
 

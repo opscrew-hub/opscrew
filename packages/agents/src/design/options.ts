@@ -69,6 +69,8 @@ export interface BuildDesignOptionsInput {
   edge?: EdgeProxy;
   /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 128 MB by default. */
   caddyMb?: number;
+  /** OpsCrew's agent runs on the server (`serverAgentOf`), so the sizing counts its memory. */
+  agent?: boolean;
   /** The app's server as deployed on this provider (`deployedAppServer`), which keeps its disk. */
   deployed?: ServerSize;
   /** The self-hosted monitoring, whose containers on the app's server the sizing counts. */
@@ -155,6 +157,7 @@ export async function buildDesignOptionSet(
     input.monitoring,
     undefined,
     input.caddyMb,
+    input.agent,
   );
   const sizing =
     input.previewCap !== undefined

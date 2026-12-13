@@ -14,11 +14,13 @@ import type {
   ProjectFacts,
   Region,
   Requirements,
+  SelfHostedServiceKind,
   ServiceKind,
   UserScale,
 } from "@opscrew/plan-schema";
-import { serviceOf } from "@opscrew/plan-schema";
+import { DATABASE_KINDS, serviceOf } from "@opscrew/plan-schema";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
+import { AGENT_TOTAL_MEMORY_MB } from "../provision/agent";
 import { appMemoryMb, type MemoryLimit, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { type Components, designComponents } from "./components";
 
@@ -159,9 +161,12 @@ export function selfHostedServices(run: { postgres: boolean; redis: boolean }): 
   ];
 }
 
-/** Base (vCPU, GB RAM) for the app by expected monthly users. */
+/**
+ * Base (vCPU, GB RAM) for the app by expected monthly users. Under 1,000 users the memory floor in
+ * {@link sizeFor} decides (about 1.1 GB for the app alone, so a 2 GB size).
+ */
 const APP_SIZE: Record<UserScale, readonly [number, number]> = {
-  "<1k": [1, 2],
+  "<1k": [1, 1],
   "1k-10k": [2, 4],
   "10k-100k": [4, 8],
   ">100k": [8, 16],
@@ -169,23 +174,62 @@ const APP_SIZE: Record<UserScale, readonly [number, number]> = {
 
 /** Extra (vCPU, GB RAM) for a self-hosted Postgres container. */
 const POSTGRES_SIZE: Record<UserScale, readonly [number, number]> = {
-  "<1k": [1, 2],
+  "<1k": [0, 1],
   "1k-10k": [2, 4],
   "10k-100k": [2, 8],
   ">100k": [2, 8],
 };
 
-const MIN_DISK_GB = 40;
-const POSTGRES_DISK_GB = 20;
+/** The server's disk by expected monthly users: the system, three releases' images and logs. */
+const MIN_DISK_GB: Record<UserScale, number> = {
+  "<1k": 20,
+  "1k-10k": 40,
+  "10k-100k": 40,
+  ">100k": 40,
+};
+
+/**
+ * Extra disk for the data of the services that keep it ({@link DATA_DISK_KINDS}) and its
+ * snapshots, once for all of them.
+ */
+const DATA_DISK_GB: Record<UserScale, number> = {
+  "<1k": 10,
+  "1k-10k": 20,
+  "10k-100k": 20,
+  ">100k": 20,
+};
 const REDIS_MEMORY_GB = 0.5;
+
+/**
+ * The services whose data gets {@link DATA_DISK_GB}: the databases a snapshot dumps, ClickHouse and
+ * Neo4j (which count as databases, ADR 0028), Garage's object storage, the search engines' indexes
+ * and the message brokers' logs.
+ */
+const DATA_DISK_KINDS: readonly SelfHostedServiceKind[] = [
+  ...DATABASE_KINDS,
+  "clickhouse",
+  "neo4j",
+  "garage",
+  "opensearch",
+  "elasticsearch",
+  "meilisearch",
+  "typesense",
+  "kafka",
+  "redpanda",
+];
 
 /**
  * Free disk a server the user already owns needs for the app, without the operating system (which
  * is already installed there, unlike `MIN_DISK_GB` on a new cloud server): the app's images, its
- * updates and logs, plus the database's data with Postgres.
+ * updates and logs, plus the data of the services that keep it ({@link DATA_DISK_KINDS}).
  */
 const OWN_SERVER_APP_FREE_DISK_GB = 10;
-const OWN_SERVER_POSTGRES_FREE_DISK_GB = 20;
+const OWN_SERVER_DATA_FREE_DISK_GB = 20;
+
+/** True when an enabled service of `services` keeps data ({@link DATA_DISK_KINDS}). */
+function keepsData(services: readonly PlanService[]): boolean {
+  return services.some((service) => service.enabled && DATA_DISK_KINDS.includes(service.kind));
+}
 
 /**
  * Inspected memory may sit a little below the nominal size (the kernel and firmware reserve some:
@@ -321,8 +365,7 @@ export function smallServerWarnings(services: readonly PlanService[], serverMb: 
 /** Free disk (GB) the app needs on a server the user already owns. */
 export function ownServerFreeDiskGb(sizing: Pick<Sizing, "services">): number {
   return (
-    OWN_SERVER_APP_FREE_DISK_GB +
-    (serviceOf(sizing, "postgres") ? OWN_SERVER_POSTGRES_FREE_DISK_GB : 0)
+    OWN_SERVER_APP_FREE_DISK_GB + (keepsData(sizing.services) ? OWN_SERVER_DATA_FREE_DISK_GB : 0)
   );
 }
 
@@ -353,7 +396,9 @@ export function designedCaddyMemoryMb(
  * `edgeMemoryMb`) and the system's reserve (384 MB) (FR-1325), and at least the smallest
  * server of each service; with Dragonfly, at least 2 vCPUs. With the self-hosted `monitoring` on,
  * the limits count its containers on the app's server: Alloy, and the stack with `--on app`. The
- * edge counts Caddy at `caddyMb` (the plan's `target.caddyMemoryMb`; 128 MB when absent).
+ * edge counts Caddy at `caddyMb` (the plan's `target.caddyMemoryMb`; 128 MB when absent). With
+ * OpsCrew's agent (`agent`, where provision installs it: `serverAgentOf`), the floor counts its
+ * memory too.
  */
 export function sizeFor(
   facts: ProjectFacts,
@@ -363,6 +408,7 @@ export function sizeFor(
   monitoring?: MonitoringSettings,
   noWeb?: boolean,
   caddyMb?: number,
+  agent = false,
 ): Sizing {
   const { services } = components;
   const postgres = serviceOf(components, "postgres") !== undefined;
@@ -375,13 +421,13 @@ export function sizeFor(
   const users = requirements.expectedMonthlyUsers;
   let [vcpus, memoryGb] = APP_SIZE[users];
   if (facts.appKind === "static-spa") memoryGb = Math.max(1, memoryGb / 2);
-  let diskGb = MIN_DISK_GB;
+  let diskGb = MIN_DISK_GB[users];
   if (postgres) {
     const [pgCpu, pgMemory] = POSTGRES_SIZE[users];
     vcpus += pgCpu;
     memoryGb += pgMemory;
-    diskGb += POSTGRES_DISK_GB;
   }
+  if (keepsData(services)) diskGb += DATA_DISK_GB[users];
   if (redis) memoryGb += REDIS_MEMORY_GB;
   // Dragonfly is offered on 2 vCPUs or more (FR-1321a).
   if (dragonfly) vcpus = Math.max(vcpus, DRAGONFLY_MIN_VCPUS);
@@ -397,7 +443,7 @@ export function sizeFor(
   );
   memoryGb = Math.max(
     memoryGb,
-    (limitsMb + edgeMb + SYSTEM_RESERVE_MB) / 1024,
+    (limitsMb + edgeMb + SYSTEM_RESERVE_MB + (agent ? AGENT_TOTAL_MEMORY_MB : 0)) / 1024,
     smallestServerMb / 1024,
   );
 

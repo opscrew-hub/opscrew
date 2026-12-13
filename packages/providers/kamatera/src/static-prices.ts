@@ -44,8 +44,9 @@ export interface KamateraPlan {
 
 /**
  * The plans OpsCrew offers (plan 8.). `A-1-2` and `B-1-2` carry a 40 GB disk, not research R4
- * §7's 20 GB, because design never sizes a server below 40 GB of disk: 40 GB is the `diskGB`
- * line's $9 instead of $6.
+ * §7's 20 GB: 40 GB was design's smallest disk when these plans were chosen. Since 080 a small app
+ * needs 20 GB, or 30 GB with a database, so the 40 GB disk (the `diskGB` line's $9 instead of $6)
+ * holds the app with its database.
  */
 export const STATIC_PLANS: readonly KamateraPlan[] = [
   { id: "A-1-2", cpuType: "A", vcpus: 1, memoryGb: 2, diskGb: 40, monthly: 9 },

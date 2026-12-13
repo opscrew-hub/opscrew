@@ -281,9 +281,10 @@ describe("hostedAdditions", () => {
       services: [{ kind: "postgres", evidence: ["dependency:pg"] }],
       hostedServices: [{ kind: "postgres", variable: "DATABASE_URL", provider: "Neon" }],
     });
-    const requirements = makeRequirements();
+    // From 1,000 users: under that, Postgres fits the server the app alone gets (cx23).
+    const requirements = makeRequirements({ expectedMonthlyUsers: "1k-10k" });
     const additions = await hostedAdditions(await deps(), neon, requirements);
-    // Hetzner's dated price list: Postgres needs 4 GB, 2 vCPU and 60 GB of disk.
+    // Hetzner's dated price list: Postgres needs 8 GB, 4 vCPU and 60 GB of disk.
     const [question] = buildComponentQuestions(neon, requirements, additions);
     expect(question?.help).toMatch(
       /Running PostgreSQL on your server adds a container with 512 MB of memory, which needs a bigger server: \S+ at €[\d.]+\/month instead of \S+ at €[\d.]+\/month \(estimate as of \d{4}-\d{2}-\d{2}\)\. OpsCrew cannot see/,
