@@ -6,13 +6,18 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
 
 ## [Unreleased]
 
+## [0.2.15] - 2026-12-13
+
+This release adds encryption at rest on server targets, dedicated storage servers for private files with signed links and restore drills, `opscrew start`, `stop` and `restart`, OVHcloud VPS and cheapest-size selection, Proxmox VE support, Docker Swarm environments in Portainer, named persistent volumes, path-filtered deploys, and PostgreSQL major-version upgrades.
+
 ### Added
 
 - **Encryption at rest on server targets.** Encrypt an environment's data on cloud or own servers
   with LUKS2 (`--encrypt-data`, key stored locally and backed up via SOPS, never written to server
-  disk), with `npx opscrew unlock`, automatic unlock on deploy and scheduled check (ADR 0044),
-  branded 503 locked page, online move-in/move-out, key rotation (`data-key` and `unlock-key`),
-  and drift/status/uptime integration. See [Encryption at rest](docs/guide/encryption-at-rest.md).
+  disk), with `npx opscrew unlock`, automatic unlock on deploy and scheduled check, a 503 locked
+  page while waiting for unlock, online move-in and move-out, `data-key` and `unlock-key` rotation,
+  and drift, status, and uptime integration. See
+  [Encryption at rest](docs/guide/encryption-at-rest.md).
 - **Dedicated storage server for private files.** Run a separate storage server (`sftp-links` with
   signed download links verified on the server, or `s3` backed by Garage) with attached cloud
   volumes or own-server directories, scheduled snapshots, off-site copies, and `<app>-storage-drill`
@@ -24,20 +29,23 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
   without changing infrastructure or losing data; controllers, scheduled checks, snapshots, and
   uptime monitoring recognize intentional stops. See
   [Starting, stopping, and restarting](docs/guide/start-stop.md).
-- **Cheapest server sizes and OVHcloud VPS.** Added the OVHcloud VPS provider package
-  (`@opscrew/provider-ovhcloud`), cross-provider catalog pins, and cheapest-size selection in
-  `opscrew design`. See [OVHcloud VPS](docs/guide/ovhcloudvps.md) and
-  [Server sizing](docs/guide/sizing.md).
+- **Cheapest server sizes and OVHcloud VPS.** Added the [OVHcloud VPS](docs/guide/ovhcloudvps.md)
+  provider, cross-provider catalog pins, and smaller cheapest-size recommendations for under 1,000
+  users in `npx opscrew design`. See [Server sizing](docs/guide/sizing.md).
+- **Proxmox VE provider.** Provision and deploy to VMs on your own Proxmox VE cluster. See
+  [Proxmox VE](docs/guide/proxmox.md).
+- **Docker Swarm environments in Portainer.** Deploy and manage apps on single-manager Docker Swarm
+  environments in Portainer. See [Docker Swarm](docs/guide/docker-swarm.md).
 - **Named persistent volumes.** Declare up to 16 named persistent volumes (`storage.volumes`)
   alongside the app's kept folder and SQLite volume, carried through Compose, snapshots, restores,
   and restore drills.
-- **Docker Swarm support.** Deploy and manage apps on Docker Swarm hosts and Swarm environments in
-  Portainer. See [Docker Swarm](docs/guide/docker-swarm.md).
 - **Deploy only what changed.** Skip unchanged app builds and deploys when only unaffected paths
   changed in a monorepo or multi-app repository. See
   [When deploys run](docs/guide/when-deploys-run.md).
 - **PostgreSQL major-version upgrades.** Plan and execute hash-approved PostgreSQL major-version
   rebuilds with checkpointing, pre-cutover verification, and safe cancel/rollback.
+- **Health-check start grace period.** Configure `app.healthCheck.startPeriodSeconds` for command
+  and process health checks on slower-starting apps.
 
 ### Changed
 
@@ -46,6 +54,16 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
   copy, not only the full address. If an app reading split settings is in the middle of a move
   (switched but not finished), finish it with `npx opscrew provision --finish-move` on the version
   that started it before you upgrade.
+- **Old app images are pruned after deploy.** Deploys now clean up superseded app images on the
+  server automatically and disk advice matches the exact pipeline image repository.
+
+### Fixed
+
+- **Proxy request log redaction.** `kamal-proxy` request logs no longer keep query parameter values
+  (masking from the query to the line's end).
+- **AWS CloudFront with internal ALB.** CloudFront now reaches an internal ALB through a VPC
+  origin without a shared secret, covers `www.<domain>`, waits for DNS validation records to
+  resolve before switching, and removes `cloudfront.tf` cleanly when turned off.
 
 ## [0.2.14] - 2026-12-05
 
@@ -1312,6 +1330,7 @@ deployment on your own account:
 - `destroy`, `retarget`, `status` and `drift` after the first deploy.
 - The MCP server (`opscrew mcp`) and the Claude Code plugin.
 
+[0.2.15]: https://github.com/opscrew-hub/opscrew/compare/v0.2.14...v0.2.15
 [0.2.14]: https://github.com/opscrew-hub/opscrew/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/opscrew-hub/opscrew/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/opscrew-hub/opscrew/compare/v0.2.11...v0.2.12
