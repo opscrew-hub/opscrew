@@ -945,8 +945,12 @@ export async function destroyOwnServer(
     const setup = early ?? (await setupEngine(deps, plan, options));
     const dir = join(deps.paths.root, plan.infra.dir);
     // The server's address reaches the engine only as TF_VAR_* (FR-902).
-    await ownEngineEnv(deps, { target: ownTarget(plan) }, setup.env, () =>
-      setup.engine.output(dir, { env: setup.env }).catch(() => undefined),
+    await ownEngineEnv(
+      deps,
+      { target: ownTarget(plan) },
+      setup.env,
+      () => setup.engine.output(dir, { env: setup.env }).catch(() => undefined),
+      { destroying: true },
     );
     iac = deletionSession(scope, { ...setup, dir });
     const preview = await previewCloudflareRemoval(iac, words, {

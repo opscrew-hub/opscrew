@@ -2020,10 +2020,15 @@ async function provisionFlow(
         orderServerId !== undefined &&
         currentRecord?.imageId !== undefined &&
         currentRecord.imageServerId === orderServerId &&
-        currentRecord.adminKeyFingerprint === undefined
+        currentRecord.adminKeyFingerprint === undefined &&
+        approveHash === undefined
       ) {
+        // Covers both B1 recovery applies and crash recovery where Plan 2 applied before
+        // `recordOrderedAdminKey` ran: a fresh zero-change plan proves `engineEnv`'s key already
+        // matches state. Skipped under `--approve <hash>` because a saved plan may carry an
+        // earlier key than the current environment.
         const adminKey = engineEnv[ORDERED_VARIABLES.adminKey];
-        if (applied.applied && adminKey !== undefined) {
+        if (adminKey !== undefined) {
           await recordOrderedAdminKey(deps, orderServerId, adminKey);
         }
       }

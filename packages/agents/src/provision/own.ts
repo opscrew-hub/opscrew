@@ -1065,21 +1065,24 @@ export async function ownEngineEnv(
   run: Pick<OwnServerRun, "address" | "target">,
   env: Record<string, string | undefined>,
   outputs?: () => Promise<Record<string, unknown> | undefined>,
+  options?: { destroying?: boolean },
 ): Promise<void> {
   const knownOutputs = outputs === undefined ? undefined : await outputs();
   const knownServerId =
     knownOutputs !== undefined && typeof knownOutputs.server_id === "string"
       ? knownOutputs.server_id
       : undefined;
+  const createdOptions =
+    knownServerId !== undefined || options?.destroying === true
+      ? {
+          ...(knownServerId !== undefined ? { serverId: knownServerId } : {}),
+          ...(options?.destroying === true ? { destroying: true } : {}),
+        }
+      : undefined;
   const created =
     run.target.created === undefined
       ? undefined
-      : await setCreatedVariables(
-          deps,
-          run.target.created,
-          env,
-          knownServerId === undefined ? undefined : { serverId: knownServerId },
-        );
+      : await setCreatedVariables(deps, run.target.created, env, createdOptions);
   if (run.target.access === "public" && run.target.home !== undefined) {
     setAddressVariables(env, undefined);
     return;

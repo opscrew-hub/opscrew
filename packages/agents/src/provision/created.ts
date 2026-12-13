@@ -252,7 +252,7 @@ export async function setCreatedVariables(
   deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
   created: CreatedTarget,
   env: Record<string, string | undefined>,
-  options?: { serverId?: string },
+  options?: { serverId?: string; destroying?: boolean },
 ): Promise<CreatedServer | (AdoptedServer & { ipv4: string })> {
   if (adoptsServers(created.provider)) {
     const adopted = await readAdoptedServer(deps.paths);
@@ -287,12 +287,15 @@ export async function setCreatedVariables(
         { hint: "Run `opscrew design` again, which records the location." },
       );
     }
-    const key = await adminPublicKey(deps, record);
+    const key = options?.destroying
+      ? await adminPublicKey(deps, record).catch(() => "")
+      : await adminPublicKey(deps, record);
     const sameServer =
       options?.serverId === undefined ||
       record.imageServerId === undefined ||
       record.imageServerId === options.serverId;
     if (
+      !options?.destroying &&
       record.adminKeyFingerprint !== undefined &&
       sameServer &&
       adminKeyDigest(key) !== record.adminKeyFingerprint

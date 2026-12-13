@@ -125,7 +125,13 @@ export async function destroySharedPreviews(
   if (!dnssrv) {
     const setup = await setupEngine(deps, plan, options);
     const dir = join(deps.paths.root, plan.infra.dir);
-    await ownEngineEnv(deps, { target: ownTarget(plan), address: sharedAddress }, setup.env);
+    await ownEngineEnv(
+      deps,
+      { target: ownTarget(plan), address: sharedAddress },
+      setup.env,
+      undefined,
+      { destroying: true },
+    );
     iac = deletionSession(scope, { ...setup, dir });
     const preview = await previewCloudflareRemoval(iac, words);
     resources = preview.resources;

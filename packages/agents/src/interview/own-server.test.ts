@@ -1550,3 +1550,38 @@ describe("a server the user orders, which OpsCrew adopts (ADR 0029, D14)", () =>
     expect((await readAdoptedServer(d.paths))?.ipv4).toBeUndefined();
   });
 });
+
+describe("ordered host-plan server re-interview preservation (ovhcloudvps, T8005)", () => {
+  it("preserves imageId, imageServerId and adminKeyFingerprint on a same-provider re-interview", async () => {
+    const d = await deps();
+    await recordCreatedServer(d.paths, {
+      provider: "ovhcloudvps",
+      keyPath: "~/.ssh/id_ed25519",
+      agent: false,
+      reachable: true,
+      serve: "dns-only",
+      imageId: "img-ubuntu-2404-uuid",
+      imageServerId: "vps-12345.vps.ovh.net",
+      adminKeyFingerprint: "b".repeat(64),
+    });
+    await runInterview(d, {
+      answers: {
+        ...BASE,
+        dataCriticality: "none",
+        provider: "ovhcloudvps",
+        region: "eu-central",
+        server: { key: "~/.ssh/id_ed25519", serve: "dns-only" },
+      },
+    });
+    expect(await readCreatedServer(d.paths)).toEqual({
+      provider: "ovhcloudvps",
+      keyPath: "~/.ssh/id_ed25519",
+      agent: false,
+      reachable: true,
+      serve: "dns-only",
+      imageId: "img-ubuntu-2404-uuid",
+      imageServerId: "vps-12345.vps.ovh.net",
+      adminKeyFingerprint: "b".repeat(64),
+    });
+  });
+});

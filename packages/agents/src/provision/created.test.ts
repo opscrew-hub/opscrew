@@ -1181,6 +1181,35 @@ describe("ordered host-plan server variables and two-plan image resolution (ovhc
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining("rebuilds and wipes"),
     });
+
+    // Destroy skips the key-change guard (and even tolerates a missing key file) since a destroy
+    // plan never rebuilds the VPS in place (Round 2 Low-1).
+    const destroyEnv: Record<string, string | undefined> = {};
+    await setCreatedVariables(
+      { ...deps, env: { ...deps.env, OPSCREW_ADMIN_SSH_PUBLIC_KEY: otherKey } },
+      created,
+      destroyEnv,
+      { serverId: "vps-0002.vps.ovh.net", destroying: true },
+    );
+    expect(destroyEnv[ORDERED_VARIABLES.adminKey]).toBe(otherKey);
+    expect(destroyEnv[ORDERED_VARIABLES.imageId]).toBe("img-ubuntu-2404-uuid");
+
+    await recordCreatedServer(deps.paths, {
+      provider: "ovhcloudvps",
+      keyPath: join(root, "deleted-key"),
+      agent: false,
+      reachable: true,
+      serve: "proxy",
+      imageId: "img-ubuntu-2404-uuid",
+      imageServerId: "vps-0002.vps.ovh.net",
+      adminKeyFingerprint: "a".repeat(64),
+    });
+    const missingKeyDestroyEnv: Record<string, string | undefined> = {};
+    await setCreatedVariables(deps, created, missingKeyDestroyEnv, {
+      serverId: "vps-0002.vps.ovh.net",
+      destroying: true,
+    });
+    expect(missingKeyDestroyEnv[ORDERED_VARIABLES.adminKey]).toBe("");
   });
 
   it("runs Plan 1 -> resolveServerImageId -> hash-approved Plan 2 in runProvision, recovers if resolver fails after Plan 1, and skips Plan 2 once cached (B1, B2, L4)", async () => {
