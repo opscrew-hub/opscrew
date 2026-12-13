@@ -5,9 +5,6 @@ import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { vpsConnector } from "../providers";
 
-/** Status reported by a `confirm-by-email` connector when termination awaits email confirmation. */
-export const AWAITING_EMAIL_CONFIRMATION_STATUS = "awaiting-email-confirmation";
-
 /** One server awaiting email confirmation of its termination. */
 export interface PendingEmailTermination {
   id: string;

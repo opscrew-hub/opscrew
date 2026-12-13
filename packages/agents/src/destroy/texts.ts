@@ -62,8 +62,9 @@ export function cancelTerm(provider: string): number | undefined {
 }
 
 /**
- * True when `provider` terminates a server only after the account's admin contact confirms an
- * email (its definition's `removal`, OVHcloud VPS).
+ * True when `provider` terminates a server through email confirmation: Terraform requests
+ * termination and confirms it from the account's emails (up to 30 minutes) (its definition's
+ * `removal`, OVHcloud VPS).
  */
 export function confirmsRemovalByEmail(provider: string): boolean {
   if (!isCloudProvider(provider)) return false;
@@ -104,8 +105,8 @@ export function destroyConfirmPrompt(
   /**
    * An own server OpsCrew created, which the teardown deletes: what its provider calls it, and
    * whether an earlier run deleted it already (`gone`); `released` for one the user ordered that
-   * OpsCrew adopted, which the teardown releases and never deletes; `confirmByEmail` when the
-   * provider emails the account's admin contact to confirm termination before billing stops.
+   * OpsCrew adopted, which the teardown releases and never deletes; `confirmByEmail` when
+   * Terraform requests termination and confirms it from the account's emails (up to 30 minutes).
    */
   created?: { noun: string; gone?: boolean; released?: boolean; confirmByEmail?: boolean },
 ): string {

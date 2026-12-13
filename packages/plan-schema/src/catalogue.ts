@@ -106,7 +106,7 @@ const CapabilitiesSchema = z
     removal: z
       .enum(["delete", "cancel-at-term-end", "confirm-by-email"])
       .describe(
-        "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term; `confirm-by-email`, termination is requested and the account's admin contact must confirm by email before billing stops.",
+        "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term; `confirm-by-email`, Terraform requests termination and confirms it from the account's emails (up to 30 minutes).",
       ),
     firewall: z
       .enum(["cloud", "server"])

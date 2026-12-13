@@ -187,4 +187,65 @@ describe("SecOps plan policies for OVHcloud VPS (Finding 1)", () => {
       ),
     ).toBe(true);
   });
+
+  it("scopes the keyless order exemption strictly to providers declaring keylessOrderAttribute (L1)", () => {
+    const hetznerPlan = DeployPlanSchema.parse({
+      schemaVersion: 1,
+      createdAt: "2026-12-13T00:00:00.000Z",
+      updatedAt: "2026-12-13T00:00:00.000Z",
+      app: { name: "shop", port: 3000, healthPath: "/api/health", env: [] },
+      target: {
+        provider: "hetzner",
+        mode: "vps-compose",
+        location: "nbg1",
+        serverType: "cx23",
+        backups: false,
+      },
+      services: [],
+      externalServices: [],
+      cost: {
+        monthly: { amount: 4.5, currency: "EUR" },
+        breakdown: [{ item: "server", monthly: { amount: 4.5, currency: "EUR" } }],
+        pricesIncludeVat: false,
+        source: "static",
+        asOf: "2026-12-12T00:00:00.000Z",
+      },
+      codeChanges: [],
+      infra: { engine: "tofu", dir: "opscrew/infra" },
+      dns: { provider: "none", proxied: false },
+      cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
+      security: { sshAllowedCidrs: ["198.51.100.10/32"] },
+    });
+    const hetznerWithoutKey = {
+      planned_values: {
+        root_module: {
+          child_modules: [
+            {
+              address: "module.server",
+              resources: [
+                {
+                  address: "module.server.hcloud_server.this",
+                  type: "hcloud_server",
+                  name: "this",
+                  values: { name: "shop", do_not_send_password: true, ssh_keys: [] },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      resource_changes: [
+        {
+          address: "module.server.hcloud_server.this",
+          type: "hcloud_server",
+          change: { actions: ["create"], before: null, after: { do_not_send_password: true } },
+        },
+      ],
+    };
+    expect(
+      blockingPolicyFailures(evaluatePlanPolicies(hetznerWithoutKey, hetznerPlan)).some(
+        (p) => p.policyId === "ssh-keys-set",
+      ),
+    ).toBe(true);
+  });
 });

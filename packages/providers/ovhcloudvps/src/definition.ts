@@ -85,6 +85,7 @@ function inboundRules(resource: PlannedResourceJson): PlannedFirewallRule[] {
 const SECOPS: ProviderSecOps = {
   noun: "VPS",
   sshKeyAttribute: "public_ssh_key",
+  keylessOrderAttribute: "do_not_send_password",
   rules: inboundRules,
   attached: (server, firewalls) => {
     const serviceName =

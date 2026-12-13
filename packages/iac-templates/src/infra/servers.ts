@@ -162,12 +162,10 @@ const ORDERED_PASSED: readonly (readonly [string, string, string?])[] = [
   [
     "admin_ssh_public_key",
     "Public half of the admin login OpsCrew records for the server it orders, which the rebuild plan installs for OpsCrew's host plans.",
-    '""',
   ],
   [
     "created_image_id",
     "Provider image id resolved after the order plan (empty on the initial order plan, set on the rebuild plan), so the plan hash holds it.",
-    '""',
   ],
 ];
 

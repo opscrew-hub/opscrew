@@ -35,7 +35,11 @@ export const OVHCLOUD_VPS_ENV = {
 } as const;
 
 /** Environment variables from OVHcloud Public Cloud that conflict with consumer-key orders. */
-export const OVHCLOUD_VPS_CONFLICTING_ENV = ["OVH_CLIENT_ID", "OVH_ACCESS_TOKEN"] as const;
+export const OVHCLOUD_VPS_CONFLICTING_ENV = [
+  "OVH_CLIENT_ID",
+  "OVH_CLIENT_SECRET",
+  "OVH_ACCESS_TOKEN",
+] as const;
 
 /** Access rules required on the OVHcloud consumer key to order, inspect, and terminate a VPS. */
 export interface RequiredAccessRule {
@@ -456,14 +460,16 @@ export class OvhcloudVpsClient {
     const normalized = image.trim().toLowerCase();
     const ids = await this.listAvailableImageIds(serviceName);
     if (ids === undefined) return undefined;
+    let prefixMatch: string | undefined;
     for (const id of ids) {
       const info = await this.getAvailableImage(serviceName, id);
       if (info === undefined) continue;
       const candidate = info.name.trim().toLowerCase();
-      if (candidate === normalized || candidate.startsWith(`${normalized} `)) {
-        return info.id;
+      if (candidate === normalized) return info.id;
+      if (prefixMatch === undefined && candidate.startsWith(`${normalized} `)) {
+        prefixMatch = info.id;
       }
     }
-    return undefined;
+    return prefixMatch;
   }
 }

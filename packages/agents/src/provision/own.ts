@@ -1061,16 +1061,25 @@ export function homeProvisionLines(plan: DeployPlan, home: OwnHomeRun | undefine
  * served directly has no public address DNS could point at before it exists.
  */
 export async function ownEngineEnv(
-  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor"> &
-    Partial<Pick<PhaseDeps, "fetch" | "version">>,
+  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
   run: Pick<OwnServerRun, "address" | "target">,
   env: Record<string, string | undefined>,
   outputs?: () => Promise<Record<string, unknown> | undefined>,
 ): Promise<void> {
+  const knownOutputs = outputs === undefined ? undefined : await outputs();
+  const knownServerId =
+    knownOutputs !== undefined && typeof knownOutputs.server_id === "string"
+      ? knownOutputs.server_id
+      : undefined;
   const created =
     run.target.created === undefined
       ? undefined
-      : await setCreatedVariables(deps, run.target.created, env);
+      : await setCreatedVariables(
+          deps,
+          run.target.created,
+          env,
+          knownServerId === undefined ? undefined : { serverId: knownServerId },
+        );
   if (run.target.access === "public" && run.target.home !== undefined) {
     setAddressVariables(env, undefined);
     return;
@@ -1079,7 +1088,7 @@ export async function ownEngineEnv(
   const address =
     run.address ??
     recorded ??
-    (outputs === undefined ? undefined : addressFromOutputs((await outputs()) ?? {}));
+    (knownOutputs === undefined ? undefined : addressFromOutputs(knownOutputs));
   if (address === undefined && created !== undefined && run.target.access === "public") {
     const orderedProvider =
       run.target.created !== undefined &&

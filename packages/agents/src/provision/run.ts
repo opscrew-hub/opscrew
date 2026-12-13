@@ -216,6 +216,7 @@ import {
   createdTarget,
   handOffCreated,
   ORDERED_VARIABLES,
+  recordOrderedAdminKey,
   requireNoUnknownServer,
   resolveOrderedServerImage,
   withCurrentAddress,
@@ -1191,7 +1192,40 @@ async function provisionFlow(
         command: rerun,
       });
     }
-    await ownEngineEnv(deps, { target: ownTarget(plan) }, engineEnv);
+    // B1 recovery: if Plan 1 created an ordered VPS earlier but image resolution failed before
+    // `imageId` was saved for this `server_id`, resolve it now before the main plan so the main
+    // plan becomes the rebuild plan (with `image_id` + `public_ssh_key`) and passes SecOps.
+    const preOrderedSpec = createdTarget(plan);
+    if (
+      preOrderedSpec !== undefined &&
+      ordersInLocation(preOrderedSpec.provider) &&
+      !adoptsServers(preOrderedSpec.provider)
+    ) {
+      const existingServerId =
+        createdState === undefined ? undefined : stringOutput(createdState, "server_id");
+      if (existingServerId !== undefined) {
+        const existingRecord = await readCreatedServer(deps.paths);
+        if (
+          existingRecord !== undefined &&
+          (existingRecord.imageId === undefined ||
+            existingRecord.imageServerId !== existingServerId)
+        ) {
+          await resolveOrderedServerImage(deps, {
+            plan,
+            outputs: createdState ?? {},
+            ...(services.provider?.resolveServerImageId !== undefined
+              ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
+              : {}),
+          });
+        }
+      }
+    }
+    await ownEngineEnv(
+      deps,
+      { target: ownTarget(plan) },
+      engineEnv,
+      createdState === undefined ? undefined : async () => createdState,
+    );
     ownRender = { sshPort: 22 };
     await requireNoUnknownServer(deps, {
       plan,
@@ -1936,43 +1970,63 @@ async function provisionFlow(
     if (
       orderedSpec !== undefined &&
       ordersInLocation(orderedSpec.provider) &&
-      !adoptsServers(orderedSpec.provider) &&
-      (await readCreatedServer(deps.paths))?.imageId === undefined
+      !adoptsServers(orderedSpec.provider)
     ) {
       const orderOutputs = await currentOutputs(applied, engine, dir, engineEnv);
-      const imageId = await resolveOrderedServerImage(deps, {
-        plan,
-        outputs: orderOutputs,
-        ...(services.provider?.resolveServerImageId !== undefined
-          ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
-          : {}),
-      });
-      engineEnv[ORDERED_VARIABLES.imageId] = imageId;
-      const rebuilt = await planAndApply(deps, {
-        engine,
-        dir,
-        env: engineEnv,
-        deployPlan: plan,
-        files,
-        command,
-        phase,
-        firewalls: services.firewalls,
-        providerBackups: services.providerBackups,
-        servers: (provider) => givenServers(cancel, provider),
-        approvalNotes: () => [
-          "Rebuilds the newly ordered VPS with your admin SSH key (plan 2 of 2).",
-        ],
-        afterApply: async (_saved, approval) => {
-          if (approval !== undefined) {
-            approvals.push(approvalEntry(approval));
-            await writePlanIfChanged(
-              deps,
-              persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
-            );
-          }
-        },
-      });
-      applied = rebuilt;
+      const orderServerId = stringOutput(orderOutputs, "server_id");
+      const currentRecord = await readCreatedServer(deps.paths);
+      const needsRebuildPlan =
+        orderServerId !== undefined &&
+        (currentRecord?.imageId === undefined || currentRecord.imageServerId !== orderServerId);
+      if (needsRebuildPlan) {
+        const imageId = await resolveOrderedServerImage(deps, {
+          plan,
+          outputs: orderOutputs,
+          ...(services.provider?.resolveServerImageId !== undefined
+            ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
+            : {}),
+        });
+        engineEnv[ORDERED_VARIABLES.imageId] = imageId;
+        const rebuilt = await planAndApply(deps, {
+          engine,
+          dir,
+          env: engineEnv,
+          deployPlan: plan,
+          files,
+          command,
+          phase,
+          firewalls: services.firewalls,
+          providerBackups: services.providerBackups,
+          servers: (provider) => givenServers(cancel, provider),
+          approvalNotes: () => [
+            "Rebuilds the newly ordered VPS with your admin SSH key (plan 2 of 2).",
+          ],
+          afterApply: async (_saved, approval) => {
+            if (approval !== undefined) {
+              approvals.push(approvalEntry(approval));
+              await writePlanIfChanged(
+                deps,
+                persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+              );
+            }
+          },
+        });
+        applied = rebuilt;
+        const adminKey = engineEnv[ORDERED_VARIABLES.adminKey];
+        if (rebuilt.applied && adminKey !== undefined) {
+          await recordOrderedAdminKey(deps, orderServerId, adminKey);
+        }
+      } else if (
+        orderServerId !== undefined &&
+        currentRecord?.imageId !== undefined &&
+        currentRecord.imageServerId === orderServerId &&
+        currentRecord.adminKeyFingerprint === undefined
+      ) {
+        const adminKey = engineEnv[ORDERED_VARIABLES.adminKey];
+        if (applied.applied && adminKey !== undefined) {
+          await recordOrderedAdminKey(deps, orderServerId, adminKey);
+        }
+      }
     }
     const handed = await handOffCreated(deps, {
       plan,

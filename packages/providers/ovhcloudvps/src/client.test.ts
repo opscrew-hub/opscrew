@@ -64,8 +64,8 @@ describe("readOvhcloudVpsCredentials", () => {
     if ("problem" in bad) expect(bad.problem).toContain("ovh-eu");
   });
 
-  it("refuses when OVH_CLIENT_ID or OVH_ACCESS_TOKEN is also set (Finding 10)", () => {
-    for (const conflict of ["OVH_CLIENT_ID", "OVH_ACCESS_TOKEN"] as const) {
+  it("refuses when OVH_CLIENT_ID, OVH_CLIENT_SECRET, or OVH_ACCESS_TOKEN is also set (Finding 10)", () => {
+    for (const conflict of ["OVH_CLIENT_ID", "OVH_CLIENT_SECRET", "OVH_ACCESS_TOKEN"] as const) {
       const redactor = new Redactor();
       const bad = readOvhcloudVpsCredentials(
         { ...FULL_ENV, [conflict]: "public-cloud-token-secret" },
@@ -147,7 +147,7 @@ describe("OvhcloudVpsClient", () => {
     }
   });
 
-  it("resolves Ubuntu 24.04 image_id from /vps/{serviceName}/images/available, skipping only 404 (Finding 8)", async () => {
+  it("resolves Ubuntu 24.04 image_id from /vps/{serviceName}/images/available, preferring exact match over prefix and skipping only 404 (Finding 8, L3)", async () => {
     const client = new OvhcloudVpsClient({
       credentials: CREDS,
       redactor: new Redactor(),
@@ -155,10 +155,13 @@ describe("OvhcloudVpsClient", () => {
       fetch: async (url) => {
         const u = String(url);
         if (u.endsWith("/vps/vps-001.vps.ovh.net/images/available")) {
-          return jsonResponse(["img-gone", "img-deb", "img-ub24"]);
+          return jsonResponse(["img-gone", "img-docker", "img-deb", "img-ub24"]);
         }
         if (u.endsWith("/images/available/img-gone")) {
           return jsonResponse({ message: "Not found" }, 404);
+        }
+        if (u.endsWith("/images/available/img-docker")) {
+          return jsonResponse({ id: "img-docker", name: "Ubuntu 24.04 - Docker" });
         }
         if (u.endsWith("/images/available/img-deb")) {
           return jsonResponse({ id: "img-deb", name: "Debian 12" });
@@ -170,6 +173,24 @@ describe("OvhcloudVpsClient", () => {
       },
     });
     expect(await client.resolveImageId("vps-001.vps.ovh.net", "Ubuntu 24.04")).toBe("img-ub24");
+
+    // Prefix fallback works when no exact match exists.
+    const prefixOnly = new OvhcloudVpsClient({
+      credentials: CREDS,
+      redactor: new Redactor(),
+      now: () => new Date("2026-12-12T00:00:00Z"),
+      fetch: async (url) => {
+        const u = String(url);
+        if (u.endsWith("/vps/vps-002.vps.ovh.net/images/available")) {
+          return jsonResponse(["img-lts"]);
+        }
+        if (u.endsWith("/images/available/img-lts")) {
+          return jsonResponse({ id: "img-lts", name: "Ubuntu 24.04 LTS" });
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+    expect(await prefixOnly.resolveImageId("vps-002.vps.ovh.net", "Ubuntu 24.04")).toBe("img-lts");
 
     // 403 and 429 must propagate instead of being swallowed into "no image".
     for (const status of [403, 429]) {

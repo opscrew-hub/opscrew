@@ -1246,10 +1246,15 @@ export function answersToOrderedCreatedServer(
       { hint: FIX_ANSWERS_HINT },
     );
   }
+  const sameProvider = previous?.provider === context.provider;
   return CreatedServerSchema.parse({
     provider: context.provider,
-    ...(previous?.provider === context.provider && previous.imageId !== undefined
-      ? { imageId: previous.imageId }
+    ...(sameProvider && previous?.imageId !== undefined ? { imageId: previous.imageId } : {}),
+    ...(sameProvider && previous?.imageServerId !== undefined
+      ? { imageServerId: previous.imageServerId }
+      : {}),
+    ...(sameProvider && previous?.adminKeyFingerprint !== undefined
+      ? { adminKeyFingerprint: previous.adminKeyFingerprint }
       : {}),
     ...(agent ? {} : { keyPath }),
     agent,

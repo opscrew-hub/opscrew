@@ -302,6 +302,18 @@ export const CreatedServerSchema = z
      */
     imageId: z.string().min(1).optional(),
     /**
+     * The provider server id (`server_id` output, e.g. `vps-00000001.vps.ovh.net`) that
+     * {@link imageId} and {@link adminKeyFingerprint} belong to, so a replacement VPS resolves its
+     * own image id instead of reusing an earlier VPS's cache.
+     */
+    imageServerId: z.string().min(1).optional(),
+    /**
+     * SHA-256 hex digest of the OpenSSH admin public key installed during Plan 2 (rebuild), so a
+     * later run with a different SSH key refuses before Terraform would silently rebuild (wipe)
+     * the VPS as an in-place update.
+     */
+    adminKeyFingerprint: z.string().min(1).optional(),
+    /**
      * The IPv4 address with its network's prefix (`192.168.1.50/24`), or `dhcp`, for a server on
      * the user's own hardware. Absent only when `provider` orders servers in a declared location
      * (`ordersInLocation(provider)`).
