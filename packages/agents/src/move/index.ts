@@ -2,6 +2,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { refuseEncryptedMove } from "../crypt";
 import { setupGitHub } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
 import { isAppReady } from "../retarget/server-ops";
@@ -38,6 +39,10 @@ export async function runMove(
   let { plan } = input;
   let move = plan.move;
   if (move === undefined) return plan;
+  refuseEncryptedMove(plan, {
+    what: `move ${move.service} between servers`,
+    environment: deps.paths.environment,
+  });
   const [from, to] = [serverWords(move.from), serverWords(move.to)];
   const shell = (name: string) => moveShell(deps, plan, services, name);
   if (move.step === "switched") {

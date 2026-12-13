@@ -978,4 +978,18 @@ describe.skipIf(reason !== undefined)("parity with the scheduled check", () => {
       expect(run.journal).toContain("app unknown");
     });
   });
+
+  it("reports app locked (not down) when .crypt exists and /run/opscrew/unlocked/<app> is missing (T8116)", () => {
+    on({}, (sh) => {
+      mkdirSync(sh.native(`${APP_DIR}/.crypt`), { recursive: true });
+      const locked = only(runReport(sh));
+      expect(locked.body.app).toEqual({ status: "locked" });
+
+      // Creating the unlocked marker transitions back to running.
+      sh.write("/run/opscrew/unlocked/shop", "2026-12-13T05:00:00Z check\n");
+      const unlocked = only(runReport(sh));
+      expect(unlocked.body.kind).toBe("change");
+      expect(unlocked.body.app).toEqual({ status: "running" });
+    });
+  });
 });

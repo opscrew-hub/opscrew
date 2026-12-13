@@ -141,6 +141,7 @@ interface AutoscaleFixtureOptions {
   lockHeld?: boolean;
   paused?: boolean;
   stopped?: boolean;
+  cryptLocked?: boolean;
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startUpstreamsExitCode?: number;
@@ -200,6 +201,11 @@ async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
       JSON.stringify({ stoppedAt: "2026-12-11T10:00:00Z", runId: "1-1" }),
       "utf8",
     );
+  }
+  const unlockedDir = join(root, "run-unlocked");
+  mkdirSync(unlockedDir, { recursive: true });
+  if (opts.cryptLocked) {
+    mkdirSync(join(appDir, ".crypt"), { recursive: true });
   }
   if (opts.state !== undefined && opts.state !== null) {
     writeFileSync(join(ctrlDir, "autoscale.state.json"), `${JSON.stringify(opts.state)}\n`, "utf8");
@@ -378,6 +384,7 @@ esac`,
     PATH: `${toPosixPath(binDir)}:${process.env.PATH ?? ""}`,
     OPSCREW_APP: "shop",
     OPSCREW_APPS_DIR: toPosixPath(appsDir),
+    OPSCREW_UNLOCKED_DIR: toPosixPath(unlockedDir),
     OPSCREW_DECISION_BUNDLE: toPosixPath(bundlePath),
     OPSCREW_RECIPE_SHA256: expectedRecipeSha,
     OPSCREW_BUNDLE_SHA256: expectedBundleSha,
@@ -822,6 +829,18 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
   it("skips silently when .stopped exists in the app folder (T7907)", async () => {
     const res = await runAutoscaleFixture({
       stopped: true,
+      primaryCpuPercent: 95,
+      activeCopies: [],
+    });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.events).toEqual([]);
+    expect(res.actions).toEqual([]);
+    expect(res.state).toBeNull();
+  });
+
+  it("skips silently when .crypt exists and /run/opscrew/unlocked/<app> is missing (T8116)", async () => {
+    const res = await runAutoscaleFixture({
+      cryptLocked: true,
       primaryCpuPercent: 95,
       activeCopies: [],
     });

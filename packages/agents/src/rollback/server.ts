@@ -19,7 +19,9 @@ import {
   RESTORED_IMAGE_FILE,
   ROLLBACK_INPUTS,
 } from "@opscrew/iac-templates";
+import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
+import { isDataEncrypted, requireUnlocked } from "../crypt";
 import { workflowBranch } from "../environments/branches";
 import { appImageOf, imageReference } from "../promote/image";
 import { clearPendingPromotion, readPromotion, writePromotion } from "../promote/record";
@@ -38,6 +40,7 @@ import {
 } from "../shared/deploy-pause";
 import { auditFinishedRun, deployRunFailure, dispatchAndFollow } from "../shared/deploy-run";
 import { codeOf } from "../shared/errors";
+import { serverShell } from "../status/servers";
 import {
   APPROVAL_SECONDS,
   type DatabaseStep,
@@ -631,6 +634,19 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
     what: "rollback",
   });
   await requireNoDeployRunning(run, github);
+  if (plan.target.provider !== "portainer" && isDataEncrypted(plan)) {
+    const { remote } = await serverShell(
+      deps,
+      plan,
+      APP_SERVER,
+      services.remote === undefined ? {} : { remote: services.remote },
+    );
+    await requireUnlocked(plan, remote, {
+      what: "roll back the app",
+      environment,
+      flags: run.flags,
+    });
+  }
 
   // In the user's Portainer, data a rollback restored and marked: only its way out goes ahead.
   const mark = plan.target.provider === "portainer" ? await readMark(run) : undefined;

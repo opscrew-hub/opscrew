@@ -25,6 +25,7 @@ import { hasDeployment, stringOutput } from "../shared";
 import { appDeployed } from "../status/run";
 import { adoptionDrift } from "./adopted";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
+import { dataCryptDrift } from "./crypt";
 import { firewallDrift } from "./firewalls";
 import {
   AREA_TITLES,
@@ -268,6 +269,11 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   if (plan.environment?.previews !== undefined) {
     const recipe = await previewRecipeDrift(deps, plan, notes, { services, inspect });
     host = { ...host, differences: [...(host?.differences ?? []), ...recipe] };
+  }
+  // 5d1. Encryption at rest (feature 081, FR-8119): marker, mount point immutable attribute, unit & scripts.
+  const cryptDiffs = await dataCryptDrift(deps, plan, services, notes);
+  if (cryptDiffs.length > 0) {
+    host = { ...host, differences: [...(host?.differences ?? []), ...cryptDiffs] };
   }
 
   // 5e. Marked workflows on GitHub's deploy branch against their approved markers (FR-6105).

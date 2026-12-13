@@ -33,6 +33,7 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { requireUnlockedHost } from "../crypt";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
@@ -197,6 +198,11 @@ async function restoreOnHosts(
   const hosts = await dataHosts(run);
   const servers = [...hosts.keys()];
   const app = hosts.get(APP_SERVER) ?? (await serverHost(run, APP_SERVER));
+  await requireUnlockedHost(plan, app, {
+    what: "restore a snapshot",
+    environment,
+    flags,
+  });
   const partsOf = (server: string): SnapshotPart[] =>
     local ? snapshotParts(plan) : snapshotParts(plan, server);
   // 1. What each machine holds and runs, read-only.

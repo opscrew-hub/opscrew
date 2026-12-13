@@ -33,6 +33,7 @@ import {
   type ServerSnapshotServices,
   type SiteRotationOptions,
   type SshKeyGitHub,
+  type UnlockServices,
   type VpnServices,
 } from "@opscrew/agents";
 import type {
@@ -145,6 +146,8 @@ export interface CliServices {
   snapshot?: ServerSnapshotServices & RestoreServices;
   /** Provider server API, GitHub deploy check, SSH, other-apps check and waits for `reboot`. */
   reboot?: RebootServices;
+  /** SSH shell and local key seam for `unlock`. */
+  unlock?: UnlockServices;
   /** SSH, localhost, GitHub deploy check, other-apps and Portainer fakes for `start`/`stop`/`restart`. */
   appControl?: AppControlServices;
   /** The deploy user's shell, host adapter, engine, Cloudflare and own-server fakes for `addon`. */

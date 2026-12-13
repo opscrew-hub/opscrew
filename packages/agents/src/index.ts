@@ -9,6 +9,7 @@ export * from "./azure";
 export * from "./check";
 export * from "./cloudflare-move";
 export * from "./context";
+export * from "./crypt";
 export { readDeclared, withDeclaredFacts } from "./declared";
 export * from "./design";
 export * from "./destroy";

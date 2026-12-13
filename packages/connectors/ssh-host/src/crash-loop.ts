@@ -37,7 +37,7 @@ import {
 } from "./types";
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
-export const CRASH_LOOP_SCRIPT_VERSION = 2;
+export const CRASH_LOOP_SCRIPT_VERSION = 3;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;
@@ -462,8 +462,9 @@ fi
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
-# Skip silently while the app is stopped on purpose (079).
-if [ -f "$APP_DIR/.stopped" ]; then
+# Skip silently while the app is stopped on purpose (079) or encrypted data is locked (081).
+UNLOCKED_DIR="\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}"
+if [ -f "$APP_DIR/.stopped" ] || { [ -d "$APP_DIR/.crypt" ] && [ ! -f "$UNLOCKED_DIR/$APP" ]; }; then
   exit 0
 fi
 

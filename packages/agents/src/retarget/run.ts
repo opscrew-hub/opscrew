@@ -8,6 +8,7 @@ import {
   webProcessOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { refuseEncryptedMove } from "../crypt";
 import { commandFlags } from "../environments/choice";
 import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
@@ -166,7 +167,9 @@ export async function runRetarget(
     );
   }
   // Not while another environment's previews run on this one's server (FR-2230).
-  const again = `opscrew retarget${await commandFlags(deps.paths.root, name, deps.paths.app)}`;
+  const flags = await commandFlags(deps.paths.root, name, deps.paths.app);
+  refuseEncryptedMove(plan, { what: "retarget this environment", environment: name, flags });
+  const again = `opscrew retarget${flags}`;
   await requireNoSharedPreviews(
     deps.paths,
     `moving ${name} away from ${placeWords(plan.target)}`,

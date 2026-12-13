@@ -27,7 +27,7 @@ import {
 } from "./types";
 
 /** The script and units' version: a step never replaces a newer copy on the server. */
-export const UPTIME_REPORT_VERSION = 3;
+export const UPTIME_REPORT_VERSION = 4;
 
 /** The shared script. */
 export const UPTIME_REPORT_SCRIPT = "/usr/local/lib/opscrew/uptime-report.sh";
@@ -225,7 +225,7 @@ answer=$(${UPTIME_REPORT_READ}) || answer=''
 read_ok=no
 case "$NL$answer$NL" in *"\${NL}scheduled$NL"*) read_ok=yes ;; esac
 # The answer's lines: df's last one, and this app's \`scheduled <app> \` ones.
-dfline='' s_at='' s_id='' s_after='' s_running=no s_skipped=no d_seen=no d_line='' d_since='' c_seen=no c_line='' a_since=''
+dfline='' s_at='' s_id='' s_after='' s_running=no s_skipped=no d_seen=no d_line='' d_since='' c_seen=no c_line='' a_since='' crypt_locked=no
 while IFS= read -r l; do
   case "$l" in
     "scheduled $APP "*) l=\${l#"scheduled $APP "} ;;
@@ -247,6 +247,7 @@ while IFS= read -r l; do
     controller) c_seen=yes ;;
     'controller '*) c_seen=yes c_line=\${l#controller } ;;
     'stopped '*) a_since=\${l#stopped } ;;
+    'crypt locked') crypt_locked=yes ;;
   esac
 done <<EOF
 $answer
@@ -367,15 +368,21 @@ if [ "$read_ok" = yes ]; then
   app=running
   app_state=running
   app_json='{"status":"running"}'
-  case "$a_since" in
-    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
-      if epoch "$a_since"; then
-        app=stopped
-        app_state="stopped:$a_since"
-        app_json="{\\"status\\":\\"stopped\\",\\"since\\":\\"$a_since\\"}"
-      fi
-      ;;
-  esac
+  if [ "$crypt_locked" = yes ]; then
+    app=locked
+    app_state=locked
+    app_json='{"status":"locked"}'
+  else
+    case "$a_since" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
+        if epoch "$a_since"; then
+          app=stopped
+          app_state="stopped:$a_since"
+          app_json="{\\"status\\":\\"stopped\\",\\"since\\":\\"$a_since\\"}"
+        fi
+        ;;
+    esac
+  fi
   app_field=",\\"app\\":$app_json"
 fi
 statuses="disk $disk\${NL}snapshot $snapshot\${NL}drill $drill\${NL}controller $controller_state\${NL}app $app_state"
