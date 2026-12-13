@@ -82,6 +82,7 @@ import { setupFeeOf } from "../design/cost";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
+import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
 import { builderBranch, workflowBranch } from "../environments/branches";
@@ -117,6 +118,7 @@ import {
 } from "../previews/setup";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { PROMOTE_COMMAND } from "../replica/commands";
+import { readPendingStorageRotation } from "../rotate/storage";
 import { readStrict } from "../rotate/values-pending";
 import {
   applyCloudRunner,
@@ -351,6 +353,7 @@ import {
 } from "./secrets";
 import { requireCloudServerFit, requireServerFit } from "./server-fit";
 import {
+  deletedStorageVolumes,
   liftRemovedProtection,
   readyExtraServers,
   recordExtraServers,
@@ -1722,14 +1725,20 @@ async function provisionFlow(
       ...first.hooks,
       // An extra server no longer in the plan is deleted only with its name typed, as destroy asks.
       // A saved plan's servers taken over are named from its imports (it is not planned again).
-      approvalNotes: (saved) => {
+      approvalNotes: async (saved) => {
         refuseVolumeShrink(saved);
+        // Open SSH to the storage server only when the saved plan deletes a volume (R5).
+        const storageRemoval =
+          deletedStorageVolumes(saved.changes).length > 0
+            ? await readStorageRemovalContext(deps, plan, services)
+            : undefined;
         return [
           ...first.hooks.approvalNotes(saved),
           ...removalNotes(
             plan,
             saved,
             cancelledByPlan(plan, saved).map((s) => s.server),
+            storageRemoval,
           ),
           ...cancelApprovalNotes(plan, saved),
           ...adoptionNotes(plan, saved, rerun),
@@ -3544,6 +3553,17 @@ export async function runProvision(
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
   if (plan !== undefined) requireNoMoveInProgress(plan);
+  const pendingStorageRotation = await readPendingStorageRotation(deps);
+  if (pendingStorageRotation !== undefined) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A ${pendingStorageRotation} rotation is still in progress for ${deps.paths.environment}, so OpsCrew will not run provision until it finishes (provision would overwrite the staged keys).`,
+      {
+        hint: `Finish the rotation first with \`opscrew rotate ${pendingStorageRotation}${flags}\`, then run \`opscrew provision${flags}\` again.`,
+      },
+    );
+  }
   if (
     plan?.target.provider === "aws" ||
     plan?.target.provider === "azure" ||

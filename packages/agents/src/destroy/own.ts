@@ -146,6 +146,7 @@ import {
   forgetExtraCloudServers,
   project,
   readEarlierSnapshots,
+  readStorageRemovalContext,
   removeExtraOwnServers,
   reopenPublicSsh,
   type ServerSnapshot,
@@ -1113,7 +1114,16 @@ export async function destroyOwnServer(
     if (bucket !== undefined) deps.reporter.warn(bucketDeletionWarning(bucket));
     else if (keptBucket !== undefined) deps.reporter.info(bucketStays(keptBucket));
     for (const note of checkPauseNote(plan, uptime)) deps.reporter.info(note);
-    const servers = serverLines(plan, snapshots);
+    const { recordedSizes, offsiteCopyDates } = await readStorageRemovalContext(
+      deps,
+      plan,
+      services,
+    );
+    const servers = serverLines(plan, snapshots, {
+      changes: resources,
+      offsiteCopyDates,
+      recordedSizes,
+    });
     // The extra servers a provider cancels: billed to the end of their term (said before the names).
     if (cancelling.length > 0) deps.reporter.warn(cancelNotes(cancelling, name).join("\n"));
     const withData = snapshots.filter(

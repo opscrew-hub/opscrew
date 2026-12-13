@@ -48,6 +48,7 @@ export {
   writeEdgeOriginToken,
 } from "./provision/edge-origin-token";
 export { syncOriginMtls } from "./provision/fastly-origin-mtls";
+export { storageVolumeName } from "./provision/servers";
 // `opscrew workflows update` (077 design 7).
 export { updateWorkflows, type WorkflowsUpdateResult } from "./provision/workflows-update";
 // `opscrew reboot` (issue #200).
@@ -131,6 +132,20 @@ export {
   rotateServices,
   type ServicesRotation,
 } from "./rotate/server";
+export {
+  dropExpiredLinkKeys,
+  nextStorageLinksFile,
+  nextStorageSftpFile,
+  pushStorageEnvAndRedeploy,
+  type RotateStorageLinksOptions,
+  type RotateStorageLinksResult,
+  type RotateStorageSftpOptions,
+  type RotateStorageSftpResult,
+  rotateStorageLinks,
+  rotateStorageSftp,
+  STORAGE_LINKS_GRACE_SECONDS,
+  storageLinksExpiringFile,
+} from "./rotate/storage";
 export {
   type ReplacedToken,
   type ReplaceTokenOptions,

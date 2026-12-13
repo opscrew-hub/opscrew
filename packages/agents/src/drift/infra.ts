@@ -122,6 +122,10 @@ export interface InfrastructureComparison {
   notes: string[];
   /** The root module's outputs (read once, after `init`; `undefined` when unreadable). */
   outputs: () => Promise<Record<string, unknown> | undefined>;
+  /** Raw JSON of the refresh-only plan, for volume drift inspection. */
+  refreshPlanJson?: unknown;
+  /** Raw JSON of the normal plan, for volume drift inspection. */
+  planJson?: unknown;
 }
 
 /**
@@ -185,7 +189,14 @@ export async function compareInfrastructure(
     }
     deps.reporter.step("Comparing the state with the infrastructure code (nothing is applied)");
     const planned = await engine.plan(dir, pendingFile, { env: engineEnv });
-    return { drift, pending: planned.changes, notes, outputs: readOutputs };
+    return {
+      drift,
+      pending: planned.changes,
+      notes,
+      outputs: readOutputs,
+      refreshPlanJson: refreshed.planJson,
+      planJson: planned.planJson,
+    };
   } catch (error) {
     if (input.changedFiles.length > 0) {
       deps.reporter.warn(

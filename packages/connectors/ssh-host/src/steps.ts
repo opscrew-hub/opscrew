@@ -222,6 +222,7 @@ import {
   STORAGE_SFTP_USER,
   type StorageParams,
   StorageParamsSchema,
+  StorageRootSchema,
 } from "./storage";
 import { tailscaleMeshStepScripts } from "./tailscale";
 import {
@@ -2517,7 +2518,8 @@ user_ok() {
 }
 keys_ok() {
   dir_as "$KEYS_DIR" root:root:755 && [ -f "$KEYS_FILE" ] && [ ! -L "$KEYS_FILE" ] || return 1
-  [ "$(stat -c '%U:%G:%a' "$KEYS_FILE" 2>/dev/null)" = root:root:644 ] && [ "$(cat "$KEYS_FILE")" = "$KEY_LINE" ]
+  _want=$(if [ -n "$PREVIOUS_KEY_LINE" ]; then printf '%s\\n%s' "$KEY_LINE" "$PREVIOUS_KEY_LINE"; else printf '%s' "$KEY_LINE"; fi)
+  [ "$(stat -c '%U:%G:%a' "$KEYS_FILE" 2>/dev/null)" = root:root:644 ] && [ "$(cat "$KEYS_FILE")" = "$_want" ]
 }
 dropin_ok() { [ -f "$DROPIN" ] && [ "$(sum_of "$DROPIN")" = "$DROPIN_SHA256" ]; }
 # sshd gives the SFTP user the drop-in's chroot, command and key file: no file read before it and
@@ -2605,7 +2607,63 @@ done`;
  * and compared by their SHA-256 (`MANIFEST`). The check is all of it, the edge's services running
  * and Caddy answering on port 80.
  */
-function storageScripts(step: HostStep): StepScripts {
+function storageScripts(plan: HostPlan, step: HostStep): StepScripts {
+  if (step.params.remove === true) {
+    const r = params(step, StorageRemoveParamsSchema);
+    if (r.deleteData && plan.deleteData !== true) {
+      throw invalid(step, "deleteData");
+    }
+    const keysDir = STORAGE_KEYS_FILE.slice(0, STORAGE_KEYS_FILE.lastIndexOf("/"));
+    const script = [
+      'if [ -f "$DIR/compose.yaml" ]; then',
+      '  docker compose -p "$PROJECT" -f "$DIR/compose.yaml" down -v >/dev/null 2>&1 || true',
+      "fi",
+      'rm -rf "$DIR"',
+      'docker network rm "$NETWORK" >/dev/null 2>&1 || true',
+      'rm -f "$DROP_IN" "$KEYS_FILE"',
+      'rmdir "$KEYS_DIR" >/dev/null 2>&1 || true',
+      "if command -v sshd >/dev/null 2>&1 && sshd -t >/dev/null 2>&1; then",
+      "  systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1 || true",
+      "fi",
+      'if getent passwd "$SFTP_USER" >/dev/null 2>&1; then userdel "$SFTP_USER" >/dev/null 2>&1 || true; fi',
+      'if getent group "$GROUP" >/dev/null 2>&1; then groupdel "$GROUP" >/dev/null 2>&1 || true; fi',
+      'rm -f "$OWNER_FILE"',
+      'if [ "$DELETE_DATA" = "1" ] && [ -n "$APP" ]; then',
+      '  rm -rf "$ROOT/$APP"',
+      '  rm -f "$ROOT/$MARKER_FILE"',
+      "fi",
+    ].join("\n");
+    return scripts({
+      name: "storage.undo",
+      doing: "Removing the storage server setup",
+      failed: "The storage server setup could not be removed cleanly.",
+      timeoutMs: 120_000,
+      params: {
+        APP: r.app,
+        ROOT: r.dir,
+        MARKER_FILE: DATA_VOLUME_MARKER_FILE,
+        DIR: STORAGE_EDGE_DIR,
+        PROJECT: STORAGE_EDGE_PROJECT,
+        NETWORK: STORAGE_EDGE_NETWORK,
+        DROP_IN: STORAGE_DROP_IN,
+        KEYS_FILE: STORAGE_KEYS_FILE,
+        KEYS_DIR: keysDir,
+        SFTP_USER: STORAGE_SFTP_USER,
+        GROUP: STORAGE_GROUP,
+        OWNER_FILE: STORAGE_OWNER_FILE,
+        DELETE_DATA: r.deleteData ? "1" : "0",
+      },
+      verify: [
+        '  [ ! -d "$DIR" ]',
+        '  [ ! -f "$DROP_IN" ]',
+        '  [ ! -f "$KEYS_FILE" ]',
+        '  [ ! -f "$OWNER_FILE" ]',
+        '  ! getent passwd "$SFTP_USER" >/dev/null 2>&1',
+        '  if [ "$DELETE_DATA" = "1" ] && [ -n "$APP" ]; then [ ! -d "$ROOT/$APP" ]; fi',
+      ].join("\n"),
+      apply: script,
+    });
+  }
   const p: StorageParams = params(step, StorageParamsSchema);
   const files = addonFiles(step, STORAGE_FILE_RULES);
   const appDir = `${p.root}/${p.app}`;
@@ -2663,6 +2721,7 @@ ${edgeOk('docker network inspect "$NETWORK" >/dev/null 2>&1')}`,
     KEYS_DIR: STORAGE_KEYS_FILE.slice(0, STORAGE_KEYS_FILE.lastIndexOf("/")),
     KEYS_FILE: STORAGE_KEYS_FILE,
     KEY_LINE: p.keyLine,
+    PREVIOUS_KEY_LINE: p.previousKeyLine ?? "",
     DROPIN: STORAGE_DROP_IN,
     DROPIN_B64: base64(dropIn),
     DROPIN_SHA256: sha256Hex(dropIn),
@@ -2693,7 +2752,7 @@ make_dir "$APP_DIR" root:root 0755
 make_dir "$APP_DIR/files" "$USER_NAME:$GROUP" 0750
 # Outside the chroot, and readable by the user: sshd opens it as the user.
 make_dir "$KEYS_DIR" root:root 0755
-printf '%s\\n' "$KEY_LINE" | write_file "$KEYS_FILE" 0644`,
+if [ -n "$PREVIOUS_KEY_LINE" ]; then printf '%s\\n%s\\n' "$KEY_LINE" "$PREVIOUS_KEY_LINE"; else printf '%s\\n' "$KEY_LINE"; fi | write_file "$KEYS_FILE" 0644`,
     ),
     apply: `install -d -m 0755 /etc/ssh/sshd_config.d
 printf '%s' "$DROPIN_B64" | base64 -d | write_file "$DROPIN" 0644
@@ -2711,6 +2770,13 @@ ${SSHD_RELOAD}`,
     postApply: applyScript("storage.edge", { ...sftp, ...edgeParams }, helpers, storageEdge(true)),
   });
 }
+
+const StorageRemoveParamsSchema = z.strictObject({
+  remove: z.literal(true),
+  app: AppNameSchema,
+  dir: StorageRootSchema,
+  deleteData: z.boolean(),
+});
 
 // ---------------------------------------------------------------------------------------------
 // docker-daemon: OpsCrew's /etc/docker/daemon.json, only where there is none
@@ -4264,10 +4330,13 @@ fi`,
       timeoutMs: 2 * MINUTE,
     });
   }
-  const { publicKey } = params(step, z.object({ publicKey: BareKeySchema }));
+  const { publicKey, storageRoot } = params(
+    step,
+    z.object({ publicKey: BareKeySchema, storageRoot: StorageRootSchema.optional() }),
+  );
   return scripts({
     name: "check-key",
-    params: { ...shared, LINE: checkKeyLine(publicKey, p.repository) },
+    params: { ...shared, LINE: checkKeyLine(publicKey, p.repository, storageRoot) },
     helpers: KEY_HELPERS,
     verify: `  k=$(keys_file)
   [ -f "$k" ] && [ ! -L "$k" ] || return 1
@@ -5842,7 +5911,7 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     case "data-crypt":
       return dataCryptStepScripts(step);
     case "storage":
-      return storageScripts(step);
+      return storageScripts(plan, step);
     case "github-runner":
       return runnerScripts(plan, step);
     case "edge":

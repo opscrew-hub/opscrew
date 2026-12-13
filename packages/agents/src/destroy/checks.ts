@@ -195,7 +195,7 @@ export function unprotectPlanProblems(
   const problems: string[] = [];
   for (const change of changes) {
     if (
-      !PROTECTED_SERVER_TYPES.has(change.type) ||
+      (!PROTECTED_SERVER_TYPES.has(change.type) && !PROTECTED_VOLUME_TYPES.has(change.type)) ||
       change.action !== "update" ||
       !underPrefix(change.address, options.prefix) ||
       (options.within !== undefined &&
@@ -237,8 +237,10 @@ export function destroyPlanProblems(changes: readonly ResourceChange[]): string[
  */
 export type ModulePrefix = `module.${ServerModule}.`;
 
-/** The address prefix of an extra server's module, with its trailing dot: `module.server_<name>.`. */
-export type ExtraServerPrefix = `module.server_${string}.`;
+const PROTECTED_VOLUME_TYPES: ReadonlySet<string> = new Set(["hcloud_volume"]);
+
+/** The address prefix of an extra server's or its storage volume's module, with its trailing dot. */
+export type ExtraServerPrefix = `module.server_${string}.` | `module.volume_${string}.`;
 
 /** True when `address` starts with `prefix`, or there is no prefix. */
 function underPrefix(address: string, prefix: ModulePrefix | undefined): boolean {

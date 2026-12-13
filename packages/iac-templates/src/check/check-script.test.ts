@@ -730,6 +730,102 @@ describe("check.mjs", () => {
       expect(masks).toContain(`::add-mask::${DATA_ENTRY.knownHosts}`);
     });
 
+    it("measures /srv/storage separately when diskPath is set on a storage server (F5)", async () => {
+      const world = new World();
+      world.config = config({
+        environments: [
+          {
+            ...OWN,
+            extraServers: [
+              {
+                id: "hetzner-example-app-files",
+                name: "files",
+                secret: "OPSCREW_CHECK_SERVER",
+                via: "runner-host",
+                diskPath: "/srv/storage",
+              },
+            ],
+          },
+        ],
+      });
+      const rootLowStorageFull = [
+        df(20),
+        "/dev/sdb 100000000000 96000000000 4000000000 96% /srv/storage",
+      ].join("\n");
+      world.disks.set(DATA_ENTRY.host, rootLowStorageFull);
+      world.localDisk = df(10);
+      const filesEntry: ServerEntry = { ...DATA_ENTRY, id: "files" };
+      const secret = JSON.stringify([filesEntry]);
+      expect(
+        await run(
+          env({ OPSCREW_CHECK_SERVER: secret }),
+          world.io(["--only", "disk:hetzner-example-app-files"]),
+        ),
+      ).toBe(0);
+      expect(world.open().map((issue) => issue.title)).toEqual([
+        "OpsCrew check: example-app (prod) disk over 95% full on hetzner-example-app-files",
+      ]);
+      expect(world.open()[0]?.body).toContain(
+        "hetzner-example-app-files (/srv/storage) is 96% full",
+      );
+
+      // When only `/` is full and `/srv/storage` is low, the storage volume check closes/stays clear.
+      const rootFullStorageLow = [
+        df(96),
+        "/dev/sdb 100000000000 20000000000 80000000000 20% /srv/storage",
+      ].join("\n");
+      world.disks.set(DATA_ENTRY.host, rootFullStorageLow);
+      expect(
+        await run(
+          env({ OPSCREW_CHECK_SERVER: secret }),
+          world.io(["--only", "disk:hetzner-example-app-files"]),
+        ),
+      ).toBe(0);
+      expect(world.open()).toEqual([]);
+    });
+
+    it("parses df lines whose filesystem source contains spaces (C:/Program Files/Git, CIFS) (R2)", async () => {
+      const world = new World();
+      world.config = config({
+        environments: [
+          {
+            ...OWN,
+            extraServers: [
+              {
+                id: "hetzner-example-app-files",
+                name: "files",
+                secret: "OPSCREW_CHECK_SERVER",
+                via: "runner-host",
+                diskPath: "/srv/storage",
+              },
+            ],
+          },
+        ],
+      });
+      world.disks.set(
+        DATA_ENTRY.host,
+        [
+          "Filesystem 1-blocks Used Available Capacity Mounted on",
+          "C:/Program Files/Git 100000000000 20000000000 80000000000 20% /",
+          "//nas.local/my share 100000000000 96000000000 4000000000 96% /srv/storage",
+        ].join("\n"),
+      );
+      world.localDisk = df(10);
+      const filesEntry: ServerEntry = { ...DATA_ENTRY, id: "files" };
+      expect(
+        await run(
+          env({ OPSCREW_CHECK_SERVER: JSON.stringify([filesEntry]) }),
+          world.io(["--only", "disk:hetzner-example-app-files"]),
+        ),
+      ).toBe(0);
+      expect(world.open().map((issue) => issue.title)).toEqual([
+        "OpsCrew check: example-app (prod) disk over 95% full on hetzner-example-app-files",
+      ]);
+      expect(world.open()[0]?.body).toContain(
+        "hetzner-example-app-files (/srv/storage) is 96% full",
+      );
+    });
+
     it("refuses a server check.json doesn't list", async () => {
       const world = new World();
       expect(await run(env(), world.io(["--only", "disk:other"]))).toBe(1);

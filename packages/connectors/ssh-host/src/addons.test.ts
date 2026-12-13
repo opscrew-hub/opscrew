@@ -28,8 +28,11 @@ import { applyHostPlan } from "./apply";
 import {
   CHECK_KEY_COMMAND,
   CHECK_KEY_LINE_RE,
+  CONTROLLERS_CHECK_KEY_COMMAND,
   checkKeyLine,
+  DRILLS_CHECK_KEY_COMMAND,
   OLD_CHECK_KEY_LINE_RE,
+  SNAPSHOTS_CHECK_KEY_COMMAND,
 } from "./constants";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
@@ -158,44 +161,27 @@ describe("check-key", () => {
     expect(old.test(`restrict,command="df -P -B1 /; sh" ${check} opscrew-check:acme/shop`)).toBe(
       false,
     );
+    // Custom storage roots validated by StorageRootSchema are accepted by CHECK_KEY_LINE_RE (L1).
+    expect(re.test(checkKeyLine(check, "acme/shop", "/mnt/files"))).toBe(true);
+    // Traversal, dot, and double-slash paths are rejected by CHECK_KEY_LINE_RE (Low 2).
+    for (const badRoot of ["/srv/../etc", "/srv/./files", "/srv//files"]) {
+      const badLine = checkKeyLine(check, "acme/shop").replaceAll("/srv/storage", badRoot);
+      expect(re.test(badLine)).toBe(false);
+    }
+
     // The older forms (024 snapshots-only, 029 snapshots+drills, 058 controllers without
-    // stopped-marker / skipped-snapshot reading, and 079 stopped without crypt lock reading)
-    // are accepted by OLD_CHECK_KEY_LINE_RE and rejected by CHECK_KEY_LINE_RE.
-    const stoppedOnly = CHECK_KEY_COMMAND.replace(/ if test -d \$d\.crypt; .* done$/, " done");
-    expect(stoppedOnly).not.toBe(CHECK_KEY_COMMAND);
-    const stoppedOnlyLine = `restrict,command="${stoppedOnly}" ${check} opscrew-check:acme/shop`;
-    expect(re.test(stoppedOnlyLine)).toBe(false);
-    expect(old.test(stoppedOnlyLine)).toBe(true);
-    expect(old.test(stoppedOnlyLine.replace("$(stat", "X(stat"))).toBe(false);
-
-    const controllersOnly = stoppedOnly
-      .replace(
-        /if grep -qxF 'skipped: the app is stopped' \$l && test \$\(grep -c '\[\^\[:space:\]\]' \$l\) -eq 1; then echo scheduled \$a skipped; else (.*) fi; (echo scheduled \$a drill)/,
-        "$1 $2",
-      )
-      .replace(/ echo scheduled \$a stopped .*done$/, " done");
-    expect(controllersOnly).not.toBe(CHECK_KEY_COMMAND);
-    const controllersOnlyLine = `restrict,command="${controllersOnly}" ${check} opscrew-check:acme/shop`;
-    expect(re.test(controllersOnlyLine)).toBe(false);
-    expect(old.test(controllersOnlyLine)).toBe(true);
-    expect(old.test(controllersOnlyLine.replace("$(stat", "X(stat"))).toBe(false);
-
-    const drillsOnly = controllersOnly.replace(
-      /if test -f \$l; then (.*) fi; echo scheduled \$a controller .*done$/,
-      "test -f $l || continue; $1 done",
-    );
-    expect(drillsOnly).not.toBe(controllersOnly);
-    const drillsOnlyLine = `restrict,command="${drillsOnly}" ${check} opscrew-check:acme/shop`;
-    expect(re.test(drillsOnlyLine)).toBe(false);
-    expect(old.test(drillsOnlyLine)).toBe(true);
-    expect(old.test(drillsOnlyLine.replace("$(stat", "X(stat"))).toBe(false);
-
-    const drill = drillsOnly.match(/ echo scheduled \$a drill .*since[^;]*;/)?.[0];
-    expect(drill).toBeDefined();
-    const snapshotsOnly = drillsOnlyLine.replace(drill ?? "", "");
-    expect(re.test(snapshotsOnly)).toBe(false);
-    expect(old.test(snapshotsOnly)).toBe(true);
-    expect(old.test(snapshotsOnly.replace("$(stat", "X(stat"))).toBe(false);
+    // stopped-marker/storage df, and 079 without crypt lock) are accepted by OLD_CHECK_KEY_LINE_RE
+    // and rejected by CHECK_KEY_LINE_RE (R1).
+    for (const command of [
+      SNAPSHOTS_CHECK_KEY_COMMAND,
+      DRILLS_CHECK_KEY_COMMAND,
+      CONTROLLERS_CHECK_KEY_COMMAND,
+    ]) {
+      const oldLine = `restrict,command="${command}" ${check} opscrew-check:acme/shop`;
+      expect(re.test(oldLine)).toBe(false);
+      expect(old.test(oldLine)).toBe(true);
+      expect(old.test(oldLine.replace("$(stat", "X(stat"))).toBe(false);
+    }
   });
 
   it("is removed alone by its undo, and by the last app's teardown (its own repository's only)", async () => {

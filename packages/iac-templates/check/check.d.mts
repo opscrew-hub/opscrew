@@ -108,6 +108,8 @@ export interface CheckServer {
    * runner), or on the server's own runner (`own-runner`).
    */
   via: "github" | "runner-host" | "own-runner";
+  /** Storage folder path on a storage server (e.g. `/srv/storage`), included in disk alerts. */
+  diskPath?: string;
 }
 
 /**

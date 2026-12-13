@@ -19,6 +19,7 @@ import {
   type ProvisionServices,
   publishDeploySetup,
   publishRotatedKey,
+  pushStorageEnvAndRedeploy,
   type RefreshRecoveryResult,
   type RotateServicesOptions,
   readPendingRotation,
@@ -40,6 +41,8 @@ import {
   rotateSiteAppSecrets,
   rotateSshKey,
   rotateStatePassphrase,
+  rotateStorageLinks,
+  rotateStorageSftp,
   rotateTunnelToken,
   type SshKeyName,
   setupGitHub,
@@ -105,6 +108,8 @@ const SINGLES = [
   "monitoring",
   "beszel",
   "controller-token",
+  "storage-links",
+  "storage-sftp",
 ] as const;
 type Single = (typeof SINGLES)[number];
 
@@ -759,6 +764,55 @@ async function rotate(
           github: github(),
           ...engine,
           ...remote,
+        })
+      ).copy;
+      break;
+    case "storage-links":
+      copy = (
+        await rotateStorageLinks(deps, plan, {
+          ...(provision.remote === undefined ? {} : { remote: provision.remote }),
+          ...(flags.planOnly === true ? { planOnly: true } : {}),
+          command: `opscrew rotate storage-links${givenFlags(flags)}`,
+          deploy: async (next) => {
+            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            return pushStorageEnvAndRedeploy(
+              deps,
+              plan,
+              { ...github(), api },
+              {
+                STORAGE_SIGNING_KEY_ID: next.keyId,
+                STORAGE_SIGNING_SECRET: next.secret,
+              },
+              {
+                command: `opscrew rotate storage-links${givenFlags(flags)}`,
+                detail: `rotate storage-links (${next.keyId})`,
+                services: provision,
+              },
+            );
+          },
+        })
+      ).copy;
+      break;
+    case "storage-sftp":
+      copy = (
+        await rotateStorageSftp(deps, plan, {
+          services: provision,
+          ...(flags.planOnly === true ? { planOnly: true } : {}),
+          command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
+          deploy: async (next) => {
+            const api = servicesOf(ctx).rotate?.github ?? (await followingApi(deps));
+            await pushStorageEnvAndRedeploy(
+              deps,
+              plan,
+              { ...github(), api },
+              { STORAGE_SFTP_PRIVATE_KEY: next.sftpPrivateKey },
+              {
+                command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
+                detail: "rotate storage-sftp",
+                services: provision,
+              },
+            );
+          },
         })
       ).copy;
       break;

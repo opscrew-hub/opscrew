@@ -1781,7 +1781,10 @@ function extraServerSteps(
   /** What runs on `name`: its services, a moving service's old copy, and its standbys. */
   const running = (name: string) => [...servicesRunningOn(plan, name), ...standbysOn(plan, name)];
   const active = (plan.servers ?? []).filter(
-    (server) => running(server.name).length > 0 || copies.includes(server.name),
+    (server) =>
+      running(server.name).length > 0 ||
+      copies.includes(server.name) ||
+      server.storage !== undefined,
   );
   if (active.length === 0) return [];
   // A standby's server first: an image update never leaves it on an older minor than its primary.
@@ -1789,6 +1792,9 @@ function extraServerSteps(
   const serviceServers = active
     .filter((server) => running(server.name).length > 0)
     .sort((a, b) => Number(hasStandby(b)) - Number(hasStandby(a)));
+  const storageOnlyServers = active.filter(
+    (server) => server.storage !== undefined && running(server.name).length === 0,
+  );
   const knownHosts = active.map((server) => serverDeploySecrets(server.name).knownHosts);
   const dir = appDir(plan);
   const rendered = renderRuntimeFiles(plan).map((file) => file.path);
@@ -1892,6 +1898,38 @@ function extraServerSteps(
                 ...standbyStart(plan, server.name),
               ],
         ),
+      ];
+    }),
+    // Storage servers without Compose services (e.g. sftp-links) still get snapshot.sh, off-site
+    // env, and the snapshot schedule (B7, T7617).
+    ...storageOnlyServers.flatMap((server) => {
+      const port = ctx.serverSshPorts?.[server.name];
+      checkSshPort(port);
+      const offsite = offsiteEnvFiles(plan, server.name);
+      const storage = storageVolumeCheck(plan, server.name);
+      const upload = snapshotUpload(plan, server.name, dir, OVER_SSH);
+      const schedule = snapshotScheduleLines(plan, server.name);
+      if (upload.length === 0 && schedule.length === 0) return [];
+      return [
+        `- name: Update snapshots on the storage server ${server.name}`,
+        "  env:",
+        `    HOST: ${extraServerHost(plan, server)}`,
+        ...envFileEnv(plan, offsite),
+        "  run: |",
+        "    set -euo pipefail",
+        `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
+        ...(storage.length === 0
+          ? []
+          : [`    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`, ...remote(storage)]),
+        `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+        ...envFileWrites(offsite, dir, OVER_SSH),
+        ...upload,
+        ...(schedule.length === 0
+          ? []
+          : [
+              `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
+              ...remote([...SCRIPT_ROOTS, "set -eu", `cd ${appFolder(plan)}`, ...schedule]),
+            ]),
       ];
     }),
   ];

@@ -23,6 +23,7 @@ import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
 import { appDeployed } from "../status/run";
+import { storageVolumeDrift } from "../storage-server/status";
 import { adoptionDrift } from "./adopted";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
 import { dataCryptDrift } from "./crypt";
@@ -156,6 +157,7 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   let drift: DriftedResource[] = [];
   let pending: ResourceChange[] = [];
   let tunnelId: string | undefined;
+  let planJsons: unknown[] = [];
   const notes: string[] = [];
 
   if (!cloudResources) {
@@ -198,6 +200,7 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     notes.push(...(await providerBackupsNotes(deps, plan, compared.outputs)));
     pending = compared.pending;
     notes.push(...compared.notes);
+    planJsons = [compared.refreshPlanJson, compared.planJson].filter((j) => j !== undefined);
     // The connector on the server must run for the tunnel the state holds.
     if (ownServer && usesTunnel(plan)) {
       tunnelId = stringOutput((await compared.outputs()) ?? {}, "tunnel_id");
@@ -259,6 +262,26 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     const servers = await serversDrift(deps, plan, notes, { services, inspect });
     const app = namedDifferences(plan, APP_SERVER, host?.differences ?? []);
     host = { differences: [...app, ...servers] };
+  }
+  if (plan.servers?.some((s) => s.storage !== undefined) && planJsons.length > 0) {
+    const seen = new Set<string>();
+    const volumeDiffs = planJsons
+      .flatMap((json) => storageVolumeDrift(json))
+      .filter((item) => {
+        const key = `${item.id}:${item.message}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .map((item) => ({
+        area: "data-volume" as const,
+        title: `Server ${item.server}: Storage volume (${item.kind})`,
+        detail: `${item.message} ${item.fix}`,
+        restoredByProvision: true,
+      }));
+    if (volumeDiffs.length > 0) {
+      host = { ...host, differences: [...(host?.differences ?? []), ...volumeDiffs] };
+    }
   }
   // 5c. Self-hosted monitoring (feature 020): each server's Alloy, and the stack on its server.
   const monitoring = await monitoringDrift(deps, plan, notes, { services, inspect });

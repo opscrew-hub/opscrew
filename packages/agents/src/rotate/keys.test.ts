@@ -31,7 +31,7 @@ import {
 } from "../testing";
 import { type OwnHostPlanInput, rotateSshKey, type SshKeyGitHub, type SshKeyName } from "./keys";
 import { bareKey } from "./keys-files";
-import { addKeyScript, keyHolders, removeKeyScript } from "./keys-servers";
+import { addKeyScript, keyHolders, keyLine, removeKeyScript } from "./keys-servers";
 import { credentialsRecordFile } from "./record";
 
 const NOW = new Date("2026-11-08T10:00:00.000Z");
@@ -561,6 +561,33 @@ describe("rotateSshKey: the scheduled check's key", () => {
     expect(error.message).toMatch(/The old key still works/);
     expect(await w.servers.keys(APP)).toContain(w.oldLine);
     expect(w.github.dispatched).toEqual([]);
+  });
+
+  it("preserves an own storage server's custom storage.dir in the rotated check-key line (Low 1)", () => {
+    const base = testPlan({ deployed: true, domain: "shop.example.com" });
+    const plan = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: {
+            provider: "own" as const,
+            mode: "vps-compose" as const,
+            arch: "amd64" as const,
+          },
+          storage: {
+            kind: "sftp-links" as const,
+            hostname: "storage.shop.example.com",
+            dir: "/mnt/files",
+          },
+        },
+      ],
+    };
+    const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestCheckKey00000000000000000000000000000000";
+    expect(keyLine("check-key", key, REPOSITORY, plan, "files")).toBe(
+      checkKeyLine(key, REPOSITORY, "/mnt/files"),
+    );
+    expect(keyLine("check-key", key, REPOSITORY, plan, "app")).toBe(checkKeyLine(key, REPOSITORY));
   });
 
   it("removes nothing when the check run fails", async () => {

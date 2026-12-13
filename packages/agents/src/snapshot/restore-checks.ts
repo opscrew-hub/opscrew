@@ -84,7 +84,9 @@ export function partWords(part: Pick<SnapshotPart, "name" | "kind">): string {
                   ? "the game's data folder"
                   : part.kind === "crypt-header"
                     ? "the encrypted container's LUKS2 header backup"
-                    : serviceSpec(part.kind).title;
+                    : part.kind === "storage-files"
+                      ? "the storage server's files"
+                      : serviceSpec(part.kind).title;
   return `${part.name} (${kind})`;
 }
 

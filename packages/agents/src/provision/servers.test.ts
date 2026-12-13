@@ -7,11 +7,13 @@ import { freshFacts, testKeyMaker, testPlan, withOtherApp } from "../testing";
 import { dashboardsOnNetwork } from "./own";
 import { deploySecretNames } from "./secrets";
 import {
+  deletedStorageVolumes,
   extraServerOutputs,
   removalConfirmPhrase,
   removalNotes,
   removedCloudServers,
   requireDesignedPlacement,
+  storageVolumeName,
   withPlacement,
 } from "./servers";
 
@@ -181,5 +183,86 @@ describe("the extra servers' deploy secrets", () => {
       expect.arrayContaining(["OPSCREW_SERVER_DATA_HOST", "OPSCREW_SERVER_DATA_KNOWN_HOSTS"]),
     );
     expect(deploySecretNames(testPlan()).filter((name) => name.includes("SERVER_"))).toEqual([]);
+  });
+});
+
+describe("storage server volume removal (T7614)", () => {
+  it("asks for <app>-<server>-volume beside the server's name, skips attachment-only changes, and lists the volume first with size and off-site copy date", () => {
+    const base = testPlan();
+    const withoutFiles = { ...base, servers: [] };
+    const withFiles = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: {
+            provider: "hetzner" as const,
+            mode: "vps-compose" as const,
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+          storage: {
+            kind: "sftp-links" as const,
+            hostname: "storage.shop.example.com",
+            volumeGb: 50,
+          },
+        },
+      ],
+    };
+
+    const deleteBoth = [
+      {
+        address: "module.server_files.hcloud_server.this",
+        type: "hcloud_server",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "delete" as const,
+      },
+      {
+        address: "module.volume_files.hcloud_volume.this",
+        type: "hcloud_volume",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "delete" as const,
+      },
+      {
+        address: "module.volume_files.hcloud_volume_attachment.this",
+        type: "hcloud_volume_attachment",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "delete" as const,
+      },
+    ];
+
+    expect(storageVolumeName(base, "files")).toBe("shop-files-volume");
+    expect(deletedStorageVolumes(deleteBoth)).toEqual(["files"]);
+    expect(removalConfirmPhrase(withoutFiles, { changes: deleteBoth })).toBe(
+      "shop-files shop-files-volume",
+    );
+
+    // Attachment-only change does NOT ask for <app>-<server>-volume.
+    const attachmentOnly = [
+      {
+        address: "module.volume_files.hcloud_volume_attachment.this",
+        type: "hcloud_volume_attachment",
+        name: "this",
+        provider: "registry.opentofu.org/hetznercloud/hcloud",
+        action: "replace" as const,
+      },
+    ];
+    expect(deletedStorageVolumes(attachmentOnly)).toEqual([]);
+    expect(removalConfirmPhrase(withFiles, { changes: attachmentOnly })).toBe("shop");
+
+    // Notes list the volume first with its size and newest off-site copy date (or "no off-site copy").
+    const notesWithCopy = removalNotes(withFiles, { changes: deleteBoth }, [], {
+      offsiteCopyDates: { files: "2026-12-10" },
+    });
+    expect(notesWithCopy[0]).toContain("shop-files-volume");
+    expect(notesWithCopy[0]).toContain("50 GB");
+    expect(notesWithCopy[0]).toContain("2026-12-10");
+
+    const notesWithoutCopy = removalNotes(withFiles, { changes: deleteBoth });
+    expect(notesWithoutCopy[0]).toContain("no off-site copy");
   });
 });
