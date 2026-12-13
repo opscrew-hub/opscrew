@@ -54,11 +54,13 @@ export {
 } from "./hardening";
 export {
   blockingPolicyFailures,
+  type DataEncryptionPolicyInput,
   type EvaluatePlanPoliciesOptions,
   type ExistingOwnFirewallServer,
   evaluateAwsPlanPolicies,
   evaluateAzurePlanPolicies,
   evaluateCompanionPolicies,
+  evaluateDataEncryptionPolicies,
   evaluateGameServerPolicies,
   evaluateGcpPlanPolicies,
   evaluateGiteaPolicies,

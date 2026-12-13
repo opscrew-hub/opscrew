@@ -48,9 +48,18 @@ import {
   snapshotScheduleTag,
   TUNNELS_DIR,
   tunnelProject,
+  UNLOCK_KEY_LINE_RE,
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
 import { CRASH_LOOP_INSPECT_SNIPPET, parseCrashLoopFacts } from "./crash-loop";
+import {
+  type CryptFacts,
+  cryptInspectScript,
+  parseCryptFacts,
+  parseSwapFacts,
+  type SwapDeviceFact,
+  swapInspectScript,
+} from "./crypt";
 import { DATA_VOLUME_MARKER_FILE, type DataVolumeFacts } from "./data-volume";
 import {
   DNS_UPDATER_CONFIG_DIR,
@@ -128,7 +137,18 @@ import {
   splitSections,
   udpPorts,
 } from "./parse";
-import { callOptions, type RemoteCall, readAsRoot, readFailure, rootCall } from "./privilege";
+import {
+  callOptions,
+  privilegeProbeScript,
+  probePrivilege,
+  type RemoteCall,
+  readAsRoot,
+  readFailure,
+  rootCall,
+} from "./privilege";
+
+export { privilegeProbeScript, probePrivilege };
+
 import { asDeployUser, asLogin, asRoot, buildScript } from "./shell";
 import {
   SSH_FIREWALL_FUNCTIONS,
@@ -892,35 +912,6 @@ export function readAppsScript(): string {
   return buildScript("apps.read", {}, APPS_SNIPPET, { tolerant: true });
 }
 
-/**
- * Read-only probe: how the admin login becomes root. Prints root, sudo, docker (neither root nor
- * passwordless sudo, but `docker info` works: the login is in the docker group), sudo-password or
- * none. A stopped Docker is never started by the probe.
- */
-export function privilegeProbeScript(): string {
-  return buildScript(
-    "privilege",
-    {},
-    `if [ "$(id -u)" = 0 ]; then echo root; exit 0; fi
-if command -v sudo >/dev/null 2>&1; then
-  # stdout alone decides: sudo may warn on stderr ("unable to resolve host") and still work.
-  out=$(sudo -n sh -c 'id -u' 2>/dev/null < /dev/null) || out=''
-  if [ "$(printf '%s\\n' "$out" | tail -n 1)" = 0 ]; then echo sudo; exit 0; fi
-fi
-if systemctl is-active --quiet docker 2>/dev/null && docker info >/dev/null 2>&1; then echo docker; exit 0; fi
-if command -v sudo >/dev/null 2>&1; then
-  # stderr only tells a password prompt from a refusal. sudo says "a password is required";
-  # sudo-rs (Ubuntu 25.10+) says "interactive authentication is required".
-  err=$(sudo -n true 2>&1 >/dev/null < /dev/null) || true
-  case "$err" in
-    *password*|*authentication*) echo sudo-password; exit 0 ;;
-  esac
-fi
-echo none`,
-    { tolerant: true },
-  );
-}
-
 async function run(remote: RemoteExec, call: RemoteCall, timeoutMs: number) {
   try {
     return await remote.run(call.command, callOptions(call, timeoutMs));
@@ -930,15 +921,6 @@ async function run(remote: RemoteExec, call: RemoteCall, timeoutMs: number) {
       cause: error,
     });
   }
-}
-
-/** Runs the privilege probe; `root`, `sudo`, `docker`, `sudo-password` or `none`. */
-export async function probePrivilege(remote: RemoteExec): Promise<HostFacts["privilege"]> {
-  const result = await run(remote, { command: asLogin(privilegeProbeScript()) }, 60_000);
-  const answer = linesOf(result.stdout).pop();
-  return answer === "root" || answer === "sudo" || answer === "docker" || answer === "sudo-password"
-    ? answer
-    : "none";
 }
 
 function section(sections: Map<string, Section>, name: string): Section {
@@ -1087,6 +1069,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
   const oldCheckLine = new RegExp(OLD_CHECK_KEY_LINE_RE);
   const previewLine = new RegExp(PREVIEW_KEY_LINE_RE);
   const copyControlLine = new RegExp(COPY_CONTROL_KEY_LINE_RE);
+  const unlockLine = new RegExp(UNLOCK_KEY_LINE_RE);
   const addon = (name: string, project: string) => {
     const found = addons.get(name);
     return {
@@ -1186,7 +1169,8 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
                 !checkLine.test(line) &&
                 !oldCheckLine.test(line) &&
                 !previewLine.test(line) &&
-                !copyControlLine.test(line),
+                !copyControlLine.test(line) &&
+                !unlockLine.test(line),
             ),
             checkKeys: deployKeys
               .filter((line) => checkLine.test(line))
@@ -1585,6 +1569,76 @@ export async function inspectDataVolume(
     );
   }
   return parseDataVolume(result.stdout);
+}
+
+/**
+ * Reads an encrypted environment's LUKS2 container, mount, marker, systemd unit state, disk use,
+ * last five unlock log lines, and active swap devices as root (read-only; feature 081, T8104).
+ */
+export async function inspectDataCrypt(
+  remote: RemoteExec,
+  app: string,
+  options: {
+    rootImage?: string;
+    expected?: { backing: "file" | "volume"; target: string };
+  } = {},
+): Promise<CryptFacts> {
+  const privilege = await probePrivilege(remote);
+  if (privilege === "sudo-password" || privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew cannot become root on this server, so it cannot read or set up data encryption there.",
+      { hint: "Give the login passwordless sudo, then run the command again." },
+    );
+  }
+  const result = await readAsRoot(
+    remote,
+    privilege,
+    options.rootImage,
+    cryptInspectScript(app, options.expected),
+    "OpsCrew could not read the encrypted data container on the server.",
+  );
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read the encrypted data container on the server.",
+      "Check that the server is reachable, then try again.",
+    );
+  }
+  return parseCryptFacts(result.stdout);
+}
+
+/**
+ * Reads active swap devices on the server as root without inspecting any specific app
+ * (feature 081, own-server design swap check).
+ */
+export async function inspectSwap(
+  remote: RemoteExec,
+  options: { rootImage?: string } = {},
+): Promise<SwapDeviceFact[]> {
+  const privilege = await probePrivilege(remote);
+  if (privilege === "sudo-password" || privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew cannot become root on this server, so it cannot inspect active swap there.",
+      { hint: "Give the login passwordless sudo, then run the command again." },
+    );
+  }
+  const result = await readAsRoot(
+    remote,
+    privilege,
+    options.rootImage,
+    swapInspectScript(),
+    "OpsCrew could not read the server's active swap devices.",
+  );
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read the server's active swap devices.",
+      "Check that the server is reachable, then try again.",
+    );
+  }
+  return parseSwapFacts(result.stdout);
 }
 
 /**

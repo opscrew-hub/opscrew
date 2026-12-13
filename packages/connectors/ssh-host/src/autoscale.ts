@@ -42,7 +42,7 @@ import {
 } from "./types";
 
 /** The autoscale script and units' version: a step never replaces a newer copy on the server. */
-export const AUTOSCALE_SCRIPT_VERSION = 2;
+export const AUTOSCALE_SCRIPT_VERSION = 3;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC = 60;
@@ -374,8 +374,9 @@ if ! flock -n 9; then
   exit 0
 fi
 
-# Skip while the app is stopped on purpose (079), a canary rollout is active, or deploys are paused.
-if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ]; then
+# Skip while the app is stopped on purpose (079), encrypted data is locked (081), a canary rollout is active, or deploys are paused.
+UNLOCKED_DIR="\${OPSCREW_UNLOCKED_DIR:-/run/opscrew/unlocked}"
+if [ -f "$APP_DIR/.stopped" ] || [ -f "$APP_DIR/.canary.active" ] || [ -f "$CTRL_DIR/paused" ] || { [ -d "$APP_DIR/.crypt" ] && [ ! -f "$UNLOCKED_DIR/$APP" ]; }; then
   exit 0
 fi
 

@@ -14,6 +14,7 @@ import { portainerStackName } from "../portainer-target/stack";
 import { usesCloudflare } from "../predicates";
 import { STORAGE_NAMES } from "../prices";
 import { cronMemoryMb, FILES_VOLUME, garageFolder, serverDataFolder } from "../runtime/components";
+import { dataRoot } from "../runtime/data-root";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
@@ -73,7 +74,7 @@ export function dataCell(plan: DeployPlan, backups: string, external: string): s
   const folder = others.some((s) => serviceSpec(s.kind).namedVolume !== true);
   const volumes = sqlite || others.some((s) => serviceSpec(s.kind).namedVolume === true);
   const places = [
-    ...(folder ? [`\`/srv/data/${plan.app.name}\``] : []),
+    ...(folder ? [`\`${dataRoot(plan)}\``] : []),
     ...stored,
     ...(volumes ? ["Docker volumes"] : []),
   ];

@@ -48,12 +48,14 @@ export const HOST_STEP_IDS = [
   "dns-updater",
   "drills",
   "data-volume",
+  "data-crypt",
   "storage",
   "github-runner",
   "edge",
   "tunnel-connector",
   "portainer",
   "check-key",
+  "unlock-key",
   "postgres-cold-fence",
   "uptime-report",
   "dnssrv-acme-tls",
@@ -930,6 +932,12 @@ export interface ApplySecrets {
    * `0600` `/etc/opscrew/dnssrv-acme.env`.
    */
   dnssrvAcmeToken?: string;
+  /**
+   * Data encryption key for `data-crypt` (feature 081, FR-8108): 32 random bytes base64 on one
+   * line (44 characters ending in `=`). Delivered only on stdin to `cryptsetup … --key-file=-`,
+   * never in the plan, logs or server disk.
+   */
+  cryptDataKey?: string;
 }
 
 export type SecretName = keyof ApplySecrets;
@@ -972,4 +980,9 @@ export interface ApplyResult {
    * through GitHub's API. Absent when there are none.
    */
   stillRegistered?: string[];
+  /**
+   * Base64-encoded LUKS2 header backup emitted by a `data-crypt` step (feature 081, FR-8124),
+   * for the caller to age-encrypt locally. Absent when no `data-crypt` step applied.
+   */
+  cryptHeaderBackup?: string;
 }

@@ -111,6 +111,7 @@ interface FixtureRunOptions {
   lockHeld?: boolean;
   canaryRunning?: boolean;
   stopped?: boolean;
+  cryptLocked?: boolean;
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startExitCode?: number;
@@ -185,6 +186,11 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
       JSON.stringify({ stoppedAt: "2026-12-11T10:00:00Z", runId: "1-1" }),
       "utf8",
     );
+  }
+  const unlockedDir = join(root, "run-unlocked");
+  mkdirSync(unlockedDir, { recursive: true });
+  if (opts.cryptLocked) {
+    mkdirSync(join(appDir, ".crypt"), { recursive: true });
   }
 
   if (opts.envPrevious !== null) {
@@ -297,6 +303,7 @@ exit 0`,
         LC_ALL: "C",
         OPSCREW_APP: "shop",
         OPSCREW_APPS_DIR: toPosixPath(appsDir),
+        OPSCREW_UNLOCKED_DIR: toPosixPath(unlockedDir),
         OPSCREW_DECISION_BUNDLE: toPosixPath(bundlePath),
         OPSCREW_RECIPE_SHA256: expectedRecipeSha,
         OPSCREW_BUNDLE_SHA256: expectedBundleSha,
@@ -741,6 +748,14 @@ describe.runIf(SH_AVAILABLE)(
       expect(stopped.actions).toEqual([]);
       expect(stopped.paused).toBeUndefined();
       expect(stopped.state).toBeUndefined();
+
+      const cryptLocked = await runCrashLoopFixture({ cryptLocked: true, restartCount: 5 });
+      expect(cryptLocked.status).toBe(0);
+      expect(cryptLocked.dockerCalls).toEqual([]);
+      expect(cryptLocked.startCalls).toEqual([]);
+      expect(cryptLocked.actions).toEqual([]);
+      expect(cryptLocked.paused).toBeUndefined();
+      expect(cryptLocked.state).toBeUndefined();
     });
 
     it("ignores restarts from stopped containers belonging to an older release image", async () => {

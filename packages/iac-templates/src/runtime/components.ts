@@ -10,7 +10,6 @@ import {
   hasRemoteAppCopies,
   type PlanService,
   poolerName,
-  postgresGenerationFolder,
   postgresPooler,
   replicasOn,
   requireWebProcess,
@@ -36,6 +35,7 @@ import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
 import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
 import { filesFolder, planFilePath, sqliteFolder, storageVolumeFolders } from "../workflow/shared";
+import { dataRoot, postgresDataFolder } from "./data-root";
 import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
 import { dashboardAddress, publishablePrivateAddress, publishedAddress } from "./network";
@@ -81,21 +81,22 @@ export interface RenderedServices {
  * folders, their parent.
  */
 export function serverDataFolder(
-  plan: Pick<DeployPlan, "app" | "deployment">,
+  plan: Pick<DeployPlan, "app" | "deployment"> & Partial<Pick<DeployPlan, "dataEncryption">>,
   service: string,
 ): string {
   const generation = plan.deployment.postgresDataGenerations?.[service];
   return generation === undefined
-    ? `/srv/data/${plan.app.name}/${service}`
-    : postgresGenerationFolder(plan.app.name, service, generation);
+    ? `${dataRoot(plan)}/${service}`
+    : postgresDataFolder(plan, service, generation);
 }
 
 /**
- * The service's data mounts on `server`: on a server the folder `/srv/data/<app>/<service>`, with a
- * subfolder per data folder when there are several; in Portainer, on this computer (the localhost
- * target), on a server for an image that runs as its own user, and on the storage server (076,
- * whose Compose file binds it to the storage folder), the volume `<service>_data`
- * (`<service>_<name>` when there are several).
+ * The service's data mounts on `server`: on a server the folder `${dataRoot(plan)}/<service>`
+ * (long syntax with `create_host_path: false` when `plan.dataEncryption` is set), with a subfolder
+ * per data folder when there are several; in Portainer, on this computer (the localhost target),
+ * on a server for an image that runs as its own user, and on the storage server (076, whose Compose
+ * file binds it to the storage folder), the volume `<service>_data` (`<service>_<name>` when there
+ * are several).
  */
 function dataMounts(
   plan: DeployPlan,
@@ -103,6 +104,7 @@ function dataMounts(
   spec: ServiceSpec,
   target: ComponentTarget,
   server: string,
+  dataRootOverride?: string,
 ): {
   mounts: (
     | string
@@ -129,12 +131,32 @@ function dataMounts(
   }
   const generation = plan.deployment.postgresDataGenerations?.[service.name];
   if (generation !== undefined) {
+    const folder =
+      dataRootOverride === undefined
+        ? postgresDataFolder(plan, service.name, generation)
+        : generation.startsWith("private-")
+          ? `${dataRootOverride}/.opscrew-rebuild.${plan.app.name}.${service.name}/live-${generation.slice("private-".length)}`
+          : `${dataRootOverride}/${service.name}.pgvector-17-${generation}`;
     return {
-      mounts: [...migratedPostgresMounts(plan.app.name, service.name, generation)],
+      mounts: [...migratedPostgresMountsAt(folder)],
       volumes: [],
     };
   }
-  const base = serverDataFolder(plan, service.name);
+  const base =
+    dataRootOverride === undefined
+      ? serverDataFolder(plan, service.name)
+      : `${dataRootOverride}/${service.name}`;
+  if (plan.dataEncryption !== undefined) {
+    return {
+      mounts: dirs.map(([name, dir]) => ({
+        type: "bind" as const,
+        source: single ? base : `${base}/${name}`,
+        target: dir,
+        bind: { create_host_path: false as const },
+      })),
+      volumes: [],
+    };
+  }
   return {
     mounts: dirs.map(([name, dir]) => `${single ? base : `${base}/${name}`}:${dir}`),
     volumes: [],
@@ -308,6 +330,7 @@ export function renderServices(
   plan: DeployPlan,
   target: ComponentTarget,
   server = APP_SERVER,
+  options?: { dataRoot?: string | undefined },
 ): RenderedServices {
   const rendered: RenderedServices = {
     services: {},
@@ -340,7 +363,7 @@ export function renderServices(
     }
     checkServiceVersion(plan, service, spec);
     const ctx = renderContext(plan, service);
-    const data = dataMounts(plan, service, spec, target, server);
+    const data = dataMounts(plan, service, spec, target, server, options?.dataRoot);
     rendered.volumes.push(...data.volumes);
     const files = spec.configFiles?.(ctx) ?? [];
     const mounts: string[] = [];
@@ -914,8 +937,18 @@ export const SERVER_CRONTAB = { file: "crontab", mount: `./crontab:${CRONTAB}:ro
 export const STACK_CRONTAB = { source: "crontab", target: CRONTAB };
 
 /** The durable explicit binds shared by the generated Compose and the cutover release. */
-export function migratedPostgresMounts(app: string, service: string, generation: string) {
-  const folder = postgresGenerationFolder(app, service, generation);
+export function migratedPostgresMounts(
+  app: string,
+  service: string,
+  generation: string,
+  dataEncryption?: DeployPlan["dataEncryption"],
+) {
+  return migratedPostgresMountsAt(
+    postgresDataFolder({ app: { name: app }, dataEncryption }, service, generation),
+  );
+}
+
+function migratedPostgresMountsAt(folder: string) {
   return [
     {
       type: "bind",

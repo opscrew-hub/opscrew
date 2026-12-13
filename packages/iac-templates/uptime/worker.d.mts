@@ -90,9 +90,9 @@ export interface UptimeReport {
     at?: string;
     since?: string;
   };
-  /** Optional app stop-on-purpose state from `.stopped` (feature 079). */
+  /** Optional app stop-on-purpose or encrypted-data locked state (features 079, 081). */
   app?: {
-    status: "running" | "stopped";
+    status: "running" | "stopped" | "locked";
     since?: string;
   };
   certificates: {

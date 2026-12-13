@@ -407,3 +407,18 @@ export function buildQuestions(
 
   return questions.map((q) => QuestionSchema.parse(q));
 }
+
+/**
+ * The one encryption-at-rest question asked once for server targets (`onOneServer(provider)`),
+ * default `false`, never for other targets (feature 081, T8113; Plan design 1).
+ */
+export function encryptDataQuestion(previous?: Pick<Requirements, "encryptData">): Question {
+  return QuestionSchema.parse({
+    id: "encryptData",
+    prompt: "Encrypt the app's data at rest on the server?",
+    help: "After a restart the site stays down until the data is unlocked.",
+    kind: "confirm",
+    default: previous?.encryptData ?? false,
+    required: false,
+  });
+}

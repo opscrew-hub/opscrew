@@ -51,6 +51,7 @@ describe("opscrew program", () => {
       "domain",
       "secure",
       "reboot",
+      "unlock",
       "start",
       "stop",
       "restart",
@@ -78,7 +79,7 @@ describe("opscrew program", () => {
     ]) {
       expect(ctx.output).toMatch(new RegExp(`^\\s+${name}\\b`, "m"));
     }
-    expect(ALL_COMMANDS).toHaveLength(42);
+    expect(ALL_COMMANDS).toHaveLength(43);
   });
 
   it("exits 2 for an unknown command", async () => {

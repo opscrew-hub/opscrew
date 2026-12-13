@@ -3,7 +3,7 @@
  * them: the new public half appended beside the old, then the old one's line removed, each over
  * SSH as deploy. Lines are written exactly as cloud-init and the host plan write them.
  */
-import { checkKeyLine, previewKeyLine } from "@opscrew/connector-ssh-host";
+import { checkKeyLine, previewKeyLine, unlockKeyLine } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { shellQuote, storageFolder } from "@opscrew/iac-templates";
@@ -91,6 +91,10 @@ export async function keyHolders(
       .filter((server) => hasServer(plan, server))
       .map((server) => holder(deps, plan, server, which, current));
   }
+  if (which === "unlock-key") {
+    if (plan.dataEncryption === undefined || !hasServer(plan, APP_SERVER)) return [];
+    return [holder(deps, plan, APP_SERVER, which, current)];
+  }
   const entries = [{ plan, paths: deps.paths }, ...(await otherPlans(deps.paths, plan))];
   return entries
     .filter(
@@ -122,6 +126,7 @@ export function keyLine(
     return checkKeyLine(bareKey(publicKey), repository, root);
   }
   if (which === "preview-key") return previewKeyLine(bareKey(publicKey), repository, plan.app.name);
+  if (which === "unlock-key") return unlockKeyLine(bareKey(publicKey), repository, plan.app.name);
   return publicKey.trim();
 }
 
@@ -163,6 +168,19 @@ grep -qF -- "$old" "$k" || exit 0
 t=$(mktemp "$k.XXXXXX") || exit 1
 if ! grep -vF -- "$old" "$k" > "$t"; then rm -f "$t"; exit 1; fi
 chmod 600 "$t" && mv -f "$t" "$k"
+`;
+}
+
+/**
+ * Read-only check that `expected` is present verbatim in `$HOME/.ssh/authorized_keys` (used to
+ * prove an `unlock-key` rotation without invoking the forced unlock command or writing fake lines
+ * to `unlock.log`, Finding 18).
+ */
+export function verifyKeyLineScript(expected: string): string {
+  return `set -eu
+expected=${shellQuote(expected)}
+${KEYS}
+[ -f "$k" ] && grep -qxF -- "$expected" "$k"
 `;
 }
 

@@ -10,20 +10,30 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
+  _edge_file=edge/compose.yaml
+  _edge_crypt=""
+  for _cd in ../*/.crypt; do
+    if [ -d "$_cd" ]; then _edge_crypt=1; break; fi
+  done
+  if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
+    awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+    _edge_file=.edge.resolved
+  fi
   rm -f .edge.previous
   if [ -n "$proxy" ] && [ "$proxy" != nginx ]; then
     echo '::notice::OpsCrew switches this server'\\''s proxy from Caddy to nginx (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while nginx starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.'
     cp "$EDGE_DIR"/compose.yaml .edge.previous
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
   elif [ "$uploaded" -gt "\${current:-0}" ]; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server is now version $uploaded."
-  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s edge/compose.yaml "$EDGE_DIR"/compose.yaml; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
   elif [ "$uploaded" -lt "\${current:-0}" ]; then
     echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
   fi
+  rm -f .edge.resolved
   for f in origin.pem origin.key pull.pem; do
     if [ -f "$EDGE_DIR"/tls/shop/$f ]; then mv -f "$EDGE_DIR"/tls/shop/$f "$EDGE_DIR"/tls/shop/$f.previous; else rm -f "$EDGE_DIR"/tls/shop/$f.previous; fi
   done
@@ -199,20 +209,30 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
   uploaded="$(sed -n 's/^x-opscrew-edge-version: //p' edge/compose.yaml)"
   current="$(sed -n 's/^x-opscrew-edge-version: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
   proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
+  _edge_file=edge/compose.yaml
+  _edge_crypt=""
+  for _cd in ../*/.crypt; do
+    if [ -d "$_cd" ]; then _edge_crypt=1; break; fi
+  done
+  if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
+    awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+    _edge_file=.edge.resolved
+  fi
   rm -f .edge.previous
   if [ -n "$proxy" ] && [ "$proxy" != nginx ]; then
     echo '::notice::OpsCrew switches this server'\\''s proxy from Caddy to nginx (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while nginx starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while certbot gets their certificates.'
     cp "$EDGE_DIR"/compose.yaml .edge.previous
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
   elif [ "$uploaded" -gt "\${current:-0}" ]; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server is now version $uploaded."
-  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s edge/compose.yaml "$EDGE_DIR"/compose.yaml; then
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+  elif [ "$uploaded" -eq "\${current:-0}" ] && ! cmp -s "$_edge_file" "$EDGE_DIR"/compose.yaml; then
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server now has this app's settings (its ports, and the Cloudflare addresses it trusts)."
   elif [ "$uploaded" -lt "\${current:-0}" ]; then
     echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."
   fi
+  rm -f .edge.resolved
   cp edge/tls/pull.pem "$EDGE_DIR"/tls/shop/pull.pem.new
   for f in origin.pem origin.key pull.pem; do
     if [ -f "$EDGE_DIR"/tls/shop/$f.new ]; then
@@ -278,11 +298,19 @@ exports[`the deploy on the nginx edge > matches the snapshots of the first certi
     _edge_file=.edge.resolved
     echo "Caddy keeps this server's memory limit of $_caddy_server MB, which is larger than this app's $_caddy_mine MB (target.caddyMemoryMb): the OpsCrew apps on the server share it."
   fi
+  _edge_crypt=""
+  for _cd in ../*/.crypt; do
+    if [ -d "$_cd" ]; then _edge_crypt=1; break; fi
+  done
+  if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
+    awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+    _edge_file=.edge.resolved
+  fi
   rm -f .edge.previous
   if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
     echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
     cp "$EDGE_DIR"/compose.yaml .edge.previous
-    cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+    cp "$_edge_file" "$EDGE_DIR"/compose.yaml
   elif [ "$uploaded" -gt "\${current:-0}" ]; then
     cp "$_edge_file" "$EDGE_DIR"/compose.yaml
     echo "OpsCrew's shared edge on this server is now version $uploaded."

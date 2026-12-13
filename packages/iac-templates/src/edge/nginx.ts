@@ -10,6 +10,7 @@ import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/se
 import type { BasicAuthSite } from "./basic-auth";
 import { appProxyAlias } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
+import { nginxLockedLines } from "./locked";
 import { nginxHeaderVar, type SharedOriginHeader } from "./origin-token";
 
 /**
@@ -297,6 +298,12 @@ export interface NginxSite {
    * leaving exact `location = <healthPath>` (and ACME challenges) unauthenticated.
    */
   basicAuth?: BasicAuthSite | undefined;
+  /**
+   * Encrypted environment app name (feature 081, FR-8114): while `/run/opscrew/unlocked/<app>` is
+   * absent, every request answers 503 with `Retry-After: 300`, `Cache-Control: no-store` and the
+   * plain locked page before proxying.
+   */
+  lockedApp?: string | undefined;
 }
 
 /** `hosts` split into those the site serves and those that redirect, and where they redirect. */
@@ -345,6 +352,7 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     ...(o.hsts ? [header("Strict-Transport-Security", HSTS)] : []),
     ...BASELINE_HEADERS.map(([name, value]) => header(name, value)),
     ...(o.h3 ? [`\tadd_header Alt-Svc 'h3=":443"; ma=2592000' always;`] : []),
+    ...(site.lockedApp === undefined ? [] : nginxLockedLines(site.lockedApp)),
     ...(basicAuth === undefined
       ? []
       : [`\tauth_basic "${basicAuth.realm}";`, `\tauth_basic_user_file ${basicAuth.file};`]),
@@ -415,6 +423,7 @@ function redirectedOverHttp(
   if (moved.length === 0 || to === undefined) return [];
   return httpServer(moved.join(" "), [
     ...before,
+    ...(site.lockedApp === undefined ? [] : nginxLockedLines(site.lockedApp)),
     "\tlocation / {",
     `\t\treturn 308 ${scheme}://${to}$request_uri;`,
     "\t}",
@@ -460,7 +469,10 @@ function tlsServer(site: NginxSite, hosts: readonly string[], tls: readonly stri
   return [
     ...(served.length > 0 ? server(served, serve(site, { hsts: !local, h3: !local })) : []),
     ...(moved.length > 0 && to !== undefined
-      ? server(moved, [`\treturn 308 https://${to}$request_uri;`])
+      ? server(moved, [
+          ...(site.lockedApp === undefined ? [] : nginxLockedLines(site.lockedApp)),
+          `\treturn 308 https://${to}$request_uri;`,
+        ])
       : []),
   ];
 }

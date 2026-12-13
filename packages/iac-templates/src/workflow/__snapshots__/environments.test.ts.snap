@@ -1486,11 +1486,19 @@ jobs:
               _edge_file=.edge.resolved
               echo "Caddy keeps this server's memory limit of $_caddy_server MB, which is larger than this app's $_caddy_mine MB (target.caddyMemoryMb): the OpsCrew apps on the server share it."
             fi
+            _edge_crypt=""
+            for _cd in ../*/.crypt; do
+              if [ -d "$_cd" ]; then _edge_crypt=1; break; fi
+            done
+            if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
+              awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+              _edge_file=.edge.resolved
+            fi
             rm -f .edge.previous
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/environments/staging/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
-              cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
               cp "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."
@@ -3484,11 +3492,19 @@ jobs:
               _edge_file=.edge.resolved
               echo "Caddy keeps this server's memory limit of $_caddy_server MB, which is larger than this app's $_caddy_mine MB (target.caddyMemoryMb): the OpsCrew apps on the server share it."
             fi
+            _edge_crypt=""
+            for _cd in ../*/.crypt; do
+              if [ -d "$_cd" ]; then _edge_crypt=1; break; fi
+            done
+            if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
+              awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+              _edge_file=.edge.resolved
+            fi
             rm -f .edge.previous
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
-              cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
               cp "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."
@@ -5071,11 +5087,19 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               _edge_file=.edge.resolved
               echo "Caddy keeps this server's memory limit of $_caddy_server MB, which is larger than this app's $_caddy_mine MB (target.caddyMemoryMb): the OpsCrew apps on the server share it."
             fi
+            _edge_crypt=""
+            for _cd in ../*/.crypt; do
+              if [ -d "$_cd" ]; then _edge_crypt=1; break; fi
+            done
+            if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
+              awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+              _edge_file=.edge.resolved
+            fi
             rm -f .edge.previous
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/environments/eu-staging/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
-              cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
               cp "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."
@@ -6618,11 +6642,19 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               _edge_file=.edge.resolved
               echo "Caddy keeps this server's memory limit of $_caddy_server MB, which is larger than this app's $_caddy_mine MB (target.caddyMemoryMb): the OpsCrew apps on the server share it."
             fi
+            _edge_crypt=""
+            for _cd in ../*/.crypt; do
+              if [ -d "$_cd" ]; then _edge_crypt=1; break; fi
+            done
+            if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
+              awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+              _edge_file=.edge.resolved
+            fi
             rm -f .edge.previous
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/environments/staging/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
-              cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
               cp "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."
@@ -8173,7 +8205,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             if [ -n "$proxy" ] && [ "$proxy" != caddy ]; then
               echo '::notice::OpsCrew switches this server'\\''s proxy from nginx to Caddy (target.edge in opscrew/environments/dev/plan.yaml). kamal-proxy and the apps keep running; the sites stop for a few seconds while Caddy starts, and hostnames not proxied by Cloudflare have no HTTPS for under a minute while Caddy gets their certificates.'
               cp "$EDGE_DIR"/compose.yaml .edge.previous
-              cp edge/compose.yaml "$EDGE_DIR"/compose.yaml
+              cp "$_edge_file" "$EDGE_DIR"/compose.yaml
             elif [ "$uploaded" -gt "\${current:-0}" ]; then
               cp "$_edge_file" "$EDGE_DIR"/compose.yaml
               echo "OpsCrew's shared edge on this server is now version $uploaded."

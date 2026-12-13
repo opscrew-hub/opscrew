@@ -44,6 +44,7 @@ import { APP_SERVER, type DeployPlan, isHostingTarget } from "@opscrew/plan-sche
 import { formatUtc } from "@opscrew/secops";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
+import { requireUnlockedHost } from "../crypt";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
@@ -767,6 +768,11 @@ export async function drillSnapshot(
     );
   }
   const host = (await dataHosts(run, [APP_SERVER])).get(APP_SERVER) as ScriptHost;
+  await requireUnlockedHost(plan, host, {
+    what: "run a restore drill",
+    environment,
+    flags: run.flags,
+  });
   if (request.remove === true) return removeOn(run, host);
   return drillOn(run, host, request, target === "computer" ? "computer" : "server");
 }

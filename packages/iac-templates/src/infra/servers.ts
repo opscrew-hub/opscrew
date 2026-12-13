@@ -4,7 +4,12 @@ import type {
   ProviderVolumeModuleSpec,
   VariablePrefix,
 } from "@opscrew/contracts";
-import type { CloudProvider, DeployPlan, StorageServer } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type CloudProvider,
+  type DeployPlan,
+  type StorageServer,
+} from "@opscrew/plan-schema";
 import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import { usesCompactEdgeCidrs } from "../predicates";
 import type { RenderContext } from "../types";
@@ -600,6 +605,81 @@ export function storageVolume(call: ExtraServerCall): {
       module: `volume_${call.name}`,
       serverModule: call.module,
     },
+  };
+}
+
+/**
+ * The app server's encrypted data volume (feature 081, T8112): `module "volume_app"` beside
+ * `module "server"`, `var.volume_gb`, and `output "crypt_volume"`. Undefined unless
+ * `plan.dataEncryption?.backing === "volume"`.
+ * @throws Error when the app server's provider declares no `volumeModule`.
+ */
+export function appCryptVolume(
+  plan: DeployPlan,
+  server: { slot: string; prefix: VariablePrefix; provider: CloudProviderDefinition } | undefined,
+):
+  | {
+      spec: ProviderVolumeModuleSpec;
+      call: ProviderVolumeCall;
+      sizeVar: string;
+      sizeGb: number;
+      serverNoun: string;
+      main: string[];
+      variables: VariableSpec[];
+      outputs: string[];
+      tfvars: Record<string, unknown>;
+    }
+  | undefined {
+  if (plan.dataEncryption?.backing !== "volume" || server === undefined) return undefined;
+  const spec = server.provider.terraform.volumeModule;
+  if (spec === undefined) {
+    throw new Error(
+      `${server.provider.displayName} has no volume OpsCrew can attach, so dataEncryption.backing "volume" can't be provisioned there: run \`opscrew design\` to switch to file backing.`,
+    );
+  }
+  const call: ProviderVolumeCall = {
+    prefix: server.prefix,
+    server: APP_SERVER,
+    module: "volume_app",
+    serverModule: server.slot,
+  };
+  const sizeVar = `${server.prefix}volume_gb`;
+  const sizeGb = plan.dataEncryption.sizeGb;
+  const noun = server.provider.serverNoun;
+  return {
+    spec,
+    call,
+    sizeVar,
+    sizeGb,
+    serverNoun: noun,
+    main: moduleBlock({
+      comment: [
+        `# The app ${noun}'s encrypted data volume, a module of its own: replacing the ${noun} moves only`,
+        "# the attachment, and the encrypted data stays.",
+      ],
+      name: call.module,
+      source: spec.name,
+      args: spec.arguments(call),
+    }),
+    variables: [
+      {
+        name: sizeVar,
+        type: "number",
+        description: `Size in GB of the app ${noun}'s encrypted data volume. It can only grow.`,
+      },
+    ],
+    outputs: [
+      "# The app's encrypted data volume: its id, the path the server finds it at, and its size in GB.",
+      'output "crypt_volume" {',
+      "  value = {",
+      `    volume_id   = module.${call.module}.volume_id`,
+      `    device_path = module.${call.module}.device_path`,
+      `    size_gb     = var.${sizeVar}`,
+      "  }",
+      "}",
+      "",
+    ],
+    tfvars: { [sizeVar]: sizeGb },
   };
 }
 

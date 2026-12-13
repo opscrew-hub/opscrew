@@ -41,6 +41,7 @@ import {
   SSHD_HEADER,
   SYSCTL_FILE,
   TUNNELS_DIR,
+  UNLOCK_KEY_LINE_RE,
 } from "../constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "../copy-control";
 import {
@@ -94,7 +95,7 @@ const JUMPS = [fakeJump("tcp", 80), fakeJump("tcp", 443), fakeJump("udp", 443)];
 
 /** The scheduled check's and the preview keys' lines in OpsCrew's form (the deploy-key step keeps them). */
 const CHECK_LINE = new RegExp(
-  `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
+  `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`,
 );
 
 export const OS_PRESETS = {
@@ -629,7 +630,7 @@ export class FakeHost implements RemoteExec {
       }
       return this.drillsRemoveScript(name, params);
     }
-    if (/^check-key(\.remove)?\.(check|apply|verify)$/.test(name)) {
+    if (/^(check-key|unlock-key)(\.remove)?\.(check|apply|verify)$/.test(name)) {
       if (!deploy) throw new Error(`fake host: ${name} must run as deploy`);
       return this.checkKeyScript(name, params);
     }
@@ -3347,7 +3348,7 @@ export class FakeHost implements RemoteExec {
     if (deploy === undefined) return fail("The deploy user has no home directory.");
     const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
     const ours = (key: string) => comment.test(key);
-    const remove = name.startsWith("check-key.remove");
+    const remove = name.includes(".remove.");
     const ok = remove
       ? !deploy.keys.some(ours)
       : deploy.keys.filter(ours).length === 1 && deploy.keys.includes(p.LINE ?? "");

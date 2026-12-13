@@ -247,13 +247,25 @@ export async function runUptime(env, io) {
       if (e.appStopped !== null) {
         if (budget === 0) continue;
         budget--;
-        const message = {
-          down: false,
-          title: `OpsCrew uptime check: ${name} is stopped on purpose`,
-          text: `OpsCrew uptime check: ${name} is stopped on purpose on ${hostname} (since ${utc(e.appStopped.since)}).`,
-        };
+        const locked = e.appStopped.locked === true;
+        const message = locked
+          ? {
+              down: false,
+              title: `OpsCrew uptime check: ${name} is locked after a restart`,
+              text: `OpsCrew uptime check: ${name} on ${hostname} is waiting for its encrypted data to unlock (since ${utc(e.appStopped.since)}).`,
+            }
+          : {
+              down: false,
+              title: `OpsCrew uptime check: ${name} is stopped on purpose`,
+              text: `OpsCrew uptime check: ${name} is stopped on purpose on ${hostname} (since ${utc(e.appStopped.since)}).`,
+            };
         if (!(await post(e, message, io.fetch))) continue;
-        e.next[hostname] = { status: "stopped", since: e.appStopped.since, reason };
+        e.next[hostname] = {
+          status: "stopped",
+          since: e.appStopped.since,
+          reason,
+          ...(locked ? { locked: true } : {}),
+        };
         e.changed = true;
         continue;
       }
@@ -468,6 +480,13 @@ export async function handleReport(request, env, io) {
       }
     }
     await kv.put(STOPPED + id, JSON.stringify({ since: stoppedSince, at }));
+  } else if (report.app?.status === "locked") {
+    const existing = await kv.get(STOPPED + id, "json");
+    const lockedSince =
+      existing?.locked === true && typeof existing.since === "string"
+        ? existing.since
+        : iso(at * 1000);
+    await kv.put(STOPPED + id, JSON.stringify({ since: lockedSince, at, locked: true }));
   } else if (report.app?.status === "running") {
     const existing = await kv.get(STOPPED + id, "json");
     if (existing !== null) await kv.delete(STOPPED + id);
@@ -614,7 +633,7 @@ const REPORT_FIELDS = {
   ),
   app: check(
     {
-      status: oneOf("running", "stopped"),
+      status: oneOf("running", "stopped", "locked"),
       since: matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
     },
     [],

@@ -9,6 +9,7 @@ export * from "./azure";
 export * from "./check";
 export * from "./cloudflare-move";
 export * from "./context";
+export * from "./crypt";
 export { readDeclared, withDeclaredFacts } from "./declared";
 export * from "./design";
 export * from "./destroy";
@@ -74,6 +75,12 @@ export {
   type SiteRotationOptions,
 } from "./rotate/app-site";
 export { dropPreviousNames, isAppName } from "./rotate/app-values";
+export {
+  type DataKeyGitHub,
+  type DataKeyRotation,
+  type RotateDataKeyServices,
+  rotateDataKey,
+} from "./rotate/data-key";
 export {
   type EdgeOriginTokenRotationOptions,
   type EdgeOriginTokenRotationResult,

@@ -22,7 +22,7 @@ import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-exte
 import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
-import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
+import { FILES_VOLUME, HEADER_SCRIPT, SQLITE_VOLUME } from "../runtime";
 import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
@@ -122,15 +122,20 @@ export const SNAPSHOT_SCRIPT = "snapshot.sh";
  */
 export const SNAPSHOT_FUNCTIONS = `OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./${SNAPSHOT_SCRIPT}`;
 
+/** Snapshot part name and file holding the gzipped LUKS2 header backup (feature 081, T8111). */
+export const CRYPT_HEADER_PART = "crypt-header";
+export const CRYPT_HEADER_FILE = "crypt-header.bin.gz";
+
 /**
  * One part of a snapshot: a service that keeps data, the app's SQLite/kept/named volumes,
- * self-hosted Gitea, the game's shared data folder or the game-server agent's world backups.
+ * self-hosted Gitea, the game's shared data folder, the game-server agent's world backups, or
+ * an encrypted environment's LUKS2 header backup.
  */
 export interface SnapshotPart {
   /**
    * The service's name; `sqlite`/`files`/`vol_<name>` for app volumes, `gitea`/`gitea-db` for
    * self-hosted Gitea, `game-data` for the game's shared data folder, `game-backups` for the
-   * game-server agent's world backups.
+   * game-server agent's world backups, `crypt-header` for the LUKS2 header backup.
    */
   name: string;
   kind:
@@ -142,6 +147,7 @@ export interface SnapshotPart {
     | "gitea-db"
     | "game-data"
     | "game-backups"
+    | "crypt-header"
     | "storage-files";
   /** Its file in the snapshot's folder (024 plan.md 1.). */
   file: string;
@@ -306,6 +312,16 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
             file: `${GAME_AGENT_BACKUP_PREFIX}.tar`,
             online: true,
             folder: `${GAME_AGENT_BACKUP_PREFIX}/${worldBackups.dir}`,
+          } as const,
+        ]),
+    ...(plan.dataEncryption === undefined
+      ? []
+      : [
+          {
+            name: CRYPT_HEADER_PART,
+            kind: "crypt-header",
+            file: CRYPT_HEADER_FILE,
+            online: true,
           } as const,
         ]),
   ];
@@ -751,6 +767,9 @@ export function partRestore(part: SnapshotPart): PartRestore {
         `umask 077 && export PGPASSWORD="$POSTGRES_PASSWORD" && psql -X -q -h gitea-db -U gitea -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS gitea WITH (FORCE)" -c "CREATE DATABASE gitea OWNER gitea" && pg_restore -h gitea-db -U gitea -d gitea --no-owner --single-transaction ${file}`,
     };
   }
+  if (part.kind === "crypt-header") {
+    return { stop: false };
+  }
   const { name: service, kind } = part;
   if (databaseKind(kind)) {
     const { login } = DATABASES[kind];
@@ -846,6 +865,10 @@ function serverRestore(
   logOverride?: string,
 ): string[] {
   const log = project !== undefined ? logOf(project) : (logOverride ?? logOf(project));
+  if (part.kind === "crypt-header") {
+    // A restore never applies the LUKS2 header backup (081 design 11).
+    return [":"];
+  }
   if (part.kind === "storage-files") {
     // A drill's copy mounts its own folder beside its Compose file, never the live storage files.
     const folder = partFolder(part);
@@ -1014,9 +1037,20 @@ function partCommands(
   dir: string = SNAPSHOTS_DIR,
   log: string = SNAPSHOT_LOG,
   garageBucket?: string,
+  app?: string,
 ): PartCommands {
   const file = `${dir}/"$2"/${part.file}`;
   const restore = serverRestore(part, file, project, log);
+  if (part.kind === "crypt-header") {
+    const tmp = `${dir}/"$2"/${CRYPT_HEADER_PART}.bin.tmp`;
+    const targetApp = app ?? "";
+    return {
+      take: [
+        `sudo -n ${HEADER_SCRIPT} ${targetApp} > ${tmp} 2>> ${log} && gzip -c ${tmp} > ${file} 2>> ${log} && rm -f ${tmp} || { rm -f ${tmp} ${file}; return 1; }`,
+      ],
+      restore,
+    };
+  }
   if (part.kind === "storage-files") {
     const folder = partFolder(part);
     const meta = `${dir}/"$2"/${part.name}.meta`;
@@ -1164,24 +1198,28 @@ function appVolumeFunction(
   name: string,
   volume: string,
   project: RestoreProject | undefined,
+  encrypted: boolean,
 ): string[] {
   const owner =
     project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+  const suffix = encrypted && project === undefined ? `crypt_${volume}` : volume;
   return shellFunction(name, [
-    `  _volume="${owner}_${volume}"`,
+    `  _volume="${owner}_${suffix}"`,
     '  docker volume inspect "$_volume" > /dev/null 2>&1',
   ]);
 }
 
 /**
  * Parameterized version of {@link appVolumeFunction} for named `storage.volumes` entries: sets
- * `$_volume` to `<owner>_$1` and checks that Docker already created the volume.
+ * `$_volume` to `<owner>_$1` (or `<owner>_crypt_$1` when encrypted) and checks that Docker already
+ * created the volume.
  */
-function namedAppVolumeFunction(project: RestoreProject | undefined): string[] {
+function namedAppVolumeFunction(project: RestoreProject | undefined, encrypted: boolean): string[] {
   const owner =
     project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+  const suffix = encrypted && project === undefined ? "crypt_$1" : "$1";
   return shellFunction("snapshot_app_volume", [
-    `  _volume="${owner}_$1"`,
+    `  _volume="${owner}_${suffix}"`,
     '  docker volume inspect "$_volume" > /dev/null 2>&1',
   ]);
 }
@@ -1309,7 +1347,10 @@ function functionPieces(
       ? plan.storage.objectStorage.bucket
       : undefined;
   const commands = new Map(
-    parts.map((part) => [part.name, partCommands(part, project, dir, log, garageBucket)]),
+    parts.map((part) => [
+      part.name,
+      partCommands(part, project, dir, log, garageBucket, plan.app.name),
+    ]),
   );
   const names = (list: readonly SnapshotPart[]) => list.map((part) => part.name).join(" ");
   const compose = composeOf(project);
@@ -1392,13 +1433,23 @@ function functionPieces(
       '  snapshot_start "$1"',
     ]),
     snapshot_sqlite_volume: parts.some((part) => part.kind === "sqlite")
-      ? appVolumeFunction("snapshot_sqlite_volume", SQLITE_VOLUME, project)
+      ? appVolumeFunction(
+          "snapshot_sqlite_volume",
+          SQLITE_VOLUME,
+          project,
+          plan.dataEncryption !== undefined,
+        )
       : [],
     snapshot_files_volume: parts.some((part) => part.kind === "files")
-      ? appVolumeFunction("snapshot_files_volume", FILES_VOLUME, project)
+      ? appVolumeFunction(
+          "snapshot_files_volume",
+          FILES_VOLUME,
+          project,
+          plan.dataEncryption !== undefined,
+        )
       : [],
     snapshot_app_volume: parts.some((part) => part.kind === "volume")
-      ? namedAppVolumeFunction(project)
+      ? namedAppVolumeFunction(project, plan.dataEncryption !== undefined)
       : [],
     part_take: shellFunction(
       "part_take",
