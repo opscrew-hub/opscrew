@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
@@ -242,6 +250,51 @@ describe("input validation before any remote command (T7901)", () => {
     expect(script).toContain("docker compose start 'app' 'mailer'");
     expect(script).toContain("docker compose restart --no-deps 'mailer'");
     expect(script).toContain("rm -f .stopped");
+
+    const writeScript = renderApplyAppControlScript({
+      app: "shop",
+      steps: [{ verb: "stop", services: ["app"] }],
+      expected: "a".repeat(64),
+      marker: { write: { stoppedAt: "2026-12-11T10:00:00Z", runId: "local-112233445566" } },
+    });
+    expect(writeScript).toContain('chmod 644 "$_tmp"');
+  });
+
+  it("never leaks docker.host into readAppControl or applyAppControl error messages", async () => {
+    const secretHost = "203.0.113.77";
+    const failingRemote: RemoteExec = {
+      host: secretHost,
+      run: async () => ({ stdout: "", stderr: "", exitCode: 1, timedOut: false }),
+    };
+    const timeoutRemote: RemoteExec = {
+      host: secretHost,
+      run: async () => ({ stdout: "", stderr: "", exitCode: 1, timedOut: true }),
+    };
+
+    for (const remote of [failingRemote, timeoutRemote]) {
+      await expect(readAppControl(remote, "shop", { serverName: "app" })).rejects.toThrow(
+        /server app/,
+      );
+      await readAppControl(remote, "shop", { serverName: "app" }).catch((err: Error) => {
+        expect(err.message).not.toContain(secretHost);
+      });
+      await expect(
+        applyAppControl(remote, {
+          app: "shop",
+          steps: [{ verb: "stop", services: ["app"] }],
+          expected: "a".repeat(64),
+          serverName: "app",
+        }),
+      ).rejects.toThrow(/server app/);
+      await applyAppControl(remote, {
+        app: "shop",
+        steps: [{ verb: "stop", services: ["app"] }],
+        expected: "a".repeat(64),
+        serverName: "app",
+      }).catch((err: Error) => {
+        expect(err.message).not.toContain(secretHost);
+      });
+    }
   });
 
   it("parses unreadable markers without echoing their text, and parses controller versions", () => {
@@ -255,7 +308,7 @@ describe("input validation before any remote command (T7901)", () => {
         "===LOCK===",
         "free",
         "===HELD===",
-        "held rotation " + "a".repeat(64),
+        `held rotation ${"a".repeat(64)}`,
         "===ACTIVE_COPIES===",
         "absent",
         "===POOL_COPIES===",
@@ -340,11 +393,15 @@ describe.skipIf(!SH_AVAILABLE)("real sh execution with stub docker (T7901)", () 
       }),
     ).resolves.toBeUndefined();
 
-    const written = JSON.parse(readFileSync(join(env.appDir, STOPPED_MARKER), "utf8"));
+    const markerPath = join(env.appDir, STOPPED_MARKER);
+    const written = JSON.parse(readFileSync(markerPath, "utf8"));
     expect(written).toEqual({
       stoppedAt: "2026-12-11T10:00:00Z",
       runId: "local-112233445566",
     });
+    if (process.platform !== "win32") {
+      expect(statSync(markerPath).mode & 0o777).toBe(0o644);
+    }
     expect(env.calls()).toContain("docker compose stop app");
 
     // Now remove the marker with a start step.

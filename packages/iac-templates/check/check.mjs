@@ -638,6 +638,7 @@ function checkCredential(check, io) {
 
 /** The app folder name on the server for `environment` of check.json. */
 function appFolderName(environment) {
+  if (environment.app) return environment.app;
   if (environment.snapshots?.app) return environment.snapshots.app;
   if (environment.controller?.app) return environment.controller.app;
   const [app, envName] = environment.key.split("/");
@@ -974,31 +975,41 @@ async function checkController(check, read, io) {
   };
 }
 
+/** Line written to `.snapshots/scheduled.log` when a scheduled snapshot skips a stopped app. */
+const STOPPED_SNAPSHOT_LINE = "skipped: the app is stopped";
+
 /**
  * How CHECK_COMMAND reads a scheduled snapshot's log (`.snapshots/scheduled.log` in the app's
  * folder) from its `lines`: `snapshot.sh` prints the snapshot's id once it is taken, then what
  * its copy off the server says. `id` is the last scheduled snapshot id line, absent without one,
- * and `after` the non-empty lines that follow it (all of them without one). OpsCrew's `status`
- * reads the log's lines with it, and only it shows what they say.
+ * `skipped` is true when the log holds only {@link STOPPED_SNAPSHOT_LINE}, and `after` the
+ * non-empty lines that follow it (all of them without one). OpsCrew's `status` reads the log's
+ * lines with it, and only it shows what they say.
  * @param {readonly string[]} lines
- * @returns {{ id?: string, after: string[] }}
+ * @returns {{ id?: string, skipped?: boolean, after: string[] }}
  */
 export function scheduledLog(lines) {
   const at = lines.findLastIndex((line) => SCHEDULED_ID.test(line));
+  const after = lines.slice(at + 1).filter((line) => line.trim() !== "");
+  const skipped =
+    at === -1 && after.length > 0 && after.every((line) => line.trim() === STOPPED_SNAPSHOT_LINE);
   return {
     ...(at === -1 ? {} : { id: lines[at] }),
-    after: lines.slice(at + 1).filter((line) => line.trim() !== ""),
+    ...(skipped ? { skipped: true } : {}),
+    after,
   };
 }
 
 /**
  * The rule for a scheduled snapshot's log, the scheduled check's and `status`'s: its last run
- * failed unless it printed the snapshot's id (`id`) and nothing follows it (`after`, how many
- * non-empty lines do: {@link scheduledLog}). With an `id`, only its copy off the server failed.
- * @param {{ id?: string, after: number }} log
+ * failed unless it was skipped on purpose while the app is stopped (`skipped: true`), or it
+ * printed the snapshot's id (`id`) and nothing follows it (`after`, how many non-empty lines do:
+ * {@link scheduledLog}). With an `id`, only its copy off the server failed.
+ * @param {{ id?: string, skipped?: boolean, after: number }} log
  * @returns {boolean}
  */
 export function scheduledFailed(log) {
+  if (log.skipped === true) return false;
   return log.id === undefined || log.after > 0;
 }
 

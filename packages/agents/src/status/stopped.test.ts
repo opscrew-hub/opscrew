@@ -59,7 +59,7 @@ describe("status/stopped (T7910)", () => {
     });
     expect(rep.lines).toEqual([
       "The app: stopped (since 2026-12-12 10:00 UTC) on app and data. Start it with `opscrew start`.",
-      "  Site check: not answering (expected while the app is stopped, not a fault).",
+      "  Site check: a failing site check is expected while the app is stopped, not a fault.",
     ]);
   });
 
@@ -97,7 +97,7 @@ describe("status/stopped (T7910)", () => {
       "The app: stopped (Portainer reports the stack stopped). Start it with `opscrew start`.",
     );
     expect(full.lines.join("\n")).toContain(
-      "Site check: not answering (expected while the app is stopped, not a fault).",
+      "Site check: a failing site check is expected while the app is stopped, not a fault.",
     );
   });
 

@@ -400,20 +400,21 @@ export function parseReadAppControlOutput(stdout: string): AppControlFacts {
 export async function readAppControl(
   docker: RemoteExec,
   app: string,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; serverName?: string } = {},
 ): Promise<AppControlFacts> {
+  const target = options.serverName === undefined ? "the server" : `server ${options.serverName}`;
   const script = renderReadAppControlScript(app);
   const result = await docker.run(script, { timeoutMs: options.timeoutMs ?? READ_TIMEOUT_MS });
   if (result.timedOut) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `Timed out reading the app's containers on ${docker.host}.`,
+      `Timed out reading the app's containers on ${target}.`,
     );
   }
   if (result.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `Could not read the app's containers on ${docker.host} (exit ${result.exitCode}).`,
+      `Could not read the app's containers on ${target} (exit ${result.exitCode}).`,
     );
   }
   return parseReadAppControlOutput(result.stdout);
@@ -526,6 +527,7 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
     markerLines.push(
       "_tmp=$(mktemp .stopped.XXXXXX)",
       `printf '%s\\n' ${shellQuote(json)} > "$_tmp"`,
+      'chmod 644 "$_tmp"',
       `mv -f "$_tmp" ${STOPPED_MARKER}`,
     );
   }
@@ -559,15 +561,16 @@ export function renderApplyAppControlScript(input: ApplyAppControlInput): string
  */
 export async function applyAppControl(
   docker: RemoteExec,
-  input: ApplyAppControlInput,
+  input: ApplyAppControlInput & { serverName?: string },
 ): Promise<void> {
+  const target = input.serverName === undefined ? "the server" : `server ${input.serverName}`;
   const valid = validateApplyInput(input);
   const script = renderApplyAppControlScript(input);
   const result = await docker.run(script, { timeoutMs: input.timeoutMs ?? APPLY_TIMEOUT_MS });
   if (result.timedOut) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      `Timed out running the app-control steps on ${docker.host}; nothing else was changed on this server.`,
+      `Timed out running the app-control steps on ${target}; nothing else was changed on this server.`,
     );
   }
   if (result.exitCode === 0) return;
@@ -605,6 +608,6 @@ export async function applyAppControl(
   }
   throw new OpsCrewError(
     "COMMAND_FAILED",
-    `Could not apply the app-control change on ${docker.host} (exit ${result.exitCode}); nothing else was changed on this server.`,
+    `Could not apply the app-control change on ${target} (exit ${result.exitCode}); nothing else was changed on this server.`,
   );
 }

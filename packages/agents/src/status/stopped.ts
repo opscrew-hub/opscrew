@@ -5,6 +5,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { appDirs, STOPPED_MARKER, StoppedMarkerSchema } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
 import { portainerStackName, portainerTarget, shellQuote } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
@@ -135,9 +136,11 @@ async function readServerStopped(
   plan: DeployPlan,
   serverName: string,
   options: ComponentStatusOptions,
+  shells?: ReadonlyMap<string, RemoteExec>,
 ): Promise<ServerStoppedReading> {
   try {
-    const { remote } = await serverShell(deps, plan, serverName, options.services);
+    const existing = shells?.get(serverName);
+    const remote = existing ?? (await serverShell(deps, plan, serverName, options.services)).remote;
     const result = await remote.run(stoppedReadCommand(plan.app.name), {
       timeoutMs: READ_TIMEOUT_MS,
     });
@@ -155,6 +158,7 @@ export async function readAppStoppedStatus(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions = {},
+  shells?: ReadonlyMap<string, RemoteExec>,
 ): Promise<AppStoppedStatus> {
   if (plan.target.provider === "portainer") {
     return readPortainerStopped(deps, plan, options);
@@ -173,7 +177,7 @@ export async function readAppStoppedStatus(
   const unreadableServers: string[] = [];
   let since: string | undefined;
   for (const name of appServers(plan)) {
-    const reading = await readServerStopped(deps, plan, name, options);
+    const reading = await readServerStopped(deps, plan, name, options, shells);
     if (reading.kind === "stopped") {
       stoppedServers.push(name);
       if (name === APP_SERVER || since === undefined) since = reading.since;
@@ -212,7 +216,7 @@ export function stoppedStatusLines(
   if (status.kind === "absent") return [];
   const hasWeb = webProcessOf(plan) !== undefined;
   const siteLine = hasWeb
-    ? ["  Site check: not answering (expected while the app is stopped, not a fault)."]
+    ? ["  Site check: a failing site check is expected while the app is stopped, not a fault."]
     : [];
   if (status.kind === "portainer-stopped") {
     return [
@@ -240,8 +244,9 @@ export async function appStoppedReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions = {},
+  shells?: ReadonlyMap<string, RemoteExec>,
 ): Promise<{ status: AppStoppedStatus; lines: string[] }> {
-  const status = await readAppStoppedStatus(deps, plan, options);
+  const status = await readAppStoppedStatus(deps, plan, options, shells);
   if (status.kind === "absent") return { status, lines: [] };
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   return {

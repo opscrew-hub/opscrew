@@ -234,14 +234,14 @@ describe("Feature 079 T7906: two-run Actions operate and report.json", () => {
     expect(r4.status).toBe("ok");
     expect(fake.applyCount).toBe(2);
 
-    // Run 2 twice with one hash -> PLAN_HASH_MISMATCH (exit 1).
+    // Run 2 twice with the SAME command and hash -> PLAN_HASH_MISMATCH (exit 1, US3-4).
     const r5File = path.join(outDir, "r5-replay.json");
     expect(
       await run(
         actionsCtx(),
         "--report",
         r5File,
-        "restart",
+        "start",
         "--env",
         "staging",
         "--approve",
@@ -251,6 +251,27 @@ describe("Feature 079 T7906: two-run Actions operate and report.json", () => {
     const { report: r5 } = await readReport(r5File);
     expect(r5.status).toBe("failed");
     expect(r5.failure?.code).toBe("PLAN_HASH_MISMATCH");
+    expect(fake.applyCount).toBe(2);
+
+    // Also verify stop Run 2 replayed with the same stop hash + --confirm -> PLAN_HASH_MISMATCH.
+    const r5bFile = path.join(outDir, "r5b-stop-replay.json");
+    expect(
+      await run(
+        actionsCtx(),
+        "--report",
+        r5bFile,
+        "stop",
+        "--env",
+        "staging",
+        "--approve",
+        stopHash,
+        "--confirm",
+        "shop-staging",
+      ),
+    ).toBe(1);
+    const { report: r5b } = await readReport(r5bFile);
+    expect(r5b.status).toBe("failed");
+    expect(r5b.failure?.code).toBe("PLAN_HASH_MISMATCH");
     expect(fake.applyCount).toBe(2);
 
     // Run 1 for restart, then a fake deploy between runs -> PLAN_HASH_MISMATCH.

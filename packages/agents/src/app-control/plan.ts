@@ -329,7 +329,12 @@ export function steps(
     const actions: ServerControlAction[] = [];
     for (const server of startOrder) {
       const svcs = startServicesOn(server);
-      if (svcs.length === 0) continue;
+      if (svcs.length === 0) {
+        if (parkedCopies.includes(server)) {
+          actions.push({ server, phase: "start", steps: [] });
+        }
+        continue;
+      }
       actions.push({ server, phase: "start", steps: startStepsFor(plan, svcs) });
     }
     return { actions, parkedCopies };
@@ -353,10 +358,21 @@ export function steps(
   }));
   for (const server of startOrder) {
     const svcs = startServicesOn(server);
-    if (svcs.length === 0) continue;
+    if (svcs.length === 0) {
+      if (parkedCopies.includes(server)) {
+        actions.push({ server, phase: "start", steps: [] });
+      }
+      continue;
+    }
     actions.push({ server, phase: "start", steps: startStepsFor(plan, svcs) });
   }
   return { actions, parkedCopies };
+}
+
+/** True when `planHash` appears in `hashes` (case-insensitive, matching the CLI's `hashListed`). */
+export function hashListed(hashes: readonly string[], planHash: string): boolean {
+  const wanted = planHash.toLowerCase();
+  return hashes.some((hash) => hash.trim().toLowerCase() === wanted);
 }
 
 function verbGerund(verb: AppControlVerb): "Starting" | "Stopping" | "Restarting" {

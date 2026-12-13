@@ -46,12 +46,11 @@ docker compose stop app worker
 docker compose stop -t 120 db
 
 # Start data services first and wait until healthy, then the rest
-docker compose start db
-docker compose up -d --no-recreate --wait db
+docker compose start --wait --wait-timeout 300 db
 docker compose start app worker
 
 # Restart one stateless service without recreating it
-docker compose stop worker && docker compose start worker
+docker compose restart --no-deps worker
 ```
 
 Using `opscrew stop` instead of running `docker compose stop` directly on the server has one extra
@@ -61,7 +60,8 @@ and scheduled snapshots all recognize that you stopped the app on purpose.
 ## Approval and running in GitHub Actions
 
 Every `start`, `stop` and `restart` prints a plan first — listing the environment, target,
-servers, current container states and exact steps — together with a single-use SHA-256 plan hash.
+servers and current containers (their IDs, services, states, start times and images) — together
+with a single-use SHA-256 plan hash.
 
 - **Single-use hash:** the hash binds to the current containers (their IDs, services, states, start
   times and image IDs, or on Portainer the stack ID and status). Once the action runs, or if a
@@ -167,6 +167,10 @@ While `.stopped` is present:
 
 If `.stopped` is corrupted or unreadable, OpsCrew treats the marker as invalid without printing its
 raw contents and warns you in `opscrew status`.
+
+> **Existing servers:** on an environment provisioned before these updates, the marker-aware
+> controllers (v2), `uptime-report.sh` (v3) and the updated read-only check key take effect only
+> after the next `opscrew provision`.
 
 ## Deploys start a stopped app (except pushed deploys on Portainer)
 

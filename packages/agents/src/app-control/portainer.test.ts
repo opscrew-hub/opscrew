@@ -230,5 +230,23 @@ describe("controlApp on standalone Portainer (T7904, US4)", () => {
     ).rejects.toSatisfy(
       (e: unknown) => e instanceof OpsCrewError && e.code === "PLAN_HASH_MISMATCH",
     );
+
+    // Run 2 twice on Portainer with the same stop hash -> PLAN_HASH_MISMATCH (not nothingToDo),
+    // and uppercase hash is accepted on the first run.
+    const first = await controlApp(deps, {
+      verb: "stop",
+      services: { portainer: { client: fake.clientFactory }, github },
+    });
+    expect(first.changed).toBe(true);
+    expect(first.planHash).toBeDefined();
+    await expect(
+      controlApp(deps, {
+        verb: "stop",
+        approved: [(first.planHash as string).toUpperCase()],
+        services: { portainer: { client: fake.clientFactory }, github },
+      }),
+    ).rejects.toSatisfy(
+      (e: unknown) => e instanceof OpsCrewError && e.code === "PLAN_HASH_MISMATCH",
+    );
   });
 });

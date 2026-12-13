@@ -307,6 +307,7 @@ describe("steps ordering and autoscaler parked copies (T7902)", () => {
         ],
       },
       { server: "web-2", phase: "start", steps: [{ verb: "start", services: ["app", "mailer"] }] },
+      { server: "web-3", phase: "start", steps: [] },
     ]);
 
     // Whole-app restart on multi-server: stop phase then start phase.
@@ -321,6 +322,7 @@ describe("steps ordering and autoscaler parked copies (T7902)", () => {
       "start:data",
       "start:app",
       "start:web-2",
+      "start:web-3",
     ]);
 
     // One-service restart uses restart --no-deps.

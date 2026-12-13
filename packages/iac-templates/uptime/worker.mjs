@@ -229,7 +229,15 @@ export async function runUptime(env, io) {
     const current = e.old[hostname];
     const name = label(e.entry);
     if (reason !== null) {
-      if (current?.status === "down" || current?.status === "stopped") continue;
+      if (current?.status === "down") continue;
+      if (current?.status === "stopped") {
+        if (e.appStopped !== null) continue;
+        // The server reported running (stopped:<id> cleared), yet the probe still fails:
+        // treat as a new failure so a real outage after a failed deploy is never swallowed.
+        e.next[hostname] = { status: "suspect", since: iso(now), reason };
+        e.changed = true;
+        continue;
+      }
       if (e.appStopped !== null) {
         if (budget === 0) continue;
         budget--;

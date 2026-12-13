@@ -529,17 +529,43 @@ function stoppedDataServices(plan: DeployPlan, server: string = APP_SERVER): str
  * the pre-release snapshot and release command, then removes the marker. Without the marker,
  * nothing runs.
  */
-export function wakeStoppedLines(plan: DeployPlan, server: string = APP_SERVER): string[] {
+export function wakeStoppedLines(
+  plan: DeployPlan,
+  server: string = APP_SERVER,
+  o: { canary?: boolean } = {},
+): string[] {
   const data = stoppedDataServices(plan, server);
+  const wakeBody =
+    data.length === 0
+      ? [`  rm -f ${STOPPED_MARKER}`]
+      : [
+          '  _wake_svcs=""',
+          `  for _s in ${data.join(" ")}; do`,
+          '    if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then',
+          '      _wake_svcs="${_wake_svcs:+$_wake_svcs }$_s"',
+          "    fi",
+          "  done",
+          '  if [ -n "$_wake_svcs" ]; then',
+          "    docker compose start --wait $_wake_svcs",
+          "  fi",
+          `  rm -f ${STOPPED_MARKER}`,
+        ];
+  if (o.canary === true) {
+    return [
+      'if [ "$MODE" = canary ]; then',
+      `  if [ -f ${STOPPED_MARKER} ]; then`,
+      `    echo ${shellQuote("::error::The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.")}`,
+      "    exit 1",
+      "  fi",
+      `elif [ -f ${STOPPED_MARKER} ]; then`,
+      ...wakeBody,
+      "fi",
+    ];
+  }
   if (data.length === 0) {
     return [`if [ -f ${STOPPED_MARKER} ]; then rm -f ${STOPPED_MARKER}; fi`];
   }
-  return [
-    `if [ -f ${STOPPED_MARKER} ]; then`,
-    `  docker compose start --wait ${data.join(" ")}`,
-    `  rm -f ${STOPPED_MARKER}`,
-    "fi",
-  ];
+  return [`if [ -f ${STOPPED_MARKER} ]; then`, ...wakeBody, "fi"];
 }
 
 /**
@@ -2730,7 +2756,7 @@ export function switchCommands(
     ...(data ? approvalCheck(plan, others) : []),
     ...activeRolloutRefusal(plan, o),
     ...(canary ? canaryPercentCheck() : []),
-    ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER)),
+    ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER, { canary })),
     ...keepFailed(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,

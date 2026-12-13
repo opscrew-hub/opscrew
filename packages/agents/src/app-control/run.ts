@@ -22,6 +22,7 @@ import {
   type AppControlVerb,
   appControlHash,
   appControlRequest,
+  hashListed,
   selection,
   steps,
   targetRefusal,
@@ -131,7 +132,7 @@ export async function controlApp(
     shells.set(serverName, docker);
     let facts: AppControlFacts;
     try {
-      facts = await readAppControl(docker, plan.app.name);
+      facts = await readAppControl(docker, plan.app.name, { serverName });
     } catch (error) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -244,6 +245,33 @@ export async function controlApp(
     return f !== undefined && hasValidMarker(f);
   });
 
+  const planHash = appControlHash({
+    verb,
+    app: plan.app.name,
+    environment,
+    target: { provider: plan.target.provider },
+    ...(service !== undefined ? { service } : {}),
+    servers: involvedServers.map((name) => ({
+      name,
+      containers: factsByServer.get(name)?.containers ?? [],
+    })),
+  });
+
+  // Non-interactive hash mismatch check before nothing-to-do and before asking (FR-7905, US3-4).
+  if (
+    options.approved !== undefined &&
+    options.approved.length > 0 &&
+    !hashListed(options.approved, planHash)
+  ) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,
+      {
+        hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags} --plan-only\` to make a new plan.`,
+      },
+    );
+  }
+
   if (verb === "start" && allSelectedRunning && (!sel.wholeApp || !anyMarkerPresent)) {
     const summary =
       service === undefined
@@ -320,29 +348,6 @@ export async function controlApp(
   }));
 
   const runId = makeAppControlRunId(deps.env, services.randomHex);
-  const planHash = appControlHash({
-    verb,
-    app: plan.app.name,
-    environment,
-    target: { provider: plan.target.provider },
-    ...(service !== undefined ? { service } : {}),
-    servers: planServers.map(({ name, containers }) => ({ name, containers })),
-  });
-
-  // Non-interactive hash mismatch check before asking (FR-7905).
-  if (
-    options.approved !== undefined &&
-    options.approved.length > 0 &&
-    !options.approved.includes(planHash)
-  ) {
-    throw new OpsCrewError(
-      "PLAN_HASH_MISMATCH",
-      `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,
-      {
-        hint: `Run \`opscrew ${verb}${service === undefined ? "" : ` --service ${service}`}${flags} --plan-only\` to make a new plan.`,
-      },
-    );
-  }
 
   await deps.audit.append({
     kind: "remote-exec",
@@ -414,7 +419,7 @@ export async function controlApp(
     // its fingerprint before the start phase (confirming the container ids and images still match).
     let expected = containersFingerprint(initialFacts.containers);
     if (action.phase === "start" && stoppedDuringMultiRestart.has(action.server)) {
-      const refreshed = await readAppControl(docker, plan.app.name);
+      const refreshed = await readAppControl(docker, plan.app.name, { serverName: action.server });
       const initialIds = initialFacts.containers.map((c) => `${c.id}|${c.image}`).sort();
       const refreshedIds = refreshed.containers.map((c) => `${c.id}|${c.image}`).sort();
       if (initialIds.join("\n") !== refreshedIds.join("\n")) {
@@ -439,6 +444,7 @@ export async function controlApp(
         expected,
         marker,
         localhost: isLocalhost,
+        serverName: action.server,
       });
     } catch (error) {
       const baseErr =

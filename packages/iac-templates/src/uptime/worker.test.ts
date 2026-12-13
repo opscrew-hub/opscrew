@@ -1680,5 +1680,24 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
     w2.now += FIVE_MINUTES;
     expect(await curl(w2, JSON.stringify(report({ app: { status: "running" } })))).toBe(204);
     expect(w2.kv.data.has(`stopped:${ID}`)).toBe(false);
+
+    // 4) If the site still fails after running cleared stopped:<id> (e.g., failed release command
+    // after deploy removed .stopped), probes must transition stopped -> suspect -> down instead of
+    // staying silent.
+    w2.posts.length = 0;
+    w2.answers.set("shop.example.com", 502);
+    w2.answers.set("api.example.com", 502);
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    const stSuspect = JSON.parse(w2.kv.data.get(`state:${ID}`) ?? "{}") as UptimeState;
+    expect(stSuspect.hosts["shop.example.com"]?.status).toBe("suspect");
+    expect(w2.posts).toHaveLength(0);
+
+    w2.now += FIVE_MINUTES;
+    await w2.run();
+    const stDown = JSON.parse(w2.kv.data.get(`state:${ID}`) ?? "{}") as UptimeState;
+    expect(stDown.hosts["shop.example.com"]?.status).toBe("down");
+    expect(w2.posts).toHaveLength(1);
+    expect(w2.posts[0]?.body).toContain("shop (prod) is down on shop.example.com");
   });
 });

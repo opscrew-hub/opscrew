@@ -1869,6 +1869,46 @@ describe("stopped apps (T7911)", () => {
     );
   });
 
+  it("treats skipped: the app is stopped as not failed in shared scheduledLog/scheduledFailed", () => {
+    const skipped = scheduledLog(["skipped: the app is stopped"]);
+    expect(skipped.skipped).toBe(true);
+    expect(scheduledFailed({ ...skipped, after: skipped.after.length })).toBe(false);
+
+    const mixed = scheduledLog(["skipped: the app is stopped", "error: something broke"]);
+    expect(mixed.skipped).toBeUndefined();
+    expect(scheduledFailed({ ...mixed, after: mixed.after.length })).toBe(true);
+  });
+
+  it("uses environment.app when a further app's folder name differs from its key", async () => {
+    const world = new World();
+    world.config = config({
+      environments: [
+        {
+          key: "docs/prod",
+          app: "custom-docs-folder",
+          hosts: [{ hostname: "docs.example.com", healthPath: "/health" }],
+          server: {
+            id: "hetzner-custom-docs-folder",
+            secret: "OPSCREW_CHECK_SERVER",
+            via: "github",
+          },
+        },
+      ],
+    });
+    world.answer("docs.example.com", 502);
+    world.disks.set(
+      SERVER_HOST,
+      `${df(40)}scheduled custom-docs-folder stopped 2026-10-28T10:15:00Z\n`,
+    );
+
+    expect(await run(env(), world.io())).toBe(0);
+    expect(world.hostRequests).toEqual([]);
+    expect(world.open()).toEqual([]);
+    expect(world.logs).toContain(
+      "docs.example.com: docs (prod) is stopped on purpose (since 2026-10-28 10:15 UTC); skipping health probe.",
+    );
+  });
+
   it("leaves the health probe unchanged when the server reports no stopped timestamp", async () => {
     const world = new World();
     world.answer("example.com", 502);

@@ -173,6 +173,11 @@ describe.skipIf(!SH_AVAILABLE)("status's snapshots on servers", () => {
     await scheduledLog(world, `left out: nothing\n${id}\n`, "2026-11-07T03:01:00Z");
     const fine = await snapshotStatusReport(world.deps, world.plan, world.services);
     expect(fine.snapshot?.scheduledFailures).toEqual([]);
+
+    // Skipped because the app is stopped on purpose (079): not a failure.
+    await scheduledLog(world, "skipped: the app is stopped\n", "2026-11-07T03:02:00Z");
+    const skipped = await snapshotStatusReport(world.deps, world.plan, world.services);
+    expect(skipped.snapshot?.scheduledFailures).toEqual([]);
   });
 
   it("reads no scheduled failure once the schedule is off", async () => {

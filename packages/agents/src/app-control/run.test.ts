@@ -6,16 +6,17 @@ import {
 import type { ApprovalRequest, CommandResult, FetchLike, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, registerEnvSecrets } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
-import { recordOwnServer } from "../shared";
+import { recordOwnServer, updateServerAddresses } from "../shared";
 import {
   DATA_IPV4,
   snapshotWorld,
   splitStagingPlan,
   stagingPlan,
 } from "../snapshot/__fixtures__/world";
-import { noOtherApps, OWN_IPV4, ownPlan, SERVER_IPV4 } from "../testing";
+import { noOtherApps, OWN_IPV4, ownPlan, portainerPlan, SERVER_IPV4 } from "../testing";
 import { appControlHash } from "./plan";
 import { controlApp } from "./run";
 
@@ -30,6 +31,7 @@ interface FakeServerState {
   unreachable?: boolean;
   failApplyExit?: number;
   sudo?: boolean;
+  onStopMutateId?: string;
 }
 
 function readOutput(state: FakeServerState): string {
@@ -104,10 +106,20 @@ function makeFakeHostFactory(servers: Record<string, FakeServerState>) {
           }
           if (state !== undefined) {
             if (command.includes("docker compose stop")) {
-              state.containers = state.containers.map((c) => ({ ...c, state: "exited" }));
+              state.containers = state.containers.map((c) => ({
+                ...c,
+                state: "exited",
+                ...(state.onStopMutateId !== undefined ? { id: state.onStopMutateId } : {}),
+              }));
             }
             if (command.includes("docker compose start")) {
               state.containers = state.containers.map((c) => ({ ...c, state: "running" }));
+            }
+            if (command.includes("rm -f .stopped")) {
+              state.marker = undefined;
+            }
+            if (command.includes("mktemp .stopped")) {
+              state.marker = { stoppedAt: "2026-12-11T10:00:00Z", runId: "local-1234567890ab" };
             }
           }
           return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
@@ -544,5 +556,415 @@ describe("controlApp on servers and localhost (T7903)", () => {
     });
     expect(res.changed).toBe(true);
     expect(res.planHash).toBe(hash);
+  });
+
+  it("accepts uppercase --approve hash and rejects replaying the same hash after state changed (Findings 6 & 11)", async () => {
+    const plan = stagingPlan([]);
+    const world = await snapshotWorld(plan, { answer: () => true });
+    const state: FakeServerState = {
+      containers: [
+        {
+          id: "aaaaaaaaaaaa111111111111",
+          service: "app",
+          state: "running",
+          startedAt: "2026-12-11T08:00:00Z",
+          image: "sha256:111111111111",
+        },
+      ],
+    };
+    const hash = appControlHash({
+      verb: "stop",
+      app: plan.app.name,
+      environment: "staging",
+      target: { provider: plan.target.provider },
+      servers: [{ name: "app", containers: state.containers }],
+    });
+    const { remote } = makeFakeHostFactory({ [SERVER_IPV4]: state });
+    const first = await controlApp(world.deps, {
+      verb: "stop",
+      approved: [hash.toUpperCase()],
+      services: {
+        remote,
+        otherApps: otherAppsStub(remote),
+        github: world.services.github,
+      },
+    });
+    expect(first.changed).toBe(true);
+
+    // Replaying the exact same stop command + hash fails with PLAN_HASH_MISMATCH (not nothingToDo).
+    await expect(
+      controlApp(world.deps, {
+        verb: "stop",
+        approved: [hash],
+        services: {
+          remote,
+          otherApps: otherAppsStub(remote),
+          github: world.services.github,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+  });
+
+  it("removes .stopped on parked autoscaler copies on whole-app start without starting app (Finding 5)", async () => {
+    const base = splitStagingPlan();
+    const scaled = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["copy1"] },
+      servers: [
+        ...(base.servers ?? []),
+        {
+          name: "copy1",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "nbg1",
+            serverType: "cpx22",
+            backups: false,
+          },
+        },
+      ],
+      network: {
+        ...base.network,
+        members: [
+          ...(base.network?.members ?? []),
+          {
+            name: "copy1",
+            address: "10.206.51.3",
+            port: 51820,
+            publicKey: `${"A".repeat(42)}A=`,
+          },
+        ],
+      },
+      scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
+    });
+    const COPY1_IPV4 = "203.0.113.40";
+    const world = await snapshotWorld(scaled, { answer: () => true });
+    world.deps.fetch = (async () => new Response("ok", { status: 200 })) as FetchLike;
+    await updateServerAddresses(world.deps.paths, (cur) => ({
+      ...cur,
+      servers: { ...(cur.servers ?? {}), copy1: { ipv4: COPY1_IPV4 } },
+    }));
+
+    const marker: StoppedMarker = {
+      stoppedAt: "2026-12-11T10:00:00Z",
+      runId: "local-111111111111",
+    };
+    const hostState: Record<string, FakeServerState> = {
+      [SERVER_IPV4]: {
+        containers: [
+          {
+            id: "aaaaaaaaaaaa111111111111",
+            service: "app",
+            state: "exited",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:111111111111",
+          },
+          {
+            id: "eeeeeeeeeeee555555555555",
+            service: "cache",
+            state: "exited",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:555555555555",
+          },
+        ],
+        marker,
+        activeCopies: [],
+      },
+      [DATA_IPV4]: {
+        containers: [
+          {
+            id: "bbbbbbbbbbbb222222222222",
+            service: "db",
+            state: "exited",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:222222222222",
+          },
+        ],
+        marker,
+      },
+      [COPY1_IPV4]: {
+        containers: [
+          {
+            id: "cccccccccccc333333333333",
+            service: "app",
+            state: "exited",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:111111111111",
+          },
+        ],
+        marker,
+      },
+    };
+    const fake = makeFakeHostFactory(hostState);
+    const res = await controlApp(world.deps, {
+      verb: "start",
+      services: {
+        remote: fake.remote,
+        otherApps: otherAppsStub(fake.remote),
+        github: world.services.github,
+        sleep: async () => {},
+      },
+    });
+    expect(res.changed).toBe(true);
+    const copy1Apply = fake.executed.find((e) => e.host === COPY1_IPV4 && e.kind === "apply");
+    expect(copy1Apply).toBeDefined();
+    expect(copy1Apply?.command).toContain("rm -f .stopped");
+    expect(copy1Apply?.command).not.toContain("docker compose start");
+    expect(hostState[COPY1_IPV4]?.marker).toBeUndefined();
+  });
+
+  it("refuses unsupported targets, in-progress moves, and running deploys before any server read (Finding 7)", async () => {
+    const swarmBase = stagingPlan([], { base: portainerPlan({ deployed: true }) });
+    const swarm = DeployPlanSchema.parse({
+      ...swarmBase,
+      target: { ...swarmBase.target, swarm: true },
+    });
+    const swarmWorld = await snapshotWorld(swarm, { answer: () => true });
+    let readCount = 0;
+    const countingRemote = (host: string): RemoteExec => ({
+      host,
+      run: async () => {
+        readCount += 1;
+        return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+      },
+    });
+    await expect(
+      controlApp(swarmWorld.deps, { verb: "stop", services: { remote: countingRemote } }),
+    ).rejects.toThrow(/Swarm/i);
+    expect(readCount).toBe(0);
+
+    const movedBase = splitStagingPlan();
+    const withMove = DeployPlanSchema.parse({
+      ...movedBase,
+      move: { service: "db", from: "app", to: "data", step: "started", copy: "dump" },
+    });
+    const moveWorld = await snapshotWorld(withMove, { answer: () => true });
+    await expect(
+      controlApp(moveWorld.deps, {
+        verb: "stop",
+        services: { remote: countingRemote, github: moveWorld.services.github },
+      }),
+    ).rejects.toThrow(/move/i);
+    expect(readCount).toBe(0);
+
+    const plain = stagingPlan([]);
+    const deployWorld = await snapshotWorld(plain, { answer: () => true });
+    await expect(
+      controlApp(deployWorld.deps, {
+        verb: "stop",
+        services: {
+          remote: countingRemote,
+          github: {
+            listWorkflowRuns: async () => [
+              { id: 9, status: "in_progress", conclusion: null, htmlUrl: "https://example.test/9" },
+            ],
+          } as never,
+        },
+      }),
+    ).rejects.toThrow(/deploy/i);
+    expect(readCount).toBe(0);
+  });
+
+  it("refuses locked, held, and unreachable servers cleanly (Finding 7)", async () => {
+    const plan = stagingPlan([]);
+    const world = await snapshotWorld(plan, { answer: () => true });
+    const baseContainers: AppControlContainer[] = [
+      {
+        id: "aaaaaaaaaaaa111111111111",
+        service: "app",
+        state: "running",
+        startedAt: "2026-12-11T08:00:00Z",
+        image: "sha256:111111111111",
+      },
+    ];
+
+    const locked = makeFakeHostFactory({
+      [SERVER_IPV4]: { containers: baseContainers, locked: true },
+    });
+    await expect(
+      controlApp(world.deps, {
+        verb: "stop",
+        services: { remote: locked.remote, github: world.services.github },
+      }),
+    ).rejects.toThrow(/changing the app on server app right now/);
+
+    const held = makeFakeHostFactory({
+      [SERVER_IPV4]: { containers: baseContainers, held: "restore 20261211T100000Z" },
+    });
+    await expect(
+      controlApp(world.deps, {
+        verb: "stop",
+        services: { remote: held.remote, github: world.services.github },
+      }),
+    ).rejects.toThrow(/A restore holds the app on server app/);
+
+    const unreachable = makeFakeHostFactory({
+      [SERVER_IPV4]: { containers: [], unreachable: true },
+    });
+    await expect(
+      controlApp(world.deps, {
+        verb: "stop",
+        services: { remote: unreachable.remote, github: world.services.github },
+      }),
+    ).rejects.toThrow(/Could not read the app's containers on server app/);
+  });
+
+  it("re-reads container ids/images on multi-server whole-app restart and fails on mid-restart change (Finding 7)", async () => {
+    const plan = splitStagingPlan();
+    const world = await snapshotWorld(plan, { answer: () => true });
+    world.deps.fetch = (async () => new Response("ok", { status: 200 })) as FetchLike;
+    const initial = (): Record<string, FakeServerState> => ({
+      [SERVER_IPV4]: {
+        containers: [
+          {
+            id: "aaaaaaaaaaaa111111111111",
+            service: "app",
+            state: "running",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:111111111111",
+          },
+          {
+            id: "eeeeeeeeeeee555555555555",
+            service: "cache",
+            state: "running",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:555555555555",
+          },
+        ],
+      },
+      [DATA_IPV4]: {
+        containers: [
+          {
+            id: "bbbbbbbbbbbb222222222222",
+            service: "db",
+            state: "running",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:222222222222",
+          },
+        ],
+      },
+    });
+
+    const ok = makeFakeHostFactory(initial());
+    const res = await controlApp(world.deps, {
+      verb: "restart",
+      services: {
+        remote: ok.remote,
+        otherApps: otherAppsStub(ok.remote),
+        github: world.services.github,
+        sleep: async () => {},
+      },
+    });
+    expect(res.changed).toBe(true);
+    const applies = ok.executed.filter((e) => e.kind === "apply").map((e) => e.host);
+    expect(applies).toEqual([SERVER_IPV4, DATA_IPV4, DATA_IPV4, SERVER_IPV4]);
+    expect(ok.executed.filter((e) => e.kind === "read")).toHaveLength(4);
+
+    const changed = initial();
+    const dataInit = changed[DATA_IPV4];
+    if (dataInit !== undefined) dataInit.onStopMutateId = "dddddddddddd999999999999";
+    const drift = makeFakeHostFactory(changed);
+    await expect(
+      controlApp(world.deps, {
+        verb: "restart",
+        services: {
+          remote: drift.remote,
+          otherApps: otherAppsStub(drift.remote),
+          github: world.services.github,
+          sleep: async () => {},
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+    });
+  });
+
+  it("stops on three-server partial failure and names changed vs untouched servers (Finding 7)", async () => {
+    const base = splitStagingPlan();
+    const three = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["copy1"] },
+      servers: [
+        ...(base.servers ?? []),
+        {
+          name: "copy1",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "nbg1",
+            serverType: "cpx22",
+            backups: false,
+          },
+        },
+      ],
+      network: {
+        ...base.network,
+        members: [
+          ...(base.network?.members ?? []),
+          {
+            name: "copy1",
+            address: "10.206.51.3",
+            port: 51820,
+            publicKey: `${"A".repeat(42)}A=`,
+          },
+        ],
+      },
+      scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
+    });
+    const COPY1_IPV4 = "203.0.113.40";
+    const world = await snapshotWorld(three, { answer: () => true });
+    await updateServerAddresses(world.deps.paths, (cur) => ({
+      ...cur,
+      servers: { ...(cur.servers ?? {}), copy1: { ipv4: COPY1_IPV4 } },
+    }));
+
+    const fake = makeFakeHostFactory({
+      [COPY1_IPV4]: {
+        containers: [
+          {
+            id: "cccccccccccc333333333333",
+            service: "app",
+            state: "running",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:111111111111",
+          },
+        ],
+      },
+      [SERVER_IPV4]: {
+        containers: [
+          {
+            id: "aaaaaaaaaaaa111111111111",
+            service: "app",
+            state: "running",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:111111111111",
+          },
+        ],
+        failApplyExit: 78,
+      },
+      [DATA_IPV4]: {
+        containers: [
+          {
+            id: "bbbbbbbbbbbb222222222222",
+            service: "db",
+            state: "running",
+            startedAt: "2026-12-11T08:00:00Z",
+            image: "sha256:222222222222",
+          },
+        ],
+      },
+    });
+
+    await expect(
+      controlApp(world.deps, {
+        verb: "stop",
+        services: {
+          remote: fake.remote,
+          otherApps: otherAppsStub(fake.remote),
+          github: world.services.github,
+        },
+      }),
+    ).rejects.toThrow(/Already changed: copy1\. Not yet changed: app and data\./);
+    expect(fake.executed.some((e) => e.host === DATA_IPV4 && e.kind === "apply")).toBe(false);
   });
 });

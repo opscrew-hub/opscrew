@@ -762,6 +762,22 @@ describe.skipIf(!shWorks())(
   { timeout: 180_000 },
   () => {
     const WAKE_DOCKER = FAKE_DOCKER.replace(
+      '  "compose ps") cut -d " " -f 1 "$state" ;;',
+      [
+        '  "compose ps")',
+        '    if [ "$3" = -aq ] && [ -n "${4:-}" ]; then',
+        '      case " ${EXISTING_SERVICES:-db} " in *" $4 "*) echo "c-$4" ;; esac',
+        "    else",
+        '      cut -d " " -f 1 "$state"',
+        "    fi ;;",
+        '  "compose start")',
+        "    shift 2",
+        '    for _a in "$@"; do',
+        '      case "$_a" in -*) continue ;; esac',
+        '      case " ${EXISTING_SERVICES:-db} " in *" $_a "*) ;; *) echo "no such service container: $_a" >&2; exit 1 ;; esac',
+        "    done ;;",
+      ].join("\n"),
+    ).replace(
       '  "compose run") echo "a one-off container ran: $*" >&2; exit 1 ;;',
       '  "compose run") exit 0 ;;',
     );
@@ -813,7 +829,7 @@ describe.skipIf(!shWorks())(
       expect(existsSync(marker)).toBe(false);
 
       const docker = (read(`${work}/docker.log`) ?? "").split("\n");
-      const startIdx = docker.findIndex((l) => l === "docker compose start --wait db");
+      const startIdx = docker.indexOf("docker compose start --wait db");
       const upIdx = docker.findIndex((l) => l.startsWith("docker compose up -d --no-deps --wait"));
       const releaseIdx = docker.findIndex((l) => l.startsWith("docker compose run --rm --no-deps"));
       expect(startIdx).toBeGreaterThanOrEqual(0);
@@ -821,6 +837,60 @@ describe.skipIf(!shWorks())(
       expect(releaseIdx).toBeGreaterThan(startIdx);
       // Cache-mode Valkey is not a data service and is not named in `compose start --wait`.
       expect(docker[startIdx]).not.toContain("cache");
+    });
+
+    it("skips a newly added data service with no container yet instead of failing compose start", () => {
+      const plan = dbAndCachePlan({
+        services: [
+          ...dbAndCachePlan().services,
+          {
+            name: "queue",
+            kind: "valkey",
+            version: "8",
+            enabled: true,
+            memoryMb: 64,
+            reason: "test",
+            licence: "BSD-3-Clause",
+            options: { mode: "queue" },
+          },
+        ],
+      });
+      upload(plan, "shop.localhost");
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+
+      // Only `db` already has a container; `queue` is newly added (compose start fails if called for it).
+      const res = run(switchCommands(plan, [], localFiles("shop.localhost")), {
+        EXISTING_SERVICES: "db",
+      });
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      const docker = (read(`${work}/docker.log`) ?? "").split("\n");
+      expect(docker).toContain("docker compose start --wait db");
+      expect(
+        docker.some((l) => l.startsWith("docker compose start --wait") && l.includes("queue")),
+      ).toBe(false);
+    });
+
+    it("refuses a canary deploy while the app is stopped and leaves .stopped intact", () => {
+      const base = testPlan({ domain: "example.com" });
+      const canaryPlan = DeployPlanSchema.parse({
+        ...base,
+        scaling: { canary: { enabled: true } },
+      });
+      upload(canaryPlan, "example.com", false);
+      const marker = `${appsDir()}/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+
+      const res = runSh(switchCommands(canaryPlan, []), [IMAGE, "canary", "10"], {
+        WORK: work,
+        OPSCREW_APPS_DIR: appsDir(),
+        OPSCREW_EDGE_DIR: edgeDir(),
+      });
+      expect(res.status).not.toBe(0);
+      expect(res.output).toContain("opscrew start");
+      expect(existsSync(marker)).toBe(true);
+      expect(read(`${work}/docker.log`) ?? "").not.toContain("docker compose start --wait");
     });
 
     it("does not run docker compose start --wait when .stopped is absent", () => {

@@ -249,4 +249,27 @@ describe("opscrew start, stop and restart CLI commands (T7905)", () => {
     expect(await run(declineCtx, "restart", "--env", "staging", "--service", "app")).toBe(1);
     expect(fake.applied).toHaveLength(1);
   });
+
+  it("refuses --yes without --approve so --yes grants nothing (T7905)", async () => {
+    const token = fakeSecret("hcloud-token");
+    await setup({ HCLOUD_TOKEN: token });
+    const fake = fakeAppControl(running);
+    const makeCtx = () =>
+      withServices(projectContext(project(), { interactive: false }), {
+        runner: gitRemote(),
+        fetch: fake.fetch,
+        appControl: fake.services,
+      });
+
+    for (const args of [
+      ["stop", "--env", "staging", "--yes"],
+      ["stop", "--env", "staging", "--yes", "--confirm", "shop-staging"],
+      ["start", "--env", "staging", "--yes"],
+      ["restart", "--env", "staging", "--yes"],
+    ]) {
+      const ctx = makeCtx();
+      expect(await run(ctx, ...args), args.join(" ")).not.toBe(0);
+    }
+    expect(fake.applied).toHaveLength(0);
+  });
 });

@@ -18,6 +18,7 @@ import {
   type AppControlVerb,
   appControlHash,
   appControlRequest,
+  hashListed,
   type PlannedContainer,
 } from "./plan";
 import { type AppControlServices, makeAppControlRunId } from "./servers";
@@ -186,6 +187,38 @@ export async function controlPortainerApp(
     );
   }
 
+  const docker = dockerClient(client.dockerProxyTransport(environmentId));
+  const rawContainers = await docker.listContainers([`${COMPOSE_PROJECT_LABEL}=${stack.name}`]);
+  const containers: PlannedContainer[] = rawContainers.map((c) => ({
+    id: c.id,
+    service: c.labels[COMPOSE_SERVICE_LABEL] ?? c.name.replace(/^\//, ""),
+    state: c.state,
+    startedAt: "",
+    image: c.image,
+  }));
+
+  const runId = makeAppControlRunId(deps.env, services.randomHex);
+  const planHash = appControlHash({
+    verb,
+    app: plan.app.name,
+    environment,
+    target: { provider: "portainer", stackId: stack.id, stackStatus: stack.status },
+    servers: [{ name: stack.name, containers }],
+  });
+
+  // Check --approve hash before nothing-to-do so re-running Run 2 twice fails with PLAN_HASH_MISMATCH.
+  if (
+    options.approved !== undefined &&
+    options.approved.length > 0 &&
+    !hashListed(options.approved, planHash)
+  ) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,
+      { hint: `Run \`opscrew ${verb}${flags} --plan-only\` to make a new plan.` },
+    );
+  }
+
   if (verb === "stop" && stack.status === 2) {
     const summary = `The stack ${stack.name} in Portainer is already stopped.`;
     deps.reporter.info(summary);
@@ -212,37 +245,6 @@ export async function controlPortainerApp(
       checked: false,
       stackId: stack.id,
     };
-  }
-
-  const docker = dockerClient(client.dockerProxyTransport(environmentId));
-  const rawContainers = await docker.listContainers([`${COMPOSE_PROJECT_LABEL}=${stack.name}`]);
-  const containers: PlannedContainer[] = rawContainers.map((c) => ({
-    id: c.id,
-    service: c.labels[COMPOSE_SERVICE_LABEL] ?? c.name.replace(/^\//, ""),
-    state: c.state,
-    startedAt: "",
-    image: c.image,
-  }));
-
-  const runId = makeAppControlRunId(deps.env, services.randomHex);
-  const planHash = appControlHash({
-    verb,
-    app: plan.app.name,
-    environment,
-    target: { provider: "portainer", stackId: stack.id, stackStatus: stack.status },
-    servers: [{ name: stack.name, containers }],
-  });
-
-  if (
-    options.approved !== undefined &&
-    options.approved.length > 0 &&
-    !options.approved.includes(planHash)
-  ) {
-    throw new OpsCrewError(
-      "PLAN_HASH_MISMATCH",
-      `The app changed since that plan was made (a deploy, a start, a stop or a restart), so ${NOTHING_CHANGED.toLowerCase()}`,
-      { hint: `Run \`opscrew ${verb}${flags} --plan-only\` to make a new plan.` },
-    );
   }
 
   await deps.audit.append({

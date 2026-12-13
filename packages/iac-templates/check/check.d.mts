@@ -28,6 +28,8 @@ export interface CheckThresholds {
 export interface CheckEnvironment {
   /** `<app key or name>/<env>`, as `OPSCREW_CHECK_PAUSED` names it. */
   key: string;
+  /** The app's folder name in `/srv/apps` (`plan.app.name`), present for server environments. */
+  app?: string;
   hosts: { hostname: string; healthPath: string }[];
   /** The server whose disk is checked; absent for Portainer, Cloudflare and GitHub Pages. */
   server?: CheckServer;
@@ -183,11 +185,15 @@ export const CREDENTIAL_DATES: Readonly<Record<"rotated" | "made" | "first-deplo
  * How {@link CHECK_COMMAND} reads a scheduled snapshot's log from its `lines`: its last
  * scheduled snapshot id line (`id`, absent without one) and the non-empty lines after it.
  */
-export function scheduledLog(lines: readonly string[]): { id?: string; after: string[] };
+export function scheduledLog(lines: readonly string[]): {
+  id?: string;
+  skipped?: boolean;
+  after: string[];
+};
 
 /**
- * The rule for a scheduled snapshot's log: its last run failed unless it printed the snapshot's
- * id and no non-empty line follows it (`after`, their number). With an `id`, only its copy off
- * the server failed.
+ * The rule for a scheduled snapshot's log: its last run failed unless it was skipped on purpose
+ * while the app is stopped (`skipped: true`), or it printed the snapshot's id and no non-empty
+ * line follows it (`after`, their number). With an `id`, only its copy off the server failed.
  */
-export function scheduledFailed(log: { id?: string; after: number }): boolean;
+export function scheduledFailed(log: { id?: string; skipped?: boolean; after: number }): boolean;
