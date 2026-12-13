@@ -19,7 +19,7 @@ home-runner-machine:opscrew/deploy-steps/deploy-upload.sh deploy-steps@14 sha256
 home-runner-machine:opscrew/deploy-steps/deploy-start.sh deploy-steps@14 sha256:ce330cd7ee51b5bd220ce3d54fbed7dfccd125d9de721a224fc9e55d57c923b5
 home-runner-machine:opscrew/deploy-steps/.gitattributes deploy-steps@14 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e
 storage-server:.github/workflows/opscrew-deploy.yml gha-deploy@10 sha256:f7d6865c127fb01079c270a2e0124c8a6b93b15aad61300790959d7f88a05b87
-storage-server:opscrew/deploy-steps/deploy-update-the-services-on-the-server-files.sh deploy-steps@14 sha256:09c7be93a6419dbff161be4f698287ca813379616670f1349871616c786629bb
+storage-server:opscrew/deploy-steps/deploy-update-the-services-on-the-server-files.sh deploy-steps@14 sha256:560aea9480382323183992dca26868d61b721e7a98e96a400f76bb0765729cec
 storage-server:opscrew/deploy-steps/deploy-start.sh deploy-steps@14 sha256:3245ad842912bfc69d8777459e421c7876744f753f5ac403ab64935d34da10ae
 storage-server:opscrew/deploy-steps/deploy-roll-back-to-the-previous-version.sh deploy-steps@14 sha256:728577d6e9c96369c1cb8e9c1a5e2a9edbaba48452018bc8fedbc3a20d1d0d0f
 storage-server:opscrew/deploy-steps/.gitattributes deploy-steps@14 sha256:1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e

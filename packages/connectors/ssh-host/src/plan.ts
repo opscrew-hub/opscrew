@@ -5382,7 +5382,9 @@ export function planRunner(
   const drills =
     input.drills === undefined ? undefined : DesiredDrillsSchema.safeParse(input.drills);
   const storageRootValid =
-    input.drillsStorageRoot === undefined || /^\/[a-zA-Z0-9._/-]+$/.test(input.drillsStorageRoot);
+    input.drillsStorageRoot === undefined ||
+    (/^\/[a-zA-Z0-9._/-]+$/.test(input.drillsStorageRoot) &&
+      !input.drillsStorageRoot.split("/").includes(".."));
   if (
     !f.success ||
     !app.success ||

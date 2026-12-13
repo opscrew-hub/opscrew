@@ -9,6 +9,7 @@
  *   records when `dns.provider` is `"none"`, and returns the `STORAGE_*` values for the app.
  */
 import {
+  appDirs,
   inspectDataVolume,
   inspectRunners,
   inspectStorageServer,
@@ -472,11 +473,11 @@ export async function storageServerHostPlans(
   // 2b. `drills` host plan on the storage server: install/update when scheduled drills are on,
   // or remove any previously installed storage-server drill schedule when turned off (076, T7618).
   const drillSchedule = plan.snapshots?.drills?.schedule;
-  const appFolder = `/srv/apps/${plan.app.name}`;
+  const appFolder = appDirs(plan.app.name).app;
   let needsDrillsPlan = drillSchedule !== undefined;
   if (!needsDrillsPlan) {
     const drillProbe = await reached.remote.run(
-      `if [ -d '${appFolder}/.drill-recipe' ] || crontab -l 2> /dev/null | grep -q ' # opscrew-drills ${plan.app.name}$'; then printf 'present\\n'; else printf 'absent\\n'; fi`,
+      `if [ -d '${appFolder}/.drill-recipe' ] || crontab -l 2> /dev/null | grep -q ' # opscrew-drill ${plan.app.name}$'; then printf 'present\\n'; else printf 'absent\\n'; fi`,
     );
     needsDrillsPlan = drillProbe.exitCode === 0 && drillProbe.stdout.trim() === "present";
   }
@@ -512,7 +513,10 @@ export async function storageServerHostPlans(
             : `Remove scheduled restore drills from storage server ${words}`,
         server: words,
         planOf: words,
-        upToDate: `Scheduled restore drills on ${words} are already configured; nothing on it changes.`,
+        upToDate:
+          drillSchedule !== undefined
+            ? `Scheduled restore drills on ${words} are already configured; nothing on it changes.`
+            : `Scheduled restore drills on ${words} are already removed; nothing on it changes.`,
         command: input.command,
         phase: input.phase,
         planOnly: input.planOnly,

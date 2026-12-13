@@ -5397,6 +5397,7 @@ function drillsScripts(plan: HostPlan, step: HostStep): StepScripts {
         storageRoot: z
           .string()
           .regex(/^\/[a-zA-Z0-9._/-]+$/)
+          .refine((v) => !v.split("/").includes(".."))
           .optional(),
       }),
     );

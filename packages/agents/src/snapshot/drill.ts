@@ -39,6 +39,7 @@ import {
   snapshotParts,
   storageDrillName,
   storageDrillPartName,
+  storageFolder,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isHostingTarget } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
@@ -781,10 +782,8 @@ export async function drillSnapshot(
         storageServer.name,
       ) as ScriptHost;
       if (request.remove === true) {
-        return removeOn(run, storageHost, {
-          root: storageServer.storage.dir ?? "/srv/storage",
-          part: storagePart,
-        });
+        const root = storageFolder(plan, storageServer.name)?.root ?? "/srv/storage";
+        return removeOn(run, storageHost, { root, part: storagePart });
       }
       return storageDrillOn(run, storageHost, storageServer.name, storagePart, request);
     }

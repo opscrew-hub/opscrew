@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,30 +120,25 @@ describe("storage server restore drill templates (076, T7618)", () => {
     expect(cmd).not.toContain(".tar.gz");
   });
 
-  it("sftp-links signed drill URL format matches signLink (B2)", () => {
+  it("sftp-links rendered signJs produces a URL identical to signLink (B2)", () => {
     const plan = storagePlan("sftp-links");
     const cmd = storageDrillCommand(plan, "data").join("\n");
-    expect(cmd).toContain("OPSCREW-STORAGE-1");
-    expect(cmd).toContain("?exp=");
-    expect(cmd).toContain("&kid=k1&sig=");
+    const match = /node -e '([^']*(?:'\\''[^']*)*)' "\$_drill_first" "\$_drill_exp"/.exec(cmd);
+    expect(match).not.toBeNull();
+    const js = (match?.[1] ?? "").replaceAll("'\\''", "'");
     const secretHex = "a".repeat(64);
     const exp = 1765595100;
-    const filePath = "/nested/hello world.txt";
-    const enc = `/${filePath
-      .slice(1)
-      .split("/")
-      .map((s) =>
-        encodeURIComponent(s).replace(
-          /[!'()*]/g,
-          (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-        ),
-      )
-      .join("/")}`;
-    const sig = createHmac("sha256", Buffer.from(secretHex, "hex"))
-      .update(["OPSCREW-STORAGE-1", "GET", enc, String(exp)].join("\n"), "utf8")
-      .digest("hex");
-    expect(`${enc}?exp=${exp}&kid=k1&sig=${sig}`).toBe(
-      signLink({ path: enc, exp, kid: "k1", secret: secretHex }),
+    const relPath = "nested/hello world.txt";
+    const out = spawnSync(process.execPath, ["-e", js, relPath, String(exp)], {
+      input: secretHex,
+      encoding: "utf8",
+    });
+    expect(out.status, out.stderr).toBe(0);
+    const url = out.stdout.trim();
+    expect(url.startsWith("http://caddy:8080/")).toBe(true);
+    const uri = url.slice("http://caddy:8080".length);
+    expect(uri).toBe(
+      signLink({ path: "/nested/hello%20world.txt", exp, kid: "k1", secret: secretHex }),
     );
   });
 
