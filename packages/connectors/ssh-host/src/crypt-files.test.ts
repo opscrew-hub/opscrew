@@ -221,7 +221,7 @@ describe("renderCryptUnit", () => {
     expect(unit).toContain("RequiresMountsFor=/srv/crypt/shop");
     expect(unit).toContain("ExecStartPre=/usr/bin/mountpoint -q /srv/crypt/shop");
     expect(unit).toContain(
-      "ExecStart=/usr/bin/docker compose --project-directory /srv/apps/shop start",
+      "ExecStart=-/usr/bin/docker compose --project-directory /srv/apps/shop start",
     );
     expect(unit).toContain(
       "ExecStop=/usr/bin/docker compose --project-directory /srv/apps/shop stop",
@@ -238,6 +238,7 @@ describe("renderCryptSudoers (SC-8103)", () => {
       .map((line) => line.trim())
       .filter((line) => line !== "" && !line.startsWith("#"));
     expect(ruleLines).toEqual([
+      "Defaults!/usr/local/sbin/opscrew-unlock !log_input, !log_output",
       "deploy ALL=(root) NOPASSWD: /usr/local/sbin/opscrew-unlock shop check",
       "deploy ALL=(root) NOPASSWD: /usr/local/sbin/opscrew-unlock shop deploy",
       "deploy ALL=(root) NOPASSWD: /usr/local/sbin/opscrew-unlock shop user",

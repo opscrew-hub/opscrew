@@ -60,7 +60,7 @@ import {
 import { cryptMarkerText } from "./crypt-files";
 import { GIB } from "./data-volume";
 import { hostPlanHash } from "./hash";
-import { inspectDataCrypt } from "./inspect";
+import { inspectDataCrypt, inspectSwap } from "./inspect";
 
 const SH_OK =
   BASH_AVAILABLE &&
@@ -70,9 +70,12 @@ if (!SH_OK) {
 }
 
 function toPosix(dir: string): string {
-  const res = spawnSync("bash", ["-c", 'cd "$1" && pwd', "_", dir], { encoding: "utf8" });
-  if (res.status !== 0) throw new Error(`bash pwd failed: ${res.stderr}`);
-  return res.stdout.trim();
+  if (process.platform === "win32") {
+    return dir
+      .replace(/\\/g, "/")
+      .replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`);
+  }
+  return dir;
 }
 
 const ROOTS: string[] = [];
@@ -183,6 +186,8 @@ interface HarnessOptions {
   existingLoop?: string;
   /** Already mounted at `/srv/crypt/<app>`. */
   alreadyMounted?: boolean;
+  /** Skip pre-creating `/srv/apps/shop` (to test Finding 12 missing app dir refusal). */
+  omitAppDir?: boolean;
 }
 
 function createHarness(opts: HarnessOptions = {}): StepHarness {
@@ -218,6 +223,12 @@ function createHarness(opts: HarnessOptions = {}): StepHarness {
   mkdirSync(join(dir, "dev/mapper"), { recursive: true });
   mkdirSync(join(dir, "dev/disk/by-id"), { recursive: true });
   mkdirSync(join(dir, "srv/apps"), { recursive: true });
+  if (!opts.omitAppDir) {
+    mkdirSync(join(dir, "srv/apps/shop"), { recursive: true });
+    if (process.platform !== "win32") {
+      chmodSync(join(dir, "srv/apps/shop"), 0o750);
+    }
+  }
   mkdirSync(join(dir, "srv/crypt"), { recursive: true });
 
   const diskBytes = opts.diskBytes ?? 5 * GIB;
@@ -710,10 +721,11 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
       readdirSync(join(h.dir, "run/opscrew")).filter((n) => n.startsWith("crypt-header.")),
     ).toEqual([]);
 
-    // File permissions on non-Windows.
+    // File permissions on non-Windows (including preserving /srv/apps/shop 0750, Finding 12).
     if (process.platform !== "win32") {
       expect(statSync(join(h.dir, "srv/opscrew-crypt")).mode & 0o777).toBe(0o700);
       expect(statSync(join(h.dir, "srv/opscrew-crypt/shop.luks")).mode & 0o777).toBe(0o600);
+      expect(statSync(join(h.dir, "srv/apps/shop")).mode & 0o777).toBe(0o750);
     }
 
     // Verify script passes.
@@ -721,31 +733,71 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
     expect(verify.status, verify.stderr).toBe(0);
   });
 
-  it("never reformats (SC-8104): covers empty device, our LUKS2 reused, another LUKS, ext4, xfs, partition table, wrong size and missing path", () => {
+  it("refuses when /srv/apps/<app> does not exist (Finding 12) or .crypt/unlock.log is a symlink (Finding 13)", () => {
     const key = randomBytes(32).toString("base64");
-    const keyId = cryptKeyId(key);
-    const volPlan = planDataCrypt(EMPTY_FACTS, {
+    const plan = planDataCrypt(EMPTY_FACTS, {
       app: "shop",
       serverKind: "created",
-      backing: "volume",
-      devicePath: DEVICE_BY_ID,
+      backing: "file",
       sizeGb: 5,
-      keyId,
+      keyId: cryptKeyId(key),
     });
-    const volScripts = dataCryptStepScripts(firstStep(volPlan));
-    const stdin = `${key}\n${volScripts.payload ?? ""}`;
+    const scripts = dataCryptStepScripts(firstStep(plan));
+    const stdin = `${key}\n${scripts.payload ?? ""}`;
 
-    // 1. Empty volume device -> formatted and mounted.
+    // Missing /srv/apps/shop -> refused.
     {
+      const h = createHarness({ omitAppDir: true });
+      const res = h.runScript(scripts.apply, stdin);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain("does not exist");
+    }
+
+    // Symlink /srv/apps/shop/.crypt -> refused.
+    {
+      const h = createHarness();
+      const victim = join(h.dir, "victim-dir");
+      mkdirSync(victim, { recursive: true });
+      const ln = spawnSync(
+        "sh",
+        ["-c", `ln -s '${h.root}/victim-dir' '${h.root}/srv/apps/shop/.crypt'`],
+        { env: { ...process.env, MSYS: "winsymlinks:lnk" } },
+      );
+      if (ln.status === 0) {
+        const res = h.runScript(scripts.apply, stdin);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain("symbolic link");
+      }
+    }
+  });
+
+  describe("never reformats (SC-8104)", () => {
+    const makeVol = () => {
+      const key = randomBytes(32).toString("base64");
+      const keyId = cryptKeyId(key);
+      const volPlan = planDataCrypt(EMPTY_FACTS, {
+        app: "shop",
+        serverKind: "created",
+        backing: "volume",
+        devicePath: DEVICE_BY_ID,
+        sizeGb: 5,
+        keyId,
+      });
+      const volScripts = dataCryptStepScripts(firstStep(volPlan));
+      return { volScripts, stdin: `${key}\n${volScripts.payload ?? ""}` };
+    };
+
+    it("formats and mounts an empty volume device", () => {
+      const { volScripts, stdin } = makeVol();
       const h = createHarness({ diskBytes: 5 * GIB });
       h.write(DEVICE_BY_ID, "block-placeholder");
       const res = h.runScript(volScripts.apply, stdin);
       expect(res.status, res.stderr).toBe(0);
       expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(true);
-    }
+    });
 
-    // 2. Our LUKS2 with our marker -> reused without calling luksFormat or mkfs.ext4.
-    {
+    it("reuses our LUKS2 container with our marker without reformatting", () => {
+      const { volScripts, stdin } = makeVol();
       const h = createHarness({
         diskBytes: 5 * GIB,
         blkidDevice: { rc: 0, output: "TYPE=crypto_LUKS\n" },
@@ -757,91 +809,73 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
       expect(res.status, res.stderr).toBe(0);
       expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
       expect(h.calls().some((c) => c.startsWith("mkfs.ext4"))).toBe(false);
-    }
+    });
 
-    // 3. Another LUKS (open fails OR foreign marker) -> refused, never formatted.
-    {
-      const h = createHarness({
-        diskBytes: 5 * GIB,
-        blkidDevice: { rc: 0, output: "TYPE=crypto_LUKS\n" },
-        openFail: true,
-      });
-      h.write(DEVICE_BY_ID, "block-placeholder");
-      const res = h.runScript(volScripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
-    }
-    {
-      const h = createHarness({
-        diskBytes: 5 * GIB,
-        blkidDevice: { rc: 0, output: "TYPE=crypto_LUKS\n" },
-        blkidMapper: { rc: 0, output: "TYPE=ext4\nLABEL=opscrew-crypt\n" },
-        existingVolumeMarker: cryptMarkerText("other-app"),
-      });
-      h.write(DEVICE_BY_ID, "block-placeholder");
-      const res = h.runScript(volScripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain("belongs to another app");
-      expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
-    }
+    it("refuses another LUKS container whose key fails or whose marker belongs to another app", () => {
+      const { volScripts, stdin } = makeVol();
+      {
+        const h = createHarness({
+          diskBytes: 5 * GIB,
+          blkidDevice: { rc: 0, output: "TYPE=crypto_LUKS\n" },
+          openFail: true,
+        });
+        h.write(DEVICE_BY_ID, "block-placeholder");
+        const res = h.runScript(volScripts.apply, stdin);
+        expect(res.status).not.toBe(0);
+        expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
+      }
+      {
+        const h = createHarness({
+          diskBytes: 5 * GIB,
+          blkidDevice: { rc: 0, output: "TYPE=crypto_LUKS\n" },
+          blkidMapper: { rc: 0, output: "TYPE=ext4\nLABEL=opscrew-crypt\n" },
+          existingVolumeMarker: cryptMarkerText("other-app"),
+        });
+        h.write(DEVICE_BY_ID, "block-placeholder");
+        const res = h.runScript(volScripts.apply, stdin);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain("belongs to another app");
+        expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
+      }
+    });
 
-    // 4. Existing ext4 -> refused, never formatted.
-    {
-      const h = createHarness({
-        diskBytes: 5 * GIB,
-        blkidDevice: { rc: 0, output: "TYPE=ext4\nLABEL=something\n" },
-      });
-      h.write(DEVICE_BY_ID, "block-placeholder");
-      const res = h.runScript(volScripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain("ext4 file system");
-      expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
-    }
+    it("refuses existing ext4, xfs, or partition table without reformatting", () => {
+      const { volScripts, stdin } = makeVol();
+      for (const [output, needle] of [
+        ["TYPE=ext4\nLABEL=something\n", "ext4 file system"],
+        ["TYPE=xfs\n", "xfs file system"],
+        ["PTTYPE=gpt\n", "gpt partition table"],
+      ] as const) {
+        const h = createHarness({
+          diskBytes: 5 * GIB,
+          blkidDevice: { rc: 0, output },
+        });
+        h.write(DEVICE_BY_ID, "block-placeholder");
+        const res = h.runScript(volScripts.apply, stdin);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain(needle);
+        expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
+      }
+    });
 
-    // 5. Another filesystem (xfs) -> refused.
-    {
-      const h = createHarness({
-        diskBytes: 5 * GIB,
-        blkidDevice: { rc: 0, output: "TYPE=xfs\n" },
-      });
-      h.write(DEVICE_BY_ID, "block-placeholder");
-      const res = h.runScript(volScripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain("xfs file system");
-      expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
-    }
-
-    // 6. Partition table (gpt) -> refused.
-    {
-      const h = createHarness({
-        diskBytes: 5 * GIB,
-        blkidDevice: { rc: 0, output: "PTTYPE=gpt\n" },
-      });
-      h.write(DEVICE_BY_ID, "block-placeholder");
-      const res = h.runScript(volScripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain("gpt partition table");
-      expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
-    }
-
-    // 7. Wrong size (20 GiB vs 5 GiB planned) -> refused.
-    {
-      const h = createHarness({ diskBytes: 20 * GIB });
-      h.write(DEVICE_BY_ID, "block-placeholder");
-      const res = h.runScript(volScripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain("not the planned");
-      expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
-    }
-
-    // 8. Missing device path -> refused.
-    {
-      const h = createHarness({ diskBytes: 5 * GIB });
-      const res = h.runScript(volScripts.apply, stdin);
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain("is not on the server");
-      expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
-    }
+    it("refuses wrong size and missing device path without reformatting", () => {
+      const { volScripts, stdin } = makeVol();
+      {
+        const h = createHarness({ diskBytes: 20 * GIB });
+        h.write(DEVICE_BY_ID, "block-placeholder");
+        const res = h.runScript(volScripts.apply, stdin);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain("not the planned");
+        expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
+      }
+      {
+        const h = createHarness({ diskBytes: 5 * GIB });
+        const res = h.runScript(volScripts.apply, stdin);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain("is not on the server");
+        expect(h.calls().some((c) => c.startsWith("cryptsetup luksFormat"))).toBe(false);
+      }
+    });
   });
 
   it("refuses file creation below sizeGb + 2 GiB free, refuses fallocate failure, refuses chattr +i failure, refuses non-empty .snapshots and visudo failure", () => {
@@ -921,7 +955,8 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
           { name: "/dev/dm-0", type: "partition" },
           { name: "/swapfile", type: "file" },
         ],
-        fstab: "/dev/vda1 / ext4 defaults 0 1\n/swapfile none swap sw 0 0\n",
+        fstab:
+          "/dev/vda1 / ext4 defaults 0 1\n/swapfile none swap sw 0 0\n/dev/mapper/cryptswap none swap sw 0 0\n",
         crypttab: "cryptswap /dev/vdb /dev/urandom swap,cipher=aes-xts-plain64\n",
       });
       h.write("/sys/block/dm-0/dm/uuid", "CRYPT-PLAIN-cryptswap\n");
@@ -932,7 +967,10 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
       expect(h.calls()).toContain("swapoff /swapfile");
       expect(h.calls()).not.toContain("swapoff /dev/zram0");
       expect(h.calls()).not.toContain("swapoff /dev/dm-0");
-      expect(h.read("/etc/fstab")).toContain("# opscrew-crypt: /swapfile none swap sw 0 0");
+      const fstabAfter = h.read("/etc/fstab") ?? "";
+      expect(fstabAfter).toContain("# opscrew-crypt: /swapfile none swap sw 0 0");
+      expect(fstabAfter).toContain("\n/dev/mapper/cryptswap none swap sw 0 0\n");
+      expect(fstabAfter).not.toContain("# opscrew-crypt: /dev/mapper/cryptswap");
     }
 
     // Own server without acceptance -> refused at apply even if swap appeared after inspect.
@@ -1257,6 +1295,9 @@ exit 1`,
         const remote: RemoteExec = {
           host: "127.0.0.1",
           run: async (command, opts) => {
+            if (command.includes("sudo-password")) {
+              return { exitCode: 0, stdout: "root\n", stderr: "" };
+            }
             expect(command).not.toContain("docker compose stop");
             expect(command).not.toContain("umount");
             expect(command).not.toContain(oldKey);
@@ -1346,4 +1387,31 @@ exit 1`,
       }
     },
   );
+
+  it("inspects active swap devices via inspectSwap without naming an app (Finding 26)", async () => {
+    const seen: string[] = [];
+    const remote: RemoteExec = {
+      host: "198.51.100.10",
+      async run(command) {
+        seen.push(command);
+        if (command.includes("sudo-password")) {
+          return { exitCode: 0, stdout: "root\n", stderr: "" };
+        }
+        return {
+          exitCode: 0,
+          stdout: "swap=/dev/zram0\tpartition\tsafe\nswap=/swapfile\tfile\tunsafe\n",
+          stderr: "",
+        };
+      },
+    };
+    const swaps = await inspectSwap(remote);
+    expect(swaps).toEqual(
+      [
+        { name: "/dev/zram0", type: "partition", safe: true },
+        { name: "/swapfile", type: "file", unsafe: undefined, safe: false },
+      ].map(({ name, type, safe }) => ({ name, type, safe })),
+    );
+    expect(seen.some((c) => c.includes("swap-inspect"))).toBe(true);
+    expect(seen.some((c) => c.includes("/etc/opscrew/crypt/"))).toBe(false);
+  });
 });

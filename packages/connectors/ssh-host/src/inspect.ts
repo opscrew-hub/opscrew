@@ -52,7 +52,14 @@ import {
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
 import { CRASH_LOOP_INSPECT_SNIPPET, parseCrashLoopFacts } from "./crash-loop";
-import { type CryptFacts, cryptInspectScript, parseCryptFacts } from "./crypt";
+import {
+  type CryptFacts,
+  cryptInspectScript,
+  parseCryptFacts,
+  parseSwapFacts,
+  type SwapDeviceFact,
+  swapInspectScript,
+} from "./crypt";
 import { DATA_VOLUME_MARKER_FILE, type DataVolumeFacts } from "./data-volume";
 import {
   DNS_UPDATER_CONFIG_DIR,
@@ -130,7 +137,18 @@ import {
   splitSections,
   udpPorts,
 } from "./parse";
-import { callOptions, type RemoteCall, readAsRoot, readFailure, rootCall } from "./privilege";
+import {
+  callOptions,
+  privilegeProbeScript,
+  probePrivilege,
+  type RemoteCall,
+  readAsRoot,
+  readFailure,
+  rootCall,
+} from "./privilege";
+
+export { privilegeProbeScript, probePrivilege };
+
 import { asDeployUser, asLogin, asRoot, buildScript } from "./shell";
 import {
   SSH_FIREWALL_FUNCTIONS,
@@ -894,35 +912,6 @@ export function readAppsScript(): string {
   return buildScript("apps.read", {}, APPS_SNIPPET, { tolerant: true });
 }
 
-/**
- * Read-only probe: how the admin login becomes root. Prints root, sudo, docker (neither root nor
- * passwordless sudo, but `docker info` works: the login is in the docker group), sudo-password or
- * none. A stopped Docker is never started by the probe.
- */
-export function privilegeProbeScript(): string {
-  return buildScript(
-    "privilege",
-    {},
-    `if [ "$(id -u)" = 0 ]; then echo root; exit 0; fi
-if command -v sudo >/dev/null 2>&1; then
-  # stdout alone decides: sudo may warn on stderr ("unable to resolve host") and still work.
-  out=$(sudo -n sh -c 'id -u' 2>/dev/null < /dev/null) || out=''
-  if [ "$(printf '%s\\n' "$out" | tail -n 1)" = 0 ]; then echo sudo; exit 0; fi
-fi
-if systemctl is-active --quiet docker 2>/dev/null && docker info >/dev/null 2>&1; then echo docker; exit 0; fi
-if command -v sudo >/dev/null 2>&1; then
-  # stderr only tells a password prompt from a refusal. sudo says "a password is required";
-  # sudo-rs (Ubuntu 25.10+) says "interactive authentication is required".
-  err=$(sudo -n true 2>&1 >/dev/null < /dev/null) || true
-  case "$err" in
-    *password*|*authentication*) echo sudo-password; exit 0 ;;
-  esac
-fi
-echo none`,
-    { tolerant: true },
-  );
-}
-
 async function run(remote: RemoteExec, call: RemoteCall, timeoutMs: number) {
   try {
     return await remote.run(call.command, callOptions(call, timeoutMs));
@@ -932,15 +921,6 @@ async function run(remote: RemoteExec, call: RemoteCall, timeoutMs: number) {
       cause: error,
     });
   }
-}
-
-/** Runs the privilege probe; `root`, `sudo`, `docker`, `sudo-password` or `none`. */
-export async function probePrivilege(remote: RemoteExec): Promise<HostFacts["privilege"]> {
-  const result = await run(remote, { command: asLogin(privilegeProbeScript()) }, 60_000);
-  const answer = linesOf(result.stdout).pop();
-  return answer === "root" || answer === "sudo" || answer === "docker" || answer === "sudo-password"
-    ? answer
-    : "none";
 }
 
 function section(sections: Map<string, Section>, name: string): Section {
@@ -1626,6 +1606,39 @@ export async function inspectDataCrypt(
     );
   }
   return parseCryptFacts(result.stdout);
+}
+
+/**
+ * Reads active swap devices on the server as root without inspecting any specific app
+ * (feature 081, own-server design swap check).
+ */
+export async function inspectSwap(
+  remote: RemoteExec,
+  options: { rootImage?: string } = {},
+): Promise<SwapDeviceFact[]> {
+  const privilege = await probePrivilege(remote);
+  if (privilege === "sudo-password" || privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew cannot become root on this server, so it cannot inspect active swap there.",
+      { hint: "Give the login passwordless sudo, then run the command again." },
+    );
+  }
+  const result = await readAsRoot(
+    remote,
+    privilege,
+    options.rootImage,
+    swapInspectScript(),
+    "OpsCrew could not read the server's active swap devices.",
+  );
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read the server's active swap devices.",
+      "Check that the server is reachable, then try again.",
+    );
+  }
+  return parseSwapFacts(result.stdout);
 }
 
 /**

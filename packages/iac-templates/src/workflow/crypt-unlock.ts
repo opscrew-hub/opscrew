@@ -25,8 +25,9 @@ export function cryptDataKeySecret(plan: DeployPlan): string {
 
 /**
  * Builds the `run:` lines for the deploy unlock step: pipes `$KEY` via shell builtin `printf`
- * into `ssh` running `sudo -n /usr/local/sbin/opscrew-unlock <app> deploy`. Exit 0 continues;
- * any non-zero exit fails the deploy before the switch with a plain message naming the outcome.
+ * directly into `sudo -n /usr/local/sbin/opscrew-unlock <app> deploy` on the server's own runner
+ * (`inPlace`, Design 8), or over `ssh` on a remote runner. Exit 0 continues; any non-zero exit
+ * fails the deploy before uploading or switching with a plain message naming the outcome.
  */
 export function cryptUnlockScript(
   app: string,
@@ -38,14 +39,14 @@ export function cryptUnlockScript(
   },
 ): string[] {
   const remoteCmd = `sudo -n ${UNLOCK_SCRIPT} ${app} deploy`;
-  const sshCall = o.inPlace
-    ? `printf '%s\\n' "$KEY" | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost "${remoteCmd}"`
+  const unlockCall = o.inPlace
+    ? `printf '%s\\n' "$KEY" | ${remoteCmd}`
     : `printf '%s\\n' "$KEY" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "${remoteCmd}"`;
   return [
     "set -euo pipefail",
     ...(o.inPlace ? [] : (o.prelude ?? []).map((line) => line.trimStart())),
     "rc=0",
-    `${sshCall} || rc=$?`,
+    `${unlockCall} || rc=$?`,
     'if [ "$rc" -ne 0 ]; then',
     '  case "$rc" in',
     '    2) outcome="wrong-key" ;;',

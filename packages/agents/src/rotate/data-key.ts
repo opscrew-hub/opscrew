@@ -30,7 +30,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
-import { githubEnvironment } from "@opscrew/iac-templates";
+import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -39,11 +39,13 @@ import {
   dataEncryptionSecretNames,
   readDataKey,
   registerDataKey,
+  requireCryptGitHubEnvName,
   writeEncryptedHeaderBackup,
 } from "../provision/data-encryption";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { requestApproval } from "../shared/approvals";
+import { type EngineFactory, infrastructureOutputs } from "../shared/engine";
 import { appServerShell, serverLogin } from "../shared/server-address";
 import { assertValuesCurrent, recordRotation } from "./record";
 
@@ -63,6 +65,8 @@ export interface RotateDataKeyServices {
   shell?: RemoteExec;
   /** Volume `/dev/disk/by-id/...` path when `backing === "volume"`. */
   devicePath?: string;
+  /** Optional IaC engine factory used to read `crypt_volume.device_path` when `devicePath` is omitted. */
+  engine?: EngineFactory;
   /** Injected RNG for deterministic tests (must return 32 bytes). */
   randomBytes?: (size: number) => Buffer;
   /** Optional override for age-encrypting the LUKS2 header backup in tests. */
@@ -111,7 +115,7 @@ async function writeDataKeyInGitHub(
   plan: DeployPlan,
   key: string,
 ): Promise<void> {
-  const envName = githubEnvironment(plan) ?? plan.environment?.name ?? "production";
+  const envName = requireCryptGitHubEnvName(plan);
   const secretName = dataEncryptionSecretNames(plan).dataKey;
   const existing = await github.api.getEnvironment(github.owner, github.repo, envName);
   if (existing === undefined) {
@@ -137,7 +141,11 @@ async function resolveShell(
   );
 }
 
-function resolveTarget(plan: DeployPlan, services: RotateDataKeyServices): CryptRotateTarget {
+async function resolveTarget(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: RotateDataKeyServices,
+): Promise<CryptRotateTarget> {
   const crypt = plan.dataEncryption;
   if (crypt === undefined) {
     throw new OpsCrewError(
@@ -146,7 +154,19 @@ function resolveTarget(plan: DeployPlan, services: RotateDataKeyServices): Crypt
     );
   }
   if (crypt.backing === "volume") {
-    if (!services.devicePath) {
+    let devicePath = services.devicePath;
+    if (!devicePath) {
+      const outputs = await infrastructureOutputs(
+        deps,
+        plan,
+        services.engine === undefined ? {} : { engine: services.engine },
+      );
+      const cryptVol = outputs?.crypt_volume as { device_path?: unknown } | undefined;
+      if (typeof cryptVol?.device_path === "string" && cryptVol.device_path.length > 0) {
+        devicePath = cryptVol.device_path;
+      }
+    }
+    if (!devicePath) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         "The encrypted volume's /dev/disk/by-id/ device path could not be determined, so OpsCrew cannot rotate the data key. Nothing was changed.",
@@ -155,7 +175,7 @@ function resolveTarget(plan: DeployPlan, services: RotateDataKeyServices): Crypt
         },
       );
     }
-    return { app: plan.app.name, backing: "volume", devicePath: services.devicePath };
+    return { app: plan.app.name, backing: "volume", devicePath };
   }
   return { app: plan.app.name, backing: "file" };
 }
@@ -195,11 +215,12 @@ export async function rotateDataKey(
     );
   }
 
-  const target = resolveTarget(plan, services);
+  const target = await resolveTarget(deps, plan, services);
   const shell = await resolveShell(deps, plan, services);
+  const execOpts = { rootImage: IMAGES.caddy.ref };
 
   // Inspect active LUKS2 keyslots (read-only) with the current key.
-  const currentState = await applyCryptRotateTest(shell, target, current.key);
+  const currentState = await applyCryptRotateTest(shell, target, current.key, execOpts);
   const staged = await readStagedNextKey(deps);
 
   // Interrupted-rotation recovery: two (or more) slots are already active on the container.
@@ -209,7 +230,7 @@ export async function rotateDataKey(
     let promoteStaged = false;
 
     if (staged !== undefined) {
-      const stagedState = await applyCryptRotateTest(shell, target, staged.key);
+      const stagedState = await applyCryptRotateTest(shell, target, staged.key, execOpts);
       if (stagedState.opens && stagedState.matchedSlot !== undefined) {
         surviving = { key: staged.key, keyId: staged.keyId, created: false };
         survivingSlot = stagedState.matchedSlot;
@@ -247,13 +268,14 @@ export async function rotateDataKey(
       },
     });
 
-    // Ensure both SOPS local store and GitHub environment hold the surviving key before killing
-    // the other slot(s).
+    // Finding 7: ensure local store, GitHub environment, AND SOPS recovery copy hold the surviving
+    // key BEFORE killing the old slot(s).
     if (promoteStaged) {
       await writeFileAtomic(currentKeyPath(deps), `${surviving.key}\n`, { mode: 0o600 });
       await rm(nextKeyPath(deps), { force: true });
     }
     await writeDataKeyInGitHub(services.github, plan, surviving.key);
+    const copy = await refreshRecoveryCopy(deps, plan);
 
     let lastHeaderBackup: string | undefined;
     for (const slot of slotsToKill) {
@@ -262,6 +284,7 @@ export async function rotateDataKey(
         shell,
         { ...target, killSlot: slot, newKeyId: surviving.keyId },
         surviving.key,
+        execOpts,
       );
       lastHeaderBackup = killed.headerBackup;
     }
@@ -280,7 +303,6 @@ export async function rotateDataKey(
       detail: `killed slot(s) ${slotsToKill.join(", ")}`,
     });
     await recordRotation(deps, ["data-key"]);
-    const copy = await refreshRecoveryCopy(deps, plan);
     deps.reporter.success(
       `Finished rotating the data encryption key of ${environment} (key id ${surviving.keyId}; removed old slot(s) ${slotsToKill.join(", ")}).`,
     );
@@ -344,17 +366,26 @@ export async function rotateDataKey(
 
   // 3. luksAddKey via fd 3/4 + open --test-passphrase (app keeps running).
   deps.reporter.step(`Adding new LUKS2 key (${newKeyId}) and verifying it`);
-  const added = await applyCryptRotateAdd(shell, target, { oldKey: current.key, newKey: nextKey });
+  const added = await applyCryptRotateAdd(
+    shell,
+    target,
+    { oldKey: current.key, newKey: nextKey },
+    execOpts,
+  );
 
   if (services.afterAddHook !== undefined) {
     await services.afterAddHook();
   }
 
-  // 4. Save new key to local SOPS store AND GitHub environment before killing the old slot.
-  deps.reporter.step(`Saving new data key (${newKeyId}) to local secrets and GitHub environment`);
+  // 4. Finding 7: save new key to local store, GitHub environment, AND refresh SOPS recovery copy
+  // BEFORE killing the old LUKS2 slot.
+  deps.reporter.step(
+    `Saving new data key (${newKeyId}) to local secrets, GitHub environment, and recovery copy`,
+  );
   await writeFileAtomic(currentKeyPath(deps), `${nextKey}\n`, { mode: 0o600 });
   await rm(nextKeyPath(deps), { force: true });
   await writeDataKeyInGitHub(services.github, plan, nextKey);
+  const copy = await refreshRecoveryCopy(deps, plan);
 
   // 5. Kill old LUKS2 slot, update config keyId, and take a fresh header backup.
   deps.reporter.step(`Removing old LUKS2 keyslot ${added.oldSlot} and backing up header`);
@@ -362,10 +393,11 @@ export async function rotateDataKey(
     shell,
     { ...target, killSlot: added.oldSlot, newKeyId },
     nextKey,
+    execOpts,
   );
   const headerBackupPath = await tryWriteHeaderBackup(deps, killed.headerBackup, services);
 
-  // 6. Audit, record rotation, refresh recovery copy.
+  // 6. Audit and record rotation.
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
@@ -375,7 +407,6 @@ export async function rotateDataKey(
     detail: `added slot ${added.newSlot}, killed slot ${added.oldSlot}`,
   });
   await recordRotation(deps, ["data-key"]);
-  const copy = await refreshRecoveryCopy(deps, plan);
   deps.reporter.success(
     `Rotated the data encryption key of ${environment} (${current.keyId} -> ${newKeyId}); the app kept running and a fresh LUKS2 header backup was saved.`,
   );

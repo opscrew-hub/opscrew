@@ -26,13 +26,16 @@ import {
   type CryptFacts,
   type CryptMoveItem,
   type CryptMovePlan,
-  cryptInspectScript,
   cryptKeyId,
-  parseCryptFacts,
+  dataCryptStepScripts,
+  type HostFacts,
+  inspectDataCrypt,
   planAddon,
   planCryptMoveIn,
   planCryptMoveOut,
   planDataCrypt,
+  renderHeaderScript,
+  renderUnlockScript,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import {
@@ -43,11 +46,17 @@ import {
   sopsEncrypt,
   writeFileAtomic,
 } from "@opscrew/core";
-import { deploySecretName, githubEnvironment } from "@opscrew/iac-templates";
+import { deploySecretName, githubEnvironment, IMAGES } from "@opscrew/iac-templates";
 import { DATA_KEY_ENV_VAR, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  blockingPolicyFailures,
+  type DataEncryptionPolicyInput,
+  evaluateDataEncryptionPolicies,
+} from "@opscrew/secops";
 import type { CheckSettings } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import { lockedSentenceForPlan } from "../crypt/sentence";
+import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { knownRecipients, sopsBinary } from "../secrets/store";
 import { PlanRefusedError, refusalReason } from "../shared/approvals";
 import {
@@ -268,9 +277,40 @@ export interface CryptGitHubSecretsApi {
   >;
 }
 
-/** Resolves the GitHub environment name for an encrypted plan (defaults to `production`). */
-function cryptGitHubEnvName(plan: DeployPlan): string {
-  return githubEnvironment(plan) ?? plan.environment?.name ?? "production";
+/**
+ * Resolves the GitHub environment name for an encrypted plan, refusing when none is configured
+ * (Finding 4: named environments without `secrets: "environment"` must not silently fall back).
+ */
+export function requireCryptGitHubEnvName(plan: DeployPlan): string {
+  const envName = githubEnvironment(plan);
+  if (envName === undefined) {
+    const name = plan.environment?.name;
+    const cmd =
+      name === undefined
+        ? "opscrew env set --secrets environment"
+        : `opscrew env set ${name} --secrets environment`;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Encryption at rest requires a GitHub environment for its deploy and unlock secrets, so OpsCrew changed nothing.",
+      { hint: `Run \`${cmd}\` to configure GitHub environment secrets, then try again.` },
+    );
+  }
+  return envName;
+}
+
+/**
+ * Checks encryption-at-rest SecOps policies (ADR 0044 D2, T8118) against rendered artefacts,
+ * host plans, and scripts with the in-memory data key, throwing `PHASE_PRECONDITION` on any
+ * blocking failure (never echoing the key value).
+ */
+export function requireValidDataEncryptionPolicies(input: DataEncryptionPolicyInput): void {
+  const blocking = blockingPolicyFailures(evaluateDataEncryptionPolicies(input));
+  if (blocking.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The plan fails ${blocking.length} data-encryption security ${blocking.length === 1 ? "policy" : "policies"}: ${blocking.map((p) => p.title).join("; ")}. Nothing was changed.`,
+    { hint: blocking.map((p) => p.message).join(" ") },
+  );
 }
 
 /** Stores `OPSCREW_DATA_KEY` and `OPSCREW_UNLOCK_SSH_KEY` as GitHub environment secrets (ADR 0044 D2/D4). */
@@ -279,7 +319,7 @@ export async function setDataEncryptionSecrets(
   plan: DeployPlan,
   secrets: { dataKey: string; unlockPrivateKey: string },
 ): Promise<string[]> {
-  const envName = cryptGitHubEnvName(plan);
+  const envName = requireCryptGitHubEnvName(plan);
   const names = dataEncryptionSecretNames(plan);
   const existing = await github.api.getEnvironment(github.owner, github.repo, envName);
   if (existing === undefined) {
@@ -307,7 +347,7 @@ export async function deleteDataEncryptionSecrets(
   github: CryptGitHubSecretsApi,
   plan: DeployPlan,
 ): Promise<string[]> {
-  const envName = cryptGitHubEnvName(plan);
+  const envName = requireCryptGitHubEnvName(plan);
   const names = dataEncryptionSecretNames(plan);
   const deleted: string[] = [];
   for (const secretName of [names.dataKey, names.unlockSshKey]) {
@@ -330,23 +370,14 @@ export function headerBackupTimestamp(now: Date): string {
     .replace(/\.\d+Z$/, "Z");
 }
 
-/** Local path `.opscrew/crypt/<env>/header-<UTC>.img.age` for an encrypted LUKS2 header backup. */
-export function headerBackupPath(
-  paths: Pick<ProjectPaths, "root" | "environment">,
-  now: Date,
-): string {
-  return join(
-    paths.root,
-    ".opscrew",
-    "crypt",
-    paths.environment,
-    `header-${headerBackupTimestamp(now)}.img.age`,
-  );
+/** Local path `<stateDir>/crypt/header-<UTC>.img.age` (app- and environment-aware, Finding 25). */
+export function headerBackupPath(paths: Pick<ProjectPaths, "stateDir">, now: Date): string {
+  return join(paths.stateDir, "crypt", `header-${headerBackupTimestamp(now)}.img.age`);
 }
 
 /**
  * Encrypts a base64 LUKS2 header backup to the environment's age recipients and writes it to
- * `.opscrew/crypt/<env>/header-<UTC>.img.age` (mode 0600).
+ * `<stateDir>/crypt/header-<UTC>.img.age` (mode 0600).
  */
 export async function writeEncryptedHeaderBackup(
   deps: Pick<PhaseDeps, "paths" | "clock" | "fetch" | "env" | "runner" | "redactor">,
@@ -402,8 +433,14 @@ export interface ProvisionDataEncryptionInput {
   devicePath?: string | undefined;
   /** How the `unlock-key` add-on runs: `"root"` on own servers, `"login"` on created servers. */
   runAs?: "root" | "login";
-  /** GitHub environment secret API; when supplied, stores both environment secrets. */
+  /** GitHub environment secret API; when supplied, stores both environment secrets before formatting. */
   github?: CryptGitHubSecretsApi | undefined;
+  /** Host facts passed to `planAddon("unlock-key", ...)` so shared-server checks run (Finding 20). */
+  hostFacts?: HostFacts | undefined;
+  /** Optional rendered files checked by SecOps policies before applying (Finding 9). */
+  renderedFiles?: Readonly<Record<string, string>> | undefined;
+  /** Optional test seam overriding `refreshRecoveryCopy` sealed before formatting (Finding 7). */
+  refreshRecovery?: (deps: PhaseDeps, plan: DeployPlan) => Promise<RefreshRecoveryResult>;
   /** Move-in data items when enabling encryption on an already-deployed environment. */
   moveIn?:
     | {
@@ -462,15 +499,7 @@ export async function provisionDataEncryption(
   });
   const unlock = await ensureUnlockKey(deps);
 
-  const inspected = await input.remote.run(cryptInspectScript(app));
-  if (inspected.exitCode !== 0) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `Could not inspect encryption state on the server (exit ${inspected.exitCode}).`,
-      { hint: "Check SSH connectivity and try again." },
-    );
-  }
-  const facts = parseCryptFacts(inspected.stdout);
+  const facts = await inspectDataCrypt(input.remote, app, { rootImage: IMAGES.caddy.ref });
 
   const dataCryptInput =
     crypt.backing === "volume"
@@ -501,6 +530,53 @@ export async function provisionDataEncryption(
         };
 
   const dataCryptPlan = planDataCrypt(facts, dataCryptInput);
+  const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
+  const unlockPlan = planAddon("unlock-key", {
+    app,
+    runAs,
+    repository: input.repository,
+    ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
+    enable: { publicKey: unlock.publicKeyOpenSsh },
+  });
+
+  // Finding 9: evaluate SecOps policies with the in-memory data key before any remote mutation.
+  const dataCryptScripts = dataCryptPlan.steps[0]
+    ? dataCryptStepScripts(dataCryptPlan.steps[0])
+    : undefined;
+  requireValidDataEncryptionPolicies({
+    plan: input.plan,
+    dataKey: dataKey.key,
+    ...(input.renderedFiles === undefined ? {} : { renderedFiles: input.renderedFiles }),
+    hostPlans: {
+      "data-crypt": JSON.stringify(dataCryptPlan),
+      "unlock-key": JSON.stringify(unlockPlan),
+    },
+    scripts: {
+      "opscrew-unlock": renderUnlockScript(),
+      "opscrew-crypt-header": renderHeaderScript(),
+      ...(dataCryptScripts === undefined
+        ? {}
+        : {
+            "data-crypt.apply": dataCryptScripts.apply,
+            "data-crypt.verify": dataCryptScripts.verify,
+          }),
+    },
+  });
+
+  // Finding 7: persist GitHub environment secrets and seal the SOPS recovery copy BEFORE
+  // formatting/modifying the LUKS2 container on the server so a store failure leaves no
+  // unrecoverable encrypted container.
+  let secretsSet: string[] = [];
+  if (input.planOnly !== true) {
+    if (input.github !== undefined) {
+      secretsSet = await setDataEncryptionSecrets(input.github, input.plan, {
+        dataKey: dataKey.key,
+        unlockPrivateKey: unlock.privateKeyOpenSsh,
+      });
+    }
+    await (input.refreshRecovery ?? refreshRecoveryCopy)(deps, input.plan);
+  }
+
   const needsSwapConfirm =
     input.serverKind === "own" &&
     crypt.unencryptedSwap === "accepted" &&
@@ -540,13 +616,6 @@ export async function provisionDataEncryption(
     headerPath = written.path;
   }
 
-  const runAs = input.runAs ?? (input.serverKind === "own" ? "root" : "login");
-  const unlockPlan = planAddon("unlock-key", {
-    app,
-    runAs,
-    repository: input.repository,
-    enable: { publicKey: unlock.publicKeyOpenSsh },
-  });
   const unlockKeyOutcome = await approveAndApplyHostPlan(deps, {
     plan: unlockPlan,
     remote: input.remote,
@@ -563,14 +632,6 @@ export async function provisionDataEncryption(
     secrets: async () => ({}),
     applying: `Installing the unlock key for ${app}`,
   });
-
-  let secretsSet: string[] = [];
-  if (input.github !== undefined && input.planOnly !== true) {
-    secretsSet = await setDataEncryptionSecrets(input.github, input.plan, {
-      dataKey: dataKey.key,
-      unlockPrivateKey: unlock.privateKeyOpenSsh,
-    });
-  }
 
   let moveInResult: ProvisionDataEncryptionResult["moveIn"];
   if (input.moveIn !== undefined) {
@@ -604,6 +665,7 @@ export async function provisionDataEncryption(
         approvedHash: planned.planHash,
         confirmPhrase: planned.plan.confirmPhrase,
         composeYaml: input.moveIn.composeYaml,
+        rootImage: IMAGES.caddy.ref,
       });
       await deps.audit.append({
         kind: "remote-exec",
@@ -639,6 +701,7 @@ export interface RemoveDataEncryptionInput {
   repository: string;
   serverKind: "created" | "own";
   runAs?: "root" | "login";
+  hostFacts?: HostFacts | undefined;
   github?: CryptGitHubSecretsApi | undefined;
   items: readonly CryptMoveItem[];
   snapshotsBytes?: number;
@@ -715,6 +778,7 @@ export async function removeDataEncryption(
     allowDestroy: true,
     confirmPhrase: planned.plan.confirmPhrase,
     composeYaml: input.composeYaml,
+    rootImage: IMAGES.caddy.ref,
   });
   await deps.audit.append({
     kind: "remote-exec",
@@ -731,6 +795,7 @@ export async function removeDataEncryption(
     app,
     runAs,
     repository: input.repository,
+    ...(input.hostFacts === undefined ? {} : { facts: input.hostFacts }),
     disable: {},
   });
   const unlockKeyRemoved = await approveAndApplyHostPlan(deps, {
@@ -769,9 +834,10 @@ export function destroyDataEncryptionLines(plan: DeployPlan, keyId?: string): st
   if (crypt === undefined) return [];
   const names = dataEncryptionSecretNames(plan);
   const idPart = keyId === undefined ? "" : `, key id ${keyId}`;
+  const ghEnv = githubEnvironment(plan);
   return [
     `Encrypted data container: LUKS2 (${crypt.backing}, ${crypt.sizeGb} GB${idPart}) at /srv/crypt/${plan.app.name}.`,
-    `GitHub environment secrets removed (${cryptGitHubEnvName(plan)}): ${names.dataKey}, ${names.unlockSshKey}.`,
+    `GitHub environment secrets removed${ghEnv === undefined ? "" : ` (${ghEnv})`}: ${names.dataKey}, ${names.unlockSshKey}.`,
     DATA_ENCRYPTION_SOPS_KEPT_NOTE,
   ];
 }

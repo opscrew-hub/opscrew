@@ -28,9 +28,12 @@ import {
   DATA_ENCRYPTION_SOPS_KEPT_NOTE,
   DATA_KEY_SECRET_NAME,
   ensureDataKey,
+  headerBackupPath,
   provisionDataEncryption,
   readDataKey,
   removeDataEncryption,
+  requireCryptGitHubEnvName,
+  requireValidDataEncryptionPolicies,
   UNLOCK_SSH_KEY_SECRET_NAME,
 } from "./data-encryption";
 
@@ -106,6 +109,9 @@ function makeFakeRemote(inspectStdout: string): {
     host: "203.0.113.10",
     run: async (command, opts) => {
       commands.push({ command, ...(opts?.input === undefined ? {} : { input: opts.input }) });
+      if (command.includes("sudo-password")) {
+        return { exitCode: 0, stdout: "root\n", stderr: "" };
+      }
       if (command.includes("data-crypt.inspect")) {
         return { exitCode: 0, stdout: inspectStdout, stderr: "" };
       }
@@ -222,9 +228,9 @@ describe("provision/data-encryption (081, T8114)", () => {
     expect(dataCryptApproval?.details).toContain("Standing approval bounds (ADR 0044 D3–D4)");
     expect(dataCryptApproval?.details).toContain("Who can exceed these bounds (ADR 0044 D6)");
 
-    // Header backup encrypted to recipients and saved under .opscrew/crypt/<env>/header-<UTC>.img.age.
+    // Header backup encrypted to recipients and saved under <stateDir>/crypt/header-<UTC>.img.age (Finding 25).
     expect(result.headerBackupPath).toMatch(
-      /\.opscrew[/\\]crypt[/\\]prod[/\\]header-20261213T041530Z\.img\.age$/,
+      /\.opscrew[/\\]crypt[/\\]header-20261213T041530Z\.img\.age$/,
     );
     expect(encryptedPayloads).toHaveLength(1);
     expect(encryptedPayloads[0]?.plaintext).toContain(SAMPLE_HEADER_B64);
@@ -469,5 +475,117 @@ describe("provision/data-encryption (081, T8114)", () => {
       }),
     ).rejects.toThrow();
     expect(commands.some((c) => c.command.includes("crypt-move-out"))).toBe(false);
+  });
+
+  it("refuses encryption without a GitHub environment instead of falling back (Finding 4)", () => {
+    const base = encryptedPlan();
+    const repoSecretsPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "shop-staging" },
+      environment: { name: "staging", secrets: "prefixed" },
+    });
+    expect(() => requireCryptGitHubEnvName(repoSecretsPlan)).toThrow(
+      /opscrew env set staging --secrets environment|requires a GitHub environment/,
+    );
+  });
+
+  it("stores GitHub environment secrets BEFORE applying data-crypt and aborts before formatting if secret write fails (Finding 7)", async () => {
+    const approver = makeApprover();
+    const deps = await createTestPhaseDeps({ approvalHandler: approver.handler });
+    const plan = encryptedPlan();
+    const { remote } = makeFakeRemote("backing=file\nbackingPresent=no\nmounted=no\n");
+    const order: string[] = [];
+    const github = makeFakeGitHub();
+    const wrappedGitHub = {
+      ...github.api,
+      setEnvironmentSecret: async (
+        owner: string,
+        repo: string,
+        env: string,
+        name: string,
+        value: string,
+      ) => {
+        order.push(`github:${name}`);
+        await github.api.setEnvironmentSecret(owner, repo, env, name, value);
+      },
+    };
+    const apply = async (_r: RemoteExec, hostPlan: HostPlan): Promise<ApplyResult> => {
+      order.push(`apply:${hostPlan.steps[0]?.id ?? "unknown"}`);
+      return {
+        applied: hostPlan.steps.filter((s) => s.state === "change").map((s) => s.id),
+        skipped: [],
+      };
+    };
+
+    await provisionDataEncryption(deps, {
+      plan,
+      remote,
+      apply,
+      repository: "acme/shop",
+      serverKind: "created",
+      github: { owner: "acme", repo: "shop", api: wrappedGitHub },
+      command: "opscrew provision",
+      phase: "provision",
+      randomBytes: () => FIXED_KEY_BYTES,
+    });
+
+    const ghIdx = order.indexOf(`github:${DATA_KEY_SECRET_NAME}`);
+    const applyIdx = order.indexOf("apply:data-crypt");
+    expect(ghIdx).toBeGreaterThanOrEqual(0);
+    expect(applyIdx).toBeGreaterThan(ghIdx);
+
+    // If writing the GitHub secret fails, data-crypt apply never runs (no unrecoverable LUKS format).
+    let applyCalled = false;
+    const failingGitHub = {
+      ...github.api,
+      setEnvironmentSecret: async () => {
+        throw new Error("github secret write failed");
+      },
+    };
+    await expect(
+      provisionDataEncryption(deps, {
+        plan,
+        remote,
+        apply: async (_r, hp) => {
+          applyCalled = true;
+          return { applied: hp.steps.map((s) => s.id), skipped: [] };
+        },
+        repository: "acme/shop",
+        serverKind: "created",
+        github: { owner: "acme", repo: "shop", api: failingGitHub },
+        command: "opscrew provision",
+        phase: "provision",
+        randomBytes: () => FIXED_KEY_BYTES,
+      }),
+    ).rejects.toThrow("github secret write failed");
+    expect(applyCalled).toBe(false);
+  });
+
+  it("blocks rendered artefacts that violate data-encryption SecOps policies without echoing the key (Finding 9)", () => {
+    const plan = encryptedPlan();
+    let caught: Error | undefined;
+    try {
+      requireValidDataEncryptionPolicies({
+        plan,
+        dataKey: FIXED_KEY_B64,
+        renderedFiles: {
+          ".github/workflows/opscrew-deploy.yml": `run: echo ${"$"}{{ secrets.OPSCREW_DATA_KEY }}`,
+        },
+      });
+    } catch (err) {
+      caught = err as Error;
+    }
+    expect(caught).toBeDefined();
+    expect(caught?.message).toMatch(/data-encryption security polic/i);
+    expect(caught?.message).not.toContain(FIXED_KEY_B64);
+  });
+
+  it("keys header backup paths by paths.stateDir so two apps do not collide (Finding 25)", () => {
+    const now = new Date("2026-12-13T04:15:30.000Z");
+    const a = headerBackupPath({ stateDir: "/repo/.opscrew/apps/api" }, now);
+    const b = headerBackupPath({ stateDir: "/repo/.opscrew/apps/web" }, now);
+    expect(a).not.toBe(b);
+    expect(a).toMatch(/apps[/\\]api[/\\]crypt[/\\]header-20261213T041530Z\.img\.age$/);
+    expect(b).toMatch(/apps[/\\]web[/\\]crypt[/\\]header-20261213T041530Z\.img\.age$/);
   });
 });

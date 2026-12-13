@@ -9,6 +9,7 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { renderCaddyfile, renderEdgeSite } from "../runtime";
 import { UNLOCKED_DIR } from "../runtime/crypt-paths";
+import { renderWorkflowFiles } from "../workflow";
 import { renderEdgeCompose } from "./index";
 import {
   LOCKED_CACHE_CONTROL,
@@ -103,6 +104,12 @@ describe("edge locked page (081, T8108)", () => {
         expect(file.content).not.toContain("@opscrew_locked");
         expect(file.content).not.toContain(LOCKED_MESSAGE);
       }
+      // Finding 15: install_edge on a shared server preserves the mount whenever any app has .crypt.
+      const wf = renderWorkflowFiles(plain, testContext())
+        .map((f) => f.content)
+        .join("\n");
+      expect(wf).toContain("for _cd in ../*/.crypt; do");
+      expect(wf).toContain(UNLOCKED_EDGE_MOUNT);
     }
   });
 });

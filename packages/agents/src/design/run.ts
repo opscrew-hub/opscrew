@@ -1247,10 +1247,16 @@ async function priceOptions(
   const designedCrypt =
     basis.encryptData === true
       ? (() => {
+          const envForCrypt =
+            basis.localhost?.environment.environment ??
+            previous?.environment ??
+            (deps.paths.environment !== "prod" ? { name: deps.paths.environment } : undefined);
           requireDataEncryptionSupported({
             provider: requirements.provider,
             isPreview: basis.previews !== undefined,
             cicdProvider: previous?.cicd.provider,
+            environment: envForCrypt,
+            appKey: previous?.app.key ?? deps.paths.app,
             services: designed.components.services,
             placement: placed,
             move: previous?.move,
@@ -1438,9 +1444,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
 
   const inputs = await readInputs(deps);
   if (
-    (inputs.requirements.provider === "aws" ||
-      inputs.requirements.provider === "azure" ||
-      inputs.requirements.provider === "gcp") &&
+    !isCloudProvider(inputs.requirements.provider) &&
+    inputs.requirements.provider !== "own" &&
     resolveEncryptDataChoice({ flag: options.encryptData, requirements: inputs.requirements })
   ) {
     requireDataEncryptionSupported({ provider: inputs.requirements.provider, services: [] });
@@ -1577,6 +1582,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       provider: inputs.requirements.provider,
       isPreview: previews !== undefined,
       cicdProvider: previous?.cicd.provider,
+      environment: previous?.environment ?? (name !== "prod" ? { name } : undefined),
+      appKey: previous?.app.key ?? paths.app,
       servers: edits.servers,
       services: previous?.services ?? [],
       placement: edits.placed,

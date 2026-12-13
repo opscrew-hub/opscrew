@@ -167,6 +167,19 @@ chmod 600 "$t" && mv -f "$t" "$k"
 `;
 }
 
+/**
+ * Read-only check that `expected` is present verbatim in `$HOME/.ssh/authorized_keys` (used to
+ * prove an `unlock-key` rotation without invoking the forced unlock command or writing fake lines
+ * to `unlock.log`, Finding 18).
+ */
+export function verifyKeyLineScript(expected: string): string {
+  return `set -eu
+expected=${shellQuote(expected)}
+${KEYS}
+[ -f "$k" ] && grep -qxF -- "$expected" "$k"
+`;
+}
+
 /** The test seam: the deploy user's shell at `host` with the private key file `keyFile`. */
 export type KeyRemote = (host: string, keyFile: string) => RemoteExec;
 

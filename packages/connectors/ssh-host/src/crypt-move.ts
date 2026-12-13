@@ -32,6 +32,7 @@ import {
   cryptUnitPath,
   cryptUnlockedMarker,
 } from "./crypt-files";
+import { runAsRoot } from "./privilege";
 import { buildScript, shellQuote } from "./shell";
 
 /** Copy throughput assumed for the downtime estimate: 100 MB/s (design 12). */
@@ -189,6 +190,7 @@ copy_and_verify() {
   _src="$1" _dst="$2"
   [ -d "$_src" ] || return 0
   mkdir -p "$_dst"
+  find "$_dst" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || return 1
   cp -a "$_src/." "$_dst/" || return 1
   _s=$(dir_stats "$_src")
   _d=$(dir_stats "$_dst")
@@ -341,6 +343,11 @@ export function renderCryptMoveOutScript(plan: CryptMovePlan): string {
     (item) =>
       `copy_and_verify ${shellQuote(item.sourcePath)} ${shellQuote(item.destPath)} || { rollback_out; fail ${shellQuote(`Failed to copy or verify ${item.sourcePath} -> ${item.destPath}; encrypted app restored.`)}; }`,
   );
+  const cleanupVolumeSteps = p.items
+    .filter((item) => item.kind === "volume" && item.dockerVolume !== undefined)
+    .map(
+      (item) => `docker volume rm ${shellQuote(item.dockerVolume ?? "")} >/dev/null 2>&1 || true`,
+    );
 
   return buildScript(
     "crypt-move-out",
@@ -393,11 +400,15 @@ rollback_out() {
   fi
   if [ "$was_stopped" = no ]; then
     docker compose --project-directory "$APP_DIR" up -d --wait --wait-timeout 120 >/dev/null 2>&1 || true
+    systemctl start "$UNIT_NAME" >/dev/null 2>&1 || true
   fi
 }
 
 if [ "$was_stopped" = no ]; then
+  systemctl stop "$UNIT_NAME" || { rollback_out; fail "Could not stop $UNIT_NAME before moving data out."; }
   docker compose --project-directory "$APP_DIR" stop -t 120 || { rollback_out; fail "Could not stop the app before moving data out."; }
+else
+  systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
 fi
 
 ${copySteps.join("\n")}
@@ -432,7 +443,7 @@ fi
 
 # Tear down the encrypted container and artifacts only after health succeeded.
 rm -f "$APP_DIR/compose.yaml.crypt-move.bak"
-systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
+${cleanupVolumeSteps.join("\n")}
 umount "$MOUNT_POINT" || fail "Could not unmount $MOUNT_POINT."
 cryptsetup close "$MAPPER" || fail "Could not close LUKS2 mapper $MAPPER."
 if [ "$BACKING" = "file" ]; then
@@ -466,6 +477,8 @@ export interface ApplyCryptMoveOptions {
   composeYaml: string;
   /** Required (`true`) when applying a move-out plan (destroy-class). */
   allowDestroy?: boolean;
+  /** Pinned image used when the login becomes root through Docker (ADR 0022). */
+  rootImage?: string;
   timeoutMs?: number;
 }
 
@@ -511,7 +524,11 @@ async function applyMove(
   const script =
     direction === "in" ? renderCryptMoveInScript(valid) : renderCryptMoveOutScript(valid);
   const input = `${Buffer.from(options.composeYaml, "utf8").toString("base64")}\n`;
-  const res = await remote.run(script, { input, timeoutMs: options.timeoutMs ?? 30 * 60_000 });
+  const res = await runAsRoot(remote, script, {
+    input,
+    rootImage: options.rootImage,
+    timeoutMs: options.timeoutMs ?? 30 * 60_000,
+  });
   if (res.exitCode !== 0) {
     const detail = res.stderr.trim() || `exited with code ${res.exitCode}`;
     throw new OpsCrewError("COMMAND_FAILED", `Data move (${direction}) failed: ${detail}`);
@@ -534,4 +551,136 @@ export function applyCryptMoveOut(
   options: ApplyCryptMoveOptions,
 ): Promise<void> {
   return applyMove("out", remote, plan, options);
+}
+
+/** Inventory of data folders, named Docker volumes, and snapshots ready to move in or out. */
+export interface CryptMoveInventory {
+  items: CryptMoveItem[];
+  snapshotsBytes: number;
+}
+
+/**
+ * Renders the read-only inventory script used before planning a move-in or move-out (FR-8126,
+ * FR-8127). Emits tab-separated `data\t...`, `volume\t...`, and `snapshots\t<bytes>` lines.
+ */
+export function renderCryptMoveInventoryScript(app: string, direction: "in" | "out"): string {
+  const name = CryptAppNameSchema.parse(app);
+  const appDir = `${APPS_DIR}/${name}`;
+  const dataDir = `${DATA_DIR}/${name}`;
+  const mountPoint = cryptMountPoint(name);
+  if (direction === "in") {
+    return buildScript(
+      "crypt-move-inventory-in",
+      { APP: name, APP_DIR: appDir, DATA_DIR: dataDir, MOUNT_POINT: mountPoint },
+      `dir_bytes() { du -sb "$1" 2>/dev/null | awk '{print $1}'; }
+if [ -d "$DATA_DIR" ]; then
+  for _d in "$DATA_DIR"/*; do
+    [ -d "$_d" ] || continue
+    _n=$(basename "$_d")
+    _b=$(dir_bytes "$_d")
+    printf 'data\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "$MOUNT_POINT/data/$_n" "\${_b:-0}"
+  done
+fi
+if command -v docker >/dev/null 2>&1; then
+  for _v in $(docker volume ls -q --filter "label=com.docker.compose.project=$APP" 2>/dev/null || true); do
+    case "$_v" in "\${APP}_crypt_"*) continue ;; esac
+    _info=$(docker volume inspect --format '{{index .Labels "com.docker.compose.volume"}}\t{{.Mountpoint}}' "$_v" 2>/dev/null || true)
+    _vk=$(printf '%s' "$_info" | cut -f 1)
+    _mp=$(printf '%s' "$_info" | cut -f 2)
+    [ -n "$_vk" ] && [ "$_vk" != "kamal-proxy-config" ] && [ -n "$_mp" ] && [ -d "$_mp" ] || continue
+    _b=$(dir_bytes "$_mp")
+    printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$_vk" "$_mp" "$MOUNT_POINT/volumes/$_vk" "$_v" "\${_b:-0}"
+  done
+fi
+if [ -d "$APP_DIR/.snapshots" ] && [ ! -L "$APP_DIR/.snapshots" ]; then
+  _sb=$(dir_bytes "$APP_DIR/.snapshots")
+  printf 'snapshots\\t%s\\n' "\${_sb:-0}"
+fi`,
+      { tolerant: true },
+    );
+  }
+  return buildScript(
+    "crypt-move-inventory-out",
+    { APP: name, DATA_DIR: dataDir, MOUNT_POINT: mountPoint },
+    `dir_bytes() { du -sb "$1" 2>/dev/null | awk '{print $1}'; }
+if [ -d "$MOUNT_POINT/data" ]; then
+  for _d in "$MOUNT_POINT/data"/*; do
+    [ -d "$_d" ] || continue
+    _n=$(basename "$_d")
+    _b=$(dir_bytes "$_d")
+    printf 'data\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "$DATA_DIR/$_n" "\${_b:-0}"
+  done
+fi
+if [ -d "$MOUNT_POINT/volumes" ]; then
+  for _d in "$MOUNT_POINT/volumes"/*; do
+    [ -d "$_d" ] || continue
+    _n=$(basename "$_d")
+    _b=$(dir_bytes "$_d")
+    printf 'volume\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$_n" "$_d" "/var/lib/docker/volumes/\${APP}_\${_n}/_data" "\${APP}_crypt_\${_n}" "\${_b:-0}"
+  done
+fi
+if [ -d "$MOUNT_POINT/snapshots" ]; then
+  _sb=$(dir_bytes "$MOUNT_POINT/snapshots")
+  printf 'snapshots\\t%s\\n' "\${_sb:-0}"
+fi`,
+    { tolerant: true },
+  );
+}
+
+/** Parses stdout of {@link renderCryptMoveInventoryScript} into a {@link CryptMoveInventory}. */
+export function parseCryptMoveInventory(stdout: string): CryptMoveInventory {
+  const items: CryptMoveItem[] = [];
+  let snapshotsBytes = 0;
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const parts = line.split("\t");
+    if (parts[0] === "data" && parts.length === 5) {
+      const bytes = /^\d+$/.test(parts[4] ?? "") ? Number(parts[4]) : 0;
+      const parsed = CryptMoveItemSchema.safeParse({
+        kind: "data",
+        name: parts[1],
+        sourcePath: parts[2],
+        destPath: parts[3],
+        bytes,
+      });
+      if (parsed.success) items.push(parsed.data);
+    } else if (parts[0] === "volume" && parts.length === 6) {
+      const bytes = /^\d+$/.test(parts[5] ?? "") ? Number(parts[5]) : 0;
+      const parsed = CryptMoveItemSchema.safeParse({
+        kind: "volume",
+        name: parts[1],
+        sourcePath: parts[2],
+        destPath: parts[3],
+        dockerVolume: parts[4],
+        bytes,
+      });
+      if (parsed.success) items.push(parsed.data);
+    } else if (parts[0] === "snapshots" && parts.length === 2 && /^\d+$/.test(parts[1] ?? "")) {
+      snapshotsBytes = Number(parts[1]);
+    }
+  }
+  return { items, snapshotsBytes };
+}
+
+/** Reads the server-side move-in or move-out data inventory as root (read-only). */
+export async function inspectCryptMoveInventory(
+  remote: RemoteExec,
+  app: string,
+  direction: "in" | "out",
+  options: { rootImage?: string } = {},
+): Promise<CryptMoveInventory> {
+  const script = renderCryptMoveInventoryScript(app, direction);
+  const res = await runAsRoot(remote, script, {
+    rootImage: options.rootImage,
+    timeoutMs: 120_000,
+  });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not inventory data to move (${direction}) on the server (exit code ${res.exitCode}).`,
+      { hint: "Check SSH connectivity and try again." },
+    );
+  }
+  return parseCryptMoveInventory(res.stdout);
 }

@@ -38,6 +38,7 @@ import {
   ORIGIN_TOKEN_FILE,
   openlitespeedCachePurge,
   otherProxies,
+  UNLOCKED_EDGE_MOUNT,
 } from "../edge";
 import { LOCALHOST_TLS, localhostSite } from "../edge/localhost";
 import {
@@ -1598,6 +1599,26 @@ function caddyLimitCommands(app: string): string[] {
   ];
 }
 
+/**
+ * Preserves the `/run/opscrew/unlocked` read-only bind mount in the shared edge Compose file on
+ * Caddy and nginx whenever ANY app on the server has encryption at rest (a sibling `.crypt`
+ * folder), so a second, unencrypted app's deploy never drops the mount (feature 081, shared
+ * servers).
+ */
+function cryptEdgeMountCommands(initializeEdgeFile: boolean): string[] {
+  return [
+    ...(initializeEdgeFile ? ["  _edge_file=edge/compose.yaml"] : []),
+    '  _edge_crypt=""',
+    "  for _cd in ../*/.crypt; do",
+    '    if [ -d "$_cd" ]; then _edge_crypt=1; break; fi',
+    "  done",
+    `  if [ -n "$_edge_crypt" ] && ! grep -Fq ${shellQuote(UNLOCKED_EDGE_MOUNT)} "$_edge_file" 2> /dev/null; then`,
+    `    awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - ${UNLOCKED_EDGE_MOUNT}"; next } { print }' "$_edge_file" > ${RESOLVED_EDGE}.crypt && mv -f ${RESOLVED_EDGE}.crypt ${RESOLVED_EDGE}`,
+    `    _edge_file=${RESOLVED_EDGE}`,
+    "  fi",
+  ];
+}
+
 /** The app's site file in the repository, for the messages. */
 function siteFile(plan: DeployPlan): string {
   return `${runtimeDir(plan)}/edge/sites/${plan.app.name}.${EDGE_PROXIES[edgeProxy(plan)].site}`;
@@ -1851,8 +1872,10 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const { site: ext } = EDGE_PROXIES[proxy];
   const app = plan.app.name;
   const site = `${EDGE}/sites/${app}.${ext}`;
-  /** The edge file the deploy compares and installs: on Caddy, {@link caddyLimitCommands}'. */
-  const edgeUpload = proxy === "caddy" ? '"$_edge_file"' : "edge/compose.yaml";
+  const local = plan.target.provider === "localhost";
+  const hasCryptEdge = !local && (proxy === "caddy" || proxy === "nginx");
+  /** The edge file the deploy compares and installs: resolved when Caddy limits or shared crypt mounts apply. */
+  const edgeUpload = proxy === "caddy" || hasCryptEdge ? '"$_edge_file"' : "edge/compose.yaml";
   /**
    * OpenLiteSpeed's other site files, the same before and after certbot's first certificate: kept
    * as the server had them as `.site.previous.<file>`.
@@ -1860,7 +1883,6 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const shared = proxy === "openlitespeed" ? OPENLITESPEED_SITE_FILES.join(" ") : undefined;
   const additions = `${EDGE}/sites/${app}.additions`;
   const tls = `${EDGE}/tls/${app}`;
-  const local = plan.target.provider === "localhost";
   const tlsFiles = local ? LOCAL_TLS_FILES : TLS_FILES;
   const originTokenFile = o.originToken === true && !local ? ORIGIN_TOKEN_FILE[proxy] : undefined;
   const basicAuthFile = BASIC_AUTH_FILE[proxy];
@@ -2030,11 +2052,12 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         ]
       : []),
     ...(proxy === "caddy" ? caddyLimitCommands(app) : []),
+    ...(hasCryptEdge ? cryptEdgeMountCommands(proxy !== "caddy") : []),
     `  rm -f ${PREVIOUS_EDGE}`,
     `  if [ -n "$proxy" ] && [ "$proxy" != ${proxy} ]; then`,
     `    ${sayFrom(plan, (from) => switchNotice(plan, from))}`,
     `    cp ${EDGE}/compose.yaml ${PREVIOUS_EDGE}`,
-    `    cp edge/compose.yaml ${EDGE}/compose.yaml`,
+    `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
     '  elif [ "$uploaded" -gt "${current:-0}" ]; then',
     `    cp ${edgeUpload} ${EDGE}/compose.yaml`,
     `    echo "OpsCrew's shared edge on this server is now version $uploaded."`,
@@ -2047,7 +2070,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     '  elif [ "$uploaded" -lt "${current:-0}" ]; then',
     `    echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."`,
     "  fi",
-    ...(proxy === "caddy" ? [`  rm -f ${RESOLVED_EDGE}`] : []),
+    ...(proxy === "caddy" || hasCryptEdge ? [`  rm -f ${RESOLVED_EDGE}`] : []),
     // Each file the server has is kept as `<file>.previous` (a stale one goes when it has none),
     // and the uploaded one, if any, takes its place.
     ...(o.originTls && !local ? [`  cp edge/tls/pull.pem ${tls}/pull.pem.new`] : []),

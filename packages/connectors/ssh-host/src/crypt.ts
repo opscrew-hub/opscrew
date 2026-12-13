@@ -58,6 +58,7 @@ import {
   unlockScriptSha256,
 } from "./crypt-files";
 import { DATA_VOLUME_GROW_SLACK, GIB } from "./data-volume";
+import { runAsRoot } from "./privilege";
 import { APT_FUNCTIONS, buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import { HOST_PLAN_SCHEMA_VERSION, type HostFinding, type HostPlan, type HostStep } from "./types";
@@ -495,6 +496,32 @@ done || true`,
   );
 }
 
+/**
+ * Renders a standalone read-only swap inspection script (no app name needed) that classifies each
+ * active swap device as `safe` (`/dev/zram*` or dm-crypt random-key swap) or `unsafe`.
+ */
+export function swapInspectScript(): string {
+  return buildScript(
+    "swap-inspect",
+    {},
+    `${SWAP_SAFE_FN}
+swapon --show=NAME,TYPE --noheadings 2>/dev/null | while read -r sw swt _rest; do
+  [ -n "$sw" ] || continue
+  if swap_is_safe "$sw"; then
+    printf 'swap=%s\\t%s\\tsafe\\n' "$sw" "$swt"
+  else
+    printf 'swap=%s\\t%s\\tunsafe\\n' "$sw" "$swt"
+  fi
+done || true`,
+    { tolerant: true },
+  );
+}
+
+/** Parses the `swap=` lines emitted by {@link swapInspectScript} into {@link SwapDeviceFact}s. */
+export function parseSwapFacts(stdout: string): SwapDeviceFact[] {
+  return parseCryptFacts(stdout).swap;
+}
+
 /** Builds the check, preApply, apply and verify scripts for a `data-crypt` host step. */
 export function dataCryptStepScripts(step: HostStep): StepScripts {
   const p = DataCryptParamsSchema.parse(step.params);
@@ -671,7 +698,11 @@ if [ -n "$_unsafe_swaps" ]; then
       swapoff "$_sw" || fail "Could not turn off swap device $_sw, so OpsCrew changed nothing."
       if [ -f /etc/fstab ]; then
         _ftmp=$(mktemp /etc/.fstab.opscrew.XXXXXX)
-        awk -v sw="$_sw" '$1 !~ /^#/ && ($1 == sw || $3 == "swap") { print "# opscrew-crypt: " $0; next } { print }' /etc/fstab > "$_ftmp"
+        _sw_real=$(readlink -f "$_sw" 2>/dev/null || echo "$_sw")
+        _sw_uuid=$(blkid -s UUID -o value "$_sw" 2>/dev/null || true)
+        _sw_partuuid=$(blkid -s PARTUUID -o value "$_sw" 2>/dev/null || true)
+        _sw_label=$(blkid -s LABEL -o value "$_sw" 2>/dev/null || true)
+        awk -v sw="$_sw" -v swr="$_sw_real" -v u="$_sw_uuid" -v pu="$_sw_partuuid" -v lb="$_sw_label" '$1 !~ /^#/ && ($1 == sw || $1 == swr || ($3 == "swap" && ((u != "" && $1 == ("UUID=" u)) || (pu != "" && $1 == ("PARTUUID=" pu)) || (lb != "" && $1 == ("LABEL=" lb))))) { print "# opscrew-crypt: " $0; next } { print }' /etc/fstab > "$_ftmp"
         chmod 0644 "$_ftmp"
         mv -f "$_ftmp" /etc/fstab
       fi
@@ -857,7 +888,7 @@ for _d in ${CRYPT_SUBDIRS.join(" ")}; do
   install -d -m 0755 "$MOUNT_POINT/$_d"
   chown "$DEPLOY_USER:$DEPLOY_USER" "$MOUNT_POINT/$_d" 2>/dev/null || true
 done
-install -d -m 0755 "$APP_DIR"
+[ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || fail "$APP_DIR does not exist on the server."
 if [ -L "$SNAP_LINK" ]; then
   [ "$(readlink "$SNAP_LINK")" = "$MOUNT_POINT/snapshots" ] || fail "$SNAP_LINK points to $(readlink "$SNAP_LINK"), not $MOUNT_POINT/snapshots."
 elif [ -d "$SNAP_LINK" ]; then
@@ -900,7 +931,9 @@ if ! visudo -cf "$_stmp" >/dev/null 2>&1; then
 fi
 mv -f "$_stmp" "$SUDOERS_PATH"
 
+[ ! -L "$APP_DIR/.crypt" ] || fail "$APP_DIR/.crypt is a symbolic link; refusing to write there." 2
 install -d -m 0755 "$APP_DIR/.crypt"
+[ ! -L "$LOG_FILE" ] || fail "$LOG_FILE is a symbolic link; refusing to write there." 2
 [ -f "$LOG_FILE" ] || (umask 022 && : > "$LOG_FILE")
 if [ ! -f "$UNLOCKED_FILE" ]; then
   (umask 022 && printf '%s user\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$UNLOCKED_FILE")
@@ -1316,15 +1349,26 @@ export interface CryptRotateTestResult {
   matchedSlot: number | undefined;
 }
 
+/** Options for privileged LUKS2 key rotation helpers on a remote server. */
+export interface CryptRotateExecOptions {
+  /** Pinned image used when the login becomes root through Docker (ADR 0022). */
+  rootImage?: string;
+}
+
 /** Tests a candidate LUKS2 key against the server container without writing the key anywhere. */
 export async function applyCryptRotateTest(
   remote: RemoteExec,
   input: CryptRotateTarget,
   key: string,
+  options: CryptRotateExecOptions = {},
 ): Promise<CryptRotateTestResult> {
   assertValidDataKey(key, "Encryption key");
   const script = renderCryptRotateTestScript(input);
-  const res = await remote.run(script, { input: `${key}\n`, timeoutMs: 120_000 });
+  const res = await runAsRoot(remote, script, {
+    input: `${key}\n`,
+    rootImage: options.rootImage,
+    timeoutMs: 120_000,
+  });
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -1352,12 +1396,14 @@ export async function applyCryptRotateAdd(
   remote: RemoteExec,
   input: CryptRotateTarget,
   keys: { oldKey: string; newKey: string },
+  options: CryptRotateExecOptions = {},
 ): Promise<CryptRotateAddResult> {
   assertValidDataKey(keys.oldKey, "Old encryption key");
   assertValidDataKey(keys.newKey, "New encryption key");
   const script = renderCryptRotateAddScript(input);
-  const res = await remote.run(script, {
+  const res = await runAsRoot(remote, script, {
     input: `${keys.oldKey}\n${keys.newKey}\n`,
+    rootImage: options.rootImage,
     timeoutMs: 180_000,
   });
   if (res.exitCode !== 0) {
@@ -1393,10 +1439,15 @@ export async function applyCryptRotateKill(
   remote: RemoteExec,
   input: CryptRotateTarget & { killSlot: number; newKeyId: string },
   survivingKey: string,
+  options: CryptRotateExecOptions = {},
 ): Promise<CryptRotateKillResult> {
   assertValidDataKey(survivingKey, "Surviving encryption key");
   const script = renderCryptRotateKillScript(input);
-  const res = await remote.run(script, { input: `${survivingKey}\n`, timeoutMs: 180_000 });
+  const res = await runAsRoot(remote, script, {
+    input: `${survivingKey}\n`,
+    rootImage: options.rootImage,
+    timeoutMs: 180_000,
+  });
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
       "COMMAND_FAILED",

@@ -46,6 +46,7 @@ import {
   providerBucket,
 } from "../provision";
 import { type CreatedTarget, createdTarget } from "../provision/created";
+import { destroyDataEncryptionLines } from "../provision/data-encryption";
 import { connectSecondApp, secondAppAdapter, sharesOf } from "../provision/own";
 import {
   lazyRepository,
@@ -1311,6 +1312,7 @@ export async function destroyOwnServer(
               ? `This removes ${name} from your server, including its data.`
               : `This removes ${name} from your server; its data in ${appDirs(name).data} and its Docker volumes${keptSnapshots}${keptSnapshots === "" ? "" : ","} stay.`,
           ...(dataWarning !== undefined ? [dataWarning] : []),
+          ...(deleteData ? destroyDataEncryptionLines(plan) : []),
           ...(serverFirst && vm === undefined
             ? [
                 `${TUNNEL_AFTER_SERVER} so this goes first; the approved Cloudflare plan follows once Cloudflare reports no active connections for the tunnel.`,

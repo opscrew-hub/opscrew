@@ -45,6 +45,11 @@ export function cryptVolumeDevice(app: string, volume: string): string {
   return `${cryptMountPoint(app)}/volumes/${volume}`;
 }
 
+/** Distinct Docker volume name for an encrypted named volume: `<app>_crypt_<volume>` (avoids collision with `<app>_<volume>` during move-in/move-out). */
+export function cryptVolumeName(app: string, volume: string): string {
+  return `${app}_crypt_${volume}`;
+}
+
 /** Restore drill directory inside the encrypted mount: `/srv/crypt/<app>/drill`. */
 export function cryptDrillDir(app: string): string {
   return `${cryptMountPoint(app)}/drill`;

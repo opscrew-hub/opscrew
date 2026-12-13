@@ -74,7 +74,7 @@ import {
   SERVER_CRONTAB,
   STACK_CRONTAB,
 } from "./components";
-import { cryptVolumeDevice } from "./crypt-paths";
+import { cryptVolumeDevice, cryptVolumeName } from "./crypt-paths";
 import {
   checkGameServerAgent,
   gameAgentAppEnvironment,
@@ -111,6 +111,7 @@ export {
   cryptMountPoint,
   cryptUnlockedMarker,
   cryptVolumeDevice,
+  cryptVolumeName,
   HEADER_SCRIPT,
   UNLOCK_SCRIPT,
   UNLOCKED_DIR,
@@ -400,6 +401,7 @@ export function renderCompose(
         ? `${o.volumesRoot}/${volume}`
         : cryptVolumeDevice(plan.app.name, volume);
     return {
+      ...(o.volumesRoot === undefined ? { name: cryptVolumeName(plan.app.name, volume) } : {}),
       driver: "local",
       driver_opts: {
         type: "none",

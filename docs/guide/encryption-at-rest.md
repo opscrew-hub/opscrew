@@ -146,16 +146,21 @@ the two slots and finishes cleanly.
 If the LUKS2 header on disk is damaged, even the right key cannot open the container without a
 header backup. OpsCrew keeps two copies:
 
-1. **Local:** age-encrypted to your recovery recipients in
-   `.opscrew/crypt/<env>/header-<UTC>.img.age` at provision and after every `rotate data-key`.
+1. **Local:** SOPS/age-encrypted to your recovery recipients in the environment's local state
+   folder (`.opscrew/crypt/header-<UTC>.img.age`, or
+   `.opscrew/environments/<env>/crypt/header-<UTC>.img.age` for a named environment) at provision
+   and after every `rotate data-key`.
 2. **Off-site:** every [snapshot](snapshots.md) includes a `crypt-header` part
    (`opscrew-crypt-header <app>`, gzipped and age-encrypted with the rest of the off-site copy).
 
 `opscrew restore` never overwrites a LUKS2 header automatically. To restore a damaged header by
-hand on the server (after decrypting the `.img.age` file with `age -d` and decompressing if from a
-snapshot):
+hand on the server:
 
 ```bash
+# From the local SOPS-encrypted header backup:
+sops -d .opscrew/crypt/header-<UTC>.img.age | jq -r .headerBase64 | base64 -d > header.img
+# (Or, from an off-site snapshot's crypt-header.gz, decrypt with `age -d` and `gunzip` to header.img.)
+
 sudo cryptsetup luksHeaderRestore --header-backup-file header.img /dev/loopN   # or /dev/disk/by-id/...
 ```
 

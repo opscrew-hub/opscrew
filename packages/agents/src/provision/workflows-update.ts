@@ -23,6 +23,7 @@ import {
 } from "../shared";
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { setupGitHub } from "./credentials";
+import { readDataKey, requireValidDataEncryptionPolicies } from "./data-encryption";
 import { type GitPlatformSetup, setupGitPlatform } from "./git-platform";
 import {
   chooseDeployBranch,
@@ -177,6 +178,14 @@ export async function updateWorkflows(
   const files: RenderedFile[] = previews
     ? [renderPreviewWorkflow(plan, context)]
     : renderWorkflowFiles(plan, context);
+  if (plan.dataEncryption !== undefined) {
+    const existingDataKey = await readDataKey(deps);
+    requireValidDataEncryptionPolicies({
+      plan,
+      dataKey: existingDataKey?.key,
+      renderedFiles: Object.fromEntries(files.map((f) => [f.path, f.content])),
+    });
+  }
   const root = deps.paths.root;
   const diff = await diffRenderedFiles(root, files, { version: deps.version });
   if (diff.created.length === 0 && diff.changed.length === 0) {

@@ -77,6 +77,15 @@ const FIXTURES: readonly {
   ...(
     [
       ["cloud-server", withDrills(serverPlan())],
+      [
+        "cloud-server-encrypted",
+        withDrills(
+          DeployPlanSchema.parse({
+            ...serverPlan(),
+            dataEncryption: { backing: "file", sizeGb: 20 },
+          }),
+        ),
+      ],
       ["several-servers", withDrills(splitPlan())],
       ["home-runner-machine", withDrills(homePlan({ runner: "host" }))],
       ["storage-server", storagePlan()],

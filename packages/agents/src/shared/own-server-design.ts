@@ -1,8 +1,7 @@
 import {
-  cryptInspectScript,
   type HostFacts,
   inspectHost,
-  parseCryptFacts,
+  inspectSwap,
   planHost,
   readableRecords,
   type SwapDeviceFact,
@@ -114,8 +113,9 @@ export async function inspectOwnServerForDesign(
     (plan !== undefined ? plan.dataEncryption !== undefined : requirements?.encryptData === true);
   let swap: SwapDeviceFact[] | undefined;
   if (wantsCrypt) {
-    const swapResult = await session.remote.run(cryptInspectScript(plan?.app.name ?? "app"));
-    if (swapResult.exitCode === 0) swap = parseCryptFacts(swapResult.stdout).swap;
+    swap = await inspectSwap(session.remote, { rootImage: IMAGES.caddy.ref }).catch(
+      () => undefined,
+    );
   }
   return {
     facts: inspected.server,

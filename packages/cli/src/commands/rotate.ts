@@ -757,6 +757,7 @@ async function rotate(
       copy = (
         await rotateDataKey(deps, plan, {
           github: github(),
+          ...engine,
           ...remote,
         })
       ).copy;

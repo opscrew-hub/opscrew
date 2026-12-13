@@ -163,8 +163,10 @@ describe("dataRoot and encrypted Compose mounts (081, T8107)", () => {
       bind: { create_host_path: false },
     });
 
-    // Named-volume services and app storage volumes use local-driver binds inside /srv/crypt/<app>/volumes/.
+    // Named-volume services and app storage volumes use local-driver binds inside /srv/crypt/<app>/volumes/
+    // with distinct `<app>_crypt_<volume>` Docker volume names so move-in never collides with `<app>_<volume>`.
     expect(doc.volumes.search_data).toEqual({
+      name: "shop_crypt_search_data",
       driver: "local",
       driver_opts: {
         type: "none",
@@ -173,6 +175,7 @@ describe("dataRoot and encrypted Compose mounts (081, T8107)", () => {
       },
     });
     expect(doc.volumes.files).toEqual({
+      name: "shop_crypt_files",
       driver: "local",
       driver_opts: {
         type: "none",
@@ -215,6 +218,7 @@ describe("dataRoot and encrypted Compose mounts (081, T8107)", () => {
     };
     const uploadsKey = storageVolumeKey("uploads");
     expect(doc.volumes.sqlite).toEqual({
+      name: "shop_crypt_sqlite",
       driver: "local",
       driver_opts: {
         type: "none",
@@ -223,6 +227,7 @@ describe("dataRoot and encrypted Compose mounts (081, T8107)", () => {
       },
     });
     expect(doc.volumes[uploadsKey]).toEqual({
+      name: `shop_crypt_${uploadsKey}`,
       driver: "local",
       driver_opts: {
         type: "none",

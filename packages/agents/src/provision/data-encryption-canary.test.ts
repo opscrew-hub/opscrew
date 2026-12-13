@@ -160,6 +160,9 @@ describe("data-encryption secret canary (081, T8118, SC-8101)", () => {
           .split("\n")
           .filter((l) => l.length > 0);
 
+        if (command.includes("sudo-password")) {
+          return { exitCode: 0, stdout: "root\n", stderr: "" };
+        }
         if (command.includes("data-crypt.rotate.test")) {
           const k = lines[0] ?? "";
           let matched: number | undefined;

@@ -129,6 +129,24 @@ describe("secops/policies/data-encryption (081, T8118)", () => {
     expect(blockingPolicyFailures(toGithubEnv)).toEqual([
       expect.objectContaining({ policyId: "data-encryption-workflow-secret-usage" }),
     ]);
+
+    // Design 8 corrected: server's own runner pipes directly to sudo -n /usr/local/sbin/opscrew-unlock without SSH.
+    const inPlaceRunner = evaluateDataEncryptionPolicies({
+      plan: BASE_PLAN,
+      renderedFiles: {
+        ".github/workflows/opscrew-deploy.yml": [
+          "jobs:",
+          "  deploy:",
+          "    steps:",
+          "      - id: unlock",
+          "        env:",
+          "          KEY: ${{ secrets.OPSCREW_DATA_KEY }}",
+          "        run: |",
+          "          printf '%s\\n' \"$KEY\" | sudo -n /usr/local/sbin/opscrew-unlock shop deploy",
+        ].join("\n"),
+      },
+    });
+    expect(blockingPolicyFailures(inPlaceRunner)).toEqual([]);
   });
 
   it("blocks scripts containing set -x, --key-file=<path>, or redirecting stdin to a file", () => {

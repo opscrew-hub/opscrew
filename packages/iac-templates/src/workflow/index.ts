@@ -2411,9 +2411,9 @@ function renderVpsFiles(
     ...extraServerSteps(plan, ctx, releaseSnapshotServers(plan)),
     ...copyPrepullSteps(plan, ctx, copies),
     ...(early ? [] : connect),
+    ...cryptUnlockStep(plan, { inPlace: own, env: reach.env, prelude: reach.prelude }),
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
-    ...cryptUnlockStep(plan, { inPlace: own, env: reach.env, prelude: reach.prelude }),
     ...startStep(plan, ctx, edgeFiles, reach, others),
     ...copySwitchSteps(plan, ctx, copies),
     ...(webProcessOf(plan) === undefined

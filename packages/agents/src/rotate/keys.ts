@@ -55,6 +55,7 @@ import {
   keyLine,
   removeKeyScript,
   runKeyScript,
+  verifyKeyLineScript,
 } from "./keys-servers";
 import { assertValuesCurrent, recordRotation } from "./record";
 
@@ -375,12 +376,14 @@ async function prove(
   input: {
     holders: readonly KeyHolder[];
     nextFile: string;
+    nextPublicKey: string;
+    repository: string;
     services: SshKeyServices;
     hash: string;
     again: string;
   },
 ): Promise<void> {
-  const { holders, nextFile, services, again } = input;
+  const { holders, nextFile, nextPublicKey, repository, services, again } = input;
   if (which === "deploy-key" && !onlyHere(plan, which)) {
     const workflowFile = posix.basename(plan.cicd.workflowPath);
     const { branch } = plan.cicd;
@@ -401,6 +404,22 @@ async function prove(
     );
   }
   for (const holder of holders) {
+    if (which === "unlock-key") {
+      // Finding 18: verify the expected authorized_keys line as the deploy user instead of
+      // running the forced unlock command with empty stdin (which writes fake entries to
+      // unlock.log and fails while the data is locked).
+      const shell = await holderShell(holder, holder.deps.paths.files.deployKey, services.remote);
+      const expected = keyLine("unlock-key", nextPublicKey, repository, holder.plan);
+      const result = await shell.run(verifyKeyLineScript(expected), { timeoutMs: 60_000 });
+      if (result.exitCode !== 0) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `${holder.words} does not hold the expected unlock key line in authorized_keys (exit code ${result.exitCode}).`,
+          { hint: "Check that the server is on and reachable (`opscrew status`)." },
+        );
+      }
+      continue;
+    }
     const shell = await holderShell(holder, nextFile, services.remote);
     // A restricted key's line runs only its forced command, whatever is asked: the check's fixed
     // read, or the preview command, which reads the request. The deploy key logs in.
@@ -415,7 +434,7 @@ async function prove(
         "deploy-key": "a login",
         "check-key": "the check's command",
         "preview-key": "the preview server's check",
-        "unlock-key": "the unlock key's forced command",
+        "unlock-key": "the unlock key's authorized_keys entry",
       }[which];
       throw new OpsCrewError(
         "COMMAND_FAILED",
@@ -509,7 +528,15 @@ export async function rotateSshKey(
       if (secret !== undefined) {
         await setSecretAt(deps, services.github, secret, next.privateKeyOpenSsh);
       }
-      await prove(deps, plan, which, { holders, nextFile, services, hash, again });
+      await prove(deps, plan, which, {
+        holders,
+        nextFile,
+        nextPublicKey: next.publicKeyOpenSsh,
+        repository,
+        services,
+        hash,
+        again,
+      });
     } catch (error) {
       // Before the removal both keys work.
       throw continued(error, {

@@ -15,7 +15,7 @@ import type {
   CommandResult,
   RemoteExec,
 } from "@opscrew/contracts";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   DATA_KEY_SECRET_NAME,
@@ -81,6 +81,9 @@ function makeFakeLuksServer(initialKey: string) {
     host: "203.0.113.10",
     run: async (command, opts): Promise<CommandResult> => {
       commands.push(command);
+      if (command.includes("sudo-password")) {
+        return { exitCode: 0, stdout: "root\n", stderr: "" };
+      }
       const stdinLines = (opts?.input ?? "")
         .replace(/\r\n/g, "\n")
         .split("\n")
@@ -131,7 +134,7 @@ function makeFakeLuksServer(initialKey: string) {
       if (command.includes("data-crypt.rotate.kill")) {
         events.push("server:kill");
         const survivingKey = stdinLines[0] ?? "";
-        const matchKill = /KILL_SLOT='(\d+)'/.exec(command);
+        const matchKill = /KILL_SLOT=(?:'|'\\'')(\d+)/.exec(command);
         const killSlot = Number(matchKill?.[1] ?? "-1");
         const survivingOpens = [...slots.values()].includes(survivingKey);
         if (!survivingOpens || slots.get(killSlot) === survivingKey) {
@@ -217,9 +220,7 @@ describe("rotate data-key & unlock-key (081, T8117)", () => {
 
     expect(rotated.keyId).toBe(cryptKeyId(KEY2_B64));
     expect(rotated.killedSlots).toEqual([0]);
-    expect(rotated.headerBackupPath).toMatch(
-      /\.opscrew[\\/]crypt[\\/]prod[\\/]header-.*\.img\.age$/,
-    );
+    expect(rotated.headerBackupPath).toMatch(/\.opscrew[\\/]crypt[\\/]header-.*\.img\.age$/);
 
     // Strict order: inspect -> add -> save GitHub -> kill.
     expect(server.events).toEqual([
@@ -345,13 +346,20 @@ describe("rotate data-key & unlock-key (081, T8117)", () => {
 
     const rotated = await rotateSshKey(deps, plan, "unlock-key", {
       github: { owner: "acme", repo: "shop", defaultBranch: "main", api: gh.api },
-      remote: (host, keyFile): RemoteExec => ({
+      remote: (host): RemoteExec => ({
         host,
         run: async (command): Promise<CommandResult> => {
           seenScripts.push(command);
-          if (command === "true" && keyFile.endsWith(".next")) {
+          if (
+            command.includes("grep -qxF") &&
+            !command.includes('>> "$k"') &&
+            !command.includes("grep -vF")
+          ) {
             events.push("server:prove-unlock-key");
-            return { exitCode: 0, stdout: "", stderr: "" };
+            const expectedMatch = /expected='([^']+)'/.exec(command);
+            const ok =
+              expectedMatch?.[1] !== undefined && authorizedLines.includes(expectedMatch[1]);
+            return { exitCode: ok ? 0 : 1, stdout: "", stderr: "" };
           }
           if (command.includes("grep -qxF") && command.includes('>> "$k"')) {
             events.push("server:add-unlock-key");
@@ -386,5 +394,43 @@ describe("rotate data-key & unlock-key (081, T8117)", () => {
     expect(seenScripts.some((s) => s.includes("opscrew-unlock shop check"))).toBe(true);
     expect(authorizedLines).toHaveLength(1);
     expect(authorizedLines[0]).toContain(updated?.publicKeyOpenSsh ?? "");
+  });
+
+  it("reads crypt_volume.device_path from Terraform outputs for volume-backed encryption when services.devicePath is omitted (Finding 17)", async () => {
+    const approver = makeApprover();
+    const deps = await createTestPhaseDeps({ approvalHandler: approver.handler });
+    const base = testPlan({ postgres: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dataEncryption: { backing: "volume", sizeGb: 20 },
+    });
+    await ensureDataKey(deps, { randomBytes: () => KEY1_BYTES });
+    const { tfstateFile, writeFileAtomic } = await import("@opscrew/core");
+    await writeFileAtomic(tfstateFile(deps.paths), '{"version":4}\n');
+
+    const server = makeFakeLuksServer(KEY1_B64);
+    const gh = makeFakeGitHub(server.events);
+    gh.envs.set("production", new Map([[DATA_KEY_SECRET_NAME, KEY1_B64]]));
+
+    const rotated = await rotateDataKey(deps, plan, {
+      github: { owner: "acme", repo: "shop", api: gh.api },
+      shell: server.shell,
+      randomBytes: () => KEY2_BYTES,
+      recipients: ["age1testrecipient"],
+      encryptHeader: async (pt) => `AGE-HEADER:${pt.slice(0, 12)}`,
+      engine: async () =>
+        ({
+          info: { name: "tofu", version: "1.9.0", path: "tofu" },
+          init: async () => {},
+          output: async () => ({
+            crypt_volume: { device_path: "/dev/disk/by-id/scsi-0HC_Volume_999" },
+          }),
+        }) as unknown as import("@opscrew/contracts").IacEngine,
+    });
+
+    expect(rotated.keyId).toBe(cryptKeyId(KEY2_B64));
+    expect(server.commands.some((c) => c.includes("/dev/disk/by-id/scsi-0HC_Volume_999"))).toBe(
+      true,
+    );
   });
 });

@@ -1086,24 +1086,28 @@ function appVolumeFunction(
   name: string,
   volume: string,
   project: RestoreProject | undefined,
+  encrypted: boolean,
 ): string[] {
   const owner =
     project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+  const suffix = encrypted && project === undefined ? `crypt_${volume}` : volume;
   return shellFunction(name, [
-    `  _volume="${owner}_${volume}"`,
+    `  _volume="${owner}_${suffix}"`,
     '  docker volume inspect "$_volume" > /dev/null 2>&1',
   ]);
 }
 
 /**
  * Parameterized version of {@link appVolumeFunction} for named `storage.volumes` entries: sets
- * `$_volume` to `<owner>_$1` and checks that Docker already created the volume.
+ * `$_volume` to `<owner>_$1` (or `<owner>_crypt_$1` when encrypted) and checks that Docker already
+ * created the volume.
  */
-function namedAppVolumeFunction(project: RestoreProject | undefined): string[] {
+function namedAppVolumeFunction(project: RestoreProject | undefined, encrypted: boolean): string[] {
   const owner =
     project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+  const suffix = encrypted && project === undefined ? "crypt_$1" : "$1";
   return shellFunction("snapshot_app_volume", [
-    `  _volume="${owner}_$1"`,
+    `  _volume="${owner}_${suffix}"`,
     '  docker volume inspect "$_volume" > /dev/null 2>&1',
   ]);
 }
@@ -1305,13 +1309,23 @@ function functionPieces(
       '  snapshot_start "$1"',
     ]),
     snapshot_sqlite_volume: parts.some((part) => part.kind === "sqlite")
-      ? appVolumeFunction("snapshot_sqlite_volume", SQLITE_VOLUME, project)
+      ? appVolumeFunction(
+          "snapshot_sqlite_volume",
+          SQLITE_VOLUME,
+          project,
+          plan.dataEncryption !== undefined,
+        )
       : [],
     snapshot_files_volume: parts.some((part) => part.kind === "files")
-      ? appVolumeFunction("snapshot_files_volume", FILES_VOLUME, project)
+      ? appVolumeFunction(
+          "snapshot_files_volume",
+          FILES_VOLUME,
+          project,
+          plan.dataEncryption !== undefined,
+        )
       : [],
     snapshot_app_volume: parts.some((part) => part.kind === "volume")
-      ? namedAppVolumeFunction(project)
+      ? namedAppVolumeFunction(project, plan.dataEncryption !== undefined)
       : [],
     part_take: shellFunction(
       "part_take",

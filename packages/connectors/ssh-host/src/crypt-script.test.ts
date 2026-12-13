@@ -36,9 +36,12 @@ if (!SH_OK) {
 }
 
 function toPosix(dir: string): string {
-  const res = spawnSync("bash", ["-c", 'cd "$1" && pwd', "_", dir], { encoding: "utf8" });
-  if (res.status !== 0) throw new Error(`bash pwd failed: ${res.stderr}`);
-  return res.stdout.trim();
+  if (process.platform === "win32") {
+    return dir
+      .replace(/\\/g, "/")
+      .replace(/^([A-Za-z]):/, (_, drive: string) => `/${drive.toLowerCase()}`);
+  }
+  return dir;
 }
 
 const ROOTS: string[] = [];
@@ -236,7 +239,16 @@ exit 1`,
     printf '%s\\n' "$@" > "$S/cryptsetup.argv"
     env > "$S/cryptsetup.env"
     cat > "$S/cryptsetup.stdin"
-    if [ -f "$S/cryptsetup-delay" ]; then sleep "$(cat "$S/cryptsetup-delay")"; fi
+    if [ -f "$S/cryptsetup-barrier" ]; then
+      touch "$S/p1-in-cryptsetup"
+      _w=0
+      while [ ! -f "$S/p2-waiting-flock" ] && [ "$_w" -lt 400 ]; do
+        _w=$((_w + 1))
+        sleep 0.05
+      done
+    elif [ -f "$S/cryptsetup-delay" ]; then
+      sleep "$(cat "$S/cryptsetup-delay")"
+    fi
     rc=${cryptExit}
     if [ "$rc" -ne 0 ]; then exit "$rc"; fi
     mapper=""
@@ -484,26 +496,29 @@ describe.skipIf(!SH_OK)("opscrew-unlock in a real POSIX shell (T8103)", () => {
   it("serializes two concurrent unlocks on the lock: the second waits and then records already", async () => {
     const key = randomBytes(32).toString("base64");
     const fx = createFixture();
-    // Use a real lock-holder around cryptsetup so run 1 holds flock until mount + marker finish.
+    // Atomic mkdir-based lock stub + file barrier (no time-based head start, Finding 22).
     fx.stub(
       "flock",
-      `if [ ! -f "$S/lock-taken" ]; then
-  touch "$S/lock-taken"
+      `if mkdir "$S/flock.held" 2>/dev/null; then
   exit 0
 fi
+touch "$S/p2-waiting-flock"
 i=0
-while [ ! -f "$R/run/opscrew/unlocked/${APP}" ] && [ "$i" -lt 100 ]; do
+while ! grep -q ' unlocked$' "$R/srv/apps/${APP}/.crypt/unlock.log" 2>/dev/null && [ "$i" -lt 400 ]; do
   i=$((i + 1))
   sleep 0.05
 done
 exit 0`,
       { log: false },
     );
-    fx.write("/state/cryptsetup-delay", "0.3");
+    fx.write("/state/cryptsetup-barrier", "1");
 
     const p1 = fx.spawnUnlock([APP, "check"], `${key}\n`);
-    // Wait briefly so p1 enters cryptsetup while p2 blocks on flock.
-    await new Promise((r) => setTimeout(r, 80));
+    const deadline = Date.now() + 15_000;
+    while (!fx.exists("/state/p1-in-cryptsetup") && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(fx.exists("/state/p1-in-cryptsetup")).toBe(true);
     const p2 = fx.spawnUnlock([APP, "deploy"], `${key}\n`);
 
     const [r1, r2] = await Promise.all([p1, p2]);
@@ -516,6 +531,26 @@ exit 0`,
     expect(logLines).toHaveLength(2);
     expect(logLines[0]).toMatch(/ check unlocked$/);
     expect(logLines[1]).toMatch(/ deploy already$/);
+  });
+
+  it("refuses symlink .crypt or unlock.log before root writes there (Finding 13)", () => {
+    const key = randomBytes(32).toString("base64");
+    const fx = createFixture({ alreadyUnlocked: true });
+    const victim = join(fx.dir, "victim.txt");
+    writeFileSync(victim, "untouched");
+    const resLink = spawnSync(
+      "sh",
+      [
+        "-c",
+        `mkdir -p '${fx.root}/srv/apps/${APP}/.crypt' && ln -s '${fx.root}/victim.txt' '${fx.root}/srv/apps/${APP}/.crypt/unlock.log'`,
+      ],
+      { env: { ...process.env, MSYS: "winsymlinks:lnk" } },
+    );
+    if (resLink.status === 0) {
+      const res = fx.runUnlock([APP, "check"], `${key}\n`);
+      expect(res.status).not.toBe(0);
+      expect(readFileSync(victim, "utf8")).toBe("untouched");
+    }
   });
 
   it("refuses bad app name, unknown source, missing config and non-root/wrong-mode config before any tool runs", () => {

@@ -4,6 +4,7 @@
  * checks, self-hosted runner variant, real POSIX `sh` execution against a stub `ssh` binary, and
  * byte-for-byte parity for unencrypted plans (SC-8106).
  */
+import { randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,9 +67,11 @@ describe("deploy workflow unlock step (081, T8109)", () => {
 
     const steps = doc.jobs.deploy?.steps ?? [];
     const unlockIndex = steps.findIndex((s) => s.id === CRYPT_UNLOCK_STEP_ID);
+    const uploadIndex = steps.findIndex((s) => s.name?.startsWith("Upload"));
     const startIndex = steps.findIndex((s) => s.id === "start");
     expect(unlockIndex).toBeGreaterThan(-1);
-    expect(startIndex).toBeGreaterThan(unlockIndex);
+    expect(uploadIndex).toBeGreaterThan(unlockIndex);
+    expect(startIndex).toBeGreaterThan(uploadIndex);
 
     const unlockStep = steps[unlockIndex];
     expect(unlockStep?.env?.KEY).toBe(`\${{ secrets.${secretName} }}`);
@@ -81,7 +84,7 @@ describe("deploy workflow unlock step (081, T8109)", () => {
     expect(unlockStep?.run).not.toContain("GITHUB_OUTPUT");
   });
 
-  it("pipes to ssh localhost on a server deployed by its own self-hosted runner", () => {
+  it("pipes directly to sudo -n without SSH on a server deployed by its own self-hosted runner (Design 8)", () => {
     const plan = encryptedPlan({
       environment: { runner: "server" },
     });
@@ -94,8 +97,9 @@ describe("deploy workflow unlock step (081, T8109)", () => {
     expect(unlockStep).toBeDefined();
     expect(unlockStep?.env).toEqual({ KEY: `\${{ secrets.${secretName} }}` });
     expect(unlockStep?.run).toContain(
-      `printf '%s\\n' "$KEY" | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost "sudo -n ${UNLOCK_SCRIPT} shop deploy"`,
+      `printf '%s\\n' "$KEY" | sudo -n ${UNLOCK_SCRIPT} shop deploy`,
     );
+    expect(unlockStep?.run).not.toContain("ssh ");
     expect(yamlText.match(new RegExp(`secrets\\.${secretName}\\b`, "g"))).toHaveLength(1);
   });
 
@@ -149,13 +153,14 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       const scriptPath = join(dir, "unlock.sh");
       writeFileSync(scriptPath, script);
 
+      const testKey = randomBytes(32).toString("base64");
       const runCase = (exitCode: number) =>
         runner.run("bash", [scriptPath], {
           env: {
             ...process.env,
             PATH: `${binDir}:${process.env.PATH ?? ""}`,
             HOST: "203.0.113.10",
-            KEY: "dGVzdC1rZXktb25seS1mb3Itc3R1Yi10ZXN0MTIzNDU=",
+            KEY: testKey,
             STUB_SSH_EXIT: String(exitCode),
           },
         });
@@ -163,12 +168,10 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       // 1. Unlocked / already unlocked (exit 0) -> continues, key arrived on stdin, never in args.
       const ok = await runCase(0);
       expect(ok.exitCode, ok.stdout + ok.stderr).toBe(0);
-      expect(readFileSync(stdinFile, "utf8").trim()).toBe(
-        "dGVzdC1rZXktb25seS1mb3Itc3R1Yi10ZXN0MTIzNDU=",
-      );
+      expect(readFileSync(stdinFile, "utf8").trim()).toBe(testKey);
       const argsText = readFileSync(argsFile, "utf8");
       expect(argsText).toContain(`sudo -n ${UNLOCK_SCRIPT} shop deploy`);
-      expect(argsText).not.toContain("dGVzdC1rZXktb25seS1mb3Itc3R1Yi10ZXN0MTIzNDU=");
+      expect(argsText).not.toContain(testKey);
 
       // 2. Wrong key (exit 2) -> fails with plain message naming wrong-key, never leaks key.
       const wrongKey = await runCase(2);
@@ -176,9 +179,7 @@ describe("deploy workflow unlock step (081, T8109)", () => {
       expect(wrongKey.stdout + wrongKey.stderr).toContain(
         "The data is locked and the deploy couldn't unlock it: wrong-key",
       );
-      expect(wrongKey.stdout + wrongKey.stderr).not.toContain(
-        "dGVzdC1rZXktb25seS1mb3Itc3R1Yi10ZXN0MTIzNDU=",
-      );
+      expect(wrongKey.stdout + wrongKey.stderr).not.toContain(testKey);
 
       // 3. Wrong volume (exit 3) -> fails with plain message naming wrong-volume.
       const wrongVol = await runCase(3);

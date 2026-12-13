@@ -108,7 +108,7 @@ function workflowDataKeyViolations(path: string, yaml: string): string[] {
   const flushRun = () => {
     if (currentKeyVar !== undefined && inRun && !sawValidPipeForVar) {
       violations.push(
-        `${path}: unlock step referencing ${currentKeyVar} must pipe it with \`printf '%s\\n' "$${currentKeyVar}" |\` into ssh`,
+        `${path}: unlock step referencing ${currentKeyVar} must pipe it with \`printf '%s\\n' "$${currentKeyVar}" |\` into ssh or \`sudo -n /usr/local/sbin/opscrew-unlock\``,
       );
     }
     inRun = false;
@@ -168,7 +168,8 @@ function workflowDataKeyViolations(path: string, yaml: string): string[] {
       ) {
         if (
           inlineRun.includes(`printf '%s\\n' "$${currentKeyVar}" |`) &&
-          /\bssh\b/.test(inlineRun)
+          (/\bssh\b/.test(inlineRun) ||
+            /\bsudo\s+-n\s+\/usr\/local\/sbin\/opscrew-unlock\b/.test(inlineRun))
         ) {
           sawValidPipeForVar = true;
         }
@@ -188,11 +189,15 @@ function workflowDataKeyViolations(path: string, yaml: string): string[] {
             `${path}:${i + 1}: unlock step must not echo the data key or export it to GITHUB_ENV/GITHUB_OUTPUT`,
           );
         }
-        if (trimmed.includes(`printf '%s\\n' "$${currentKeyVar}" |`) && /\bssh\b/.test(trimmed)) {
+        if (
+          trimmed.includes(`printf '%s\\n' "$${currentKeyVar}" |`) &&
+          (/\bssh\b/.test(trimmed) ||
+            /\bsudo\s+-n\s+\/usr\/local\/sbin\/opscrew-unlock\b/.test(trimmed))
+        ) {
           sawValidPipeForVar = true;
         } else if (!trimmed.includes(`printf '%s\\n' "$${currentKeyVar}" |`)) {
           violations.push(
-            `${path}:${i + 1}: unlock step uses $${currentKeyVar} outside \`printf '%s\\n' "$${currentKeyVar}" | ... ssh\``,
+            `${path}:${i + 1}: unlock step uses $${currentKeyVar} outside \`printf '%s\\n' "$${currentKeyVar}" | ... ssh | sudo -n /usr/local/sbin/opscrew-unlock\``,
           );
         }
       }

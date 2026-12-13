@@ -266,9 +266,14 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
       items: [],
       composeYaml: OLD_COMPOSE,
     });
+    const seenCommands: string[] = [];
     const remote: RemoteExec = {
       host: "198.51.100.10",
-      async run() {
+      async run(command) {
+        seenCommands.push(command);
+        if (command.includes("sudo-password")) {
+          return { exitCode: 0, stdout: "root\n", stderr: "" };
+        }
         return { exitCode: 0, stdout: "", stderr: "" };
       },
     };
@@ -313,6 +318,45 @@ describe("planCryptMoveIn and planCryptMoveOut (T8106)", () => {
         composeYaml: OLD_COMPOSE,
       }),
     ).resolves.toBeUndefined();
+    expect(seenCommands.some((c) => c.includes("sudo-password"))).toBe(true);
+
+    // Docker-group privilege routes move through the pinned root nsenter container (Finding 2).
+    const dockerCommands: string[] = [];
+    const dockerRemote: RemoteExec = {
+      host: "198.51.100.10",
+      async run(command) {
+        dockerCommands.push(command);
+        if (command.includes("sudo-password")) {
+          return { exitCode: 0, stdout: "docker\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const rootImage = `caddy:2.10-alpine@sha256:${"a".repeat(64)}`;
+    await expect(
+      applyCryptMoveIn(dockerRemote, inPlan, {
+        approvedHash: inHash,
+        confirmPhrase: "shop-encrypt",
+        composeYaml: NEW_COMPOSE,
+        rootImage,
+      }),
+    ).resolves.toBeUndefined();
+    expect(dockerCommands.some((c) => c.includes("nsenter") && c.includes(rootImage))).toBe(true);
+
+    // No root privilege is refused cleanly.
+    const noPrivRemote: RemoteExec = {
+      host: "198.51.100.10",
+      async run() {
+        return { exitCode: 0, stdout: "none\n", stderr: "" };
+      },
+    };
+    await expect(
+      applyCryptMoveIn(noPrivRemote, inPlan, {
+        approvedHash: inHash,
+        confirmPhrase: "shop-encrypt",
+        composeYaml: NEW_COMPOSE,
+      }),
+    ).rejects.toThrow(/cannot become root/);
   });
 });
 
@@ -452,8 +496,13 @@ describe.skipIf(!SH_OK)("crypt-move real-shell execution (T8106)", () => {
       if (process.platform !== "win32") {
         expect(lstatSync(join(h.dir, "srv/apps/shop/.snapshots")).isSymbolicLink()).toBe(false);
       }
-      expect(h.calls()).toContain("systemctl stop opscrew-crypt-shop.service");
-      expect(h.calls().some((c) => c.startsWith("umount "))).toBe(true);
+      const calls = h.calls();
+      const stopIdx = calls.indexOf("systemctl stop opscrew-crypt-shop.service");
+      const upIdx = calls.findIndex((c) => c.startsWith("docker compose") && c.includes(" up "));
+      expect(stopIdx).toBeGreaterThanOrEqual(0);
+      expect(upIdx).toBeGreaterThan(stopIdx);
+      expect(calls.slice(upIdx + 1)).not.toContain("systemctl stop opscrew-crypt-shop.service");
+      expect(calls.some((c) => c.startsWith("umount "))).toBe(true);
       expect(h.calls()).toContain("cryptsetup close opscrew-shop");
       expect(h.calls()).toContain("losetup -d /dev/loop5");
       expect(h.calls().some((c) => c.startsWith("chattr -i "))).toBe(true);
@@ -477,6 +526,67 @@ describe.skipIf(!SH_OK)("crypt-move real-shell execution (T8106)", () => {
       expect(res.status, res.stderr).toBe(0);
       expect(h.exists("/etc/tmpfiles.d/opscrew-crypt.conf")).toBe(true);
     }
+
+    // Case 3 (Finding 1): rollback_out restarts the systemd unit if unencrypted compose fails health.
+    {
+      const h = createMoveHarness({ failUpOnEncrypted: false });
+      h.write("/srv/apps/shop/compose.yaml", NEW_COMPOSE);
+      h.write("/srv/crypt/shop/data/db/rows.dat", "decrypted rows");
+      // Make `docker compose ... up` fail only on the unencrypted compose (no /srv/crypt/).
+      const dockerBin = join(h.dir, "bin/docker");
+      writeFileSync(
+        dockerBin,
+        `#!/bin/sh
+printf '%s\\n' "docker $*" >> '${h.root}/calls.log'
+if [ "$1" = "compose" ]; then
+  case "$*" in
+    *" up "*)
+      if ! grep -q '/srv/crypt/' '${h.root}/srv/apps/shop/compose.yaml'; then
+        exit 1
+      fi
+      ;;
+  esac
+fi
+exit 0
+`,
+      );
+      chmodSync(dockerBin, 0o755);
+
+      const res = h.run(renderCryptMoveOutScript(plan), OLD_COMPOSE);
+      expect(res.status).not.toBe(0);
+      expect(h.read("/srv/apps/shop/compose.yaml")).toBe(NEW_COMPOSE);
+      expect(h.calls()).toContain("systemctl stop opscrew-crypt-shop.service");
+      expect(h.calls()).toContain("systemctl start opscrew-crypt-shop.service");
+    }
+  });
+
+  it("empties stale destination files before copying so move retries succeed (Finding 23)", () => {
+    const { plan } = planCryptMoveIn({
+      app: "shop",
+      backing: "file",
+      items: [
+        {
+          kind: "data",
+          name: "db",
+          sourcePath: "/srv/data/shop/db",
+          destPath: "/srv/crypt/shop/data/db",
+          bytes: 15,
+        },
+      ],
+      composeYaml: NEW_COMPOSE,
+    });
+    const h = createMoveHarness();
+    h.write("/srv/apps/shop/compose.yaml", OLD_COMPOSE);
+    h.write("/srv/data/shop/db/rows.dat", "fresh data");
+    // Leftover stale files (including a dotfile) from a previous aborted attempt.
+    h.write("/srv/crypt/shop/data/db/stale.tmp", "should be wiped");
+    h.write("/srv/crypt/shop/data/db/.partial", "dotfile stale");
+
+    const res = h.run(renderCryptMoveInScript(plan), NEW_COMPOSE);
+    expect(res.status, res.stderr).toBe(0);
+    expect(h.read("/srv/crypt/shop/data/db/rows.dat")).toBe("fresh data");
+    expect(h.exists("/srv/crypt/shop/data/db/stale.tmp")).toBe(false);
+    expect(h.exists("/srv/crypt/shop/data/db/.partial")).toBe(false);
   });
 
   it("keeps a stopped app (079 .stopped) stopped after both move-in and move-out", () => {

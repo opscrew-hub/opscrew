@@ -12,6 +12,7 @@
 import type { SwapDeviceFact } from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS, type Money, type ProviderExtras } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
+import { githubEnvironment } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CostEstimate,
@@ -110,6 +111,12 @@ export interface DataEncryptionCheckInput {
   swarm?: boolean | undefined;
   isPreview?: boolean | undefined;
   cicdProvider?: string | undefined;
+  /** Environment settings (used to check that a GitHub environment is configured for secrets). */
+  environment?:
+    | { name?: string | undefined; secrets?: "environment" | "prefixed" | undefined }
+    | undefined;
+  /** Optional multi-app key (used with `environment` when resolving the GitHub environment). */
+  appKey?: string | undefined;
   servers?:
     | readonly {
         name: string;
@@ -158,6 +165,26 @@ export function requireDataEncryptionSupported(input: DataEncryptionCheckInput):
       `Encryption at rest (dataEncryption) requires GitHub Actions (the deploy and scheduled unlock use GitHub environment secrets), not ${ci}.`,
       {
         hint: `Switch \`cicd.provider\` to \`github-actions\`, or turn encryption off: ${disableHint}`,
+      },
+    );
+  }
+
+  const ghEnv = githubEnvironment({
+    app: { key: input.appKey },
+    cicd: { provider: ci as DeployPlan["cicd"]["provider"] },
+    environment: input.environment,
+  } as DeployPlan);
+  if (ghEnv === undefined) {
+    const envName = input.environment?.name;
+    const setCmd =
+      envName === undefined
+        ? "opscrew env set --secrets environment"
+        : `opscrew env set ${envName} --secrets environment`;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Encryption at rest (dataEncryption) requires a GitHub environment for its deploy and unlock secrets, but this environment is not configured to use GitHub environment secrets.`,
+      {
+        hint: `Run \`${setCmd}\` so the deploy and scheduled unlock share a GitHub environment for \`OPSCREW_DATA_KEY\`, or turn encryption off: ${disableHint}`,
       },
     );
   }

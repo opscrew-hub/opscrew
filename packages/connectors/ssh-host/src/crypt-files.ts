@@ -293,7 +293,9 @@ STOPPED_FILE="$APP_DIR/${STOPPED_MARKER}"
 EXPECTED_MARKER="opscrew-crypt 1 $APP"
 
 log_outcome() {
+  [ ! -L "$APP_DIR" ] && [ ! -L "$APP_DIR/.crypt" ] && [ ! -L "$LOG_FILE" ] || exit 1
   mkdir -p "$APP_DIR/.crypt"
+  [ ! -L "$APP_DIR/.crypt" ] && [ ! -L "$LOG_FILE" ] || exit 1
   (umask 022 && printf '%s %s %s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SOURCE" "$1" >> "$LOG_FILE")
 }
 
@@ -445,7 +447,7 @@ RequiresMountsFor=${mount}
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/usr/bin/mountpoint -q ${mount}
-ExecStart=/usr/bin/docker compose --project-directory ${appDir} start
+ExecStart=-/usr/bin/docker compose --project-directory ${appDir} start
 ExecStop=/usr/bin/docker compose --project-directory ${appDir} stop
 `;
 }
@@ -456,7 +458,8 @@ export function cryptUnitSha256(app: string): string {
 }
 
 /**
- * Renders `/etc/sudoers.d/opscrew-crypt-<app>` (design 5, SC-8103): exactly four fixed-argument
+ * Renders `/etc/sudoers.d/opscrew-crypt-<app>` (design 5, SC-8103): disables sudo I/O logging for
+ * the unlock script so keys on stdin are never logged, followed by exactly four fixed-argument
  * command lines for `deployUser`, checked with `visudo -cf` before installation.
  */
 export function renderCryptSudoers(app: string, deployUser: string): string {
@@ -464,6 +467,7 @@ export function renderCryptSudoers(app: string, deployUser: string): string {
   const user = CryptDeployUserSchema.parse(deployUser);
   return `# Managed by OpsCrew: bounded unlock and header-backup commands for ${name}.
 # Checked with visudo -cf before installation; removed when encryption is turned off.
+Defaults!${UNLOCK_SCRIPT} !log_input, !log_output
 ${user} ALL=(root) NOPASSWD: ${UNLOCK_SCRIPT} ${name} check
 ${user} ALL=(root) NOPASSWD: ${UNLOCK_SCRIPT} ${name} deploy
 ${user} ALL=(root) NOPASSWD: ${UNLOCK_SCRIPT} ${name} user

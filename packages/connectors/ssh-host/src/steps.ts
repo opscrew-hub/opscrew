@@ -109,6 +109,18 @@ import { COPY_CONTROL_KEY_LINE_RE, copyControlStepScripts } from "./copy-control
 import { crashLoopStepScripts } from "./crash-loop";
 import { dataCryptStepScripts } from "./crypt";
 import {
+  CRYPT_TMPFILES_PATH,
+  cryptConfigPath,
+  cryptFilePath,
+  cryptLockPath,
+  cryptMapperName,
+  cryptMountPoint,
+  cryptSudoersPath,
+  cryptUnitName,
+  cryptUnitPath,
+  cryptUnlockedMarker,
+} from "./crypt-files";
+import {
   DATA_VOLUME_FSTAB_OPTIONS,
   DATA_VOLUME_GROW_SLACK,
   DATA_VOLUME_LABEL,
@@ -2959,6 +2971,7 @@ fi`
     params: {
       APP: p.app,
       DELETE_DATA: p.deleteData,
+      RUN_AS_LOGIN: login,
       APP_DIR: dirs.app,
       APP_COMPOSE: `${dirs.app}/compose.yaml`,
       // OpsCrew's agent's token file and the deploy's progress lines (feature 040).
@@ -2979,6 +2992,18 @@ fi`
       // `#` mean themselves in an extended pattern).
       CRON_RE: `${snapshotScheduleTag(p.app)}$`,
       SNAPSHOTS_DIR: snapshotsDir(p.app),
+      // Encryption-at-rest paths (Finding 8: own-server destroy --delete-data closes and removes
+      // the LUKS2 container, artifacts, and unlock-key line when present).
+      CRYPT_CONFIG: cryptConfigPath(p.app),
+      CRYPT_MOUNT: cryptMountPoint(p.app),
+      CRYPT_FILE: cryptFilePath(p.app),
+      CRYPT_MAPPER: cryptMapperName(p.app),
+      CRYPT_UNIT: cryptUnitName(p.app),
+      CRYPT_UNIT_PATH: cryptUnitPath(p.app),
+      CRYPT_SUDOERS: cryptSudoersPath(p.app),
+      CRYPT_TMPFILES: CRYPT_TMPFILES_PATH,
+      CRYPT_UNLOCKED: cryptUnlockedMarker(p.app),
+      CRYPT_LOCK: cryptLockPath(p.app),
       ...loginForm.params,
     },
     helpers: `${PROJECT_HELPERS}
@@ -3002,6 +3027,7 @@ app_dir_gone() {
     [ ! -e "$f" ] && [ ! -L "$f" ] || return 1
   done
   if [ "$DELETE_DATA" = true ] && [ -e "$DATA_DIR" ]; then return 1; fi
+  if [ "$DELETE_DATA" = true ] && { [ -f "$CRYPT_CONFIG" ] || [ -e "$CRYPT_MOUNT" ] || [ -f "$CRYPT_FILE" ]; }; then return 1; fi
   read_schedule || return 1
   [ "$(cron_count)" = 0 ]`,
     snapshot: `echo "prev.appFiles=$(ls -A "$APP_DIR" 2>/dev/null | wc -l)"
@@ -3052,6 +3078,36 @@ else
   remove_dir "$APP_DIR"
 fi
 ${loginForm.data}
+if [ "$DELETE_DATA" = true ] && [ "$RUN_AS_LOGIN" != true ] && { [ -f "$CRYPT_CONFIG" ] || [ -e "$CRYPT_MOUNT" ] || [ -f "$CRYPT_FILE" ]; }; then
+  systemctl stop "$CRYPT_UNIT" >/dev/null 2>&1 || true
+  if mountpoint -q "$CRYPT_MOUNT" 2>/dev/null; then
+    umount "$CRYPT_MOUNT" || fail "OpsCrew could not unmount $CRYPT_MOUNT."
+  fi
+  if [ -e "/dev/mapper/$CRYPT_MAPPER" ]; then
+    cryptsetup close "$CRYPT_MAPPER" || fail "OpsCrew could not close LUKS2 mapper $CRYPT_MAPPER."
+  fi
+  if [ -f "$CRYPT_FILE" ]; then
+    _cloop=$(losetup -j "$CRYPT_FILE" 2>/dev/null | awk -F: 'NR==1{print $1}')
+    [ -z "$_cloop" ] || losetup -d "$_cloop" >/dev/null 2>&1 || true
+    rm -f "$CRYPT_FILE"
+  fi
+  rm -f "$CRYPT_CONFIG" "$CRYPT_UNIT_PATH" "$CRYPT_SUDOERS" "$CRYPT_UNLOCKED" "$CRYPT_LOCK"
+  _other_crypt=no
+  for _d in /srv/apps/*/.crypt; do
+    if [ -d "$_d" ]; then _other_crypt=yes; break; fi
+  done
+  if [ "$_other_crypt" = no ]; then rm -f "$CRYPT_TMPFILES"; fi
+  chattr -i "$CRYPT_MOUNT" >/dev/null 2>&1 || true
+  rmdir "$CRYPT_MOUNT" >/dev/null 2>&1 || true
+  if [ -f /home/deploy/.ssh/authorized_keys ]; then
+    _aktmp=$(mktemp /home/deploy/.ssh/.authorized_keys.opscrew.XXXXXX)
+    grep -v "opscrew-unlock $APP check" /home/deploy/.ssh/authorized_keys > "$_aktmp" || true
+    chmod 0600 "$_aktmp"
+    chown deploy:deploy "$_aktmp" 2>/dev/null || true
+    mv -f "$_aktmp" /home/deploy/.ssh/authorized_keys
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
 if [ "$DELETE_DATA" = true ] && ! project_gone "$APP" true; then
   fail 'Some Docker volumes of the app could not be removed.'
 fi`,

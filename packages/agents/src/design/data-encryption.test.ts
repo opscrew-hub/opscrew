@@ -189,6 +189,29 @@ describe("design/data-encryption (081, T8113)", () => {
       }),
     ).toThrow(/GitHub Actions/i);
 
+    // Finding 4: named environments without `secrets: "environment"` (or prefixed secrets) are refused.
+    expect(() =>
+      requireDataEncryptionSupported({
+        provider: "hetzner",
+        environment: { name: "staging" },
+        services: [],
+      }),
+    ).toThrow(/GitHub environment/);
+    expect(() =>
+      requireDataEncryptionSupported({
+        provider: "hetzner",
+        environment: { name: "staging", secrets: "prefixed" },
+        services: [],
+      }),
+    ).toThrow(/GitHub environment/);
+    expect(() =>
+      requireDataEncryptionSupported({
+        provider: "hetzner",
+        environment: { name: "staging", secrets: "environment" },
+        services: [],
+      }),
+    ).not.toThrow();
+
     expect(() =>
       requireDataEncryptionSupported({
         provider: "hetzner",
