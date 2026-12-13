@@ -51,6 +51,7 @@ import {
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
 import { CRASH_LOOP_INSPECT_SNIPPET, parseCrashLoopFacts } from "./crash-loop";
+import { type CryptFacts, cryptInspectScript, parseCryptFacts } from "./crypt";
 import { DATA_VOLUME_MARKER_FILE, type DataVolumeFacts } from "./data-volume";
 import {
   DNS_UPDATER_CONFIG_DIR,
@@ -1585,6 +1586,43 @@ export async function inspectDataVolume(
     );
   }
   return parseDataVolume(result.stdout);
+}
+
+/**
+ * Reads an encrypted environment's LUKS2 container, mount, marker, systemd unit state, disk use,
+ * last five unlock log lines, and active swap devices as root (read-only; feature 081, T8104).
+ */
+export async function inspectDataCrypt(
+  remote: RemoteExec,
+  app: string,
+  options: {
+    rootImage?: string;
+    expected?: { backing: "file" | "volume"; target: string };
+  } = {},
+): Promise<CryptFacts> {
+  const privilege = await probePrivilege(remote);
+  if (privilege === "sudo-password" || privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew cannot become root on this server, so it cannot read or set up data encryption there.",
+      { hint: "Give the login passwordless sudo, then run the command again." },
+    );
+  }
+  const result = await readAsRoot(
+    remote,
+    privilege,
+    options.rootImage,
+    cryptInspectScript(app, options.expected),
+    "OpsCrew could not read the encrypted data container on the server.",
+  );
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read the encrypted data container on the server.",
+      "Check that the server is reachable, then try again.",
+    );
+  }
+  return parseCryptFacts(result.stdout);
 }
 
 /**

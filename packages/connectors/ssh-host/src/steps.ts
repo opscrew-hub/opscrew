@@ -104,6 +104,7 @@ import {
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, copyControlStepScripts } from "./copy-control";
 import { crashLoopStepScripts } from "./crash-loop";
+import { dataCryptStepScripts } from "./crypt";
 import {
   DATA_VOLUME_FSTAB_OPTIONS,
   DATA_VOLUME_GROW_SLACK,
@@ -5716,6 +5717,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return drillsScripts(plan, step);
     case "data-volume":
       return dataVolumeScripts(step);
+    case "data-crypt":
+      return dataCryptStepScripts(step);
     case "storage":
       return storageScripts(step);
     case "github-runner":

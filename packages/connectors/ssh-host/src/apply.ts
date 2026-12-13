@@ -19,6 +19,7 @@ import {
   DEFAULT_DEAD_MAN_SECONDS,
   MAX_PREVIEW_VALUES_BYTES,
 } from "./constants";
+import { CRYPT_DATA_KEY_RE, parseCryptHeaderBackup } from "./crypt";
 import {
   alloyOwners,
   assumedApps,
@@ -278,6 +279,13 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
       "The OpsCrew Managed DNS ACME token must start with dnssrv_acme_ followed by 8 to 200 URL-safe characters.",
     hint: "Create an ACME DNS-01 token scoped to _acme-challenge.<previews.domain> in your OpsCrew Managed DNS dashboard and set OPSCREW_DNSSRV_ACME_TOKEN, then try again.",
   },
+  cryptDataKey: {
+    label: "crypt-data-key",
+    needs: "the environment's data encryption key",
+    valid: (value) => CRYPT_DATA_KEY_RE.test(value) && Buffer.from(value, "base64").length === 32,
+    invalid:
+      "The data encryption key must be 32 random bytes encoded as one line of base64 (44 characters ending in =).",
+  },
 };
 
 /**
@@ -312,6 +320,9 @@ function checkSecret<K extends SecretName>(
   const valid = check.valid(value);
   if (typeof value === "string") {
     redactor.addLiteral(value, check.label);
+    if (name === "cryptDataKey" && valid) {
+      redactor.addLiteral(Buffer.from(value, "base64").toString("hex"), check.label);
+    }
     if (
       name === "previewValues" ||
       name === "giteaEnv" ||
@@ -408,6 +419,8 @@ interface Context {
   recorder: Recorder | null;
   /** The apps whose runner was removed without GitHub unregistering it. */
   stillRegistered: string[];
+  /** Base64 LUKS2 header backup captured from a `data-crypt` step, when applied. */
+  cryptHeaderBackup: string | undefined;
   /** The add-on removals whose check found a history (`data/`) that stays on the server. */
   historyKept: Set<string>;
   /** Written to the host record as `opscrewVersion`. */
@@ -814,6 +827,10 @@ async function runStep(ctx: Context, step: HostStep, scripts: StepScripts): Prom
     if (scripts.runnerToken === "remove" && /^runner\.unregistered=false$/m.test(result.stdout)) {
       ctx.stillRegistered.push(String(step.params.app));
     }
+    if (step.id === "data-crypt") {
+      const header = parseCryptHeaderBackup(result.stdout);
+      if (header !== undefined) ctx.cryptHeaderBackup = header;
+    }
   }
   if (scripts.postApply !== undefined) {
     await runOk(ctx, wrap(ctx, step, scripts.postApply), scripts.timeoutMs, scripts.doing);
@@ -1038,6 +1055,7 @@ export async function applyHostPlan(
     deadManSeconds,
     recorder: null,
     stillRegistered: [],
+    cryptHeaderBackup: undefined,
     historyKept: new Set(),
     version: opts.version ?? HOST_ADAPTER_VERSION,
     now: opts.now ?? (() => new Date()),
@@ -1172,6 +1190,11 @@ export async function applyHostPlan(
       throw failure(error, applied);
     }
   }
-  const { stillRegistered } = ctx;
-  return stillRegistered.length > 0 ? { applied, skipped, stillRegistered } : { applied, skipped };
+  const { stillRegistered, cryptHeaderBackup } = ctx;
+  return {
+    applied,
+    skipped,
+    ...(stillRegistered.length > 0 ? { stillRegistered } : {}),
+    ...(cryptHeaderBackup !== undefined ? { cryptHeaderBackup } : {}),
+  };
 }

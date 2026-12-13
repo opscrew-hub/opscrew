@@ -254,6 +254,30 @@ export {
   renderCrashLoopScript,
 } from "./crash-loop";
 export {
+  CRYPT_DATA_KEY_RE,
+  CRYPT_FILE_FREE_SLACK_GIB,
+  CRYPT_HEADER_BEGIN,
+  CRYPT_HEADER_END,
+  CRYPT_PBKDF_MEMORY_KB,
+  CRYPT_SUBDIRS,
+  type CryptFacts,
+  CryptFactsSchema,
+  cryptInspectScript,
+  cryptKeyId,
+  type DataCryptInput,
+  DataCryptInputSchema,
+  type DataCryptParams,
+  DataCryptParamsSchema,
+  dataCryptParams,
+  dataCryptStepScripts,
+  parseCryptFacts,
+  parseCryptHeaderBackup,
+  planDataCrypt,
+  SWAP_SAFE_FN,
+  type SwapDeviceFact,
+  SwapDeviceFactSchema,
+} from "./crypt";
+export {
   CRYPT_CONFIG_DIR,
   CRYPT_DIR,
   CRYPT_FILE_DIR,
@@ -414,6 +438,7 @@ export {
   HomeNetworkSchema,
 } from "./home-network";
 export {
+  inspectDataCrypt,
   inspectDataVolume,
   inspectHost,
   inspectRunners,
