@@ -84,9 +84,13 @@ describe.skipIf(!findExecutable("git"))("destroy on this computer with the local
     expect([...s.github.secrets.keys()]).toEqual([USER_SECRET]);
     expect(result.secretsRemoved.sort()).toEqual(deploySecretNames(s.plan).sort());
     expect(result.remaining.join("\n")).not.toContain("deploy secrets");
-    expect(result.remaining.join("\n")).toContain("docker images opscrew-local/shop-dev");
+    expect(result.remaining.join("\n")).toContain(
+      "each deploy now removes this app's older images",
+    );
+    expect(result.remaining.join("\n")).toContain("docker images ghcr.io/acme/shop");
     expect(result.remaining.join("\n")).toContain("docker rmi");
     expect(result.remaining.join("\n")).toContain("docker image prune -a");
+    expect(result.remaining.join("\n")).toContain("rollback image");
     expect(result.remaining.join("\n")).not.toContain("`docker image prune`");
     expect(s.handler.requests.map((r) => r.kind)).toEqual(["host-apply", "github-secrets"]);
     expect(s.handler.requests[1]?.title).toBe(

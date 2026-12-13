@@ -23,6 +23,7 @@ import {
   monitoringLimits,
   serverEdgeMemoryMb,
 } from "../../shared/memory";
+import { appImageRepository } from "../../status/resources";
 import {
   type Basis,
   type PlanChange,
@@ -371,6 +372,7 @@ function largerRule(
   server: SizedServer,
   { roomless, withRaisesGb, roomlessGb }: Limits,
   filling: ReturnType<typeof diskFilling>,
+  repo: string,
 ): Proposal | undefined {
   const { name, figures, memory, totalGb, cloud, priced } = server;
   const current = priced?.prices.offer;
@@ -402,7 +404,7 @@ function largerRule(
             ]),
         ...(load === undefined ? [] : [load.reason]),
         ...roomless,
-        ...(filling === undefined ? [] : diskReasons(filling.reasons)),
+        ...(filling === undefined ? [] : diskReasons(filling.reasons, repo)),
       ];
       const urgency = roomless.length > 0 || filling?.urgency === "now" ? "now" : "soon";
       return typeChange(priced, offer, { id, category: "size", urgency, reasons });
@@ -446,11 +448,12 @@ function serverRules(readings: Readings, server: SizedServer): Proposal[] {
   const { name, figures, priced } = server;
   const limits = limitRules(readings.plan, server);
   const filling = diskFilling(name, figures);
-  const larger = largerRule(readings.flags, server, limits, filling);
+  const repo = appImageRepository(readings.plan, readings.facts?.git);
+  const larger = largerRule(readings.flags, server, limits, filling, repo);
   const proposals = [...limits.proposals, ...(larger === undefined ? [] : [larger])];
   // Unless a larger type holds the disk too: only a type change has a price.
   if (filling !== undefined && larger?.price === undefined) {
-    proposals.push(diskRule(name, figures, filling, priced));
+    proposals.push(diskRule(name, figures, filling, priced, repo));
   }
   if (proposals.length === 0 && priced !== undefined && figures.history !== undefined) {
     const smaller = smallerRule(readings, priced, figures.history);
@@ -465,11 +468,11 @@ function diskNeedGb(figures: ServerReadings): number {
 }
 
 /** `diskFilling`'s reasons, and cleaning up as the way that changes nothing. */
-function diskReasons(reasons: readonly Reason[]): Reason[] {
+function diskReasons(reasons: readonly Reason[], repo: string): Reason[] {
   return [
     ...reasons,
     {
-      text: "Old images and logs usually fill a disk: `docker image prune -a`, run on the server as the deploy user, deletes every image no container uses (including other apps' unused images on the server; to remove only one app's, list `docker images <repo>` and pass older ones to `docker rmi`)",
+      text: `Each deploy now removes this app's older images. To free more space from old images or logs on the server as the deploy user, list \`docker images ${repo}\` and pass older ones to \`docker rmi\`. Running \`docker image prune -a\` deletes every unused image on the server, including other apps' unused images and this app's rollback image`,
       basis: PLAN,
     },
   ];
@@ -486,9 +489,10 @@ function diskRule(
   figures: ServerReadings,
   filling: NonNullable<ReturnType<typeof diskFilling>>,
   priced: PricedServer | undefined,
+  repo: string,
 ): Proposal {
   const { urgency } = filling;
-  const reasons = diskReasons(filling.reasons);
+  const reasons = diskReasons(filling.reasons, repo);
   const id = `size.${name}.disk`;
   if (priced !== undefined) {
     const current = priced.prices.offer;
@@ -511,7 +515,7 @@ function diskRule(
     reasons,
     apply: {
       kind: "manual",
-      text: `On server ${name}, as the deploy user, run \`docker image prune -a\`: it deletes every image no container uses (including other apps' unused images on the server; to remove only one app's, list \`docker images <repo>\` and pass older ones to \`docker rmi\`)`,
+      text: `Each deploy now removes this app's older images. On server ${name}, as the deploy user, list \`docker images ${repo}\` and pass older ones to \`docker rmi\`, or run \`docker image prune -a\` (which also removes other apps' unused images and this app's rollback image)`,
     },
   };
 }

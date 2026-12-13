@@ -5,6 +5,7 @@
  * Docker's API through it; on this computer, local Docker. Figures past a threshold are flagged
  * with what they mean and what to do.
  */
+import { parseGitHubRepo } from "@opscrew/connector-github";
 import { PortainerApiError } from "@opscrew/connector-portainer";
 import type { RemoteExec } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, plural, upperFirst } from "@opscrew/core";
@@ -14,7 +15,13 @@ import {
   portainerTarget,
   shellQuote,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  ghcrImageFor,
+  isServerlessProvider,
+  readOptionalArtifact,
+} from "@opscrew/plan-schema";
 import { DISK_HIGH_PERCENT, DISK_WARN_PERCENT } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -23,7 +30,7 @@ import { cloudflareWorkerAccount } from "../logs/cloudflare";
 import { previewServer } from "../previews/host";
 import { providerProfile } from "../providers";
 import { requirePortainerConnection, requirePortainerToken } from "../provision/portainer";
-import { portainerClientFor } from "../shared";
+import { gitClient, portainerClientFor } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
 import { hasExtraServers } from "../shared/servers";
 import { deployShell } from "./certificates";
@@ -592,11 +599,71 @@ function diskPercent(disk: NonNullable<NonNullable<ResourceReading["server"]>["d
  * The thresholds of US2: memory at 90% of a limit, the disk at 85% and 95%, any restart. With
  * extra servers, the disk's flag names its server (`server`, default the app's).
  */
+/**
+ * Best-effort container image repository for `plan` (for plain-English disk cleanup hints).
+ * Uses `opscrew-local/<app>` for local-build localhost plans, the plan's registry/repo when
+ * `git` coordinates are known, or `ghcr.io/<owner>/<repo>[/<key>]` as a fallback.
+ */
+export function appImageRepository(
+  plan: Pick<DeployPlan, "app" | "target" | "cicd">,
+  git?: { owner?: string; repo?: string },
+): string {
+  if (plan.target.provider === "localhost" && plan.target.image === "local-build") {
+    return `opscrew-local/${plan.app.name}`;
+  }
+  const owner = git?.owner;
+  const repo = git?.repo;
+  const key = plan.app.key;
+  if (owner && repo) {
+    const registry = plan.cicd.registry;
+    const host = plan.cicd.registryHost;
+    if (registry === "docker-hub") {
+      return `${host ?? `docker.io/${owner}`}/${key ?? repo}`.toLowerCase();
+    }
+    if (registry === "acr" && host) {
+      return `${host}/${key ?? repo}`.toLowerCase();
+    }
+    if (host) {
+      return `${host}/${owner}/${repo}${key === undefined ? "" : `/${key}`}`.toLowerCase();
+    }
+    if (registry === "gitlab-registry") {
+      return `registry.gitlab.com/${owner}/${repo}${key === undefined ? "" : `/${key}`}`.toLowerCase();
+    }
+    return ghcrImageFor(`${owner}/${repo}`, key);
+  }
+  if (plan.cicd.registryHost) {
+    return `${plan.cicd.registryHost}/${key ?? plan.app.name}`.toLowerCase();
+  }
+  return ghcrImageFor("<owner>/<repo>", key);
+}
+
+async function resolveImageRepo(
+  deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor">,
+  plan: DeployPlan,
+): Promise<string> {
+  const arch = await readOptionalArtifact("architecture", deps.paths.files.architecture).catch(
+    () => undefined,
+  );
+  if (arch?.facts.git.owner && arch.facts.git.repo) {
+    return appImageRepository(plan, arch.facts.git);
+  }
+  const remote = await gitClient(deps)
+    .remoteUrl("origin")
+    .catch(() => undefined);
+  const parsed = remote ? parseGitHubRepo(remote) : undefined;
+  return appImageRepository(plan, parsed);
+}
+
+/**
+ * Flags the figures past their threshold: disk at or above 80% / 90%, container memory at or
+ * above 90% of its limit, and any container restarts.
+ */
 export function resourceFlags(
   plan: DeployPlan,
   figures: Figures,
   flag = "",
   server = APP_SERVER,
+  imageRepo?: string,
 ): ResourceFlag[] {
   const words = componentWords(plan);
   const flags: ResourceFlag[] = [];
@@ -605,11 +672,12 @@ export function resourceFlags(
   if (disk !== undefined) {
     const percent = diskPercent(disk);
     if (percent >= DISK_WARN_PERCENT) {
+      const repo = imageRepo ?? appImageRepository(plan);
       flags.push({
         figure: named === undefined ? "the server's disk" : `server ${named}'s disk`,
         severity: percent >= DISK_HIGH_PERCENT ? "high" : "warning",
         meaning: `${named === undefined ? "The server's" : `Server ${named}'s`} disk is ${percent}% full (${bytesText(disk.freeBytes)} free). When it is full, the database and the app can no longer write, and deploys fail.`,
-        fix: "Free space: old images (`docker image prune -a` as the deploy user — note it also removes other apps' unused images on the server; or `docker images <repo>` and `docker rmi` for one app) and logs usually fill it. Or give the server a bigger disk.",
+        fix: `Each deploy now removes this app's older images. To free more space from old images or logs, list this app's images with \`docker images ${repo}\` as the deploy user and pass older ones to \`docker rmi\`. You can also run \`docker image prune -a\`, which removes every unused image on the server (including other apps' unused images and this app's rollback image). Or give the server a bigger disk.`,
       });
     }
   }
@@ -662,11 +730,16 @@ export async function readResources(
       : provider === "localhost"
         ? await localFigures(deps, plan)
         : await serverFigures(deps, plan, options);
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const needsImageRepo =
+    figures.server?.disk !== undefined && diskPercent(figures.server.disk) >= DISK_WARN_PERCENT;
+  const [flag, imageRepo] = await Promise.all([
+    commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    needsImageRepo ? resolveImageRepo(deps, plan) : Promise.resolve(undefined),
+  ]);
   return {
     takenAt: deps.clock.now().toISOString(),
     ...figures,
-    flags: resourceFlags(plan, figures, flag),
+    flags: resourceFlags(plan, figures, flag, APP_SERVER, imageRepo),
   };
 }
 
@@ -684,11 +757,16 @@ export async function readServerResources(
 ): Promise<ResourceReading> {
   const command = serverFiguresCommand(plan.app.name);
   const figures = await figuresOver(deps, plan, remote, own ? asAdmin(command) : command, server);
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const needsImageRepo =
+    figures.server?.disk !== undefined && diskPercent(figures.server.disk) >= DISK_WARN_PERCENT;
+  const [flag, imageRepo] = await Promise.all([
+    commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    needsImageRepo ? resolveImageRepo(deps, plan) : Promise.resolve(undefined),
+  ]);
   return {
     takenAt: deps.clock.now().toISOString(),
     ...figures,
-    flags: resourceFlags(plan, figures, flag, server),
+    flags: resourceFlags(plan, figures, flag, server, imageRepo),
   };
 }
 

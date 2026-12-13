@@ -1,8 +1,9 @@
 /**
  * Bug #341: after a successful deploy, remove old unused images of the app's own repository on
  * every server where the app's image runs (app server, extra copy/worker servers, and localhost),
- * keeping the running image and the previous rollback image(s), never touching other repositories,
- * never passing `-f` to `docker rmi`, and treating any removal failure as a warning.
+ * keeping image IDs referenced by `$APP_IMAGE` and every app folder's `.env` and `.env.previous`
+ * on the server, never touching other repositories, never passing `-f` to `docker rmi`, and
+ * treating any removal failure as a warning.
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,35 +22,47 @@ function toPosix(p: string): string {
 
 function runPrune(opts: {
   appImage: string;
+  envCurrent?: string;
   envPrevious?: string;
-  releasePreviousDigest?: string;
-  /** Stored images as `<id>|<repo>|<tag>|<digest>`. */
+  /** Sibling app folders under `apps/<name>` with `.env` / `.env.previous` (shared server). */
+  siblings?: Record<string, { env?: string; envPrevious?: string }>;
+  /** Stored images as `<id>|<repo>|<tag>|<digest>` (optional 5th field: alias repo for inspect). */
   images: readonly string[];
-  /** Image refs for which `docker rmi` fails (e.g. still used by another container). */
-  inUseRefs?: readonly string[];
+  /** Image IDs for which `docker rmi` fails (e.g. still used by another container). */
+  inUseIds?: readonly string[];
+  /** Simulate `docker images` exiting non-zero. */
+  imagesExitCode?: number;
 }) {
   const dir = mkdtempSync(join(tmpdir(), "opscrew-prune-imgs-"));
   try {
     const bin = join(dir, "bin");
-    const work = join(dir, "app");
+    const apps = join(dir, "apps");
+    const work = join(apps, "shop-staging");
     mkdirSync(bin, { recursive: true });
     mkdirSync(work, { recursive: true });
 
+    if (opts.envCurrent !== undefined) {
+      writeFileSync(join(work, ".env"), `APP_IMAGE=${opts.envCurrent}\n`);
+    }
     if (opts.envPrevious !== undefined) {
       writeFileSync(join(work, ".env.previous"), `APP_IMAGE=${opts.envPrevious}\n`);
     }
-    if (opts.releasePreviousDigest !== undefined) {
-      writeFileSync(
-        join(work, ".release.previous"),
-        `${JSON.stringify({ digest: opts.releasePreviousDigest, at: "2026-12-13T00:00:00Z" })}\n`,
-      );
+    for (const [name, files] of Object.entries(opts.siblings ?? {})) {
+      const sibling = join(apps, name);
+      mkdirSync(sibling, { recursive: true });
+      if (files.env !== undefined) {
+        writeFileSync(join(sibling, ".env"), `APP_IMAGE=${files.env}\n`);
+      }
+      if (files.envPrevious !== undefined) {
+        writeFileSync(join(sibling, ".env.previous"), `APP_IMAGE=${files.envPrevious}\n`);
+      }
     }
 
     const imagesFile = join(dir, "images.txt");
     const inUseFile = join(dir, "in-use.txt");
     const logFile = join(dir, "docker.log");
     writeFileSync(imagesFile, `${opts.images.join("\n")}\n`);
-    writeFileSync(inUseFile, `${(opts.inUseRefs ?? []).join("\n")}\n`);
+    writeFileSync(inUseFile, `${(opts.inUseIds ?? []).join("\n")}\n`);
     writeFileSync(logFile, "");
 
     const dockerStub = join(bin, "docker");
@@ -60,27 +73,33 @@ set -eu
 IMAGES_FILE=${JSON.stringify(toPosix(imagesFile))}
 IN_USE_FILE=${JSON.stringify(toPosix(inUseFile))}
 LOG_FILE=${JSON.stringify(toPosix(logFile))}
+IMAGES_EXIT=${String(opts.imagesExitCode ?? 0)}
 printf '%s\\n' "$*" >> "$LOG_FILE"
 case "$1" in
   image)
     # docker image inspect --format '{{.Id}}' <ref>
     ref="$5"
+    norm_ref="\${ref#docker.io/}"
     while IFS='|' read -r id repo tag digest; do
       [ -n "$id" ] || continue
-      if [ "$ref" = "$repo@$digest" ] || [ "$ref" = "$repo:$tag" ] || [ "$ref" = "$id" ]; then
+      norm_repo="\${repo#docker.io/}"
+      if [ "$ref" = "$repo@$digest" ] || [ "$ref" = "$repo:$tag" ] || [ "$ref" = "$id" ] || [ "$norm_ref" = "$norm_repo@$digest" ] || [ "$norm_ref" = "$norm_repo:$tag" ]; then
         printf '%s\\n' "$id"
         exit 0
       fi
     done < "$IMAGES_FILE"
     exit 1 ;;
   images)
-    # docker images --no-trunc --digests --format '...' <repo>
+    if [ "$IMAGES_EXIT" -ne 0 ]; then exit "$IMAGES_EXIT"; fi
+    # docker images --no-trunc --format '{{.ID}}' <repo>
     repo=""
     for a do repo="$a"; done
+    norm_q="\${repo#docker.io/}"
     while IFS='|' read -r id r t d; do
       [ -n "$id" ] || continue
-      if [ "$r" = "$repo" ]; then
-        printf '%s|%s|%s|%s\\n' "$id" "$r" "$t" "$d"
+      norm_r="\${r#docker.io/}"
+      if [ "$r" = "$repo" ] || [ "$norm_r" = "$norm_q" ]; then
+        printf '%s\\n' "$id"
       fi
     done < "$IMAGES_FILE"
     exit 0 ;;
@@ -122,11 +141,12 @@ exit 1
 }
 
 describe("post-deploy per-repo old image cleanup (#341)", () => {
-  it("renders per-repo cleanup in switchCommands (one app and two apps sharing a server) and copyServerSwitchCommands, never docker image prune -a", () => {
+  it("renders per-repo ID cleanup in switchCommands (one app and shared server) and copyServerSwitchCommands, never docker image prune -a", () => {
     const single = testPlan();
     const singleScript = switchCommands(single, []).join("\n");
-    expect(singleScript).toContain("docker images --no-trunc --digests");
-    expect(singleScript).toContain('docker rmi "$_img_ref"');
+    expect(singleScript).toContain("docker images --no-trunc --format '{{.ID}}'");
+    expect(singleScript).toContain('docker rmi "$_img_id"');
+    expect(singleScript).toContain("for _env_file in ../*/.env ../*/.env.previous; do");
     expect(singleScript).not.toContain("docker image prune -a");
     expect(singleScript).not.toContain("docker rmi -f");
 
@@ -143,8 +163,8 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
       },
     };
     const sharedScript = switchCommands(secondApp, []).join("\n");
-    expect(sharedScript).toContain("docker images --no-trunc --digests");
-    expect(sharedScript).toContain('docker rmi "$_img_ref"');
+    expect(sharedScript).toContain("docker images --no-trunc --format '{{.ID}}'");
+    expect(sharedScript).toContain('docker rmi "$_img_id"');
     expect(sharedScript).not.toContain("docker image prune -a");
 
     // Copy server (extra web copy) also cleans up old app images after switching.
@@ -175,101 +195,133 @@ describe("post-deploy per-repo old image cleanup (#341)", () => {
       },
     };
     const copyScript = copyServerSwitchCommands(scaled, "web2").join("\n");
-    expect(copyScript).toContain("docker images --no-trunc --digests");
-    expect(copyScript).toContain('docker rmi "$_img_ref"');
+    expect(copyScript).toContain("docker images --no-trunc --format '{{.ID}}'");
+    expect(copyScript).toContain('docker rmi "$_img_id"');
     expect(copyScript).not.toContain("docker image prune -a");
+  });
 
-    // Preview deploys skip app-level pruning (previews have their own lifecycle).
-    const previewScript = switchCommands(single, [], undefined, { preview: true }).join("\n");
-    expect(previewScript).not.toContain('docker rmi "$_img_ref"');
+  it("skips old-image cleanup on preview deploys and guards canary deploys inside MODE != canary", () => {
+    const plan = testPlan();
+    const previewScript = switchCommands(plan, [], undefined, { preview: true }).join("\n");
+    expect(previewScript).not.toContain("docker rmi");
+
+    const canaryPlan: DeployPlan = {
+      ...plan,
+      scaling: { canary: { enabled: true } },
+    };
+    const canaryScript = switchCommands(canaryPlan, []).join("\n");
+    const guardIdx = canaryScript.lastIndexOf('if [ "$MODE" != canary ]; then');
+    const pruneIdx = canaryScript.indexOf('docker rmi "$_img_id"');
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(pruneIdx).toBeGreaterThan(guardIdx);
+    const afterGuard = canaryScript.slice(guardIdx);
+    const guardMatch = /\nfi(?:\n|$)/.exec(afterGuard);
+    expect(guardMatch).not.toBeNull();
+    expect(afterGuard.slice(0, guardMatch?.index)).toContain('docker rmi "$_img_id"');
   });
 
   it.skipIf(!BASH_AVAILABLE)(
-    "keeps running, .env.previous, and .release.previous images; removes older ones without -f; leaves other repos alone",
+    "keeps current and previous images across sibling environments sharing one repository, removes older images of that repo, and never touches other repos",
     () => {
       const repo = "ghcr.io/acme/shop";
-      const dCur = `sha256:${"a".repeat(64)}`;
-      const dPrev = `sha256:${"b".repeat(64)}`;
-      const dRelPrev = `sha256:${"c".repeat(64)}`;
-      const dOld1 = `sha256:${"d".repeat(64)}`;
-      const dOld2 = `sha256:${"e".repeat(64)}`;
-      const dOther = `sha256:${"f".repeat(64)}`;
+      const d1 = `sha256:${"1".repeat(64)}`;
+      const d2 = `sha256:${"2".repeat(64)}`;
+      const d4 = `sha256:${"4".repeat(64)}`;
+      const d5 = `sha256:${"5".repeat(64)}`;
+      const d6 = `sha256:${"6".repeat(64)}`;
+      const d7 = `sha256:${"7".repeat(64)}`;
+      const otherD = `sha256:${"9".repeat(64)}`;
 
+      // Prod runs d5 with rollback d4; staging deploys d7 with rollback d6 on the same server.
       const res = runPrune({
-        appImage: `${repo}@${dCur}`,
-        envPrevious: `${repo}@${dPrev}`,
-        releasePreviousDigest: dRelPrev,
+        appImage: `${repo}@${d7}`,
+        envCurrent: `${repo}@${d7}`,
+        envPrevious: `${repo}@${d6}`,
+        siblings: {
+          shop: {
+            env: `${repo}@${d5}`,
+            envPrevious: `${repo}@${d4}`,
+          },
+        },
         images: [
-          `sha256:${"1".repeat(64)}|${repo}|<none>|${dCur}`,
-          `sha256:${"2".repeat(64)}|${repo}|<none>|${dPrev}`,
-          `sha256:${"3".repeat(64)}|${repo}|<none>|${dRelPrev}`,
-          `sha256:${"4".repeat(64)}|${repo}|<none>|${dOld1}`,
-          `sha256:${"5".repeat(64)}|${repo}|<none>|${dOld2}`,
-          `sha256:${"6".repeat(64)}|ghcr.io/acme/other-app|<none>|${dOther}`,
-          `sha256:${"7".repeat(64)}|postgres|16|<none>`,
+          `sha256:id7|${repo}|<none>|${d7}`,
+          `sha256:id6|${repo}|<none>|${d6}`,
+          `sha256:id5|${repo}|<none>|${d5}`,
+          `sha256:id4|${repo}|<none>|${d4}`,
+          `sha256:id2|${repo}|<none>|${d2}`,
+          `sha256:id1|${repo}|<none>|${d1}`,
+          `sha256:id1|${repo}|v1|${d1}`, // duplicate ID to prove deduplication
+          `sha256:pg1|postgres|17|<none>`,
+          `sha256:other|ghcr.io/acme/blog|<none>|${otherD}`,
         ],
       });
 
       expect(res.status, res.stderr).toBe(0);
       expect(res.stdout).not.toContain("::warning::");
       const rmiCalls = res.log.filter((l) => l.startsWith("rmi "));
-      expect(rmiCalls).toEqual([`rmi ${repo}@${dOld1}`, `rmi ${repo}@${dOld2}`]);
-      // Only queried this app's repository, never another app or postgres.
-      const listCalls = res.log.filter((l) => l.startsWith("images "));
-      expect(listCalls).toHaveLength(1);
-      expect(listCalls[0]).toContain(repo);
+      expect(rmiCalls.sort()).toEqual(["rmi sha256:id1", "rmi sha256:id2"]);
+      // Never touched prod's running d5 or prod's rollback d4, nor other repos.
+      expect(res.log.some((l) => l.includes("sha256:id4"))).toBe(false);
+      expect(res.log.some((l) => l.includes("sha256:id5"))).toBe(false);
+      expect(res.log.some((l) => l.includes("postgres") || l.includes("blog"))).toBe(false);
     },
   );
 
   it.skipIf(!BASH_AVAILABLE)(
-    "cleans up old localhost tagged builds (opscrew-local/<app>:<id>) while keeping current and previous",
+    "keeps by image ID when Docker Hub lists user/app while APP_IMAGE uses docker.io/user/app",
     () => {
+      const dCur = `sha256:${"a".repeat(64)}`;
+      const dOld = `sha256:${"b".repeat(64)}`;
       const res = runPrune({
-        appImage: "opscrew-local/shop:aaaaaaaaaaaa",
-        envPrevious: "opscrew-local/shop:bbbbbbbbbbbb",
+        appImage: `docker.io/acme/shop@${dCur}`,
+        envCurrent: `docker.io/acme/shop@${dCur}`,
+        images: [`sha256:id-cur|acme/shop|latest|${dCur}`, `sha256:id-old|acme/shop|old|${dOld}`],
+      });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.log.filter((l) => l.startsWith("rmi "))).toEqual(["rmi sha256:id-old"]);
+    },
+  );
+
+  it.skipIf(!BASH_AVAILABLE)(
+    "strips port-bearing registry tags cleanly (localhost:5000/acme/shop:v3) and warns without failing when an image is still in use",
+    () => {
+      const repo = "localhost:5000/acme/shop";
+      const res = runPrune({
+        appImage: `${repo}:v3`,
+        envPrevious: `${repo}:v2`,
         images: [
-          `sha256:${"1".repeat(64)}|opscrew-local/shop|aaaaaaaaaaaa|<none>`,
-          `sha256:${"2".repeat(64)}|opscrew-local/shop|bbbbbbbbbbbb|<none>`,
-          `sha256:${"3".repeat(64)}|opscrew-local/shop|cccccccccccc|<none>`,
-          `sha256:${"4".repeat(64)}|opscrew-local/other|dddddddddddd|<none>`,
+          `sha256:id3|${repo}|v3|<none>`,
+          `sha256:id2|${repo}|v2|<none>`,
+          `sha256:id1|${repo}|v1|<none>`,
         ],
+        inUseIds: ["sha256:id1"],
       });
 
       expect(res.status, res.stderr).toBe(0);
-      expect(res.log.filter((l) => l.startsWith("rmi "))).toEqual([
-        "rmi opscrew-local/shop:cccccccccccc",
-      ]);
+      expect(res.log).toContain("rmi sha256:id1");
+      expect(res.stdout).toContain(`::warning::Could not remove one or more old images of ${repo}`);
     },
   );
 
   it.skipIf(!BASH_AVAILABLE)(
-    "warns and exits 0 when docker rmi fails (e.g. another container uses an older image of the same repo)",
+    "succeeds silently when docker images returns empty or exits non-zero",
     () => {
-      const repo = "ghcr.io/acme/shop";
-      const dCur = `sha256:${"a".repeat(64)}`;
-      const dPrev = `sha256:${"b".repeat(64)}`;
-      const dInUse = `sha256:${"d".repeat(64)}`;
-      const dFree = `sha256:${"e".repeat(64)}`;
-
-      const res = runPrune({
-        appImage: `${repo}@${dCur}`,
-        envPrevious: `${repo}@${dPrev}`,
-        images: [
-          `sha256:${"1".repeat(64)}|${repo}|<none>|${dCur}`,
-          `sha256:${"2".repeat(64)}|${repo}|<none>|${dPrev}`,
-          `sha256:${"4".repeat(64)}|${repo}|<none>|${dInUse}`,
-          `sha256:${"5".repeat(64)}|${repo}|<none>|${dFree}`,
-        ],
-        inUseRefs: [`${repo}@${dInUse}`],
+      const empty = runPrune({
+        appImage: "ghcr.io/acme/shop:v1",
+        images: [],
       });
+      expect(empty.status, empty.stderr).toBe(0);
+      expect(empty.stdout).not.toContain("::warning::");
+      expect(empty.log.filter((l) => l.startsWith("rmi "))).toEqual([]);
 
-      expect(res.status).toBe(0);
-      expect(res.stdout).toContain("::warning::Could not remove one or more old images");
-      // Still attempted and removed the free older image.
-      expect(res.log.filter((l) => l.startsWith("rmi "))).toEqual([
-        `rmi ${repo}@${dInUse}`,
-        `rmi ${repo}@${dFree}`,
-      ]);
+      const failing = runPrune({
+        appImage: "ghcr.io/acme/shop:v1",
+        images: ["sha256:id1|ghcr.io/acme/shop|v0|<none>"],
+        imagesExitCode: 1,
+      });
+      expect(failing.status, failing.stderr).toBe(0);
+      expect(failing.stdout).not.toContain("::warning::");
+      expect(failing.log.filter((l) => l.startsWith("rmi "))).toEqual([]);
     },
   );
 });
