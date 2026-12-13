@@ -1995,6 +1995,8 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         walk(root);
         return files;
       };
+      // Give blog its own image repository so deploying blog exercises cross-app isolation without
+      // matching shop's repository during old-image pruning.
       const BLOG_NEW = NEW.replace("/shop@", "/blog@");
       const deploy = (p: DeployPlan) => {
         repo(p);

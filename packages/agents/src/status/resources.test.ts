@@ -683,4 +683,112 @@ describe("componentStatusReport with the figures", () => {
     expect(flag?.fix).toContain("docker images ghcr.io/acme/shop");
     expect(flag?.fix).toContain("rollback image");
   });
+
+  it("matches the exact image repository built by every CI/CD provider and registry pair", () => {
+    const base = withWorker();
+    const git = { owner: "Acme", repo: "Shop_Web" };
+
+    // GitHub Actions (GHCR)
+    expect(appImageRepository(base, git)).toBe("ghcr.io/acme/shop_web");
+
+    // GitLab CI (default registry.gitlab.com and custom registryHost)
+    const gitlab = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "gitlab-ci",
+        registry: "gitlab-registry",
+        workflowPath: ".gitlab-ci.yml",
+      },
+    });
+    expect(appImageRepository(gitlab, git)).toBe("registry.gitlab.com/acme/shop_web");
+    const gitlabCustom = DeployPlanSchema.parse({
+      ...gitlab,
+      cicd: { ...gitlab.cicd, registryHost: "registry.example.com" },
+    });
+    expect(appImageRepository(gitlabCustom, git)).toBe("registry.example.com/acme/shop_web");
+
+    // Forgejo & Gitea Actions
+    const forgejo = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "forgejo-actions",
+        registry: "forgejo-registry",
+        host: "codeberg.org",
+        workflowPath: ".forgejo/workflows/opscrew-deploy.yml",
+      },
+    });
+    expect(appImageRepository(forgejo, git)).toBe("codeberg.org/acme/shop_web");
+    const gitea = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "gitea-actions",
+        registry: "gitea-registry",
+        host: "https://git.example.org",
+        workflowPath: ".gitea/workflows/opscrew-deploy.yml",
+      },
+    });
+    expect(appImageRepository(gitea, git)).toBe("git.example.org/acme/shop_web");
+
+    // Bitbucket Pipelines: Bitbucket Packages, external GHCR, external Docker Hub + app.key
+    const bbPackages = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "bitbucket-pipelines",
+        registry: "bitbucket-packages",
+        workflowPath: "bitbucket-pipelines.yml",
+      },
+    });
+    expect(appImageRepository(bbPackages, git)).toBe("crg.apkg.io/acme/shop_web");
+    const bbGhcr = DeployPlanSchema.parse({
+      ...bbPackages,
+      cicd: { ...bbPackages.cicd, registry: "ghcr", registryHost: "ghcr.io/acme" },
+    });
+    expect(appImageRepository(bbGhcr, git)).toBe("ghcr.io/acme/shop_web");
+    const bbDockerHub = DeployPlanSchema.parse({
+      ...bbPackages,
+      cicd: { ...bbPackages.cicd, registry: "docker-hub", registryHost: "docker.io/acme" },
+    });
+    expect(appImageRepository(bbDockerHub, git)).toBe("docker.io/acme/shop_web");
+    expect(
+      appImageRepository({ ...bbDockerHub, app: { ...bbDockerHub.app, key: "docs" } }, git),
+    ).toBe("docker.io/acme/shop_web/docs");
+
+    // Azure Pipelines: ACR and Docker Hub + app.key (slugified repo + -key)
+    const azAcr = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "azure-pipelines",
+        registry: "acr",
+        registryHost: "acmeshop.azurecr.io",
+        workflowPath: "azure-pipelines.yml",
+      },
+    });
+    expect(appImageRepository(azAcr, git)).toBe("acmeshop.azurecr.io/shop-web");
+    const azDockerHubFurther = DeployPlanSchema.parse({
+      ...azAcr,
+      app: { ...base.app, key: "docs" },
+      cicd: { ...azAcr.cicd, registry: "docker-hub", registryHost: "docker.io/acme" },
+    });
+    expect(appImageRepository(azDockerHubFurther, git)).toBe("docker.io/acme/shop-web-docs");
+
+    // Localhost local-build
+    const local = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "localhost",
+        mode: "local-compose",
+        arch: "amd64",
+        image: "local-build",
+        edge: "caddy",
+        ports: { http: 8080, https: 8443 },
+      },
+      dns: { provider: "none", proxied: false },
+    });
+    expect(appImageRepository(local, git)).toBe("opscrew-local/shop");
+  });
 });

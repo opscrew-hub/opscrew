@@ -10,6 +10,8 @@ import { PortainerApiError } from "@opscrew/connector-portainer";
 import type { RemoteExec } from "@opscrew/contracts";
 import { isUserFacingError, listText, OpsCrewError, plural, upperFirst } from "@opscrew/core";
 import {
+  azureImageBase,
+  bitbucketImageBase,
   localComposeProject,
   portainerStackName,
   portainerTarget,
@@ -595,14 +597,20 @@ function diskPercent(disk: NonNullable<NonNullable<ResourceReading["server"]>["d
   return size === 0 ? 0 : Math.ceil((disk.usedBytes * 100) / size);
 }
 
+function normalizeHost(raw: string | undefined, fallback: string): string {
+  const cleaned = raw
+    ?.trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .toLowerCase();
+  return cleaned && cleaned.length > 0 ? cleaned : fallback;
+}
+
 /**
- * The thresholds of US2: memory at 90% of a limit, the disk at 85% and 95%, any restart. With
- * extra servers, the disk's flag names its server (`server`, default the app's).
- */
-/**
- * Best-effort container image repository for `plan` (for plain-English disk cleanup hints).
- * Uses `opscrew-local/<app>` for local-build localhost plans, the plan's registry/repo when
- * `git` coordinates are known, or `ghcr.io/<owner>/<repo>[/<key>]` as a fallback.
+ * Container image repository built by `plan`'s CI/CD pipeline (for plain-English disk cleanup
+ * hints): `opscrew-local/<app>` for local-build localhost plans, or the exact repository name
+ * built by the plan's CI/CD provider (`github-actions`, `gitlab-ci`, `forgejo-actions`,
+ * `gitea-actions`, `azure-pipelines`, `bitbucket-pipelines`).
  */
 export function appImageRepository(
   plan: Pick<DeployPlan, "app" | "target" | "cicd">,
@@ -611,30 +619,36 @@ export function appImageRepository(
   if (plan.target.provider === "localhost" && plan.target.image === "local-build") {
     return `opscrew-local/${plan.app.name}`;
   }
-  const owner = git?.owner;
-  const repo = git?.repo;
+  const owner = git?.owner ?? "<owner>";
+  const repo = git?.repo ?? "<repo>";
   const key = plan.app.key;
-  if (owner && repo) {
-    const registry = plan.cicd.registry;
-    const host = plan.cicd.registryHost;
-    if (registry === "docker-hub") {
-      return `${host ?? `docker.io/${owner}`}/${key ?? repo}`.toLowerCase();
+  const suffix = key === undefined ? "" : `/${key}`;
+  switch (plan.cicd.provider) {
+    case "bitbucket-pipelines":
+      if (plan.cicd.registry === "bitbucket-packages" || plan.cicd.registryHost !== undefined) {
+        return bitbucketImageBase(plan, { github: { owner, repo } });
+      }
+      return ghcrImageFor(`${owner}/${repo}`, key);
+    case "azure-pipelines":
+      if (plan.cicd.registryHost) {
+        return azureImageBase(plan, git?.repo ?? plan.app.name);
+      }
+      return ghcrImageFor(`${owner}/${repo}`, key);
+    case "forgejo-actions":
+    case "gitea-actions": {
+      const fallback = plan.cicd.provider === "forgejo-actions" ? "codeberg.org" : "gitea.com";
+      const host = normalizeHost(plan.cicd.registryHost ?? plan.cicd.host, fallback);
+      return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
     }
-    if (registry === "acr" && host) {
-      return `${host}/${key ?? repo}`.toLowerCase();
+    case "gitlab-ci": {
+      const host = (plan.cicd.registryHost?.trim() || "registry.gitlab.com")
+        .replace(/^https?:\/\//i, "")
+        .replace(/\/+$/, "");
+      return `${host}/${owner}/${repo}${suffix}`.toLowerCase();
     }
-    if (host) {
-      return `${host}/${owner}/${repo}${key === undefined ? "" : `/${key}`}`.toLowerCase();
-    }
-    if (registry === "gitlab-registry") {
-      return `registry.gitlab.com/${owner}/${repo}${key === undefined ? "" : `/${key}`}`.toLowerCase();
-    }
-    return ghcrImageFor(`${owner}/${repo}`, key);
+    default:
+      return ghcrImageFor(`${owner}/${repo}`, key);
   }
-  if (plan.cicd.registryHost) {
-    return `${plan.cicd.registryHost}/${key ?? plan.app.name}`.toLowerCase();
-  }
-  return ghcrImageFor("<owner>/<repo>", key);
 }
 
 async function resolveImageRepo(
@@ -655,8 +669,10 @@ async function resolveImageRepo(
 }
 
 /**
- * Flags the figures past their threshold: disk at or above 80% / 90%, container memory at or
- * above 90% of its limit, and any container restarts.
+ * Flags the figures past the thresholds of US2: memory at 90% of a container's limit, the disk
+ * at or above 85% (`DISK_WARN_PERCENT`, warning) and 95% (`DISK_HIGH_PERCENT`, high), and any
+ * container restarts. With extra servers, the disk's flag names its server (`server`, default the
+ * app's).
  */
 export function resourceFlags(
   plan: DeployPlan,
