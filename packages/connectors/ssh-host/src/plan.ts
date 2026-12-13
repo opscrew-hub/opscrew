@@ -1775,11 +1775,12 @@ function drillsFor(
   app: string,
   drills: DesiredDrills | undefined,
   login?: { image: string },
+  removalStorageRoot?: string,
 ): HostStep | undefined {
   const found = facts.find((item) => item.app === app);
   if (drills === undefined) {
     return found?.recipe === true || (found?.cron.length ?? 0) > 0
-      ? drillsRemoval(app, login)
+      ? drillsRemoval(app, login, removalStorageRoot)
       : undefined;
   }
   const period = DRILL_PERIOD[drills.files.schedule === "daily\n" ? "daily" : "weekly"];
@@ -1826,14 +1827,22 @@ function drillsFor(
  * The removal of the app's scheduled restore drills, by a setup plan without them or a teardown:
  * their line, their recipe with its values, and whatever a drill left, a kept copy included.
  */
-function drillsRemoval(app: string, login?: { image: string }): HostStep {
+function drillsRemoval(app: string, login?: { image: string }, storageRoot?: string): HostStep {
   const dir = appDirs(app).app;
-  const project = drillProject(app);
+  const project =
+    storageRoot !== undefined
+      ? { name: `${app}-storage-drill`, data: `${storageRoot}/.drill` }
+      : drillProject(app);
   return step(
     "drills",
     `Remove the scheduled restore drills of "${app}": their hourly line, their recipe and values, and any copy a drill left`,
     "change",
-    login === undefined ? { app, remove: true } : { app, remove: true, runAs: "login", ...login },
+    {
+      app,
+      remove: true,
+      ...(login === undefined ? {} : { runAs: "login", ...login }),
+      ...(storageRoot === undefined ? {} : { storageRoot }),
+    },
     `Their line in the deploy user's crontab goes first, so no drill starts, and a drill that is running finishes first; then ${dir}/${DRILL_RECIPE} with its values, ${dir}/${DRILL_DIR}, the containers, networks and volumes of the Compose project ${project.name}, and ${project.data}, a copy kept with --keep included${login === undefined ? "" : `, as the deploy user (${project.data}, whose files belong to the copy's containers, in a container of ${login.image} that Docker runs with no network, as a drill removes it)`}. The app's own containers, data and snapshots stay.`,
   );
 }
@@ -5358,7 +5367,13 @@ function addonStep(
  */
 export function planRunner(
   facts: RunnerFacts,
-  input: { app: string; runner?: DesiredRunner; drills?: DesiredDrills; drillImage: string },
+  input: {
+    app: string;
+    runner?: DesiredRunner;
+    drills?: DesiredDrills;
+    drillsStorageRoot?: string;
+    drillImage: string;
+  },
 ): HostPlan {
   const f = RunnerFactsSchema.safeParse(facts);
   const app = AppNameSchema.safeParse(input.app);
@@ -5366,11 +5381,14 @@ export function planRunner(
     input.runner === undefined ? undefined : DesiredRunnerSchema.safeParse(input.runner);
   const drills =
     input.drills === undefined ? undefined : DesiredDrillsSchema.safeParse(input.drills);
+  const storageRootValid =
+    input.drillsStorageRoot === undefined || /^\/[a-zA-Z0-9._/-]+$/.test(input.drillsStorageRoot);
   if (
     !f.success ||
     !app.success ||
     runner?.success === false ||
     drills?.success === false ||
+    !storageRootValid ||
     !PINNED_IMAGE_RE.test(input.drillImage)
   ) {
     throw new OpsCrewError("INVALID_INPUT", "The runner's plan input is not valid.", {
@@ -5378,7 +5396,13 @@ export function planRunner(
     });
   }
   const steps = [
-    drillsFor(f.data.drills, app.data, drills?.data, { image: input.drillImage }),
+    drillsFor(
+      f.data.drills,
+      app.data,
+      drills?.data,
+      { image: input.drillImage },
+      input.drillsStorageRoot,
+    ),
     runnerStep(f.data, app.data, runner?.data, "login"),
   ].filter((item): item is HostStep => item !== undefined);
   const plan: HostPlan = {

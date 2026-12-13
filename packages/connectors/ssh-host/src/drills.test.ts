@@ -749,5 +749,23 @@ esac`,
     expect(step.reason).toContain(
       "Root and the deploy user on the storage server can exceed these bounds.",
     );
+
+    // Turning the schedule off removes <app>-storage-drill and /srv/storage/.drill (L2).
+    await applyApproved(fake, plan, { secrets: { previewValues: "" } });
+    const removePlan = planRunner(await inspectRunners(fake), {
+      app: APP,
+      drillsStorageRoot: "/srv/storage",
+      drillImage: `alpine:3.21@sha256:${"0".repeat(64)}`,
+    });
+    expect(removePlan.deleteData).toBe(true);
+    const rmStep = drillsOf(removePlan);
+    expect(rmStep.params).toMatchObject({
+      app: APP,
+      remove: true,
+      runAs: "login",
+      storageRoot: "/srv/storage",
+    });
+    expect(rmStep.reason).toContain(`${APP}-storage-drill`);
+    expect(rmStep.reason).toContain("/srv/storage/.drill");
   });
 });

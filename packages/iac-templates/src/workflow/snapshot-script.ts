@@ -599,7 +599,11 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     take,
     "restore <id> [--only <service>] [--no-wait <service>]...",
     ...(app ? ["hold", "resume"] : []),
-    ...(hasDrill ? ["drill [<id>] [--only <service>] [--keep]", "drill --remove"] : []),
+    ...(app
+      ? ["drill [<id>] [--only <service>] [--keep]", "drill --remove"]
+      : storage
+        ? ["drill [<id>] [--only <service>]", "drill --remove"]
+        : []),
     ...(hasDrill && plan.target.provider !== "localhost" ? ["drill scheduled"] : []),
     "list",
     "delete <id>",

@@ -1,15 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash, createHmac } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { signLink } from "@opscrew/server-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { splitPlan } from "../workflow/__fixtures__/plans";
 import { fakeBin, shWorks, write } from "../workflow/__fixtures__/sh";
 import { snapshotScript } from "../workflow/snapshot-script";
-import { DRILL_APPROVAL_FILE, DRILL_RECORD_PREFIX } from "./record";
+import { DRILL_APPROVAL_FILE, DRILL_RECORD_PREFIX, drillApprovalLine } from "./record";
 import {
   renderStorageDrill,
   storageDrillCommand,
@@ -104,14 +105,46 @@ describe("storage server restore drill templates (076, T7618)", () => {
     const toml = files.find((f) => f.path === "garage.toml")?.content ?? "";
     const parsed = parse(compose) as {
       name: string;
-      services: Record<string, { ports?: unknown }>;
+      services: Record<string, { ports?: unknown; volumes?: string[] }>;
       networks: Record<string, { internal?: boolean }>;
     };
     expect(parsed.name).toBe(storageDrillName(plan.app.name));
     expect(parsed.networks.drill?.internal).toBe(true);
     expect(parsed.services.garage?.ports).toBeUndefined();
+    expect(parsed.services.garage?.volumes).toContain("./garage/var/lib/garage:/var/lib/garage");
+    expect(toml).toContain('db_engine = "sqlite"');
     expect(toml).not.toContain("[admin]");
     expect(storageDrillPartName(plan, "data")).toBe("garage");
+    const cmd = storageDrillCommand(plan, "data").join("\n");
+    expect(cmd).toContain("/garage.tar");
+    expect(cmd).not.toContain(".tar.gz");
+  });
+
+  it("sftp-links signed drill URL format matches signLink (B2)", () => {
+    const plan = storagePlan("sftp-links");
+    const cmd = storageDrillCommand(plan, "data").join("\n");
+    expect(cmd).toContain("OPSCREW-STORAGE-1");
+    expect(cmd).toContain("?exp=");
+    expect(cmd).toContain("&kid=k1&sig=");
+    const secretHex = "a".repeat(64);
+    const exp = 1765595100;
+    const filePath = "/nested/hello world.txt";
+    const enc = `/${filePath
+      .slice(1)
+      .split("/")
+      .map((s) =>
+        encodeURIComponent(s).replace(
+          /[!'()*]/g,
+          (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+        ),
+      )
+      .join("/")}`;
+    const sig = createHmac("sha256", Buffer.from(secretHex, "hex"))
+      .update(["OPSCREW-STORAGE-1", "GET", enc, String(exp)].join("\n"), "utf8")
+      .digest("hex");
+    expect(`${enc}?exp=${exp}&kid=k1&sig=${sig}`).toBe(
+      signLink({ path: enc, exp, kid: "k1", secret: secretHex }),
+    );
   });
 
   describe.runIf(shWorks())("real-shell bounds and space check (FR-7632)", () => {
@@ -143,6 +176,7 @@ describe("storage server restore drill templates (076, T7618)", () => {
       const snapId = "20261213T030000Z";
       const archiveContent = "fake-tar-bytes";
       const sha = createHash("sha256").update(archiveContent).digest("hex");
+      write(`${work}/srv/storage/.opscrew-volume`, `opscrew-volume 1 ${plan.app.name} data\n`);
       write(`${work}/srv/storage/.snapshots/${snapId}/storage-files.tar`, archiveContent);
       write(
         `${work}/srv/storage/.snapshots/${snapId}/about.json`,
@@ -150,7 +184,10 @@ describe("storage server restore drill templates (076, T7618)", () => {
       );
       write(`${work}/srv/storage/.snapshots/${snapId}/taken`, "1765594800\n");
       const appFolder = `${work}/srv/apps/${plan.app.name}`;
-      write(`${appFolder}/${DRILL_APPROVAL_FILE}`, `drill ${snapId} 9999999999\n`);
+      write(
+        `${appFolder}/${DRILL_APPROVAL_FILE}`,
+        `${drillApprovalLine({ id: snapId, action: "drill", expiresAt: 9999999999, only: "data" })}\n`,
+      );
       const script = snapshotScript(plan, "data")
         .join("\n")
         .replaceAll("/srv/storage", storageRoot);
@@ -162,7 +199,7 @@ describe("storage server restore drill templates (076, T7618)", () => {
         df: '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/sdb 2000000 1500000 500000 75% /srv/storage"\n',
         docker: "#!/bin/sh\nexit 0\n",
       });
-      const res = spawnSync("sh", [scriptPath, "drill", snapId], {
+      const res = spawnSync("sh", [scriptPath, "drill", snapId, "--only", "data"], {
         env: {
           ...process.env,
           PATH: `${work}/bin:${process.env.PATH ?? ""}`,
@@ -181,6 +218,51 @@ describe("storage server restore drill templates (076, T7618)", () => {
       const logText = readFileSync(`${work}/srv/storage/.snapshots/drills.log`, "utf8");
       expect(logText).toContain("skipped");
       expect(logText).toContain("reason=disk");
+    });
+
+    it("refuses without .opscrew-volume marker (SC-7603), refuses --keep (L4), and supports approved --remove (B1, L1)", () => {
+      const plan = storagePlan("sftp-links");
+      const posixWork = work.replaceAll("\\", "/");
+      const storageRoot = `${posixWork}/srv/storage`;
+      const appFolder = `${work}/srv/apps/${plan.app.name}`;
+      const script = snapshotScript(plan, "data")
+        .join("\n")
+        .replaceAll("/srv/storage", storageRoot);
+      const scriptPath = `${appFolder}/snapshot.sh`;
+      write(scriptPath, `${script}\n`);
+      fakeBin(work, {
+        flock: "#!/bin/sh\nexit 0\n",
+        docker: "#!/bin/sh\nexit 0\n",
+      });
+      const env = {
+        ...process.env,
+        PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+        OPSCREW_APPS_DIR: `${posixWork}/srv/apps`,
+      };
+
+      // Without .opscrew-volume marker: refuses before creating drills.log.
+      const unmounted = spawnSync("sh", [scriptPath, "drill", "scheduled"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(unmounted.status).toBe(1);
+      expect(existsSync(`${work}/srv/storage/.snapshots/drills.log`)).toBe(false);
+
+      // Write marker, test --keep refusal.
+      write(`${work}/srv/storage/.opscrew-volume`, `opscrew-volume 1 ${plan.app.name} data\n`);
+      const keepRes = spawnSync("sh", [scriptPath, "drill", "--keep"], { env, encoding: "utf8" });
+      expect(keepRes.status).toBe(1);
+
+      // Approved --remove removes leftover <root>/.drill and prints `drill-removal removed`.
+      write(`${work}/srv/storage/.drill/20261213T030000Z/leftover`, "x\n");
+      write(
+        `${appFolder}/${DRILL_APPROVAL_FILE}`,
+        `${drillApprovalLine({ action: "remove", expiresAt: 9999999999 })}\n`,
+      );
+      const rmRes = spawnSync("sh", [scriptPath, "drill", "--remove"], { env, encoding: "utf8" });
+      expect(rmRes.status, `${rmRes.stdout}${rmRes.stderr}`).toBe(0);
+      expect(rmRes.stdout).toContain("drill-removal removed");
+      expect(existsSync(`${work}/srv/storage/.drill`)).toBe(false);
     });
   });
 });

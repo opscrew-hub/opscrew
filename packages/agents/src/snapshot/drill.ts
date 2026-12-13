@@ -111,9 +111,15 @@ function runningVersion(plan: DeployPlan, stdout: string): string {
  * (`docker inspect`, by its Compose labels), which only `--allow-other-version` needs. Nothing
  * reads `.env`, and no `docker compose` runs in the app's folder, which would read it.
  */
-async function probe(run: SnapshotRun, host: ScriptHost, version = false): Promise<Probe> {
+async function probe(
+  run: SnapshotRun,
+  host: ScriptHost,
+  version = false,
+  storage?: { root: string },
+): Promise<Probe> {
   const { plan } = run;
-  const name = drillName(plan.app.name);
+  const name = storage !== undefined ? storageDrillName(plan.app.name) : drillName(plan.app.name);
+  const drillDirPath = storage !== undefined ? `${storage.root}/.drill` : ".drill";
   const project = plan.target.provider === "localhost" ? localComposeProject(plan) : plan.app.name;
   const command = [
     `${scriptCommand(["list"])} || exit $?`,
@@ -124,8 +130,8 @@ async function probe(run: SnapshotRun, host: ScriptHost, version = false): Promi
           `if [ -n "$c" ]; then echo "running $(docker inspect --format '{{.Config.Image}} {{.Image}}' "$c")"; fi`,
         ]
       : []),
-    'for k in .drill/*/kept; do if [ -f "$k" ]; then k="${k%/kept}"; echo "kept ${k#.drill/}"; fi; done',
-    `if [ -e .drill ] || [ -n "$(docker ps -aq --filter label=com.docker.compose.project=${name} 2> /dev/null)" ]; then echo drill-left; fi`,
+    `for k in ${drillDirPath}/*/kept; do if [ -f "$k" ]; then k="\${k%/kept}"; echo "kept \${k#${drillDirPath}/}"; fi; done`,
+    `if [ -e ${drillDirPath} ] || [ -n "$(docker ps -aq --filter label=com.docker.compose.project=${name} 2> /dev/null)" ]; then echo drill-left; fi`,
     "exit 0",
   ].join("\n");
   const result = await host.run(command, READ_TIMEOUT_MS);
@@ -571,10 +577,14 @@ async function storageDrillOn(
 }
 
 /** `opscrew restore --drill --remove` on a server or this computer: a kept copy goes. */
-async function removeOn(run: SnapshotRun, host: ScriptHost): Promise<DrillReport> {
+async function removeOn(
+  run: SnapshotRun,
+  host: ScriptHost,
+  storage?: { root: string; part: string },
+): Promise<DrillReport> {
   const { deps, plan, environment, flags } = run;
-  const name = drillName(plan.app.name);
-  const read = await probe(run, host);
+  const name = storage !== undefined ? storageDrillName(plan.app.name) : drillName(plan.app.name);
+  const read = await probe(run, host, false, storage);
   const base = {
     where: host.where,
     proves: "",
@@ -593,14 +603,23 @@ async function removeOn(run: SnapshotRun, host: ScriptHost): Promise<DrillReport
       ? "what a drill that stopped left"
       : `the kept copy of the snapshot ${read.kept}`;
   const hash = sha256Hex(
-    canonicalJson({ environment, kind: "drill-remove", kept: read.kept ?? "" }),
+    canonicalJson({
+      environment,
+      kind: "drill-remove",
+      kept: read.kept ?? "",
+      ...(storage !== undefined ? { storage: storage.part } : {}),
+    }),
   );
   const local = host.local;
+  const copyLocation =
+    storage !== undefined
+      ? `${storage.root}/.drill/`
+      : `${local ? "" : `, /srv/data/${name}/`} and .drill/ in the app's folder`;
   const approval = await deps.approvals.request({
     kind: "remote-exec",
     title: `Remove the restore drill's copy of ${environment} ${host.where}`,
     details: [
-      `It removes ${what} ${host.where}: the Compose project ${name} with its containers, networks and volumes${local ? "" : `, /srv/data/${name}/`} and .drill/ in the app's folder, with the copy's data.`,
+      `It removes ${what} ${host.where}: the Compose project ${name} with its containers, networks and volumes${storage !== undefined ? ` and ${copyLocation}` : copyLocation}, with the copy's data.`,
       "Production's containers, volumes and data are not touched.",
       `Typing ${name} approves it.`,
       `Removal hash: ${hash}`,
@@ -613,7 +632,10 @@ async function removeOn(run: SnapshotRun, host: ScriptHost): Promise<DrillReport
     throw typedApprovalRefused(
       "The drill's copy was not removed",
       approval.reason,
-      drillCommandText(flags, { remove: true }),
+      drillCommandText(flags, {
+        remove: true,
+        ...(storage !== undefined ? { only: storage.part } : {}),
+      }),
       name,
       hash,
     );
@@ -746,10 +768,24 @@ export async function drillSnapshot(
   if (storageServer !== undefined && request.only !== undefined) {
     const storagePart = storageDrillPartName(plan, storageServer.name);
     if (storagePart !== undefined && request.only === storagePart) {
+      if (request.keep === true) {
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          `A storage server restore drill always removes its copy when it ends, so --keep does not apply. ${NOTHING_CHANGED}`,
+          {
+            hint: `Run \`${drillCommandText(run.flags, { ...(id === undefined ? {} : { id }), only: storagePart })}\` without --keep.`,
+          },
+        );
+      }
       const storageHost = (await dataHosts(run, [storageServer.name])).get(
         storageServer.name,
       ) as ScriptHost;
-      if (request.remove === true) return removeOn(run, storageHost);
+      if (request.remove === true) {
+        return removeOn(run, storageHost, {
+          root: storageServer.storage.dir ?? "/srv/storage",
+          part: storagePart,
+        });
+      }
       return storageDrillOn(run, storageHost, storageServer.name, storagePart, request);
     }
   }

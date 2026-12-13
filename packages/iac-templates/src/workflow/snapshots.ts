@@ -36,7 +36,7 @@ export const SNAPSHOTS_DIR = ".snapshots";
  * server's `.opscrew-volume` marker before `snapshot_take` creates `<root>/.snapshots` or writes
  * anything under `<root>` (SC-7603).
  */
-function snapshotVolumeCheck(plan: DeployPlan, server: string): string[] {
+export function snapshotVolumeCheck(plan: DeployPlan, server: string): string[] {
   const storage = storageFolder(plan, server);
   if (storage === undefined) return [];
   const file = `${storage.root}/.opscrew-volume`;

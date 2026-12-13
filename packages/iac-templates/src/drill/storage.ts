@@ -6,10 +6,11 @@
  * - `sftp-links`: verifies `storage-files.tar` SHA-256 against `about.json`, extracts into
  *   `<root>/.drill/<id>/files`, verifies file count and total bytes, starts throwaway Caddy +
  *   verifier with a throwaway secret that never leaves the server, fetches the first sorted file
- *   over the internal network via a signed link, and compares its SHA-256 to the restored file;
- * - `s3`: restores Garage's copy into `<root>/.drill/<id>/garage`, starts throwaway Garage on an
- *   `internal: true` network, and checks `garage bucket info` against `about.json`'s recorded
- *   object count and size.
+ *   over the internal network via a signed link (`OPSCREW-STORAGE-1` + `?exp=&kid=&sig=`), and
+ *   compares its SHA-256 to the restored file;
+ * - `s3`: restores Garage's uncompressed `<part>.tar` into `<root>/.drill/<id>/garage`, starts
+ *   throwaway Garage (`db_engine = "sqlite"`) on an `internal: true` network, and checks
+ *   `garage bucket info` against `about.json`'s recorded object count and size.
  */
 import type { DeployPlan, ExtraServer, StorageServer } from "@opscrew/plan-schema";
 import { VERIFIER_KEYS_DIR, VERIFIER_SCRIPT } from "@opscrew/server-agent";
@@ -21,12 +22,13 @@ import { FILES_IN_CADDY, VERIFIER_PORT, VERIFIER_SERVICE } from "../storage/cadd
 import { STORAGE_CADDY_MEMORY_MB, VERIFIER_MEMORY_MB } from "../storage/compose";
 import type { RenderedFile } from "../types";
 import { said } from "../workflow/shared";
-import { snapshotParts, storageSnapshotsDir } from "../workflow/snapshots";
-import { START_LOCK } from "../workflow/switch";
+import { snapshotParts, snapshotVolumeCheck, storageSnapshotsDir } from "../workflow/snapshots";
+import { approvalExpiry, readApproval, START_LOCK } from "../workflow/switch";
 import { DRILL_APPROVAL_FILE, DRILL_LIMIT_SECONDS, DRILL_RECORD_PREFIX } from "./record";
 import {
   DRILL_RECIPE_DIR,
   DRILL_RECIPE_SCHEDULE,
+  DRILL_SLOT_AFTER_HOURS,
   drillScheduleHours,
   drillWatchdog,
 } from "./script";
@@ -128,7 +130,7 @@ export function renderStorageDrill(
         garage: {
           image: IMAGES.garage.ref,
           ...memoryLimit(64),
-          volumes: ["./garage:/var/lib/garage", "./garage.toml:/etc/garage.toml:ro"],
+          volumes: ["./garage/var/lib/garage:/var/lib/garage", "./garage.toml:/etc/garage.toml:ro"],
           networks: [net],
           ...hardened({ noCapabilities: true }),
         },
@@ -139,7 +141,7 @@ export function renderStorageDrill(
   const garageToml = [
     'metadata_dir = "/var/lib/garage/meta"',
     'data_dir = "/var/lib/garage/data"',
-    'db_engine = "lmdb"',
+    'db_engine = "sqlite"',
     "replication_factor = 1",
     'rpc_bind_addr = "127.0.0.1:3901"',
     'rpc_public_addr = "127.0.0.1:3901"',
@@ -189,6 +191,8 @@ export function storageDrillCommand(plan: DeployPlan, serverName: string): strin
     "OPSCREW_STORAGE_DRILL_EOF",
   ]);
 
+  const signJs = `const c=require("crypto"),fs=require("fs"),p=process.argv[1],e=process.argv[2],k=fs.readFileSync(0,"utf8").trim();const enc="/"+p.split("/").map(s=>encodeURIComponent(s).replace(/[!'()*]/g,ch=>"%"+ch.charCodeAt(0).toString(16).toUpperCase())).join("/");const sig=c.createHmac("sha256",Buffer.from(k,"hex")).update(["OPSCREW-STORAGE-1","GET",enc,e].join("\\n"),"utf8").digest("hex");console.log("http://caddy:8080"+enc+"?exp="+e+"&kid=k1&sig="+sig);`;
+
   const proofSteps: string[] = isLinks
     ? [
         // 1. Verify archive SHA-256 against about.json.
@@ -222,44 +226,87 @@ export function storageDrillCommand(plan: DeployPlan, serverName: string): strin
         `  ${compose} up -d >> ${log} 2>&1 || drill_finish unhealthy start`,
         "  drill_cut_off || drill_finish failed network",
         "  _drill_exp=$(( $(date +%s) + 300 ))",
-        `  _drill_url="$(printf '%s' "$_drill_secret" | docker exec -i "$(docker ps -q --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=${VERIFIER_SERVICE} | head -n 1)" node -e ${shellQuote('const c=require("crypto"),fs=require("fs"),p=process.argv[1],e=process.argv[2],k=fs.readFileSync(0,"utf8").trim();const enc="/"+p.split("/").map(s=>encodeURIComponent(s).replace(/[!\'()*]/g,ch=>"%"+ch.charCodeAt(0).toString(16).toUpperCase())).join("/");const sig=c.createHmac("sha256",Buffer.from(k,"hex")).update(["GET",enc,"k1",e].join("\\n")).digest("hex");console.log("http://caddy:8080"+enc+"?k=k1&exp="+e+"&sig="+sig);')} "$_drill_first" "$_drill_exp" 2>> ${log})" || drill_finish unhealthy sign`,
+        `  _drill_url="$(printf '%s' "$_drill_secret" | docker exec -i "$(docker ps -q --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=${VERIFIER_SERVICE} | head -n 1)" node -e ${shellQuote(signJs)} "$_drill_first" "$_drill_exp" 2>> ${log})" || drill_finish unhealthy sign`,
         '  _drill_secret=""',
-        `  _drill_fetched_sha="$(docker run --rm --network ${project}_drill ${IMAGES.caddy.ref} wget -q -O - "$_drill_url" 2>> ${log} | sha256sum | awk '{print $1}')" || drill_finish unhealthy serve`,
+        `  docker run --rm --network ${project}_drill ${IMAGES.caddy.ref} wget -q -O - "$_drill_url" > "$_drill_dir"/fetched 2>> ${log} || drill_finish unhealthy serve`,
+        '  _drill_fetched_sha="$(sha256sum "$_drill_dir"/fetched | awk \'{print $1}\')"',
         '  _drill_file_sha="$(sha256sum "$_drill_dir"/files/"$_drill_first" | awk \'{print $1}\')"',
         '  if [ "$_drill_fetched_sha" != "$_drill_file_sha" ]; then drill_finish unhealthy mismatch; fi',
         '  _drill_health="served:$(( $(date +%s) - _drill_t ))"',
         "  drill_finish healthy",
       ]
     : [
-        // s3: restore Garage archive into <root>/.drill/<id>/garage, start Garage, check bucket info.
-        `  _drill_archive=${snapshotsDir}/"$_drill_id"/${partName}.tar.gz`,
+        // s3: restore uncompressed Garage archive (<part>.tar rooted at var/lib/garage/...) into
+        // <root>/.drill/<id>/garage, start Garage, and check bucket object count and size.
+        `  _drill_archive=${snapshotsDir}/"$_drill_id"/${partName}.tar`,
         `  [ -f "$_drill_archive" ] || drill_finish not-restored ${partName}`,
         '  mkdir -p "$_drill_dir"/garage || drill_finish failed files',
-        `  docker run --rm -i --network none -v "$_drill_dir"/garage:/data ${IMAGES.busybox.ref} sh -c 'tar -xzpf - -C /data' < "$_drill_archive" >> ${log} 2>&1 || drill_finish not-restored extract`,
+        `  docker run --rm -i --network none -v "$_drill_dir"/garage:/data ${IMAGES.busybox.ref} sh -c 'tar -xpf - -C /data' < "$_drill_archive" >> ${log} 2>&1 || drill_finish not-restored extract`,
         `  _drill_parts="${partName}:$(wc -c < "$_drill_archive" | tr -d ' '):$(( $(date +%s) - _drill_t ))"`,
         `  ${compose} up -d >> ${log} 2>&1 || drill_finish unhealthy start`,
         "  drill_cut_off || drill_finish failed network",
         `  _drill_info="$(${compose} exec -T garage /garage bucket info ${shellQuote(bucket)} 2>> ${log})" || drill_finish unhealthy garage`,
         '  _drill_objects="$(printf "%s\\n" "$_drill_info" | sed -n \'s/^Objects:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' | head -n 1)"',
+        '  _drill_bytes="$(printf "%s\\n" "$_drill_info" | sed -n \'s/^Size:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p\' | head -n 1)"',
         `  _drill_want_objects="$(sed -n 's/.*"objects":\\([0-9][0-9]*\\).*/\\1/p' ${snapshotsDir}/"$_drill_id"/about.json)"`,
+        `  _drill_want_bytes="$(sed -n 's/.*"bytes":\\([0-9][0-9]*\\).*/\\1/p' ${snapshotsDir}/"$_drill_id"/about.json)"`,
         '  if [ -n "$_drill_want_objects" ] && [ "$_drill_objects" != "$_drill_want_objects" ]; then drill_finish unhealthy objects; fi',
+        '  if [ -n "$_drill_want_bytes" ] && [ -n "$_drill_bytes" ] && [ "$_drill_bytes" != "$_drill_want_bytes" ]; then drill_finish unhealthy bytes; fi',
         '  _drill_health="verified:$(( $(date +%s) - _drill_t ))"',
         "  drill_finish healthy",
       ];
+
+  const approval = [
+    `  if [ ! -f ${DRILL_APPROVAL_FILE} ]; then`,
+    `    echo ${shellQuote(`A drill needs its one-time approval here (${DRILL_APPROVAL_FILE}), which opscrew restore --drill writes once you approve it, so nothing was changed. Run opscrew restore --drill.`)} >&2`,
+    "    exit 1",
+    "  fi",
+    ...readApproval(DRILL_APPROVAL_FILE).map((line) => `  ${line}`),
+    '  if [ "$approved" != "${_drill_id:--}" ] || [ "$choice" != "$_drill_action" ] || [ "$kept" != "${_drill_only:--}" ]; then',
+    `    echo ${shellQuote(`The one-time approval here (${DRILL_APPROVAL_FILE}) is for another drill, so OpsCrew removed it and changed nothing. Run opscrew restore --drill again.`)} >&2`,
+    "    exit 1",
+    "  fi",
+    ...approvalExpiry([
+      `echo ${shellQuote("The one-time approval of this drill expired before it started, so nothing was changed. Run opscrew restore --drill again.")} >&2`,
+      "exit 1",
+    ]).map((line) => `  ${line}`),
+  ];
+
+  // SC-7603: verify storage volume is mounted (when required) and carries this server's marker
+  // before writing `<root>/.snapshots/drills.log` or reading `df -Pk <root>`.
+  const volumeCheck = snapshotVolumeCheck(plan, serverName).map((line) =>
+    line.replace("    return 1", "    exit 1"),
+  );
 
   const lines: string[] = [
     '  _drill_kind=manual; _drill_id=""; _drill_only=""; _drill_action=drill',
     '  _drill_dir=""; _drill_watch=""; _drill_parts=""; _drill_health=""; _drill_tables=""',
     '  _drill_removal=""; _drill_cleaned=no; _drill_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
-    '  while [ "$#" -gt 0 ]; do',
-    '    case "$1" in',
-    "      scheduled) _drill_kind=scheduled; shift ;;",
-    "      --remove) _drill_action=remove; shift ;;",
-    '      --only) _drill_only="${2:-}"; shift 2 ;;',
-    "      -*) shift ;;",
-    '      *) _drill_id="$1"; shift ;;',
-    "    esac",
-    "  done",
+    '  if [ "${1:-}" = scheduled ]; then',
+    '    [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }',
+    "    shift",
+    "    _drill_kind=scheduled",
+    "  else",
+    '    while [ "$#" -gt 0 ]; do',
+    '      case "$1" in',
+    "        --remove)",
+    '          [ "$_drill_action" = drill ] && [ -z "$_drill_id" ] && [ -z "$_drill_only" ] || { snapshot_usage; exit 1; }',
+    "          _drill_action=remove; shift ;;",
+    "        --only)",
+    '          [ "$#" -ge 2 ] && [ -n "${2:-}" ] && [ -z "$_drill_only" ] && [ "$_drill_action" = drill ] || { snapshot_usage; exit 1; }',
+    `          if [ "$2" != ${shellQuote(partName)} ]; then echo ${shellQuote(`This storage server only holds ${partName}, so OpsCrew changed nothing.`)} >&2; exit 1; fi`,
+    '          _drill_only="$2"; shift 2 ;;',
+    "        --keep | -*)",
+    "          snapshot_usage; exit 1 ;;",
+    "        *)",
+    '          [ -z "$_drill_id" ] && [ "$_drill_action" = drill ] || { snapshot_usage; exit 1; }',
+    '          snapshot_id "$1"',
+    '          _drill_id="$1"; shift ;;',
+    "      esac",
+    "    done",
+    "  fi",
+    // SC-7603 volume mount + marker check before any write under `<root>`.
+    ...volumeCheck,
     "  drill_record() {",
     '    _drill_end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
     '    _drill_line="$_drill_end $_drill_kind $1 id=${_drill_id:--} version=- start=$_drill_start parts=${_drill_parts:--} health=${_drill_health:--} tables=${_drill_tables:--} removal=${_drill_removal:--} cleaned=$_drill_cleaned reason=${2:--}"',
@@ -274,6 +321,11 @@ export function storageDrillCommand(plan: DeployPlan, serverName: string): strin
     `    _drill_left="$(docker ps -aq --filter label=com.docker.compose.project=${project} 2> /dev/null)"`,
     '    if [ -n "$_drill_left" ]; then docker rm -f $_drill_left > /dev/null 2>&1 || return 1; fi',
     `    rm -rf ${drillRoot}`,
+    "  }",
+    "  drill_left() {",
+    `    [ -e ${drillRoot} ] && return 0`,
+    `    [ -n "$(docker ps -aq --filter label=com.docker.compose.project=${project} 2> /dev/null)" ] && return 0`,
+    "    return 1",
     "  }",
     "  drill_kill() {",
     `    _drill_left="$(docker ps -aq --filter label=com.docker.compose.project=${project} 2> /dev/null)"`,
@@ -300,19 +352,22 @@ export function storageDrillCommand(plan: DeployPlan, serverName: string): strin
     `    ${said("Another deploy, snapshot or restore is running, so OpsCrew skipped this drill.")} >&2`,
     "    exit 1",
     "  fi",
-    '  if [ "$_drill_action" = remove ]; then drill_remove_all && exit 0 || exit 1; fi',
-    // Approval check for manual drills
-    '  if [ "$_drill_kind" = manual ]; then',
-    `    _drill_ap="$(cat ${DRILL_APPROVAL_FILE} 2> /dev/null || true)"`,
-    '    _drill_ap_exp="${_drill_ap##* }"',
-    '    case "$_drill_ap_exp" in "" | *[!0-9]*) _drill_ap_exp=0 ;; esac',
-    '    if [ -z "$_drill_ap" ] || [ "$_drill_ap_exp" -le "$(date +%s)" ]; then',
-    `      ${said("This drill has no current approval, so OpsCrew changed nothing.")} >&2`,
-    "      exit 1",
-    "    fi",
-    `    rm -f ${DRILL_APPROVAL_FILE}`,
+    // Rotation hold check
+    "  if snapshot_rotation_held; then",
+    '    if [ "$_drill_kind" = scheduled ]; then drill_skip rotation; fi',
+    `    ${said("A credential rotation is running, so OpsCrew skipped this drill.")} >&2`,
+    "    exit 1",
     "  fi",
-    // Scheduled slot check
+    // Approval check for manual drills AND --remove (B1 + L1)
+    '  if [ "$_drill_kind" = manual ]; then',
+    ...approval,
+    "  fi",
+    '  if [ "$_drill_action" = remove ]; then',
+    "    if ! drill_left; then echo 'drill-removal none'; exit 0; fi",
+    "    if drill_remove_all; then echo 'drill-removal removed'; exit 0; fi",
+    "    echo 'drill-removal failed'; exit 1",
+    "  fi",
+    // Scheduled slot check (using DRILL_SLOT_AFTER_HOURS)
     '  if [ "$_drill_kind" = scheduled ]; then',
     `    [ -f ${DRILL_RECIPE_DIR}/${DRILL_RECIPE_SCHEDULE} ] || exit 0`,
     `    _drill_every="$(cat ${DRILL_RECIPE_DIR}/${DRILL_RECIPE_SCHEDULE} 2> /dev/null || true)"`,
@@ -322,10 +377,10 @@ export function storageDrillCommand(plan: DeployPlan, serverName: string): strin
     `      weekly) _drill_period=${drillScheduleHours("weekly")} ;;`,
     "      *) exit 0 ;;",
     "    esac",
-    "    if [ $(( (_drill_hour - 3) % _drill_period )) -ne 0 ]; then exit 0; fi",
+    `    if [ $(( _drill_hour % _drill_period )) -ne ${DRILL_SLOT_AFTER_HOURS} ]; then exit 0; fi`,
     "  fi",
     // Clean leftovers from any crashed run
-    `  if [ -e ${drillRoot} ] || [ -n "$(docker ps -aq --filter label=com.docker.compose.project=${project} 2> /dev/null)" ]; then`,
+    "  if drill_left; then",
     "    if ! drill_remove_all; then drill_record failed leftovers; exit 2; fi",
     "    _drill_cleaned=yes",
     "  fi",
@@ -334,7 +389,7 @@ export function storageDrillCommand(plan: DeployPlan, serverName: string): strin
     `    _drill_id="$(for _drill_f in ${snapshotsDir}/*/about.json; do case "$_drill_f" in *.partial/* | *.taking/*) continue ;; esac; if [ "$_drill_kind" = scheduled ] && ! grep -qF '"kind":"scheduled"' "$_drill_f" 2> /dev/null; then continue; fi; _drill_f="\${_drill_f%/about.json}"; if [ -f "$_drill_f"/taken ]; then echo "$(cat "$_drill_f"/taken) \${_drill_f#${snapshotsDir}/}"; fi; done | sort -r | head -n 1 | cut -d ' ' -f 2)"`,
     "  fi",
     '  if [ "$_drill_kind" = scheduled ] && [ -z "$_drill_id" ]; then drill_skip none; fi',
-    '  if [ -z "$_drill_id" ] || [ ! -f ' + snapshotsDir + '/"$_drill_id"/about.json ]; then',
+    `  if [ -z "$_drill_id" ] || [ ! -f ${snapshotsDir}/"$_drill_id"/about.json ]; then`,
     `    ${said("There is no complete snapshot %s on the storage server to drill.")} "$_drill_id" >&2`,
     "    exit 1",
     "  fi",

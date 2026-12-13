@@ -469,40 +469,58 @@ export async function storageServerHostPlans(
   });
   outcomes.push(storOutcome);
 
-  // 2b. `drills` host plan on the storage server when scheduled restore drills are enabled (076, T7618).
+  // 2b. `drills` host plan on the storage server: install/update when scheduled drills are on,
+  // or remove any previously installed storage-server drill schedule when turned off (076, T7618).
   const drillSchedule = plan.snapshots?.drills?.schedule;
-  if (drillSchedule !== undefined) {
-    const drillFiles = renderStorageDrill(plan, server, "scheduled");
-    const filesMap: Record<string, string> = {
-      ...Object.fromEntries(drillFiles.map((f) => [f.path, f.content])),
-      schedule: `${drillSchedule}\n`,
-    };
+  const appFolder = `/srv/apps/${plan.app.name}`;
+  let needsDrillsPlan = drillSchedule !== undefined;
+  if (!needsDrillsPlan) {
+    const drillProbe = await reached.remote.run(
+      `if [ -d '${appFolder}/.drill-recipe' ] || crontab -l 2> /dev/null | grep -q ' # opscrew-drills ${plan.app.name}$'; then printf 'present\\n'; else printf 'absent\\n'; fi`,
+    );
+    needsDrillsPlan = drillProbe.exitCode === 0 && drillProbe.stdout.trim() === "present";
+  }
+  if (needsDrillsPlan) {
     const runnerFacts = await inspectRunners(reached.remote);
     const drillsPlan = planRunner(runnerFacts, {
       app: plan.app.name,
-      drills: {
-        files: filesMap,
-        valuesSha256: sha256Hex(""),
-        storageRoot: rootDir,
-      },
+      ...(drillSchedule !== undefined
+        ? {
+            drills: {
+              files: {
+                ...Object.fromEntries(
+                  renderStorageDrill(plan, server, "scheduled").map((f) => [f.path, f.content]),
+                ),
+                schedule: `${drillSchedule}\n`,
+              },
+              valuesSha256: sha256Hex(""),
+              storageRoot: rootDir,
+            },
+          }
+        : { drillsStorageRoot: rootDir }),
       drillImage: IMAGES.busybox.ref,
     });
-    const drillOutcome = await approveAndApplyHostPlan(deps, {
-      plan: drillsPlan,
-      remote: reached.remote,
-      apply: reached.apply,
-      verifyLogin: reached.verifyLogin,
-      title: `Configure scheduled restore drills on storage server ${words}`,
-      server: words,
-      planOf: words,
-      upToDate: `Scheduled restore drills on ${words} are already configured; nothing on it changes.`,
-      command: input.command,
-      phase: input.phase,
-      planOnly: input.planOnly,
-      confirmPhrase: storageDrillName(plan.app.name),
-      secrets: async () => ({ previewValues: "" }),
-    });
-    outcomes.push(drillOutcome);
+    if (drillsPlan.steps.length > 0) {
+      const drillOutcome = await approveAndApplyHostPlan(deps, {
+        plan: drillsPlan,
+        remote: reached.remote,
+        apply: reached.apply,
+        verifyLogin: reached.verifyLogin,
+        title:
+          drillSchedule !== undefined
+            ? `Configure scheduled restore drills on storage server ${words}`
+            : `Remove scheduled restore drills from storage server ${words}`,
+        server: words,
+        planOf: words,
+        upToDate: `Scheduled restore drills on ${words} are already configured; nothing on it changes.`,
+        command: input.command,
+        phase: input.phase,
+        planOnly: input.planOnly,
+        confirmPhrase: storageDrillName(plan.app.name),
+        secrets: async () => ({ previewValues: "" }),
+      });
+      outcomes.push(drillOutcome);
+    }
   }
 
   if (input.planOnly) {
