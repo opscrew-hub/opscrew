@@ -82,10 +82,20 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     and its test (`d2-2` only); in `packages/contracts`, only the `confirm-by-email` removal kind;
     destroy's and status's handling of that kind in `packages/agents/src/destroy/**` and
     `packages/agents/src/status/**`; what `pnpm gen:providers` writes, and the lockfile's entry
-    for the new package.
+    for the new package. Added by the lead on 2026-12-13 (#327): `confirm-by-email` in
+    `packages/providers/registry/src/validate.ts`; one registry helper that tells a host-plan
+    provider whose servers are ordered in its locations (priced, with a public address) from one on
+    the user's own hardware, read from the definition's declared locations and never from an id; and
+    that ordered path in `packages/iac-templates/src/infra/servers.ts` (`createdServerCall`,
+    `createdServerVariables`), `packages/agents/src/design/created.ts`,
+    `packages/agents/src/interview/{answers,run}.ts` and `packages/agents/src/provision/created.ts`.
   - **Accept:**
     - `vps-2027-model1` to `model4` are the `ovhcloud-vps` provider's offers, with
       `billing: "monthly"`. The `ovhcloud` provider's flavours are unchanged.
+    - An `ovhcloud-vps` server in an own target's `created` takes a location and has a price.
+      Design shows the price, the interview asks for no LAN address or gateway, and provision
+      reads the public address OVHcloud gives it. Proxmox and netcup render and behave exactly as
+      before (their tests and snapshots unchanged).
     - A VPS renders the `ovh_vps` module (plan code, `P1M`, `pricing_mode = "default"`, the SSH key
       with `image_id`; design 6 says where `image_id` comes from). The host plan sets it up as it
       does a netcup server. A Public Cloud flavour renders exactly as before (a snapshot proves it).

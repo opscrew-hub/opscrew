@@ -58,10 +58,17 @@ Hetzner's prices.
      `OVH_APPLICATION_SECRET` and `OVH_CONSUMER_KEY`. OVHcloud's IAM doesn't cover the order routes,
      so a Public Cloud service account can't order a VPS. The `ovhcloud` provider and its
      credential check stay as they are.
-   - **The image:** `ovh_vps` needs `image_id` with `public_ssh_key`. Use a data source from the
-     pinned `ovh/ovh` provider if it has one. Otherwise the connector reads the image's id for the
-     default image (Ubuntu 24.04) from OVHcloud's API before the plan and passes it in, so the
-     plan, and its hash, hold it. The pull request says which, with its source.
+   - **The image:** `ovh_vps` needs `image_id` with `public_ssh_key`. The pinned `ovh/ovh` has no
+     VPS image data source (only `ovh_vps` and `ovh_vpss`), so the connector reads the image's id
+     for the default image (Ubuntu 24.04) from OVHcloud's API before the plan and passes it in, so
+     the plan, and its hash, hold it.
+   - **A server ordered in a location:** before this, every host-plan provider that doesn't adopt
+     servers was a node on the user's own hardware (Proxmox): no price, no location, a LAN address
+     and gateway. An `ovhcloud-vps` server has a price, a location and a public address. One
+     registry helper tells the two apart from the definition's declared locations, never from a
+     provider id. The created-server path (iac-templates' created-server call, design, the
+     interview, provision) takes the ordered case from it, and Proxmox's and netcup's paths stay
+     as they are.
    - **Contract (pre-approved here, additive):** only a new `ProviderRemoval` kind,
      `confirm-by-email`. The `line` and `removalByLine` fields planned before aren't needed. No
      other contract change without asking on the feature's issue.
