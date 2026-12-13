@@ -695,6 +695,30 @@ describe("renderCheck: the credentials' ages", () => {
     expect(JSON.stringify(unlockStaging)).not.toContain("secrets.OPSCREW_UNLOCK_SSH_KEY");
     expect(JSON.stringify(unlockStaging)).not.toContain("OPSCREW_CHECK_SSH_KEY");
   });
+
+  it("pipes DATA_KEY directly to sudo -n opscrew-unlock without SSH on the server's own runner (Design 8)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...withCheck(inEnvironment(testPlan({ domain: "shop.example.com" }), { runner: "server" })),
+      dataEncryption: { backing: "file", sizeGb: 20 },
+    });
+    const files = renderCheck({ plans: [plan], repo: PRIVATE });
+    const wf = parse(workflowOf(files));
+    const unlockProd = wf.jobs["unlock-prod"];
+    expect(unlockProd.needs).toBe("disk-hetzner-shop");
+    expect(unlockProd["runs-on"]).toEqual(["self-hosted", "opscrew-shop-prod"]);
+    const step = unlockProd.steps.find(
+      (s: { name?: string }) => s.name === "Unlock encrypted data",
+    );
+    expect(step.env).toEqual({
+      DATA_KEY: "${{ secrets.OPSCREW_DATA_KEY }}",
+    });
+    expect(step.run).toContain(
+      "printf '%s\\n' \"$DATA_KEY\" | sudo -n /usr/local/sbin/opscrew-unlock shop check",
+    );
+    expect(step.run).not.toContain("ssh ");
+    expect(step.run).not.toContain("accept-new");
+    expect(JSON.stringify(unlockProd)).not.toContain("OPSCREW_UNLOCK_SSH_KEY");
+  });
 });
 
 describe("the generated copy of check.mjs", () => {
