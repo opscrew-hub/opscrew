@@ -372,6 +372,7 @@ export const DeclaredAppSchema = z
       "retarget",
       "cloudflareMove",
       "move",
+      "dataEncryption",
     ),
   })
   .superRefine((declared, ctx) => {
