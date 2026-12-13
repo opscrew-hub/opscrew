@@ -72,7 +72,7 @@ describe("design/data-encryption (081, T8113)", () => {
 
   it("picks file backing with 2x data share + 2 GiB server disk surcharge when no volume is declared", () => {
     const small = designDataEncryption({
-      provider: "hetzner",
+      provider: "contabo",
       userScale: "<1k",
       services: [{ kind: "postgres", enabled: true }],
     });
@@ -80,7 +80,7 @@ describe("design/data-encryption (081, T8113)", () => {
     expect(small.extraServerDiskGb).toBe(20 + DATA_ENCRYPTION_FILE_SLACK_GIB);
 
     const larger = designDataEncryption({
-      provider: "hetzner",
+      provider: "contabo",
       userScale: "1k-10k",
       services: [{ kind: "postgres", enabled: true }],
       hasKeptStorage: true,
@@ -101,6 +101,15 @@ describe("design/data-encryption (081, T8113)", () => {
   });
 
   it("picks volume backing with zero root-disk surcharge and prices its cost line when provider declares a volume", () => {
+    // Hetzner declares a real block volume in the provider registry (076).
+    const realHetzner = designDataEncryption({
+      provider: "hetzner",
+      userScale: "<1k",
+      services: [{ kind: "postgres", enabled: true }],
+    });
+    expect(realHetzner.dataEncryption).toEqual({ backing: "volume", sizeGb: 20 });
+    expect(realHetzner.extraServerDiskGb).toBe(0);
+
     const res = designDataEncryption({
       provider: "hetzner",
       userScale: "<1k",
@@ -330,7 +339,10 @@ describe("design/data-encryption (081, T8113)", () => {
       provider: "hetzner",
       userScale: "<1k",
       services: [{ kind: "postgres", enabled: true }],
+      previous: { backing: "file", sizeGb: 20 },
     });
+    expect(designed.dataEncryption).toEqual({ backing: "file", sizeGb: 20 });
+    expect(designed.extraServerDiskGb).toBe(22);
     const encrypted = await buildDesignOptions({
       facts,
       requirements,

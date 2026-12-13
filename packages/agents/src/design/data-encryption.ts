@@ -94,9 +94,11 @@ function targetLabel(provider: string, swarm?: boolean): string {
     case "github-pages":
       return "GitHub Pages";
     case "aws":
+      return "an AWS managed-cloud target";
     case "azure":
+      return "an Azure managed-cloud target";
     case "gcp":
-      return `a managed-cloud target (${provider.toUpperCase()})`;
+      return "a Google Cloud managed-cloud target";
     default:
       return provider;
   }
