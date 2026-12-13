@@ -67,3 +67,13 @@ export const STATIC_PLANS: readonly StaticPlan[] = [
   { id: "vc2-4c-8gb", vcpus: 4, memoryGb: 8, diskGb: 160, monthly: 40, hourly: 0.06 },
   { id: "vc2-6c-16gb", vcpus: 6, memoryGb: 16, diskGb: 320, monthly: 80, hourly: 0.119 },
 ];
+
+/**
+ * Dated static published price for Vultr NVMe Block Storage (USD per GB-month, excl. tax).
+ *
+ * Source: https://www.vultr.com/products/block-storage/ read 2026-12-12 ($0.10/GB-month, billed
+ * hourly up to the monthly cap).
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_USD = 0.1;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE = "https://www.vultr.com/products/block-storage/";

@@ -32,6 +32,7 @@ import {
 import type { DestroyOptions, DestroyResult } from "../destroy/types";
 import { readSecretsRecord } from "../provision/secrets";
 import { hasDeployment, PlanRefusedError } from "../shared";
+import { appImageRepository } from "../status/resources";
 import { caTrusted } from "./ca";
 import { networkExists, projectObjects } from "./docker";
 import { withLocalLock } from "./lock";
@@ -293,7 +294,7 @@ export async function destroyLocalhost(
           ]
         : []),
       `The local stack's files in the repository (${runtimeDir(plan)}/) and the plan, so \`opscrew provision\` can run it again.`,
-      "The app's images in Docker: `docker image prune` removes those no container uses.",
+      `The app's images in Docker: each deploy now removes this app's older images. List what remains with \`docker images ${appImageRepository(plan, github)}\` and remove them with \`docker rmi\`, or run \`docker image prune -a\` (which also removes other apps' unused images and this app's rollback image).`,
       (await caTrusted(deps.paths))
         ? "OpsCrew's local CA, trusted on this computer: `opscrew localhost untrust` takes the trust back."
         : "OpsCrew's local CA in your OpsCrew folder, for the next local deploy.",

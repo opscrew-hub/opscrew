@@ -158,6 +158,7 @@ export * from "./types";
 export * from "./uptime";
 export * from "./workflow";
 export { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE, agentReload } from "./workflow/agent";
+export { azureImageBase } from "./workflow/azure-pipelines";
 export {
   bitbucketEnvironmentName,
   bitbucketImageBase,

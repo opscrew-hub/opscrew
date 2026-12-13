@@ -356,11 +356,12 @@ describe("runDesign scaling integration", () => {
     });
     expect(second.plan.network?.members.map((m) => m.name)).toEqual(["app", "web2"]);
 
-    // Sizing: web (2048) + app-proxy (32) + worker (1024) + system reserve (384) = 3488 MB -> needs > 4 GB headroom or 8 GB (cx23), not 4 GB cx13.
+    // Sizing: web (2048) + app-proxy (32) + worker (1024) + system reserve (384) = 3488 MB, a 4 GB
+    // type: cx13 in fsn1, where the app's server runs.
     const web2 = second.plan.servers?.find((s) => s.name === "web2");
     expect(web2?.target.provider).toBe("hetzner");
     if (web2?.target.provider === "hetzner") {
-      expect(web2.target.serverType).toBe("cx23");
+      expect(web2.target.serverType).toBe("cx13");
     }
 
     // PgBouncer enabled automatically on PostgreSQL.

@@ -9,7 +9,15 @@ import declaration from "../declaration.json";
 import { UPCLOUD_CONTROL_PANEL_URL, UPCLOUD_CREDENTIALS_HINT, UPCLOUD_ENV } from "./client";
 import { UPCLOUD_CREDENTIALS, upcloudConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
-import { HOURS_A_MONTH, HOURS_PER_30_DAYS, STATIC_RATES } from "./static-prices";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import {
+  HOURS_A_MONTH,
+  HOURS_PER_30_DAYS,
+  STATIC_RATES,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
+} from "./static-prices";
 
 const CONSOLE = "UpCloud's control panel";
 
@@ -175,6 +183,12 @@ export const definition: CloudProviderDefinition = {
       /RESOURCES_UNAVAILABLE|no (?:available )?capacity|not enough capacity|out of stock|not available in (?:this|the) zone|(?<!service (?:temporarily )?)unavailable/i,
     // An account's resource limits (cores, memory, MaxIOPS storage, addresses), which support raises.
     serverLimit: /[A-Z_]+_LIMIT_REACHED/,
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: { name: "upcloud", source: "UpCloudLtd/upcloud", version: "~> 5.49" },
@@ -189,6 +203,16 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["user_data", "login", "template"],
     module: { name: "upcloud-instance", files: MODULE_FILES },
+    volumeModule: {
+      name: "upcloud-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["title", `"\${var.app_name}-${call.server}-volume"`],
+        ["zone", `var.${call.prefix}location`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+        ["labels", '{ "opscrew-app" = var.app_name }'],
+      ],
+    },
     credentialsComment: `Token from the ${UPCLOUD_ENV.token} environment variable (never stored in files or state). At plan time the provider reads UpCloud's plans and zones, so a plan needs the network and the token.`,
     deleteProtectionVariable: false,
     descriptions: {
@@ -209,6 +233,7 @@ export const definition: CloudProviderDefinition = {
       // The networks the server's own firewall lets in, as another provider's cloud firewall.
       ["ssh_allowed_cidrs", "var.ssh_allowed_cidrs"],
       ...httpArguments(call),
+      ...(call.volumeIds === undefined ? [] : ([["volume_ids", call.volumeIds]] as const)),
     ],
     // UpCloud keeps no key object: every server takes the deploy key's text in its login, so the
     // app's servers share no resource, and an extra server gets the text itself as `ssh_key_id`.

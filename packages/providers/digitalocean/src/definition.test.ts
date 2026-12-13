@@ -111,4 +111,46 @@ describe("DigitalOcean's definition", () => {
     expect(definition.terraform.module.files).toEqual(collectProviderModule(packageDir));
     expect(Object.keys(definition.terraform.module.files)).not.toContain("cloud-init.yaml.tftpl");
   });
+
+  it("declares volume pricing and builds volume module arguments", () => {
+    expect(definition.offering.volume).toEqual({
+      perGbMonth: 0.1,
+      pricesAsOf: "2026-11-11T00:00:00.000Z",
+      pricingSource: "https://docs.digitalocean.com/products/volumes/details/pricing/",
+      billing: "hourly",
+    });
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("digitalocean-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "name",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "region",
+          "var.files_location",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+        [
+          "droplet_id",
+          "tonumber(module.server_files.server_id)",
+        ],
+        [
+          "tags",
+          "["managed-by:opscrew", "opscrew-app:\${var.app_name}"]",
+        ],
+      ]
+    `);
+  });
 });

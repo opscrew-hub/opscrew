@@ -117,6 +117,12 @@ export const RequirementsSchema = z
      * the image digest (absent means off).
      */
     deployTags: z.enum(["off", "tag", "tag-and-release"]).optional(),
+    /**
+     * Default for LUKS2 encryption at rest on server targets (`plan.dataEncryption`, feature 081,
+     * FR-8102). Written by interview and read by design as the default for every environment it
+     * creates; absent means off.
+     */
+    encryptData: z.boolean().optional(),
     /** Free text from the user. */
     notes: z.string().optional(),
   })

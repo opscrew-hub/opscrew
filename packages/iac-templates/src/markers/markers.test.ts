@@ -220,11 +220,11 @@ describe("TEMPLATE_REVISIONS", () => {
       "gha-pages": 1,
       "gha-hosting": 1,
       "gha-sftp": 1,
-      "gitlab-deploy": 7,
-      "forgejo-gitea-deploy": 10,
-      "azure-pipelines-deploy": 7,
-      "bitbucket-deploy": 7,
-      "deploy-steps": 9,
+      "gitlab-deploy": 8,
+      "forgejo-gitea-deploy": 11,
+      "azure-pipelines-deploy": 8,
+      "bitbucket-deploy": 8,
+      "deploy-steps": 10,
       "check-script": 2,
     });
   });

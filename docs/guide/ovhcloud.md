@@ -17,6 +17,11 @@ servers, security groups, SSH keys and snapshots in your Public Cloud project, a
   it runs until it is deleted. Deleting it stops its billing at once: there is no term to run out, unlike
   [Contabo](contabo.md).
 - **Prices in EUR, before VAT.**
+- **Block storage:** 10 to 12,000 GB attached High Speed volumes for a storage server, €0.0964 per
+  GB a month before VAT (€0.000132/GB/hour, as of 2026-12-12, billed hourly); grow behaviour
+  unconfirmed live (`resize: "unknown"`). OVHcloud's IAM policy docs do not enumerate per-endpoint
+  block-volume actions under `publicCloudProject:apiovh:*` (checked 2026-12-12), so volume creation
+  under that policy is confirmed live on first use.
 
 ## Before you start
 
@@ -91,9 +96,10 @@ quota, OpsCrew shows OVHcloud's answer in plain English with what to try next.
 | b3-8 | 2, dedicated | 8 GB | 50 GB | 0.0512 | 37.38 |
 | b3-16 | 4, dedicated | 16 GB | 100 GB | 0.1023 | 74.68 |
 
-An app with a PostgreSQL database needs a 60 GB disk, and every model but `b3-16` has at most
-50 GB, so on OVHcloud such an app gets `b3-16`: €74.68 for 730 hours before VAT. An app without a
-database fits a `d2-4` (€15.04).
+An app with a PostgreSQL database for under 1,000 users a month needs 1 vCPU, 2 GB of memory and
+a 30 GB disk, so it fits a `d2-4` (€15.04 for 730 hours before VAT), as does an app without a
+database. From 1,000 users it needs a 60 GB disk, and every model but `b3-16` has at most 50 GB,
+so on OVHcloud it gets `b3-16`: €74.68 for 730 hours before VAT.
 
 - **Before VAT,** dated 2026-11-21, from OVHcloud's public catalogue. OVHcloud adds your country's
   VAT on the invoice. OpsCrew shows every provider's prices before VAT.

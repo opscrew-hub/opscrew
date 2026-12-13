@@ -10,7 +10,15 @@ import declaration from "../declaration.json";
 import { VULTR_API_KEY_ENV, VULTR_CREDENTIALS_HINT, VULTR_TOKEN_URL } from "./client";
 import { vultrConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
-import { BACKUP_PERCENT, SNAPSHOT_PER_GB_HOUR, SNAPSHOT_PER_GB_MONTH } from "./static-prices";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import {
+  BACKUP_PERCENT,
+  SNAPSHOT_PER_GB_HOUR,
+  SNAPSHOT_PER_GB_MONTH,
+  STATIC_VOLUME_PER_GB_MONTH_USD,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
+} from "./static-prices";
 
 const DISPLAY_NAME = "Vultr";
 const CONSOLE_URL = "https://my.vultr.com/";
@@ -207,6 +215,12 @@ export const definition: CloudProviderDefinition = {
     unavailable:
       /plan .* not available|not available in (this|the selected) region|out of stock|sold out|(?<!service (temporarily )?)unavailable/i,
     serverLimit: /instance limit|max(imum)? instances|quota exceeded|account limit/i,
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_USD,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: {
@@ -223,6 +237,16 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["user_data", "os_id", "ssh_key_ids"],
     module: { name: "vultr-instance", files: MODULE_FILES },
+    volumeModule: {
+      name: "vultr-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["label", `"\${var.app_name}-${call.server}-volume"`],
+        ["region", `var.${call.prefix}location`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+        ["instance_id", `module.${call.serverModule}.server_id`],
+      ],
+    },
     credentialsComment:
       "API key from the VULTR_API_KEY environment variable (never stored in files or state).",
     deleteProtectionVariable: false,

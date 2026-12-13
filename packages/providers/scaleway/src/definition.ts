@@ -9,7 +9,14 @@ import declaration from "../declaration.json";
 import { SCALEWAY_CREDENTIALS_HINT, SCALEWAY_ENV, SCALEWAY_KEYS_URL } from "./client";
 import { SCALEWAY_CREDENTIALS, scalewayConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
-import { SNAPSHOT_PER_GB_HOUR, SNAPSHOT_PER_GB_MONTH } from "./static-prices";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
+import {
+  SNAPSHOT_PER_GB_HOUR,
+  SNAPSHOT_PER_GB_MONTH,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
+} from "./static-prices";
 
 const ENV_VARS = Object.values(SCALEWAY_ENV);
 const CONSOLE = "Scaleway Console";
@@ -160,6 +167,12 @@ export const definition: CloudProviderDefinition = {
     removal: { kind: "delete" },
     unavailable: /shortage|out of stock|not available in|no available capacity/i,
     serverLimit: /quota|limit exceeded|maximum number of servers/i,
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: {
@@ -176,6 +189,17 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["image", "cloud_init"],
     module: { name: "scaleway-instance", files: MODULE_FILES },
+    volumeModule: {
+      name: "scaleway-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["name", `"\${var.app_name}-${call.server}-volume"`],
+        ["zone", `var.${call.prefix}location`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
+        ["tags", '["managed-by:opscrew", "opscrew-app:${var.app_name}"]'],
+      ],
+    },
     credentialsComment: `Credentials from the ${listText(ENV_VARS)} environment variables (never stored in files or state).`,
     deleteProtectionVariable: false,
     descriptions: {
@@ -194,6 +218,7 @@ export const definition: CloudProviderDefinition = {
       COMMON_ARGUMENTS.sshCidrs,
       ...httpArguments(call),
       COMMON_ARGUMENTS.appTag,
+      ...(call.volumeIds === undefined ? [] : ([["volume_ids", call.volumeIds]] as const)),
     ],
     // Scaleway receives the deploy public key directly through cloud-init (no IAM SSH key write
     // required), so extra servers share no key resource and take the key text via `ssh_key_id`.

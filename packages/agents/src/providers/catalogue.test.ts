@@ -137,8 +137,8 @@ describe("the provider catalogue", () => {
     // Never an ARM type: design picks x86 only.
     expect(hetzner.sizes.some((size) => size.id.startsWith("cax"))).toBe(false);
     expect(hetzner.locations).toContainEqual({ id: "hel1", name: "Helsinki", region: "eu-north" });
-    // One choice per provider, in central Europe, on a size with room for PostgreSQL's data (60
-    // GB): OVHcloud's shared d2 (50 GB) and Kamatera's A-2-4 (40 GB) are never picked.
+    // One choice per provider, in central Europe, on a size with room for PostgreSQL's data (30
+    // GB for a small app, FR-8001).
     expect(suggestions.serverWithDatabase.map(({ provider }) => provider)).toEqual(
       CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
     );
@@ -148,7 +148,7 @@ describe("the provider catalogue", () => {
       const entry = providers.find((p) => p.kind === "cloud-server" && p.id === provider);
       const listed = entry?.kind === "cloud-server" ? entry.sizes : [];
       const chosen = listed.find((s) => s.id === size && s.locations.includes(location));
-      expect(chosen?.diskGb, provider).toBeGreaterThanOrEqual(60);
+      expect(chosen?.diskGb, provider).toBeGreaterThanOrEqual(30);
     }
     expect(suggestions.staticSite).toMatchObject({
       target: "cloudflare-workers",
@@ -156,6 +156,39 @@ describe("the provider catalogue", () => {
       monthly: { amount: 0, currency: "USD" },
       priceSource: { kind: "static" },
     });
+  });
+
+  it("suggests each provider's cheapest size of at least 1 vCPU, 2 GB and 30 GB for a small app with PostgreSQL (FR-8003)", async () => {
+    const { providers, suggestions } = await providerCatalogue("1.2.3");
+    expect(
+      suggestions.serverWithDatabase.map((s) => `${s.provider} ${s.size} ${s.location}`),
+    ).toEqual([
+      "hetzner cx23 nbg1",
+      "digitalocean s-1vcpu-2gb fra1",
+      "contabo V153 EU",
+      "ovhcloud d2-4 DE1",
+      "kamatera A-1-2 EU-FR",
+      "linode g6-standard-1 eu-central",
+      "vultr vc2-1c-2gb fra",
+      "scaleway DEV1-M fr-par-1",
+      "upcloud STARTER-2xCPU-2GB de-fra1",
+      "ionos cube-xs de/fra/1",
+    ]);
+    // Each is the cheapest such size where it's suggested.
+    for (const { provider, size, location } of suggestions.serverWithDatabase) {
+      const entry = providers.find((p) => p.kind === "cloud-server" && p.id === provider);
+      const there = (entry?.kind === "cloud-server" ? entry.sizes : []).filter(
+        (s) =>
+          s.locations.includes(location) && s.vcpu >= 1 && s.memoryMb >= 2048 && s.diskGb >= 30,
+      );
+      const chosen = there.find((s) => s.id === size);
+      expect(chosen, provider).toBeDefined();
+      for (const other of there) {
+        expect(other.monthly, `${provider} ${other.id}`).toBeGreaterThanOrEqual(
+          chosen?.monthly ?? 0,
+        );
+      }
+    }
   });
 
   it("gives a size's setup fee where creating the server charges one", async () => {

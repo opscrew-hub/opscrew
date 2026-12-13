@@ -6095,6 +6095,26 @@
       },
       "required": ["service", "from", "to", "step", "copy"],
       "additionalProperties": false
+    },
+    "dataEncryption": {
+      "type": "object",
+      "properties": {
+        "backing": {
+          "type": "string",
+          "enum": ["volume", "file"]
+        },
+        "sizeGb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "unencryptedSwap": {
+          "type": "string",
+          "const": "accepted"
+        }
+      },
+      "required": ["backing", "sizeGb"],
+      "additionalProperties": false
     }
   },
   "required": [

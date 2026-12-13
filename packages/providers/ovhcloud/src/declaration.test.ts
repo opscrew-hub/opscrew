@@ -12,6 +12,11 @@ describe("OVHcloud's declaration", () => {
       defaultImage: "Ubuntu 24.04",
       credentials: { envPrefixes: ["OVH"], redaction: [] },
       agentPolicy: { commands: ["ovhcloud", "openstack"], configDirs: [] },
+      volume: {
+        minGb: 10,
+        maxGb: 12000,
+        resize: "unknown",
+      },
     });
   });
 

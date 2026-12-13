@@ -179,3 +179,14 @@ export function staticScalewayOffers(location?: string): ComputeOffer[] {
   }
   return offers;
 }
+
+/**
+ * Dated static published price for Scaleway Block Storage (SBS 5K, 5,000 IOPS; net EUR per GB-month,
+ * excl. VAT).
+ *
+ * Source: https://www.scaleway.com/en/pricing/storage/ read 2026-12-12 (€0.000130/GB/hour × 730h
+ * ≈ €0.0949/GB/month, billed hourly).
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0949;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE = "https://www.scaleway.com/en/pricing/storage/";

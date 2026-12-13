@@ -23,7 +23,13 @@ import {
   STATIC_RATES,
   STATIC_SIZES,
 } from "./index";
-import { HOURS_A_MONTH, HOURS_PER_30_DAYS } from "./static-prices";
+import {
+  HOURS_A_MONTH,
+  HOURS_PER_30_DAYS,
+  STATIC_PRICES_AS_OF,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PRICING_SOURCE,
+} from "./static-prices";
 
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
 /** OpsCrew's regions (plan-schema's `RegionSchema`, which a provider package does not import). */
@@ -174,6 +180,12 @@ describe("IONOS Cloud's cloud provider definition", () => {
       removal: { kind: "delete" },
       unavailable: expect.any(RegExp),
       serverLimit: expect.any(RegExp),
+      volume: {
+        perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
+        pricesAsOf: STATIC_PRICES_AS_OF,
+        pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+        billing: "hourly",
+      },
     });
     expect(perGbHour).toBeCloseTo(0.04 / 720, 12);
   });
@@ -493,8 +505,8 @@ describe("IONOS Cloud's cloud provider definition", () => {
       "  cores         = local.size.cube == null ? local.size.cores : null",
       "  ram           = local.size.cube == null ? local.size.ram_mb : null",
       "  template_uuid = one(data.ionoscloud_template.this[*].id)",
-      "    size      = local.size.cube == null ? local.size.disk_gb : null",
-      '    disk_type = local.size.cube == null ? "ESSENTIAL" : "DAS"',
+      "    size                 = local.size.cube == null ? local.size.disk_gb : null",
+      '    disk_type            = local.size.cube == null ? "ESSENTIAL" : "DAS"',
     ]) {
       expect(server, line).toContain(`${line}\n`);
     }
@@ -515,7 +527,10 @@ describe("IONOS Cloud's cloud provider definition", () => {
       "  name          = var.name",
       "  datacenter_id = ionoscloud_datacenter.this.id",
       "  image_name    = data.ionoscloud_image.this.id",
-      "    user_data = local.user_data",
+      "    size                 = local.size.cube == null ? local.size.disk_gb : null",
+      '    disk_type            = local.size.cube == null ? "ESSENTIAL" : "DAS"',
+      "    user_data            = local.user_data",
+      "    disc_virtio_hot_plug = local.size.cube == null ? true : null",
       '    key   = "managedby"',
       '    value = "opscrew"',
       '    key   = "app"',
@@ -1285,5 +1300,39 @@ describe("IONOS Cloud definition leaks", () => {
       connector: { configured: connector.configured, credentials: connector.credentials },
     });
     expect(written).not.toContain(TOKEN);
+  });
+});
+
+describe("IONOS volume module", () => {
+  it("declares Essential volume pricing, sets licence_type = OTHER, and builds volume module arguments", () => {
+    expect(definition.offering.volume?.perGbMonth).toBeCloseTo(0.0406, 4);
+    expect(definition.offering.volume?.billing).toBe("hourly");
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("ionos-volume");
+    expect(vol?.files["main.tf"]).toContain('disk_type     = "ESSENTIAL"');
+    expect(vol?.files["main.tf"]).toContain('licence_type  = "OTHER"');
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "name",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "server_id",
+          "module.server_files.server_id",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+      ]
+    `);
   });
 });
