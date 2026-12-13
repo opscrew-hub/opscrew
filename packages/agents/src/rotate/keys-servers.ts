@@ -3,7 +3,7 @@
  * them: the new public half appended beside the old, then the old one's line removed, each over
  * SSH as deploy. Lines are written exactly as cloud-init and the host plan write them.
  */
-import { checkKeyLine, previewKeyLine } from "@opscrew/connector-ssh-host";
+import { checkKeyLine, previewKeyLine, unlockKeyLine } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { shellQuote } from "@opscrew/iac-templates";
@@ -91,6 +91,10 @@ export async function keyHolders(
       .filter((server) => hasServer(plan, server))
       .map((server) => holder(deps, plan, server, which, current));
   }
+  if (which === "unlock-key") {
+    if (plan.dataEncryption === undefined || !hasServer(plan, APP_SERVER)) return [];
+    return [holder(deps, plan, APP_SERVER, which, current)];
+  }
   const entries = [{ plan, paths: deps.paths }, ...(await otherPlans(deps.paths, plan))];
   return entries
     .filter(
@@ -118,6 +122,7 @@ export function keyLine(
 ): string {
   if (which === "check-key") return checkKeyLine(bareKey(publicKey), repository);
   if (which === "preview-key") return previewKeyLine(bareKey(publicKey), repository, plan.app.name);
+  if (which === "unlock-key") return unlockKeyLine(bareKey(publicKey), repository, plan.app.name);
   return publicKey.trim();
 }
 

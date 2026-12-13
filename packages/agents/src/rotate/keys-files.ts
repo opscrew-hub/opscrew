@@ -4,7 +4,9 @@
  * into place, with the old public half (`<key>.previous.pub`) kept until every server dropped it.
  * The files say where a rotation stopped, so running it again goes on from there.
  */
+
 import { rename, rm } from "node:fs/promises";
+import { join } from "node:path";
 import {
   OpsCrewError,
   type ProjectPaths,
@@ -14,11 +16,12 @@ import {
 } from "@opscrew/core";
 import { appPaths } from "../apps/list";
 import { readCheckKey } from "../check/key";
+import { readUnlockKey, UNLOCK_SSH_KEY_SECRET_NAME } from "../provision/data-encryption";
 import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
 import { ensureKeyPair } from "../shared/ssh-keys";
 
 /** The SSH keys `opscrew rotate` replaces. */
-export type SshKeyName = "deploy-key" | "check-key" | "preview-key";
+export type SshKeyName = "deploy-key" | "check-key" | "preview-key" | "unlock-key";
 
 /** One half-pair as OpsCrew keeps it. */
 export interface KeyHalves {
@@ -63,6 +66,11 @@ function keyFiles(paths: ProjectPaths, which: SshKeyName): KeyFiles {
         private: appPaths(paths, undefined).files.checkKey,
         comment: `opscrew-check@${paths.projectId}`,
       };
+    case "unlock-key":
+      return {
+        private: join(paths.projectHomeDir, UNLOCK_SSH_KEY_SECRET_NAME),
+        comment: `opscrew-unlock@${paths.projectId}`,
+      };
   }
 }
 
@@ -82,6 +90,12 @@ async function readCurrent(
 ): Promise<KeyHalves | undefined> {
   const files = keyFiles(paths, which);
   if (files.public === undefined) {
+    if (which === "unlock-key") {
+      const key = await readUnlockKey({ paths, redactor });
+      return key === undefined
+        ? undefined
+        : { privateKeyOpenSsh: key.privateKeyOpenSsh, publicKeyOpenSsh: key.publicKeyOpenSsh };
+    }
     const key = await readCheckKey(paths, redactor);
     return key === undefined
       ? undefined

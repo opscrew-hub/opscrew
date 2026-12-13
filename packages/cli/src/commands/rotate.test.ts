@@ -755,4 +755,36 @@ describe("opscrew rotate", () => {
       });
     },
   );
+
+  it("recognizes data-key and unlock-key in the listing and refuses them when encryption is off (081, T8117)", async () => {
+    const plain = await setup();
+    const sops = new FakeSops();
+    const offData = context(plain, sops).ctx;
+    expect(await run(offData, "rotate", "data-key")).toBe(2);
+    expect(offData.errors).toContain("does not have encryption at rest enabled");
+
+    const offUnlock = context(plain, sops, {
+      services: { rotate: { github: new SiteGitHub() } },
+    }).ctx;
+    expect(await run(offUnlock, "rotate", "unlock-key")).toBe(2);
+    expect(offUnlock.errors).toContain("does not have encryption at rest enabled");
+
+    await plain.cleanup();
+    project = undefined;
+
+    const encrypted = await setup({
+      ...testPlan({ deployed: true, userSecret: false }),
+      dataEncryption: { backing: "file", sizeGb: 20 },
+    });
+    const home = resolveProjectPaths(encrypted.root, { env: encrypted.env }).projectHomeDir;
+    await writeFile(path.join(home, "OPSCREW_DATA_KEY"), `${randomBytes(32).toString("base64")}\n`);
+    await writeFile(path.join(home, "OPSCREW_UNLOCK_SSH_KEY"), `${DEPLOY_KEY}\n`);
+
+    const listed = context(encrypted, sops).ctx;
+    expect(await run(listed, "rotate", "--json"), listed.errors).toBe(0);
+    const parsed = JSON.parse(listed.output) as { credentials: { name: string }[] };
+    const names = parsed.credentials.map((c) => c.name);
+    expect(names).toContain("data-key");
+    expect(names).toContain("unlock-key");
+  });
 });

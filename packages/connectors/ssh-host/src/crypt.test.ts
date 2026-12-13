@@ -38,8 +38,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { BASH_AVAILABLE } from "./__fixtures__/shell-harness";
 import { applyHostPlan } from "./apply";
 import {
+  applyCryptRotateAdd,
+  applyCryptRotateKill,
+  applyCryptRotateTest,
   CRYPT_HEADER_BEGIN,
   CRYPT_HEADER_END,
+  CRYPT_ROTATE_BACKUP_NOTE,
   type CryptFacts,
   cryptInspectScript,
   cryptKeyId,
@@ -47,7 +51,11 @@ import {
   dataCryptStepScripts,
   parseCryptFacts,
   parseCryptHeaderBackup,
+  planCryptDataKeyRotate,
   planDataCrypt,
+  renderCryptRotateAddScript,
+  renderCryptRotateKillScript,
+  renderCryptRotateTestScript,
 } from "./crypt";
 import { cryptMarkerText } from "./crypt-files";
 import { GIB } from "./data-volume";
@@ -1078,4 +1086,264 @@ describe.skipIf(!SH_OK)("data-crypt real-shell execution (T8104)", () => {
       { name: "/swapfile", type: "file", safe: false },
     ]);
   });
+});
+
+describe("data-crypt key rotation (T8117)", () => {
+  const newDataKey = () => randomBytes(32).toString("base64");
+
+  it("plans rotation with the required old-backups disclosure and no key material", () => {
+    const oldKey = newDataKey();
+    const newKey = newDataKey();
+    const oldKeyId = cryptKeyId(oldKey);
+    const newKeyId = cryptKeyId(newKey);
+
+    const { plan, planHash } = planCryptDataKeyRotate({
+      target: { app: "shop", backing: "file" },
+      oldKeyId,
+      newKeyId,
+      stage: "rotate",
+      activeSlots: [0],
+    });
+    expect(planHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(plan.summary).toContain(CRYPT_ROTATE_BACKUP_NOTE);
+    expect(JSON.stringify(plan)).not.toContain(oldKey);
+    expect(JSON.stringify(plan)).not.toContain(newKey);
+
+    const finish = planCryptDataKeyRotate({
+      target: { app: "shop", backing: "file" },
+      oldKeyId,
+      newKeyId,
+      stage: "finish",
+      activeSlots: [0, 1],
+    });
+    expect(finish.plan.summary).toContain("Finish rotating");
+    expect(finish.plan.summary).toContain(CRYPT_ROTATE_BACKUP_NOTE);
+  });
+
+  it.skipIf(!BASH_AVAILABLE)(
+    "runs add (fd 3 & 4), test, and kill in a real shell without stopping the app or leaking keys",
+    async () => {
+      const oldKey = newDataKey();
+      const newKey = newDataKey();
+      const oldKeyId = cryptKeyId(oldKey);
+      const newKeyId = cryptKeyId(newKey);
+
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-crypt-rot-"));
+      try {
+        const root = join(dir, "root");
+        const bin = join(dir, "bin");
+        const state = join(dir, "state");
+        mkdirSync(join(root, "srv/opscrew-crypt"), { recursive: true });
+        mkdirSync(join(root, "etc/opscrew/crypt"), { recursive: true });
+        mkdirSync(join(root, "run/opscrew"), { recursive: true });
+        mkdirSync(bin, { recursive: true });
+        mkdirSync(state, { recursive: true });
+
+        writeFileSync(join(root, "srv/opscrew-crypt/shop.luks"), "luks-placeholder");
+        writeFileSync(
+          join(root, "etc/opscrew/crypt/shop.conf"),
+          `schemaVersion=1\napp=shop\nbacking=file\ntarget=/srv/opscrew-crypt/shop.luks\nmapper=opscrew-shop\nkeyId=${oldKeyId}\n`,
+        );
+        // Initial slot 0 holds oldKey.
+        writeFileSync(join(state, "slot-0"), `${oldKey}\n`);
+
+        const toPosix = (p: string) =>
+          p.replace(/\\/g, "/").replace(/^([A-Za-z]):\//, (_, d: string) => `/${d.toLowerCase()}/`);
+        const sPosix = toPosix(state);
+        const writeStub = (name: string, body: string) => {
+          const p = join(bin, name);
+          writeFileSync(p, `#!/bin/sh\nset -eu\nS=${JSON.stringify(sPosix)}\n${body}\n`);
+          chmodSync(p, 0o755);
+        };
+
+        writeStub(
+          "losetup",
+          `case "$1" in
+  -j) echo "/dev/loop7"; exit 0 ;;
+  --find) echo "/dev/loop7"; exit 0 ;;
+  -d) exit 0 ;;
+esac
+exit 1`,
+        );
+
+        // Stateful fake cryptsetup that enforces fd-3/fd-4 luksAddKey, test-passphrase, luksDump,
+        // luksKillSlot, and luksHeaderBackup, and records argv + env for key-leak assertions.
+        writeStub(
+          "cryptsetup",
+          `printf '%s\\n' "$*" >> "$S/cryptsetup.argv"
+env >> "$S/cryptsetup.env"
+cmd="$1"; shift
+case "$cmd" in
+  isLuks) exit 0 ;;
+  luksDump)
+    echo "LUKS header information"
+    echo "Keyslots:"
+    for f in "$S"/slot-*; do
+      [ -f "$f" ] || continue
+      n=$(basename "$f" | sed 's/slot-//')
+      echo "  $n: luks2"
+    done
+    echo "Tokens:"
+    exit 0 ;;
+  luksAddKey)
+    kf=""
+    newf=""
+    for a do
+      case "$a" in
+        --key-file=*) kf="\${a#--key-file=}" ;;
+        /dev/fd/*) newf="$a" ;;
+      esac
+    done
+    [ "$kf" = "/dev/fd/3" ] && [ "$newf" = "/dev/fd/4" ] || { echo "expected fd 3 and fd 4" >&2; exit 2; }
+    old_in=$(cat <&3)
+    new_in=$(cat <&4)
+    matched=no
+    for f in "$S"/slot-*; do
+      [ -f "$f" ] || continue
+      if [ "$(cat "$f")" = "$old_in" ]; then matched=yes; break; fi
+    done
+    [ "$matched" = yes ] || { echo "old key did not match" >&2; exit 2; }
+    printf '%s\\n' "$new_in" > "$S/slot-1"
+    exit 0 ;;
+  open)
+    slot=""
+    for a do
+      if [ "$slot" = "__NEXT__" ]; then slot="$a"; continue; fi
+      if [ "$a" = "--key-slot" ]; then slot="__NEXT__"; fi
+    done
+    k=$(cat)
+    if [ -n "$slot" ] && [ "$slot" != "__NEXT__" ]; then
+      [ -f "$S/slot-$slot" ] && [ "$(cat "$S/slot-$slot")" = "$k" ] && exit 0 || exit 2
+    fi
+    for f in "$S"/slot-*; do
+      [ -f "$f" ] || continue
+      if [ "$(cat "$f")" = "$k" ]; then exit 0; fi
+    done
+    exit 2 ;;
+  luksKillSlot)
+    k=$(cat)
+    kill_n=""
+    for a do kill_n="$a"; done
+    ok=no
+    for f in "$S"/slot-*; do
+      [ -f "$f" ] || continue
+      if [ "$(cat "$f")" = "$k" ]; then ok=yes; break; fi
+    done
+    [ "$ok" = yes ] || exit 2
+    rm -f "$S/slot-$kill_n"
+    exit 0 ;;
+  luksHeaderBackup)
+    out=""
+    prev=""
+    for a do
+      if [ "$prev" = "--header-backup-file" ]; then out="$a"; fi
+      prev="$a"
+    done
+    printf 'ROTATED-HEADER-BACKUP' > "$out"
+    exit 0 ;;
+esac
+exit 1`,
+        );
+
+        const rPosix = toPosix(root);
+        const binPosix = toPosix(bin);
+        const rewrite = (script: string) =>
+          script
+            .replace(/^PATH=.*$/m, (line) => `${line}\nPATH=${JSON.stringify(binPosix)}:"$PATH"`)
+            .replace(/(?<![A-Za-z0-9_])\/srv\//g, `${rPosix}/srv/`)
+            .replace(/(?<![A-Za-z0-9_])\/etc\//g, `${rPosix}/etc/`)
+            .replace(/(?<![A-Za-z0-9_])\/run\//g, `${rPosix}/run/`);
+
+        const remote: RemoteExec = {
+          host: "127.0.0.1",
+          run: async (command, opts) => {
+            expect(command).not.toContain("docker compose stop");
+            expect(command).not.toContain("umount");
+            expect(command).not.toContain(oldKey);
+            expect(command).not.toContain(newKey);
+            const run = spawnSync("sh", ["-c", rewrite(command)], {
+              input: opts?.input ?? "",
+              encoding: "utf8",
+              env: {
+                PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`,
+              },
+            });
+            return {
+              exitCode: run.status ?? 1,
+              stdout: run.stdout ?? "",
+              stderr: run.stderr ?? "",
+            };
+          },
+        };
+
+        const target = { app: "shop", backing: "file" as const };
+
+        // 1. Before rotation: 1 slot (0) matching oldKey.
+        const before = await applyCryptRotateTest(remote, target, oldKey);
+        expect(before).toEqual({ slots: [0], opens: true, matchedSlot: 0 });
+
+        // 2. Add newKey via fd 3 & fd 4 and verify with open --test-passphrase.
+        const added = await applyCryptRotateAdd(remote, target, { oldKey, newKey });
+        expect(added).toEqual({ slots: [0, 1], oldSlot: 0, newSlot: 1 });
+
+        // 3. Interrupted-rotation check: BOTH oldKey and newKey open their respective slots!
+        expect(await applyCryptRotateTest(remote, target, oldKey)).toEqual({
+          slots: [0, 1],
+          opens: true,
+          matchedSlot: 0,
+        });
+        expect(await applyCryptRotateTest(remote, target, newKey)).toEqual({
+          slots: [0, 1],
+          opens: true,
+          matchedSlot: 1,
+        });
+
+        // 4. Safety guard: refuses to kill slot 1 (which belongs to surviving newKey).
+        await expect(
+          applyCryptRotateKill(remote, { ...target, killSlot: 1, newKeyId }, newKey),
+        ).rejects.toThrow(/surviving key/);
+
+        // 5. Kill old slot 0 with surviving newKey, update keyId, and return header backup.
+        const killed = await applyCryptRotateKill(
+          remote,
+          { ...target, killSlot: 0, newKeyId },
+          newKey,
+        );
+        expect(killed.killedSlot).toBe(0);
+        expect(Buffer.from(killed.headerBackup, "base64").toString("utf8")).toBe(
+          "ROTATED-HEADER-BACKUP",
+        );
+
+        // 6. After kill: only slot 1 remains; oldKey fails; newKey opens; config keyId updated.
+        expect(await applyCryptRotateTest(remote, target, oldKey)).toEqual({
+          slots: [1],
+          opens: false,
+          matchedSlot: undefined,
+        });
+        expect(await applyCryptRotateTest(remote, target, newKey)).toEqual({
+          slots: [1],
+          opens: true,
+          matchedSlot: 1,
+        });
+        expect(readFileSync(join(root, "etc/opscrew/crypt/shop.conf"), "utf8")).toContain(
+          `keyId=${newKeyId}\n`,
+        );
+
+        // 7. Zero key leaks in argv, env, or rendered scripts.
+        const argvLog = readFileSync(join(state, "cryptsetup.argv"), "utf8");
+        const envLog = readFileSync(join(state, "cryptsetup.env"), "utf8");
+        for (const secret of [oldKey, newKey]) {
+          expect(argvLog).not.toContain(secret);
+          expect(envLog).not.toContain(secret);
+        }
+        expect(renderCryptRotateAddScript(target)).not.toContain("set -x");
+        expect(renderCryptRotateTestScript(target)).not.toContain("set -x");
+        expect(renderCryptRotateKillScript({ ...target, killSlot: 0, newKeyId })).not.toContain(
+          "set -x",
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

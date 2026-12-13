@@ -25,6 +25,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { UPDATER_TOKEN_VAR } from "../home/token";
 import { credentialVars, providerProfile, VPS_PROVIDERS } from "../providers";
+import { DATA_KEY_SECRET_NAME, UNLOCK_SSH_KEY_SECRET_NAME } from "../provision/data-encryption";
 import { copyPath } from "../secrets/files";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
@@ -46,6 +47,7 @@ export type CredentialKind =
   | "edge-origin-token"
   | "state-passphrase"
   | "add-on"
+  | "data-key"
   | "recovery-key"
   | "user-token";
 
@@ -364,6 +366,16 @@ export async function credentialInventory(
       changes:
         "The new key is added to the preview server and to GitHub, and the old one removed once the preview server's check with the new one passed.",
     },
+    ...(plan.dataEncryption === undefined
+      ? []
+      : [
+          {
+            name: "unlock-key",
+            file: join(paths.projectHomeDir, UNLOCK_SSH_KEY_SECRET_NAME),
+            changes:
+              "The unlock key's line on the server and its GitHub environment secret are replaced together, and the old one removed once the new one passed.",
+          },
+        ]),
   ];
   for (const key of keys) {
     if (await exists(key.file)) {
@@ -473,6 +485,18 @@ export async function credentialInventory(
       rotation: { mode: "restart", seconds: SWITCH_SECONDS },
       changes:
         "Beszel's dashboard password and its agent's token and key change; the hub and the agent restart with them.",
+    });
+  }
+  if (
+    plan.dataEncryption !== undefined &&
+    (await exists(join(paths.projectHomeDir, DATA_KEY_SECRET_NAME)))
+  ) {
+    made.push({
+      name: "data-key",
+      kind: "data-key",
+      rotation: { mode: "seamless" },
+      changes:
+        "Adds a new LUKS2 key slot, saves it to your recovery copy and GitHub environment, removes the old slot, and backs up the header; the app keeps running. Backups and provider snapshots made before this rotation still open with the old key; the volume key itself doesn't change.",
     });
   }
   if (await exists(join(paths.root, copyPath(paths)))) {

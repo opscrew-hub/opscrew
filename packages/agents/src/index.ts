@@ -73,6 +73,12 @@ export {
 } from "./rotate/app-site";
 export { dropPreviousNames, isAppName } from "./rotate/app-values";
 export {
+  type DataKeyGitHub,
+  type DataKeyRotation,
+  type RotateDataKeyServices,
+  rotateDataKey,
+} from "./rotate/data-key";
+export {
   type EdgeOriginTokenRotationOptions,
   type EdgeOriginTokenRotationResult,
   rotateEdgeOriginToken,

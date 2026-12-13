@@ -15,11 +15,13 @@ import {
   CHECK_WORKFLOW_FILE,
   DEPLOY_SECRETS,
   deploySecretNamesFor,
+  githubEnvironment,
   usesTunnel,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { dataEncryptionSecretNames } from "../provision/data-encryption";
 import { requireNoCloudflareMove } from "../provision/guard";
 import {
   applyExtraOwnHostPlan,
@@ -154,6 +156,7 @@ const NAMES: Record<SshKeyName, string> = {
   "deploy-key": "deploy key",
   "check-key": "scheduled check's key",
   "preview-key": "preview key",
+  "unlock-key": "unlock key",
 };
 
 /** `GitHub's secret X of owner/repo`, with its GitHub environment when it has one. */
@@ -195,6 +198,12 @@ function requireKey(deps: PhaseDeps, plan: DeployPlan, which: SshKeyName, again:
     throw refuse(
       `GitHub holds the preview key in the preview environment ${deps.paths.environment}, not its deploy key, so no deploy can prove a new one.`,
       `Rotate the key GitHub holds there with \`${again.replace("deploy-key", "preview-key")}\`.`,
+    );
+  }
+  if (which === "unlock-key" && plan.dataEncryption === undefined) {
+    throw refuse(
+      `The ${deps.paths.environment} environment does not have encryption at rest enabled, so it has no unlock key.`,
+      `Run \`opscrew rotate\` to list the credentials it has.`,
     );
   }
 }
@@ -245,6 +254,8 @@ function proofText(plan: DeployPlan, which: SshKeyName): string {
       return "Each server answers the check's fixed command over SSH with the new key, and a run of the scheduled check is started and followed to its end.";
     case "preview-key":
       return "The preview server answers its check (`list`) over SSH with the new key.";
+    case "unlock-key":
+      return "The server answers the unlock key's forced command over SSH with the new key.";
   }
 }
 
@@ -404,6 +415,7 @@ async function prove(
         "deploy-key": "a login",
         "check-key": "the check's command",
         "preview-key": "the preview server's check",
+        "unlock-key": "the unlock key's forced command",
       }[which];
       throw new OpsCrewError(
         "COMMAND_FAILED",
@@ -461,7 +473,12 @@ export async function rotateSshKey(
     ? undefined
     : which === "check-key"
       ? { name: CHECK_SECRETS.sshKey }
-      : deploySecretPlace(plan, DEPLOY_SECRETS.sshKey);
+      : which === "unlock-key"
+        ? {
+            name: dataEncryptionSecretNames(plan).unlockSshKey,
+            environment: githubEnvironment(plan) ?? plan.environment?.name ?? "production",
+          }
+        : deploySecretPlace(plan, DEPLOY_SECRETS.sshKey);
   let stage = await keyStage(deps.paths, which, deps.redactor);
   let hash: string;
   if (stage.stage === "add") {

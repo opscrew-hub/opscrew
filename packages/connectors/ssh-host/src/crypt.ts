@@ -12,7 +12,8 @@
  * it arrives only as the step's first stdin line and is piped only to `cryptsetup … --key-file=-`.
  */
 import { createHash } from "node:crypto";
-import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import type { RemoteExec } from "@opscrew/contracts";
+import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { APPS_DIR } from "./constants";
 import {
@@ -943,4 +944,471 @@ fi`,
     doing: `setting up the encrypted data container for ${p.app}`,
     timeoutMs: 30 * 60_000,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Key rotation (feature 081, T8117; Plan design 3, 10; FR-8122):
+// add (luksAddKey via fd 3/4 + open --test-passphrase) -> save stores ->
+// kill (luksKillSlot of old slot + update keyId in config + fresh header backup).
+// The app keeps running throughout; keys travel only on stdin, never in plans,
+// argv, environment variables, files or logs.
+// ---------------------------------------------------------------------------
+
+/** Required disclosure in every `rotate data-key` plan (T8117 Accept, FR-8122). */
+export const CRYPT_ROTATE_BACKUP_NOTE =
+  "backups and provider snapshots made before this rotation still open with the old key; the volume key itself doesn't change";
+
+/** Target backing for a LUKS2 key rotation operation (never contains any key material). */
+export const CryptRotateTargetSchema = z.union([
+  z
+    .strictObject({
+      app: CryptAppNameSchema,
+      backing: z.literal("file"),
+      filePath: CryptFilePathSchema.optional(),
+    })
+    .refine((i) => i.filePath === undefined || i.filePath === cryptFilePath(i.app), {
+      message: "filePath must match /srv/opscrew-crypt/<app>.luks",
+      path: ["filePath"],
+    }),
+  z.strictObject({
+    app: CryptAppNameSchema,
+    backing: z.literal("volume"),
+    devicePath: CryptDevicePathSchema,
+  }),
+]);
+export type CryptRotateTarget = z.input<typeof CryptRotateTargetSchema>;
+
+/** Plan input for {@link planCryptDataKeyRotate} (holds only 12-hex key ids, never keys). */
+export const CryptRotatePlanInputSchema = z.strictObject({
+  target: CryptRotateTargetSchema,
+  oldKeyId: CryptKeyIdSchema,
+  newKeyId: CryptKeyIdSchema,
+  stage: z.enum(["rotate", "finish"]),
+  activeSlots: z.array(z.int().nonnegative()).max(32),
+});
+export type CryptRotatePlanInput = z.input<typeof CryptRotatePlanInputSchema>;
+
+/** Hash-bound plan for rotating an encrypted environment's LUKS2 data key. */
+export const CryptRotatePlanSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  app: CryptAppNameSchema,
+  backing: z.enum(["file", "volume"]),
+  target: z.string().min(1),
+  oldKeyId: CryptKeyIdSchema,
+  newKeyId: CryptKeyIdSchema,
+  stage: z.enum(["rotate", "finish"]),
+  activeSlots: z.array(z.int().nonnegative()),
+  backupNote: z.string().min(1),
+  summary: z.string().min(1),
+});
+export type CryptRotatePlan = z.infer<typeof CryptRotatePlanSchema>;
+
+function resolveRotateTarget(raw: CryptRotateTarget): {
+  app: string;
+  backing: "file" | "volume";
+  target: string;
+} {
+  const parsed = CryptRotateTargetSchema.parse(raw);
+  return {
+    app: parsed.app,
+    backing: parsed.backing,
+    target:
+      parsed.backing === "file"
+        ? (parsed.filePath ?? cryptFilePath(parsed.app))
+        : parsed.devicePath,
+  };
+}
+
+function assertValidDataKey(key: string, label: string): void {
+  if (!CRYPT_DATA_KEY_RE.test(key) || Buffer.from(key, "base64").length !== 32) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${label} must be 32 random bytes encoded as one line of base64 (44 characters).`,
+    );
+  }
+}
+
+/** Deterministic SHA-256 hash of a {@link CryptRotatePlan}. */
+export function cryptRotatePlanHash(plan: CryptRotatePlan): string {
+  return sha256Hex(canonicalJson(CryptRotatePlanSchema.parse(plan)));
+}
+
+/** Plans a LUKS2 key rotation (or finishes an interrupted two-slot rotation) without key values. */
+export function planCryptDataKeyRotate(raw: CryptRotatePlanInput): {
+  plan: CryptRotatePlan;
+  planHash: string;
+} {
+  const input = CryptRotatePlanInputSchema.parse(raw);
+  const { app, backing, target } = resolveRotateTarget(input.target);
+  const slots = [...input.activeSlots].sort((a, b) => a - b);
+  const steps =
+    input.stage === "finish"
+      ? [
+          `Finish rotating the data encryption key for "${app}" (${backing} ${target}; active LUKS2 slots: ${slots.join(", ")}):`,
+          `1. Keep the key already stored in your SOPS recovery copy and GitHub environment (key id ${input.newKeyId}).`,
+          "2. Remove the other LUKS2 key slot (luksKillSlot) while the app keeps running.",
+          "3. Write a fresh LUKS2 header backup locally (and off-site at the next snapshot).",
+          `Note: ${CRYPT_ROTATE_BACKUP_NOTE}.`,
+        ]
+      : [
+          `Rotate the data encryption key for "${app}" (${backing} ${target}; ${input.oldKeyId} -> ${input.newKeyId}):`,
+          "1. Add the new key to a free LUKS2 slot (luksAddKey) and verify it (open --test-passphrase); the app keeps running.",
+          "2. Save the new key to your SOPS recovery copy and GitHub environment.",
+          "3. Remove the old LUKS2 key slot (luksKillSlot) and write a fresh LUKS2 header backup locally (and off-site at the next snapshot).",
+          `Note: ${CRYPT_ROTATE_BACKUP_NOTE}.`,
+        ];
+  const plan = CryptRotatePlanSchema.parse({
+    schemaVersion: 1,
+    app,
+    backing,
+    target,
+    oldKeyId: input.oldKeyId,
+    newKeyId: input.newKeyId,
+    stage: input.stage,
+    activeSlots: slots,
+    backupNote: CRYPT_ROTATE_BACKUP_NOTE,
+    summary: steps.join("\n"),
+  });
+  return { plan, planHash: cryptRotatePlanHash(plan) };
+}
+
+/**
+ * Shared POSIX `sh` helpers for rotation scripts: attaches a loop only if not already attached
+ * (never disturbing the mounted container or running app) and parses active LUKS2 keyslots from
+ * `cryptsetup luksDump`.
+ */
+const ROTATE_HELPERS = `fail() { echo "opscrew: $1" >&2; exit "\${2:-1}"; }
+
+attached_loop=''
+cleanup_loop() {
+  if [ -n "$attached_loop" ]; then
+    losetup -d "$attached_loop" 2>/dev/null || true
+    attached_loop=''
+  fi
+}
+
+resolve_dev() {
+  if [ "$BACKING" = file ]; then
+    [ -f "$TARGET" ] || fail "Encrypted backing file $TARGET does not exist."
+    dev=$(losetup -j "$TARGET" -O NAME --noheadings 2>/dev/null | head -n 1 || true)
+    if [ -z "$dev" ]; then
+      dev=$(losetup --find --show --nooverlap "$TARGET") || fail "Could not attach a loop device to $TARGET."
+      attached_loop="$dev"
+    fi
+  else
+    [ -b "$TARGET" ] || fail "Encrypted volume device $TARGET is not attached."
+    dev="$TARGET"
+  fi
+  cryptsetup isLuks --type luks2 "$dev" || { cleanup_loop; fail "$TARGET ($dev) is not a LUKS2 container."; }
+}
+
+list_luks_slots() {
+  cryptsetup luksDump "$1" 2>/dev/null | awk '
+    /^Keyslots:/ { in_ks = 1; next }
+    /^[^[:space:]]/ { in_ks = 0 }
+    in_ks && /^[[:space:]]+[0-9]+:[[:space:]]+luks2/ {
+      gsub(/[^0-9]/, "", $1)
+      print $1
+    }
+  '
+}`;
+
+/**
+ * Renders the read-only `test` script for LUKS2 key rotation: reads one base64 key on stdin,
+ * inspects active keyslots, tests whether the key opens the container and which slot it matches.
+ */
+export function renderCryptRotateTestScript(input: CryptRotateTarget): string {
+  const { app, backing, target } = resolveRotateTarget(input);
+  return buildScript(
+    "data-crypt.rotate.test",
+    { APP: app, BACKING: backing, TARGET: target },
+    `${ROTATE_HELPERS}
+_KEY=''
+IFS= read -r _KEY || true
+[ -n "$_KEY" ] || fail "Missing encryption key on standard input." 2
+trap '_KEY=""; cleanup_loop' EXIT HUP INT TERM
+
+resolve_dev
+_slots=$(list_luks_slots "$dev" | tr '\\n' ',' | sed 's/,$//')
+echo "slots=$_slots"
+
+_opens=no
+if printf '%s\\n' "$_KEY" | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1; then
+  _opens=yes
+fi
+echo "opens=$_opens"
+
+_matched=''
+if [ "$_opens" = yes ]; then
+  for _s in $(list_luks_slots "$dev"); do
+    if printf '%s\\n' "$_KEY" | cryptsetup open --test-passphrase --key-slot "$_s" --key-file=- "$dev" >/dev/null 2>&1; then
+      _matched="$_s"
+      break
+    fi
+  done
+fi
+echo "matched_slot=$_matched"
+_KEY=''
+cleanup_loop
+trap - EXIT HUP INT TERM`,
+  );
+}
+
+/**
+ * Renders the `add` script for LUKS2 key rotation: reads old key (line 1) and new key (line 2)
+ * from stdin, adds the new key via file descriptors (`/dev/fd/3`, `/dev/fd/4`) without touching
+ * disk/argv/env, verifies with `open --test-passphrase`, and reports `old_slot` and `new_slot`.
+ * Never stops the app or unmounts the container.
+ */
+export function renderCryptRotateAddScript(input: CryptRotateTarget): string {
+  const { app, backing, target } = resolveRotateTarget(input);
+  return buildScript(
+    "data-crypt.rotate.add",
+    { APP: app, BACKING: backing, TARGET: target },
+    `${ROTATE_HELPERS}
+_OLD=''
+_NEW=''
+IFS= read -r _OLD || true
+IFS= read -r _NEW || true
+[ -n "$_OLD" ] && [ -n "$_NEW" ] || fail "Missing old or new encryption key on standard input." 2
+trap '_OLD=""; _NEW=""; cleanup_loop' EXIT HUP INT TERM
+
+resolve_dev
+
+if ! printf '%s\\n' "$_OLD" | {
+  printf '%s\\n' "$_NEW" | {
+    cryptsetup luksAddKey --pbkdf argon2id --pbkdf-memory ${CRYPT_PBKDF_MEMORY_KB} --batch-mode --key-file=/dev/fd/3 "$dev" /dev/fd/4 4<&0 </dev/null
+  }
+} 3<&0; then
+  _OLD='' _NEW=''
+  cleanup_loop
+  fail "cryptsetup luksAddKey failed on $TARGET ($dev)."
+fi
+
+if ! printf '%s\\n' "$_NEW" | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1; then
+  _OLD='' _NEW=''
+  cleanup_loop
+  fail "The new key did not pass cryptsetup open --test-passphrase on $TARGET ($dev)."
+fi
+
+_old_slot=''
+_new_slot=''
+_all_slots=''
+for _s in $(list_luks_slots "$dev"); do
+  _all_slots="\${_all_slots:+$_all_slots,}$_s"
+  if [ -z "$_old_slot" ] && printf '%s\\n' "$_OLD" | cryptsetup open --test-passphrase --key-slot "$_s" --key-file=- "$dev" >/dev/null 2>&1; then
+    _old_slot="$_s"
+  elif [ -z "$_new_slot" ] && printf '%s\\n' "$_NEW" | cryptsetup open --test-passphrase --key-slot "$_s" --key-file=- "$dev" >/dev/null 2>&1; then
+    _new_slot="$_s"
+  fi
+done
+_OLD='' _NEW=''
+
+[ -n "$_old_slot" ] && [ -n "$_new_slot" ] || { cleanup_loop; fail "Could not identify old and new LUKS2 keyslots after luksAddKey."; }
+echo "slots=$_all_slots"
+echo "old_slot=$_old_slot"
+echo "new_slot=$_new_slot"
+cleanup_loop
+trap - EXIT HUP INT TERM`,
+  );
+}
+
+/**
+ * Renders the `kill` script for LUKS2 key rotation: reads the surviving key on stdin, verifies it
+ * opens the container and does NOT belong to `killSlot`, removes `killSlot` via `luksKillSlot`,
+ * re-verifies the surviving key, updates `keyId` in `/etc/opscrew/crypt/<app>.conf`, and emits a
+ * base64 LUKS2 header backup between markers. Never stops the app.
+ */
+export function renderCryptRotateKillScript(
+  input: CryptRotateTarget & { killSlot: number; newKeyId: string },
+): string {
+  const { killSlot: rawKillSlot, newKeyId: rawNewKeyId, ...targetInput } = input;
+  const { app, backing, target } = resolveRotateTarget(targetInput);
+  const killSlot = z.int().nonnegative().max(31).parse(rawKillSlot);
+  const newKeyId = CryptKeyIdSchema.parse(rawNewKeyId);
+  const configPath = cryptConfigPath(app);
+  return buildScript(
+    "data-crypt.rotate.kill",
+    {
+      APP: app,
+      BACKING: backing,
+      TARGET: target,
+      KILL_SLOT: String(killSlot),
+      NEW_KEY_ID: newKeyId,
+      CONFIG_PATH: configPath,
+    },
+    `${ROTATE_HELPERS}
+_KEY=''
+IFS= read -r _KEY || true
+[ -n "$_KEY" ] || fail "Missing surviving encryption key on standard input." 2
+trap '_KEY=""; cleanup_loop' EXIT HUP INT TERM
+
+resolve_dev
+
+if ! printf '%s\\n' "$_KEY" | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1; then
+  _KEY=''
+  cleanup_loop
+  fail "The surviving key does not open $TARGET ($dev), so OpsCrew kept slot $KILL_SLOT."
+fi
+if printf '%s\\n' "$_KEY" | cryptsetup open --test-passphrase --key-slot "$KILL_SLOT" --key-file=- "$dev" >/dev/null 2>&1; then
+  _KEY=''
+  cleanup_loop
+  fail "Slot $KILL_SLOT belongs to the surviving key, so OpsCrew refused to kill it."
+fi
+
+if ! printf '%s\\n' "$_KEY" | cryptsetup luksKillSlot --batch-mode --key-file=- "$dev" "$KILL_SLOT"; then
+  _KEY=''
+  cleanup_loop
+  fail "cryptsetup luksKillSlot failed for slot $KILL_SLOT on $TARGET ($dev)."
+fi
+
+if ! printf '%s\\n' "$_KEY" | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1; then
+  _KEY=''
+  cleanup_loop
+  fail "The surviving key failed verification after killing slot $KILL_SLOT on $TARGET ($dev)."
+fi
+_KEY=''
+
+if [ -f "$CONFIG_PATH" ] && [ ! -L "$CONFIG_PATH" ]; then
+  _ctmp=$(mktemp "$(dirname "$CONFIG_PATH")/.opscrew-crypt-conf.XXXXXX")
+  sed "s/^keyId=.*/keyId=$NEW_KEY_ID/" "$CONFIG_PATH" > "$_ctmp"
+  chmod 0600 "$_ctmp"
+  chown 0:0 "$_ctmp" 2>/dev/null || true
+  mv -f "$_ctmp" "$CONFIG_PATH"
+fi
+
+mkdir -p "${CRYPT_RUN_DIR}"
+_htmp=$(umask 077 && mktemp -d "${CRYPT_RUN_DIR}/crypt-header.XXXXXX")
+trap 'rm -rf "$_htmp"; cleanup_loop' EXIT HUP INT TERM
+cryptsetup luksHeaderBackup --header-backup-file "$_htmp/header.img" "$dev" >/dev/null || fail "cryptsetup luksHeaderBackup failed on $TARGET."
+echo '${CRYPT_HEADER_BEGIN}'
+base64 "$_htmp/header.img"
+echo '${CRYPT_HEADER_END}'
+rm -rf "$_htmp"
+echo "killed_slot=$KILL_SLOT"
+cleanup_loop
+trap - EXIT HUP INT TERM`,
+  );
+}
+
+function parseSlotList(value: string | undefined): number[] {
+  if (!value) return [];
+  return value
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^\d+$/.test(s))
+    .map(Number);
+}
+
+function parseKv(stdout: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const raw of stdout.split(/\r?\n/)) {
+    const eq = raw.indexOf("=");
+    if (eq > 0) map.set(raw.slice(0, eq).trim(), raw.slice(eq + 1).trim());
+  }
+  return map;
+}
+
+/** Result of {@link applyCryptRotateTest}. */
+export interface CryptRotateTestResult {
+  slots: number[];
+  opens: boolean;
+  matchedSlot: number | undefined;
+}
+
+/** Tests a candidate LUKS2 key against the server container without writing the key anywhere. */
+export async function applyCryptRotateTest(
+  remote: RemoteExec,
+  input: CryptRotateTarget,
+  key: string,
+): Promise<CryptRotateTestResult> {
+  assertValidDataKey(key, "Encryption key");
+  const script = renderCryptRotateTestScript(input);
+  const res = await remote.run(script, { input: `${key}\n`, timeoutMs: 120_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not inspect LUKS2 keyslots (exit code ${res.exitCode}): ${res.stderr.trim() || "no output"}.`,
+    );
+  }
+  const kv = parseKv(res.stdout);
+  const matched = kv.get("matched_slot");
+  return {
+    slots: parseSlotList(kv.get("slots")),
+    opens: kv.get("opens") === "yes",
+    matchedSlot: matched !== undefined && /^\d+$/.test(matched) ? Number(matched) : undefined,
+  };
+}
+
+/** Result of {@link applyCryptRotateAdd}. */
+export interface CryptRotateAddResult {
+  slots: number[];
+  oldSlot: number;
+  newSlot: number;
+}
+
+/** Adds `newKey` to a new LUKS2 slot using `oldKey`, both passed solely on stdin. */
+export async function applyCryptRotateAdd(
+  remote: RemoteExec,
+  input: CryptRotateTarget,
+  keys: { oldKey: string; newKey: string },
+): Promise<CryptRotateAddResult> {
+  assertValidDataKey(keys.oldKey, "Old encryption key");
+  assertValidDataKey(keys.newKey, "New encryption key");
+  const script = renderCryptRotateAddScript(input);
+  const res = await remote.run(script, {
+    input: `${keys.oldKey}\n${keys.newKey}\n`,
+    timeoutMs: 180_000,
+  });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not add the new LUKS2 encryption key (exit code ${res.exitCode}): ${res.stderr.trim() || "no output"}.`,
+    );
+  }
+  const kv = parseKv(res.stdout);
+  const oldSlotRaw = kv.get("old_slot");
+  const newSlotRaw = kv.get("new_slot");
+  if (!oldSlotRaw || !/^\d+$/.test(oldSlotRaw) || !newSlotRaw || !/^\d+$/.test(newSlotRaw)) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "LUKS2 key rotation did not report the old and new keyslot numbers.",
+    );
+  }
+  return {
+    slots: parseSlotList(kv.get("slots")),
+    oldSlot: Number(oldSlotRaw),
+    newSlot: Number(newSlotRaw),
+  };
+}
+
+/** Result of {@link applyCryptRotateKill}. */
+export interface CryptRotateKillResult {
+  killedSlot: number;
+  headerBackup: string;
+}
+
+/** Removes `killSlot` using `survivingKey` on stdin, updates `keyId`, and returns the header backup. */
+export async function applyCryptRotateKill(
+  remote: RemoteExec,
+  input: CryptRotateTarget & { killSlot: number; newKeyId: string },
+  survivingKey: string,
+): Promise<CryptRotateKillResult> {
+  assertValidDataKey(survivingKey, "Surviving encryption key");
+  const script = renderCryptRotateKillScript(input);
+  const res = await remote.run(script, { input: `${survivingKey}\n`, timeoutMs: 180_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Could not remove the old LUKS2 keyslot ${input.killSlot} (exit code ${res.exitCode}): ${res.stderr.trim() || "no output"}.`,
+    );
+  }
+  const headerBackup = parseCryptHeaderBackup(res.stdout);
+  if (headerBackup === undefined) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "LUKS2 keyslot removal succeeded but did not return a header backup.",
+    );
+  }
+  return { killedSlot: input.killSlot, headerBackup };
 }

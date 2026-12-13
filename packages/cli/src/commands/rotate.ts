@@ -27,6 +27,7 @@ import {
   rotateAccessToken,
   rotateAutoscaleControllerToken,
   rotateBeszel,
+  rotateDataKey,
   rotateDevice,
   rotateEdgeOriginToken,
   rotateGrant,
@@ -89,7 +90,7 @@ interface RotateFlags extends AppEnvFlags {
 }
 
 /** The SSH keys `opscrew rotate` takes by name. */
-const KEYS: readonly SshKeyName[] = ["deploy-key", "check-key", "preview-key"];
+const KEYS: readonly SshKeyName[] = ["deploy-key", "check-key", "preview-key", "unlock-key"];
 
 /** The names that are one credential each, rotated by a path of its own. */
 const SINGLES = [
@@ -99,6 +100,7 @@ const SINGLES = [
   "edge-origin-token",
   "state-passphrase",
   "recovery-key",
+  "data-key",
   "portainer",
   "monitoring",
   "beszel",
@@ -750,6 +752,14 @@ async function rotate(
       break;
     case "beszel":
       copy = (await rotateBeszel(deps, plan, { services: provision })).copy;
+      break;
+    case "data-key":
+      copy = (
+        await rotateDataKey(deps, plan, {
+          github: github(),
+          ...remote,
+        })
+      ).copy;
       break;
     case "token":
       await replaceToken(deps, plan, request.name, {
