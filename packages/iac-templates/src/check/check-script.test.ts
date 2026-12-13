@@ -10,6 +10,7 @@ import {
   type CheckConfig,
   type CheckEnvironment,
   type CheckIo,
+  parseCryptState,
   run,
   type ServerEntry,
   type ServerReach,
@@ -113,6 +114,7 @@ class World {
   posts: { headers: Record<string, string>; body: string }[] = [];
   logs: string[] = [];
   summaries: string[] = [];
+  outputs: string[] = [];
   sleeps: number[] = [];
   sshCalls: { server: ServerReach; key: string }[] = [];
   hostRequests: string[] = [];
@@ -176,6 +178,9 @@ class World {
       log: (line) => this.logs.push(line),
       summary: async (text) => {
         this.summaries.push(text);
+      },
+      output: async (text) => {
+        this.outputs.push(text);
       },
     };
   }
@@ -2036,5 +2041,86 @@ describe.skipIf(process.platform === "win32")("sshRead", () => {
     ]);
     expect(lines.slice(15)).toEqual(["df", "600", "600", REACH.knownHosts]);
     expect(await readdir(temp)).toEqual([]);
+  });
+});
+
+describe("encrypted data check, unlock output and alerts (081, T8110)", () => {
+  it("parses locked, boot uptime, and unlocked crypt lines from CHECK_COMMAND output", () => {
+    expect(
+      parseCryptState(
+        "scheduled\nscheduled shop crypt locked\nscheduled shop crypt boot 7500\n",
+        "shop",
+      ),
+    ).toEqual({ state: "locked", bootSeconds: 7500 });
+    expect(parseCryptState("scheduled\nscheduled shop crypt locked\n", "shop")).toEqual({
+      state: "locked",
+    });
+    expect(
+      parseCryptState("scheduled\nscheduled shop crypt unlocked 1793188800\n", "shop"),
+    ).toEqual({ state: "unlocked", sinceSeconds: 1793188800 });
+    expect(parseCryptState("scheduled\n", "shop")).toBeUndefined();
+  });
+
+  it("writes locked output, marks snapshots locked without failing, opens issue after >2 intervals or --unlock-failed, and closes on unlocked", async () => {
+    const world = new World();
+    world.config = config({
+      intervalMinutes: 15,
+      environments: [
+        {
+          ...PROD,
+          app: "example-app",
+          snapshots: { app: "example-app", servers: ["hetzner-example-app"] },
+          crypt: { app: "example-app", server: "hetzner-example-app" },
+        },
+      ],
+    });
+    world.answer("example.com", 503);
+    const env = {
+      GITHUB_TOKEN: SECRETS.token,
+      GITHUB_REPOSITORY: REPOSITORY,
+      OPSCREW_CHECK_SSH_KEY: SECRETS.sshKey,
+      OPSCREW_CHECK_SERVER: JSON.stringify([APP_ENTRY]),
+    };
+
+    // 1. Locked for 5 minutes (<= 2 * 15 = 30m): outputs locked env, snapshots read locked, no issue yet.
+    world.disks.set(
+      SERVER_HOST,
+      `${df(40)}\nscheduled\nscheduled example-app crypt locked\nscheduled example-app crypt boot 300\n`,
+    );
+    expect(await run(env, world.io())).toBe(0);
+    expect(world.outputs.at(-1)).toBe("locked=,example-app/prod,\n");
+    expect(world.open()).toHaveLength(0);
+    expect(world.summaries.at(-1)).toContain(
+      "- example-app/prod/snapshot/hetzner-example-app: locked",
+    );
+
+    // 2. Unlock job fails (--unlock-failed): opens one issue for example-app/prod/crypt/hetzner-example-app.
+    expect(
+      await run(
+        { GITHUB_TOKEN: SECRETS.token, GITHUB_REPOSITORY: REPOSITORY },
+        world.io(["--unlock-failed", "example-app/prod"]),
+      ),
+    ).toBe(0);
+    expect(world.open()).toHaveLength(1);
+    expect(world.open()[0]?.title).toContain("encrypted data unlock failed");
+
+    // 3. Locked for >2 intervals (35 minutes = 2100s > 1800s): updates/opens single crypt issue.
+    world.disks.set(
+      SERVER_HOST,
+      `${df(40)}\nscheduled\nscheduled example-app crypt locked\nscheduled example-app crypt boot 2100\n`,
+    );
+    expect(await run(env, world.io())).toBe(0);
+    expect(world.open()).toHaveLength(1);
+    expect(world.open()[0]?.title).toContain("encrypted data stayed locked");
+
+    // 4. Unlocked: closes the issue and emits empty locked output.
+    world.answer("example.com", 200);
+    world.disks.set(
+      SERVER_HOST,
+      `${df(40)}\nscheduled\nscheduled example-app crypt unlocked 1793189000\n`,
+    );
+    expect(await run(env, world.io())).toBe(0);
+    expect(world.outputs.at(-1)).toBe("locked=\n");
+    expect(world.open()).toHaveLength(0);
   });
 });

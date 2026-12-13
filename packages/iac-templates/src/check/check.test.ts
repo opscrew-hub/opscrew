@@ -615,6 +615,86 @@ describe("renderCheck: the credentials' ages", () => {
     });
     expect(file(files, "opscrew/check/check.json")).toMatchSnapshot();
   });
+
+  it("renders unlock-<env> jobs with isolated secrets for encrypted environments, leaving unencrypted outputs unchanged (081, T8110)", () => {
+    const plain = withCheck(testPlan({ domain: "example.com" }));
+    const encryptedProd = DeployPlanSchema.parse({
+      ...plain,
+      dataEncryption: { backing: "file", sizeGb: 20 },
+    });
+    const encryptedStaging = DeployPlanSchema.parse({
+      ...inEnvironment(withCheck(testPlan({ domain: "staging.example.com" })), {
+        name: "staging",
+        secrets: "environment",
+      }),
+      dataEncryption: { backing: "file", sizeGb: 20 },
+    });
+    const files = renderCheck({
+      plans: [encryptedProd, encryptedStaging],
+      repo: PUBLIC,
+    });
+    const wfText = workflowOf(files);
+    const wf = parse(wfText);
+    const cfg = configOf(files);
+    expect(cfg.environments[0].crypt).toEqual({ app: "shop", server: "hetzner-shop" });
+    expect(cfg.environments[1].crypt).toEqual({
+      app: "shop-staging",
+      server: "hetzner-shop-staging",
+    });
+
+    // check job exposes locked output and NEVER references OPSCREW_DATA_KEY or OPSCREW_UNLOCK_SSH_KEY
+    expect(wf.jobs.check.outputs).toEqual({ locked: "${{ steps.run.outputs.locked }}" });
+    expect(JSON.stringify(wf.jobs.check)).not.toContain("OPSCREW_DATA_KEY");
+    expect(JSON.stringify(wf.jobs.check)).not.toContain("OPSCREW_UNLOCK_SSH_KEY");
+
+    // unlock-prod job
+    const unlockProd = wf.jobs["unlock-prod"];
+    expect(unlockProd.needs).toBe("check");
+    expect(unlockProd.if).toContain("contains(needs.check.outputs.locked, ',shop/prod,')");
+    expect(unlockProd.environment).toBe("production");
+    const prodStep = unlockProd.steps.find(
+      (s: { name?: string }) => s.name === "Unlock encrypted data",
+    );
+    expect(prodStep.env).toEqual({
+      DATA_KEY: "${{ secrets.OPSCREW_DATA_KEY }}",
+      UNLOCK_SSH_KEY: "${{ secrets.OPSCREW_UNLOCK_SSH_KEY }}",
+      SERVER: "${{ secrets.OPSCREW_CHECK_SERVER }}",
+    });
+    expect(prodStep.run).toContain("umask 077");
+    expect(prodStep.run).toContain("printf '%s\\n' \"$DATA_KEY\" | ssh");
+    expect(JSON.stringify(unlockProd)).not.toContain("OPSCREW_STAGING_DATA_KEY");
+    expect(JSON.stringify(unlockProd)).not.toContain("OPSCREW_STAGING_UNLOCK_SSH_KEY");
+    expect(JSON.stringify(unlockProd)).not.toContain("OPSCREW_CHECK_SSH_KEY");
+
+    const cleanupStep = unlockProd.steps.find(
+      (s: { name?: string }) => s.name === "Clean up unlock key",
+    );
+    expect(cleanupStep.if).toBe("always()");
+    expect(cleanupStep.run).toContain('rm -rf "$RUNNER_TEMP/opscrew-unlock"');
+
+    const failStep = unlockProd.steps.find(
+      (s: { name?: string }) => s.name === "Report unlock failure",
+    );
+    expect(failStep.if).toBe("failure()");
+    expect(failStep.run).toBe("node opscrew/check/check.mjs --unlock-failed shop/prod");
+    expect(JSON.stringify(failStep)).not.toContain("OPSCREW_DATA_KEY");
+    expect(JSON.stringify(failStep)).not.toContain("OPSCREW_UNLOCK_SSH_KEY");
+
+    // unlock-staging job uses the staging GitHub environment and only its secrets
+    const unlockStaging = wf.jobs["unlock-staging"];
+    expect(unlockStaging.environment).toBe("staging");
+    const stagingStep = unlockStaging.steps.find(
+      (s: { name?: string }) => s.name === "Unlock encrypted data",
+    );
+    expect(stagingStep.env).toEqual({
+      DATA_KEY: "${{ secrets.OPSCREW_STAGING_DATA_KEY }}",
+      UNLOCK_SSH_KEY: "${{ secrets.OPSCREW_STAGING_UNLOCK_SSH_KEY }}",
+      SERVER: "${{ secrets.OPSCREW_STAGING_CHECK_SERVER }}",
+    });
+    expect(JSON.stringify(unlockStaging)).not.toContain("secrets.OPSCREW_DATA_KEY");
+    expect(JSON.stringify(unlockStaging)).not.toContain("secrets.OPSCREW_UNLOCK_SSH_KEY");
+    expect(JSON.stringify(unlockStaging)).not.toContain("OPSCREW_CHECK_SSH_KEY");
+  });
 });
 
 describe("the generated copy of check.mjs", () => {

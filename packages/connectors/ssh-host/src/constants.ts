@@ -410,6 +410,16 @@ const SNAPSHOTS_BODY = [
 ].join(" ");
 
 /**
+ * The part of {@link CHECK_KEY_COMMAND} that reads an encrypted app's lock state from
+ * `/run/opscrew/unlocked/<app>` (feature 081, ADR 0044 D2). Emits nothing for apps without
+ * `.crypt/`. When locked, also emits the server's boot uptime in seconds (`scheduled <app> crypt
+ * boot <seconds>`) so the scheduled check alerts once locked longer than two intervals.
+ * Double-quote-free so it fits inside OpenSSH `command="..."`.
+ */
+const CRYPT_READ =
+  "if test -d $d.crypt; then if test -f /run/opscrew/unlocked/$a; then echo scheduled $a crypt unlocked $(stat -c %Y /run/opscrew/unlocked/$a 2>/dev/null || echo 0); else echo scheduled $a crypt locked; echo scheduled $a crypt boot $(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0); fi; fi;";
+
+/**
  * The only command the check's key can run (OpenSSH's forced command), whatever the client asks.
  * It only reads, and it is one line with no `"`, as it sits inside `command="..."`. In the C
  * locale (any byte is text to grep), it prints
@@ -428,12 +438,30 @@ const SNAPSHOTS_BODY = [
  *     folder's, in Unix seconds;
  * - `controller`, followed by `<ISO UTC time> <controller> <action>` when `.controllers/actions.log`
  *   has an unresolved alerting line (feature 058, ADR 0042 D9), or nothing after `controller` when
- *   none is open.
+ *   none is open;
+ * - `stopped`, followed by `<ISO UTC time>` when `.stopped` is present (feature 079);
+ * - `crypt`, when `.crypt/` exists (feature 081, ADR 0044): `crypt locked` (plus `crypt boot
+ *   <seconds>`) or `crypt unlocked <seconds>`; nothing for unencrypted apps.
  *
  * Nothing else of the logs. `CHECK_COMMAND` in `@opscrew/iac-templates`' `check.mjs` is a copy,
  * which the server's own runner runs, and its `scheduledLog` the same reading of a log's lines.
  */
 export const CHECK_KEY_COMMAND = [
+  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
+  `for d in ${APPS_DIR}/*/; do`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "a=${d%/}; a=${a##*/};",
+  "case $a in *[!a-z0-9-]*) continue;; esac;",
+  "l=$d.snapshots/scheduled.log;",
+  `if test -f $l; then if grep -qxF 'skipped: the app is stopped' $l && test $(grep -c '[^[:space:]]' $l) -eq 1; then echo scheduled $a skipped; else ${SNAPSHOTS_BODY} fi; ${DRILL_READ} fi;`,
+  CONTROLLER_READ,
+  STOPPED_READ,
+  CRYPT_READ,
+  "done",
+].join(" ");
+
+/** The check key's command before it read encrypted data lock state (feature 079). */
+const STOPPED_CHECK_KEY_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   `for d in ${APPS_DIR}/*/; do`,
   // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -518,7 +546,7 @@ export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe(CHECK_KEY_COMMA
  * deploy-key step keeps it too, and inspection lists it with neither the deploy keys nor the check
  * keys, so the check reads what it reads until the check-key step replaces it.
  */
-export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)}|${literalRe(STOPPED_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /** The recipe file that is the preview command, the only one written runnable (0755). */
 export const PREVIEW_COMMAND_FILE = "bin/opscrew-preview";

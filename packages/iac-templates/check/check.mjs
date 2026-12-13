@@ -72,6 +72,13 @@ const STOPPED_READ =
   "echo scheduled $a stopped $(test -f $d.stopped && dd if=$d.stopped bs=4096 count=1 2>/dev/null | awk '{b=b $0} END {if (b ~ /^[ \\t\\r\\n]*\\{/ && b ~ /\\}[ \\t\\r\\n]*$/ && b ~ /[{,][ \\t]*\\042runId\\042[ \\t]*:[ \\t]*\\042[A-Za-z0-9][A-Za-z0-9-]*\\042([ \\t]*[,}])/ && match(b, /[{,][ \\t]*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\\042/)) {t=substr(b,RSTART,RLENGTH); sub(/^.*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/\\042$/,z,t); print t}}');";
 
 /**
+ * Double-quote-free read of an encrypted app's lock state from `/run/opscrew/unlocked/<app>`
+ * (feature 081, ADR 0044 D2). Emits nothing for apps without `.crypt/`.
+ */
+const CRYPT_READ =
+  "if test -d $d.crypt; then if test -f /run/opscrew/unlocked/$a; then echo scheduled $a crypt unlocked $(stat -c %Y /run/opscrew/unlocked/$a 2>/dev/null || echo 0); else echo scheduled $a crypt locked; echo scheduled $a crypt boot $(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0); fi; fi;";
+
+/**
  * What each server runs for the check: the check key's forced command there (a copy of
  * `CHECK_KEY_COMMAND` in OpsCrew's `@opscrew/connector-ssh-host`), which the server's own runner
  * runs here. It only reads. It prints `df -P -B1 /`, then the line `scheduled` (which an older
@@ -115,6 +122,7 @@ export const CHECK_COMMAND = [
   ].join(" "),
   CONTROLLER_READ,
   STOPPED_READ,
+  CRYPT_READ,
   "done",
 ].join(" ");
 
@@ -193,6 +201,9 @@ export const CERTIFICATE_HINT =
 export const SNAPSHOT_HINT =
   "To see why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. The snapshot's output stays on the server, in .snapshots/scheduled.log in the app's folder.";
 
+export const CRYPT_HINT =
+  "To unlock the data now, run `npx opscrew unlock` in this repository (with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod). Check the workflow's unlock job and `npx opscrew status` to see why the automatic unlock did not open it; this issue closes once the check sees the data unlocked.";
+
 /**
  * Runs the check once and returns the exit code: 0 when it could report everything, 1 when it
  * could not (issues turned off while something fails, GitHub's API or the webhook failing).
@@ -202,6 +213,10 @@ export const SNAPSHOT_HINT =
  */
 export async function run(env, io) {
   const { config } = io;
+  const unlockFailed = unlockFailedEnv(io.argv);
+  if (unlockFailed !== undefined) {
+    return reportUnlockFailed(unlockFailed, env, io);
+  }
   const only = onlyServer(io.argv);
   maskSecrets(env, config, io.log);
 
@@ -249,14 +264,22 @@ export async function run(env, io) {
   };
   /** @type {Map<string, Failure | null>} a failure, null for a pass; absent when unknown */
   const results = new Map();
+  /** Environments whose encrypted data was observed locked on this run (for `unlock-<env>` jobs). */
+  const lockedEnvs = new Set();
+  /** Snapshot check keys skipped because the app's encrypted data is locked. */
+  const lockedSnapshots = new Set();
   await Promise.all(
     checks
       .filter((check) => paused[check.environment.key] === undefined)
       .map(async (check) => {
-        const result = await runCheck(check, config.thresholds, read, io);
+        const result = await runCheck(check, config, read, io, lockedEnvs, lockedSnapshots);
         if (result !== undefined) results.set(check.key, result);
       }),
   );
+  if (io.output !== undefined) {
+    const locked = lockedEnvs.size === 0 ? "" : `,${[...lockedEnvs].sort().join(",")},`;
+    await io.output(`locked=${locked}\n`);
+  }
 
   const report = new Reporter(env, io);
   let repository;
@@ -264,7 +287,7 @@ export async function run(env, io) {
     repository = await report.github("GET", "");
   } catch (error) {
     io.log(`::error::${errorText(error)} The check could not report its results.`);
-    await writeSummary(io, results, paused, managed, false);
+    await writeSummary(io, results, paused, managed, false, lockedSnapshots);
     return 1;
   }
   if (only === undefined) {
@@ -280,7 +303,7 @@ export async function run(env, io) {
     } catch (error) {
       if (error.status !== 410) {
         io.log(`::error::${errorText(error)}`);
-        await writeSummary(io, results, paused, managed, false);
+        await writeSummary(io, results, paused, managed, false, lockedSnapshots);
         return 1;
       }
     }
@@ -296,7 +319,7 @@ export async function run(env, io) {
         await report.post({ title: failure.title, text: openingText(failure, io.now()) }, true);
       }
     }
-    await writeSummary(io, results, paused, managed, true);
+    await writeSummary(io, results, paused, managed, true, lockedSnapshots);
     return managed.some((key) => results.get(key)) || !report.ok ? 1 : 0;
   }
 
@@ -331,7 +354,73 @@ export async function run(env, io) {
       }
     }
   }
-  await writeSummary(io, results, paused, managed, false);
+  await writeSummary(io, results, paused, managed, false, lockedSnapshots);
+  return report.ok ? 0 : 1;
+}
+
+/** The environment key of `--unlock-failed <app/env>`, undefined without it. */
+function unlockFailedEnv(argv) {
+  const at = argv.indexOf("--unlock-failed");
+  return at < 0 ? undefined : (argv[at + 1] ?? "");
+}
+
+/**
+ * Opens or updates the environment's `crypt` alert issue when its `unlock-<env>` job fails
+ * (feature 081, ADR 0044). Receives only `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and optional webhook
+ * secrets — never the data key or unlock SSH key.
+ */
+async function reportUnlockFailed(envKey, env, io) {
+  const { config } = io;
+  maskSecrets(env, config, io.log);
+  const environment = config.environments.find((e) => e.key === envKey && e.crypt !== undefined);
+  if (environment === undefined) {
+    io.log(
+      "::error::--unlock-failed takes an encrypted environment key listed in opscrew/check/check.json.",
+    );
+    return 1;
+  }
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPOSITORY) {
+    io.log(
+      "::error::GITHUB_TOKEN and GITHUB_REPOSITORY must be set: run the check in GitHub Actions.",
+    );
+    return 1;
+  }
+  const paused = readPaused(env.OPSCREW_CHECK_PAUSED, io.log);
+  if (paused[environment.key] !== undefined) return 0;
+  const { app, server } = environment.crypt;
+  const key = `${environment.key}/crypt/${server}`;
+  const failure = {
+    title: `OpsCrew check: ${appLabel(key)} encrypted data unlock failed on ${server}`,
+    what: `The scheduled unlock job for ${app} on the server ${server} failed. The app's encrypted data stays locked and the site answers 503.`,
+    hint: CRYPT_HINT,
+  };
+  const report = new Reporter(env, io);
+  let repository;
+  try {
+    repository = await report.github("GET", "");
+  } catch (error) {
+    io.log(`::error::${errorText(error)} The unlock failure could not be reported.`);
+    return 1;
+  }
+  if (repository.has_issues === false) {
+    await report.post({ title: failure.title, text: openingText(failure, io.now()) }, true);
+    return 1;
+  }
+  let open;
+  try {
+    await report.ensureLabel();
+    open = await report.openIssues();
+  } catch (error) {
+    if (error.status === 410) {
+      await report.post({ title: failure.title, text: openingText(failure, io.now()) }, true);
+      return 1;
+    }
+    io.log(`::error::${errorText(error)}`);
+    return 1;
+  }
+  const issue = open.get(key);
+  if (!issue) await report.open(key, failure);
+  else if (issue.title !== failure.title) await report.changed(issue, failure);
   return report.ok ? 0 : 1;
 }
 
@@ -458,6 +547,17 @@ function checksOf(environment, servers, records) {
       app: environment.controller.app,
     });
   }
+  const cryptServer =
+    environment.crypt === undefined ? undefined : servers.get(environment.crypt.server);
+  if (cryptServer !== undefined) {
+    checks.push({
+      key: `${environment.key}/crypt/${cryptServer.id}`,
+      kind: "crypt",
+      environment,
+      server: cryptServer,
+      app: environment.crypt.app,
+    });
+  }
   for (const [name, date] of records.get(environment.key) ?? []) {
     checks.push({
       key: `${environment.key}/credential/${name}`,
@@ -504,17 +604,22 @@ function describe(key) {
       snapshot: "the scheduled snapshot",
       drill: "the scheduled restore drill",
       controller: "the scaling controller",
+      crypt: "the encrypted data lock",
     }[kind] ?? kind;
   return `${appLabel(key)}, ${what} on ${target}`;
 }
 
 /** @returns {Promise<Failure | null | undefined>} */
-function runCheck(check, thresholds, read, io) {
+function runCheck(check, config, read, io, lockedEnvs, lockedSnapshots) {
+  const { thresholds } = config;
   if (check.kind === "https") return checkHttps(check, thresholds, read, io);
   if (check.kind === "certificate") return checkCertificate(check, thresholds, io);
-  if (check.kind === "snapshot") return checkSnapshot(check, read, io);
+  if (check.kind === "snapshot") return checkSnapshot(check, read, io, lockedSnapshots);
   if (check.kind === "drill") return checkDrill(check, read, io);
   if (check.kind === "controller") return checkController(check, read, io);
+  if (check.kind === "crypt") {
+    return checkCrypt(check, config.intervalMinutes, read, io, lockedEnvs);
+  }
   if (check.kind === "credential") return checkCredential(check, io);
   return checkDisk(check, thresholds, read, io);
 }
@@ -666,6 +771,30 @@ function appStoppedSince(output, app) {
   return since;
 }
 
+/**
+ * Parsed `scheduled <app> crypt ...` state from CHECK_COMMAND's output (feature 081, ADR 0044):
+ * - `scheduled <app> crypt locked` (optionally with `scheduled <app> crypt boot <seconds>`)
+ * - `scheduled <app> crypt unlocked <seconds>`
+ * Undefined when the server's output has no crypt line for `app`.
+ */
+export function parseCryptState(output, app) {
+  const prefix = `scheduled ${app} crypt `;
+  const lines = output
+    .split("\n")
+    .filter((each) => each.startsWith(prefix))
+    .map((each) => each.slice(prefix.length).trim());
+  for (const rest of lines) {
+    const unlocked = /^unlocked (\d{1,12})$/.exec(rest);
+    if (unlocked !== null) return { state: "unlocked", sinceSeconds: Number(unlocked[1]) };
+  }
+  if (lines.includes("locked")) {
+    const bootLine = lines.find((rest) => /^boot (\d{1,12})$/.test(rest));
+    const bootSeconds = bootLine === undefined ? undefined : Number(bootLine.slice("boot ".length));
+    return bootSeconds === undefined ? { state: "locked" } : { state: "locked", bootSeconds };
+  }
+  return undefined;
+}
+
 /** The health path over HTTPS: any status below 400 passes, after up to `tries` tries. */
 async function checkHttps(check, t, read, io) {
   const { hostname, healthPath } = check.host;
@@ -675,10 +804,20 @@ async function checkHttps(check, t, read, io) {
   if (appServer !== undefined && appServer.via === "github") {
     const output = await read(appServer);
     if (output !== undefined) {
-      const since = appStoppedSince(output, appFolderName(check.environment));
+      const folder = appFolderName(check.environment);
+      const since = appStoppedSince(output, folder);
       if (since !== undefined) {
         io.log(
           `${hostname}: ${appLabel(check.key)} is stopped on purpose (since ${utc(new Date(since))}); skipping health probe.`,
+        );
+        return undefined;
+      }
+      if (
+        check.environment.crypt !== undefined &&
+        parseCryptState(output, folder)?.state === "locked"
+      ) {
+        io.log(
+          `${hostname}: ${appLabel(check.key)} encrypted data is locked (503 locked page); skipping health probe.`,
         );
         return undefined;
       }
@@ -813,10 +952,15 @@ function parseDf(output) {
  * server's check key is an older OpsCrew's, which reads only the disk, until its next provision.
  * Nothing the log says reaches any text.
  */
-async function checkSnapshot(check, read, io) {
+async function checkSnapshot(check, read, io, lockedSnapshots) {
   const { server, app } = check;
   const output = await read(server);
   if (output === undefined) return undefined;
+  if (parseCryptState(output, app)?.state === "locked") {
+    lockedSnapshots?.add(check.key);
+    io.log(`${server.id}: ${app}'s scheduled snapshots: locked (the encrypted data is locked).`);
+    return undefined;
+  }
   const prefix = `scheduled ${app} `;
   const lines = output
     .split("\n")
@@ -882,6 +1026,12 @@ async function checkDrill(check, read, io) {
   const { server, app, every } = check;
   const output = await read(server);
   if (output === undefined) return undefined;
+  if (parseCryptState(output, app)?.state === "locked") {
+    io.log(
+      `${server.id}: ${app}'s scheduled restore drills: locked (the encrypted data is locked).`,
+    );
+    return undefined;
+  }
   const prefix = `scheduled ${app} drill`;
   const line = output.split("\n").find((each) => each === prefix || each.startsWith(`${prefix} `));
   if (line === undefined) {
@@ -985,6 +1135,40 @@ async function checkController(check, read, io) {
     what: `The ${controller} controller of ${app} on the server ${server.id} at ${utc(new Date(at))}: ${desc.what}`,
     hint: CONTROLLER_HINT,
   };
+}
+
+/**
+ * The encrypted data lock state of an app on its server (feature 081, ADR 0044 D2–D5):
+ * - `unlocked`: closes any open lock issue for this environment;
+ * - `locked`: records the environment in `lockedEnvs` so `unlock-<env>` runs, and opens an issue
+ *   once the server has stayed locked longer than two check intervals.
+ */
+async function checkCrypt(check, intervalMinutes, read, io, lockedEnvs) {
+  const { server, app } = check;
+  const output = await read(server);
+  if (output === undefined) return undefined;
+  const crypt = parseCryptState(output, app);
+  if (crypt === undefined) {
+    io.log(
+      `::warning::The server ${server.id} reported no encrypted-data state for ${app}. \`npx opscrew provision\` updates its check key.`,
+    );
+    return undefined;
+  }
+  if (crypt.state === "unlocked") {
+    io.log(`${server.id}: ${app}'s encrypted data is unlocked.`);
+    return null;
+  }
+  lockedEnvs.add(check.environment.key);
+  io.log(`${server.id}: ${app}'s encrypted data is locked; requesting unlock job.`);
+  const limitSeconds = 2 * intervalMinutes * 60;
+  if (crypt.bootSeconds !== undefined && crypt.bootSeconds > limitSeconds) {
+    return {
+      title: `OpsCrew check: ${appLabel(check.key)} encrypted data stayed locked on ${server.id}`,
+      what: `The encrypted data of ${app} on the server ${server.id} has stayed locked for more than ${plural(2 * intervalMinutes, "minute")} (over two check intervals). Until it is unlocked, the site answers 503.`,
+      hint: CRYPT_HINT,
+    };
+  }
+  return undefined;
 }
 
 /** Line written to `.snapshots/scheduled.log` when a scheduled snapshot skips a stopped app. */
@@ -1270,7 +1454,7 @@ function cutBytes(text, limit) {
 }
 
 /** The job summary: each result, and what the check could not do. */
-async function writeSummary(io, results, paused, managed, issuesOff) {
+async function writeSummary(io, results, paused, managed, issuesOff, lockedSnapshots) {
   if (io.summary === undefined) return;
   const lines = ["## OpsCrew check", ""];
   if (issuesOff) {
@@ -1284,6 +1468,7 @@ async function writeSummary(io, results, paused, managed, issuesOff) {
     const failure = results.get(key);
     let state = "not checked (see the log)";
     if (pause !== undefined) state = `paused: ${pauseText(pause)}`;
+    else if (lockedSnapshots?.has(key)) state = "locked";
     else if (failure) state = `failed: ${failure.what}`;
     else if (failure === null) state = "passed";
     lines.push(`- ${key}: ${state}`);
@@ -1430,6 +1615,9 @@ if (
     log: (line) => console.log(line),
     summary: process.env.GITHUB_STEP_SUMMARY
       ? (text) => appendFile(process.env.GITHUB_STEP_SUMMARY, text)
+      : undefined,
+    output: process.env.GITHUB_OUTPUT
+      ? (text) => appendFile(process.env.GITHUB_OUTPUT, text)
       : undefined,
   });
 }

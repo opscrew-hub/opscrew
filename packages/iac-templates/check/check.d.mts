@@ -62,6 +62,15 @@ export interface CheckEnvironment {
     server: string;
   };
   /**
+   * With encryption at rest on (feature 081, ADR 0044): the app's folder in `/srv/apps` and the
+   * app server's id so `check.mjs` reads `scheduled <app> crypt ...`, writes locked environments
+   * to `GITHUB_OUTPUT`, and opens/closes the environment's lock alert. Absent when off.
+   */
+  crypt?: {
+    app: string;
+    server: string;
+  };
+  /**
    * With `observability.check.credentials` on: the app's committed rotation record (its path from
    * the repository's root), the environment's name in it, the age in days from which a
    * credential's date opens an issue, the environment's first deploy (`since`, the date of a
@@ -137,6 +146,8 @@ export interface CheckIo {
   log(line: string): void;
   /** Appends Markdown to the job summary; absent outside GitHub Actions. */
   summary?: ((markdown: string) => Promise<void>) | undefined;
+  /** Appends `key=value\n` lines to `GITHUB_OUTPUT`; absent outside GitHub Actions. */
+  output?: ((text: string) => Promise<void>) | undefined;
 }
 
 /** Runs the check once; resolves the exit code (0 when it could report everything, else 1). */
@@ -182,6 +193,16 @@ export const SNAPSHOT_HINT: string;
 export const DRILL_HINT: string;
 export const CERTIFICATE_HINT: string;
 export const CONTROLLER_HINT: string;
+export const CRYPT_HINT: string;
+
+/** Parsed `scheduled <app> crypt ...` state from {@link CHECK_COMMAND}'s output. */
+export function parseCryptState(
+  output: string,
+  app: string,
+):
+  | { state: "locked"; bootSeconds?: number }
+  | { state: "unlocked"; sinceSeconds: number }
+  | undefined;
 
 /** How a credential's date came about, in its issue's words, by the date's source. */
 export const CREDENTIAL_DATES: Readonly<Record<"rotated" | "made" | "first-deploy", string>>;
