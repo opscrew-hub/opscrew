@@ -28,9 +28,12 @@ redactor so it never appears in logs, plans, or audit files.
 - **Regions:** Vultr covers all five OpsCrew regions natively — `eu-central` (`fra`, `ams`, `cdg`,
   `lhr`), `eu-north` (`sto`, `ams`), `us-east` (`ewr`, `atl`, `mia`, `ord`), `us-west` (`sjc`,
   `lax`, `sea`), and `ap-southeast` (`sgp`, `syd`, `nrt`).
-- **Plans:** OpsCrew offers Vultr Cloud Compute Regular Performance (`vc2-*`, shared CPU) and
-  Optimized Cloud Compute (`voc-c-*`, dedicated CPU from the live API), priced in **USD** (excluding
-  tax), metered per started hour up to the monthly cap (672 hours).
+- **Plans (cheapest line):** OpsCrew offers Vultr Cloud Compute Regular Performance (`vc2-*`,
+  shared CPU) and Optimized Cloud Compute (`voc-c-*`, dedicated CPU from the live API), priced in
+  **USD** (excluding tax), metered per started hour up to the monthly cap (672 hours). `vc2-*` is
+  Vultr's cheapest line OpsCrew creates, starting at `vc2-1c-2gb` (1 vCPU, 2 GB RAM, 55 GB SSD,
+  $10/month before tax) for a small app with or without PostgreSQL. Sub-$5 plans (US-only) and
+  1 GB `vc2-1c-1gb` ($5/month, below the 2 GB app memory floor) are not picked for full apps.
 - **Stopped instances still bill:** Powering off (`halt`) a Vultr instance reserves its dedicated
   vCPU, RAM, disk, and IP and continues billing until the instance is destroyed via `opscrew destroy`.
 - **Block storage:** 1 to 10,240 GB attached NVMe volumes (`high_perf`) for a storage server, $0.10
