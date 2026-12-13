@@ -383,6 +383,7 @@ describe.skipIf(reason !== undefined)("the off-server copy on Docker", { timeout
       const appFolder = `${baseDir}/apps/${storagePlan.app.name}`;
       const storageRoot = `${baseDir}/storage`;
       const storageDir = `${storageRoot}/${storagePlan.app.name}/files`;
+      write(`${storageRoot}/.opscrew-volume`, `opscrew-volume 1 ${storagePlan.app.name} data\n`);
       const nestedA = `${storageDir}/nested/deep/two words.txt`;
       const nestedB = `${storageDir}/nested/café-über.bin`;
       const contentA = Buffer.from("hello storage world\n", "utf8");

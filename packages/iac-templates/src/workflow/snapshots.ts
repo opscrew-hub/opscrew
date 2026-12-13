@@ -26,10 +26,30 @@ import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
 import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
-import { canaryOnServer, planFilePath, printfFormat, serverLogNote } from "./shared";
+import { canaryOnServer, opscrew, planFilePath, printfFormat, serverLogNote } from "./shared";
 
 /** The snapshots' folder in the app's folder (019 plan.md 12.3, 024 plan.md 1.). */
 export const SNAPSHOTS_DIR = ".snapshots";
+
+/**
+ * On a storage server, verifies the storage volume is mounted (when required) and carries this
+ * server's `.opscrew-volume` marker before `snapshot_take` creates `<root>/.snapshots` or writes
+ * anything under `<root>` (SC-7603).
+ */
+function snapshotVolumeCheck(plan: DeployPlan, server: string): string[] {
+  const storage = storageFolder(plan, server);
+  if (storage === undefined) return [];
+  const file = `${storage.root}/.opscrew-volume`;
+  const marker = `opscrew-volume 1 ${plan.app.name} ${server}`;
+  const read = `"$(head -c 256 ${file} 2> /dev/null | head -n 1)"`;
+  const stopped = `The storage volume isn't mounted on ${server}; run \`npx ${opscrew(plan, "status")}\`. OpsCrew took no snapshot.`;
+  return [
+    `  if ${storage.mount ? `! mountpoint -q ${storage.root} || ` : ""}[ ${read} != ${shellQuote(marker)} ]; then`,
+    `    echo ${shellQuote(stopped)} >&2`,
+    "    return 1",
+    "  fi",
+  ];
+}
 
 /**
  * The snapshots' folder on `server`: `<root>/.snapshots` on a storage server (on the volume,
@@ -1425,6 +1445,7 @@ function functionPieces(
     ]),
     snapshot_take: shellFunction("snapshot_take", [
       '  _take_id="$1"; _take_kind="$2"; _take_version="$3"; shift 3',
+      ...snapshotVolumeCheck(plan, server),
       // T2405's store: Portainer's finisher claims the scheduled `*.partial` folders.
       '  _take_folder="$_take_id.partial"',
       '  if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi',
