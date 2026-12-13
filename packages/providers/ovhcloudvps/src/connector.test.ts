@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OVHCLOUD_VPS_ENDPOINT, OVHCLOUD_VPS_ENV, OVHCLOUD_VPS_IMAGE_ID_ENV } from "./client";
+import { OVHCLOUD_VPS_ENDPOINT, OVHCLOUD_VPS_ENV } from "./client";
 import { ovhcloudVpsConnector } from "./connector";
 
 const ENV: Record<string, string> = {
@@ -17,7 +17,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("ovhcloudVpsConnector", () => {
-  it("reports unconfigured without calling fetch when credentials are missing", async () => {
+  it("reports unconfigured without calling fetch when credentials are missing or conflict with OAuth2 env vars", async () => {
     let called = false;
     const connector = ovhcloudVpsConnector({
       env: {},
@@ -30,9 +30,22 @@ describe("ovhcloudVpsConnector", () => {
     const check = await connector.verifyCredentials();
     expect(check.ok).toBe(false);
     expect(called).toBe(false);
+
+    const conflicting = ovhcloudVpsConnector({
+      env: { ...ENV, OVH_CLIENT_ID: "oauth-client-id" },
+      fetch: async () => {
+        called = true;
+        return jsonResponse({});
+      },
+    });
+    expect(conflicting.configured).toBe(false);
+    const conflictCheck = await conflicting.verifyCredentials();
+    expect(conflictCheck.ok).toBe(false);
+    expect(conflictCheck.message).toContain("OVH_CLIENT_ID");
+    expect(called).toBe(false);
   });
 
-  it("verifies consumer key routes and rejects missing order or /vps routes", async () => {
+  it("verifies consumer key routes and rejects missing order, email-history, or /vps/* routes", async () => {
     const bad = ovhcloudVpsConnector({
       env: ENV,
       now: () => new Date("2026-12-12T00:00:00Z"),
@@ -44,8 +57,11 @@ describe("ovhcloudVpsConnector", () => {
     });
     const badCheck = await bad.verifyCredentials();
     expect(badCheck.ok).toBe(false);
-    expect(badCheck.message).toContain("POST /order/cart*");
-    expect(badCheck.message).toContain("GET /vps*");
+    expect(badCheck.message).toContain("POST /order/cart");
+    expect(badCheck.message).toContain("GET /me/order/*");
+    expect(badCheck.message).toContain("POST /me/order/*/pay");
+    expect(badCheck.message).toContain("GET /me/notification/email/history");
+    expect(badCheck.message).toContain("GET /vps/*");
 
     const good = ovhcloudVpsConnector({
       env: ENV,
@@ -64,25 +80,23 @@ describe("ovhcloudVpsConnector", () => {
     expect((await good.verifyCredentials()).ok).toBe(true);
   });
 
-  it("resolves image_id from API or OPSCREW_OVHCLOUDVPS_IMAGE_ID override", async () => {
-    const withOverride = ovhcloudVpsConnector({
-      env: { ...ENV, [OVHCLOUD_VPS_IMAGE_ID_ENV]: "uuid-override-2404" },
-    });
-    expect(await withOverride.resolveImageId("Ubuntu 24.04", "DE")).toBe("uuid-override-2404");
-
+  it("resolves server image_id from /vps/{serviceName}/images/available via resolveServerImageId", async () => {
     const fromApi = ovhcloudVpsConnector({
       env: ENV,
       now: () => new Date("2026-12-12T00:00:00Z"),
       fetch: async (url) => {
         const u = String(url);
-        if (u.endsWith("/1.0/vps")) return jsonResponse(["vps-001.vps.ovh.net"]);
-        if (u.endsWith("/images/available")) return jsonResponse(["img-ub24"]);
+        if (u.endsWith("/vps/vps-001.vps.ovh.net/images/available")) {
+          return jsonResponse(["img-ub24"]);
+        }
         if (u.endsWith("/images/available/img-ub24")) {
           return jsonResponse({ id: "img-ub24", name: "Ubuntu 24.04" });
         }
         return jsonResponse({}, 404);
       },
     });
-    expect(await fromApi.resolveImageId("Ubuntu 24.04", "DE")).toBe("img-ub24");
+    expect(await fromApi.resolveServerImageId("vps-001.vps.ovh.net", "Ubuntu 24.04")).toBe(
+      "img-ub24",
+    );
   });
 });

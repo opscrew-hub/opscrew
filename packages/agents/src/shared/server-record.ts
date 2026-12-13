@@ -12,13 +12,19 @@ import {
 } from "@opscrew/core";
 import {
   AppKeySchema,
+  CloudProviderSchema,
   type DeployTarget,
   DeviceNameSchema,
   EnvironmentNameSchema,
   PortainerWebSchema,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import {
+  CLOUD_PROVIDERS,
+  CLOUD_TARGET_PROVIDERS,
+  ordersInLocation,
+  setsUpByHostPlan,
+} from "@opscrew/providers";
 import { z } from "zod";
 
 /** A server's public addresses. */
@@ -286,9 +292,19 @@ export function gatewayInNetwork(address: string, gateway: string): boolean {
 export const CreatedServerSchema = z
   .strictObject({
     /**
+     * Creator provider id for a server ordered in a declared location (for example `ovhcloudvps`);
+     * absent for servers on the user's own hardware (Proxmox VE), where `address` is required.
+     */
+    provider: CloudProviderSchema.optional(),
+    /**
+     * Provider image UUID resolved once after the initial order plan (OVHcloud VPS two-plan order)
+     * and kept locally so later engine runs (rebuild, drift, destroy) do not query the API again.
+     */
+    imageId: z.string().min(1).optional(),
+    /**
      * The IPv4 address with its network's prefix (`192.168.1.50/24`), or `dhcp`, for a server on
-     * the user's own hardware. Absent when the server is ordered in a declared provider location
-     * (the provider assigns its public address).
+     * the user's own hardware. Absent only when `provider` orders servers in a declared location
+     * (`ordersInLocation(provider)`).
      */
     address: z.union([z.literal("dhcp"), z.cidrv4()]).optional(),
     /** The gateway of a static address, in its network; absent with `dhcp` or provider-assigned address. */
@@ -307,6 +323,13 @@ export const CreatedServerSchema = z
   .refine((created) => created.agent || created.keyPath !== undefined, KEY_OR_AGENT)
   .superRefine((created, ctx) => {
     if (created.address === undefined) {
+      if (created.provider === undefined || !ordersInLocation(created.provider)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["address"],
+          message: "is required unless the provider orders servers in a location",
+        });
+      }
       if (created.gateway !== undefined) {
         ctx.addIssue({
           code: "custom",

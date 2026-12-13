@@ -115,7 +115,7 @@ export function destroyConfirmPrompt(
       return `Type ${name} (the app's name) to remove what is left of it as listed above; its ${created.noun} is ${done} already (anything else cancels)`;
     }
     if (created.confirmByEmail === true) {
-      return `Type ${name} (the ${created.noun}'s name) to terminate the ${created.noun} (billing stops only once you confirm the email) and delete the rest listed above (anything else cancels)`;
+      return `Type ${name} (the ${created.noun}'s name) to terminate the ${created.noun} (Terraform requests termination and confirms it from the account's emails, up to 30 minutes) and delete the rest listed above (anything else cancels)`;
     }
     return created.released === true
       ? `Type ${name} (the app's name) to release the ${created.noun} you ordered, never deleting it, and delete the rest listed above (anything else cancels)`

@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import type { CloudProviderDefinition } from "@opscrew/contracts";
 import { APP_SERVER, allPublicPortsOf, type DeployPlan } from "@opscrew/plan-schema";
+import { ordersInLocation } from "@opscrew/providers";
 import { usesCloudflare } from "../predicates";
 import { ownAccessMode, tunnelMode, webFilterMode } from "../tunnel";
 import type { RenderContext } from "../types";
@@ -73,16 +74,12 @@ const ADOPTED_NOTE = [
 const ORDERED_NOTE = [
   `# The app's server is one OpsCrew orders at its provider (module "server") and then sets up over`,
   "# SSH as a server you own. Its admin key and resolved image id are never committed: OpsCrew passes",
-  "# them as TF_VAR_* when it runs the engine.",
+  "# them as TF_VAR_* from .opscrew/server.json when it runs the engine.",
 ];
 
-/** True when `created` is ordered by Terraform at a provider location (not own hardware, not adopted). */
+/** True when `created` is ordered in a declared provider location (adopted or Terraform-ordered), not own hardware. */
 function isOrderedCreated(created: CreatedServerCall | undefined): boolean {
-  return (
-    created !== undefined &&
-    created.location !== undefined &&
-    created.provider.terraform.connectorServerAdoption !== true
-  );
+  return created !== undefined && ordersInLocation(created.provider.id);
 }
 
 const CREATED_EXTRAS_NOTE = "# The app's extra servers below are ones OpsCrew creates too.";
@@ -182,12 +179,11 @@ function createdServerModule(plan: DeployPlan, created: CreatedServerCall): stri
 /** The note at the top of `main.tf` on who creates the servers. */
 function serversNote(created: CreatedServerCall | undefined, extras: boolean): string[] {
   if (created !== undefined) {
-    const note =
-      created.location === undefined
-        ? CREATED_NOTE
-        : isOrderedCreated(created)
-          ? ORDERED_NOTE
-          : ADOPTED_NOTE;
+    const note = !isOrderedCreated(created)
+      ? CREATED_NOTE
+      : created.provider.terraform.connectorServerAdoption === true
+        ? ADOPTED_NOTE
+        : ORDERED_NOTE;
     return extras ? [...note, CREATED_EXTRAS_NOTE] : note;
   }
   return extras ? OWN_NOTE_WITH_EXTRAS : OWN_NOTE;

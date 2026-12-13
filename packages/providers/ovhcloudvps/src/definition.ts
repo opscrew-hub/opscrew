@@ -1,11 +1,18 @@
-import type { CloudProviderDefinition, ModuleCall, ProviderSecOps } from "@opscrew/contracts";
-import { listText } from "@opscrew/core";
+import type {
+  CloudProviderDefinition,
+  ModuleCall,
+  PlannedFirewallRule,
+  PlannedResourceJson,
+  ProviderSecOps,
+} from "@opscrew/contracts";
+import { isRecord, listText } from "@opscrew/core";
 import declaration from "../declaration.json";
 import {
   OVHCLOUD_VPS_CONSOLE_URL,
   OVHCLOUD_VPS_CREDENTIALS_HINT,
   OVHCLOUD_VPS_ENDPOINT,
   OVHCLOUD_VPS_ENV,
+  OVHCLOUD_VPS_REQUIRED_ROUTES_SUMMARY,
   OVHCLOUD_VPS_TOKEN_URL,
 } from "./client";
 import { ovhcloudVpsConnector } from "./connector";
@@ -26,20 +33,74 @@ function nameArgument({ extra }: ModuleCall): readonly [string, string] {
   return ["name", extra === undefined ? "var.app_name" : `"\${var.app_name}-${extra}"`];
 }
 
+/** The web's CIDRs, only on the VPS that serves the web (not on an extra server). */
+function httpArguments({ extra }: ModuleCall): (readonly [string, string])[] {
+  return extra === undefined ? [["http_allowed_cidrs", "var.http_allowed_cidrs"]] : [];
+}
+
+/** Resource address without `count`/`for_each` keys: `module.a[0].x.y["k"]` becomes `module.a.x.y`. */
+function configAddress(address: string): string {
+  return address.replace(/\[[^\]]*\]/g, "");
+}
+
+/** Module prefix of a resource address (e.g. `"module.server."`), or `""` at root. */
+function modulePrefix(address: string): string {
+  return /^(module\.[^.]+\.)/.exec(address)?.[1] ?? "";
+}
+
+/** A list attribute's strings, or none. */
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** The planned host-plan firewall rules recorded in `terraform_data.firewall`'s `input`. */
+function wantedFirewall(resource: PlannedResourceJson): Record<string, unknown> {
+  return isRecord(resource.values.input) ? resource.values.input : {};
+}
+
 /**
- * SecOps checks for OVHcloud VPS: `ovh_vps` has no cloud security group; OpsCrew's host plan
- * sets up the server's own firewall (nftables/UFW) over SSH right after creation (ADR 0029 D15).
+ * The planned host-plan firewall's rules, in the Hetzner rule shape: one rule per port (none means
+ * every port), its IPv4 and IPv6 sources together. A loopback sentinel (`127.0.0.1/32`, `::1/128`)
+ * stands for a family with no network and opens nothing.
+ */
+function inboundRules(resource: PlannedResourceJson): PlannedFirewallRule[] {
+  const rules = wantedFirewall(resource).rules;
+  return (Array.isArray(rules) ? rules : []).filter(isRecord).flatMap((rule) => {
+    const sources = [...strings(rule.ipv4), ...strings(rule.ipv6)];
+    const protocol = typeof rule.protocol === "string" ? rule.protocol : "";
+    const ports = strings(rule.ports);
+    return (ports.length === 0 ? [""] : ports).map((port) => ({
+      direction: "in",
+      protocol,
+      port,
+      source_ips: sources,
+    }));
+  });
+}
+
+/**
+ * SecOps checks for OVHcloud VPS: `ovh_vps` has no cloud security group, so the module records
+ * OpsCrew's host-plan UFW/nftables rules in `terraform_data.firewall` (matching Proxmox VE).
  */
 const SECOPS: ProviderSecOps = {
   noun: "VPS",
-  firewallCheck: "server",
   sshKeyAttribute: "public_ssh_key",
-  rules: () => [],
-  attached: () => false,
+  rules: inboundRules,
+  attached: (server, firewalls) => {
+    const serviceName =
+      typeof server.values.service_name === "string" ? server.values.service_name : "";
+    const prefix = modulePrefix(configAddress(server.address));
+    return firewalls.some(
+      (firewall) =>
+        (serviceName !== "" &&
+          strings(wantedFirewall(firewall).server_ids).includes(serviceName)) ||
+        modulePrefix(configAddress(firewall.address)) === prefix,
+    );
+  },
   attachedText:
-    "Cloud firewall: none; server firewall: on. OVHcloud VPS has no cloud security group; OpsCrew's host plan configures the server's own firewall right after creation.",
+    "The VPS has OpsCrew's host-plan firewall recorded in the plan (`terraform_data.firewall`), applied on the VPS over SSH right after creation.",
   unattachedText:
-    "Cloud firewall: none; server firewall: off. Run `opscrew provision` to apply OpsCrew's host plan and configure the server's firewall.",
+    "No firewall resource is recorded for this VPS in the plan. Add OpsCrew's `terraform_data.firewall` resource to the module.",
   keylessText:
     "The VPS has no SSH key (`public_ssh_key`) in the plan; OpsCrew requires an SSH key and suppresses default password emails.",
   backupsText:
@@ -64,7 +125,8 @@ export const definition: CloudProviderDefinition = {
       [OVHCLOUD_VPS_ENV.endpoint]: `OVHcloud API zone (${OVHCLOUD_VPS_ENDPOINT})`,
       [OVHCLOUD_VPS_ENV.applicationKey]: "OVHcloud v1 API application key",
       [OVHCLOUD_VPS_ENV.applicationSecret]: "OVHcloud v1 API application secret",
-      [OVHCLOUD_VPS_ENV.consumerKey]: "OVHcloud v1 API consumer key (order + /vps* routes)",
+      [OVHCLOUD_VPS_ENV.consumerKey]:
+        "OVHcloud v1 API consumer key (order, email-history, and /vps/* routes)",
     },
     mode: "all",
     createUrl: OVHCLOUD_VPS_TOKEN_URL,
@@ -135,13 +197,13 @@ export const definition: CloudProviderDefinition = {
   terraform: {
     provider: { name: "ovh", source: "ovh/ovh", version: "~> 2.25.0" },
     serverResourceType: "ovh_vps",
-    firewallResourceType: "",
+    firewallResourceType: "terraform_data.firewall",
     connectorFirewall: false,
     connectorBackups: false,
     connectorRemoval: false,
     homeCacheFiles: [],
     mirroredAttributes: {},
-    lifecycleIgnored: ["image_id", "public_ssh_key", "do_not_send_password"],
+    lifecycleIgnored: ["do_not_send_password"],
     module: { name: "ovhcloudvps-server", files: MODULE_FILES },
     credentialsComment: `Credentials from the ${listText(ENV_VARS)} environment variables (never stored in files or state).`,
     deleteProtectionVariable: false,
@@ -158,6 +220,8 @@ export const definition: CloudProviderDefinition = {
       ["image", `var.${call.prefix}image`],
       ["image_id", "var.created_image_id"],
       ["admin_ssh_public_key", "var.admin_ssh_public_key"],
+      ["ssh_allowed_cidrs", "var.ssh_allowed_cidrs"],
+      ...httpArguments(call),
       // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
       ["app_tag", '"opscrew-app:${var.app_name}"'],
     ],
@@ -169,7 +233,7 @@ export const definition: CloudProviderDefinition = {
     },
     interview: {
       label: "OVHcloud VPS",
-      hint: "month-by-month OVHcloud VPS ordered via the OVH API (from EUR 4.49/mo) and set up over SSH; termination requires email confirmation",
+      hint: "month-by-month OVHcloud VPS ordered via the OVH API (from EUR 4.49/mo) and set up over SSH",
     },
     design: { summaryNoun: "OVHcloud VPS", titleSuffix: " on OVHcloud VPS" },
     init: {
@@ -184,24 +248,23 @@ export const definition: CloudProviderDefinition = {
         "OVHcloud VPS backup options are not enabled; OpsCrew's own snapshots (`opscrew snapshot`) cover the app's data and keep an encrypted copy off the server.",
       cloudFirewall: "the server's own firewall (managed by OpsCrew's host plan)",
       deletes: (app) =>
-        `the OVHcloud VPS (\`opscrew-app:${app}\`) by requesting termination; OVHcloud emails a confirmation link to your account's admin contact, and billing stops only once confirmed`,
+        `the OVHcloud VPS (\`opscrew-app:${app}\`): Terraform requests termination and confirms it from the account's emails (which can take up to 30 minutes)`,
       connectNote: [
-        "- **OVHcloud VPS (host-plan setup):** OpsCrew orders the VPS through `ovh_vps` with your admin SSH key and sets up Docker, the deploy login and firewall over SSH.",
+        "- **OVHcloud VPS (host-plan setup):** OpsCrew orders the VPS in two hash-approved plans (order with Ubuntu 24.04 and password emails suppressed, then rebuild with your admin SSH key) and sets up Docker, the deploy login and firewall over SSH.",
       ],
       snapshotReason: "the app keeps data on the server",
       snapshotFirst: [
         "OpsCrew offers its own snapshot of the data first,",
-        "  with its encrypted copy off the server. Confirming OVHcloud's termination email deletes the VPS and its local data.",
+        "  with its encrypted copy off the server. Terminating the VPS deletes the VPS and its local data.",
       ],
       noSnapshot: [
-        "- **Snapshot:** this app keeps no database on the server, so OpsCrew does not offer a snapshot before requesting termination.",
+        "- **Snapshot:** this app keeps no database on the server, so OpsCrew does not offer a snapshot before terminating it.",
       ],
       deleteProtectionNote: [
-        "- **Email-confirmed termination:** `opscrew destroy` requests termination from OVHcloud, which sends a confirmation email to your account's admin contact. Billing stops only once you confirm that email; `opscrew status` reports when a VPS is still awaiting confirmation.",
+        "- **Email-confirmed termination:** `opscrew destroy` requests termination from OVHcloud and Terraform confirms it from the account's emails, which can take up to 30 minutes. If destroy stops after the request, `opscrew status` reports that the VPS is awaiting the email's confirmation until it is gone.",
       ],
       whatRemains: (image, folder, workflowPath) => [
-        "- **What remains:** the OVHcloud VPS until your account's admin contact confirms the termination email (billing stops only once confirmed), the",
-        `  container images in GitHub Container Registry (\`${image}\`), and the files in this repository (\`${folder}/\` and \`${workflowPath}\`).`,
+        `- **What remains:** the container images in GitHub Container Registry (\`${image}\`), and the files in this repository (\`${folder}/\` and \`${workflowPath}\`). If termination stopped before confirmation completed, the OVHcloud VPS stays until confirmed.`,
       ],
       hostKey: "the VPS's host key",
     },
@@ -212,7 +275,7 @@ export const definition: CloudProviderDefinition = {
       snapshotBilled: "not managed by OpsCrew",
       lookup: (app) => `named \`opscrew-app:${app}\` in ${CONSOLE}`,
       tokenHint: (command) =>
-        `Set ${listText(ENV_VARS)} (with /me, /me/payment/method, /order/cart* and /vps* access rules) and run \`${command}\` again.`,
+        `Set ${listText(ENV_VARS)} (with ${OVHCLOUD_VPS_REQUIRED_ROUTES_SUMMARY}) and run \`${command}\` again.`,
     },
     secops: SECOPS,
   },

@@ -11,7 +11,7 @@
  */
 import { readFile } from "node:fs/promises";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
-import type { PhaseName, ServerSnapshotApi } from "@opscrew/contracts";
+import type { PhaseName, ServerSnapshotApi, VpsConnector } from "@opscrew/contracts";
 import { durationText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider, ordersInLocation } from "@opscrew/providers";
@@ -41,6 +41,7 @@ import {
   readAdoptedServer,
   readCreatedServer,
   readOwnServer,
+  recordCreatedServer,
   recordOwnServer,
   type ServerAddress,
 } from "../shared/server-record";
@@ -228,36 +229,22 @@ export const ORDERED_VARIABLES = {
   imageId: "TF_VAR_created_image_id",
 } as const;
 
-/** Optional connector capability to resolve a named OS image to a provider image id before a plan. */
-export interface CreatedImageResolver {
-  resolveImageId(image: string, location: string): Promise<string>;
-}
-
-function hasImageResolver(value: unknown): value is CreatedImageResolver {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "resolveImageId" in value &&
-    typeof (value as { resolveImageId?: unknown }).resolveImageId === "function"
-  );
-}
-
 /**
  * Sets the created server's root variables in `env` from `.opscrew/server.json` → `created`, never
  * in a file (074 design 5): on own hardware, its address with its prefix (or `dhcp`), its gateway
  * (empty with `dhcp`) and the admin login's public key ({@link adminPublicKey}); for a server
- * ordered in a declared provider location (OVHcloud VPS), its admin public key and the provider's
- * resolved image id (`TF_VAR_created_image_id`), never a LAN address or gateway; for a server
- * OpsCrew adopts, from `adopted` instead ({@link ADOPTED_VARIABLES}). Returns the record.
+ * ordered in a declared provider location (OVHcloud VPS), its admin public key and the cached
+ * provider image id (`TF_VAR_created_image_id`, empty on the initial order plan before the VPS
+ * exists and populated in `.opscrew/server.json` once resolved after plan 1), never calling the
+ * provider API here; for a server OpsCrew adopts, from `adopted` instead ({@link ADOPTED_VARIABLES}).
+ * Returns the record.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no answers about the server, or
  * provision hasn't read an adopted server's address yet, and from {@link adminPublicKey}.
  */
 export async function setCreatedVariables(
-  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor"> &
-    Partial<Pick<PhaseDeps, "fetch" | "version">>,
+  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
   created: CreatedTarget,
   env: Record<string, string | undefined>,
-  options?: { imageResolver?: CreatedImageResolver },
 ): Promise<CreatedServer | (AdoptedServer & { ipv4: string })> {
   if (adoptsServers(created.provider)) {
     const adopted = await readAdoptedServer(deps.paths);
@@ -285,46 +272,91 @@ export async function setCreatedVariables(
   if (record === undefined) throw createdServerUnknown(created.provider);
   if (ordersInLocation(created.provider)) {
     const definition = cloudProvider(created.provider);
-    const location = created.location;
-    if (location === undefined) {
+    if (created.location === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `opscrew/plan.yaml has no target.created.location for the ${definition.displayName} ${definition.serverNoun}. Nothing was changed.`,
         { hint: "Run `opscrew design` again, which records the location." },
       );
     }
-    const adminKey = await adminPublicKey(deps, record);
-    env[ORDERED_VARIABLES.adminKey] = adminKey;
-    const resolver =
-      options?.imageResolver ??
-      ((): CreatedImageResolver | undefined => {
-        const connector = vpsConnector(created.provider, {
-          env: deps.env,
-          redactor: deps.redactor,
-          fetch: deps.fetch ?? globalThis.fetch,
-          version: deps.version ?? "0.1.0",
-        });
-        return hasImageResolver(connector) ? connector : undefined;
-      })();
-    if (resolver !== undefined) {
-      const image = created.image ?? definition.offering.defaultImage;
-      env[ORDERED_VARIABLES.imageId] = await resolver.resolveImageId(image, location);
-    }
+    env[ORDERED_VARIABLES.adminKey] = await adminPublicKey(deps, record);
+    env[ORDERED_VARIABLES.imageId] = record.imageId ?? "";
     return record;
+  }
+  if (record.address === undefined) {
+    throw createdServerUnknown(created.provider);
   }
   const values = {
     [CREATED_VARIABLES.address]: record.address,
     [CREATED_VARIABLES.gateway]: record.gateway ?? "",
     [CREATED_VARIABLES.adminKey]: await adminPublicKey(deps, record),
   };
-  for (const address of [
-    record.address === undefined ? undefined : addressHost(record.address),
-    record.gateway,
-  ]) {
+  for (const address of [addressHost(record.address), record.gateway]) {
     if (address !== undefined) deps.redactor.addName(address, "server-address");
   }
   Object.assign(env, values);
   return record;
+}
+
+/**
+ * Resolves the provider's OS image UUID once for a newly ordered server (`server_id` from plan 1's
+ * outputs), stores it in `.opscrew/server.json` → `created.imageId`, and returns it for plan 2
+ * (rebuild with `image_id` + `public_ssh_key`). Fails closed when the provider connector does not
+ * implement `resolveServerImageId`.
+ */
+export async function resolveOrderedServerImage(
+  deps: Pick<PhaseDeps, "paths" | "env" | "fetch" | "redactor" | "version" | "reporter">,
+  input: {
+    plan: Pick<DeployPlan, "target">;
+    outputs: Readonly<Record<string, unknown>>;
+    connector?: Pick<VpsConnector, "resolveServerImageId">;
+  },
+): Promise<string> {
+  const created = createdTarget(input.plan);
+  if (
+    created === undefined ||
+    !ordersInLocation(created.provider) ||
+    adoptsServers(created.provider)
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Only a server ordered in a declared provider location resolves an image id after creation.",
+    );
+  }
+  const record = await readCreatedServer(deps.paths);
+  if (record === undefined) throw createdServerUnknown(created.provider);
+  if (record.imageId !== undefined) return record.imageId;
+  const definition = cloudProvider(created.provider);
+  const serverId = stringOutput(input.outputs, "server_id");
+  if (serverId === undefined) {
+    throw new OpsCrewError(
+      "ENGINE_FAILED",
+      `The ${definition.displayName} ${definition.serverNoun} was ordered, but the infrastructure state has no server_id output to look up its available images.`,
+      { hint: "Run `opscrew provision` again after checking the server in the provider console." },
+    );
+  }
+  const resolve =
+    input.connector !== undefined
+      ? input.connector.resolveServerImageId
+      : vpsConnector(created.provider, deps).resolveServerImageId;
+  if (resolve === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${definition.displayName} does not expose an image resolver for its ordered ${definition.serverNoun}s, so OpsCrew cannot rebuild it with your SSH key.`,
+      {
+        hint: `Check the ${definition.displayName} provider connector or upgrade OpsCrew, then run \`opscrew provision\` again.`,
+      },
+    );
+  }
+  const image = created.image ?? definition.offering.defaultImage;
+  deps.reporter.step(`Resolving ${definition.displayName} image id for "${image}" on ${serverId}`);
+  const imageId = await resolve(serverId, image);
+  await recordCreatedServer(deps.paths, {
+    ...record,
+    provider: created.provider,
+    imageId,
+  });
+  return imageId;
 }
 
 /**

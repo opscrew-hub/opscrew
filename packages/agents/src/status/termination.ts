@@ -1,4 +1,4 @@
-import type { AppServer, ServerSnapshotApi } from "@opscrew/contracts";
+import type { ServerSnapshotApi } from "@opscrew/contracts";
 import { errorText, isUserFacingError } from "@opscrew/core";
 import { type CloudProvider, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -7,10 +7,6 @@ import { vpsConnector } from "../providers";
 
 /** Status reported by a `confirm-by-email` connector when termination awaits email confirmation. */
 export const AWAITING_EMAIL_CONFIRMATION_STATUS = "awaiting-email-confirmation";
-
-/** Pattern matching a server status that indicates termination is awaiting email confirmation. */
-const AWAITING_RE =
-  /awaiting[-_\s]*email[-_\s]*confirmation|pending[-_\s]*(?:resiliation|termination)/i;
 
 /** One server awaiting email confirmation of its termination. */
 export interface PendingEmailTermination {
@@ -35,14 +31,12 @@ function emailConfirmProvider(plan: Pick<DeployPlan, "target">): CloudProvider |
   return cloudProvider(id).offering.removal.kind === "confirm-by-email" ? id : undefined;
 }
 
-function isAwaitingConfirmation(server: AppServer, destroyed: boolean): boolean {
-  return destroyed || AWAITING_RE.test(server.status);
-}
-
 /**
- * Checks whether a server at a `confirm-by-email` provider (OVHcloud VPS) is still awaiting the
- * admin contact's email confirmation of termination, read-only. Returns no lines for any other
- * provider, when the provider's credentials are not set, or once the server is gone.
+ * Checks whether a server at a `confirm-by-email` provider (OVHcloud VPS) is still present after
+ * `opscrew destroy` recorded `plan.deployment.destroyedAt` (meaning destroy stopped after
+ * requesting termination and the VPS is awaiting the email's confirmation), read-only. Returns no
+ * lines for any other provider, before destroy, when credentials are not set, or once the server
+ * is gone. Never guesses from provider status substrings (such as `pendingDebt` or `expired`).
  */
 export async function emailTerminationStatusReport(
   deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version" | "audit">,
@@ -51,10 +45,10 @@ export async function emailTerminationStatusReport(
 ): Promise<EmailTerminationStatus> {
   const providerId = emailConfirmProvider(plan);
   if (providerId === undefined) return { lines: [], awaiting: [] };
+  if (plan.deployment.destroyedAt === undefined) return { lines: [], awaiting: [] };
   const servers = serversOverride ?? vpsConnector(providerId, deps).servers;
   if (servers === undefined) return { lines: [], awaiting: [] };
   const definition = cloudProvider(providerId);
-  const destroyed = plan.deployment.destroyedAt !== undefined;
   try {
     const found = await servers.findAppServers(plan.app.name, [plan.app.name]);
     await deps.audit.append({
@@ -64,9 +58,11 @@ export async function emailTerminationStatusReport(
       target: providerId,
       decision: "allow",
     });
-    const awaiting = found
-      .filter((server) => isAwaitingConfirmation(server, destroyed))
-      .map((server) => ({ id: server.id, name: server.name, provider: providerId }));
+    const awaiting = found.map((server) => ({
+      id: server.id,
+      name: server.name,
+      provider: providerId,
+    }));
     if (awaiting.length === 0) return { lines: [], awaiting: [] };
     const lines = awaiting.map((server) =>
       deps.redactor.redact(

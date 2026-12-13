@@ -1247,6 +1247,10 @@ export function answersToOrderedCreatedServer(
     );
   }
   return CreatedServerSchema.parse({
+    provider: context.provider,
+    ...(previous?.provider === context.provider && previous.imageId !== undefined
+      ? { imageId: previous.imageId }
+      : {}),
     ...(agent ? {} : { keyPath }),
     agent,
     reachable: true,

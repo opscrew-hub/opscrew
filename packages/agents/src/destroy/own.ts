@@ -292,7 +292,7 @@ interface CreatedWords {
   it: string;
   /** True for a server OpsCrew adopted: released, never deleted. */
   released: boolean;
-  /** True when the provider emails the admin contact to confirm termination before billing stops. */
+  /** True when the provider's destroy confirms termination through the account's emails. */
   confirmByEmail?: boolean;
   /** What the teardown's plan does to it, as in "this deletes …" or "this releases …". */
   fate: string;
@@ -324,8 +324,8 @@ function createdWords(created: CreatedTarget, name: string): CreatedWords {
       it,
       released: false,
       confirmByEmail: true,
-      fate: `terminates ${it} with everything on it; ${on} emails the account's admin contact to confirm, and billing stops only once that email is confirmed`,
-      stays: `${on} emailed a termination confirmation to the account's admin contact for ${it}. Billing stops only once that email is confirmed (${provider.texts.destroy.console}). Everything else on ${on} stays.`,
+      fate: `terminates ${it} with everything on it; Terraform requests termination and confirms it from the account's emails, which can take up to 30 minutes`,
+      stays: `Everything else on ${on} stays: Terraform requested and confirmed termination for ${it}. If destroy stopped after the request, the ${noun} awaits the email's confirmation (${provider.texts.destroy.console}).`,
     };
   }
   return {
@@ -351,7 +351,7 @@ function createdDataLoss(plan: DeployPlan, vm: CreatedWords): string {
     return `OpsCrew releases the ${vm.noun} and never deletes it, so ${listText(lost)} stay on its disk until you cancel it at ${vm.on}, which deletes everything on it.${offsiteCopiesStay(plan)}`;
   }
   if (vm.confirmByEmail) {
-    return `Terminating the ${vm.noun} also deletes everything on it once confirmed: ${listText(lost)}.${offsiteCopiesStay(plan)} ${vm.on} emails the account's admin contact to confirm termination, and billing stops only once that email is confirmed.`;
+    return `Terminating the ${vm.noun} deletes everything on it: ${listText(lost)}.${offsiteCopiesStay(plan)} Terraform requests termination from ${vm.on} and confirms it from the account's emails, which can take up to 30 minutes.`;
   }
   return `Deleting the ${vm.noun} also deletes everything on it: ${listText(lost)}.${offsiteCopiesStay(plan)} Its own snapshots go with it, so this cannot be undone unless you have your own backup.`;
 }

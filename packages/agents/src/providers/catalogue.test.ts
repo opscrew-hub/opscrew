@@ -204,7 +204,13 @@ describe("the provider catalogue", () => {
     expect(cx23).toBeDefined();
     expect(cx23?.setupFee).toBeUndefined();
     // OVHcloud bills by the hour, with no setup fee, at one price in every location.
-    expect(sizes("ovhcloud").map((size) => size.id)).toEqual(["d2-4", "d2-8", "b3-8", "b3-16"]);
+    expect(sizes("ovhcloud").map((size) => size.id)).toEqual([
+      "d2-2",
+      "d2-4",
+      "d2-8",
+      "b3-8",
+      "b3-16",
+    ]);
     const d24 = sizes("ovhcloud").find((size) => size.id === "d2-4");
     expect(d24).toMatchObject({
       vcpu: 2,

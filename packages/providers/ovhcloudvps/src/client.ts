@@ -34,8 +34,8 @@ export const OVHCLOUD_VPS_ENV = {
   consumerKey: "OVH_CONSUMER_KEY",
 } as const;
 
-/** Optional environment override for the OVHcloud VPS image UUID when the account has no VPS yet. */
-export const OVHCLOUD_VPS_IMAGE_ID_ENV = "OPSCREW_OVHCLOUDVPS_IMAGE_ID";
+/** Environment variables from OVHcloud Public Cloud that conflict with consumer-key orders. */
+export const OVHCLOUD_VPS_CONFLICTING_ENV = ["OVH_CLIENT_ID", "OVH_ACCESS_TOKEN"] as const;
 
 /** Access rules required on the OVHcloud consumer key to order, inspect, and terminate a VPS. */
 export interface RequiredAccessRule {
@@ -46,23 +46,45 @@ export interface RequiredAccessRule {
 
 /**
  * Minimum OVHcloud v1 API routes the consumer key must grant before any plan runs
- * (`order_consumer_key_access_rules.md` for `ovh_vps`).
+ * (`order_consumer_key_access_rules.md` plus email-history destroy routes for `ovh_vps`).
  */
 export const REQUIRED_CONSUMER_KEY_ROUTES: readonly RequiredAccessRule[] = [
   { method: "GET", path: "/me", label: "GET /me" },
   { method: "GET", path: "/me/payment/method", label: "GET /me/payment/method" },
-  { method: "GET", path: "/order/cart", label: "GET /order/cart*" },
-  { method: "POST", path: "/order/cart", label: "POST /order/cart*" },
-  { method: "GET", path: "/vps", label: "GET /vps*" },
-  { method: "POST", path: "/vps", label: "POST /vps*" },
-  { method: "PUT", path: "/vps", label: "PUT /vps*" },
-  { method: "DELETE", path: "/vps", label: "DELETE /vps*" },
+  { method: "POST", path: "/order/cart", label: "POST /order/cart" },
+  { method: "GET", path: "/order/cart/*", label: "GET /order/cart/*" },
+  { method: "POST", path: "/order/cart/*", label: "POST /order/cart/*" },
+  { method: "GET", path: "/me/order/*", label: "GET /me/order/*" },
+  { method: "POST", path: "/me/order/*/pay", label: "POST /me/order/*/pay" },
+  {
+    method: "POST",
+    path: "/me/order/*/payWithRegisteredPaymentMean",
+    label: "POST /me/order/*/payWithRegisteredPaymentMean",
+  },
+  {
+    method: "GET",
+    path: "/me/notification/email/history",
+    label: "GET /me/notification/email/history",
+  },
+  {
+    method: "GET",
+    path: "/me/notification/email/history/*",
+    label: "GET /me/notification/email/history/*",
+  },
+  { method: "GET", path: "/vps/*", label: "GET /vps/*" },
+  { method: "POST", path: "/vps/*", label: "POST /vps/*" },
+  { method: "PUT", path: "/vps/*", label: "PUT /vps/*" },
+  { method: "DELETE", path: "/vps/*", label: "DELETE /vps/*" },
 ];
+
+/** Concise summary of the consumer-key routes required for OVHcloud VPS. */
+export const OVHCLOUD_VPS_REQUIRED_ROUTES_SUMMARY =
+  "GET /me, GET /me/payment/method, POST /order/cart, GET/POST /order/cart/*, GET /me/order/*, POST /me/order/*/pay, POST /me/order/*/payWithRegisteredPaymentMean, GET /me/notification/email/history, GET /me/notification/email/history/*, and GET/POST/PUT/DELETE /vps/*";
 
 /** Plain-English instructions for creating an OVHcloud API application and consumer key. */
 export const OVHCLOUD_VPS_CREDENTIALS_HINT =
   `Create an OVHcloud API application and consumer key at ${OVHCLOUD_VPS_TOKEN_URL} with access to ` +
-  `GET /me, GET /me/payment/method, GET/POST /order/cart* and GET/POST/PUT/DELETE /vps* (see ${OVHCLOUD_VPS_ACCESS_RULES_URL}). ` +
+  `${OVHCLOUD_VPS_REQUIRED_ROUTES_SUMMARY} (see ${OVHCLOUD_VPS_ACCESS_RULES_URL}). ` +
   `Then set ${OVHCLOUD_VPS_ENV.endpoint}=${OVHCLOUD_VPS_ENDPOINT}, ${OVHCLOUD_VPS_ENV.applicationKey}, ` +
   `${OVHCLOUD_VPS_ENV.applicationSecret} and ${OVHCLOUD_VPS_ENV.consumerKey}.`;
 
@@ -107,6 +129,20 @@ export function readOvhcloudVpsCredentials(
   if (values.endpoint !== OVHCLOUD_VPS_ENDPOINT) {
     return {
       problem: `${OVHCLOUD_VPS_ENV.endpoint} must be ${OVHCLOUD_VPS_ENDPOINT}: OpsCrew works only with OVHcloud Europe accounts. Set ${OVHCLOUD_VPS_ENV.endpoint}=${OVHCLOUD_VPS_ENDPOINT}.`,
+    };
+  }
+  const conflicting: string[] = [];
+  for (const name of OVHCLOUD_VPS_CONFLICTING_ENV) {
+    const value = env[name];
+    if (value !== undefined && value.trim() !== "") {
+      redactor.addLiteral(value, name);
+      conflicting.push(name);
+    }
+  }
+  if (conflicting.length > 0) {
+    const verb = conflicting.length === 1 ? "is" : "are";
+    return {
+      problem: `${listText(conflicting)} ${verb} also set in your environment. Terraform's OVHcloud provider prefers OAuth2 credentials over consumer-key credentials, and Public Cloud accounts cannot place VPS orders. Unset ${listText(conflicting)} for this app's runs and try again.`,
     };
   }
   return {
@@ -170,20 +206,15 @@ const AvailableImageSchema = z.object({
 });
 export type OvhVpsImage = z.infer<typeof AvailableImageSchema>;
 
-/** True when an OVH access rule (`GET`, `/vps*`, `/*`, etc.) grants `required`. */
+/** True when an OVH access rule (`GET`, `/vps/*`, `/me/order/*`, `/*`, etc.) grants `required`. */
 export function ruleGrantsRoute(rule: OvhAccessRule, required: RequiredAccessRule): boolean {
   if (rule.method.toUpperCase() !== required.method) return false;
   const pattern = rule.path.trim();
-  if (pattern === "/*" || pattern === "*" || pattern === required.path) return true;
-  if (pattern.endsWith("/*")) {
-    const prefix = pattern.slice(0, -2);
-    return required.path === prefix || required.path.startsWith(`${prefix}/`);
-  }
-  if (pattern.endsWith("*")) {
-    const prefix = pattern.slice(0, -1);
-    return required.path.startsWith(prefix);
-  }
-  return false;
+  const target = required.path.trim();
+  if (pattern === "/*" || pattern === "*" || pattern === target) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(target);
 }
 
 /** Returns labels of required OVHcloud v1 routes missing from `rules`. */
@@ -230,6 +261,25 @@ export class OvhcloudVpsClient {
     schema: z.ZodType<T>,
     body?: unknown,
   ): Promise<T> {
+    const data = await this.requestCore(method, path, schema, body, false);
+    return data as T;
+  }
+
+  private async requestOrNotFound<T>(
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    schema: z.ZodType<T>,
+  ): Promise<T | undefined> {
+    return this.requestCore(method, path, schema, undefined, true);
+  }
+
+  private async requestCore<T>(
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    schema: z.ZodType<T>,
+    body: unknown,
+    allowNotFound: boolean,
+  ): Promise<T | undefined> {
     const url = `${this.baseUrl}${path}`;
     const bodyText = body === undefined ? "" : JSON.stringify(body);
     const timestamp = Math.floor(this.now().getTime() / 1000);
@@ -269,6 +319,10 @@ export class OvhcloudVpsClient {
         `Could not reach OVHcloud's API (${method} ${path}): ${text}.`,
         { hint: CONNECTION_HINT },
       );
+    }
+
+    if (allowNotFound && response.status === 404) {
+      return undefined;
     }
 
     const rawText = await response.text().catch(() => "");
@@ -377,16 +431,16 @@ export class OvhcloudVpsClient {
     await this.request("POST", `/vps/${encodeURIComponent(serviceName)}/terminate`, z.unknown());
   }
 
-  async listAvailableImageIds(serviceName: string): Promise<string[]> {
-    return this.request(
+  async listAvailableImageIds(serviceName: string): Promise<string[] | undefined> {
+    return this.requestOrNotFound(
       "GET",
       `/vps/${encodeURIComponent(serviceName)}/images/available`,
       z.array(z.string()),
     );
   }
 
-  async getAvailableImage(serviceName: string, imageId: string): Promise<OvhVpsImage> {
-    return this.request(
+  async getAvailableImage(serviceName: string, imageId: string): Promise<OvhVpsImage | undefined> {
+    return this.requestOrNotFound(
       "GET",
       `/vps/${encodeURIComponent(serviceName)}/images/available/${encodeURIComponent(imageId)}`,
       AvailableImageSchema,
@@ -394,30 +448,20 @@ export class OvhcloudVpsClient {
   }
 
   /**
-   * Resolves a human OS name (e.g. `"Ubuntu 24.04"`) to an OVHcloud VPS image id before a plan
-   * runs so `ovh_vps` receives `image_id` alongside `public_ssh_key` and the plan hash holds it.
+   * Resolves a human OS name (e.g. `"Ubuntu 24.04"`) to an OVHcloud VPS image id for an existing
+   * VPS (`serviceName`) so the second plan can set `image_id` alongside `public_ssh_key`. Only
+   * HTTP 404 is skipped; 401, 403, 429, 5xx, and network errors propagate.
    */
-  async resolveImageId(image: string): Promise<string | undefined> {
+  async resolveImageId(serviceName: string, image: string): Promise<string | undefined> {
     const normalized = image.trim().toLowerCase();
-    const services = await this.listVps();
-    for (const serviceName of services) {
-      let ids: string[];
-      try {
-        ids = await this.listAvailableImageIds(serviceName);
-      } catch {
-        continue;
-      }
-      for (const id of ids) {
-        let info: OvhVpsImage;
-        try {
-          info = await this.getAvailableImage(serviceName, id);
-        } catch {
-          continue;
-        }
-        const candidate = info.name.trim().toLowerCase();
-        if (candidate === normalized || candidate.startsWith(`${normalized} `)) {
-          return info.id;
-        }
+    const ids = await this.listAvailableImageIds(serviceName);
+    if (ids === undefined) return undefined;
+    for (const id of ids) {
+      const info = await this.getAvailableImage(serviceName, id);
+      if (info === undefined) continue;
+      const candidate = info.name.trim().toLowerCase();
+      if (candidate === normalized || candidate.startsWith(`${normalized} `)) {
+        return info.id;
       }
     }
     return undefined;

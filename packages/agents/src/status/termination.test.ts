@@ -3,7 +3,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PhaseDeps } from "../context";
 import { ownPlan, testPlan } from "../testing";
-import { AWAITING_EMAIL_CONFIRMATION_STATUS, emailTerminationStatusReport } from "./termination";
+import { emailTerminationStatusReport } from "./termination";
 
 function ovhVpsPlan(destroyedAt?: string): DeployPlan {
   const base = ownPlan();
@@ -43,7 +43,7 @@ function makeDeps() {
   };
 }
 
-describe("emailTerminationStatusReport (T8005)", () => {
+describe("emailTerminationStatusReport (T8005, Finding 9)", () => {
   it("makes zero API calls for non-confirm-by-email providers", async () => {
     const { deps, entries } = makeDeps();
     let called = false;
@@ -58,35 +58,37 @@ describe("emailTerminationStatusReport (T8005)", () => {
     expect(res).toEqual({ lines: [], awaiting: [] });
   });
 
-  it("reports 'termination awaiting the email confirmation' when the VPS is pending termination", async () => {
+  it("does not report awaiting termination before destroy even for status strings like pendingDebt or expired", async () => {
     const { deps, entries } = makeDeps();
+    let called = false;
     const res = await emailTerminationStatusReport(deps, ovhVpsPlan(), {
       async findAppServers() {
+        called = true;
         return [
           {
             id: "vps-001.vps.ovh.net",
             name: "opscrew-app:shop",
-            status: AWAITING_EMAIL_CONFIRMATION_STATUS,
+            status: "pendingDebt",
           },
         ];
       },
     });
-    expect(entries).toHaveLength(1);
-    expect(res.awaiting).toEqual([
-      { id: "vps-001.vps.ovh.net", name: "opscrew-app:shop", provider: "ovhcloudvps" },
-    ]);
-    expect(res.lines[0]).toContain("termination awaiting the email confirmation");
-    expect(res.lines[0]).toContain("billing stops only once confirmed");
+    expect(called).toBe(false);
+    expect(entries).toHaveLength(0);
+    expect(res).toEqual({ lines: [], awaiting: [] });
   });
 
   it("reports awaiting when plan.deployment.destroyedAt is set and the VPS still exists", async () => {
-    const { deps } = makeDeps();
+    const { deps, entries } = makeDeps();
     const res = await emailTerminationStatusReport(deps, ovhVpsPlan("2026-12-12T10:00:00Z"), {
       async findAppServers() {
         return [{ id: "vps-002.vps.ovh.net", name: "opscrew-app:shop", status: "running" }];
       },
     });
-    expect(res.awaiting).toHaveLength(1);
+    expect(entries).toHaveLength(1);
+    expect(res.awaiting).toEqual([
+      { id: "vps-002.vps.ovh.net", name: "opscrew-app:shop", provider: "ovhcloudvps" },
+    ]);
     expect(res.lines[0]).toContain("termination awaiting the email confirmation");
   });
 

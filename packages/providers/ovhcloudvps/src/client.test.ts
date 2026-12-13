@@ -5,6 +5,7 @@ import {
   OVHCLOUD_VPS_ENDPOINT,
   OVHCLOUD_VPS_ENV,
   OvhcloudVpsClient,
+  REQUIRED_CONSUMER_KEY_ROUTES,
   readOvhcloudVpsCredentials,
   ruleGrantsRoute,
   signOvhRequest,
@@ -22,6 +23,8 @@ const FULL_ENV: Record<string, string> = {
   [OVHCLOUD_VPS_ENV.applicationSecret]: CREDS.applicationSecret,
   [OVHCLOUD_VPS_ENV.consumerKey]: CREDS.consumerKey,
 };
+
+const FULL_RULES = REQUIRED_CONSUMER_KEY_ROUTES.map(({ method, path }) => ({ method, path }));
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -60,6 +63,24 @@ describe("readOvhcloudVpsCredentials", () => {
     expect("problem" in bad).toBe(true);
     if ("problem" in bad) expect(bad.problem).toContain("ovh-eu");
   });
+
+  it("refuses when OVH_CLIENT_ID or OVH_ACCESS_TOKEN is also set (Finding 10)", () => {
+    for (const conflict of ["OVH_CLIENT_ID", "OVH_ACCESS_TOKEN"] as const) {
+      const redactor = new Redactor();
+      const bad = readOvhcloudVpsCredentials(
+        { ...FULL_ENV, [conflict]: "public-cloud-token-secret" },
+        redactor,
+      );
+      expect("problem" in bad).toBe(true);
+      if ("problem" in bad) {
+        expect(bad.problem).toContain(conflict);
+        expect(bad.problem).toContain("Unset");
+      }
+      expect(redactor.redact("val=public-cloud-token-secret")).not.toContain(
+        "public-cloud-token-secret",
+      );
+    }
+  });
 });
 
 describe("signOvhRequest and access rule matching", () => {
@@ -75,72 +96,70 @@ describe("signOvhRequest and access rule matching", () => {
     expect(sig).toMatch(/^\$1\$[0-9a-f]{40}$/);
   });
 
-  it("matches OVH wildcard rules and reports missing order and /vps routes", () => {
+  it("matches OVH wildcard rules and refuses a key missing each required route (Findings 4 & 5)", () => {
     expect(
       ruleGrantsRoute(
         { method: "POST", path: "/order/cart*" },
-        { method: "POST", path: "/order/cart", label: "POST /order/cart*" },
+        { method: "POST", path: "/order/cart", label: "POST /order/cart" },
       ),
     ).toBe(true);
     expect(
       ruleGrantsRoute(
-        { method: "GET", path: "/vps/*" },
-        { method: "GET", path: "/vps", label: "GET /vps*" },
+        { method: "POST", path: "/order/cart/*" },
+        { method: "POST", path: "/order/cart", label: "POST /order/cart" },
+      ),
+    ).toBe(false);
+    expect(
+      ruleGrantsRoute(
+        { method: "POST", path: "/me/order/*" },
+        { method: "POST", path: "/me/order/*/pay", label: "POST /me/order/*/pay" },
       ),
     ).toBe(true);
+    expect(missingConsumerKeyRoutes(FULL_RULES)).toEqual([]);
 
-    expect(
-      missingConsumerKeyRoutes([
-        { method: "GET", path: "/me" },
-        { method: "GET", path: "/me/payment/method" },
-        { method: "GET", path: "/order/cart*" },
-        { method: "POST", path: "/order/cart*" },
-        { method: "GET", path: "/vps*" },
-        { method: "POST", path: "/vps*" },
-        { method: "PUT", path: "/vps*" },
-        { method: "DELETE", path: "/vps*" },
-      ]),
-    ).toEqual([]);
-
-    const missing = missingConsumerKeyRoutes([
-      { method: "GET", path: "/me" },
-      { method: "GET", path: "/vps*" },
-    ]);
-    expect(missing).toContain("GET /me/payment/method");
-    expect(missing).toContain("POST /order/cart*");
-    expect(missing).toContain("POST /vps*");
+    for (const route of REQUIRED_CONSUMER_KEY_ROUTES) {
+      const without = FULL_RULES.filter(
+        (rule) => !(rule.method === route.method && rule.path === route.path),
+      );
+      expect(missingConsumerKeyRoutes(without)).toContain(route.label);
+    }
   });
 });
 
 describe("OvhcloudVpsClient", () => {
-  it("refuses a consumer key missing required order or /vps routes before any plan", async () => {
-    const client = new OvhcloudVpsClient({
-      credentials: CREDS,
-      redactor: new Redactor(),
-      now: () => new Date("2026-12-12T00:00:00Z"),
-      fetch: async (url) => {
-        if (String(url).endsWith("/auth/currentCredential")) {
-          return jsonResponse({
-            status: "validated",
-            rules: [{ method: "GET", path: "/me" }],
-          });
-        }
-        return jsonResponse({}, 404);
-      },
-    });
-    await expect(client.verifyAccessRules()).rejects.toThrow(/POST \/order\/cart\*/);
-    await expect(client.verifyAccessRules()).rejects.toThrow(/GET \/vps\*/);
+  it("refuses a consumer key missing any required order, email-history, or /vps/* route before any plan (Findings 4 & 5)", async () => {
+    for (const route of REQUIRED_CONSUMER_KEY_ROUTES) {
+      const without = FULL_RULES.filter(
+        (rule) => !(rule.method === route.method && rule.path === route.path),
+      );
+      const client = new OvhcloudVpsClient({
+        credentials: CREDS,
+        redactor: new Redactor(),
+        now: () => new Date("2026-12-12T00:00:00Z"),
+        fetch: async (url) => {
+          if (String(url).endsWith("/auth/currentCredential")) {
+            return jsonResponse({ status: "validated", rules: without });
+          }
+          return jsonResponse({}, 404);
+        },
+      });
+      await expect(client.verifyAccessRules()).rejects.toThrow(route.label);
+    }
   });
 
-  it("resolves Ubuntu 24.04 image_id from available VPS images", async () => {
+  it("resolves Ubuntu 24.04 image_id from /vps/{serviceName}/images/available, skipping only 404 (Finding 8)", async () => {
     const client = new OvhcloudVpsClient({
       credentials: CREDS,
       redactor: new Redactor(),
       now: () => new Date("2026-12-12T00:00:00Z"),
       fetch: async (url) => {
         const u = String(url);
-        if (u.endsWith("/1.0/vps")) return jsonResponse(["vps-001.vps.ovh.net"]);
-        if (u.endsWith("/images/available")) return jsonResponse(["img-deb", "img-ub24"]);
+        if (u.endsWith("/vps/vps-001.vps.ovh.net/images/available")) {
+          return jsonResponse(["img-gone", "img-deb", "img-ub24"]);
+        }
+        if (u.endsWith("/images/available/img-gone")) {
+          return jsonResponse({ message: "Not found" }, 404);
+        }
         if (u.endsWith("/images/available/img-deb")) {
           return jsonResponse({ id: "img-deb", name: "Debian 12" });
         }
@@ -150,6 +169,19 @@ describe("OvhcloudVpsClient", () => {
         return jsonResponse({}, 404);
       },
     });
-    expect(await client.resolveImageId("Ubuntu 24.04")).toBe("img-ub24");
+    expect(await client.resolveImageId("vps-001.vps.ovh.net", "Ubuntu 24.04")).toBe("img-ub24");
+
+    // 403 and 429 must propagate instead of being swallowed into "no image".
+    for (const status of [403, 429]) {
+      const failing = new OvhcloudVpsClient({
+        credentials: CREDS,
+        redactor: new Redactor(),
+        now: () => new Date("2026-12-12T00:00:00Z"),
+        fetch: async () => jsonResponse({ message: "denied" }, status),
+      });
+      await expect(failing.resolveImageId("vps-001.vps.ovh.net", "Ubuntu 24.04")).rejects.toThrow(
+        new RegExp(`HTTP ${status}`),
+      );
+    }
   });
 });

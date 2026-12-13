@@ -1,6 +1,6 @@
 variable "name" {
   type        = string
-  description = "Short app server name."
+  description = "OpsCrew server name (the app's name, or <app>-<server> for an extra server), used to label OpsCrew's host-plan firewall."
 }
 
 variable "location" {
@@ -20,13 +20,48 @@ variable "image" {
 
 variable "image_id" {
   type        = string
-  description = "OVHcloud VPS image id resolved for var.image before the plan, required with public_ssh_key."
+  default     = ""
+  description = "OVHcloud VPS image id resolved from /vps/{serviceName}/images/available after the order plan; empty during the initial order plan and set on the rebuild plan alongside admin_ssh_public_key."
 }
 
 variable "admin_ssh_public_key" {
   type        = string
+  default     = ""
   sensitive   = true
-  description = "Public SSH key pre-installed on the VPS for OpsCrew's host plans."
+  description = "Public SSH key installed on the VPS during the rebuild plan for OpsCrew's host plans."
+}
+
+variable "ssh_allowed_cidrs" {
+  type        = list(string)
+  default     = []
+  description = "CIDRs allowed to reach SSH (port 22) in OpsCrew's host-plan firewall."
+}
+
+variable "http_allowed_cidrs" {
+  type        = list(string)
+  default     = []
+  description = "CIDRs allowed to reach HTTP/HTTPS (ports 80 and 443) in OpsCrew's host-plan firewall."
+}
+
+variable "web" {
+  type        = bool
+  default     = true
+  description = "Whether the VPS serves web traffic on ports 80 and 443."
+}
+
+variable "wireguard_port" {
+  type        = number
+  default     = null
+  description = "Optional UDP WireGuard port when the VPS joins a private mesh."
+}
+
+variable "public_ports" {
+  type = list(object({
+    port     = number
+    protocol = string
+  }))
+  default     = []
+  description = "Additional plan-declared public TCP/UDP ports opened on the VPS firewall."
 }
 
 variable "app_tag" {

@@ -47,6 +47,7 @@ import {
   readArtifact,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
+import { ordersInLocation } from "@opscrew/providers";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
 import { readyEc2ComposeHost, storeEc2ComposeDeploySecrets } from "../aws/server";
@@ -117,6 +118,7 @@ import { readRecord, readRepositoryCopy, requireOwnCopy } from "../secrets/store
 import { provisionCloudflareWorkers, provisionGithubPages } from "../serverless";
 import {
   addressFromOutputs,
+  adoptsServers,
   approvalEntry,
   approveAndWriteRenderedFiles,
   chooseEngine,
@@ -136,6 +138,7 @@ import {
   type PlanApproval,
   prepareRenderedFile,
   publicPortsWarnings,
+  readCreatedServer,
   readServerAddresses,
   readyNewServer,
   recordOwnServer,
@@ -212,7 +215,9 @@ import {
   createdStop,
   createdTarget,
   handOffCreated,
+  ORDERED_VARIABLES,
   requireNoUnknownServer,
+  resolveOrderedServerImage,
   withCurrentAddress,
 } from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
@@ -1922,9 +1927,53 @@ async function provisionFlow(
     };
   }
 
-  // 5a. A server OpsCrew created (074 design 8): it answers SSH, its host key is pinned and its login
-  // recorded, then it is prepared as a server the user owns, for the host plan below.
+  // 5a. A server OpsCrew created (074 design 8; 080 design 6): for a server ordered in a declared
+  // provider location whose OS image id was not yet resolved, resolve it once from the newly
+  // created server and apply a second hash-approved plan to rebuild it with the admin SSH key.
+  // Then wait for SSH, pin its host key, record its login, and prepare it for the host plan below.
   if (creating) {
+    const orderedSpec = createdTarget(plan);
+    if (
+      orderedSpec !== undefined &&
+      ordersInLocation(orderedSpec.provider) &&
+      !adoptsServers(orderedSpec.provider) &&
+      (await readCreatedServer(deps.paths))?.imageId === undefined
+    ) {
+      const orderOutputs = await currentOutputs(applied, engine, dir, engineEnv);
+      const imageId = await resolveOrderedServerImage(deps, {
+        plan,
+        outputs: orderOutputs,
+        ...(services.provider?.resolveServerImageId !== undefined
+          ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
+          : {}),
+      });
+      engineEnv[ORDERED_VARIABLES.imageId] = imageId;
+      const rebuilt = await planAndApply(deps, {
+        engine,
+        dir,
+        env: engineEnv,
+        deployPlan: plan,
+        files,
+        command,
+        phase,
+        firewalls: services.firewalls,
+        providerBackups: services.providerBackups,
+        servers: (provider) => givenServers(cancel, provider),
+        approvalNotes: () => [
+          "Rebuilds the newly ordered VPS with your admin SSH key (plan 2 of 2).",
+        ],
+        afterApply: async (_saved, approval) => {
+          if (approval !== undefined) {
+            approvals.push(approvalEntry(approval));
+            await writePlanIfChanged(
+              deps,
+              persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+            );
+          }
+        },
+      });
+      applied = rebuilt;
+    }
     const handed = await handOffCreated(deps, {
       plan,
       outputs: await currentOutputs(applied, engine, dir, engineEnv),

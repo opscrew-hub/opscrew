@@ -3,7 +3,7 @@ title: OVHcloud VPS
 description: Deploy to an OVHcloud VPS (2027 line) ordered through the OVHcloud v1 API.
 ---
 
-OVHcloud VPS is OVHcloud's month-by-month VPS product line (`vps-2027-model1` through `vps-2027-model4`), separate from [OVHcloud Public Cloud](/ovhcloud/). This provider is new and live termination confirmation behavior is tracked before release.
+OVHcloud VPS is OVHcloud's month-by-month VPS product line (`vps-2027-model1` through `vps-2027-model4`), separate from [OVHcloud Public Cloud](/ovhcloud/).
 
 ## Plans and billing
 
@@ -15,16 +15,23 @@ OVHcloud VPS is OVHcloud's month-by-month VPS product line (`vps-2027-model1` th
 | `vps-2027-model4` | 8 | 24 GB | 200 GB NVMe | €23.49 |
 
 - **Monthly billing (`P1M`, `pricing_mode = "default"`):** no multi-month commitment and €0 setup fee, billed monthly to your OVHcloud Europe account's default payment method.
-- **Host-plan setup:** OpsCrew orders the VPS through `ovh_vps` with your admin SSH key (`do_not_send_password = true`) and configures Docker, the deploy login, and the server's firewall over SSH.
+- **Two-plan order and host-plan setup:** OVHcloud lists a VPS's available OS image IDs only after the VPS exists (`/vps/{serviceName}/images/available`), so ordering a new VPS uses two hash-approved plans:
+  1. **Order plan:** orders the VPS in the chosen datacenter (`vps_datacenter`) with Ubuntu 24.04 (`vps_os`) and `do_not_send_password = true`, with no `image_id` or SSH key yet.
+  2. **Rebuild plan:** OpsCrew reads `/vps/{serviceName}/images/available` once, saves Ubuntu 24.04's `image_id` in `.opscrew/server.json`, and applies a second hash-approved plan setting `image_id` and `public_ssh_key` so OVHcloud rebuilds the VPS with your admin SSH key. OpsCrew's host plan then sets up Docker, the deploy login, and the server's firewall over SSH.
 
 ## Credentials
 
-OVHcloud Public Cloud service accounts cannot call the order routes. Create an OVHcloud v1 API application and consumer key at [eu.api.ovh.com/createToken](https://eu.api.ovh.com/createToken/) with access to:
+OVHcloud Public Cloud service accounts (`OVH_CLIENT_ID` / `OVH_ACCESS_TOKEN`) cannot call the order routes. Create an OVHcloud v1 API application and consumer key at [eu.api.ovh.com/createToken](https://eu.api.ovh.com/createToken/) with access to:
 
 - `GET /me`
 - `GET /me/payment/method`
-- `GET /order/cart*` and `POST /order/cart*`
-- `GET /vps*`, `POST /vps*`, `PUT /vps*`, `DELETE /vps*`
+- `POST /order/cart`
+- `GET /order/cart/*` and `POST /order/cart/*`
+- `GET /me/order/*`
+- `POST /me/order/*/pay`
+- `POST /me/order/*/payWithRegisteredPaymentMean`
+- `GET /me/notification/email/history` and `GET /me/notification/email/history/*`
+- `GET /vps/*`, `POST /vps/*`, `PUT /vps/*`, `DELETE /vps/*`
 
 Then set:
 
@@ -35,8 +42,8 @@ export OVH_APPLICATION_SECRET=...
 export OVH_CONSUMER_KEY=...
 ```
 
-OpsCrew checks these access rules against `GET /1.0/auth/currentCredential` before any plan runs and refuses a consumer key that is missing required routes.
+Unset `OVH_CLIENT_ID` and `OVH_ACCESS_TOKEN` for this app's runs: Terraform's `ovh` provider prefers OAuth2 credentials over consumer-key credentials, and Public Cloud accounts cannot place VPS orders. OpsCrew checks both these access rules (via `GET /1.0/auth/currentCredential`) and any conflicting OAuth2 variables before any plan runs.
 
-## Termination (email confirmation required)
+## Termination
 
-When you run `opscrew destroy`, OpsCrew requests termination of the VPS from OVHcloud. OVHcloud sends a confirmation email to your account's admin contact, and **billing stops only once you confirm that email**. Until the VPS is gone, `opscrew status` reports `termination awaiting the email confirmation`.
+When you run `opscrew destroy`, Terraform requests termination of the VPS from OVHcloud, reads the confirmation token from your account's email history (`/me/notification/email/history`), and confirms the termination itself. This can take up to 30 minutes. Only if destroy stops after the request (for example due to a timeout or interruption) does the VPS remain awaiting the email's confirmation; `opscrew status` then reports that until the VPS is gone.

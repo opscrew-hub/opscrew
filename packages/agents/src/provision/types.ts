@@ -138,6 +138,11 @@ export interface ProviderCheck {
    * whose servers OpsCrew adopts (default: its connector's).
    */
   adoption?: ServerAdoptionApi;
+  /**
+   * Resolves a human OS image name to a provider image id for an existing server (OVHcloud VPS
+   * two-plan order, feature 080 design 6); defaults to the provider connector's implementation.
+   */
+  resolveServerImageId?: VpsConnector["resolveServerImageId"];
 }
 
 export interface ProvisionServices {

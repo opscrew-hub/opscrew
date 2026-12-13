@@ -17,7 +17,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("ovhcloudVpsServerApi", () => {
-  it("finds app VPS instances, splits IPv4/IPv6, and flags pending email termination", async () => {
+  it("finds app VPS instances, splits IPv4/IPv6, and reports OVHcloud state without guessing termination from serviceInfos (Finding 9)", async () => {
     const calls: string[] = [];
     const client = new OvhcloudVpsClient({
       credentials: CREDS,
@@ -41,7 +41,7 @@ describe("ovhcloudVpsServerApi", () => {
         }
         if (u.endsWith("/vps/vps-a.vps.ovh.net/serviceInfos")) {
           return jsonResponse({
-            status: "ok",
+            status: "pendingDebt",
             renew: { deleteAtExpiration: true },
           });
         }
@@ -65,11 +65,13 @@ describe("ovhcloudVpsServerApi", () => {
       {
         id: "vps-a.vps.ovh.net",
         name: "opscrew-app:shop",
-        status: "awaiting-email-confirmation",
+        status: "running",
         ipv4: "198.51.100.10",
         ipv6: "2001:db8::10",
       },
     ]);
+    // Never calls serviceInfos to guess termination from substrings like pendingDebt or expired.
+    expect(calls.some((c) => c.includes("serviceInfos"))).toBe(false);
 
     await api.powerOff?.("vps-a.vps.ovh.net");
     await api.powerOn?.("vps-a.vps.ovh.net");

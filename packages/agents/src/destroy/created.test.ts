@@ -385,6 +385,8 @@ describe("confirm-by-email removal wording (ovhcloudvps, T8005)", () => {
       confirmByEmail: true,
     });
     expect(prompt).toContain("terminate the VPS");
-    expect(prompt).toContain("billing stops only once you confirm the email");
+    expect(prompt).toContain(
+      "Terraform requests termination and confirms it from the account's emails, up to 30 minutes",
+    );
   });
 });

@@ -158,14 +158,16 @@ const ADOPTED_PASSED: readonly (readonly [string, string, string?])[] = [
  * login's public key and the provider's resolved image id for a host-plan server OpsCrew orders in
  * a declared provider location (OVHcloud VPS).
  */
-const ORDERED_PASSED: readonly (readonly [string, string])[] = [
+const ORDERED_PASSED: readonly (readonly [string, string, string?])[] = [
   [
     "admin_ssh_public_key",
-    "Public half of the admin login OpsCrew records for the server it orders, which the host plans set it up with.",
+    "Public half of the admin login OpsCrew records for the server it orders, which the rebuild plan installs for OpsCrew's host plans.",
+    '""',
   ],
   [
     "created_image_id",
-    "Provider image id resolved for var.image before the plan, so the plan hash holds it.",
+    "Provider image id resolved after the order plan (empty on the initial order plan, set on the rebuild plan), so the plan hash holds it.",
+    '""',
   ],
 ];
 
