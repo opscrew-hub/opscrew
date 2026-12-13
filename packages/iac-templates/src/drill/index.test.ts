@@ -363,4 +363,24 @@ describe("drillPlan and drillProject", () => {
     expect(document.services.app.volumes).toEqual(["./game-data/data:/data"]);
     expect(() => drillPlan(game(false), snapshot)).toThrow(/holds game-data/);
   });
+
+  it("extends the drill health wait to max(300, startPeriodSeconds + 90) for a command check (#300)", async () => {
+    const { drillCommand } = await import("./script");
+    const { drillHealthSeconds } = await import("./record");
+    const { noWebCommandPlan } = await import("../__fixtures__/plans");
+
+    const defaultCmd = noWebCommandPlan("python -m bot.health", { postgres: true });
+    expect(drillHealthSeconds(defaultCmd)).toBe(300);
+    expect(drillCommand(defaultCmd).join("\n")).toContain("-ge 300");
+
+    const longStart = DeployPlanSchema.parse({
+      ...defaultCmd,
+      app: {
+        ...defaultCmd.app,
+        healthCheck: { kind: "command", command: "python -m bot.health", startPeriodSeconds: 600 },
+      },
+    });
+    expect(drillHealthSeconds(longStart)).toBe(690);
+    expect(drillCommand(longStart).join("\n")).toContain("-ge 690");
+  });
 });

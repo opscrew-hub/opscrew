@@ -8,7 +8,14 @@
  * checked, and `opscrew/plan.yaml` rewritten (plan 20.). A failed step stops the run, saying what
  * was done and the command that goes on from there; the plan file changes only at the end.
  */
-import { canonicalJson, errorMessage, OpsCrewError, realSleep, sha256Hex } from "@opscrew/core";
+import {
+  canonicalJson,
+  durationText,
+  errorMessage,
+  OpsCrewError,
+  realSleep,
+  sha256Hex,
+} from "@opscrew/core";
 import {
   appDir,
   checkEnvironmentKey,
@@ -38,7 +45,7 @@ import { failureReason } from "../destroy/deletion";
 import { failureDetail, reloadAgent, writeMask } from "../move/app-env";
 import { type MoveShell, moveShell } from "../move/shells";
 import { setupGitHub } from "../provision/credentials";
-import { serverOps, waitAppReady } from "../retarget/server-ops";
+import { appReadyTimeoutMs, serverOps, waitAppReady } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
 import {
   copyServerAppEnv,
@@ -572,7 +579,7 @@ export async function promoteReplica(
     if (!appServerDown) {
       deps.reporter.step(
         web === undefined
-          ? "Checking that the app passes its process check (up to 5 minutes)"
+          ? `Checking that the app passes its process check (up to ${durationText(appReadyTimeoutMs(plan))})`
           : "Checking that the app answers (up to 5 minutes)",
       );
       await waitAppReady((await shell(APP_SERVER)).remote, plan, {

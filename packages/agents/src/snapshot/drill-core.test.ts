@@ -29,7 +29,18 @@ describe("drillApprovalLines", () => {
     const parts = snapshotParts(plan);
     const lines = drillApprovalLines({ plan, parts, checked: true, valueNames: [] });
     expect(lines.health).toContain("python -m bot.health");
-    expect(lines.health).toContain("until healthy");
+    expect(lines.health).toContain("until healthy, at most 5 minutes");
+  });
+
+  it("names the extended health wait when startPeriodSeconds is 600 (#300)", () => {
+    const plan = noWebPlan({
+      kind: "command",
+      command: "python -m bot.health",
+      startPeriodSeconds: 600,
+    });
+    const parts = snapshotParts(plan);
+    const lines = drillApprovalLines({ plan, parts, checked: true, valueNames: [] });
+    expect(lines.health).toContain("until healthy, at most 690 seconds");
   });
 
   it("says 'the process keeps running' for a no-web plan with healthCheck.kind = process", () => {
