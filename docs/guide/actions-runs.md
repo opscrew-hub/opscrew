@@ -22,7 +22,7 @@ change runs as two short dispatches:
 
 Supported `--plan-only` commands include `provision`, `destroy`, `promote`, `rollback`, `restore`,
 `rotate`, `retarget`, `secure --close-public-ssh|--open-public-ssh`, `addon enable|disable`,
-`portainer enable|disable`, and `values set|unset`.
+`portainer enable|disable`, `start`, `stop`, `restart`, and `values set|unset`.
 
 ## Global flags for Actions runs
 

@@ -37,7 +37,7 @@ import {
 } from "./types";
 
 /** The crash-loop script and units' version: a step never replaces a newer copy on the server. */
-export const CRASH_LOOP_SCRIPT_VERSION = 1;
+export const CRASH_LOOP_SCRIPT_VERSION = 2;
 
 /** Default timer interval in seconds (ADR 0042 D1). */
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;
@@ -461,6 +461,11 @@ fi
 [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || exit 0
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
+
+# Skip silently while the app is stopped on purpose (079).
+if [ -f "$APP_DIR/.stopped" ]; then
+  exit 0
+fi
 
 # Skip silently while a canary rollout is active (ADR 0042 D6).
 CANARY_CID=$(docker ps --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=canary" --filter "status=running" -q 2>/dev/null | head -n 1 || true)

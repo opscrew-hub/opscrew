@@ -140,6 +140,7 @@ interface AutoscaleFixtureOptions {
   state?: Record<string, unknown> | null;
   lockHeld?: boolean;
   paused?: boolean;
+  stopped?: boolean;
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startUpstreamsExitCode?: number;
@@ -192,6 +193,13 @@ async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
   }
   if (opts.paused) {
     writeFileSync(join(ctrlDir, "paused"), "paused\n", "utf8");
+  }
+  if (opts.stopped) {
+    writeFileSync(
+      join(appDir, ".stopped"),
+      JSON.stringify({ stoppedAt: "2026-12-11T10:00:00Z", runId: "1-1" }),
+      "utf8",
+    );
   }
   if (opts.state !== undefined && opts.state !== null) {
     writeFileSync(join(ctrlDir, "autoscale.state.json"), `${JSON.stringify(opts.state)}\n`, "utf8");
@@ -809,6 +817,18 @@ describe.skipIf(!SH_AVAILABLE)("autoscale.sh real-shell execution", () => {
     expect(tamperedBundle.actions).toHaveLength(1);
     expect(tamperedBundle.actions[0]?.action).toBe("recipe-changed");
     expect(tamperedBundle.events).toEqual([]);
+  });
+
+  it("skips silently when .stopped exists in the app folder (T7907)", async () => {
+    const res = await runAutoscaleFixture({
+      stopped: true,
+      primaryCpuPercent: 95,
+      activeCopies: [],
+    });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.events).toEqual([]);
+    expect(res.actions).toEqual([]);
+    expect(res.state).toBeNull();
   });
 
   it("honors live lease left by another run and proceeds once lease expires", async () => {

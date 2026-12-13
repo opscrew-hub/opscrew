@@ -3,6 +3,7 @@ import {
   type AdaptGitHub,
   type AddonServices,
   type AffectedRevision,
+  type AppControlServices,
   buildPhaseDeps,
   type CanaryServices,
   type DestroyServices,
@@ -144,6 +145,8 @@ export interface CliServices {
   snapshot?: ServerSnapshotServices & RestoreServices;
   /** Provider server API, GitHub deploy check, SSH, other-apps check and waits for `reboot`. */
   reboot?: RebootServices;
+  /** SSH, localhost, GitHub deploy check, other-apps and Portainer fakes for `start`/`stop`/`restart`. */
+  appControl?: AppControlServices;
   /** The deploy user's shell, host adapter, engine, Cloudflare and own-server fakes for `addon`. */
   addon?: AddonServices;
   /**

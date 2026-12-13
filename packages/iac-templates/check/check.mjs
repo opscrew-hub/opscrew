@@ -66,6 +66,12 @@ const CONTROLLER_READ =
   "echo scheduled $a controller $(test -f $d.controllers/actions.log && tail -n 200 $d.controllers/actions.log 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|disarmed|already-rolled-back|recipe-changed|refused-state|refused-budget)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');";
 
 /**
+ * Bounded, double-quote-free POSIX awk read of each app's `.stopped` marker (feature 079, T7911).
+ */
+const STOPPED_READ =
+  "echo scheduled $a stopped $(test -f $d.stopped && dd if=$d.stopped bs=4096 count=1 2>/dev/null | awk '{b=b $0} END {if (b ~ /^[ \\t\\r\\n]*\\{/ && b ~ /\\}[ \\t\\r\\n]*$/ && b ~ /[{,][ \\t]*\\042runId\\042[ \\t]*:[ \\t]*\\042[A-Za-z0-9][A-Za-z0-9-]*\\042([ \\t]*[,}])/ && match(b, /[{,][ \\t]*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z\\042/)) {t=substr(b,RSTART,RLENGTH); sub(/^.*\\042stoppedAt\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/\\042$/,z,t); print t}}');";
+
+/**
  * What each server runs for the check: the check key's forced command there (a copy of
  * `CHECK_KEY_COMMAND` in OpsCrew's `@opscrew/connector-ssh-host`), which the server's own runner
  * runs here. It only reads. It prints `df -P -B1 /`, then the line `scheduled` (which an older
@@ -91,7 +97,7 @@ export const CHECK_COMMAND = [
   "case $a in *[!a-z0-9-]*) continue;; esac;",
   "l=$d.snapshots/scheduled.log;",
   [
-    "if test -f $l; then",
+    "if test -f $l; then if grep -qxF 'skipped: the app is stopped' $l && test $(grep -c '[^[:space:]]' $l) -eq 1; then echo scheduled $a skipped; else",
     "echo scheduled $a at $(stat -c %Y $l);",
     "m=$(grep -anE '^[0-9]{8}T[0-9]{6}Z$' $l | tail -n 1);",
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
@@ -102,11 +108,13 @@ export const CHECK_COMMAND = [
     "if test -d $p; then flock -n $d.start.lock true || echo scheduled $a running; fi;",
     "break;",
     "done;",
+    "fi;",
     "echo scheduled $a drill $(grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z scheduled (healthy|unhealthy|not-restored|failed) ' $d.snapshots/drills.log 2>/dev/null | tail -n 1 | cut -d ' ' -f 1,3);",
     "s=$(stat -c %Y $d.drill-recipe/schedule 2>/dev/null) && o=$(ls $d.snapshots 2>/dev/null | grep -xE '[0-9]{8}T[0-9]{6}Z' | head -n 1) && test x$o != x && t=$(stat -c %Y $d.snapshots/$o) && echo scheduled $a since $((s>t?s:t)) || true;",
     "fi;",
   ].join(" "),
   CONTROLLER_READ,
+  STOPPED_READ,
   "done",
 ].join(" ");
 
@@ -396,8 +404,17 @@ function pauseText(pause) {
  * read ({@link readRecords}).
  */
 function checksOf(environment, servers, records) {
+  const appServer =
+    environment.server ??
+    (environment.appServerId !== undefined ? servers.get(environment.appServerId) : undefined);
   const checks = environment.hosts.flatMap((host) => [
-    { key: `${environment.key}/https/${host.hostname}`, kind: "https", environment, host },
+    {
+      key: `${environment.key}/https/${host.hostname}`,
+      kind: "https",
+      environment,
+      host,
+      ...(appServer !== undefined ? { appServer } : {}),
+    },
     {
       key: `${environment.key}/certificate/${host.hostname}`,
       kind: "certificate",
@@ -493,7 +510,7 @@ function describe(key) {
 
 /** @returns {Promise<Failure | null | undefined>} */
 function runCheck(check, thresholds, read, io) {
-  if (check.kind === "https") return checkHttps(check, thresholds, io);
+  if (check.kind === "https") return checkHttps(check, thresholds, read, io);
   if (check.kind === "certificate") return checkCertificate(check, thresholds, io);
   if (check.kind === "snapshot") return checkSnapshot(check, read, io);
   if (check.kind === "drill") return checkDrill(check, read, io);
@@ -628,9 +645,45 @@ function checkCredential(check, io) {
   };
 }
 
+/** The app folder name on the server for `environment` of check.json. */
+function appFolderName(environment) {
+  if (environment.app) return environment.app;
+  if (environment.snapshots?.app) return environment.snapshots.app;
+  if (environment.controller?.app) return environment.controller.app;
+  const [app, envName] = environment.key.split("/");
+  return envName === "prod" ? app : `${app}-${envName}`;
+}
+
+/** Validated UTC timestamp from `scheduled <app> stopped <time>`, or undefined when absent/invalid. */
+function appStoppedSince(output, app) {
+  const prefix = `scheduled ${app} stopped `;
+  const line = output.split("\n").find((each) => each.startsWith(prefix));
+  if (line === undefined) return undefined;
+  const since = line.slice(prefix.length).trim();
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(since) || Number.isNaN(Date.parse(since))) {
+    return undefined;
+  }
+  return since;
+}
+
 /** The health path over HTTPS: any status below 400 passes, after up to `tries` tries. */
-async function checkHttps(check, t, io) {
+async function checkHttps(check, t, read, io) {
   const { hostname, healthPath } = check.host;
+  const appServer = check.appServer ?? check.environment.server;
+  // Only read `.stopped` when the check key is reachable from this GitHub-hosted job (`via: "github"`).
+  // Self-hosted / own-runner servers cannot be read via `io.local()` from GitHub's runner.
+  if (appServer !== undefined && appServer.via === "github") {
+    const output = await read(appServer);
+    if (output !== undefined) {
+      const since = appStoppedSince(output, appFolderName(check.environment));
+      if (since !== undefined) {
+        io.log(
+          `${hostname}: ${appLabel(check.key)} is stopped on purpose (since ${utc(new Date(since))}); skipping health probe.`,
+        );
+        return undefined;
+      }
+    }
+  }
   const url = `https://${hostname}${healthPath}`;
   let outcome;
   for (let attempt = 1; attempt <= t.tries; attempt++) {
@@ -769,6 +822,12 @@ async function checkSnapshot(check, read, io) {
     .split("\n")
     .filter((line) => line.startsWith(prefix))
     .map((line) => line.slice(prefix.length));
+  if (lines.includes("skipped")) {
+    io.log(
+      `${server.id}: the last scheduled snapshot of ${app} was skipped because the app is stopped.`,
+    );
+    return null;
+  }
   const seconds = /^at (\d+)$/.exec(lines.find((line) => line.startsWith("at ")) ?? "")?.[1];
   if (seconds === undefined) {
     io.log(
@@ -928,31 +987,40 @@ async function checkController(check, read, io) {
   };
 }
 
+/** Line written to `.snapshots/scheduled.log` when a scheduled snapshot skips a stopped app. */
+const STOPPED_SNAPSHOT_LINE = "skipped: the app is stopped";
+
 /**
  * How CHECK_COMMAND reads a scheduled snapshot's log (`.snapshots/scheduled.log` in the app's
  * folder) from its `lines`: `snapshot.sh` prints the snapshot's id once it is taken, then what
  * its copy off the server says. `id` is the last scheduled snapshot id line, absent without one,
- * and `after` the non-empty lines that follow it (all of them without one). OpsCrew's `status`
- * reads the log's lines with it, and only it shows what they say.
+ * `skipped` is true when the log holds only {@link STOPPED_SNAPSHOT_LINE}, and `after` the
+ * non-empty lines that follow it (all of them without one). OpsCrew's `status` reads the log's
+ * lines with it, and only it shows what they say.
  * @param {readonly string[]} lines
- * @returns {{ id?: string, after: string[] }}
+ * @returns {{ id?: string, skipped?: boolean, after: string[] }}
  */
 export function scheduledLog(lines) {
   const at = lines.findLastIndex((line) => SCHEDULED_ID.test(line));
+  const after = lines.slice(at + 1).filter((line) => line.trim() !== "");
+  const skipped = at === -1 && after.length === 1 && after[0].trim() === STOPPED_SNAPSHOT_LINE;
   return {
     ...(at === -1 ? {} : { id: lines[at] }),
-    after: lines.slice(at + 1).filter((line) => line.trim() !== ""),
+    ...(skipped ? { skipped: true } : {}),
+    after,
   };
 }
 
 /**
  * The rule for a scheduled snapshot's log, the scheduled check's and `status`'s: its last run
- * failed unless it printed the snapshot's id (`id`) and nothing follows it (`after`, how many
- * non-empty lines do: {@link scheduledLog}). With an `id`, only its copy off the server failed.
- * @param {{ id?: string, after: number }} log
+ * failed unless it was skipped on purpose while the app is stopped (`skipped: true`), or it
+ * printed the snapshot's id (`id`) and nothing follows it (`after`, how many non-empty lines do:
+ * {@link scheduledLog}). With an `id`, only its copy off the server failed.
+ * @param {{ id?: string, skipped?: boolean, after: number }} log
  * @returns {boolean}
  */
 export function scheduledFailed(log) {
+  if (log.skipped === true) return false;
   return log.id === undefined || log.after > 0;
 }
 

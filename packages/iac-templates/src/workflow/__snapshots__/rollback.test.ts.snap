@@ -1036,6 +1036,18 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -2522,6 +2534,18 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -4081,6 +4105,18 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
           fi
           keep_failed() {
             (

@@ -510,7 +510,7 @@ jobs:
           if [[ "$state" == previous ]]; then
             echo "::error::After 5 minutes the site at $URL still runs the previous version: Portainer did not deploy the new one. Portainer shows why under Stacks → opscrew-shop."
           else
-            echo "::error::The new version did not answer at $URL within 5 minutes. Portainer shows why under Stacks → opscrew-shop."
+            echo "::error::The new version did not answer at $URL within 5 minutes. Portainer shows why under Stacks → opscrew-shop. If the app was stopped with \\\`opscrew stop\\\`, run \\\`opscrew start\\\` first."
           fi
           exit 1
       - name: Roll back to the previous version
@@ -1320,7 +1320,7 @@ jobs:
           if [[ "$state" == previous ]]; then
             echo "::error::After 10 minutes the site at $URL still runs the previous version: Portainer did not deploy the new one. Portainer shows why under Stacks → opscrew-shop."
           else
-            echo "::error::The new version did not answer at $URL within 10 minutes. Portainer shows why under Stacks → opscrew-shop."
+            echo "::error::The new version did not answer at $URL within 10 minutes. Portainer shows why under Stacks → opscrew-shop. If the app was stopped with \\\`opscrew stop\\\`, run \\\`opscrew start\\\` first."
           fi
           exit 1
       - name: Roll back to the previous version

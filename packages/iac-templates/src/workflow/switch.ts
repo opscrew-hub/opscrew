@@ -2,6 +2,7 @@
 import {
   APP_SERVER,
   appCopyServers,
+  companionsOf,
   type DeployPlan,
   gameServerAgentOf,
   hasRemoteAppCopies,
@@ -490,6 +491,83 @@ function edgeAutoscaleCopies(plan: DeployPlan): boolean {
  * lines are also accepted. Only strictly validated digests and timestamps are ever printed.
  */
 export const CONTROLLER_PAUSED_FILE = `${CONTROLLERS_DIR}/paused`;
+
+/**
+ * The marker written by `opscrew stop` in the app's folder on each server (feature 079). While it
+ * exists, controllers skip the app and status/uptime treat it as stopped on purpose. Any deploy
+ * starts stopped data services first and removes this marker. Must match `@opscrew/connector-ssh-host`'s
+ * `STOPPED_MARKER` (checked by an agents test).
+ */
+export const STOPPED_MARKER = ".stopped";
+
+const CACHE_KINDS: ReadonlySet<string> = new Set(["valkey", "redis", "dragonfly"]);
+
+/**
+ * Data services on `server` that a deploy starts first when waking a stopped app (feature 079,
+ * T7908): enabled catalog services except cache-mode Valkey/Redis/Dragonfly, and (on `APP_SERVER`)
+ * enabled companions mounting `storage.volumes`. Standbys are never started here: they start only
+ * through `standbyStart`'s own safety rule.
+ */
+function stoppedDataServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  const services =
+    server === APP_SERVER ? servicesOn(plan, APP_SERVER) : servicesRunningOn(plan, server);
+  const names: string[] = [];
+  for (const s of services) {
+    if (CACHE_KINDS.has(s.kind) && !("mode" in s.options && s.options.mode === "queue")) continue;
+    if (!names.includes(s.name)) names.push(s.name);
+  }
+  if (server === APP_SERVER) {
+    for (const c of companionsOf(plan)) {
+      if ((c.volumes?.length ?? 0) > 0 && !names.includes(c.name)) names.push(c.name);
+    }
+  }
+  return names;
+}
+
+/**
+ * POSIX sh lines that wake a stopped app ({@link STOPPED_MARKER}, feature 079 T7908): when the
+ * marker exists, starts any data services on `server` (`docker compose start --wait ...`) before
+ * the pre-release snapshot and release command, then removes the marker. Without the marker,
+ * nothing runs.
+ */
+export function wakeStoppedLines(
+  plan: DeployPlan,
+  server: string = APP_SERVER,
+  o: { canary?: boolean } = {},
+): string[] {
+  const data = stoppedDataServices(plan, server);
+  const wakeBody =
+    data.length === 0
+      ? [`  rm -f ${STOPPED_MARKER}`]
+      : [
+          '  _wake_svcs=""',
+          `  for _s in ${data.join(" ")}; do`,
+          '    if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then',
+          '      _wake_svcs="${_wake_svcs:+$_wake_svcs }$_s"',
+          "    fi",
+          "  done",
+          '  if [ -n "$_wake_svcs" ]; then',
+          "    docker compose start --wait $_wake_svcs",
+          "  fi",
+          `  rm -f ${STOPPED_MARKER}`,
+        ];
+  if (o.canary === true) {
+    return [
+      'if [ "$MODE" = canary ]; then',
+      `  if [ -f ${STOPPED_MARKER} ]; then`,
+      `    echo ${shellQuote("::error::The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.")}`,
+      "    exit 1",
+      "  fi",
+      `elif [ -f ${STOPPED_MARKER} ]; then`,
+      ...wakeBody,
+      "fi",
+    ];
+  }
+  if (data.length === 0) {
+    return [`if [ -f ${STOPPED_MARKER} ]; then rm -f ${STOPPED_MARKER}; fi`];
+  }
+  return [`if [ -f ${STOPPED_MARKER} ]; then`, ...wakeBody, "fi"];
+}
 
 /**
  * POSIX awk program that extracts candidate `from`, `to` and `at` fields from
@@ -2723,6 +2801,7 @@ export function switchCommands(
     ...(data ? approvalCheck(plan, others) : []),
     ...activeRolloutRefusal(plan, o),
     ...(canary ? canaryPercentCheck() : []),
+    ...(o.preview === true ? [] : wakeStoppedLines(plan, APP_SERVER, { canary })),
     ...keepFailed(plan),
     ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,
@@ -2944,6 +3023,7 @@ export function serverCommands(
           ]
         : []),
     ...(isCopy ? [`docker compose pull ${steady.join(" ")}`] : ["docker compose pull"]),
+    ...wakeStoppedLines(plan, server),
     ...(release ? serverSnapshotStep(plan, server) : []),
     ...(isCopy
       ? [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]
@@ -3580,6 +3660,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',
     ...keepFailed(plan),
+    ...wakeStoppedLines(plan, server),
     ...inactiveBranch,
     ...(canary ? canaryStartLines(plan, false) : []),
     ...recordProcesses(workers),

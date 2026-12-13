@@ -1438,6 +1438,18 @@ jobs:
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -3424,6 +3436,18 @@ jobs:
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -4999,6 +5023,18 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -6533,6 +6569,18 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -8072,6 +8120,18 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
           fi
           keep_failed() {
             (

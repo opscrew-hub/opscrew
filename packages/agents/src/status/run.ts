@@ -1,4 +1,5 @@
 import type { HostFacts } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import {
   homeMode,
@@ -68,6 +69,7 @@ import {
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
+import { type AppStoppedStatus, appStoppedReport } from "./stopped";
 import { emailTerminationStatusReport, type PendingEmailTermination } from "./termination";
 
 /** Options of {@link readServerContainers} and {@link readComponentStatus}. */
@@ -125,6 +127,7 @@ export async function readServerContainers(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions = {},
+  openedShells?: Map<string, RemoteExec>,
 ): Promise<AppContainer[]> {
   const app = plan.app.name;
   const services = options.services ?? {};
@@ -188,6 +191,7 @@ export async function readServerContainers(
     );
   }
   const remote = await appServerShell(deps, plan, { host: address.ipv4, port: 22 }, services);
+  openedShells?.set(APP_SERVER, remote);
   deps.reporter.step("Reading the app's containers on the server (read-only)");
   const containers = await readAppContainers(remote, app, { includeHealth });
   await deps.audit.append({
@@ -259,6 +263,8 @@ export interface ComponentStatusReport {
   snapshot?: SnapshotStatus;
   /** Scaling controllers (crash-loop rollback, autoscaler) on the app's server (058, ADR 0042). */
   controllers?: ControllersStatus;
+  /** Whether the app was stopped on purpose (`.stopped` marker or Portainer status 2, 079). */
+  stopped?: AppStoppedStatus;
   /** Servers at a `confirm-by-email` provider still awaiting email confirmation of termination. */
   awaitingTermination?: PendingEmailTermination[];
 }
@@ -347,7 +353,12 @@ export async function componentStatusReport(
     }
   } else {
     const home = await homeReport(deps, plan, options);
-    const components = await componentsReport(deps, plan, home.options);
+    const openedShells = new Map<string, RemoteExec>();
+    const components = await componentsReport(deps, plan, home.options, openedShells);
+    const stopped =
+      components.status !== undefined
+        ? await appStoppedReport(deps, plan, home.options, openedShells)
+        : undefined;
     // The apps from other repositories on a server OpsCrew created, once it could be read (FR-3015).
     const others =
       isCloudTarget(plan.target) && components.status !== undefined
@@ -360,6 +371,7 @@ export async function componentStatusReport(
     report = {
       ...components,
       lines: joinBlocks(
+        stopped?.lines ?? [],
         components.lines,
         others.map((line) => deps.redactor.redact(line)),
         home.lines,
@@ -367,6 +379,9 @@ export async function componentStatusReport(
         monitoring.lines,
       ),
       ...(monitoring.monitoring !== undefined ? { monitoring: monitoring.monitoring } : {}),
+      ...(stopped !== undefined && stopped.status.kind !== "absent"
+        ? { stopped: stopped.status }
+        : {}),
     };
     // Nothing runs on a server, in Portainer or on this computer before provision ran.
     if (hasDeployment(plan)) {
@@ -517,6 +532,7 @@ async function componentsReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions & { check?: () => Promise<void> },
+  openedShells?: Map<string, RemoteExec>,
 ): Promise<Omit<ComponentStatusReport, "check">> {
   const publicPortLines = publicPortsStatusLines(plan).map((line) => deps.redactor.redact(line));
   if (!appDeployed(plan)) {
@@ -532,7 +548,7 @@ async function componentsReport(
     ...(options.services !== undefined ? { services: options.services } : {}),
     ...(options.check !== undefined ? { check: options.check } : {}),
   });
-  const app = await appServerReport(deps, plan, options, below);
+  const app = await appServerReport(deps, plan, options, below, openedShells);
   const network = plan.network;
   if (network === undefined) {
     return publicPortLines.length === 0
@@ -541,7 +557,7 @@ async function componentsReport(
   }
   const extras: { reading: ServerStatus; lines: string[] }[] = [];
   for (const name of extraServers(plan)) {
-    extras.push(await extraServerReport(deps, plan, name, options, below));
+    extras.push(await extraServerReport(deps, plan, name, options, below, openedShells));
   }
   const ports = await appServerPorts(deps, plan, options);
   const servers: ServerStatus[] = [
@@ -585,10 +601,12 @@ async function extraServerReport(
   name: string,
   options: ComponentStatusOptions,
   below: ReadonlyMap<string, readonly string[]>,
+  openedShells?: Map<string, RemoteExec>,
 ): Promise<{ reading: ServerStatus; lines: string[] }> {
   const app = plan.app.name;
   try {
     const { remote, login, docker } = await serverShell(deps, plan, name, options.services);
+    openedShells?.set(name, remote);
     deps.reporter.step(`Reading the app's containers on server ${name} (read-only)`);
     const containers = await readAppContainers(docker, app);
     const published = await readPublishedPorts(docker, app);
@@ -666,12 +684,13 @@ async function appServerReport(
   plan: DeployPlan,
   options: ComponentStatusOptions & { check?: () => Promise<void> },
   below: ReadonlyMap<string, readonly string[]>,
+  openedShells?: Map<string, RemoteExec>,
 ): Promise<Omit<ComponentStatusReport, "check">> {
   const { check, ...read } = options;
   let status: ComponentStatus & { agent?: AgentState };
   try {
     await check?.();
-    status = await readComponentStatus(deps, plan, read);
+    status = await readComponentStatus(deps, plan, read, openedShells);
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
     return {
@@ -710,12 +729,13 @@ export async function readComponentStatus(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions = {},
+  openedShells?: Map<string, RemoteExec>,
 ): Promise<ComponentStatus & { agent?: AgentState }> {
   if (plan.target.provider === "portainer") {
     return componentStatus(plan, await readStackContainers(deps, plan, options.services));
   }
   if (plan.target.provider === "localhost") return localComponentStatus(deps, plan);
-  const containers = await readServerContainers(deps, plan, options);
+  const containers = await readServerContainers(deps, plan, options, openedShells);
   const app = serviceContainers(plan.app.name, containers);
   const agent = agentState(app);
   return { ...componentStatus(plan, app), ...(agent !== undefined ? { agent } : {}) };

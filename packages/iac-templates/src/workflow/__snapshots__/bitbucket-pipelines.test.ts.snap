@@ -273,6 +273,18 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      _wake_svcs=""
+                      for _s in db; do
+                        if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                          _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                        fi
+                      done
+                      if [ -n "$_wake_svcs" ]; then
+                        docker compose start --wait $_wake_svcs
+                      fi
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -743,6 +755,18 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                _wake_svcs=""
+                for _s in db; do
+                  if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                    _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                  fi
+                done
+                if [ -n "$_wake_svcs" ]; then
+                  docker compose start --wait $_wake_svcs
+                fi
+                rm -f .stopped
               fi
               keep_failed() {
                 (
@@ -1325,6 +1349,18 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      _wake_svcs=""
+                      for _s in db; do
+                        if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                          _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                        fi
+                      done
+                      if [ -n "$_wake_svcs" ]; then
+                        docker compose start --wait $_wake_svcs
+                      fi
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -1795,6 +1831,18 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                _wake_svcs=""
+                for _s in db; do
+                  if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                    _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                  fi
+                done
+                if [ -n "$_wake_svcs" ]; then
+                  docker compose start --wait $_wake_svcs
+                fi
+                rm -f .stopped
               fi
               keep_failed() {
                 (
@@ -2377,6 +2425,18 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      _wake_svcs=""
+                      for _s in db; do
+                        if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                          _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                        fi
+                      done
+                      if [ -n "$_wake_svcs" ]; then
+                        docker compose start --wait $_wake_svcs
+                      fi
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -2847,6 +2907,18 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                _wake_svcs=""
+                for _s in db; do
+                  if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                    _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+                  fi
+                done
+                if [ -n "$_wake_svcs" ]; then
+                  docker compose start --wait $_wake_svcs
+                fi
+                rm -f .stopped
               fi
               keep_failed() {
                 (

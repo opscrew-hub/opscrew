@@ -587,6 +587,18 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             exit 1
           fi
           docker compose pull
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in db docs; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
+          fi
           if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
             skip=""
             for part in db docs; do
@@ -1078,6 +1090,18 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             exit 1
           fi
           docker compose pull
+          if [ -f .stopped ]; then
+            _wake_svcs=""
+            for _s in orders; do
+              if [ -n "$(docker compose ps -aq "$_s" 2> /dev/null)" ]; then
+                _wake_svcs="\${_wake_svcs:+$_wake_svcs }$_s"
+              fi
+            done
+            if [ -n "$_wake_svcs" ]; then
+              docker compose start --wait $_wake_svcs
+            fi
+            rm -f .stopped
+          fi
           if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then
             skip=""
             for part in orders; do
@@ -2394,6 +2418,7 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
             printf '::error::The app'\\''s other servers this rollback changed (%s) aren'\\''t those this server'\\''s one-time approval (.rollback-database) needs (%s), so nothing was changed here, and the rollback step puts their data back. Run opscrew rollback again.\\n' "\${others:-none}" "\${expected:-none}"
             exit 1
           fi
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
