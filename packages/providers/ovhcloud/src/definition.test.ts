@@ -853,4 +853,43 @@ describe("OVHcloud volume module", () => {
       }),
     ).toContainEqual(["volume_ids", "[module.volume_files.volume_id]"]);
   });
+
+  it("renders a Public Cloud flavour module call unchanged", () => {
+    expect(definition.terraform.moduleArguments({ prefix: "" })).toMatchInlineSnapshot(`
+      [
+        [
+          "name",
+          "var.app_name",
+        ],
+        [
+          "project_id",
+          "var.ovhcloud_project_id",
+        ],
+        [
+          "location",
+          "var.location",
+        ],
+        [
+          "server_type",
+          "var.server_type",
+        ],
+        [
+          "image",
+          "var.image",
+        ],
+        [
+          "ssh_public_key",
+          "var.deploy_ssh_public_key",
+        ],
+        [
+          "ssh_allowed_cidrs",
+          "var.ssh_allowed_cidrs",
+        ],
+        [
+          "http_allowed_cidrs",
+          "var.http_allowed_cidrs",
+        ],
+      ]
+    `);
+  });
 });

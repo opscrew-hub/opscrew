@@ -44,6 +44,7 @@ import {
   type OwnDeployTarget,
   servicesOn,
 } from "@opscrew/plan-schema";
+import { ordersInLocation } from "@opscrew/providers";
 import {
   blockingPolicyFailures,
   evaluateCompanionPolicies,
@@ -1060,7 +1061,8 @@ export function homeProvisionLines(plan: DeployPlan, home: OwnHomeRun | undefine
  * served directly has no public address DNS could point at before it exists.
  */
 export async function ownEngineEnv(
-  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor"> &
+    Partial<Pick<PhaseDeps, "fetch" | "version">>,
   run: Pick<OwnServerRun, "address" | "target">,
   env: Record<string, string | undefined>,
   outputs?: () => Promise<Record<string, unknown> | undefined>,
@@ -1079,6 +1081,14 @@ export async function ownEngineEnv(
     recorded ??
     (outputs === undefined ? undefined : addressFromOutputs((await outputs()) ?? {}));
   if (address === undefined && created !== undefined && run.target.access === "public") {
+    const orderedProvider =
+      run.target.created !== undefined &&
+      ordersInLocation(run.target.created.provider) &&
+      !("serverId" in created);
+    if (orderedProvider) {
+      setAddressVariables(env, undefined);
+      return;
+    }
     setAddressVariables(env, createdPublicAddress(created));
     return;
   }
@@ -1096,7 +1106,10 @@ function createdPublicAddress(
   created: CreatedServer | (AdoptedServer & { ipv4: string }),
 ): ServerAddress {
   if ("serverId" in created) return { ipv4: created.ipv4 };
-  const ipv4 = created.address === "dhcp" ? undefined : created.address.split("/")[0];
+  const ipv4 =
+    created.address === undefined || created.address === "dhcp"
+      ? undefined
+      : created.address.split("/")[0];
   if (ipv4 !== undefined && isPublicAddress(ipv4)) return { ipv4 };
   throw new OpsCrewError(
     "PHASE_PRECONDITION",

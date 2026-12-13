@@ -14,7 +14,7 @@ import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { PhaseName, ServerSnapshotApi } from "@opscrew/contracts";
 import { durationText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { type CreatedTarget, createdServerUnknown } from "../design/created";
 import { designHome, recordHomeDesign } from "../design/home";
@@ -220,19 +220,44 @@ export const ADOPTED_VARIABLES = {
 } as const;
 
 /**
+ * The root variables of a host-plan server OpsCrew orders in a declared provider location
+ * (OVHcloud VPS), passed only as `TF_VAR_*` before the plan so the plan hash holds them.
+ */
+export const ORDERED_VARIABLES = {
+  adminKey: "TF_VAR_admin_ssh_public_key",
+  imageId: "TF_VAR_created_image_id",
+} as const;
+
+/** Optional connector capability to resolve a named OS image to a provider image id before a plan. */
+export interface CreatedImageResolver {
+  resolveImageId(image: string, location: string): Promise<string>;
+}
+
+function hasImageResolver(value: unknown): value is CreatedImageResolver {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "resolveImageId" in value &&
+    typeof (value as { resolveImageId?: unknown }).resolveImageId === "function"
+  );
+}
+
+/**
  * Sets the created server's root variables in `env` from `.opscrew/server.json` → `created`, never
- * in a file (074 design 5): its address with its prefix (or `dhcp`), its gateway (empty with
- * `dhcp`) and the admin login's public key ({@link adminPublicKey}). The address and the gateway
- * are registered with the redactor, each as a whole address. For a server OpsCrew adopts, from
- * `adopted` instead ({@link ADOPTED_VARIABLES}), its addresses registered with the redactor too.
- * Returns the record.
+ * in a file (074 design 5): on own hardware, its address with its prefix (or `dhcp`), its gateway
+ * (empty with `dhcp`) and the admin login's public key ({@link adminPublicKey}); for a server
+ * ordered in a declared provider location (OVHcloud VPS), its admin public key and the provider's
+ * resolved image id (`TF_VAR_created_image_id`), never a LAN address or gateway; for a server
+ * OpsCrew adopts, from `adopted` instead ({@link ADOPTED_VARIABLES}). Returns the record.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no answers about the server, or
  * provision hasn't read an adopted server's address yet, and from {@link adminPublicKey}.
  */
 export async function setCreatedVariables(
-  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor"> &
+    Partial<Pick<PhaseDeps, "fetch" | "version">>,
   created: CreatedTarget,
   env: Record<string, string | undefined>,
+  options?: { imageResolver?: CreatedImageResolver },
 ): Promise<CreatedServer | (AdoptedServer & { ipv4: string })> {
   if (adoptsServers(created.provider)) {
     const adopted = await readAdoptedServer(deps.paths);
@@ -258,12 +283,44 @@ export async function setCreatedVariables(
   }
   const record = await readCreatedServer(deps.paths);
   if (record === undefined) throw createdServerUnknown(created.provider);
+  if (ordersInLocation(created.provider)) {
+    const definition = cloudProvider(created.provider);
+    const location = created.location;
+    if (location === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `opscrew/plan.yaml has no target.created.location for the ${definition.displayName} ${definition.serverNoun}. Nothing was changed.`,
+        { hint: "Run `opscrew design` again, which records the location." },
+      );
+    }
+    const adminKey = await adminPublicKey(deps, record);
+    env[ORDERED_VARIABLES.adminKey] = adminKey;
+    const resolver =
+      options?.imageResolver ??
+      ((): CreatedImageResolver | undefined => {
+        const connector = vpsConnector(created.provider, {
+          env: deps.env,
+          redactor: deps.redactor,
+          fetch: deps.fetch ?? globalThis.fetch,
+          version: deps.version ?? "0.1.0",
+        });
+        return hasImageResolver(connector) ? connector : undefined;
+      })();
+    if (resolver !== undefined) {
+      const image = created.image ?? definition.offering.defaultImage;
+      env[ORDERED_VARIABLES.imageId] = await resolver.resolveImageId(image, location);
+    }
+    return record;
+  }
   const values = {
     [CREATED_VARIABLES.address]: record.address,
     [CREATED_VARIABLES.gateway]: record.gateway ?? "",
     [CREATED_VARIABLES.adminKey]: await adminPublicKey(deps, record),
   };
-  for (const address of [addressHost(record.address), record.gateway]) {
+  for (const address of [
+    record.address === undefined ? undefined : addressHost(record.address),
+    record.gateway,
+  ]) {
     if (address !== undefined) deps.redactor.addName(address, "server-address");
   }
   Object.assign(env, values);

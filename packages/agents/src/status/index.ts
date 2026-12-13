@@ -53,3 +53,9 @@ export {
   type ServerStatus,
 } from "./run";
 export type { ScheduledFailure, SnapshotStatus } from "./snapshots";
+export {
+  AWAITING_EMAIL_CONFIRMATION_STATUS,
+  type EmailTerminationStatus,
+  emailTerminationStatusReport,
+  type PendingEmailTermination,
+} from "./termination";

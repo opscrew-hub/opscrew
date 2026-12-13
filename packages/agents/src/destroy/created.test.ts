@@ -39,6 +39,7 @@ import {
 } from "../testing";
 import { previewsRemovalIntro } from "./own";
 import { runDestroy } from "./run";
+import { confirmsRemovalByEmail, destroyConfirmPrompt } from "./texts";
 import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
 
 /** The first provider whose servers are set up by host plans, as the registry lists it. */
@@ -371,5 +372,19 @@ describe("the removal of a preview environment's previews", () => {
     expect(created.at(-1)).toBe(stays);
     expect(created.join("\n")).not.toContain("Your server itself stays");
     expect(previewsRemovalIntro("shop").at(-1)).toContain("Your server itself stays");
+  });
+});
+
+describe("confirm-by-email removal wording (ovhcloudvps, T8005)", () => {
+  it("flags ovhcloudvps as confirm-by-email and warns in the typed destroy prompt", () => {
+    expect(confirmsRemovalByEmail("ovhcloudvps")).toBe(true);
+    expect(confirmsRemovalByEmail("hetzner")).toBe(false);
+    expect(confirmsRemovalByEmail("proxmox")).toBe(false);
+    const prompt = destroyConfirmPrompt("shop", "own", {
+      noun: "VPS",
+      confirmByEmail: true,
+    });
+    expect(prompt).toContain("terminate the VPS");
+    expect(prompt).toContain("billing stops only once you confirm the email");
   });
 });

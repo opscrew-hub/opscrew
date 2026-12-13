@@ -133,6 +133,7 @@ const offering = z.object({
       kind: z.literal("cancel-at-term-end"),
       minimumTermMonths: z.number().int().positive(),
     }),
+    z.object({ kind: z.literal("confirm-by-email") }),
   ]),
   unavailable: regex,
   serverLimit: regex,
@@ -371,8 +372,12 @@ const definitionSchema: z.ZodType<Definition> = z.object({
 function checkedSchema(declarations: Declarations) {
   return definitionSchema.superRefine((definition, ctx) => {
     const declared = declarations.find(({ id }) => id === definition.id);
-    if (hostPlanProviderIds(declarations).has(definition.id)) checkHostPlan(definition, ctx);
-    else checkCoordinates(definition, ctx);
+    if (hostPlanProviderIds(declarations).has(definition.id)) {
+      checkHostPlan(definition, ctx);
+      if (Object.keys(definition.regions.coordinates).length > 0) {
+        checkCoordinates(definition, ctx);
+      }
+    } else checkCoordinates(definition, ctx);
     const {
       connectorFirewall,
       firewallResourceType,

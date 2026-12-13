@@ -285,9 +285,13 @@ export function gatewayInNetwork(address: string, gateway: string): boolean {
  */
 export const CreatedServerSchema = z
   .strictObject({
-    /** The IPv4 address with its network's prefix (`192.168.1.50/24`), or `dhcp`. */
-    address: z.union([z.literal("dhcp"), z.cidrv4()]),
-    /** The gateway of a static address, in its network; absent with `dhcp`. */
+    /**
+     * The IPv4 address with its network's prefix (`192.168.1.50/24`), or `dhcp`, for a server on
+     * the user's own hardware. Absent when the server is ordered in a declared provider location
+     * (the provider assigns its public address).
+     */
+    address: z.union([z.literal("dhcp"), z.cidrv4()]).optional(),
+    /** The gateway of a static address, in its network; absent with `dhcp` or provider-assigned address. */
     gateway: z.ipv4().optional(),
     /** Path to the private key OpsCrew logs in with; absent when the SSH agent holds it. */
     keyPath: KeyPathSchema.optional(),
@@ -302,7 +306,22 @@ export const CreatedServerSchema = z
   })
   .refine((created) => created.agent || created.keyPath !== undefined, KEY_OR_AGENT)
   .superRefine((created, ctx) => {
-    if (created.address === "dhcp") {
+    if (created.address === undefined) {
+      if (created.gateway !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["gateway"],
+          message: "is only for a static address on your own network",
+        });
+      }
+      if (created.home !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["home"],
+          message: "is only for a server on your own hardware",
+        });
+      }
+    } else if (created.address === "dhcp") {
       if (created.gateway !== undefined) {
         ctx.addIssue({
           code: "custom",

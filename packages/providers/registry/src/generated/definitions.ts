@@ -13,6 +13,7 @@ import { definition as upcloudDefinition } from "@opscrew/provider-upcloud";
 import { definition as ionosDefinition } from "@opscrew/provider-ionos";
 import { definition as netcupDefinition } from "@opscrew/provider-netcup";
 import { definition as proxmoxDefinition } from "@opscrew/provider-proxmox";
+import { definition as ovhcloudvpsDefinition } from "@opscrew/provider-ovhcloudvps";
 
 /** Every built-in cloud server provider's definition, in order; the registry validates each. */
 export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
@@ -28,4 +29,5 @@ export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
   ionosDefinition,
   netcupDefinition,
   proxmoxDefinition,
+  ovhcloudvpsDefinition,
 ];

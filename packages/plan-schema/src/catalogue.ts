@@ -104,9 +104,9 @@ const CapabilitiesSchema = z
         "True when a whole-server snapshot outlives the server's removal, so one is worth taking before a teardown.",
       ),
     removal: z
-      .enum(["delete", "cancel-at-term-end"])
+      .enum(["delete", "cancel-at-term-end", "confirm-by-email"])
       .describe(
-        "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term.",
+        "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term; `confirm-by-email`, termination is requested and the account's admin contact must confirm by email before billing stops.",
       ),
     firewall: z
       .enum(["cloud", "server"])

@@ -127,7 +127,12 @@ export type ProviderRemoval =
    * Cancelled: the provider ends the contract at the end of its term and bills it until then
    * (Contabo). OpsCrew shuts the server down and shows the end date the provider answers.
    */
-  | { kind: "cancel-at-term-end"; minimumTermMonths: number };
+  | { kind: "cancel-at-term-end"; minimumTermMonths: number }
+  /**
+   * Termination requested through the API, then confirmed by email sent to the account's admin
+   * contact; billing stops only once that email is confirmed (OVHcloud VPS).
+   */
+  | { kind: "confirm-by-email" };
 
 /**
  * How the provider bills a server (031, research R4). `setupFee`: true when creating a server can

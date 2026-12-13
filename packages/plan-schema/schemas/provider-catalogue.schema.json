@@ -262,8 +262,8 @@
                   },
                   "removal": {
                     "type": "string",
-                    "enum": ["delete", "cancel-at-term-end"],
-                    "description": "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term."
+                    "enum": ["delete", "cancel-at-term-end", "confirm-by-email"],
+                    "description": "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term; `confirm-by-email`, termination is requested and the account's admin contact must confirm by email before billing stops."
                   },
                   "firewall": {
                     "type": "string",

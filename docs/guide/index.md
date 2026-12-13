@@ -20,6 +20,7 @@ an app yet.
 - [Deploy to IONOS Cloud](ionos.md)
 - [Deploy to netcup](netcup.md)
 - [Deploy to Proxmox VE](proxmox.md)
+- [Deploy to OVHcloud VPS](ovhcloudvps.md)
 <!-- /opscrew:generated -->
 
 ### Managed clouds, your own servers, and sites

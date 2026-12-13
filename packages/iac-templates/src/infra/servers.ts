@@ -5,7 +5,7 @@ import type {
   VariablePrefix,
 } from "@opscrew/contracts";
 import type { CloudProvider, DeployPlan, StorageServer } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import { usesCompactEdgeCidrs } from "../predicates";
 import type { RenderContext } from "../types";
 import { moduleBlock, type VariableSpec } from "./hcl";
@@ -90,8 +90,8 @@ export interface CreatedServerCall {
 /**
  * The own target's created server; none for any other target, or an own server OpsCrew didn't
  * create.
- * @throws Error when a server ordered in its provider's portal has no `target.created.location`,
- * or any other created server has one.
+ * @throws Error when a server ordered in a declared location has no `target.created.location`,
+ * or an own-hardware created server has one.
  */
 export function createdServerCall(plan: DeployPlan): CreatedServerCall | undefined {
   const { target } = plan;
@@ -103,7 +103,7 @@ export function createdServerCall(plan: DeployPlan): CreatedServerCall | undefin
     serverType: created.serverType,
     image: created.image ?? provider.offering.defaultImage,
   };
-  if (provider.terraform.connectorServerAdoption !== true) {
+  if (!ordersInLocation(provider.id)) {
     if (created.location === undefined) return call;
     throw new Error(
       `opscrew/plan.yaml has a target.created.location for the ${provider.displayName} ${provider.serverNoun} OpsCrew creates, but only a server you ordered in its provider's portal has one: run \`opscrew design\` again.`,
@@ -111,7 +111,9 @@ export function createdServerCall(plan: DeployPlan): CreatedServerCall | undefin
   }
   if (created.location === undefined) {
     throw new Error(
-      `opscrew/plan.yaml has no target.created.location for the ${provider.displayName} ${provider.serverNoun} you ordered: run \`opscrew design\` again, which records it.`,
+      provider.terraform.connectorServerAdoption === true
+        ? `opscrew/plan.yaml has no target.created.location for the ${provider.displayName} ${provider.serverNoun} you ordered: run \`opscrew design\` again, which records it.`
+        : `opscrew/plan.yaml has no target.created.location for the ${provider.displayName} ${provider.serverNoun} OpsCrew orders: run \`opscrew design\` again, which records it.`,
     );
   }
   return { ...call, location: created.location };
@@ -152,16 +154,34 @@ const ADOPTED_PASSED: readonly (readonly [string, string, string?])[] = [
 ];
 
 /**
+ * Passed only as `TF_VAR_<name>` before the plan, never written to a committed file: the admin
+ * login's public key and the provider's resolved image id for a host-plan server OpsCrew orders in
+ * a declared provider location (OVHcloud VPS).
+ */
+const ORDERED_PASSED: readonly (readonly [string, string])[] = [
+  [
+    "admin_ssh_public_key",
+    "Public half of the admin login OpsCrew records for the server it orders, which the host plans set it up with.",
+  ],
+  [
+    "created_image_id",
+    "Provider image id resolved for var.image before the plan, so the plan hash holds it.",
+  ],
+];
+
+/**
  * The created server's variables: its `server_type` and `image` (in `terraform.tfvars.json`, from
- * `target.created`), with its `location` for a server ordered in its provider's portal, and the
- * ones OpsCrew passes as `TF_VAR_*` only ({@link CREATED_PASSED}, or {@link ADOPTED_PASSED} for a
- * server ordered in its provider's portal).
+ * `target.created`), with its `location` for a server ordered in a declared location, and the ones
+ * OpsCrew passes as `TF_VAR_*` only ({@link CREATED_PASSED} on own hardware, {@link ADOPTED_PASSED}
+ * for a portal-ordered adopted server, or {@link ORDERED_PASSED} for a provider-ordered server).
  */
 export function createdServerVariables(call: CreatedServerCall): VariableSpec[] {
   const { location, serverType } = appServerVariables();
   const kept =
     call.location === undefined ? [serverType, "image"] : [location, serverType, "image"];
-  const passed = call.location === undefined ? CREATED_PASSED : ADOPTED_PASSED;
+  const adopted = call.provider.terraform.connectorServerAdoption === true;
+  const passed =
+    call.location === undefined ? CREATED_PASSED : adopted ? ADOPTED_PASSED : ORDERED_PASSED;
   return [
     ...serverVariables({ prefix: "", provider: call.provider }).filter(({ name }) =>
       kept.includes(name),

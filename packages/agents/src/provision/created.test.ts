@@ -60,7 +60,9 @@ import {
   adminPublicKey,
   createdHandOffPending,
   handOffCreated,
+  ORDERED_VARIABLES,
   requireNoUnknownServer,
+  setCreatedVariables,
   withCurrentAddress,
 } from "./created";
 import { applyOwnHostPlan, ownEngineEnv, ownTarget, prepareOwnServer } from "./own";
@@ -1079,5 +1081,35 @@ describe("whether provision hands a created server off", () => {
     expect(
       createdHandOffPending(home, lan, { host: LAN_IPV4, home: { sshFrom: ["192.168.1.0/24"] } }),
     ).toBe(false);
+  });
+});
+
+describe("ordered host-plan server variables (ovhcloudvps, T8005)", () => {
+  it("resolves image_id before the plan and sets TF_VAR_admin_ssh_public_key and TF_VAR_created_image_id", async () => {
+    const { root } = await createProject();
+    const keyPath = join(root, "admin-key");
+    const pubKey = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "ovh-admin")}`;
+    await writeFile(keyPath, "placeholder-key\n");
+    await writeFile(`${keyPath}.pub`, `${pubKey}\n`);
+    const deps = await createTestPhaseDeps({ root });
+    await recordCreatedServer(deps.paths, {
+      keyPath,
+      agent: false,
+      reachable: true,
+      serve: "proxy",
+    });
+    const created = {
+      provider: "ovhcloudvps" as const,
+      location: "DE",
+      serverType: "vps-2027-model1",
+    };
+    const env: Record<string, string | undefined> = {};
+    const resolveImageId = vi.fn(async () => "img-ubuntu-2404-uuid");
+    await setCreatedVariables(deps, created, env, { imageResolver: { resolveImageId } });
+    expect(resolveImageId).toHaveBeenCalledWith("Ubuntu 24.04", "DE");
+    expect(env[ORDERED_VARIABLES.adminKey]).toBe(pubKey);
+    expect(env[ORDERED_VARIABLES.imageId]).toBe("img-ubuntu-2404-uuid");
+    expect(env.TF_VAR_created_address).toBeUndefined();
+    expect(env.TF_VAR_created_gateway).toBeUndefined();
   });
 });

@@ -1,7 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolation in expected file contents, not JavaScript templates.
 import { checkDialect } from "@opscrew/iac-engine";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { adopterProvider, creatorProvider, withCreated } from "../__fixtures__/created";
 import {
@@ -308,5 +308,61 @@ describe("the vendored server modules", () => {
         expect(shared, id).toContain("cloud-init.yaml.tftpl");
       }
     }
+  });
+});
+
+describe("an own root with an ordered host-plan server (ovhcloudvps, T8005)", () => {
+  const ordered = cloudProvider("ovhcloudvps");
+  const plan = DeployPlanSchema.parse({
+    ...testPlan({ provider: "own", domain: "example.com", www: true }),
+    target: {
+      ...testPlan({ provider: "own", domain: "example.com", www: true }).target,
+      created: {
+        provider: ordered.id,
+        location: ordered.samples.location,
+        serverType: ordered.samples.serverType,
+      },
+    },
+  });
+
+  it("renders ovh_vps with location, image_id and admin key, and no LAN address or gateway variables", () => {
+    const files = renderInfra(plan, context());
+    const main = file(files, "prod/main.tf");
+    expect(main).toContain('source = "../modules/ovhcloudvps-server"');
+    expect(main).toContain("location             = var.location");
+    expect(main).toContain("server_type          = var.server_type");
+    expect(main).toContain("image_id             = var.created_image_id");
+    expect(main).toContain("admin_ssh_public_key = var.admin_ssh_public_key");
+    const vars = variableNames(files);
+    expect(vars).toEqual(
+      expect.arrayContaining([
+        "location",
+        "server_type",
+        "image",
+        "admin_ssh_public_key",
+        "created_image_id",
+      ]),
+    );
+    expect(vars).not.toContain("created_address");
+    expect(vars).not.toContain("created_gateway");
+    expect(tfvars(plan, context())).toMatchObject({
+      location: ordered.samples.location,
+      server_type: ordered.samples.serverType,
+      image: ordered.offering.defaultImage,
+    });
+    expect(checkDialect(files.filter((f) => f.path.endsWith(".tf")))).toEqual([]);
+  });
+
+  it("refuses an ordered host-plan server without target.created.location", () => {
+    const missingLocation = DeployPlanSchema.parse({
+      ...plan,
+      target: {
+        ...plan.target,
+        created: { provider: ordered.id, serverType: ordered.samples.serverType },
+      },
+    });
+    expect(() => renderInfra(missingLocation, context())).toThrow(
+      /no target\.created\.location .* run `opscrew design` again/,
+    );
   });
 });

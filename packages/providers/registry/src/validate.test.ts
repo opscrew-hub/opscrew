@@ -47,6 +47,21 @@ describe("validateCloudProvider", () => {
     expect(validateCloudProvider(contabo)).toBe(contabo);
   });
 
+  it("accepts confirm-by-email removal and rejects it with controllerToken", () => {
+    const base = CLOUD_PROVIDERS.find((p) => p.id === "contabo") ?? hetzner;
+    const emailConfirm = {
+      ...base,
+      offering: { ...base.offering, removal: { kind: "confirm-by-email" } },
+    };
+    expect(validateCloudProvider(emailConfirm)).toBe(emailConfirm);
+    expect(
+      failure({
+        ...hetzner,
+        offering: { ...hetzner.offering, removal: { kind: "confirm-by-email" } },
+      }),
+    ).toContain("controllerToken requires immediate deletion");
+  });
+
   it("enforces ADR 0042 v2 invariants when declaration.json declares controllerToken", () => {
     expect(
       failure({
