@@ -73,10 +73,13 @@ import {
   UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
+  unlockKeyCommand,
+  unlockKeyComment,
   WEB_RULES,
 } from "./constants";
 import { buildCopyControlStep, copyControlInstalledFor } from "./copy-control";
 import { crashLoopStep, crashLoopTeardownStep, crashLoopUndoStep } from "./crash-loop";
+import { unlockScriptSha256 } from "./crypt-files";
 import {
   DATA_VOLUME_GROW_SLACK,
   DATA_VOLUME_LABEL,
@@ -4522,11 +4525,24 @@ function checkKeyRemoval(runAs: RunAs, repository: string): HostStep {
   );
 }
 
+/** A step that removes an encrypted app's unlock key from the deploy user's authorized_keys. */
+function unlockKeyRemoval(runAs: RunAs, repository: string, app: string): HostStep {
+  return step(
+    "unlock-key",
+    `Remove the encryption unlock key of "${app}" (${repository}) from the deploy user`,
+    "change",
+    { remove: true, runAs, repository, app },
+    `Only its line (comment ${unlockKeyComment(repository, app)}) goes; deploy keys, check keys and other apps' unlock keys stay.`,
+    "app",
+  );
+}
+
 const AddonFilesSchema = z.record(z.string(), z.string());
 
 /** What `planAddon` turns on, by kind. */
 const AddonEnableSchemas = {
   "check-key": z.strictObject({ publicKey: PublicKeyLineSchema }),
+  "unlock-key": z.strictObject({ publicKey: PublicKeyLineSchema }),
   beszel: z.discriminatedUnion("mode", [
     z.strictObject({
       files: AddonFilesSchema,
@@ -4570,10 +4586,10 @@ const AddonEnableSchemas = {
 } as const;
 
 /**
- * The kinds `planAddon` plans: the check's key, the monitoring add-ons and stack, and a preview
- * environment's recipe.
+ * The kinds `planAddon` plans: the check's key, an encrypted app's unlock key (ADR 0044),
+ * the monitoring add-ons and stack, and a preview environment's recipe.
  */
-export type AddonPlanKind = "check-key" | "previews" | AddonKind;
+export type AddonPlanKind = "check-key" | "unlock-key" | "previews" | AddonKind;
 
 /** What `planAddon` turns on for each kind. */
 export type AddonEnable<K extends AddonPlanKind> = z.input<(typeof AddonEnableSchemas)[K]>;
@@ -4586,6 +4602,11 @@ export type AddonEnable<K extends AddonPlanKind> = z.input<(typeof AddonEnableSc
  *   <key> opscrew-check:<owner>/<repo>`; the line with that exact comment, an older command's
  *   included, is replaced); off, only that line goes. Other
  *   repositories' check keys stay. The plan shows the key's fingerprint.
+ * - `unlock-key` (feature 081, ADR 0044): the scheduled unlock key of `app` in `repository`
+ *   (`owner/repo`) in the deploy user's authorized_keys, as `unlockKeyLine` writes it
+ *   (`restrict,command="sudo -n /usr/local/sbin/opscrew-unlock <app> check" <key>
+ *   opscrew-unlock:<owner>/<repo>:<app>`). Off, only that line goes. Shows the key's fingerprint
+ *   and bounds (app, source `check`, unlock script SHA-256).
  * - `beszel` (`mode` hub, with the dashboard user's `email` and the hub's public key `hubKey`,
  *   the agent's `KEY`; or agent) and `alloy`: the files
  *   `renderAddon` rendered, by name (`compose.yaml`, `Caddyfile`, `config.yml` or
@@ -4680,7 +4701,7 @@ export function planAddon<K extends AddonPlanKind>(
     throw new OpsCrewError("INVALID_INPUT", "Only Beszel's dashboard has a tunnel connector.");
   }
   const repository =
-    kind === "check-key" || kind === "previews"
+    kind === "check-key" || kind === "unlock-key" || kind === "previews"
       ? parseInput(
           RepositoryNameSchema,
           options.repository,
@@ -4696,8 +4717,25 @@ export function planAddon<K extends AddonPlanKind>(
     requireAppName(options.shares);
   }
   const facts = options.facts === undefined ? undefined : parseFacts(options.facts);
+  if (kind === "unlock-key" && facts !== undefined) {
+    const listed = [
+      ...new Set([...(facts.record?.apps ?? []), ...(facts.apps ?? []).map((entry) => entry.name)]),
+    ].sort();
+    if (listed.length > 0 && !listed.includes(app)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `This server belongs to ${listText(listed.map((name) => `"${name}"`))}, not "${app}", so OpsCrew will not manage an unlock key for "${app}" here.`,
+        { hint: "Run this against the server where the app is deployed." },
+      );
+    }
+  }
   // The monitoring stack runs as root everywhere, so the host record names its owner everywhere.
-  if (kind !== "check-key" && kind !== "previews" && (runAs === "root" || kind === "monitoring")) {
+  if (
+    kind !== "check-key" &&
+    kind !== "unlock-key" &&
+    kind !== "previews" &&
+    (runAs === "root" || kind === "monitoring")
+  ) {
     if (facts === undefined) {
       throw new OpsCrewError(
         "INVALID_INPUT",
@@ -4758,9 +4796,11 @@ export function planAddon<K extends AddonPlanKind>(
       item =
         kind === "check-key"
           ? checkKeyRemoval(runAs, repository)
-          : kind === "monitoring"
-            ? monitoringRemoval(runAs, disable.removeData === true)
-            : addonRemoval(kind as AddonKind, app, runAs, keepData, disable.mode === "agent");
+          : kind === "unlock-key"
+            ? unlockKeyRemoval(runAs, repository, app)
+            : kind === "monitoring"
+              ? monitoringRemoval(runAs, disable.removeData === true)
+              : addonRemoval(kind as AddonKind, app, runAs, keepData, disable.mode === "agent");
     }
   } else {
     const settings = parseInput(
@@ -5167,6 +5207,23 @@ function addonStep(
   enable: AddonSettings,
 ): HostStep {
   if ("publicKey" in enable) {
+    if (kind === "unlock-key") {
+      const scriptSha = unlockScriptSha256();
+      return step(
+        "unlock-key",
+        `Let the scheduled check of ${repository} unlock "${app}"'s encrypted data with its own key (${keyFingerprint(enable.publicKey)}), bound to ${unlockKeyCommand(app)}`,
+        "change",
+        {
+          publicKey: keyId(enable.publicKey),
+          repository,
+          app,
+          runAs,
+          unlockScriptSha256: scriptSha,
+        },
+        `Its line in the deploy user's authorized_keys is restricted (no terminal, no forwarding, SSH_ORIGINAL_COMMAND ignored) and runs only "${unlockKeyCommand(app)}" (app "${app}", source "check", unlock script SHA-256 ${scriptSha}). A line with its comment (${unlockKeyComment(repository, app)}) is replaced; deploy keys, check keys and other apps' unlock keys stay.`,
+        "app",
+      );
+    }
     return step(
       "check-key",
       `Let the scheduled check of ${repository} read this server's disk usage and every app's scheduled snapshot results on it with its own key (${keyFingerprint(enable.publicKey)}), which can run only OpsCrew's fixed command`,

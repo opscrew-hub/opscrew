@@ -48,6 +48,7 @@ import {
   snapshotScheduleTag,
   TUNNELS_DIR,
   tunnelProject,
+  UNLOCK_KEY_LINE_RE,
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
 import { CRASH_LOOP_INSPECT_SNIPPET, parseCrashLoopFacts } from "./crash-loop";
@@ -1088,6 +1089,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
   const oldCheckLine = new RegExp(OLD_CHECK_KEY_LINE_RE);
   const previewLine = new RegExp(PREVIEW_KEY_LINE_RE);
   const copyControlLine = new RegExp(COPY_CONTROL_KEY_LINE_RE);
+  const unlockLine = new RegExp(UNLOCK_KEY_LINE_RE);
   const addon = (name: string, project: string) => {
     const found = addons.get(name);
     return {
@@ -1187,7 +1189,8 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
                 !checkLine.test(line) &&
                 !oldCheckLine.test(line) &&
                 !previewLine.test(line) &&
-                !copyControlLine.test(line),
+                !copyControlLine.test(line) &&
+                !unlockLine.test(line),
             ),
             checkKeys: deployKeys
               .filter((line) => checkLine.test(line))

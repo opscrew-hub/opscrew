@@ -100,6 +100,9 @@ import {
   UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
+  UNLOCK_KEY_LINE_RE,
+  unlockKeyComment,
+  unlockKeyLine,
   WEB_RULES,
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, copyControlStepScripts } from "./copy-control";
@@ -593,7 +596,7 @@ function deployKeyScripts(step: HostStep): StepScripts {
       USER_NAME: p.user,
       KEYS_B64: base64(keys),
       KEYS_SHA256: sha256Hex(keys),
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
+      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`,
     },
     helpers: `user_home() { getent passwd "$USER_NAME" | cut -d: -f6; }`,
     verify: `  getent passwd "$USER_NAME" >/dev/null 2>&1 || return 1
@@ -682,7 +685,7 @@ function appKeyScripts(step: HostStep): StepScripts {
       COUNT: keys.length,
       DROP: p.drop,
       OTHERS_SHA256: p.others,
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
+      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`,
     },
     helpers: APP_KEY_HELPERS,
     verify: `  k=$(keys_file)
@@ -4232,6 +4235,68 @@ read_others "$k"
   });
 }
 
+/**
+ * `unlock-key` (feature 081, ADR 0044): the deploy user's authorized_keys holds one line with
+ * the app's unlock comment (`opscrew-unlock:<owner>/<repo>:<app>`), bound to
+ * `sudo -n /usr/local/sbin/opscrew-unlock <app> check`. Removed, only that line goes.
+ */
+function unlockKeyScripts(step: HostStep): StepScripts {
+  const remove = step.params.remove === true;
+  const p = params(
+    step,
+    z.object({ runAs: RunAsSchema, repository: RepositoryNameSchema, app: AppNameSchema }),
+  );
+  const shared = {
+    USER_NAME: "deploy",
+    KEY_RE: commentRe(unlockKeyComment(p.repository, p.app)),
+    RUN_AS: p.runAs,
+  };
+  if (remove) {
+    return scripts({
+      name: "unlock-key.remove",
+      params: shared,
+      helpers: KEY_HELPERS,
+      verify: `  k=$(keys_file)
+  [ ! -f "$k" ] || ! grep -qE "$KEY_RE" "$k"`,
+      apply: `k=$(keys_file)
+if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
+if [ -f "$k" ] && grep -qE "$KEY_RE" "$k"; then
+  read_others "$k"
+  if [ -n "$others" ]; then printf '%s\\n' "$others"; fi | write_file "$k" 0600
+fi`,
+      failed: "The encryption unlock key is still in the deploy user's authorized_keys.",
+      asDeploy: true,
+      doing: "removing the encryption unlock key",
+      timeoutMs: 2 * MINUTE,
+    });
+  }
+  const { publicKey } = params(step, z.object({ publicKey: BareKeySchema }));
+  return scripts({
+    name: "unlock-key",
+    params: { ...shared, LINE: unlockKeyLine(publicKey, p.repository, p.app) },
+    helpers: KEY_HELPERS,
+    verify: `  k=$(keys_file)
+  [ -f "$k" ] && [ ! -L "$k" ] || return 1
+  [ "$(grep -cE "$KEY_RE" "$k")" = 1 ] || return 1
+  grep -qxF "$LINE" "$k"`,
+    apply: `h=$(getent passwd "$USER_NAME" | cut -d: -f6)
+if [ -z "$h" ] || [ "$h" = / ]; then fail "The $USER_NAME user has no home directory."; fi
+if [ -L "$h/.ssh" ]; then fail "$h/.ssh is a symbolic link; OpsCrew does not follow it."; fi
+install -d -m 0700 "$h/.ssh"
+k="$h/.ssh/authorized_keys"
+if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
+read_others "$k"
+{
+  if [ -n "$others" ]; then printf '%s\\n' "$others"; fi
+  printf '%s\\n' "$LINE"
+} | write_file "$k" 0600`,
+    failed: "The encryption unlock key is not in the deploy user's authorized_keys as planned.",
+    asDeploy: true,
+    doing: "adding the encryption unlock key",
+    timeoutMs: 2 * MINUTE,
+  });
+}
+
 // ---------------------------------------------------------------------------------------------
 // beszel and alloy: the monitoring add-ons, run as the deploy user (feature 017)
 
@@ -5645,6 +5710,7 @@ const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "tunnel-connector",
   "github-runner",
   "check-key",
+  "unlock-key",
   "previews",
   "drills",
   "beszel",
@@ -5731,6 +5797,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return portainerScripts(plan, step);
     case "check-key":
       return checkKeyScripts(step);
+    case "unlock-key":
+      return unlockKeyScripts(step);
     case "postgres-cold-fence":
       return postgresColdFenceScripts(plan, step);
     case "uptime-report":

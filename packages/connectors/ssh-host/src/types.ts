@@ -54,6 +54,7 @@ export const HOST_STEP_IDS = [
   "tunnel-connector",
   "portainer",
   "check-key",
+  "unlock-key",
   "postgres-cold-fence",
   "uptime-report",
   "dnssrv-acme-tls",

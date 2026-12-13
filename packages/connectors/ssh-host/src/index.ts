@@ -183,6 +183,11 @@ export {
   UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
+  UNLOCK_KEY_COMMENT,
+  UNLOCK_KEY_LINE_RE,
+  unlockKeyCommand,
+  unlockKeyComment,
+  unlockKeyLine,
 } from "./constants";
 export {
   buildCopyControlStep,

@@ -559,6 +559,35 @@ export function previewKeyLine(publicKey: string, repository: string, app: strin
 export const PREVIEW_KEY_LINE_RE = `^restrict,command="${APPS_DIR}/[a-z0-9][a-z0-9-]*/${PREVIEW_COMMAND_FILE}" [^ ]+ [^ ]+ ${PREVIEW_KEY_COMMENT}[^ ]+$`;
 
 /**
+ * The comment that marks an encrypted environment's unlock key in the deploy user's
+ * authorized_keys (feature 081, ADR 0044), followed by `<owner>/<repo>:<app>`.
+ */
+export const UNLOCK_KEY_COMMENT = "opscrew-unlock:";
+
+/** The unlock key's comment for a repository (`owner/repo`) and app (`<app>`). */
+export function unlockKeyComment(repository: string, app: string): string {
+  return `${UNLOCK_KEY_COMMENT}${repository}:${app}`;
+}
+
+/** Forced command for an encrypted app's scheduled-check unlock key (ADR 0044 D3). */
+export function unlockKeyCommand(app: string): string {
+  return `sudo -n /usr/local/sbin/opscrew-unlock ${app} check`;
+}
+
+/**
+ * An encrypted environment's unlock key line in authorized_keys (feature 081, FR-8115):
+ * `restrict` turns off terminals and forwarding, and whatever the client asks
+ * (`SSH_ORIGINAL_COMMAND` is ignored), OpenSSH runs only `sudo -n /usr/local/sbin/opscrew-unlock
+ * <app> check`. `publicKey` is `<type> <base64>`.
+ */
+export function unlockKeyLine(publicKey: string, repository: string, app: string): string {
+  return `restrict,command="${unlockKeyCommand(app)}" ${publicKey} ${unlockKeyComment(repository, app)}`;
+}
+
+/** ERE for an unlock key line in OpsCrew's form, of any app: the deploy-key step keeps it. */
+export const UNLOCK_KEY_LINE_RE = `^restrict,command="sudo -n /usr/local/sbin/opscrew-unlock [a-z0-9][a-z0-9-]* check" [^ ]+ [^ ]+ ${UNLOCK_KEY_COMMENT}[^ ]+$`;
+
+/**
  * The deploy user's cron line that removes a preview environment's idle previews, hourly at a
  * minute from the app's name (1 to 59, so apps on one server spread out and none runs at 0).
  */
