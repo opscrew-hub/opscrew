@@ -114,6 +114,15 @@ EUR, price excludes the 23 percent Irish VAT, which the catalog lists as a separ
   resource is "deleted through the termination workflow". Whether `tofu destroy` finishes without a person
   reading the email is not stated (see open questions). Termination may also only take effect at the end of the
   paid period (unverified).
+  **Answered (2026-12-13, #343's review, from the provider's source):** yes. `orderDelete` in
+  `ovh/order.go` lists `GET /me/notification/email/history`, calls terminate, polls the history (up to 30
+  minutes) for the email, reads its token and calls `confirmTermination` itself. The consumer key needs both
+  email-history routes. Images: only `/vps/{serviceName}/images/available` lists them, for a VPS that
+  exists; the order picks the OS by name (`vps_os`), and `ovh_vps` rebuilds with `image_id` and
+  `public_ssh_key` after the order (`ovh/resource_vps.go`).
+  Sources: https://github.com/ovh/terraform-provider-ovh/blob/master/ovh/order.go,
+  https://github.com/ovh/terraform-provider-ovh/blob/master/ovh/resource_vps.go,
+  https://eu.api.ovh.com/1.0/vps.json.
 - **Billing:** monthly. With `pricing_mode = default` and `P1M` there is no commitment (month by month);
   `upfront6` and `upfront12` plans commit for 6 or 12 months. No hourly billing. No setup fee in the catalog.
 - **Verdict:** missing and creatable. It is the cheapest OVHcloud line by far (EUR 4.49 for 2/4/40 against about 15
