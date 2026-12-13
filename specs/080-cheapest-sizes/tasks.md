@@ -76,7 +76,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
   - **Status (2026-12-12):** Hetzner's part merged in #329; T8004 stays open for Contabo's
     checkout re-read.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-contabo --filter=@opscrew/provider-hetzner`.
-- [ ] **T8005** OVHcloud VPS (design 6, FR-8006) (`Effort: xhigh`)
+- [x] **T8005** OVHcloud VPS (design 6, FR-8006) (`Effort: xhigh`)
   - **Owns:** the new `packages/providers/ovhcloudvps/**` (design 6, revised 2026-12-13: its own
     package, `"serverSetup": "host-plan"`, as netcup); `packages/providers/ovhcloud/src/static-prices.ts`
     and its test (`d2-2` only); in `packages/contracts`, only the `confirm-by-email` removal kind;
@@ -122,7 +122,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
 
 ## Wave 3: the guide and the pin
 
-- [ ] **T8006** The guide (FR-8008) (`Effort: medium`)
+- [x] **T8006** The guide (FR-8008) (`Effort: medium`)
   - **Owns:** `docs/guide/` provider pages and the sizing page.
   - **Accept:** each provider page names the cheapest line OpsCrew creates and its price. The
     sizing page shows the new rows. The IONOS page says the hosting VPS (S+ to XL+) can't be
@@ -134,7 +134,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     `ionos.md`'s "No Cubes" go (T8001's report). From 1,000 users with PostgreSQL, design picks
     `cube-m` on IONOS (T8001's #335 fixes); the page says so once it lists the Cubes.
   - **Verify:** `pnpm lint`.
-- [ ] **T8007** The catalogue pin across providers (FR-8003) (`Effort: medium`)
+- [x] **T8007** The catalogue pin across providers (FR-8003) (`Effort: medium`)
   - **Owns:** `packages/agents/src/providers/catalogue*.test.ts`.
   - **Accept:** a test pins each provider's small-app pick with the new lines (Hetzner cx23,
     OVHcloud vps-2027-model1, UpCloud STARTER-2xCPU-2GB, IONOS cube-xs, and the cheapest 2 GB size

@@ -39,7 +39,7 @@ so are the lead's answers to its questions.
 
 ## Wave 1: the host operation and the plan
 
-- [ ] T7901 [P] The host adapter's app-control operation and the stopped marker
+- [x] T7901 [P] The host adapter's app-control operation and the stopped marker
   - **Owns:** a new `packages/connectors/ssh-host/src/app-control.ts` and `app-control.test.ts`; the
     app-control export block of `packages/connectors/ssh-host/src/index.ts`.
   - **Reads:** design 3; FR-7905, FR-7906, FR-7911, FR-7912; research R1-R4; `startLock`,
@@ -75,7 +75,7 @@ so are the lead's answers to its questions.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/app-control.test.ts`.
   - **Effort:** high.
 
-- [ ] T7902 [P] The plan: selection, data services, order, refusals, hash and approval
+- [x] T7902 [P] The plan: selection, data services, order, refusals, hash and approval
   - **Owns:** a new `packages/agents/src/app-control/plan.ts` and `plan.test.ts`, and a new
     `packages/agents/src/app-control/index.ts` exporting what this task adds.
   - **Reads:** design 2, 4, 5; FR-7902-FR-7904, FR-7907-FR-7910; `reboot/run.ts`
@@ -119,7 +119,7 @@ so are the lead's answers to its questions.
 
 ## Wave 2: the runs and the commands
 
-- [ ] T7903 [P] The run on servers and `localhost`
+- [x] T7903 [P] The run on servers and `localhost`
   - **Owns:** new `packages/agents/src/app-control/run.ts`, `servers.ts` and their tests; the
     exports they add to `app-control/index.ts`; the `app-control` line of
     `packages/agents/src/index.ts`.
@@ -151,7 +151,7 @@ so are the lead's answers to its questions.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/app-control`.
   - **Effort:** xhigh.
 
-- [ ] T7904 [P] The run on Portainer
+- [x] T7904 [P] The run on Portainer
   - **Owns:** a new `packages/agents/src/app-control/portainer.ts` and `portainer.test.ts`; its
     export in `app-control/index.ts`.
   - **Reads:** design 8; spec US4; research R5, R6; `snapshot/portainer.ts` (`portainerPlace`,
@@ -173,7 +173,7 @@ so are the lead's answers to its questions.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/app-control/portainer.test.ts`.
   - **Effort:** high.
 
-- [ ] T7905 The commands `opscrew start`, `stop` and `restart`
+- [x] T7905 The commands `opscrew start`, `stop` and `restart`
   - **Owns:** a new `packages/cli/src/commands/app-control.ts` and `app-control.test.ts`; its
     registration in `packages/cli/src/commands/index.ts`; in `packages/cli/src/approval.ts`, the
     `isAppControlRequest` line and its test in `approval.test.ts`; the `appControl` services entry
@@ -198,7 +198,7 @@ so are the lead's answers to its questions.
 
 ## Wave 3: `operate` and the report
 
-- [ ] T7906 Two runs in GitHub Actions and `report.json`
+- [x] T7906 Two runs in GitHub Actions and `report.json`
   - **Owns:** new `packages/cli/src/commands/app-control-report.test.ts`; in
     `docs/guide/actions-runs.md`, the three ops in its list of ops.
   - **Reads:** FR-7918; spec US3; 041's spec and `contracts/report-schema.md`; `cli/src/report.ts`.
@@ -219,7 +219,7 @@ so are the lead's answers to its questions.
 
 ## Wave 4: the marker's readers
 
-- [ ] T7907 [P] The controllers skip a stopped app
+- [x] T7907 [P] The controllers skip a stopped app
   - **Owns:** in `packages/connectors/ssh-host/src/autoscale.ts` and `crash-loop.ts`, the skip and
     the script versions; their tests in `autoscale.test.ts` and `crash-loop.test.ts`.
   - **Reads:** design 6; FR-7914; ADR 0042 D1, D6, D7; the canary skip in both scripts.
@@ -234,7 +234,7 @@ so are the lead's answers to its questions.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/autoscale.test.ts src/crash-loop.test.ts src/autoscale-pool.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7908 [P] Every deploy starts a stopped app and removes the marker
+- [x] T7908 [P] Every deploy starts a stopped app and removes the marker
   - **Owns:** in `packages/iac-templates/src/workflow/switch.ts`, a `STOPPED_MARKER` constant (also
     exported from the package root) and the start script's lines after its refusals; the copy and
     extra servers' deploy lines (found from `switchCommands`' callers in `workflow/index.ts` and
@@ -260,7 +260,7 @@ so are the lead's answers to its questions.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates --filter=@opscrew/agents && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/switch.test.ts src/workflow/servers.test.ts src/workflow/portainer-deploy.test.ts src/markers/revisions.test.ts && pnpm --filter @opscrew/agents exec vitest run src/app-control/marker-name.test.ts`.
   - **Effort:** high.
 
-- [ ] T7909 [P] The uptime check knows a stop on purpose
+- [x] T7909 [P] The uptime check knows a stop on purpose
   - **Owns:** in `packages/connectors/ssh-host/src/uptime-report.ts`, the `app` item and the
     version; `packages/iac-templates/uptime/worker.mjs` and `worker.d.mts`, regenerated
     `packages/iac-templates/src/generated/uptime.ts`; in `packages/connectors/cloudflare/src/uptime.ts`,
@@ -280,7 +280,7 @@ so are the lead's answers to its questions.
   - **Verify:** `pnpm --filter @opscrew/iac-templates gen:modules && pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host --filter=@opscrew/iac-templates --filter=@opscrew/connector-cloudflare && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/uptime-report.test.ts src/uptime-report-script.test.ts && pnpm --filter @opscrew/iac-templates exec vitest run src/uptime && pnpm --filter @opscrew/connector-cloudflare exec vitest run src/uptime.test.ts`.
   - **Effort:** high.
 
-- [ ] T7910 `opscrew status` says the app is stopped
+- [x] T7910 `opscrew status` says the app is stopped
   - **Owns:** a new `packages/agents/src/status/stopped.ts` and `stopped.test.ts`; in
     `packages/agents/src/status/run.ts`, only the call and the app's line; the assertions in
     `packages/cli/src/commands/status.test.ts`.
@@ -296,7 +296,7 @@ so are the lead's answers to its questions.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/status/stopped.test.ts src/status/status.test.ts && pnpm --filter opscrew exec vitest run src/commands/status.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7911 The scheduled check, scheduled snapshots and reboot
+- [x] T7911 The scheduled check, scheduled snapshots and reboot
   - **Owns:** as the lead's answer scopes it: the check key's command in
     `packages/connectors/ssh-host/src/constants.ts` and its host step; `packages/iac-templates/check/check.mjs`;
     the scheduled snapshot's skip in `packages/iac-templates/src/workflow/snapshot-script.ts`;
@@ -312,7 +312,7 @@ so are the lead's answers to its questions.
 
 ## Wave 5: the guide
 
-- [ ] T7912 The guide page
+- [x] T7912 The guide page
   - **Owns:** a new `docs/guide/start-stop.md`; its link in `docs/guide/index.md` under "Once your
     app runs".
   - **Reads:** FR-7919; spec Scope, all stories, Edge Cases; plan design 2, 6, 7, Q1 and the lead's
@@ -337,7 +337,7 @@ so are the lead's answers to its questions.
 
 ## Wave 6: the lead
 
-- [ ] T7913 (lead) Review, `/simplify` and the gate
+- [x] T7913 (lead) Review, `/simplify` and the gate
   - **Accept:**
     - an Opus reviewer reviews the pull request against spec and plan, the host operation's script
       (T7901) and the deploy script change (T7908) with xhigh effort;

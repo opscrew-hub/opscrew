@@ -6,6 +6,39 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
 
 ## [Unreleased]
 
+### Added
+
+- **Encryption at rest on server targets.** Encrypt an environment's data on cloud or own servers
+  with LUKS2 (`--encrypt-data`, key stored locally and backed up via SOPS, never written to server
+  disk), with `npx opscrew unlock`, automatic unlock on deploy and scheduled check (ADR 0044),
+  branded 503 locked page, online move-in/move-out, key rotation (`data-key` and `unlock-key`),
+  and drift/status/uptime integration. See [Encryption at rest](docs/guide/encryption-at-rest.md).
+- **Dedicated storage server for private files.** Run a separate storage server (`sftp-links` with
+  signed download links verified on the server, or `s3` backed by Garage) with attached cloud
+  volumes or own-server directories, scheduled snapshots, off-site copies, and `<app>-storage-drill`
+  restore drills. See [Signed storage links](docs/guide/signed-links.md),
+  [Object storage](docs/guide/object-storage.md), and
+  [Snapshots and restores](docs/guide/snapshots.md).
+- **Start, stop, and restart an app.** Stop and restart an environment's containers on servers,
+  `localhost`, or Portainer with `npx opscrew stop`, `npx opscrew start`, and `npx opscrew restart`
+  without changing infrastructure or losing data; controllers, scheduled checks, snapshots, and
+  uptime monitoring recognize intentional stops. See
+  [Starting, stopping, and restarting](docs/guide/start-stop.md).
+- **Cheapest server sizes and OVHcloud VPS.** Added the OVHcloud VPS provider package
+  (`@opscrew/provider-ovhcloud`), cross-provider catalog pins, and cheapest-size selection in
+  `opscrew design`. See [OVHcloud VPS](docs/guide/ovhcloudvps.md) and
+  [Server sizing](docs/guide/sizing.md).
+- **Named persistent volumes.** Declare up to 16 named persistent volumes (`storage.volumes`)
+  alongside the app's kept folder and SQLite volume, carried through Compose, snapshots, restores,
+  and restore drills.
+- **Docker Swarm support.** Deploy and manage apps on Docker Swarm hosts and Swarm environments in
+  Portainer. See [Docker Swarm](docs/guide/docker-swarm.md).
+- **Deploy only what changed.** Skip unchanged app builds and deploys when only unaffected paths
+  changed in a monorepo or multi-app repository. See
+  [When deploys run](docs/guide/when-deploys-run.md).
+- **PostgreSQL major-version upgrades.** Plan and execute hash-approved PostgreSQL major-version
+  rebuilds with checkpointing, pre-cutover verification, and safe cancel/rollback.
+
 ### Changed
 
 - **A service move switches the app's split host settings too.** Moving a database or cache now

@@ -543,7 +543,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates --filter=@opscrew/agents && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/snapshot-script.test.ts src/workflow/snapshots.test.ts src/markers/revisions.test.ts && OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/snapshot-script.docker.test.ts && pnpm --filter @opscrew/agents exec vitest run src/snapshot src/provision/disk-guard.test.ts src/status/snapshots.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T7618 [US5] Restore drills of the storage server
+- [x] T7618 [US5] Restore drills of the storage server
   - **Owns:** in `packages/iac-templates/src/drill/` and `workflow/snapshot-script.ts`, the storage
     server's drill; in `packages/connectors/ssh-host/src/plan.ts`, the drills step's crontab line on
     the storage server; in `packages/agents/src/snapshot/drill.ts`, `drill-core.ts` and
@@ -731,7 +731,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   - **Verify:** `pnpm lint && pnpm --filter @opscrew/server-agent exec vitest run src/verifier/guide-vector.test.ts && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7629 [P] [US4] [US5] Backups and drills in the snapshots guide
+- [x] T7629 [P] [US4] [US5] Backups and drills in the snapshots guide
   - **Owns:** in `docs/guide/snapshots.md`, the storage server's rows in "What a snapshot holds",
     "Where its snapshots are", "What a drill proves" and "On a schedule", and a short "A storage
     server" section.
@@ -747,7 +747,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
 
 ## Wave 7: the gate and the live pass
 
-- [ ] T7630 (lead) Review, `/simplify`, the gate and `AGENTS.md`
+- [x] T7630 (lead) Review, `/simplify`, the gate and `AGENTS.md`
   - **Accept:**
     - wave 1 reviewed and merged alone, then waves 2-6 (wave 5 alone if the lead prefers);
     - each wave reviewed by an Opus reviewer before its pull request merges; `/simplify` over the

@@ -103,7 +103,7 @@ names the spec's user story it serves.
 
 ## Wave 2: on the server (ssh-host)
 
-- [ ] T8103 [US2] The scripts, the unit and the sudoers rule
+- [x] T8103 [US2] The scripts, the unit and the sudoers rule
   - **Owns:** a new `packages/connectors/ssh-host/src/crypt-files.ts` (renderers and the path
     constants: `CRYPT_DIR`, `CRYPT_FILE_DIR`, `UNLOCK_SCRIPT`, `HEADER_SCRIPT`, `UNLOCKED_DIR`,
     `CRYPT_LOG`, the marker text, the unit's and the mapper's names), `crypt-files.test.ts`,
@@ -143,7 +143,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/crypt-files.test.ts src/crypt-script.test.ts src/crypt.docker.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T8104 [US1] [US5] The `data-crypt` host step
+- [x] T8104 [US1] [US5] The `data-crypt` host step
   - **Owns:** a new `packages/connectors/ssh-host/src/crypt.ts` and `crypt.test.ts`; in `types.ts`,
     `"data-crypt"` in `HOST_STEP_IDS`; the step's entry in `steps.ts` and its dispatch in `apply.ts`;
     the read-only check in `inspect.ts` (its `crypt` facts); the exports in `index.ts`; the
@@ -179,7 +179,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/crypt.test.ts src/inspect.test.ts src/setup-steps.test.ts src/apply.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T8105 [P] [US2] The `unlock-key` add-on (the standing approval's key)
+- [x] T8105 [P] [US2] The `unlock-key` add-on (the standing approval's key)
   - **Owns:** in `packages/connectors/ssh-host/src/plan.ts`, the `unlock-key` kind beside
     `check-key` (`AddonEnableSchemas`, `AddonPlanKind`, the doc comment); in `constants.ts`,
     `UNLOCK_KEY_COMMENT`, `unlockKeyLine`, `UNLOCK_KEY_LINE_RE`, and the `deploy-key` step's keep rule
@@ -199,7 +199,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/unlock-key.test.ts src/addons.test.ts src/plan.test.ts`.
   - **Effort:** high.
 
-- [ ] T8106 [P] [US4] Moving the data in and out
+- [x] T8106 [P] [US4] Moving the data in and out
   - **Owns:** a new `packages/connectors/ssh-host/src/crypt-move.ts`, `crypt-move.test.ts`,
     `crypt-move.docker.test.ts`; their exports in `index.ts`.
   - **Reads:** design 12; spec FR-8126, FR-8127; `startLock` in `iac-templates/src/workflow/switch.ts`
@@ -227,7 +227,7 @@ names the spec's user story it serves.
 
 ## Wave 3: the rendered files (iac-templates)
 
-- [ ] T8107 [P] [US1] The data root, named volumes and the Compose file
+- [x] T8107 [P] [US1] The data root, named volumes and the Compose file
   - **Owns:** a new `packages/iac-templates/src/runtime/data-root.ts` and its test; in
     `runtime/components.ts`, `serverDataFolder`'s and `dataMounts`' use of it and the local-driver
     volumes; the PostgreSQL generation folder's and the storage folders' use of it; the drill's data
@@ -253,7 +253,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates --filter=@opscrew/agents && pnpm --filter @opscrew/iac-templates exec vitest run src/runtime src/drill src/markers && pnpm --filter @opscrew/agents exec vitest run src/crypt/paths-parity.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T8108 [P] [US2] The edge's locked page
+- [x] T8108 [P] [US2] The edge's locked page
   - **Owns:** in `packages/iac-templates/src/edge/index.ts` and `nginx.ts`, the locked branch of an
     encrypted environment's site and the edge's read-only mount of `/run/opscrew/unlocked`; a new
     `edge/locked.ts` (the page) and `locked.test.ts`, `locked.docker.test.ts`; changed snapshots;
@@ -274,7 +274,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/edge src/markers`.
   - **Effort:** high.
 
-- [ ] T8109 [P] [US2] The deploy's unlock
+- [x] T8109 [P] [US2] The deploy's unlock
   - **Owns:** in `packages/iac-templates/src/workflow/`, the unlock step before the switch
     (`jobs.ts` and `switch.ts` where the deploy's steps are built; a new `crypt-unlock.ts` and its
     test); the self-hosted runner's variant; changed snapshots; the revisions.
@@ -292,7 +292,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow src/markers`.
   - **Effort:** high.
 
-- [ ] T8110 [US2] [US3] The scheduled check's unlock (the standing approval) and its alert
+- [x] T8110 [US2] [US3] The scheduled check's unlock (the standing approval) and its alert
   - **Owns:** in `packages/connectors/ssh-host/src/constants.ts`, the `crypt` part of
     `CHECK_KEY_COMMAND` and the previous form kept in the known list; the check-key step's tests;
     `packages/iac-templates/check/check.mjs` and `check.d.mts`; `src/generated/check.ts` (generated);
@@ -314,7 +314,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host --filter=@opscrew/iac-templates && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/addons.test.ts src/uptime-report-script.test.ts && pnpm --filter @opscrew/iac-templates exec vitest run src/check`.
   - **Effort:** xhigh.
 
-- [ ] T8111 [P] [US3] Snapshots and drills
+- [x] T8111 [P] [US3] Snapshots and drills
   - **Owns:** in `packages/iac-templates/src/workflow/snapshot-script.ts`, the locked skip and the
     `crypt-header` part; in `src/drill/script.ts`, the locked skip and the free-space check's file
     system; their tests (shell with stubs) and the snapshot Docker test's encrypted case; the
@@ -333,7 +333,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/snapshot-script.test.ts src/workflow/snapshots.test.ts src/drill src/markers`.
   - **Effort:** high.
 
-- [ ] T8112 [P] [US1] [US4] The volume on the app's own server
+- [x] T8112 [P] [US1] [US4] The volume on the app's own server
   - **Owns:** in `packages/iac-templates/src/infra/servers.ts`, the app server's `module
     "volume_app"` and `volumeIds` when `backing: volume`; the root's output `crypt_volume`
     (`volume_id`, `device_path`, `size_gb`); `infra.test.ts`'s cases; changed snapshots.
@@ -351,7 +351,7 @@ names the spec's user story it serves.
 
 ## Wave 4: the agents and the CLI
 
-- [ ] T8113 [US1] [US5] Design, the requirements and `--encrypt-data`
+- [x] T8113 [US1] [US5] Design, the requirements and `--encrypt-data`
   - **Owns:** a new `packages/agents/src/design/data-encryption.ts` and test; its call from design's
     plan building and summary; the interview's one question in `packages/agents/src/interview/`;
     a new `packages/agents/src/crypt/sentence.ts` (the locked sentence, shared) and test;
@@ -377,7 +377,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/design src/crypt src/interview && pnpm --filter opscrew exec vitest run src/commands/design.test.ts`.
   - **Effort:** high.
 
-- [ ] T8114 [US1] [US4] [US5] Provision: the key, the host plans, the move and the removal
+- [x] T8114 [US1] [US4] [US5] Provision: the key, the host plans, the move and the removal
   - **Owns:** a new `packages/agents/src/provision/data-encryption.ts` and tests; its calls from
     provision's server flow; the key's storage in the SOPS copy and the GitHub environment (through
     the existing secrets and GitHub helpers); the header backup's local copy under
@@ -410,7 +410,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision/data-encryption.test.ts src/destroy src/secrets`.
   - **Effort:** xhigh.
 
-- [ ] T8115 [US2] `opscrew unlock`, `reboot` and the guards
+- [x] T8115 [US2] `opscrew unlock`, `reboot` and the guards
   - **Owns:** a new `packages/agents/src/crypt/unlock.ts` and test, `crypt/guard.ts`
     (`requireUnlocked`) and test; a new `packages/cli/src/commands/unlock.ts` and test, its entry in
     the CLI's command list; in `packages/agents/src/reboot/run.ts`, the unlock after the server is
@@ -434,7 +434,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/crypt src/reboot src/snapshot src/rollback src/retarget src/move && pnpm --filter opscrew exec vitest run src/commands/unlock.test.ts src/commands/reboot.test.ts`.
   - **Effort:** high.
 
-- [ ] T8116 [P] [US3] Status, drift, the controllers and the uptime report
+- [x] T8116 [P] [US3] Status, drift, the controllers and the uptime report
   - **Owns:** in `packages/agents/src/status/`, the data line and its snapshot; in
     `packages/agents/src/drift/host.ts`, the crypt drift; in
     `packages/connectors/ssh-host/src/autoscale.ts` and `crash-loop.ts`, the locked skip and their
@@ -453,7 +453,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/agents exec vitest run src/status src/drift && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/autoscale.test.ts src/crash-loop.test.ts src/uptime-report.test.ts src/uptime-report-script.test.ts`.
   - **Effort:** high.
 
-- [ ] T8117 [P] [US3] Rotation: `data-key` and `unlock-key`
+- [x] T8117 [P] [US3] Rotation: `data-key` and `unlock-key`
   - **Owns:** a new `packages/agents/src/rotate/data-key.ts` and test; in `rotate/inventory.ts`, the
     `data-key` and `unlock-key` entries; `unlock-key`'s rotation beside `check-key`'s in
     `rotate/keys*.ts`; in `packages/connectors/ssh-host/src/crypt.ts`, only a new `rotate` operation
@@ -477,7 +477,7 @@ names the spec's user story it serves.
 
 ## Wave 5: SecOps
 
-- [ ] T8118 [P] The `data-encryption` policies and the canary test
+- [x] T8118 [P] The `data-encryption` policies and the canary test
   - **Owns:** a new `packages/secops/src/policies/data-encryption.ts` and test; its entry in
     `policies/index.ts`; a new `packages/agents/src/provision/data-encryption-canary.test.ts`.
   - **Reads:** design 13; spec FR-8128, SC-8101; `policies/game-server.ts` as the pattern.
@@ -496,7 +496,7 @@ names the spec's user story it serves.
 
 ## Wave 6: the guide
 
-- [ ] T8119 [US1] [US2] [US3] [US4] [US5] The encryption page
+- [x] T8119 [US1] [US2] [US3] [US4] [US5] The encryption page
   - **Owns:** a new `docs/guide/encryption-at-rest.md`; its link in `docs/guide/index.md`; in
     `docs/guide/snapshots.md`, the `crypt-header` part and the locked skip; in `own-server.md`, the
     swap rule; in `security.md`'s `opscrew reboot` section, the unlock.
@@ -521,7 +521,7 @@ names the spec's user story it serves.
 
 ## Wave 7: the gate and the live pass
 
-- [ ] T8120 (lead) Review, `/simplify` and the gate
+- [x] T8120 (lead) Review, `/simplify` and the gate
   - **Accept:**
     - wave 1 reviewed and merged alone, then waves 2-6;
     - each wave reviewed by an Opus reviewer; `/simplify` over the feature's diff;

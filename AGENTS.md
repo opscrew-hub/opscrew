@@ -35,6 +35,12 @@ before changing anything; it overrides this file.
   - `src/shares`: puts a second app on a server OpsCrew created for a first app (reference to the
     first app's folder, second app's deploy login, the look the first app's commands take before
     they harm another app there; ADR 0035).
+  - `src/storage-server`: dedicated storage server (`sftp-links` or `s3`/Garage) for private files
+    with signed links, scheduled snapshots and restore drills (feature 076).
+  - `src/app-control`: start, stop and restart an app's containers without changing infrastructure
+    or losing data (feature 079).
+  - `src/crypt`: encryption at rest for an app's data on a server target (LUKS2 backing, unlock,
+    rotation, drift, status, guards; ADR 0044, feature 081).
 - `packages/iac-engine` — `tofu`/`terraform` abstraction (plan JSON, plan-hash-bound apply).
 - `packages/iac-templates` — vendored HCL modules, runtime templates (compose, Caddyfile,
   cloud-init, GitHub workflow) and the renderer.
@@ -60,7 +66,8 @@ before changing anything; it overrides this file.
 - `packages/cli` — the `opscrew` CLI (the only bundled package). `packages/mcp-server` — the
   deterministic MCP server (`opscrew mcp`).
 - `packages/server-agent` — OpsCrew's read-only agent on a server, which streams logs and status to
-  the dashboard (ADR 0036); iac-templates ships it as one generated script.
+  the dashboard (ADR 0036), plus the signed-link verifier (`src/verifier`) for `sftp-links` storage
+  servers (feature 076); iac-templates ships each as a generated script.
 - `plugin/` — the Claude Code and Codex plugin: one copy of the skills, Claude's manifest and
   `.mcp.json`, Codex's `.codex-plugin/plugin.json`; `.claude-plugin/` and `.agents/plugins/` hold
   their marketplaces.

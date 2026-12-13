@@ -36,7 +36,7 @@ one for its kept folder:
 | The game's shared data folder (`game-data/<dataDir>`, whenever the [game-server agent](game-server-agent.md) runs) | The folder as it is, in one archive (`game-data.tar`), while the game runs; copied and put back by a container as root, so files the game wrote as its own user keep their owners |
 | The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
-| A [storage server](storage-server.md) (`sftp-links` or `s3`) | For `sftp-links`, `<root>/<app>/files` is copied into `storage-files.tar` by a container as root (keeping owners and modes, never copying `links.keys`), while the server runs; for `s3`, Garage's object count and size are recorded, then Garage stops alone for its copy and starts again |
+| A [storage server](object-storage.md) (`sftp-links` or `s3`) | For `sftp-links`, `<root>/<app>/files` is copied into `storage-files.tar` by a container as root (keeping owners and modes, never copying `links.keys`), while the server runs; for `s3`, Garage's object count and size are recorded, then Garage stops alone for its copy and starts again |
 | Encrypted data LUKS2 header (`crypt-header`, when [encryption at rest](encryption-at-rest.md) is on) | Read-only header backup (`opscrew-crypt-header`), gzipped and carried off-site with the snapshot; never applied automatically by `opscrew restore` |
 
 A snapshot's id is the UTC time it was taken, for example `20261106T190000Z`. It records the
@@ -47,7 +47,7 @@ that holds the data:
 |---|---|
 | A server OpsCrew created, or [your own](own-server.md) | `.snapshots` in the app's folder, for example `/srv/apps/shop-staging/.snapshots` |
 | A database on [another server](split-placement.md) | On that server, in its own `.snapshots`; the snapshot names where each part is |
-| A [storage server](storage-server.md) | On its storage volume, in `<root>/.snapshots` (for example `/srv/storage/.snapshots`) |
+| A [storage server](object-storage.md) | On its storage volume, in `<root>/.snapshots` (for example `/srv/storage/.snapshots`) |
 | [Your computer](localhost.md) | `.snapshots` in the app's folder, `~/.opscrew/local/srv/apps/<app>/.snapshots` |
 | [Your Portainer](portainer-target.md) | The stack's `snapshots` volume, `opscrew-<app>_snapshots` |
 
@@ -199,7 +199,7 @@ where anyone who can push a branch runs code.
 | Where the app runs | The copy | What is checked |
 |---|---|---|
 | A server OpsCrew created, [your own](own-server.md) (at [home](home-hosting.md) too), or [your computer](localhost.md) | A Compose project `<app>-drill` in `.drill/<id>/` of the app's folder | The app starts on the restored data and passes its own health check within 5 minutes (with no health check, it still runs after 60 seconds); then each PostgreSQL, MySQL, MariaDB and MongoDB service answers and holds at least one table or collection |
-| A [storage server](storage-server.md) | A Compose project `<app>-storage-drill` in `<root>/.drill/<id>/` on the storage volume | For `sftp-links`, checks the archive's SHA-256, extracts it, verifies file count and size, and serves the first restored file through a throwaway signed link over an internal network; for `s3`, starts a throwaway Garage on an internal network and checks `garage bucket info` against the recorded object count and size |
+| A [storage server](object-storage.md) | A Compose project `<app>-storage-drill` in `<root>/.drill/<id>/` on the storage volume | For `sftp-links`, checks the archive's SHA-256, extracts it, verifies file count and size, and serves the first restored file through a throwaway signed link over an internal network; for `s3`, starts a throwaway Garage on an internal network and checks `garage bucket info` against the recorded object count and size |
 | [Your Portainer](portainer-target.md#restore-drills) | A second stack, `opscrew-<app>-drill` | The same, the app's health read through Portainer's Docker proxy |
 | A [hosting account](hosting-accounts.md#restore-drills) with a panel | The account's drill database | The dump loads and holds as many tables as it makes; the app isn't started |
 | An [SFTP host](sftp.md), [Cloudflare's hosting](cloudflare-hosting.md), [GitHub Pages](github-pages.md) | None: they keep no snapshots, so there is nothing to drill | |
@@ -281,7 +281,7 @@ drills the newest one you took.
 | Where the app runs | What runs the drills |
 |---|---|
 | A server | One more line in the deploy user's crontab, `snapshot.sh drill scheduled`, beside the snapshot's, installed with the copy's files by the provision's host plan |
-| A [storage server](storage-server.md) | One line in the storage server's deploy user's crontab, `snapshot.sh drill scheduled`, installed by provision's drills host plan; each run is logged to `<root>/.snapshots/drills.log` |
+| A [storage server](object-storage.md) | One line in the storage server's deploy user's crontab, `snapshot.sh drill scheduled`, installed by provision's drills host plan; each run is logged to `<root>/.snapshots/drills.log` |
 | Your Portainer | One small service per database in the app's stack, which proves each dump, not the app: see [Scheduled dump drills](portainer-target.md#scheduled-dump-drills) |
 | A hosting account | OpsCrew's agent on the account: see [Restore drills](hosting-accounts.md#restore-drills) on the hosting page |
 | Your computer | None: it isn't always on to run them |
@@ -315,7 +315,7 @@ the copy's files and any copy left.
 
 ### A storage server
 
-A [storage server](storage-server.md) keeps its snapshots on its own volume under
+A [storage server](object-storage.md) keeps its snapshots on its own volume under
 `<root>/.snapshots` (for example `/srv/storage/.snapshots`), never on the root disk:
 
 - **What it holds:** for `sftp-links`, the `storage-files` part (`storage-files.tar`, copied as root
