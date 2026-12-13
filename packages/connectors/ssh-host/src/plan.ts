@@ -1780,15 +1780,20 @@ function drillsFor(
       : undefined;
   }
   const period = DRILL_PERIOD[drills.files.schedule === "daily\n" ? "daily" : "weekly"];
+  const storageRoot = drills.storageRoot;
   const params = {
     app,
     ...(login !== undefined ? { runAs: "login" } : {}),
+    ...(storageRoot !== undefined ? { storageRoot } : {}),
     valuesSha256: drills.valuesSha256,
     ...Object.fromEntries(
       Object.entries(drills.files).map(([path, text]) => [`${ADDON_FILE_PARAM}${path}`, text]),
     ),
   };
-  const title = `Run a restore drill of "${app}" once a ${period} on this server: its latest scheduled snapshot restored into a copy with no internet, checked, then removed`;
+  const title =
+    storageRoot !== undefined
+      ? `Run a restore drill of "${app}"'s storage server once a ${period}: its latest scheduled snapshot restored into a copy with no internet, checked, then removed`
+      : `Run a restore drill of "${app}" once a ${period} on this server: its latest scheduled snapshot restored into a copy with no internet, checked, then removed`;
   const values = found?.values ?? null;
   if (
     found?.recipe === true &&
@@ -1801,14 +1806,17 @@ function drillsFor(
     return step("drills", title, "in-place", params, "Already set.");
   }
   const dir = appDirs(app).app;
-  const project = drillProject(app);
-  return step(
-    "drills",
-    title,
-    "change",
-    params,
-    `The deploy user's crontab runs "sh ${dir}/snapshot.sh drill scheduled" at minute ${DRILL_MINUTE} of every hour, ${login === undefined ? "with cron installed first when it is missing" : "all of it as the deploy user, which makes the app's folder when the first deploy has not yet"}; the script drills only in its slot, ${DRILL_SLOT_AFTER_HOURS} hours after the scheduled snapshot's, once a ${period}. The copy's files go to ${dir}/${DRILL_RECIPE}, and the values of .env.preview to its ${DRILL_VALUES}, which only the deploy user can read; the values are supplied at apply time, and this plan holds only their SHA-256. The script on this server keeps every drill within these bounds: only its own things (the Compose project ${project.name}, ${dir}/${DRILL_DIR} and ${project.data}), never a container, volume or file of the app's; only the latest scheduled snapshot, never an older one or the copy off the server; no internet and no published port, and the app's .env never read; it removes what it made, and at its next start what a crashed run left; once a ${period}, never more often than once a day; never beside a deploy, a snapshot or a restore of the app (it takes their lock, and is skipped while it is held); skipped when the disk has less free space than the snapshot's size and 1 GiB and 10% of the disk, or the memory is short of the copy's limits; at most ${DRILL_LIMIT_SECONDS / 60} minutes, then its containers are stopped and removed. Each drill writes one line to ${dir}/${DRILLS_LOG}, which opscrew status shows. Each drill deletes its copy's data, so this plan is approved with the typed name ${project.name}. snapshot.sh comes with each deploy of the app, so a change to the repository's deploy can change what a drill does, and anything with root on this server, the docker group included (the deploy user, and the server's own deploy runner, which runs the repository's code), can go beyond these bounds. Changing a bound is a new plan and a new approval.`,
-  );
+  const project =
+    storageRoot !== undefined
+      ? { name: `${app}-storage-drill`, data: `${storageRoot}/.drill` }
+      : drillProject(app);
+  const drillsLogPath =
+    storageRoot !== undefined ? `${storageRoot}/.snapshots/drills.log` : `${dir}/${DRILLS_LOG}`;
+  const boundsText =
+    storageRoot !== undefined
+      ? `The deploy user's crontab runs "sh ${dir}/snapshot.sh drill scheduled" at minute ${DRILL_MINUTE} of every hour, ${login === undefined ? "with cron installed first when it is missing" : "all of it as the deploy user, which makes the app's folder when the first deploy has not yet"}; the script drills only in its slot, ${DRILL_SLOT_AFTER_HOURS} hours after the scheduled snapshot's, once a ${period}. The script on the storage server keeps every drill within these bounds: only its own things (the Compose project ${project.name} and ${project.data}), never a container, volume or live file of the app's; only the latest scheduled snapshot, never an older one or the copy off the server; no internet and no published port; it removes what it made, and at its next start what a crashed run left; once a ${period}, never more often than once a day; never beside a deploy, a snapshot or a restore (it takes their lock, and is skipped while it is held); skipped when the storage volume has less free space than the archive's size plus 1 GiB, or the memory is short of the copy's limits; at most ${DRILL_LIMIT_SECONDS / 60} minutes, then its containers are stopped and removed. Each drill writes one line to ${drillsLogPath}, which opscrew status and the scheduled check read. Each drill deletes its copy's data, so this plan is approved with the typed name ${project.name}. Root and the deploy user on the storage server can exceed these bounds. Changing a bound is a new plan and a new approval.`
+      : `The deploy user's crontab runs "sh ${dir}/snapshot.sh drill scheduled" at minute ${DRILL_MINUTE} of every hour, ${login === undefined ? "with cron installed first when it is missing" : "all of it as the deploy user, which makes the app's folder when the first deploy has not yet"}; the script drills only in its slot, ${DRILL_SLOT_AFTER_HOURS} hours after the scheduled snapshot's, once a ${period}. The copy's files go to ${dir}/${DRILL_RECIPE}, and the values of .env.preview to its ${DRILL_VALUES}, which only the deploy user can read; the values are supplied at apply time, and this plan holds only their SHA-256. The script on this server keeps every drill within these bounds: only its own things (the Compose project ${project.name}, ${dir}/${DRILL_DIR} and ${project.data}), never a container, volume or file of the app's; only the latest scheduled snapshot, never an older one or the copy off the server; no internet and no published port, and the app's .env never read; it removes what it made, and at its next start what a crashed run left; once a ${period}, never more often than once a day; never beside a deploy, a snapshot or a restore of the app (it takes their lock, and is skipped while it is held); skipped when the disk has less free space than the snapshot's size and 1 GiB and 10% of the disk, or the memory is short of the copy's limits; at most ${DRILL_LIMIT_SECONDS / 60} minutes, then its containers are stopped and removed. Each drill writes one line to ${drillsLogPath}, which opscrew status shows. Each drill deletes its copy's data, so this plan is approved with the typed name ${project.name}. snapshot.sh comes with each deploy of the app, so a change to the repository's deploy can change what a drill does, and anything with root on this server, the docker group included (the deploy user, and the server's own deploy runner, which runs the repository's code), can go beyond these bounds. Changing a bound is a new plan and a new approval.`;
+  return step("drills", title, "change", params, boundsText);
 }
 
 /**

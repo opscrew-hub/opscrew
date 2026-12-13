@@ -10,8 +10,10 @@
  */
 import {
   inspectDataVolume,
+  inspectRunners,
   inspectStorageServer,
   planDataVolume,
+  planRunner,
   planStorage,
   type StorageFacts,
   type StorageInput,
@@ -19,9 +21,12 @@ import {
 import type { PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, type ProjectPaths, sha256Hex } from "@opscrew/core";
 import {
+  IMAGES,
+  renderStorageDrill,
   renderStorageEdge,
   STORAGE_MOUNT,
   shellQuote,
+  storageDrillName,
   storageFolder,
 } from "@opscrew/iac-templates";
 import type { DeployPlan, ExtraServer, StorageServer } from "@opscrew/plan-schema";
@@ -463,6 +468,42 @@ export async function storageServerHostPlans(
     secrets: async () => ({}),
   });
   outcomes.push(storOutcome);
+
+  // 2b. `drills` host plan on the storage server when scheduled restore drills are enabled (076, T7618).
+  const drillSchedule = plan.snapshots?.drills?.schedule;
+  if (drillSchedule !== undefined) {
+    const drillFiles = renderStorageDrill(plan, server, "scheduled");
+    const filesMap: Record<string, string> = {
+      ...Object.fromEntries(drillFiles.map((f) => [f.path, f.content])),
+      schedule: `${drillSchedule}\n`,
+    };
+    const runnerFacts = await inspectRunners(reached.remote);
+    const drillsPlan = planRunner(runnerFacts, {
+      app: plan.app.name,
+      drills: {
+        files: filesMap,
+        valuesSha256: sha256Hex(""),
+        storageRoot: rootDir,
+      },
+      drillImage: IMAGES.busybox.ref,
+    });
+    const drillOutcome = await approveAndApplyHostPlan(deps, {
+      plan: drillsPlan,
+      remote: reached.remote,
+      apply: reached.apply,
+      verifyLogin: reached.verifyLogin,
+      title: `Configure scheduled restore drills on storage server ${words}`,
+      server: words,
+      planOf: words,
+      upToDate: `Scheduled restore drills on ${words} are already configured; nothing on it changes.`,
+      command: input.command,
+      phase: input.phase,
+      planOnly: input.planOnly,
+      confirmPhrase: storageDrillName(plan.app.name),
+      secrets: async () => ({ previewValues: "" }),
+    });
+    outcomes.push(drillOutcome);
+  }
 
   if (input.planOnly) {
     return { outcomes, keysWritten: false };

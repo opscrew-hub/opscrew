@@ -9,6 +9,7 @@ import {
   targetArch,
 } from "@opscrew/plan-schema";
 import { drillCommand } from "../drill/script";
+import { storageDrillCommand } from "../drill/storage";
 import { offsiteExpires } from "../infra/storage";
 import {
   AGE_BINARY,
@@ -20,7 +21,7 @@ import {
   rcloneSettings,
 } from "../offsite";
 import { IMAGES } from "../pins";
-import { extraServer } from "../runtime/components";
+import { extraServer, storageFolder } from "../runtime/components";
 import { shellQuote } from "../runtime/services";
 import { planFilePath, printfFormat, said } from "./shared";
 import {
@@ -571,6 +572,8 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
   const dir = storageSnapshotsDir(plan, server);
   const functions = snapshotFunctions(plan, server, folder);
   const app = server === APP_SERVER;
+  const storage = storageFolder(plan, server) !== undefined;
+  const hasDrill = app || storage;
   if (functions.length === 0) return app ? holdScript(plan) : [];
   const where = serverWords(server);
   const take = `take <manual|release|scheduled> [--skip <service>]... [--stop <service>]... [--id <id>] [--version sha256:<hex>]`;
@@ -578,8 +581,8 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     take,
     "restore <id> [--only <service>] [--no-wait <service>]...",
     ...(app ? ["hold", "resume"] : []),
-    ...(app ? ["drill [<id>] [--only <service>] [--keep]", "drill --remove"] : []),
-    ...(app && plan.target.provider !== "localhost" ? ["drill scheduled"] : []),
+    ...(hasDrill ? ["drill [<id>] [--only <service>] [--keep]", "drill --remove"] : []),
+    ...(hasDrill && plan.target.provider !== "localhost" ? ["drill scheduled"] : []),
     "list",
     "delete <id>",
     "offsite <id>",
@@ -616,7 +619,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     ...takeCommand(plan, server),
     ...restoreCommand(plan, server),
     ...(app ? holdCommands(plan) : []),
-    ...(app ? drillCommand(plan) : []),
+    ...(app ? drillCommand(plan) : storage ? storageDrillCommand(plan, server) : []),
     // Read by the start and rollback scripts for these functions alone.
     'if [ "${OPSCREW_SNAPSHOT_FUNCTIONS:-}" = 1 ]; then return 0; fi',
     'case "${1:-}" in',
@@ -633,7 +636,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
       ? ['    snapshot_id "$2" ;;']
       : ['    snapshot_id "$2"', '    snapshot_offsite "$2" ;;']),
     // The drill takes the start lock itself, without waiting for it.
-    ...(app ? ["  drill)", "    shift", '    snapshot_cmd_drill "$@" ;;'] : []),
+    ...(hasDrill ? ["  drill)", "    shift", '    snapshot_cmd_drill "$@" ;;'] : []),
     `  take | restore | delete${app ? " | hold | resume" : ""})`,
     ...startLock(plan).map((line) => `    ${line}`),
     '    _command="$1"',

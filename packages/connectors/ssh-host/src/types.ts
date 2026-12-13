@@ -5,6 +5,7 @@ import {
   HOSTNAME_RE,
   MAX_COMPOSE_BYTES,
   MAX_RECIPE_FILE_BYTES,
+  StorageRootSchema,
 } from "./constants";
 import { canonicalIpv4Cidr, canonicalSshSource } from "./ip-parse";
 
@@ -533,6 +534,7 @@ export const DesiredDrillsSchema = z
   .strictObject({
     files: z.record(RecipePathSchema, textUpTo(MAX_RECIPE_FILE_BYTES)),
     valuesSha256: Sha256Schema,
+    storageRoot: StorageRootSchema.optional(),
   })
   .refine((drills) => drills.files["compose.yaml"] !== undefined, {
     message: "must hold the copy's compose.yaml",
