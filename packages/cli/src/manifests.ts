@@ -266,6 +266,8 @@ const BLOCKS = {
   /** The providers that delete a server's whole-server snapshots with the server. */
   "server-bound-snapshot-clouds": () =>
     guideClouds((p) => !p.offering.serverSnapshotsOutliveServer),
+  /** The providers whose storage servers attach a block volume (`offering.volume !== undefined`). */
+  "volume-clouds": () => guideClouds((p) => p.offering.volume !== undefined),
 } satisfies Record<string, () => string>;
 
 /** The names of the generated Markdown blocks. */
