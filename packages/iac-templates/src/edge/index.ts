@@ -32,6 +32,7 @@ import {
   webFilterMode,
 } from "../tunnel";
 import type { RenderedFile } from "../types";
+import { UNLOCKED_EDGE_MOUNT } from "./locked";
 import {
   ACME_WEBROOT,
   CERTBOT_LOOP,
@@ -71,6 +72,15 @@ export {
   localhostHostname,
   localhostTlsUpload,
 } from "./localhost";
+export {
+  caddyLockedDirectives,
+  LOCKED_CACHE_CONTROL,
+  LOCKED_MESSAGE,
+  LOCKED_PAGE_HTML,
+  LOCKED_RETRY_AFTER_SECONDS,
+  nginxLockedLines,
+  UNLOCKED_EDGE_MOUNT,
+} from "./locked";
 export {
   OPENLITESPEED_CHECK,
   OPENLITESPEED_COMMAND,
@@ -466,6 +476,7 @@ function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
         volumes: [
           `./sites:${CADDY_SITES}:ro`,
           "./tls:/etc/caddy/tls:ro",
+          ...(!local && plan.dataEncryption !== undefined ? [UNLOCKED_EDGE_MOUNT] : []),
           "caddy_data:/data",
           "caddy_config:/config",
         ],
@@ -510,6 +521,7 @@ function nginxEdge(plan: DeployPlan) {
         volumes: [
           "./sites:/etc/nginx/sites:ro",
           "./tls:/etc/nginx/tls:ro",
+          ...(certbot && plan.dataEncryption !== undefined ? [UNLOCKED_EDGE_MOUNT] : []),
           ...(certbot ? CERTBOT_MOUNTS : []),
         ],
         healthcheck: NGINX_HEALTHCHECK,

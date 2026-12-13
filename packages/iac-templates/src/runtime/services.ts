@@ -2,6 +2,7 @@
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import type { BasicAuthSite } from "../edge/basic-auth";
 import { httpsPortSuffix, LOCALHOST_TLS } from "../edge/localhost";
+import { caddyLockedDirectives } from "../edge/locked";
 import type { SharedOriginHeader } from "../edge/origin-token";
 import { IMAGES } from "../pins";
 import type { AppEnvironment } from "../runtime-dir";
@@ -165,6 +166,12 @@ export interface CaddySite {
    * percentage splits apply to real traffic with per-visitor stickiness (058).
    */
   rolloutCookie?: boolean | undefined;
+  /**
+   * Encrypted environment app name (feature 081, FR-8114): while `/run/opscrew/unlocked/<app>` is
+   * absent, every request answers 503 with `Retry-After: 300`, `Cache-Control: no-store` and the
+   * plain locked page before proxying.
+   */
+  lockedApp?: string | undefined;
 }
 
 /**
@@ -339,6 +346,20 @@ function redirectBlock(
 ): string[] {
   if (hosts.length === 0) return [];
   const sites = site.mode === "tunnel" ? hosts.map((host) => `http://${host}`) : hosts;
+  if (site.lockedApp !== undefined) {
+    const locked = caddyLockedDirectives(site.lockedApp);
+    return [
+      `${sites.join(", ")} {`,
+      ...first,
+      ...locked.matcher,
+      ...locked.handle,
+      "\thandle {",
+      `\t\tredir https://${to}{uri} 308`,
+      "\t}",
+      "}",
+      "",
+    ];
+  }
   return [`${sites.join(", ")} {`, ...first, `\tredir https://${to}{uri} 308`, "}", ""];
 }
 
@@ -423,8 +444,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
           `\theader @no_rollout_cookie +Set-Cookie "kamal-rollout={http.request.uuid}; Path=/; HttpOnly; SameSite=Lax${rolloutSecure}"`,
         ]
       : [];
-  lines.push(
-    ...(sharedHeader === undefined ? [] : [`\timport ${sharedHeader.file}`]),
+  const unlockedBody = [
     ...basicAuthLines,
     ...(site.versionDir === undefined
       ? []
@@ -439,17 +459,49 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
     ...(proxy.length === 0
       ? [`\treverse_proxy ${targets}`]
       : [`\treverse_proxy ${targets} {`, ...proxy, "\t}"]),
-    ...header,
     ...rolloutCookie,
-    // The same headers on the responses Caddy writes itself, such as a 502 while the app is down
-    // or a 401 challenge from `basic_auth` (Caddy keeps `WWW-Authenticate` on the error response).
-    "\thandle_errors {",
-    ...header.map((line) => `\t${line}`),
-    '\t\trespond "{err.status_code} {err.status_text}" {err.status_code}',
-    "\t}",
-    ...(site.additions === undefined
-      ? []
-      : [`\t# Your own additions (${site.additions.source}).`, `\timport ${site.additions.file}`]),
+  ];
+  const lockedDirectives =
+    site.lockedApp === undefined ? undefined : caddyLockedDirectives(site.lockedApp);
+  lines.push(
+    ...(sharedHeader === undefined ? [] : [`\timport ${sharedHeader.file}`]),
+    ...(lockedDirectives === undefined
+      ? [
+          ...unlockedBody,
+          ...header,
+          // The same headers on the responses Caddy writes itself, such as a 502 while the app is down
+          // or a 401 challenge from `basic_auth` (Caddy keeps `WWW-Authenticate` on the error response).
+          "\thandle_errors {",
+          ...header.map((line) => `\t${line}`),
+          '\t\trespond "{err.status_code} {err.status_text}" {err.status_code}',
+          "\t}",
+          ...(site.additions === undefined
+            ? []
+            : [
+                `\t# Your own additions (${site.additions.source}).`,
+                `\timport ${site.additions.file}`,
+              ]),
+        ]
+      : [
+          ...lockedDirectives.matcher,
+          ...lockedDirectives.handle,
+          "\thandle {",
+          ...unlockedBody.map((line) => `\t${line}`),
+          ...(site.additions === undefined
+            ? []
+            : [
+                `\t\t# Your own additions (${site.additions.source}).`,
+                `\t\timport ${site.additions.file}`,
+              ]),
+          "\t}",
+          ...header,
+          // The same headers on the responses Caddy writes itself, such as a 502 while the app is down
+          // or a 401 challenge from `basic_auth` (Caddy keeps `WWW-Authenticate` on the error response).
+          "\thandle_errors {",
+          ...header.map((line) => `\t${line}`),
+          '\t\trespond "{err.status_code} {err.status_text}" {err.status_code}',
+          "\t}",
+        ]),
     "}",
     "",
   );

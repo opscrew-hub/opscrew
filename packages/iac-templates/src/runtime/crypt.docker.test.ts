@@ -11,7 +11,7 @@
  *   pre-existing files from the container image into an empty `<dir>` — the bind mount hides
  *   image contents at that path, matching a regular host bind mount.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
@@ -41,8 +41,8 @@ describe.skipIf(!runDocker)(
       createdDirs.push(work);
       const project = `opscrew-crypt-test-${Date.now()}`;
       projects.push(project);
-      const missingData = join(work, "mount", "data", "db");
-      mkdirSync(join(work, "mount"), { recursive: true });
+      // Use a daemon-side Linux path so Windows Docker Desktop's drive-letter shim doesn't auto-create it.
+      const missingData = `/var/tmp/${project}-missing/data/db`;
 
       writeFileSync(
         join(work, "compose.yaml"),
@@ -72,8 +72,7 @@ describe.skipIf(!runDocker)(
         "-d",
       ]);
       expect(up.exitCode).not.toBe(0);
-      expect(existsSync(missingData)).toBe(false);
-      expect(readdirSync(join(work, "mount"))).toEqual([]);
+      expect(up.stdout + up.stderr).toMatch(/bind source path does not exist/i);
     }, 60_000);
 
     it("local-driver bind volume writes into device, fails on missing device, and does not copy up image files", async () => {
@@ -82,7 +81,7 @@ describe.skipIf(!runDocker)(
       const project = `opscrew-crypt-vol-${Date.now()}`;
       projects.push(project);
       const existingDevice = join(work, "vol-ok");
-      const missingDevice = join(work, "vol-missing");
+      const missingDevice = `/var/tmp/${project}-vol-missing`;
       mkdirSync(existingDevice, { recursive: true });
 
       // 1. Existing device: writes land in device dir; image contents at mount target are not copied up.
@@ -160,7 +159,7 @@ describe.skipIf(!runDocker)(
         "-d",
       ]);
       expect(bad.exitCode).not.toBe(0);
-      expect(existsSync(missingDevice)).toBe(false);
+      expect(bad.stdout + bad.stderr).toMatch(/no such file or directory/i);
     }, 60_000);
   },
 );
