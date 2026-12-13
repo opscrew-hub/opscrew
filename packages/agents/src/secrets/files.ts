@@ -8,6 +8,7 @@ import {
   isRecord,
   PROJECT_ID_MARKER,
   type ProjectPaths,
+  projectHomeFolderId,
   type Redactor,
   readTextIfExists,
   toPosixRelative,
@@ -86,7 +87,18 @@ export function isCopyPath(path: string): boolean {
 }
 
 /** Where a copy path (checked with {@link isCopyPath}) lives on this computer. */
-export function localPath(paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir">, path: string) {
+export function localPath(
+  paths: Pick<ProjectPaths, "homeDir" | "projectHomeDir" | "stateDir">,
+  path: string,
+) {
+  // The project-id marker lives once at `<homeDir>/projects/<folderId>/project-id`, never inside
+  // per-environment or per-app subfolders (#274 NL2).
+  if (path === `home/${PROJECT_ID_MARKER}`) {
+    const folderId = projectHomeFolderId(paths);
+    if (folderId !== undefined) {
+      return join(paths.homeDir, "projects", folderId, PROJECT_ID_MARKER);
+    }
+  }
   const [root, ...rest] = path.split("/");
   return join(root === "home" ? paths.projectHomeDir : paths.stateDir, ...rest);
 }
@@ -124,7 +136,7 @@ export async function planPublicNames(
  * service variables left readable ({@link planPublicNames}).
  */
 export async function readLocalFiles(
-  paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir" | "files">,
+  paths: Pick<ProjectPaths, "homeDir" | "projectHomeDir" | "stateDir" | "files">,
   redactor: Redactor,
 ): Promise<Record<string, string>> {
   const tfstate = await readdir(join(paths.stateDir, "tfstate")).catch((error) => {

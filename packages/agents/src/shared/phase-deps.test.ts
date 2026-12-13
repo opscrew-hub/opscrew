@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { appPaths } from "../apps/list";
 import { environmentPaths } from "../environments/paths";
 import { ownerFile, requireOwnLocalApp } from "../localhost/services";
+import { senderPlan } from "../network/__fixtures__/plans";
 import { monitoringOwner } from "../network/owner";
 import { firstAppPaths } from "../shares/reference";
 import { MemoryReporter, ScriptedApprovalHandler, testPlan } from "../testing";
@@ -218,17 +219,18 @@ describe("buildPhaseDeps project home migration and ownership preservation (#274
     );
 
     // monitoringOwner forwards both the migrated folder id and the preserved marker projectId.
+    const sender = senderPlan();
+    const monitoring = sender.observability?.monitoring;
+    if (monitoring === undefined) throw new Error("senderPlan missing observability.monitoring");
     const owner = monitoringOwner(resolvedA, {
       observability: {
         monitoring: {
+          ...monitoring,
           enabled: true,
           where: {
             kind: "shared",
             owner: { plan: "opscrew/environments/staging/plan.yaml", server: "monitor" },
           },
-          versions: { prometheus: "1", loki: "1", grafana: "1", alloy: "1" },
-          retention: { metricsDays: 14, logsDays: 14 },
-          memoryMb: { prometheus: 256, loki: 128, grafana: 128, alloy: 64 },
         },
       },
     });

@@ -334,7 +334,7 @@ export const FIRST_COMMIT_MARKER = "first-commit";
 const PROJECT_ID_MARKER_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
 const COMMIT_SHA_RE = /^[0-9a-f]{40,64}$/;
 
-/** Process-level cache populated by {@link prepareProjectHome} so {@link resolveProjectPaths} never spawns git. */
+/** Process-level cache populated by {@link prepareProjectHome} so {@link resolveProjectPaths} never spawns git after {@link prepareProjectHome}. */
 const preparedHomeCache = new Map<string, PreparedProjectHome>();
 
 /** Process-level fallback cache of repo-keyed folder ids per `absRoot` (without `worktree list`). */
@@ -623,11 +623,14 @@ function writeFirstCommitMarkerIfMissing(dir: string, firstCommit: string): void
   }
 }
 
+/** Matches the 12-hex suffix of a legacy `<slug>-<12hex>` project home folder. */
+const LEGACY_HASH_SUFFIX_RE = /^[0-9a-f]{12}$/;
+
 /**
- * Scans `projectsDir` for possible earlier homes when `targetDir` is missing (L2, L3):
+ * Scans `projectsDir` for possible earlier homes when `targetDir` is missing (L2, L3, NL1):
  * - homes whose `first-commit` marker matches `firstCommit` (e.g. after `origin` was renamed or removed);
- * - homes sharing the same `<slug>-*` prefix without a `project-id` marker (possible legacy home of
- *   another clone on this computer).
+ * - homes matching the exact legacy shape `<slug>-<12 hex>` without a `project-id` marker (possible
+ *   legacy home of another clone on this computer; unrelated repos like `shop-admin-<12 hex>` do not match).
  * Never migrates them automatically (a fork shares the first commit, and another clone's path is unknown).
  */
 function findOrphanedHomes(
@@ -656,6 +659,7 @@ function findOrphanedHomes(
       slugPrefix !== "" &&
       slugPrefix !== "repo-" &&
       name.startsWith(slugPrefix) &&
+      LEGACY_HASH_SUFFIX_RE.test(name.slice(slugPrefix.length)) &&
       !existsSync(path.join(dir, PROJECT_ID_MARKER))
     ) {
       matches.push({ dir, reason: "same project name without a project-id marker" });
@@ -788,7 +792,7 @@ export function prepareProjectHome(
           "PHASE_PRECONDITION",
           `No project home exists at ${targetDir}, but this computer already has possible earlier project home(s): ${listed}. OpsCrew will not move them automatically (a fork shares the first commit, and another clone's path is not known from this checkout).`,
           {
-            hint: `If one of those folders belongs to this repository (for example after changing the \`origin\` remote or switching clones), rename it to ${targetDir} (e.g. \`mv "${first}" "${targetDir}"\`), then run the command again. If this is a separate fork, move or rename the other folder or create an empty ${targetDir} first.`,
+            hint: `If one of those folders belongs to this repository (for example after changing the \`origin\` remote or switching clones), rename it to ${targetDir} (e.g. \`mv "${first}" "${targetDir}"\`), then run the command again. If this is a separate fork, create an empty ${targetDir} first.`,
           },
         );
       }

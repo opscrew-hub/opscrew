@@ -11,8 +11,10 @@ import {
   generateAgeIdentity,
   isAgeRecipient,
   OpsCrewError,
+  PROJECT_ID_MARKER,
   type ProjectPaths,
   plural,
+  projectHomeFolderId,
   readTextIfExists,
   sha256Hex,
   shortAgeRecipient,
@@ -650,12 +652,21 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
     Object.fromEntries(Object.entries(record).filter(([key]) => !isMetadataCopyPath(key)));
   const contentFiles = withoutMeta(files);
   const noLocalFiles = Object.keys(contentFiles).length === 0;
-  const behind =
-    !noLocalFiles &&
-    !sameHashes(
-      hashesOf(contentFiles),
-      record.hashes === undefined ? undefined : withoutMeta(record.hashes),
-    );
+  const projectHomeId = projectHomeFolderId(deps.paths);
+  const localMarker = files[`home/${PROJECT_ID_MARKER}`]?.trim();
+  // Ignore the marker in `behind` only when it equals `projectHomeId` (unmigrated home). A migrated
+  // home whose marker differs counts as behind so `secrets status` asks for a refresh until the
+  // copy carries it (#274 NL2).
+  const ignoreMarkerInBehind =
+    localMarker !== undefined && projectHomeId !== undefined && localMarker === projectHomeId;
+  const behindFiles = ignoreMarkerInBehind ? contentFiles : files;
+  const behindRecordHashes =
+    record.hashes === undefined
+      ? undefined
+      : ignoreMarkerInBehind
+        ? withoutMeta(record.hashes)
+        : record.hashes;
+  const behind = !noLocalFiles && !sameHashes(hashesOf(behindFiles), behindRecordHashes);
   const repositoryCopy = await readRepositoryCopy(deps.paths);
   let copy = repositoryCopy;
   if (copy === undefined && folder !== undefined) {

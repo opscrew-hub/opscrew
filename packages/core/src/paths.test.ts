@@ -1054,26 +1054,35 @@ describe("repository-keyed projectIdFor and home migration (#274)", () => {
     expect(await exists(newDir)).toBe(false);
   });
 
-  it("stops and names an unmigrated <slug>-* home without a marker when a second clone runs first (L3)", async () => {
+  it("stops on an unmigrated <slug>-<12hex> home without a marker, but ignores unrelated <slug>-<other>-<12hex> homes (L3, NL1)", async () => {
     const repo = path.join(tmp, "second-clone");
     await mkdir(repo, { recursive: true });
     const home = path.join(tmp, "home");
     const projectsDir = path.join(home, ".opscrew", "projects");
+    const readRepo = () => ({
+      commonDir: path.join(repo, ".git"),
+      originUrl: "https://github.com/example/shop.git",
+      firstCommit: "c".repeat(40),
+      worktrees: [repo],
+    });
+
+    // Unrelated repository whose name starts with `shop-` must NOT stop `shop`.
+    const unrelatedLegacy = path.join(projectsDir, "shop-admin-1234567890ab");
+    await mkdir(unrelatedLegacy, { recursive: true });
+    await writeFile(path.join(unrelatedLegacy, "deploy_key"), "admin-key\n");
+
+    const ok = prepareProjectHome(repo, { env: {}, homedir: home, readGitRepo: readRepo });
+    expect(ok.projectHomeId).toBe(projectIdFor(repo, readRepo));
+    expect(ok.projectId).toBe(ok.projectHomeId);
+
+    // Exact legacy `<slug>-<12hex>` without a marker STILL stops `shop`.
+    clearProjectHomeCache();
     const firstCloneLegacy = path.join(projectsDir, "shop-1234567890ab");
     await mkdir(firstCloneLegacy, { recursive: true });
     await writeFile(path.join(firstCloneLegacy, "deploy_key"), "old-key\n");
 
     expect(() =>
-      prepareProjectHome(repo, {
-        env: {},
-        homedir: home,
-        readGitRepo: () => ({
-          commonDir: path.join(repo, ".git"),
-          originUrl: "https://github.com/example/shop.git",
-          firstCommit: "c".repeat(40),
-          worktrees: [repo],
-        }),
-      }),
+      prepareProjectHome(repo, { env: {}, homedir: home, readGitRepo: readRepo }),
     ).toThrow(
       expect.objectContaining({
         code: "PHASE_PRECONDITION",
