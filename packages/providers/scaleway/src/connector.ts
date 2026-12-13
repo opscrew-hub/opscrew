@@ -20,8 +20,8 @@ import { scalewayServerApi } from "./servers";
 export const SCALEWAY_CREDENTIALS: CredentialRequirement = {
   envVars: [SCALEWAY_ENV.accessKey, SCALEWAY_ENV.secretKey, SCALEWAY_ENV.projectId],
   description:
-    "Scaleway API key (access key, secret key and project ID) with InstancesFullAccess on the target project.",
-  scopes: ["InstancesFullAccess"],
+    "Scaleway API key (access key, secret key and project ID) with InstancesFullAccess and BlockStorageFullAccess on the target project.",
+  scopes: ["InstancesFullAccess", "BlockStorageFullAccess"],
   createUrl: SCALEWAY_KEYS_URL,
 };
 

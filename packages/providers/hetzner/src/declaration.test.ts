@@ -36,6 +36,11 @@ describe("Hetzner's declaration", () => {
         isolation: "project",
         envVar: "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
       },
+      volume: {
+        minGb: 10,
+        maxGb: 10240,
+        resize: "online",
+      },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,

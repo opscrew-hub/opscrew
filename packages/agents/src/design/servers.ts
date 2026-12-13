@@ -147,10 +147,15 @@ export async function sizeExtraServer(
   minDiskGb = 0,
   addons: readonly MemoryLimit[] = [],
   minMemoryMb = 0,
+  needsBlockVolume = false,
 ): Promise<ComputeOffer | undefined> {
   const need = extraServerNeed(services, addons);
   const sized = { ...need, memoryMb: Math.max(need.memoryMb, minMemoryMb) };
-  return cheapestServerOffer(await catalog.listOffers(location), location, sized, minDiskGb);
+  const offers = await catalog.listOffers(location);
+  const eligible = needsBlockVolume
+    ? offers.filter((offer) => offer.blockVolumes !== false)
+    : offers;
+  return cheapestServerOffer(eligible, location, sized, minDiskGb);
 }
 
 /** {@link designCloudServer}'s input. */
@@ -214,7 +219,15 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
     throw new Error(`Design needs the ${provider} catalogue but got the ${catalog.provider} one.`);
   }
   const wording = designWording(provider);
-  const sized = await sizeExtraServer(catalog, location, services, 0, addons, minMemoryMb);
+  const sized = await sizeExtraServer(
+    catalog,
+    location,
+    services,
+    0,
+    addons,
+    minMemoryMb,
+    input.volumeGb !== undefined,
+  );
   const { serverType } = target;
   const need = extraServerNeed(services, addons);
   const needs = `${Math.round((Math.max(need.memoryMb, minMemoryMb) / 1024) * 10) / 10} GB of memory${need.vcpus > 1 ? ` and ${need.vcpus} vCPUs` : ""}`;
@@ -265,6 +278,18 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
       ? current
       : undefined;
   const offer = kept ?? planned;
+  if (input.volumeGb !== undefined && offer.blockVolumes === false) {
+    const pick = sized === undefined ? "" : `, such as ${sized.id}`;
+    const hint =
+      kept !== undefined || fixed
+        ? `Server ${name} must be replaced with a size that can take an attached block volume${pick}. ${resizeWaysText(provider)}.`
+        : `Choose a size that can take an attached block volume for server ${name}${pick} in servers[].target.serverType (or leave serverType out so OpsCrew picks one), then run \`opscrew design\` again.`;
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} is a storage server, and ${offer.id} cannot take an attached block volume: a storage server needs a size that can take an attached block volume. plan.yaml was not changed.`,
+      { hint },
+    );
+  }
   if (offer.architecture === "arm") {
     requirePostgisArch(services, "arm64", `server ${name} (${offer.id})`);
   }
@@ -288,6 +313,7 @@ export async function designCloudServer(input: CloudServerInput): Promise<Design
         kept.diskGb,
         addons,
         minMemoryMb,
+        input.volumeGb !== undefined,
       );
       const { profile } = wording;
       throw new OpsCrewError(

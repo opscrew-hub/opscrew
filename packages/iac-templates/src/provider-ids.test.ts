@@ -30,6 +30,9 @@ describe("cloud provider ids", () => {
       // The extra servers' locations and sizes, other than each provider's `samples`, which the
       // servers' snapshots and the runbook's network table show.
       expect.stringMatching(/^infra\/__fixtures__\/servers\.ts:\d+: const EXTRA_TARGETS/),
+      // These providers' Terraform providers call the live API at plan, so their replacement check
+      // runs in the live list (076 Wave 5).
+      expect.stringMatching(/^infra\/storage-replace\.test\.ts:\d+: const NEEDS_LIVE_API_AT_PLAN/),
     ]);
   });
 });

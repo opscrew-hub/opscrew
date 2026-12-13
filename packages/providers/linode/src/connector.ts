@@ -20,8 +20,14 @@ import { linodeServerApi } from "./servers";
 export const LINODE_CREDENTIALS: CredentialRequirement = {
   envVars: [LINODE_TOKEN_ENV],
   description:
-    "Akamai Cloud (Linode) Personal Access Token with Linodes, Firewalls, and Images Read/Write access.",
-  scopes: ["linodes:read_write", "firewall:read_write", "images:read_write", "account:read_only"],
+    "Akamai Cloud (Linode) Personal Access Token with Linodes, Firewalls, Images, and Volumes Read/Write access.",
+  scopes: [
+    "linodes:read_write",
+    "firewall:read_write",
+    "images:read_write",
+    "volumes:read_write",
+    "account:read_only",
+  ],
   createUrl: LINODE_TOKEN_URL,
 };
 
