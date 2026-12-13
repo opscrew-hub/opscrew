@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "opscrew",
   "display_name": "OpsCrew",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "Scan your app for security issues, compare cloud costs, prepare code, and deploy to your own cloud with OpenTofu or Terraform and approval at every step.",
   "long_description": "OpsCrew's local stdio MCP server scans your repository for security problems, compares real cloud prices, prepares container deployment files, and deploys to your own cloud server, existing server, Portainer, or hosting account with hash-bound approval at every step. It runs strictly on your computer with zero telemetry. Free read-only tools work immediately with no tokens configured; optional tokens are stored by Claude Desktop in your OS credential store (macOS Keychain or Windows DPAPI). If Claude Desktop cannot render a required approval dialog, OpsCrew changes nothing and gives you the exact terminal command to run.",
   "author": {

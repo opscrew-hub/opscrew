@@ -2,7 +2,7 @@
   "mcpServers": {
     "opscrew": {
       "command": "npx",
-      "args": ["-y", "opscrew@0.2.14", "mcp"],
+      "args": ["-y", "opscrew@0.2.15", "mcp"],
       "timeoutSeconds": 1800
     }
   }
