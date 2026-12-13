@@ -40,8 +40,8 @@ Hetzner's prices.
    server, with the data moved as for any provider that can't resize). A Cube's disk can't be
    snapshotted, so design and destroy say that the data backup is the database dump and file backups
    OpsCrew already takes, not a disk snapshot.
-6. **OVHcloud VPS:** its own provider package, `packages/providers/ovhcloud-vps` (id
-   `ovhcloud-vps`), with its own server module (`ovh_vps`, ordered through the order API,
+6. **OVHcloud VPS:** its own provider package, `packages/providers/ovhcloudvps` (id
+   `ovhcloudvps`), with its own server module (`ovh_vps`, ordered through the order API,
    `pricing_mode = "default"`, `P1M`, no commitment). Revised by the lead on 2026-12-13, after
    T8005's implementer found that the VPS line shares nothing with the Public Cloud one but the
    brand (#327).
@@ -64,7 +64,7 @@ Hetzner's prices.
      the plan, and its hash, hold it.
    - **A server ordered in a location:** before this, every host-plan provider that doesn't adopt
      servers was a node on the user's own hardware (Proxmox): no price, no location, a LAN address
-     and gateway. An `ovhcloud-vps` server has a price, a location and a public address. One
+     and gateway. An `ovhcloudvps` server has a price, a location and a public address. One
      registry helper tells the two apart from the definition's declared locations, never from a
      provider id. The created-server path (iac-templates' created-server call, design, the
      interview, provision) takes the ordered case from it, and Proxmox's and netcup's paths stay
@@ -90,8 +90,8 @@ Hetzner's prices.
 
 - `packages/contracts` (decision 6's one removal kind, `confirm-by-email`): pre-approved here, for
   T8005 only.
-- `packages/plan-schema`: none expected. If a plan field seems needed, stop and ask on the
-  feature's issue.
+- `packages/plan-schema`: only `"confirm-by-email"` in the catalogue's `removal` enum (T8005, #327).
+  Any other plan field: stop and ask on the feature's issue.
 
 ## Order
 

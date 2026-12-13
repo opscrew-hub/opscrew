@@ -77,7 +77,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     checkout re-read.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-contabo --filter=@opscrew/provider-hetzner`.
 - [ ] **T8005** OVHcloud VPS (design 6, FR-8006) (`Effort: xhigh`)
-  - **Owns:** the new `packages/providers/ovhcloud-vps/**` (design 6, revised 2026-12-13: its own
+  - **Owns:** the new `packages/providers/ovhcloudvps/**` (design 6, revised 2026-12-13: its own
     package, `"serverSetup": "host-plan"`, as netcup); `packages/providers/ovhcloud/src/static-prices.ts`
     and its test (`d2-2` only); in `packages/contracts`, only the `confirm-by-email` removal kind;
     destroy's and status's handling of that kind in `packages/agents/src/destroy/**` and
@@ -89,10 +89,14 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     that ordered path in `packages/iac-templates/src/infra/servers.ts` (`createdServerCall`,
     `createdServerVariables`), `packages/agents/src/design/created.ts`,
     `packages/agents/src/interview/{answers,run}.ts` and `packages/agents/src/provision/created.ts`.
+    Also (#327): `"confirm-by-email"` in `packages/plan-schema/src/catalogue.ts`'s `removal` enum
+    (the JSON schema `pnpm gen:providers` refreshes), and the controllers' and server-agent's
+    `gen:bundle` output after the generated provider list changes. The id is `ovhcloudvps`, with no
+    hyphen, as ADR 0041 D3's id rule asks.
   - **Accept:**
-    - `vps-2027-model1` to `model4` are the `ovhcloud-vps` provider's offers, with
+    - `vps-2027-model1` to `model4` are the `ovhcloudvps` provider's offers, with
       `billing: "monthly"`. The `ovhcloud` provider's flavours are unchanged.
-    - An `ovhcloud-vps` server in an own target's `created` takes a location and has a price.
+    - An `ovhcloudvps` server in an own target's `created` takes a location and has a price.
       Design shows the price, the interview asks for no LAN address or gateway, and provision
       reads the public address OVHcloud gives it. Proxmox and netcup render and behave exactly as
       before (their tests and snapshots unchanged).
@@ -108,7 +112,7 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     - The Public Cloud flavour `d2-2` (1 vCPU, 2 GB, 25 GB) is added to `static-prices.ts`, with its
       source and read date: its comment's reason for leaving it out (every app needs 40 GB or more)
       stopped being true with T8001, and a plain small app (20 GB) fits it (#335's review, L3).
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-ovhcloud-vps --filter=@opscrew/provider-ovhcloud --filter=@opscrew/contracts`,
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-ovhcloudvps --filter=@opscrew/provider-ovhcloud --filter=@opscrew/contracts`,
     then `packages/agents` `src/destroy` and `src/status` one folder at a time, then
     `node scripts/provider-fixture-smoke.mjs`.
 
