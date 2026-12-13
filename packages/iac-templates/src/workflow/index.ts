@@ -1576,11 +1576,12 @@ function outgoingStep(plan: DeployPlan, reach: Reach): string[] {
       ? [
           '    if [[ "${MODE:-deploy}" = canary ]]; then',
           `      ${reach.sh} <<'REMOTE'`,
-          `if [ -f ${appDir(plan)}/${STOPPED_MARKER} ]; then`,
-          `  echo ${shellQuote("::error::The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.")}`,
-          "  exit 1",
-          "fi",
-          "REMOTE",
+          ...remote([
+            `if [ -f ${appDir(plan)}/${STOPPED_MARKER} ]; then`,
+            `  echo ${shellQuote("::error::The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.")}`,
+            "  exit 1",
+            "fi",
+          ]),
           "    fi",
         ]
       : []),

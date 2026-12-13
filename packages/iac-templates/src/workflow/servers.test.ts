@@ -953,20 +953,76 @@ describe("the storage volume's check before the rollback and the running record 
         ...splitPlan(),
         scaling: { canary: { enabled: true } },
       });
-      const { content: deployYml } = workflowWithScripts(plan, testContext());
-      const outgoingIdx = deployYml.indexOf("- id: outgoing");
-      const guardIdx = deployYml.indexOf(
+      const parsed = steps(plan);
+      const outgoingIdx = parsed.findIndex((s) => s.id === HELD);
+      const extraIdx = parsed.findIndex((s) => s.name === DATA);
+      expect(outgoingIdx).toBeGreaterThan(-1);
+      expect(extraIdx).toBeGreaterThan(outgoingIdx);
+      const outgoingRun = parsed[outgoingIdx]?.run ?? "";
+      expect(outgoingRun).toContain('if [[ "${MODE:-deploy}" = canary ]]; then');
+      expect(outgoingRun).toContain(STOPPED_MARKER);
+      expect(outgoingRun).toContain(
         "The app is stopped; run `opscrew start` before starting a canary rollout",
       );
-      const extraIdx = deployYml.indexOf("- name: Update the services on the server data");
-      expect(outgoingIdx).toBeGreaterThan(-1);
-      expect(guardIdx).toBeGreaterThan(outgoingIdx);
-      expect(extraIdx).toBeGreaterThan(-1);
-      expect(guardIdx).toBeLessThan(extraIdx);
-      expect(deployYml.slice(outgoingIdx, extraIdx)).toContain(
-        'if [[ "${MODE:-deploy}" = canary ]]',
+
+      // Run the parsed outgoing step with bash and a stub ssh that executes the remote check
+      // against our temp app folder.
+      fakeBin(work, {
+        ssh: [
+          "#!/bin/sh",
+          // heldCheck / pauseCheck / readRunning pass a command string; the canary guard passes
+          // no remote command and pipes a heredoc on stdin.
+          'if [ "$#" -gt 0 ]; then last=""; for a in "$@"; do last="$a"; done; case "$last" in *restore.hold*|*paused*) exit 0 ;; *.env*) exit 0 ;; esac; fi',
+          'sed "s|/srv/apps|$WORK/srv/apps|g" | sh -s',
+        ].join("\n"),
+      });
+      const posixWork = work.replaceAll("\\", "/");
+      const marker = `${work}/srv/apps/shop/${STOPPED_MARKER}`;
+      const ghOut = `${work}/gh-output`;
+      write(ghOut, "");
+      const scriptFile = `${work}/outgoing.sh`;
+      write(scriptFile, outgoingRun);
+
+      // With .stopped present -> exits 1 with the refusal message.
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      const refused = spawnSync("bash", [scriptFile], {
+        env: {
+          ...process.env,
+          PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+          WORK: posixWork,
+          HOST: "198.51.100.10",
+          SSH_KEY: "fake-key",
+          KNOWN_HOSTS: "198.51.100.10 ssh-ed25519 AAAA",
+          RUNNER_TEMP: posixWork,
+          GITHUB_OUTPUT: ghOut,
+          MODE: "canary",
+        },
+        encoding: "utf8",
+      });
+      const refusedOut = `${refused.stdout ?? ""}${refused.stderr ?? ""}`;
+      expect(refused.status, refusedOut).toBe(1);
+      expect(refusedOut).toContain(
+        "The app is stopped; run `opscrew start` before starting a canary rollout, so OpsCrew changed nothing.",
       );
-      expect(deployYml.slice(outgoingIdx, extraIdx)).toContain(STOPPED_MARKER);
+
+      // Without .stopped -> exits 0.
+      rmSync(marker);
+      const allowed = spawnSync("bash", [scriptFile], {
+        env: {
+          ...process.env,
+          PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+          WORK: posixWork,
+          HOST: "198.51.100.10",
+          SSH_KEY: "fake-key",
+          KNOWN_HOSTS: "198.51.100.10 ssh-ed25519 AAAA",
+          RUNNER_TEMP: posixWork,
+          GITHUB_OUTPUT: ghOut,
+          MODE: "canary",
+        },
+        encoding: "utf8",
+      });
+      const allowedOut = `${allowed.stdout ?? ""}${allowed.stderr ?? ""}`;
+      expect(allowed.status, allowedOut).toBe(0);
     });
   });
 });
