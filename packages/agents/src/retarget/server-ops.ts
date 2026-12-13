@@ -401,7 +401,7 @@ const PROCESS_STABLE_MS = 30_000;
 export interface WaitAppReadyOptions extends ServerOpOptions {
   /** The server's proxy, whose image runs the HTTP check for a web app (default `edgeProxy(plan)`). */
   edge?: EdgeProxy;
-  /** Default 5 minutes. */
+  /** Default `appReadyTimeoutMs(plan)` (5 minutes, extended for `app.healthCheck.startPeriodSeconds`). */
   timeoutMs?: number;
   /** Pause between checks; default 5 seconds. */
   intervalMs?: number;
