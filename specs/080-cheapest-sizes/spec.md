@@ -58,8 +58,8 @@ Starter plans (from EUR 6) and IONOS Cloud's Cubes (from EUR 5.11).
   included, and design can pick them.
 - **FR-8005** IONOS's catalogue lists Basic Cube XS, S and M. When design picks a Cube, it says the
   Cube can't be resized (a bigger size means a new server) and its disk can't be snapshotted.
-- **FR-8006** OVHcloud's catalogue lists the VPS line beside the Public Cloud flavours. A VPS is
-  ordered through OVHcloud's order API, under an approval bound to the plan's hash, like every
+- **FR-8006** OpsCrew offers OVHcloud's VPS line, as its own provider beside OVHcloud's Public Cloud.
+  A VPS is ordered through OVHcloud's order API, under an approval bound to the plan's hash, like every
   server. Design says it is billed by the month. Destroy says that OVHcloud emails a confirmation
   to the account's admin contact and that the VPS stops billing only once that is confirmed, and
   `opscrew status` shows a VPS awaiting that confirmation.

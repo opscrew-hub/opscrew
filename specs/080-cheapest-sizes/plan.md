@@ -40,18 +40,45 @@ Hetzner's prices.
    server, with the data moved as for any provider that can't resize). A Cube's disk can't be
    snapshotted, so design and destroy say that the data backup is the database dump and file backups
    OpsCrew already takes, not a disk snapshot.
-6. **OVHcloud VPS:** a second product line of the `ovhcloud` provider, in its own server module
-   (`ovh_vps`, ordered through the order API, `pricing_mode = "default"`, `P1M`, no commitment).
-   - **Contract (pre-approved here, additive):** an optional `line?: string` on `ComputeOffer`,
-     and an optional `removalByLine?: Record<string, ProviderRemoval>` on the provider
-     definition. Destroy reads the offer's line, else the provider's `removal`. No other contract
-     change without asking on the feature's issue.
-   - **Removal:** a new `ProviderRemoval` kind, `confirm-by-email`. Destroy runs OVHcloud's
-     termination, then says that the account's admin contact gets an email to confirm, and that
-     billing stops only once it's confirmed. `opscrew status` shows "termination awaiting the
-     email confirmation" until the VPS is gone.
-   - **Token:** OVHcloud's credential help names the order routes the consumer key needs. A key
-     without them gets a plain message naming the routes, before any plan.
+6. **OVHcloud VPS:** its own provider package, `packages/providers/ovhcloudvps` (id
+   `ovhcloudvps`), with its own server module (`ovh_vps`, ordered through the order API,
+   `pricing_mode = "default"`, `P1M`, no commitment). Revised by the lead on 2026-12-13, after
+   T8005's implementer found that the VPS line shares nothing with the Public Cloud one but the
+   brand (#327).
+   - **Why a package, not a second line of `ovhcloud`:** `ovh_vps` takes no cloud-init and has no
+     security group, its credentials differ, and every reader of a provider's Terraform facts
+     (`takeover.ts`, destroy's checks, drift, SecOps) reads one module and one server resource
+     type per provider. A package changes none of them. Making them per line would change the
+     contract, iac-templates, SecOps, destroy and drift.
+   - **Setup:** `"serverSetup": "host-plan"` (ADR 0029, D15), as for netcup. Terraform creates the
+     VPS with only the SSH key, and the host plan sets it up (the deploy login, Docker, the
+     firewall with UFW). A plan names it in an own target's `created`. SecOps's security-group
+     check doesn't apply, as for netcup.
+   - **Credentials:** its own variables, `OVH_ENDPOINT`, `OVH_APPLICATION_KEY`,
+     `OVH_APPLICATION_SECRET` and `OVH_CONSUMER_KEY`. OVHcloud's IAM doesn't cover the order routes,
+     so a Public Cloud service account can't order a VPS. The `ovhcloud` provider and its
+     credential check stay as they are.
+   - **The image:** `ovh_vps` needs `image_id` with `public_ssh_key`. The pinned `ovh/ovh` has no
+     VPS image data source (only `ovh_vps` and `ovh_vpss`), so the connector reads the image's id
+     for the default image (Ubuntu 24.04) from OVHcloud's API before the plan and passes it in, so
+     the plan, and its hash, hold it.
+   - **A server ordered in a location:** before this, every host-plan provider that doesn't adopt
+     servers was a node on the user's own hardware (Proxmox): no price, no location, a LAN address
+     and gateway. An `ovhcloudvps` server has a price, a location and a public address. One
+     registry helper tells the two apart from the definition's declared locations, never from a
+     provider id. The created-server path (iac-templates' created-server call, design, the
+     interview, provision) takes the ordered case from it, and Proxmox's and netcup's paths stay
+     as they are.
+   - **Contract (pre-approved here, additive):** only a new `ProviderRemoval` kind,
+     `confirm-by-email`. The `line` and `removalByLine` fields planned before aren't needed. No
+     other contract change without asking on the feature's issue.
+   - **Removal:** with `confirm-by-email`, destroy runs OVHcloud's termination, then says that the
+     account's admin contact gets an email to confirm, and that billing stops only once it's
+     confirmed. `opscrew status` shows "termination awaiting the email confirmation" until the VPS
+     is gone.
+   - **Token:** the package's credential help names the order routes and the `/vps` routes the
+     consumer key needs. A key without them gets a plain message naming the routes, before any
+     plan.
    - **Live check:** whether `tofu destroy` finishes without the emailed token is a live question
      (research Q1). T8008 is the founder's live pass. Until it runs, the guide says the VPS line is
      new and that termination needs the email.
@@ -61,10 +88,10 @@ Hetzner's prices.
 
 ## Shared files
 
-- `packages/contracts` (decision 6's two optional fields and one removal kind): pre-approved here,
-  for T8005 only.
-- `packages/plan-schema`: none expected. If a plan field seems needed, stop and ask on the
-  feature's issue.
+- `packages/contracts` (decision 6's one removal kind, `confirm-by-email`): pre-approved here, for
+  T8005 only.
+- `packages/plan-schema`: only `"confirm-by-email"` in the catalogue's `removal` enum (T8005, #327).
+  Any other plan field: stop and ask on the feature's issue.
 
 ## Order
 

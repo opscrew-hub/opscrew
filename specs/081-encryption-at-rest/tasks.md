@@ -46,6 +46,10 @@ names the spec's user story it serves.
 - Wave 6: T8119 after wave 4.
 - Wave 7: T8120 (lead), then T8121 (founder).
 - 079 merged before T8110, T8115 and T8116 (the `.stopped` marker and the controllers' skip).
+- One pull request (the lead, 2026-12-13): T8110, T8115 and T8116 land in #339 itself once 079
+  merges, not in a follow-up. Until they're in, #339 isn't ready: its guide, its approved sentence
+  and `--encrypt-data` promise the unlock they build. 081 ships in the release cut after #339
+  merges.
 
 **Spec coverage** (each FR and SC has at least one task):
 - FR-8101: T8102, T8107, T8113; FR-8102, FR-8103: T8102, T8113; FR-8104: T8102, T8113;
@@ -129,7 +133,9 @@ names the spec's user story it serves.
     - **the unit:** `Type=oneshot`, `RemainAfterExit=yes`, `Requires=` and `After=docker.service`,
       `RequiresMountsFor=/srv/crypt/<app>`, `ExecStartPre=/usr/bin/mountpoint -q …`, start and stop of
       the app's Compose project, no `[Install]`;
-    - **sudoers:** exactly four command lines with fixed arguments; `visudo -cf` accepts it where
+    - **sudoers:** exactly four command lines with fixed arguments, plus
+      `Defaults!/usr/local/sbin/opscrew-unlock !log_input, !log_output` so sudo's I/O logging never
+      records the key (the lead, 2026-12-13, #339's review); `visudo -cf` accepts it where
       `visudo` exists (skipped otherwise); a test with sudo's matching rules (or `sudo -l` in Docker)
       shows another app, another source or an extra argument refused (SC-8103);
     - **Docker** (`crypt.docker.test.ts`, design 14 points 1, 4, 5, 7, 8 and 10's header size): each

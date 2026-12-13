@@ -77,22 +77,42 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     checkout re-read.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-contabo --filter=@opscrew/provider-hetzner`.
 - [ ] **T8005** OVHcloud VPS (design 6, FR-8006) (`Effort: xhigh`)
-  - **Owns:** `packages/providers/ovhcloud/**`; in `packages/contracts`, only design 6's `line`,
-    `removalByLine` and the `confirm-by-email` removal kind; destroy's and status's handling of
-    that kind in `packages/agents/src/destroy/**` and `packages/agents/src/status/**`.
+  - **Owns:** the new `packages/providers/ovhcloudvps/**` (design 6, revised 2026-12-13: its own
+    package, `"serverSetup": "host-plan"`, as netcup); `packages/providers/ovhcloud/src/static-prices.ts`
+    and its test (`d2-2` only); in `packages/contracts`, only the `confirm-by-email` removal kind;
+    destroy's and status's handling of that kind in `packages/agents/src/destroy/**` and
+    `packages/agents/src/status/**`; what `pnpm gen:providers` writes, and the lockfile's entry
+    for the new package. Added by the lead on 2026-12-13 (#327): `confirm-by-email` in
+    `packages/providers/registry/src/validate.ts`; one registry helper that tells a host-plan
+    provider whose servers are ordered in its locations (priced, with a public address) from one on
+    the user's own hardware, read from the definition's declared locations and never from an id; and
+    that ordered path in `packages/iac-templates/src/infra/servers.ts` (`createdServerCall`,
+    `createdServerVariables`), `packages/agents/src/design/created.ts`,
+    `packages/agents/src/interview/{answers,run}.ts` and `packages/agents/src/provision/created.ts`.
+    Also (#327): `"confirm-by-email"` in `packages/plan-schema/src/catalogue.ts`'s `removal` enum
+    (the JSON schema `pnpm gen:providers` refreshes), and the controllers' and server-agent's
+    `gen:bundle` output after the generated provider list changes. The id is `ovhcloudvps`, with no
+    hyphen, as ADR 0041 D3's id rule asks.
   - **Accept:**
-    - `vps-2027-model1` to `model4` are offers with `line: "vps"` and `billing: "monthly"`, beside
-      the Public Cloud flavours (`line` unset).
+    - `vps-2027-model1` to `model4` are the `ovhcloudvps` provider's offers, with
+      `billing: "monthly"`. The `ovhcloud` provider's flavours are unchanged.
+    - An `ovhcloudvps` server in an own target's `created` takes a location and has a price.
+      Design shows the price, the interview asks for no LAN address or gateway, and provision
+      reads the public address OVHcloud gives it. Proxmox and netcup render and behave exactly as
+      before (their tests and snapshots unchanged).
     - A VPS renders the `ovh_vps` module (plan code, `P1M`, `pricing_mode = "default"`, the SSH key
-      with `image_id`), and a flavour renders exactly as before (a snapshot proves it).
-    - Provision refuses a key without the order routes, before any plan, naming the routes.
+      with `image_id`; design 6 says where `image_id` comes from). The host plan sets it up as it
+      does a netcup server. A Public Cloud flavour renders exactly as before (a snapshot proves it).
+    - The package's credentials are `OVH_ENDPOINT`, `OVH_APPLICATION_KEY`,
+      `OVH_APPLICATION_SECRET` and `OVH_CONSUMER_KEY`. Provision refuses a consumer key without the
+      order and `/vps` routes, before any plan, naming the routes.
     - Destroy runs the termination and says the email must be confirmed. Status shows the VPS
       awaiting it. Tests use the fake client.
     - The approval stays bound to the plan's hash, as for every server.
     - The Public Cloud flavour `d2-2` (1 vCPU, 2 GB, 25 GB) is added to `static-prices.ts`, with its
       source and read date: its comment's reason for leaving it out (every app needs 40 GB or more)
       stopped being true with T8001, and a plain small app (20 GB) fits it (#335's review, L3).
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-ovhcloud --filter=@opscrew/contracts`,
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-ovhcloudvps --filter=@opscrew/provider-ovhcloud --filter=@opscrew/contracts`,
     then `packages/agents` `src/destroy` and `src/status` one folder at a time, then
     `node scripts/provider-fixture-smoke.mjs`.
 
