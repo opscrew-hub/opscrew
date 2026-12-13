@@ -126,7 +126,7 @@ describe("app server encrypted data volume (081, T8112)", () => {
 
   it("throws a plain English error when backing is volume on a provider with no volumeModule", () => {
     const plan = {
-      ...testPlan({ provider: "linode", domain: "shop.example.com" }),
+      ...testPlan({ provider: "contabo", domain: "shop.example.com" }),
       dataEncryption: { backing: "volume" as const, sizeGb: 20 },
     };
     expect(() => renderInfra(plan, ctx())).toThrow(/no volume OpsCrew can attach/i);

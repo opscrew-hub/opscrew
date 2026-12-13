@@ -254,8 +254,8 @@ describe("opscrew design", () => {
     const onCtx = projectContext(project);
     expect(await run(onCtx, "design", "--encrypt-data")).toBe(0);
     const onPlan = await planOf(project);
-    expect(onPlan.dataEncryption).toEqual({ backing: "file", sizeGb: 20 });
-    expect(onCtx.output).toContain("Data encryption: LUKS2 (file, 20 GB on the server's disk).");
+    expect(onPlan.dataEncryption).toEqual({ backing: "volume", sizeGb: 20 });
+    expect(onCtx.output).toMatch(/Data encryption: LUKS2 \(volume, 20 GB, about .+\/month\)\./);
     expect(onCtx.output).toContain(
       "After a reboot, the data stays locked until the next deploy, the scheduled check (every 60 minutes) or `opscrew unlock` opens it; until then the site answers 503.",
     );
@@ -264,7 +264,7 @@ describe("opscrew design", () => {
     const keepCtx = projectContext(project);
     expect(await run(keepCtx, "design")).toBe(0);
     const keptPlan = await planOf(project);
-    expect(keptPlan.dataEncryption).toEqual({ backing: "file", sizeGb: 20 });
+    expect(keptPlan.dataEncryption).toEqual({ backing: "volume", sizeGb: 20 });
 
     // --no-encrypt-data removes dataEncryption for this environment.
     const offCtx = projectContext(project);

@@ -2,7 +2,6 @@
  * Feature 081 (T8117): tests for `rotateDataKey`, `rotateSshKey("unlock-key")`, and `data-key` /
  * `unlock-key` entries in `credentialInventory`.
  */
-import { join } from "node:path";
 import {
   CRYPT_HEADER_BEGIN,
   CRYPT_HEADER_END,
