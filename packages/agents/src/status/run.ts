@@ -68,6 +68,7 @@ import {
 import { readLinks, readPublishedPorts, serverShell, unpublishedOnNetwork } from "./servers";
 import { siteStatusReport } from "./site";
 import { type SnapshotStatus, snapshotStatusReport } from "./snapshots";
+import { emailTerminationStatusReport, type PendingEmailTermination } from "./termination";
 
 /** Options of {@link readServerContainers} and {@link readComponentStatus}. */
 export interface ComponentStatusOptions {
@@ -90,6 +91,7 @@ export interface ComponentStatusOptions {
     | "github"
     | "otherApps"
     | "poolConnector"
+    | "provider"
   > & {
     /**
      * GitHub's API and registry the deploys' section reads (default: the client of the user's
@@ -257,6 +259,8 @@ export interface ComponentStatusReport {
   snapshot?: SnapshotStatus;
   /** Scaling controllers (crash-loop rollback, autoscaler) on the app's server (058, ADR 0042). */
   controllers?: ControllersStatus;
+  /** Servers at a `confirm-by-email` provider still awaiting email confirmation of termination. */
+  awaitingTermination?: PendingEmailTermination[];
 }
 
 /** One of the app's servers as `status` read it (feature 018). */
@@ -403,10 +407,16 @@ export async function componentStatusReport(
             : undefined,
         );
   const state = await checkStateReport(deps, plan, options.services?.github);
+  const termination = await emailTerminationStatusReport(
+    deps,
+    plan,
+    options.services?.provider?.servers,
+  );
   return {
     ...report,
     lines: joinBlocks(
       report.lines,
+      termination.lines,
       deploys.lines,
       [...snapshots.lines, ...drills.lines],
       controllers.lines,
@@ -416,6 +426,7 @@ export async function componentStatusReport(
     ...(snapshots.snapshot !== undefined ? { snapshot: snapshots.snapshot } : {}),
     ...(controllers.controllers !== undefined ? { controllers: controllers.controllers } : {}),
     ...(state.check !== undefined ? { check: state.check } : {}),
+    ...(termination.awaiting.length > 0 ? { awaitingTermination: termination.awaiting } : {}),
   };
 }
 

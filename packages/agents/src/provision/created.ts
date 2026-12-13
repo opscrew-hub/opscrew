@@ -11,10 +11,10 @@
  */
 import { readFile } from "node:fs/promises";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
-import type { PhaseName, ServerSnapshotApi } from "@opscrew/contracts";
-import { durationText, OpsCrewError } from "@opscrew/core";
+import type { PhaseName, ServerSnapshotApi, VpsConnector } from "@opscrew/contracts";
+import { durationText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { type CreatedTarget, createdServerUnknown } from "../design/created";
 import { designHome, recordHomeDesign } from "../design/home";
@@ -41,6 +41,7 @@ import {
   readAdoptedServer,
   readCreatedServer,
   readOwnServer,
+  recordCreatedServer,
   recordOwnServer,
   type ServerAddress,
 } from "../shared/server-record";
@@ -220,19 +221,38 @@ export const ADOPTED_VARIABLES = {
 } as const;
 
 /**
+ * The root variables of a host-plan server OpsCrew orders in a declared provider location
+ * (OVHcloud VPS), passed only as `TF_VAR_*` before the plan so the plan hash holds them.
+ */
+export const ORDERED_VARIABLES = {
+  adminKey: "TF_VAR_admin_ssh_public_key",
+  imageId: "TF_VAR_created_image_id",
+} as const;
+
+/** Stable SHA-256 fingerprint of an OpenSSH public key line, used to guard against accidental VPS rebuilds. */
+export function adminKeyDigest(publicKey: string): string {
+  return sha256Hex(publicKey.trim());
+}
+
+/**
  * Sets the created server's root variables in `env` from `.opscrew/server.json` → `created`, never
- * in a file (074 design 5): its address with its prefix (or `dhcp`), its gateway (empty with
- * `dhcp`) and the admin login's public key ({@link adminPublicKey}). The address and the gateway
- * are registered with the redactor, each as a whole address. For a server OpsCrew adopts, from
- * `adopted` instead ({@link ADOPTED_VARIABLES}), its addresses registered with the redactor too.
+ * in a file (074 design 5): on own hardware, its address with its prefix (or `dhcp`), its gateway
+ * (empty with `dhcp`) and the admin login's public key ({@link adminPublicKey}); for a server
+ * ordered in a declared provider location (OVHcloud VPS), its admin public key and the cached
+ * provider image id (`TF_VAR_created_image_id`, empty on the initial order plan or for a
+ * replacement server and populated in `.opscrew/server.json` once resolved for that `server_id`),
+ * never calling the provider API here and refusing if the admin SSH key changed after Plan 2
+ * rebuilt the VPS; for a server OpsCrew adopts, from `adopted` instead ({@link ADOPTED_VARIABLES}).
  * Returns the record.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no answers about the server, or
- * provision hasn't read an adopted server's address yet, and from {@link adminPublicKey}.
+ * provision hasn't read an adopted server's address yet, when the admin key changed after Plan 2,
+ * and from {@link adminPublicKey}.
  */
 export async function setCreatedVariables(
   deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
   created: CreatedTarget,
   env: Record<string, string | undefined>,
+  options?: { serverId?: string; destroying?: boolean },
 ): Promise<CreatedServer | (AdoptedServer & { ipv4: string })> {
   if (adoptsServers(created.provider)) {
     const adopted = await readAdoptedServer(deps.paths);
@@ -258,6 +278,43 @@ export async function setCreatedVariables(
   }
   const record = await readCreatedServer(deps.paths);
   if (record === undefined) throw createdServerUnknown(created.provider);
+  if (ordersInLocation(created.provider)) {
+    const definition = cloudProvider(created.provider);
+    if (created.location === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `opscrew/plan.yaml has no target.created.location for the ${definition.displayName} ${definition.serverNoun}. Nothing was changed.`,
+        { hint: "Run `opscrew design` again, which records the location." },
+      );
+    }
+    const key = options?.destroying
+      ? await adminPublicKey(deps, record).catch(() => "")
+      : await adminPublicKey(deps, record);
+    const sameServer =
+      options?.serverId === undefined ||
+      record.imageServerId === undefined ||
+      record.imageServerId === options.serverId;
+    if (
+      !options?.destroying &&
+      record.adminKeyFingerprint !== undefined &&
+      sameServer &&
+      adminKeyDigest(key) !== record.adminKeyFingerprint
+    ) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The admin SSH key changed after the ${definition.displayName} ${definition.serverNoun} was rebuilt with your earlier key. Updating public_ssh_key on ${definition.displayName} rebuilds and wipes the ${definition.serverNoun}'s disk as an in-place update. Nothing was changed.`,
+        {
+          hint: `Restore the original admin SSH key (or unset ${ADMIN_KEY_VARIABLE}), or run \`opscrew destroy\` before replacing the ${definition.serverNoun}.`,
+        },
+      );
+    }
+    env[ORDERED_VARIABLES.adminKey] = key;
+    env[ORDERED_VARIABLES.imageId] = sameServer ? (record.imageId ?? "") : "";
+    return record;
+  }
+  if (record.address === undefined) {
+    throw createdServerUnknown(created.provider);
+  }
   const values = {
     [CREATED_VARIABLES.address]: record.address,
     [CREATED_VARIABLES.gateway]: record.gateway ?? "",
@@ -268,6 +325,91 @@ export async function setCreatedVariables(
   }
   Object.assign(env, values);
   return record;
+}
+
+/**
+ * Resolves the provider's OS image UUID once for a newly ordered server (`server_id` from plan 1's
+ * outputs), stores it in `.opscrew/server.json` → `created.imageId`, and returns it for plan 2
+ * (rebuild with `image_id` + `public_ssh_key`). Fails closed when the provider connector does not
+ * implement `resolveServerImageId`.
+ */
+export async function resolveOrderedServerImage(
+  deps: Pick<PhaseDeps, "paths" | "env" | "fetch" | "redactor" | "version" | "reporter">,
+  input: {
+    plan: Pick<DeployPlan, "target">;
+    outputs: Readonly<Record<string, unknown>>;
+    connector?: Pick<VpsConnector, "resolveServerImageId">;
+  },
+): Promise<string> {
+  const created = createdTarget(input.plan);
+  if (
+    created === undefined ||
+    !ordersInLocation(created.provider) ||
+    adoptsServers(created.provider)
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Only a server ordered in a declared provider location resolves an image id after creation.",
+    );
+  }
+  const record = await readCreatedServer(deps.paths);
+  if (record === undefined) throw createdServerUnknown(created.provider);
+  const definition = cloudProvider(created.provider);
+  const serverId = stringOutput(input.outputs, "server_id");
+  if (serverId === undefined) {
+    throw new OpsCrewError(
+      "ENGINE_FAILED",
+      `The ${definition.displayName} ${definition.serverNoun} was ordered, but the infrastructure state has no server_id output to look up its available images.`,
+      { hint: "Run `opscrew provision` again after checking the server in the provider console." },
+    );
+  }
+  if (record.imageId !== undefined && record.imageServerId === serverId) {
+    return record.imageId;
+  }
+  const resolve =
+    input.connector !== undefined
+      ? input.connector.resolveServerImageId
+      : vpsConnector(created.provider, deps).resolveServerImageId;
+  if (resolve === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${definition.displayName} does not expose an image resolver for its ordered ${definition.serverNoun}s, so OpsCrew cannot rebuild it with your SSH key.`,
+      {
+        hint: `Check the ${definition.displayName} provider connector or upgrade OpsCrew, then run \`opscrew provision\` again.`,
+      },
+    );
+  }
+  const image = created.image ?? definition.offering.defaultImage;
+  deps.reporter.step(`Resolving ${definition.displayName} image id for "${image}" on ${serverId}`);
+  const imageId = await resolve(serverId, image);
+  await recordCreatedServer(deps.paths, {
+    ...record,
+    provider: created.provider,
+    imageId,
+    imageServerId: serverId,
+    ...(record.imageServerId === serverId && record.adminKeyFingerprint !== undefined
+      ? { adminKeyFingerprint: record.adminKeyFingerprint }
+      : {}),
+  });
+  return imageId;
+}
+
+/**
+ * Records the admin SSH key fingerprint installed on `serverId` after Plan 2 (rebuild) succeeds,
+ * so any later run with a different key is refused before Terraform would silently rebuild the VPS.
+ */
+export async function recordOrderedAdminKey(
+  deps: Pick<PhaseDeps, "paths">,
+  serverId: string,
+  publicKey: string,
+): Promise<void> {
+  const record = await readCreatedServer(deps.paths);
+  if (record === undefined || publicKey.trim() === "") return;
+  await recordCreatedServer(deps.paths, {
+    ...record,
+    imageServerId: serverId,
+    adminKeyFingerprint: adminKeyDigest(publicKey),
+  });
 }
 
 /**

@@ -34,6 +34,7 @@
     "ionos",
     "netcup",
     "proxmox",
+    "ovhcloudvps",
     "cloudflare",
     "security",
     "supabase"
@@ -75,6 +76,9 @@
         "NETCUP_SCP_REFRESH_TOKEN": "${user_config.netcup_scp_refresh_token}",
         "PROXMOX_VE_ENDPOINT": "${user_config.proxmox_ve_endpoint}",
         "PROXMOX_VE_API_TOKEN": "${user_config.proxmox_ve_api_token}",
+        "OVH_APPLICATION_KEY": "${user_config.ovh_application_key}",
+        "OVH_APPLICATION_SECRET": "${user_config.ovh_application_secret}",
+        "OVH_CONSUMER_KEY": "${user_config.ovh_consumer_key}",
         "CLOUDFLARE_API_TOKEN": "${user_config.cloudflare_api_token}",
         "GITHUB_TOKEN": "${user_config.github_token}",
         "OPSCREW_APP_ENV_FILE": "${user_config.opscrew_app_env_file}"
@@ -240,6 +244,27 @@
       "type": "string",
       "title": "Proxmox VE: PROXMOX_VE_API_TOKEN (optional)",
       "description": "Optional Proxmox VE credential (PROXMOX_VE_API_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Proxmox VE.",
+      "sensitive": true,
+      "required": false
+    },
+    "ovh_application_key": {
+      "type": "string",
+      "title": "OVHcloud VPS: OVH_APPLICATION_KEY (optional)",
+      "description": "Optional OVHcloud VPS credential (OVH_APPLICATION_KEY). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to OVHcloud VPS.",
+      "sensitive": true,
+      "required": false
+    },
+    "ovh_application_secret": {
+      "type": "string",
+      "title": "OVHcloud VPS: OVH_APPLICATION_SECRET (optional)",
+      "description": "Optional OVHcloud VPS credential (OVH_APPLICATION_SECRET). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to OVHcloud VPS.",
+      "sensitive": true,
+      "required": false
+    },
+    "ovh_consumer_key": {
+      "type": "string",
+      "title": "OVHcloud VPS: OVH_CONSUMER_KEY (optional)",
+      "description": "Optional OVHcloud VPS credential (OVH_CONSUMER_KEY). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to OVHcloud VPS.",
       "sensitive": true,
       "required": false
     },

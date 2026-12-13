@@ -12,7 +12,7 @@ import {
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { DNS_ELSEWHERE, ISP_TERMS, LARGE_MEDIA, updaterTokenReach } from "../home/texts";
@@ -140,17 +140,22 @@ function orderedPrice(
   server: ComputeOffer,
   custom: boolean,
   location: string,
+  adopted: boolean,
 ): { cost: CostEstimate; priceNote: string } {
   const { displayName, serverNoun, regions } = definition;
   const where = regions.locationNames?.[location] ?? location;
   if (custom) {
     return {
       cost: noServerCost(
-        `The ${serverNoun} you order at ${displayName} (no price: a size OpsCrew has no price for)`,
+        adopted
+          ? `The ${serverNoun} you order at ${displayName} (no price: a size OpsCrew has no price for)`
+          : `The ${serverNoun} on ${displayName} (no price: a size OpsCrew has no price for)`,
         server.monthly.currency,
         server.asOf,
       ),
-      priceNote: `No price: OpsCrew has no price for this size; ${displayName} bills the ${serverNoun} you order there.`,
+      priceNote: adopted
+        ? `No price: OpsCrew has no price for this size; ${displayName} bills the ${serverNoun} you order there.`
+        : `No price: OpsCrew has no price for this size; ${displayName} bills the ${serverNoun} there.`,
     };
   }
   const price = `${formatMoney(server.monthly)} a month, ${taxLabel(server.monthly.currency, server.pricesIncludeVat)}`;
@@ -160,7 +165,9 @@ function orderedPrice(
       monthly: server.monthly,
       breakdown: [
         {
-          item: `The ${serverNoun} ${server.id} you order at ${displayName} in ${where}`,
+          item: adopted
+            ? `The ${serverNoun} ${server.id} you order at ${displayName} in ${where}`
+            : `The ${serverNoun} ${server.id} on ${displayName} in ${where}`,
           provider: definition.id,
           monthly: server.monthly,
           billing: "monthly",
@@ -170,7 +177,9 @@ function orderedPrice(
       source: server.source,
       asOf: server.asOf,
     }),
-    priceNote: `You order the ${serverNoun} in ${displayName}'s portal, in ${where}, and ${displayName} bills it: ${price}.${fee === undefined ? "" : ` ${fee}`}`,
+    priceNote: adopted
+      ? `You order the ${serverNoun} in ${displayName}'s portal, in ${where}, and ${displayName} bills it: ${price}.${fee === undefined ? "" : ` ${fee}`}`
+      : `OpsCrew orders the ${serverNoun} at ${displayName} in ${where}, and ${displayName} bills it: ${price}.${fee === undefined ? "" : ` ${fee}`}`,
   };
 }
 
@@ -192,7 +201,10 @@ export async function buildCreatedServerOption(
 ): Promise<CreatedServerDesign> {
   const { provider, facts, requirements } = input;
   const definition = cloudProvider(provider);
-  const location = adoptsServers(provider) ? orderedLocation(definition, requirements) : undefined;
+  const adopted = adoptsServers(provider);
+  const location = ordersInLocation(provider)
+    ? orderedLocation(definition, requirements)
+    : undefined;
   const offers = (await input.catalog.listOffers(location)).filter(usableOffer).sort(smallestFirst);
   const largest = offers.at(-1);
   if (largest === undefined) throw new Error(`${definition.displayName} lists no server sizes.`);
@@ -242,10 +254,12 @@ export async function buildCreatedServerOption(
   const custom = !offers.some((offer) => offer.id === serverType);
   const { serverNoun, texts } = definition;
   const ordered =
-    location === undefined ? undefined : orderedPrice(definition, server, custom, location);
+    location === undefined
+      ? undefined
+      : orderedPrice(definition, server, custom, location, adopted);
   const own = ownServerOption(input, server, {
     title:
-      ordered === undefined
+      ordered === undefined || !adopted
         ? `A new ${serverNoun}${texts.design.titleSuffix}`
         : `A ${serverNoun} you order${texts.design.titleSuffix}`,
     noun: texts.design.summaryNoun,
@@ -357,6 +371,15 @@ export function createdServerUnknown(provider: CloudProvider): OpsCrewError {
       `opscrew/requirements.yaml says OpsCrew adopts the ${serverNoun} you ordered at ${displayName}, but this computer has no answers about it yet.`,
       {
         hint: `Run \`opscrew interview\` and give the ${serverNoun}'s id and the SSH key of its root login. Then run \`opscrew design\` again.`,
+      },
+    );
+  }
+  if (ordersInLocation(provider)) {
+    return new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `opscrew/requirements.yaml says OpsCrew orders a new ${serverNoun} for the app on ${displayName}, but this computer has no answers about it yet.`,
+      {
+        hint: `Run \`opscrew interview\` and give the SSH key OpsCrew logs in with and how the site is served. Then run \`opscrew design\` again.`,
       },
     );
   }

@@ -16,6 +16,7 @@ export const CLOUD_PROVIDER_IDS = [
   "ionos",
   "netcup",
   "proxmox",
+  "ovhcloudvps",
 ] as const;
 
 /** The id of a built-in cloud server provider. */
@@ -276,6 +277,21 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     },
     agentPolicy: {
       commands: ["qm", "pvesh", "pveum"],
+      configDirs: [],
+    },
+  },
+  {
+    contractVersion: 1,
+    id: "ovhcloudvps",
+    order: 130,
+    defaultImage: "Ubuntu 24.04",
+    serverSetup: "host-plan",
+    credentials: {
+      envPrefixes: ["OVH"],
+      redaction: [],
+    },
+    agentPolicy: {
+      commands: ["ovhcloud"],
       configDirs: [],
     },
   },

@@ -368,6 +368,20 @@ describe("a new server OpsCrew creates on the user's own hardware, in server.jso
     ).rejects.toThrow();
     const { reachable: _reachable, ...neither } = STATIC;
     await expect(recordCreatedServer(p, neither)).rejects.toThrow();
+    // Finding 11: address is required unless the provider orders in a location.
+    const { address: _addr, gateway: _gw, ...noAddr } = STATIC;
+    await expect(recordCreatedServer(p, noAddr)).rejects.toThrow();
+    await expect(recordCreatedServer(p, { ...noAddr, provider: "proxmox" })).rejects.toThrow();
+    await recordCreatedServer(p, {
+      ...noAddr,
+      provider: "ovhcloudvps",
+      imageId: "img-ubuntu-2404",
+    });
+    expect(await readCreatedServer(p)).toEqual({
+      ...noAddr,
+      provider: "ovhcloudvps",
+      imageId: "img-ubuntu-2404",
+    });
     await recordCreatedServer(p, { ...STATIC, gateway: "192.168.1.254" });
     expect((await readCreatedServer(p))?.gateway).toBe("192.168.1.254");
   });

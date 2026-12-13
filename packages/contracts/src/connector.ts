@@ -510,4 +510,11 @@ export interface VpsConnector extends Connector {
    * undefined when no token is set and for every other provider.
    */
   readonly objectStorage?: ObjectStorageApi | undefined;
+  /**
+   * Resolves a human OS image name (for example `"Ubuntu 24.04"`) to a provider image id for an
+   * existing server `serverId`, for providers whose available images are listed only once the
+   * server exists (OVHcloud VPS's two-plan order, feature 080 design 6). Undefined for every other
+   * provider.
+   */
+  resolveServerImageId?(serverId: string, image: string): Promise<string>;
 }

@@ -1,0 +1,15 @@
+{
+  "contractVersion": 1,
+  "id": "ovhcloudvps",
+  "order": 130,
+  "defaultImage": "Ubuntu 24.04",
+  "serverSetup": "host-plan",
+  "credentials": {
+    "envPrefixes": ["OVH"],
+    "redaction": []
+  },
+  "agentPolicy": {
+    "commands": ["ovhcloud"],
+    "configDirs": []
+  }
+}

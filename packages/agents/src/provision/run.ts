@@ -47,6 +47,7 @@ import {
   readArtifact,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
+import { ordersInLocation } from "@opscrew/providers";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
 import { readyEc2ComposeHost, storeEc2ComposeDeploySecrets } from "../aws/server";
@@ -117,6 +118,7 @@ import { readRecord, readRepositoryCopy, requireOwnCopy } from "../secrets/store
 import { provisionCloudflareWorkers, provisionGithubPages } from "../serverless";
 import {
   addressFromOutputs,
+  adoptsServers,
   approvalEntry,
   approveAndWriteRenderedFiles,
   chooseEngine,
@@ -136,6 +138,7 @@ import {
   type PlanApproval,
   prepareRenderedFile,
   publicPortsWarnings,
+  readCreatedServer,
   readServerAddresses,
   readyNewServer,
   recordOwnServer,
@@ -212,7 +215,10 @@ import {
   createdStop,
   createdTarget,
   handOffCreated,
+  ORDERED_VARIABLES,
+  recordOrderedAdminKey,
   requireNoUnknownServer,
+  resolveOrderedServerImage,
   withCurrentAddress,
 } from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
@@ -1186,7 +1192,40 @@ async function provisionFlow(
         command: rerun,
       });
     }
-    await ownEngineEnv(deps, { target: ownTarget(plan) }, engineEnv);
+    // B1 recovery: if Plan 1 created an ordered VPS earlier but image resolution failed before
+    // `imageId` was saved for this `server_id`, resolve it now before the main plan so the main
+    // plan becomes the rebuild plan (with `image_id` + `public_ssh_key`) and passes SecOps.
+    const preOrderedSpec = createdTarget(plan);
+    if (
+      preOrderedSpec !== undefined &&
+      ordersInLocation(preOrderedSpec.provider) &&
+      !adoptsServers(preOrderedSpec.provider)
+    ) {
+      const existingServerId =
+        createdState === undefined ? undefined : stringOutput(createdState, "server_id");
+      if (existingServerId !== undefined) {
+        const existingRecord = await readCreatedServer(deps.paths);
+        if (
+          existingRecord !== undefined &&
+          (existingRecord.imageId === undefined ||
+            existingRecord.imageServerId !== existingServerId)
+        ) {
+          await resolveOrderedServerImage(deps, {
+            plan,
+            outputs: createdState ?? {},
+            ...(services.provider?.resolveServerImageId !== undefined
+              ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
+              : {}),
+          });
+        }
+      }
+    }
+    await ownEngineEnv(
+      deps,
+      { target: ownTarget(plan) },
+      engineEnv,
+      createdState === undefined ? undefined : async () => createdState,
+    );
     ownRender = { sshPort: 22 };
     await requireNoUnknownServer(deps, {
       plan,
@@ -1922,9 +1961,78 @@ async function provisionFlow(
     };
   }
 
-  // 5a. A server OpsCrew created (074 design 8): it answers SSH, its host key is pinned and its login
-  // recorded, then it is prepared as a server the user owns, for the host plan below.
+  // 5a. A server OpsCrew created (074 design 8; 080 design 6): for a server ordered in a declared
+  // provider location whose OS image id was not yet resolved, resolve it once from the newly
+  // created server and apply a second hash-approved plan to rebuild it with the admin SSH key.
+  // Then wait for SSH, pin its host key, record its login, and prepare it for the host plan below.
   if (creating) {
+    const orderedSpec = createdTarget(plan);
+    if (
+      orderedSpec !== undefined &&
+      ordersInLocation(orderedSpec.provider) &&
+      !adoptsServers(orderedSpec.provider)
+    ) {
+      const orderOutputs = await currentOutputs(applied, engine, dir, engineEnv);
+      const orderServerId = stringOutput(orderOutputs, "server_id");
+      const currentRecord = await readCreatedServer(deps.paths);
+      const needsRebuildPlan =
+        orderServerId !== undefined &&
+        (currentRecord?.imageId === undefined || currentRecord.imageServerId !== orderServerId);
+      if (needsRebuildPlan) {
+        const imageId = await resolveOrderedServerImage(deps, {
+          plan,
+          outputs: orderOutputs,
+          ...(services.provider?.resolveServerImageId !== undefined
+            ? { connector: { resolveServerImageId: services.provider.resolveServerImageId } }
+            : {}),
+        });
+        engineEnv[ORDERED_VARIABLES.imageId] = imageId;
+        const rebuilt = await planAndApply(deps, {
+          engine,
+          dir,
+          env: engineEnv,
+          deployPlan: plan,
+          files,
+          command,
+          phase,
+          firewalls: services.firewalls,
+          providerBackups: services.providerBackups,
+          servers: (provider) => givenServers(cancel, provider),
+          approvalNotes: () => [
+            "Rebuilds the newly ordered VPS with your admin SSH key (plan 2 of 2).",
+          ],
+          afterApply: async (_saved, approval) => {
+            if (approval !== undefined) {
+              approvals.push(approvalEntry(approval));
+              await writePlanIfChanged(
+                deps,
+                persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+              );
+            }
+          },
+        });
+        applied = rebuilt;
+        const adminKey = engineEnv[ORDERED_VARIABLES.adminKey];
+        if (rebuilt.applied && adminKey !== undefined) {
+          await recordOrderedAdminKey(deps, orderServerId, adminKey);
+        }
+      } else if (
+        orderServerId !== undefined &&
+        currentRecord?.imageId !== undefined &&
+        currentRecord.imageServerId === orderServerId &&
+        currentRecord.adminKeyFingerprint === undefined &&
+        approveHash === undefined
+      ) {
+        // Covers both B1 recovery applies and crash recovery where Plan 2 applied before
+        // `recordOrderedAdminKey` ran: a fresh zero-change plan proves `engineEnv`'s key already
+        // matches state. Skipped under `--approve <hash>` because a saved plan may carry an
+        // earlier key than the current environment.
+        const adminKey = engineEnv[ORDERED_VARIABLES.adminKey];
+        if (adminKey !== undefined) {
+          await recordOrderedAdminKey(deps, orderServerId, adminKey);
+        }
+      }
+    }
     const handed = await handOffCreated(deps, {
       plan,
       outputs: await currentOutputs(applied, engine, dir, engineEnv),
