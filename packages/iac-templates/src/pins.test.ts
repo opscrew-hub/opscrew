@@ -109,7 +109,7 @@ describe("pins.ts", () => {
       php83Cli: "8.3-cli",
       php84Cli: "8.4-cli",
       php85Cli: "8.5-cli",
-      pgvector: "0.8.7-pg17-trixie",
+      pgvector: "1.0.0-pg17-trixie",
       postgis: "17-3.7-alpine",
       composer: "2.11.2",
     });

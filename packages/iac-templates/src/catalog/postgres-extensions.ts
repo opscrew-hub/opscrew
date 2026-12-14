@@ -177,3 +177,57 @@ export function extensionsInstall(
   ];
   return piped(sql, host);
 }
+
+/**
+ * Check script for PostgreSQL extension upgrades (#336): exits 0 when every installed extension in
+ * `extensions` is already at the image's `default_version` in `pg_available_extensions` (or not
+ * installed yet), and exits non-zero when an image upgrade left an installed extension on an older
+ * version that needs `ALTER EXTENSION ... UPDATE`.
+ */
+export function extensionsUpdateCheck(
+  extensions: readonly PostgresExtension[],
+  host?: string,
+): string {
+  const names = validatedExtensions(extensions);
+  if (names.length === 0) return "true";
+  const list = names.map(sqlString).join(", ");
+  const sql = [
+    "SET search_path = pg_catalog;",
+    `SELECT NOT EXISTS (SELECT 1 FROM pg_extension e JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname IN (${list}) AND a.default_version IS NOT NULL AND e.extversion IS DISTINCT FROM a.default_version) IS TRUE;`,
+  ];
+  return `[ "$(${piped(sql, host, " -At")})" = t ]`;
+}
+
+/**
+ * Idempotent upgrade script for installed PostgreSQL extensions after an image upgrade (#336):
+ * inside one transaction as superuser `app` (refusing event triggers when `guardEventTriggers` is
+ * true), runs `ALTER EXTENSION "<name>" UPDATE;` for each configured extension whose installed
+ * `extversion` differs from the image's `default_version`.
+ */
+export function extensionsUpdate(
+  service: string,
+  extensions: readonly PostgresExtension[],
+  options: ExtensionsSetupOptions = {},
+  host?: string,
+): string {
+  const names = validatedExtensions(extensions);
+  if (names.length === 0) return "true";
+  const blocks = names.map((name) =>
+    [
+      "DO $$",
+      "BEGIN",
+      `  IF EXISTS (SELECT 1 FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_available_extensions a ON a.name = e.extname WHERE e.extname = ${sqlString(name)} AND a.default_version IS NOT NULL AND e.extversion IS DISTINCT FROM a.default_version) THEN`,
+      `    ALTER EXTENSION ${sqlIdent(name)} UPDATE;`,
+      "  END IF;",
+      "END $$;",
+    ].join("\n"),
+  );
+  const sql = [
+    "BEGIN;",
+    ...(options.guardEventTriggers === true ? eventTriggersGuard(service) : []),
+    "SET LOCAL search_path = public, pg_catalog;",
+    ...blocks,
+    "COMMIT;",
+  ];
+  return piped(sql, host);
+}

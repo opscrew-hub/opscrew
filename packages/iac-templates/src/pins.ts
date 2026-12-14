@@ -54,7 +54,7 @@ export const IMAGES = {
   },
   /** Official pgvector image for PostgreSQL 17 (Debian Trixie, multi-arch amd64 + arm64). */
   pgvector: {
-    ref: "pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7",
+    ref: "pgvector/pgvector:1.0.0-pg17-trixie@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061",
   },
   /** Official PostGIS image for PostgreSQL 17 (Alpine, amd64 only). */
   postgis: {

@@ -28,7 +28,13 @@ import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
-import { extensionsCheck, extensionsInstall, extensionsSetup } from "./postgres-extensions";
+import {
+  extensionsCheck,
+  extensionsInstall,
+  extensionsSetup,
+  extensionsUpdate,
+  extensionsUpdateCheck,
+} from "./postgres-extensions";
 import {
   loginsCheck,
   loginsLoad,
@@ -708,6 +714,61 @@ describe.skipIf(reason !== undefined)("PostgreSQL extensions on Docker (045)", (
       expect(docker(["volume", "inspect", "--format", "{{.Name}}", sourceVolume])).toBe(
         sourceVolume,
       );
+    },
+    HOOK_MS,
+  );
+
+  it(
+    "upgrades an existing pgvector 0.8.7 database with an HNSW index to 1.0.0 via ALTER EXTENSION vector UPDATE (#336)",
+    async () => {
+      const OLD_PGVECTOR =
+        "pgvector/pgvector:0.8.7-pg17-trixie@sha256:89947206f52eac3a9df9b663df7e76987cbdc623be6576b3a524953d568700d7";
+      const dataVol = namedVolume("pgvector-upgrade");
+      const oldDb = new ExtDatabase(OLD_PGVECTOR, "pgvector-087", undefined, dataVol);
+      await oldDb.start();
+      expect(oldDb.sh(extensionsSetup("db", ["vector"], { guardEventTriggers: true })).status).toBe(
+        0,
+      );
+      expect(oldDb.sql("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).toBe(
+        "0.8.7",
+      );
+      oldDb.sql(
+        [
+          "CREATE TABLE docs (id serial PRIMARY KEY, embedding vector(3));",
+          "INSERT INTO docs (embedding) VALUES ('[1,0,0]'), ('[0,1,0]'), ('[0,0,1]');",
+          "CREATE INDEX docs_hnsw_idx ON docs USING hnsw (embedding vector_l2_ops);",
+        ].join("\n"),
+      );
+      // Stop the 0.8.7 container while keeping its named data volume intact.
+      docker(["rm", "-f", oldDb.name]);
+
+      // Start the new pinned 1.0.0 image against the exact same data volume.
+      const upgraded = new ExtDatabase(
+        IMAGES.pgvector.ref,
+        "pgvector-100",
+        oldDb.passwords,
+        dataVol,
+      );
+      await upgraded.start();
+      // Before ALTER EXTENSION UPDATE, extversion is still 0.8.7 and extensionsUpdateCheck exits non-zero.
+      expect(upgraded.sql("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).toBe(
+        "0.8.7",
+      );
+      expect(upgraded.sh(extensionsUpdateCheck(["vector"])).status).not.toBe(0);
+
+      // Run OpsCrew's idempotent extension update script twice.
+      for (let pass = 0; pass < 2; pass++) {
+        const res = upgraded.sh(extensionsUpdate("db", ["vector"], { guardEventTriggers: true }));
+        expect(res.status, res.output).toBe(0);
+      }
+      expect(upgraded.sh(extensionsUpdateCheck(["vector"])).status).toBe(0);
+      expect(upgraded.sql("SELECT extversion FROM pg_extension WHERE extname = 'vector'")).toBe(
+        "1.0.0",
+      );
+      // Existing HNSW index works cleanly on 1.0.0 and returns the exact nearest neighbor.
+      expect(
+        upgraded.sql("SELECT id FROM docs ORDER BY embedding <-> '[0.9,0.1,0]' LIMIT 1;"),
+      ).toBe("1");
     },
     HOOK_MS,
   );

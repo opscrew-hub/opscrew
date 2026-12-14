@@ -25,7 +25,12 @@ import { shellQuote } from "../runtime/services";
 import { planFilePath } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";
 import { POOLER_PORT } from "./pooler";
-import { extensionsCheck, extensionsSetup } from "./postgres-extensions";
+import {
+  extensionsCheck,
+  extensionsSetup,
+  extensionsUpdate,
+  extensionsUpdateCheck,
+} from "./postgres-extensions";
 import {
   loginPassword,
   loginsCheck,
@@ -387,6 +392,15 @@ function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
         `${prefix}${extensionsSetup(ctx.service.name, extensions, { guardEventTriggers: logins })}`,
       ),
     });
+    if (extensions.includes("vector")) {
+      steps.push({
+        service: ctx.service.name,
+        check: sh(extensionsUpdateCheck(["vector"], host)),
+        run: sh(
+          `${prefix}${extensionsUpdate(ctx.service.name, ["vector"], { guardEventTriggers: logins }, host)}`,
+        ),
+      });
+    }
   }
   if (logins) {
     steps.push({

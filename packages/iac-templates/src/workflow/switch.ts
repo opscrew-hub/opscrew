@@ -98,6 +98,7 @@ import {
 import {
   holdsData,
   migratedParts,
+  pgvectorUpgradeSnapshotStep,
   queueServices,
   ROLLBACK_APPROVAL_FILE,
   RUNNING_FILE,
@@ -2834,6 +2835,7 @@ export function switchCommands(
     ...(cryptDirs.length === 0 ? [] : [`mkdir -p ${cryptDirs.map(shellQuote).join(" ")}`]),
     // A standby there (after a promotion) starts only by its own rule, before the other services.
     ...standbyStart(plan, APP_SERVER),
+    ...(data && o.preview !== true ? pgvectorUpgradeSnapshotStep(plan, appFolder(plan)) : []),
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),
     ...serviceInit(plan, init, initLog(plan)),
