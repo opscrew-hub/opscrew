@@ -6,7 +6,7 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
 
 ## [Unreleased]
 
-## [0.2.16] - 2026-12-14
+## [0.2.17] - 2026-12-14
 
 This release adds encryption at rest on server targets, dedicated storage servers for private files with signed links and restore drills, `opscrew start`, `stop` and `restart`, OVHcloud VPS and cheapest-size selection, Proxmox VE support, Docker Swarm on your own server over SSH and in Portainer, Amazon CloudFront in front of `ec2-compose`, bare-metal LinuxGSM game-server hosting, named persistent volumes, path-filtered deploys, and PostgreSQL major-version upgrades.
 
@@ -21,9 +21,10 @@ This release adds encryption at rest on server targets, dedicated storage server
 - **Docker Swarm on your own server over SSH and in Portainer.** Deploy and manage apps on
   single-manager Docker Swarm hosts over SSH or through Portainer, with `interview`, `design`,
   `provision`, `verify`, `drift`, and `destroy`. See [Docker Swarm](docs/guide/docker-swarm.md).
-- **Bare-metal LinuxGSM game-server runtime.** Run supported game servers directly on a Linux host
-  with LinuxGSM (`v26.6.0`, checksum-pinned), root-owned host setup through hash-approved plans, and
-  SecOps policy enforcement. See [Game server agent](docs/guide/game-server-agent.md).
+- **Bare-metal LinuxGSM game-server runtime.** Run all 148 supported LinuxGSM (`v26.6.0`,
+  checksum-pinned) game servers directly on an Ubuntu 24.04 host with a curated 54-package `apt`
+  allowlist, root-owned host setup through hash-approved plans, and SecOps policy enforcement. See
+  [Game server agent](docs/guide/game-server-agent.md).
 - **Encryption at rest on server targets.** Encrypt an environment's data on cloud or own servers
   with LUKS2 (`--encrypt-data`, key stored locally and backed up via SOPS, never written to server
   disk), with `npx opscrew unlock`, automatic unlock on deploy and scheduled check, a 503 locked
@@ -1343,7 +1344,7 @@ deployment on your own account:
 - `destroy`, `retarget`, `status` and `drift` after the first deploy.
 - The MCP server (`opscrew mcp`) and the Claude Code plugin.
 
-[0.2.16]: https://github.com/opscrew-hub/opscrew/compare/v0.2.14...v0.2.16
+[0.2.17]: https://github.com/opscrew-hub/opscrew/compare/v0.2.14...v0.2.17
 [0.2.14]: https://github.com/opscrew-hub/opscrew/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/opscrew-hub/opscrew/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/opscrew-hub/opscrew/compare/v0.2.11...v0.2.12
