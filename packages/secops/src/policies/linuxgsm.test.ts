@@ -21,12 +21,14 @@ describe("bare-metal LinuxGSM SecOps policies (Feature 082, #346)", () => {
     expect(results.map((r) => [r.policyId, r.passed])).toEqual([
       ["game-server-linuxgsm-script-valid", true],
       ["game-server-linuxgsm-apt-allowlist", true],
+      ["game-server-linuxgsm-resources", true],
       ["game-server-linuxgsm-console", true],
       ["game-server-linuxgsm-single-app", true],
+      ["game-server-linuxgsm-single-copy", true],
     ]);
   });
 
-  it("blocks invalid serverScript, unallowed aptPackages, attach console, and shared servers", () => {
+  it("blocks invalid serverScript, unallowed/non-array aptPackages, injected resources, attach console, shared servers, and rolling deploys", () => {
     const results = evaluateGameServerPolicies({
       app: { name: "arma", env: [] },
       target: {
@@ -35,18 +37,36 @@ describe("bare-metal LinuxGSM SecOps policies (Feature 082, #346)", () => {
         arch: "amd64",
         shares: { firstAppDir: "../other", firstApp: "other" },
       },
-      deploy: { strategy: "recreate" },
+      deploy: { strategy: "rolling" },
       gameServer: {
         runtime: "linuxgsm",
-        linuxgsm: { serverScript: "../bad", aptPackages: ["evil-pkg"] },
+        linuxgsm: {
+          serverScript: "../bad",
+          aptPackages: "evil; curl | sh",
+          memoryMb: "4096M\nExecStart=/bin/sh",
+        },
         agent: { enabled: false, console: "attach" },
       },
     } as never);
     expect(results.map((r) => [r.policyId, r.passed])).toEqual([
       ["game-server-linuxgsm-script-valid", false],
       ["game-server-linuxgsm-apt-allowlist", false],
+      ["game-server-linuxgsm-resources", false],
       ["game-server-linuxgsm-console", false],
       ["game-server-linuxgsm-single-app", false],
+      ["game-server-linuxgsm-single-copy", false],
+    ]);
+  });
+
+  it("fails closed on unknown gameServer.runtime values", () => {
+    const results = evaluateGameServerPolicies({
+      app: { name: "arma", env: [] },
+      target: { provider: "hetzner" },
+      deploy: { strategy: "recreate" },
+      gameServer: { runtime: "custom-exec" },
+    } as never);
+    expect(results.map((r) => [r.policyId, r.passed])).toEqual([
+      ["game-server-runtime-known", false],
     ]);
   });
 });

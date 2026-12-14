@@ -10,7 +10,7 @@
      `packages/plan-schema/src/game-server.ts`, `declared.ts`, and `plan.ts`.
    - Regenerate `schemas/declared.schema.json` and `schemas/plan.schema.json` so `templates`,
      `gamesrv`, and `opscrew-control-plane` immediately have the exact JSON Schema.
-   - Extend `packages/secops/src/policies/game-agent.ts` to validate bare-metal LinuxGSM rules
+   - Extend `packages/secops/src/policies/game-server.ts` to validate bare-metal LinuxGSM rules
      (allowlisted `aptPackages`, `serverScript`, no `attach` console, single-app/non-shared server).
    - Append the bare-metal LinuxGSM amendment to `docs/adr/0043-game-server-standing-approval.md`.
 2. **Wave 2 — Pinned LinuxGSM & `ssh-host` Host Step (`@opscrew/iac-templates`, `@opscrew/connector-ssh-host`):**

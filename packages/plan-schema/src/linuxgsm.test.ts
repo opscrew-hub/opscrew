@@ -150,5 +150,64 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
       },
     });
     expect(shared.success).toBe(false);
+
+    const portainer = DeployPlanSchema.safeParse({
+      ...basePlan(),
+      target: {
+        provider: "portainer",
+        mode: "portainer-compose",
+        endpointId: 1,
+        url: "https://portainer.example.com",
+      },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+      },
+    });
+    expect(portainer.success).toBe(false);
+
+    const rolling = DeployPlanSchema.safeParse({
+      ...basePlan(),
+      deploy: { strategy: "rolling" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+      },
+    });
+    expect(rolling.success).toBe(false);
+
+    const dockerWithLinuxgsm = DeployPlanSchema.safeParse({
+      ...basePlan(),
+      gameServer: {
+        runtime: "docker",
+        linuxgsm: { serverScript: "armarserver" },
+      },
+    });
+    expect(dockerWithLinuxgsm.success).toBe(false);
+
+    const dockerDeclaredNoConsole = DeclaredAppSchema.safeParse({
+      schemaVersion: 1,
+      game: { runtime: "docker" },
+    });
+    expect(dockerDeclaredNoConsole.success).toBe(false);
+
+    const dupApt = DeclaredAppSchema.safeParse({
+      schemaVersion: 1,
+      game: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver", aptPackages: ["libcurl4", "libcurl4"] },
+      },
+    });
+    expect(dupApt.success).toBe(false);
+
+    const missingAgentConsole = DeployPlanSchema.safeParse({
+      ...basePlan(),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: { enabled: true, allowedActions: ["status"] },
+      },
+    });
+    expect(missingAgentConsole.success).toBe(false);
   });
 });

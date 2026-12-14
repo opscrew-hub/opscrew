@@ -2777,12 +2777,21 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
 
 type GameAgent = NonNullable<NonNullable<DeployPlan["gameServer"]>["agent"]>;
 
-/** `agent` with the declared app's `game`: its console, and its `rcon` (none without one). */
+/** `agent` with the declared app's `game`: its console (when set), and its `rcon` (none without one). */
 function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"]>): GameAgent {
+  if (game.runtime === "linuxgsm") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      'Declared app sets game.runtime: "linuxgsm", which requires OpsCrew bare-metal LinuxGSM provisioning support (not yet wired in this wave). plan.yaml was not changed.',
+      {
+        hint: 'Wait for bare-metal LinuxGSM provisioning support, or set game.runtime: "docker" with game.console in opscrew/declared.yaml.',
+      },
+    );
+  }
   const { rcon: _rcon, ...rest } = agent;
   return {
     ...rest,
-    console: game.console,
+    ...(game.console === undefined ? {} : { console: game.console }),
     ...(game.rcon === undefined ? {} : { rcon: game.rcon }),
   };
 }

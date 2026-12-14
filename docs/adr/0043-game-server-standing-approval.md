@@ -313,17 +313,25 @@ per-game container images. Docker remains available as an explicit opt-in second
   allowlisted Debian/Ubuntu runtime packages.
 - **Dedicated unprivileged user and hardened systemd unit:** a hash-approved root-owned host step
   (`linuxgsm`) creates `gamesrv-<app>` (home `/srv/gamesrv/<app>`, mode `0750`, no general `sudo`),
-  installs base + allowlisted apt dependencies, downloads `linuxgsm.sh` pinned by commit SHA and
-  SHA-256 digest, and installs `opscrew-gamesrv-<app>.service` (`NoNewPrivileges=true`,
-  `ProtectSystem=strict`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`, cgroup
-  `MemoryMax=`, `TasksMax=`, `CPUQuota=`). Single-app-per-server in v1 (refused with `shares`).
-- **Action agent bounds unchanged:** `opscrew-game-agent-<app>.service` remains outbound-only
-  (`wss://`, no inbound port), reads the same root-owned `/etc/opscrew/game-agent/<app>/bounds.json`
-  read-only, emits the exact same WebSocket protocol (`delivery: "console" | "rcon" |
-  "unconfirmed"`), and dispatches `start`/`stop`/`restart`/`status` via fixed-argument `systemctl`,
-  `game-update` via `sudo -u gamesrv-<app> /srv/gamesrv/<app>/<serverScript> update` (after a
-  mandatory world backup), and `console-command` directly to `gamesrv-<app>`'s tmux session
-  (`delivery: "console"`, no Docker console relay) or loopback RCON (`delivery: "rcon"`).
+  installs base + allowlisted apt dependencies (enabling `dpkg --add-architecture i386` when `:i386`
+  packages are requested), downloads `linuxgsm.sh` pinned by commit SHA and SHA-256 digest, and
+  installs `opscrew-gamesrv-<app>.service` (`NoNewPrivileges=true`, `ProtectSystem=strict`,
+  `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,
+  `Environment=TMUX_TMPDIR=/srv/gamesrv/<app>/.tmux`, cgroup `MemoryMax=`, `TasksMax=`,
+  `CPUQuota=`). Single-app-per-server in v1 (refused with `shares`).
+- **Action agent bounds, tmux socket, and RCON secret delivery unchanged:** `opscrew-game-agent-<app>.service`
+  remains outbound-only (`wss://`, no inbound port), reads the same root-owned
+  `/etc/opscrew/game-agent/<app>/bounds.json` read-only, emits the exact same WebSocket protocol
+  (`delivery: "console" | "rcon" | "unconfirmed"`), and dispatches `start`/`stop`/`restart`/`status`
+  via fixed-argument `systemctl`, `game-update` via
+  `sudo -u gamesrv-<app> /srv/gamesrv/<app>/<serverScript> update` (after a mandatory world backup),
+  and `console-command` directly via
+  `sudo -u gamesrv-<app> env TMUX_TMPDIR=/srv/gamesrv/<app>/.tmux tmux send-keys -l`
+  (`delivery: "console"`, no Docker console relay; `.tmux` is mode `0700` owned by `gamesrv-<app>`,
+  keeping `PrivateTmp=true` intact). When `console` is `"rcon"`, the generated RCON password is
+  written to `/srv/gamesrv/<app>/.env` (mode `0600`, owned by `gamesrv-<app>`) and loaded via
+  `EnvironmentFile=` — never placed in a systemd `Environment=` line (which `systemctl show`
+  exposes; Constitution IV).
 - **Disclosure (D7):** root and anything able to edit systemd units, sudoers rules, or
   `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy` user if in the `docker`
   group) can exceed these bounds. The plan, design summary and guide state this plainly.

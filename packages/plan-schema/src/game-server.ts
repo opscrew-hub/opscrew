@@ -83,6 +83,8 @@ export const ALLOWED_LINUXGSM_APT_PACKAGES = [
   "libatomic1",
   "libcurl4",
   "libcurl4:i386",
+  "libcurl4t64",
+  "libcurl4t64:i386",
   "libgcc-s1:i386",
   "libgdiplus",
   "libncurses6:i386",
@@ -91,6 +93,8 @@ export const ALLOWED_LINUXGSM_APT_PACKAGES = [
   "libsdl2-2.0-0:i386",
   "libssl3",
   "libssl3:i386",
+  "libssl3t64",
+  "libssl3t64:i386",
   "libstdc++6",
   "libstdc++6:i386",
   "libtinfo6",
@@ -116,8 +120,14 @@ export const LinuxGsmConfigSchema = z.strictObject({
       LINUXGSM_SERVER_SCRIPT_RE,
       "must be a lowercase LinuxGSM script name of 2–32 letters and digits starting with a letter (for example armarserver or fctrserver)",
     ),
-  /** Optional extra Debian/Ubuntu runtime packages from OpsCrew's allowlist. */
-  aptPackages: z.array(LinuxGsmAptPackageSchema).max(24).optional(),
+  /** Optional extra Debian/Ubuntu runtime packages from OpsCrew's allowlist (unique). */
+  aptPackages: z
+    .array(LinuxGsmAptPackageSchema)
+    .max(24)
+    .refine((list) => new Set(list).size === list.length, {
+      message: "must not repeat package names in aptPackages",
+    })
+    .optional(),
   /** Optional systemd MemoryMax cap in MiB (defaults from server sizing with SSH headroom). */
   memoryMb: z.number().int().min(256).max(262_144).optional(),
   /** Optional systemd CPUQuota percentage (10–6400, e.g. 200 = 2 vCPUs). */
@@ -740,6 +750,18 @@ export const GameServerSchema = z
       },
       ctx,
     );
+    if (
+      gameServer.runtime === "linuxgsm" &&
+      gameServer.agent?.enabled === true &&
+      gameServer.agent.console === undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["agent", "console"],
+        message:
+          'is required when gameServer.runtime is "linuxgsm" and gameServer.agent.enabled is true: set console to "linuxgsm" or "rcon"',
+      });
+    }
   });
 export type GameServerSettings = z.output<typeof GameServerSchema>;
 
@@ -754,7 +776,7 @@ export function gameServerAgentOf(plan: {
 export function gameServerRuntimeOf(plan: {
   readonly gameServer?: GameServerSettings | undefined;
 }): GameServerRuntime {
-  return plan.gameServer?.runtime ?? "docker";
+  return plan.gameServer?.runtime === "linuxgsm" ? "linuxgsm" : "docker";
 }
 
 /** The plan's bare-metal LinuxGSM config when `gameServer.runtime === "linuxgsm"`, else `undefined`. */

@@ -6,7 +6,7 @@
 
 - [x] **T8201** ADR 0043 bare-metal LinuxGSM amendment (`docs/adr/0043-game-server-standing-approval.md`)
 - [x] **T8202** `plan-schema` bare-metal LinuxGSM runtime (`game-server.ts`, `declared.ts`, `plan.ts`, `gen:schemas`) + unit tests
-- [x] **T8203** `secops` bare-metal LinuxGSM policy rules (`policies/game-agent.ts`) + unit tests
+- [x] **T8203** `secops` bare-metal LinuxGSM policy rules (`policies/game-server.ts`) + unit tests
 
 ## Wave 2: Pinned LinuxGSM & `ssh-host` Host Plan
 

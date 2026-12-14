@@ -30,7 +30,7 @@
 
 ## Key findings & decisions
 
-- **R1. Pinned LinuxGSM install (Constitution IV):** Never run unpinned `curl https://linuxgsm.sh/ | bash`.
+- **R1. Pinned LinuxGSM install (supply-chain pinning):** Never run unpinned `curl https://linuxgsm.sh/ | bash`.
   Pin `GameServerManagers/LinuxGSM` at commit `9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f` (`v26.6.0`)
   with exact SHA-256 `f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e` in
   `packages/iac-templates/src/pins.ts` and verify the downloaded `linuxgsm.sh` before executing.
