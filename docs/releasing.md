@@ -189,8 +189,11 @@ pushed and the release is live:
    pnpm --filter docs build
    ```
 
-   If `sync-docs.mjs` rejects any guide page (for example, a missing `# heading`), fix the page in
-   `opscrew` first before syncing.
+   If `sync-docs.mjs` rejects any guide page (for example, a missing `# heading`), fix the page on
+   `main` in `opscrew` (so the next tag includes it), extract the tagged `docs/guide` folder with
+   the fixed page overlaid, and sync with `OPSCREW_GUIDE_DIR=<folder> node scripts/sync-docs.mjs`
+   instead of re-tagging. (To catch guide issues before tagging, run
+   `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` as a dry check before step 3.)
 2. Check `sites/docs/src/site.mjs` if new top-level guide pages should be placed in a specific
    sidebar group (otherwise Astro Starlight places them under "More").
 3. Commit as `chore(docs): sync v<version> guide` and push to `opscrew-hub/opscrew-website` `main`.
