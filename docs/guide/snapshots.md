@@ -179,6 +179,18 @@ Data is restored under the version it was taken with:
   server's copy from just before (`opscrew restore <id>`). Once the cause is fixed, restore it:
   that starts the app again.
 
+## What a release snapshot gives you
+
+When a deploy runs on a server with `deploy.snapshots: true`, OpsCrew takes a snapshot before the
+new release starts. If a `pgvector` PostgreSQL service on the app server is changing images (for
+example `0.8.7-pg17-trixie` to `1.0.0-pg17-trixie`), OpsCrew takes that snapshot **before**
+recreating the database container (failing closed if the snapshot fails), then runs
+`ALTER EXTENSION "vector" UPDATE;` after the new container is healthy. Rolling back across a
+`pgvector` major upgrade requires restoring that pre-upgrade snapshot (`opscrew rollback` with the
+database snapshot option), because PostgreSQL cannot load a `1.0.0` extension catalog on `0.8.7`
+binaries. On Portainer or split-server database hosts, take a manual snapshot with
+`opscrew snapshot` before changing the `pgvector` image pin.
+
 ## Restore drills
 
 ```bash

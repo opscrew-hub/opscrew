@@ -1574,8 +1574,12 @@ export function snapshotStep(plan: DeployPlan, folder: string): string[] {
   const modeCond = canaryOnServer(plan)
     ? '{ [ "$MODE" = deploy ] || [ "$MODE" = canary ]; }'
     : '[ "$MODE" = deploy ]';
+  const hasPgvector = servicesOn(plan, APP_SERVER).some(
+    (service) => service.kind === "postgres" && postgresUsesVector(service),
+  );
+  const skipDup = hasPgvector ? ' && [ "${_pgv_snap_taken:-0}" -ne 1 ]' : "";
   return [
-    `if ${modeCond} && [ -n "$running" ] && [ "$running" != "$target" ]; then`,
+    `if ${modeCond} && [ -n "$running" ] && [ "$running" != "$target" ]${skipDup}; then`,
     `  ${SNAPSHOT_FUNCTIONS}`,
     "  snap=0",
     "  snapshot_cmd_take release > /dev/null || snap=$?",
@@ -1599,9 +1603,13 @@ export function snapshotStep(plan: DeployPlan, folder: string): string[] {
  * `pgvector` PostgreSQL service on `APP_SERVER` is already running on a different image; fails
  * closed before recreating the database container if the snapshot cannot be taken.
  */
-export function pgvectorUpgradeSnapshotStep(plan: DeployPlan, folder: string): string[] {
+export function pgvectorUpgradeSnapshotStep(
+  plan: DeployPlan,
+  folder: string,
+  server = APP_SERVER,
+): string[] {
   if (!releaseSnapshotOn(plan)) return [];
-  const vectorServices = servicesOn(plan, APP_SERVER).filter(
+  const vectorServices = servicesOn(plan, server).filter(
     (service) => service.kind === "postgres" && postgresUsesVector(service),
   );
   if (vectorServices.length === 0) return [];
@@ -1612,8 +1620,8 @@ export function pgvectorUpgradeSnapshotStep(plan: DeployPlan, folder: string): s
       `  _pgv_id="$(docker compose ps -q ${svc} 2>/dev/null || true)"`,
       '  if [ -n "$_pgv_id" ]; then',
       '    _pgv_cur="$(docker inspect -f \'{{.Config.Image}}\' "$_pgv_id" 2>/dev/null || true)"',
-      `    _pgv_new="$(docker compose config --images ${svc} 2>/dev/null | head -n 1 || true)"`,
-      '    if [ -n "$_pgv_cur" ] && [ -n "$_pgv_new" ] && [ "$_pgv_cur" != "$_pgv_new" ]; then',
+      `    _pgv_new="$(docker compose config --images ${svc} 2>/dev/null || true)"`,
+      '    if [ -z "$_pgv_cur" ] || [ -z "$_pgv_new" ] || [ "$_pgv_cur" != "$_pgv_new" ]; then',
       "      _pgv_need_snap=1",
       "    fi",
       "  fi",
@@ -1629,6 +1637,7 @@ export function pgvectorUpgradeSnapshotStep(plan: DeployPlan, folder: string): s
     `      echo ${shellQuote(failMsg)} >&2`,
     "      exit 1",
     "    fi",
+    "    _pgv_snap_taken=1",
     `    echo ${shellQuote("OpsCrew took a snapshot of the database before upgrading the pgvector image.")}`,
     "  fi",
     "fi",

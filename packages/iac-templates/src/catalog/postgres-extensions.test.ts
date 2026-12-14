@@ -265,7 +265,7 @@ describe("PostgreSQL extensions (045)", () => {
     expect(setup).toContain('CREATE EXTENSION IF NOT EXISTS "uuid-ossp" CASCADE;');
   });
 
-  it("emits a fail-closed pre-upgrade snapshot step only for pgvector plans (#336)", () => {
+  it("emits a fail-closed pre-upgrade snapshot step only for pgvector plans and executes branch logic (#336)", () => {
     expect(pgvectorUpgradeSnapshotStep(testPlan(), "/srv/apps/shop")).toEqual([]);
     const vecPlan = withExtensions(testPlan(), ["vector"]);
     const lines = pgvectorUpgradeSnapshotStep(vecPlan, "/srv/apps/shop");
@@ -275,10 +275,80 @@ describe("PostgreSQL extensions (045)", () => {
     expect(script).toContain("snapshot_cmd_take release");
     expect(script).toContain('if [ "$_pgv_snap" -ne 0 ]; then');
     expect(script).toContain("exit 1");
-    if (shWorks()) {
-      const check = spawnSync("sh", ["-n"], { input: `${script}\n`, encoding: "utf8" });
-      expect(check.status, check.stderr).toBe(0);
-    }
+    if (!shWorks()) return;
+
+    const check = spawnSync("sh", ["-n"], { input: `${script}\n`, encoding: "utf8" });
+    expect(check.status, check.stderr).toBe(0);
+
+    const runBranch = (env: { cur: string; next: string; snapRc: number }) => {
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-pgv-snap-"));
+      try {
+        fakeBin(dir, {
+          docker: [
+            "#!/bin/sh",
+            'case "$1 $2" in',
+            '  "compose ps") echo "cid123" ;;',
+            '  "inspect -f") printf "%s" "$FAKE_CUR" ;;',
+            '  "compose config") printf "%s" "$FAKE_NEXT" ;;',
+            "esac",
+          ].join("\n"),
+        });
+        writeFileSync(
+          join(dir, "snapshot.sh"),
+          `snapshot_cmd_take() { echo "CALLED:$1" >> "${join(dir, "calls").replaceAll("\\", "/")}"; return ${env.snapRc}; }\n`,
+          "utf8",
+        );
+        const res = spawnSync("sh", ["-eu"], {
+          cwd: dir,
+          env: {
+            ...process.env,
+            MODE: "deploy",
+            FAKE_CUR: env.cur,
+            FAKE_NEXT: env.next,
+          },
+          input: `PATH="$(cd bin && pwd):$PATH"; export PATH\n${script}\necho "TAKEN=\${_pgv_snap_taken:-0}"\n`,
+          encoding: "utf8",
+        });
+        const calls = existsSync(join(dir, "calls"))
+          ? readFileSync(join(dir, "calls"), "utf8").trim()
+          : "";
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, calls };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    // 1. Same image -> skips snapshot
+    const same = runBranch({ cur: IMAGES.pgvector.ref, next: IMAGES.pgvector.ref, snapRc: 0 });
+    expect(same.status, same.stderr).toBe(0);
+    expect(same.calls).toBe("");
+    expect(same.stdout).toContain("TAKEN=0");
+
+    // 2. Different image -> takes release snapshot and marks _pgv_snap_taken=1
+    const diff = runBranch({
+      cur: "pgvector/pgvector:0.8.7-pg17-trixie@sha256:old",
+      next: IMAGES.pgvector.ref,
+      snapRc: 0,
+    });
+    expect(diff.status, diff.stderr).toBe(0);
+    expect(diff.calls).toBe("CALLED:release");
+    expect(diff.stdout).toContain("TAKEN=1");
+
+    // 3. Empty config --images output -> fails closed by taking snapshot
+    const empty = runBranch({ cur: IMAGES.pgvector.ref, next: "", snapRc: 0 });
+    expect(empty.status, empty.stderr).toBe(0);
+    expect(empty.calls).toBe("CALLED:release");
+    expect(empty.stdout).toContain("TAKEN=1");
+
+    // 4. Snapshot failure -> exits 1 before recreating the database container
+    const failed = runBranch({
+      cur: "pgvector/pgvector:0.8.7-pg17-trixie@sha256:old",
+      next: IMAGES.pgvector.ref,
+      snapRc: 1,
+    });
+    expect(failed.status).toBe(1);
+    expect(failed.calls).toBe("CALLED:release");
+    expect(failed.stderr).toContain("could not take a snapshot before upgrading pgvector");
   });
 
   it("keeps the configured extensions in every restore of a snapshot, drills and Portainer's included (T4508)", () => {
