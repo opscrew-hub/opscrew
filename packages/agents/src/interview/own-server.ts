@@ -47,6 +47,7 @@ const OWN_FIELDS = [
   "reachable",
   "serve",
   "sshFrom",
+  "swarm",
 ] as const;
 /**
  * The follow-ups for a server another of the user's OpsCrew apps runs on (the first app), one
@@ -140,6 +141,8 @@ export interface OwnServerAnswers {
    * `dns-only` applies.
    */
   serve: OwnServerServe;
+  /** True when the server is an active Docker Swarm manager (`server.swarm yes`, ADR 0045). */
+  swarm?: true;
 }
 
 /** The interview's answer to how the site is served (see {@link OwnServerAnswers.serve}). */
@@ -188,9 +191,11 @@ const OwnServerAnswersSchema = z
       })
       .optional(),
     serve: z.enum(SERVE_VALUES),
+    swarm: z.literal(true).optional(),
   })
   .refine((own) => own.agent !== (own.keyPath !== undefined))
-  .refine((own) => (own.home === undefined) === (own.reachable !== undefined));
+  .refine((own) => (own.home === undefined) === (own.reachable !== undefined))
+  .refine((own) => own.swarm !== true || own.home === undefined);
 
 function looksLikeKeyMaterial(text: string): boolean {
   return text.includes("-----BEGIN") || text.includes("PRIVATE KEY");
@@ -746,6 +751,17 @@ export function answersToOwnServer(
   );
   const access = accessAnswers(split.values, context, host, host !== undefined, problems);
 
+  let swarm = previous?.swarm === true;
+  if (!isBlank(split.values.swarm)) {
+    const answer = booleanAnswer(split.values.swarm);
+    if (answer === undefined) problems.push("server.swarm: answer yes or no");
+    else swarm = answer;
+  }
+  if (swarm && access.home !== undefined) {
+    problems.push(
+      "server.swarm: Docker Swarm is not supported with server.home yes; answer server.home no or server.swarm no",
+    );
+  }
   if (problems.length > 0 || host === undefined || user === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -760,6 +776,7 @@ export function answersToOwnServer(
     ...(agent ? {} : { keyPath }),
     agent,
     ...access,
+    ...(swarm ? { swarm: true as const } : {}),
   });
 }
 

@@ -85,6 +85,9 @@ function targetLabel(provider: string, swarm?: boolean): string {
   if (provider === "portainer") {
     return swarm === true ? "Docker Swarm on Portainer" : "a Portainer target";
   }
+  if (provider === "own" && swarm === true) {
+    return "Docker Swarm on your own server";
+  }
   switch (provider) {
     case "localhost":
       return "the localhost target";
@@ -140,7 +143,10 @@ export function requireDataEncryptionSupported(input: DataEncryptionCheckInput):
   const disableHint =
     "Run `opscrew design --no-encrypt-data` (or set `encryptData: false` in requirements) to design without encryption at rest.";
 
-  if (!isCloudProvider(input.provider) && input.provider !== "own") {
+  if (
+    (!isCloudProvider(input.provider) && input.provider !== "own") ||
+    (input.provider === "own" && input.swarm === true)
+  ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Encryption at rest (dataEncryption) runs only on a cloud server OpsCrew creates or your own server, not on ${targetLabel(input.provider, input.swarm)}.`,

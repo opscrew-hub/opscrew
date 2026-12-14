@@ -29,6 +29,7 @@ import { verifyHosting } from "../hosting/verify";
 import type { LocalhostServices } from "../localhost/services";
 import { verifyLocalhost } from "../localhost/verify";
 import type { ReadNetworkServices } from "../network";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { type OwnServerServices, readOwnServerRecord } from "../provision";
 import { committedTfvars, ownRenderFromTfvars } from "../provision/render";
 import { withPlacement } from "../provision/servers";
@@ -77,6 +78,7 @@ import {
   nodeFetchWithLookup,
   type TlsConnect,
 } from "./net";
+import { verifyOwnSwarmStack } from "./own-swarm";
 import {
   hideRecordedPortainerAddress,
   hideRoute,
@@ -420,6 +422,9 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           flag,
         })
       : outcome.checks;
+  }
+  if (isOwnSwarmPlan(plan)) {
+    checked.push(...(await verifyOwnSwarmStack(deps, plan, { own: options.own })));
   }
   const say = (text: string) =>
     deps.redactor.redact(withoutRoute(replaceNames(text, hidden, "your server"), route));

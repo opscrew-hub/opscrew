@@ -129,7 +129,9 @@ export async function swarmDataNode(
  * @throws OpsCrewError `PHASE_PRECONDITION` naming each feature and what to change.
  */
 export function requireSwarmStack(plan: DeployPlan): void {
-  if (plan.target.provider !== "portainer" || plan.target.swarm !== true) return;
+  const isPortainerSwarm = plan.target.provider === "portainer" && plan.target.swarm === true;
+  const isOwnSwarm = plan.target.provider === "own" && plan.target.swarm === true;
+  if (!isPortainerSwarm && !isOwnSwarm) return;
   const hostnames = originTlsHostnames(plan);
   requireSwarmStackSupport(plan, hostnames.length === 0 ? {} : { originTls: { hostnames } });
 }

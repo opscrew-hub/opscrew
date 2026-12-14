@@ -572,6 +572,10 @@
               "required": ["provider", "serverType"],
               "additionalProperties": false
             },
+            "swarm": {
+              "type": "boolean",
+              "const": true
+            },
             "edge": {
               "default": "caddy",
               "type": "string",
@@ -5539,6 +5543,10 @@
                       },
                       "required": ["provider", "serverType"],
                       "additionalProperties": false
+                    },
+                    "swarm": {
+                      "type": "boolean",
+                      "const": true
                     },
                     "edge": {
                       "default": "caddy",

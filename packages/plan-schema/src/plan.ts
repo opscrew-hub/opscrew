@@ -296,10 +296,42 @@ export const OwnTargetSchema = z
      * D15). No address or LAN fact is ever here.
      */
     created: CreatedServerSchema.optional(),
+    /**
+     * True when the server is an active Docker Swarm manager node OpsCrew deploys to with a Swarm
+     * host plan (ADR 0045, feature 075). Absent means standalone Docker Compose (`false` is
+     * refused).
+     */
+    swarm: z.literal(true).optional(),
     edge: EdgeSchema,
     caddyMemoryMb: CaddyMemoryMbSchema.optional(),
   })
   .superRefine((target, ctx) => {
+    if (target.swarm === true) {
+      if (target.shares !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["shares"],
+          message:
+            "can't go with target.swarm: an own Docker Swarm manager deploys Swarm stacks directly; remove target.shares or target.swarm",
+        });
+      }
+      if (target.home !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["home"],
+          message:
+            "can't go with target.swarm: home-server firewall and router forwarding apply to standalone Compose servers only; remove target.home or target.swarm",
+        });
+      }
+      if (target.created !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["created"],
+          message:
+            "can't go with target.swarm: OpsCrew never initializes a Docker Swarm on a server it creates; remove target.created or target.swarm",
+        });
+      }
+    }
     if (target.shares !== undefined && (target.access === "tunnel" || target.home !== undefined)) {
       ctx.addIssue({
         code: "custom",

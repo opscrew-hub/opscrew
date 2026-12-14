@@ -436,6 +436,9 @@ function resolveSwarmWeb(
   if (override !== undefined) return override;
   if (webProcessOf(plan) === undefined) return { mode: "none" };
   if (plan.target.provider === "portainer") return plan.target.web;
+  if (plan.target.provider === "own" && plan.target.access === "tunnel") {
+    return { mode: "tunnel" };
+  }
   return { mode: "caddy" };
 }
 

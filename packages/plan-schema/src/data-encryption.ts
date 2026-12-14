@@ -92,6 +92,9 @@ function refusedTargetLabel(target: DataEncryptionFields["target"]): string {
   if (target.provider === "portainer") {
     return target.swarm === true ? "Docker Swarm on Portainer" : "a Portainer target";
   }
+  if (target.provider === "own" && target.swarm === true) {
+    return "Docker Swarm on your own server";
+  }
   switch (target.provider) {
     case "localhost":
       return "the localhost target";
@@ -135,7 +138,8 @@ export function checkDataEncryption(
   const issue: Issue = (path, message) => ctx.addIssue({ code: "custom", path, message });
 
   const { target } = plan;
-  const isVpsComposeServer = isCloudProvider(target.provider) || target.provider === "own";
+  const isVpsComposeServer =
+    isCloudProvider(target.provider) || (target.provider === "own" && target.swarm !== true);
 
   if (!isVpsComposeServer) {
     issue(

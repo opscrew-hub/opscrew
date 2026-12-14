@@ -212,6 +212,11 @@ const OwnServerSchema = z
     shares: OwnSharesSchema.optional(),
     /** True once a host plan installed this app's own deploy key on the shared server. */
     joined: z.literal(true).optional(),
+    /**
+     * True when the server is a Docker Swarm manager (`docker info` → `Swarm.LocalNodeState === "active"`
+     * and `ControlAvailable === true`, ADR 0045). Absent: standalone Docker Compose.
+     */
+    swarm: z.literal(true).optional(),
   })
   .refine((own) => own.agent || own.keyPath !== undefined, KEY_OR_AGENT)
   .superRefine((own, ctx) => {
@@ -241,6 +246,22 @@ const OwnServerSchema = z
         path: ["joined"],
         message: "needs shares and the pinned hostKey",
       });
+    }
+    if (own.swarm === true) {
+      if (own.shares !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["swarm"],
+          message: "is never kept for a server OpsCrew created for another app",
+        });
+      }
+      if (own.home !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["swarm"],
+          message: "is never kept for a server at home",
+        });
+      }
     }
     if (own.home === undefined) return;
     // The home's public address is never kept, and the router's forwards make it reachable.

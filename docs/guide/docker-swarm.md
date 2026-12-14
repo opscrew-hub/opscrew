@@ -1,17 +1,13 @@
-# Deploy to a Docker Swarm in your Portainer
+# Deploy to a Docker Swarm (Portainer or your own Swarm over SSH)
 
-When your [Portainer](portainer-target.md) manages a [Docker Swarm](https://docs.docker.com/engine/swarm/),
-OpsCrew can deploy your app there as a Swarm stack. New versions then roll out one task at a time,
-with the new copy started before the old one stops, and Swarm rolls a failed update back by itself.
-Everything else works as on [a single Docker host in your Portainer](portainer-target.md): the
-same interview, the same tokens, the same plans approved by their SHA-256 hash, and the same
-`verify`, `drift` and `destroy`.
+OpsCrew can deploy your app as a [Docker Swarm](https://docs.docker.com/engine/swarm/) stack in two
+ways: through a [Portainer](portainer-target.md) that manages a Swarm, or directly to **your own
+Docker Swarm manager over SSH** (ADR 0045). New versions roll out one task at a time, with the new
+copy started before the old one stops, and Swarm rolls a failed update back by itself. Everything
+else works with the same hash-bound plans and the same `verify`, `drift` and `destroy`.
 
 OpsCrew never creates a Swarm, never runs `docker swarm init` and never changes your Swarm's
 nodes. It deploys into the Swarm you already run.
-
-Deploying to your own Swarm over SSH, without Portainer, comes in the next release. Today OpsCrew
-reaches a Swarm only through Portainer.
 
 ## What you need
 
@@ -78,6 +74,44 @@ PostgreSQL's separate logins need a one-time setup too, so on a Swarm `npx opscr
 PostgreSQL with one login, which the app and its migrations share, and no connection pooler, and
 says so. Each refusal above comes before anything changes: `npx opscrew design` checks the plan
 before it writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+
+## Deploying to your own Swarm over SSH
+
+When you run Docker Swarm without Portainer, connect OpsCrew directly to a **Swarm manager node**
+over SSH (`target.provider: own`, `target.swarm: true` in `opscrew/plan.yaml`):
+
+1. Run `npx opscrew interview`, pick **Your own server**, and set `server.swarm` to `yes`.
+2. Run `npx opscrew design`. OpsCrew sets `target.swarm: true` and `deploy.snapshots: false` (with
+   no `dataEncryption`, `shares`, `home`, or `created`).
+3. Run `npx opscrew provision`. OpsCrew inspects the manager read-only (`docker info`, `docker stack
+   ls`, `docker service ls`), renders `swarm-stack.yaml` with local config files (`./configs/<key>`),
+   builds a SHA-256 hash-bound Swarm host plan (ADR 0045), asks for approval, and streams secrets
+   solely over stdin into `docker stack deploy` (never written to disk or CLI arguments).
+
+### Multi-manager Swarms over SSH
+
+Unlike Portainer (which is limited to a single manager because Portainer's API can hop between
+managers), **your own Swarm over SSH supports multi-manager clusters (`managers >= 1`)**:
+
+- OpsCrew pins stateful services (databases and persistent volumes) by the inspected manager's node
+  ID (`node.id == <dataNodeId>`), never by `node.role == manager`.
+- Stateless services (the web app, workers, tunnel connector) can schedule across any node in the
+  cluster.
+- On first deploy, OpsCrew records `{ "clusterId": "...", "dataNodeId": "..." }` in
+  `.opscrew/own-swarm.json` (local only, never committed, no secrets). Any subsequent `provision`,
+  `drift`, or `destroy` refuses if SSH reaches a different cluster or manager node, so databases
+  never start on empty volumes.
+- Worker nodes (`ControlAvailable: false`) are always refused before any change.
+
+### Verify, drift and destroy on your own Swarm
+
+- `npx opscrew verify` checks that the server is an active manager matching `.opscrew/own-swarm.json`,
+  that `opscrew-<app>` exists, and that every service has all desired replicas running.
+- `npx opscrew drift` compares the live Swarm manager, stack presence, service replicas, and the
+  recorded cluster/data-node pin read-only.
+- `npx opscrew destroy` builds a hash-bound removal plan requiring `allowDestroy` and typing
+  `opscrew-<app>`, runs `docker stack rm`, cleans up the stack files and `.opscrew/own-swarm.json`,
+  and leaves your server, Swarm cluster, and named data volumes intact.
 
 ## Moves
 

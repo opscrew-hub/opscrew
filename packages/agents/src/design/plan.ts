@@ -137,6 +137,11 @@ export interface OptionToPlanInput {
    */
   serving?: OwnServerServing;
   /**
+   * A server the user owns: true when the server is an active Docker Swarm manager (`target.swarm: true`,
+   * ADR 0045). Absent means standalone Compose.
+   */
+  ownSwarm?: boolean;
+  /**
    * An existing Portainer only (required there): the environment, its architecture and the
    * redeploy and web modes from the interview's answers.
    */
@@ -178,7 +183,7 @@ function targetFor(
   option: DesignOption,
   input: Pick<
     OptionToPlanInput,
-    "access" | "portainer" | "localhost" | "build" | "serverless" | "hosting"
+    "access" | "ownSwarm" | "portainer" | "localhost" | "build" | "serverless" | "hosting"
   >,
   components: Components,
   appName: string,
@@ -194,6 +199,7 @@ function targetFor(
       mode: "vps-compose",
       arch: target.architecture === "arm" ? "arm64" : "amd64",
       access,
+      ...(input.ownSwarm === true ? { swarm: true } : {}),
     } as const;
   }
   if (target.provider === "localhost") {
@@ -323,7 +329,11 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   const now = input.now.toISOString();
   const components =
     input.components ??
-    designComponents({ facts, requirements, swarm: input.portainer?.swarm === true }).components;
+    designComponents({
+      facts,
+      requirements,
+      swarm: input.portainer?.swarm === true || input.ownSwarm === true,
+    }).components;
 
   const env = new Map<string, DeployPlan["app"]["env"][number]>();
   for (const variable of facts.envVars) {
