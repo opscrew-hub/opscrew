@@ -71,7 +71,7 @@ export const IMAGES = {
    * `edge/kamal-proxy-log.docker.test.ts` with `OPSCREW_DOCKER_TESTS=1`.
    */
   kamalProxy: {
-    ref: "basecamp/kamal-proxy:v0.10.2@sha256:a686220c2aa42c4f9bbcfe851b1d21b2cedee0b5c389890c29d205282379da7c",
+    ref: "basecamp/kamal-proxy:v0.10.4@sha256:8548fb21b6bd7297f64f8d4d618e0c138f00f61cd705acb2a59e2df74519889f",
   },
   cloudflared: {
     ref: "cloudflare/cloudflared:2026.5.1@sha256:a5b5e6fd9a372f054b9a843c219bfbcdceb54691605312a8b1ee72978bdf1aa1",
