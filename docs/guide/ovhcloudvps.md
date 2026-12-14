@@ -1,7 +1,4 @@
----
-title: OVHcloud VPS
-description: Deploy to an OVHcloud VPS (2027 line) ordered through the OVHcloud v1 API.
----
+# OVHcloud VPS
 
 OVHcloud VPS is OVHcloud's month-by-month VPS product line (`vps-2027-model1` through `vps-2027-model4`, starting at `vps-2027-model1` for €4.49/month before VAT), separate from [OVHcloud Public Cloud](ovhcloud.md).
 
