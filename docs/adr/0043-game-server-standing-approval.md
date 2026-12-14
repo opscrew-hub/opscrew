@@ -323,16 +323,19 @@ per-game container images. Docker remains available as an explicit opt-in second
   remains outbound-only (`wss://`, no inbound port), reads the same root-owned
   `/etc/opscrew/game-agent/<app>/bounds.json` read-only, emits the exact same WebSocket protocol
   (`delivery: "console" | "rcon" | "unconfirmed"`), and dispatches `start`/`stop`/`restart`/`status`
-  via fixed-argument `systemctl`, `game-update` via
-  `sudo -u gamesrv-<app> /srv/gamesrv/<app>/<serverScript> update` (after a mandatory world backup),
-  and `console-command` directly via
-  `sudo -u gamesrv-<app> env TMUX_TMPDIR=/srv/gamesrv/<app>/.tmux tmux send-keys -l`
+  via fixed-argument `systemctl`, `game-update` via a root-owned no-arg wrapper
+  `/usr/local/libexec/opscrew-linuxgsm-update-<app> ""` (which stops the unit, runs LinuxGSM
+  `update` as `gamesrv-<app>`, and starts the unit again so systemd sandboxing and cgroup limits
+  stay intact, after a mandatory world backup), and `console-command` via a root-owned stdin-only
+  helper `/usr/local/libexec/opscrew-linuxgsm-send-<app> ""` targeting LinuxGSM's named tmux socket
+  under `/srv/gamesrv/<app>/.tmux/tmux-$(id -u)/`
   (`delivery: "console"`, no Docker console relay; `.tmux` is mode `0700` owned by `gamesrv-<app>`,
   keeping `PrivateTmp=true` intact). When `console` is `"rcon"`, the generated RCON password is
-  written to `/srv/gamesrv/<app>/.env` (mode `0640`, owned by `root:gamesrv-<app>`, so the game
-  process cannot rewrite its own unit's environment file) and loaded via
-  `EnvironmentFile=` — never placed in a systemd `Environment=` line (which `systemctl show`
-  exposes; Constitution IV).
+  written to `/etc/opscrew/gamesrv/<app>.env` (mode `0640`, owned by `root:gamesrv-<app>`, inside
+  a root-owned directory so the game process cannot rewrite or symlink its own unit's environment
+  file) and loaded via `EnvironmentFile=` — never placed in a systemd `Environment=` line (which
+  `systemctl show` exposes; Constitution IV). Note: the SHA-256 pin covers `linuxgsm.sh`; LinuxGSM's
+  own runtime modules fetched during `./<serverScript>` or `update` come from upstream LinuxGSM.
 - **Disclosure (D7):** root and anything able to edit systemd units, sudoers rules, or
   `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy` user if in the `docker`
   group) can exceed these bounds. The plan, design summary and guide state this plainly.

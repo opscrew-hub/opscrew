@@ -10,10 +10,10 @@
 
 ## Wave 2: Pinned LinuxGSM & `ssh-host` Host Plan
 
-- [ ] **T8204** Pin LinuxGSM `v26.6.0` commit & SHA-256 in `packages/iac-templates/src/pins.ts`
-- [ ] **T8205** `ssh-host` `linuxgsm` host step (`linuxgsm.ts`, systemd unit, sudoers, inspect, plan, teardown) + shell tests
+- [x] **T8204** Pin LinuxGSM `v26.6.0` commit & SHA-256 in `packages/iac-templates/src/pins.ts`
+- [x] **T8205** `ssh-host` `linuxgsm` host step (`linuxgsm.ts`, systemd unit, sudoers, inspect, plan, teardown) + shell tests
 
 ## Wave 3: Agents Wiring & Guide
 
-- [ ] **T8206** `agents` design & provision/destroy wiring for `gameServer.runtime: "linuxgsm"` + tests
-- [ ] **T8207** Update `docs/guide/game-server-agent.md` documenting bare-metal LinuxGSM as first choice and Docker as opt-in second choice
+- [x] **T8206** `agents` design & provision/destroy wiring for `gameServer.runtime: "linuxgsm"` + tests
+- [x] **T8207** Update `docs/guide/game-server-agent.md` documenting bare-metal LinuxGSM as first choice and Docker as opt-in second choice

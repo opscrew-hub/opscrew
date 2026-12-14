@@ -49,6 +49,7 @@ import {
   isServerlessProvider,
   isServerlessTarget,
   type LocalhostDeployTarget,
+  linuxGsmOf,
   type MonitoringSettings,
   type Observability,
   type OwnDeployTarget,
@@ -868,10 +869,10 @@ async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<Design
   deps.reporter.step("Designing deployment options");
   const rawFacts = facts ?? (await readArtifact("architecture", paths.files.architecture)).facts;
   const rawDeclared = await readDeclared(paths.files);
-  rejectUnsupportedDeclaredGameRuntime(rawDeclared?.game);
   const answered = await readEnvironmentRequirements(paths);
   // This computer has no region, domain or DNS, whatever prod's answers say.
   const requirements = answered.provider === "localhost" ? onThisComputer(answered) : answered;
+  requireLinuxGsmTarget(rawDeclared?.game, requirements.provider);
   await requireChosenApp(paths, rawFacts, requirements);
   const file = toPosixRelative(paths.root, paths.files.declared);
   const site = isServerlessProvider(requirements.provider)
@@ -1828,7 +1829,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     );
     const { plan, added } = previous
       ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
-      : { plan: edited.plan, added: [] };
+      : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
       plan: applied.plan,
@@ -2205,7 +2206,18 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }).map(say);
   for (const line of cryptLines) reporter.info(line);
   // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds
-  // in the design summary whenever gameServer.agent is enabled.
+  // in the design summary whenever gameServer.agent is enabled, and state bare-metal LinuxGSM
+  // runtime details when runtime is "linuxgsm" (feature 082).
+  const lgsm = linuxGsmOf(plan);
+  const linuxGsmLines =
+    lgsm === undefined
+      ? []
+      : [
+          say(
+            `Bare-metal LinuxGSM runtime: ${lgsm.serverScript} (systemd unit opscrew-gamesrv-${plan.app.name}.service, dedicated unprivileged user; no Docker container for the game).`,
+          ),
+        ];
+  for (const line of linuxGsmLines) reporter.info(line);
   const gameAgentLines =
     gameServerAgentOf(plan) === undefined ? [] : [say(gameServerBoundsDisclosure(plan))];
   for (const line of gameAgentLines) warn(line);
@@ -2248,6 +2260,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...additionLines,
       ...checkLines,
       ...cryptLines,
+      ...linuxGsmLines,
       ...gameAgentLines,
     ],
   };
@@ -2779,30 +2792,78 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
 type GameAgent = NonNullable<NonNullable<DeployPlan["gameServer"]>["agent"]>;
 
 /**
- * Wave 1 guard: refuse `game.runtime: "linuxgsm"` in `opscrew/declared.yaml` everywhere design
- * consumes it (fresh design or re-design, with or without a prior `gameServer.agent`) until Wave 3
- * (`T8206`) wires bare-metal LinuxGSM provisioning.
+ * Bare-metal LinuxGSM requires a dedicated Linux server (cloud VPS or own server).
+ * Refuses serverless, hosting, managed cloud, Portainer, and localhost targets before plan.yaml changes.
  */
-function rejectUnsupportedDeclaredGameRuntime(game: DeclaredApp["game"]): void {
-  if (game?.runtime === "linuxgsm") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      'Declared app sets game.runtime: "linuxgsm", which requires OpsCrew bare-metal LinuxGSM provisioning support (not yet wired in this wave). plan.yaml was not changed.',
-      {
-        hint: 'Wait for bare-metal LinuxGSM provisioning support, or set game.runtime: "docker" with game.console in opscrew/declared.yaml.',
-      },
-    );
-  }
+function requireLinuxGsmTarget(game: DeclaredApp["game"], provider: DeployProvider): void {
+  if (game?.runtime !== "linuxgsm") return;
+  if (isCloudProvider(provider) || provider === "own") return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Declared app sets game.runtime: "linuxgsm", which requires a dedicated Linux server (cloud VPS or own server), not "${provider}". plan.yaml was not changed.`,
+    {
+      hint: 'Choose a cloud VPS or own Linux server in `opscrew interview`, or switch game.runtime to "docker" in opscrew/declared.yaml.',
+    },
+  );
 }
 
 /** `agent` with the declared app's `game`: its console (when set), and its `rcon` (none without one). */
 function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"]>): GameAgent {
-  rejectUnsupportedDeclaredGameRuntime(game);
   const { rcon: _rcon, ...rest } = agent;
   return {
     ...rest,
     ...(game.console === undefined ? {} : { console: game.console }),
     ...(game.rcon === undefined ? {} : { rcon: game.rcon }),
+  };
+}
+
+/** Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`. */
+function withDeclaredGameServer(
+  existing: DeployPlan["gameServer"],
+  game: NonNullable<DeclaredApp["game"]>,
+): DeployPlan["gameServer"] {
+  const runtime = game.runtime ?? existing?.runtime;
+  const agent = existing?.agent === undefined ? undefined : withDeclaredGame(existing.agent, game);
+  if (runtime === "linuxgsm") {
+    const linuxgsm = game.linuxgsm ?? existing?.linuxgsm;
+    if (linuxgsm === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        'Declared app sets game.runtime: "linuxgsm" without a game.linuxgsm configuration (serverScript). plan.yaml was not changed.',
+        { hint: "Add game.linuxgsm.serverScript in opscrew/declared.yaml." },
+      );
+    }
+    return {
+      runtime: "linuxgsm",
+      linuxgsm,
+      ...(agent === undefined ? {} : { agent }),
+    };
+  }
+  if (existing === undefined) return undefined;
+  return {
+    ...(runtime === "docker" ? { runtime: "docker" } : {}),
+    ...(agent === undefined ? {} : { agent }),
+  };
+}
+
+/** Applies `declared.game` on a fresh plan (no previous `plan.yaml`), defaulting strategy to `recreate` for LinuxGSM. */
+function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefined): DeployPlan {
+  if (declared?.game?.runtime !== "linuxgsm" || declared.game.linuxgsm === undefined) return fresh;
+  if (fresh.target.provider === "own" && fresh.target.shares !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      'Bare-metal LinuxGSM (game.runtime: "linuxgsm") requires a dedicated server and cannot share a server with another app. plan.yaml was not changed.',
+      { hint: "Deploy this game server on its own server without shares." },
+    );
+  }
+  const gameServer: NonNullable<DeployPlan["gameServer"]> = {
+    runtime: "linuxgsm",
+    linuxgsm: declared.game.linuxgsm,
+  };
+  return {
+    ...fresh,
+    deploy: { ...fresh.deploy, strategy: "recreate" },
+    gameServer,
   };
 }
 
@@ -2925,14 +2986,23 @@ function keepPlanSettings(
   const proxied = userProxy ? previous.dns.proxied : fresh.dns.proxied;
   const keptSecurity = previous.dns.proxied === proxied ? previous.security : security;
   const { registration } = previous.dns;
-  // The game image's console and RCON the app declares (the dashboard's catalog sets them) win,
-  // like every declared field; without them, plan.yaml's own stay.
-  rejectUnsupportedDeclaredGameRuntime(declared?.game);
-  const gameAgent = previous.gameServer?.agent;
+  // The game runtime, linuxgsm config, console and RCON the app declares (the dashboard's catalog
+  // sets them) win, like every declared field; without them, plan.yaml's own stay.
   const gameServer =
-    gameAgent === undefined || declared?.game === undefined
+    declared?.game === undefined
       ? previous.gameServer
-      : { ...previous.gameServer, agent: withDeclaredGame(gameAgent, declared.game) };
+      : withDeclaredGameServer(previous.gameServer, declared.game);
+  if (
+    gameServer?.runtime === "linuxgsm" &&
+    ((fresh.target.provider === "own" && fresh.target.shares !== undefined) ||
+      (previous.target.provider === "own" && previous.target.shares !== undefined))
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      'Bare-metal LinuxGSM (game.runtime: "linuxgsm") requires a dedicated server and cannot share a server with another app. plan.yaml was not changed.',
+      { hint: "Deploy this game server on its own server without shares." },
+    );
+  }
   const rconPassword = serverless ? undefined : rconPasswordVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
@@ -2999,14 +3069,16 @@ function keepPlanSettings(
     ...(previous.observability === undefined
       ? {}
       : { observability: keptObservability(fresh, previous.observability) }),
-    deploy:
-      fresh.app.healthCheck !== undefined
+    deploy: {
+      ...(fresh.app.healthCheck !== undefined
         ? {
             ...fresh.deploy,
             drainSeconds: previous.deploy.drainSeconds,
             ...snapshotSettings(previous.deploy),
           }
-        : keptDeploy(fresh, previous),
+        : keptDeploy(fresh, previous)),
+      ...(gameServer?.runtime === "linuxgsm" ? { strategy: "recreate" as const } : {}),
+    },
     cicd: {
       ...freshCicd,
       ...gitPlatformOf(previous),

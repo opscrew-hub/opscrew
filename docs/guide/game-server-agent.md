@@ -14,17 +14,81 @@ bounds manifest through a SHA-256 hash-approved host plan and runs a small outbo
 
 ## Where it runs
 
-`gameServer.agent.enabled: true` is supported only on persistent single-container Linux servers
-managed with Docker Compose (`deploy.strategy: "recreate"`, without `scaling` or extra
-`app.servers`):
+OpsCrew supports two game-server runtimes on persistent Linux servers (`gameServer.runtime` in
+`opscrew/plan.yaml`, or `game.runtime` in [`opscrew/declared.yaml`](declared-app.md)):
+
+1. **Bare-metal LinuxGSM (`runtime: "linuxgsm"`, first choice for LinuxGSM games):** runs the game
+   directly on Linux via [LinuxGSM](https://linuxgsm.com/) under a dedicated unprivileged user
+   (`gamesrv-<app>`, home `/srv/gamesrv/<app>`, mode `0750`) and a hardened systemd unit
+   (`opscrew-gamesrv-<app>.service`), avoiding Docker UDP/32-bit SteamCMD friction and covering
+   ~130 LinuxGSM-supported games without per-game container images.
+2. **Docker Compose (`runtime: "docker"`, opt-in second choice and default when `runtime` is
+   omitted):** runs the game inside a single Docker container (`deploy.strategy: "recreate"`),
+   preserving backward compatibility for existing plans and custom Docker game images.
+
+Both runtimes require a single-copy Linux server (`deploy.strategy: "recreate"`, without `scaling`
+or extra `app.servers`) on:
 
 - any supported cloud VPS provider (see the [guide index](index.md) for the current provider list);
 - a [server you already own](own-server.md).
 
-It is refused on serverless targets (`cloudflare-workers`, `github-pages`), shared hosting
+They are refused on serverless targets (`cloudflare-workers`, `github-pages`), shared hosting
 accounts (`hosting`), managed cloud targets (`aws`, `azure`, `gcp`), Portainer (`portainer`),
-`localhost`, and preview environments. Setting `enabled: false` is accepted anywhere and removes
-both the agent containers and the root-owned host bounds manifest cleanly.
+`localhost`, and preview environments. Bare-metal LinuxGSM is additionally single-app-per-server
+(refused when combined with `shares`). Setting `gameServer.agent.enabled: false` is accepted
+anywhere and removes the agent and root-owned host bounds manifest cleanly.
+
+## Bare-metal LinuxGSM runtime (`gameServer.runtime: "linuxgsm"`)
+
+When `gameServer.runtime: "linuxgsm"` is declared (in `opscrew/declared.yaml` or `opscrew/plan.yaml`),
+`opscrew provision` installs the runtime through a SHA-256 hash-approved root-owned host step
+(`linuxgsm`, ADR 0043):
+
+```yaml
+# opscrew/declared.yaml
+schemaVersion: 1
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: valheimserver   # strict /^[a-z][a-z0-9]{1,31}$/
+    aptPackages: [libpulse0]      # optional allowlisted Debian/Ubuntu packages
+    memoryMb: 4096                # optional systemd MemoryMax
+    cpuQuotaPercent: 200          # optional systemd CPUQuota
+  console: linuxgsm               # "linuxgsm" (tmux) or "rcon"
+```
+
+- **Pinned `linuxgsm.sh` download:** `linuxgsm.sh` is downloaded into a root-only temporary
+  directory from a commit-pinned `GameServerManagers/LinuxGSM` URL and verified against its pinned
+  SHA-256 digest before execution. Note: the SHA-256 pin covers the `linuxgsm.sh` bootstrap script
+  itself; LinuxGSM's own runtime modules fetched when running `./<serverScript>` or `update` come
+  from upstream LinuxGSM at runtime.
+- **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` (system user
+  with `nologin` shell) using `Type=oneshot` + `RemainAfterExit=yes` with `NoNewPrivileges=true`,
+  `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,
+  `TasksMax=512`, and optional `MemoryMax=` / `CPUQuota=`. Because `PrivateTmp=true` isolates `/tmp`,
+  tmux sockets live in `/srv/gamesrv/<app>/.tmux` (mode `0700`, owned by `gamesrv-<app>`, via
+  `TMUX_TMPDIR`). Note: `Type=oneshot` with `RemainAfterExit=yes` does not auto-restart an
+  unexpectedly crashed tmux game process (the unit stays `active`); use LinuxGSM's
+  `./<serverScript> monitor` (e.g. via cron or a systemd timer) or the agent's `restart` action to
+  recover a crashed server.
+- **RCON secrets (`console: "rcon"`):** generated RCON passwords are stored in a root-owned
+  directory outside the game home at `/etc/opscrew/gamesrv/<app>.env` (`root:gamesrv-<app>`,
+  mode `0640`) and loaded via `EnvironmentFile=`, never placed in a systemd `Environment=` line
+  (which `systemctl show` exposes).
+- **Fixed-argument sudoers (zero wildcards, `visudo -cf` enforced):** when `gameServer.agent.enabled: true`,
+  OpsCrew installs `/etc/sudoers.d/opscrew-game-agent-<app>` (`root:root`, mode `0440`, failing
+  closed if `visudo` is absent or rejects the file) permitting only
+  `systemctl start|stop|restart|is-active opscrew-gamesrv-<app>.service`,
+  the root-owned no-arg update wrapper `/usr/local/libexec/opscrew-linuxgsm-update-<app> ""` (stops
+  the unit, runs LinuxGSM `update` as `gamesrv-<app>`, and starts the unit again so systemd
+  sandboxing, `TMUX_TMPDIR`, `EnvironmentFile`, and cgroup limits remain intact), and (with
+  `console: "linuxgsm"`)
+  the root-owned stdin-only tmux send helper `/usr/local/libexec/opscrew-linuxgsm-send-<app> ""`
+  (explicit empty-argument marker; locates LinuxGSM's named socket under `$TMUX_TMPDIR/tmux-$(id -u)/`
+  and targets `=<serverScript>`).
+- **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
+  units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
+  user if in the `docker` group) can exceed these bounds.
 
 ## What the agent can do (target-enforced bounds)
 

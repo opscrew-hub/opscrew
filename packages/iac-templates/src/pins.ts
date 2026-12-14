@@ -434,6 +434,15 @@ export const TOOLS = {
     sha256: "787f100057328824f38c6ad7c87ff10d6451ae0a7bc39cedaad0dd2bcde17e53",
   },
   /**
+   * LinuxGSM bootstrap script (`linuxgsm.sh`) pinned by release tag, commit SHA, and SHA-256
+   * (ADR 0043 bare-metal LinuxGSM amendment, feature 082).
+   */
+  linuxgsm: {
+    version: "v26.6.0",
+    url: "https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f/linuxgsm.sh",
+    sha256: "f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e",
+  },
+  /**
    * The GitHub Actions runner for self-hosted runners, on the server and on the user's machine
    * ({@link GITHUB_RUNNER_RELEASE}); change the version in `GITHUB_RUNNER_VERSION`.
    */
@@ -468,10 +477,16 @@ export type ToolKey = keyof typeof TOOLS;
 /** The page where CISOfy publishes the current Lynis release and its SHA-256. */
 export const LYNIS_DOWNLOADS_PAGE = "https://cisofy.com/downloads/lynis/";
 
+/** The upstream GitHub repository and commit SHA pinned for {@link TOOLS.linuxgsm}. */
+export const LINUXGSM_RELEASE = {
+  repo: "GameServerManagers/LinuxGSM",
+  commit: "9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f",
+} as const;
+
 /** A tool {@link TOOL_RELEASES} lists: every tool with a checksum per architecture. */
 export type ReleasedTool = Exclude<
   ToolKey,
-  "cosign" | "lynis" | "githubRunner" | "wrangler" | "hugo"
+  "cosign" | "lynis" | "githubRunner" | "wrangler" | "hugo" | "linuxgsm"
 >;
 
 /**

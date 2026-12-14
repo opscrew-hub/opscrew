@@ -264,6 +264,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
+import { applyCloudLinuxGsm, applyOwnLinuxGsm, committedHasLinuxGsm } from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
@@ -1503,6 +1504,9 @@ async function provisionFlow(
     plan.gameServer?.agent?.enabled !== true &&
     (plan.gameServer?.agent?.enabled === false ||
       (await committedHasGameAgent(deps.paths.root, plan, deps.runner)));
+  const hadLinuxGsm =
+    plan.gameServer?.runtime !== "linuxgsm" &&
+    (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner));
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
@@ -1879,6 +1883,16 @@ async function provisionFlow(
         });
         hostPlanHash = host.hash;
         appPending = host.plan.steps.some((step) => step.state === "change");
+        await applyOwnLinuxGsm(deps, {
+          plan,
+          remote: ownRun.session.remote,
+          privilege: ownRun.facts.privilege,
+          apply: ownRun.host.apply,
+          phase,
+          command,
+          planOnly: true,
+          hadLinuxGsm,
+        });
       } else {
         appPending = true;
         deps.reporter.info(
@@ -2347,9 +2361,25 @@ async function provisionFlow(
     });
     if (host.approval) approvals.push(approvalEntry(host.approval));
     // The server changed before the removal already when that deleted the tunnel.
-    const hostApplied = host.applied || earlyHost?.applied === true;
+    let hostApplied = host.applied || earlyHost?.applied === true;
     plan = record(hostApplied);
     await writePlanIfChanged(deps, persisted(plan));
+    // 7 (own server, bare-metal LinuxGSM): separate hash-approved host plan so both approvals are recorded.
+    const ownLinuxGsm = await applyOwnLinuxGsm(deps, {
+      plan,
+      remote: ownRun.session.remote,
+      privilege: ownRun.facts.privilege,
+      apply: ownRun.host.apply,
+      phase,
+      command,
+      hadLinuxGsm,
+    });
+    if (ownLinuxGsm?.approval) {
+      approvals.push(approvalEntry(ownLinuxGsm.approval));
+      hostApplied = hostApplied || ownLinuxGsm.applied;
+      plan = record(hostApplied);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
     host = { ...host, applied: hostApplied };
     secretsTarget = ownDeployTarget(deps, ownRun, { plan, outputs });
   } else {
@@ -2401,6 +2431,21 @@ async function provisionFlow(
       plan = record(gameAgentHost.applied || host?.applied === true);
       await writePlanIfChanged(deps, persisted(plan));
     }
+    // 7b-2b. Bare-metal LinuxGSM game-server runtime (ADR 0043, feature 082): root-owned host plan.
+    const linuxGsmHost = await applyCloudLinuxGsm(deps, {
+      plan,
+      services,
+      phase,
+      command,
+      hadLinuxGsm,
+    });
+    if (linuxGsmHost?.approval) {
+      approvals.push(approvalEntry(linuxGsmHost.approval));
+      plan = record(
+        linuxGsmHost.applied || gameAgentHost?.applied === true || host?.applied === true,
+      );
+      await writePlanIfChanged(deps, persisted(plan));
+    }
     // 7b-3. Crash-loop auto-rollback controller (ADR 0042 Follow-up PR 3): hash-approved host plan.
     const crashLoopHost = await applyCloudCrashLoop(deps, {
       plan,
@@ -2412,7 +2457,10 @@ async function provisionFlow(
     if (crashLoopHost?.approval) {
       approvals.push(approvalEntry(crashLoopHost.approval));
       plan = record(
-        crashLoopHost.applied || gameAgentHost?.applied === true || host?.applied === true,
+        crashLoopHost.applied ||
+          linuxGsmHost?.applied === true ||
+          gameAgentHost?.applied === true ||
+          host?.applied === true,
       );
       await writePlanIfChanged(deps, persisted(plan));
     }
