@@ -66,6 +66,7 @@ export const HOST_STEP_IDS = [
   "gitea",
   "headscale",
   "game-agent",
+  "linuxgsm",
   "copy-control",
   "crash-loop",
   "autoscale",

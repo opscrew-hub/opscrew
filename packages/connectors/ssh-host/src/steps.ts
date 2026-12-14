@@ -150,6 +150,7 @@ import { dnssrvAcmeTlsStepScripts } from "./dnssrv-acme-tls";
 import type { AppRecord } from "./facts";
 import { gameAgentStepScripts } from "./game-agent";
 import { giteaStepScripts } from "./gitea";
+import { linuxGsmStepScripts } from "./linuxgsm";
 import { GrantParamsSchema, grantEngine, MONITOR_LOGIN } from "./grant";
 import { headscaleStepScripts } from "./headscale";
 import {
@@ -5953,6 +5954,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return headscaleStepScripts(step);
     case "game-agent":
       return gameAgentStepScripts(step);
+    case "linuxgsm":
+      return linuxGsmStepScripts(step);
     case "copy-control":
       return copyControlStepScripts(step);
     case "crash-loop":
