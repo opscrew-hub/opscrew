@@ -57,7 +57,7 @@ import {
   UrlPathSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
-import { GameServerSchema, gameServerAgentOf } from "./game-server";
+import { GameServerSchema, gameServerAgentOf, linuxGsmOf } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { HeadscaleSchema, headscaleOf } from "./headscale";
@@ -1387,9 +1387,54 @@ function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
  */
 function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const agent = gameServerAgentOf(plan);
-  if (agent === undefined) return;
+  const linuxgsm = linuxGsmOf(plan);
+  if (agent === undefined && linuxgsm === undefined) return;
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path: ["gameServer", ...path], message });
+  if (linuxgsm !== undefined) {
+    if (!onOneServer(plan.target.provider)) {
+      issue(
+        ["runtime"],
+        `is supported only on a cloud server OpsCrew creates or your own Linux server (not "${plan.target.provider}"): bare-metal LinuxGSM runs directly on a Linux server; use runtime: "docker" or choose a cloud VPS or own-server target`,
+      );
+      return;
+    }
+    if (plan.target.provider === "own" && plan.target.shares !== undefined) {
+      issue(
+        ["runtime"],
+        'cannot be used on a shared server (target.shares): bare-metal LinuxGSM runs one game server per Linux server in v1; use a dedicated server or runtime: "docker"',
+      );
+    }
+    if (plan.environment?.previews !== undefined) {
+      issue(
+        ["runtime"],
+        "cannot be used in a preview environment: bare-metal LinuxGSM runs on a persistent Linux server",
+      );
+    }
+    if (plan.deploy.strategy !== "recreate") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["deploy", "strategy"],
+        message: 'must be "recreate" when gameServer.runtime is "linuxgsm"',
+      });
+    }
+    if (plan.scaling !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["scaling"],
+        message:
+          'cannot be used when gameServer.runtime is "linuxgsm": a bare-metal game server runs on a single server',
+      });
+    }
+    if ((plan.app.servers?.length ?? 0) > 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["app", "servers"],
+        message: 'cannot run extra copies of app when gameServer.runtime is "linuxgsm"',
+      });
+    }
+  }
+  if (agent === undefined) return;
   if (!onOneServer(plan.target.provider)) {
     issue(
       ["agent"],

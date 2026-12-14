@@ -1,5 +1,6 @@
 import type { PolicyResult, Severity } from "@opscrew/contracts";
 import {
+  ALLOWED_LINUXGSM_APT_PACKAGES,
   type DeployPlan,
   GAME_RCON_PASSWORD_MIN_LENGTH,
   GAME_SERVER_ACTIONS,
@@ -8,10 +9,12 @@ import {
   gameServerPathIssue,
   gameServerWritableConfigPathIssue,
   isSecretGameConfigKey,
+  LINUXGSM_SERVER_SCRIPT_RE,
   onOneServer,
 } from "@opscrew/plan-schema";
 
 const KNOWN_ACTIONS = new Set<string>(GAME_SERVER_ACTIONS);
+const ALLOWED_APT = new Set<string>(ALLOWED_LINUXGSM_APT_PACKAGES);
 
 function policy(
   policyId: string,
@@ -89,12 +92,129 @@ export function evaluateGameServerPolicies(
     "app" | "environment" | "target" | "deploy" | "scaling" | "gameServer"
   >,
 ): PolicyResult[] {
-  const rawAgent = deployPlan.gameServer?.agent as unknown;
-  if (rawAgent === undefined || rawAgent === null || typeof rawAgent !== "object") return [];
-  const agent = rawAgent as Record<string, unknown>;
-  if (agent.enabled !== true) return [];
-
   const results: PolicyResult[] = [];
+  const rawGameServer = deployPlan.gameServer as Record<string, unknown> | undefined;
+  const rawRuntime = rawGameServer?.runtime;
+  if (rawRuntime !== undefined && rawRuntime !== "docker" && rawRuntime !== "linuxgsm") {
+    results.push({
+      policyId: "game-server-runtime-known",
+      title: "Game-server runtime is a known OpsCrew runtime",
+      severity: "critical",
+      passed: false,
+      message: `Unknown gameServer.runtime (${JSON.stringify(String(rawRuntime).slice(0, 64))}); expected "docker" or "linuxgsm".`,
+      resource: "gameServer.runtime",
+    });
+  }
+  if (rawRuntime === "linuxgsm") {
+    const lgsm =
+      rawGameServer?.linuxgsm !== null && typeof rawGameServer?.linuxgsm === "object"
+        ? (rawGameServer.linuxgsm as Record<string, unknown>)
+        : {};
+    const script = typeof lgsm.serverScript === "string" ? lgsm.serverScript : "";
+    const scriptOk = LINUXGSM_SERVER_SCRIPT_RE.test(script);
+    results.push({
+      policyId: "game-server-linuxgsm-script-valid",
+      title: "Bare-metal LinuxGSM serverScript is a valid identifier",
+      severity: "critical",
+      passed: scriptOk,
+      message: scriptOk
+        ? `LinuxGSM serverScript ${JSON.stringify(script)} matches the strict script identifier pattern.`
+        : `gameServer.linuxgsm.serverScript (${JSON.stringify(script.slice(0, 64))}) must match ${LINUXGSM_SERVER_SCRIPT_RE.source}.`,
+      resource: "gameServer.linuxgsm",
+    });
+    const rawApt = lgsm.aptPackages;
+    const aptIsValidArray = rawApt === undefined || (Array.isArray(rawApt) && rawApt.length <= 24);
+    const aptList = Array.isArray(rawApt) ? rawApt : [];
+    const badApt = aptList.filter((pkg) => typeof pkg !== "string" || !ALLOWED_APT.has(pkg));
+    const dupApt = aptIsValidArray && new Set(aptList).size !== aptList.length;
+    const aptOk = aptIsValidArray && badApt.length === 0 && !dupApt;
+    results.push({
+      policyId: "game-server-linuxgsm-apt-allowlist",
+      title: "Bare-metal LinuxGSM aptPackages stay within the curated allowlist",
+      severity: "critical",
+      passed: aptOk,
+      message: aptOk
+        ? "Every LinuxGSM apt package is in OpsCrew's curated runtime allowlist."
+        : !aptIsValidArray
+          ? "gameServer.linuxgsm.aptPackages must be an array of at most 24 allowlisted package names."
+          : dupApt
+            ? "gameServer.linuxgsm.aptPackages must not repeat package names."
+            : `Unallowed LinuxGSM apt package(s): ${badApt.map((p) => JSON.stringify(String(p).slice(0, 64))).join(", ")}. Only curated Debian/Ubuntu runtime packages are permitted.`,
+      resource: "gameServer.linuxgsm",
+    });
+    const mem = lgsm.memoryMb;
+    const cpu = lgsm.cpuQuotaPercent;
+    const memOk =
+      mem === undefined ||
+      (typeof mem === "number" && Number.isInteger(mem) && mem >= 256 && mem <= 262_144);
+    const cpuOk =
+      cpu === undefined ||
+      (typeof cpu === "number" && Number.isInteger(cpu) && cpu >= 10 && cpu <= 6400);
+    results.push({
+      policyId: "game-server-linuxgsm-resources",
+      title: "Bare-metal LinuxGSM systemd memory and CPU caps are bounded integers",
+      severity: "critical",
+      passed: memOk && cpuOk,
+      message:
+        memOk && cpuOk
+          ? "LinuxGSM systemd resource limits are bounded integers."
+          : "gameServer.linuxgsm.memoryMb (integer 256..262144) and cpuQuotaPercent (integer 10..6400) must be bounded integers so systemd unit lines cannot be injected.",
+      resource: "gameServer.linuxgsm",
+    });
+    const rawAgentForRuntime =
+      rawGameServer?.agent !== null && typeof rawGameServer?.agent === "object"
+        ? (rawGameServer.agent as Record<string, unknown>)
+        : undefined;
+    const agentEnabledForRuntime = rawAgentForRuntime?.enabled === true;
+    const consoleVal = rawAgentForRuntime?.console;
+    const consoleOk =
+      consoleVal !== "attach" &&
+      (!agentEnabledForRuntime || consoleVal === "linuxgsm" || consoleVal === "rcon");
+    results.push({
+      policyId: "game-server-linuxgsm-console",
+      title: "Bare-metal LinuxGSM uses linuxgsm or rcon console delivery (never attach)",
+      severity: "high",
+      passed: consoleOk,
+      message: consoleOk
+        ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) or "rcon" console delivery.'
+        : 'gameServer.agent.console must be explicitly "linuxgsm" or "rcon" (never omitted or "attach") when gameServer.runtime is "linuxgsm".',
+      resource: "gameServer.linuxgsm",
+    });
+    const target = deployPlan.target as { provider?: string; shares?: unknown } | undefined;
+    const dedicatedServerOk =
+      target?.provider !== undefined && onOneServer(target.provider) && target.shares === undefined;
+    results.push({
+      policyId: "game-server-linuxgsm-single-app",
+      title: "Bare-metal LinuxGSM runs on a dedicated Linux server",
+      severity: "high",
+      passed: dedicatedServerOk,
+      message: dedicatedServerOk
+        ? "Bare-metal LinuxGSM targets a dedicated Linux server."
+        : "Bare-metal LinuxGSM requires a dedicated cloud VPS or own Linux server (never shared via target.shares).",
+      resource: "gameServer.linuxgsm",
+    });
+    const isPreviewLgsm = deployPlan.environment?.previews !== undefined;
+    const recreateLgsm = deployPlan.deploy?.strategy === "recreate";
+    const noScalingLgsm = deployPlan.scaling === undefined;
+    const noExtraServersLgsm = (deployPlan.app?.servers?.length ?? 0) === 0;
+    const singleCopyOk = !isPreviewLgsm && recreateLgsm && noScalingLgsm && noExtraServersLgsm;
+    results.push({
+      policyId: "game-server-linuxgsm-single-copy",
+      title: "Bare-metal LinuxGSM runs as a single stateful copy with recreate deploys",
+      severity: "high",
+      passed: singleCopyOk,
+      message: singleCopyOk
+        ? "Bare-metal LinuxGSM uses recreate deploys on a single persistent server without previews or scaling."
+        : 'Bare-metal LinuxGSM requires deploy.strategy: "recreate" with no previews, no scaling, and no extra app.servers.',
+      resource: "gameServer.linuxgsm",
+    });
+  }
+
+  const rawAgent = deployPlan.gameServer?.agent as unknown;
+  if (rawAgent === undefined || rawAgent === null || typeof rawAgent !== "object") return results;
+  const agent = rawAgent as Record<string, unknown>;
+  if (agent.enabled !== true) return results;
+
   const appName = deployPlan.app?.name ?? "app";
   const envName = deployPlan.environment?.name ?? "prod";
 

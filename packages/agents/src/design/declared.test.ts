@@ -538,4 +538,25 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       expect(saved.app.healthPath).toBe("/healthz");
     },
   );
+
+  it("refuses game.runtime: linuxgsm in opscrew/declared.yaml on a fresh design with no prior gameServer.agent", async () => {
+    const { deps } = await setupFixture("node-express", makeRequirements({ provider: "hetzner" }));
+    await writeDeclared(
+      deps.paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm:",
+        "    serverScript: valheimserver",
+        "  console: linuxgsm",
+        "",
+      ].join("\n"),
+    );
+
+    await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining('game.runtime: "linuxgsm"'),
+    });
+  });
 });
