@@ -66,7 +66,7 @@ describe("pins.ts", () => {
     );
     expect(tags).toMatchObject({
       nodeAlpine: "24-alpine",
-      kamalProxy: "v0.10.2",
+      kamalProxy: "v0.10.4",
       railpackFrontend: "v0.42.0",
       paketoBuilder: "0.0.203",
       paketoRun: "0.0.145",
