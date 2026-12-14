@@ -138,15 +138,18 @@ export type AwsObservability = z.infer<typeof AwsObservabilitySchema>;
 export const AWS_CLOUDFRONT_EDGE_SERVICE = "cloudfront-acm";
 
 /**
- * What CloudFront would reach on `target`: its load balancer (`ecs-*` serving the web), or nothing
- * on any other compute, or on an ECS worker app (no web port).
+ * What CloudFront would reach on `target`: its load balancer (`ecs-*` serving the web), its EC2
+ * host (`ec2-compose`), or nothing on any other compute or on an ECS worker app (no web port).
  */
 export function awsCloudFrontOrigin(target: {
   readonly compute: AwsComputeKind;
   readonly components: Readonly<Record<string, Pick<AwsComponentDecision, "config">>>;
-}): "load balancer" | undefined {
+}): "load balancer" | "EC2 host" | undefined {
   if (target.compute === "ecs-fargate" || target.compute === "ecs-ec2") {
     return target.components.compute?.config.alb === false ? undefined : "load balancer";
+  }
+  if (target.compute === "ec2-compose") {
+    return "EC2 host";
   }
   return undefined;
 }
@@ -165,14 +168,17 @@ export function awsCloudFrontNames(domain: string, www: boolean): string[] {
 
 /**
  * The names CloudFront's distribution serves on `target`: the recorded validated names once the
- * load balancer serves HTTPS (`edge.httpsListener`), or `undefined` while there is no distribution.
+ * load balancer serves HTTPS (`edge.httpsListener`) — or directly on `ec2-compose`, where Caddy
+ * serves HTTPS on the host — or `undefined` while there is no distribution.
  */
 export function awsCloudFrontLiveNames(target: {
+  readonly compute?: AwsComputeKind;
   readonly components: Readonly<Record<string, Pick<AwsComponentDecision, "config">>>;
 }): string[] | undefined {
   const config = target.components.edge?.config;
   const names = config?.[AWS_CLOUDFRONT_VALIDATED_NAMES];
-  if (config?.httpsListener !== true || typeof names !== "string" || names.trim() === "") {
+  const originReady = target.compute === "ec2-compose" || config?.httpsListener === true;
+  if (!originReady || typeof names !== "string" || names.trim() === "") {
     return undefined;
   }
   return names.trim().split(/\s+/);
@@ -267,17 +273,12 @@ export const AwsTargetSchema = z
       );
     }
 
-    // CloudFront in front of the app only on ECS behind its load balancer (R8.8).
+    // CloudFront in front of the app on ECS behind its load balancer or on ec2-compose (R8, T3415).
     const cloudFrontEdge = target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE;
-    if (target.pins.cloudFront === true && target.compute === "ec2-compose") {
+    if (target.pins.cloudFront === true && awsCloudFrontOrigin(target) === undefined) {
       issue(
         ["pins", "cloudFront"],
-        "refuses CloudFront on ec2-compose for now: it comes in a later release, and until then the host would still be reachable without CloudFront. Use ecs-fargate or ecs-ec2, or remove pins.cloudFront",
-      );
-    } else if (target.pins.cloudFront === true && awsCloudFrontOrigin(target) === undefined) {
-      issue(
-        ["pins", "cloudFront"],
-        `refuses CloudFront on ${target.compute}${target.compute.startsWith("ecs-") ? " without a load balancer (a worker app has no web port)" : ": it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"}. Use ecs-fargate or ecs-ec2 for a web app, or remove pins.cloudFront`,
+        `refuses CloudFront on ${target.compute}${target.compute.startsWith("ecs-") ? " without a load balancer (a worker app has no web port)" : ": it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"}. Use ecs-fargate, ecs-ec2, or ec2-compose for a web app, or remove pins.cloudFront`,
       );
     } else if (target.pins.cloudFront === true && !cloudFrontEdge) {
       issue(

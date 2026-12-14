@@ -3,14 +3,31 @@
  * provision waits for the host, pins its SSH host key and stores the deploy secrets in GitHub, as
  * it does for a server it creates.
  */
+import { randomBytes } from "node:crypto";
 import { OpsCrewError } from "@opscrew/core";
+import { caddyDnsModule, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
+import { readEdgeOriginToken, writeEdgeOriginToken } from "../provision/edge-origin-token";
 import { buildAppEnvironment, deploySecrets, setDeploySecrets } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey } from "../shared";
 import { isDeployLoginTimeout, readyNewServer } from "../shared/wait";
+import { loadAwsPlugin, resolveAwsConnector } from "./loader";
+
+/** Out-of-band reader for a CloudFront KeyValueStore entry (T3415). */
+export type GetCloudFrontKvsKeyFn = (input: {
+  readonly kvsArn: string;
+  readonly key: string;
+}) => Promise<{ readonly value: string; readonly etag: string } | undefined>;
+
+/** Out-of-band writer for a CloudFront KeyValueStore entry (T3415). */
+export type PutCloudFrontKvsKeyFn = (input: {
+  readonly kvsArn: string;
+  readonly key: string;
+  readonly value: string;
+}) => Promise<{ readonly etag: string }>;
 
 /** How the host is named in what provision says, and where its console is. */
 const EC2_PROFILE = {
@@ -79,17 +96,119 @@ export async function storeEc2ComposeDeploySecrets(
     host: string;
     knownHosts: string;
     services: ProvisionServices;
+    /** Optional 64-char hex origin-verification token (e.g. synced to CloudFront KVS for ec2-compose). */
+    edgeOriginToken?: string;
+    /** CloudFront KeyValueStore ARN (from apply output `cloudfront_origin_kvs_arn`) to sync `origin_verify` out-of-band. */
+    cloudfrontOriginKvsArn?: string;
+    /** Injectable KVS reader for unit tests; defaults to the AWS plugin's `getCloudFrontKvsKey`. */
+    getKvsKey?: GetCloudFrontKvsKeyFn;
+    /** Injectable KVS writer for unit tests; defaults to the AWS plugin's `putCloudFrontKvsKey`. */
+    putKvsKey?: PutCloudFrontKvsKeyFn;
   },
-): Promise<void> {
+): Promise<{ edgeOriginToken?: string }> {
   const { plan } = input;
   const key = await ensureDeployKey(deps.paths, deps.redactor);
   const environment = await buildAppEnvironment(deps, plan, input.services, input.host);
+
+  let kvsConnector:
+    | { getCloudFrontKvsKey?: GetCloudFrontKvsKeyFn; putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn }
+    | undefined;
+  const resolveKvs = async () => {
+    if (kvsConnector !== undefined) return kvsConnector;
+    const plugin = await loadAwsPlugin(deps);
+    kvsConnector = resolveAwsConnector(plugin, deps) as {
+      getCloudFrontKvsKey?: GetCloudFrontKvsKeyFn;
+      putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn;
+    };
+    return kvsConnector;
+  };
+
+  let edgeOriginToken = input.edgeOriginToken;
+  let kvsExistingValue: string | undefined;
+  if (usesSharedOriginHeader(plan)) {
+    // Check CloudFront KVS FIRST: if the live edge already has a valid 64-hex token, prefer it
+    // over any stale local file so provision never overwrites KVS ahead of the running host.
+    if (input.cloudfrontOriginKvsArn !== undefined) {
+      const readKvs =
+        input.getKvsKey ??
+        (async (req: { readonly kvsArn: string; readonly key: string }) => {
+          const conn = await resolveKvs();
+          return conn.getCloudFrontKvsKey?.(req);
+        });
+      const existing = await readKvs({
+        kvsArn: input.cloudfrontOriginKvsArn,
+        key: "origin_verify",
+      });
+      if (existing !== undefined && /^[0-9a-f]{64}$/.test(existing.value)) {
+        kvsExistingValue = existing.value;
+        if (input.edgeOriginToken === undefined) edgeOriginToken = existing.value;
+      }
+    }
+    // Fall back to the local token if KVS is empty (e.g. first bootstrap), then generate fresh.
+    if (edgeOriginToken === undefined) {
+      const local = await readEdgeOriginToken(deps);
+      if (local?.current !== undefined) edgeOriginToken = local.current;
+    }
+    if (edgeOriginToken === undefined) {
+      edgeOriginToken = randomBytes(32).toString("hex");
+    }
+    deps.redactor.addLiteral(edgeOriginToken, "OPSCREW_EDGE_ORIGIN_TOKEN");
+    await writeEdgeOriginToken(deps, { current: edgeOriginToken });
+  }
+
+  let cloudflareDnsToken: string | undefined;
+  if (caddyDnsModule(plan) === "github.com/caddy-dns/cloudflare") {
+    // Require an explicit zone-scoped DNS-01 token — never fall back to the operator's broad
+    // CLOUDFLARE_API_TOKEN (Finding N).
+    const raw = deps.env.OPSCREW_CLOUDFLARE_DNS_TOKEN?.trim();
+    if (!raw) {
+      throw new OpsCrewError(
+        "CREDENTIALS_MISSING",
+        "OPSCREW_CLOUDFLARE_DNS_TOKEN is required for Caddy DNS-01 TLS on AWS ec2-compose behind CloudFront.",
+        {
+          hint: "Create a zone-scoped Cloudflare API token with only Zone:DNS:Edit for your app's zone, export it as OPSCREW_CLOUDFLARE_DNS_TOKEN, and re-run `opscrew provision`.",
+        },
+      );
+    }
+    cloudflareDnsToken = raw;
+    deps.redactor.addLiteral(raw, "OPSCREW_CLOUDFLARE_DNS_TOKEN");
+  }
+
   const secrets = deploySecrets({
     plan,
     host: input.host,
     privateKey: key.privateKeyOpenSsh,
     knownHosts: input.knownHosts,
     environment,
+    ...(edgeOriginToken !== undefined ? { edgeOriginToken } : {}),
+    ...(cloudflareDnsToken !== undefined ? { cloudflareDnsToken } : {}),
   });
   await setDeploySecrets(deps, input.github, plan, secrets, environment.names, "provision");
+
+  if (
+    edgeOriginToken !== undefined &&
+    input.cloudfrontOriginKvsArn !== undefined &&
+    kvsExistingValue !== edgeOriginToken
+  ) {
+    let writeKvs = input.putKvsKey;
+    if (writeKvs === undefined) {
+      const conn = await resolveKvs();
+      if (typeof conn.putCloudFrontKvsKey !== "function") {
+        throw new OpsCrewError(
+          "ARTIFACT_INVALID",
+          "Installed AWS provider plugin does not support writing CloudFront KeyValueStore entries.",
+          {
+            hint: "Update the plugin with `opscrew plugin add aws` and re-run `opscrew provision`.",
+          },
+        );
+      }
+      writeKvs = conn.putCloudFrontKvsKey.bind(conn);
+    }
+    await writeKvs({
+      kvsArn: input.cloudfrontOriginKvsArn,
+      key: "origin_verify",
+      value: edgeOriginToken,
+    });
+  }
+  return edgeOriginToken !== undefined ? { edgeOriginToken } : {};
 }

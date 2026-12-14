@@ -49,10 +49,44 @@ function handler(event) {
 }
 `;
 
+/**
+ * CloudFront Function (viewer request, `cloudfront-js-2.0`) for `ec2-compose` origins (T3415):
+ * blocks common probe paths with 403 and injects `X-OpsCrew-Origin-Verify` from the attached
+ * CloudFront KeyValueStore so the secret never enters Terraform HCL or state (Constitution IV).
+ */
+export const CLOUDFRONT_EC2_FUNCTION_CODE = `import cf from 'cloudfront';
+var BLOCKED = ${JSON.stringify(CLOUDFRONT_PROBE_PATHS)};
+var kvsHandle = cf.kvs();
+
+async function handler(event) {
+  var uri = event.request.uri.toLowerCase();
+  for (var i = 0; i < BLOCKED.length; i++) {
+    if (uri.indexOf(BLOCKED[i]) !== -1) {
+      return { statusCode: 403, statusDescription: "Forbidden" };
+    }
+  }
+  try {
+    var token = await kvsHandle.get("origin_verify");
+    if (token) {
+      event.request.headers["x-opscrew-origin-verify"] = { value: token };
+    }
+  } catch (err) {
+    // Missing key fails closed at Caddy (403 without header).
+  }
+  return event.request;
+}
+`;
+
 /** AWS's managed cache policy `CachingDisabled` (research R8.5). */
 const CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
 /** AWS's managed origin request policy `AllViewer`, which forwards `Host` (research R8.2). */
 const ALL_VIEWER = "216adef6-5c7f-47e4-b989-5492eafa07d3";
+/**
+ * AWS's managed origin request policy `AllViewerAndCloudFrontHeaders-2022-06`: forwards `Host`
+ * (required so CloudFront validates Caddy's certificate against the app's domain rather than
+ * `aws_eip.app.public_dns`) AND `CloudFront-Viewer-Address` for `ec2-compose` real-IP logging.
+ */
+const ALL_VIEWER_AND_CLOUDFRONT_HEADERS = "33f36d7e-f396-46d9-90e0-52428a34d9dc";
 
 /**
  * CloudFront's managed prefix list for an IPv4 VPC origin (research R8.8): an internal load
@@ -64,13 +98,13 @@ export const CLOUDFRONT_ORIGIN_PREFIX_LIST = "com.amazonaws.global.cloudfront.or
 export const CLOUDFRONT_ORIGIN_SECURITY_GROUP = "aws_security_group.cloudfront_origin.id";
 
 /**
- * Whether CloudFront is in front of `target`'s load balancer: its edge is CloudFront on an ECS web
- * app (the target refuses it elsewhere).
+ * Whether CloudFront is in front of `target`: its edge is CloudFront on an ECS web app behind an
+ * ALB or on an `ec2-compose` host (the target refuses it elsewhere).
  */
 export function awsCloudFrontInFront(target: AwsTarget): boolean {
   return (
     target.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE &&
-    awsCloudFrontOrigin(target) === "load balancer"
+    awsCloudFrontOrigin(target) !== undefined
   );
 }
 
@@ -143,16 +177,23 @@ function cloudFrontCertificates(ctx: RenderAwsHclContext): { resource: string; n
   return sets.map((names) => ({ resource: certificateResource(names), names }));
 }
 
-/** Whether `www.<domain>` needs the load balancer's certificate of its own. */
+/** Whether `www.<domain>` needs the load balancer's certificate of its own (ALB origins only). */
 function wwwCertificate(ctx: RenderAwsHclContext): boolean {
+  if (ctx.target.compute === "ec2-compose") return false;
   return cloudFrontCertificates(ctx).some(({ names }) => names.length > 1);
 }
 
 /**
  * Every ACM certificate the app's HCL declares, by resource name (`aws_acm_certificate.<name>`):
- * the load balancer's, and with CloudFront in front, `www.<domain>`'s and CloudFront's.
+ * the load balancer's (for ALB origins), and with CloudFront in front, `www.<domain>`'s (ALB) and
+ * CloudFront's viewer certificate(s) in `us-east-1`.
  */
 export function acmCertificateResources(ctx: RenderAwsHclContext): string[] {
+  if (ctx.target.compute === "ec2-compose") {
+    return awsCloudFrontInFront(ctx.target)
+      ? cloudFrontCertificates(ctx).map(({ resource }) => resource)
+      : [];
+  }
   if (!awsCloudFrontInFront(ctx.target)) return ["app"];
   return [
     "app",
@@ -248,13 +289,14 @@ ${internetGateway}`;
 /** `cloudfront.tf`: everything CloudFront adds, or `undefined` when the app's edge isn't it. */
 export function renderCloudFrontTf(ctx: RenderAwsHclContext): string | undefined {
   if (!awsCloudFrontInFront(ctx.target)) return undefined;
+  const isEc2 = ctx.target.compute === "ec2-compose";
   const name = cloudFrontDomain(ctx);
   const domain = hclString(name);
   const route53 = inRoute53(ctx);
   const certificates = cloudFrontCertificates(ctx);
   const live = cloudFrontLiveNames(ctx);
   const vpcId = ctx.target.pins.existingVpcId;
-  // The zone ids of the load balancer's private subnets, read at plan time.
+  // The zone ids of the load balancer's private subnets, read at plan time (ALB VPC origin only).
   const zoneIds =
     vpcId === undefined
       ? "slice(data.aws_availability_zones.available.zone_ids, 0, 2)"
@@ -272,7 +314,7 @@ resource "aws_acm_certificate" "${resource}" {
 ${names.length > 1 ? `  subject_alternative_names = [${quoted(names.slice(1))}]\n` : ""}
   lifecycle {
     create_before_destroy = true
-${index === 0 ? vpcOriginPreconditions(ctx) : ""}  }
+${!isEc2 && index === 0 ? vpcOriginPreconditions(ctx) : ""}  }
 }
 `,
     )
@@ -323,7 +365,7 @@ resource "aws_acm_certificate_validation" "${certificateResource(live)}" {
   certificate_arn = aws_acm_certificate.${certificateResource(live)}.arn
 }
 ${
-  live.length > 1
+  !isEc2 && live.length > 1
     ? `
 # The load balancer also answers www.${domain}, once its certificate is issued.
 resource "aws_acm_certificate_validation" "www" {
@@ -341,21 +383,24 @@ locals {
   # CloudFront Function names are limited to 64 characters.
   cloudfront_function_name = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-probes"
 }
-
 # Answers 403 to common probes for secrets and admin panels before they reach the app (no AWS WAF).
 resource "aws_cloudfront_function" "block_probes" {
   name    = local.cloudfront_function_name
   runtime = "cloudfront-js-2.0"
-  comment = "OpsCrew: 403 for common probes of secrets and admin panels"
+  comment = "${isEc2 ? "OpsCrew: 403 for common probes and injects origin-verification header from KVS" : "OpsCrew: 403 for common probes of secrets and admin panels"}"
   publish = true
-  code    = <<-EOT
-${CLOUDFRONT_PROBE_FUNCTION_CODE.trimEnd()
+${isEc2 ? "  key_value_store_associations = [aws_cloudfront_key_value_store.origin_verify.arn]\n" : ""}  code    = <<-EOT
+${(isEc2 ? CLOUDFRONT_EC2_FUNCTION_CODE : CLOUDFRONT_PROBE_FUNCTION_CODE)
+  .trimEnd()
   .split("\n")
   .map((line) => (line === "" ? "" : `    ${line}`))
   .join("\n")}
   EOT
 }
-
+${
+  isEc2
+    ? ""
+    : `
 # CloudFront's private way to the internal load balancer: only this account's distributions use it.
 resource "aws_cloudfront_vpc_origin" "app" {
   vpc_origin_endpoint_config {
@@ -371,7 +416,8 @@ resource "aws_cloudfront_vpc_origin" "app" {
     }
   }
 }
-
+`
+}
 resource "aws_cloudfront_distribution" "app" {
   enabled         = true
   is_ipv6_enabled = true
@@ -381,11 +427,20 @@ resource "aws_cloudfront_distribution" "app" {
 
   origin {
     origin_id   = "${AWS_CLOUDFRONT_ORIGIN_ID}"
-    domain_name = aws_lb.app.dns_name
+    domain_name = ${isEc2 ? "aws_eip.app.public_dns" : "aws_lb.app.dns_name"}
 
-    vpc_origin_config {
+${
+  isEc2
+    ? `    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }`
+    : `    vpc_origin_config {
       vpc_origin_id = aws_cloudfront_vpc_origin.app.id
-    }
+    }`
+}
   }
 
   default_cache_behavior {
@@ -395,8 +450,8 @@ resource "aws_cloudfront_distribution" "app" {
     cached_methods         = ["GET", "HEAD"]
     # Managed-CachingDisabled: no response is ever served to another visitor.
     cache_policy_id = "${CACHING_DISABLED}"
-    # Managed-AllViewer: headers (Host included), cookies and query strings reach the app.
-    origin_request_policy_id = "${ALL_VIEWER}"
+    # ${isEc2 ? "Managed-AllViewerAndCloudFrontHeaders-2022-06: forwards Host (for origin TLS SNI/cert validation against the app domain rather than aws_eip.app.public_dns), CloudFront-Viewer-Address, cookies, and query strings." : "Managed-AllViewer: headers (Host included), cookies and query strings reach the app."}
+    origin_request_policy_id = "${isEc2 ? ALL_VIEWER_AND_CLOUDFRONT_HEADERS : ALL_VIEWER}"
 
     function_association {
       event_type   = "viewer-request"
@@ -418,15 +473,36 @@ resource "aws_cloudfront_distribution" "app" {
 }
 ${route53 ? (["A", "AAAA"] as const).map((type) => routeAlias(type, quoted(live))).join("") : ""}`;
 
-  return `# Amazon CloudFront in front of the app's load balancer (research R8.8): once the certificates
-# are issued, the load balancer is internal and reached only through CloudFront's VPC origin.
-
+  const vpcOriginLocals = isEc2
+    ? ""
+    : `
 locals {
   # Zones where CloudFront's VPC origins aren't supported (research R8.8).
   vpc_origin_unsupported_zone_ids = [${VPC_ORIGIN_UNSUPPORTED_ZONE_IDS.map((id) => `"${id}"`).join(", ")}]
   vpc_origin_bad_zone_ids         = setintersection(${zoneIds}, local.vpc_origin_unsupported_zone_ids)
 }
-${certificateTf}${wwwTf}${route53 ? renderRoute53Validation(ctx, name) : ""}${liveTf}
+`;
+  const kvsTf = isEc2
+    ? `
+# KeyValueStore holding the origin-verification token out-of-band (never in HCL or Terraform state).
+# Created on the first apply (free, no DNS dependency) so provision can seed origin_verify immediately.
+resource "aws_cloudfront_key_value_store" "origin_verify" {
+  name    = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-origin"
+  comment = "OpsCrew: origin-verification header token for ec2-compose (written out-of-band)"
+}
+
+output "cloudfront_origin_kvs_arn" {
+  description = "ARN of the CloudFront KeyValueStore holding the origin-verification token out-of-band (never in state)."
+  value       = aws_cloudfront_key_value_store.origin_verify.arn
+}
+`
+    : "";
+  const header = isEc2
+    ? "# Amazon CloudFront in front of the ec2-compose host (T3415): once the viewer certificate is\n# issued, the host's security group admits HTTPS (443) only from CloudFront's managed prefix list\n# and the viewer-request function injects X-OpsCrew-Origin-Verify from a KeyValueStore."
+    : "# Amazon CloudFront in front of the app's load balancer (research R8.8): once the certificates\n# are issued, the load balancer is internal and reached only through CloudFront's VPC origin.";
+
+  return `${header}
+${vpcOriginLocals}${certificateTf}${wwwTf}${route53 ? renderRoute53Validation(ctx, name) : ""}${kvsTf}${liveTf}
 output "cloudfront_certificate_names" {
   description = "The names of each CloudFront certificate: provision moves the distribution to them once their validation records resolve."
   value       = [${certificates.map(({ names }) => `"${hclString(names.join(" "))}"`).join(", ")}]

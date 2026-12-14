@@ -257,18 +257,38 @@ HTTPS.
 
 ### Amazon CloudFront in front of the app
 
-On `ecs-fargate` and `ecs-ec2` (a web app behind the load balancer), design lists Amazon
-CloudFront as an alternative under `edge`, with its monthly price. To choose it:
+On `ecs-fargate`, `ecs-ec2` (a web app behind the load balancer), and `ec2-compose`, design lists
+Amazon CloudFront as an alternative under `edge`, with its monthly price. To choose it:
 
 ```bash
 npx opscrew design --set pins.cloudFront=true
 ```
 
 Design refuses the pin on Lightsail Containers and Lambda Web Functions: the app could still be
-reached without CloudFront there. It refuses it on `ec2-compose` too for now; that comes in a later
-release. CloudFront needs the app's domain (`dns.domain`). With `dns.www: true` it serves
-`www.<domain>` too: CloudFront's certificate names it, the load balancer gets a certificate of its
-own for it, the distribution answers to it, and it gets its own record beside the domain's.
+reached without CloudFront there. CloudFront needs the app's domain (`dns.domain`). With
+`dns.www: true` it serves `www.<domain>` too: CloudFront's certificate names it, the load balancer
+(on ECS) gets a certificate of its own for it, the distribution answers to it, and it gets its own
+record beside the domain's.
+
+On `ec2-compose`, CloudFront reaches the EC2 host over HTTPS (`https-only`, `TLSv1.2`), using
+AWS's `AllViewerAndCloudFrontHeaders-2022-06` origin request policy so `Host` (for origin TLS
+certificate validation) and `CloudFront-Viewer-Address` reach Caddy. During initial bootstrap
+(before the viewer certificate is issued and `validatedNames` is recorded), ports 80 and 443 stay
+open while the empty CloudFront KeyValueStore is created and seeded out-of-band via SigV4A; once
+CloudFront goes live, the host's security group locks port 443 to CloudFront's managed prefix list
+(`com.amazonaws.global.cloudfront.origin-facing`). The KeyValueStore + viewer-request Function
+injects `X-OpsCrew-Origin-Verify` (zero secrets in Terraform state), matched by Caddy's mode-`0600`
+`/srv/edge/tls/<app>/origin-token.caddy` snippet (written by the SSH deploy from
+`OPSCREW_EDGE_ORIGIN_TOKEN`, answering `403` without a valid header). Subsequent `opscrew provision`
+runs reuse the existing token without rotating it; `opscrew rotate edge-origin-token` rotates it
+with zero-downtime dual-token overlap (host dual-accept, then KVS update, then host narrow). Caddy
+is built reproducibly via `Dockerfile.caddy` (`xcaddy` with a digest-pinned builder and pinned
+module version) with either `github.com/caddy-dns/route53` (using a least-privilege EC2 IAM
+instance profile scoped to the Route 53 zone and IMDSv2 hop limit `2` — note that hop limit `2`
+allows containers on the host to reach that zone-scoped Route 53 role) or
+`github.com/caddy-dns/cloudflare` (delivered out-of-band as a zone-scoped `Zone:DNS:Edit` token in
+`OPSCREW_CLOUDFLARE_DNS_TOKEN`, written to `/srv/edge/tls/cloudflare-dns.env` with mode `0600`),
+since HTTP-01 and TLS-ALPN-01 reach CloudFront instead of the host.
 
 **What OpsCrew sets up:**
 

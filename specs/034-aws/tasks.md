@@ -117,7 +117,7 @@ stays inside the AWS provider. The research is R8 in `research.md`.
     - The value never reaches logs or state.
   - **Owns:** `packages/providers/aws/src/**`, and the rotate inventory entry in
     `packages/agents/src/rotate/` (report the file first).
-- [ ] **T3415** CloudFront in front of an `ec2-compose` app (`Effort: high`, after T3413)
+- [x] **T3415** CloudFront in front of an `ec2-compose` app (`Effort: high`, after T3413)
   - **Accept:**
     - Caddy on the instance answers 403 without the origin header.
     - Caddy gets its certificate by DNS-01, because HTTP-01 and TLS-ALPN-01 would reach CloudFront

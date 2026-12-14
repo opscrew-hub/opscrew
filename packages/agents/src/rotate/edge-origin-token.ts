@@ -23,9 +23,10 @@ import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
-import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists, sha256Hex, writeFileAtomic } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
+  AWS_CLOUDFRONT_ORIGIN_HEADER,
   CADDY_RELOAD,
   DEPLOY_SECRETS,
   EDGE_DIR,
@@ -39,6 +40,8 @@ import {
   usesSharedOriginHeader,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
+import { loadAwsPlugin, resolveAwsConnector } from "../aws/loader";
+import type { PutCloudFrontKvsKeyFn } from "../aws/server";
 import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
 import {
@@ -66,6 +69,8 @@ export interface EdgeOriginTokenRotationOptions extends Partial<RotationEngineOp
   github?: Pick<GitHubSetup, "api" | "owner" | "repo">;
   /** Remote shell override for tests (defaults to OpsCrew's typed SSH `serverShell`). */
   remote?: ProvisionServices["remote"];
+  /** Injectable CloudFront KVS writer for tests (defaults to the AWS plugin's `putCloudFrontKvsKey`). */
+  putKvsKey?: PutCloudFrontKvsKeyFn;
   /** HTTP fetch override for tests. */
   fetch?: FetchLike;
   /** Command shown in refusal hints (default `opscrew rotate edge-origin-token`). */
@@ -154,24 +159,32 @@ export async function rotateEdgeOriginToken(
       "This environment does not use a shared-header edge provider, so there is no edge-origin-token to rotate. Nothing was changed.",
     );
   }
+  const isAwsEc2CloudFront =
+    plan.target.provider === "aws" &&
+    plan.target.compute === "ec2-compose" &&
+    plan.target.components.edge?.service === "cloudfront-acm";
+
   const edgeId = activeEdgeProvider(plan);
-  if (edgeId === undefined) {
+  if (!isAwsEc2CloudFront && edgeId === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       "This environment has no active edge provider, so there is no edge-origin-token to rotate. Nothing was changed.",
     );
   }
-  const edge = edgeProvider(edgeId);
-  const headerName = edge.capabilities.originAuthHeader;
-  const connector = edge.connector;
+  const edge = edgeId !== undefined ? edgeProvider(edgeId) : undefined;
+  const displayName = isAwsEc2CloudFront ? "Amazon CloudFront" : (edge?.displayName ?? "edge");
+  const headerName = isAwsEc2CloudFront
+    ? AWS_CLOUDFRONT_ORIGIN_HEADER
+    : edge?.capabilities.originAuthHeader;
+  const connector = edge?.connector;
   if (
     headerName === undefined ||
-    connector?.planOriginHeader === undefined ||
-    connector.applyOriginHeader === undefined
+    (!isAwsEc2CloudFront &&
+      (connector?.planOriginHeader === undefined || connector.applyOriginHeader === undefined))
   ) {
     throw new OpsCrewError(
       "INTERNAL",
-      `Edge provider "${edgeId}" does not define a shared-header rotation connector.`,
+      `Edge provider "${edgeId ?? "unknown"}" does not define a shared-header rotation connector.`,
     );
   }
 
@@ -186,10 +199,15 @@ export async function rotateEdgeOriginToken(
     );
   }
 
-  const { apiKey } = requireThirdPartyEdgeKey(deps, edgeId);
+  const apiKey =
+    !isAwsEc2CloudFront && edgeId !== undefined
+      ? requireThirdPartyEdgeKey(deps, edgeId).apiKey
+      : "";
   let resourceId = options.resourceId;
   if (resourceId === undefined) {
-    const idOutputName = edge.terraform.root?.resourceIdOutput;
+    const idOutputName = isAwsEc2CloudFront
+      ? "cloudfront_origin_kvs_arn"
+      : edge?.terraform.root?.resourceIdOutput;
     const outputs =
       idOutputName === undefined
         ? undefined
@@ -203,7 +221,7 @@ export async function rotateEdgeOriginToken(
   if (resourceId === undefined || resourceId === "") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `OpsCrew could not read the ${edge.displayName} resource id from Terraform state. Nothing was changed.`,
+      `OpsCrew could not read the ${displayName} resource id from Terraform state. Nothing was changed.`,
       {
         hint: "Run `opscrew provision` first so the edge resource exists in state, then try again.",
       },
@@ -237,18 +255,40 @@ export async function rotateEdgeOriginToken(
   deps.redactor.addLiteral(previous, "edge-origin-token");
 
   // Plan and approve BEFORE mutating any local file, server file, GitHub secret, or edge rule.
-  const edgePlan = await connector.planOriginHeader({
-    apiKey,
-    resourceId,
-    headerName,
-    token: next,
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    redactor: deps.redactor,
-  });
+  const planOriginHeader = connector?.planOriginHeader;
+  const applyOriginHeader = connector?.applyOriginHeader;
+  const edgePlan = isAwsEc2CloudFront
+    ? {
+        hash: sha256Hex(
+          JSON.stringify({
+            provider: "aws-cloudfront-kvs",
+            kvsArn: resourceId,
+            key: "origin_verify",
+            headerName,
+            tokenSha256: sha256Hex(next),
+          }),
+        ),
+        summary: `Update CloudFront KeyValueStore (${resourceId}) key "origin_verify" for ${headerName}.`,
+      }
+    : planOriginHeader !== undefined
+      ? await planOriginHeader({
+          apiKey,
+          resourceId,
+          headerName,
+          token: next,
+          ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+          redactor: deps.redactor,
+        })
+      : (() => {
+          throw new OpsCrewError(
+            "INTERNAL",
+            `Edge provider "${edgeId ?? "unknown"}" does not define a shared-header rotation connector.`,
+          );
+        })();
 
   await requestApproval(deps, {
     kind: "iac-apply",
-    title: `Rotate ${headerName} on ${edge.displayName} (${resourceId}) and the server's ${proxy}`,
+    title: `Rotate ${headerName} on ${displayName} (${resourceId}) and the server's ${proxy}`,
     details: [
       resuming
         ? "Resuming unfinished edge-origin-token rotation with the recorded token pair."
@@ -258,7 +298,7 @@ export async function rotateEdgeOriginToken(
     ].join("\n"),
     hash: edgePlan.hash,
     refused: {
-      plan: `${edge.displayName} origin-token rotation`,
+      plan: `${displayName} origin-token rotation`,
       unchanged: "Nothing was changed locally, on your server, in GitHub, or at the edge provider.",
       again: command,
     },
@@ -289,14 +329,57 @@ export async function rotateEdgeOriginToken(
   });
 
   // Step 2: Switch the edge provider to `next` using the approved hash.
-  const applied = await connector.applyOriginHeader({
-    apiKey,
-    plan: edgePlan,
-    token: next,
-    approvedHash: edgePlan.hash,
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    redactor: deps.redactor,
-  });
+  let applied: { applied: boolean };
+  if (isAwsEc2CloudFront) {
+    // Re-bind the KVS mutation arguments to the approved plan hash immediately before writing (Constitution I).
+    const writeHash = sha256Hex(
+      JSON.stringify({
+        provider: "aws-cloudfront-kvs",
+        kvsArn: resourceId,
+        key: "origin_verify",
+        headerName,
+        tokenSha256: sha256Hex(next),
+      }),
+    );
+    if (writeHash !== edgePlan.hash) {
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        "CloudFront KeyValueStore rotation arguments do not match the approved plan hash.",
+      );
+    }
+    await deps.approvals.assertApprovedPlan(writeHash);
+    let writeKvs = options.putKvsKey;
+    if (writeKvs === undefined) {
+      const plugin = await loadAwsPlugin(deps);
+      const awsConn = resolveAwsConnector(plugin, deps) as {
+        putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn;
+      };
+      if (typeof awsConn.putCloudFrontKvsKey !== "function") {
+        throw new OpsCrewError(
+          "ARTIFACT_INVALID",
+          "Installed AWS provider plugin does not support writing CloudFront KeyValueStore entries.",
+          { hint: "Update the plugin with `opscrew plugin add aws` and re-run rotation." },
+        );
+      }
+      writeKvs = awsConn.putCloudFrontKvsKey.bind(awsConn);
+    }
+    await writeKvs({ kvsArn: resourceId, key: "origin_verify", value: next });
+    applied = { applied: true };
+  } else if (applyOriginHeader !== undefined) {
+    applied = await applyOriginHeader({
+      apiKey,
+      plan: edgePlan as Parameters<typeof applyOriginHeader>[0]["plan"],
+      token: next,
+      approvedHash: edgePlan.hash,
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      redactor: deps.redactor,
+    });
+  } else {
+    throw new OpsCrewError(
+      "INTERNAL",
+      `Edge provider "${edgeId ?? "unknown"}" does not define a shared-header rotation connector.`,
+    );
+  }
 
   // Step 3: Narrow the server to accept ONLY [next], update deploy secret, and drop `previous` locally.
   const narrowSnippet = originTokenSnippet(proxy, headerName, [next]);

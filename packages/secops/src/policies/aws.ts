@@ -823,7 +823,169 @@ function checkCloudFrontOrigin(
   if (target.provider !== "aws" || target.components.edge?.service !== "cloudfront-acm") {
     return [];
   }
-  if (!resources.some((r) => r.type === "aws_cloudfront_distribution")) return [];
+  const distributions = resources.filter((r) => r.type === "aws_cloudfront_distribution");
+  if (distributions.length === 0) return [];
+
+  if (target.compute === "ec2-compose") {
+    const instances = resources.filter((r) => r.type === "aws_instance");
+    const groupAddresses = new Set(
+      instances.flatMap((r) =>
+        referencedAddresses(configExprs.get(r.address), "vpc_security_group_ids"),
+      ),
+    );
+    const groupIds = new Set(instances.flatMap((r) => stringList(r.values.vpc_security_group_ids)));
+    const groups = resources.filter(
+      (r) =>
+        r.type === "aws_security_group" &&
+        (groupAddresses.has(r.address) ||
+          (typeof r.values.id === "string" && groupIds.has(r.values.id))),
+    );
+    for (const group of groups) groupAddresses.add(group.address);
+    const ofGroups = (r: PlannedResourceJson) =>
+      (typeof r.values.security_group_id === "string" &&
+        groupIds.has(r.values.security_group_id)) ||
+      referencedAddresses(configExprs.get(r.address), "security_group_id").some((a) =>
+        groupAddresses.has(a),
+      );
+    const rules = resources.filter(
+      (r) =>
+        (r.type === "aws_vpc_security_group_ingress_rule" ||
+          (r.type === "aws_security_group_rule" && r.values.type === "ingress")) &&
+        ofGroups(r),
+    );
+    const openWebRule = (rule: Record<string, unknown>): boolean => {
+      if (!openToInternet(rule)) return false;
+      const openCidrs = [
+        ...stringList(rule.cidr_blocks),
+        ...stringList(rule.ipv6_cidr_blocks),
+        ...stringList(rule.cidr_ipv4),
+        ...stringList(rule.cidr_ipv6),
+      ].filter((cidr) => OPEN_CIDRS.has(cidr));
+      // Planned SSH port 22 from sshAllowedCidrs is allowed; any other open rule (including 80/443) fails closed.
+      if (
+        sshOpenAsPlanned(deployPlan, {
+          protocol: rule.ip_protocol ?? rule.protocol,
+          fromPort: rule.from_port,
+          toPort: rule.to_port,
+          openCidrs,
+        })
+      ) {
+        return false;
+      }
+      return true;
+    };
+    const openWeb = [
+      ...groups.filter((g) => records(g.values.ingress).some(openWebRule)),
+      ...rules.filter((r) => openWebRule(r.values)),
+    ];
+    const admitsCloudFront = rules.some((r) => {
+      const v = r.values;
+      if (r.type !== "aws_vpc_security_group_ingress_rule") return false;
+      if (v.from_port !== 443 || v.to_port !== 443 || v.ip_protocol !== "tcp") return false;
+      return referencedAddresses(configExprs.get(r.address), "prefix_list_id").some((ref) => {
+        if (!ref.startsWith("data.aws_ec2_managed_prefix_list.")) return false;
+        const name = configExprs.get(ref)?.name;
+        return isRecord(name) && name.constant_value === CLOUDFRONT_PREFIX_LIST;
+      });
+    });
+
+    // Origin header check (T3415): KeyValueStore + associated viewer-request Function attached to
+    // the distribution (no custom_header secret in state) + custom_origin_config https-only TLSv1.2.
+    const kvsAddresses = new Set(
+      resources.filter((r) => r.type === "aws_cloudfront_key_value_store").map((r) => r.address),
+    );
+    const kvsArns = new Set(
+      resources
+        .filter(
+          (r) => r.type === "aws_cloudfront_key_value_store" && typeof r.values.arn === "string",
+        )
+        .map((r) => r.values.arn as string),
+    );
+    const kvsFunctionAddresses = new Set<string>();
+    const kvsFunctionArns = new Set<string>();
+    for (const r of resources) {
+      if (r.type !== "aws_cloudfront_function") continue;
+      const assocRefs = referencedAddresses(
+        configExprs.get(r.address),
+        "key_value_store_associations",
+      );
+      const assocVals = stringList(r.values.key_value_store_associations);
+      const linked =
+        assocRefs.some((ref) => kvsAddresses.has(ref.replace(/\.arn$/, ""))) ||
+        assocVals.some((arn) => kvsArns.has(arn));
+      if (linked) {
+        kvsFunctionAddresses.add(r.address);
+        if (typeof r.values.arn === "string") kvsFunctionArns.add(r.values.arn);
+      }
+    }
+    const viewerRequestAttached = distributions.every((d) => {
+      const behaviors = records(d.values.default_cache_behavior);
+      const valAttached = behaviors.some((b) =>
+        records(b.function_association).some(
+          (fa) =>
+            fa.event_type === "viewer-request" &&
+            typeof fa.function_arn === "string" &&
+            kvsFunctionArns.has(fa.function_arn),
+        ),
+      );
+      const cfgRefs = referencedAddresses(configExprs.get(d.address), "default_cache_behavior");
+      const refAttached = cfgRefs.some((ref) =>
+        kvsFunctionAddresses.has(ref.replace(/\.arn$/, "")),
+      );
+      return valAttached || refAttached;
+    });
+    const hasInlineCustomHeader = distributions.some((d) =>
+      records(d.values.origin).some((o) => records(o.custom_header).length > 0),
+    );
+    const httpsOnlyTls12Origin = distributions.every((d) => {
+      const origins = records(d.values.origin);
+      if (origins.length === 0) return false;
+      return origins.every((o) => {
+        const custom = records(o.custom_origin_config);
+        if (custom.length === 0) return false;
+        return custom.every((c) => {
+          if (c.origin_protocol_policy !== "https-only") return false;
+          const protocols = stringList(c.origin_ssl_protocols);
+          return protocols.length > 0 && protocols.every((p) => p === "TLSv1.2");
+        });
+      });
+    });
+
+    return [
+      policy(
+        "aws-cloudfront-origin-security-group",
+        "The ec2-compose host behind CloudFront admits HTTPS only from CloudFront's prefix list and nothing from the internet",
+        "critical",
+        instances.length > 0 && admitsCloudFront && openWeb.length === 0,
+        instances.length === 0
+          ? "No EC2 instance is planned for CloudFront to reach. Run opscrew design again so the infrastructure is rendered with it."
+          : openWeb.length > 0
+            ? `${openWeb.map((r) => r.address).join(", ")} opens the ec2-compose host web ports to 0.0.0.0/0 or ::/0. Behind CloudFront it admits HTTPS only from CloudFront's managed prefix list; run opscrew design again so it's rendered that way.`
+            : admitsCloudFront
+              ? "The ec2-compose host admits HTTPS only from CloudFront's managed prefix list."
+              : `No HTTPS ingress rule of the ec2-compose host admits CloudFront's managed prefix list (${CLOUDFRONT_PREFIX_LIST}), so CloudFront can't reach the app. Run opscrew design again so the infrastructure is rendered with it.`,
+        openWeb[0]?.address,
+      ),
+      policy(
+        "aws-cloudfront-origin-header",
+        "CloudFront on ec2-compose injects the origin-verification header from a KeyValueStore over HTTPS (TLSv1.2) with no secret in state",
+        "critical",
+        kvsAddresses.size > 0 &&
+          kvsFunctionAddresses.size > 0 &&
+          viewerRequestAttached &&
+          !hasInlineCustomHeader &&
+          httpsOnlyTls12Origin,
+        hasInlineCustomHeader
+          ? "aws_cloudfront_distribution declares an inline custom_header, which leaks the origin-verification secret into Terraform state. Use a CloudFront KeyValueStore + viewer-request Function instead."
+          : !httpsOnlyTls12Origin
+            ? "CloudFront on ec2-compose must configure custom_origin_config with origin_protocol_policy = https-only and TLSv1.2 only."
+            : kvsAddresses.size === 0 || kvsFunctionAddresses.size === 0 || !viewerRequestAttached
+              ? "CloudFront on ec2-compose requires an aws_cloudfront_key_value_store associated with a viewer-request aws_cloudfront_function attached to default_cache_behavior so Caddy can verify origin requests without storing secrets in state."
+              : "CloudFront injects X-OpsCrew-Origin-Verify from a KeyValueStore via viewer-request Function over HTTPS (TLSv1.2) with zero secrets in state.",
+        distributions[0]?.address,
+      ),
+    ];
+  }
 
   const balancers = resources.filter((r) => r.type === "aws_lb");
   const facing = balancers.filter((r) => r.values.internal !== true);

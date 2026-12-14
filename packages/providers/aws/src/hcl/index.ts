@@ -1491,10 +1491,58 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     );
     // Canonical names the x86_64 images amd64.
     const amiArch = awsComputeArchitecture(ctx.target) === "arm64" ? "arm64" : "amd64";
+    const cloudFront = cloudFrontLive(ctx);
+    const route53Dns01 =
+      ctx.target.components.edge?.service === "cloudfront-acm" &&
+      ctx.target.components.edge.config.keepCloudflareDns === false;
+    const webIngress = cloudFront ? "" : ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs);
+    const route53RoleTf = route53Dns01
+      ? `
+# Least-privilege IAM instance profile so Caddy on ec2-compose can solve ACME DNS-01 in Route 53 (T3415).
+resource "aws_iam_role" "ec2_caddy_dns" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-ec2-caddy-dns"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "ec2_caddy_dns" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-route53-dns01"
+  role = aws_iam_role.ec2_caddy_dns.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "Route53ZoneRecords"
+        Effect   = "Allow"
+        Action   = ["route53:ChangeResourceRecordSets", "route53:ListResourceRecordSets"]
+        Resource = data.aws_route53_zone.app.arn
+      },
+      {
+        Sid      = "Route53Dns01Lookup"
+        Effect   = "Allow"
+        Action   = ["route53:GetChange", "route53:ListHostedZonesByName"]
+        Resource = "*"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "ec2_caddy_dns" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-ec2-caddy-dns"
+  role = aws_iam_role.ec2_caddy_dns.name
+}
+`
+      : "";
     return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
 # OpsCrew's servers, and deployed as they are: over SSH (from the plan's allowed networks only),
-# with the image pulled from GHCR. Caddy answers HTTP and HTTPS (HTTP/3 too).
-${renderAppSecurityGroupBlock(ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs) + ec2SshIngress(ctx.sshAllowedCidrs))}
+# with the image pulled from GHCR. ${cloudFront ? "Behind CloudFront, HTTPS (443) is admitted only from CloudFront's managed prefix list." : "Caddy answers HTTP and HTTPS (HTTP/3 too)."}
+${renderAppSecurityGroupBlock(webIngress + ec2SshIngress(ctx.sshAllowedCidrs))}${route53RoleTf}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
@@ -1506,12 +1554,13 @@ resource "aws_instance" "app" {
   ami                         = data.aws_ssm_parameter.ubuntu.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
-  vpc_security_group_ids      = [aws_security_group.app.id]
-  associate_public_ip_address = true
+  vpc_security_group_ids      = [aws_security_group.app.id${cloudFront ? `, ${CLOUDFRONT_ORIGIN_SECURITY_GROUP}` : ""}]
+  associate_public_ip_address = true${route53Dns01 ? "\n  iam_instance_profile        = aws_iam_instance_profile.ec2_caddy_dns.name" : ""}
   user_data                   = file("\${path.module}/cloud-init.yaml")
 
   metadata_options {
-    http_tokens = "required"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = ${route53Dns01 ? 2 : 1}
   }
 
   root_block_device {

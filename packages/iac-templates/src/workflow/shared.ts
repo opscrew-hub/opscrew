@@ -63,6 +63,11 @@ export const DEPLOY_SECRETS = {
    * written to `/srv/edge/tls/<app>/basic-auth.<ext>` (mode 0600, never committed to git).
    */
   basicAuth: "OPSCREW_BASIC_AUTH",
+  /**
+   * With AWS `ec2-compose` behind CloudFront using Cloudflare DNS-01 (T3415): zone-scoped
+   * `Zone:DNS:Edit` token written to `/srv/edge/tls/cloudflare-dns.env` (mode 0600, never in HCL/state).
+   */
+  cloudflareDnsToken: "OPSCREW_CLOUDFLARE_DNS_TOKEN",
 } as const;
 
 /**

@@ -6,7 +6,14 @@
  * credential read with core's `ProviderRedactor`, and injects `fetch`, `now`, and `sleep` so unit
  * tests never touch the network.
  */
-import { createHash, createHmac } from "node:crypto";
+import {
+  createECDH,
+  createHash,
+  createHmac,
+  createPrivateKey,
+  sign as cryptoSign,
+  type KeyObject,
+} from "node:crypto";
 import type {
   ManagedCloudConnector,
   ManagedCloudConnectorDeps,
@@ -150,7 +157,9 @@ function awsErrorType(text: string): string | undefined {
 }
 
 /** Reads AWS credentials from `env` and immediately registers secrets with core's redactor. */
-function readAwsCredentials(deps: ManagedCloudConnectorDeps): AwsCredentials {
+function readAwsCredentials(
+  deps: Pick<ManagedCloudConnectorDeps, "env" | "redactor">,
+): AwsCredentials {
   const accessKeyId = deps.env.AWS_ACCESS_KEY_ID?.trim();
   const secretAccessKey = deps.env.AWS_SECRET_ACCESS_KEY?.trim();
   const sessionToken = deps.env.AWS_SESSION_TOKEN?.trim();
@@ -199,7 +208,17 @@ function xmlBlocks(xml: string, tag: string): string[] {
 }
 
 /** Creates an injectable typed AWS connector implementing {@link ManagedCloudConnector}. */
-export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector {
+export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector & {
+  getCloudFrontKvsKey(input: {
+    readonly kvsArn: string;
+    readonly key: string;
+  }): Promise<{ readonly value: string; readonly etag: string } | undefined>;
+  putCloudFrontKvsKey(input: {
+    readonly kvsArn: string;
+    readonly key: string;
+    readonly value: string;
+  }): Promise<{ etag: string }>;
+} {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const maxPollAttempts = deps.maxPollAttempts ?? 12;
@@ -691,5 +710,295 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         detail,
       };
     },
+
+    async getCloudFrontKvsKey(input: {
+      readonly kvsArn: string;
+      readonly key: string;
+    }): Promise<{ readonly value: string; readonly etag: string } | undefined> {
+      return getCloudFrontKvsKey(deps, input);
+    },
+
+    async putCloudFrontKvsKey(input: {
+      readonly kvsArn: string;
+      readonly key: string;
+      readonly value: string;
+    }): Promise<{ etag: string }> {
+      return putCloudFrontKvsKey(deps, input);
+    },
   };
+}
+
+/** Order N of the NIST P-256 (secp256r1) elliptic curve for AWS SigV4A key derivation. */
+const P256_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+
+/**
+ * Deterministically derives the ECDSA P-256 signing key from AWS credentials using the AWS SigV4A
+ * NIST SP 800-108 counter-mode KDF (`AWS4-ECDSA-P256-SHA256`).
+ */
+export function deriveSigV4APrivateKey(credentials: AwsCredentials): KeyObject {
+  const inputKey = Buffer.from(`AWS4A${credentials.secretAccessKey}`, "utf8");
+  const label = Buffer.from("AWS4-ECDSA-P256-SHA256\x00", "utf8");
+  const accessKey = Buffer.from(credentials.accessKeyId, "utf8");
+  const bitLen = Buffer.from([0x00, 0x00, 0x01, 0x00]); // 256 bits big-endian
+  const blockNum = Buffer.from([0x00, 0x00, 0x00, 0x01]);
+  for (let counter = 1; counter <= 254; counter += 1) {
+    const fixedInput = Buffer.concat([blockNum, label, accessKey, Buffer.from([counter]), bitLen]);
+    const tag = createHmac("sha256", inputKey).update(fixedInput).digest();
+    const k0 = BigInt(`0x${tag.toString("hex")}`);
+    if (k0 <= P256_ORDER - 2n) {
+      const d = k0 + 1n;
+      const dBuf = Buffer.from(d.toString(16).padStart(64, "0"), "hex");
+      const ecdh = createECDH("prime256v1");
+      ecdh.setPrivateKey(dBuf);
+      const pub = ecdh.getPublicKey(); // 65 bytes: 0x04 || x(32) || y(32)
+      return createPrivateKey({
+        key: {
+          kty: "EC",
+          crv: "P-256",
+          d: dBuf.toString("base64url"),
+          x: pub.subarray(1, 33).toString("base64url"),
+          y: pub.subarray(33, 65).toString("base64url"),
+        },
+        format: "jwk",
+      });
+    }
+  }
+  throw new AwsProviderError("AWS_SIGNING_ERROR", "Failed to derive SigV4A P-256 signing key.");
+}
+
+/** Builds the SigV4A canonical request and string-to-sign (double-encoding non-S3 paths per AWS spec). */
+export function buildAwsV4AStringToSign(input: {
+  readonly method: string;
+  readonly url: string;
+  readonly service: string;
+  readonly regionSet?: string;
+  readonly body?: string;
+  readonly headers?: Record<string, string>;
+  readonly credentials: AwsCredentials;
+  readonly now?: Date;
+}): {
+  readonly normalized: Record<string, string>;
+  readonly signedHeaders: string;
+  readonly credentialScope: string;
+  readonly canonicalRequest: string;
+  readonly stringToSign: string;
+} {
+  const now = input.now ?? new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const regionSet = input.regionSet ?? "*";
+  const parsed = new URL(input.url);
+  const body = input.body ?? "";
+  const payloadHash = sha256Hex(body);
+
+  const normalized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.headers ?? {})) {
+    normalized[key.toLowerCase()] = value.trim().replace(/\s+/g, " ");
+  }
+  normalized.host = parsed.host;
+  normalized["x-amz-date"] = amzDate;
+  normalized["x-amz-region-set"] = regionSet;
+  normalized["x-amz-content-sha256"] = payloadHash;
+  if (input.credentials.sessionToken) {
+    normalized["x-amz-security-token"] = input.credentials.sessionToken;
+  }
+
+  const sortedHeaderKeys = Object.keys(normalized).sort();
+  const canonicalHeaders = `${sortedHeaderKeys.map((k) => `${k}:${normalized[k]}`).join("\n")}\n`;
+  const signedHeaders = sortedHeaderKeys.join(";");
+
+  // Non-S3 AWS services double-encode URI path segments (`uriEscapePath: true` in AWS SDK/Smithy):
+  // do NOT decode first, so `%3A`/`%2F` in an ARN path segment become `%253A`/`%252F`.
+  const canonicalUri =
+    parsed.pathname
+      .split("/")
+      .map((seg) => encodeRfc3986(seg))
+      .join("/") || "/";
+
+  const queryPairs: [string, string][] = [];
+  parsed.searchParams.forEach((value, key) => {
+    queryPairs.push([encodeRfc3986(key), encodeRfc3986(value)]);
+  });
+  queryPairs.sort((a, b) => (a[0] === b[0] ? a[1].localeCompare(b[1]) : a[0].localeCompare(b[0])));
+  const canonicalQuery = queryPairs.map(([k, v]) => `${k}=${v}`).join("&");
+
+  const canonicalRequest = [
+    input.method.toUpperCase(),
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  // SigV4A credential scope omits the region: `<date>/<service>/aws4_request`.
+  const credentialScope = `${dateStamp}/${input.service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-ECDSA-P256-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  return { normalized, signedHeaders, credentialScope, canonicalRequest, stringToSign };
+}
+
+/**
+ * Signs an AWS HTTP request with Signature Version 4A (`AWS4-ECDSA-P256-SHA256`), required by
+ * multi-region global data-plane APIs such as CloudFront KeyValueStore.
+ */
+export function signAwsV4ARequest(input: {
+  readonly method: string;
+  readonly url: string;
+  readonly service: string;
+  readonly regionSet?: string;
+  readonly body?: string;
+  readonly headers?: Record<string, string>;
+  readonly credentials: AwsCredentials;
+  readonly now?: Date;
+}): Record<string, string> {
+  const { normalized, signedHeaders, credentialScope, stringToSign } =
+    buildAwsV4AStringToSign(input);
+
+  const privateKey = deriveSigV4APrivateKey(input.credentials);
+  const signature = cryptoSign("sha256", Buffer.from(stringToSign, "utf8"), {
+    key: privateKey,
+    dsaEncoding: "der",
+  }).toString("hex");
+
+  const out: Record<string, string> = {
+    ...normalized,
+    authorization: `AWS4-ECDSA-P256-SHA256 Credential=${input.credentials.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+  };
+  delete out.host;
+  return out;
+}
+
+/** Derives the account-scoped CloudFront KeyValueStore data-plane endpoint from its ARN. */
+export function cloudFrontKvsEndpoint(
+  kvsArn: string,
+  env: Record<string, string | undefined>,
+): string {
+  const custom = env.AWS_ENDPOINT_URL?.trim().replace(/\/+$/, "");
+  if (custom) return custom;
+  const match = /^arn:aws[^:]*:cloudfront::(\d{12}):key-value-store\//.exec(kvsArn);
+  if (!match?.[1]) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `Invalid CloudFront KeyValueStore ARN "${kvsArn}": expected arn:aws:cloudfront::<12-digit-account-id>:key-value-store/<id>.`,
+    );
+  }
+  return `https://${match[1]}.cloudfront-kvs.global.api.aws`;
+}
+
+/**
+ * Reads a single key from an Amazon CloudFront KeyValueStore using SigV4A (`GetKey`), returning
+ * `undefined` when the key does not exist yet (HTTP 404). Registers any returned value with
+ * `deps.redactor` immediately.
+ */
+export async function getCloudFrontKvsKey(
+  deps: Pick<ManagedCloudConnectorDeps, "env" | "fetch" | "redactor" | "now">,
+  input: {
+    readonly kvsArn: string;
+    readonly key: string;
+  },
+): Promise<{ readonly value: string; readonly etag: string } | undefined> {
+  const credentials = readAwsCredentials(deps);
+  const now = deps.now ? deps.now() : new Date();
+  const base = cloudFrontKvsEndpoint(input.kvsArn, deps.env);
+  const encodedArn = encodeRfc3986(input.kvsArn);
+  const url = `${base}/key-value-stores/${encodedArn}/keys/${encodeRfc3986(input.key)}`;
+  const headers = signAwsV4ARequest({
+    method: "GET",
+    url,
+    service: "cloudfront-keyvaluestore",
+    regionSet: "*",
+    body: "",
+    credentials,
+    now,
+  });
+  const resp = await deps.fetch(url, { method: "GET", headers });
+  if (resp.status === 404) return undefined;
+  if (!resp.ok) {
+    throw new AwsProviderError(
+      "AWS_API_ERROR",
+      `Failed to read key "${input.key}" from CloudFront KeyValueStore (HTTP ${resp.status}).`,
+      { hint: "Verify IAM permissions include cloudfront-keyvaluestore:GetKey." },
+    );
+  }
+  const data = (await resp.json()) as { Value?: unknown };
+  const value = typeof data.Value === "string" ? data.Value : undefined;
+  if (value === undefined) return undefined;
+  deps.redactor.addLiteral(value, "cloudfront-kvs-value");
+  return { value, etag: resp.headers.get("etag") ?? "" };
+}
+
+/**
+ * Writes a single key-value pair to an Amazon CloudFront KeyValueStore out-of-band using SigV4A
+ * (T3415): fetches the current ETag (`DescribeKeyValueStore`) and performs `PutKey` with `If-Match`.
+ * Registers `value` with `deps.redactor` before any network call so it never appears in logs/errors.
+ */
+export async function putCloudFrontKvsKey(
+  deps: Pick<ManagedCloudConnectorDeps, "env" | "fetch" | "redactor" | "now">,
+  input: {
+    readonly kvsArn: string;
+    readonly key: string;
+    readonly value: string;
+  },
+): Promise<{ etag: string }> {
+  deps.redactor.addLiteral(input.value, "cloudfront-kvs-value");
+  const credentials = readAwsCredentials(deps);
+  const now = deps.now ? deps.now() : new Date();
+  const base = cloudFrontKvsEndpoint(input.kvsArn, deps.env);
+  const encodedArn = encodeRfc3986(input.kvsArn);
+  const descUrl = `${base}/key-value-stores/${encodedArn}`;
+  const descHeaders = signAwsV4ARequest({
+    method: "GET",
+    url: descUrl,
+    service: "cloudfront-keyvaluestore",
+    regionSet: "*",
+    body: "",
+    credentials,
+    now,
+  });
+  const descResp = await deps.fetch(descUrl, { method: "GET", headers: descHeaders });
+  if (!descResp.ok) {
+    throw new AwsProviderError(
+      "AWS_API_ERROR",
+      `Failed to read CloudFront KeyValueStore ETag (HTTP ${descResp.status}).`,
+      { hint: "Verify IAM permissions include cloudfront-keyvaluestore:DescribeKeyValueStore." },
+    );
+  }
+  const etag = descResp.headers.get("etag") ?? "";
+  if (!etag) {
+    throw new AwsProviderError(
+      "AWS_API_ERROR",
+      "CloudFront KeyValueStore DescribeKeyValueStore returned no ETag header.",
+    );
+  }
+
+  const putUrl = `${base}/key-value-stores/${encodedArn}/keys/${encodeRfc3986(input.key)}`;
+  const putBody = JSON.stringify({ Value: input.value });
+  const putHeaders = signAwsV4ARequest({
+    method: "PUT",
+    url: putUrl,
+    service: "cloudfront-keyvaluestore",
+    regionSet: "*",
+    body: putBody,
+    headers: {
+      "content-type": "application/json",
+      "if-match": etag,
+    },
+    credentials,
+    now,
+  });
+  const putResp = await deps.fetch(putUrl, { method: "PUT", headers: putHeaders, body: putBody });
+  if (!putResp.ok) {
+    throw new AwsProviderError(
+      "AWS_API_ERROR",
+      `Failed to write key "${input.key}" to CloudFront KeyValueStore (HTTP ${putResp.status}).`,
+      { hint: "Verify IAM permissions include cloudfront-keyvaluestore:PutKey." },
+    );
+  }
+  return { etag: putResp.headers.get("etag") ?? etag };
 }
