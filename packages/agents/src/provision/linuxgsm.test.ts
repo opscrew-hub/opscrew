@@ -79,7 +79,7 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
         runtime: "linuxgsm" as const,
         linuxgsm: { serverScript: "valheimserver", aptPackages: ["not-allowlisted-pkg"] },
       },
-    } as DeployPlan;
+    } as unknown as DeployPlan;
     expect(() => cloudLinuxGsmPlan(badApt, undefined)).toThrow(OpsCrewError);
   });
 

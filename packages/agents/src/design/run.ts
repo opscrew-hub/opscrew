@@ -2844,7 +2844,7 @@ function withDeclaredGameServer(
 /** Applies `declared.game` on a fresh plan (no previous `plan.yaml`), defaulting strategy to `recreate` for LinuxGSM. */
 function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefined): DeployPlan {
   if (declared?.game?.runtime !== "linuxgsm" || declared.game.linuxgsm === undefined) return fresh;
-  if (fresh.shares !== undefined) {
+  if (fresh.target.provider === "own" && fresh.target.shares !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       'Bare-metal LinuxGSM (game.runtime: "linuxgsm") requires a dedicated server and cannot share a server with another app. plan.yaml was not changed.',
@@ -2989,7 +2989,8 @@ function keepPlanSettings(
       : withDeclaredGameServer(previous.gameServer, declared.game);
   if (
     gameServer?.runtime === "linuxgsm" &&
-    (fresh.shares !== undefined || previous.shares !== undefined)
+    ((fresh.target.provider === "own" && fresh.target.shares !== undefined) ||
+      (previous.target.provider === "own" && previous.target.shares !== undefined))
   ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

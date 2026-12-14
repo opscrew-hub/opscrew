@@ -215,8 +215,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(scripts.verify);
     expect(scripts.apply).toContain("NEEDS_I386='1'");
     expect(scripts.apply).toContain("dpkg --add-architecture i386");
-    expect(scripts.apply).toContain("chown \"root:$GAME_USER\" \"$ENV_PATH\"");
-    expect(scripts.apply).toContain("chmod 0640 \"$ENV_PATH\"");
+    expect(scripts.apply).toContain('chown "root:$GAME_USER" "$ENV_PATH"');
+    expect(scripts.apply).toContain('chmod 0640 "$ENV_PATH"');
     expect(scripts.apply).toContain("did not match pinned hash");
     expect(scripts.apply).toContain(LINUXGSM_BASE_APT_PACKAGES[0]);
 
@@ -307,6 +307,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     });
 
     const remote: RemoteExec = {
+      host: "203.0.113.10",
       run: async () => ({ exitCode: 0, stdout, stderr: "", timedOut: false }),
     };
     const facts = await inspectLinuxGsm(remote, "valheim", "vhserver", "root");

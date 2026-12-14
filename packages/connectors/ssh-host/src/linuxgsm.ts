@@ -468,7 +468,7 @@ fi`,
   );
   if (res.exitCode !== 0) {
     throw new OpsCrewError(
-      "EXEC_FAILED",
+      "COMMAND_FAILED",
       `OpsCrew could not inspect the bare-metal LinuxGSM setup for "${app}".`,
     );
   }

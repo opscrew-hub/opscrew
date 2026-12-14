@@ -54,7 +54,7 @@ export function cloudLinuxGsmPlan(
     const agent = gameServerAgentOf(plan);
     const consoleMode: LinuxGsmConsole | undefined =
       agent === undefined ? undefined : agent.console === "rcon" ? "rcon" : "linuxgsm";
-    const agentUser = plan.target.provider === "own" ? plan.target.deployUser : "deploy";
+    const agentUser = "deploy";
     return planLinuxGsm({
       app: plan.app.name,
       enabled: true,
