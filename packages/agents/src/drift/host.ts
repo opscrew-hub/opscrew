@@ -159,7 +159,8 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   previews: "The preview recipe, its key and its cleanup",
   "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
-  linuxgsm: "Bare-metal LinuxGSM game-server runtime (/srv/gamesrv and systemd unit)",
+  linuxgsm:
+    "Bare-metal LinuxGSM game-server runtime (/srv/gamesrv, /etc/opscrew/gamesrv/*.env, systemd unit, sudoers and tmux send helper)",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
   autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
@@ -937,7 +938,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       ];
     case "linuxgsm":
       return [
-        "The bare-metal LinuxGSM runtime (/srv/gamesrv, systemd unit, or fixed-argument sudoers) is missing or its SHA-256 differs from opscrew/plan.yaml.",
+        "The bare-metal LinuxGSM runtime (/srv/gamesrv, /etc/opscrew/gamesrv/*.env, systemd unit, fixed-argument sudoers, or tmux send helper) is missing or its SHA-256 differs from opscrew/plan.yaml.",
       ];
     case "copy-control":
       return [

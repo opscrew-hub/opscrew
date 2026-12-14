@@ -133,6 +133,7 @@ import {
 import { setCreatedVariables } from "./created";
 import { type CloudflareSetup, cloudflareTokenMissing } from "./credentials";
 import { desiredDrills, drillEnv } from "./drills";
+import { applyOwnLinuxGsm } from "./linuxgsm";
 import { type PlanAndApplyResult, planAndApply } from "./plan-apply";
 import type { ServerReach } from "./secrets";
 import type {
@@ -1512,6 +1513,17 @@ export async function applyOwnHostPlan(
   );
   if (switchesToWebFilter(run.facts, plan, input.plan.app.name, outcome.steps)) {
     deps.reporter.warn(SWITCH_TO_FILTER_NOTE);
+  }
+  if (shares === undefined && run.facts.privilege !== "none") {
+    await applyOwnLinuxGsm(deps, {
+      plan: input.plan,
+      remote: run.session.remote,
+      privilege: run.facts.privilege === "sudo-password" ? "sudo" : run.facts.privilege,
+      apply: run.host.apply,
+      phase: input.phase,
+      command: input.command,
+      planOnly: input.planOnly,
+    });
   }
   return outcome;
 }

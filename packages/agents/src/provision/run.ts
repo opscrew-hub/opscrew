@@ -264,7 +264,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
-import { applyCloudLinuxGsm } from "./linuxgsm";
+import { applyCloudLinuxGsm, committedHasLinuxGsm } from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
@@ -1504,6 +1504,9 @@ async function provisionFlow(
     plan.gameServer?.agent?.enabled !== true &&
     (plan.gameServer?.agent?.enabled === false ||
       (await committedHasGameAgent(deps.paths.root, plan, deps.runner)));
+  const hadLinuxGsm =
+    plan.gameServer?.runtime !== "linuxgsm" &&
+    (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner));
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
@@ -2408,6 +2411,7 @@ async function provisionFlow(
       services,
       phase,
       command,
+      hadLinuxGsm,
     });
     if (linuxGsmHost?.approval) {
       approvals.push(approvalEntry(linuxGsmHost.approval));

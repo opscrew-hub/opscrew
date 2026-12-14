@@ -6,7 +6,12 @@
  */
 import { listText, type ProjectPaths, readTextIfExists, upperFirst } from "@opscrew/core";
 import { siteHosts } from "@opscrew/iac-templates";
-import { type DeployPlan, isCloudTarget, readOptionalArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isCloudTarget,
+  linuxGsmOf,
+  readOptionalArtifact,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { refusedBeforeChange, sharedPreviewsOn } from "../previews/host";
@@ -133,6 +138,9 @@ async function sharingProblem(
   plan: DeployPlan,
   name: string,
 ): Promise<string | undefined> {
+  if (linuxGsmOf(plan) !== undefined) {
+    return `${name} runs a bare-metal LinuxGSM game server, which requires a dedicated server and can't be shared with another app.`;
+  }
   if (plan.environment?.previews !== undefined) {
     return `${name} is a preview environment, whose server runs pull requests' code.`;
   }

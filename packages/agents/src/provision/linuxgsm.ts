@@ -1,16 +1,19 @@
 /**
- * Cloud-VPS root-owned host-plan installation and removal of the bare-metal LinuxGSM game-server
- * runtime (ADR 0043 bare-metal LinuxGSM amendment, feature 082, issue #346).
+ * Root-owned host-plan installation and removal of the bare-metal LinuxGSM game-server runtime
+ * on both cloud VPS servers and user-owned Linux servers (ADR 0043 bare-metal LinuxGSM amendment,
+ * feature 082, issue #346).
  *
  * On cloud servers OpsCrew created, the `deploy` SSH user has no sudo but belongs to the `docker`
- * group (`privilege: "docker"` in `@opscrew/connector-ssh-host`, ADR 0022). This helper reads the
- * installed bare-metal LinuxGSM state and applies the hash-approved `linuxgsm` host step as `root`
- * through the pinned Caddy image (`IMAGES.caddy.ref`), using the commit- and SHA-256-pinned
- * `TOOLS.linuxgsm` from `@opscrew/iac-templates`.
+ * group (`privilege: "docker"` in `@opscrew/connector-ssh-host`, ADR 0022). On user-owned servers,
+ * OpsCrew connects with root/sudo privilege directly. Both paths inspect state read-only, audit
+ * the inspection, enforce game-server SecOps policies, and apply the SHA-256 hash-approved
+ * `linuxgsm` host step using the commit- and SHA-256-pinned `TOOLS.linuxgsm`.
  */
+import { join } from "node:path";
 import {
   applyHostPlan,
   type HostPlan,
+  type HostPrivilege,
   inspectLinuxGsm,
   type LinuxGsmConsole,
   type LinuxGsmFacts,
@@ -18,7 +21,7 @@ import {
   planLinuxGsm,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { IMAGES, TOOLS } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -27,19 +30,44 @@ import {
   linuxGsmOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { planFile } from "../runners/words";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { deployShell } from "../status/certificates";
 import { requireValidGameServerPolicies } from "./game-agent";
 import type { ProvisionServices } from "./types";
 
-/** Optional host adapter overrides for testing {@link applyCloudLinuxGsm}. */
+/** Optional host adapter overrides for testing {@link applyCloudLinuxGsm} and {@link applyOwnLinuxGsm}. */
 export interface CloudLinuxGsmHost {
-  inspect?: (remote: RemoteExec, app: string, serverScript: string) => Promise<LinuxGsmFacts>;
+  inspect?: (remote: RemoteExec, app: string, serverScript?: string) => Promise<LinuxGsmFacts>;
   apply?: HostAdapterApi["apply"];
 }
 
 /**
- * Builds the standalone hash-bindable {@link HostPlan} for a cloud server's bare-metal LinuxGSM
+ * True when the environment's committed `plan.yaml` (`HEAD:<planFile>`, falling back to the
+ * working copy only when not in a git checkout with `HEAD`) declared `runtime: linuxgsm`.
+ * Reading `HEAD` guarantees removal still runs when switching back to `runtime: docker` or
+ * removing `gameServer` before `opscrew provision`.
+ */
+export async function committedHasLinuxGsm(
+  root: string,
+  plan: DeployPlan,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<boolean> {
+  const relPath = planFile(plan);
+  if (runner !== undefined) {
+    try {
+      const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
+      if (res.exitCode === 0) return /^\s*runtime:\s*["']?linuxgsm["']?\s*$/m.test(res.stdout);
+    } catch {
+      // Fall back to on-disk plan.yaml when not inside a git checkout with HEAD.
+    }
+  }
+  const text = await readTextIfExists(join(root, relPath));
+  return text !== undefined && /^\s*runtime:\s*["']?linuxgsm["']?\s*$/m.test(text);
+}
+
+/**
+ * Builds the standalone hash-bindable {@link HostPlan} for a server's bare-metal LinuxGSM
  * runtime (`opscrew-gamesrv-<app>.service`), or `undefined` when `plan` does not use
  * `gameServer.runtime: "linuxgsm"` and `removing` is not set.
  */
@@ -79,56 +107,34 @@ export function cloudLinuxGsmPlan(
   return undefined;
 }
 
-/**
- * On a cloud VPS OpsCrew created, installs, updates, or removes the bare-metal LinuxGSM runtime
- * via a SHA-256 hash-approved root-owned host plan (ADR 0043, feature 082).
- * Returns `undefined` when `plan` is not a cloud server or does not use `gameServer.runtime: "linuxgsm"`.
- */
-export async function applyCloudLinuxGsm(
+async function applyLinuxGsmOnRemote(
   deps: PhaseDeps,
   input: {
     plan: DeployPlan;
-    services: Pick<ProvisionServices, "remote" | "own">;
+    remote: RemoteExec;
+    privilege: HostPrivilege;
+    rootImage?: string | undefined;
+    apply: HostAdapterApi["apply"];
     phase: PhaseName;
     command: string;
-    planOnly?: boolean;
-    removing?: boolean;
-    purgeData?: boolean;
-    host?: CloudLinuxGsmHost;
+    planOnly?: boolean | undefined;
+    removing: boolean;
+    purgeData?: boolean | undefined;
+    inspect?: CloudLinuxGsmHost["inspect"] | undefined;
   },
 ): Promise<HostPlanOutcome | undefined> {
-  const { plan } = input;
-  if (!isCloudTarget(plan.target)) return undefined;
+  const { plan, remote, privilege, rootImage, removing } = input;
   const lgsm = linuxGsmOf(plan);
   const enabled = lgsm !== undefined;
-  const removing = !enabled && input.removing === true;
   if (!enabled && !removing) return undefined;
-
   if (enabled) requireValidGameServerPolicies(plan);
 
   const unit = linuxGsmUnitName(plan.app.name);
-  const remote = await deployShell(deps, plan, input.services);
-  if (remote === undefined) {
-    if (input.planOnly === true) {
-      deps.reporter.info(
-        `The server does not exist yet, so the bare-metal LinuxGSM host plan (${unit}) will be shown and approved once the server is created.`,
-      );
-      return undefined;
-    }
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `OpsCrew could not connect to the server over SSH to install the bare-metal LinuxGSM runtime (${unit}). Nothing was changed on the server.`,
-      { hint: `Run \`${input.command}\` again once the server is reachable over SSH.` },
-    );
-  }
-
-  const rootImage = IMAGES.caddy.ref;
-  const serverScript = lgsm?.serverScript ?? "linuxgsm";
   const readFacts =
-    input.host?.inspect ??
-    ((r: RemoteExec, app: string, script: string) =>
-      inspectLinuxGsm(r, app, script, "docker", rootImage));
-  const current = await readFacts(remote, plan.app.name, serverScript);
+    input.inspect ??
+    ((r: RemoteExec, app: string, script?: string) =>
+      inspectLinuxGsm(r, app, script, privilege, rootImage));
+  const current = await readFacts(remote, plan.app.name, lgsm?.serverScript);
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
@@ -143,7 +149,6 @@ export async function applyCloudLinuxGsm(
   });
   if (hostPlan === undefined) return undefined;
 
-  const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
   const title = enabled
     ? `Install bare-metal LinuxGSM runtime (${lgsm.serverScript} via ${unit})`
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
@@ -151,7 +156,8 @@ export async function applyCloudLinuxGsm(
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote,
-    apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+    apply: (r, p, opts) =>
+      input.apply(r, p, rootImage === undefined ? opts : { ...opts, rootImage }),
     // Installing or removing the bare-metal LinuxGSM runtime never changes SSH or firewall.
     verifyLogin: async () => true,
     title,
@@ -167,5 +173,110 @@ export async function applyCloudLinuxGsm(
     applying: enabled
       ? `Installing bare-metal LinuxGSM runtime (${lgsm.serverScript})`
       : `Removing bare-metal LinuxGSM runtime (${unit})`,
+  });
+}
+
+/**
+ * On a cloud VPS OpsCrew created, installs, updates, or removes the bare-metal LinuxGSM runtime
+ * via a SHA-256 hash-approved root-owned host plan (ADR 0043, feature 082).
+ * Returns `undefined` when `plan` is not a cloud server or neither enables nor removes LinuxGSM.
+ */
+export async function applyCloudLinuxGsm(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    services: Pick<ProvisionServices, "remote" | "own">;
+    phase: PhaseName;
+    command: string;
+    planOnly?: boolean;
+    hadLinuxGsm?: boolean;
+    removing?: boolean;
+    purgeData?: boolean;
+    host?: CloudLinuxGsmHost;
+  },
+): Promise<HostPlanOutcome | undefined> {
+  const { plan } = input;
+  if (!isCloudTarget(plan.target)) return undefined;
+  const enabled = linuxGsmOf(plan) !== undefined;
+  const removing =
+    !enabled &&
+    (input.removing === true ||
+      (input.hadLinuxGsm ?? (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner))));
+  if (!enabled && !removing) return undefined;
+
+  if (enabled) requireValidGameServerPolicies(plan);
+
+  const unit = linuxGsmUnitName(plan.app.name);
+  const remote = await deployShell(deps, plan, input.services);
+  if (remote === undefined) {
+    if (input.planOnly === true) {
+      deps.reporter.info(
+        `The server does not exist yet, so the bare-metal LinuxGSM host plan (${unit}) will be shown and approved once the server is created.`,
+      );
+      return undefined;
+    }
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew could not connect to the server over SSH to ${enabled ? "install" : "remove"} the bare-metal LinuxGSM runtime (${unit}). Nothing was changed on the server.`,
+      { hint: `Run \`${input.command}\` again once the server is reachable over SSH.` },
+    );
+  }
+
+  return applyLinuxGsmOnRemote(deps, {
+    plan,
+    remote,
+    privilege: "docker",
+    rootImage: IMAGES.caddy.ref,
+    apply: input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan,
+    phase: input.phase,
+    command: input.command,
+    planOnly: input.planOnly,
+    removing,
+    purgeData: input.purgeData,
+    inspect: input.host?.inspect,
+  });
+}
+
+/**
+ * On a user-owned Linux server (`target.provider === "own"`), installs, updates, or removes the
+ * bare-metal LinuxGSM runtime using the already-connected host SSH session.
+ */
+export async function applyOwnLinuxGsm(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    remote: RemoteExec;
+    privilege?: HostPrivilege | undefined;
+    apply?: HostAdapterApi["apply"] | undefined;
+    phase: PhaseName;
+    command: string;
+    planOnly?: boolean | undefined;
+    hadLinuxGsm?: boolean | undefined;
+    removing?: boolean | undefined;
+    purgeData?: boolean | undefined;
+    host?: CloudLinuxGsmHost | undefined;
+  },
+): Promise<HostPlanOutcome | undefined> {
+  const { plan } = input;
+  if (plan.target.provider !== "own") return undefined;
+  if (plan.target.shares !== undefined) return undefined;
+  const enabled = linuxGsmOf(plan) !== undefined;
+  const removing =
+    !enabled &&
+    (input.removing === true ||
+      (input.hadLinuxGsm ?? (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner))));
+  if (!enabled && !removing) return undefined;
+
+  return applyLinuxGsmOnRemote(deps, {
+    plan,
+    remote: input.remote,
+    privilege: input.privilege ?? "root",
+    apply: input.host?.apply ?? input.apply ?? applyHostPlan,
+    phase: input.phase,
+    command: input.command,
+    planOnly: input.planOnly,
+    removing,
+    purgeData: input.purgeData,
+    inspect: input.host?.inspect,
   });
 }

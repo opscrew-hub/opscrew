@@ -6,6 +6,7 @@ import { hostPlanHash } from "./hash";
 import {
   inspectLinuxGsm,
   LINUXGSM_BASE_APT_PACKAGES,
+  LINUXGSM_ETC_DIR,
   linuxGsmEnvPath,
   linuxGsmHomeDir,
   linuxGsmSendHelperPath,
@@ -32,11 +33,12 @@ function assertValidPosixShell(script: string): void {
 }
 
 describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
-  it("computes deterministic paths and clamps Linux usernames to <= 32 characters", () => {
+  it("computes deterministic paths (with root-only .env dir) and clamps Linux usernames to <= 32 characters", () => {
+    expect(LINUXGSM_ETC_DIR).toBe("/etc/opscrew/gamesrv");
     expect(linuxGsmUser("valheim")).toBe("gamesrv-valheim");
     expect(linuxGsmHomeDir("valheim")).toBe("/srv/gamesrv/valheim");
     expect(linuxGsmTmuxDir("valheim")).toBe("/srv/gamesrv/valheim/.tmux");
-    expect(linuxGsmEnvPath("valheim")).toBe("/srv/gamesrv/valheim/.env");
+    expect(linuxGsmEnvPath("valheim")).toBe("/etc/opscrew/gamesrv/valheim.env");
     expect(linuxGsmUnitName("valheim")).toBe("opscrew-gamesrv-valheim.service");
     expect(linuxGsmUnitPath("valheim")).toBe("/etc/systemd/system/opscrew-gamesrv-valheim.service");
     expect(linuxGsmSudoersPath("valheim")).toBe("/etc/sudoers.d/opscrew-game-agent-valheim");
@@ -51,20 +53,22 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(linuxGsmUser(longApp)).toBe(user);
   });
 
-  it("renders a hardened systemd unit with PrivateTmp, TMUX_TMPDIR, EnvironmentFile, and cgroup limits", () => {
+  it("renders a hardened Type=oneshot systemd unit with PrivateTmp, TMUX_TMPDIR, root-owned EnvironmentFile, and cgroup limits", () => {
     const unit = renderLinuxGsmUnit({
       app: "valheim",
       serverScript: "vhserver",
       memoryMb: 4096,
       cpuQuotaPercent: 200,
     });
-    expect(unit).toContain("Type=forking");
+    expect(unit).toContain("Type=oneshot");
     expect(unit).toContain("RemainAfterExit=yes");
+    expect(unit).not.toContain("Type=forking");
+    expect(unit).not.toContain("Restart=on-failure");
     expect(unit).toContain("User=gamesrv-valheim");
     expect(unit).toContain("Group=gamesrv-valheim");
     expect(unit).toContain("WorkingDirectory=/srv/gamesrv/valheim");
     expect(unit).toContain("Environment=TMUX_TMPDIR=/srv/gamesrv/valheim/.tmux");
-    expect(unit).toContain("EnvironmentFile=-/srv/gamesrv/valheim/.env");
+    expect(unit).toContain("EnvironmentFile=-/etc/opscrew/gamesrv/valheim.env");
     expect(unit).toContain("ExecStart=/srv/gamesrv/valheim/vhserver start");
     expect(unit).toContain("ExecStop=/srv/gamesrv/valheim/vhserver stop");
     expect(unit).toContain("NoNewPrivileges=true");
@@ -78,7 +82,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(unit).not.toMatch(/RCON|PASSWORD|SECRET/i);
   });
 
-  it("renders fixed-argument sudoers rules with zero wildcards", () => {
+  it("renders fixed-argument sudoers rules with zero wildcards and explicit no-args marker for send helper", () => {
     const lgsmSudoers = renderLinuxGsmSudoers({
       app: "valheim",
       serverScript: "vhserver",
@@ -93,7 +97,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "deploy ALL=(gamesrv-valheim) NOPASSWD: /srv/gamesrv/valheim/vhserver update",
     );
     expect(lgsmSudoers).toContain(
-      "deploy ALL=(gamesrv-valheim) NOPASSWD: /usr/local/libexec/opscrew-linuxgsm-send-valheim",
+      'deploy ALL=(gamesrv-valheim) NOPASSWD: /usr/local/libexec/opscrew-linuxgsm-send-valheim ""',
     );
 
     const rconSudoers = renderLinuxGsmSudoers({
@@ -106,12 +110,15 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(rconSudoers).not.toContain("opscrew-linuxgsm-send-valheim");
   });
 
-  it("renders a valid POSIX stdin-only tmux send helper", () => {
+  it("renders a valid POSIX stdin-only tmux send helper targeting LinuxGSM's named socket and exact session", () => {
     const helper = renderLinuxGsmSendHelper("valheim", "vhserver");
     assertValidPosixShell(helper);
     expect(helper).toContain("TMUX_TMPDIR=/srv/gamesrv/valheim/.tmux");
-    expect(helper).toContain('/usr/bin/tmux send-keys -t vhserver -l -- "$line"');
-    expect(helper).toContain("/usr/bin/tmux send-keys -t vhserver Enter");
+    expect(helper).toContain('sock_dir="$TMUX_TMPDIR/tmux-$(id -u)"');
+    expect(helper).toContain('for candidate in "$sock_dir"/vhserver-* "$sock_dir"/*; do');
+    expect(helper).toContain('has-session -t "=vhserver"');
+    expect(helper).toContain('-S "$sock" send-keys -t "=vhserver" -l -- "$line"');
+    expect(helper).toContain('-S "$sock" send-keys -t "=vhserver" Enter');
   });
 
   it("plans deterministic hash-bound install, in-place, and removal host plans", () => {
@@ -175,6 +182,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
         userPresent: true,
         homePresent: true,
         tmuxDirPresent: true,
+        envPresent: true,
         linuxgsmSha256: PIN_SHA,
         serverScriptPresent: true,
         unitSha256: String(params.unitSha256),
@@ -193,7 +201,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(removePurge.steps[0]?.params).toEqual({ app: "cs2", remove: true, purgeData: true });
   });
 
-  it("generates valid POSIX check, apply, and verify scripts via stepScripts dispatch", () => {
+  it("generates symlink-hardened, visudo-required POSIX check/apply/verify scripts via stepScripts", () => {
     const installPlan = planLinuxGsm({
       app: "pz",
       enabled: true,
@@ -213,11 +221,28 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(scripts.check);
     assertValidPosixShell(scripts.apply);
     assertValidPosixShell(scripts.verify);
+
+    // C1: symlink checks, root-only temp dir, .env under /etc/opscrew/gamesrv, su writes inside $HOME_DIR
+    expect(scripts.apply).toContain("ETC_DIR='/etc/opscrew/gamesrv'");
+    expect(scripts.apply).toContain("ENV_PATH='/etc/opscrew/gamesrv/pz.env'");
+    expect(scripts.apply).toContain('[ ! -L "$TMUX_DIR" ] || fail');
+    expect(scripts.apply).toContain('[ ! -L "$ENV_PATH" ] || fail');
+    expect(scripts.apply).toContain('[ ! -L "$lgsm_dest" ] || fail');
+    expect(scripts.apply).toContain("mktemp -d /tmp/opscrew-lgsm.XXXXXX");
+    expect(scripts.apply).toContain('su -s /bin/sh "$GAME_USER" -c');
+    expect(scripts.apply).toContain('chown -h "root:$GAME_USER" "$ENV_PATH"');
+    // M2: fail closed if visudo is missing
+    expect(scripts.apply).toContain("visudo is required to validate");
+    // L1: permission checks in check script
+    expect(scripts.check).toContain("$g_uid:$g_gid:750");
+    expect(scripts.check).toContain("$g_uid:$g_gid:700");
+    expect(scripts.check).toContain("0:$g_gid:640");
+    // L2 & L3: nologin shell and enable --now
+    expect(scripts.apply).toContain("nologin_shell=/usr/sbin/nologin");
+    expect(scripts.apply).toContain('systemctl enable --now "$UNIT_NAME"');
+    // i386 support
     expect(scripts.apply).toContain("NEEDS_I386='1'");
     expect(scripts.apply).toContain("dpkg --add-architecture i386");
-    expect(scripts.apply).toContain('chown "root:$GAME_USER" "$ENV_PATH"');
-    expect(scripts.apply).toContain('chmod 0640 "$ENV_PATH"');
-    expect(scripts.apply).toContain("did not match pinned hash");
     expect(scripts.apply).toContain(LINUXGSM_BASE_APT_PACKAGES[0]);
 
     const noI386Plan = planLinuxGsm({
@@ -240,6 +265,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(removeScripts.apply);
     assertValidPosixShell(removeScripts.verify);
     expect(removeScripts.apply).toContain("PURGE_DATA='1'");
+    expect(removeScripts.apply).toContain('"$ENV_PATH"');
+    expect(removeScripts.apply).toContain('[ ! -L "$HOME_DIR" ] || fail');
   });
 
   it("refuses tampered hashes, unpinned URLs, and duplicate aptPackages", () => {
@@ -286,6 +313,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "user=present",
       "home=present",
       "tmux_dir=present",
+      "env_file=present",
       `linuxgsm_sha256=${PIN_SHA}`,
       "server_script=present",
       `unit_sha256=${unitSha}`,
@@ -298,6 +326,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       userPresent: true,
       homePresent: true,
       tmuxDirPresent: true,
+      envPresent: true,
       linuxgsmSha256: PIN_SHA,
       serverScriptPresent: true,
       unitSha256: unitSha,
@@ -307,11 +336,12 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     });
 
     const remote: RemoteExec = {
-      host: "203.0.113.10",
+      host: "198.51.100.10",
       run: async () => ({ exitCode: 0, stdout, stderr: "", timedOut: false }),
     };
     const facts = await inspectLinuxGsm(remote, "valheim", "vhserver", "root");
     expect(facts.userPresent).toBe(true);
+    expect(facts.envPresent).toBe(true);
     expect(facts.unitActive).toBe(true);
     expect(facts.linuxgsmSha256).toBe(PIN_SHA);
   });

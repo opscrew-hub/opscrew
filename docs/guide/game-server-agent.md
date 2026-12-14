@@ -57,21 +57,29 @@ game:
   console: linuxgsm               # "linuxgsm" (tmux) or "rcon"
 ```
 
-- **Pinned `linuxgsm.sh` download:** `linuxgsm.sh` is downloaded from a commit-pinned
-  `GameServerManagers/LinuxGSM` URL and verified against its pinned SHA-256 digest before execution.
-- **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` with
-  `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`,
-  `ReadWritePaths=/srv/gamesrv/<app>`, `TasksMax=512`, and optional `MemoryMax=` / `CPUQuota=`.
-  Because `PrivateTmp=true` isolates `/tmp`, tmux sockets live in `/srv/gamesrv/<app>/.tmux`
-  (mode `0700`, owned by `gamesrv-<app>`, via `TMUX_TMPDIR`).
-- **RCON secrets (`console: "rcon"`):** generated RCON passwords are stored in
-  `/srv/gamesrv/<app>/.env` (`root:gamesrv-<app>`, mode `0640`) and loaded via `EnvironmentFile=`,
-  never placed in a systemd `Environment=` line (which `systemctl show` exposes).
-- **Fixed-argument sudoers (zero wildcards):** when `gameServer.agent.enabled: true`, OpsCrew
-  installs `/etc/sudoers.d/opscrew-game-agent-<app>` (`root:root`, mode `0440`, validated with
-  `visudo -cf`) permitting only `systemctl start|stop|restart|is-active opscrew-gamesrv-<app>.service`,
+- **Pinned `linuxgsm.sh` download:** `linuxgsm.sh` is downloaded into a root-only temporary
+  directory from a commit-pinned `GameServerManagers/LinuxGSM` URL and verified against its pinned
+  SHA-256 digest before execution. Note: the SHA-256 pin covers the `linuxgsm.sh` bootstrap script
+  itself; LinuxGSM's own runtime modules fetched when running `./<serverScript>` or `update` come
+  from upstream LinuxGSM at runtime.
+- **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` (system user
+  with `nologin` shell) using `Type=oneshot` + `RemainAfterExit=yes` with `NoNewPrivileges=true`,
+  `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,
+  `TasksMax=512`, and optional `MemoryMax=` / `CPUQuota=`. Because `PrivateTmp=true` isolates `/tmp`,
+  tmux sockets live in `/srv/gamesrv/<app>/.tmux` (mode `0700`, owned by `gamesrv-<app>`, via
+  `TMUX_TMPDIR`).
+- **RCON secrets (`console: "rcon"`):** generated RCON passwords are stored in a root-owned
+  directory outside the game home at `/etc/opscrew/gamesrv/<app>.env` (`root:gamesrv-<app>`,
+  mode `0640`) and loaded via `EnvironmentFile=`, never placed in a systemd `Environment=` line
+  (which `systemctl show` exposes).
+- **Fixed-argument sudoers (zero wildcards, `visudo -cf` enforced):** when `gameServer.agent.enabled: true`,
+  OpsCrew installs `/etc/sudoers.d/opscrew-game-agent-<app>` (`root:root`, mode `0440`, failing
+  closed if `visudo` is absent or rejects the file) permitting only
+  `systemctl start|stop|restart|is-active opscrew-gamesrv-<app>.service`,
   `/srv/gamesrv/<app>/<serverScript> update` as `gamesrv-<app>`, and (with `console: "linuxgsm"`)
-  the root-owned stdin-only tmux send helper `/usr/local/libexec/opscrew-linuxgsm-send-<app>`.
+  the root-owned stdin-only tmux send helper `/usr/local/libexec/opscrew-linuxgsm-send-<app> ""`
+  (explicit empty-argument marker; locates LinuxGSM's named socket under `$TMUX_TMPDIR/tmux-$(id -u)/`
+  and targets `=<serverScript>`).
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.

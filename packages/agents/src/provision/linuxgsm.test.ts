@@ -12,7 +12,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
-import { applyCloudLinuxGsm, cloudLinuxGsmPlan } from "./linuxgsm";
+import { applyCloudLinuxGsm, applyOwnLinuxGsm, cloudLinuxGsmPlan } from "./linuxgsm";
 
 function linuxGsmPlan(overrides: {
   serverScript?: string;
@@ -133,6 +133,117 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     expect(outcome?.applied).toBe(true);
     expect(approvals).toHaveLength(1);
     expect(appliedRootImage).toBe(IMAGES.caddy.ref);
+    expect(appliedStepId).toBe("linuxgsm");
+  });
+
+  it("removes bare-metal LinuxGSM on cloud server when switching back to docker (hadLinuxGsm)", async () => {
+    const dockerPlan = testPlan();
+    const { root } = await createProject(dockerPlan);
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+
+    let removeParams: Record<string, unknown> | undefined;
+    const outcome = await applyCloudLinuxGsm(deps, {
+      plan: dockerPlan,
+      services: {
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+      },
+      phase: "provision",
+      command: "opscrew provision",
+      hadLinuxGsm: true,
+      purgeData: true,
+      host: {
+        inspect: async () => ({
+          userPresent: true,
+          homePresent: true,
+          tmuxDirPresent: true,
+          envPresent: true,
+          serverScriptPresent: true,
+          unitActive: true,
+        }),
+        apply: async (_remote, hostPlan) => {
+          removeParams = hostPlan.steps[0]?.params;
+          return {
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm"],
+            skipped: [],
+            results: [],
+          };
+        },
+      },
+    });
+
+    expect(outcome?.applied).toBe(true);
+    expect(removeParams).toEqual({
+      app: dockerPlan.app.name,
+      remove: true,
+      purgeData: true,
+    });
+  });
+
+  it("installs bare-metal LinuxGSM on a user-owned server without rootImage", async () => {
+    const base = testPlan();
+    const ownPlan = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        edge: "caddy",
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "valheimserver", memoryMb: 4096 },
+      },
+    });
+    const { root } = await createProject(ownPlan);
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+
+    let seenRootImage: string | undefined = "sentinel";
+    let appliedStepId: string | undefined;
+    const outcome = await applyOwnLinuxGsm(deps, {
+      plan: ownPlan,
+      remote: {
+        host: SERVER_IPV4,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      },
+      phase: "provision",
+      command: "opscrew provision",
+      host: {
+        inspect: async () => ({
+          userPresent: false,
+          homePresent: false,
+          tmuxDirPresent: false,
+          serverScriptPresent: false,
+          unitActive: false,
+        }),
+        apply: async (_remote, hostPlan, opts) => {
+          seenRootImage = opts.rootImage;
+          appliedStepId = hostPlan.steps[0]?.id;
+          return {
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm"],
+            skipped: [],
+            results: [],
+          };
+        },
+      },
+    });
+
+    expect(outcome?.applied).toBe(true);
+    expect(seenRootImage).toBeUndefined();
     expect(appliedStepId).toBe("linuxgsm");
   });
 });

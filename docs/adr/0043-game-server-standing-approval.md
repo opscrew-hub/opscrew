@@ -329,10 +329,11 @@ per-game container images. Docker remains available as an explicit opt-in second
   `sudo -u gamesrv-<app> env TMUX_TMPDIR=/srv/gamesrv/<app>/.tmux tmux send-keys -l`
   (`delivery: "console"`, no Docker console relay; `.tmux` is mode `0700` owned by `gamesrv-<app>`,
   keeping `PrivateTmp=true` intact). When `console` is `"rcon"`, the generated RCON password is
-  written to `/srv/gamesrv/<app>/.env` (mode `0640`, owned by `root:gamesrv-<app>`, so the game
-  process cannot rewrite its own unit's environment file) and loaded via
-  `EnvironmentFile=` — never placed in a systemd `Environment=` line (which `systemctl show`
-  exposes; Constitution IV).
+  written to `/etc/opscrew/gamesrv/<app>.env` (mode `0640`, owned by `root:gamesrv-<app>`, inside
+  a root-owned directory so the game process cannot rewrite or symlink its own unit's environment
+  file) and loaded via `EnvironmentFile=` — never placed in a systemd `Environment=` line (which
+  `systemctl show` exposes; Constitution IV). Note: the SHA-256 pin covers `linuxgsm.sh`; LinuxGSM's
+  own runtime modules fetched during `./<serverScript>` or `update` come from upstream LinuxGSM.
 - **Disclosure (D7):** root and anything able to edit systemd units, sudoers rules, or
   `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy` user if in the `docker`
   group) can exceed these bounds. The plan, design summary and guide state this plainly.

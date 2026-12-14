@@ -1827,10 +1827,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       previous,
       edits,
     );
-    const { plan: basePlan, added } = previous
+    const { plan, added } = previous
       ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
       : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [] };
-    const plan = basePlan;
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
       plan: applied.plan,
@@ -2827,7 +2826,13 @@ function withDeclaredGameServer(
   const agent = existing?.agent === undefined ? undefined : withDeclaredGame(existing.agent, game);
   if (runtime === "linuxgsm") {
     const linuxgsm = game.linuxgsm ?? existing?.linuxgsm;
-    if (linuxgsm === undefined) return existing;
+    if (linuxgsm === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        'Declared app sets game.runtime: "linuxgsm" without a game.linuxgsm configuration (serverScript). plan.yaml was not changed.',
+        { hint: "Add game.linuxgsm.serverScript in opscrew/declared.yaml." },
+      );
+    }
     return {
       runtime: "linuxgsm",
       linuxgsm,
@@ -3064,14 +3069,16 @@ function keepPlanSettings(
     ...(previous.observability === undefined
       ? {}
       : { observability: keptObservability(fresh, previous.observability) }),
-    deploy:
-      fresh.app.healthCheck !== undefined
+    deploy: {
+      ...(fresh.app.healthCheck !== undefined
         ? {
             ...fresh.deploy,
             drainSeconds: previous.deploy.drainSeconds,
             ...snapshotSettings(previous.deploy),
           }
-        : keptDeploy(fresh, previous),
+        : keptDeploy(fresh, previous)),
+      ...(gameServer?.runtime === "linuxgsm" ? { strategy: "recreate" as const } : {}),
+    },
     cicd: {
       ...freshCicd,
       ...gitPlatformOf(previous),

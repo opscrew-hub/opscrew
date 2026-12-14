@@ -598,4 +598,35 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       message: expect.stringContaining('game.runtime: "linuxgsm"'),
     });
   });
+
+  it("forces recreate on re-design to linuxgsm and drops linuxgsm when switching back to docker", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.deploy.strategy).toBe("rolling");
+
+    await writeDeclared(
+      deps.paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm:",
+        "    serverScript: valheimserver",
+        "  console: linuxgsm",
+        "",
+      ].join("\n"),
+    );
+    const second = await runDesign(deps, { catalog: euCatalog() });
+    expect(second.plan.gameServer?.runtime).toBe("linuxgsm");
+    expect(second.plan.gameServer?.linuxgsm?.serverScript).toBe("valheimserver");
+    expect(second.plan.deploy.strategy).toBe("recreate");
+
+    await writeDeclared(
+      deps.paths.files.declared,
+      ["schemaVersion: 1", "game:", "  runtime: docker", "  console: attach", ""].join("\n"),
+    );
+    const third = await runDesign(deps, { catalog: euCatalog() });
+    expect(third.plan.gameServer?.runtime).toBe("docker");
+    expect(third.plan.gameServer?.linuxgsm).toBeUndefined();
+  });
 });
