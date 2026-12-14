@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { DeclaredAppSchema, DeployPlanSchema, gameServerRuntimeOf, linuxGsmOf } from "./index";
+import {
+  ALLOWED_LINUXGSM_APT_PACKAGES,
+  DeclaredAppSchema,
+  DeployPlanSchema,
+  gameServerRuntimeOf,
+  linuxGsmOf,
+} from "./index";
 
 function basePlan() {
   return {
@@ -209,5 +215,44 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
       },
     });
     expect(missingAgentConsole.success).toBe(false);
+  });
+
+  it("allows all 54 curated Ubuntu 24.04 LinuxGSM v26.6.0 aptPackages (#354)", () => {
+    const added24 = [
+      "dos2unix",
+      "dotnet-runtime-10.0",
+      "libc++1",
+      "libc6-dev",
+      "libc6:i386",
+      "libcurl4-gnutls-dev:i386",
+      "libgpg-error0:i386",
+      "libicu74",
+      "libidn2-0:i386",
+      "libncursesw6",
+      "libpulse-dev",
+      "libsqlite3-0",
+      "libstdc++5:i386",
+      "libx11-6:i386",
+      "libxext6:i386",
+      "libxi6",
+      "libxml2-utils",
+      "libzstd1",
+      "mono-complete",
+      "openjdk-25-jre",
+      "rng-tools5",
+      "speex",
+      "speex:i386",
+      "zlib1g",
+    ] as const;
+    expect(ALLOWED_LINUXGSM_APT_PACKAGES).toHaveLength(54);
+    expect(new Set(ALLOWED_LINUXGSM_APT_PACKAGES).size).toBe(54);
+    const parsed = DeclaredAppSchema.parse({
+      schemaVersion: 1,
+      game: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "mcserver", aptPackages: [...added24] },
+      },
+    });
+    expect(parsed.game?.linuxgsm?.aptPackages).toEqual([...added24]);
   });
 });
