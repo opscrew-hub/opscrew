@@ -9,6 +9,7 @@ import {
   type PostgresExtension,
   postgresExtensions,
   postgresLogins,
+  postgresUsesVector,
   REDIS_PROTOCOL_KINDS,
   type SelfHostedServiceKind,
   servicesOn,
@@ -1590,6 +1591,49 @@ export function snapshotStep(plan: DeployPlan, folder: string): string[] {
     "  fi",
     "fi",
   ];
+}
+
+/**
+ * Pre-upgrade snapshot before `docker compose up -d --no-deps --wait` recreates a running
+ * `pgvector` container onto a different image (#336). Runs only when snapshots are enabled and a
+ * `pgvector` PostgreSQL service on `APP_SERVER` is already running on a different image; fails
+ * closed before recreating the database container if the snapshot cannot be taken.
+ */
+export function pgvectorUpgradeSnapshotStep(plan: DeployPlan, folder: string): string[] {
+  if (!releaseSnapshotOn(plan)) return [];
+  const vectorServices = servicesOn(plan, APP_SERVER).filter(
+    (service) => service.kind === "postgres" && postgresUsesVector(service),
+  );
+  if (vectorServices.length === 0) return [];
+  const lines: string[] = ['if [ "$MODE" = deploy ]; then', "  _pgv_need_snap=0"];
+  for (const service of vectorServices) {
+    const svc = shellQuote(service.name);
+    lines.push(
+      `  _pgv_id="$(docker compose ps -q ${svc} 2>/dev/null || true)"`,
+      '  if [ -n "$_pgv_id" ]; then',
+      '    _pgv_cur="$(docker inspect -f \'{{.Config.Image}}\' "$_pgv_id" 2>/dev/null || true)"',
+      `    _pgv_new="$(docker compose config --images ${svc} 2>/dev/null | head -n 1 || true)"`,
+      '    if [ -n "$_pgv_cur" ] && [ -n "$_pgv_new" ] && [ "$_pgv_cur" != "$_pgv_new" ]; then',
+      "      _pgv_need_snap=1",
+      "    fi",
+      "  fi",
+    );
+  }
+  const failMsg = `::error::OpsCrew could not take a snapshot before upgrading pgvector, so the database image was not changed and the previous version keeps serving. ${serverLogNote(plan, `${folder}/.snapshots/snapshot.log`)}`;
+  lines.push(
+    '  if [ "$_pgv_need_snap" -eq 1 ]; then',
+    `    ${SNAPSHOT_FUNCTIONS}`,
+    "    _pgv_snap=0",
+    "    snapshot_cmd_take release > /dev/null || _pgv_snap=$?",
+    '    if [ "$_pgv_snap" -ne 0 ]; then',
+    `      echo ${shellQuote(failMsg)} >&2`,
+    "      exit 1",
+    "    fi",
+    `    echo ${shellQuote("OpsCrew took a snapshot of the database before upgrading the pgvector image.")}`,
+    "  fi",
+    "fi",
+  );
+  return lines;
 }
 
 /** The minute of each hour at which the deploy user's crontab runs `take scheduled`. */

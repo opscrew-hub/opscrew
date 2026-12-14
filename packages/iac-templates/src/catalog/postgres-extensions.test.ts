@@ -21,10 +21,20 @@ import { renderCompose } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
 import { snapshotScript } from "../workflow/snapshot-script";
-import { partRestore, snapshotFunctions, snapshotParts } from "../workflow/snapshots";
+import {
+  partRestore,
+  pgvectorUpgradeSnapshotStep,
+  snapshotFunctions,
+  snapshotParts,
+} from "../workflow/snapshots";
 import { withLogins } from "./__fixtures__/plans";
 import { initStepsFor, serviceImageKey, serviceImageRef } from "./index";
-import { extensionsCheck, extensionsSetup } from "./postgres-extensions";
+import {
+  extensionsCheck,
+  extensionsSetup,
+  extensionsUpdate,
+  extensionsUpdateCheck,
+} from "./postgres-extensions";
 import { loginsCheck, loginsSetup } from "./postgres-logins";
 
 const APP_IMAGE = `ghcr.io/example/app@sha256:${"a".repeat(64)}`;
@@ -205,6 +215,11 @@ describe("PostgreSQL extensions (045)", () => {
           extensionsSetup("db", ["vector", "uuid-ossp"], { guardEventTriggers: false }),
         ],
       },
+      {
+        service: "db",
+        check: ["sh", "-c", extensionsUpdateCheck(["vector"])],
+        run: ["sh", "-c", extensionsUpdate("db", ["vector"], { guardEventTriggers: false })],
+      },
     ]);
 
     const both = withExtensions(withLogins(testPlan()), ["vector"]);
@@ -213,6 +228,11 @@ describe("PostgreSQL extensions (045)", () => {
         service: "db",
         check: ["sh", "-c", extensionsCheck(["vector"])],
         run: ["sh", "-c", extensionsSetup("db", ["vector"], { guardEventTriggers: true })],
+      },
+      {
+        service: "db",
+        check: ["sh", "-c", extensionsUpdateCheck(["vector"])],
+        run: ["sh", "-c", extensionsUpdate("db", ["vector"], { guardEventTriggers: true })],
       },
       {
         service: "db",
@@ -228,6 +248,14 @@ describe("PostgreSQL extensions (045)", () => {
     expect(check).toContain("uuid-ossp");
     expect(check).not.toContain("pg_database_collation_actual_version");
 
+    // Update check and update script use ALTER EXTENSION ... UPDATE guarded by default_version
+    const updCheck = extensionsUpdateCheck(["vector"]);
+    expect(updCheck).toContain("pg_available_extensions");
+    expect(updCheck).toContain("IS DISTINCT FROM a.default_version");
+    const upd = extensionsUpdate("db", ["vector"], { guardEventTriggers: true });
+    expect(upd).toContain("pg_event_trigger");
+    expect(upd).toContain('ALTER EXTENSION "vector" UPDATE;');
+
     // Setup script guards event triggers when requested and creates extensions cleanly
     const setup = extensionsSetup("db", ["vector", "uuid-ossp"], { guardEventTriggers: true });
     expect(setup).toContain("pg_event_trigger");
@@ -235,6 +263,22 @@ describe("PostgreSQL extensions (045)", () => {
     expect(setup).not.toContain("REFRESH COLLATION VERSION");
     expect(setup).toContain('CREATE EXTENSION IF NOT EXISTS "vector" CASCADE;');
     expect(setup).toContain('CREATE EXTENSION IF NOT EXISTS "uuid-ossp" CASCADE;');
+  });
+
+  it("emits a fail-closed pre-upgrade snapshot step only for pgvector plans (#336)", () => {
+    expect(pgvectorUpgradeSnapshotStep(testPlan(), "/srv/apps/shop")).toEqual([]);
+    const vecPlan = withExtensions(testPlan(), ["vector"]);
+    const lines = pgvectorUpgradeSnapshotStep(vecPlan, "/srv/apps/shop");
+    const script = lines.join("\n");
+    expect(script).toContain("docker inspect -f '{{.Config.Image}}'");
+    expect(script).toContain("docker compose config --images db");
+    expect(script).toContain("snapshot_cmd_take release");
+    expect(script).toContain('if [ "$_pgv_snap" -ne 0 ]; then');
+    expect(script).toContain("exit 1");
+    if (shWorks()) {
+      const check = spawnSync("sh", ["-n"], { input: `${script}\n`, encoding: "utf8" });
+      expect(check.status, check.stderr).toBe(0);
+    }
   });
 
   it("keeps the configured extensions in every restore of a snapshot, drills and Portainer's included (T4508)", () => {
