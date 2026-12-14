@@ -681,7 +681,7 @@ async function provisionFlow(
   await requireUptimeSettings(deps.paths, plan);
   const requirements = await readRequirements(deps);
   if (isOwnSwarmPlan(plan)) {
-    return provisionOwnSwarm(deps, plan, options);
+    return provisionOwnSwarm(deps, plan, options, requirements);
   }
   const ownServer = plan.target.provider === "own";
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);

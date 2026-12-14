@@ -1,37 +1,33 @@
-import { inspectSwarmHost, planSwarmDeploy, swarmStackName } from "@opscrew/connector-ssh-host";
+import { inspectSwarmHost, swarmStackName } from "@opscrew/connector-ssh-host";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { ownSwarmStack, readOwnSwarmPin } from "../own/swarm";
+import { parseSwarmReplicas, readOwnSwarmPin } from "../own/swarm";
 import { connectOwnServer } from "../shared/own-server";
 import type { HostDifference } from "./host";
 import type { DriftOptions, DriftReport } from "./types";
 
 /**
- * Read-only drift check for an app deployed on the user's own Docker Swarm manager over SSH
- * (T7507, ADR 0045):
- * - Connects over SSH with pinned host key and inspects Swarm state read-only (`inspectSwarmHost`).
- * - Compares cluster ID and data node ID against `.opscrew/own-swarm.json`.
- * - Checks that stack `opscrew-<app>` exists, all services have desired replicas running, and
- *   `planSwarmDeploy` has no blocking findings (such as port conflicts or foreign stack collision).
+ * Read-only drift detection for an app deployed to the user's own Docker Swarm manager over SSH
+ * (ADR 0045, T7507): inspects Swarm state, checks `.opscrew/own-swarm.json` cluster & data-node
+ * pin, verifies `opscrew-<app>` stack presence and service replica health.
  */
 export async function ownSwarmDrift(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: DriftOptions = {},
 ): Promise<DriftReport> {
-  const stackName = swarmStackName(plan.app.name);
+  const checkedAt = deps.clock.now().toISOString();
   const session = await connectOwnServer(deps, {
     hostKey: options.hostKey,
     services: options.services?.own,
   });
 
-  deps.reporter.step("Inspecting Docker Swarm over SSH (read-only)");
   const facts = await inspectSwarmHost(session.remote);
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
-    action: "inspect Docker Swarm for drift (read-only)",
-    target: "own-swarm",
+    action: "inspect Docker Swarm manager for drift (read-only)",
+    target: "own server",
     decision: "allow",
   });
 
@@ -41,85 +37,77 @@ export async function ownSwarmDrift(
   for (const finding of facts.findings) {
     differences.push({
       area: "server",
-      title: `Docker Swarm (${finding.code})`,
+      title: "Docker Swarm manager state",
       detail: `${finding.message} ${finding.hint}`,
       restoredByProvision: false,
     });
   }
 
+  const stackName = swarmStackName(plan.app.name);
+  const existingStack =
+    facts.active && facts.controlAvailable
+      ? facts.stacks.find((s) => s.name === stackName)
+      : undefined;
+
   const pin = await readOwnSwarmPin(deps.paths);
   if (pin === undefined) {
-    notes.push(
-      "OpsCrew's local Swarm pin (.opscrew/own-swarm.json) is missing; run `opscrew provision` to record the cluster and data node pin again.",
-    );
-  } else {
+    if (existingStack !== undefined) {
+      differences.push({
+        area: "record",
+        title: "Swarm data-node pin (.opscrew/own-swarm.json)",
+        detail: `Stack "${stackName}" exists on the Swarm, but .opscrew/own-swarm.json is missing on this computer. Restore {"clusterId", "dataNodeId"} from \`docker info\` on the manager that holds your volumes so provision does not treat it as a foreign stack.`,
+        restoredByProvision: false,
+      });
+    } else {
+      notes.push(
+        "OpsCrew's local record of the Swarm cluster and data node (.opscrew/own-swarm.json) is missing; run `opscrew provision` to record it.",
+      );
+    }
+  } else if (facts.active && facts.controlAvailable) {
     if (facts.clusterId !== undefined && facts.clusterId !== pin.clusterId) {
       differences.push({
         area: "record",
-        title: "Docker Swarm cluster mismatch",
-        detail: `App is pinned to cluster ${pin.clusterId}, but SSH reached cluster ${facts.clusterId}.`,
+        title: "Swarm cluster ID",
+        detail: `Recorded cluster ID is ${pin.clusterId}, but SSH now reaches cluster ${facts.clusterId}.`,
         restoredByProvision: false,
       });
     }
     if (facts.nodeId !== undefined && facts.nodeId !== pin.dataNodeId) {
       differences.push({
         area: "record",
-        title: "Docker Swarm data-node pin mismatch",
-        detail: `App data is pinned to node ${pin.dataNodeId}, but SSH reached node ${facts.nodeId}. Reconnect to ${pin.dataNodeId} or move volumes manually before re-pinning.`,
+        title: "Swarm data-node pin",
+        detail: `App data is pinned to node ${pin.dataNodeId}, but SSH now reaches node ${facts.nodeId}. OpsCrew never moves data silently.`,
         restoredByProvision: false,
       });
     }
   }
 
   if (facts.active && facts.controlAvailable) {
-    const existing = facts.stacks.find((s) => s.name === stackName);
-    if (existing === undefined) {
+    if (existingStack === undefined) {
       differences.push({
         area: "app",
-        title: `Swarm stack "${stackName}" is missing`,
-        detail: `Stack "${stackName}" is not deployed on the Swarm. Run \`opscrew provision\` to deploy it.`,
+        title: `Swarm stack "${stackName}"`,
+        detail: `Stack "${stackName}" is missing from the Swarm manager. Run \`opscrew provision\` to redeploy it.`,
         restoredByProvision: true,
       });
     } else {
       const services = facts.services.filter((s) => s.stack === stackName);
       for (const svc of services) {
-        const [runningStr = "0", desiredStr = "0"] = svc.replicas.split("/");
-        const running = Number.parseInt(runningStr, 10);
-        const desired = Number.parseInt(desiredStr, 10);
-        if (Number.isNaN(running) || Number.isNaN(desired) || desired === 0 || running < desired) {
+        const parsed = parseSwarmReplicas(svc.replicas);
+        if (parsed === undefined || parsed.desired === 0 || parsed.running < parsed.desired) {
           differences.push({
             area: "app",
-            title: `Swarm service ${svc.name} is not at desired replicas`,
-            detail: `Service "${svc.name}" reports ${svc.replicas} replicas. Inspect with \`docker stack ps ${stackName}\`.`,
+            title: `Swarm service "${svc.name}"`,
+            detail: `Service "${svc.name}" reports replicas ${svc.replicas} (expected all desired replicas running).`,
             restoredByProvision: false,
           });
         }
       }
     }
-
-    if (facts.nodeId !== undefined && (pin === undefined || pin.dataNodeId === facts.nodeId)) {
-      const { rendered, configFiles, ports } = ownSwarmStack(
-        plan,
-        { acmeEmail: undefined },
-        facts.nodeId,
+    if ((facts.managers ?? 1) > 1) {
+      notes.push(
+        `Swarm cluster has ${facts.managers} managers; stateful services remain pinned to node ${facts.nodeId ?? "unknown"}.`,
       );
-      const deployPlan = planSwarmDeploy(facts, {
-        app: plan.app.name,
-        stackContent: rendered.stack.content,
-        configFiles,
-        ports,
-        ownedByOpsCrew: pin !== undefined,
-      });
-      const existingCodes = new Set(facts.findings.map((f) => f.code));
-      for (const finding of deployPlan.findings) {
-        if (existingCodes.has(finding.code)) continue;
-        differences.push({
-          area: "server",
-          title: `Swarm deploy check (${finding.code})`,
-          detail: `${finding.message} ${finding.hint}`,
-          restoredByProvision: false,
-        });
-      }
     }
   }
 
@@ -130,7 +118,7 @@ export async function ownSwarmDrift(
     foreignDnsRecords: [],
     host: { differences },
     clean: differences.length === 0,
-    checkedAt: deps.clock.now().toISOString(),
+    checkedAt,
     provider: "own",
     ...(notes.length > 0 ? { notes } : {}),
   };

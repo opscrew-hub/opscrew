@@ -16,12 +16,11 @@ import {
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
-  requireSwarmStackSupport,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type OwnDeployTarget, webProcessOf } from "@opscrew/plan-schema";
 import { z } from "zod";
-import { originTlsHostnames } from "../provision/origin-tls";
+import { requireSwarmStack } from "../portainer/swarm";
 import { planFile } from "../runners/words";
 
 /**
@@ -184,13 +183,21 @@ export async function resolveOwnSwarmNode(
 }
 
 /**
- * Refuses any feature in `plan` that a Swarm stack does not support yet (FR-7509), including
- * Cloudflare origin TLS to the stack's Caddy.
+ * Refuses any feature in `plan` that a Swarm stack does not support yet (FR-7509), delegating to
+ * the shared {@link requireSwarmStack} check.
  */
 export function requireOwnSwarmStack(plan: DeployPlan): void {
   if (!isOwnSwarmPlan(plan)) return;
-  const hostnames = originTlsHostnames(plan);
-  requireSwarmStackSupport(plan, hostnames.length === 0 ? {} : { originTls: { hostnames } });
+  requireSwarmStack(plan);
+}
+
+/** Parses Docker Swarm replica counts (`"1/1"`, `"2/3"`) consistently across verify and drift. */
+export function parseSwarmReplicas(
+  replicas: string,
+): { running: number; desired: number } | undefined {
+  const match = replicas.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (match?.[1] === undefined || match[2] === undefined) return undefined;
+  return { running: Number.parseInt(match[1], 10), desired: Number.parseInt(match[2], 10) };
 }
 
 /** Host/ingress ports an own Swarm stack publishes (`[80, 443]` for public web, `[]` for tunnel or worker). */

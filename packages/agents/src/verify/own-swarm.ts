@@ -2,16 +2,11 @@ import { inspectSwarmHost, swarmStackName } from "@opscrew/connector-ssh-host";
 import type { CheckResult } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { readOwnSwarmPin } from "../own/swarm";
+import { parseSwarmReplicas, readOwnSwarmPin } from "../own/swarm";
 import type { OwnServerServices } from "../provision/types";
-import { checkResult } from "../shared";
+import { checkResult, summarizeChecks } from "../shared";
 import { connectOwnServer } from "../shared/own-server";
-
-function parseReplicas(replicas: string): { running: number; desired: number } | undefined {
-  const match = replicas.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
-  if (match?.[1] === undefined || match[2] === undefined) return undefined;
-  return { running: Number.parseInt(match[1], 10), desired: Number.parseInt(match[2], 10) };
-}
+import { reportChecks } from "./checks";
 
 /**
  * Read-only verification checks for an app deployed to the user's own Docker Swarm manager
@@ -48,10 +43,6 @@ export async function verifyOwnSwarmStack(
         "fail",
         facts.findings.map((f) => f.message).join(" ") ||
           "Server is not an active Docker Swarm manager.",
-        {
-          remediation:
-            "Connect OpsCrew to an active Swarm manager node and check `docker info` on the host.",
-        },
       ),
     );
     return checks;
@@ -60,7 +51,7 @@ export async function verifyOwnSwarmStack(
     checkResult(
       "swarm-manager",
       "Docker Swarm manager",
-      "info",
+      "high",
       "pass",
       `Active Docker Swarm manager (${facts.managers ?? 1} manager${(facts.managers ?? 1) === 1 ? "" : "s"}, ${facts.nodes ?? 1} node${(facts.nodes ?? 1) === 1 ? "" : "s"}).`,
     ),
@@ -85,10 +76,6 @@ export async function verifyOwnSwarmStack(
         "high",
         "fail",
         `Recorded Swarm pin (cluster ${pin.clusterId}, node ${pin.dataNodeId}) does not match inspected manager (cluster ${facts.clusterId}, node ${facts.nodeId}).`,
-        {
-          remediation:
-            "Reconnect OpsCrew to the manager node that holds your app's volumes, or follow the manual data-move steps before re-pinning.",
-        },
       ),
     );
   } else {
@@ -96,7 +83,7 @@ export async function verifyOwnSwarmStack(
       checkResult(
         "swarm-pin",
         "Docker Swarm data-node pin",
-        "info",
+        "high",
         "pass",
         `Swarm cluster and data-node pin match (${pin.dataNodeId}).`,
       ),
@@ -112,8 +99,7 @@ export async function verifyOwnSwarmStack(
         `Swarm stack ${stackName}`,
         "high",
         "fail",
-        `Swarm stack "${stackName}" is not present on the manager.`,
-        { remediation: "Run `opscrew provision` to deploy the Swarm stack." },
+        `Stack "${stackName}" is not present on the manager.`,
       ),
     );
     return checks;
@@ -121,7 +107,7 @@ export async function verifyOwnSwarmStack(
 
   const services = facts.services.filter((s) => s.stack === stackName);
   const unhealthy = services.filter((s) => {
-    const parsed = parseReplicas(s.replicas);
+    const parsed = parseSwarmReplicas(s.replicas);
     return parsed === undefined || parsed.desired === 0 || parsed.running < parsed.desired;
   });
   if (unhealthy.length > 0) {
@@ -132,9 +118,6 @@ export async function verifyOwnSwarmStack(
         "high",
         "fail",
         `Swarm stack "${stackName}" has unhealthy services: ${unhealthy.map((s) => `${s.name} (${s.replicas})`).join(", ")}.`,
-        {
-          remediation: `Run \`docker stack ps ${stackName}\` on the Swarm manager to inspect task failures.`,
-        },
       ),
     );
   } else {
@@ -142,7 +125,7 @@ export async function verifyOwnSwarmStack(
       checkResult(
         "swarm-stack",
         `Swarm stack ${stackName}`,
-        "info",
+        "high",
         "pass",
         `Swarm stack "${stackName}" is running (${services.length} service${services.length === 1 ? "" : "s"} healthy).`,
       ),
@@ -150,4 +133,26 @@ export async function verifyOwnSwarmStack(
   }
 
   return checks;
+}
+
+/**
+ * Standalone `opscrew verify` path for an own Docker Swarm target (T7507, ADR 0045):
+ * runs read-only Swarm manager/pin/stack checks without executing standalone Compose host/edge/tfvars checks.
+ */
+export async function verifyOwnSwarm(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: { hostKey?: string | undefined; own?: OwnServerServices | undefined } = {},
+) {
+  const checks = await verifyOwnSwarmStack(deps, plan, options);
+  const say = (text: string) => deps.redactor.redact(text);
+  reportChecks(deps.reporter, checks, say);
+  const passed = checks.every((check) => check.status !== "fail");
+  return {
+    passed,
+    checks,
+    summary: summarizeChecks(checks),
+    plan,
+    ...(plan.dns.domain !== undefined ? { url: `https://${plan.dns.domain}` } : {}),
+  };
 }

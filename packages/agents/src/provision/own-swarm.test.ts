@@ -229,7 +229,7 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
         swarm: true,
         services: [],
       }),
-    ).toThrow(/Docker Swarm on your own server/i);
+    ).toThrow(/Docker Swarm/i);
   });
 
   it("provisions with --plan-only then applies, streams secrets via stdin, and records .opscrew/own-swarm.json", async () => {
@@ -359,5 +359,106 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
       destroyOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } }),
     ).rejects.toThrow(/not approved/i);
     expect(calls.some((c) => c.cmd.includes("swarm-remove"))).toBe(false);
+  });
+
+  it("refuses destroy against an inactive Swarm or mismatched node WITHOUT deleting .opscrew/own-swarm.json (L1)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-rm-guard-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+
+    const inactiveRemote = makeFakeRemote(
+      swarmInspectStdout({ active: false, controlAvailable: false, stacks: [] }),
+    ).remote;
+    await expect(
+      destroyOwnSwarm(deps, plan, { services: { own: { remote: () => inactiveRemote } } }),
+    ).rejects.toThrow(/not active/i);
+    expect(await readOwnSwarmPin(deps.paths)).toEqual({ clusterId: CLUSTER_1, dataNodeId: NODE_A });
+
+    const wrongNodeRemote = makeFakeRemote(
+      swarmInspectStdout({ nodeId: NODE_B, stacks: [] }),
+    ).remote;
+    await expect(
+      destroyOwnSwarm(deps, plan, { services: { own: { remote: () => wrongNodeRemote } } }),
+    ).rejects.toThrow(/never moves the app's data/i);
+    expect(await readOwnSwarmPin(deps.paths)).toEqual({ clusterId: CLUSTER_1, dataNodeId: NODE_A });
+  });
+
+  it("refuses tunnel provision BEFORE approval when CLOUDFLARE_TUNNEL_TOKEN is missing, and --plan-only never mutates even with --approve", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-tunnel-"));
+    dirs.push(dir);
+    let approvalCalled = false;
+    const deps = await makeDeps(dir);
+    deps.approvals = {
+      async request(req: ApprovalRequest): Promise<ApprovalRecord> {
+        approvalCalled = true;
+        return {
+          id: "test-approval",
+          kind: req.kind,
+          title: req.title,
+          approved: true,
+          approver: "test",
+          decidedAt: "2026-12-14T00:00:00Z",
+        };
+      },
+    } as unknown as PhaseDeps["approvals"];
+
+    const base = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "plan.yaml");
+    const tunnelPlan = DeployPlanSchema.parse({
+      ...base,
+      dns: { ...base.dns, proxied: true },
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "tunnel",
+        swarm: true,
+      },
+      deploy: { ...base.deploy, snapshots: false },
+    });
+
+    const { remote, calls } = makeFakeRemote(swarmInspectStdout({}));
+    await expect(
+      provisionOwnSwarm(deps, tunnelPlan, { services: { own: { remote: () => remote } } }),
+    ).rejects.toThrow(/CLOUDFLARE_TUNNEL_TOKEN/);
+    expect(approvalCalled).toBe(false);
+
+    // Now test --plan-only with --approve still never mutates
+    const publicPlan = await makeOwnSwarmPlan();
+    const envFile = join(dir, ".env.prod");
+    await writeFile(
+      envFile,
+      `${publicPlan.app.env.map((v) => `${v.name}=test-value`).join("\n")}\n`,
+      "utf8",
+    );
+    deps.env.OPSCREW_APP_ENV_FILE = envFile;
+    const first = await provisionOwnSwarm(deps, publicPlan, {
+      planOnly: true,
+      services: { own: { remote: () => remote } },
+    });
+    const second = await provisionOwnSwarm(deps, publicPlan, {
+      planOnly: true,
+      approveHashes: [first.stackPlanHash ?? ""],
+      services: { own: { remote: () => remote } },
+    });
+    expect(second.applied).toBe(false);
+    expect(calls.some((c) => c.cmd.includes("swarm-deploy"))).toBe(false);
+  });
+
+  it("reports drift (clean: false) when .opscrew/own-swarm.json is missing while the stack exists", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-nopin-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    const { remote } = makeFakeRemote(
+      swarmInspectStdout({
+        stacks: [{ Name: `opscrew-${plan.app.name}`, Services: 1 }],
+        services: [{ ID: "s1", Name: `opscrew-${plan.app.name}_app`, Replicas: "1/1", Ports: "" }],
+      }),
+    );
+    const report = await ownSwarmDrift(deps, plan, { services: { own: { remote: () => remote } } });
+    expect(report.clean).toBe(false);
+    expect(report.host?.differences.some((d) => d.area === "record")).toBe(true);
   });
 });

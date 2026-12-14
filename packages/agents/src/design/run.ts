@@ -1209,8 +1209,9 @@ async function priceOptions(
   const ownRecord = requirements.provider === "own" ? await readOwnServer(deps.paths) : undefined;
   const ownSwarm =
     requirements.provider === "own" &&
-    (ownRecord?.swarm === true ||
-      (previous?.target.provider === "own" && previous.target.swarm === true));
+    (ownRecord !== undefined
+      ? ownRecord.swarm === true
+      : previous?.target.provider === "own" && previous.target.swarm === true);
   const designed = await componentsFor(
     deps,
     inputs,
@@ -1780,7 +1781,6 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       signals,
       ...(previous ? { createdAt: previous.createdAt } : {}),
       ...(preview.access !== undefined ? { access: preview.access } : {}),
-      ...(preview.ownSwarm === true ? { ownSwarm: true } : {}),
       ...(preview.serving !== undefined ? { serving: preview.serving } : {}),
       ...(preview.ownSwarm === true ? { ownSwarm: true } : {}),
       ...(preview.portainer !== undefined ? { portainer: preview.portainer } : {}),

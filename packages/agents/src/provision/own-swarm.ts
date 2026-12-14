@@ -34,11 +34,25 @@ function swarmPlanFile(deps: Pick<PhaseDeps, "paths">, hash: string): string {
 async function assembleOwnSwarmValues(
   deps: PhaseDeps,
   plan: DeployPlan,
+  options: { registerSecrets: boolean },
 ): Promise<{
   app: Record<string, string>;
   appNames: string[];
   opscrew: Record<string, string | undefined>;
 }> {
+  if (plan.target.provider === "own" && plan.target.access === "tunnel") {
+    const token = deps.env.CLOUDFLARE_TUNNEL_TOKEN?.trim();
+    if (!token) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "Deploying an own Docker Swarm stack in tunnel mode requires CLOUDFLARE_TUNNEL_TOKEN, because OpsCrew deploys the Swarm stack directly over SSH without provisioning a separate Cloudflare Terraform root.",
+        {
+          hint: "Export CLOUDFLARE_TUNNEL_TOKEN for your Cloudflare Tunnel and run `opscrew provision` again, or switch to public access in `opscrew interview`.",
+        },
+      );
+    }
+  }
+
   const envFile = deps.env.OPSCREW_APP_ENV_FILE?.trim();
   const dotenvText =
     envFile !== undefined && envFile !== "" ? ((await readTextIfExists(envFile)) ?? "") : "";
@@ -58,7 +72,13 @@ async function assembleOwnSwarmValues(
         }
       : {}),
   });
-  await registerAppSecrets(deps, plan, environment);
+  if (options.registerSecrets) {
+    await registerAppSecrets(deps, plan, environment);
+  } else {
+    for (const [key, value] of Object.entries(environment.values.app)) {
+      if (value) deps.redactor.addLiteral(value, key);
+    }
+  }
 
   const opscrew: Record<string, string | undefined> = {};
   const { db, services } = environment.values;
@@ -70,7 +90,9 @@ async function assembleOwnSwarmValues(
     opscrew[variable] = services[service]?.[secret];
   }
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {
-    opscrew[PORTAINER_STACK_VARIABLES.tunnelToken] = deps.env.CLOUDFLARE_TUNNEL_TOKEN;
+    const token = deps.env.CLOUDFLARE_TUNNEL_TOKEN?.trim();
+    if (token) deps.redactor.addLiteral(token, "CLOUDFLARE_TUNNEL_TOKEN");
+    opscrew[PORTAINER_STACK_VARIABLES.tunnelToken] = token;
   }
 
   return {
@@ -103,13 +125,18 @@ function formatSwarmPlanDetails(plan: SwarmHostPlan, multiManagerNote?: string):
  *   cluster/node pin (L1: data never moves silently).
  * - Multi-manager Swarms (`managers > 1`) are supported with stateful services pinned by
  *   `node.id == <dataNodeId>` and an explicit advisory.
- * - Hash-bound `SwarmHostPlan` (`planSwarmDeploy` + `swarmPlanHash`), applied only after approval,
- *   streaming secrets solely over stdin (never written to disk or CLI args).
+ * - Validates required environment values (including `CLOUDFLARE_TUNNEL_TOKEN` for tunnel mode)
+ *   BEFORE asking for approval, without persisting secrets on `--plan-only`.
+ * - `--plan-only` never mutates (even if `--approve` is also passed).
+ * - Records `.opscrew/own-swarm.json` once approved and before `applySwarmPlan`, so a partial
+ *   apply failure never loses the L1 cluster/node binding.
+ * - DNS records and external Cloudflare Tunnels are managed by the user on an own Swarm target.
  */
 export async function provisionOwnSwarm(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ProvisionOptions = {},
+  requirements?: Pick<Requirements, "contactEmail">,
 ): Promise<ProvisionResult> {
   requireOwnSwarmStack(plan);
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
@@ -136,7 +163,8 @@ export async function provisionOwnSwarm(
     deps.reporter.info(resolved.multiManagerNote);
   }
 
-  const { rendered, configFiles, ports } = ownSwarmStack(plan, {}, resolved.dataNodeId);
+  const runtimeCtx = requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {};
+  const { rendered, configFiles, ports } = ownSwarmStack(plan, runtimeCtx, resolved.dataNodeId);
   const swarmPlan = planSwarmDeploy(facts, {
     app: plan.app.name,
     stackContent: rendered.stack.content,
@@ -153,14 +181,16 @@ export async function provisionOwnSwarm(
     );
   }
 
+  // Validate required env keys (including CLOUDFLARE_TUNNEL_TOKEN) BEFORE saving/approval.
+  const dryValues = await assembleOwnSwarmValues(deps, plan, { registerSecrets: false });
+  ownSwarmStackEnv(rendered, dryValues);
+
   const hash = swarmPlanHash(swarmPlan);
   const savedFile = swarmPlanFile(deps, hash);
   await writeFileAtomic(savedFile, `${JSON.stringify(swarmPlan, null, 2)}\n`);
 
-  const preApproved = (options.approveHashes ?? []).some(
-    (h) => h.trim().toLowerCase() === hash.toLowerCase(),
-  );
-  if (options.planOnly === true && !preApproved) {
+  // Constitution Principle I: --plan-only NEVER mutates, even if approveHashes is also passed.
+  if (options.planOnly === true) {
     deps.reporter.info(
       `Saved Swarm host plan (${toPosixRelative(deps.paths.root, savedFile)}). Approve it with \`${rerun} --approve ${hash}\`.`,
     );
@@ -177,6 +207,9 @@ export async function provisionOwnSwarm(
     };
   }
 
+  const preApproved = (options.approveHashes ?? []).some(
+    (h) => h.trim().toLowerCase() === hash.toLowerCase(),
+  );
   if (!preApproved) {
     const decision = await deps.approvals.request({
       kind: "host-apply",
@@ -193,8 +226,15 @@ export async function provisionOwnSwarm(
     }
   }
 
-  const values = await assembleOwnSwarmValues(deps, plan);
+  const values = await assembleOwnSwarmValues(deps, plan, { registerSecrets: true });
   const env = ownSwarmStackEnv(rendered, values);
+
+  // Record the L1 cluster+node pin immediately after approval and before apply, so even a partial
+  // failure preserves ownership and prevents silent data-node drift on retry.
+  await recordOwnSwarmPin(deps.paths, {
+    clusterId: resolved.clusterId,
+    dataNodeId: resolved.dataNodeId,
+  });
 
   deps.reporter.step(`Deploying Swarm stack "${swarmPlan.stackName}"`);
   await applySwarmPlan(session.remote, swarmPlan, {
@@ -206,15 +246,20 @@ export async function provisionOwnSwarm(
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
-    action: `deploy Swarm stack "${swarmPlan.stackName}"`,
-    target: hash,
+    action: `deploy Swarm stack "${swarmPlan.stackName}" (${hash.slice(0, 12)})`,
+    target: "own server",
     decision: "allow",
   });
 
-  await recordOwnSwarmPin(deps.paths, {
-    clusterId: resolved.clusterId,
-    dataNodeId: resolved.dataNodeId,
-  });
+  if (
+    plan.dns.domain !== undefined &&
+    plan.target.provider === "own" &&
+    plan.target.access === "public"
+  ) {
+    deps.reporter.info(
+      `Point DNS for ${plan.dns.domain} to your Swarm manager's public address; OpsCrew deploys the Swarm stack over SSH without modifying external DNS records.`,
+    );
+  }
   deps.reporter.success(
     `Deployed Swarm stack "${swarmPlan.stackName}" on cluster ${resolved.clusterId} (data pinned to node ${resolved.dataNodeId}).`,
   );

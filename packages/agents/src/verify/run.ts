@@ -78,7 +78,7 @@ import {
   nodeFetchWithLookup,
   type TlsConnect,
 } from "./net";
-import { verifyOwnSwarmStack } from "./own-swarm";
+import { verifyOwnSwarm } from "./own-swarm";
 import {
   hideRecordedPortainerAddress,
   hideRoute,
@@ -257,6 +257,9 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       { hint: `Run \`opscrew verify${flag}\` without it.` },
     );
   }
+  if (isOwnSwarmPlan(plan)) {
+    return verifyOwnSwarm(deps, plan, { own: options.own });
+  }
   if (serverless) {
     const fetch = options.fetch ?? deps.fetch;
     return verifySite(deps, plan, {
@@ -422,9 +425,6 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           flag,
         })
       : outcome.checks;
-  }
-  if (isOwnSwarmPlan(plan)) {
-    checked.push(...(await verifyOwnSwarmStack(deps, plan, { own: options.own })));
   }
   const say = (text: string) =>
     deps.redactor.redact(withoutRoute(replaceNames(text, hidden, "your server"), route));
