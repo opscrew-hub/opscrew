@@ -61,6 +61,12 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
      `dataEncryption`, and `snapshots` (design sets `deploy.snapshots: false` and explains why).
    - Any plan feature unsupported by the Swarm stack renderer is refused upfront by
      `requireSwarmStackSupport`.
+   - On an own Docker Swarm target over SSH, OpsCrew manages only the Swarm stack on the manager
+     host via `SwarmHostPlan` (no separate Terraform/OpenTofu Cloudflare root). External DNS
+     records (pointing to the Swarm ingress IP), external Cloudflare Tunnels (passed via
+     `CLOUDFLARE_TUNNEL_TOKEN` before approval), and external HTTPS probes remain user-managed;
+     `opscrew verify` checks Swarm manager state, the `.opscrew/own-swarm.json` pin, stack
+     presence, and service replica health over SSH.
 
 ## Consequences
 
@@ -68,3 +74,4 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   `StackPlan` without touching host firewall, systemd, or Swarm cluster membership.
 - Moving an app's data to another Swarm node is explicit: stop the app, copy its
   `<stack>_*` volumes to the new node, remove `.opscrew/own-swarm.json`, and re-provision.
+

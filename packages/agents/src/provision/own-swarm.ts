@@ -94,6 +94,11 @@ async function assembleOwnSwarmValues(
     if (token) deps.redactor.addLiteral(token, "CLOUDFLARE_TUNNEL_TOKEN");
     opscrew[PORTAINER_STACK_VARIABLES.tunnelToken] = token;
   }
+  if (!options.registerSecrets) {
+    for (const [key, value] of Object.entries(opscrew)) {
+      if (value) deps.redactor.addLiteral(value, key);
+    }
+  }
 
   return {
     app: environment.values.app,

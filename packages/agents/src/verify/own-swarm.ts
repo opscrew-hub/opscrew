@@ -43,6 +43,10 @@ export async function verifyOwnSwarmStack(
         "fail",
         facts.findings.map((f) => f.message).join(" ") ||
           "Server is not an active Docker Swarm manager.",
+        {
+          remediation:
+            "Connect OpsCrew to an active Swarm manager node and check `docker info` on the host.",
+        },
       ),
     );
     return checks;
@@ -51,7 +55,7 @@ export async function verifyOwnSwarmStack(
     checkResult(
       "swarm-manager",
       "Docker Swarm manager",
-      "high",
+      "info",
       "pass",
       `Active Docker Swarm manager (${facts.managers ?? 1} manager${(facts.managers ?? 1) === 1 ? "" : "s"}, ${facts.nodes ?? 1} node${(facts.nodes ?? 1) === 1 ? "" : "s"}).`,
     ),
@@ -66,6 +70,7 @@ export async function verifyOwnSwarmStack(
         "medium",
         "warn",
         "No local Swarm data-node pin (.opscrew/own-swarm.json) found; run `opscrew provision` to record it.",
+        { remediation: "Run `opscrew provision` to record the cluster and data-node pin." },
       ),
     );
   } else if (pin.clusterId !== facts.clusterId || pin.dataNodeId !== facts.nodeId) {
@@ -76,6 +81,10 @@ export async function verifyOwnSwarmStack(
         "high",
         "fail",
         `Recorded Swarm pin (cluster ${pin.clusterId}, node ${pin.dataNodeId}) does not match inspected manager (cluster ${facts.clusterId}, node ${facts.nodeId}).`,
+        {
+          remediation:
+            "Reconnect OpsCrew to the manager node that holds your app's volumes, or move volumes intentionally before re-pinning.",
+        },
       ),
     );
   } else {
@@ -83,7 +92,7 @@ export async function verifyOwnSwarmStack(
       checkResult(
         "swarm-pin",
         "Docker Swarm data-node pin",
-        "high",
+        "info",
         "pass",
         `Swarm cluster and data-node pin match (${pin.dataNodeId}).`,
       ),
@@ -100,6 +109,7 @@ export async function verifyOwnSwarmStack(
         "high",
         "fail",
         `Stack "${stackName}" is not present on the manager.`,
+        { remediation: "Run `opscrew provision` to deploy the Swarm stack." },
       ),
     );
     return checks;
@@ -118,6 +128,9 @@ export async function verifyOwnSwarmStack(
         "high",
         "fail",
         `Swarm stack "${stackName}" has unhealthy services: ${unhealthy.map((s) => `${s.name} (${s.replicas})`).join(", ")}.`,
+        {
+          remediation: `Run \`docker stack ps ${stackName}\` on the Swarm manager to inspect task failures.`,
+        },
       ),
     );
   } else {
@@ -125,7 +138,7 @@ export async function verifyOwnSwarmStack(
       checkResult(
         "swarm-stack",
         `Swarm stack ${stackName}`,
-        "high",
+        "info",
         "pass",
         `Swarm stack "${stackName}" is running (${services.length} service${services.length === 1 ? "" : "s"} healthy).`,
       ),

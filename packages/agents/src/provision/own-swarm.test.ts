@@ -461,4 +461,57 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     expect(report.clean).toBe(false);
     expect(report.host?.differences.some((d) => d.area === "record")).toBe(true);
   });
+
+  it("refuses destroy when .opscrew/own-swarm.json is absent for an existing stack (N2) or on cluster-only mismatch", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-unowned-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    const { remote, calls } = makeFakeRemote(
+      swarmInspectStdout({
+        stacks: [{ Name: `opscrew-${plan.app.name}`, Services: 1 }],
+      }),
+    );
+    await expect(
+      destroyOwnSwarm(deps, plan, { services: { own: { remote: () => remote } } }),
+    ).rejects.toThrow(/not recorded as owned by OpsCrew/i);
+    expect(calls.some((c) => c.cmd.includes("swarm-remove"))).toBe(false);
+
+    // Cluster-only mismatch (same nodeId, different clusterId) must also refuse without deleting pin
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const otherCluster = makeFakeRemote(
+      swarmInspectStdout({
+        clusterId: "cluster-99999999999999999",
+        nodeId: NODE_A,
+        stacks: [{ Name: `opscrew-${plan.app.name}`, Services: 1 }],
+      }),
+    ).remote;
+    await expect(
+      destroyOwnSwarm(deps, plan, { services: { own: { remote: () => otherCluster } } }),
+    ).rejects.toThrow(/cluster/i);
+    expect(await readOwnSwarmPin(deps.paths)).toEqual({ clusterId: CLUSTER_1, dataNodeId: NODE_A });
+  });
+
+  it("surfaces Swarm deploy preflight port conflicts in drift (N1)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-ports-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const { remote } = makeFakeRemote(
+      swarmInspectStdout({
+        stacks: [
+          { Name: `opscrew-${plan.app.name}`, Services: 1 },
+          { Name: "other-stack", Services: 1 },
+        ],
+        services: [
+          { ID: "s1", Name: `opscrew-${plan.app.name}_app`, Replicas: "1/1", Ports: "" },
+          { ID: "s2", Name: "other-stack_web", Replicas: "1/1", Ports: "*:80->80/tcp" },
+        ],
+      }),
+    );
+    const report = await ownSwarmDrift(deps, plan, { services: { own: { remote: () => remote } } });
+    expect(report.clean).toBe(false);
+    expect(report.host?.differences.some((d) => d.title.includes("ports-taken"))).toBe(true);
+  });
 });

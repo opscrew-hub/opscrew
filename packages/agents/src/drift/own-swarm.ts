@@ -1,7 +1,7 @@
-import { inspectSwarmHost, swarmStackName } from "@opscrew/connector-ssh-host";
+import { inspectSwarmHost, planSwarmDeploy, swarmStackName } from "@opscrew/connector-ssh-host";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { parseSwarmReplicas, readOwnSwarmPin } from "../own/swarm";
+import { ownSwarmStack, parseSwarmReplicas, readOwnSwarmPin } from "../own/swarm";
 import { connectOwnServer } from "../shared/own-server";
 import type { HostDifference } from "./host";
 import type { DriftOptions, DriftReport } from "./types";
@@ -108,6 +108,30 @@ export async function ownSwarmDrift(
       notes.push(
         `Swarm cluster has ${facts.managers} managers; stateful services remain pinned to node ${facts.nodeId ?? "unknown"}.`,
       );
+    }
+    if (facts.nodeId !== undefined) {
+      const { rendered, configFiles, ports } = ownSwarmStack(plan, {}, facts.nodeId);
+      const preflight = planSwarmDeploy(facts, {
+        app: plan.app.name,
+        stackContent: rendered.stack.content,
+        configFiles,
+        ports,
+        ownedByOpsCrew: pin !== undefined,
+      });
+      const baseCodes = new Set(facts.findings.map((f) => f.code));
+      for (const finding of preflight.findings) {
+        if (baseCodes.has(finding.code)) continue;
+        // Missing pin with existing stack is already reported above as a record difference.
+        if (finding.code === "stack-name-taken" && pin === undefined && existingStack !== undefined) {
+          continue;
+        }
+        differences.push({
+          area: "server",
+          title: `Swarm deploy preflight (${finding.code})`,
+          detail: `${finding.message} ${finding.hint}`,
+          restoredByProvision: false,
+        });
+      }
     }
   }
 
