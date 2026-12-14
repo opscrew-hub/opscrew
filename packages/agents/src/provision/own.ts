@@ -133,7 +133,6 @@ import {
 import { setCreatedVariables } from "./created";
 import { type CloudflareSetup, cloudflareTokenMissing } from "./credentials";
 import { desiredDrills, drillEnv } from "./drills";
-import { applyOwnLinuxGsm } from "./linuxgsm";
 import { type PlanAndApplyResult, planAndApply } from "./plan-apply";
 import type { ServerReach } from "./secrets";
 import type {
@@ -1498,45 +1497,21 @@ export async function applyOwnHostPlan(
     ...(input.shown !== undefined ? { shown: input.shown } : {}),
   });
   if (shares !== undefined && input.planOnly !== true) await recordJoined(deps, plan, outcome);
-  if (outcome.approval) {
-    if (outcome.stillRegistered !== undefined) {
-      await removeKeptRegistrations(deps, run.repository, input.plan, {
-        phase: input.phase,
-        stillRegistered: outcome.stillRegistered,
-        host: run.session.connection.host,
-      });
-    }
-    deps.reporter.success(
-      shares === undefined
-        ? `Prepared your server (${plural(outcome.steps.length, "change")} applied).`
-        : `Set up "${app}" on ${where} (${plural(outcome.steps.length, "change")} applied).`,
-    );
-    if (switchesToWebFilter(run.facts, plan, input.plan.app.name, outcome.steps)) {
-      deps.reporter.warn(SWITCH_TO_FILTER_NOTE);
-    }
-  }
-  if (shares === undefined) {
-    const lgsmOutcome = await applyOwnLinuxGsm(deps, {
-      plan: input.plan,
-      remote: run.session.remote,
-      privilege: run.facts.privilege,
-      apply: run.host.apply,
+  if (!outcome.approval) return outcome;
+  if (outcome.stillRegistered !== undefined) {
+    await removeKeptRegistrations(deps, run.repository, input.plan, {
       phase: input.phase,
-      command: input.command,
-      planOnly: input.planOnly,
+      stillRegistered: outcome.stillRegistered,
+      host: run.session.connection.host,
     });
-    if (lgsmOutcome !== undefined) {
-      return {
-        ...outcome,
-        applied: outcome.applied || lgsmOutcome.applied,
-        steps: [...outcome.steps, ...lgsmOutcome.steps],
-        ...(lgsmOutcome.approval !== undefined
-          ? { approval: lgsmOutcome.approval }
-          : outcome.approval !== undefined
-            ? { approval: outcome.approval }
-            : {}),
-      };
-    }
+  }
+  deps.reporter.success(
+    shares === undefined
+      ? `Prepared your server (${plural(outcome.steps.length, "change")} applied).`
+      : `Set up "${app}" on ${where} (${plural(outcome.steps.length, "change")} applied).`,
+  );
+  if (switchesToWebFilter(run.facts, plan, input.plan.app.name, outcome.steps)) {
+    deps.reporter.warn(SWITCH_TO_FILTER_NOTE);
   }
   return outcome;
 }

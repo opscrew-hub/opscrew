@@ -130,9 +130,10 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     );
     expect(updateHelper).toContain("/usr/bin/systemctl stop opscrew-gamesrv-valheim.service");
     expect(updateHelper).toContain(
-      `/usr/bin/su -s /bin/bash gamesrv-valheim -c 'cd "$1" && TMUX_TMPDIR="$2" ./"$3" update' -- opscrew /srv/gamesrv/valheim /srv/gamesrv/valheim/.tmux vhserver`,
+      `/usr/sbin/runuser -u gamesrv-valheim -- /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$2" ./"$3" update' opscrew /srv/gamesrv/valheim /srv/gamesrv/valheim/.tmux vhserver || rc=$?`,
     );
     expect(updateHelper).toContain("/usr/bin/systemctl start opscrew-gamesrv-valheim.service");
+    expect(updateHelper).toContain('exit "$rc"');
   });
 
   it("passes $0 placeholder before positional args in all su -c calls (util-linux semantics, N1)", () => {

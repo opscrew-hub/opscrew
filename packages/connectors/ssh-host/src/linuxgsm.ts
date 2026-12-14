@@ -275,8 +275,10 @@ export function renderLinuxGsmUpdateHelper(app: string, serverScript: string): s
     "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.",
     "set -eu",
     `/usr/bin/systemctl stop ${unit} || true`,
-    `/usr/bin/su -s /bin/bash ${gameUser} -c 'cd "$1" && TMUX_TMPDIR="$2" ./"$3" update' -- opscrew ${home} ${tmuxDir} ${serverScript}`,
+    "rc=0",
+    `/usr/sbin/runuser -u ${gameUser} -- /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$2" ./"$3" update' opscrew ${home} ${tmuxDir} ${serverScript} || rc=$?`,
     `/usr/bin/systemctl start ${unit}`,
+    'exit "$rc"',
     "",
   ].join("\n");
 }

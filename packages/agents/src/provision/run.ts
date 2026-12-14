@@ -264,7 +264,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
-import { applyCloudLinuxGsm, committedHasLinuxGsm } from "./linuxgsm";
+import { applyCloudLinuxGsm, applyOwnLinuxGsm, committedHasLinuxGsm } from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
@@ -1883,6 +1883,16 @@ async function provisionFlow(
         });
         hostPlanHash = host.hash;
         appPending = host.plan.steps.some((step) => step.state === "change");
+        await applyOwnLinuxGsm(deps, {
+          plan,
+          remote: ownRun.session.remote,
+          privilege: ownRun.facts.privilege,
+          apply: ownRun.host.apply,
+          phase,
+          command,
+          planOnly: true,
+          hadLinuxGsm,
+        });
       } else {
         appPending = true;
         deps.reporter.info(
@@ -2351,9 +2361,25 @@ async function provisionFlow(
     });
     if (host.approval) approvals.push(approvalEntry(host.approval));
     // The server changed before the removal already when that deleted the tunnel.
-    const hostApplied = host.applied || earlyHost?.applied === true;
+    let hostApplied = host.applied || earlyHost?.applied === true;
     plan = record(hostApplied);
     await writePlanIfChanged(deps, persisted(plan));
+    // 7 (own server, bare-metal LinuxGSM): separate hash-approved host plan so both approvals are recorded.
+    const ownLinuxGsm = await applyOwnLinuxGsm(deps, {
+      plan,
+      remote: ownRun.session.remote,
+      privilege: ownRun.facts.privilege,
+      apply: ownRun.host.apply,
+      phase,
+      command,
+      hadLinuxGsm,
+    });
+    if (ownLinuxGsm?.approval) {
+      approvals.push(approvalEntry(ownLinuxGsm.approval));
+      hostApplied = hostApplied || ownLinuxGsm.applied;
+      plan = record(hostApplied);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
     host = { ...host, applied: hostApplied };
     secretsTarget = ownDeployTarget(deps, ownRun, { plan, outputs });
   } else {
