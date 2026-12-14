@@ -481,7 +481,18 @@ export type ToolKey = keyof typeof TOOLS;
 /** The page where CISOfy publishes the current Lynis release and its SHA-256. */
 export const LYNIS_DOWNLOADS_PAGE = "https://cisofy.com/downloads/lynis/";
 
-/** The upstream GitHub repository and commit SHA pinned for {@link TOOLS.linuxgsm}. */
+/**
+ * The upstream GitHub repository and commit SHA pinned for {@link TOOLS.linuxgsm}.
+ *
+ * When bumping this pin to a newer LinuxGSM release:
+ * 1. Diff the new release's `lgsm/data/ubuntu-24.04.csv` against `ALLOWED_LINUXGSM_APT_PACKAGES`
+ *    (`packages/plan-schema/src/game-server.ts`) and `LINUXGSM_BASE_APT_PACKAGES`
+ *    (`packages/connectors/ssh-host/src/linuxgsm.ts`).
+ * 2. Review and add any new legitimate Ubuntu runtime packages to `ALLOWED_LINUXGSM_APT_PACKAGES`
+ *    (never auto-accept arbitrary package names or apt flags).
+ * 3. Run `pnpm --filter @opscrew/plan-schema gen:schemas` to update `declared.schema.json` and
+ *    `plan.schema.json`, then sync Control Plane / `templates` / `gamesrv` after releasing Core.
+ */
 export const LINUXGSM_RELEASE = {
   repo: "GameServerManagers/LinuxGSM",
   commit: "9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f",

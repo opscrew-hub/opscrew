@@ -311,6 +311,14 @@ per-game container images. Docker remains available as an explicit opt-in second
   When `runtime` is `"linuxgsm"`, `linuxgsm: { serverScript, aptPackages?, memoryMb?,
   cpuQuotaPercent? }` names the LinuxGSM script (strict `/^[a-z][a-z0-9]{1,31}$/`) and optional
   allowlisted Debian/Ubuntu runtime packages.
+- **Updating the pinned LinuxGSM release and `aptPackages` allowlist:** `ALLOWED_LINUXGSM_APT_PACKAGES`
+  (`packages/plan-schema/src/game-server.ts`) is intentionally a curated static allowlist (never
+  auto-populated at runtime). Whenever `LINUXGSM_RELEASE` (`packages/iac-templates/src/pins.ts`) is
+  bumped to a newer LinuxGSM version: (1) diff the new version's `lgsm/data/ubuntu-24.04.csv`
+  against `ALLOWED_LINUXGSM_APT_PACKAGES` and `LINUXGSM_BASE_APT_PACKAGES`, (2) review and add any
+  new legitimate runtime packages to `ALLOWED_LINUXGSM_APT_PACKAGES`, and (3) run
+  `pnpm --filter @opscrew/plan-schema gen:schemas` to update `declared.schema.json` and
+  `plan.schema.json` before releasing Core and syncing Control Plane / `templates` / `gamesrv`.
 - **Dedicated unprivileged user and hardened systemd unit:** a hash-approved root-owned host step
   (`linuxgsm`) creates `gamesrv-<app>` (home `/srv/gamesrv/<app>`, mode `0750`, no general `sudo`),
   installs base + allowlisted apt dependencies (enabling `dpkg --add-architecture i386` when `:i386`
