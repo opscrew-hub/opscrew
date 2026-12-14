@@ -6,12 +6,24 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
 
 ## [Unreleased]
 
-## [0.2.15] - 2026-12-13
+## [0.2.16] - 2026-12-14
 
-This release adds encryption at rest on server targets, dedicated storage servers for private files with signed links and restore drills, `opscrew start`, `stop` and `restart`, OVHcloud VPS and cheapest-size selection, Proxmox VE support, Docker Swarm environments in Portainer, named persistent volumes, path-filtered deploys, and PostgreSQL major-version upgrades.
+This release adds encryption at rest on server targets, dedicated storage servers for private files with signed links and restore drills, `opscrew start`, `stop` and `restart`, OVHcloud VPS and cheapest-size selection, Proxmox VE support, Docker Swarm on your own server over SSH and in Portainer, Amazon CloudFront in front of `ec2-compose`, bare-metal LinuxGSM game-server hosting, named persistent volumes, path-filtered deploys, and PostgreSQL major-version upgrades.
 
 ### Added
 
+- **Amazon CloudFront in front of `ec2-compose`.** Enable `--set pins.cloudFront=true` on AWS
+  `ec2-compose` hosts with an HTTPS-only origin (`TLSv1.2`), EC2 security group locked to
+  CloudFront's managed prefix list, out-of-band SigV4A KeyValueStore origin-verification header
+  (zero secrets in Terraform state) with zero-downtime `npx opscrew rotate edge-origin-token`, and
+  reproducible pinned `xcaddy` DNS-01 builds (Route 53 least-privilege IAM profile or zone-scoped
+  `OPSCREW_CLOUDFLARE_DNS_TOKEN`). See [Amazon Web Services](docs/guide/aws.md).
+- **Docker Swarm on your own server over SSH and in Portainer.** Deploy and manage apps on
+  single-manager Docker Swarm hosts over SSH or through Portainer, with `interview`, `design`,
+  `provision`, `verify`, `drift`, and `destroy`. See [Docker Swarm](docs/guide/docker-swarm.md).
+- **Bare-metal LinuxGSM game-server runtime.** Run supported game servers directly on a Linux host
+  with LinuxGSM (`v26.6.0`, checksum-pinned), root-owned host setup through hash-approved plans, and
+  SecOps policy enforcement. See [Game server agent](docs/guide/game-server-agent.md).
 - **Encryption at rest on server targets.** Encrypt an environment's data on cloud or own servers
   with LUKS2 (`--encrypt-data`, key stored locally and backed up via SOPS, never written to server
   disk), with `npx opscrew unlock`, automatic unlock on deploy and scheduled check, a 503 locked
@@ -34,8 +46,6 @@ This release adds encryption at rest on server targets, dedicated storage server
   users in `npx opscrew design`. See [Server sizing](docs/guide/sizing.md).
 - **Proxmox VE provider.** Provision and deploy to VMs on your own Proxmox VE cluster. See
   [Proxmox VE](docs/guide/proxmox.md).
-- **Docker Swarm environments in Portainer.** Deploy and manage apps on single-manager Docker Swarm
-  environments in Portainer. See [Docker Swarm](docs/guide/docker-swarm.md).
 - **Named persistent volumes.** Declare up to 16 named persistent volumes (`storage.volumes`)
   alongside the app's kept folder and SQLite volume, carried through Compose, snapshots, restores,
   and restore drills.
@@ -49,6 +59,9 @@ This release adds encryption at rest on server targets, dedicated storage server
 
 ### Changed
 
+- **Updated pinned images.** Bumped `basecamp/kamal-proxy` to `v0.10.4` (and shared edge version to
+  `2026121401`) and `pgvector/pgvector` to `1.0.0-pg17-trixie` with fail-closed extension update
+  and snapshot protection.
 - **A service move switches the app's split host settings too.** Moving a database or cache now
   switches `DB_HOST`, `REDIS_HOST` and hosts mapped through `services[].variables` to the new
   copy, not only the full address. If an app reading split settings is in the middle of a move
@@ -1330,7 +1343,7 @@ deployment on your own account:
 - `destroy`, `retarget`, `status` and `drift` after the first deploy.
 - The MCP server (`opscrew mcp`) and the Claude Code plugin.
 
-[0.2.15]: https://github.com/opscrew-hub/opscrew/compare/v0.2.14...v0.2.15
+[0.2.16]: https://github.com/opscrew-hub/opscrew/compare/v0.2.14...v0.2.16
 [0.2.14]: https://github.com/opscrew-hub/opscrew/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/opscrew-hub/opscrew/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/opscrew-hub/opscrew/compare/v0.2.11...v0.2.12
