@@ -176,6 +176,27 @@ version was announced already. The key is a row in the forum database's `api_key
 Flarum has no screen for: to replace it, delete that row and add a new one with a 40-character
 random key for user 1.
 
+## 9. Sync and deploy the docs site (`docs.opscrew.dev`)
+
+`docs.opscrew.dev` is built from `opscrew-hub/opscrew-website` (`sites/docs/src/content/docs/`),
+which keeps a synced copy of `docs/guide/*.md` from the latest released tag. Once the tag is
+pushed and the release is live:
+
+1. In a clean checkout of `opscrew-hub/opscrew-website` (`main`):
+
+   ```bash
+   node scripts/sync-docs.mjs v<version>
+   pnpm --filter docs build
+   ```
+
+   If `sync-docs.mjs` rejects any guide page (for example, a missing `# heading`), fix the page in
+   `opscrew` first before syncing.
+2. Check `sites/docs/src/site.mjs` if new top-level guide pages should be placed in a specific
+   sidebar group (otherwise Astro Starlight places them under "More").
+3. Commit as `chore(docs): sync v<version> guide` and push to `opscrew-hub/opscrew-website` `main`.
+4. Watch the `OpsCrew deploy docs` workflow to green and verify any new guide URLs on
+   `https://docs.opscrew.dev/<slug>/` return HTTP 200.
+
 ## Option: prepare steps 5 and 6 before the approval
 
 This is not the default. Use it when the approval will come later, for example overnight, so
