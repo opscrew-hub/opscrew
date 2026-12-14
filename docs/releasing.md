@@ -10,6 +10,10 @@ which pin the same version. Follow these steps in order for every release.
 - The macOS and Windows passes, which run only weekly or by hand to save Actions minutes, pass on
   `main`: `gh workflow run localhost.yml --ref main`, then watch the run to its end.
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
+- Every `docs/guide/*.md` page syncs cleanly into `opscrew-hub/opscrew-website`: run
+  `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` in a checkout of
+  `opscrew-website` (then discard its working-tree edits with `git checkout -- . && git clean -fd
+  sites/docs/src/content/docs`), so missing `# heading` or link issues are caught before tagging.
 - Core's template action pins match any merged Dependabot updates to
   `.github/workflows/opscrew-template-pins.yml`: run
   `node packages/iac-templates/scripts/update-pins.mjs --from-workflow` to copy newer pins (with
@@ -192,8 +196,7 @@ pushed and the release is live:
    If `sync-docs.mjs` rejects any guide page (for example, a missing `# heading`), fix the page on
    `main` in `opscrew` (so the next tag includes it), extract the tagged `docs/guide` folder with
    the fixed page overlaid, and sync with `OPSCREW_GUIDE_DIR=<folder> node scripts/sync-docs.mjs`
-   instead of re-tagging. (To catch guide issues before tagging, run
-   `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` as a dry check before step 3.)
+   instead of re-tagging.
 2. Check `sites/docs/src/site.mjs` if new top-level guide pages should be placed in a specific
    sidebar group (otherwise Astro Starlight places them under "More").
 3. Commit as `chore(docs): sync v<version> guide` and push to `opscrew-hub/opscrew-website` `main`.
