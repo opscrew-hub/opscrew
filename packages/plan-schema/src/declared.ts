@@ -25,7 +25,14 @@ import {
   RepoPathSchema,
   UrlPathSchema,
 } from "./enums";
-import { checkGameRcon, GameServerConsoleSchema, GameServerRconSchema } from "./game-server";
+import {
+  checkGameRcon,
+  checkGameRuntime,
+  GameServerConsoleSchema,
+  GameServerRconSchema,
+  GameServerRuntimeSchema,
+  LinuxGsmConfigSchema,
+} from "./game-server";
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
@@ -331,17 +338,34 @@ export const DeclaredAppSchema = z
     ),
     game: z
       .strictObject({
-        console: GameServerConsoleSchema.describe(
-          "How console-command reaches the game: attach (the container's stdin), linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay) or rcon (the game's RCON).",
+        runtime: GameServerRuntimeSchema.optional().describe(
+          'How the game server runs: "linuxgsm" (bare metal on Linux via pinned LinuxGSM, first choice for game servers) or "docker" (opt-in container runtime; default when omitted for backwards compatibility).',
+        ),
+        linuxgsm: LinuxGsmConfigSchema.optional().describe(
+          'With runtime: "linuxgsm" only: LinuxGSM server script name (for example armarserver), optional allowlisted Debian/Ubuntu apt packages, and optional systemd memory/CPU caps.',
+        ),
+        console: GameServerConsoleSchema.optional().describe(
+          'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON), or "attach" (Docker container stdin, Docker runtime only).',
         ),
         rcon: GameServerRconSchema.optional().describe(
-          "With console: rcon only: the TCP port the game listens on for RCON in its container, and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env).",
+          "With console: rcon only: the TCP port the game listens on for RCON, and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env).",
         ),
       })
-      .superRefine(checkGameRcon)
+      .superRefine((game, ctx) => {
+        checkGameRuntime(game, ctx);
+        checkGameRcon(game, ctx);
+        if (game.runtime !== "linuxgsm" && game.console === undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["console"],
+            message:
+              'is required unless runtime is "linuxgsm": set console to "attach", "linuxgsm", or "rcon"',
+          });
+        }
+      })
       .optional()
       .describe(
-        "The game image's settings: game.console and game.rcon replace gameServer.agent's in opscrew/plan.yaml when it has gameServer.agent.",
+        "The game server's runtime and console settings: copied into opscrew/plan.yaml's gameServer during design.",
       ),
     ...byDesign(
       "createdAt",

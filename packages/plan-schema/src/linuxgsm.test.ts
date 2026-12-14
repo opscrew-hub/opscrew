@@ -1,0 +1,154 @@
+import { describe, expect, it } from "vitest";
+import { DeclaredAppSchema, DeployPlanSchema, gameServerRuntimeOf, linuxGsmOf } from "./index";
+
+function basePlan() {
+  return {
+    schemaVersion: 1 as const,
+    createdAt: "2026-12-14T00:00:00.000Z",
+    updatedAt: "2026-12-14T00:00:00.000Z",
+    app: {
+      name: "arma-reforger",
+      env: [],
+      healthCheck: { kind: "process" as const },
+      publicPorts: [{ port: 2001, protocol: "udp" as const }],
+    },
+    target: {
+      provider: "hetzner" as const,
+      mode: "vps-compose" as const,
+      location: "fsn1",
+      serverType: "cx32",
+      backups: false,
+    },
+    dns: { provider: "none" as const, proxied: false, www: false },
+    cicd: { provider: "github-actions" as const, registry: "ghcr" as const, branch: "main" },
+    security: { wafCustomRules: false, httpAllowedFrom: "any" as const },
+    deploy: { strategy: "recreate" as const },
+    services: [],
+    externalServices: [],
+    codeChanges: [],
+    cost: {
+      monthly: { amount: 0, currency: "EUR" },
+      breakdown: [],
+      pricesIncludeVat: false,
+      source: "static" as const,
+      asOf: "2026-12-14T00:00:00.000Z",
+    },
+  };
+}
+
+describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
+  it("accepts a universal Custom LinuxGSM Game declared.yaml with runtime: linuxgsm and dynamic publicPorts", () => {
+    const parsed = DeclaredAppSchema.parse({
+      schemaVersion: 1,
+      app: {
+        healthCheck: { kind: "process" },
+        publicPorts: [
+          { port: 2001, protocol: "udp" },
+          { port: 17777, protocol: "udp" },
+        ],
+      },
+      game: {
+        runtime: "linuxgsm",
+        linuxgsm: {
+          serverScript: "armarserver",
+          aptPackages: ["libsdl2-2.0-0", "libcurl4"],
+          memoryMb: 4096,
+          cpuQuotaPercent: 200,
+        },
+      },
+    });
+    expect(parsed.game?.runtime).toBe("linuxgsm");
+    expect(parsed.game?.linuxgsm?.serverScript).toBe("armarserver");
+  });
+
+  it("refuses runtime: linuxgsm without linuxgsm config or with console: attach", () => {
+    expect(
+      DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: { runtime: "linuxgsm" },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "fctrserver" },
+          console: "attach",
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("refuses invalid serverScript or non-allowlisted aptPackages", () => {
+    expect(
+      DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "bad;rm -rf /" },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "fctrserver", aptPackages: ["--option=evil"] },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("defaults existing Docker game plans to runtime: docker and accepts runtime: linuxgsm on a dedicated Linux server", () => {
+    const dockerPlan = DeployPlanSchema.parse(basePlan());
+    expect(gameServerRuntimeOf(dockerPlan)).toBe("docker");
+    expect(linuxGsmOf(dockerPlan)).toBeUndefined();
+
+    const lgsmPlan = DeployPlanSchema.parse({
+      ...basePlan(),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver", memoryMb: 4096 },
+      },
+    });
+    expect(gameServerRuntimeOf(lgsmPlan)).toBe("linuxgsm");
+    expect(linuxGsmOf(lgsmPlan)?.serverScript).toBe("armarserver");
+  });
+
+  it("refuses runtime: linuxgsm on localhost, portainer, or shared own servers", () => {
+    const localhost = DeployPlanSchema.safeParse({
+      ...basePlan(),
+      target: {
+        provider: "localhost",
+        mode: "local-compose",
+        arch: "amd64",
+        image: "local-build",
+        ports: { http: 8080, https: 8443 },
+      },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+      },
+    });
+    expect(localhost.success).toBe(false);
+
+    const shared = DeployPlanSchema.safeParse({
+      ...basePlan(),
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        shares: { firstAppDir: "../other-app", firstApp: "other-app" },
+      },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+      },
+    });
+    expect(shared.success).toBe(false);
+  });
+});

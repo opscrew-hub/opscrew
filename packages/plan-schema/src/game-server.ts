@@ -56,6 +56,114 @@ export const GameServerConsoleSchema = z.enum(GAME_SERVER_CONSOLES);
 export type GameServerConsole = z.output<typeof GameServerConsoleSchema>;
 
 /**
+ * How the game server itself runs (Feature 082, #346, ADR 0043 2026-12-14 amendment):
+ * `linuxgsm` runs bare metal on Linux via digest-pinned LinuxGSM under a dedicated unprivileged
+ * OS user and hardened systemd service (first choice for new game servers); `docker` runs in a
+ * Docker Compose container (explicit opt-in second choice, and default when omitted for backwards
+ * compatibility).
+ */
+export const GAME_SERVER_RUNTIMES = ["docker", "linuxgsm"] as const;
+
+export const GameServerRuntimeSchema = z.enum(GAME_SERVER_RUNTIMES);
+export type GameServerRuntime = z.output<typeof GameServerRuntimeSchema>;
+
+/** Strict LinuxGSM server script name (e.g. `armarserver`, `fctrserver`, `sfserver`, `dayzserver`). */
+export const LINUXGSM_SERVER_SCRIPT_RE = /^[a-z][a-z0-9]{1,31}$/;
+
+/**
+ * Curated static allowlist of optional Debian/Ubuntu runtime packages that a bare-metal LinuxGSM
+ * game server may request in addition to OpsCrew's base LinuxGSM/SteamCMD dependencies (FR-8201,
+ * FR-8203). Prevents arbitrary package names or apt flags from being injected via templates.
+ */
+export const ALLOWED_LINUXGSM_APT_PACKAGES = [
+  "cpio",
+  "dotnet-runtime-8.0",
+  "lib32tinfo6",
+  "lib32z1",
+  "libatomic1",
+  "libcurl4",
+  "libcurl4:i386",
+  "libgcc-s1:i386",
+  "libgdiplus",
+  "libncurses6:i386",
+  "libpulse0",
+  "libsdl2-2.0-0",
+  "libsdl2-2.0-0:i386",
+  "libssl3",
+  "libssl3:i386",
+  "libstdc++6",
+  "libstdc++6:i386",
+  "libtinfo6",
+  "openjdk-17-jre-headless",
+  "openjdk-21-jre-headless",
+  "p7zip-full",
+  "unzip",
+  "wine64",
+  "xvfb",
+  "xz-utils",
+  "zlib1g:i386",
+] as const;
+
+export const LinuxGsmAptPackageSchema = z.enum(ALLOWED_LINUXGSM_APT_PACKAGES);
+export type LinuxGsmAptPackage = z.output<typeof LinuxGsmAptPackageSchema>;
+
+/** Bare-metal LinuxGSM runtime settings (`runtime: "linuxgsm"`, Feature 082, #346). */
+export const LinuxGsmConfigSchema = z.strictObject({
+  /** LinuxGSM server script name (e.g. `armarserver`, `fctrserver`, `sfserver`). */
+  serverScript: z
+    .string()
+    .regex(
+      LINUXGSM_SERVER_SCRIPT_RE,
+      "must be a lowercase LinuxGSM script name of 2–32 letters and digits starting with a letter (for example armarserver or fctrserver)",
+    ),
+  /** Optional extra Debian/Ubuntu runtime packages from OpsCrew's allowlist. */
+  aptPackages: z.array(LinuxGsmAptPackageSchema).max(24).optional(),
+  /** Optional systemd MemoryMax cap in MiB (defaults from server sizing with SSH headroom). */
+  memoryMb: z.number().int().min(256).max(262_144).optional(),
+  /** Optional systemd CPUQuota percentage (10–6400, e.g. 200 = 2 vCPUs). */
+  cpuQuotaPercent: z.number().int().min(10).max(6400).optional(),
+});
+export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
+
+/**
+ * Validates `runtime`, `linuxgsm`, and `console` compatibility on both `DeclaredAppSchema.game`
+ * and `GameServerSchema` (FR-8201).
+ */
+export function checkGameRuntime(
+  game: {
+    readonly runtime?: GameServerRuntime | undefined;
+    readonly linuxgsm?: LinuxGsmConfig | undefined;
+    readonly console?: GameServerConsole | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+): void {
+  if (game.runtime === "linuxgsm") {
+    if (game.linuxgsm === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["linuxgsm"],
+        message:
+          'is required with runtime: "linuxgsm": set linuxgsm.serverScript (for example { serverScript: "armarserver" })',
+      });
+    }
+    if (game.console === "attach") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["console"],
+        message:
+          'cannot be "attach" with runtime: "linuxgsm": bare-metal LinuxGSM uses "linuxgsm" (direct tmux) or "rcon"',
+      });
+    }
+  } else if (game.linuxgsm !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["linuxgsm"],
+      message: 'is only for runtime: "linuxgsm"; remove it, or set runtime: "linuxgsm"',
+    });
+  }
+}
+
+/**
  * The shortest RCON password SecOps and the game-server agent accept (ADR 0043, 2026-12-11
  * amendment). OpsCrew generates 32 characters.
  */
@@ -616,10 +724,23 @@ export const GameServerAgentSchema = z
   });
 export type GameServerAgent = z.output<typeof GameServerAgentSchema>;
 
-/** Optional game-server settings on `opscrew/plan.yaml` (`plan.gameServer`, ADR 0043). */
-export const GameServerSchema = z.strictObject({
-  agent: GameServerAgentSchema.optional(),
-});
+/** Optional game-server settings on `opscrew/plan.yaml` (`plan.gameServer`, ADR 0043, Feature 082). */
+export const GameServerSchema = z
+  .strictObject({
+    runtime: GameServerRuntimeSchema.optional(),
+    linuxgsm: LinuxGsmConfigSchema.optional(),
+    agent: GameServerAgentSchema.optional(),
+  })
+  .superRefine((gameServer, ctx) => {
+    checkGameRuntime(
+      {
+        runtime: gameServer.runtime,
+        linuxgsm: gameServer.linuxgsm,
+        console: gameServer.agent?.console,
+      },
+      ctx,
+    );
+  });
 export type GameServerSettings = z.output<typeof GameServerSchema>;
 
 /** The plan's enabled game-server action agent settings, or `undefined` when absent or disabled. */
@@ -627,4 +748,18 @@ export function gameServerAgentOf(plan: {
   readonly gameServer?: GameServerSettings | undefined;
 }): GameServerAgent | undefined {
   return plan.gameServer?.agent?.enabled === true ? plan.gameServer.agent : undefined;
+}
+
+/** The plan's game-server runtime (`"linuxgsm"` or `"docker"`, defaulting to `"docker"`). */
+export function gameServerRuntimeOf(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): GameServerRuntime {
+  return plan.gameServer?.runtime ?? "docker";
+}
+
+/** The plan's bare-metal LinuxGSM config when `gameServer.runtime === "linuxgsm"`, else `undefined`. */
+export function linuxGsmOf(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): LinuxGsmConfig | undefined {
+  return plan.gameServer?.runtime === "linuxgsm" ? plan.gameServer.linuxgsm : undefined;
 }

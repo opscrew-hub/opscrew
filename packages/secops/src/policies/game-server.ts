@@ -1,5 +1,6 @@
 import type { PolicyResult, Severity } from "@opscrew/contracts";
 import {
+  ALLOWED_LINUXGSM_APT_PACKAGES,
   type DeployPlan,
   GAME_RCON_PASSWORD_MIN_LENGTH,
   GAME_SERVER_ACTIONS,
@@ -8,10 +9,12 @@ import {
   gameServerPathIssue,
   gameServerWritableConfigPathIssue,
   isSecretGameConfigKey,
+  LINUXGSM_SERVER_SCRIPT_RE,
   onOneServer,
 } from "@opscrew/plan-schema";
 
 const KNOWN_ACTIONS = new Set<string>(GAME_SERVER_ACTIONS);
+const ALLOWED_APT = new Set<string>(ALLOWED_LINUXGSM_APT_PACKAGES);
 
 function policy(
   policyId: string,
@@ -89,12 +92,73 @@ export function evaluateGameServerPolicies(
     "app" | "environment" | "target" | "deploy" | "scaling" | "gameServer"
   >,
 ): PolicyResult[] {
-  const rawAgent = deployPlan.gameServer?.agent as unknown;
-  if (rawAgent === undefined || rawAgent === null || typeof rawAgent !== "object") return [];
-  const agent = rawAgent as Record<string, unknown>;
-  if (agent.enabled !== true) return [];
-
   const results: PolicyResult[] = [];
+  const rawGameServer = deployPlan.gameServer as Record<string, unknown> | undefined;
+  if (rawGameServer?.runtime === "linuxgsm") {
+    const lgsm =
+      rawGameServer.linuxgsm !== null && typeof rawGameServer.linuxgsm === "object"
+        ? (rawGameServer.linuxgsm as Record<string, unknown>)
+        : {};
+    const script = typeof lgsm.serverScript === "string" ? lgsm.serverScript : "";
+    const scriptOk = LINUXGSM_SERVER_SCRIPT_RE.test(script);
+    results.push({
+      policyId: "game-server-linuxgsm-script-valid",
+      title: "Bare-metal LinuxGSM serverScript is a valid identifier",
+      severity: "critical",
+      passed: scriptOk,
+      message: scriptOk
+        ? `LinuxGSM serverScript "${script}" matches the strict script identifier pattern.`
+        : `gameServer.linuxgsm.serverScript ("${script}") must match ${LINUXGSM_SERVER_SCRIPT_RE.source}.`,
+      resource: "gameServer.linuxgsm",
+    });
+    const aptList = Array.isArray(lgsm.aptPackages) ? lgsm.aptPackages : [];
+    const badApt = aptList.filter((pkg) => typeof pkg !== "string" || !ALLOWED_APT.has(pkg));
+    results.push({
+      policyId: "game-server-linuxgsm-apt-allowlist",
+      title: "Bare-metal LinuxGSM aptPackages stay within the curated allowlist",
+      severity: "critical",
+      passed: badApt.length === 0,
+      message:
+        badApt.length === 0
+          ? "Every LinuxGSM apt package is in OpsCrew's curated runtime allowlist."
+          : `Unallowed LinuxGSM apt package(s): ${badApt.map(String).join(", ")}. Only curated Debian/Ubuntu runtime packages are permitted.`,
+      resource: "gameServer.linuxgsm",
+    });
+    const rawAgentForRuntime =
+      rawGameServer.agent !== null && typeof rawGameServer.agent === "object"
+        ? (rawGameServer.agent as Record<string, unknown>)
+        : undefined;
+    const consoleOk = rawAgentForRuntime?.console !== "attach";
+    results.push({
+      policyId: "game-server-linuxgsm-console",
+      title: "Bare-metal LinuxGSM does not use Docker attach console",
+      severity: "high",
+      passed: consoleOk,
+      message: consoleOk
+        ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) or "rcon" console delivery.'
+        : 'gameServer.agent.console cannot be "attach" when gameServer.runtime is "linuxgsm".',
+      resource: "gameServer.linuxgsm",
+    });
+    const target = deployPlan.target as { provider?: string; shares?: unknown } | undefined;
+    const dedicatedServerOk =
+      target?.provider !== undefined && onOneServer(target.provider) && target.shares === undefined;
+    results.push({
+      policyId: "game-server-linuxgsm-single-app",
+      title: "Bare-metal LinuxGSM runs on a dedicated Linux server",
+      severity: "high",
+      passed: dedicatedServerOk,
+      message: dedicatedServerOk
+        ? "Bare-metal LinuxGSM targets a dedicated Linux server."
+        : "Bare-metal LinuxGSM requires a dedicated cloud VPS or own Linux server (never shared via target.shares).",
+      resource: "gameServer.linuxgsm",
+    });
+  }
+
+  const rawAgent = deployPlan.gameServer?.agent as unknown;
+  if (rawAgent === undefined || rawAgent === null || typeof rawAgent !== "object") return results;
+  const agent = rawAgent as Record<string, unknown>;
+  if (agent.enabled !== true) return results;
+
   const appName = deployPlan.app?.name ?? "app";
   const envName = deployPlan.environment?.name ?? "prod";
 
