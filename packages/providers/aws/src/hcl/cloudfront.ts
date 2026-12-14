@@ -81,6 +81,12 @@ async function handler(event) {
 const CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
 /** AWS's managed origin request policy `AllViewer`, which forwards `Host` (research R8.2). */
 const ALL_VIEWER = "216adef6-5c7f-47e4-b989-5492eafa07d3";
+/**
+ * AWS's managed origin request policy `AllViewerAndCloudFrontHeaders-2022-06`: forwards `Host`
+ * (required so CloudFront validates Caddy's certificate against the app's domain rather than
+ * `aws_eip.app.public_dns`) AND `CloudFront-Viewer-Address` for `ec2-compose` real-IP logging.
+ */
+const ALL_VIEWER_AND_CLOUDFRONT_HEADERS = "33f36d7e-f396-46d9-90e0-52428a34d9dc";
 
 /**
  * CloudFront's managed prefix list for an IPv4 VPC origin (research R8.8): an internal load
@@ -455,8 +461,8 @@ ${
     cached_methods         = ["GET", "HEAD"]
     # Managed-CachingDisabled: no response is ever served to another visitor.
     cache_policy_id = "${CACHING_DISABLED}"
-    # Managed-AllViewer: headers (Host included), cookies and query strings reach the app.
-    origin_request_policy_id = "${ALL_VIEWER}"
+    # ${isEc2 ? "Managed-AllViewerAndCloudFrontHeaders-2022-06: forwards Host (for origin TLS SNI/cert validation against the app domain rather than aws_eip.app.public_dns), CloudFront-Viewer-Address, cookies, and query strings." : "Managed-AllViewer: headers (Host included), cookies and query strings reach the app."}
+    origin_request_policy_id = "${isEc2 ? ALL_VIEWER_AND_CLOUDFRONT_HEADERS : ALL_VIEWER}"
 
     function_association {
       event_type   = "viewer-request"

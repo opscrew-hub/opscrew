@@ -150,7 +150,9 @@ function awsErrorType(text: string): string | undefined {
 }
 
 /** Reads AWS credentials from `env` and immediately registers secrets with core's redactor. */
-function readAwsCredentials(deps: ManagedCloudConnectorDeps): AwsCredentials {
+function readAwsCredentials(
+  deps: Pick<ManagedCloudConnectorDeps, "env" | "redactor">,
+): AwsCredentials {
   const accessKeyId = deps.env.AWS_ACCESS_KEY_ID?.trim();
   const secretAccessKey = deps.env.AWS_SECRET_ACCESS_KEY?.trim();
   const sessionToken = deps.env.AWS_SESSION_TOKEN?.trim();
@@ -199,7 +201,13 @@ function xmlBlocks(xml: string, tag: string): string[] {
 }
 
 /** Creates an injectable typed AWS connector implementing {@link ManagedCloudConnector}. */
-export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector {
+export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedCloudConnector & {
+  putCloudFrontKvsKey(input: {
+    readonly kvsArn: string;
+    readonly key: string;
+    readonly value: string;
+  }): Promise<{ etag: string }>;
+} {
   const now = () => deps.now?.() ?? new Date();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const maxPollAttempts = deps.maxPollAttempts ?? 12;
@@ -691,5 +699,85 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         detail,
       };
     },
+
+    async putCloudFrontKvsKey(input: {
+      readonly kvsArn: string;
+      readonly key: string;
+      readonly value: string;
+    }): Promise<{ etag: string }> {
+      return putCloudFrontKvsKey(deps, input);
+    },
   };
+}
+
+/**
+ * Writes a single key-value pair to an Amazon CloudFront KeyValueStore out-of-band (T3415):
+ * fetches the current ETag (`DescribeKeyValueStore`) and performs `PutKey` with `If-Match`.
+ * Registers `value` with `deps.redactor` before any network call so it never appears in logs/errors.
+ */
+export async function putCloudFrontKvsKey(
+  deps: Pick<ManagedCloudConnectorDeps, "env" | "fetch" | "redactor" | "now">,
+  input: {
+    readonly kvsArn: string;
+    readonly key: string;
+    readonly value: string;
+  },
+): Promise<{ etag: string }> {
+  deps.redactor.addLiteral(input.value, "cloudfront-kvs-value");
+  const credentials = readAwsCredentials(deps);
+  const now = deps.now ? deps.now() : new Date();
+  const base =
+    deps.env.AWS_ENDPOINT_URL?.trim().replace(/\/+$/, "") ||
+    "https://cloudfront-keyvaluestore.us-east-1.amazonaws.com";
+  const encodedArn = encodeRfc3986(input.kvsArn);
+  const descUrl = `${base}/key-value-stores/${encodedArn}`;
+  const descHeaders = signAwsV4Request({
+    method: "GET",
+    url: descUrl,
+    service: "cloudfront-keyvaluestore",
+    region: "us-east-1",
+    body: "",
+    credentials,
+    now,
+  });
+  const descResp = await deps.fetch(descUrl, { method: "GET", headers: descHeaders });
+  if (!descResp.ok) {
+    throw new AwsProviderError(
+      "AWS_API_ERROR",
+      `Failed to read CloudFront KeyValueStore ETag (HTTP ${descResp.status}).`,
+      { hint: "Verify IAM permissions include cloudfront-keyvaluestore:DescribeKeyValueStore." },
+    );
+  }
+  const etag = descResp.headers.get("etag") ?? "";
+  if (!etag) {
+    throw new AwsProviderError(
+      "AWS_API_ERROR",
+      "CloudFront KeyValueStore DescribeKeyValueStore returned no ETag header.",
+    );
+  }
+
+  const putUrl = `${base}/key-value-stores/${encodedArn}/keys/${encodeRfc3986(input.key)}`;
+  const putBody = JSON.stringify({ Value: input.value });
+  const putHeaders = signAwsV4Request({
+    method: "PUT",
+    url: putUrl,
+    service: "cloudfront-keyvaluestore",
+    region: "us-east-1",
+    body: putBody,
+    headers: {
+      "content-type": "application/json",
+      "if-match": etag,
+    },
+    credentials,
+    now,
+  });
+  const putResp = await deps.fetch(putUrl, { method: "PUT", headers: putHeaders, body: putBody });
+  if (!putResp.ok) {
+    throw new AwsProviderError(
+      "AWS_API_ERROR",
+      `Failed to write key "${input.key}" to CloudFront KeyValueStore (HTTP ${putResp.status}).`,
+      { hint: "Verify IAM permissions include cloudfront-keyvaluestore:PutKey." },
+    );
+  }
+  return { etag: putResp.headers.get("etag") ?? etag };
 }

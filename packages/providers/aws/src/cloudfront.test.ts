@@ -1,5 +1,6 @@
 import type { AwsComputeKind, UserScale } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { putCloudFrontKvsKey } from "./connector";
 import { designAwsTarget } from "./design";
 import { renderAwsHcl } from "./hcl";
 import { CLOUDFRONT_PROBE_FUNCTION_CODE, CLOUDFRONT_PROBE_PATHS } from "./hcl/cloudfront";
@@ -443,12 +444,35 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
     expect(cf).toContain("x-opscrew-origin-verify");
     expect(cf).toContain("domain_name = aws_eip.app.public_dns");
     expect(cf).toContain('origin_protocol_policy = "https-only"');
+    expect(cf).toContain('origin_request_policy_id = "33f36d7e-f396-46d9-90e0-52428a34d9dc"');
+    expect(cf).toContain('resource "aws_vpc_security_group_ingress_rule" "cloudfront_origin"');
+    expect(cf).toContain("from_port         = 443");
+    expect(cf).toContain("to_port           = 443");
+    expect(cf).toContain("vpc_id      = local.vpc_id");
     expect(cf).not.toContain("custom_header");
     expect(cf).not.toContain('resource "aws_cloudfront_vpc_origin"');
     expect(cf).toContain("com.amazonaws.global.cloudfront.origin-facing");
     expect(compute).toContain("aws_security_group.cloudfront_origin.id");
     expect(compute).not.toContain("from_port   = 443");
     expect(compute).not.toContain("from_port   = 80");
+
+    // Route 53 DNS-01 mode attaches a least-privilege IAM instance profile for Caddy.
+    const r53Target = applyAwsOverrides(liveTarget, ["pins.keepCloudflareDns=false"]).target;
+    const r53Files = renderAwsHcl({
+      appName: "shop",
+      environment: "prod",
+      infraDir: ".",
+      target: r53Target,
+      domain: "shop.example.com",
+      github: { owner: "acme", repo: "shop", environmentName: "prod" },
+    });
+    const r53Compute = r53Files.find((f) => f.path.endsWith("compute.tf"))?.content ?? "";
+    expect(r53Compute).toContain('resource "aws_iam_role" "ec2_caddy_dns"');
+    expect(r53Compute).toContain("route53:ChangeResourceRecordSets");
+    expect(r53Compute).toContain("data.aws_route53_zone.app.arn");
+    expect(r53Compute).toContain(
+      "iam_instance_profile        = aws_iam_instance_profile.ec2_caddy_dns.name",
+    );
   });
 });
 
@@ -464,5 +488,102 @@ describe("the CloudFront Function blocks probes for secrets and admin panels", (
     expect(handler({ request: { uri: "/WP-ADMIN/" } }).statusCode).toBe(403);
     expect(handler({ request: { uri: "/environment" } })).toEqual({ uri: "/environment" });
     expect(handler({ request: { uri: "/" } })).toEqual({ uri: "/" });
+  });
+});
+
+describe("putCloudFrontKvsKey out-of-band origin token write (T3415)", () => {
+  const KVS_ARN = "arn:aws:cloudfront::123456789012:key-value-store/origin-verify-id";
+  const TOKEN = "f".repeat(64);
+
+  it("fetches ETag via DescribeKeyValueStore and writes key with If-Match", async () => {
+    const calls: { url: string; method: string; headers: Headers; body?: string }[] = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url,
+        method,
+        headers,
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (method === "GET") {
+        return new Response(JSON.stringify({ KVSARN: KVS_ARN }), {
+          status: 200,
+          headers: { etag: "ETAG_V1" },
+        });
+      }
+      return new Response(JSON.stringify({ ItemCount: 1 }), {
+        status: 200,
+        headers: { etag: "ETAG_V2" },
+      });
+    };
+
+    const literals: string[] = [];
+    const redactor = {
+      addLiteral(value: string) {
+        literals.push(value);
+      },
+      redact(text: string) {
+        return literals.reduce((acc, lit) => acc.replaceAll(lit, "[REDACTED]"), text);
+      },
+      redactDeep<T>(value: T): T {
+        return value;
+      },
+    };
+    const res = await putCloudFrontKvsKey(
+      {
+        env: {
+          AWS_ACCESS_KEY_ID: "test-access-key",
+          AWS_SECRET_ACCESS_KEY: "test-secret-key",
+        },
+        fetch: fakeFetch,
+        redactor,
+      },
+      { kvsArn: KVS_ARN, key: "origin_verify", value: TOKEN },
+    );
+
+    expect(res.etag).toBe("ETAG_V2");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.method).toBe("GET");
+    expect(calls[0]?.url).toContain("/key-value-stores/");
+    expect(calls[1]?.method).toBe("PUT");
+    expect(calls[1]?.url).toContain("/keys/origin_verify");
+    expect(calls[1]?.headers.get("if-match")).toBe("ETAG_V1");
+    expect(calls[1]?.body).toBe(JSON.stringify({ Value: TOKEN }));
+    // Value is registered with redactor so it cannot leak in logs/errors.
+    expect(redactor.redact(`token=${TOKEN}`)).not.toContain(TOKEN);
+  });
+
+  it("throws AwsProviderError without leaking token value on HTTP failure", async () => {
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      if ((init?.method ?? "GET") === "GET") {
+        return new Response("{}", { status: 200, headers: { etag: "ETAG_V1" } });
+      }
+      return new Response("AccessDenied", { status: 403 });
+    };
+
+    const redactor = {
+      addLiteral() {},
+      redact(text: string) {
+        return text;
+      },
+      redactDeep<T>(value: T): T {
+        return value;
+      },
+    };
+    await expect(
+      putCloudFrontKvsKey(
+        {
+          env: {
+            AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
+            AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          },
+          fetch: fakeFetch,
+          redactor,
+        },
+        { kvsArn: KVS_ARN, key: "origin_verify", value: TOKEN },
+      ),
+    ).rejects.toThrow(/HTTP 403/);
   });
 });

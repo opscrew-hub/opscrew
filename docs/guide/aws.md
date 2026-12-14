@@ -270,12 +270,19 @@ reached without CloudFront there. CloudFront needs the app's domain (`dns.domain
 (on ECS) gets a certificate of its own for it, the distribution answers to it, and it gets its own
 record beside the domain's.
 
-On `ec2-compose`, CloudFront reaches the EC2 host over HTTPS (`https-only`), the host's security
-group admits port 443 only from CloudFront's managed prefix list
-(`com.amazonaws.global.cloudfront.origin-facing`), a CloudFront KeyValueStore + viewer-request
-Function injects `X-OpsCrew-Origin-Verify` out-of-band (zero secrets in Terraform state), and Caddy
-on the instance obtains its TLS certificate via DNS-01 (`route53` or `cloudflare`, since HTTP-01 and
-TLS-ALPN-01 reach CloudFront) and answers `403` to requests missing the origin-verification header.
+On `ec2-compose`, CloudFront reaches the EC2 host over HTTPS (`https-only`, `TLSv1.2`), using
+AWS's `AllViewerAndCloudFrontHeaders-2022-06` origin request policy so `Host` (for origin TLS
+certificate validation) and `CloudFront-Viewer-Address` reach Caddy. During initial bootstrap
+(before the viewer certificate is issued and `validatedNames` is recorded), ports 80 and 443 stay
+open; once CloudFront goes live, the host's security group locks port 443 to CloudFront's managed
+prefix list (`com.amazonaws.global.cloudfront.origin-facing`). A CloudFront KeyValueStore +
+viewer-request Function injects `X-OpsCrew-Origin-Verify` out-of-band (zero secrets in Terraform
+state), matched by Caddy's mode-`0600` `/srv/edge/tls/<app>/origin-token.caddy` snippet (written by
+the SSH deploy from `OPSCREW_EDGE_ORIGIN_TOKEN`, answering `403` without a valid header). Caddy is
+built via `Dockerfile.caddy` (`xcaddy`) with the DNS-01 module (`github.com/caddy-dns/route53` with
+a least-privilege EC2 IAM instance profile scoped to the Route 53 zone, or
+`github.com/caddy-dns/cloudflare` using `CLOUDFLARE_API_TOKEN`), since HTTP-01 and TLS-ALPN-01 reach
+CloudFront instead of the host.
 
 **What OpsCrew sets up:**
 

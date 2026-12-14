@@ -26,6 +26,7 @@ import {
   appProxyAlias,
   BASIC_AUTH_FILE,
   CADDY_RELOAD,
+  caddyDnsModule,
   EDGE_DIR,
   EDGE_PROJECT,
   EDGE_PROXIES,
@@ -2192,6 +2193,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `    echo "The server's shared edge (version $current) is newer than this app's ($uploaded), so it stays."`,
     "  fi",
     ...(proxy === "caddy" || hasCryptEdge ? [`  rm -f ${RESOLVED_EDGE}`] : []),
+    ...(caddyDnsModule(plan) !== undefined
+      ? [
+          `  if [ -f edge/Dockerfile.caddy ]; then cp edge/Dockerfile.caddy ${EDGE}/Dockerfile.caddy; fi`,
+        ]
+      : []),
     // Each file the server has is kept as `<file>.previous` (a stale one goes when it has none),
     // and the uploaded one, if any, takes its place.
     ...(o.originTls && !local ? [`  cp edge/tls/pull.pem ${tls}/pull.pem.new`] : []),

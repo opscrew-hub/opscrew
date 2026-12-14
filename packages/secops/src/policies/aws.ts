@@ -889,7 +889,8 @@ function checkCloudFrontOrigin(
       });
     });
 
-    // Origin header check (T3415): KeyValueStore + associated viewer-request Function (no custom_header secret in state) + https-only origin.
+    // Origin header check (T3415): KeyValueStore + associated viewer-request Function attached to
+    // the distribution (no custom_header secret in state) + custom_origin_config https-only TLSv1.2.
     const kvsAddresses = new Set(
       resources.filter((r) => r.type === "aws_cloudfront_key_value_store").map((r) => r.address),
     );
@@ -900,29 +901,53 @@ function checkCloudFrontOrigin(
         )
         .map((r) => r.values.arn as string),
     );
-    const hasKvsFunction = resources.some((r) => {
-      if (r.type !== "aws_cloudfront_function") return false;
+    const kvsFunctionAddresses = new Set<string>();
+    const kvsFunctionArns = new Set<string>();
+    for (const r of resources) {
+      if (r.type !== "aws_cloudfront_function") continue;
       const assocRefs = referencedAddresses(
         configExprs.get(r.address),
         "key_value_store_associations",
       );
       const assocVals = stringList(r.values.key_value_store_associations);
-      return (
+      const linked =
         assocRefs.some((ref) => kvsAddresses.has(ref.replace(/\.arn$/, ""))) ||
-        assocVals.some((arn) => kvsArns.has(arn))
+        assocVals.some((arn) => kvsArns.has(arn));
+      if (linked) {
+        kvsFunctionAddresses.add(r.address);
+        if (typeof r.values.arn === "string") kvsFunctionArns.add(r.values.arn);
+      }
+    }
+    const viewerRequestAttached = distributions.every((d) => {
+      const behaviors = records(d.values.default_cache_behavior);
+      const valAttached = behaviors.some((b) =>
+        records(b.function_association).some(
+          (fa) =>
+            fa.event_type === "viewer-request" &&
+            typeof fa.function_arn === "string" &&
+            kvsFunctionArns.has(fa.function_arn),
+        ),
       );
+      const cfgRefs = referencedAddresses(configExprs.get(d.address), "default_cache_behavior");
+      const refAttached = cfgRefs.some((ref) =>
+        kvsFunctionAddresses.has(ref.replace(/\.arn$/, "")),
+      );
+      return valAttached || refAttached;
     });
     const hasInlineCustomHeader = distributions.some((d) =>
       records(d.values.origin).some((o) => records(o.custom_header).length > 0),
     );
-    const httpsOnlyOrigin = distributions.every((d) => {
+    const httpsOnlyTls12Origin = distributions.every((d) => {
       const origins = records(d.values.origin);
-      if (origins.length === 0) return true;
+      if (origins.length === 0) return false;
       return origins.every((o) => {
         const custom = records(o.custom_origin_config);
-        return (
-          custom.length === 0 || custom.every((c) => c.origin_protocol_policy === "https-only")
-        );
+        if (custom.length === 0) return false;
+        return custom.every((c) => {
+          if (c.origin_protocol_policy !== "https-only") return false;
+          const protocols = stringList(c.origin_ssl_protocols);
+          return protocols.length > 0 && protocols.every((p) => p === "TLSv1.2");
+        });
       });
     });
 
@@ -943,16 +968,20 @@ function checkCloudFrontOrigin(
       ),
       policy(
         "aws-cloudfront-origin-header",
-        "CloudFront on ec2-compose injects the origin-verification header from a KeyValueStore over HTTPS with no secret in state",
+        "CloudFront on ec2-compose injects the origin-verification header from a KeyValueStore over HTTPS (TLSv1.2) with no secret in state",
         "critical",
-        kvsAddresses.size > 0 && hasKvsFunction && !hasInlineCustomHeader && httpsOnlyOrigin,
+        kvsAddresses.size > 0 &&
+          kvsFunctionAddresses.size > 0 &&
+          viewerRequestAttached &&
+          !hasInlineCustomHeader &&
+          httpsOnlyTls12Origin,
         hasInlineCustomHeader
           ? "aws_cloudfront_distribution declares an inline custom_header, which leaks the origin-verification secret into Terraform state. Use a CloudFront KeyValueStore + viewer-request Function instead."
-          : !httpsOnlyOrigin
-            ? "CloudFront origin_protocol_policy must be https-only so the origin-verification header is never sent in plaintext."
-            : kvsAddresses.size === 0 || !hasKvsFunction
-              ? "CloudFront on ec2-compose requires an aws_cloudfront_key_value_store associated with a viewer-request aws_cloudfront_function so Caddy can verify origin requests without storing secrets in state."
-              : "CloudFront injects X-OpsCrew-Origin-Verify from a KeyValueStore over HTTPS with zero secrets in state.",
+          : !httpsOnlyTls12Origin
+            ? "CloudFront on ec2-compose must configure custom_origin_config with origin_protocol_policy = https-only and TLSv1.2 only."
+            : kvsAddresses.size === 0 || kvsFunctionAddresses.size === 0 || !viewerRequestAttached
+              ? "CloudFront on ec2-compose requires an aws_cloudfront_key_value_store associated with a viewer-request aws_cloudfront_function attached to default_cache_behavior so Caddy can verify origin requests without storing secrets in state."
+              : "CloudFront injects X-OpsCrew-Origin-Verify from a KeyValueStore via viewer-request Function over HTTPS (TLSv1.2) with zero secrets in state.",
         distributions[0]?.address,
       ),
     ];

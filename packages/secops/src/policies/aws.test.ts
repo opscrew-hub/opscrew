@@ -827,8 +827,11 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
         openWeb?: boolean;
         missingPrefixRule?: boolean;
         missingKvs?: boolean;
+        unattachedFunction?: boolean;
+        missingCustomOrigin?: boolean;
         inlineCustomHeader?: boolean;
         originProtocol?: string;
+        sslProtocols?: string[];
       } = {},
     ) => ({
       planned_values: {
@@ -840,12 +843,31 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
               values: {
                 origin: [
                   {
-                    custom_origin_config: [
-                      { origin_protocol_policy: opts.originProtocol ?? "https-only" },
-                    ],
+                    ...(opts.missingCustomOrigin
+                      ? {}
+                      : {
+                          custom_origin_config: [
+                            {
+                              origin_protocol_policy: opts.originProtocol ?? "https-only",
+                              origin_ssl_protocols: opts.sslProtocols ?? ["TLSv1.2"],
+                            },
+                          ],
+                        }),
                     ...(opts.inlineCustomHeader
                       ? { custom_header: [{ name: "X-Origin", value: "leaked" }] }
                       : {}),
+                  },
+                ],
+                default_cache_behavior: [
+                  {
+                    function_association: opts.unattachedFunction
+                      ? []
+                      : [
+                          {
+                            event_type: "viewer-request",
+                            function_arn: "arn:aws:cloudfront::123456789012:function/probes",
+                          },
+                        ],
                   },
                 ],
               },
@@ -862,6 +884,7 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
                     address: "aws_cloudfront_function.block_probes",
                     type: "aws_cloudfront_function",
                     values: {
+                      arn: "arn:aws:cloudfront::123456789012:function/probes",
                       key_value_store_associations: [
                         "arn:aws:cloudfront::123456789012:key-value-store/origin",
                       ],
@@ -962,6 +985,15 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
       "aws-cloudfront-origin-header",
     ]);
     expect(failedEc2(ec2PlanJson({ originProtocol: "http-only" }))).toEqual([
+      "aws-cloudfront-origin-header",
+    ]);
+    expect(failedEc2(ec2PlanJson({ missingCustomOrigin: true }))).toEqual([
+      "aws-cloudfront-origin-header",
+    ]);
+    expect(failedEc2(ec2PlanJson({ sslProtocols: ["TLSv1", "TLSv1.2"] }))).toEqual([
+      "aws-cloudfront-origin-header",
+    ]);
+    expect(failedEc2(ec2PlanJson({ unattachedFunction: true }))).toEqual([
       "aws-cloudfront-origin-header",
     ]);
   });

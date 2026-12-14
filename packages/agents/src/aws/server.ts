@@ -3,7 +3,9 @@
  * provision waits for the host, pins its SSH host key and stores the deploy secrets in GitHub, as
  * it does for a server it creates.
  */
+import { randomBytes } from "node:crypto";
 import { OpsCrewError } from "@opscrew/core";
+import { usesSharedOriginHeader } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
@@ -11,6 +13,14 @@ import { buildAppEnvironment, deploySecrets, setDeploySecrets } from "../provisi
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey } from "../shared";
 import { isDeployLoginTimeout, readyNewServer } from "../shared/wait";
+import { loadAwsPlugin, resolveAwsConnector } from "./loader";
+
+/** Out-of-band writer for a CloudFront KeyValueStore entry (T3415). */
+export type PutCloudFrontKvsKeyFn = (input: {
+  readonly kvsArn: string;
+  readonly key: string;
+  readonly value: string;
+}) => Promise<{ readonly etag: string }>;
 
 /** How the host is named in what provision says, and where its console is. */
 const EC2_PROFILE = {
@@ -79,17 +89,55 @@ export async function storeEc2ComposeDeploySecrets(
     host: string;
     knownHosts: string;
     services: ProvisionServices;
+    /** Optional 64-char hex origin-verification token (e.g. synced to CloudFront KVS for ec2-compose). */
+    edgeOriginToken?: string;
+    /** CloudFront KeyValueStore ARN (from apply output `cloudfront_origin_kvs_arn`) to sync `origin_verify` out-of-band. */
+    cloudfrontOriginKvsArn?: string;
+    /** Injectable KVS writer for unit tests; defaults to the AWS plugin's `putCloudFrontKvsKey`. */
+    putKvsKey?: PutCloudFrontKvsKeyFn;
   },
-): Promise<void> {
+): Promise<{ edgeOriginToken?: string }> {
   const { plan } = input;
   const key = await ensureDeployKey(deps.paths, deps.redactor);
   const environment = await buildAppEnvironment(deps, plan, input.services, input.host);
+  const edgeOriginToken =
+    input.edgeOriginToken ??
+    (usesSharedOriginHeader(plan) ? randomBytes(32).toString("hex") : undefined);
+  if (edgeOriginToken !== undefined) {
+    deps.redactor.addLiteral(edgeOriginToken, "OPSCREW_EDGE_ORIGIN_TOKEN");
+  }
   const secrets = deploySecrets({
     plan,
     host: input.host,
     privateKey: key.privateKeyOpenSsh,
     knownHosts: input.knownHosts,
     environment,
+    ...(edgeOriginToken !== undefined ? { edgeOriginToken } : {}),
   });
   await setDeploySecrets(deps, input.github, plan, secrets, environment.names, "provision");
+  if (edgeOriginToken !== undefined && input.cloudfrontOriginKvsArn !== undefined) {
+    let writeKvs = input.putKvsKey;
+    if (writeKvs === undefined) {
+      const plugin = await loadAwsPlugin(deps);
+      const connector = resolveAwsConnector(plugin, deps) as {
+        putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn;
+      };
+      if (typeof connector.putCloudFrontKvsKey !== "function") {
+        throw new OpsCrewError(
+          "ARTIFACT_INVALID",
+          "Installed AWS provider plugin does not support writing CloudFront KeyValueStore entries.",
+          {
+            hint: "Update the plugin with `opscrew plugin add aws` and re-run `opscrew provision`.",
+          },
+        );
+      }
+      writeKvs = connector.putCloudFrontKvsKey.bind(connector);
+    }
+    await writeKvs({
+      kvsArn: input.cloudfrontOriginKvsArn,
+      key: "origin_verify",
+      value: edgeOriginToken,
+    });
+  }
+  return edgeOriginToken !== undefined ? { edgeOriginToken } : {};
 }

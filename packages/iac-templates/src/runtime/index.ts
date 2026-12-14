@@ -23,6 +23,7 @@ import {
   appProxyUpstream,
   basicAuthSiteFor,
   caddyAdditionsFile,
+  caddyDnsModule,
   copyProxyUpstreams,
   EDGE_PROJECT,
   type EdgeProxy,
@@ -32,6 +33,7 @@ import {
   type LocalhostSite,
   loadBalancerPolicy,
   originTokenContainerPath,
+  renderCaddyDnsDockerfile,
   renderEdgeCompose,
   type SharedOriginHeader,
 } from "../edge";
@@ -606,13 +608,25 @@ export function renderRuntimeFiles(
   if (plan.target.provider === "portainer") throw notForPortainer();
   const path = `${runtimeDir(plan)}/${SERVER_CRONTAB.file}`;
   const servers = [APP_SERVER, ...(plan.servers ?? []).map((server) => server.name)];
+  const dnsModule = webProcessOf(plan) !== undefined ? caddyDnsModule(plan) : undefined;
   return [
     ...servers.flatMap((server) => renderServices(plan, { kind: "server" }, server).files),
     ...(hasCronJobs(plan) && plan.target.provider !== "localhost"
       ? [{ path, content: crontab(plan), kind: "runtime" as const }]
       : []),
     ...(webProcessOf(plan) !== undefined
-      ? [renderEdgeCompose(plan, ctx.edgeRanges ?? ctx.cloudflareRanges)]
+      ? [
+          renderEdgeCompose(plan, ctx.edgeRanges ?? ctx.cloudflareRanges),
+          ...(dnsModule !== undefined
+            ? [
+                {
+                  path: `${runtimeDir(plan)}/edge/Dockerfile.caddy`,
+                  content: renderCaddyDnsDockerfile(dnsModule),
+                  kind: "runtime" as const,
+                },
+              ]
+            : []),
+        ]
       : []),
     ...(ctx.serverAgent === "on" ? agentFiles(plan) : []),
     ...(gameServerAgentOf(plan) !== undefined ? renderGameAgentFiles(plan) : []),

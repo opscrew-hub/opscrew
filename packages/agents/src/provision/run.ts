@@ -3804,20 +3804,27 @@ async function provisionManagedCloud(
         `The deploy secrets were not stored in GitHub either, so a deploy would fail. Fix the issue above and re-run \`opscrew provision${flag}\`.`,
       );
     }
+    const cloudfrontOriginKvsArn =
+      typeof result.applyResult?.outputs?.cloudfront_origin_kvs_arn === "string" &&
+      result.applyResult.outputs.cloudfront_origin_kvs_arn.length > 0
+        ? result.applyResult.outputs.cloudfront_origin_kvs_arn
+        : undefined;
     const secretsStored =
       target === undefined
         ? false
         : await deploySecretsStep(deps, {
             store: options.secrets !== false,
             plan,
-            save: () =>
-              storeEc2ComposeDeploySecrets(deps, {
+            save: async () => {
+              await storeEc2ComposeDeploySecrets(deps, {
                 plan,
                 github: target.github,
                 host: reach.host,
                 knownHosts: reach.knownHosts,
                 services,
-              }),
+                ...(cloudfrontOriginKvsArn !== undefined ? { cloudfrontOriginKvsArn } : {}),
+              });
+            },
             where: { host: reach.host, owner: target.github.owner, repo: target.github.repo },
             noun: "server",
           });

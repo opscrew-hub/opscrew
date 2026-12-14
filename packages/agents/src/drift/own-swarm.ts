@@ -122,11 +122,7 @@ export async function ownSwarmDrift(
       for (const finding of preflight.findings) {
         if (baseCodes.has(finding.code)) continue;
         // Missing pin with existing stack is already reported above as a record difference.
-        if (
-          finding.code === "stack-name-taken" &&
-          pin === undefined &&
-          existingStack !== undefined
-        ) {
+        if (finding.code === "stack-name-taken" && pin === undefined && existingStack !== undefined) {
           continue;
         }
         differences.push({

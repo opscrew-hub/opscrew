@@ -20,6 +20,7 @@ export {
   type AwsCredentials,
   AwsProviderError,
   createAwsConnector,
+  putCloudFrontKvsKey,
   signAwsV4Request,
 } from "./connector";
 export {

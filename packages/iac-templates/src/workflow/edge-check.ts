@@ -3,6 +3,7 @@ import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import {
   additionsPath,
   appProxyAlias,
+  caddyDnsModule,
   EDGE_PROJECT,
   EDGE_PROXIES,
   type EdgeProxy,
@@ -112,6 +113,9 @@ export function edgeCheckStep(plan: DeployPlan, o: EdgeFiles): string[] {
     "    set -euo pipefail",
     `    mkdir -p ${CHECK}/sites${beside ? ` ${CHECK}/letsencrypt` : ""}`,
     `    cp ${dir}/edge/compose.yaml ${CHECK}/compose.yaml`,
+    ...(caddyDnsModule(plan) !== undefined
+      ? [`    cp ${dir}/edge/Dockerfile.caddy ${CHECK}/Dockerfile.caddy`]
+      : []),
     ...(o.additions ? [`    cp ${additions} ${CHECK}/sites/${app}.additions`] : []),
     ...(o.originTls
       ? [
