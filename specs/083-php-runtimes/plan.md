@@ -1,0 +1,41 @@
+# Implementation Plan: Native PHP & Laravel Runtimes (083)
+
+**Feature:** `083` · **Target:** `0.2.18` (Wave 1 + shared base + `php-fpm` & `frankenphp-octane`; `swoole` & `roadrunner` ship in `0.2.18` only if `T8307`/`T8308` pass native `amd64` + `arm64` smoke tests before the `0.2.18` cut, otherwise gated off via `ENABLED_PHP_RUNTIMES` until `0.2.19`)
+
+## Architecture
+
+1. **Wave 1 — Detection, Schema, Feature Gate & Native CI Matrix (`@opscrew/detect`, `@opscrew/plan-schema`, `.github/workflows/`):**
+   - `T8301` Confirm/add `symfony` & `wordpress` (classic + Bedrock) frameworks, Octane/Swoole/RoadRunner
+     detection, `TrustProxies` (Laravel 11+ & ≤10), and deterministic PHP version derivation.
+   - `T8302a` Add `ENABLED_PHP_RUNTIMES` release gate + all `php*` schema fields; regenerate JSON schemas.
+   - `T8302b` *(depends on T8301)* Validation matrix + 3-column `own-dockerfile` hard-error enforcement
+     (Constitution I) + policy-level plan-hash binding.
+   - `T8302c` Add native `amd64` + `arm64` GitHub Actions runners for the PHP runtime smoke matrix
+     (needed up front for the `0.2.18` Swoole/RoadRunner release gate).
+
+2. **Wave 2 — Pins, Drain-Gate Spike, Shared Base/Validators, Target Matrix & Runtime Renderers (`@opscrew/iac-templates`, `@opscrew/secops`, `@opscrew/core`, `@opscrew/agents`):**
+   - `T8303a` Pin multi-arch digests, explicit versions for all `install-php-extensions` extensions,
+     PECL tarball SHA-256 checksums, and curl-hook configure flags in `pins.ts` + `update-pins.mjs`.
+   - `T8303b` **Octane `SIGTERM` drain-gate spike** validating `tini → octane:start → server`
+     (with `ext-pcntl`) vs direct-exec fallbacks (`frankenphp run` / `swoole-server` / `rr serve`)
+     before implementing `T8305`/`T8307`/`T8308`.
+   - Shared foundation: `T8304a` (build stage + post-secret `post-autoload-dump` + `CACHE_DRIVER=array`
+     + `/app/.laravel-views-prewarm`), `T8304b` (cgroup sizer + `opcache.enable_cli=1` + RoadRunner
+     per-worker OPcache + decoupled `memory_limit` + boot-time worker log), `T8304c` (POSIX
+     entrypoint + `/tmp/laravel/octane-server-state.json` + fail-closed `route:cache` + non-web
+     queue/Horizon/scheduler passthrough fixtures), `T8304d` (server-target `kamal-proxy
+     --forward-headers`/`--health-check-path`/`--deploy-timeout`/`--drain-timeout` + SC-8301
+     byte-identical test on both `railpack` and `dockerfile`), `T8304e` *(blocks T8305–T8308)*
+     (single shared static SecOps validator), `T8304f` (secret-store auto-generation for Symfony
+     `APP_SECRET` and WordPress 8 salts + DB creds), `T8304g` (managed-cloud capability matrix for
+     ECS Fargate / Cloud Run / ACA + fail-closed `design` refusals + `phpRequestTimeoutSeconds`
+     target-grace bounding), `T8304h` (image-layer SecOps checks run with every Wave 2 smoke test).
+   - Renderers: `T8305` (`frankenphp-octane`), `T8306a` (`php-fpm` core), `T8306b` (`php-fpm` Symfony),
+     `T8306c` (`php-fpm` WordPress classic & Bedrock), `T8307` (`swoole`/`openswoole`), `T8308`
+     (`roadrunner`).
+
+3. **Wave 3 — Agents Wiring & Documentation (`@opscrew/agents`, `docs/guide/`):**
+   - `T8309` Agents wiring (`analyze`, `design` plan-diff / target refusals / `own-dockerfile` strip
+     diff / overcommit warnings, non-mutating `adapt` patches, `--set` flags).
+   - `T8310` User guide `docs/guide/php-runtimes.md` linked from `docs/guide/builders.md` and
+     `docs/guide/index.md`.
