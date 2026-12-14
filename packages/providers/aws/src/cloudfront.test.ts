@@ -2,6 +2,7 @@ import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import type { AwsComputeKind, UserScale } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
+  buildAwsV4AStringToSign,
   cloudFrontKvsEndpoint,
   deriveSigV4APrivateKey,
   getCloudFrontKvsKey,
@@ -531,24 +532,46 @@ describe("SigV4A + CloudFront KeyValueStore out-of-band origin token (T3415)", (
     );
 
     const now = new Date("2026-12-14T10:00:00.000Z");
-    const headers = signAwsV4ARequest({
+    const encodedArn = encodeURIComponent(KVS_ARN);
+    const req = {
       method: "GET",
-      url: "https://123456789012.cloudfront-kvs.global.api.aws/key-value-stores/arn",
+      url: `https://123456789012.cloudfront-kvs.global.api.aws/key-value-stores/${encodedArn}/keys/origin_verify`,
       service: "cloudfront-keyvaluestore",
       regionSet: "*",
       credentials: TEST_CREDS,
       now,
-    });
+    };
+    const { canonicalRequest, stringToSign } = buildAwsV4AStringToSign(req);
+    // Non-S3 AWS SigV4A double-encodes percent-encoded path segments (%3A -> %253A, %2F -> %252F).
+    expect(canonicalRequest).toContain(
+      "/key-value-stores/arn%253Aaws%253Acloudfront%253A%253A123456789012%253Akey-value-store%252Forigin-verify-id/keys/origin_verify",
+    );
+    expect(stringToSign).toContain(
+      "AWS4-ECDSA-P256-SHA256\n20261214T100000Z\n20261214/cloudfront-keyvaluestore/aws4_request\n",
+    );
+
+    const headers = signAwsV4ARequest(req);
     expect(headers["x-amz-region-set"]).toBe("*");
     expect(headers.authorization).toMatch(
       /^AWS4-ECDSA-P256-SHA256 Credential=test-access-key\/20261214\/cloudfront-keyvaluestore\/aws4_request, SignedHeaders=[^,]+, Signature=[0-9a-f]+$/,
     );
-    // Derived private key produces a valid P-256 public key and deterministic DER signature format.
-    const pubKey = createPublicKey(deriveSigV4APrivateKey(TEST_CREDS));
+    // Cryptographically verify the ECDSA P-256 DER signature over stringToSign with the derived public key.
+    const privKey = deriveSigV4APrivateKey(TEST_CREDS);
+    const pubKey = createPublicKey(privKey);
     expect(pubKey.asymmetricKeyType).toBe("ec");
     const sigHex = /Signature=([0-9a-f]+)$/.exec(headers.authorization ?? "")?.[1] ?? "";
-    expect(sigHex.length).toBeGreaterThanOrEqual(128);
-    expect(typeof cryptoVerify).toBe("function");
+    expect(
+      cryptoVerify(
+        "sha256",
+        Buffer.from(stringToSign, "utf8"),
+        { key: pubKey, dsaEncoding: "der" },
+        Buffer.from(sigHex, "hex"),
+      ),
+    ).toBe(true);
+    // Deterministic KDF: deriving twice yields the exact same P-256 public key coordinates.
+    expect(createPublicKey(deriveSigV4APrivateKey(TEST_CREDS)).export({ format: "jwk" })).toEqual(
+      pubKey.export({ format: "jwk" }),
+    );
   });
 
   it("reads existing key via SigV4A GetKey (200) and returns undefined on 404", async () => {

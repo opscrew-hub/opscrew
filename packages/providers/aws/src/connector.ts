@@ -766,11 +766,8 @@ export function deriveSigV4APrivateKey(credentials: AwsCredentials): KeyObject {
   throw new AwsProviderError("AWS_SIGNING_ERROR", "Failed to derive SigV4A P-256 signing key.");
 }
 
-/**
- * Signs an AWS HTTP request with Signature Version 4A (`AWS4-ECDSA-P256-SHA256`), required by
- * multi-region global data-plane APIs such as CloudFront KeyValueStore.
- */
-export function signAwsV4ARequest(input: {
+/** Builds the SigV4A canonical request and string-to-sign (double-encoding non-S3 paths per AWS spec). */
+export function buildAwsV4AStringToSign(input: {
   readonly method: string;
   readonly url: string;
   readonly service: string;
@@ -779,7 +776,13 @@ export function signAwsV4ARequest(input: {
   readonly headers?: Record<string, string>;
   readonly credentials: AwsCredentials;
   readonly now?: Date;
-}): Record<string, string> {
+}): {
+  readonly normalized: Record<string, string>;
+  readonly signedHeaders: string;
+  readonly credentialScope: string;
+  readonly canonicalRequest: string;
+  readonly stringToSign: string;
+} {
   const now = input.now ?? new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
@@ -804,10 +807,12 @@ export function signAwsV4ARequest(input: {
   const canonicalHeaders = `${sortedHeaderKeys.map((k) => `${k}:${normalized[k]}`).join("\n")}\n`;
   const signedHeaders = sortedHeaderKeys.join(";");
 
+  // Non-S3 AWS services double-encode URI path segments (`uriEscapePath: true` in AWS SDK/Smithy):
+  // do NOT decode first, so `%3A`/`%2F` in an ARN path segment become `%253A`/`%252F`.
   const canonicalUri =
     parsed.pathname
       .split("/")
-      .map((seg) => encodeRfc3986(decodeURIComponent(seg)))
+      .map((seg) => encodeRfc3986(seg))
       .join("/") || "/";
 
   const queryPairs: [string, string][] = [];
@@ -834,6 +839,26 @@ export function signAwsV4ARequest(input: {
     credentialScope,
     sha256Hex(canonicalRequest),
   ].join("\n");
+
+  return { normalized, signedHeaders, credentialScope, canonicalRequest, stringToSign };
+}
+
+/**
+ * Signs an AWS HTTP request with Signature Version 4A (`AWS4-ECDSA-P256-SHA256`), required by
+ * multi-region global data-plane APIs such as CloudFront KeyValueStore.
+ */
+export function signAwsV4ARequest(input: {
+  readonly method: string;
+  readonly url: string;
+  readonly service: string;
+  readonly regionSet?: string;
+  readonly body?: string;
+  readonly headers?: Record<string, string>;
+  readonly credentials: AwsCredentials;
+  readonly now?: Date;
+}): Record<string, string> {
+  const { normalized, signedHeaders, credentialScope, stringToSign } =
+    buildAwsV4AStringToSign(input);
 
   const privateKey = deriveSigV4APrivateKey(input.credentials);
   const signature = cryptoSign("sha256", Buffer.from(stringToSign, "utf8"), {

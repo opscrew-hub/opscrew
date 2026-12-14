@@ -331,6 +331,23 @@ export async function rotateEdgeOriginToken(
   // Step 2: Switch the edge provider to `next` using the approved hash.
   let applied: { applied: boolean };
   if (isAwsEc2CloudFront) {
+    // Re-bind the KVS mutation arguments to the approved plan hash immediately before writing (Constitution I).
+    const writeHash = sha256Hex(
+      JSON.stringify({
+        provider: "aws-cloudfront-kvs",
+        kvsArn: resourceId,
+        key: "origin_verify",
+        headerName,
+        tokenSha256: sha256Hex(next),
+      }),
+    );
+    if (writeHash !== edgePlan.hash) {
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        "CloudFront KeyValueStore rotation arguments do not match the approved plan hash.",
+      );
+    }
+    await deps.approvals.assertApprovedPlan(writeHash);
     let writeKvs = options.putKvsKey;
     if (writeKvs === undefined) {
       const plugin = await loadAwsPlugin(deps);

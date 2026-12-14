@@ -126,12 +126,8 @@ export async function storeEc2ComposeDeploySecrets(
   let edgeOriginToken = input.edgeOriginToken;
   let kvsExistingValue: string | undefined;
   if (usesSharedOriginHeader(plan)) {
-    // Reuse existing local token first so re-running `opscrew provision` never rotates behind a live host.
-    if (edgeOriginToken === undefined) {
-      const local = await readEdgeOriginToken(deps);
-      if (local?.current !== undefined) edgeOriginToken = local.current;
-    }
-    // Check CloudFront KVS (reusing any valid 64-hex token already stored there on a fresh machine).
+    // Check CloudFront KVS FIRST: if the live edge already has a valid 64-hex token, prefer it
+    // over any stale local file so provision never overwrites KVS ahead of the running host.
     if (input.cloudfrontOriginKvsArn !== undefined) {
       const readKvs =
         input.getKvsKey ??
@@ -145,8 +141,13 @@ export async function storeEc2ComposeDeploySecrets(
       });
       if (existing !== undefined && /^[0-9a-f]{64}$/.test(existing.value)) {
         kvsExistingValue = existing.value;
-        if (edgeOriginToken === undefined) edgeOriginToken = existing.value;
+        if (input.edgeOriginToken === undefined) edgeOriginToken = existing.value;
       }
+    }
+    // Fall back to the local token if KVS is empty (e.g. first bootstrap), then generate fresh.
+    if (edgeOriginToken === undefined) {
+      const local = await readEdgeOriginToken(deps);
+      if (local?.current !== undefined) edgeOriginToken = local.current;
     }
     if (edgeOriginToken === undefined) {
       edgeOriginToken = randomBytes(32).toString("hex");
@@ -157,12 +158,20 @@ export async function storeEc2ComposeDeploySecrets(
 
   let cloudflareDnsToken: string | undefined;
   if (caddyDnsModule(plan) === "github.com/caddy-dns/cloudflare") {
-    const raw =
-      deps.env.OPSCREW_CLOUDFLARE_DNS_TOKEN?.trim() || deps.env.CLOUDFLARE_API_TOKEN?.trim();
-    if (raw) {
-      cloudflareDnsToken = raw;
-      deps.redactor.addLiteral(raw, "OPSCREW_CLOUDFLARE_DNS_TOKEN");
+    // Require an explicit zone-scoped DNS-01 token — never fall back to the operator's broad
+    // CLOUDFLARE_API_TOKEN (Finding N).
+    const raw = deps.env.OPSCREW_CLOUDFLARE_DNS_TOKEN?.trim();
+    if (!raw) {
+      throw new OpsCrewError(
+        "CREDENTIALS_MISSING",
+        "OPSCREW_CLOUDFLARE_DNS_TOKEN is required for Caddy DNS-01 TLS on AWS ec2-compose behind CloudFront.",
+        {
+          hint: "Create a zone-scoped Cloudflare API token with only Zone:DNS:Edit for your app's zone, export it as OPSCREW_CLOUDFLARE_DNS_TOKEN, and re-run `opscrew provision`.",
+        },
+      );
     }
+    cloudflareDnsToken = raw;
+    deps.redactor.addLiteral(raw, "OPSCREW_CLOUDFLARE_DNS_TOKEN");
   }
 
   const secrets = deploySecrets({

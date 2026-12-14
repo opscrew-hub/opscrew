@@ -166,6 +166,61 @@ describe("AWS ec2-compose + CloudFront origin token lifecycle & rotation (T3415)
     expect(putKvsKey).toHaveBeenCalledTimes(1);
   });
 
+  it("prefers the live KVS token over a stale local token (Finding M) and requires explicit OPSCREW_CLOUDFLARE_DNS_TOKEN (Finding N)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-ec2-cf-mn-"));
+    tempDirs.push(root);
+    const broadToken = fakeSecret("generic-password", "cf-broad-operator-token");
+    const scopedToken = fakeSecret("generic-password", "cf-scoped-dns-token");
+
+    // Finding N: even with broad CLOUDFLARE_API_TOKEN set, provision refuses without OPSCREW_CLOUDFLARE_DNS_TOKEN.
+    const depsMissing = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      env: { CLOUDFLARE_API_TOKEN: broadToken },
+    });
+    const plan = ec2CloudFrontPlan(true);
+    await expect(
+      storeEc2ComposeDeploySecrets(depsMissing, {
+        plan,
+        github: fakeGitHub({}),
+        host: "203.0.113.10",
+        knownHosts: "203.0.113.10 ssh-ed25519 AAAA",
+        services: {},
+        cloudfrontOriginKvsArn: KVS_ARN,
+        getKvsKey: vi.fn(async () => undefined),
+        putKvsKey: vi.fn(async () => ({ etag: "E1" })),
+      }),
+    ).rejects.toThrow(/OPSCREW_CLOUDFLARE_DNS_TOKEN/);
+
+    // Finding M: stale local token vs different live KVS token -> prefers KVS token and does NOT overwrite KVS.
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      env: { OPSCREW_CLOUDFLARE_DNS_TOKEN: scopedToken },
+    });
+    const staleLocal = "a".repeat(64);
+    const liveKvs = "c".repeat(64);
+    await writeEdgeOriginToken(deps, { current: staleLocal });
+    const stored: Record<string, string> = {};
+    const putKvsKey = vi.fn(async () => ({ etag: "E9" }));
+
+    const res = await storeEc2ComposeDeploySecrets(deps, {
+      plan,
+      github: fakeGitHub(stored),
+      host: "203.0.113.10",
+      knownHosts: "203.0.113.10 ssh-ed25519 AAAA",
+      services: {},
+      cloudfrontOriginKvsArn: KVS_ARN,
+      getKvsKey: vi.fn(async () => ({ value: liveKvs, etag: "E1" })),
+      putKvsKey,
+    });
+
+    expect(res.edgeOriginToken).toBe(liveKvs);
+    expect(stored[DEPLOY_SECRETS.edgeOriginToken]).toBe(liveKvs);
+    expect(await readEdgeOriginToken(deps)).toEqual({ current: liveKvs });
+    expect(putKvsKey).not.toHaveBeenCalled();
+  });
+
   it("rotates edge-origin-token with zero-downtime dual-token overlap on host before updating CloudFront KVS", async () => {
     const root = await mkdtemp(join(tmpdir(), "opscrew-ec2-cf-rot-"));
     tempDirs.push(root);
