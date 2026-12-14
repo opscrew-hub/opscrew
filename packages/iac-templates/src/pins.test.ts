@@ -33,6 +33,7 @@ import {
   GITHUB_RUNNER_RELEASE,
   HUGO_RELEASE,
   IMAGES,
+  LINUXGSM_RELEASE,
   LOCAL_TOOLS,
   LYNIS_DOWNLOADS_PAGE,
   PACKAGE_MANAGERS,
@@ -257,6 +258,15 @@ describe("pins.ts", () => {
       sha256: expect.stringMatching(HEX64),
     });
     expect(LYNIS_DOWNLOADS_PAGE).toBe("https://cisofy.com/downloads/lynis/");
+  });
+
+  it("pins LinuxGSM linuxgsm.sh by release version, commit SHA, and SHA-256", () => {
+    expect(TOOLS.linuxgsm).toEqual({
+      version: "v26.6.0",
+      url: `https://raw.githubusercontent.com/${LINUXGSM_RELEASE.repo}/${LINUXGSM_RELEASE.commit}/linuxgsm.sh`,
+      sha256: "f0fa0f6e60c6d8fb296f4e50fe88ab441d7dd5ff930abaf1487a055961411f6e",
+    });
+    expect(LINUXGSM_RELEASE.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it("pins sops for the user's machine: each platform's release binary and its SHA-256", () => {
