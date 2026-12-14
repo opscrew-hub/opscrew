@@ -15,12 +15,14 @@ import {
   linuxGsmTmuxDir,
   linuxGsmUnitName,
   linuxGsmUnitPath,
+  linuxGsmUpdateHelperPath,
   linuxGsmUser,
   parseLinuxGsmFacts,
   planLinuxGsm,
   renderLinuxGsmSendHelper,
   renderLinuxGsmSudoers,
   renderLinuxGsmUnit,
+  renderLinuxGsmUpdateHelper,
 } from "./linuxgsm";
 import { stepScripts } from "./steps";
 
@@ -94,7 +96,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start opscrew-gamesrv-valheim.service, /usr/bin/systemctl stop opscrew-gamesrv-valheim.service, /usr/bin/systemctl restart opscrew-gamesrv-valheim.service, /usr/bin/systemctl is-active opscrew-gamesrv-valheim.service",
     );
     expect(lgsmSudoers).toContain(
-      "deploy ALL=(gamesrv-valheim) NOPASSWD: /srv/gamesrv/valheim/vhserver update",
+      'deploy ALL=(root) NOPASSWD: /usr/local/libexec/opscrew-linuxgsm-update-valheim ""',
     );
     expect(lgsmSudoers).toContain(
       'deploy ALL=(gamesrv-valheim) NOPASSWD: /usr/local/libexec/opscrew-linuxgsm-send-valheim ""',
@@ -110,15 +112,49 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(rconSudoers).not.toContain("opscrew-linuxgsm-send-valheim");
   });
 
-  it("renders a valid POSIX stdin-only tmux send helper targeting LinuxGSM's named socket and exact session", () => {
+  it("renders a valid POSIX stdin-only tmux send helper with hardcoded /usr/bin/tmux and root-owned update wrapper", () => {
     const helper = renderLinuxGsmSendHelper("valheim", "vhserver");
     assertValidPosixShell(helper);
+    expect(helper).not.toContain("OPSCREW_TMUX_BIN");
     expect(helper).toContain("TMUX_TMPDIR=/srv/gamesrv/valheim/.tmux");
     expect(helper).toContain('sock_dir="$TMUX_TMPDIR/tmux-$(id -u)"');
     expect(helper).toContain('for candidate in "$sock_dir"/vhserver-* "$sock_dir"/*; do');
-    expect(helper).toContain('has-session -t "=vhserver"');
-    expect(helper).toContain('-S "$sock" send-keys -t "=vhserver" -l -- "$line"');
-    expect(helper).toContain('-S "$sock" send-keys -t "=vhserver" Enter');
+    expect(helper).toContain('/usr/bin/tmux -S "$candidate" has-session -t "=vhserver"');
+    expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver" -l -- "$line"');
+    expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver" Enter');
+
+    const updateHelper = renderLinuxGsmUpdateHelper("valheim", "vhserver");
+    assertValidPosixShell(updateHelper);
+    expect(linuxGsmUpdateHelperPath("valheim")).toBe(
+      "/usr/local/libexec/opscrew-linuxgsm-update-valheim",
+    );
+    expect(updateHelper).toContain("/usr/bin/systemctl stop opscrew-gamesrv-valheim.service");
+    expect(updateHelper).toContain(
+      `/usr/bin/su -s /bin/bash gamesrv-valheim -c 'cd "$1" && TMUX_TMPDIR="$2" ./"$3" update' -- opscrew /srv/gamesrv/valheim /srv/gamesrv/valheim/.tmux vhserver`,
+    );
+    expect(updateHelper).toContain("/usr/bin/systemctl start opscrew-gamesrv-valheim.service");
+  });
+
+  it("passes $0 placeholder before positional args in all su -c calls (util-linux semantics, N1)", () => {
+    const harness = [
+      "set -eu",
+      "su() {",
+      '  while [ "$#" -gt 0 ]; do',
+      '    case "$1" in',
+      "      -s) shift 2 ;;",
+      '      -c) cmd="$2"; shift 2 ;;',
+      "      --) shift; break ;;",
+      "      *) shift ;;",
+      "    esac",
+      "  done",
+      '  sh -c "$cmd" "$@"',
+      "}",
+      `out1=$(su -s /bin/sh gamesrv-valheim -c 'printf "%s" "$1"' -- opscrew /srv/gamesrv/valheim/.tmux)`,
+      '[ "$out1" = "/srv/gamesrv/valheim/.tmux" ]',
+      `out2=$(su -s /bin/bash gamesrv-valheim -c 'printf "%s|%s" "$1" "$2"' -- opscrew /srv/gamesrv/valheim vhserver)`,
+      '[ "$out2" = "/srv/gamesrv/valheim|vhserver" ]',
+    ].join("\n");
+    execFileSync("sh", ["-e"], { input: harness, stdio: ["pipe", "pipe", "pipe"] });
   });
 
   it("plans deterministic hash-bound install, in-place, and removal host plans", () => {
@@ -188,6 +224,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
         unitSha256: String(params.unitSha256),
         unitActive: true,
         sudoersSha256: String(params.sudoersSha256),
+        updateHelperSha256: String(params.updateHelperSha256),
         sendHelperSha256: String(params.sendHelperSha256),
       },
     });
@@ -230,6 +267,9 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(scripts.apply).toContain('[ ! -L "$lgsm_dest" ] || fail');
     expect(scripts.apply).toContain("mktemp -d /tmp/opscrew-lgsm.XXXXXX");
     expect(scripts.apply).toContain('su -s /bin/sh "$GAME_USER" -c');
+    expect(scripts.apply).toContain('-- opscrew "$TMUX_DIR"');
+    expect(scripts.apply).toContain('-- opscrew "$lgsm_dest"');
+    expect(scripts.apply).toContain('-- opscrew "$HOME_DIR" "$SERVER_SCRIPT"');
     expect(scripts.apply).toContain('chown -h "root:$GAME_USER" "$ENV_PATH"');
     // M2: fail closed if visudo is missing
     expect(scripts.apply).toContain("visudo is required to validate");
@@ -265,6 +305,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(removeScripts.apply);
     assertValidPosixShell(removeScripts.verify);
     expect(removeScripts.apply).toContain("PURGE_DATA='1'");
+    expect(removeScripts.apply).toContain('"$UPDATE_HELPER_PATH"');
     expect(removeScripts.apply).toContain('"$ENV_PATH"');
     expect(removeScripts.apply).toContain('[ ! -L "$HOME_DIR" ] || fail');
   });

@@ -67,7 +67,10 @@ game:
   `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,
   `TasksMax=512`, and optional `MemoryMax=` / `CPUQuota=`. Because `PrivateTmp=true` isolates `/tmp`,
   tmux sockets live in `/srv/gamesrv/<app>/.tmux` (mode `0700`, owned by `gamesrv-<app>`, via
-  `TMUX_TMPDIR`).
+  `TMUX_TMPDIR`). Note: `Type=oneshot` with `RemainAfterExit=yes` does not auto-restart an
+  unexpectedly crashed tmux game process (the unit stays `active`); use LinuxGSM's
+  `./<serverScript> monitor` (e.g. via cron or a systemd timer) or the agent's `restart` action to
+  recover a crashed server.
 - **RCON secrets (`console: "rcon"`):** generated RCON passwords are stored in a root-owned
   directory outside the game home at `/etc/opscrew/gamesrv/<app>.env` (`root:gamesrv-<app>`,
   mode `0640`) and loaded via `EnvironmentFile=`, never placed in a systemd `Environment=` line
@@ -76,7 +79,10 @@ game:
   OpsCrew installs `/etc/sudoers.d/opscrew-game-agent-<app>` (`root:root`, mode `0440`, failing
   closed if `visudo` is absent or rejects the file) permitting only
   `systemctl start|stop|restart|is-active opscrew-gamesrv-<app>.service`,
-  `/srv/gamesrv/<app>/<serverScript> update` as `gamesrv-<app>`, and (with `console: "linuxgsm"`)
+  the root-owned no-arg update wrapper `/usr/local/libexec/opscrew-linuxgsm-update-<app> ""` (stops
+  the unit, runs LinuxGSM `update` as `gamesrv-<app>`, and starts the unit again so systemd
+  sandboxing, `TMUX_TMPDIR`, `EnvironmentFile`, and cgroup limits remain intact), and (with
+  `console: "linuxgsm"`)
   the root-owned stdin-only tmux send helper `/usr/local/libexec/opscrew-linuxgsm-send-<app> ""`
   (explicit empty-argument marker; locates LinuxGSM's named socket under `$TMUX_TMPDIR/tmux-$(id -u)/`
   and targets `=<serverScript>`).

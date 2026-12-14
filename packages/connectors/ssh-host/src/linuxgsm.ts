@@ -158,6 +158,12 @@ export function linuxGsmSendHelperPath(app: string): string {
   return `${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-send-${app}`;
 }
 
+/** Root-owned update wrapper keeping systemd sandboxing intact: `/usr/local/libexec/opscrew-linuxgsm-update-<app>`. */
+export function linuxGsmUpdateHelperPath(app: string): string {
+  AppNameSchema.parse(app);
+  return `${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-update-${app}`;
+}
+
 export interface LinuxGsmUnitInput {
   app: string;
   serverScript: string;
@@ -225,7 +231,6 @@ export function renderLinuxGsmSendHelper(app: string, serverScript: string): str
     "export LC_ALL",
     `TMUX_TMPDIR=${tmuxDir}`,
     "export TMUX_TMPDIR",
-    'TMUX_BIN="${OPSCREW_TMUX_BIN:-/usr/bin/tmux}"',
     "IFS= read -r line || { echo 'Empty console command.' >&2; exit 2; }",
     `if [ "\${#line}" -eq 0 ] || [ "\${#line}" -gt ${LINUXGSM_MAX_CONSOLE_BYTES} ]; then`,
     `  echo "Console command must be 1..${LINUXGSM_MAX_CONSOLE_BYTES} characters." >&2`,
@@ -238,7 +243,7 @@ export function renderLinuxGsmSendHelper(app: string, serverScript: string): str
     'sock=""',
     `for candidate in "$sock_dir"/${serverScript}-* "$sock_dir"/*; do`,
     '  [ -S "$candidate" ] || continue',
-    `  if "$TMUX_BIN" -S "$candidate" has-session -t "=${serverScript}" 2>/dev/null; then`,
+    `  if /usr/bin/tmux -S "$candidate" has-session -t "=${serverScript}" 2>/dev/null; then`,
     '    sock="$candidate"',
     "    break",
     "  fi",
@@ -247,8 +252,31 @@ export function renderLinuxGsmSendHelper(app: string, serverScript: string): str
     `  echo "LinuxGSM tmux session '${serverScript}' is not running." >&2`,
     "  exit 3",
     "fi",
-    `"$TMUX_BIN" -S "$sock" send-keys -t "=${serverScript}" -l -- "$line"`,
-    `"$TMUX_BIN" -S "$sock" send-keys -t "=${serverScript}" Enter`,
+    `/usr/bin/tmux -S "$sock" send-keys -t "=${serverScript}" -l -- "$line"`,
+    `/usr/bin/tmux -S "$sock" send-keys -t "=${serverScript}" Enter`,
+    "",
+  ].join("\n");
+}
+
+/**
+ * Renders the root-owned update wrapper (`0755`, `root:root`) that stops the hardened systemd
+ * unit, runs LinuxGSM `update` as the unprivileged game user, and starts the unit again so
+ * `PrivateTmp`, `TMUX_TMPDIR`, `EnvironmentFile`, and cgroup limits remain intact.
+ */
+export function renderLinuxGsmUpdateHelper(app: string, serverScript: string): string {
+  AppNameSchema.parse(app);
+  LinuxGsmServerScriptSchema.parse(serverScript);
+  const gameUser = linuxGsmUser(app);
+  const home = linuxGsmHomeDir(app);
+  const tmuxDir = linuxGsmTmuxDir(app);
+  const unit = linuxGsmUnitName(app);
+  return [
+    "#!/bin/sh",
+    "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.",
+    "set -eu",
+    `/usr/bin/systemctl stop ${unit} || true`,
+    `/usr/bin/su -s /bin/bash ${gameUser} -c 'cd "$1" && TMUX_TMPDIR="$2" ./"$3" update' -- opscrew ${home} ${tmuxDir} ${serverScript}`,
+    `/usr/bin/systemctl start ${unit}`,
     "",
   ].join("\n");
 }
@@ -272,13 +300,12 @@ export function renderLinuxGsmSudoers(input: LinuxGsmSudoersInput): string {
     throw new OpsCrewError("INVALID_INPUT", `Invalid agentUser "${input.agentUser}".`);
   }
   const gameUser = linuxGsmUser(input.app);
-  const home = linuxGsmHomeDir(input.app);
   const unit = linuxGsmUnitName(input.app);
   const lines = [
     "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.",
     `Defaults:${input.agentUser} !requiretty`,
     `${input.agentUser} ALL=(root) NOPASSWD: /usr/bin/systemctl start ${unit}, /usr/bin/systemctl stop ${unit}, /usr/bin/systemctl restart ${unit}, /usr/bin/systemctl is-active ${unit}`,
-    `${input.agentUser} ALL=(${gameUser}) NOPASSWD: ${home}/${input.serverScript} update`,
+    `${input.agentUser} ALL=(root) NOPASSWD: ${linuxGsmUpdateHelperPath(input.app)} ""`,
   ];
   if (input.console === "linuxgsm") {
     lines.push(
@@ -303,6 +330,7 @@ const LinuxGsmInstallParamsSchema = z
     agentUser: z.string().regex(LINUX_USER_RE).optional(),
     console: LinuxGsmConsoleSchema.optional(),
     sudoersSha256: Sha256Schema.optional(),
+    updateHelperSha256: Sha256Schema.optional(),
     sendHelperSha256: Sha256Schema.optional(),
   })
   .superRefine((p, ctx) => {
@@ -353,6 +381,14 @@ const LinuxGsmInstallParamsSchema = z
           message: "sudoersSha256 does not match rendered sudoers file",
         });
       }
+      const expectedUpdateHelper = sha256Hex(renderLinuxGsmUpdateHelper(p.app, p.serverScript));
+      if (p.updateHelperSha256 !== expectedUpdateHelper) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["updateHelperSha256"],
+          message: "updateHelperSha256 does not match rendered update helper",
+        });
+      }
       if (p.console === "linuxgsm") {
         const expectedHelper = sha256Hex(renderLinuxGsmSendHelper(p.app, p.serverScript));
         if (p.sendHelperSha256 !== expectedHelper) {
@@ -372,12 +408,14 @@ const LinuxGsmInstallParamsSchema = z
     } else if (
       p.console !== undefined ||
       p.sudoersSha256 !== undefined ||
+      p.updateHelperSha256 !== undefined ||
       p.sendHelperSha256 !== undefined
     ) {
       ctx.addIssue({
         code: "custom",
         path: ["agentUser"],
-        message: "agentUser is required when console, sudoersSha256, or sendHelperSha256 is set",
+        message:
+          "agentUser is required when console, sudoersSha256, updateHelperSha256, or sendHelperSha256 is set",
       });
     }
   });
@@ -400,6 +438,7 @@ export const LinuxGsmFactsSchema = z.strictObject({
   unitSha256: Sha256Schema.optional(),
   unitActive: z.boolean(),
   sudoersSha256: Sha256Schema.optional(),
+  updateHelperSha256: Sha256Schema.optional(),
   sendHelperSha256: Sha256Schema.optional(),
 });
 export type LinuxGsmFacts = z.infer<typeof LinuxGsmFactsSchema>;
@@ -426,6 +465,9 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...(sha("unit_sha256") === undefined ? {} : { unitSha256: sha("unit_sha256") }),
     unitActive: map.get("unit_active") === "active",
     ...(sha("sudoers_sha256") === undefined ? {} : { sudoersSha256: sha("sudoers_sha256") }),
+    ...(sha("update_helper_sha256") === undefined
+      ? {}
+      : { updateHelperSha256: sha("update_helper_sha256") }),
     ...(sha("send_helper_sha256") === undefined
       ? {}
       : { sendHelperSha256: sha("send_helper_sha256") }),
@@ -453,6 +495,7 @@ export async function inspectLinuxGsm(
       UNIT_NAME: linuxGsmUnitName(app),
       UNIT_PATH: linuxGsmUnitPath(app),
       SUDOERS_PATH: linuxGsmSudoersPath(app),
+      UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(app),
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
     },
     `id -u "$GAME_USER" >/dev/null 2>&1 && echo "user=present" || echo "user=absent"
@@ -477,6 +520,9 @@ else
 fi
 if [ -f "$SUDOERS_PATH" ] && [ ! -L "$SUDOERS_PATH" ]; then
   echo "sudoers_sha256=$(sha256sum "$SUDOERS_PATH" | awk '{print $1}')"
+fi
+if [ -f "$UPDATE_HELPER_PATH" ] && [ ! -L "$UPDATE_HELPER_PATH" ]; then
+  echo "update_helper_sha256=$(sha256sum "$UPDATE_HELPER_PATH" | awk '{print $1}')"
 fi
 if [ -f "$SEND_HELPER_PATH" ] && [ ! -L "$SEND_HELPER_PATH" ]; then
   echo "send_helper_sha256=$(sha256sum "$SEND_HELPER_PATH" | awk '{print $1}')"
@@ -532,6 +578,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       !cur.unitActive &&
       cur.unitSha256 === undefined &&
       cur.sudoersSha256 === undefined &&
+      cur.updateHelperSha256 === undefined &&
       cur.sendHelperSha256 === undefined &&
       cur.envPresent !== true &&
       (!options.purgeData || (!cur.homePresent && !cur.userPresent));
@@ -568,6 +615,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   const unitSha256 = sha256Hex(unitText);
 
   let sudoersSha256: string | undefined;
+  let updateHelperSha256: string | undefined;
   let sendHelperSha256: string | undefined;
   if (options.agentUser !== undefined) {
     if (options.console === undefined) {
@@ -584,6 +632,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
         console: options.console,
       }),
     );
+    updateHelperSha256 = sha256Hex(renderLinuxGsmUpdateHelper(options.app, options.serverScript));
     if (options.console === "linuxgsm") {
       sendHelperSha256 = sha256Hex(renderLinuxGsmSendHelper(options.app, options.serverScript));
     }
@@ -601,6 +650,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     ...(options.agentUser === undefined ? {} : { agentUser: options.agentUser }),
     ...(options.console === undefined ? {} : { console: options.console }),
     ...(sudoersSha256 === undefined ? {} : { sudoersSha256 }),
+    ...(updateHelperSha256 === undefined ? {} : { updateHelperSha256 }),
     ...(sendHelperSha256 === undefined ? {} : { sendHelperSha256 }),
   };
 
@@ -624,6 +674,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     cur.linuxgsmSha256 === parsed.data.linuxgsmSha256 &&
     cur.unitSha256 === parsed.data.unitSha256 &&
     cur.sudoersSha256 === parsed.data.sudoersSha256 &&
+    cur.updateHelperSha256 === parsed.data.updateHelperSha256 &&
     cur.sendHelperSha256 === parsed.data.sendHelperSha256;
 
   const step: HostStep = {
@@ -667,6 +718,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       UNIT_NAME: linuxGsmUnitName(app),
       UNIT_PATH: linuxGsmUnitPath(app),
       SUDOERS_PATH: linuxGsmSudoersPath(app),
+      UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(app),
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
       PURGE_DATA: purge,
     };
@@ -674,7 +726,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       check: buildScript(
         "linuxgsm.remove.check",
         scriptParams,
-        `if [ ! -e "$UNIT_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ]; then
+        `if [ ! -e "$UNIT_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ]; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -688,7 +740,7 @@ echo state=change`,
         `if command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
 fi
-rm -f "$UNIT_PATH" "$SUDOERS_PATH" "$SEND_HELPER_PATH" "$ENV_PATH"
+rm -f "$UNIT_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$ENV_PATH"
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi
@@ -705,6 +757,7 @@ fi`,
         scriptParams,
         `[ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
 [ ! -e "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH still exists." 5
+[ ! -e "$UPDATE_HELPER_PATH" ] || fail "Update helper $UPDATE_HELPER_PATH still exists." 5
 [ ! -e "$SEND_HELPER_PATH" ] || fail "Send helper $SEND_HELPER_PATH still exists." 5
 [ ! -e "$ENV_PATH" ] || fail "Environment file $ENV_PATH still exists." 5
 if [ "$PURGE_DATA" = "1" ]; then
@@ -746,6 +799,8 @@ fi`,
           console: data.console,
         })
       : "";
+  const updateHelperText =
+    data.agentUser !== undefined ? renderLinuxGsmUpdateHelper(data.app, data.serverScript) : "";
   const sendHelperText =
     data.agentUser !== undefined && data.console === "linuxgsm"
       ? renderLinuxGsmSendHelper(data.app, data.serverScript)
@@ -758,6 +813,7 @@ fi`,
   const unitName = linuxGsmUnitName(data.app);
   const unitPath = linuxGsmUnitPath(data.app);
   const sudoersPath = linuxGsmSudoersPath(data.app);
+  const updateHelperPath = linuxGsmUpdateHelperPath(data.app);
   const sendHelperPath = linuxGsmSendHelperPath(data.app);
 
   const scriptParams = {
@@ -781,6 +837,10 @@ fi`,
     SUDOERS_SHA: data.sudoersSha256 ?? "",
     SUDOERS_B64: sudoersText === "" ? "" : Buffer.from(sudoersText, "utf8").toString("base64"),
     SEND_HELPER_DIR: LINUXGSM_LIBEXEC_DIR,
+    UPDATE_HELPER_PATH: updateHelperPath,
+    UPDATE_HELPER_SHA: data.updateHelperSha256 ?? "",
+    UPDATE_HELPER_B64:
+      updateHelperText === "" ? "" : Buffer.from(updateHelperText, "utf8").toString("base64"),
     SEND_HELPER_PATH: sendHelperPath,
     SEND_HELPER_SHA: data.sendHelperSha256 ?? "",
     SEND_HELPER_B64:
@@ -838,6 +898,16 @@ if [ -n "$SUDOERS_SHA" ]; then
 else
   [ ! -e "$SUDOERS_PATH" ] || ok=0
 fi
+if [ -n "$UPDATE_HELPER_SHA" ]; then
+  if [ -f "$UPDATE_HELPER_PATH" ] && [ ! -L "$UPDATE_HELPER_PATH" ]; then
+    uh_sha=$(sha256sum "$UPDATE_HELPER_PATH" | awk '{print $1}')
+    [ "$uh_sha" = "$UPDATE_HELPER_SHA" ] || ok=0
+  else
+    ok=0
+  fi
+else
+  [ ! -e "$UPDATE_HELPER_PATH" ] || ok=0
+fi
 if [ -n "$SEND_HELPER_SHA" ]; then
   if [ -f "$SEND_HELPER_PATH" ] && [ ! -L "$SEND_HELPER_PATH" ]; then
     h_sha=$(sha256sum "$SEND_HELPER_PATH" | awk '{print $1}')
@@ -878,7 +948,7 @@ install -d -m 0755 -o root -g root "$ETC_DIR"
 install -d -m 0750 -o "$GAME_USER" -g "$GAME_USER" "$HOME_DIR"
 # Create .tmux as the unprivileged game user so root never follows symlinks inside $HOME_DIR.
 [ ! -L "$TMUX_DIR" ] || fail "$TMUX_DIR must not be a symlink."
-su -s /bin/sh "$GAME_USER" -c 'mkdir -p "$1" && chmod 0700 "$1"' -- "$TMUX_DIR"
+su -s /bin/sh "$GAME_USER" -c 'mkdir -p "$1" && chmod 0700 "$1"' -- opscrew "$TMUX_DIR"
 # Root-owned RCON env file lives under /etc/opscrew/gamesrv (not writable by $GAME_USER).
 if [ ! -e "$ENV_PATH" ]; then
   install -m 0640 -o root -g "$GAME_USER" /dev/null "$ENV_PATH"
@@ -906,13 +976,13 @@ if [ "$need_lgsm" = "1" ]; then
   if [ "$actual_sha" != "$LINUXGSM_SHA" ]; then
     fail "Downloaded linuxgsm.sh SHA-256 ($actual_sha) did not match pinned hash ($LINUXGSM_SHA)."
   fi
-  su -s /bin/sh "$GAME_USER" -c 'umask 027 && tmp="$1.tmp.$$" && rm -f "$tmp" && cat > "$tmp" && chmod 0750 "$tmp" && mv -f "$tmp" "$1"' -- "$lgsm_dest" < "$tmp_dir/linuxgsm.sh"
+  su -s /bin/sh "$GAME_USER" -c 'umask 027 && tmp="$1.tmp.$$" && rm -f "$tmp" && cat > "$tmp" && chmod 0750 "$tmp" && mv -f "$tmp" "$1"' -- opscrew "$lgsm_dest" < "$tmp_dir/linuxgsm.sh"
   rm -rf "$tmp_dir"
   trap - EXIT
 fi
 [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
 if [ ! -x "$SCRIPT_PATH" ]; then
-  su -s /bin/bash "$GAME_USER" -c 'cd "$1" && ./linuxgsm.sh "$2"' -- "$HOME_DIR" "$SERVER_SCRIPT"
+  su -s /bin/bash "$GAME_USER" -c 'cd "$1" && ./linuxgsm.sh "$2"' -- opscrew "$HOME_DIR" "$SERVER_SCRIPT"
 fi
 
 tmp_unit="$UNIT_PATH.tmp.$$"
@@ -921,6 +991,18 @@ printf '%s' "$UNIT_B64" | base64 -d > "$tmp_unit"
 chown root:root "$tmp_unit"
 chmod 0644 "$tmp_unit"
 mv -f "$tmp_unit" "$UNIT_PATH"
+
+if [ -n "$UPDATE_HELPER_SHA" ]; then
+  install -d -m 0755 -o root -g root "$SEND_HELPER_DIR"
+  tmp_uhelper="$UPDATE_HELPER_PATH.tmp.$$"
+  rm -f "$tmp_uhelper"
+  printf '%s' "$UPDATE_HELPER_B64" | base64 -d > "$tmp_uhelper"
+  chown root:root "$tmp_uhelper"
+  chmod 0755 "$tmp_uhelper"
+  mv -f "$tmp_uhelper" "$UPDATE_HELPER_PATH"
+else
+  rm -f "$UPDATE_HELPER_PATH"
+fi
 
 if [ -n "$SEND_HELPER_SHA" ]; then
   install -d -m 0755 -o root -g root "$SEND_HELPER_DIR"
@@ -975,6 +1057,11 @@ if [ -n "$SUDOERS_SHA" ]; then
   [ -f "$SUDOERS_PATH" ] && [ ! -L "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH is missing." 5
   actual_sudo=$(sha256sum "$SUDOERS_PATH" | awk '{print $1}')
   [ "$actual_sudo" = "$SUDOERS_SHA" ] || fail "Sudoers SHA-256 mismatch ($actual_sudo != $SUDOERS_SHA)." 5
+fi
+if [ -n "$UPDATE_HELPER_SHA" ]; then
+  [ -f "$UPDATE_HELPER_PATH" ] && [ ! -L "$UPDATE_HELPER_PATH" ] || fail "Update helper $UPDATE_HELPER_PATH is missing." 5
+  actual_uhelper=$(sha256sum "$UPDATE_HELPER_PATH" | awk '{print $1}')
+  [ "$actual_uhelper" = "$UPDATE_HELPER_SHA" ] || fail "Update helper SHA-256 mismatch ($actual_uhelper != $UPDATE_HELPER_SHA)." 5
 fi
 if [ -n "$SEND_HELPER_SHA" ]; then
   [ -f "$SEND_HELPER_PATH" ] && [ ! -L "$SEND_HELPER_PATH" ] || fail "Send helper $SEND_HELPER_PATH is missing." 5

@@ -539,6 +539,7 @@ export {
   linuxGsmTmuxDir,
   linuxGsmUnitName,
   linuxGsmUnitPath,
+  linuxGsmUpdateHelperPath,
   linuxGsmUser,
   MAX_LINUXGSM_APT_PACKAGES,
   type PlanLinuxGsmOptions,
@@ -547,6 +548,7 @@ export {
   renderLinuxGsmSendHelper,
   renderLinuxGsmSudoers,
   renderLinuxGsmUnit,
+  renderLinuxGsmUpdateHelper,
 } from "./linuxgsm";
 export { localExec } from "./local";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";

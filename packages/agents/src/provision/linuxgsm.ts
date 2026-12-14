@@ -29,6 +29,7 @@ import {
   isCloudTarget,
   linuxGsmOf,
 } from "@opscrew/plan-schema";
+import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
 import { planFile } from "../runners/words";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
@@ -48,6 +49,15 @@ export interface CloudLinuxGsmHost {
  * Reading `HEAD` guarantees removal still runs when switching back to `runtime: docker` or
  * removing `gameServer` before `opscrew provision`.
  */
+function planTextHasLinuxGsm(text: string): boolean {
+  try {
+    const parsed = parseYaml(text) as { gameServer?: { runtime?: unknown } } | null;
+    return parsed?.gameServer?.runtime === "linuxgsm";
+  } catch {
+    return false;
+  }
+}
+
 export async function committedHasLinuxGsm(
   root: string,
   plan: DeployPlan,
@@ -57,13 +67,13 @@ export async function committedHasLinuxGsm(
   if (runner !== undefined) {
     try {
       const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
-      if (res.exitCode === 0) return /^\s*runtime:\s*["']?linuxgsm["']?\s*$/m.test(res.stdout);
+      if (res.exitCode === 0) return planTextHasLinuxGsm(res.stdout);
     } catch {
       // Fall back to on-disk plan.yaml when not inside a git checkout with HEAD.
     }
   }
   const text = await readTextIfExists(join(root, relPath));
-  return text !== undefined && /^\s*runtime:\s*["']?linuxgsm["']?\s*$/m.test(text);
+  return text !== undefined && planTextHasLinuxGsm(text);
 }
 
 /**
@@ -246,7 +256,7 @@ export async function applyOwnLinuxGsm(
   input: {
     plan: DeployPlan;
     remote: RemoteExec;
-    privilege?: HostPrivilege | undefined;
+    privilege?: HostPrivilege | "sudo-password" | "none" | undefined;
     apply?: HostAdapterApi["apply"] | undefined;
     phase: PhaseName;
     command: string;
@@ -266,6 +276,16 @@ export async function applyOwnLinuxGsm(
     (input.removing === true ||
       (input.hadLinuxGsm ?? (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner))));
   if (!enabled && !removing) return undefined;
+
+  if (input.privilege === "sudo-password" || input.privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Bare-metal LinuxGSM on your own server requires root or passwordless sudo (detected SSH privilege: "${input.privilege}"). Nothing was changed on the server.`,
+      {
+        hint: "Connect as root or configure passwordless sudo for the admin user, then run the command again.",
+      },
+    );
+  }
 
   return applyLinuxGsmOnRemote(deps, {
     plan,

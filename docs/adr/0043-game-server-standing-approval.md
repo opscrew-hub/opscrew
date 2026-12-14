@@ -323,10 +323,12 @@ per-game container images. Docker remains available as an explicit opt-in second
   remains outbound-only (`wss://`, no inbound port), reads the same root-owned
   `/etc/opscrew/game-agent/<app>/bounds.json` read-only, emits the exact same WebSocket protocol
   (`delivery: "console" | "rcon" | "unconfirmed"`), and dispatches `start`/`stop`/`restart`/`status`
-  via fixed-argument `systemctl`, `game-update` via
-  `sudo -u gamesrv-<app> /srv/gamesrv/<app>/<serverScript> update` (after a mandatory world backup),
-  and `console-command` directly via
-  `sudo -u gamesrv-<app> env TMUX_TMPDIR=/srv/gamesrv/<app>/.tmux tmux send-keys -l`
+  via fixed-argument `systemctl`, `game-update` via a root-owned no-arg wrapper
+  `/usr/local/libexec/opscrew-linuxgsm-update-<app> ""` (which stops the unit, runs LinuxGSM
+  `update` as `gamesrv-<app>`, and starts the unit again so systemd sandboxing and cgroup limits
+  stay intact, after a mandatory world backup), and `console-command` via a root-owned stdin-only
+  helper `/usr/local/libexec/opscrew-linuxgsm-send-<app> ""` targeting LinuxGSM's named tmux socket
+  under `/srv/gamesrv/<app>/.tmux/tmux-$(id -u)/`
   (`delivery: "console"`, no Docker console relay; `.tmux` is mode `0700` owned by `gamesrv-<app>`,
   keeping `PrivateTmp=true` intact). When `console` is `"rcon"`, the generated RCON password is
   written to `/etc/opscrew/gamesrv/<app>.env` (mode `0640`, owned by `root:gamesrv-<app>`, inside
