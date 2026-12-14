@@ -264,6 +264,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
+import { applyCloudLinuxGsm } from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
@@ -2401,6 +2402,20 @@ async function provisionFlow(
       plan = record(gameAgentHost.applied || host?.applied === true);
       await writePlanIfChanged(deps, persisted(plan));
     }
+    // 7b-2b. Bare-metal LinuxGSM game-server runtime (ADR 0043, feature 082): root-owned host plan.
+    const linuxGsmHost = await applyCloudLinuxGsm(deps, {
+      plan,
+      services,
+      phase,
+      command,
+    });
+    if (linuxGsmHost?.approval) {
+      approvals.push(approvalEntry(linuxGsmHost.approval));
+      plan = record(
+        linuxGsmHost.applied || gameAgentHost?.applied === true || host?.applied === true,
+      );
+      await writePlanIfChanged(deps, persisted(plan));
+    }
     // 7b-3. Crash-loop auto-rollback controller (ADR 0042 Follow-up PR 3): hash-approved host plan.
     const crashLoopHost = await applyCloudCrashLoop(deps, {
       plan,
@@ -2412,7 +2427,10 @@ async function provisionFlow(
     if (crashLoopHost?.approval) {
       approvals.push(approvalEntry(crashLoopHost.approval));
       plan = record(
-        crashLoopHost.applied || gameAgentHost?.applied === true || host?.applied === true,
+        crashLoopHost.applied ||
+          linuxGsmHost?.applied === true ||
+          gameAgentHost?.applied === true ||
+          host?.applied === true,
       );
       await writePlanIfChanged(deps, persisted(plan));
     }

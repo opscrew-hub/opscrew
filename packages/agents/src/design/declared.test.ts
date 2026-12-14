@@ -539,8 +539,8 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     },
   );
 
-  it("refuses game.runtime: linuxgsm in opscrew/declared.yaml on a fresh design with no prior gameServer.agent", async () => {
-    const { deps } = await setupFixture("node-express", makeRequirements({ provider: "hetzner" }));
+  it("wires game.runtime: linuxgsm from opscrew/declared.yaml on a fresh cloud server design", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
     await writeDeclared(
       deps.paths.files.declared,
       [
@@ -549,12 +549,51 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         "  runtime: linuxgsm",
         "  linuxgsm:",
         "    serverScript: valheimserver",
+        "    aptPackages: [libpulse0]",
+        "    memoryMb: 4096",
         "  console: linuxgsm",
         "",
       ].join("\n"),
     );
 
-    await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toMatchObject({
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.gameServer).toEqual({
+      runtime: "linuxgsm",
+      linuxgsm: {
+        serverScript: "valheimserver",
+        aptPackages: ["libpulse0"],
+        memoryMb: 4096,
+      },
+    });
+    expect(result.plan.deploy.strategy).toBe("recreate");
+    expect(
+      result.lines.some((line) => line.includes("Bare-metal LinuxGSM runtime: valheimserver")),
+    ).toBe(true);
+  });
+
+  it("refuses game.runtime: linuxgsm in opscrew/declared.yaml on a serverless target", async () => {
+    const { deps } = await setupFixture(
+      "static-vite",
+      makeRequirements({
+        provider: "cloudflare-workers",
+        domain: "game.example.com",
+        dnsProvider: "cloudflare",
+        budgetMonthly: { amount: 20, currency: "USD" },
+      }),
+    );
+    await writeDeclared(
+      deps.paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm:",
+        "    serverScript: valheimserver",
+        "",
+      ].join("\n"),
+    );
+
+    await expect(runDesign(deps)).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: expect.stringContaining('game.runtime: "linuxgsm"'),
     });
