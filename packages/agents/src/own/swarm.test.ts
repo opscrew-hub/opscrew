@@ -1,0 +1,176 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { SwarmHostFacts } from "@opscrew/connector-ssh-host";
+import { OpsCrewError, resolveProjectPaths } from "@opscrew/core";
+import { DeployPlanSchema, parseArtifact } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  isOwnSwarmPlan,
+  ownSwarmPinFile,
+  ownSwarmPublishedPorts,
+  ownSwarmStack,
+  readOwnSwarmPin,
+  recordOwnSwarmPin,
+  removeOwnSwarmPin,
+  requireOwnSwarmStack,
+  resolveOwnSwarmNode,
+} from "./swarm";
+
+const NODE_A = "aaaaaaaaaaaaaaaaaaaaaaaaa";
+const NODE_B = "bbbbbbbbbbbbbbbbbbbbbbbbb";
+const CLUSTER_1 = "cluster-11111111111111111";
+const CLUSTER_2 = "cluster-22222222222222222";
+
+const PLAN_FIXTURE = new URL("../../../plan-schema/src/__fixtures__/plan.yaml", import.meta.url);
+
+async function makeOwnSwarmPlan(overrides?: {
+  access?: "public" | "tunnel";
+  proxied?: boolean;
+  snapshots?: boolean;
+}) {
+  const base = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "plan.yaml");
+  return DeployPlanSchema.parse({
+    ...base,
+    dns: {
+      ...base.dns,
+      proxied: overrides?.proxied ?? false,
+    },
+    target: {
+      provider: "own",
+      mode: "vps-compose",
+      arch: "amd64",
+      access: overrides?.access ?? "public",
+      swarm: true,
+    },
+    deploy: {
+      ...base.deploy,
+      snapshots: overrides?.snapshots ?? false,
+    },
+  });
+}
+
+function activeManagerFacts(overrides: Partial<SwarmHostFacts> = {}): SwarmHostFacts {
+  return {
+    active: true,
+    controlAvailable: true,
+    clusterId: CLUSTER_1,
+    nodeId: NODE_A,
+    nodes: 1,
+    managers: 1,
+    stacks: [],
+    services: [],
+    findings: [],
+    ...overrides,
+  };
+}
+
+describe("own Swarm helpers (T7507 / ADR 0045)", () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    while (dirs.length > 0) {
+      const dir = dirs.pop();
+      if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function tempPaths() {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-"));
+    dirs.push(dir);
+    return resolveProjectPaths(dir);
+  }
+
+  it("identifies own Swarm plans and records/reads/removes .opscrew/own-swarm.json", async () => {
+    const paths = await tempPaths();
+    const plan = await makeOwnSwarmPlan();
+    expect(isOwnSwarmPlan(plan)).toBe(true);
+    expect(await readOwnSwarmPin(paths)).toBeUndefined();
+
+    await recordOwnSwarmPin(paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    expect(await readOwnSwarmPin(paths)).toEqual({ clusterId: CLUSTER_1, dataNodeId: NODE_A });
+
+    await removeOwnSwarmPin(paths);
+    expect(await readOwnSwarmPin(paths)).toBeUndefined();
+  });
+
+  it("stops on a damaged .opscrew/own-swarm.json instead of treating it as absent", async () => {
+    const paths = await tempPaths();
+    await recordOwnSwarmPin(paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    await writeFile(ownSwarmPinFile(paths), "{not-valid-json", "utf8");
+    await expect(readOwnSwarmPin(paths)).rejects.toThrow(OpsCrewError);
+  });
+
+  it("refuses inactive Swarm, worker nodes, cluster mismatch, and data-node drift (L1)", async () => {
+    const paths = await tempPaths();
+    const plan = await makeOwnSwarmPlan();
+
+    await expect(
+      resolveOwnSwarmNode(
+        paths,
+        plan,
+        activeManagerFacts({ active: false, controlAvailable: false }),
+        "opscrew provision",
+      ),
+    ).rejects.toThrow(/not active/i);
+
+    await expect(
+      resolveOwnSwarmNode(
+        paths,
+        plan,
+        activeManagerFacts({ controlAvailable: false }),
+        "opscrew provision",
+      ),
+    ).rejects.toThrow(/worker node/i);
+
+    await recordOwnSwarmPin(paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+
+    await expect(
+      resolveOwnSwarmNode(
+        paths,
+        plan,
+        activeManagerFacts({ clusterId: CLUSTER_2 }),
+        "opscrew provision",
+      ),
+    ).rejects.toThrow(/cluster/i);
+
+    await expect(
+      resolveOwnSwarmNode(paths, plan, activeManagerFacts({ nodeId: NODE_B }), "opscrew provision"),
+    ).rejects.toThrow(/never moves the app's data/i);
+  });
+
+  it("allows multi-manager Swarms with a clear pin advisory (ADR 0045)", async () => {
+    const paths = await tempPaths();
+    const plan = await makeOwnSwarmPlan();
+    const resolved = await resolveOwnSwarmNode(
+      paths,
+      plan,
+      activeManagerFacts({ managers: 3, nodes: 5 }),
+      "opscrew provision",
+    );
+    expect(resolved.clusterId).toBe(CLUSTER_1);
+    expect(resolved.dataNodeId).toBe(NODE_A);
+    expect(resolved.managers).toBe(3);
+    expect(resolved.multiManagerNote).toContain("3 managers");
+    expect(resolved.multiManagerNote).toContain(`node.id == ${NODE_A}`);
+  });
+
+  it("renders configs:file stack and refuses unsupported Swarm features", async () => {
+    const publicPlan = await makeOwnSwarmPlan({ access: "public", proxied: false });
+    expect(() => requireOwnSwarmStack(publicPlan)).not.toThrow();
+    expect(ownSwarmPublishedPorts(publicPlan)).toEqual([80, 443]);
+
+    const { rendered, configFiles, ports } = ownSwarmStack(publicPlan, {}, NODE_A);
+    expect(ports).toEqual([80, 443]);
+    expect(rendered.stack.content).toContain(`node.id == ${NODE_A}`);
+    expect(configFiles.every((c) => c.path.startsWith("configs/"))).toBe(true);
+
+    const proxiedPublic = await makeOwnSwarmPlan({ access: "public", proxied: true });
+    expect(() => requireOwnSwarmStack(proxiedPublic)).toThrow(/origin TLS/i);
+
+    const tunnelPlan = await makeOwnSwarmPlan({ access: "tunnel", proxied: true });
+    expect(ownSwarmPublishedPorts(tunnelPlan)).toEqual([]);
+
+    const withSnapshots = await makeOwnSwarmPlan({ snapshots: true });
+    expect(() => requireOwnSwarmStack(withSnapshots)).toThrow(/snapshots/i);
+  });
+});

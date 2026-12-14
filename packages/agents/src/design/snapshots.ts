@@ -105,9 +105,12 @@ export function withDesignedSnapshots(
 export const SWARM_SNAPSHOTS_LINE =
   "No snapshots of the app's data (deploy.snapshots: false): on a Docker Swarm each service's data stays in a volume on its node, which OpsCrew's snapshots do not reach yet. Back the data up yourself.";
 
-/** True for a plan on a Docker Swarm in Portainer (`target.swarm`). */
+/** True for a plan on a Docker Swarm (Portainer or own server, `target.swarm`). */
 function onSwarm(plan: Pick<DeployPlan, "target">): boolean {
-  return plan.target.provider === "portainer" && plan.target.swarm === true;
+  return (
+    (plan.target.provider === "portainer" || plan.target.provider === "own") &&
+    plan.target.swarm === true
+  );
 }
 
 /**

@@ -1,0 +1,77 @@
+# ADR 0045: The Swarm host plan for a user's own Docker Swarm over SSH
+
+- **Status:** Accepted
+- **Date:** 2026-12-14
+- **Feature:** 075 (T7513, T7507), issue #256
+
+## Context
+
+On a standalone Linux server the user already owns (`target.provider: "own"`), OpsCrew prepares the
+host and deploys with Docker Compose through `HostPlan` (ADR 0011). On a Portainer Swarm
+environment (`target.provider: "portainer"`, `target.swarm: true`), OpsCrew deploys through
+Portainer's API using `StackPlan` (ADR 0012 addendum).
+
+When a user already runs a Docker Swarm on their own Linux server and connects OpsCrew over SSH
+(`target.provider: "own"`, `target.swarm: true`), neither existing plan type fits:
+
+- `HostPlan` (ADR 0011) mutates host-level services (Docker daemon, UFW, fail2ban, shared Caddy
+  edge) and assumes standalone Compose projects.
+- `StackPlan` (ADR 0012) speaks Portainer's HTTP API, which is absent over direct SSH.
+
+## Decision
+
+Introduce a second host-plan type in `@opscrew/connector-ssh-host` — **`SwarmHostPlan`** — for
+deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm manager.
+
+1. **Hash-bound plan (`SwarmHostPlan`, `swarmPlanHash`, Constitution I):**
+   - Every deploy (`action: "deploy"`) binds `schemaVersion`, `action`, `app`, `stackName`,
+     `clusterId`, `dataNodeId`, `stackPath`, `stackSha256`, every `configs/<key>` file's SHA-256,
+     and the sorted `envKeys` names (never secret values).
+   - Every removal (`action: "remove"`) binds `clusterId`, `stackName`, `stackPath`, and requires
+     `allowDestroy: true` plus typed confirmation of `stackName`.
+   - `applySwarmPlan` refuses to run unless `approvedHash === swarmPlanHash(plan)`, every file's
+     SHA-256 matches, and the exact `envKeys` match.
+2. **Read-only inspection (`inspectSwarmHost`) and cluster guard (`SWARM_GUARD`):**
+   - Inspection reads `docker info`, `docker stack ls`, and `docker service ls` only. OpsCrew never
+     runs `docker swarm init`, `docker swarm join`, or `docker node update`.
+   - Every mutating remote script starts with `SWARM_GUARD`: it verifies
+     `LocalNodeState == active`, `ControlAvailable == true`, and `Cluster.ID == $CLUSTER_ID`,
+     exiting with code `3` (no mutation) if the SSH target is no longer an active manager of the
+     approved Swarm.
+3. **Multi-manager Swarms and data-node pinning (L1):**
+   - OpsCrew requires an active manager (`ControlAvailable == true`); worker nodes are refused.
+   - Unlike Portainer CE (where a single API URL can hop across managers, so 0.2.15 refuses
+     `managers > 1`), direct SSH connects to a specific manager host the user configured. OpsCrew
+     therefore **allows Swarms with more than one manager (`managers >= 1`)**, pins every stateful
+     service by `node.id == <dataNodeId>` (never by `node.role == manager`), and records
+     `{ clusterId, dataNodeId }` in local state (`.opscrew/own-swarm.json`, no secrets) on the
+     first deploy.
+   - Any subsequent provision, drift, or destroy whose inspected `clusterId` or `nodeId` differs
+     from `.opscrew/own-swarm.json` is refused before any change, so stateful services never start
+     on empty volumes on another node. When `managers > 1`, design and provision note plainly that
+     stateful services stay pinned to `dataNodeId` while stateless replicas may run on any node.
+4. **Secrets on stdin only (Constitution IV):**
+   - Stack files hold `${VAR}` placeholders only; `configs/<key>` holds non-secret settings files.
+   - `applySwarmPlan` streams `KEY=base64` lines on stdin, decodes and exports them in memory for
+     `docker stack deploy -c <path> --with-registry-auth --prune --resolve-image always <stack>`,
+     refuses hijacking variable names (`PATH`, `DOCKER_*`, `LD_*`, etc.), and never writes
+     `stack.env` to disk.
+5. **Scope and refusals (FR-7509):**
+   - `target.swarm: true` on `OwnTargetSchema` is incompatible with `shares`, `home`, `created`,
+     `dataEncryption`, and `snapshots` (design sets `deploy.snapshots: false` and explains why).
+   - Any plan feature unsupported by the Swarm stack renderer is refused upfront by
+     `requireSwarmStackSupport`.
+   - On an own Docker Swarm target over SSH, OpsCrew manages only the Swarm stack on the manager
+     host via `SwarmHostPlan` (no separate Terraform/OpenTofu Cloudflare root). External DNS
+     records (pointing to the Swarm ingress IP), external Cloudflare Tunnels (passed via
+     `CLOUDFLARE_TUNNEL_TOKEN` before approval), and external HTTPS probes remain user-managed;
+     `opscrew verify` checks Swarm manager state, the `.opscrew/own-swarm.json` pin, stack
+     presence, and service replica health over SSH.
+
+## Consequences
+
+- Own-server Swarm deployments get the same Constitution I & IV guarantees as `HostPlan` and
+  `StackPlan` without touching host firewall, systemd, or Swarm cluster membership.
+- Moving an app's data to another Swarm node is explicit: stop the app, copy its
+  `<stack>_*` volumes to the new node, remove `.opscrew/own-swarm.json`, and re-provision.
+

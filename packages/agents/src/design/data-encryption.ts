@@ -83,7 +83,12 @@ export function resolveEncryptDataChoice(input: {
 
 function targetLabel(provider: string, swarm?: boolean): string {
   if (provider === "portainer") {
-    return swarm === true ? "Docker Swarm on Portainer" : "a Portainer target";
+    return swarm === true
+      ? "a Docker Swarm on Portainer (each service's data lives on its node)"
+      : "a Portainer target";
+  }
+  if (provider === "own" && swarm === true) {
+    return "a Docker Swarm (each service's data lives on its node)";
   }
   switch (provider) {
     case "localhost":
@@ -140,14 +145,17 @@ export function requireDataEncryptionSupported(input: DataEncryptionCheckInput):
   const disableHint =
     "Run `opscrew design --no-encrypt-data` (or set `encryptData: false` in requirements) to design without encryption at rest.";
 
-  if (!isCloudProvider(input.provider) && input.provider !== "own") {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Encryption at rest (dataEncryption) runs only on a cloud server OpsCrew creates or your own server, not on ${targetLabel(input.provider, input.swarm)}.`,
-      {
-        hint: `Switch to a cloud server or your own server in \`opscrew interview\`, or turn encryption off: ${disableHint}`,
-      },
-    );
+  if (
+    (!isCloudProvider(input.provider) && input.provider !== "own") ||
+    (input.provider === "own" && input.swarm === true)
+  ) {
+    const swarmReason =
+      input.swarm === true
+        ? "Encryption at rest (dataEncryption) is not supported on a Docker Swarm (each service's data lives in a volume on its node)."
+        : `Encryption at rest (dataEncryption) runs only on a cloud server OpsCrew creates or your own server, not on ${targetLabel(input.provider, input.swarm)}.`;
+    throw new OpsCrewError("INVALID_INPUT", swarmReason, {
+      hint: `Switch to a cloud server or your own standalone server in \`opscrew interview\`, or turn encryption off: ${disableHint}`,
+    });
   }
 
   if (input.isPreview === true) {

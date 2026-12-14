@@ -13,6 +13,7 @@ import { dnssrvDrift } from "../dnssrv/drift";
 import { commandFlags } from "../environments/choice";
 import { hostingDrift } from "../hosting/drift";
 import { localDrift } from "../localhost/drift";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { previewServer, previewServerAddress } from "../previews/host";
 import { planProvider, providerProfile } from "../providers";
 import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
@@ -44,6 +45,7 @@ import {
   storageDrift,
 } from "./infra";
 import { monitoringDrift } from "./monitoring";
+import { ownSwarmDrift } from "./own-swarm";
 import { portainerDrift } from "./portainer";
 import { appZoneDrift, previewRecipeDrift } from "./previews";
 import { providerBackupsNotes } from "./provider-backups";
@@ -111,6 +113,7 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     );
   }
   if (plan.target.provider === "portainer") return portainerDrift(deps, plan, options);
+  if (isOwnSwarmPlan(plan)) return ownSwarmDrift(deps, plan, options);
   if (plan.target.provider === "localhost") return localDrift(deps, plan);
   if (plan.target.provider === "hosting") {
     const report = await hostingDrift(deps, plan);

@@ -29,6 +29,7 @@ import { verifyHosting } from "../hosting/verify";
 import type { LocalhostServices } from "../localhost/services";
 import { verifyLocalhost } from "../localhost/verify";
 import type { ReadNetworkServices } from "../network";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { type OwnServerServices, readOwnServerRecord } from "../provision";
 import { committedTfvars, ownRenderFromTfvars } from "../provision/render";
 import { withPlacement } from "../provision/servers";
@@ -77,6 +78,7 @@ import {
   nodeFetchWithLookup,
   type TlsConnect,
 } from "./net";
+import { verifyOwnSwarm } from "./own-swarm";
 import {
   hideRecordedPortainerAddress,
   hideRoute,
@@ -254,6 +256,9 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         : `An address to check is only for an app in your Portainer behind your own reverse proxy; OpsCrew checks this deployment through its domain${serverless ? "" : " or its server"}. Nothing was checked.`,
       { hint: `Run \`opscrew verify${flag}\` without it.` },
     );
+  }
+  if (isOwnSwarmPlan(plan)) {
+    return verifyOwnSwarm(deps, plan, { own: options.own });
   }
   if (serverless) {
     const fetch = options.fetch ?? deps.fetch;

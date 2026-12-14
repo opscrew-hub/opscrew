@@ -219,8 +219,8 @@
 
 ## Next release: the user's own Swarm over SSH
 
-- [ ] T7513 An ADR for a second host-plan type, the Swarm host plan (lead)
-- [ ] T7507 [US3] The own Swarm's wiring
+- [x] T7513 An ADR for a second host-plan type, the Swarm host plan (`docs/adr/0045-swarm-host-plan.md`)
+- [x] T7507 [US3] The own Swarm's wiring
   - **Accept:**
     - interview, design, provision, verify, drift and destroy for `target.swarm` on an own
       server;

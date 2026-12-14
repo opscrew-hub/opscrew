@@ -17,6 +17,7 @@ import type { PhaseDeps } from "../context";
 import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { acmStaysOn, appZoneDomain } from "../previews/app-zone";
 import { requireNoSharedPreviews } from "../previews/host";
 import { planProvider, providerProfile } from "../providers";
@@ -103,6 +104,7 @@ import {
 import { removeDeploymentRecords } from "./dnssrv";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
+import { destroyOwnSwarm } from "./own-swarm";
 import { destroyPortainer } from "./portainer";
 import { destroySharedPreviews } from "./previews";
 import { destroyCloudflareWorkers, destroyGithubPages } from "./serverless";
@@ -686,6 +688,7 @@ async function destroyDeployment(
     return destroyCloudflareWorkers(deps, plan, options);
   }
   if (plan.target.provider === "github-pages") return destroyGithubPages(deps, plan, options);
+  if (isOwnSwarmPlan(plan)) return destroyOwnSwarm(deps, plan, options);
   if (plan.target.provider === "own") return destroyOwnServer(deps, plan, options);
   if (plan.target.provider === "portainer") return destroyPortainer(deps, plan, options);
   if (plan.target.provider === "hosting") return destroyHosting(deps, plan, options);

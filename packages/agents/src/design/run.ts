@@ -459,6 +459,8 @@ export interface DesignPreview {
   access?: OwnServerAccess;
   /** A server the user owns: how the site is served (tunnel, proxy with the filter, DNS only). */
   serving?: OwnServerServing;
+  /** True when the user's own server is an active Docker Swarm manager (ADR 0045). */
+  ownSwarm?: boolean;
   /** An existing Portainer: the environment, its architecture and the chosen modes. */
   portainer?: PortainerDesignChoice;
   /** This computer: its CPU, the edge's ports and where the image comes from. */
@@ -994,6 +996,8 @@ type PricedPreview = DesignPreview & {
   caddyMb?: number;
   /** Designed encryption at rest settings when enabled (feature 081). */
   dataEncryption?: DataEncryption;
+  /** True when the user's own server is an active Docker Swarm manager (ADR 0045). */
+  ownSwarm?: boolean;
 };
 
 /**
@@ -1202,13 +1206,19 @@ async function priceOptions(
     requirements.provider === "portainer"
       ? portainerDesignChoice(await readPortainerConnection(deps.paths))
       : undefined;
+  const ownRecord = requirements.provider === "own" ? await readOwnServer(deps.paths) : undefined;
+  const ownSwarm =
+    requirements.provider === "own" &&
+    (ownRecord !== undefined
+      ? ownRecord.swarm === true
+      : previous?.target.provider === "own" && previous.target.swarm === true);
   const designed = await componentsFor(
     deps,
     inputs,
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
-    portainer?.swarm === true,
+    portainer?.swarm === true || ownSwarm,
     basis.storageServer,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
@@ -1255,6 +1265,7 @@ async function priceOptions(
             (deps.paths.environment !== "prod" ? { name: deps.paths.environment } : undefined);
           requireDataEncryptionSupported({
             provider: requirements.provider,
+            ...(ownSwarm ? { swarm: true } : {}),
             isPreview: basis.previews !== undefined,
             cicdProvider: previous?.cicd.provider,
             environment: envForCrypt,
@@ -1315,7 +1326,12 @@ async function priceOptions(
       agent,
       designedCrypt?.extraServerDiskGb,
     );
-    return { ...own, ...withCaddyMb, ...withCrypt };
+    return {
+      ...own,
+      ...(ownSwarm ? { ownSwarm: true } : {}),
+      ...withCaddyMb,
+      ...withCrypt,
+    };
   }
   const provider = requestedProvider(requirements);
   const { reporter } = deps;
@@ -1766,6 +1782,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...(previous ? { createdAt: previous.createdAt } : {}),
       ...(preview.access !== undefined ? { access: preview.access } : {}),
       ...(preview.serving !== undefined ? { serving: preview.serving } : {}),
+      ...(preview.ownSwarm === true ? { ownSwarm: true } : {}),
       ...(preview.portainer !== undefined ? { portainer: preview.portainer } : {}),
       ...(preview.localhost !== undefined ? { localhost: preview.localhost } : {}),
       ...(serverless !== undefined ? { serverless } : {}),

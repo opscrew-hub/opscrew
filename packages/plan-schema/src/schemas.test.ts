@@ -626,6 +626,7 @@ describe("DeployPlan target on a server the user owns", () => {
             location?: string | undefined;
           }
         | undefined;
+      swarm?: true | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";
       caddyMemoryMb?: number | undefined;
     }>();

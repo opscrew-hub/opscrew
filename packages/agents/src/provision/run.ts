@@ -99,6 +99,7 @@ import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
 import { finishMove, recordSwitchedMove, runMove } from "../move";
 import { moveShell } from "../move/shells";
+import { isOwnSwarmPlan } from "../own/swarm";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
 import {
@@ -319,6 +320,7 @@ import {
   prepareExtraOwnServer,
   prepareOwnServer,
 } from "./own";
+import { provisionOwnSwarm } from "./own-swarm";
 import {
   findSavedPlan,
   planAndApply,
@@ -678,6 +680,9 @@ async function provisionFlow(
   requireCheckSettingsPlace(deps.paths, plan);
   await requireUptimeSettings(deps.paths, plan);
   const requirements = await readRequirements(deps);
+  if (isOwnSwarmPlan(plan)) {
+    return provisionOwnSwarm(deps, plan, options, requirements);
+  }
   const ownServer = plan.target.provider === "own";
   const flags = await commandFlags(root, deps.paths.environment, deps.paths.app);
   /** The command again for this environment. */
