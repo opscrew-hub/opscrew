@@ -19,8 +19,12 @@ export { type AwsCpuArchitecture, awsComputeArchitecture } from "./architecture"
 export {
   type AwsCredentials,
   AwsProviderError,
+  cloudFrontKvsEndpoint,
   createAwsConnector,
+  deriveSigV4APrivateKey,
+  getCloudFrontKvsKey,
   putCloudFrontKvsKey,
+  signAwsV4ARequest,
   signAwsV4Request,
 } from "./connector";
 export {

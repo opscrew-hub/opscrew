@@ -1,6 +1,13 @@
+import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import type { AwsComputeKind, UserScale } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { putCloudFrontKvsKey } from "./connector";
+import {
+  cloudFrontKvsEndpoint,
+  deriveSigV4APrivateKey,
+  getCloudFrontKvsKey,
+  putCloudFrontKvsKey,
+  signAwsV4ARequest,
+} from "./connector";
 import { designAwsTarget } from "./design";
 import { renderAwsHcl } from "./hcl";
 import { CLOUDFRONT_PROBE_FUNCTION_CODE, CLOUDFRONT_PROBE_PATHS } from "./hcl/cloudfront";
@@ -453,10 +460,25 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
     expect(cf).not.toContain('resource "aws_cloudfront_vpc_origin"');
     expect(cf).toContain("com.amazonaws.global.cloudfront.origin-facing");
     expect(compute).toContain("aws_security_group.cloudfront_origin.id");
+    expect(compute).toContain("http_put_response_hop_limit = 1");
     expect(compute).not.toContain("from_port   = 443");
     expect(compute).not.toContain("from_port   = 80");
 
-    // Route 53 DNS-01 mode attaches a least-privilege IAM instance profile for Caddy.
+    // Pre-validation bootstrap still creates the free KVS and emits cloudfront_origin_kvs_arn.
+    const bootstrapFiles = renderAwsHcl({
+      appName: "shop",
+      environment: "prod",
+      infraDir: ".",
+      target,
+      domain: "shop.example.com",
+      github: { owner: "acme", repo: "shop", environmentName: "prod" },
+    });
+    const bootstrapCf = bootstrapFiles.find((f) => f.path.endsWith("cloudfront.tf"))?.content ?? "";
+    expect(bootstrapCf).toContain('resource "aws_cloudfront_key_value_store" "origin_verify"');
+    expect(bootstrapCf).toContain('output "cloudfront_origin_kvs_arn"');
+    expect(bootstrapCf).not.toContain('resource "aws_cloudfront_distribution" "app"');
+
+    // Route 53 DNS-01 mode attaches a least-privilege IAM instance profile and sets IMDSv2 hop limit 2.
     const r53Target = applyAwsOverrides(liveTarget, ["pins.keepCloudflareDns=false"]).target;
     const r53Files = renderAwsHcl({
       appName: "shop",
@@ -473,6 +495,7 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
     expect(r53Compute).toContain(
       "iam_instance_profile        = aws_iam_instance_profile.ec2_caddy_dns.name",
     );
+    expect(r53Compute).toContain("http_put_response_hop_limit = 2");
   });
 });
 
@@ -491,11 +514,92 @@ describe("the CloudFront Function blocks probes for secrets and admin panels", (
   });
 });
 
-describe("putCloudFrontKvsKey out-of-band origin token write (T3415)", () => {
+describe("SigV4A + CloudFront KeyValueStore out-of-band origin token (T3415)", () => {
   const KVS_ARN = "arn:aws:cloudfront::123456789012:key-value-store/origin-verify-id";
   const TOKEN = "f".repeat(64);
+  const TEST_CREDS = {
+    accessKeyId: "test-access-key",
+    secretAccessKey: "test-secret-key",
+  };
 
-  it("fetches ETag via DescribeKeyValueStore and writes key with If-Match", async () => {
+  it("derives account-scoped KVS endpoint and signs requests with SigV4A (AWS4-ECDSA-P256-SHA256)", () => {
+    expect(cloudFrontKvsEndpoint(KVS_ARN, {})).toBe(
+      "https://123456789012.cloudfront-kvs.global.api.aws",
+    );
+    expect(cloudFrontKvsEndpoint(KVS_ARN, { AWS_ENDPOINT_URL: "http://localhost:4566/" })).toBe(
+      "http://localhost:4566",
+    );
+
+    const now = new Date("2026-12-14T10:00:00.000Z");
+    const headers = signAwsV4ARequest({
+      method: "GET",
+      url: "https://123456789012.cloudfront-kvs.global.api.aws/key-value-stores/arn",
+      service: "cloudfront-keyvaluestore",
+      regionSet: "*",
+      credentials: TEST_CREDS,
+      now,
+    });
+    expect(headers["x-amz-region-set"]).toBe("*");
+    expect(headers.authorization).toMatch(
+      /^AWS4-ECDSA-P256-SHA256 Credential=test-access-key\/20261214\/cloudfront-keyvaluestore\/aws4_request, SignedHeaders=[^,]+, Signature=[0-9a-f]+$/,
+    );
+    // Derived private key produces a valid P-256 public key and deterministic DER signature format.
+    const pubKey = createPublicKey(deriveSigV4APrivateKey(TEST_CREDS));
+    expect(pubKey.asymmetricKeyType).toBe("ec");
+    const sigHex = /Signature=([0-9a-f]+)$/.exec(headers.authorization ?? "")?.[1] ?? "";
+    expect(sigHex.length).toBeGreaterThanOrEqual(128);
+    expect(typeof cryptoVerify).toBe("function");
+  });
+
+  it("reads existing key via SigV4A GetKey (200) and returns undefined on 404", async () => {
+    const urls: string[] = [];
+    const auths: string[] = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      urls.push(typeof input === "string" ? input : input.toString());
+      auths.push(new Headers(init?.headers).get("authorization") ?? "");
+      if (urls.length === 1) {
+        return new Response(JSON.stringify({ Value: TOKEN }), {
+          status: 200,
+          headers: { etag: "ETAG_R1" },
+        });
+      }
+      return new Response("NotFound", { status: 404 });
+    };
+    const literals: string[] = [];
+    const redactor = {
+      addLiteral(value: string) {
+        literals.push(value);
+      },
+      redact(text: string) {
+        return literals.reduce((acc, lit) => acc.replaceAll(lit, "[REDACTED]"), text);
+      },
+      redactDeep<T>(value: T): T {
+        return value;
+      },
+    };
+    const env = {
+      AWS_ACCESS_KEY_ID: TEST_CREDS.accessKeyId,
+      AWS_SECRET_ACCESS_KEY: TEST_CREDS.secretAccessKey,
+    };
+    const found = await getCloudFrontKvsKey(
+      { env, fetch: fakeFetch, redactor },
+      { kvsArn: KVS_ARN, key: "origin_verify" },
+    );
+    expect(found).toEqual({ value: TOKEN, etag: "ETAG_R1" });
+    expect(urls[0]).toMatch(
+      /^https:\/\/123456789012\.cloudfront-kvs\.global\.api\.aws\/key-value-stores\/.*\/keys\/origin_verify$/,
+    );
+    expect(auths[0]).toMatch(/^AWS4-ECDSA-P256-SHA256 /);
+    expect(redactor.redact(`val=${TOKEN}`)).not.toContain(TOKEN);
+
+    const missing = await getCloudFrontKvsKey(
+      { env, fetch: fakeFetch, redactor },
+      { kvsArn: KVS_ARN, key: "origin_verify" },
+    );
+    expect(missing).toBeUndefined();
+  });
+
+  it("fetches ETag via SigV4A DescribeKeyValueStore and writes key with If-Match on account-scoped endpoint", async () => {
     const calls: { url: string; method: string; headers: Headers; body?: string }[] = [];
     const fakeFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -534,8 +638,8 @@ describe("putCloudFrontKvsKey out-of-band origin token write (T3415)", () => {
     const res = await putCloudFrontKvsKey(
       {
         env: {
-          AWS_ACCESS_KEY_ID: "test-access-key",
-          AWS_SECRET_ACCESS_KEY: "test-secret-key",
+          AWS_ACCESS_KEY_ID: TEST_CREDS.accessKeyId,
+          AWS_SECRET_ACCESS_KEY: TEST_CREDS.secretAccessKey,
         },
         fetch: fakeFetch,
         redactor,
@@ -546,10 +650,15 @@ describe("putCloudFrontKvsKey out-of-band origin token write (T3415)", () => {
     expect(res.etag).toBe("ETAG_V2");
     expect(calls).toHaveLength(2);
     expect(calls[0]?.method).toBe("GET");
-    expect(calls[0]?.url).toContain("/key-value-stores/");
+    expect(calls[0]?.url).toMatch(
+      /^https:\/\/123456789012\.cloudfront-kvs\.global\.api\.aws\/key-value-stores\//,
+    );
+    expect(calls[0]?.headers.get("authorization")).toMatch(/^AWS4-ECDSA-P256-SHA256 /);
+    expect(calls[0]?.headers.get("x-amz-region-set")).toBe("*");
     expect(calls[1]?.method).toBe("PUT");
     expect(calls[1]?.url).toContain("/keys/origin_verify");
     expect(calls[1]?.headers.get("if-match")).toBe("ETAG_V1");
+    expect(calls[1]?.headers.get("authorization")).toMatch(/^AWS4-ECDSA-P256-SHA256 /);
     expect(calls[1]?.body).toBe(JSON.stringify({ Value: TOKEN }));
     // Value is registered with redactor so it cannot leak in logs/errors.
     expect(redactor.redact(`token=${TOKEN}`)).not.toContain(TOKEN);

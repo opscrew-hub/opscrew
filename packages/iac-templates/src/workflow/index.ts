@@ -25,6 +25,7 @@ import {
   basicAuthShellCheck,
   basicAuthShellRender,
   basicAuthSiteFor,
+  caddyDnsModule,
   EDGE_DIR,
   edgeProxy,
   type LocalhostSite,
@@ -39,6 +40,7 @@ import { ACTIONS, type PinArch, TOOLS, toolDownloadUrl } from "../pins";
 import { usesCloudflare, usesSharedOriginHeader } from "../predicates";
 import { previousValueVariables } from "../previous-values";
 import {
+  AWS_CLOUDFRONT_ORIGIN_HEADER,
   certbotHosts,
   type RuntimeContext,
   renderRuntimeFiles,
@@ -629,8 +631,14 @@ function originTokenMissing(plan: DeployPlan): string {
  */
 function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
   const edgeId = activeEdgeProvider(plan);
-  if (edgeId === undefined) return [];
-  const headerName = edgeProvider(edgeId).capabilities.originAuthHeader;
+  const headerName =
+    edgeId !== undefined
+      ? edgeProvider(edgeId).capabilities.originAuthHeader
+      : plan.target.provider === "aws" &&
+          plan.target.compute === "ec2-compose" &&
+          plan.target.components.edge?.service === "cloudfront-acm"
+        ? AWS_CLOUDFRONT_ORIGIN_HEADER
+        : undefined;
   if (headerName === undefined) return [];
   const proxy = edgeProxy(plan);
   const file = ORIGIN_TOKEN_FILE[proxy];
@@ -656,6 +664,19 @@ function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
     `    if [ "$origin_count" -lt 1 ] || [ "$origin_count" -gt 2 ]; then echo "${missing}"; exit 1; fi`,
     `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)}`,
     "    unset _tok origin_pattern origin_count",
+  ];
+}
+
+/**
+ * Uploads the zone-scoped Cloudflare DNS-01 token to `/srv/edge/tls/cloudflare-dns.env` (mode 0600)
+ * for AWS `ec2-compose` behind CloudFront (`keepCloudflareDns !== false`, T3415). Never printed.
+ */
+function cloudflareDnsTokenUpload(plan: DeployPlan, on: On): string[] {
+  if (caddyDnsModule(plan) !== "github.com/caddy-dns/cloudflare") return [];
+  const missing = `::error::The deploy secret ${deploySecretName(plan, DEPLOY_SECRETS.cloudflareDnsToken)} must hold a zone-scoped Cloudflare Zone:DNS:Edit token for Caddy DNS-01 TLS. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+  return [
+    `    if [ -z "\${${DEPLOY_SECRETS.cloudflareDnsToken}:-}" ]; then echo "${missing}"; exit 1; fi`,
+    `    printf 'CLOUDFLARE_API_TOKEN=%s\\n' "\${${DEPLOY_SECRETS.cloudflareDnsToken}}" | ${on(`umask 077 && mkdir -p ${EDGE_DIR}/tls && chmod 700 ${EDGE_DIR}/tls && cat > ${EDGE_DIR}/tls/cloudflare-dns.env.new && mv -f ${EDGE_DIR}/tls/cloudflare-dns.env.new ${EDGE_DIR}/tls/cloudflare-dns.env`)}`,
   ];
 }
 
@@ -1356,6 +1377,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...(upload.edgeFiles.originToken === true
       ? originTokenUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
+    ...cloudflareDnsTokenUpload(plan, OVER_SSH),
     ...(upload.edgeFiles.basicAuth === true
       ? basicAuthUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
@@ -2278,6 +2300,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
     ...(tunnel ? [] : [DEPLOY_SECRETS.originTls]),
     ...(usesSharedOriginHeader(plan) && !tunnel ? [DEPLOY_SECRETS.edgeOriginToken] : []),
+    ...(caddyDnsModule(plan) === "github.com/caddy-dns/cloudflare" && !tunnel
+      ? [DEPLOY_SECRETS.cloudflareDnsToken]
+      : []),
     ...(plan.security.basicAuth !== undefined ? [DEPLOY_SECRETS.basicAuth] : []),
     ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),
     ...build,
@@ -2422,6 +2447,11 @@ function renderVpsFiles(
       ...gameAgentUploadEnv(plan),
       ...(edgeFiles.originToken === true
         ? [`    ${DEPLOY_SECRETS.edgeOriginToken}: ${secret(plan, DEPLOY_SECRETS.edgeOriginToken)}`]
+        : []),
+      ...(caddyDnsModule(plan) === "github.com/caddy-dns/cloudflare"
+        ? [
+            `    ${DEPLOY_SECRETS.cloudflareDnsToken}: ${secret(plan, DEPLOY_SECRETS.cloudflareDnsToken)}`,
+          ]
         : []),
       ...(edgeFiles.basicAuth === true
         ? [`    ${DEPLOY_SECRETS.basicAuth}: ${secret(plan, DEPLOY_SECRETS.basicAuth)}`]

@@ -49,6 +49,10 @@ export const IMAGES = {
   caddy: {
     ref: "caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f",
   },
+  /** Matching xcaddy builder image for DNS-01 plugins (e.g. AWS ec2-compose behind CloudFront, T3415). */
+  caddyBuilder: {
+    ref: "caddy:2.11.7-builder-alpine@sha256:95a5e7e2692b5eb9545aadc5b90a39f6f509bee59c9508a493f83ee902eaef63",
+  },
   postgres: {
     ref: "postgres:17-alpine@sha256:eee6c6e1b0894fa4fe0075eb054af9fd1cf39a35321c2d4110626cfe506411fb",
   },

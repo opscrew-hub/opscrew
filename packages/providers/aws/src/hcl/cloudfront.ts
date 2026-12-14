@@ -383,17 +383,6 @@ locals {
   # CloudFront Function names are limited to 64 characters.
   cloudfront_function_name = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-probes"
 }
-${
-  isEc2
-    ? `
-# KeyValueStore holding the origin-verification token out-of-band (never in HCL or Terraform state).
-resource "aws_cloudfront_key_value_store" "origin_verify" {
-  name    = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-origin"
-  comment = "OpsCrew: origin-verification header token for ec2-compose (written out-of-band)"
-}
-`
-    : ""
-}
 # Answers 403 to common probes for secrets and admin panels before they reach the app (no AWS WAF).
 resource "aws_cloudfront_function" "block_probes" {
   name    = local.cloudfront_function_name
@@ -493,21 +482,27 @@ locals {
   vpc_origin_bad_zone_ids         = setintersection(${zoneIds}, local.vpc_origin_unsupported_zone_ids)
 }
 `;
-  const kvsOutput =
-    isEc2 && live !== undefined
-      ? `
+  const kvsTf = isEc2
+    ? `
+# KeyValueStore holding the origin-verification token out-of-band (never in HCL or Terraform state).
+# Created on the first apply (free, no DNS dependency) so provision can seed origin_verify immediately.
+resource "aws_cloudfront_key_value_store" "origin_verify" {
+  name    = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-origin"
+  comment = "OpsCrew: origin-verification header token for ec2-compose (written out-of-band)"
+}
+
 output "cloudfront_origin_kvs_arn" {
   description = "ARN of the CloudFront KeyValueStore holding the origin-verification token out-of-band (never in state)."
   value       = aws_cloudfront_key_value_store.origin_verify.arn
 }
 `
-      : "";
+    : "";
   const header = isEc2
     ? "# Amazon CloudFront in front of the ec2-compose host (T3415): once the viewer certificate is\n# issued, the host's security group admits HTTPS (443) only from CloudFront's managed prefix list\n# and the viewer-request function injects X-OpsCrew-Origin-Verify from a KeyValueStore."
     : "# Amazon CloudFront in front of the app's load balancer (research R8.8): once the certificates\n# are issued, the load balancer is internal and reached only through CloudFront's VPC origin.";
 
   return `${header}
-${vpcOriginLocals}${certificateTf}${wwwTf}${route53 ? renderRoute53Validation(ctx, name) : ""}${liveTf}${kvsOutput}
+${vpcOriginLocals}${certificateTf}${wwwTf}${route53 ? renderRoute53Validation(ctx, name) : ""}${kvsTf}${liveTf}
 output "cloudfront_certificate_names" {
   description = "The names of each CloudFront certificate: provision moves the distribution to them once their validation records resolve."
   value       = [${certificates.map(({ names }) => `"${hclString(names.join(" "))}"`).join(", ")}]

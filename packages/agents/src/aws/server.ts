@@ -5,15 +5,22 @@
  */
 import { randomBytes } from "node:crypto";
 import { OpsCrewError } from "@opscrew/core";
-import { usesSharedOriginHeader } from "@opscrew/iac-templates";
+import { caddyDnsModule, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
+import { readEdgeOriginToken, writeEdgeOriginToken } from "../provision/edge-origin-token";
 import { buildAppEnvironment, deploySecrets, setDeploySecrets } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey } from "../shared";
 import { isDeployLoginTimeout, readyNewServer } from "../shared/wait";
 import { loadAwsPlugin, resolveAwsConnector } from "./loader";
+
+/** Out-of-band reader for a CloudFront KeyValueStore entry (T3415). */
+export type GetCloudFrontKvsKeyFn = (input: {
+  readonly kvsArn: string;
+  readonly key: string;
+}) => Promise<{ readonly value: string; readonly etag: string } | undefined>;
 
 /** Out-of-band writer for a CloudFront KeyValueStore entry (T3415). */
 export type PutCloudFrontKvsKeyFn = (input: {
@@ -93,6 +100,8 @@ export async function storeEc2ComposeDeploySecrets(
     edgeOriginToken?: string;
     /** CloudFront KeyValueStore ARN (from apply output `cloudfront_origin_kvs_arn`) to sync `origin_verify` out-of-band. */
     cloudfrontOriginKvsArn?: string;
+    /** Injectable KVS reader for unit tests; defaults to the AWS plugin's `getCloudFrontKvsKey`. */
+    getKvsKey?: GetCloudFrontKvsKeyFn;
     /** Injectable KVS writer for unit tests; defaults to the AWS plugin's `putCloudFrontKvsKey`. */
     putKvsKey?: PutCloudFrontKvsKeyFn;
   },
@@ -100,12 +109,62 @@ export async function storeEc2ComposeDeploySecrets(
   const { plan } = input;
   const key = await ensureDeployKey(deps.paths, deps.redactor);
   const environment = await buildAppEnvironment(deps, plan, input.services, input.host);
-  const edgeOriginToken =
-    input.edgeOriginToken ??
-    (usesSharedOriginHeader(plan) ? randomBytes(32).toString("hex") : undefined);
-  if (edgeOriginToken !== undefined) {
+
+  let kvsConnector:
+    | { getCloudFrontKvsKey?: GetCloudFrontKvsKeyFn; putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn }
+    | undefined;
+  const resolveKvs = async () => {
+    if (kvsConnector !== undefined) return kvsConnector;
+    const plugin = await loadAwsPlugin(deps);
+    kvsConnector = resolveAwsConnector(plugin, deps) as {
+      getCloudFrontKvsKey?: GetCloudFrontKvsKeyFn;
+      putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn;
+    };
+    return kvsConnector;
+  };
+
+  let edgeOriginToken = input.edgeOriginToken;
+  let kvsExistingValue: string | undefined;
+  if (usesSharedOriginHeader(plan)) {
+    // Reuse existing local token first so re-running `opscrew provision` never rotates behind a live host.
+    if (edgeOriginToken === undefined) {
+      const local = await readEdgeOriginToken(deps);
+      if (local?.current !== undefined) edgeOriginToken = local.current;
+    }
+    // Check CloudFront KVS (reusing any valid 64-hex token already stored there on a fresh machine).
+    if (input.cloudfrontOriginKvsArn !== undefined) {
+      const readKvs =
+        input.getKvsKey ??
+        (async (req: { readonly kvsArn: string; readonly key: string }) => {
+          const conn = await resolveKvs();
+          return conn.getCloudFrontKvsKey?.(req);
+        });
+      const existing = await readKvs({
+        kvsArn: input.cloudfrontOriginKvsArn,
+        key: "origin_verify",
+      });
+      if (existing !== undefined && /^[0-9a-f]{64}$/.test(existing.value)) {
+        kvsExistingValue = existing.value;
+        if (edgeOriginToken === undefined) edgeOriginToken = existing.value;
+      }
+    }
+    if (edgeOriginToken === undefined) {
+      edgeOriginToken = randomBytes(32).toString("hex");
+    }
     deps.redactor.addLiteral(edgeOriginToken, "OPSCREW_EDGE_ORIGIN_TOKEN");
+    await writeEdgeOriginToken(deps, { current: edgeOriginToken });
   }
+
+  let cloudflareDnsToken: string | undefined;
+  if (caddyDnsModule(plan) === "github.com/caddy-dns/cloudflare") {
+    const raw =
+      deps.env.OPSCREW_CLOUDFLARE_DNS_TOKEN?.trim() || deps.env.CLOUDFLARE_API_TOKEN?.trim();
+    if (raw) {
+      cloudflareDnsToken = raw;
+      deps.redactor.addLiteral(raw, "OPSCREW_CLOUDFLARE_DNS_TOKEN");
+    }
+  }
+
   const secrets = deploySecrets({
     plan,
     host: input.host,
@@ -113,16 +172,19 @@ export async function storeEc2ComposeDeploySecrets(
     knownHosts: input.knownHosts,
     environment,
     ...(edgeOriginToken !== undefined ? { edgeOriginToken } : {}),
+    ...(cloudflareDnsToken !== undefined ? { cloudflareDnsToken } : {}),
   });
   await setDeploySecrets(deps, input.github, plan, secrets, environment.names, "provision");
-  if (edgeOriginToken !== undefined && input.cloudfrontOriginKvsArn !== undefined) {
+
+  if (
+    edgeOriginToken !== undefined &&
+    input.cloudfrontOriginKvsArn !== undefined &&
+    kvsExistingValue !== edgeOriginToken
+  ) {
     let writeKvs = input.putKvsKey;
     if (writeKvs === undefined) {
-      const plugin = await loadAwsPlugin(deps);
-      const connector = resolveAwsConnector(plugin, deps) as {
-        putCloudFrontKvsKey?: PutCloudFrontKvsKeyFn;
-      };
-      if (typeof connector.putCloudFrontKvsKey !== "function") {
+      const conn = await resolveKvs();
+      if (typeof conn.putCloudFrontKvsKey !== "function") {
         throw new OpsCrewError(
           "ARTIFACT_INVALID",
           "Installed AWS provider plugin does not support writing CloudFront KeyValueStore entries.",
@@ -131,7 +193,7 @@ export async function storeEc2ComposeDeploySecrets(
           },
         );
       }
-      writeKvs = connector.putCloudFrontKvsKey.bind(connector);
+      writeKvs = conn.putCloudFrontKvsKey.bind(conn);
     }
     await writeKvs({
       kvsArn: input.cloudfrontOriginKvsArn,

@@ -230,7 +230,8 @@ export async function serverLogin(
       }
       return ownLogin(deps, record.own);
     }
-    if (!isCloudProvider(provider)) {
+    const isEc2Compose = plan.target.provider === "aws" && plan.target.compute === "ec2-compose";
+    if (!isCloudProvider(provider) && !isEc2Compose) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `The app's target (${provider}) has no server for OpsCrew to log in to.`,

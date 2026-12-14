@@ -990,6 +990,7 @@ export function deploySecrets(input: {
   tunnel?: { serviceTokenId: string; serviceTokenSecret: string };
   originTls?: string;
   edgeOriginToken?: string;
+  cloudflareDnsToken?: string;
   basicAuth?: string;
   servers?: readonly ServerReach[];
   offsite?: string;
@@ -1038,6 +1039,9 @@ export function deploySecrets(input: {
     ...(input.originTls !== undefined ? { [DEPLOY_SECRETS.originTls]: input.originTls } : {}),
     ...(input.edgeOriginToken !== undefined
       ? { [DEPLOY_SECRETS.edgeOriginToken]: input.edgeOriginToken }
+      : {}),
+    ...(input.cloudflareDnsToken !== undefined
+      ? { [DEPLOY_SECRETS.cloudflareDnsToken]: input.cloudflareDnsToken }
       : {}),
     ...(input.basicAuth !== undefined ? { [DEPLOY_SECRETS.basicAuth]: input.basicAuth } : {}),
     ...(input.offsite !== undefined ? { [OFFSITE_ENV_SECRET]: input.offsite } : {}),

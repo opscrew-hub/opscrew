@@ -1559,7 +1559,8 @@ resource "aws_instance" "app" {
   user_data                   = file("\${path.module}/cloud-init.yaml")
 
   metadata_options {
-    http_tokens = "required"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = ${route53Dns01 ? 2 : 1}
   }
 
   root_block_device {
