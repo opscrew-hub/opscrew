@@ -1491,10 +1491,12 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     );
     // Canonical names the x86_64 images amd64.
     const amiArch = awsComputeArchitecture(ctx.target) === "arm64" ? "arm64" : "amd64";
+    const cloudFront = cloudFrontLive(ctx);
+    const webIngress = cloudFront ? "" : ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs);
     return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
 # OpsCrew's servers, and deployed as they are: over SSH (from the plan's allowed networks only),
-# with the image pulled from GHCR. Caddy answers HTTP and HTTPS (HTTP/3 too).
-${renderAppSecurityGroupBlock(ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs) + ec2SshIngress(ctx.sshAllowedCidrs))}
+# with the image pulled from GHCR. ${cloudFront ? "Behind CloudFront, HTTPS (443) is admitted only from CloudFront's managed prefix list." : "Caddy answers HTTP and HTTPS (HTTP/3 too)."}
+${renderAppSecurityGroupBlock(webIngress + ec2SshIngress(ctx.sshAllowedCidrs))}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
@@ -1506,7 +1508,7 @@ resource "aws_instance" "app" {
   ami                         = data.aws_ssm_parameter.ubuntu.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
-  vpc_security_group_ids      = [aws_security_group.app.id]
+  vpc_security_group_ids      = [aws_security_group.app.id${cloudFront ? `, ${CLOUDFRONT_ORIGIN_SECURITY_GROUP}` : ""}]
   associate_public_ip_address = true
   user_data                   = file("\${path.module}/cloud-init.yaml")
 

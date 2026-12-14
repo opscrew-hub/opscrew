@@ -91,8 +91,8 @@ describe("design offers CloudFront in front of an ECS app's load balancer (T3413
     }
   });
 
-  it("doesn't offer it on ec2-compose, Lightsail, Lambda or an ECS worker app", () => {
-    for (const compute of ["ec2-compose", "lightsail-containers", "lambda-web"] as const) {
+  it("doesn't offer it on Lightsail, Lambda or an ECS worker app", () => {
+    for (const compute of ["lightsail-containers", "lambda-web"] as const) {
       expect(design(compute).components.edge?.alternatives).toEqual([]);
     }
     expect(design("ecs-fargate", { appKind: "worker" }).components.edge?.alternatives).toEqual([]);
@@ -122,15 +122,16 @@ describe("design offers CloudFront in front of an ECS app's load balancer (T3413
     ).toThrow(/CloudFront/);
   });
 
-  it("refuses the pin on ec2-compose for now, in plain words that name no task", () => {
-    let message = "";
-    try {
-      applyAwsOverrides(design("ec2-compose"), ["pins.cloudFront=true"]);
-    } catch (error) {
-      message = (error as Error).message;
-    }
-    expect(message).toMatch(/can't put CloudFront in front of ec2-compose yet.*a later release/);
-    expect(message).not.toMatch(/T\d{4}/);
+  it("offers and selects CloudFront on ec2-compose (T3415)", () => {
+    const base = design("ec2-compose");
+    const offer = base.components.edge?.alternatives.find((a) => a.service === "cloudfront-acm");
+    expect(offer).toBeDefined();
+    expect(offer?.whyNot).toContain("EC2 host");
+
+    const { target } = applyAwsOverrides(base, ["pins.cloudFront=true"]);
+    expect(target.components.edge?.service).toBe("cloudfront-acm");
+    expect(target.components.edge?.why).toContain("DNS-01");
+    expect(target.components.edge?.why).toContain("KeyValueStore");
   });
 
   it("says that turning it on replaces the load balancer, and where the app is unreachable", () => {
@@ -406,6 +407,48 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
       applyAwsOverrides(target, ["pins.cloudFront=false"]).target.components.edge?.config
         .validatedNames,
     ).toBeUndefined();
+  });
+
+  it("renders ec2-compose behind CloudFront with custom HTTPS origin, KVS function header, and prefix-list SG only (T3415)", () => {
+    const base = design("ec2-compose");
+    const target = applyAwsOverrides(base, ["pins.cloudFront=true"]).target;
+    const liveTarget = {
+      ...target,
+      components: {
+        ...target.components,
+        edge: {
+          ...target.components.edge!,
+          config: {
+            ...target.components.edge!.config,
+            validatedNames: "shop.example.com",
+          },
+        },
+      },
+    };
+    const files = renderAwsHcl({
+      appName: "shop",
+      environment: "prod",
+      infraDir: ".",
+      target: liveTarget,
+      domain: "shop.example.com",
+      github: { owner: "acme", repo: "shop", environmentName: "prod" },
+    });
+    const cf = files.find((f) => f.path.endsWith("cloudfront.tf"))?.content ?? "";
+    const compute = files.find((f) => f.path.endsWith("compute.tf"))?.content ?? "";
+    expect(cf).toContain('resource "aws_cloudfront_distribution" "app"');
+    expect(cf).toContain('resource "aws_cloudfront_key_value_store" "origin_verify"');
+    expect(cf).toContain(
+      "key_value_store_associations = [aws_cloudfront_key_value_store.origin_verify.arn]",
+    );
+    expect(cf).toContain("x-opscrew-origin-verify");
+    expect(cf).toContain("domain_name = aws_eip.app.public_dns");
+    expect(cf).toContain('origin_protocol_policy = "https-only"');
+    expect(cf).not.toContain("custom_header");
+    expect(cf).not.toContain('resource "aws_cloudfront_vpc_origin"');
+    expect(cf).toContain("com.amazonaws.global.cloudfront.origin-facing");
+    expect(compute).toContain("aws_security_group.cloudfront_origin.id");
+    expect(compute).not.toContain("from_port   = 443");
+    expect(compute).not.toContain("from_port   = 80");
   });
 });
 

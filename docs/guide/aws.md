@@ -257,18 +257,25 @@ HTTPS.
 
 ### Amazon CloudFront in front of the app
 
-On `ecs-fargate` and `ecs-ec2` (a web app behind the load balancer), design lists Amazon
-CloudFront as an alternative under `edge`, with its monthly price. To choose it:
+On `ecs-fargate`, `ecs-ec2` (a web app behind the load balancer), and `ec2-compose`, design lists
+Amazon CloudFront as an alternative under `edge`, with its monthly price. To choose it:
 
 ```bash
 npx opscrew design --set pins.cloudFront=true
 ```
 
 Design refuses the pin on Lightsail Containers and Lambda Web Functions: the app could still be
-reached without CloudFront there. It refuses it on `ec2-compose` too for now; that comes in a later
-release. CloudFront needs the app's domain (`dns.domain`). With `dns.www: true` it serves
-`www.<domain>` too: CloudFront's certificate names it, the load balancer gets a certificate of its
-own for it, the distribution answers to it, and it gets its own record beside the domain's.
+reached without CloudFront there. CloudFront needs the app's domain (`dns.domain`). With
+`dns.www: true` it serves `www.<domain>` too: CloudFront's certificate names it, the load balancer
+(on ECS) gets a certificate of its own for it, the distribution answers to it, and it gets its own
+record beside the domain's.
+
+On `ec2-compose`, CloudFront reaches the EC2 host over HTTPS (`https-only`), the host's security
+group admits port 443 only from CloudFront's managed prefix list
+(`com.amazonaws.global.cloudfront.origin-facing`), a CloudFront KeyValueStore + viewer-request
+Function injects `X-OpsCrew-Origin-Verify` out-of-band (zero secrets in Terraform state), and Caddy
+on the instance obtains its TLS certificate via DNS-01 (`route53` or `cloudflare`, since HTTP-01 and
+TLS-ALPN-01 reach CloudFront) and answers `403` to requests missing the origin-verification header.
 
 **What OpsCrew sets up:**
 

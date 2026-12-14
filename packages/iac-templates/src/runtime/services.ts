@@ -172,6 +172,11 @@ export interface CaddySite {
    * plain locked page before proxying.
    */
   lockedApp?: string | undefined;
+  /**
+   * ACME DNS-01 challenge provider for origins behind CloudFront (`ec2-compose`, feature 034 T3415),
+   * because HTTP-01 and TLS-ALPN-01 probes reach CloudFront instead of the EC2 host (R8.2).
+   */
+  dnsChallenge?: "route53" | "cloudflare" | undefined;
 }
 
 /**
@@ -278,10 +283,19 @@ export function caddyfile(site: CaddySite): string[] {
  * email is the site's `tls` line.
  */
 export function caddySite(site: CaddySite & { mode: "tunnel" | "direct" }): string[] {
-  const tls =
-    site.mode === "direct" && site.acmeEmail && site.hosts.length > 0
-      ? [`\ttls ${site.acmeEmail}`]
-      : [];
+  const tls: string[] = [];
+  if (site.mode === "direct" && site.hosts.length > 0) {
+    if (site.dnsChallenge !== undefined) {
+      const head = site.acmeEmail ? `\ttls ${site.acmeEmail} {` : "\ttls {";
+      const dnsLine =
+        site.dnsChallenge === "route53"
+          ? "\t\tdns route53"
+          : "\t\tdns cloudflare {env.CLOUDFLARE_API_TOKEN}";
+      tls.push(head, dnsLine, "\t}");
+    } else if (site.acmeEmail) {
+      tls.push(`\ttls ${site.acmeEmail}`);
+    }
+  }
   return [...(site.mode === "tunnel" ? [TUNNEL_NOTE] : []), ...siteBlocks(site, tls)];
 }
 

@@ -387,15 +387,6 @@ export function awsEdgeDecision(input: {
 }): AwsComponentDecision {
   const { pins, region, traffic } = input;
   const keepCloudflareDns = pins.keepCloudflareDns ?? true;
-  if (pins.cloudFront === true && input.compute === "ec2-compose") {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      "OpsCrew can't put CloudFront in front of ec2-compose yet: that comes in a later release. Until then the host would still be reachable without CloudFront.",
-      {
-        hint: "Pick ecs-fargate or ecs-ec2 for now (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
-      },
-    );
-  }
   const origin = awsCloudFrontOrigin(input);
   if (pins.cloudFront === true && origin === undefined) {
     throw new AwsProviderError(
@@ -406,7 +397,7 @@ export function awsEdgeDecision(input: {
           : "it has no security group to hold CloudFront's prefix list, so the app could still be reached without CloudFront"
       }.`,
       {
-        hint: "Pick ecs-fargate or ecs-ec2 for a web app (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
+        hint: "Pick ecs-fargate, ecs-ec2, or ec2-compose for a web app (--set compute.service=ecs-fargate), or remove pins.cloudFront.",
       },
     );
   }
@@ -428,9 +419,13 @@ export function awsEdgeDecision(input: {
   const requestRate = region.startsWith("eu-") ? "0.0120" : "0.0100";
   const priced = `priced for ${traffic.monthlyRequests.toLocaleString("en-US")} requests and ${traffic.monthlyGbOut.toLocaleString("en-US")} GB a month at $0.085/GB, $${requestRate} per 10,000 HTTPS requests and $0.10 per million Function calls, after the free 1 TB, 10 million requests and 2 million Function calls`;
   if (pins.cloudFront === true) {
+    const originDetail =
+      origin === "EC2 host"
+        ? "whose security group admits HTTPS (443) only from CloudFront's managed prefix list, with Caddy on the host using DNS-01 TLS validation and an origin-verification header guard (403 without it, fed from a CloudFront KeyValueStore with no secret in state)"
+        : "which becomes internal, in private subnets, and is reached only through CloudFront's VPC origin";
     return {
       service: AWS_CLOUDFRONT_EDGE_SERVICE,
-      why: `Amazon CloudFront in front of the app's ${origin}, which becomes internal, in private subnets, and is reached only through CloudFront's VPC origin; a CloudFront Function blocks common probe paths (no AWS WAF), and nothing is cached by default; ${priced}. ${dnsWhy}`,
+      why: `Amazon CloudFront in front of the app's ${origin}, ${originDetail}; a CloudFront Function blocks common probe paths (no AWS WAF), and nothing is cached by default; ${priced}. ${dnsWhy}`,
       alternatives: [
         {
           service: dnsService,

@@ -767,4 +767,202 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
   it("checks nothing for an AWS app without CloudFront", () => {
     expect(results(planJson(), awsPlan())).toEqual([]);
   });
+
+  it("validates ec2-compose behind CloudFront (passes with prefix-list SG + KVS function, fails closed on gaps, T3415)", () => {
+    const base = awsPlan();
+    const ec2CfPlan = {
+      ...base,
+      target: {
+        provider: "aws" as const,
+        mode: "aws-managed" as const,
+        region: "us-east-1",
+        preset: "lean" as const,
+        compute: "ec2-compose" as const,
+        pins: { cloudFront: true },
+        components: {
+          compute: {
+            service: "ec2-compose",
+            why: "Single EC2 host",
+            alternatives: [],
+            monthlyCostUsd: 8,
+            config: { instanceType: "t4g.micro", volumeGb: 20 },
+          },
+          edge: {
+            service: "cloudfront-acm",
+            why: "CloudFront in front of EC2 host",
+            alternatives: [],
+            monthlyCostUsd: 1,
+            config: { cloudFront: true, validatedNames: "shop.example.com" },
+          },
+        },
+        guardrails: {
+          privateDatabase: true,
+          encryptionAtRest: true,
+          automatedBackups: true,
+          s3BlockPublicAccess: true,
+          leastPrivilegeIam: true,
+          logRetention: true,
+          noPrivateCa: true,
+        },
+        exceptions: [],
+        observability: {
+          logsRetentionDays: 30,
+          containerInsights: false,
+          alarms: true,
+          managedGrafana: false,
+          openSearch: false,
+          tracing: "none" as const,
+          otelCollector: false,
+        },
+      },
+      security: {
+        ...base.security,
+        sshAllowedCidrs: ["0.0.0.0/0"],
+        httpAllowedFrom: "edge" as const,
+      },
+    };
+
+    const ec2PlanJson = (
+      opts: {
+        openWeb?: boolean;
+        missingPrefixRule?: boolean;
+        missingKvs?: boolean;
+        inlineCustomHeader?: boolean;
+        originProtocol?: string;
+      } = {},
+    ) => ({
+      planned_values: {
+        root_module: {
+          resources: [
+            {
+              address: "aws_cloudfront_distribution.app",
+              type: "aws_cloudfront_distribution",
+              values: {
+                origin: [
+                  {
+                    custom_origin_config: [
+                      { origin_protocol_policy: opts.originProtocol ?? "https-only" },
+                    ],
+                    ...(opts.inlineCustomHeader
+                      ? { custom_header: [{ name: "X-Origin", value: "leaked" }] }
+                      : {}),
+                  },
+                ],
+              },
+            },
+            ...(opts.missingKvs
+              ? []
+              : [
+                  {
+                    address: "aws_cloudfront_key_value_store.origin_verify",
+                    type: "aws_cloudfront_key_value_store",
+                    values: { arn: "arn:aws:cloudfront::123456789012:key-value-store/origin" },
+                  },
+                  {
+                    address: "aws_cloudfront_function.block_probes",
+                    type: "aws_cloudfront_function",
+                    values: {
+                      key_value_store_associations: [
+                        "arn:aws:cloudfront::123456789012:key-value-store/origin",
+                      ],
+                    },
+                  },
+                ]),
+            {
+              address: "aws_instance.app",
+              type: "aws_instance",
+              values: { vpc_security_group_ids: ["sg-app", "sg-cf"] },
+            },
+            {
+              address: "aws_security_group.app",
+              type: "aws_security_group",
+              values: {
+                id: "sg-app",
+                ingress: [
+                  { from_port: 22, to_port: 22, protocol: "tcp", cidr_blocks: ["0.0.0.0/0"] },
+                  ...(opts.openWeb
+                    ? [
+                        {
+                          from_port: 443,
+                          to_port: 443,
+                          protocol: "tcp",
+                          cidr_blocks: ["0.0.0.0/0"],
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            },
+            {
+              address: "aws_security_group.cloudfront_origin",
+              type: "aws_security_group",
+              values: { id: "sg-cf", ingress: [] },
+            },
+            ...(opts.missingPrefixRule
+              ? []
+              : [
+                  {
+                    address: "aws_vpc_security_group_ingress_rule.cloudfront_origin",
+                    type: "aws_vpc_security_group_ingress_rule",
+                    values: {
+                      security_group_id: "sg-cf",
+                      from_port: 443,
+                      to_port: 443,
+                      ip_protocol: "tcp",
+                    },
+                  },
+                ]),
+          ],
+        },
+      },
+      configuration: {
+        root_module: {
+          resources: [
+            {
+              address: "data.aws_ec2_managed_prefix_list.cloudfront",
+              expressions: { name: { constant_value: LIST } },
+            },
+            {
+              address: "aws_instance.app",
+              expressions: {
+                vpc_security_group_ids: {
+                  references: [
+                    "aws_security_group.app.id",
+                    "aws_security_group.cloudfront_origin.id",
+                  ],
+                },
+              },
+            },
+            {
+              address: "aws_vpc_security_group_ingress_rule.cloudfront_origin",
+              expressions: {
+                security_group_id: { references: ["aws_security_group.cloudfront_origin.id"] },
+                prefix_list_id: { references: ["data.aws_ec2_managed_prefix_list.cloudfront.id"] },
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    const failedEc2 = (json: unknown) =>
+      results(json, ec2CfPlan)
+        .filter((r) => !r.passed)
+        .map((r) => r.policyId);
+
+    expect(failedEc2(ec2PlanJson())).toEqual([]);
+    expect(failedEc2(ec2PlanJson({ openWeb: true }))).toEqual([
+      "aws-cloudfront-origin-security-group",
+    ]);
+    expect(failedEc2(ec2PlanJson({ missingPrefixRule: true }))).toEqual([
+      "aws-cloudfront-origin-security-group",
+    ]);
+    expect(failedEc2(ec2PlanJson({ missingKvs: true }))).toEqual(["aws-cloudfront-origin-header"]);
+    expect(failedEc2(ec2PlanJson({ inlineCustomHeader: true }))).toEqual([
+      "aws-cloudfront-origin-header",
+    ]);
+    expect(failedEc2(ec2PlanJson({ originProtocol: "http-only" }))).toEqual([
+      "aws-cloudfront-origin-header",
+    ]);
+  });
 });

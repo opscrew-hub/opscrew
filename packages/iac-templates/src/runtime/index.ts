@@ -640,8 +640,27 @@ function realIpRanges(plan: DeployPlan, ctx: SiteContext): readonly string[] | u
   return ranges.length > 0 ? ranges : undefined;
 }
 
+/** Origin-verification header enforced by Caddy on AWS `ec2-compose` behind CloudFront (T3415). */
+export const AWS_CLOUDFRONT_ORIGIN_HEADER = "X-OpsCrew-Origin-Verify";
+
+/** True when `plan` deploys an AWS `ec2-compose` app behind Amazon CloudFront (`cloudfront-acm`). */
+function isAwsEc2CloudFront(plan: DeployPlan): boolean {
+  return (
+    plan.target.provider === "aws" &&
+    plan.target.compute === "ec2-compose" &&
+    plan.target.components.edge?.service === "cloudfront-acm"
+  );
+}
+
 /** Shared-header origin protection metadata for `plan` on `proxy`, or `undefined` otherwise. */
 function sharedOriginHeaderFor(plan: DeployPlan, proxy: EdgeProxy): SharedOriginHeader | undefined {
+  if (isAwsEc2CloudFront(plan)) {
+    return {
+      headerName: AWS_CLOUDFRONT_ORIGIN_HEADER,
+      realIpHeader: "CloudFront-Viewer-Address",
+      file: originTokenContainerPath(proxy, plan.app.name),
+    };
+  }
   if (!usesSharedOriginHeader(plan) || tunnelMode(plan)) return undefined;
   const edgeId = activeEdgeProvider(plan);
   if (edgeId === undefined) return undefined;
@@ -726,6 +745,15 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),
           ...(plan.dataEncryption !== undefined && ctx.preview === undefined
             ? { lockedApp: app }
+            : {}),
+          ...(isAwsEc2CloudFront(plan) && ctx.preview === undefined
+            ? {
+                dnsChallenge:
+                  plan.target.provider === "aws" &&
+                  plan.target.components.edge?.config.keepCloudflareDns === false
+                    ? ("route53" as const)
+                    : ("cloudflare" as const),
+              }
             : {}),
         };
   const lines = [
