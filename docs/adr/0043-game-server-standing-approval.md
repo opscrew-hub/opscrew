@@ -329,7 +329,8 @@ per-game container images. Docker remains available as an explicit opt-in second
   `sudo -u gamesrv-<app> env TMUX_TMPDIR=/srv/gamesrv/<app>/.tmux tmux send-keys -l`
   (`delivery: "console"`, no Docker console relay; `.tmux` is mode `0700` owned by `gamesrv-<app>`,
   keeping `PrivateTmp=true` intact). When `console` is `"rcon"`, the generated RCON password is
-  written to `/srv/gamesrv/<app>/.env` (mode `0600`, owned by `gamesrv-<app>`) and loaded via
+  written to `/srv/gamesrv/<app>/.env` (mode `0640`, owned by `root:gamesrv-<app>`, so the game
+  process cannot rewrite its own unit's environment file) and loaded via
   `EnvironmentFile=` — never placed in a systemd `Environment=` line (which `systemctl show`
   exposes; Constitution IV).
 - **Disclosure (D7):** root and anything able to edit systemd units, sudoers rules, or

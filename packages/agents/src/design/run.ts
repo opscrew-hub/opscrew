@@ -868,6 +868,7 @@ async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<Design
   deps.reporter.step("Designing deployment options");
   const rawFacts = facts ?? (await readArtifact("architecture", paths.files.architecture)).facts;
   const rawDeclared = await readDeclared(paths.files);
+  rejectUnsupportedDeclaredGameRuntime(rawDeclared?.game);
   const answered = await readEnvironmentRequirements(paths);
   // This computer has no region, domain or DNS, whatever prod's answers say.
   const requirements = answered.provider === "localhost" ? onThisComputer(answered) : answered;
@@ -2777,9 +2778,13 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
 
 type GameAgent = NonNullable<NonNullable<DeployPlan["gameServer"]>["agent"]>;
 
-/** `agent` with the declared app's `game`: its console (when set), and its `rcon` (none without one). */
-function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"]>): GameAgent {
-  if (game.runtime === "linuxgsm") {
+/**
+ * Wave 1 guard: refuse `game.runtime: "linuxgsm"` in `opscrew/declared.yaml` everywhere design
+ * consumes it (fresh design or re-design, with or without a prior `gameServer.agent`) until Wave 3
+ * (`T8206`) wires bare-metal LinuxGSM provisioning.
+ */
+function rejectUnsupportedDeclaredGameRuntime(game: DeclaredApp["game"]): void {
+  if (game?.runtime === "linuxgsm") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       'Declared app sets game.runtime: "linuxgsm", which requires OpsCrew bare-metal LinuxGSM provisioning support (not yet wired in this wave). plan.yaml was not changed.',
@@ -2788,6 +2793,11 @@ function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"
       },
     );
   }
+}
+
+/** `agent` with the declared app's `game`: its console (when set), and its `rcon` (none without one). */
+function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"]>): GameAgent {
+  rejectUnsupportedDeclaredGameRuntime(game);
   const { rcon: _rcon, ...rest } = agent;
   return {
     ...rest,
@@ -2917,6 +2927,7 @@ function keepPlanSettings(
   const { registration } = previous.dns;
   // The game image's console and RCON the app declares (the dashboard's catalog sets them) win,
   // like every declared field; without them, plan.yaml's own stay.
+  rejectUnsupportedDeclaredGameRuntime(declared?.game);
   const gameAgent = previous.gameServer?.agent;
   const gameServer =
     gameAgent === undefined || declared?.game === undefined
