@@ -1,118 +1,123 @@
+import type { Currency } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { noServerCost, ownServerOption } from "../design/own";
-import { makeFacts, makeRequirements } from "../testing";
+import { makeFacts, makeRequirements, offer } from "../testing";
 import { isUnpriced } from "./unpriced";
 
 describe("isUnpriced and ordered VPS pricing", () => {
-  const offer = {
+  const server = offer({
+    provider: "ovhcloudvps",
     id: "vps-2027-model3",
-    name: "vps-2027-model3",
     location: "DE",
     vcpus: 6,
     memoryGb: 12,
     diskGb: 100,
-    cpuType: "shared" as const,
-    architecture: "x86" as const,
-    monthly: { amount: 12.24, currency: "EUR" as const },
-    priceSource: "static" as const,
-    asOf: "2026-12-01T00:00:00Z",
+    price: 12.24,
+  });
+
+  const input = (budget: number, currency: Currency = "EUR") => ({
+    facts: makeFacts(),
+    requirements: makeRequirements({
+      provider: "own",
+      budgetMonthly: { amount: budget, currency },
+    }),
+    access: "public" as const,
+  });
+
+  const vps = {
+    title: "A new VPS on OVHcloud VPS",
+    noun: "OVHcloud VPS",
+    serverType: server.id,
+    custom: false,
   };
 
-  const orderedCost = (amount: number) => ({
-    monthly: { amount, currency: "EUR" as const },
-    breakdown: [
-      {
-        item: "OVHcloud VPS vps-2027-model3",
-        monthly: { amount, currency: "EUR" as const },
-        billing: "monthly" as const,
-      },
-    ],
-    source: "static" as const,
-    pricesIncludeVat: false,
-    asOf: "2026-12-01T00:00:00Z",
-  });
-
-  it("treats an ordered VPS as priced and checks budget (over, exact boundary, within, €0 promo)", () => {
-    const build = (price: number, budget: number) =>
-      ownServerOption(
+  it.each([
+    [12.24, 5, "EUR", false],
+    [12.24, 12.24, "EUR", true],
+    [12.24, 15, "EUR", true],
+    [0, 5, "EUR", true],
+    // €12.24 converts to $13.46 at the fixed rate after rounding to cents.
+    [12.24, 13.46, "USD", true],
+    [12.24, 13.45, "USD", false],
+    [0, 5, "USD", true],
+  ] as const)(
+    "prices a €%s ordered VPS against a %s %s budget",
+    (amount, budget, currency, fits) => {
+      const monthly = { amount, currency: "EUR" as const };
+      const { option } = ownServerOption(
+        input(budget, currency),
+        { ...server, monthly },
         {
-          facts: makeFacts(),
-          requirements: makeRequirements({
-            provider: "own",
-            budgetMonthly: { amount: budget, currency: "EUR" },
-          }),
-          access: "public",
-        },
-        offer,
-        {
-          title: "A new VPS on OVHcloud VPS",
-          noun: "OVHcloud VPS",
-          serverType: "vps-2027-model3",
+          ...vps,
           ordered: {
-            cost: orderedCost(price),
-            priceNote: `OVHcloud VPS bills it: €${price.toFixed(2)} a month, excl. VAT.`,
+            cost: {
+              monthly,
+              breakdown: [{ item: server.id, monthly, billing: "monthly" }],
+              source: server.source,
+              pricesIncludeVat: server.pricesIncludeVat,
+              asOf: server.asOf,
+            },
+            priceNote: `€${amount.toFixed(2)} a month, excl. VAT.`,
           },
         },
-      ).option;
+      );
+      expect(isUnpriced(option)).toBe(false);
+      expect(option.fitsBudget).toBe(fits);
+    },
+  );
 
-    const over = build(12.24, 5);
-    expect(isUnpriced(over)).toBe(false);
-    expect(over.fitsBudget).toBe(false);
-
-    const exact = build(12.24, 12.24);
-    expect(isUnpriced(exact)).toBe(false);
-    expect(exact.fitsBudget).toBe(true);
-
-    const within = build(12.24, 15);
-    expect(isUnpriced(within)).toBe(false);
-    expect(within.fitsBudget).toBe(true);
-
-    // Promo €0 ordered VPS is still priced (not "you already pay for it").
-    const promo = build(0, 5);
-    expect(isUnpriced(promo)).toBe(false);
-    expect(promo.fitsBudget).toBe(true);
+  it("requires explicit free billing even when the monthly total is zero", () => {
+    const { option } = ownServerOption(input(5), server);
+    expect(isUnpriced({ target: option.target, cost: { ...option.cost, breakdown: [] } })).toBe(
+      false,
+    );
   });
 
-  it("keeps existing own servers, Proxmox VMs, shared servers, and Portainer unpriced", () => {
-    const own = ownServerOption(
-      {
-        facts: makeFacts(),
-        requirements: makeRequirements({ provider: "own" }),
-        access: "public",
+  it("keeps an unknown custom size unpriced", () => {
+    const { option } = ownServerOption(input(5), server, {
+      ...vps,
+      custom: true,
+      serverType: "custom",
+      ordered: {
+        cost: noServerCost("Unknown size", "EUR", server.asOf),
+        priceNote: "No price for this size.",
       },
-      offer,
-    ).option;
-    expect(isUnpriced(own)).toBe(true);
-    expect(own.fitsBudget).toBe(true);
+    });
+    expect(isUnpriced(option)).toBe(true);
+    expect(option.fitsBudget).toBe(true);
+  });
 
-    const proxmox = ownServerOption(
-      {
-        facts: makeFacts(),
-        requirements: makeRequirements({ provider: "own" }),
-        access: "public",
-      },
-      offer,
-      { title: "A new VM on Proxmox VE", noun: "Proxmox VE VM", serverType: "vm-small" },
-    ).option;
-    expect(isUnpriced(proxmox)).toBe(true);
-    expect(proxmox.fitsBudget).toBe(true);
-
+  it("keeps existing servers, Proxmox VMs, shared servers, preview hosts and Portainer unpriced", () => {
+    const own = ownServerOption(input(5), server).option;
+    const proxmox = ownServerOption(input(5), server, {
+      title: "A new VM on Proxmox VE",
+      noun: "Proxmox VE VM",
+      serverType: "vm-small",
+      custom: false,
+    }).option;
     const shared = ownServerOption(
       {
-        facts: makeFacts(),
-        requirements: makeRequirements({ provider: "own" }),
-        access: "public",
+        ...input(5),
         shares: { app: "blog", provider: "Hetzner Cloud", proxied: false, others: [] },
       },
-      offer,
+      server,
     ).option;
-    expect(isUnpriced(shared)).toBe(true);
-    expect(shared.fitsBudget).toBe(true);
+    const preview = ownServerOption(
+      {
+        ...input(5),
+        previewHost: { environment: "staging", memoryMb: 4096, cloudflareOnly: false },
+      },
+      server,
+    ).option;
 
+    for (const option of [own, proxmox, shared, preview]) {
+      expect(isUnpriced(option)).toBe(true);
+      expect(option.fitsBudget).toBe(true);
+    }
     expect(
       isUnpriced({
         target: { ...own.target, provider: "portainer" },
-        cost: noServerCost("Your Portainer", "EUR", "2026-12-01T00:00:00Z"),
+        cost: noServerCost("Your Portainer", "EUR", server.asOf),
       }),
     ).toBe(true);
   });
