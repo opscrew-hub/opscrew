@@ -722,6 +722,42 @@ esac`,
     }
   });
 
+  it("keeps bounded storage paths in both check commands without expanding nested ERE counts", async () => {
+    const fake = new FakeHost();
+    const plan = planHost(await inspectHost(fake), desiredFor(fake), "opscrew provision");
+    const step = plan.steps.find((item) => item.id === "deploy-key");
+    if (step === undefined) throw new Error("no deploy-key step");
+    const scripts = stepScripts(plan, step);
+    // The old nested counts make GNU grep expand four large expressions for every invocation.
+    expect(scripts.apply.includes("{0,254}){1,32}")).toBe(false);
+    const h = harness();
+    try {
+      const current = h.rooted(checkKeyLine(ed25519PublicKey(), REPOSITORY, "/data"));
+      const legacy = current.replace(/ if test -d \$d\.crypt; .* done"/, ' done"');
+      expect(legacy).not.toBe(current);
+      const deepest = "/d".repeat(32);
+      const longest = `/${"x".repeat(255)}`;
+      const kept: string[] = [];
+      const rejected: string[] = [];
+      for (const line of [current, legacy]) {
+        kept.push(line.replace("/data", deepest).replace("/data", longest));
+        for (const bad of [`${deepest}/d`, `${longest}x`, "/../a", "/a//b", "/.hidden", "/a.b/"]) {
+          rejected.push(line.replace("/data", bad), line.replace("-B1 /data", `-B1 ${bad}`));
+        }
+      }
+      const file = (lines: string[]) => `${lines.join("\n")}\n`;
+      h.write(KEYS, file([...kept, ...rejected]));
+      const result = h.run(scripts.apply);
+      expect(result.status, result.stderr).toBe(0);
+      expect(h.read(KEYS)).toBe(file([DEPLOY_KEY, ...kept]));
+      expect(h.run(scripts.verify).status).toBe(0);
+      h.write(KEYS, file([DEPLOY_KEY, ...kept, ...rejected]));
+      expect(h.run(scripts.verify).status).not.toBe(0);
+    } finally {
+      h.dispose();
+    }
+  });
+
   it("the deploy-key step keeps every preview key and check key", async () => {
     const fake = new FakeHost();
     const plan = planHost(await inspectHost(fake), desiredFor(fake), "opscrew provision");
@@ -732,7 +768,7 @@ esac`,
     try {
       // The step's pattern names /srv/apps, which the harness moves under its root.
       const preview = rooted(h, previewKeyLine(ed25519PublicKey(), REPOSITORY, APP));
-      const check = rooted(h, checkKeyLine(ed25519PublicKey(), REPOSITORY));
+      const check = h.rooted(checkKeyLine(ed25519PublicKey(), REPOSITORY));
       h.write(KEYS, `ssh-ed25519 AAAAold old-key\n${preview}\n${check}\n`);
       expect(h.run(deployKey.apply).status).toBe(0);
       expect(h.read(KEYS)).toBe(`${DEPLOY_KEY}\n${preview}\n${check}\n`);

@@ -88,6 +88,8 @@ import {
   SSHD_HEADER,
   SSHD_MODULI,
   SSHD_MODULI_FILE,
+  STORAGE_CHECK_PREFIX,
+  STORAGE_ROOT_ERE,
   SYSCTL_FILE,
   snapshotScheduleTag,
   snapshotsDir,
@@ -585,6 +587,36 @@ function dockerUndoScripts(): StepScripts {
 /** One public key line (`type base64 [comment]`). */
 const PublicKeySchema = z.string().regex(/^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,3}( [^\r\n\0]{0,200})?$/);
 
+/**
+ * GNU grep expands nested interval counts for both paths in each version of the check command.
+ * Keep the same anchored grammar, with awk counting the segments and their lengths in one pass.
+ * ENVIRON passes the ERE literally, without a second round of backslash processing by awk -v.
+ */
+const KEEP_RE =
+  `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`.replaceAll(
+    STORAGE_ROOT_ERE,
+    "(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+",
+  );
+const KEY_FILTER = `key_lines() {
+  KEEP_RE="$KEEP_RE" awk -v want="$1" '
+    function bounded(path,    n, part, i) {
+      n = split(path, part, "/")
+      if (n > 33) return 0
+      for (i = 2; i <= n; i++) if (length(part[i]) > 255) return 0
+      return 1
+    }
+    BEGIN { re = ENVIRON["KEEP_RE"]; prefix = "restrict,command=\\"${STORAGE_CHECK_PREFIX}" }
+    {
+      keep = ($0 ~ re)
+      if (keep && index($0, prefix) == 1) {
+        # After the prefix: <path> && df -P -B1 <path> | ...
+        split(substr($0, length(prefix) + 1), fields, " ")
+        keep = bounded(fields[1]) && bounded(fields[6])
+      }
+      if ((want == "keep") == keep) print
+    }' "$2"
+}`;
+
 const DeployKeysParams = z.object({
   user: z.literal("deploy"),
   /** The deploy keys of the apps on the server, one per line: exactly what authorized_keys holds. */
@@ -610,13 +642,14 @@ function deployKeyScripts(step: HostStep): StepScripts {
       USER_NAME: p.user,
       KEYS_B64: base64(keys),
       KEYS_SHA256: sha256Hex(keys),
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`,
+      KEEP_RE,
     },
-    helpers: `user_home() { getent passwd "$USER_NAME" | cut -d: -f6; }`,
+    helpers: `${KEY_FILTER}
+user_home() { getent passwd "$USER_NAME" | cut -d: -f6; }`,
     verify: `  getent passwd "$USER_NAME" >/dev/null 2>&1 || return 1
   home=$(user_home)
   [ -f "$home/.ssh/authorized_keys" ] && [ ! -L "$home/.ssh/authorized_keys" ] || return 1
-  [ "$(grep -vE "$KEEP_RE" "$home/.ssh/authorized_keys" | sha256sum | cut -d ' ' -f 1)" = "$KEYS_SHA256" ]`,
+  [ "$(key_lines other "$home/.ssh/authorized_keys" | sha256sum | cut -d ' ' -f 1)" = "$KEYS_SHA256" ]`,
     apply: `getent passwd "$USER_NAME" >/dev/null 2>&1 || fail "The $USER_NAME user is missing; OpsCrew creates it first."
 home=$(user_home)
 if [ -z "$home" ] || [ "$home" = / ]; then fail "The $USER_NAME user has no home directory."; fi
@@ -628,7 +661,10 @@ if [ -L "$keys" ]; then fail "$keys is a symbolic link; OpsCrew does not follow 
 # server, so an old deploy key, or the key of an app that was removed, stops working. The
 # scheduled check's key, which can run only OpsCrew's fixed read-only command, and a preview
 # key, which can run only its preview command, are not an app's: they stay.
-kept=$(grep -E "$KEEP_RE" "$keys" 2>/dev/null) || kept=''
+kept=''
+if [ -f "$keys" ]; then
+  kept=$(key_lines keep "$keys") || fail "OpsCrew could not read the deploy keys, so it changed nothing."
+fi
 {
   printf '%s' "$KEYS_B64" | base64 -d
   if [ -n "$kept" ]; then printf '%s\\n' "$kept"; fi
@@ -665,7 +701,8 @@ const AppKeysParams = z.object({
  * the other key lines as inspection reads them: trimmed, neither blank nor a comment, nor a
  * scheduled check's or a preview's key in OpsCrew's form (`$KEEP_RE`).
  */
-const APP_KEY_HELPERS = `keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
+const APP_KEY_HELPERS = `${KEY_FILTER}
+keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
 own_lines() {
   awk -v drop=" $DROP " -v want="$1" '{
     l = $0; sub(/^[ \\t\\r]+/, "", l); sub(/[ \\t\\r]+$/, "", l)
@@ -675,7 +712,7 @@ own_lines() {
   }' "$2"
 }
 others_sum() {
-  sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | grep -v -e '^$' -e '^#' | grep -vE "$KEEP_RE" | own_lines others - | sha256sum | cut -d ' ' -f 1
+  sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" | grep -v -e '^$' -e '^#' | key_lines other - | own_lines others - | sha256sum | cut -d ' ' -f 1
 }`;
 
 /**
@@ -699,7 +736,7 @@ function appKeyScripts(step: HostStep): StepScripts {
       COUNT: keys.length,
       DROP: p.drop,
       OTHERS_SHA256: p.others,
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}|${UNLOCK_KEY_LINE_RE}`,
+      KEEP_RE,
     },
     helpers: APP_KEY_HELPERS,
     verify: `  k=$(keys_file)
