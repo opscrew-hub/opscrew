@@ -13,6 +13,7 @@ import {
   hasRemoteAppCopies,
   isHostingTarget,
   isServerlessTarget,
+  linuxGsmOf,
   servicesOn,
   snapshotOffsiteOf,
   webProcessOf,
@@ -46,6 +47,7 @@ import {
   renderRuntimeFiles,
   serverComposePath,
 } from "../runtime";
+import { hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -79,8 +81,10 @@ import { gameAgentUploadEnv, gameAgentUploadLines } from "./game-agent";
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
+import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { inFolder, pushPaths } from "./paths";
+import { unpaused } from "./pause";
 import {
   PORTAINER_DEPLOY_SECRETS,
   PORTAINER_DEPLOY_SECRETS_NEW,
@@ -95,13 +99,17 @@ import {
   canaryOnServer,
   DEPLOY_SECRETS,
   DIGEST_REF_PATTERN,
+  DISPATCH_BY_HAND,
   DOCKER_CONTEXT_HOST,
+  deployBranchIf,
   deploySecretName,
   deploysInPlace,
+  githubEnvironment,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   healthPath,
   imageOutput,
+  job,
   modeEnv,
   onRunnerMachine,
   opscrew,
@@ -114,6 +122,7 @@ import {
   refuse,
   run,
   runbookFilePath,
+  runnerLabel,
   runnerStartCommand,
   secret,
   selfHosted,
@@ -1364,7 +1373,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
-    keepValuesLine(dir, OVER_SSH),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH)] : []),
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
@@ -2155,7 +2164,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
-    keepValuesLine('"$dir"', HERE),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE)] : []),
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
@@ -2268,6 +2277,15 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
         DEPLOY_SECRETS.knownHosts,
         ...(tunnel ? Object.values(TUNNEL_DEPLOY_SECRETS) : []),
       ];
+  if (linuxGsmOf(plan) !== undefined) {
+    return [
+      ...connection,
+      ...(hasSupportingServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
+      ...servicesOn(plan, APP_SERVER).map(({ name }) => serviceEnvSecret(name)),
+      ...offsiteEnvFiles(plan, APP_SERVER).map((env) => env.secret),
+      ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),
+    ];
+  }
   const servers = plan.servers ?? [];
   // The extra servers' known hosts, and their addresses unless public SSH is closed (then the
   // deploy reaches their private addresses); the deploy key, which a deploy in place has no other
@@ -2383,6 +2401,15 @@ export function renderWorkflowFiles(
   plan: DeployPlan,
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
+  if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Bare-metal LinuxGSM cannot deploy services to extra servers.",
+      {
+        hint: "Place supporting services on the game server and remove the extra servers from the plan.",
+      },
+    );
+  }
   if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
   if (plan.cicd.provider === "azure-pipelines") return [renderAzurePipeline(plan, ctx)];
   if (plan.cicd.provider === "bitbucket-pipelines") return [renderBitbucketPipeline(plan, ctx)];
@@ -2469,6 +2496,9 @@ function renderVpsFiles(
   };
   const own = deploysInPlace(plan);
   const { connect, setup, reach } = own ? localDeploy(plan, upload) : sshDeploy(plan, ctx, upload);
+  if (linuxGsmOf(plan) !== undefined) {
+    return linuxGsmWorkflow(plan, ctx, { connect, setup, reach }, upload, split);
+  }
   // The extra servers whose data a rollback changes need the app's server's version first.
   const others = rollbackServers(plan);
   const running = runningServers(plan);
@@ -2579,6 +2609,85 @@ function renderVpsFiles(
       deploySteps,
     ),
     ...afterDeployJobs(plan),
+    "",
+  ];
+  return [
+    {
+      path: plan.cicd.workflowPath,
+      content: lines.join("\n"),
+      kind: "workflow",
+      template: templateOf("gha-deploy"),
+    },
+    ...moved.files,
+  ];
+}
+
+/**
+ * The host plan owns the game. CI only reads its state, with the same environment,
+ * branch, pause, runner and pinned SSH connection as an image deploy. Independent
+ * services still use their own images when the plan actually calls for them.
+ */
+function linuxGsmWorkflow(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+  { connect, setup, reach }: Deploy,
+  upload: Upload,
+  split: boolean,
+): [RenderedFile, ...RenderedFile[]] {
+  const supporting = hasSupportingServices(plan) || ctx.serverAgent === "on";
+  const own = selfHosted(plan);
+  const unit = linuxGsmService(plan);
+  const folder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
+  const steps = [
+    ...(supporting
+      ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
+      : []),
+    ...connect,
+    ...(supporting
+      ? [
+          ...cryptUnlockStep(plan, {
+            inPlace: deploysInPlace(plan),
+            env: reach.env,
+            prelude: reach.prelude,
+          }),
+          ...setup,
+        ]
+      : []),
+    `- name: Check ${unit}`,
+    ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
+    "  run: |",
+    "    set -euo pipefail",
+    ...reach.prelude,
+    `    ${reach.sh} -s <<'REMOTE'`,
+    ...remote(linuxGsmCheckScript(plan, supporting, true)),
+  ];
+  const moved = split
+    ? moveLongRuns(steps, { folder, job: "deploy", shell: own ? "bash" : undefined })
+    : { steps, files: [] };
+  const lines = [
+    ...workflowStart(
+      plan,
+      [
+        "# The hash-approved host plan installs and starts LinuxGSM. This workflow checks the running game.",
+      ],
+      [
+        planFilePath(plan),
+        plan.cicd.workflowPath,
+        ...(supporting ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
+        ...(moved.files.length > 0 ? [inFolder(folder)] : []),
+      ],
+      DISPATCH_BY_HAND,
+    ),
+    ...job({
+      id: "deploy",
+      name: "Check the LinuxGSM service",
+      if: deployBranchIf(plan, unpaused(plan)),
+      environment: githubEnvironment(plan),
+      runsOn: own ? `[self-hosted, ${runnerLabel(plan)}]` : undefined,
+      shell: own ? "bash" : undefined,
+      permissions: supporting ? ["contents: read"] : [],
+      steps: moved.steps,
+    }),
     "",
   ];
   return [

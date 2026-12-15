@@ -90,6 +90,12 @@ export function pipedScript(command: string, input?: string): string {
   return input === undefined ? script : `printf '%s' ${shellQuote(input)} | ${script}`;
 }
 
+/** Keep plain, actionable errors available to scripts that have no need for apt. */
+export const FAIL_FUNCTION = `fail() {
+  printf 'opscrew: %s\\n' "$1" >&2
+  exit "\${2:-3}"
+}`;
+
 /**
  * Shell lines shared by the scripts. apt waits for other apt runs, writes its output to
  * {@link APT_LOG} (so a dropped SSH session cannot break it with a closed pipe) and, when it
@@ -106,10 +112,7 @@ export const APT_FUNCTIONS = `apt_get() {
 is_installed() {
   dpkg-query -W -f='\${Status}' "$1" 2>/dev/null | grep -q ' installed$'
 }
-fail() {
-  printf 'opscrew: %s\\n' "$1" >&2
-  exit "\${2:-3}"
-}
+${FAIL_FUNCTION}
 write_file() {
   tmp=$(mktemp "$(dirname "$1")/.opscrew.XXXXXX")
   cat > "$tmp"

@@ -1,5 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
-import { type DeployPlan, type GameServerAgent, gameServerAgentOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type GameServerAgent,
+  gameServerAgentOf,
+  linuxGsmOf,
+} from "@opscrew/plan-schema";
 import {
   GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
@@ -22,7 +27,7 @@ export const GAME_AGENT_URL_VARIABLE = "OPSCREW_GAME_AGENT_URL";
 
 /** Upload step `env:` lines delivering the game-server agent URL and per-environment token. */
 export function gameAgentUploadEnv(plan: DeployPlan): string[] {
-  if (gameServerAgentOf(plan) === undefined) return [];
+  if (linuxGsmOf(plan) !== undefined || gameServerAgentOf(plan) === undefined) return [];
   return [
     `    ${GAME_AGENT_URL_VARIABLE}: \${{ vars.${GAME_AGENT_URL_VARIABLE} }}`,
     `    ${GAME_AGENT_TOKEN_SECRET}: ${secret(plan, GAME_AGENT_TOKEN_SECRET)}`,
@@ -64,7 +69,7 @@ export function gameAgentUploadLines(
   on: (command: string) => string,
 ): string[] {
   const agent = gameServerAgentOf(plan);
-  if (agent === undefined) return [];
+  if (linuxGsmOf(plan) !== undefined || agent === undefined) return [];
   const ids =
     '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
   const prepare = `mkdir -p ${gameAgentFolders(agent).join(" ")} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;

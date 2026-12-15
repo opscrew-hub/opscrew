@@ -1,6 +1,13 @@
-import { type DeployPlan, ghcrImageFor, webProcessOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  ghcrImageFor,
+  linuxGsmOf,
+  publicPortsOf,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
+import { hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
 import type { RenderContext } from "../types";
 import { DEPLOY_PAUSED_VARIABLE } from "../workflow/pause";
@@ -65,7 +72,8 @@ export function runbookHead(
   ctx: Pick<RunbookContext, "environments">,
   url: string,
 ): string[] {
-  const web = webProcessOf(plan);
+  const native = linuxGsmOf(plan) !== undefined;
+  const web = native ? undefined : webProcessOf(plan);
   const healthCheck = plan.app.healthCheck;
   const appRow =
     web !== undefined
@@ -85,7 +93,9 @@ export function runbookHead(
     "| | |",
     "|---|---|",
     appRow,
-    healthRow,
+    native
+      ? "| Health check | The LinuxGSM systemd service is active and has live tasks |"
+      : healthRow,
     ...environmentRows(plan, ctx.environments),
   ];
 }
@@ -153,6 +163,12 @@ export function externalDatabaseCell(plan: DeployPlan): string {
  * environment only `opscrew promote`, with the image its source environment runs.
  */
 export function deployRows(plan: DeployPlan, repo: string): string[] {
+  if (linuxGsmOf(plan) !== undefined) {
+    return [
+      `| Game service | \`${linuxGsmService(plan)}\` |`,
+      `| Workflow | \`${cell(plan.cicd.workflowPath)}\` on \`${cell(plan.cicd.branch)}\` |`,
+    ];
+  }
   const source = plan.environment?.deploySource;
   const deploys =
     source?.from === "promote"
@@ -176,6 +192,25 @@ export function deploySections(
   notes: { build?: readonly string[]; start?: readonly string[] } = {},
 ): string[] {
   const { environments } = ctx;
+  const native = linuxGsmOf(plan);
+  if (native !== undefined) {
+    const ports = publicPortsOf(plan).map(({ port, protocol }) => `${port}/${protocol}`);
+    return [
+      "## Bare-metal LinuxGSM",
+      "",
+      `The game runs as \`${native.serverScript}\` under \`${linuxGsmService(plan)}\` in \`/srv/gamesrv/${plan.app.name}\`.`,
+      `The host and firewall plans specify these public game ports — ${ports.join(", ") || "none"}.`,
+      "",
+      `Run \`${opscrew(plan, "provision", environments)}\` to review and approve the server changes and the separate LinuxGSM plan.`,
+      "On first install the host plan downloads the game as its own unprivileged user before starting the service.",
+      `The workflow \`${plan.cicd.workflowPath}\` checks the service and its live tasks. It never reinstalls or restarts the game.`,
+      ...(hasSupportingServices(plan)
+        ? ["The workflow also deploys the supporting services with Docker Compose."]
+        : []),
+      "Back up the game folder separately before making changes. Service snapshots and a Git revert cannot restore the world.",
+      "",
+    ];
+  }
   const branch = plan.cicd.branch;
   const name = environmentName(plan);
   const source = plan.environment?.deploySource;
@@ -317,6 +352,15 @@ export function fixForward(plan: DeployPlan): string {
 
 /** A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>`. */
 export function serverCommands(plan: DeployPlan, login: readonly string[]): string[] {
+  if (linuxGsmOf(plan) !== undefined) {
+    return [
+      "```bash",
+      ...login,
+      `systemctl status ${linuxGsmService(plan)}`,
+      ...(hasSupportingServices(plan) ? [`cd ${appDir(plan)}`, "docker compose ps"] : []),
+      "```",
+    ];
+  }
   return [
     "```bash",
     ...login,
@@ -357,8 +401,14 @@ export function settingsSection(
   return [
     "## Change settings and secrets",
     "",
-    `- **App environment variables:** run \`${opscrew(plan, "provision", environments)}\` again; it updates the GitHub deploy secrets. Then re-run the`,
-    "  deploy workflow so the server picks them up.",
+    ...(linuxGsmOf(plan) !== undefined
+      ? [
+          `- For changes to the game service, review the host plan with \`${opscrew(plan, "provision", environments)}\`.`,
+        ]
+      : [
+          `- **App environment variables:** run \`${opscrew(plan, "provision", environments)}\` again; it updates the GitHub deploy secrets. Then re-run the`,
+          "  deploy workflow so the server picks them up.",
+        ]),
     ...bullets,
     `- **Infrastructure code:** \`${infra}/\` is plain Terraform/OpenTofu that you own. You can run it yourself; state is`,
     `  kept in \`${state}/tfstate/\` on the machine that ran \`${opscrew(plan, "provision", environments)}\`.`,
@@ -386,9 +436,11 @@ export function securityHead(
 ): string[] {
   const { artefacts } = runbookFolders(plan, undefined);
   const checks =
-    webProcessOf(plan) !== undefined
-      ? "DNS,\n  HTTPS, the health endpoint and security headers."
-      : "that the app's process is running and healthy.";
+    linuxGsmOf(plan) !== undefined
+      ? "that the LinuxGSM service is active and has live tasks."
+      : webProcessOf(plan) !== undefined
+        ? "DNS,\n  HTTPS, the health endpoint and security headers."
+        : "that the app's process is running and healthy.";
   return [
     "## Security",
     "",
@@ -401,6 +453,20 @@ export function troubleshooting(
   plan: DeployPlan,
   environments: readonly string[] | undefined,
 ): string[] {
+  if (linuxGsmOf(plan) !== undefined) {
+    const unit = linuxGsmService(plan);
+    return [
+      "## Check the server",
+      "",
+      `Run \`${opscrew(plan, "verify", environments)}\` to repeat the service check. Test player access separately.`,
+      "For a failed check, use an administrator login or the server console to inspect the service and logs. Keep logs private.",
+      "",
+      "```sh",
+      `sudo journalctl -u ${unit} -n 50`,
+      "```",
+      "",
+    ];
+  }
   const hasWeb = webProcessOf(plan) !== undefined;
   return [
     "## If something is wrong",

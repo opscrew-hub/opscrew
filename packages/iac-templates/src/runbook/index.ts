@@ -4,6 +4,7 @@ import {
   type CloudDeployTarget,
   type DeployPlan,
   ghcrImageFor,
+  linuxGsmOf,
   serviceOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -91,7 +92,8 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
   const hidden = usesCloudflare(plan) && plan.dns.proxied;
   const ip = hidden ? undefined : ctx.serverIpv4;
   const ipv6 = hidden ? undefined : ctx.serverIpv6;
-  const hasWeb = webProcessOf(plan) !== undefined;
+  const native = linuxGsmOf(plan) !== undefined;
+  const hasWeb = !native && webProcessOf(plan) !== undefined;
   const hosts = siteHosts(plan);
   const url = hasWeb
     ? hosts.length > 0
@@ -210,7 +212,7 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
       "  change and applies nothing without your approval. Destroying or replacing the server always needs a typed confirmation.",
     ]),
     ...recoverySection(plan, environments),
-    ...moving(plan, ctx.environments),
+    ...(native ? [] : moving(plan, ctx.environments)),
     "## Check for drift",
     "",
     `Run \`${opscrew(plan, "drift", environments)}\` on the machine that ran \`${provision}\` (the state lives there). It compares three things:`,
@@ -226,7 +228,9 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     "",
     ...securityHead(plan, environments),
     "- What OpsCrew set up on the server: a `deploy` user with key-only SSH, no root login, fail2ban against brute force,",
-    `  automatic security updates, a host firewall (22/80/443) in addition to ${text.cloudFirewall}, and Docker log limits.`,
+    native
+      ? `  automatic security updates, a host firewall in addition to ${text.cloudFirewall}, and a dedicated game user.`
+      : `  automatic security updates, a host firewall (22/80/443) in addition to ${text.cloudFirewall}, and Docker log limits.`,
   );
   if (hidden) {
     lines.push(
@@ -371,13 +375,20 @@ function teardown(
     ...text.deleteProtectionNote,
     ...(keepsData
       ? [`- **Snapshot first:** because ${reason}, ${snapshotLead}`, ...snapshotRest]
-      : text.noSnapshot),
-    ...text.whatRemains(
-      ghcrImageFor(repo, plan.app.key),
-      artefactsFolder(plan, "prod"),
-      plan.cicd.workflowPath,
-      backups,
-    ),
+      : linuxGsmOf(plan) !== undefined
+        ? ["- OpsCrew does not take an automatic snapshot of this game before deleting the server."]
+        : text.noSnapshot),
+    ...(linuxGsmOf(plan) !== undefined
+      ? [
+          `- **Game data at risk.** Copy \`/srv/gamesrv/${name}\` off the server before deleting it. Deleting the server removes the game and its saves.`,
+          `- **What remains.** The files in this repository (\`${artefactsFolder(plan, "prod")}/\` and \`${plan.cicd.workflowPath}\`) stay in Git.`,
+        ]
+      : text.whatRemains(
+          ghcrImageFor(repo, plan.app.key),
+          artefactsFolder(plan, "prod"),
+          plan.cicd.workflowPath,
+          backups,
+        )),
     ...(plan.storage?.objectStorage === undefined
       ? []
       : [

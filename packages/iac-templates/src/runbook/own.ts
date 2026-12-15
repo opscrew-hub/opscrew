@@ -1,6 +1,7 @@
 import {
   type DeployPlan,
   ghcrImageFor,
+  linuxGsmOf,
   type OwnDeployTarget,
   serviceOf,
   webProcessOf,
@@ -9,6 +10,7 @@ import { providerBucket } from "../infra/storage";
 import { usesCloudflare } from "../predicates";
 import { siteHosts } from "../runtime";
 import { dataRoot } from "../runtime/data-root";
+import { hasSupportingServices } from "../runtime/linuxgsm";
 import { artefactsFolder } from "../runtime-dir";
 import {
   homeIpv4,
@@ -65,7 +67,8 @@ export function renderOwnRunbook(
   const tunnel = tunnelMode(plan);
   const cloudflare = usesCloudflare(plan);
   const proxied = cloudflare && plan.dns.proxied;
-  const hasWeb = webProcessOf(plan) !== undefined;
+  const native = linuxGsmOf(plan) !== undefined;
+  const hasWeb = !native && webProcessOf(plan) !== undefined;
   const hosts = siteHosts(plan);
   const url = hasWeb
     ? hosts.length > 0
@@ -171,11 +174,22 @@ export function renderOwnRunbook(
     ...(homeMode(plan) ? homeSection(plan, environments) : []),
     "## Backups",
     "",
-    `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on this server, \`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a`,
-    `schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the server; \`${opscrew(plan, "restore <id>", environments)}\``,
-    `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the server itself: back it up the`,
-    "way your hosting provider or your own setup allows, and keep copies somewhere else.",
-    "",
+    ...(native
+      ? [
+          `You are responsible for backups. Copy the game folder \`/srv/gamesrv/${name}\` off the server and test restoring it.`,
+          "OpsCrew takes no snapshot before destroy. Keep separate backups of the server itself.",
+          "",
+        ]
+      : []),
+    ...(native && !hasSupportingServices(plan)
+      ? []
+      : [
+          `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on this server, \`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a`,
+          `schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the server; \`${opscrew(plan, "restore <id>", environments)}\``,
+          `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the server itself: back it up the`,
+          "way your hosting provider or your own setup allows, and keep copies somewhere else.",
+          "",
+        ]),
   ];
   if (serviceOf(plan, "postgres")) {
     lines.push("You can also dump the database by hand, for example:", "", ...DATABASE_DUMP);
@@ -238,10 +252,14 @@ export function renderOwnRunbook(
     ...securityHead(plan, environments),
     "- What OpsCrew set up on the server: Docker Engine from Docker's repository, a `deploy` user with key-only SSH,",
     "  password logins off (root keeps key-only access only if you log in as root), automatic security updates and,",
-    `  unless another firewall already manages the server, a host firewall that allows only SSH${tunnel ? "" : ", HTTP and HTTPS"}.`,
-    tunnel
-      ? "- No inbound web port is open: Cloudflare's edge reaches the app only through the tunnel, which the server dials out to."
-      : "- Only Caddy publishes ports (80 and 443); every other container port stays on the server.",
+    native
+      ? "  unless another firewall manages the server, a host firewall that includes the declared game ports."
+      : `  unless another firewall already manages the server, a host firewall that allows only SSH${tunnel ? "" : ", HTTP and HTTPS"}.`,
+    native
+      ? "- The game runs as a dedicated unprivileged user."
+      : tunnel
+        ? "- No inbound web port is open: Cloudflare's edge reaches the app only through the tunnel, which the server dials out to."
+        : "- Only Caddy publishes ports (80 and 443); every other container port stays on the server.",
   );
   if (!tunnel && proxied) {
     lines.push(
@@ -263,7 +281,9 @@ export function renderOwnRunbook(
     `- **Undo OpsCrew's host changes:** \`${opscrew(plan, "destroy --undo-host", environments)}\` also plans the reverse of what OpsCrew changed on the`,
     "  server (deploy user, SSH settings, firewall, automatic updates, Docker if OpsCrew installed it), from the record in",
     "  `/etc/opscrew/host.json`. It is a separate plan that you approve on its own.",
-    `- **What remains:** your server, the container images in GitHub Container Registry (\`${ghcrImageFor(repo, plan.app.key)}\`), and`,
+    native
+      ? `- **What remains.** Check the host plan for the game service and \`/srv/gamesrv/${name}\` before approving any removal. You keep your server and`
+      : `- **What remains:** your server, the container images in GitHub Container Registry (\`${ghcrImageFor(repo, plan.app.key)}\`), and`,
     `  the files in this repository (\`${artefactsFolder(plan, "prod")}/\` and \`${plan.cicd.workflowPath}\`).`,
     "",
     ...deployAgain(plan, environments),

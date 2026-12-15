@@ -2,6 +2,7 @@ import { formatMoney, listText } from "@opscrew/core";
 import {
   companionsOf,
   type DeployPlan,
+  linuxGsmOf,
   storageVolumeKey,
   storageVolumesOf,
   webProcessOf,
@@ -93,8 +94,11 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
   const { workers, cron } = plan.processes;
   const jobs = cron.filter((job) => job.enabled);
   const cronMb = cronMemoryMb(plan);
+  const native = linuxGsmOf(plan);
   const rows = [
-    `| \`app\` | the web process | ${plan.app.memoryMb} MB | |`,
+    native !== undefined
+      ? `| LinuxGSM | \`${native.serverScript}\` | ${native.memoryMb === undefined ? "No unit limit" : `${native.memoryMb} MB`} | \`/srv/gamesrv/${plan.app.name}\` |`
+      : `| \`app\` | the web process | ${plan.app.memoryMb} MB | |`,
     ...workers
       .filter((worker) => worker.enabled)
       .map(
@@ -122,17 +126,26 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
   const lines = [
     "## Components",
     "",
-    ...(portainer
+    ...(native !== undefined
       ? [
-          `The app runs as the stack \`${project}\` in your Portainer. Each component is a container with its own memory`,
-          "limit, and none publishes a port.",
+          "The game runs under systemd and owns its game ports.",
+          ...(rows.length > 1
+            ? [
+                `Supporting containers use the Compose project \`${project}\` in \`${appDir(plan)}\`.`,
+              ]
+            : []),
         ]
-      : [
-          `The app runs as the Docker Compose project \`${project}\` in \`${appDir(plan)}\` on the server. Each component is a`,
-          webProcessOf(plan) === undefined
-            ? "container with its own memory limit, and none publishes a port."
-            : "container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.",
-        ]),
+      : portainer
+        ? [
+            `The app runs as the stack \`${project}\` in your Portainer. Each component is a container with its own memory`,
+            "limit, and none publishes a port.",
+          ]
+        : [
+            `The app runs as the Docker Compose project \`${project}\` in \`${appDir(plan)}\` on the server. Each component is a`,
+            webProcessOf(plan) === undefined
+              ? "container with its own memory limit, and none publishes a port."
+              : "container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.",
+          ]),
     "",
     "| Component | Runs | Memory limit | Data |",
     "|---|---|---|---|",
@@ -181,6 +194,9 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     );
   }
   const status = `\`${opscrew(plan, "status", environments)}\``;
+  if (native !== undefined) {
+    return [...lines, `${status} shows the game service and its supporting components.`, ""];
+  }
   const design = `\`${opscrew(plan, "design", environments)}\``;
   const provision = `\`${opscrew(plan, "provision", environments)}\``;
   // The components follow the image (FR-1539): a promoted environment's design copies them from

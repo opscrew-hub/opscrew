@@ -6,7 +6,8 @@
  */
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, plural } from "@opscrew/core";
-import { companionsOf, type DeployPlan } from "@opscrew/plan-schema";
+import { linuxGsmProcessCommand, linuxGsmService } from "@opscrew/iac-templates";
+import { companionsOf, type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { namedEnvironmentFlag } from "../runners/words";
 import { checkResult } from "../shared";
 import { UNKNOWN_ADDRESS_REMEDIATION } from "./checks";
@@ -133,6 +134,51 @@ export async function appProcessCheck(
   const logs = `opscrew logs${flag}`;
   const statusCmd = `opscrew status${flag}`;
   const verifyCmd = `opscrew verify${flag}`;
+
+  if (linuxGsmOf(plan) !== undefined) {
+    const unit = linuxGsmService(plan);
+    const result = await shell
+      ?.run(linuxGsmProcessCommand(plan), { timeoutMs: 30_000 })
+      .catch(() => undefined);
+    if (result === undefined || result.exitCode === 255 || result.timedOut) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "fail",
+        `The SSH check for LinuxGSM service ${unit} ${result?.timedOut ? "timed out" : "could not complete"}.`,
+        {
+          remediation:
+            shell === undefined
+              ? UNKNOWN_ADDRESS_REMEDIATION
+              : `Check SSH access to the server, then run \`${verifyCmd}\` again.`,
+        },
+      );
+    }
+    if (result.exitCode === 0) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "pass",
+        `LinuxGSM service ${unit} is active and has live tasks.`,
+      );
+    }
+    return checkResult(
+      id,
+      title,
+      "high",
+      "fail",
+      // systemctl is-active returns 3 for an inactive unit. Other failures include an
+      // active unit with no live tasks, so do not claim the game stopped in those cases.
+      result.exitCode === 3
+        ? `LinuxGSM service ${unit} is not active.`
+        : `Could not confirm live tasks for LinuxGSM service ${unit}.`,
+      {
+        remediation: `Check \`systemctl status ${unit}\` on the server, then run \`${verifyCmd}\` again.`,
+      },
+    );
+  }
 
   if (shell === undefined) {
     return checkResult(

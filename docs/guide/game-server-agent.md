@@ -62,6 +62,16 @@ game:
   SHA-256 digest before execution. Note: the SHA-256 pin covers the `linuxgsm.sh` bootstrap script
   itself; LinuxGSM's own runtime modules fetched when running `./<serverScript>` or `update` come
   from upstream LinuxGSM at runtime.
+- **First install:** review the game's licence terms before approving the LinuxGSM host step.
+  On a fresh server, OpsCrew runs `./<serverScript> auto-install` as `gamesrv-<app>` before
+  starting the service. For games with a licence prompt, LinuxGSM can accept the terms on your
+  behalf. Allow enough disk space and time for the game download. If the download fails, preview
+  provisioning again and review the retry. OpsCrew preserves existing installations on reruns.
+- **Deployment:** systemd owns the game process and game ports. The deployment workflow checks
+  the native service without building a game image or publishing the same ports in Compose.
+  To change the installed game version, use LinuxGSM's update command as the game user.
+  Keep supporting services on the same host. OpsCrew refuses an in-place migration from
+  Docker. Back up the game and use a fresh dedicated host to switch runtimes.
 - **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` (system user
   with `nologin` shell) using `Type=oneshot` + `RemainAfterExit=yes` with `NoNewPrivileges=true`,
   `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,

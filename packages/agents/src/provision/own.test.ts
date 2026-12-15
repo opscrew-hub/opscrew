@@ -18,7 +18,7 @@ import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-s
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
 import { allocateNetwork } from "../network";
-import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { networked, splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import type { PortainerServices } from "../portainer";
 import { type OwnHostPlanInput, rotateSshKey } from "../rotate/keys";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
@@ -141,6 +141,70 @@ const WAF = "http_request_firewall_custom";
 const CONFIG = "http_config_settings";
 
 describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns", () => {
+  it("refuses LinuxGSM with supporting services on extra servers before any apply", async () => {
+    const base = networked(splitPlan({ app: "own" }), {
+      app: { udpPortsInUse: [], wireguardInterfaces: [] },
+    }).plan;
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const s = await setup({ plan });
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(
+      /LinuxGSM.*extra servers/,
+    );
+    expect(s.host.applies).toHaveLength(0);
+    expect(kinds(s)).toEqual([]);
+  });
+
+  it("plans a native LinuxGSM install with no Dockerfile or application code (#367)", async () => {
+    const base = ownPlan({ domain: null, postgres: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        name: base.app.name,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 2001, protocol: "udp", purpose: "Game traffic" }],
+        env: [],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+      observability: { check: { enabled: false } },
+    });
+    const s = await setup({ plan });
+    await s.git(s.root, "rm", "Dockerfile");
+    await s.git(s.root, "commit", "-m", "Only the declared game");
+    const result = await runProvision(s.deps, {
+      services: s.services,
+      hostKey: ED25519_FINGERPRINT,
+      planOnly: true,
+    });
+    expect(result.applied).toBe(false);
+    expect(s.host.applies).toHaveLength(0);
+    expect(s.deps.reporter.text()).toContain("armarserver");
+    const hash = result.serverHostPlanHashes?.[0];
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    const host = HostPlanSchema.parse(
+      JSON.parse(await readFile(hostPlanFile(s.deps.paths, hash ?? ""), "utf8")),
+    );
+    expect(hostPlanHash(host)).toBe(hash);
+    expect(host.steps.map((step) => step.id)).toEqual(["linuxgsm"]);
+    const workflow = await readFile(join(s.root, plan.cicd.workflowPath), "utf8");
+    expect(workflow).toContain("opscrew-gamesrv-shop.service");
+    expect(workflow).not.toMatch(/APP_IMAGE|docker build|railpack/i);
+    const applied = await runProvision(s.deps, {
+      services: s.services,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(applied.serverHostPlanHashes).toContain(hash);
+    const game = s.host.applies.find(({ plan }) =>
+      plan.steps.some((step) => step.id === "linuxgsm"),
+    );
+    expect(game?.options.approvedHash).toBe(hash);
+    expect(game?.options.approvedHash).not.toBe(applied.hostPlanHash);
+  });
+
   it("public mode: pins the host key, plans DNS and the host, applies both after approval, and keeps the address out of the repository", async () => {
     const s = await setup();
     const result = await runProvision(s.deps, {

@@ -143,6 +143,42 @@ describe("parseAppInspect", () => {
 });
 
 describe("appProcessCheck", () => {
+  it.each([
+    { exitCode: 0, status: "pass", message: "active and has live tasks" },
+    { exitCode: 1, status: "fail", message: "Could not confirm live tasks" },
+    { exitCode: 3, status: "fail", message: "is not active" },
+    { exitCode: 255, status: "fail", message: "SSH" },
+    { exitCode: 0, timedOut: true, status: "fail", message: "timed out" },
+    { exitCode: undefined, status: "fail", message: "SSH" },
+  ])(
+    "checks the native LinuxGSM process without a container (exit $exitCode, $message)",
+    async (sample) => {
+      const plan = DeployPlanSchema.parse({
+        ...noWebPlan(),
+        gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+      });
+      const shell = fakeShell(() => {
+        if (sample.exitCode === undefined) throw new Error("private server output");
+        return {
+          exitCode: sample.exitCode,
+          timedOut: sample.timedOut ?? false,
+          stdout: "",
+          stderr: "private server output",
+        };
+      });
+      const check = await appProcessCheck(shell.remote, plan);
+      expect(shell.commands).toHaveLength(1);
+      expect(shell.commands[0]).toContain("systemctl is-active");
+      expect(shell.commands[0]).toContain("opscrew-gamesrv-bot.service");
+      expect(shell.commands[0]).not.toContain("docker");
+      expect(check.status).toBe(sample.status);
+      expect(check.message).toContain("opscrew-gamesrv-bot.service");
+      expect(check.message).toContain(sample.message);
+      if (sample.status === "fail") expect(check.remediation).toContain("opscrew verify");
+      expect(JSON.stringify(check)).not.toContain("private server output");
+    },
+  );
+
   it("runs one docker inspect for the app container and passes when running with 0 restarts", async () => {
     const plan = noWebPlan({ kind: "process" });
     const shell = fakeShell(() => ({ exitCode: 0, stdout: "running false 0 \n", stderr: "" }));

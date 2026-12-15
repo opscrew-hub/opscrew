@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { APP_KAMAL_PROXY_SERVICE, EDGE_PROJECT } from "@opscrew/iac-templates";
@@ -9,7 +11,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ED25519_FINGERPRINT, ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
-import { recordServerAddress } from "../shared";
+import { recordOwnServer, recordServerAddress } from "../shared";
 import { createTestPhaseDeps, ownPlan, SERVER_IPV4, testPlan } from "../testing";
 import {
   componentStatus,
@@ -17,7 +19,7 @@ import {
   plannedComponents,
   serviceContainers,
 } from "./components";
-import { readComponentStatus } from "./run";
+import { componentStatusReport, readComponentStatus } from "./run";
 
 /** A deployed no-web plan with a worker and PostgreSQL. */
 function noWebPlan(healthCheck: HealthCheck = { kind: "process" }): DeployPlan {
@@ -37,6 +39,17 @@ function noWebPlan(healthCheck: HealthCheck = { kind: "process" }): DeployPlan {
   });
 }
 
+function linuxGsmPlan(own = false): DeployPlan {
+  const base = noWebPlan();
+  return DeployPlanSchema.parse({
+    ...base,
+    target: own ? ownPlan().target : base.target,
+    processes: { workers: [], cron: [] },
+    services: [],
+    gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+  });
+}
+
 function fakeDockerPs(stdout: string) {
   const commands: string[] = [];
   const remote = (host: string): RemoteExec => ({
@@ -50,6 +63,67 @@ function fakeDockerPs(stdout: string) {
 }
 
 describe("status for an app without a web process (FR-6811)", () => {
+  it("reports the native LinuxGSM unit and its live tasks instead of a missing container", async () => {
+    const plan = linuxGsmPlan();
+    const deps = await createTestPhaseDeps();
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "test deploy key");
+    const { remote, commands } = fakeDockerPs("");
+    const status = await readComponentStatus(deps, plan, { services: { remote } });
+    const lines = componentStatusLines(plan, status).join("\n");
+    expect(lines).toContain("opscrew-gamesrv-bot.service");
+    expect(lines).toContain("running");
+    expect(lines).toContain("is active and has live tasks");
+    expect(lines).not.toContain("no container");
+    expect(commands.join("\n")).toContain("TasksCurrent");
+    expect(commands.join("\n")).not.toContain("docker");
+    expect(deps.audit.entries).toContainEqual(
+      expect.objectContaining({ kind: "remote-exec", target: "server" }),
+    );
+  });
+
+  it("explains where to check LinuxGSM when this computer has no server login", async () => {
+    const plan = linuxGsmPlan();
+    const deps = await createTestPhaseDeps();
+    await expect(readComponentStatus(deps, plan)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining("opscrew provision"),
+    });
+    const report = await componentStatusReport(deps, plan);
+    expect(report.lines.join("\n")).toContain("opscrew provision");
+    expect(deps.audit.entries).not.toContainEqual(expect.objectContaining({ kind: "remote-exec" }));
+  });
+
+  it("shows a failed LinuxGSM check and its redacted next step on an own server", async () => {
+    const plan = linuxGsmPlan(true);
+    const deps = await createTestPhaseDeps();
+    await recordOwnServer(deps.paths, { host: SERVER_IPV4, port: 22, user: "root", agent: true });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "test deploy key");
+    deps.redactor.addLiteral("on the server", "test");
+    const remote = (host: string): RemoteExec => ({
+      host,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "private server output" }),
+    });
+    const report = await componentStatusReport(deps, plan, { services: { remote } });
+    const lines = report.lines.join("\n");
+    expect(lines).toContain(
+      "LinuxGSM (opscrew-gamesrv-bot.service): unconfirmed\n    Could not confirm live tasks",
+    );
+    expect(lines).toContain("systemctl status opscrew-gamesrv-bot.service");
+    expect(lines).toContain("opscrew verify");
+    expect(lines).toContain("[REDACTED:test]");
+    expect(lines).not.toMatch(/on the server|private server output/);
+    expect(deps.audit.entries).toContainEqual(
+      expect.objectContaining({
+        kind: "remote-exec",
+        target: "own server",
+        action: expect.stringContaining("LinuxGSM"),
+      }),
+    );
+  });
+
   it("names app 'the app's process' in plannedComponents and leaves web plans unchanged", () => {
     expect(plannedComponents(noWebPlan({ kind: "process" }))[0]).toEqual({
       service: "app",

@@ -1,7 +1,7 @@
-import { hostPlanHash } from "@opscrew/connector-ssh-host";
+import { hostPlanHash, linuxGsmUnitName } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { IMAGES, TOOLS } from "@opscrew/iac-templates";
+import { IMAGES, linuxGsmService, TOOLS } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureDeployKey, recordServerAddress } from "../shared";
@@ -45,6 +45,11 @@ function linuxGsmPlan(overrides: {
 }
 
 describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
+  it("checks the same systemd unit that the LinuxGSM host step installs", () => {
+    const plan = linuxGsmPlan({});
+    expect(linuxGsmService(plan)).toBe(linuxGsmUnitName(plan.app.name));
+  });
+
   it("builds a deterministic hash-bound linuxgsm host plan using pinned TOOLS.linuxgsm", () => {
     const planA = linuxGsmPlan({ serverScript: "valheimserver", memoryMb: 4096, withAgent: true });
     const planB = linuxGsmPlan({ serverScript: "valheimserver", memoryMb: 8192, withAgent: true });

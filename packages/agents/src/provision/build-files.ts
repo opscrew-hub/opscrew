@@ -15,6 +15,7 @@ import {
   type DeployPlan,
   isHostingProvider,
   isServerlessProvider,
+  linuxGsmOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 
@@ -39,7 +40,12 @@ export async function buildFilesContext(
 ): Promise<Pick<RuntimeContext, "buildIgnore" | "railpackConfig">> {
   const { provider } = plan.target;
   const builder = plan.app.build?.builder;
-  if (isServerlessProvider(provider) || isHostingProvider(provider) || builder === "buildpacks") {
+  if (
+    linuxGsmOf(plan) !== undefined ||
+    isServerlessProvider(provider) ||
+    isHostingProvider(provider) ||
+    builder === "buildpacks"
+  ) {
     return {};
   }
   const read = (path: string) => readTextIfExists(join(deps.paths.root, path));

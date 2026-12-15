@@ -29,7 +29,11 @@ game-server action agent protocol with zero breaking changes for `gamesrv`, `tem
 - **FR-8204 (Pinned LinuxGSM & host step):** `@opscrew/connector-ssh-host` provides a hash-approved
   root-owned `linuxgsm` host step (`planLinuxGsm` / `DesiredHost.linuxgsm`) that creates unprivileged
   `gamesrv-<app>` (home `/srv/gamesrv/<app>`, mode `0750`, no general `sudo`), installs base +
-  allowlisted apt dependencies, downloads and SHA-256-verifies pinned `linuxgsm.sh` (`v26.6.0`),
+  allowlisted apt dependencies (including i386 libraries for SteamCMD on amd64),
+  downloads and SHA-256-verifies pinned `linuxgsm.sh` (`v26.6.0`),
+  discloses possible EULA acceptance in the approved unattended install step, runs
+  `auto-install` as the game user before first start, verifies game files, preserves existing
+  installations and uses a root-owned pending marker to retry interrupted downloads. It
   installs hardened `opscrew-gamesrv-<app>.service` (with `NoNewPrivileges=true`,
   `ProtectSystem=strict`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`, `MemoryMax=`,
   `TasksMax=`, `CPUQuota=`), and cleanly removes them on teardown.

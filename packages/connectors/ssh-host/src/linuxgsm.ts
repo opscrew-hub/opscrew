@@ -20,7 +20,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { type HostPrivilege, readAsRoot } from "./privilege";
-import { buildScript } from "./shell";
+import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
 import type { StepScripts } from "./steps";
 import {
   AppNameSchema,
@@ -54,7 +54,7 @@ const LINUX_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
 /** Strict Debian/Ubuntu apt package name (optionally `:i386`). */
 const APT_PACKAGE_RE = /^[a-z0-9][a-z0-9+.-]{0,63}(?::i386)?$/;
 
-/** Base Debian/Ubuntu packages required by LinuxGSM itself. */
+/** Common LinuxGSM v26.6.0 dependencies (lgsm/data/ubuntu-24.04.csv and ubuntu-26.04.csv). */
 export const LINUXGSM_BASE_APT_PACKAGES = [
   "bc",
   "binutils",
@@ -63,18 +63,97 @@ export const LINUXGSM_BASE_APT_PACKAGES = [
   "ca-certificates",
   "cpio",
   "curl",
+  "distro-info",
   "file",
   "gzip",
+  "hostname",
   "jq",
   "netcat-openbsd",
+  "pigz",
+  "procps",
   "python3",
   "tar",
   "tmux",
   "unzip",
   "util-linux",
+  "uuid-runtime",
   "wget",
   "xz-utils",
 ] as const;
+
+// v26.6.0 launchers whose lgsm/config-default/config-lgsm/*/_default.cfg has no
+// appid. Keep these off i386 unless the game itself requests a multiarch dependency.
+const NON_STEAM_SERVERS = new Set([
+  "bf1942server",
+  "bfvserver",
+  "cod2server",
+  "cod4server",
+  "codserver",
+  "coduoserver",
+  "codwawserver",
+  "cswonserver",
+  "etlserver",
+  "fctrserver",
+  "fivemserver",
+  "hlwonserver",
+  "hytserver",
+  "luantiserver",
+  "mcbserver",
+  "mcserver",
+  "mohaaserver",
+  "mtaserver",
+  "orarserver",
+  "pmcserver",
+  "q2server",
+  "q3server",
+  "qwserver",
+  "rtcwserver",
+  "sampserver",
+  "sof2server",
+  "ts3server",
+  "ut2k4server",
+  "ut3server",
+  "ut99server",
+  "utserver",
+  "vintsserver",
+  "vpmcserver",
+  "wetserver",
+  "wmcserver",
+  "xntserver",
+]);
+
+function baseAptPackages(serverScript: string): string {
+  // LinuxGSM downloads SteamCMD as the game user. Only its runtime libraries need root.
+  const steamDependencies = NON_STEAM_SERVERS.has(serverScript)
+    ? []
+    : ["lib32gcc-s1", "lib32stdc++6", "libsdl2-2.0-0:i386"];
+  return [...LINUXGSM_BASE_APT_PACKAGES, ...steamDependencies].join(" ");
+}
+
+const INSTALL_MODE = "auto-install-if-missing";
+const INSTALL_TIMEOUT_MINUTES = 120;
+
+// A failed auto-install can leave a populated serverfiles folder. Record only an
+// unfinished first install outside the game user's control, so pre-existing games
+// (including those from before this step existed) never need an adoption marker.
+function pendingInstallPath(app: string): string {
+  return `${LINUXGSM_ETC_DIR}/${app}.installing`;
+}
+
+/** Probe without following links, sourcing game config, or printing any game files. */
+const GAME_FILES_PROBE = `probe_game_files() {
+  game_files=absent
+  [ ! -L "$HOME_DIR" ] && [ ! -L "$HOME_DIR/serverfiles" ] || return 1
+  if [ -e "$HOME_DIR/serverfiles" ]; then
+    [ -d "$HOME_DIR/serverfiles" ] || return 1
+    found=$(find "$HOME_DIR/serverfiles" -type f -size +0c -printf x -quit 2>/dev/null) || return 1
+    if [ -n "$found" ]; then game_files=present; fi
+  fi
+}
+game_ready() {
+  [ ! -e "$PENDING_INSTALL" ] && [ ! -L "$PENDING_INSTALL" ] &&
+    probe_game_files && [ "$game_files" = present ]
+}`;
 
 /** Maximum number of extra game-specific apt packages allowed in a host plan. */
 export const MAX_LINUXGSM_APT_PACKAGES = 24;
@@ -323,6 +402,8 @@ const LinuxGsmInstallParamsSchema = z
   .strictObject({
     app: AppNameSchema,
     serverScript: LinuxGsmServerScriptSchema,
+    installMode: z.literal(INSTALL_MODE),
+    baseAptPackages: z.string(),
     aptPackages: z.string(),
     memoryMb: z.number().int().min(256).max(262_144).optional(),
     cpuQuotaPercent: z.number().int().min(10).max(6400).optional(),
@@ -336,6 +417,13 @@ const LinuxGsmInstallParamsSchema = z
     sendHelperSha256: Sha256Schema.optional(),
   })
   .superRefine((p, ctx) => {
+    if (p.baseAptPackages !== baseAptPackages(p.serverScript)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["baseAptPackages"],
+        message: "baseAptPackages does not match the pinned LinuxGSM runtime dependencies",
+      });
+    }
     const parsedPkgs = AptPackageListSchema.safeParse(p.aptPackages);
     if (!parsedPkgs.success) {
       ctx.addIssue({
@@ -437,8 +525,11 @@ export const LinuxGsmFactsSchema = z.strictObject({
   envPresent: z.boolean().optional(),
   linuxgsmSha256: Sha256Schema.optional(),
   serverScriptPresent: z.boolean(),
+  gameFilesPresent: z.boolean().optional(),
   unitSha256: Sha256Schema.optional(),
   unitActive: z.boolean(),
+  unitEnabled: z.boolean().optional(),
+  unitFailed: z.boolean().optional(),
   sudoersSha256: Sha256Schema.optional(),
   updateHelperSha256: Sha256Schema.optional(),
   sendHelperSha256: Sha256Schema.optional(),
@@ -464,8 +555,11 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...(map.has("env_file") ? { envPresent: map.get("env_file") === "present" } : {}),
     ...(sha("linuxgsm_sha256") === undefined ? {} : { linuxgsmSha256: sha("linuxgsm_sha256") }),
     serverScriptPresent: map.get("server_script") === "present",
+    gameFilesPresent: map.get("game_files") === "present",
     ...(sha("unit_sha256") === undefined ? {} : { unitSha256: sha("unit_sha256") }),
     unitActive: map.get("unit_active") === "active",
+    unitEnabled: map.get("unit_enabled") === "yes",
+    unitFailed: map.get("unit_failed") === "yes",
     ...(sha("sudoers_sha256") === undefined ? {} : { sudoersSha256: sha("sudoers_sha256") }),
     ...(sha("update_helper_sha256") === undefined
       ? {}
@@ -491,6 +585,7 @@ export async function inspectLinuxGsm(
     {
       GAME_USER: linuxGsmUser(app),
       HOME_DIR: linuxGsmHomeDir(app),
+      PENDING_INSTALL: pendingInstallPath(app),
       TMUX_DIR: linuxGsmTmuxDir(app),
       ENV_PATH: linuxGsmEnvPath(app),
       SCRIPT_PATH: serverScript === undefined ? "" : `${linuxGsmHomeDir(app)}/${serverScript}`,
@@ -500,14 +595,16 @@ export async function inspectLinuxGsm(
       UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(app),
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
     },
-    `id -u "$GAME_USER" >/dev/null 2>&1 && echo "user=present" || echo "user=absent"
+    `${GAME_FILES_PROBE}
+game_ready && echo "game_files=present" || echo "game_files=absent"
+id -u "$GAME_USER" >/dev/null 2>&1 && echo "user=present" || echo "user=absent"
 [ -d "$HOME_DIR" ] && [ ! -L "$HOME_DIR" ] && echo "home=present" || echo "home=absent"
 [ -d "$TMUX_DIR" ] && [ ! -L "$TMUX_DIR" ] && echo "tmux_dir=present" || echo "tmux_dir=absent"
 [ -f "$ENV_PATH" ] && [ ! -L "$ENV_PATH" ] && echo "env_file=present" || echo "env_file=absent"
 if [ -f "$HOME_DIR/linuxgsm.sh" ] && [ ! -L "$HOME_DIR/linuxgsm.sh" ]; then
   echo "linuxgsm_sha256=$(sha256sum "$HOME_DIR/linuxgsm.sh" | awk '{print $1}')"
 fi
-if [ -n "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ]; then
+if [ -n "$SCRIPT_PATH" ] && [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ]; then
   echo "server_script=present"
 else
   echo "server_script=absent"
@@ -520,6 +617,8 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$UNIT_NA
 else
   echo "unit_active=inactive"
 fi
+systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null && echo "unit_enabled=yes" || echo "unit_enabled=no"
+systemctl is-failed --quiet "$UNIT_NAME" 2>/dev/null && echo "unit_failed=yes" || echo "unit_failed=no"
 if [ -f "$SUDOERS_PATH" ] && [ ! -L "$SUDOERS_PATH" ]; then
   echo "sudoers_sha256=$(sha256sum "$SUDOERS_PATH" | awk '{print $1}')"
 fi
@@ -643,6 +742,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   const rawParams = {
     app: options.app,
     serverScript: options.serverScript,
+    installMode: INSTALL_MODE,
+    baseAptPackages: baseAptPackages(options.serverScript),
     aptPackages: extraPkgs.join(" "),
     ...(options.memoryMb === undefined ? {} : { memoryMb: options.memoryMb }),
     ...(options.cpuQuotaPercent === undefined ? {} : { cpuQuotaPercent: options.cpuQuotaPercent }),
@@ -667,12 +768,14 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
 
   const cur = options.current;
   const inPlace =
-    cur !== undefined &&
-    cur.userPresent &&
+    cur?.userPresent &&
     cur.homePresent &&
     cur.tmuxDirPresent &&
     cur.envPresent !== false &&
     cur.serverScriptPresent &&
+    cur.gameFilesPresent === true &&
+    cur.unitEnabled === true &&
+    cur.unitFailed === false &&
     cur.linuxgsmSha256 === parsed.data.linuxgsmSha256 &&
     cur.unitSha256 === parsed.data.unitSha256 &&
     cur.sudoersSha256 === parsed.data.sudoersSha256 &&
@@ -683,7 +786,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`,
+      : `Install bare-metal LinuxGSM and dependencies for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), then enable and start the service`,
     state: inPlace ? "in-place" : "change",
     scope: "app",
     params: parsed.data,
@@ -716,6 +819,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
     const scriptParams = {
       GAME_USER: linuxGsmUser(app),
       HOME_DIR: linuxGsmHomeDir(app),
+      PENDING_INSTALL: pendingInstallPath(app),
       ENV_PATH: linuxGsmEnvPath(app),
       UNIT_NAME: linuxGsmUnitName(app),
       UNIT_PATH: linuxGsmUnitPath(app),
@@ -739,7 +843,8 @@ echo state=change`,
       apply: buildScript(
         "linuxgsm.remove.apply",
         scriptParams,
-        `if command -v systemctl >/dev/null 2>&1; then
+        `${FAIL_FUNCTION}
+if command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
 fi
 rm -f "$UNIT_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$ENV_PATH"
@@ -749,6 +854,7 @@ fi
 if [ "$PURGE_DATA" = "1" ]; then
   [ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
   rm -rf "$HOME_DIR"
+  rm -f "$PENDING_INSTALL"
   if id -u "$GAME_USER" >/dev/null 2>&1; then
     userdel "$GAME_USER" >/dev/null 2>&1 || true
   fi
@@ -757,7 +863,8 @@ fi`,
       verify: buildScript(
         "linuxgsm.remove.verify",
         scriptParams,
-        `[ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
+        `${FAIL_FUNCTION}
+[ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
 [ ! -e "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH still exists." 5
 [ ! -e "$UPDATE_HELPER_PATH" ] || fail "Update helper $UPDATE_HELPER_PATH still exists." 5
 [ ! -e "$SEND_HELPER_PATH" ] || fail "Send helper $SEND_HELPER_PATH still exists." 5
@@ -783,7 +890,7 @@ fi`,
 
   const data = parsed.data;
   const extraPkgs = data.aptPackages.trim() === "" ? [] : data.aptPackages.trim().split(/\s+/);
-  const allPkgs = Array.from(new Set([...LINUXGSM_BASE_APT_PACKAGES, ...extraPkgs]));
+  const allPkgs = Array.from(new Set([...data.baseAptPackages.split(" "), ...extraPkgs]));
   const needsI386 = allPkgs.some((pkg) => pkg.endsWith(":i386"));
 
   const unitText = renderLinuxGsmUnit({
@@ -819,10 +926,12 @@ fi`,
   const sendHelperPath = linuxGsmSendHelperPath(data.app);
 
   const scriptParams = {
+    APP: data.app,
     ROOT_DIR: LINUXGSM_ROOT_DIR,
     ETC_DIR: LINUXGSM_ETC_DIR,
     GAME_USER: gameUser,
     HOME_DIR: homeDir,
+    PENDING_INSTALL: pendingInstallPath(data.app),
     TMUX_DIR: tmuxDir,
     ENV_PATH: envPath,
     SERVER_SCRIPT: data.serverScript,
@@ -853,7 +962,12 @@ fi`,
     check: buildScript(
       "linuxgsm.install.check",
       scriptParams,
-      `ok=1
+      `${GAME_FILES_PROBE}
+ok=1
+game_ready || ok=0
+# A successful 'stop' is intentional. Only repair missing, disabled or failed units.
+systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null || ok=0
+if systemctl is-failed --quiet "$UNIT_NAME" 2>/dev/null; then ok=0; fi
 g_uid=$(id -u "$GAME_USER" 2>/dev/null || echo '')
 g_gid=$(id -g "$GAME_USER" 2>/dev/null || echo '')
 [ -n "$g_uid" ] && [ -n "$g_gid" ] || ok=0
@@ -875,7 +989,7 @@ if [ -f "$ENV_PATH" ] && [ ! -L "$ENV_PATH" ]; then
 else
   ok=0
 fi
-[ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] || ok=0
+[ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] || ok=0
 if [ -f "$HOME_DIR/linuxgsm.sh" ] && [ ! -L "$HOME_DIR/linuxgsm.sh" ]; then
   lgsm_sha=$(sha256sum "$HOME_DIR/linuxgsm.sh" | awk '{print $1}')
   echo "prev.linuxgsm_sha256=$lgsm_sha"
@@ -929,17 +1043,28 @@ echo state=change`,
     apply: buildScript(
       "linuxgsm.install.apply",
       scriptParams,
-      `[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
+      `${APT_FUNCTIONS}
+${GAME_FILES_PROBE}
+[ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
 [ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
 [ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
 [ ! -L "$ENV_PATH" ] || fail "$ENV_PATH must not be a symlink."
+[ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
+command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install systemd before retrying."
+# A stopped Compose container can also regain the game ports on the next restart.
+if command -v docker >/dev/null 2>&1; then
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
+    fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. In-place migration is unsupported. Set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again, or back up the game and provision LinuxGSM on a fresh dedicated server."
+fi
 if [ "$NEEDS_I386" = "1" ]; then
+  [ "$(dpkg --print-architecture)" = amd64 ] ||
+    fail "$SERVER_SCRIPT requires i386 libraries for SteamCMD or the game itself. Use an x86-64 (amd64) server."
   dpkg --add-architecture i386
 fi
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
+apt_get update
 # shellcheck disable=SC2086
-apt-get install -y -qq --no-install-recommends $APT_PACKAGES
+apt_get install --no-install-recommends $APT_PACKAGES
 if ! id -u "$GAME_USER" >/dev/null 2>&1; then
   nologin_shell=/usr/sbin/nologin
   [ -x "$nologin_shell" ] || nologin_shell=/sbin/nologin
@@ -962,7 +1087,7 @@ fi
 lgsm_dest="$HOME_DIR/linuxgsm.sh"
 [ ! -L "$lgsm_dest" ] || fail "$lgsm_dest must not be a symlink."
 need_lgsm=1
-if [ -f "$lgsm_dest" ]; then
+if [ -f "$lgsm_dest" ] && [ -x "$lgsm_dest" ]; then
   cur_sha=$(sha256sum "$lgsm_dest" | awk '{print $1}')
   if [ "$cur_sha" = "$LINUXGSM_SHA" ]; then
     need_lgsm=0
@@ -982,10 +1107,43 @@ if [ "$need_lgsm" = "1" ]; then
   rm -rf "$tmp_dir"
   trap - EXIT
 fi
-[ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
-if [ ! -x "$SCRIPT_PATH" ]; then
-  su -s /bin/bash "$GAME_USER" -c 'cd "$1" && ./linuxgsm.sh "$2"' -- opscrew "$HOME_DIR" "$SERVER_SCRIPT"
-fi
+
+# Do not adopt another apply's partial download. Only retry the same game's
+# interrupted installation. Keep installer output (which may contain secrets) off SSH.
+(
+  flock -n 9 || fail "Another LinuxGSM installation is running. Wait for it to finish and retry."
+  [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
+  probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
+  if [ -e "$PENDING_INSTALL" ]; then
+    [ -f "$PENDING_INSTALL" ] && [ "$(cat "$PENDING_INSTALL")" = "$SERVER_SCRIPT" ] ||
+      fail "Another game has an unfinished install in $HOME_DIR. Check its files before retrying."
+  elif [ "$game_files" = present ] && [ ! -x "$SCRIPT_PATH" ]; then
+    # Refuse before creating a launcher, or the next retry would adopt these files.
+    fail "Existing game files in $HOME_DIR have no $SERVER_SCRIPT launcher. Move the files to a safe location or explicitly approve removal with purgeData before switching games."
+  fi
+  if [ ! -x "$SCRIPT_PATH" ]; then
+    su -s /bin/bash "$GAME_USER" -c 'cd "$1" && ./linuxgsm.sh "$2"' -- opscrew "$HOME_DIR" "$SERVER_SCRIPT" 9<&- </dev/null >/dev/null 2>&1 ||
+      fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
+  fi
+  [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
+    fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
+  if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
+    if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
+      fail "Stop $UNIT_NAME before retrying the game install. Check $HOME_DIR/serverfiles first."
+    fi
+    printf '%s\\n' "$SERVER_SCRIPT" | write_file "$PENDING_INSTALL" 0600
+    rc=0
+    su -s /bin/bash "$GAME_USER" -c 'cd "$1" && TMUX_TMPDIR="$3" exec timeout -k 30s ${INSTALL_TIMEOUT_MINUTES}m ./"$2" auto-install' -- opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) ;;
+      124|137) fail "LinuxGSM auto-install timed out. Check network access and free space, then retry." ;;
+      *) fail "LinuxGSM auto-install failed (exit $rc). Check $HOME_DIR/log and retry." ;;
+    esac
+    probe_game_files && [ "$game_files" = present ] ||
+      fail "LinuxGSM auto-install left no game files. Check $HOME_DIR/log and retry."
+    rm -f "$PENDING_INSTALL"
+  fi
+) 9< "$ETC_DIR"
 
 tmp_unit="$UNIT_PATH.tmp.$$"
 rm -f "$tmp_unit"
@@ -1031,15 +1189,15 @@ else
   rm -f "$SUDOERS_PATH"
 fi
 
-if command -v systemctl >/dev/null 2>&1; then
-  systemctl daemon-reload
-  systemctl enable --now "$UNIT_NAME"
-fi`,
+systemctl daemon-reload
+systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check its journal and retry."`,
     ),
     verify: buildScript(
       "linuxgsm.install.verify",
       scriptParams,
-      `id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
+      `${FAIL_FUNCTION}
+${GAME_FILES_PROBE}
+id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
 g_uid=$(id -u "$GAME_USER")
 g_gid=$(id -g "$GAME_USER")
 [ -d "$HOME_DIR" ] && [ ! -L "$HOME_DIR" ] || fail "Game home $HOME_DIR is missing." 5
@@ -1051,7 +1209,9 @@ g_gid=$(id -g "$GAME_USER")
 [ -f "$HOME_DIR/linuxgsm.sh" ] && [ ! -L "$HOME_DIR/linuxgsm.sh" ] || fail "linuxgsm.sh is missing." 5
 actual_lgsm=$(sha256sum "$HOME_DIR/linuxgsm.sh" | awk '{print $1}')
 [ "$actual_lgsm" = "$LINUXGSM_SHA" ] || fail "linuxgsm.sh SHA-256 mismatch ($actual_lgsm != $LINUXGSM_SHA)." 5
-[ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] || fail "LinuxGSM server script $SCRIPT_PATH is missing." 5
+[ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] || fail "LinuxGSM server script $SCRIPT_PATH is missing." 5
+game_ready || fail "LinuxGSM game files are missing or incomplete. Check $HOME_DIR/log and retry." 5
+systemctl is-active --quiet "$UNIT_NAME" || fail "$UNIT_NAME is not running. Check its journal and retry." 5
 [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH is missing." 5
 actual_unit=$(sha256sum "$UNIT_PATH" | awk '{print $1}')
 [ "$actual_unit" = "$UNIT_SHA" ] || fail "Systemd unit SHA-256 mismatch ($actual_unit != $UNIT_SHA)." 5
@@ -1072,6 +1232,7 @@ if [ -n "$SEND_HELPER_SHA" ]; then
 fi`,
     ),
     doing: `installing bare-metal LinuxGSM runtime (${data.serverScript}) for ${data.app}`,
-    timeoutMs: 300_000,
+    // Allow time for apt, bootstrapping and service startup beyond the remote download limit.
+    timeoutMs: (INSTALL_TIMEOUT_MINUTES + 30) * 60_000,
   };
 }

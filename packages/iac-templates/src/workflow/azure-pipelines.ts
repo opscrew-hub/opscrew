@@ -1,8 +1,9 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Azure Pipelines syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isCloudTarget, webProcessOf } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudTarget, linuxGsmOf, webProcessOf } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
+import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
@@ -375,12 +376,42 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     labelStep("rollback.env", false),
   ]);
 
-  const pipeline = {
+  const common = {
     trigger: { branches: { include: [branch] } },
     pr: "none",
     // One run at a time. It holds only beside an Exclusive lock check on the environment, which
     // the client adds (ensurePipeline): both are needed.
     lockBehavior: "sequential",
+  };
+  const pool =
+    plan.cicd.pool !== undefined ? { name: plan.cicd.pool } : { vmImage: "ubuntu-latest" };
+  const nativeSecrets = [
+    secret(DEPLOY_SECRETS.host),
+    secret(DEPLOY_SECRETS.knownHosts),
+    ...(hasSupportingServices(plan) ? pipelineEnvFiles(plan).map((file) => file.variable) : []),
+  ];
+  const nativePipeline = () => ({
+    ...common,
+    variables: [{ group }],
+    pool,
+    stages: [
+      {
+        stage: "deploy",
+        jobs: [
+          deployment("deploy", "Check LinuxGSM", [
+            scriptStep(
+              "deploy",
+              "Check LinuxGSM",
+              server.checkLinuxGsm([...unexpanded(nativeSecrets), ...sshDirLines]),
+              { ...secretEnv(nativeSecrets), [keyVar]: "$(deployKey.secureFilePath)" },
+            ),
+          ]),
+        ],
+      },
+    ],
+  });
+  const imagePipeline = {
+    ...common,
     parameters: [
       {
         name: "mode",
@@ -399,7 +430,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       },
     ],
     variables: [{ group }, { name: "OPSCREW_IMAGE_BASE", value: image, readonly: true }],
-    pool: plan.cicd.pool !== undefined ? { name: plan.cicd.pool } : { vmImage: "ubuntu-latest" },
+    pool,
     stages: [
       {
         [DEPLOY_IF]: [
@@ -415,6 +446,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       },
     ],
   };
+  const pipeline = linuxGsmOf(plan) !== undefined ? nativePipeline() : imagePipeline;
   return {
     path: plan.cicd.workflowPath,
     kind: "workflow",

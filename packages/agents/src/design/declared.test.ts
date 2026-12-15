@@ -599,6 +599,23 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     });
   });
 
+  it("refuses switching an applied Docker deployment to LinuxGSM without migrating it", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      deploy: { ...first.plan.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+      deployment: { ...first.plan.deployment, lastApplyAt: "2026-01-01T00:00:00Z" },
+    });
+    await writeDeclared(
+      deps.paths.files.declared,
+      "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm:\n    serverScript: valheimserver\n",
+    );
+    await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(/Docker.*LinuxGSM/);
+    expect((await readArtifact("plan", deps.paths.files.plan)).gameServer?.runtime).toBe("docker");
+  });
+
   it("forces recreate on re-design to linuxgsm and drops linuxgsm when switching back to docker", async () => {
     const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
     const first = await runDesign(deps, { catalog: euCatalog() });

@@ -4,12 +4,14 @@ import {
   APP_KAMAL_PROXY_SERVICE,
   EDGE_PROJECT,
   hostSettingsServices,
+  linuxGsmService,
   serviceSpec,
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   companionsOf,
   type DeployPlan,
+  linuxGsmOf,
   poolerName,
   postgresPooler,
   replicasOn,
@@ -33,10 +35,14 @@ export interface PlannedComponent {
  */
 export function plannedComponents(plan: DeployPlan): PlannedComponent[] {
   return [
-    {
-      service: "app",
-      what: webProcessOf(plan) === undefined ? "the app's process" : "the web process",
-    },
+    ...(linuxGsmOf(plan) !== undefined
+      ? []
+      : [
+          {
+            service: "app",
+            what: webProcessOf(plan) === undefined ? "the app's process" : "the web process",
+          },
+        ]),
     ...plan.processes.workers
       .filter((worker) => worker.enabled)
       .map((worker) => ({ service: worker.name, what: "the worker" })),
@@ -153,6 +159,10 @@ export interface ComponentState extends PlannedComponent {
  * OpsCrew's agent's two).
  */
 export interface ComponentStatus {
+  /** The native game belongs to systemd, outside the Compose project. */
+  linuxGsm?: "running" | "unconfirmed";
+  /** Redacted result of the native process check, including the next step on failure. */
+  linuxGsmDetail?: string;
   components: ComponentState[];
   /** The app's Compose services on the server that are no component of the plan, sorted. */
   others: string[];
@@ -305,11 +315,19 @@ export function componentStatusLines(
   below: ReadonlyMap<string, readonly string[]> = new Map(),
 ): string[] {
   const on = onServer(plan, server);
+  const game =
+    server === APP_SERVER && linuxGsmOf(plan) !== undefined
+      ? [
+          `  LinuxGSM (${linuxGsmService(plan)})${status === undefined ? "" : `: ${status.linuxGsm ?? "unconfirmed"}`}`,
+          ...(status?.linuxGsmDetail ? [`    ${status.linuxGsmDetail}`] : []),
+        ]
+      : [];
   const under = (service: string) =>
     componentServer(plan, service) === server ? (below.get(service) ?? []) : [];
   if (status === undefined) {
     return [
       `Components${on} (from opscrew/plan.yaml):`,
+      ...game,
       ...componentsOn(plan, server).flatMap((component) => [
         `  ${upperFirst(component.what)} (${component.service})`,
         ...under(component.service),
@@ -318,6 +336,7 @@ export function componentStatusLines(
   }
   return [
     `Components${on}:`,
+    ...game,
     ...status.components.flatMap((state) => [
       `  ${upperFirst(state.what)} (${state.service}): ${stateText(state)}`,
       ...under(state.service),

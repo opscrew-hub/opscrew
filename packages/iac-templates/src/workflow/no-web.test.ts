@@ -107,6 +107,29 @@ describe("apps without a web process: start, rollback, hold scripts (FR-6807, FR
 describe("apps without a web process: CI workflows (FR-6809)", () => {
   for (const cfg of CI_PROVIDERS) {
     const { provider, workflowPath } = cfg;
+    it(`checks native LinuxGSM without building a game image on ${provider}`, () => {
+      const base = noWebProcessPlan();
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+        cicd: { ...base.cicd, ...cfg },
+      });
+      const file = renderWorkflow(plan, {
+        ...testContext(),
+        pinnedTarget: {
+          host: "198.51.100.10",
+          knownHosts:
+            "198.51.100.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestHostKeyForBitbucket062",
+        },
+      });
+      expect(file.path).toBe(workflowPath);
+      expect(file.content).toContain("opscrew-gamesrv-bot.service");
+      expect(file.content).toContain("TasksCurrent");
+      expect(file.content).not.toMatch(
+        /docker (?:build|login|compose|pull|push)|APP_IMAGE|OPSCREW_REGISTRY_TOKEN/,
+      );
+      expect(file.content).toContain("StrictHostKeyChecking=yes");
+    });
     for (const [label, base] of [
       ["process", noWebProcessPlan()],
       ["command", noWebCommandPlan("python -m bot.health")],

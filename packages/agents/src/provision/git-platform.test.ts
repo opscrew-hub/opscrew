@@ -902,6 +902,17 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
     }
   });
 
+  it("skips registry credentials for a native LinuxGSM pipeline", async () => {
+    const deps = await createTestPhaseDeps({ env: {} });
+    const base = azurePlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    expect(registryLoginSecrets(deps, plan)).toEqual({});
+  });
+
   it("only warns about a missing registry login in a --plan-only run, which changes nothing", async () => {
     const deps = await createTestPhaseDeps({ env: { OPSCREW_REGISTRY_USER: "acmeshop" } });
     expect(registryLoginSecrets(deps, azurePlan(), { planOnly: true })).toEqual({});
