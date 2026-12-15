@@ -4,7 +4,10 @@ import { CREDENTIAL_VARIABLES } from "./entry";
 
 describe("CREDENTIAL_VARIABLES", () => {
   it("starts with every cloud provider's credential variables and names each variable once", () => {
-    const providers = CLOUD_PROVIDERS.flatMap((provider) => provider.credentials.envVars);
+    // Providers can share a variable. Its first occurrence determines the order.
+    const providers = CLOUD_PROVIDERS.flatMap((provider) => provider.credentials.envVars).filter(
+      (name, index, all) => all.indexOf(name) === index,
+    );
     expect(providers).toContain("HCLOUD_TOKEN");
     expect(CREDENTIAL_VARIABLES.slice(0, providers.length)).toEqual(providers);
     expect(new Set(CREDENTIAL_VARIABLES).size).toBe(CREDENTIAL_VARIABLES.length);

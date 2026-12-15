@@ -146,6 +146,7 @@ describe("pins.ts", () => {
         "beszelAgent",
         "busybox",
         "caddy",
+        "caddyBuilder",
         "certbot",
         "composer",
         "cloudflared",

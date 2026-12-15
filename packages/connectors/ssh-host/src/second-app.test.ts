@@ -16,6 +16,7 @@ import {
   SH_AVAILABLE,
   SHOP_PROJECT,
   SHOP_REPOSITORY,
+  storageCheckLines,
   TUNNEL_COMPOSE,
   TUNNEL_ID,
 } from "./__fixtures__/helpers";
@@ -382,6 +383,32 @@ describe.skipIf(!SH_AVAILABLE)("the second app's deploy-key step in a real shell
   const text = (h: ShellHarness, lines: readonly string[]) =>
     lines.map((line) => `${h.rooted(line)}\n`).join("");
   const scriptsOf = (hostPlan: HostPlan) => stepScripts(hostPlan, stepOf(hostPlan, "deploy-key"));
+
+  it("agrees with inspection on storage path bounds in the other keys digest", async () => {
+    const { kept, rejected } = storageCheckLines();
+    const lines = [...FIXTURE, ...kept, ...rejected];
+    const fake = createdServer(lines);
+    const found = await facts(fake);
+    expect(found.deployUser?.keys).toEqual([FIRST_KEY, UNKNOWN, ...rejected]);
+    if (!found.deployUser) throw new Error("Missing deploy user");
+    const h = harness();
+    try {
+      // The harness remaps absolute paths in both the script and its file. Hash the same
+      // bytes for the other lines, preserving inspection's classification and ordering.
+      const keys = found.deployUser.keys.map((line) => h.rooted(line));
+      const add = scriptsOf(
+        plan({ ...found, deployUser: { ...found.deployUser, keys } }, second(fake)),
+      );
+      h.write(KEYS, text(h, lines));
+      const applied = h.run(add.apply);
+      expect(applied.status, applied.stderr).toBe(0);
+      expect(h.read(KEYS)).toBe(text(h, [...lines, APP_KEY]));
+      const verified = h.run(add.verify);
+      expect(verified.status, verified.stderr).toBe(0);
+    } finally {
+      h.dispose();
+    }
+  });
 
   it("keeps every other line in its order and adds the app's key; a rotation keeps the old one; the removal drops only the app's lines", async () => {
     const fake = createdServer();

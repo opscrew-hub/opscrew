@@ -62,11 +62,14 @@ describe("checkFiles", () => {
     expect(config.environments).toEqual([
       {
         key: "shop/prod",
+        app: "shop",
         hosts: [{ hostname: "shop.example.com", healthPath: "/api/health" }],
         server: { id, secret: "OPSCREW_CHECK_SERVER", via: "github" },
       },
       {
         key: "shop/staging",
+        app: "shop-staging",
+        appServerId: id,
         hosts: [{ hostname: "staging.example.com", healthPath: "/api/health" }],
       },
     ]);
