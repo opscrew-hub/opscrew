@@ -660,12 +660,11 @@ export class FakeHost implements RemoteExec {
     const drop = FakeHost.words(p.DROP);
     const own = (line: string) =>
       !line.trim().startsWith("#") && drop.includes(line.trim().split(/\s+/)[1] ?? "");
-    const keep = new RegExp(p.KEEP_RE ?? "");
     const others = deploy.keys.filter((line) => !own(line));
     const sum = sha256(
       others
         .map((line) => line.trim())
-        .filter((line) => line !== "" && !line.startsWith("#") && !keep.test(line))
+        .filter((line) => line !== "" && !line.startsWith("#") && !CHECK_LINE.test(line))
         .map((line) => `${line}\n`)
         .join(""),
     );

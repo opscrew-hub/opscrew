@@ -504,7 +504,9 @@ export const StorageRootSchema = z
  * POSIX ERE / JS RegExp mirroring {@link StorageRootSchema}: 1 to 32 segments starting with
  * `[A-Za-z0-9_-]` (so `.` and `..` segments and `//` are rejected, Low 2).
  */
-const STORAGE_ROOT_ERE = "(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}){1,32}";
+export const STORAGE_ROOT_ERE = "(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}){1,32}";
+
+export const STORAGE_CHECK_PREFIX = "export LC_ALL=C; df -P -B1 / && (test -d ";
 
 /**
  * Renders the forced check-key command for a server, measuring `/` and `storageRoot` when present
@@ -512,7 +514,7 @@ const STORAGE_ROOT_ERE = "(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}){1,32}";
  */
 export function checkKeyCommand(storageRoot = "/srv/storage"): string {
   const root = StorageRootSchema.parse(storageRoot);
-  return `export LC_ALL=C; df -P -B1 / && (test -d ${root} && df -P -B1 ${root} | tail -n 1 || true) && ${CHECK_KEY_TAIL}`;
+  return `${STORAGE_CHECK_PREFIX}${root} && df -P -B1 ${root} | tail -n 1 || true) && ${CHECK_KEY_TAIL}`;
 }
 
 export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
@@ -573,7 +575,7 @@ function literalRe(text: string): string {
  * {@link STORAGE_ROOT_ERE} rather than tied together. A line with an older OpsCrew's command
  * ({@link OLD_CHECK_KEY_LINE_RE}) is no check key, so the check-key step writes the line again.
  */
-export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=C; df -P -B1 / && (test -d ")}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(CHECK_KEY_TAIL)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe(STORAGE_CHECK_PREFIX)}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(CHECK_KEY_TAIL)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /**
  * ERE (and JavaScript RegExp) for an older OpsCrew's check key line, which ran only `df`, read
@@ -581,7 +583,7 @@ export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=
  * deploy-key step keeps it too, and inspection lists it with neither the deploy keys nor the check
  * keys, so the check reads what it reads until the check-key step replaces it.
  */
-const STORAGE_PRE_CRYPT_CMD_RE = `${literalRe("export LC_ALL=C; df -P -B1 / && (test -d ")}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(STOPPED_CHECK_KEY_TAIL)}`;
+const STORAGE_PRE_CRYPT_CMD_RE = `${literalRe(STORAGE_CHECK_PREFIX)}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(STOPPED_CHECK_KEY_TAIL)}`;
 
 export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)}|${literalRe(PRE_STOPPED_CHECK_KEY_COMMAND)}|${literalRe(CONTROLLERS_CHECK_KEY_COMMAND)}|${STORAGE_PRE_CRYPT_CMD_RE})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 

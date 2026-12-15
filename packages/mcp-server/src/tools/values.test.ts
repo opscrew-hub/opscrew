@@ -12,7 +12,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { GitPlatformClient } from "@opscrew/contracts";
-import { findExecutable, resolveProjectPaths } from "@opscrew/core";
+import { findExecutable, prepareProjectHome, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -80,9 +80,7 @@ async function connect(
   cleanups.push(() => rm(project.bare, { recursive: true, force: true, maxRetries: 3 }));
   const runner = projectRunner();
   if (options.remoteUrl !== undefined) {
-    await runner.run("git", ["remote", "set-url", "origin", options.remoteUrl], {
-      cwd: project.root,
-    });
+    await project.git(project.root, "remote", "set-url", "origin", options.remoteUrl);
   }
   const env = {
     ...process.env,
@@ -91,7 +89,10 @@ async function connect(
     OPSCREW_HOME: await tempDir("opscrew-mcp-values-home-"),
     ...options.extraEnv,
   };
-  const home = resolveProjectPaths(project.root, { env }).projectHomeDir;
+  // createProject cached the GitHub origin while recording the server. Resolve the
+  // current remote before seeding values, just as the tool will at command entry.
+  const ids = prepareProjectHome(project.root, { env });
+  const home = resolveProjectPaths(project.root, { env, ...ids }).projectHomeDir;
   const recordPath = path.join(home, "app_values.json");
   if (options.record !== null) {
     await mkdir(home, { recursive: true });

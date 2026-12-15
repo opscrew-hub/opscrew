@@ -271,7 +271,7 @@ describe("PostgreSQL extensions (045)", () => {
     const lines = pgvectorUpgradeSnapshotStep(vecPlan, "/srv/apps/shop");
     const script = lines.join("\n");
     expect(script).toContain("docker inspect -f '{{.Config.Image}}'");
-    expect(script).toContain("docker compose config --images db");
+    expect(script).toContain("docker compose config --images 'db'");
     expect(script).toContain("snapshot_cmd_take release");
     expect(script).toContain('if [ "$_pgv_snap" -ne 0 ]; then');
     expect(script).toContain("exit 1");
