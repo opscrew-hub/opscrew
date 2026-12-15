@@ -158,6 +158,34 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     execFileSync("sh", ["-e"], { input: harness, stdio: ["pipe", "pipe", "pipe"] });
   });
 
+  it("binds auto-install and SteamCMD prerequisites to approval before starting the service", () => {
+    const plan = planLinuxGsm({
+      app: "armar",
+      enabled: true,
+      serverScript: "armarserver",
+      aptPackages: ["libcurl4t64"],
+      linuxgsmUrl: PIN_URL,
+      linuxgsmSha256: PIN_SHA,
+    });
+    const step = plan.steps[0]!;
+    expect(step.title).toContain("auto-install");
+    expect(step.title).toContain("EULA");
+    expect(step.params.installMode).toBe("auto-install-if-missing");
+    const { installMode: _, ...legacy } = step.params;
+    expect(() => linuxGsmStepScripts({ ...step, params: legacy })).toThrow(/installMode/);
+    expect(hostPlanHash({ ...plan, steps: [{ ...step, params: legacy }] })).not.toBe(hostPlanHash(plan));
+
+    const scripts = stepScripts(plan, step);
+    expect(scripts.timeoutMs).toBeGreaterThanOrEqual(60 * 60_000);
+    expect(scripts.apply).toContain("NEEDS_I386='1'");
+    for (const dep of [
+      "distro-info", "hostname", "lib32gcc-s1", "lib32stdc++6", "pigz", "procps",
+      "uuid-runtime", "libsdl2-2.0-0:i386", "libcurl4t64",
+    ]) {
+      expect(scripts.apply.match(/^APT_PACKAGES='([^']+)'/m)?.[1]?.split(" ")).toContain(dep);
+    }
+  });
+
   it("plans deterministic hash-bound install, in-place, and removal host plans", () => {
     const planA = planLinuxGsm({
       app: "cs2",
@@ -222,6 +250,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
         envPresent: true,
         linuxgsmSha256: PIN_SHA,
         serverScriptPresent: true,
+        gameFilesPresent: true,
         unitSha256: String(params.unitSha256),
         unitActive: true,
         sudoersSha256: String(params.sudoersSha256),
@@ -358,6 +387,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "env_file=present",
       `linuxgsm_sha256=${PIN_SHA}`,
       "server_script=present",
+      "game_files=absent",
       `unit_sha256=${unitSha}`,
       "unit_active=active",
       `sudoers_sha256=${sudoSha}`,
@@ -371,6 +401,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       envPresent: true,
       linuxgsmSha256: PIN_SHA,
       serverScriptPresent: true,
+      gameFilesPresent: false,
       unitSha256: unitSha,
       unitActive: true,
       sudoersSha256: sudoSha,

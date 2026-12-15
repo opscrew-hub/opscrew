@@ -143,6 +143,24 @@ describe("parseAppInspect", () => {
 });
 
 describe("appProcessCheck", () => {
+  it.each([0, 1])(
+    "checks the native LinuxGSM process without a container (exit %i)",
+    async (exitCode) => {
+      const plan = DeployPlanSchema.parse({
+        ...noWebPlan(),
+        gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+      });
+      const shell = fakeShell(() => ({ exitCode, stdout: "", stderr: "" }));
+      const check = await appProcessCheck(shell.remote, plan);
+      expect(shell.commands).toHaveLength(1);
+      expect(shell.commands[0]).toContain("systemctl is-active");
+      expect(shell.commands[0]).toContain("opscrew-gamesrv-bot.service");
+      expect(shell.commands[0]).not.toContain("docker");
+      expect(check.status).toBe(exitCode === 0 ? "pass" : "fail");
+      expect(check.message).toContain("opscrew-gamesrv-bot.service");
+    },
+  );
+
   it("runs one docker inspect for the app container and passes when running with 0 restarts", async () => {
     const plan = noWebPlan({ kind: "process" });
     const shell = fakeShell(() => ({ exitCode: 0, stdout: "running false 0 \n", stderr: "" }));

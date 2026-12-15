@@ -141,6 +141,36 @@ const WAF = "http_request_firewall_custom";
 const CONFIG = "http_config_settings";
 
 describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns", () => {
+  it("plans a native LinuxGSM install with no Dockerfile or application code (#367)", async () => {
+    const base = ownPlan({ domain: null, postgres: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        name: base.app.name,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 2001, protocol: "udp", purpose: "Game traffic" }],
+        env: [],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+      observability: { check: { enabled: false } },
+    });
+    const s = await setup({ plan });
+    await s.git(s.root, "rm", "Dockerfile");
+    await s.git(s.root, "commit", "-m", "Only the declared game");
+    const result = await runProvision(s.deps, {
+      services: s.services,
+      hostKey: ED25519_FINGERPRINT,
+      planOnly: true,
+    });
+    expect(result.applied).toBe(false);
+    expect(s.host.applies).toHaveLength(0);
+    expect(s.deps.reporter.text()).toContain("armarserver");
+    const workflow = await readFile(join(s.root, plan.cicd.workflowPath), "utf8");
+    expect(workflow).toContain("opscrew-gamesrv-shop.service");
+    expect(workflow).not.toMatch(/APP_IMAGE|docker build|railpack/i);
+  });
+
   it("public mode: pins the host key, plans DNS and the host, applies both after approval, and keeps the address out of the repository", async () => {
     const s = await setup();
     const result = await runProvision(s.deps, {
