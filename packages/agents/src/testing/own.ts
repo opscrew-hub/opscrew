@@ -372,6 +372,7 @@ export function preparedFacts(before: HostFacts, plan: HostPlan): HostFacts {
     services: words(claim.services),
     memoryMb: Number(claim.memoryMb),
     deployKey: String(claim.deployKey),
+    ...(claim.publicPorts === undefined ? {} : { publicPorts: words(claim.publicPorts) }),
   };
   const keys = String((paramsOf(plan, "deploy-key") as Params).keys).split("\n");
   const sshd = paramsOf(plan, "sshd") as Params;

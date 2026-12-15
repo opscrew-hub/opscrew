@@ -4,6 +4,7 @@ import { applyHostPlan } from "./apply";
 import { UFW_NETWORK_COMMENT, UFW_PUBLIC_PORT_COMMENT } from "./constants";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
+import { parseSs } from "./parse";
 import { planHost, planUndo } from "./plan";
 import { appRecord } from "./steps";
 import type { DesiredHost } from "./types";
@@ -27,6 +28,75 @@ function desired(overrides: Partial<DesiredHost> = {}): DesiredHost {
     ...overrides,
   };
 }
+
+describe("native LinuxGSM public ports on a provision retry (#377)", () => {
+  const ports = ["17777/udp", "2001/udp"];
+  const game = desired({ publicPorts: ports, linuxGsm: true });
+  const owner = "mc gamesrv-mc 45599";
+  const socket = 'udp UNCONN 0 0 0.0.0.0:17777 0.0.0.0:* users:(("enfMain",pid=45599,fd=18))';
+  const other = socket.replace("45599", "45600");
+
+  async function running() {
+    const fake = new FakeHost();
+    const first = planHost(await inspectHost(fake), desired({ publicPorts: ports }), "provision");
+    await applyHostPlan(fake, first, {
+      approvedHash: hostPlanHash(first),
+      command: "provision",
+      verifyLogin: async () => true,
+    });
+    return inspectHost(fake);
+  }
+
+  it("allows both recorded UDP listeners of the active game's own unit", async () => {
+    const facts = await running();
+    const query = socket.replace("17777", "2001").replace("fd=18", "fd=14");
+    facts.listeners = parseSs([socket, query].join("\n"), owner);
+    const retry = planHost(facts, game, "provision");
+    expect(retry.findings).toEqual([]);
+    expect(retry.steps.find((step) => step.id === "ufw")?.state).toBe("in-place");
+  });
+
+  it("keeps foreign, mixed and uncertain ownership blocked even with identical process names", async () => {
+    const facts = await running();
+    for (const [line, members] of [
+      [socket, ""],
+      [socket, "other gamesrv-other 45599"],
+      [socket, "mc gamesrv-other 45599"],
+      [socket, owner + "\nother gamesrv-other 45599"],
+      [other, owner],
+      [socket + "\n" + other, owner],
+      [socket.replace("))", '),("enfMain",pid=45600,fd=9))'), owner],
+      [socket.replace("))", '),("enfMain",fd=9))'), owner],
+      [socket.replace(/ users:.*/, ""), owner],
+      [socket.replace("pid=45599", "pid=45599x"), owner],
+    ] as const) {
+      facts.listeners = parseSs(line, members);
+      expect(planHost(facts, game, "provision").findings, line).toContainEqual(
+        expect.objectContaining({ code: "public-port-conflict" }),
+      );
+    }
+  });
+
+  it("requires this native project's active record for the exact protocol and port", async () => {
+    const facts = await running();
+    facts.listeners = parseSs(socket, owner);
+    const record = facts.apps[0]?.record;
+    if (!record) throw new Error("Missing test app record");
+    const blocks = (target: DesiredHost) =>
+      expect(planHost(facts, target, "provision").findings).toContainEqual(
+        expect.objectContaining({ code: "public-port-conflict" }),
+      );
+    blocks(desired({ publicPorts: ports }));
+    blocks({ ...game, projectId: "another-project" });
+    record.publicPorts = ["17777/tcp"];
+    blocks(game);
+    record.publicPorts = ports;
+    record.state = "data-kept";
+    blocks(game);
+    facts.apps = [];
+    blocks(game);
+  });
+});
 
 describe("own-server ufw publicPorts (feature 067)", () => {
   it("opens declared publicPorts with opscrew-public-port comment and omits params when empty", async () => {

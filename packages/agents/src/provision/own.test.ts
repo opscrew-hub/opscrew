@@ -203,6 +203,23 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     );
     expect(game?.options.approvedHash).toBe(hash);
     expect(game?.options.approvedHash).not.toBe(applied.hostPlanHash);
+
+    // On retry the provisioned game's own listener is already bound (#377).
+    s.host.facts.listeners.push({
+      proto: "udp",
+      address: "0.0.0.0",
+      port: 2001,
+      process: "enfMain",
+      linuxGsmApp: plan.app.name,
+    });
+    const writes = s.host.applies.length;
+    const retry = await runProvision(s.deps, {
+      services: s.services,
+      hostKey: ED25519_FINGERPRINT,
+      planOnly: true,
+    });
+    expect(retry.applied).toBe(false);
+    expect(s.host.applies).toHaveLength(writes);
   });
 
   it("public mode: pins the host key, plans DNS and the host, applies both after approval, and keeps the address out of the repository", async () => {
