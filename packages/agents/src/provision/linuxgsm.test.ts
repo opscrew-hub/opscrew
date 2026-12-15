@@ -45,6 +45,48 @@ function linuxGsmPlan(overrides: {
 }
 
 describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
+  it("binds native file and update limits with the game unit for all supported actions", () => {
+    const base = linuxGsmPlan({ withAgent: true });
+    const withLimits = (maxCount: number) =>
+      DeployPlanSchema.parse({
+        ...base,
+        gameServer: {
+          ...base.gameServer,
+          agent: {
+            ...base.gameServer?.agent,
+            allowedActions: [
+              "start",
+              "stop",
+              "restart",
+              "status",
+              "console-stream",
+              "console-command",
+              "config-edit",
+              "world-backup",
+              "game-update",
+            ],
+            worldDir: "world",
+            writableConfigs: [{ path: "settings.ini", allowedKeys: ["Motd"] }],
+            updateLimits: { requireBackupFirst: true, minIntervalSeconds: 600, minFreeDiskMb: 512 },
+            backupLimits: { dir: "archives", maxCount, minFreeDiskMb: 512 },
+          },
+        },
+      });
+    const plan = cloudLinuxGsmPlan(withLimits(3), undefined);
+    const changed = cloudLinuxGsmPlan(withLimits(2), undefined);
+    if (!plan || !changed) throw new Error("Missing native plan");
+    const agent = plan.steps[1];
+    expect(agent?.params.script).toContain("--backup-before-update");
+    expect(agent?.params.script).toContain("--build-after-update");
+    expect(JSON.parse(String(agent?.params.boundsJson))).toMatchObject({
+      service: linuxGsmUnitName(base.app.name),
+      updateLimits: { minIntervalSeconds: 600 },
+      backupLimits: { maxCount: 3 },
+    });
+    expect(hostPlanHash(plan)).not.toBe(hostPlanHash(changed));
+    expect(agent?.params.installationSha256).not.toBe(changed.steps[1]?.params.installationSha256);
+  });
+
   it("checks the same systemd unit that the LinuxGSM host step installs", () => {
     const plan = linuxGsmPlan({});
     expect(linuxGsmService(plan)).toBe(linuxGsmUnitName(plan.app.name));
@@ -59,16 +101,30 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     expect(hostA).toBeDefined();
     expect(hostB).toBeDefined();
     if (!hostA || !hostB) throw new Error("expected host plans");
-    expect(hostA.steps).toHaveLength(1);
+    expect(hostA.steps.map((step) => step.id)).toEqual(["linuxgsm", "game-agent"]);
     expect(hostA.steps[0]?.id).toBe("linuxgsm");
     expect(hostA.steps[0]?.state).toBe("change");
     expect(hostA.steps[0]?.params.linuxgsmUrl).toBe(TOOLS.linuxgsm.url);
     expect(hostA.steps[0]?.params.linuxgsmSha256).toBe(TOOLS.linuxgsm.sha256);
-    expect(hostA.steps[0]?.params.agentUser).toBe("deploy");
-    expect(hostA.steps[0]?.params.console).toBe("linuxgsm");
+    const agent = hostA.steps[1];
+    expect(agent?.params.native).toBe(true);
+    expect(agent?.params.allowedActions).toBe("status,restart,console-command");
+    expect(agent?.params.script).toContain("OPSCREW_GAME_AGENT_TOKEN");
+    expect(agent?.params.boundsSha256).toMatch(/^[a-f0-9]{64}$/);
+    const statusOnly = DeployPlanSchema.parse({
+      ...planA,
+      gameServer: {
+        ...planA.gameServer,
+        agent: { ...planA.gameServer?.agent, allowedActions: ["status"] },
+      },
+    });
+    const narrower = cloudLinuxGsmPlan(statusOnly, undefined);
+    if (!narrower) throw new Error("expected status-only host plan");
+    expect(hostPlanHash(narrower)).not.toBe(hostPlanHash(hostA));
     expect(hostPlanHash(hostA)).not.toBe(hostPlanHash(hostB));
 
     const noAgent = cloudLinuxGsmPlan(linuxGsmPlan({ withAgent: false }), undefined);
+    expect(noAgent?.steps.map((step) => step.id)).toEqual(["linuxgsm"]);
     expect(noAgent?.steps[0]?.params.agentUser).toBeUndefined();
     expect(noAgent?.steps[0]?.params.sudoersSha256).toBeUndefined();
 

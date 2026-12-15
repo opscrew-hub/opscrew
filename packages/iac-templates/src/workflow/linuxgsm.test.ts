@@ -1,3 +1,9 @@
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { findExecutable } from "@opscrew/core";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -5,8 +11,14 @@ import { noWebProcessPlan, testContext } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
 import { renderRunbook } from "../runbook";
 import { renderCompose } from "../runtime";
-import { splitPlan } from "./__fixtures__/plans";
+import {
+  buildGameAgentBounds,
+  checkGameServerAgent,
+  renderGameAgentFiles,
+} from "../runtime/game-agent";
+import { inEnvironment, splitPlan } from "./__fixtures__/plans";
 import { DEPLOY_SECRETS, deploySecretNamesFor, renderWorkflowFiles } from "./index";
+import { snapshotParts } from "./snapshots";
 
 function nativePlan(provider: "own" | "hetzner" = "own") {
   const base = noWebProcessPlan({ provider, builder: "railpack" });
@@ -123,6 +135,180 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
       .map((f) => f.content)
       .join("\n");
     expect(runtime).not.toMatch(/APP_IMAGE|opscrew-console-relay|docker\.sock/);
+    expect(renderGameAgentFiles(plan)).toEqual([]);
+    expect(buildGameAgentBounds(plan)).toMatchObject({
+      service: "opscrew-gamesrv-bot.service",
+      allowedActions: ["status"],
+      redactionSource: "agent-token",
+    });
+  });
+
+  it.each(["ssh", "server"])(
+    "delivers just the scoped action credentials on %s (#381)",
+    (runner) => {
+      const base = nativePlan();
+      const plan = DeployPlanSchema.parse({
+        ...inEnvironment(base, { name: "staging", ...(runner === "server" ? { runner } : {}) }),
+        gameServer: {
+          ...base.gameServer,
+          agent: {
+            enabled: true,
+            console: "linuxgsm",
+            allowedActions: ["status", "start", "stop", "restart"],
+          },
+        },
+      });
+      const [workflow] = renderWorkflowFiles(plan, testContext());
+      const deploy = parse(workflow.content).jobs.deploy;
+      expect(deploy.permissions).toEqual({});
+      const delivery = deploy.steps.filter(
+        (s: { env?: Record<string, string> }) => s.env?.OPSCREW_GAME_AGENT_TOKEN,
+      );
+      expect(delivery).toHaveLength(1);
+      expect(delivery[0].env.OPSCREW_GAME_AGENT_URL).toBe(`\${{ vars.OPSCREW_GAME_AGENT_URL }}`);
+      expect(delivery[0].env.OPSCREW_GAME_AGENT_TOKEN).toBe(
+        `\${{ secrets.OPSCREW_STAGING_GAME_AGENT_TOKEN }}`,
+      );
+      expect(delivery[0].run).toContain("umask 077");
+      expect(delivery[0].run).toContain("mktemp");
+      expect(delivery[0].run).toContain("mv -fT");
+      expect(delivery[0].run).toContain("game-agent.env");
+      expect(delivery[0].run).toContain("rm -f");
+      expect(delivery[0].run).toContain(
+        "systemctl is-active --quiet opscrew-game-agent-bot-staging.service",
+      );
+      expect(delivery[0].run).toContain("printf");
+      expect(delivery[0].run).not.toContain("secrets.");
+      expect(delivery[0].run.includes("deploy@")).toBe(runner === "ssh");
+      expect(workflow.content).not.toMatch(
+        /docker|\.mjs|\.sock|apt-get|sudo|auto-install|console-relay/i,
+      );
+      expect(renderRunbook(plan, testContext()).content).toContain(
+        "opscrew-game-agent-bot-staging.service",
+      );
+      expect(renderWorkflowFiles(base, testContext())[0].content).not.toMatch(
+        /GAME_AGENT_TOKEN|game-agent\.env/,
+      );
+    },
+  );
+
+  const bash = findExecutable("bash");
+  it.skipIf(!bash)("executes credential rotation and removal without exposing values", () => {
+    const base = nativePlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      environment: { runner: "server" },
+      gameServer: {
+        ...base.gameServer,
+        agent: { enabled: true, console: "linuxgsm", allowedActions: ["status"] },
+      },
+    });
+    const [workflow] = renderWorkflowFiles(plan, testContext());
+    const step = parse(workflow.content).jobs.deploy.steps.find(
+      (s: { env?: Record<string, string> }) => s.env?.OPSCREW_GAME_AGENT_TOKEN,
+    );
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-game-credentials-"));
+    const file = join(dir, "game-agent.env");
+    const url = "wss://dashboard.example.com/game-agent";
+    const run = (token: string, address = url) => {
+      const result = spawnSync(bash as string, ["-e"], {
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH,
+          OPSCREW_GAME_AGENT_URL: address,
+          OPSCREW_GAME_AGENT_TOKEN: token,
+        },
+        input: `systemctl() { return 0; }\n${step.run.replaceAll("/srv/apps/bot", ".")}`,
+        encoding: "utf8",
+      });
+      if (token) expect(result.stdout + result.stderr).not.toContain(token);
+      return result.status;
+    };
+    try {
+      for (const address of [url, "wss://[::1]:8443/tenant/a%20b/game-agent/"]) {
+        const value = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
+        expect(run(value, address)).toBe(0);
+        if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+        expect(readFileSync(file, "utf8")).toBe(
+          `OPSCREW_GAME_AGENT_URL=${address}\nOPSCREW_GAME_AGENT_TOKEN=${value}\n`,
+        );
+      }
+      expect(run("")).toBe(0);
+      expect(existsSync(file)).toBe(false);
+      expect(run("broken\nTOKEN=bad")).not.toBe(0);
+      for (const invalid of [
+        "ws://example.com/game-agent",
+        "wss://user@example.com/game",
+        "wss://example.com/game?bad",
+        "wss://example.com/game#bad",
+      ]) {
+        expect(
+          run(`opscrew_game_agent_${randomBytes(32).toString("base64url")}`, invalid),
+        ).not.toBe(0);
+      }
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("permits bounded native data actions and refuses incomplete grants or unsupported CI", () => {
+    const base = nativePlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      gameServer: {
+        ...base.gameServer,
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          allowedActions: ["world-backup", "game-update", "config-edit"],
+          updateLimits: { requireBackupFirst: true },
+          writableConfigs: [{ path: "server.cfg", allowedKeys: ["name"] }],
+          worldDir: "world",
+          backupLimits: { dir: "backups", maxCount: 3, minFreeDiskMb: 1024 },
+        },
+      },
+    });
+    expect(() => checkGameServerAgent(plan)).not.toThrow();
+    expect(renderWorkflowFiles(plan, testContext())[0].content).not.toContain("docker");
+    expect(snapshotParts(plan).map((part) => part.kind)).not.toContain("game-data");
+    expect(snapshotParts(plan).map((part) => part.kind)).not.toContain("game-backups");
+    const runbook = renderRunbook(plan, testContext()).content;
+    expect(runbook).toContain("/srv/gamesrv/bot/serverfiles/world");
+    expect(runbook).toContain("/srv/gamesrv/bot/game-backups/backups");
+    expect(runbook).toContain("before retrying");
+    const agent = plan.gameServer?.agent;
+    if (agent === undefined) throw new Error("Missing test agent");
+    const broken = {
+      ...plan,
+      gameServer: { ...plan.gameServer, agent: { ...agent, backupLimits: undefined } },
+    };
+    expect(() => checkGameServerAgent(broken)).toThrow(/bounds|backup/);
+    const badKey = {
+      ...agent,
+      writableConfigs: [{ path: "server.cfg", allowedKeys: ["name=unsafe"] }],
+    };
+    expect(() =>
+      checkGameServerAgent({ ...plan, gameServer: { ...plan.gameServer, agent: badKey } }),
+    ).toThrow(/config key/);
+    const gitlab = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "gitlab-ci",
+        workflowPath: ".gitlab-ci.yml",
+        registry: "gitlab-registry",
+      },
+      gameServer: {
+        ...base.gameServer,
+        agent: { enabled: true, console: "linuxgsm", allowedActions: ["status"] },
+      },
+    });
+    expect(() => checkGameServerAgent(gitlab)).toThrow(/GitHub Actions/);
+    const noConsole = { ...agent, console: undefined };
+    expect(() =>
+      checkGameServerAgent({ ...plan, gameServer: { ...plan.gameServer, agent: noConsole } }),
+    ).toThrow(/requires.*linuxgsm/i);
   });
 
   it("keeps separate services without requiring an image for the game", () => {

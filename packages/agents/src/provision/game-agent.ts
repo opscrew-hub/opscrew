@@ -26,7 +26,12 @@ import {
   renderGameAgentBounds,
   runtimeDir,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, gameServerAgentOf, isCloudTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  gameServerAgentOf,
+  isCloudTarget,
+  linuxGsmOf,
+} from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluateGameServerPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
@@ -132,7 +137,8 @@ export async function applyCloudGameAgent(
   },
 ): Promise<HostPlanOutcome | undefined> {
   const { plan } = input;
-  if (!isCloudTarget(plan.target)) return undefined;
+  // LinuxGSM installs its bounds, script and fixed permissions together in the runtime plan.
+  if (!isCloudTarget(plan.target) || linuxGsmOf(plan) !== undefined) return undefined;
   const enabled = gameServerAgentOf(plan) !== undefined;
   const removing =
     !enabled &&

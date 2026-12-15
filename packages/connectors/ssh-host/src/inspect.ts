@@ -878,6 +878,17 @@ docker_info && printf '%s\\n' "$docker_info_json" | sed -n 's/.*"FirewallBackend
   ["crash-loop", CRASH_LOOP_INSPECT_SNIPPET],
   ["autoscale", AUTOSCALE_INSPECT_SNIPPET],
   ["game-agent-bounds", GAME_AGENT_BOUNDS_SNIPPET],
+  [
+    "native-game-agents",
+    `${APP_NAME_FN}
+for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-game-agent-*.service; do
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
+  [ "$(stat -c '%u' "$file")" = 0 ] && [ "$(head -n 1 "$file")" = '${LINUXGSM_UNIT_HEADER}' ] || continue
+  app=\${file##*/opscrew-game-agent-}
+  app=\${app%.service}
+  app_name "$app" && echo "$app"
+done`,
+  ],
   ["copy-control", COPY_CONTROL_SNIPPET],
   ["tailscale", TAILSCALE_INSPECT_SNIPPET],
 ];
@@ -1086,6 +1097,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
 
   const text = (name: string) => section(sections, name).text;
   const containers = parseContainers(ok(sections, "containers"));
+  const nativeGameAgents = parseAppNames(text("native-game-agents"));
   const volumeProjects = [...new Set(linesOf(ok(sections, "volumes")))];
   const addons = parseAddons(text("addons"));
   const monitoring = parseMonitoring(text("monitoring"));
@@ -1313,6 +1325,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     ...(Object.keys(parseGameAgentBounds(text("game-agent-bounds"))).length > 0
       ? { gameAgentBounds: parseGameAgentBounds(text("game-agent-bounds")) }
       : {}),
+    ...(nativeGameAgents.length > 0 ? { nativeGameAgents } : {}),
     ...(parseCopyControl(text("copy-control")) !== undefined
       ? { copyControl: parseCopyControl(text("copy-control")) }
       : {}),

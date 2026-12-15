@@ -5,6 +5,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   giteaOf,
+  linuxGsmOf,
   ONLINE_SNAPSHOT_KINDS,
   type PostgresExtension,
   postgresExtensions,
@@ -281,7 +282,8 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
       volumeKey: key,
     };
   });
-  const game = gameServerAgentOf(plan);
+  // The native game and its backups belong to the isolated game user on the host.
+  const game = linuxGsmOf(plan) === undefined ? gameServerAgentOf(plan) : undefined;
   const worldBackups = game?.backupLimits;
   return [
     ...services,

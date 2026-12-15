@@ -152,9 +152,10 @@ import { dnssrvAcmeTlsStepScripts } from "./dnssrv-acme-tls";
 import type { AppRecord } from "./facts";
 import { gameAgentStepScripts } from "./game-agent";
 import { giteaStepScripts } from "./gitea";
-import { GrantParamsSchema, grantEngine, MONITOR_LOGIN } from "./grant";
+import { GrantParamsSchema, grantEngine } from "./grant";
 import { headscaleStepScripts } from "./headscale";
 import { linuxGsmStepScripts } from "./linuxgsm";
+import { nativeAgentScripts } from "./native-game-agent";
 import {
   DOCKER_POOLS,
   hostAddress,
@@ -5991,7 +5992,7 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     case "headscale":
       return headscaleStepScripts(step);
     case "game-agent":
-      return gameAgentStepScripts(step);
+      return step.params.native === true ? nativeAgentScripts(step) : gameAgentStepScripts(step);
     case "linuxgsm":
       return linuxGsmStepScripts(step);
     case "copy-control":

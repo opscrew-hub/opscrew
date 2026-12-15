@@ -4,6 +4,7 @@ import {
   type DeployPlan,
   GAME_APP_TMUX_ROOT,
   type GameServerAction,
+  GameServerAgentSchema,
   type GameServerBackupLimits,
   type GameServerConsole,
   type GameServerRcon,
@@ -12,6 +13,7 @@ import {
   gameServerAgentOf,
   gameServerDataDirIssue,
   gameServerPathIssue,
+  linuxGsmOf,
   normalizeContainerPath,
   normalizeGameRelativePath,
   onOneServer,
@@ -31,6 +33,8 @@ import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
 import { renderGameAgentScript } from "./game-agent-script";
+import { linuxGsmService } from "./linuxgsm";
+import { NATIVE_CONFIG_KEY } from "./native-game-data";
 import { hardened } from "./services";
 
 /** Game-server action agent Compose service name (ADR 0043). */
@@ -147,12 +151,12 @@ export interface GameAgentBoundsManifest {
   schemaVersion: 1;
   app: string;
   environment: string;
-  service: "app";
+  service: string;
   hostBoundsPath: string;
   dataDir: string;
   worldDir?: string;
   auditLogPath: string;
-  redactionSource: "container-env-and-agent-token";
+  redactionSource: "container-env-and-agent-token" | "agent-token";
   allowedActions: readonly GameServerAction[];
   writableConfigs: readonly GameServerWritableConfig[];
   updateLimits?: GameServerUpdateLimits;
@@ -199,6 +203,15 @@ export function gameServerBoundsDisclosure(
     plan === undefined
       ? `${GAME_AGENT_HOST_BOUNDS_DIR}/<app>/bounds.json`
       : gameAgentHostBoundsPath(plan);
+  if (plan !== undefined && linuxGsmOf(plan) !== undefined) {
+    return (
+      `The native game action agent connects outbound for ${scope}. The hash-approved host plan installs ` +
+      `its systemd unit, fixed commands and root-owned bounds at ${hostPath}. The agent checks the approved ` +
+      "SHA-256 digest before each request. Root, users who can edit units, sudoers or bounds, and anyone " +
+      "with equivalent privileges (including deploy in the docker group) can exceed those limits. " +
+      "Anyone able to change the deploy workflow or dashboard URL can redirect the bearer token."
+    );
+  }
   return (
     `The game-server action agent's bearer token is scoped to ${scope} and enforces the ` +
     `root-owned read-only bounds in ${hostPath} on the server (installed only by a SHA-256 ` +
@@ -241,6 +254,45 @@ export function gameServerBoundsDisclosure(
 export function checkGameServerAgent(plan: DeployPlan): void {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return;
+  if (linuxGsmOf(plan) !== undefined) {
+    if (!GameServerAgentSchema.safeParse(agent).success) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "The LinuxGSM agent has incomplete or unsafe action bounds.",
+        {
+          hint: "Review allowedActions, writableConfigs, worldDir, updateLimits and backupLimits before provisioning.",
+        },
+      );
+    }
+    if (
+      agent.allowedActions.includes("config-edit") &&
+      agent.writableConfigs?.some((cfg) =>
+        cfg.allowedKeys.some((key) => !NATIVE_CONFIG_KEY.test(key)),
+      )
+    ) {
+      throw new OpsCrewError("INVALID_INPUT", "A native game config key cannot be safely edited.", {
+        hint: "Allow only single key names with letters, digits, dots, underscores and hyphens, up to 128 characters.",
+      });
+    }
+    if (plan.cicd.provider !== "github-actions") {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "The native LinuxGSM agent needs GitHub Actions to deliver the dashboard credentials.",
+        {
+          hint: "Use GitHub Actions or disable gameServer.agent before provisioning.",
+        },
+      );
+    }
+    if (agent.console !== "linuxgsm") {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "The native game agent requires the linuxgsm console.",
+        {
+          hint: "Set gameServer.agent.console to linuxgsm or disable the agent.",
+        },
+      );
+    }
+  }
   if (!onOneServer(plan.target.provider) || plan.environment?.previews !== undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -364,16 +416,17 @@ export function gameAgentWorkerVolumes(plan: DeployPlan): string[] {
 export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest | undefined {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return undefined;
+  const native = linuxGsmOf(plan) !== undefined;
   return {
     schemaVersion: 1,
     app: plan.app.name,
     environment: environmentName(plan),
-    service: "app",
+    service: native ? linuxGsmService(plan) : "app",
     hostBoundsPath: gameAgentHostBoundsPath(plan),
     dataDir: agent.dataDir,
     ...(agent.worldDir !== undefined ? { worldDir: agent.worldDir } : {}),
     auditLogPath: gameAgentAuditLogPath(plan),
-    redactionSource: "container-env-and-agent-token",
+    redactionSource: native ? "agent-token" : "container-env-and-agent-token",
     allowedActions: [...agent.allowedActions],
     writableConfigs: (agent.writableConfigs ?? []).map((entry) => ({
       path: entry.path,
@@ -447,7 +500,7 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
  */
 export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   const agent = gameServerAgentOf(plan);
-  if (agent === undefined) return [];
+  if (agent === undefined || linuxGsmOf(plan) !== undefined) return [];
   checkGameServerAgent(plan);
   const delivery = gameConsoleOf(plan);
   const caddyfile: RenderedFile = {
@@ -575,7 +628,7 @@ export function gameAgentServices(
   volumes: Record<string, object>;
 } {
   const agent = gameServerAgentOf(plan);
-  if (agent === undefined) {
+  if (agent === undefined || linuxGsmOf(plan) !== undefined) {
     return { services: {}, networks: {}, volumes: {} };
   }
   checkGameServerAgent(plan);

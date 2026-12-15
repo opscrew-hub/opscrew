@@ -43,6 +43,52 @@ function basePlan() {
 }
 
 describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
+  it("accepts explicit native game.agent bounds and the exact disable shorthand", () => {
+    const parse = (agent: unknown) =>
+      DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: { runtime: "linuxgsm", linuxgsm: { serverScript: "fctrserver" }, agent },
+      }).game?.agent;
+    const bounds = { enabled: true, allowedActions: ["status"], console: "linuxgsm" };
+    expect(parse(bounds)).toMatchObject(bounds);
+    expect(parse({ enabled: false })).toEqual({ enabled: false });
+  });
+
+  it("refuses implicit, malformed, or contradictory game.agent grants and credentials", () => {
+    const game = { runtime: "linuxgsm", linuxgsm: { serverScript: "fctrserver" } };
+    const agent = { enabled: true, allowedActions: ["status"] };
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD" };
+    const valid = (fields: object) =>
+      DeclaredAppSchema.safeParse({ schemaVersion: 1, game: fields }).success;
+    for (const invalid of [
+      true,
+      false,
+      null,
+      {},
+      { enabled: true },
+      { allowedActions: ["status"] },
+      { enabled: false, token: "forbidden" },
+      { ...agent, token: "forbidden" },
+      { ...agent, allowedActions: [] },
+      { ...agent, allowedActions: ["start", "start"] },
+      { ...agent, allowedActions: ["shell"] },
+      { ...agent, allowedActions: ["config-edit"] },
+      { ...agent, dataDir: "../data" },
+      { ...agent, console: "attach" },
+      { ...agent, console: "rcon", rcon },
+    ]) {
+      expect(valid({ ...game, agent: invalid })).toBe(false);
+    }
+    expect(valid({ runtime: "docker", console: "linuxgsm", agent })).toBe(false);
+    expect(valid({ console: "linuxgsm", agent: { enabled: false } })).toBe(false);
+    expect(
+      valid({ ...game, console: "rcon", rcon, agent: { ...agent, console: "linuxgsm" } }),
+    ).toBe(false);
+    expect(
+      valid({ ...game, console: "linuxgsm", agent: { ...agent, console: "rcon", rcon } }),
+    ).toBe(false);
+  });
+
   it("accepts a universal Custom LinuxGSM Game declared.yaml with runtime: linuxgsm and dynamic publicPorts", () => {
     const parsed = DeclaredAppSchema.parse({
       schemaVersion: 1,

@@ -213,15 +213,49 @@ their own ports), declare `companions` in `opscrew/declared.yaml` — see
 
 ### `game`
 
+To connect an existing native LinuxGSM game to the dashboard or set up a new one, declare
+its launcher and the actions the dashboard may request. Use a dedicated Linux server and
+GitHub Actions. This example grants status and lifecycle controls only.
+
+```yaml
+schemaVersion: 1
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: valheimserver
+  agent:
+    enabled: true
+    allowedActions: [status, start, stop, restart]
+```
+
+Run `opscrew design` and review `gameServer.agent` in the generated plan. List each action
+explicitly. You can grant just `status` for read-only access. Add `console-stream` to read the
+console or `console-command` to send commands through LinuxGSM's tmux session. The native
+agent uses `console: linuxgsm` by default and requires that setting if you specify a console.
+It does not support RCON. For `config-edit`, specify the exact files and keys in
+`writableConfigs`. Both `world-backup` and `game-update` require `worldDir` and `backupLimits`.
+Updates also require `updateLimits` with `requireBackupFirst: true`.
+
+Declaring `game.agent` replaces all prior bounds, so include every action you want to keep.
+Omitting it keeps the existing plan's choice. A fresh plan has no agent by default.
+Set `game.agent` to `{ enabled: false }` and rerun design to remove it. Installing, changing or
+removing the agent requires approval of the resulting host plan by its SHA-256 hash. Root,
+anyone who can change the service, sudo rules or bounds, and users with equivalent access
+(including a deploy user in the Docker group) can exceed those limits. Keep dashboard
+credentials out of the declaration. See [Game server action agent](game-server-agent.md).
+
 | Field | What it declares |
 |---|---|
-| `game.console` | How the game image takes console commands: `attach` (its stdin), `linuxgsm` (a LinuxGSM image's tmux session, through OpsCrew's console relay) or `rcon` (the game's RCON). |
+| `game.runtime` | `linuxgsm` for a native game or `docker` for a container. |
+| `game.linuxgsm` | Native launcher settings, including the required `serverScript`. |
+| `game.agent` | Optional native action agent. Enabling it requires a nonempty list of distinct `allowedActions`. |
+| `game.console` | The native agent uses `linuxgsm` for direct tmux access. Docker games can use `attach` (stdin), `linuxgsm` (tmux through the console relay) or `rcon`. |
 | `game.rcon` | With `console: rcon` only, where it is required: `port`, the TCP port the game listens on for RCON inside its container, and `passwordVar`, the variable the game reads RCON's password from (such as `RCON_PASSWORD`). |
 
-When `opscrew/plan.yaml` has `gameServer.agent`, design writes them into
+When `opscrew/plan.yaml` has `gameServer.agent`, design writes any declared console settings into
 `gameServer.agent.console` and `gameServer.agent.rcon` there, replacing the plan's own like every
 declared field, so a later change to `game` reaches the plan at the next design (a declared console
-other than `rcon` removes the plan's `rcon`). Without `gameServer.agent` design adds nothing. See
+other than `rcon` removes the plan's `rcon`). Console settings alone never enable an agent. See
 [How a console command reaches the game](game-server-agent.md#how-a-console-command-reaches-the-game).
 
 RCON's password is OpsCrew's: design adds `passwordVar` to the plan's `app.env` as a generated

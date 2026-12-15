@@ -1,10 +1,12 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import {
+  AppNameSchema,
   type DeployPlan,
   type GameServerAgent,
   gameServerAgentOf,
   linuxGsmOf,
 } from "@opscrew/plan-schema";
+import { appDir } from "../edge";
 import {
   GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
@@ -17,6 +19,8 @@ import {
   GAME_CONSOLE_RELAY_SERVICE,
   gameConsoleOf,
 } from "../runtime/game-agent";
+import { NATIVE_GAME_URL_PATTERN } from "../runtime/native-game-agent-script";
+import { shellQuote } from "../runtime/services";
 import { printfFormat, secret } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
@@ -24,6 +28,62 @@ export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
 
 /** Repository variable holding the outbound WebSocket URL (`wss://...`) for the game agent. */
 export const GAME_AGENT_URL_VARIABLE = "OPSCREW_GAME_AGENT_URL";
+
+/**
+ * Native code and permissions belong to the approved host plan. This single step
+ * only replaces the deploy user's credentials. Keep secret values out of argv,
+ * remote shell source, and the environment inherited by other tools.
+ */
+export function nativeGameAgentStep(
+  plan: DeployPlan,
+  reach: { env: readonly string[]; prelude: readonly string[] },
+  on: (command: string) => string,
+): string[] {
+  if (linuxGsmOf(plan) === undefined || gameServerAgentOf(plan) === undefined) return [];
+  const unit = `opscrew-game-agent-${AppNameSchema.parse(plan.app.name)}.service`;
+  const dir = appDir(plan);
+  const clear = on(`cd ${dir} && rm -f -- ${GAME_AGENT_ENV_FILE}`);
+  const install = on(
+    [
+      "set -eu",
+      "umask 077",
+      `cd ${dir}`,
+      `tmp=$(mktemp .${GAME_AGENT_ENV_FILE}.XXXXXXXX)`,
+      'trap "rm -f -- $tmp" EXIT',
+      'cat > "$tmp"',
+      'chmod 600 "$tmp"',
+      `mv -fT -- "$tmp" ${GAME_AGENT_ENV_FILE}`,
+    ].join("; "),
+  );
+  return [
+    "- name: Deliver the native game agent credentials",
+    "  env:",
+    ...reach.env,
+    `    ${GAME_AGENT_URL_VARIABLE}: \${{ vars.${GAME_AGENT_URL_VARIABLE} }}`,
+    `    ${GAME_AGENT_TOKEN_SECRET}: ${secret(plan, GAME_AGENT_TOKEN_SECRET)}`,
+    "  run: |",
+    "    set +x",
+    "    set -euo pipefail",
+    '    _url="${OPSCREW_GAME_AGENT_URL:-}"',
+    '    _token="${OPSCREW_GAME_AGENT_TOKEN:-}"',
+    "    export -n _url _token",
+    "    unset OPSCREW_GAME_AGENT_URL OPSCREW_GAME_AGENT_TOKEN",
+    ...reach.prelude,
+    `    _endpoint=${shellQuote(NATIVE_GAME_URL_PATTERN)}`,
+    '    if [[ -z "$_token" ]]; then',
+    `      ${clear}`,
+    '      echo "::warning::The native game agent is waiting for a dashboard token."',
+    '    elif [[ ! "$_url" =~ $_endpoint || ! "$_token" =~ ^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$ ]]; then',
+    `      ${clear}`,
+    '      echo "::error::Invalid game agent URL or token. Configure the game agent in the dashboard and run the workflow again." >&2',
+    "      exit 1",
+    "    else",
+    `      printf 'OPSCREW_GAME_AGENT_URL=%s\\nOPSCREW_GAME_AGENT_TOKEN=%s\\n' "$_url" "$_token" | ${install}`,
+    "    fi",
+    "    unset _url _token",
+    `    ${on(`systemctl is-active --quiet ${unit}`)}`,
+  ];
+}
 
 /** Upload step `env:` lines delivering the game-server agent URL and per-environment token. */
 export function gameAgentUploadEnv(plan: DeployPlan): string[] {

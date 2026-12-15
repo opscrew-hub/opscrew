@@ -19,6 +19,13 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
+import {
+  type DesiredNativeAgent,
+  nativeAgentInstallStep,
+  nativeAgentPaths,
+  nativeAgentProbe,
+  nativeAgentRemovalStep,
+} from "./native-game-agent";
 import { type HostPrivilege, readAsRoot } from "./privilege";
 import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
 import type { StepScripts } from "./steps";
@@ -303,7 +310,11 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
  * LinuxGSM's named tmux socket under `$TMUX_TMPDIR/tmux-$(id -u)/`, and types the line literally
  * into the exact session (`-t "=<serverScript>"`) via `tmux -S "$sock" send-keys -l`, then Enter.
  */
-export function renderLinuxGsmSendHelper(app: string, serverScript: string): string {
+export function renderLinuxGsmSendHelper(
+  app: string,
+  serverScript: string,
+  capture = false,
+): string {
   AppNameSchema.parse(app);
   LinuxGsmServerScriptSchema.parse(serverScript);
   const tmuxDir = linuxGsmTmuxDir(app);
@@ -315,17 +326,21 @@ export function renderLinuxGsmSendHelper(app: string, serverScript: string): str
     "export LC_ALL",
     `TMUX_TMPDIR=${tmuxDir}`,
     "export TMUX_TMPDIR",
-    "IFS= read -r line || { echo 'Empty console command.' >&2; exit 2; }",
-    `if [ "\${#line}" -eq 0 ] || [ "\${#line}" -gt ${LINUXGSM_MAX_CONSOLE_BYTES} ]; then`,
-    `  echo "Console command must be 1..${LINUXGSM_MAX_CONSOLE_BYTES} characters." >&2`,
-    "  exit 2",
-    "fi",
-    'case "$line" in',
-    "  *[![:print:]]*) echo 'Console command must contain printable ASCII only.' >&2; exit 2 ;;",
-    "esac",
+    ...(capture
+      ? []
+      : [
+          "IFS= read -r line || { echo 'Empty console command.' >&2; exit 2; }",
+          `if [ "\${#line}" -eq 0 ] || [ "\${#line}" -gt ${LINUXGSM_MAX_CONSOLE_BYTES} ]; then`,
+          `  echo "Console command must be 1..${LINUXGSM_MAX_CONSOLE_BYTES} characters." >&2`,
+          "  exit 2",
+          "fi",
+          'case "$line" in',
+          "  *[![:print:]]*) echo 'Console command must contain printable ASCII only.' >&2; exit 2 ;;",
+          "esac",
+        ]),
     'sock_dir="$TMUX_TMPDIR/tmux-$(id -u)"',
     'sock=""',
-    `for candidate in "$sock_dir"/${serverScript}-* "$sock_dir"/*; do`,
+    `for candidate in "$sock_dir"/${serverScript}-*; do`,
     '  [ -S "$candidate" ] || continue',
     `  if /usr/bin/tmux -S "$candidate" has-session -t "=${serverScript}" 2>/dev/null; then`,
     '    sock="$candidate"',
@@ -336,8 +351,12 @@ export function renderLinuxGsmSendHelper(app: string, serverScript: string): str
     `  echo "LinuxGSM tmux session '${serverScript}' is not running." >&2`,
     "  exit 3",
     "fi",
-    `/usr/bin/tmux -S "$sock" send-keys -t "=${serverScript}" -l -- "$line"`,
-    `/usr/bin/tmux -S "$sock" send-keys -t "=${serverScript}" Enter`,
+    ...(capture
+      ? [`/usr/bin/tmux -S "$sock" capture-pane -p -S -200 -t "=${serverScript}"`]
+      : [
+          `/usr/bin/tmux -S "$sock" send-keys -t "=${serverScript}" -l -- "$line"`,
+          `/usr/bin/tmux -S "$sock" send-keys -t "=${serverScript}" Enter`,
+        ]),
     "",
   ].join("\n");
 }
@@ -415,6 +434,7 @@ const LinuxGsmInstallParamsSchema = z
     linuxgsmUrl: LinuxGsmUrlSchema,
     linuxgsmSha256: Sha256Schema,
     unitSha256: Sha256Schema,
+    separateAgent: z.literal(true).optional(),
     agentUser: z.string().regex(LINUX_USER_RE).optional(),
     console: LinuxGsmConsoleSchema.optional(),
     sudoersSha256: Sha256Schema.optional(),
@@ -450,6 +470,12 @@ const LinuxGsmInstallParamsSchema = z
         code: "custom",
         path: ["unitSha256"],
         message: "unitSha256 does not match rendered systemd unit",
+      });
+    }
+    if (p.separateAgent && p.agentUser !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Agent permissions must use a single approved step",
       });
     }
     if (p.agentUser !== undefined) {
@@ -535,6 +561,8 @@ export const LinuxGsmFactsSchema = z.strictObject({
   unitActive: z.boolean(),
   unitEnabled: z.boolean().optional(),
   unitFailed: z.boolean().optional(),
+  nativeAgentPresent: z.boolean().optional(),
+  nativeAgentSha256: Sha256Schema.optional(),
   sudoersSha256: Sha256Schema.optional(),
   updateHelperSha256: Sha256Schema.optional(),
   sendHelperSha256: Sha256Schema.optional(),
@@ -565,6 +593,10 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     unitActive: map.get("unit_active") === "active",
     unitEnabled: map.get("unit_enabled") === "yes",
     unitFailed: map.get("unit_failed") === "yes",
+    ...(map.get("native_agent") === "present" ? { nativeAgentPresent: true } : {}),
+    ...(sha("native_agent_sha256") === undefined
+      ? {}
+      : { nativeAgentSha256: sha("native_agent_sha256") }),
     ...(sha("sudoers_sha256") === undefined ? {} : { sudoersSha256: sha("sudoers_sha256") }),
     ...(sha("update_helper_sha256") === undefined
       ? {}
@@ -588,6 +620,7 @@ export async function inspectLinuxGsm(
   const script = buildScript(
     "linuxgsm.inspect",
     {
+      ...nativeAgentPaths(app),
       GAME_USER: linuxGsmUser(app),
       HOME_DIR: linuxGsmHomeDir(app),
       PENDING_INSTALL: pendingInstallPath(app),
@@ -632,7 +665,8 @@ if [ -f "$UPDATE_HELPER_PATH" ] && [ ! -L "$UPDATE_HELPER_PATH" ]; then
 fi
 if [ -f "$SEND_HELPER_PATH" ] && [ ! -L "$SEND_HELPER_PATH" ]; then
   echo "send_helper_sha256=$(sha256sum "$SEND_HELPER_PATH" | awk '{print $1}')"
-fi`,
+fi
+${nativeAgentProbe}`,
   );
   const res = await readAsRoot(
     remote,
@@ -660,6 +694,7 @@ export type PlanLinuxGsmOptions =
       cpuQuotaPercent?: number | undefined;
       linuxgsmUrl: string;
       linuxgsmSha256: string;
+      nativeAgent?: DesiredNativeAgent | undefined;
       agentUser?: string | undefined;
       console?: LinuxGsmConsole | undefined;
       current?: LinuxGsmFacts | undefined;
@@ -668,6 +703,7 @@ export type PlanLinuxGsmOptions =
       app: string;
       enabled: false;
       purgeData?: boolean | undefined;
+      keepAgentBounds?: boolean | undefined;
       current?: LinuxGsmFacts | undefined;
     };
 
@@ -677,6 +713,10 @@ export type PlanLinuxGsmOptions =
  */
 export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
   AppNameSchema.parse(options.app);
+  const current = options.current;
+  const removeAgent =
+    current?.nativeAgentPresent === true ||
+    (current?.sudoersSha256 !== undefined && (!options.enabled || !options.agentUser));
   if (!options.enabled) {
     const cur = options.current;
     const alreadyGone =
@@ -707,7 +747,9 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       purpose: "setup",
       app: options.app,
       findings: [],
-      steps: [step],
+      steps: removeAgent
+        ? [nativeAgentRemovalStep(options.app, options.keepAgentBounds), step]
+        : [step],
     };
   }
 
@@ -746,6 +788,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
 
   const rawParams = {
     app: options.app,
+    ...(options.nativeAgent || removeAgent ? { separateAgent: true } : {}),
     serverScript: options.serverScript,
     installMode: INSTALL_MODE,
     baseAptPackages: baseAptPackages(options.serverScript),
@@ -783,9 +826,10 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     cur.unitFailed === false &&
     cur.linuxgsmSha256 === parsed.data.linuxgsmSha256 &&
     cur.unitSha256 === parsed.data.unitSha256 &&
-    cur.sudoersSha256 === parsed.data.sudoersSha256 &&
-    cur.updateHelperSha256 === parsed.data.updateHelperSha256 &&
-    cur.sendHelperSha256 === parsed.data.sendHelperSha256;
+    (parsed.data.separateAgent ||
+      (cur.sudoersSha256 === parsed.data.sudoersSha256 &&
+        cur.updateHelperSha256 === parsed.data.updateHelperSha256 &&
+        cur.sendHelperSha256 === parsed.data.sendHelperSha256));
 
   const step: HostStep = {
     id: "linuxgsm",
@@ -802,7 +846,19 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     purpose: "setup",
     app: options.app,
     findings: [],
-    steps: [step],
+    steps: options.nativeAgent
+      ? [
+          step,
+          nativeAgentInstallStep(
+            options.app,
+            options.serverScript,
+            options.nativeAgent,
+            current?.nativeAgentSha256,
+          ),
+        ]
+      : removeAgent
+        ? [nativeAgentRemovalStep(options.app), step]
+        : [step],
   };
 }
 
@@ -950,6 +1006,7 @@ fi`,
     UNIT_SHA: data.unitSha256,
     UNIT_B64: Buffer.from(unitText, "utf8").toString("base64"),
     SUDOERS_PATH: sudoersPath,
+    SEPARATE_AGENT: data.separateAgent ? "1" : "0",
     SUDOERS_SHA: data.sudoersSha256 ?? "",
     SUDOERS_B64: sudoersText === "" ? "" : Buffer.from(sudoersText, "utf8").toString("base64"),
     SEND_HELPER_DIR: LINUXGSM_LIBEXEC_DIR,
@@ -1009,6 +1066,7 @@ if [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ]; then
 else
   ok=0
 fi
+if [ "$SEPARATE_AGENT" != "1" ]; then
 if [ -n "$SUDOERS_SHA" ]; then
   if [ -f "$SUDOERS_PATH" ] && [ ! -L "$SUDOERS_PATH" ]; then
     s_sha=$(sha256sum "$SUDOERS_PATH" | awk '{print $1}')
@@ -1038,6 +1096,7 @@ if [ -n "$SEND_HELPER_SHA" ]; then
   fi
 else
   [ ! -e "$SEND_HELPER_PATH" ] || ok=0
+fi
 fi
 if [ "$ok" = "1" ]; then
   echo state=in-place
@@ -1157,6 +1216,7 @@ chown root:root "$tmp_unit"
 chmod 0644 "$tmp_unit"
 mv -f "$tmp_unit" "$UNIT_PATH"
 
+if [ "$SEPARATE_AGENT" != "1" ]; then
 if [ -n "$UPDATE_HELPER_SHA" ]; then
   install -d -m 0755 -o root -g root "$SEND_HELPER_DIR"
   tmp_uhelper="$UPDATE_HELPER_PATH.tmp.$$"
@@ -1192,6 +1252,7 @@ if [ -n "$SUDOERS_SHA" ]; then
   mv -f "$tmp_sudo" "$SUDOERS_PATH"
 else
   rm -f "$SUDOERS_PATH"
+fi
 fi
 
 systemctl daemon-reload

@@ -724,6 +724,8 @@ export const HostFactsSchema = z.object({
   snapshotDirs: z.array(z.string()).default([]),
   /** Root-owned game-server bounds manifest SHA-256 digests already on the server, keyed by app name. */
   gameAgentBounds: z.record(z.string(), z.string()).optional(),
+  /** Managed native game agent units, including inactive ones needing teardown. */
+  nativeGameAgents: z.array(AppNameSchema).optional(),
   /** Copy-control forced command script on a copy server (`/usr/local/sbin/opscrew-copy-control`, ADR 0042). */
   copyControl: z
     .object({

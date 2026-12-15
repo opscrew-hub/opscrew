@@ -151,6 +151,7 @@ export {
   commandHealthWaitSeconds,
 } from "./runtime/healthcheck";
 export { linuxGsmProcessCommand, linuxGsmService } from "./runtime/linuxgsm";
+export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./storage";

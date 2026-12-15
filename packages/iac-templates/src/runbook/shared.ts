@@ -1,5 +1,6 @@
 import {
   type DeployPlan,
+  gameServerAgentOf,
   ghcrImageFor,
   linuxGsmOf,
   publicPortsOf,
@@ -195,6 +196,7 @@ export function deploySections(
   const native = linuxGsmOf(plan);
   if (native !== undefined) {
     const ports = publicPortsOf(plan).map(({ port, protocol }) => `${port}/${protocol}`);
+    const agent = gameServerAgentOf(plan);
     return [
       "## Bare-metal LinuxGSM",
       "",
@@ -209,6 +211,37 @@ export function deploySections(
         : []),
       "Back up the game folder separately before making changes. Service snapshots and a Git revert cannot restore the world.",
       "",
+      ...(agent === undefined
+        ? []
+        : [
+            "### Game action agent",
+            "",
+            `The approved host plan installs \`opscrew-game-agent-${plan.app.name}.service\` as the deploy user. It connects outbound only.`,
+            `The approved actions are ${agent.allowedActions.join(", ")}. Changes require a newly approved host plan.`,
+            "The deploy workflow delivers the environment's game agent token over a private channel. Without a token the agent waits offline.",
+            "After rotating or revoking the dashboard token, run the workflow to refresh the local credentials.",
+            ...(agent.allowedActions.includes("config-edit")
+              ? [
+                  `Edit only approved keys in existing key=value files under \`/srv/gamesrv/${plan.app.name}/serverfiles\`. The game user writes these files.`,
+                ]
+              : []),
+            ...(agent.worldDir &&
+            agent.backupLimits &&
+            (agent.allowedActions.includes("world-backup") ||
+              agent.allowedActions.includes("game-update"))
+              ? [
+                  `The game user copies \`/srv/gamesrv/${plan.app.name}/serverfiles/${agent.worldDir}\` into \`/srv/gamesrv/${plan.app.name}/game-backups/${agent.backupLimits.dir}\` and retains up to ${agent.backupLimits.maxCount} copies.`,
+                  "Large backups and updates can outlast the dashboard's wait. Check the server audit for completion before retrying.",
+                ]
+              : []),
+            ...(agent.allowedActions.includes("game-update")
+              ? [
+                  "An update stops the running game, verifies a new world backup, runs the game's updater as the game user and restores the previous service state. The audit records SHA-256 fingerprints of the approved build marker or installation metadata.",
+                ]
+              : []),
+            `Check the redacted action log in \`${appDir(plan)}/game-agent.audit.jsonl\`. Keep it private.`,
+            "",
+          ]),
     ];
   }
   const branch = plan.cicd.branch;

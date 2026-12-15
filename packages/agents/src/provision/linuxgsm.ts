@@ -15,14 +15,20 @@ import {
   type HostPlan,
   type HostPrivilege,
   inspectLinuxGsm,
-  type LinuxGsmConsole,
   type LinuxGsmFacts,
   linuxGsmUnitName,
   planLinuxGsm,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists } from "@opscrew/core";
-import { IMAGES, TOOLS } from "@opscrew/iac-templates";
+import {
+  checkGameServerAgent,
+  gameAgentApprovalNote,
+  IMAGES,
+  renderGameAgentBounds,
+  renderNativeGameAgentScript,
+  TOOLS,
+} from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   gameServerAgentOf,
@@ -89,10 +95,8 @@ export function cloudLinuxGsmPlan(
   const lgsm = linuxGsmOf(plan);
   if (lgsm !== undefined) {
     requireValidGameServerPolicies(plan);
-    const agent = gameServerAgentOf(plan);
-    const consoleMode: LinuxGsmConsole | undefined =
-      agent === undefined ? undefined : agent.console === "rcon" ? "rcon" : "linuxgsm";
-    const agentUser = "deploy";
+    checkGameServerAgent(plan);
+    const bounds = renderGameAgentBounds(plan);
     return planLinuxGsm({
       app: plan.app.name,
       enabled: true,
@@ -102,7 +106,9 @@ export function cloudLinuxGsmPlan(
       cpuQuotaPercent: lgsm.cpuQuotaPercent,
       linuxgsmUrl: TOOLS.linuxgsm.url,
       linuxgsmSha256: TOOLS.linuxgsm.sha256,
-      ...(agent === undefined ? {} : { agentUser, console: consoleMode }),
+      ...(bounds === undefined
+        ? {}
+        : { nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript() } }),
       current,
     });
   }
@@ -110,6 +116,7 @@ export function cloudLinuxGsmPlan(
     return planLinuxGsm({
       app: plan.app.name,
       enabled: false,
+      keepAgentBounds: gameServerAgentOf(plan) !== undefined,
       purgeData: options.purgeData,
       current,
     });
@@ -162,6 +169,7 @@ async function applyLinuxGsmOnRemote(
   const title = enabled
     ? `Install bare-metal LinuxGSM runtime (${lgsm.serverScript} via ${unit})`
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
+  const note = enabled ? gameAgentApprovalNote(plan) : undefined;
 
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,
@@ -171,6 +179,7 @@ async function applyLinuxGsmOnRemote(
     // Installing or removing the bare-metal LinuxGSM runtime never changes SSH or firewall.
     verifyLogin: async () => true,
     title,
+    ...(note === undefined ? {} : { intro: [note] }),
     server: "the server",
     planOf: "the bare-metal LinuxGSM runtime",
     upToDate: enabled

@@ -26,6 +26,7 @@ import {
   appServerVariables,
   type CloudInitInputs,
   checkEnvironmentKey,
+  checkGameServerAgent,
   DEPLOY_SECRETS,
   githubEnvironment,
   homeMode,
@@ -661,6 +662,7 @@ async function provisionFlow(
   const services = options.services ?? {};
   const root = deps.paths.root;
   let plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
+  if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
