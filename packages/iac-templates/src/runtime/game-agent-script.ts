@@ -1,6 +1,58 @@
 import { GAME_RCON_PASSWORD_MIN_LENGTH } from "@opscrew/plan-schema";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 
+/** Shared recursive value redaction. Each runtime supplies its own secrets and output patterns. */
+export const GAME_REDACTOR = `
+function redactString(rawText, maxLen) {
+  let text = String(rawText);
+  for (const secret of secretValues) {
+    if (secret.length < 8) continue;
+    text = text.split(secret).join("[REDACTED]");
+    const escaped = JSON.stringify(secret).slice(1, -1);
+    if (escaped !== secret && escaped.length >= 8) {
+      text = text.split(escaped).join("[REDACTED]");
+    }
+  }
+  for (const pattern of SECRET_PATTERNS) {
+    text = text.replace(pattern, (_m, prefix) => (prefix ? \`\${prefix}[REDACTED]\` : "[REDACTED]"));
+  }
+  if (typeof maxLen === "number" && text.length > maxLen) {
+    text = \`\${text.slice(0, maxLen)}...[truncated]\`;
+  }
+  return text;
+}
+
+function redactValue(value, maxLen) {
+  if (typeof value === "string") return redactString(value, maxLen);
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, maxLen));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) out[k] = redactValue(v, maxLen);
+    }
+    return out;
+  }
+  return value;
+}`;
+
+/** Shared key=value patch, after each backend has validated the path, keys and values. */
+export const GAME_CONFIG_PATCH = `
+  // The final newline ends the last line; it starts no empty one.
+  const lines = current.length === 0 ? [] : current.replace(/\\r?\\n$/, "").split(/\\r?\\n/);
+  const remaining = new Map(Object.entries(updates || {}));
+  const next = lines.map((line) => {
+    const idx = line.indexOf("=");
+    if (idx <= 0 || line.trimStart().startsWith("#")) return line;
+    const key = line.slice(0, idx).trim();
+    if (!remaining.has(key)) return line;
+    const val = String(remaining.get(key)).replace(/[\\r\\n\\0]/g, "");
+    remaining.delete(key);
+    return \`\${key}=\${val}\`;
+  });
+  for (const [key, val] of remaining.entries()) {
+    next.push(\`\${key}=\${String(val).replace(/[\\r\\n\\0]/g, "")}\`);
+  }`;
+
 /**
  * Generates the self-contained Node 24 ESM script (`game-agent/game-agent.mjs`) installed into
  * `opscrew-game-agent` (ADR 0043 D2–D4).
@@ -123,37 +175,7 @@ function loadBounds() {
 const secretValues = new Set();
 if (AGENT_TOKEN.length >= 8) secretValues.add(AGENT_TOKEN);
 
-function redactString(rawText, maxLen) {
-  let text = String(rawText);
-  for (const secret of secretValues) {
-    if (secret.length < 8) continue;
-    text = text.split(secret).join("[REDACTED]");
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    if (escaped !== secret && escaped.length >= 8) {
-      text = text.split(escaped).join("[REDACTED]");
-    }
-  }
-  for (const pattern of SECRET_PATTERNS) {
-    text = text.replace(pattern, (_m, prefix) => (prefix ? \`\${prefix}[REDACTED]\` : "[REDACTED]"));
-  }
-  if (typeof maxLen === "number" && text.length > maxLen) {
-    text = \`\${text.slice(0, maxLen)}...[truncated]\`;
-  }
-  return text;
-}
-
-function redactValue(value, maxLen) {
-  if (typeof value === "string") return redactString(value, maxLen);
-  if (Array.isArray(value)) return value.map((item) => redactValue(item, maxLen));
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (v !== undefined) out[k] = redactValue(v, maxLen);
-    }
-    return out;
-  }
-  return value;
-}
+${GAME_REDACTOR.slice(1)}
 
 function redact(value) {
   return typeof value === "string"
@@ -561,21 +583,7 @@ function applyConfigEdit(bounds, relPath, updates) {
   } catch (err) {
     if (!err || err.code !== "ENOENT") throw err;
   }
-  // The final newline ends the last line; it starts no empty one.
-  const lines = current.length === 0 ? [] : current.replace(/\\r?\\n$/, "").split(/\\r?\\n/);
-  const remaining = new Map(Object.entries(updates || {}));
-  const next = lines.map((line) => {
-    const idx = line.indexOf("=");
-    if (idx <= 0 || line.trimStart().startsWith("#")) return line;
-    const key = line.slice(0, idx).trim();
-    if (!remaining.has(key)) return line;
-    const val = String(remaining.get(key)).replace(/[\\r\\n\\0]/g, "");
-    remaining.delete(key);
-    return \`\${key}=\${val}\`;
-  });
-  for (const [key, val] of remaining.entries()) {
-    next.push(\`\${key}=\${String(val).replace(/[\\r\\n\\0]/g, "")}\`);
-  }
+${GAME_CONFIG_PATCH.slice(1)}
   writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
 

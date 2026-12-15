@@ -47,6 +47,7 @@ import {
   renderRuntimeFiles,
   serverComposePath,
 } from "../runtime";
+import { checkGameServerAgent } from "../runtime/game-agent";
 import { hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
@@ -77,7 +78,7 @@ import {
   serviceEnvFiles,
 } from "./env-files";
 import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
-import { gameAgentUploadEnv, gameAgentUploadLines } from "./game-agent";
+import { gameAgentUploadEnv, gameAgentUploadLines, nativeGameAgentStep } from "./game-agent";
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
@@ -2401,6 +2402,7 @@ export function renderWorkflowFiles(
   plan: DeployPlan,
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
+  if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -2653,6 +2655,7 @@ function linuxGsmWorkflow(
           ...setup,
         ]
       : []),
+    ...nativeGameAgentStep(plan, reach, deploysInPlace(plan) ? HERE : OVER_SSH),
     `- name: Check ${unit}`,
     ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
     "  run: |",
