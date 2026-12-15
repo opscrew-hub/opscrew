@@ -7,19 +7,22 @@ import {
   EDGE_PROJECT,
   EDGE_PROXIES,
   edgeProxy,
+  linuxGsmService,
   localComposeProject,
   portainerStackName,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { componentServer, plannedComponents } from "../status/components";
 import type { ContainersOf } from "./targets";
 
-/** A part of the app whose lines `logs` reads: the name it shows, what it is, its containers. */
+/** A part of the app whose lines `logs` reads: the name it shows, what it is, its containers or systemd unit. */
 export interface LogPart extends ContainersOf {
   service: string;
   what: string;
   /** The server that runs it: `app`, or an extra server for a service placed there. */
   server: string;
+  /** Native systemd unit name (e.g. `opscrew-gamesrv-<app>.service`) when not backed by Docker. */
+  systemdUnit?: string;
   /** Said in the first line, after how far back the lines go. */
   note?: string;
 }
@@ -36,13 +39,26 @@ export function logParts(plan: DeployPlan): LogPart[] {
       : provider === "localhost"
         ? localComposeProject(plan)
         : plan.app.name;
-  const components = plannedComponents(plan).map((component) => ({
+  const components: LogPart[] = plannedComponents(plan).map((component) => ({
     service: component.service,
     what: `${component.what} (${component.service})`,
     server: componentServer(plan, component.service),
     project,
     composeService: component.service,
   }));
+  // Native LinuxGSM runs as a systemd unit outside Compose; expose it as `app` (the default
+  // `--service`) so `opscrew logs` reads its journal even after a failed first start (#376).
+  if (linuxGsmOf(plan) !== undefined && !components.some((c) => c.service === "app")) {
+    const unit = linuxGsmService(plan);
+    components.unshift({
+      service: "app",
+      what: `the LinuxGSM service (${unit})`,
+      server: APP_SERVER,
+      project,
+      composeService: "app",
+      systemdUnit: unit,
+    });
+  }
   const cronJobs = plan.processes.cron
     .filter((job) => job.enabled)
     .map((job) => ({

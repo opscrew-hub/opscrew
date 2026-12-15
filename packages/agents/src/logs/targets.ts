@@ -26,10 +26,14 @@ import { serverShell } from "../status/servers";
 import {
   dockerLogLine,
   isContainerName,
+  journalctlArgs,
+  journalLogLine,
   type LogsQuery,
   listArgs,
   logsArgs,
   remoteFollow,
+  remoteJournalFollow,
+  remoteJournalRead,
   remoteRead,
 } from "./commands";
 
@@ -404,6 +408,102 @@ export async function dockerLogs(
     default:
       throw new Error(`A site on ${plan.target.provider} has no containers.`);
   }
+}
+
+/** A place whose native systemd journal lines `logs` reads, read-only. */
+export interface JournalLogs {
+  where: string;
+  audit: string;
+  read(unit: string, query: Omit<LogsQuery, "follow">): Promise<ContainerLogLine[]>;
+  follow(
+    unit: string,
+    query: Omit<LogsQuery, "follow">,
+    push: (line: ContainerLogLine) => void,
+    signal: AbortSignal,
+  ): Promise<void>;
+}
+
+/** {@link JournalLogs} over SSH for a native systemd service (e.g. LinuxGSM, #376). */
+function sshJournalLogs(
+  deps: Pick<PhaseDeps, "redactor">,
+  { remote, sudo, words }: SshAccess,
+): JournalLogs {
+  const failed = (unit: string, result: CommandResult): OpsCrewError => {
+    if (result.exitCode === 255 || result.timedOut === true) return noAnswer(words.server);
+    const stderrLines = result.stderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    const said = deps.redactor.redact(stderrLines.at(-1) ?? "").slice(0, 300);
+    const detail = said === "" ? "" : `: ${said}`;
+    return new OpsCrewError(
+      "COMMAND_FAILED",
+      `Systemd journal ${words.where} could not read logs for ${unit} (exit code ${result.exitCode})${detail}.`,
+      {
+        hint: "Check that systemd-journald is available and this SSH login can read unit journals, then run `opscrew status` to inspect the service.",
+      },
+    );
+  };
+  return {
+    ...words,
+    async read(unit, query) {
+      const args = journalctlArgs(unit, query);
+      const result = await remote.run(remoteJournalRead(args, sudo), { timeoutMs: 60_000 });
+      if (result.exitCode !== 0) throw failed(unit, result);
+      return result.stdout
+        .split(/\r?\n/)
+        .flatMap((line) => journalLogLine(line) ?? [])
+        .sort(byTime);
+    },
+    async follow(unit, query, push, signal) {
+      const args = journalctlArgs(unit, { ...query, follow: true });
+      let result: CommandResult;
+      try {
+        result = await remote.run(remoteJournalFollow(args, sudo), {
+          timeoutMs: Number.POSITIVE_INFINITY,
+          onLine: (_stream, text) => {
+            const parsed = journalLogLine(text);
+            if (parsed !== undefined) push(parsed);
+          },
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      if (result.exitCode !== 0 && !signal.aborted) throw failed(unit, result);
+    },
+  };
+}
+
+/**
+ * The native systemd journal place of the plan's app server, connected over SSH (cloud or own
+ * server, including before a deployment PR exists).
+ */
+export async function journalLogs(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: {
+    services?: LogServices | undefined;
+    hostKey?: string | undefined;
+  },
+): Promise<JournalLogs> {
+  const services = options.services ?? {};
+  const server = await previewServer(deps, plan);
+  const { provider } = server.plan.target;
+  if (isCloudProvider(provider)) {
+    return sshJournalLogs(deps, await cloudServerSsh(server.deps, server.plan, services));
+  }
+  if (provider === "own") {
+    return sshJournalLogs(
+      deps,
+      await ownServerSsh(server.deps, server.plan, services, options.hostKey),
+    );
+  }
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Native systemd journal logs are only available on server targets, not ${provider}.`,
+  );
 }
 
 /** A place whose files in the app's folder `logs --failed` reads, read-only. */

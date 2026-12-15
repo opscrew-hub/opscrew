@@ -4,8 +4,8 @@
  * access `logs` uses and masked as every line.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
-import { FAILED_DEPLOY_DIR } from "@opscrew/iac-templates";
-import { type DeployPlan, isServerlessProvider } from "@opscrew/plan-schema";
+import { FAILED_DEPLOY_DIR, linuxGsmService } from "@opscrew/iac-templates";
+import { type DeployPlan, isServerlessProvider, linuxGsmOf } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { shortImage } from "../rollback/versions";
@@ -81,12 +81,11 @@ export async function readFailedLogs(
   });
   const about = await files.read(`${FAILED_DEPLOY_DIR}/about`);
   if (about === undefined || aboutValue(about, "image") === "") {
-    return logRead(
-      deps.redactor.redact(
-        `No failed deploy's lines are kept ${files.where}: they are kept when a new version fails its checks. ${RUNNING_NOW}`,
-      ),
-      [],
-    );
+    const message =
+      linuxGsmOf(plan) !== undefined
+        ? `No failed deploy's lines are kept ${files.where}. For a native LinuxGSM service, run \`opscrew logs\` to read the systemd journal for ${linuxGsmService(plan)}.`
+        : `No failed deploy's lines are kept ${files.where}: they are kept when a new version fails its checks. ${RUNNING_NOW}`;
+    return logRead(deps.redactor.redact(message), []);
   }
   const failed = aboutValue(about, "failed");
   const process = /^process (.+)$/.exec(failed)?.[1];
