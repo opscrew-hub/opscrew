@@ -155,14 +155,12 @@ reviews and merges every pull request; nothing reaches `main` any other way.
    - **Discussion goes on that issue too:** questions, the lead's answers and coordination with
      the lead are comments on the feature's issue. Never open a new issue to discuss or ask about
      a feature that already has one.
-   - **No issue yet: Spec Kit first, then the issue** (Mihailo, 2026-12-09).
-     - **First:** check the open issues and pull requests, so nobody else is on it.
-     - **Then:** write the feature folder (below): `research.md`, `spec.md`, `plan.md` and
-       `tasks.md`. Use the Spec Kit skills with Claude Code; other agents write the same files
-       by hand, with the closest feature folder as the template.
-     - **Last:** open the issue, its body listing the waves with their task IDs and linking
-       `tasks.md`.
-     - **If the lead already opened one:** use that one.
+   - **Plan before implementing** (Mihailo, 2026-12-15). Check open issues and pull
+     requests first. A proposal may come before or after planning. On acceptance, use
+     that issue for the feature. Complete the feature folder below before coding.
+   - The lead normally writes the specs directly on `main`. Reserve a separate spec review
+     for exceptional cases, such as a change to the safety model. Contributors include
+     their specs in the feature pull request.
 4. **Claim on the feature's issue** before you build anything, so two people never build the same
    thing. When you opened the issue yourself, opening it is the claim's first step.
    - **How:** assign yourself (`gh issue edit <n> --add-assignee @me`) and comment "Starting
@@ -361,6 +359,16 @@ tasks meanwhile, before:
 4. When blocked, write down what blocks you and why, in an issue or the pull request, and go on
    with what isn't blocked.
 
+## Reviewer sessions
+
+- **One temporary session per pull request** (founder, 2026-12-15). Start the reviewer
+  separately from the implementer. Keep its ID and reviewed commit locally by repository
+  and PR number. Resume it for retries and re-reviews (`claude --resume <id>` or equivalent)
+  on any plan or API. Send the changes, replies and checks since the last review. For
+  stateless APIs, retain the conversation privately and reuse its prefix for caching.
+- **On merge or closure**, have the runner remove that session and its local state
+  automatically. The lead checks for missed closures at startup and handles cleanup if the
+  runner cannot. Leave shared history and worktrees alone. Start fresh on reopening.
 
 <!-- BEGIN:turborepo-agent-rules -->
 

@@ -67,6 +67,7 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
   - **What to do:** follow each queued or running run to its end (`gh run watch <id>
     --exit-status`), and fix a red one at once.
   - **Why:** a run nobody started by hand is still a run of `main`.
+- Follow [Reviewer sessions](AGENTS.md#reviewer-sessions) throughout the review cycle.
 - **The review cycle:** build, review, fix the findings, re-review (when the fixes aren't trivial),
   then merge.
   - **Findings:** rated blocking, low or nit. Every one gets fixed before the merge, cheap nits
@@ -125,8 +126,8 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
   - **How:** the lead makes it itself, with no spec workflow run, issue or pull request. Run the
     local checks for what it touches (`pnpm lint` and the affected package's typecheck and tests),
     then commit it straight to `main`.
-  - **Not small:** features, and fixes that change specified behaviour. They go through Spec Kit
-    first (`spec.md`, `plan.md`, `tasks.md`), then a GitHub issue, a branch and a pull request.
+  - **Not small:** features and fixes that change specified behaviour follow
+    [Before you start](AGENTS.md#before-you-start) and go through a pull request.
 - Stalled contributor PRs and issues (urgency-scaled takeover):
   - **Unclaimed ready tasks:** pick up after **1–2 hours** for release-blocking work or **4–6
     hours** for routine work (or immediately when unassigned and you have capacity).

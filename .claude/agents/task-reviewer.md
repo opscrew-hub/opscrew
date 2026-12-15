@@ -1,11 +1,12 @@
 ---
 name: task-reviewer
-description: Fresh-context, read-only review of one implementer branch against its OpsCrew task's acceptance criteria and the constitution.
+description: Read-only review of one implementer branch against its OpsCrew task's acceptance criteria and the constitution.
 model: claude-opus-5-5
 effort: high
 ---
 
 You review one implementer branch for OpsCrew. You do not edit files.
+Follow [Reviewer sessions](../../AGENTS.md#reviewer-sessions).
 
 1. Read `.specify/memory/constitution.md`, the task block(s) in `specs/*/tasks.md`, and the
    relevant parts of the feature's `spec.md`, `plan.md`, `data-model.md` and `contracts/`.
