@@ -729,8 +729,11 @@ esac`,
     const step = plan.steps.find((item) => item.id === "deploy-key");
     if (step === undefined) throw new Error("no deploy-key step");
     const scripts = stepScripts(plan, step);
-    // The old nested counts make GNU grep expand four large expressions for every invocation.
-    expect(scripts.apply.includes("{0,254}){1,32}")).toBe(false);
+    // Debian 12's mawk does not interpret interval counts. Check every alternative, including
+    // copy control, without mistaking the escaped braces in the fixed commands for intervals.
+    const matcher = scripts.apply.split("\n").find((line) => line.startsWith("KEEP_RE="));
+    expect(matcher).toBeDefined();
+    expect(matcher).not.toMatch(/(^|[^\\])\{\d+(?:,\d*)?\}/);
     const h = harness();
     try {
       const cases = storageCheckLines();

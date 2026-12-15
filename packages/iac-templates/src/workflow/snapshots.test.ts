@@ -2656,6 +2656,11 @@ describe("storage server snapshots (feature 076, T7617)", () => {
     const capture = snapshotFunctions(plan, "files", '"$APPS_DIR"/shop').join("\n");
     expect(capture).toContain("storage-files.tar");
     expect(capture).not.toContain("links.keys");
+    // The embedded verifier names its container path. Only the drill creates a test key.
+    const outsideDrill = script
+      .replaceAll("`${VERIFIER_KEYS_DIR}/links.keys`", "")
+      .replaceAll('"$_drill_dir"/keys/links.keys', "");
+    expect(outsideDrill).not.toContain("links.keys");
     expect(script).not.toContain("/srv/storage-edge");
     // Volume space check: folder size + 1 GiB (1048576 KiB) before copying.
     expect(script).toContain("_sf_need=$(( _sf_used + 1048576 ))");

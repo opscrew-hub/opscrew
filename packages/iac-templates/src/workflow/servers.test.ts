@@ -564,9 +564,9 @@ describe("the deploy on the storage server (076, T7609)", () => {
       const text = content(plan);
       // T7617 keeps snapshots in <root>/.snapshots/<id>/, guarded by snapshot_take's volume mount
       // and marker check before mkdir -p <root>/.snapshots.
-      const read = text
-        .split("\n")
-        .filter((line) => line.includes(root) && !line.includes(`${root}/.snapshots`));
+      const read = [...text.matchAll(/[^\n]+/g)].filter(
+        ([line]) => line.includes(root) && !line.includes(`${root}/.snapshots`),
+      );
       // Only controlled drill paths and read-only space checks may refer to the root here.
       // The drill's scratch directory, like snapshots, needs its own volume guard.
       const drillStart = text.indexOf("_drill_kind=manual");
@@ -592,8 +592,9 @@ describe("the deploy on the storage server (076, T7609)", () => {
         `_drill_free_kb="$(df -Pk ${root} | awk 'NR == 2 {print $4}')"`,
       ]);
       expect(read.length).toBeGreaterThan(0);
-      for (const line of read) {
-        if (drillLines.has(line.trim())) continue;
+      for (const match of read) {
+        const line = match[0];
+        if (match.index > drillStart + marker && drillLines.has(line.trim())) continue;
         expect(line).toMatch(/mountpoint -q |\/\.opscrew-volume |\[ -x |chmod o\+x /);
       }
       expect(text).not.toContain(`${root}/shop`);
