@@ -70,6 +70,8 @@ game:
 - **Deployment:** systemd owns the game process and game ports. The deployment workflow checks
   the native service without building a game image or publishing the same ports in Compose.
   To change the installed game version, use LinuxGSM's update command as the game user.
+  Keep supporting services on the same host. OpsCrew refuses an in-place migration from
+  Docker. Back up the game and use a fresh dedicated host to switch runtimes.
 - **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` (system user
   with `nologin` shell) using `Type=oneshot` + `RemainAfterExit=yes` with `NoNewPrivileges=true`,
   `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,

@@ -314,19 +314,29 @@ per-game container images. Docker remains available as an explicit opt-in second
 - **Updating the pinned LinuxGSM release and `aptPackages` allowlist:** `ALLOWED_LINUXGSM_APT_PACKAGES`
   (`packages/plan-schema/src/game-server.ts`) is intentionally a curated static allowlist (never
   auto-populated at runtime). Whenever `LINUXGSM_RELEASE` (`packages/iac-templates/src/pins.ts`) is
-  bumped to a newer LinuxGSM version: (1) diff the new version's `lgsm/data/ubuntu-24.04.csv`
-  against `ALLOWED_LINUXGSM_APT_PACKAGES` and `LINUXGSM_BASE_APT_PACKAGES`, (2) review and add any
+  bumped to a newer LinuxGSM version: (1) compare its Ubuntu dependency CSVs (including 26.04)
+  against `ALLOWED_LINUXGSM_APT_PACKAGES`, `LINUXGSM_BASE_APT_PACKAGES` and the SteamCMD libraries.
+  Recheck `NON_STEAM_SERVERS` against the launchers whose default configurations omit `appid`.
+  (2) Review and add any
   new legitimate runtime packages to `ALLOWED_LINUXGSM_APT_PACKAGES`, and (3) run
   `pnpm --filter @opscrew/plan-schema gen:schemas` to update `declared.schema.json` and
   `plan.schema.json` before releasing Core and syncing Control Plane / `templates` / `gamesrv`.
 - **Dedicated unprivileged user and hardened systemd unit:** a hash-approved root-owned host step
   (`linuxgsm`) creates `gamesrv-<app>` (home `/srv/gamesrv/<app>`, mode `0750`, no general `sudo`),
-  installs base + allowlisted apt dependencies (enabling `dpkg --add-architecture i386` when `:i386`
-  packages are requested), downloads `linuxgsm.sh` pinned by commit SHA and SHA-256 digest, and
+  installs base and allowlisted apt dependencies. SteamCMD games include 32-bit libraries by
+  default. Any i386 dependency requires amd64 before enabling i386. The step downloads
+  `linuxgsm.sh` pinned by commit SHA and SHA-256 digest and
   installs `opscrew-gamesrv-<app>.service` (`NoNewPrivileges=true`, `ProtectSystem=strict`,
   `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,
   `Environment=TMUX_TMPDIR=/srv/gamesrv/<app>/.tmux`, cgroup `MemoryMax=`, `TasksMax=`,
   `CPUQuota=`). Single-app-per-server in v1 (refused with `shares`).
+- **First install (issues #367 and #368):** only systemd runs the game. The host plan binds
+  the dependency list and unattended install mode, and discloses that LinuxGSM may accept a
+  game's EULA. Before startup the unprivileged game user runs `auto-install` for a fresh
+  or interrupted installation. The root-owned `/etc/opscrew/gamesrv/<app>.installing` marker
+  identifies an interrupted download of this launcher. Clear it only after success and a
+  non-empty game file. Preserve existing installations and refuse in-place conversion from a
+  Docker deployment. There is no automatic container removal or game data migration.
 - **Action agent bounds, tmux socket, and RCON secret delivery unchanged:** `opscrew-game-agent-<app>.service`
   remains outbound-only (`wss://`, no inbound port), reads the same root-owned
   `/etc/opscrew/game-agent/<app>/bounds.json` read-only, emits the exact same WebSocket protocol
