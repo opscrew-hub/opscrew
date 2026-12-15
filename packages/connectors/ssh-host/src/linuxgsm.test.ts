@@ -167,20 +167,34 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       linuxgsmUrl: PIN_URL,
       linuxgsmSha256: PIN_SHA,
     });
-    const step = plan.steps[0]!;
+    const [step] = plan.steps;
+    if (!step) throw new Error("Expected an install step");
     expect(step.title).toContain("auto-install");
     expect(step.title).toContain("EULA");
     expect(step.params.installMode).toBe("auto-install-if-missing");
+    expect(step.params.baseAptPackages).toContain("libsdl2-2.0-0:i386");
+    expect(() =>
+      linuxGsmStepScripts({ ...step, params: { ...step.params, baseAptPackages: "curl" } }),
+    ).toThrow(/baseAptPackages/);
     const { installMode: _, ...legacy } = step.params;
     expect(() => linuxGsmStepScripts({ ...step, params: legacy })).toThrow(/installMode/);
-    expect(hostPlanHash({ ...plan, steps: [{ ...step, params: legacy }] })).not.toBe(hostPlanHash(plan));
+    expect(hostPlanHash({ ...plan, steps: [{ ...step, params: legacy }] })).not.toBe(
+      hostPlanHash(plan),
+    );
 
     const scripts = stepScripts(plan, step);
     expect(scripts.timeoutMs).toBeGreaterThanOrEqual(60 * 60_000);
     expect(scripts.apply).toContain("NEEDS_I386='1'");
     for (const dep of [
-      "distro-info", "hostname", "lib32gcc-s1", "lib32stdc++6", "pigz", "procps",
-      "uuid-runtime", "libsdl2-2.0-0:i386", "libcurl4t64",
+      "distro-info",
+      "hostname",
+      "lib32gcc-s1",
+      "lib32stdc++6",
+      "pigz",
+      "procps",
+      "uuid-runtime",
+      "libsdl2-2.0-0:i386",
+      "libcurl4t64",
     ]) {
       expect(scripts.apply.match(/^APT_PACKAGES='([^']+)'/m)?.[1]?.split(" ")).toContain(dep);
     }
@@ -323,14 +337,18 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       linuxgsmUrl: PIN_URL,
       linuxgsmSha256: PIN_SHA,
     });
-    const noI386Scripts = linuxGsmStepScripts(noI386Plan.steps[0]!);
+    const [noI386] = noI386Plan.steps;
+    if (!noI386) throw new Error("Expected an install step");
+    const noI386Scripts = linuxGsmStepScripts(noI386);
     assertValidPosixShell(noI386Scripts.check);
     assertValidPosixShell(noI386Scripts.apply);
     assertValidPosixShell(noI386Scripts.verify);
     expect(noI386Scripts.apply).toContain("NEEDS_I386='0'");
 
     const removePlan = planLinuxGsm({ app: "pz", enabled: false, purgeData: true });
-    const removeScripts = stepScripts(removePlan, removePlan.steps[0]!);
+    const [remove] = removePlan.steps;
+    if (!remove) throw new Error("Expected a removal step");
+    const removeScripts = stepScripts(removePlan, remove);
     assertValidPosixShell(removeScripts.check);
     assertValidPosixShell(removeScripts.apply);
     assertValidPosixShell(removeScripts.verify);
@@ -348,10 +366,9 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       linuxgsmUrl: PIN_URL,
       linuxgsmSha256: PIN_SHA,
     });
-    const tampered = {
-      ...plan.steps[0]!,
-      params: { ...plan.steps[0]!.params, unitSha256: "0".repeat(64) },
-    };
+    const [step] = plan.steps;
+    if (!step) throw new Error("Expected an install step");
+    const tampered = { ...step, params: { ...step.params, unitSha256: "0".repeat(64) } };
     expect(() => linuxGsmStepScripts(tampered)).toThrow(/unitSha256/);
 
     expect(() =>
