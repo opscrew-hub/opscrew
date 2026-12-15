@@ -36,6 +36,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { backgroundJobsWarning } from "../design/background-jobs";
 import { type CodeChange, readScanReport } from "../design/code-changes";
+import { patchDockerignore } from "../design/dockerignore";
 import { releaseCommandNote } from "../design/release";
 import { scanSecrets } from "../provision/checklist";
 import {
@@ -376,9 +377,10 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
   };
   const pending = plan.codeChanges.filter((change) => change.status === "pending");
 
-  // 3. Deterministic files, only when missing. OpsCrew writes its Dockerfile only when it builds
-  // the image with it; another builder needs none.
+  // 3. Deterministic files: create when missing, or apply minimal safe updates to outdated
+  // `.dockerignore` files while preserving custom rules and negation order (#374).
   const createdFiles: string[] = [];
+  const editedFiles: string[] = [];
   const forAgent: CodeChange[] = [];
   /** Ids of the changes OpsCrew made itself (shown as such in the pull request). */
   const byOpsCrew = new Set<string>();
@@ -416,7 +418,33 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     if (template === undefined) {
       forAgent.push(change);
     } else if (await exists(join(paths.root, change.path))) {
-      set(change, "skipped", `${change.path} already exists; OpsCrew left it as it is.`);
+      if (change.kind === "dockerignore") {
+        const existing = (await readTextIfExists(join(paths.root, change.path))) ?? "";
+        const patched = patchDockerignore(existing);
+        if (patched.conflicts.length > 0) {
+          warn(
+            `${change.path} has custom negation rules that conflict with OpsCrew's recommended exclusions (${patched.conflicts.join(", ")}); OpsCrew left those untouched.`,
+          );
+        }
+        if (patched.changed) {
+          await writeFileAtomic(join(paths.root, change.path), patched.content);
+          editedFiles.push(change.path);
+          set(
+            change,
+            "applied",
+            `Updated ${change.path} with ${plural(patched.missing.length, "missing recommended exclusion")} while preserving existing rules.`,
+          );
+          byOpsCrew.add(change.id);
+        } else {
+          set(
+            change,
+            "skipped",
+            `${change.path} already covers OpsCrew's recommended exclusions; OpsCrew left it as it is.`,
+          );
+        }
+      } else {
+        set(change, "skipped", `${change.path} already exists; OpsCrew left it as it is.`);
+      }
     } else {
       toWrite.push({ ...template, path: change.path });
       set(change, "applied", "Written by OpsCrew from its template for this stack.");
@@ -481,7 +509,6 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       : isServerlessTarget(deployTarget)
         ? serverlessStaticPlaybook(serverlessName(deployTarget.provider))
         : playbookFor(facts);
-  const editedFiles: string[] = [];
   /** Writes edited and new files, edited ones keeping their mode (the build must still read them). */
   const writeEdited = async (files: readonly EditedFile[]) => {
     for (const file of files) {

@@ -25,6 +25,7 @@ import {
 import { z } from "zod";
 import { readValidJson } from "../shared/files";
 import { runtimeLanguageOf } from "./builder";
+import { analyzeDockerignore } from "./dockerignore";
 
 /** One entry of `plan.codeChanges`. */
 export type CodeChange = DeployPlan["codeChanges"][number];
@@ -55,6 +56,8 @@ export interface CodeChangeSignals {
   djangoSettings?: { path: string; staticRoot: boolean };
   /** Trusted-proxy detection findings across Express, Laravel, Django, and uvicorn. */
   trustedProxy?: readonly TrustedProxyFinding[];
+  /** Existing `.dockerignore` and `<Dockerfile>.dockerignore` contents keyed by repo-relative path (#374). */
+  dockerignores?: Readonly<Record<string, string>>;
 }
 
 /** The subset of a scan report that code-change derivation reads. */
@@ -233,6 +236,17 @@ export async function collectCodeChangeSignals(
   signals.trustedProxy = await detectTrustedProxy(root, facts, files, {
     ...(signals.djangoSettings ? { djangoSettingsPath: signals.djangoSettings.path } : {}),
   });
+  const ignoreFiles = files.filter((file) => {
+    const base = file.split("/").at(-1) ?? "";
+    return base === ".dockerignore" || base.endsWith(".dockerignore");
+  });
+  if (ignoreFiles.length > 0) {
+    const dockerignores: Record<string, string> = {};
+    for (const file of ignoreFiles.sort()) {
+      dockerignores[file] = await read(file);
+    }
+    signals.dockerignores = dockerignores;
+  }
   return signals;
 }
 
@@ -316,13 +330,37 @@ export function deriveCodeChanges(
       : undefined;
   const ignoreBeside =
     besideDockerfile !== undefined && (signals.files ?? []).includes(besideDockerfile);
-  if (dockerignore !== undefined && facts.docker.dockerignore !== dockerignore && !ignoreBeside) {
-    add(
-      "dockerignore",
-      "dockerignore",
-      dockerignore,
-      "Keeps .env files, git data and local build output out of the container image.",
-    );
+  if (dockerignore !== undefined) {
+    const effectiveIgnore =
+      ignoreBeside && besideDockerfile !== undefined ? besideDockerfile : dockerignore;
+    const effectiveExists = ignoreBeside || facts.docker.dockerignore === dockerignore;
+    if (!effectiveExists) {
+      add(
+        "dockerignore",
+        "dockerignore",
+        dockerignore,
+        "Keeps .env files, git data and local build output out of the container image.",
+      );
+    } else {
+      const existingContent = signals.dockerignores?.[effectiveIgnore];
+      if (existingContent !== undefined) {
+        const { missing, conflicts } = analyzeDockerignore(existingContent);
+        if (missing.length > 0) {
+          const preview = missing.slice(0, 4).join(", ");
+          const more = missing.length > 4 ? `, +${missing.length - 4} more` : "";
+          const conflictNote =
+            conflicts.length > 0
+              ? ` Custom negation conflicts (${conflicts.join(", ")}) will be kept and reported.`
+              : "";
+          add(
+            "dockerignore",
+            "dockerignore",
+            effectiveIgnore,
+            `Update ${effectiveIgnore} to add missing recommended exclusions (${preview}${more}) while keeping your existing rules.${conflictNote}`,
+          );
+        }
+      }
+    }
   }
 
   const health = healthRouteFor(facts, signals);
