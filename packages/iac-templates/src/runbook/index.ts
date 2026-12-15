@@ -4,6 +4,8 @@ import {
   type CloudDeployTarget,
   type DeployPlan,
   ghcrImageFor,
+  linuxGsmOf,
+  publicPortsOf,
   serviceOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -11,6 +13,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { usesCloudflare } from "../predicates";
 import { cloudTarget } from "../providers";
 import { siteHosts } from "../runtime";
+import { linuxGsmService } from "../runtime/linuxgsm";
 import { artefactsFolder } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { runbookFilePath } from "../workflow/shared";
@@ -38,6 +41,7 @@ import {
   type RunbookContext,
   runbookFolders,
   runbookHead,
+  runbookTitle,
   securityHead,
   serverCommands,
   settingsSection,
@@ -84,6 +88,39 @@ function money(plan: DeployPlan, provider: CloudProviderDefinition): string {
  * prod's is unchanged.
  */
 export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFile {
+  const native = linuxGsmOf(plan);
+  if (native !== undefined) {
+    const unit = linuxGsmService(plan);
+    const ports = publicPortsOf(plan).map(({ port, protocol }) => `${port}/${protocol}`);
+    return {
+      path: runbookFilePath(plan),
+      kind: "doc",
+      content: [
+        ...runbookTitle(plan, ctx),
+        "",
+        "## Bare-metal LinuxGSM",
+        "",
+        `The game runs as \`${native.serverScript}\` under \`${unit}\` in \`/srv/gamesrv/${plan.app.name}\`.`,
+        `Public game ports specified in the host and firewall plans are ${ports.join(", ") || "none"}.`,
+        "",
+        `Run \`${opscrew(plan, "provision", ctx.environments)}\` to review and approve changes to the server.`,
+        "On first install the host plan downloads the game as its own unprivileged user before starting the service.",
+        "Back up game data and configuration before making changes. A Git revert does not restore the world.",
+        "",
+        "## Check the server",
+        "",
+        `The workflow \`${plan.cicd.workflowPath}\` checks the service and its live tasks. It never reinstalls or restarts the game.`,
+        `Run \`${opscrew(plan, "verify", ctx.environments)}\` to repeat the check. Test player access separately.`,
+        "For a failed check, inspect the service and logs on the server. Keep logs private.",
+        "",
+        "```sh",
+        `systemctl status ${unit}`,
+        `journalctl -u ${unit} -n 50`,
+        "```",
+        "",
+      ].join("\n"),
+    };
+  }
   if (plan.target.provider === "own") return renderOwnRunbook(plan, plan.target, ctx);
   const target = cloudTarget(plan.target);
   const provider = cloudProvider(target.provider);

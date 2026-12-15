@@ -13,6 +13,7 @@ import {
   hasRemoteAppCopies,
   isHostingTarget,
   isServerlessTarget,
+  linuxGsmOf,
   servicesOn,
   snapshotOffsiteOf,
   webProcessOf,
@@ -46,6 +47,7 @@ import {
   renderRuntimeFiles,
   serverComposePath,
 } from "../runtime";
+import { hasSupportingServices, linuxGsmCheckScript, linuxGsmService } from "../runtime/linuxgsm";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -81,6 +83,7 @@ import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { moveLongRuns, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { inFolder, pushPaths } from "./paths";
+import { unpaused } from "./pause";
 import {
   PORTAINER_DEPLOY_SECRETS,
   PORTAINER_DEPLOY_SECRETS_NEW,
@@ -95,13 +98,17 @@ import {
   canaryOnServer,
   DEPLOY_SECRETS,
   DIGEST_REF_PATTERN,
+  DISPATCH_BY_HAND,
   DOCKER_CONTEXT_HOST,
+  deployBranchIf,
   deploySecretName,
   deploysInPlace,
+  githubEnvironment,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   healthPath,
   imageOutput,
+  job,
   modeEnv,
   onRunnerMachine,
   opscrew,
@@ -114,6 +121,7 @@ import {
   refuse,
   run,
   runbookFilePath,
+  runnerLabel,
   runnerStartCommand,
   secret,
   selfHosted,
@@ -2268,6 +2276,13 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
         DEPLOY_SECRETS.knownHosts,
         ...(tunnel ? Object.values(TUNNEL_DEPLOY_SECRETS) : []),
       ];
+  if (linuxGsmOf(plan) !== undefined) {
+    return [
+      ...connection,
+      ...(hasSupportingServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
+      ...servicesOn(plan, APP_SERVER).map(({ name }) => serviceEnvSecret(name)),
+    ];
+  }
   const servers = plan.servers ?? [];
   // The extra servers' known hosts, and their addresses unless public SSH is closed (then the
   // deploy reaches their private addresses); the deploy key, which a deploy in place has no other
@@ -2469,6 +2484,9 @@ function renderVpsFiles(
   };
   const own = deploysInPlace(plan);
   const { connect, setup, reach } = own ? localDeploy(plan, upload) : sshDeploy(plan, ctx, upload);
+  if (linuxGsmOf(plan) !== undefined) {
+    return [linuxGsmWorkflow(plan, ctx, { connect, setup, reach }, upload)];
+  }
   // The extra servers whose data a rollback changes need the app's server's version first.
   const others = rollbackServers(plan);
   const running = runningServers(plan);
@@ -2590,4 +2608,64 @@ function renderVpsFiles(
     },
     ...moved.files,
   ];
+}
+
+/**
+ * The host plan owns the game. CI only reads its state, with the same environment,
+ * branch, pause, runner and pinned SSH connection as an image deploy. Independent
+ * services still use their own images when the plan actually calls for them.
+ */
+function linuxGsmWorkflow(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+  { connect, setup, reach }: Deploy,
+  upload: Upload,
+): RenderedFile {
+  const supporting = hasSupportingServices(plan) || ctx.serverAgent === "on";
+  const own = selfHosted(plan);
+  const unit = linuxGsmService(plan);
+  const lines = [
+    ...workflowStart(
+      plan,
+      [
+        "# The hash-approved host plan installs and starts LinuxGSM. This workflow checks the running game.",
+      ],
+      [
+        planFilePath(plan),
+        plan.cicd.workflowPath,
+        ...(supporting ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
+      ],
+      DISPATCH_BY_HAND,
+    ),
+    ...job({
+      id: "deploy",
+      name: "Check the LinuxGSM service",
+      if: deployBranchIf(plan, unpaused(plan)),
+      environment: githubEnvironment(plan),
+      runsOn: own ? `[self-hosted, ${runnerLabel(plan)}]` : undefined,
+      shell: own ? "bash" : undefined,
+      permissions: supporting ? ["contents: read"] : [],
+      steps: [
+        ...(supporting
+          ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
+          : []),
+        ...connect,
+        ...(supporting ? setup : []),
+        `- name: Check ${unit}`,
+        ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
+        "  run: |",
+        "    set -euo pipefail",
+        ...reach.prelude,
+        `    ${reach.sh} -s <<'REMOTE'`,
+        ...remote(linuxGsmCheckScript(plan, supporting)),
+      ],
+    }),
+    "",
+  ];
+  return {
+    path: plan.cicd.workflowPath,
+    content: lines.join("\n"),
+    kind: "workflow",
+    template: templateOf("gha-deploy"),
+  };
 }

@@ -4,6 +4,7 @@ import {
   type DeployPlan,
   githubEnvironmentFor,
   isCloudTarget,
+  linuxGsmOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
@@ -331,11 +332,25 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
           stages: ["build", "deploy", "verify", "cleanup"],
         }
       : {}),
-    [jobId("build")]: buildJob,
-    [jobId("deploy")]: deployJob,
-    [jobId("verify")]: verifyJob,
-    [jobId("rollback")]: rollbackJob,
-    [jobId("label")]: labelJob,
+    ...(linuxGsmOf(plan) !== undefined
+      ? {
+          [jobId("deploy")]: {
+            stage: "deploy",
+            ...sshMachine,
+            resource_group: deployJob.resource_group,
+            environment: deployJob.environment,
+            rules: deployRules,
+            ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
+            script: server.checkLinuxGsm(),
+          },
+        }
+      : {
+          [jobId("build")]: buildJob,
+          [jobId("deploy")]: deployJob,
+          [jobId("verify")]: verifyJob,
+          [jobId("rollback")]: rollbackJob,
+          [jobId("label")]: labelJob,
+        }),
   };
 
   if (previews) {

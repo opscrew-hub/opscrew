@@ -150,6 +150,7 @@ export {
   commandHealthStartPeriodSeconds,
   commandHealthWaitSeconds,
 } from "./runtime/healthcheck";
+export { linuxGsmProcessCommand, linuxGsmService } from "./runtime/linuxgsm";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./storage";

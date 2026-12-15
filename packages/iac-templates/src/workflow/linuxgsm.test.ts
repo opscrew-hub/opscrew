@@ -29,11 +29,36 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     expect(compose.content).not.toMatch(/APP_IMAGE|2001:2001/);
     if (provider === "hetzner") {
       const vars = files.find((file) => file.path.endsWith("/terraform.tfvars.json"));
-      expect(JSON.parse(vars?.content ?? "{}").public_ports).toEqual([{ port: 2001, protocol: "udp" }]);
+      expect(JSON.parse(vars?.content ?? "{}").public_ports).toEqual([
+        { port: 2001, protocol: "udp" },
+      ]);
     }
     const runbook = renderRunbook(plan, testContext());
     expect(runbook.content).toContain("opscrew-gamesrv-bot.service");
     expect(runbook.content).not.toMatch(/docker compose .*app|builds the image/i);
+  });
+
+  it("leaves TCP ports to systemd for another game without a Railpack build", () => {
+    const base = nativePlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        name: "sandbox",
+        publicPorts: [{ port: 25565, protocol: "tcp", purpose: "Game traffic" }],
+      },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "mcserver" } },
+    });
+    const files = renderDeployment(plan, testContext());
+    expect(renderRunbook(plan, testContext()).content).toContain("mcserver");
+    expect(files.find((file) => file.path === plan.cicd.workflowPath)?.content).toContain(
+      "opscrew-gamesrv-sandbox.service",
+    );
+    const runtime = files
+      .filter((file) => file.kind === "runtime" || file.kind === "workflow")
+      .map((file) => file.content)
+      .join("\n");
+    expect(runtime).not.toMatch(/25565:25565|APP_IMAGE|Railpack|docker build/i);
   });
 
   it("checks the approved service over pinned SSH with no image or app build step", () => {
@@ -74,6 +99,33 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
       .map((f) => f.content)
       .join("\n");
     expect(runtime).not.toMatch(/APP_IMAGE|opscrew-console-relay|docker\.sock/);
+  });
+
+  it("keeps separate services without requiring an image for the game", () => {
+    const plan = DeployPlanSchema.parse({
+      ...nativePlan(),
+      services: noWebProcessPlan({ postgres: true }).services,
+    });
+    const services = parse(renderCompose(plan).content).services;
+    expect(services.db).toBeDefined();
+    expect(services.app).toBeUndefined();
+    const [workflow] = renderWorkflowFiles(plan, testContext());
+    expect(workflow.content).toContain("docker compose up -d");
+    // The database snapshot helper can read optional prior image metadata from .env.
+    expect(workflow.content).not.toMatch(/Railpack|docker (?:build|push|login)|\$APP_IMAGE/);
+    expect(workflow.content).toContain("opscrew-gamesrv-bot.service");
+  });
+
+  it("uses the server runner without SSH credentials", () => {
+    const plan = DeployPlanSchema.parse({
+      ...nativePlan(),
+      environment: { runner: "server" },
+    });
+    const [workflow] = renderWorkflowFiles(plan, testContext());
+    expect(workflow.content).toContain("runs-on: [self-hosted, opscrew-bot-prod]");
+    expect(workflow.content).toContain("systemctl is-active");
+    expect(workflow.content).not.toContain("OPSCREW_SSH");
+    expect(deploySecretNamesFor(plan)).toEqual([]);
   });
 
   it.each(["docker", undefined])("keeps the image and port for runtime %s", (runtime) => {

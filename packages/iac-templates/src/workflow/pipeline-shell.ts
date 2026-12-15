@@ -12,6 +12,7 @@ import {
   edgeProxy,
 } from "../edge";
 import { certbotHosts, type RuntimeContext, renderRuntimeFiles } from "../runtime";
+import { hasSupportingServices, linuxGsmCheckScript } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
@@ -52,9 +53,13 @@ import {
  * locale widens a range); `image_digest NAME VALUE BASE` refuses anything but
  * `BASE@sha256:<64 lower-case hex>`. Either stops the job before anything changes.
  */
-export const GUARD_FUNCTIONS = [
+const HOST_GUARDS = [
   'refuse_value() { echo "The value of $1 is not one OpsCrew passes on to the server, so nothing changed. Start the pipeline without pipeline variables." >&2; exit 1; }',
   'safe_word() { case "$2" in "" | -* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:@_-]*) refuse_value "$1" ;; esac; }',
+].join("\n");
+
+export const GUARD_FUNCTIONS = [
+  HOST_GUARDS,
   'image_digest() { case "$2" in "$3"@sha256:*) ;; *) refuse_value "$1" ;; esac; _hex="${2#"$3"@sha256:}"; case "$_hex" in "" | *[!0123456789abcdef]*) refuse_value "$1" ;; esac; if [ "${#_hex}" -ne 64 ]; then refuse_value "$1"; fi; }',
 ].join("\n");
 
@@ -294,6 +299,8 @@ export interface ServerStepsOptions {
 
 /** The deploy's and the rollback's steps on the server ({@link serverSteps}). */
 export interface ServerSteps {
+  /** Check the existing native game without handling an application image. */
+  checkLinuxGsm(before?: string[]): string[];
   /** Whether the deploy writes the origin certificate (configured, and not behind a tunnel). */
   originTls: boolean;
   /**
@@ -413,16 +420,32 @@ export function serverSteps(
     ? `DOCKER_CONFIG=${targetDockerConfig} docker pull -q "$TARGET_IMAGE" > /dev/null`
     : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker pull -q '$TARGET_IMAGE' > /dev/null"`;
 
+  const connect = (before: string[]) =>
+    onServer
+      ? ["set -eu", ...before]
+      : sshPreamble(plan, sshPort, {
+          dir: sshDir,
+          before,
+          ...(o.pinnedTarget !== undefined ? { pinnedTarget: o.pinnedTarget } : {}),
+        });
   return {
     originTls: edgeFiles.originTls,
+    checkLinuxGsm: (before = []) => {
+      const supporting = hasSupportingServices(plan);
+      const sh = onServer ? "sh" : 'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh';
+      return [
+        ...connect(before),
+        ...(onServer ? [] : [HOST_GUARDS, 'safe_word DEPLOY_HOST "$DEPLOY_HOST"']),
+        ...(supporting ? [...pauseCheckLines, ...upload, ...envWriteLines] : []),
+        [
+          `${sh} -s <<'OPSCREW_NATIVE'`,
+          ...linuxGsmCheckScript(plan, supporting),
+          "OPSCREW_NATIVE",
+        ].join("\n"),
+      ];
+    },
     toServer: ({ before = [], guards, checks, pulled, args, report }) => [
-      ...(onServer
-        ? ["set -eu", ...before]
-        : sshPreamble(plan, sshPort, {
-            dir: sshDir,
-            before,
-            ...(o.pinnedTarget !== undefined ? { pinnedTarget: o.pinnedTarget } : {}),
-          })),
+      ...connect(before),
       ...releaseDbEnvCheckLines(plan),
       ...guards,
       ...checks,
