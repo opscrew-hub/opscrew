@@ -34,7 +34,6 @@ import { memoryLimit } from "./components";
 import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
 import { renderGameAgentScript } from "./game-agent-script";
 import { linuxGsmService } from "./linuxgsm";
-import { NATIVE_GAME_ACTIONS } from "./native-game-agent-script";
 import { NATIVE_CONFIG_KEY } from "./native-game-data";
 import { hardened } from "./services";
 
@@ -284,15 +283,12 @@ export function checkGameServerAgent(plan: DeployPlan): void {
         },
       );
     }
-    const unsupported = agent.allowedActions.filter(
-      (action) => !NATIVE_GAME_ACTIONS.includes(action),
-    );
-    if (unsupported.length > 0 || agent.console !== "linuxgsm") {
+    if (agent.console !== "linuxgsm") {
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `The native LinuxGSM agent cannot grant ${unsupported.join(", ") || "RCON access"}.`,
+        "The native game agent requires the linuxgsm console.",
         {
-          hint: `Set gameServer.agent.console to linuxgsm and choose only ${NATIVE_GAME_ACTIONS.join(", ")}, or disable the agent.`,
+          hint: "Set gameServer.agent.console to linuxgsm or disable the agent.",
         },
       );
     }

@@ -225,23 +225,27 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
       return result.status;
     };
     try {
-      for (let i = 0; i < 2; i++) {
+      for (const address of [url, "wss://[::1]:8443/tenant/a%20b/game-agent/"]) {
         const value = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
-        expect(run(value)).toBe(0);
+        expect(run(value, address)).toBe(0);
         if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
         expect(readFileSync(file, "utf8")).toBe(
-          `OPSCREW_GAME_AGENT_URL=${url}\nOPSCREW_GAME_AGENT_TOKEN=${value}\n`,
+          `OPSCREW_GAME_AGENT_URL=${address}\nOPSCREW_GAME_AGENT_TOKEN=${value}\n`,
         );
       }
       expect(run("")).toBe(0);
       expect(existsSync(file)).toBe(false);
       expect(run("broken\nTOKEN=bad")).not.toBe(0);
-      expect(
-        run(
-          `opscrew_game_agent_${randomBytes(32).toString("base64url")}`,
-          "ws://example.com/game-agent",
-        ),
-      ).not.toBe(0);
+      for (const invalid of [
+        "ws://example.com/game-agent",
+        "wss://user@example.com/game",
+        "wss://example.com/game?bad",
+        "wss://example.com/game#bad",
+      ]) {
+        expect(
+          run(`opscrew_game_agent_${randomBytes(32).toString("base64url")}`, invalid),
+        ).not.toBe(0);
+      }
       expect(existsSync(file)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -301,6 +305,10 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
       },
     });
     expect(() => checkGameServerAgent(gitlab)).toThrow(/GitHub Actions/);
+    const noConsole = { ...agent, console: undefined };
+    expect(() =>
+      checkGameServerAgent({ ...plan, gameServer: { ...plan.gameServer, agent: noConsole } }),
+    ).toThrow(/requires.*linuxgsm/i);
   });
 
   it("keeps separate services without requiring an image for the game", () => {

@@ -100,11 +100,15 @@ export function nativeAgentPaths(app: string) {
   };
 }
 
+function runtimeDir(app: string) {
+  return `/run/opscrew-game-agent-${app}`;
+}
+
 // /etc/opscrew stays 0700. Only this app's files are visible in the service namespace.
 // The fixed sudo commands need setuid, so do not use NoNewPrivileges on this sibling.
 function agentUnit(app: string, boundsSha256: string): string {
   const p = nativeAgentPaths(app);
-  const runtime = `/run/opscrew-game-agent-${app}`;
+  const runtime = runtimeDir(app);
   return `${LINUXGSM_UNIT_HEADER}
 [Unit]
 Description=OpsCrew outbound game agent for ${app}
@@ -142,18 +146,23 @@ WantedBy=multi-user.target
 // The unprivileged data process verifies the same digest and enforces each path/key/limit.
 function dataCommand(app: string, digest: string) {
   const home = linuxGsmHomeDir(app);
-  const dir = `/run/opscrew-game-agent-${app}`;
+  const dir = runtimeDir(app);
   return `/usr/bin/env -i PATH=/usr/bin:/bin HOME=${home} OPSCREW_GAME_APP=${app} OPSCREW_GAME_USER=${linuxGsmUser(app)} OPSCREW_GAME_DATA_ROOT=${home}/serverfiles OPSCREW_GAME_BACKUPS_ROOT=${home}/game-backups OPSCREW_GAME_BOUNDS_FILE=${dir}/bounds.json OPSCREW_GAME_BOUNDS_SHA256=${digest} /usr/bin/node ${dir}/agent.mjs`;
 }
 
 const updateState = "/var/lib/opscrew-game-agent";
 
 /** Serialized across agent restarts. Only the game user accesses game data and runs LinuxGSM. */
-function updateHelper(app: string, script: string, digest: string, interval: number) {
+function updateHelper(app: string, script: string, agent: DesiredNativeAgent, interval: number) {
   const unit = linuxGsmUnitName(app);
   const home = linuxGsmHomeDir(app);
   const user = linuxGsmUser(app);
+  const digest = sha256Hex(agent.boundsJson);
   const command = `/usr/sbin/runuser -u ${user} -- /usr/bin/timeout -k 15s 15m ${dataCommand(app, digest)}`;
+  const source = `${GAME_AGENT_HOST_DIR}/${app}`;
+  const runtime = runtimeDir(app);
+  // The worker gets private copies. Replacing a bind-mounted file on reapply would
+  // leave it with zero links and the data helper would correctly reject it.
   return `#!/bin/sh
 ${LINUXGSM_UNIT_HEADER}
 set -eu
@@ -161,33 +170,67 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
 cd /
+if [ "$#" -eq 0 ]; then
+  exec /usr/bin/systemd-run --wait --pipe --collect --unit=opscrew-game-update-${app} \\
+    --quiet --no-ask-password --service-type=exec \\
+    --property=TasksMax=512 --property=RuntimeMaxSec=135min --property=TimeoutStopSec=6min \\
+    --property=KillMode=control-group --property=PrivateTmp=yes --property=ProtectHome=yes --property=ProtectSystem=full \\
+    --property=TemporaryFileSystem=${runtime}:size=1M,mode=0755,nodev,nosuid,noexec \\
+    -- ${linuxGsmUpdateHelperPath(app)} --worker </dev/null
+fi
+[ "$#" -eq 1 ] && [ "$1" = --worker ] || exit 1
+exec 2>/dev/null
 state=${updateState}/${app}
 exec 9< "$state"
 /usr/bin/flock -n 9 || exit 1
+/usr/bin/mountpoint -q ${runtime} || exit 1
+snapshot() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' "$1")" = 0:0:644:1 ] || exit 1
+  /usr/bin/install -T -m 0644 -o root -g root -- "$1" "$2"
+  [ "$(/usr/bin/sha256sum "$2" | /usr/bin/cut -d ' ' -f 1)" = "$3" ] || exit 1
+}
+snapshot ${source}/agent.mjs ${runtime}/agent.mjs ${sha256Hex(agent.script)}
+snapshot ${source}/bounds.json ${runtime}/bounds.json ${digest}
 now=$(/usr/bin/date +%s)
 if [ -f "$state/last-update" ]; then
   IFS= read -r last < "$state/last-update"
   case "$last" in ''|*[!0-9]*) exit 1 ;; esac
   [ "$((now - last))" -ge ${interval} ] || exit 1
 fi
-active=$(/usr/bin/systemctl show -p ActiveState --value ${unit})
+active=$(/usr/bin/timeout -k 5s 15s /usr/bin/systemctl show -p ActiveState --value ${unit})
+restart=no
+result=
+finish() {
+  status=$?
+  trap '' HUP INT TERM PIPE
+  trap - EXIT
+  if [ "$restart" = yes ]; then
+    /usr/bin/timeout -k 15s 5m /usr/bin/systemctl start ${unit} >/dev/null || status=1
+  fi
+  # The caller can disappear during a reinstall. Restore the game before replying.
+  if [ -n "$result" ]; then printf '%s\\n' "$result" || :; fi
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
 case "$active" in
   active)
-    /usr/bin/systemctl stop ${unit}
-    trap '/usr/bin/systemctl start ${unit} || exit 1' EXIT ;;
+    restart=yes
+    /usr/bin/timeout -k 15s 5m /usr/bin/systemctl stop ${unit} >/dev/null ;;
   inactive) ;;
   *) exit 1 ;;
 esac
 before=$(${command} --backup-before-update 9<&- </dev/null)
 case "$before" in '{"ok":true,"backupId":"world-'*'","buildBefore":"sha256:'*'"}') ;; *) exit 1 ;; esac
-printf '%s\\n' "$before"
+result=$before
 /usr/bin/date +%s > "$state/last-update.tmp"
 /usr/bin/mv -f "$state/last-update.tmp" "$state/last-update"
 rc=0
 /usr/sbin/runuser -u ${user} -- /usr/bin/timeout -k 30s 90m /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=${home} USER=${user} SHELL=/bin/bash TMUX_TMPDIR=${home}/.tmux /bin/bash -c 'cd "$HOME" && exec ./${script} update' 9<&- </dev/null >/dev/null 2>&1 || rc=$?
 after=$(${command} --build-after-update 9<&- </dev/null)
 case "$after" in '{"ok":true,"buildAfter":"sha256:'*'"}') ;; *) exit 1 ;; esac
-printf '%s\\n' "$after"
+result="$before
+$after"
 exit "$rc"
 `;
 }
@@ -255,12 +298,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
       : undefined,
     AGENT_UPDATE:
       update && bounds.updateLimits
-        ? updateHelper(
-            app,
-            serverScript,
-            sha256Hex(agent.boundsJson),
-            bounds.updateLimits.minIntervalSeconds,
-          )
+        ? updateHelper(app, serverScript, agent, bounds.updateLimits.minIntervalSeconds)
         : undefined,
   };
   const entries = paths.map(([key, mode]) => {

@@ -226,6 +226,36 @@ describe("native LinuxGSM action agent (#381)", () => {
     expect(await socket.ask("world-backup")).toMatchObject({ ok: false });
     expect(JSON.stringify([s.audit.mock.calls, socket.frames])).not.toContain(s.agentToken);
   });
+  it("preserves a validated pre-update backup ID in a failed result even if the second helper never replies", async () => {
+    const s = setup(["game-update"]);
+    const socket = s.open();
+    const backupId = "world-2026-10-01T12-00-00-000Z-0123456789ab";
+    const before = {
+      ok: true,
+      backupId,
+      buildBefore: `sha256:${sha256Hex("before")}`,
+      extra: "private-output",
+    };
+    for (const [code, stdout] of [
+      [1, JSON.stringify(before)],
+      [0, `${JSON.stringify(before)}\nprivate-output`],
+    ] as const) {
+      s.execute.mockResolvedValueOnce({ code, stdout });
+      expect(await socket.ask("game-update")).toEqual({
+        type: "result",
+        requestId: "request-1",
+        ok: false,
+        error: expect.any(String),
+        backupId,
+      });
+    }
+    s.execute.mockResolvedValueOnce({
+      code: 1,
+      stdout: JSON.stringify({ ...before, backupId: "private-output" }),
+    });
+    expect(await socket.ask("game-update")).not.toHaveProperty("backupId");
+    expect(JSON.stringify([s.audit.mock.calls, socket.frames])).not.toContain("private-output");
+  });
   it("uses fixed data commands, audits backup and builds even when the updater fails, and never logs values", async () => {
     const s = setup(dataBounds.allowedActions);
     const socket = s.open();
@@ -253,11 +283,14 @@ describe("native LinuxGSM action agent (#381)", () => {
       JSON.stringify({ ok: true, buildAfter }),
     ].join("\n");
     s.execute.mockResolvedValueOnce({ code: 1, stdout });
-    expect(await socket.ask("game-update")).toMatchObject({ ok: false });
+    expect(await socket.ask("game-update")).toMatchObject({ ok: false, backupId });
     expect(s.execute.mock.calls.at(-1)?.[1]).toEqual([
       "-n",
       "/usr/local/libexec/opscrew-linuxgsm-update-bot",
     ]);
+    // The update unit budgets 135 minutes to run and 6 minutes to stop,
+    // including restoring the game after the 15 + 90 + 15 minute stages.
+    expect(s.execute.mock.calls.at(-1)?.[2]).toBeGreaterThan((135 + 6) * 60_000);
     expect(s.audit.mock.calls.at(-1)?.[1]).toMatchObject({
       backupId,
       buildBefore,
@@ -340,7 +373,10 @@ describe("native LinuxGSM action agent (#381)", () => {
       status: "running",
     });
     for (const action of ["start", "stop", "restart"]) {
-      expect(await socket.ask(action, { unit: "other.service" })).toMatchObject({ ok: true });
+      expect(await socket.ask(action, { unit: "other.service" })).toMatchObject({
+        ok: true,
+        status: 204,
+      });
       expect(s.execute.mock.calls.at(-1)?.slice(0, 2)).toEqual([
         "/usr/bin/sudo",
         ["-n", "/usr/bin/systemctl", action, "opscrew-gamesrv-bot.service"],
@@ -369,6 +405,15 @@ describe("native LinuxGSM action agent (#381)", () => {
     expect(s.execute).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "wss://example.org/agent",
+    "wss://[::1]:8443/tenant/a%20b/game-agent/",
+    "wss://example.org/",
+  ])("connects to a custom secure path at %s", (url) => {
+    const s = setup();
+    s.files.credentials = credentials(s.agentToken, url);
+    expect(s.open().url).toBe(url);
+  });
   it("stands by without credentials and refuses invalid endpoints, broken tokens and malformed files", () => {
     const s = setup();
     for (const text of [
@@ -376,7 +421,12 @@ describe("native LinuxGSM action agent (#381)", () => {
       credentials("bad"),
       credentials(s.agentToken, "ws://example.org/game-agent"),
       credentials(s.agentToken, "wss://user@example.org/game-agent"),
-      credentials(s.agentToken, "wss://example.org/agent"),
+      credentials(s.agentToken, "wss://example.org/agent?secret=bad"),
+      credentials(s.agentToken, "wss://example.org/agent#fragment"),
+      credentials(s.agentToken, "wss://example.org/agent?"),
+      credentials(s.agentToken, "wss://example.org/agent#"),
+      credentials(s.agentToken, "wss://example.org/agent name"),
+      credentials(s.agentToken, "wss://example.org\\@other.example/agent"),
       `${s.files.credentials}EXTRA=bad\n`,
     ]) {
       s.files.credentials = text;

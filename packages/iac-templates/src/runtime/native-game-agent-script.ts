@@ -2,8 +2,12 @@ import type { GameServerAction } from "@opscrew/plan-schema";
 import { GAME_REDACTOR } from "./game-agent-script";
 import { NATIVE_GAME_DATA } from "./native-game-data";
 
+/** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
+ * but never credentials in the authority, a query string or a fragment. */
+export const NATIVE_GAME_URL_PATTERN = String.raw`^wss://([a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(:[0-9]{1,5})?(/([a-zA-Z0-9_.!$&'()*+,~;=:@/-]|%[a-fA-F0-9]{2})*)?$`;
+
 /** Only actions with an explicit target-enforced native backend. */
-export const NATIVE_GAME_ACTIONS: readonly GameServerAction[] = [
+const NATIVE_GAME_ACTIONS: readonly GameServerAction[] = [
   "status",
   "start",
   "stop",
@@ -29,6 +33,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 const ACTIONS = new Set(${JSON.stringify(NATIVE_GAME_ACTIONS)});
+const ENDPOINT = new RegExp(${JSON.stringify(NATIVE_GAME_URL_PATTERN)});
 const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
@@ -129,7 +134,11 @@ function dataResult(action, response, entry) {
   Object.assign(entry, metadata);
   if (response.code !== 0 || before?.ok !== true || lines.length !== (update ? 2 : 1) ||
       (action !== "config-edit" && !metadata.backupId) || (update && (!metadata.buildBefore || !metadata.buildAfter))) {
-    return { ok: false, error: "The game data action failed. Check the approved limits, game files and server audit." };
+    return {
+      ok: false,
+      error: "The game data action failed. Check the approved limits, game files and server audit.",
+      ...(update && metadata.backupId ? { backupId: metadata.backupId } : {}),
+    };
   }
   return { ok: true, ...metadata };
 }
@@ -141,10 +150,10 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
   const user = env.OPSCREW_GAME_USER;
   function credentials() {
     const text = read(env.OPSCREW_GAME_CREDENTIALS_FILE, true);
-    const match = /^OPSCREW_GAME_AGENT_URL=(wss:\/\/(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?\/game-agent)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n$/.exec(text);
-    if (!match || match[0] !== text) throw new Error("Missing or malformed credentials.");
+    const match = /^OPSCREW_GAME_AGENT_URL=([^\r\n]+)\nOPSCREW_GAME_AGENT_TOKEN=(opscrew_game_agent_[a-zA-Z0-9_-]{43,128})\n$/.exec(text);
+    if (!match || match[0] !== text || !ENDPOINT.test(match[1])) throw new Error("Missing or malformed credentials.");
     const url = new URL(match[1]);
-    if (url.pathname !== "/game-agent" || !url.hostname) throw new Error("Invalid game endpoint.");
+    if (!url.hostname || url.username || url.password || url.search || url.hash) throw new Error("Invalid game endpoint.");
     return { url: url.href, token: match[2] };
   }
   const record = (entry) => audit(env.OPSCREW_GAME_AUDIT_LOG, redact(entry, current?.token));
@@ -202,7 +211,8 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
         // Only the fixed root wrapper can take the update lock, stop the game, run
         // both stages as the game user and restore the previous service state.
         const helper = "/usr/local/libexec/opscrew-linuxgsm-update-" + app;
-        const response = await execute(SUDO, ["-n", helper], 120 * 60000);
+        // Outlast the transient unit's RuntimeMaxSec (135 min) and TimeoutStopSec (6 min).
+        const response = await execute(SUDO, ["-n", helper], 150 * 60000);
         result = dataResult(action, response, entry);
       } else if (action === "console-command") {
         const helper = "/usr/local/libexec/opscrew-linuxgsm-send-" + app;

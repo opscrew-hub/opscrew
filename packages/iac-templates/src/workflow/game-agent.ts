@@ -19,6 +19,8 @@ import {
   GAME_CONSOLE_RELAY_SERVICE,
   gameConsoleOf,
 } from "../runtime/game-agent";
+import { NATIVE_GAME_URL_PATTERN } from "../runtime/native-game-agent-script";
+import { shellQuote } from "../runtime/services";
 import { printfFormat, secret } from "./shared";
 
 /** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
@@ -67,10 +69,11 @@ export function nativeGameAgentStep(
     "    export -n _url _token",
     "    unset OPSCREW_GAME_AGENT_URL OPSCREW_GAME_AGENT_TOKEN",
     ...reach.prelude,
+    `    _endpoint=${shellQuote(NATIVE_GAME_URL_PATTERN)}`,
     '    if [[ -z "$_token" ]]; then',
     `      ${clear}`,
     '      echo "::warning::The native game agent is waiting for a dashboard token."',
-    '    elif [[ ! "$_url" =~ ^wss://([a-zA-Z0-9.-]+|\\[[0-9a-fA-F:]+\\])(:[0-9]{1,5})?/game-agent$ || ! "$_token" =~ ^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$ ]]; then',
+    '    elif [[ ! "$_url" =~ $_endpoint || ! "$_token" =~ ^opscrew_game_agent_[a-zA-Z0-9_-]{43,128}$ ]]; then',
     `      ${clear}`,
     '      echo "::error::Invalid game agent URL or token. Configure the game agent in the dashboard and run the workflow again." >&2',
     "      exit 1",

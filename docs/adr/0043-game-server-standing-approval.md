@@ -337,14 +337,22 @@ per-game container images. Docker remains available as an explicit opt-in second
   identifies an interrupted download of this launcher. Clear it only after success and a
   non-empty game file. Preserve existing installations and refuse in-place conversion from a
   Docker deployment. There is no automatic container removal or game data migration.
-- **Action agent bounds, tmux socket, and RCON secret delivery unchanged:** `opscrew-game-agent-<app>.service`
+- **Native agent installation and credentials (#381):** opting in adds `nodejs`, `node-ws` and
+  `sudo` to the approved host step. The GitHub Actions workflow passes the connection settings
+  over SSH on standard input. The agent runs as `deploy` and reads them from
+  `/srv/apps/<app>/game-agent.env`. Keep the token out of the plan, command line and logs.
+  The root-owned helpers `opscrew-linuxgsm-data-<app>` and `opscrew-linuxgsm-tail-<app>`
+  in `/usr/local/libexec` run as `gamesrv-<app>` with no command-line arguments. The first
+  handles approved config edits and world backups. The second reads a bounded tmux console
+  tail. Grant only the helpers required by the approved actions.
+- **Action agent bounds, tmux socket and RCON secret delivery:** `opscrew-game-agent-<app>.service`
   remains outbound-only (`wss://`, no inbound port), reads the same root-owned
   `/etc/opscrew/game-agent/<app>/bounds.json` read-only, emits the exact same WebSocket protocol
   (`delivery: "console" | "rcon" | "unconfirmed"`), and dispatches `start`/`stop`/`restart`/`status`
   via fixed-argument `systemctl`, `game-update` via a root-owned no-arg wrapper
-  `/usr/local/libexec/opscrew-linuxgsm-update-<app> ""` (which stops the unit, runs LinuxGSM
-  `update` as `gamesrv-<app>`, and starts the unit again so systemd sandboxing and cgroup limits
-  stay intact, after a mandatory world backup), and `console-command` via a root-owned stdin-only
+  `/usr/local/libexec/opscrew-linuxgsm-update-<app> ""` (a separate bounded systemd unit
+  stops the game if running, backs up the world, runs LinuxGSM `update` as `gamesrv-<app>`
+  and restores the prior running state), and `console-command` via a root-owned stdin-only
   helper `/usr/local/libexec/opscrew-linuxgsm-send-<app> ""` targeting LinuxGSM's named tmux socket
   under `/srv/gamesrv/<app>/.tmux/tmux-$(id -u)/`
   (`delivery: "console"`, no Docker console relay; `.tmux` is mode `0700` owned by `gamesrv-<app>`,
