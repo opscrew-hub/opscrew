@@ -665,7 +665,9 @@ async function provisionFlow(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "Bare-metal LinuxGSM cannot deploy services on extra servers. Nothing was changed.",
-      { hint: "Keep the game and its supporting services on one dedicated server." },
+      {
+        hint: "Keep supporting services on the game host. For a new deployment, remove servers and services[].server from opscrew/plan.yaml, then run `opscrew provision --plan-only` again. Back up and migrate existing data before changing placement.",
+      },
     );
   }
   /**

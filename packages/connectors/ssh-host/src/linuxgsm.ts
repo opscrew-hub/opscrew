@@ -1055,7 +1055,7 @@ command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install
 if command -v docker >/dev/null 2>&1; then
   containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
     fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
-  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Migrate its data and retire the Docker deployment before switching to LinuxGSM."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. In-place migration is unsupported. Set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again, or back up the game and provision LinuxGSM on a fresh dedicated server."
 fi
 if [ "$NEEDS_I386" = "1" ]; then
   [ "$(dpkg --print-architecture)" = amd64 ] ||

@@ -52,6 +52,15 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     expect(runbook.content).not.toMatch(/docker compose .*app|builds the image/i);
   });
 
+  it("warns about game data on Hetzner with backups off and no database", () => {
+    const base = nativePlan("hetzner");
+    const plan = DeployPlanSchema.parse({ ...base, target: { ...base.target, backups: false } });
+    const { content } = renderRunbook(plan, testContext());
+    expect(content).not.toContain("this app keeps no database");
+    expect(content).toContain("Game data at risk");
+    expect(content).toContain("/srv/gamesrv/bot");
+  });
+
   it("leaves TCP ports to systemd for another game without a Railpack build", () => {
     const base = nativePlan();
     const plan = DeployPlanSchema.parse({

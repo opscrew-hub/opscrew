@@ -3018,7 +3018,7 @@ function keepPlanSettings(
       "PHASE_PRECONDITION",
       "An existing Docker deployment cannot switch to LinuxGSM in place. Both would use the same game ports. plan.yaml was not changed.",
       {
-        hint: "Keep Docker on this server, or back up the game and set up LinuxGSM on a fresh dedicated server.",
+        hint: "Set game.runtime back to docker in opscrew/declared.yaml and run `opscrew design` again. To switch, back up the game and use a fresh dedicated server.",
       },
     );
   }

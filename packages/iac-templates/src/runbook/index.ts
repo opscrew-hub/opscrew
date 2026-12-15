@@ -375,7 +375,9 @@ function teardown(
     ...text.deleteProtectionNote,
     ...(keepsData
       ? [`- **Snapshot first:** because ${reason}, ${snapshotLead}`, ...snapshotRest]
-      : text.noSnapshot),
+      : linuxGsmOf(plan) !== undefined
+        ? ["- OpsCrew does not take an automatic snapshot of this game before deleting the server."]
+        : text.noSnapshot),
     ...(linuxGsmOf(plan) !== undefined
       ? [
           `- **Game data at risk.** Copy \`/srv/gamesrv/${name}\` off the server before deleting it. Deleting the server removes the game and its saves.`,
