@@ -661,6 +661,13 @@ async function provisionFlow(
   const services = options.services ?? {};
   const root = deps.paths.root;
   let plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
+  if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Bare-metal LinuxGSM cannot deploy services on extra servers. Nothing was changed.",
+      { hint: "Keep the game and its supporting services on one dedicated server." },
+    );
+  }
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.

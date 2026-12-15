@@ -3011,6 +3011,19 @@ function keepPlanSettings(
       : withDeclaredGameServer(previous.gameServer, declared.game);
   if (
     gameServer?.runtime === "linuxgsm" &&
+    previous.gameServer?.runtime !== "linuxgsm" &&
+    hasDeployment(previous)
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "An existing Docker deployment cannot switch to LinuxGSM in place. Both would use the same game ports. plan.yaml was not changed.",
+      {
+        hint: "Keep Docker on this server, or back up the game and set up LinuxGSM on a fresh dedicated server.",
+      },
+    );
+  }
+  if (
+    gameServer?.runtime === "linuxgsm" &&
     ((fresh.target.provider === "own" && fresh.target.shares !== undefined) ||
       (previous.target.provider === "own" && previous.target.shares !== undefined))
   ) {

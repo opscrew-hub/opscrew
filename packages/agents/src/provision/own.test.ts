@@ -18,7 +18,7 @@ import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-s
 import { describe, expect, it } from "vitest";
 import { runDns } from "../dns";
 import { allocateNetwork } from "../network";
-import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { networked, splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import type { PortainerServices } from "../portainer";
 import { type OwnHostPlanInput, rotateSshKey } from "../rotate/keys";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
@@ -141,6 +141,23 @@ const WAF = "http_request_firewall_custom";
 const CONFIG = "http_config_settings";
 
 describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns", () => {
+  it("refuses LinuxGSM with supporting services on extra servers before any apply", async () => {
+    const base = networked(splitPlan({ app: "own" }), {
+      app: { udpPortsInUse: [], wireguardInterfaces: [] },
+    }).plan;
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const s = await setup({ plan });
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(
+      /LinuxGSM.*extra servers/,
+    );
+    expect(s.host.applies).toHaveLength(0);
+    expect(kinds(s)).toEqual([]);
+  });
+
   it("plans a native LinuxGSM install with no Dockerfile or application code (#367)", async () => {
     const base = ownPlan({ domain: null, postgres: false });
     const plan = DeployPlanSchema.parse({
