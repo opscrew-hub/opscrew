@@ -98,6 +98,48 @@ describe("the design tools show the components", () => {
   });
 });
 
+describe("opscrew_design_options for ordered servers", () => {
+  it("shows the ordered VPS price, disk and budget result in text and structured data", async () => {
+    const call = await connect();
+    const saved = await call("opscrew_save_requirements", {
+      answers: {
+        ...ANSWERS,
+        provider: "ovhcloudvps",
+        budgetMonthly: "5 EUR",
+        "server.key": "agent",
+        "server.serve": "dns-only",
+      },
+    });
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    // The declared app needs the 12 GB VPS, above the smaller 4 GB and 8 GB offers.
+    await writeFile(
+      path.join(lastRoot, "opscrew", "declared.yaml"),
+      "schemaVersion: 1\napp:\n  port: 3000\n  memoryMb: 10240\n",
+    );
+    const result = await call("opscrew_design_options");
+    const text = textOf(result);
+    expect(result.isError, text).toBeFalsy();
+    expect(text).toMatch(/€12\.24\/month, .*; over budget/);
+    expect(text).toContain("100 GB disk");
+    expect(text).not.toMatch(/no server price|free disk/);
+    expect(text).toMatch(/Cost: .*€12\.24/);
+    expect(text).toContain("None of the options fits the budget.");
+    expect(result.structuredContent).toMatchObject({
+      fitsBudget: false,
+      options: [
+        {
+          target: { provider: "own", serverType: "vps-2027-model3" },
+          cost: {
+            monthly: { amount: 12.24, currency: "EUR" },
+            breakdown: [{ billing: "monthly" }],
+          },
+          fitsBudget: false,
+        },
+      ],
+    });
+  });
+});
+
 describe("opscrew_design_options tax wording", () => {
   it("says tax, not VAT, for DigitalOcean's USD prices", async () => {
     const heading = await optionsText({

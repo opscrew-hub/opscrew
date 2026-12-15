@@ -301,6 +301,7 @@ describe.skipIf(!findExecutable("git"))(
       expect((await readOwnServer(h.paths))?.hostKey).toBe(ED25519_FINGERPRINT);
       const text = textOf(result);
       expect(text).toContain("no server price");
+      expect(text).toContain("GB free disk");
       expect(text).not.toMatch(/€|EUR\/month|prices live from|dated price list/);
       expect(dataOf(result).options[0]).not.toHaveProperty("cost");
       expect(dataOf(result).options[0].price).toContain("already pays");
