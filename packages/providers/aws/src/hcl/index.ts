@@ -1036,7 +1036,7 @@ locals {
 }
 
 resource "aws_security_group" "alb" {
-  name        = "opscrew-\${var.app_name}-\${var.environment}-alb"
+  name = "opscrew-\${var.app_name}-\${var.environment}-alb"
   # The description stays as it was behind CloudFront too: changing it would replace the group.
   description = "Internet-facing load balancer: HTTP and HTTPS in, the app port to the VPC out."
   vpc_id      = local.vpc_id
