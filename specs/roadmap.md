@@ -87,6 +87,19 @@ Docker Swarm in Portainer.
     plan; SecOps rules check the bounds (no secret-named config keys, no absolute paths, no
     traversal). Game servers' public ports still come with 067.
     [#162](https://github.com/opscrew-hub/opscrew/issues/162)
+  - **Game server follow-ups** (the founder, 2026-12-15). Work across the LinuxGSM and Docker
+    catalogs in this order, reusing adapters across games.
+    1. **Universal config editor.** Support approved reads and edits in [Core #392](https://github.com/opscrew-hub/opscrew/issues/392)
+       using [catalog file formats and editable fields](https://github.com/opscrew-hub/templates/issues/46).
+    2. **Dashboard MCP parity.** Expose registration, console reads, status and maintenance
+       diagnostics through the dashboard's existing capabilities. This step needs no new catalog
+       entries or Core grants.
+    3. **Player counts and live telemetry.** [Query the game locally](https://github.com/opscrew-hub/opscrew/issues/385)
+       using [verified query protocols and ports](https://github.com/opscrew-hub/templates/issues/44).
+    4. **RCON and player management.** Match [private RCON adapters](https://github.com/opscrew-hub/opscrew/issues/383)
+       to [catalog protocols](https://github.com/opscrew-hub/templates/issues/42). For game-specific
+       controls, pair [individual approvals](https://github.com/opscrew-hub/opscrew/issues/391)
+       with [catalog declarations](https://github.com/opscrew-hub/templates/issues/45).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
