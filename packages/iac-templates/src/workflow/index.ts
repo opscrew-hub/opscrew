@@ -47,7 +47,7 @@ import {
   renderRuntimeFiles,
   serverComposePath,
 } from "../runtime";
-import { hasSupportingServices, linuxGsmCheckScript, linuxGsmService } from "../runtime/linuxgsm";
+import { hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -81,6 +81,7 @@ import { gameAgentUploadEnv, gameAgentUploadLines } from "./game-agent";
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
+import { linuxGsmCheckScript } from "./linuxgsm";
 import { moveLongRuns, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { inFolder, pushPaths } from "./paths";
 import { unpaused } from "./pause";
@@ -1372,7 +1373,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
-    keepValuesLine(dir, OVER_SSH),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine(dir, OVER_SSH)] : []),
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
@@ -2163,7 +2164,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
-    keepValuesLine('"$dir"', HERE),
+    ...(linuxGsmOf(plan) === undefined ? [keepValuesLine('"$dir"', HERE)] : []),
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
@@ -2400,6 +2401,15 @@ export function renderWorkflowFiles(
   plan: DeployPlan,
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
+  if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Bare-metal LinuxGSM cannot deploy services to extra servers.",
+      {
+        hint: "Place supporting services on the game server and remove the extra servers from the plan.",
+      },
+    );
+  }
   if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
   if (plan.cicd.provider === "azure-pipelines") return [renderAzurePipeline(plan, ctx)];
   if (plan.cicd.provider === "bitbucket-pipelines") return [renderBitbucketPipeline(plan, ctx)];
@@ -2649,7 +2659,7 @@ function linuxGsmWorkflow(
     "    set -euo pipefail",
     ...reach.prelude,
     `    ${reach.sh} -s <<'REMOTE'`,
-    ...remote(linuxGsmCheckScript(plan, supporting)),
+    ...remote(linuxGsmCheckScript(plan, supporting, true)),
   ];
   const moved = split
     ? moveLongRuns(steps, { folder, job: "deploy", shell: own ? "bash" : undefined })

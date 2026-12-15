@@ -5,6 +5,7 @@ import { noWebProcessPlan, testContext } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
 import { renderRunbook } from "../runbook";
 import { renderCompose } from "../runtime";
+import { splitPlan } from "./__fixtures__/plans";
 import { DEPLOY_SECRETS, deploySecretNamesFor, renderWorkflowFiles } from "./index";
 
 function nativePlan(provider: "own" | "hetzner" = "own") {
@@ -35,6 +36,19 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     }
     const runbook = renderRunbook(plan, testContext());
     expect(runbook.content).toContain("opscrew-gamesrv-bot.service");
+    expect(runbook.content).toContain("## Connect to the server");
+    expect(runbook.content).toContain("deploy_key deploy@");
+    expect(runbook.content).toContain("| Cost |");
+    expect(runbook.content).toContain("## Components");
+    expect(runbook.content).toContain("## Check for drift");
+    expect(runbook.content).toContain("## Security");
+    expect(runbook.content).toContain("sudo journalctl -u opscrew-gamesrv-bot.service");
+    expect(runbook.content).toContain("## Tear it down");
+    expect(runbook.content).toContain("opscrew destroy");
+    if (provider === "own") expect(runbook.content).toContain("## Backups");
+    expect(runbook.content).not.toMatch(
+      /Container keeps running|GitHub Container Registry|the web process|Only Caddy publishes/,
+    );
     expect(runbook.content).not.toMatch(/docker compose .*app|builds the image/i);
   });
 
@@ -68,6 +82,7 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     expect(jobs.deploy.if).toContain("refs/heads/main");
     expect(jobs.deploy.if).toContain("OPSCREW_DEPLOY_PAUSED");
     expect(jobs.deploy.environment).toBe("production");
+    expect(jobs.deploy.permissions).toEqual({});
     expect(on.workflow_dispatch).toEqual({});
     expect(workflow.content).toContain("StrictHostKeyChecking=yes");
     expect(workflow.content).toContain("Port=2222");
@@ -110,10 +125,46 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     expect(services.db).toBeDefined();
     expect(services.app).toBeUndefined();
     const [workflow] = renderWorkflowFiles(plan, testContext());
+    expect(parse(workflow.content).jobs.deploy.permissions).toEqual({ contents: "read" });
+    const runbook = renderRunbook(plan, testContext());
+    expect(runbook.content).toContain("PostgreSQL");
+    expect(runbook.content).toContain("opscrew snapshot");
     expect(workflow.content).toContain("docker compose up -d");
     // The database snapshot helper can read optional prior image metadata from .env.
     expect(workflow.content).not.toMatch(/Railpack|docker (?:build|push|login)|\$APP_IMAGE/);
     expect(workflow.content).toContain("opscrew-gamesrv-bot.service");
+  });
+
+  it.each(["ssh", "server"])(
+    "keeps scheduled database backups without stale values on %s",
+    (runner) => {
+      const plan = DeployPlanSchema.parse({
+        ...nativePlan(),
+        ...(runner === "server" ? { environment: { runner } } : {}),
+        services: noWebProcessPlan({ postgres: true }).services,
+        snapshots: { schedule: { every: "6h", keep: 2 } },
+      });
+      const text = renderWorkflowFiles(plan, testContext())
+        .map((file) => file.content)
+        .join("\n");
+      expect(text).not.toContain(".values.before");
+      expect(text).toContain("snapshot.sh.new");
+      expect(text).toContain("snapshot.sh take scheduled");
+      expect(text).toContain("| crontab -");
+    },
+  );
+
+  it("refuses extra servers rather than silently ignoring their services", () => {
+    const split = splitPlan();
+    const plan = DeployPlanSchema.parse({
+      ...nativePlan("hetzner"),
+      target: split.target,
+      services: split.services,
+      servers: split.servers,
+      network: split.network,
+    });
+    expect(() => renderDeployment(plan, testContext())).toThrow(/LinuxGSM.*extra servers/);
+    expect(() => renderWorkflowFiles(plan, testContext())).toThrow(/LinuxGSM.*extra servers/);
   });
 
   it("uses the server runner without SSH credentials", () => {

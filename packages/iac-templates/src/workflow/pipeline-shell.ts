@@ -12,10 +12,11 @@ import {
   edgeProxy,
 } from "../edge";
 import { certbotHosts, type RuntimeContext, renderRuntimeFiles } from "../runtime";
-import { hasSupportingServices, linuxGsmCheckScript } from "../runtime/linuxgsm";
+import { hasSupportingServices } from "../runtime/linuxgsm";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
+import { linuxGsmCheckScript } from "./linuxgsm";
 import {
   DEPLOY_SECRETS,
   deploySecretName,
