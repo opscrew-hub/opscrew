@@ -19,6 +19,7 @@ import { refusedBeforeChange } from "../previews/host";
 import { deepDomainProblem } from "../shared/deep-domain";
 import type { MemoryLimit } from "../shared/memory";
 import { type Components, memoryText } from "./components";
+import { convertMoney } from "./cost";
 import { requirePostgisArch } from "./postgres-extensions";
 import { type PreviewHost, previewMemoryText } from "./previews";
 import {
@@ -576,7 +577,11 @@ export function ownServerOption(
     externalServices: [...sizing.externalServices],
     backups: false,
     cost,
-    fitsBudget: true,
+    fitsBudget:
+      created?.ordered?.cost === undefined
+        ? true
+        : convertMoney(cost.monthly, requirements.budgetMonthly.currency).amount <=
+          requirements.budgetMonthly.amount,
     recommended: true,
     tradeoffs,
   });

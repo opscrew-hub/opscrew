@@ -195,6 +195,44 @@ describe("renderOptionsTable for the user's Portainer", () => {
   });
 });
 
+describe("renderOptionsTable and chooseOption for an ordered VPS (provider: own with monthly cost)", () => {
+  const orderedVps = () =>
+    option("own-server", 12.24, {
+      title: "A new VPS on OVHcloud VPS",
+      recommended: true,
+      fitsBudget: false,
+      target: {
+        provider: "own",
+        location: "DE",
+        serverType: "vps-2027-model3",
+        vcpus: 6,
+        memoryGb: 12,
+        diskGb: 100,
+        cpuType: "shared",
+        architecture: "x86",
+      },
+    });
+
+  it("shows the monthly price, budget status, and disk size instead of 'no server price'", () => {
+    const table = renderOptionsTable([orderedVps()], { amount: 5, currency: "EUR" });
+    const row = table.split("\n").find((line) => line.includes("vps-2027-model3")) ?? "";
+    expect(row).toContain("€12.24");
+    expect(row).toContain("over budget");
+    expect(row).toContain("100 GB disk");
+    expect(row).not.toContain("no server price");
+    expect(row).not.toContain("free disk");
+    expect(table).toContain("Your budget: €5.00 per month");
+  });
+
+  it("offers the ordered VPS with its monthly price in the prompt", async () => {
+    const prompts = new ScriptedPrompts(["own-server"]);
+    await chooseOption([orderedVps()], { prompts, write: () => {} });
+    const choice = prompts.calls[0]?.options?.[0];
+    expect(choice?.label).toBe("A new VPS on OVHcloud VPS: €12.24/month");
+    expect(choice?.hint).toBe(`over budget, ${RECOMMENDED_MARKER}`);
+  });
+});
+
 describe("renderOptionsTable for a site with no server", () => {
   it.each([
     ["cloudflare-workers", "Workers with static assets", "Cloudflare's edge"],
