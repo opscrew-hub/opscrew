@@ -408,7 +408,6 @@ export function renderLinuxGsmSudoers(input: LinuxGsmSudoersInput): string {
   const unit = linuxGsmUnitName(input.app);
   const lines = [
     "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.",
-    `Defaults:${input.agentUser} !requiretty`,
     `${input.agentUser} ALL=(root) NOPASSWD: /usr/bin/systemctl start ${unit}, /usr/bin/systemctl stop ${unit}, /usr/bin/systemctl restart ${unit}, /usr/bin/systemctl is-active ${unit}`,
     `${input.agentUser} ALL=(root) NOPASSWD: ${linuxGsmUpdateHelperPath(input.app)} ""`,
   ];

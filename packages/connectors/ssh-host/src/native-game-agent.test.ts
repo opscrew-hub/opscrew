@@ -57,7 +57,7 @@ function dataPayload(actions: string[]) {
       .map((line) => Buffer.from(line, "base64").toString()) ?? [];
   return {
     agent,
-    permissions: files.find((text) => text.includes("Defaults:deploy")),
+    permissions: files.find((text) => /^deploy ALL=/m.test(text)),
     helper: files.find((text) => text.startsWith("#!/bin/sh")),
     bounds: sha256Hex(agent.boundsJson),
   };
@@ -109,6 +109,15 @@ esac`,
 }
 
 describe("native LinuxGSM action agent (#381)", () => {
+  it("emits only the approved commands without overriding the host's sudo defaults (#386)", () => {
+    const { permissions } = dataPayload(["status", "console-command", "game-update"]);
+    expect(permissions?.trim().split("\n").slice(1)).toEqual([
+      `deploy ALL=(root) NOPASSWD: ${helpers}update-arma ""`,
+      `deploy ALL=(gamesrv-arma) NOPASSWD: ${helpers}send-arma ""`,
+      "deploy ALL=(root) NOPASSWD: /usr/bin/systemctl is-active opscrew-gamesrv-arma.service",
+    ]);
+  });
+
   it("limits file access to the fixed unprivileged data helper and grants update separately", () => {
     const { permissions, helper, bounds } = dataPayload(["world-backup", "config-edit"]);
     expect(permissions).toContain(`deploy ALL=(gamesrv-arma) NOPASSWD: ${helpers}data-arma ""`);
@@ -301,6 +310,7 @@ esac`,
     expect(step.title).toContain(unit);
     expect(step.title).toContain("status");
     const tampered: Record<string, string>[] = [
+      { installationSha256: sha256Hex("previous sudo permissions") },
       { script: "different" },
       { allowedActions: "start" },
       { unitSha256: sha256Hex("other") },
@@ -348,7 +358,11 @@ esac`,
         h.stub("apt-get", "exit 0");
         h.stub("id", "echo 42");
         h.stub("node", "exit 0");
-        h.stub("visudo", "exit 0");
+        h.stub(
+          "visudo",
+          `[ "$1" = -cf ] && [ -s "$2" ] && [ -f "$S/accept-policy" ] || exit 1
+if grep -q '^Defaults' "$2"; then exit 1; fi`,
+        );
         h.stub(
           "runuser",
           'shift 3; case "$*" in */usr/bin/node*) [ -e "$S/node-ready" ]; exit $? ;; esac; exec "$@"',
@@ -373,7 +387,7 @@ esac`,
   is-failed) exit 1 ;;
 esac`,
         );
-        const install = (actions: string[]) => {
+        const install = async (actions: string[]) => {
           const plan = planLinuxGsm({ ...base, nativeAgent: nativeAgent(actions) });
           const step = plan.steps[1];
           if (!step) throw new Error("Missing agent");
@@ -395,6 +409,18 @@ esac`,
             const interrupted = run(scripts.apply, `${partial}\n`);
             expect(interrupted.status).not.toBe(0);
             expect(h.exists(sudoers)).toBe(false);
+            // A rejected drop-in must leave the unit unstarted and eligible for retry.
+            const rejected = run(scripts.apply, scripts.payload);
+            expect(rejected.status).not.toBe(0);
+            expect(rejected.stderr).toContain("sudo permissions failed validation");
+            expect(h.exists(sudoers)).toBe(false);
+            expect(h.calls()).not.toContain(`systemctl start ${unit}`);
+            const current = await inspect();
+            expect(current.nativeAgentPresent).toBe(true);
+            expect(current.nativeAgentSha256).toBeUndefined();
+            const retry = planLinuxGsm({ ...base, nativeAgent: nativeAgent(actions), current });
+            expect(retry.steps[1]?.state).toBe("change");
+            h.write("/state/accept-policy", "yes");
           }
           const applied = run(scripts.apply, scripts.payload);
           expect(applied.status, applied.stderr).toBe(0);
@@ -402,7 +428,7 @@ esac`,
           expect(verified.status, verified.stderr).toBe(0);
           expect(run(scripts.check).stdout).toContain("state=in-place");
         };
-        install(["status", "restart", "console-command", "console-stream"]);
+        await install(["status", "restart", "console-command", "console-stream"]);
         const service = h.read(path);
         expect(service).toContain("User=deploy");
         expect(service).toContain(`BindReadOnlyPaths=${dir}:/run/opscrew-game-agent-arma`);
@@ -418,7 +444,7 @@ esac`,
         expect(h.read(sudoers)).toContain(`${helpers}tail-arma ""`);
         expect(h.read(`${helpers}tail-arma`)).toContain("capture-pane");
         expect(h.read(sudoers)).not.toMatch(/update|systemctl start |systemctl stop |\*/);
-        install(["status"]);
+        await install(["status"]);
         expect(h.read(sudoers)).toContain(
           "/usr/bin/systemctl is-active opscrew-gamesrv-arma.service",
         );

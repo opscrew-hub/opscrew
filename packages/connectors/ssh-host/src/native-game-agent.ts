@@ -253,7 +253,7 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   }
   const p = nativeAgentPaths(app);
   const systemctl: string[] = [];
-  const sudoers = [LINUXGSM_UNIT_HEADER, "Defaults:deploy !requiretty"];
+  const sudoers: string[] = [LINUXGSM_UNIT_HEADER];
   const actions = bounds.allowedActions;
   const data = actions.includes("config-edit") || actions.includes("world-backup");
   const update = actions.includes("game-update");
