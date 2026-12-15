@@ -1183,6 +1183,8 @@ function publicPortHostFindings(
   ctx: {
     app: string;
     sshPorts: readonly number[];
+    /** Only for a native game. Even a container from this project is then a different owner. */
+    linuxGsmPorts?: readonly string[] | undefined;
     wireguardPort?: number | undefined;
     checkOtherApps?: boolean | undefined;
   },
@@ -1240,7 +1242,8 @@ function publicPortHostFindings(
     }
     const otherContainer = facts.containers.find(
       (container) =>
-        container.project !== ctx.app && publishesHostPort(container.ports, port, proto),
+        (ctx.linuxGsmPorts !== undefined || container.project !== ctx.app) &&
+        publishesHostPort(container.ports, port, proto),
     );
     if (otherContainer !== undefined) {
       out.push(
@@ -1259,6 +1262,7 @@ function publicPortHostFindings(
       (item) =>
         item.proto === proto &&
         item.port === port &&
+        !(item.linuxGsmApp === ctx.app && ctx.linuxGsmPorts?.includes(spec)) &&
         !(item.process === "docker-proxy" && ownPublishes),
     );
     if (listener !== undefined) {
@@ -1277,7 +1281,7 @@ function publicPortHostFindings(
   return out;
 }
 
-function ufwStep({ facts, desired, others, found, findings }: SetupContext): HostStep {
+function ufwStep({ facts, desired, own, others, found, findings }: SetupContext): HostStep {
   const sshPorts = realSshPorts(facts, desired);
   // `web` keeps OpsCrew's web rules; `opens` adds them (never on a server with no web).
   const web = desired.access === "public";
@@ -1353,10 +1357,16 @@ function ufwStep({ facts, desired, others, found, findings }: SetupContext): Hos
     found.push(findings.otherFirewall(facts.firewall.foreign));
     return step("ufw", TITLES.ufw, "blocked", params, "Another firewall manages this server.");
   }
+  // `own` matches both app name and project ID. Never claim a new port by unit alone.
+  const recordedPorts = own?.state === "active" ? own.publicPorts : undefined;
   const publicPortConflicts = publicPortHostFindings(
     facts,
     wantedPublicPorts,
-    { app: desired.app, sshPorts },
+    {
+      app: desired.app,
+      sshPorts,
+      linuxGsmPorts: desired.linuxGsm ? (recordedPorts ?? []) : undefined,
+    },
     findings,
   );
   const sharedPublicPortConflict = others.some((other) =>

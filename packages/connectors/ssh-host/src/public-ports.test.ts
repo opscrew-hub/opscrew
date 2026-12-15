@@ -62,9 +62,10 @@ describe("native LinuxGSM public ports on a provision retry (#377)", () => {
       [socket, ""],
       [socket, "other gamesrv-other 45599"],
       [socket, "mc gamesrv-other 45599"],
-      [socket, owner + "\nother gamesrv-other 45599"],
+      [socket, `${owner} extra`],
+      [socket, `${owner}\nother gamesrv-other 45599`],
       [other, owner],
-      [socket + "\n" + other, owner],
+      [`${socket}\n${other}`, owner],
       [socket.replace("))", '),("enfMain",pid=45600,fd=9))'), owner],
       [socket.replace("))", '),("enfMain",fd=9))'), owner],
       [socket.replace(/ users:.*/, ""), owner],
@@ -75,6 +76,30 @@ describe("native LinuxGSM public ports on a provision retry (#377)", () => {
         expect.objectContaining({ code: "public-port-conflict" }),
       );
     }
+  });
+
+  it("does not excuse a container publication or a WireGuard reservation on the game's port", async () => {
+    const facts = await running();
+    facts.listeners = parseSs(socket, owner);
+    for (const project of ["mc", "other"]) {
+      facts.containers = [
+        {
+          name: `${project}-app-1`,
+          project,
+          ports: "0.0.0.0:17777->17777/udp",
+          running: true,
+          networks: [],
+        },
+      ];
+      expect(planHost(facts, game, "provision").findings).toContainEqual(
+        expect.objectContaining({ code: "public-port-conflict" }),
+      );
+    }
+    facts.containers = [];
+    facts.firewall.ufwRules.push({ rule: "allow 17777/udp", comment: UFW_NETWORK_COMMENT });
+    expect(planHost(facts, game, "provision").findings).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining("WireGuard") }),
+    );
   });
 
   it("requires this native project's active record for the exact protocol and port", async () => {

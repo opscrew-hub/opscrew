@@ -110,6 +110,8 @@ const ListenerSchema = z.object({
   address: z.string(),
   port: z.number().int(),
   process: z.string(),
+  /** Present only when every socket owner belongs to the same managed game service. */
+  linuxGsmApp: AppNameSchema.optional(),
 });
 export type Listener = z.infer<typeof ListenerSchema>;
 

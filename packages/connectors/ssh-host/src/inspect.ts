@@ -80,6 +80,7 @@ import {
 import { foreignFirewalls } from "./firewall";
 import { GAME_AGENT_HOST_DIR } from "./game-agent";
 import { type GrantParams, GrantParamsSchema } from "./grant";
+import { LINUXGSM_SYSTEMD_DIR, LINUXGSM_UNIT_HEADER } from "./linuxgsm";
 import { NETWORK_DROP_IN, WIREGUARD_DIR } from "./network";
 import {
   NETWORK_FILTER_SCRIPT_PREFIX,
@@ -233,6 +234,32 @@ const APP_NAME_FN = `app_name() {
   case "$1" in ''|-*|*[!a-z0-9-]*) return 1 ;; esac
   [ "\${#1}" -le 41 ]
 }`;
+
+// LinuxGSM starts games via tmux in a oneshot service. MainPID can be zero, so inspect
+// the kernel's membership of the exact active unit instead. Missing evidence grants nothing.
+const LINUXGSM_PIDS_SNIPPET = `${APP_NAME_FN}
+for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-gamesrv-*.service; do
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
+  unit=\${file##*/}
+  app=\${unit#opscrew-gamesrv-}
+  app=\${app%.service}
+  app_name "$app" || continue
+  [ "$(stat -c '%u:%g:%a' "$file")" = 0:0:644 ] || continue
+  [ "$(head -n 1 "$file")" = '${LINUXGSM_UNIT_HEADER}' ] || continue
+  group="/system.slice/$unit"
+  props=$(systemctl show --all -p Id -p ActiveState -p FragmentPath -p ControlGroup -p User -p DropInPaths -p NeedDaemonReload "$unit") || continue
+  user=$(printf '%s\\n' "$props" | awk -v unit="$unit" -v file="$file" -v group="$group" '
+    $0 == "Id=" unit { id=1 }
+    $0 == "ActiveState=active" { active=1 }
+    $0 == "FragmentPath=" file { fragment=1 }
+    $0 == "ControlGroup=" group { cgroup=1 }
+    $0 == "DropInPaths=" { plain=1 }
+    $0 == "NeedDaemonReload=no" { loaded=1 }
+    /^User=gamesrv-[a-z0-9-]+$/ { user=substr($0, 6) }
+    END { if (id && active && fragment && cgroup && plain && loaded) print user }')
+  [ -n "$user" ] || continue
+  awk -v app="$app" -v user="$user" '/^[1-9][0-9]*$/ { print app, user, $0 }' "/sys/fs/cgroup$group/cgroup.procs"
+done`;
 
 /**
  * The shared folders and the runners' parent, then each app's folder in /srv/apps and /srv/data
@@ -767,6 +794,7 @@ export const INSPECT_SECTIONS: readonly (readonly [string, string])[] = [
   ],
   ["dpkg-interrupted", "ls -A /var/lib/dpkg/updates"],
   ["listeners", "ss -H -ltnup"],
+  ["linuxgsm-pids", LINUXGSM_PIDS_SNIPPET],
   // The private network's facts, read without root: the WireGuard interfaces and the routes.
   ["wireguard", "ip -o link show type wireguard"],
   ["routes", "ip -4 route show"],
@@ -1109,7 +1137,12 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
       : undefined;
   const pending = parsePairs(text("pending-undo"));
   const deploy = section(sections, "deploy");
-  const listeners = parseSs(text("listeners"));
+  const listeners = parseSs(
+    text("listeners"),
+    (privilege === "root" || privilege === "sudo") && section(sections, "listeners").exit === 0
+      ? ok(sections, "linuxgsm-pids")
+      : "",
+  );
 
   const facts = {
     user: ok(sections, "whoami").trim(),

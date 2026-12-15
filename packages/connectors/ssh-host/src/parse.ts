@@ -33,6 +33,7 @@ import {
   type WebFilterRules,
 } from "./facts";
 import { canonicalIpv4Cidr, canonicalSshSource, ipv4Value, ipv6Value } from "./ip-parse";
+import { linuxGsmUser } from "./linuxgsm";
 import type { NetworkFilterRule } from "./network-filter";
 import type { StorageFacts } from "./storage";
 
@@ -176,8 +177,42 @@ export function parseSshdT(
   };
 }
 
+/** Every owner tuple must parse and map to a single managed cgroup. Names are display-only. */
+function socketGame(
+  owners: string,
+  members: ReadonlyMap<string, string | null>,
+): string | undefined {
+  const tuples = /^users:\(\((.+)\)\)$/.exec(owners)?.[1];
+  if (!tuples) return undefined;
+  let app: string | undefined;
+  for (const tuple of tuples.split("),(")) {
+    const pid = /^"[^"]+",pid=([1-9]\d*),fd=\d+$/.exec(tuple)?.[1];
+    const member = pid && members.get(pid);
+    if (!member || (app !== undefined && app !== member)) return undefined;
+    app = member;
+  }
+  return app;
+}
+
 /** `ss -H -ltnup`: listening TCP and UDP sockets with the first process name. */
-export function parseSs(text: string): Listener[] {
+export function parseSs(text: string, linuxGsmPids = ""): Listener[] {
+  const members = new Map<string, string | null>();
+  for (const line of linesOf(linuxGsmPids)) {
+    const [app, user, pid, extra] = line.split(" ");
+    if (
+      !app ||
+      !APP_NAME_RE.test(app) ||
+      user !== linuxGsmUser(app) ||
+      !pid ||
+      !/^[1-9]\d*$/.test(pid) ||
+      extra !== undefined
+    ) {
+      members.clear();
+      break;
+    }
+    const previous = members.get(pid);
+    members.set(pid, previous === undefined || previous === app ? app : null);
+  }
   const listeners: Listener[] = [];
   for (const line of linesOf(text)) {
     const cols = line.split(/\s+/);
@@ -189,7 +224,14 @@ export function parseSs(text: string): Listener[] {
     const port = Number.parseInt(local.slice(colon + 1), 10);
     if (!Number.isInteger(port)) continue;
     const process = /users:\(\("([^"]+)"/.exec(line)?.[1] ?? "";
-    listeners.push({ proto, address: local.slice(0, colon), port, process });
+    const linuxGsmApp = members.size ? socketGame(cols.slice(6).join(" "), members) : undefined;
+    listeners.push({
+      proto,
+      address: local.slice(0, colon),
+      port,
+      process,
+      ...(linuxGsmApp === undefined ? {} : { linuxGsmApp }),
+    });
   }
   return listeners;
 }

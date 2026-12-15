@@ -628,6 +628,8 @@ export const DesiredHostSchema = z
      * listening on them is no conflict. Absent: as `access` says.
      */
     web: z.literal(false).optional(),
+    /** The desired game runs under OpsCrew's native LinuxGSM service. */
+    linuxGsm: z.literal(true).optional(),
     /**
      * Plan-declared extra public TCP/UDP ports (`app.publicPorts`, feature 067) to open in ufw
      * as `<port>/<tcp|udp>` (marked with `opscrew-public-port`). Absent: none.

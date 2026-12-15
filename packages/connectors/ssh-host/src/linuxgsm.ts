@@ -39,6 +39,9 @@ export const LINUXGSM_ETC_DIR = "/etc/opscrew/gamesrv";
 /** Systemd unit directory for OpsCrew bare-metal LinuxGSM units. */
 export const LINUXGSM_SYSTEMD_DIR = "/etc/systemd/system";
 
+export const LINUXGSM_UNIT_HEADER =
+  "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.";
+
 /** Sudoers drop-in directory for fixed-argument game-agent rules. */
 export const LINUXGSM_SUDOERS_DIR = "/etc/sudoers.d";
 
@@ -259,7 +262,7 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
   const tmuxDir = linuxGsmTmuxDir(input.app);
   const envFile = linuxGsmEnvPath(input.app);
   const lines = [
-    "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.",
+    LINUXGSM_UNIT_HEADER,
     "[Unit]",
     `Description=OpsCrew LinuxGSM game server (${input.app}: ${input.serverScript})`,
     "After=network-online.target",
