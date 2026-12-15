@@ -122,7 +122,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(helper).not.toContain("OPSCREW_TMUX_BIN");
     expect(helper).toContain("TMUX_TMPDIR=/srv/gamesrv/valheim/.tmux");
     expect(helper).toContain('sock_dir="$TMUX_TMPDIR/tmux-$(id -u)"');
-    expect(helper).toContain('for candidate in "$sock_dir"/vhserver-* "$sock_dir"/*; do');
+    expect(helper).toContain('for candidate in "$sock_dir"/vhserver-*; do');
     expect(helper).toContain('/usr/bin/tmux -S "$candidate" has-session -t "=vhserver"');
     expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver" -l -- "$line"');
     expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver" Enter');

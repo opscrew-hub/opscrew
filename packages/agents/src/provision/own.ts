@@ -436,7 +436,7 @@ export async function desiredHost(
   // Kernel settings the services need (vm.max_map_count for the search engines).
   const sysctl = hostSysctl(plan);
   const drills = await desiredDrills(deps, plan);
-  const gameAgentCfg = gameServerAgentOf(plan);
+  const gameAgentCfg = linuxGsmOf(plan) === undefined ? gameServerAgentOf(plan) : undefined;
   const gameBounds = gameAgentCfg === undefined ? undefined : renderGameAgentBounds(plan);
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const crashLoop = desiredCrashLoopOf(plan);

@@ -119,6 +119,7 @@ import {
 } from "./findings";
 import { buildGameAgentStep } from "./game-agent";
 import { type GrantParams, GrantParamsSchema, grantEngine } from "./grant";
+import { nativeAgentRemovalStep } from "./native-game-agent";
 import {
   clashingRoutes,
   DOCKER_POOLS,
@@ -2421,7 +2422,10 @@ export function planHost(
     appRecordStep(ctx),
     updaterStep(ctx, command),
     drillsStep(ctx),
-    buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
+    // Native bounds belong to the subsequent LinuxGSM plan with the service that reads them.
+    d.linuxGsm
+      ? undefined
+      : buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
     crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
     autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale),
@@ -2829,6 +2833,9 @@ export function planTeardown(
     );
   }
 
+  if (own !== null && image === undefined && f.nativeGameAgents?.includes(app)) {
+    steps.push(nativeAgentRemovalStep(app));
+  }
   // The scheduled drills go before the app, so none starts while it goes, and so does whatever a
   // drill left: its copy is never the app's data.
   const drill = drillProject(app).name;

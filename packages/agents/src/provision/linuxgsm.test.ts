@@ -45,6 +45,48 @@ function linuxGsmPlan(overrides: {
 }
 
 describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
+  it("binds native file and update limits with the game unit for all supported actions", () => {
+    const base = linuxGsmPlan({ withAgent: true });
+    const withLimits = (maxCount: number) =>
+      DeployPlanSchema.parse({
+        ...base,
+        gameServer: {
+          ...base.gameServer,
+          agent: {
+            ...base.gameServer?.agent,
+            allowedActions: [
+              "start",
+              "stop",
+              "restart",
+              "status",
+              "console-stream",
+              "console-command",
+              "config-edit",
+              "world-backup",
+              "game-update",
+            ],
+            worldDir: "world",
+            writableConfigs: [{ path: "settings.ini", allowedKeys: ["Motd"] }],
+            updateLimits: { requireBackupFirst: true, minIntervalSeconds: 600, minFreeDiskMb: 512 },
+            backupLimits: { dir: "archives", maxCount, minFreeDiskMb: 512 },
+          },
+        },
+      });
+    const plan = cloudLinuxGsmPlan(withLimits(3), undefined);
+    const changed = cloudLinuxGsmPlan(withLimits(2), undefined);
+    if (!plan || !changed) throw new Error("Missing native plan");
+    const agent = plan.steps[1];
+    expect(agent?.params.script).toContain("--backup-before-update");
+    expect(agent?.params.script).toContain("--build-after-update");
+    expect(JSON.parse(String(agent?.params.boundsJson))).toMatchObject({
+      service: linuxGsmUnitName(base.app.name),
+      updateLimits: { minIntervalSeconds: 600 },
+      backupLimits: { maxCount: 3 },
+    });
+    expect(hostPlanHash(plan)).not.toBe(hostPlanHash(changed));
+    expect(agent?.params.installationSha256).not.toBe(changed.steps[1]?.params.installationSha256);
+  });
+
   it("checks the same systemd unit that the LinuxGSM host step installs", () => {
     const plan = linuxGsmPlan({});
     expect(linuxGsmService(plan)).toBe(linuxGsmUnitName(plan.app.name));
