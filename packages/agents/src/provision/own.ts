@@ -42,6 +42,7 @@ import {
   allPublicPortsOf,
   type DeployPlan,
   gameServerAgentOf,
+  linuxGsmOf,
   type OwnDeployTarget,
   servicesOn,
 } from "@opscrew/plan-schema";
@@ -449,6 +450,7 @@ export async function desiredHost(
     memoryMb: appMemoryMb(plan),
     access: run.target.access,
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(linuxGsmOf(plan) !== undefined ? { linuxGsm: true } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
     ...(portainer !== undefined ? { portainer } : {}),
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
