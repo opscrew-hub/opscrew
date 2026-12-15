@@ -136,6 +136,7 @@ function sanitizeFinding(
 const SHARED_FAMILIES: Readonly<Record<string, string>> = {
   "config/client-exposed-secret": "client-exposed-secret-env",
   "supabase/service-role-env-exposed": "client-exposed-secret-env",
+  "supabase/service-role-in-client": "secret",
 };
 
 /**

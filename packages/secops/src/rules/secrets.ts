@@ -14,6 +14,7 @@ import {
   readText,
   splitLines,
 } from "../scan/text";
+import { findSupabaseSecretKeys } from "./supabase";
 
 const SOURCE = "opscrew-secrets";
 
@@ -404,6 +405,42 @@ function filesToScan(context: ScanContext): string[] {
   return [...files].sort();
 }
 
+/**
+ * Standalone Supabase secret key detection (`sb_secret_` and `service_role` JWTs) so repositories
+ * without a Supabase manifest or `supabase/` directory still flag leaked keys when
+ * `opscrew-supabase` skips as not applicable (#372).
+ */
+function scanSupabaseSecrets(file: string, text: string, tracked: boolean): Finding[] {
+  const keys = findSupabaseSecretKeys(text);
+  if (keys.length === 0) return [];
+  const lineAt = lineLocator(text);
+  return keys.map(({ value, index }) => {
+    const kind = value.startsWith("sb_secret_") ? "secret (`sb_secret_`)" : "service-role";
+    return createFinding({
+      ruleId: "supabase/secret-key-in-source",
+      title: "Supabase secret key hard-coded in source",
+      severity: tracked ? "critical" : "high",
+      category: "secret",
+      file,
+      line: lineAt(index),
+      rawMatch: value,
+      evidence: maskSecret(value),
+      description:
+        `A Supabase ${kind} key is written directly in this file. It bypasses row-level security, ` +
+        "so anyone who can read the file can read, change or delete every row in the database. " +
+        (tracked
+          ? "The file is committed to git, so everyone with access to the repository or its history has the key."
+          : "The file is not ignored by git, so the next commit will publish the key."),
+      remediation:
+        "Rotate the key in the Supabase dashboard (Project Settings > API) if it was ever committed " +
+        "or shared, remove it from the file and read it from an environment variable such as " +
+        "`SUPABASE_SERVICE_ROLE_KEY` (set on the server, never in git).",
+      references: ["https://supabase.com/docs/guides/api/api-keys"],
+      source: SOURCE,
+    });
+  });
+}
+
 async function scanFile(context: ScanContext, file: string): Promise<Finding[]> {
   const name = basename(file);
   if (SKIPPED_FILES.has(name)) return [];
@@ -427,7 +464,12 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
   if (BINARY_EXTENSION.test(name)) return [];
   const text = await readText(context, file);
   if (text === undefined) return [];
-  const findings = [...scanPrivateKeys(file, text), ...scanLines(file, text)];
+  const tracked = context.gitTracked?.has(file) === true;
+  const findings = [
+    ...scanPrivateKeys(file, text),
+    ...scanLines(file, text),
+    ...scanSupabaseSecrets(file, text, tracked),
+  ];
   if (isEnvFile(file)) {
     const env = envFinding(context, file, text);
     if (env) findings.push(env);

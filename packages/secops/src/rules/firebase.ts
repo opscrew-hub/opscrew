@@ -3,7 +3,9 @@
  * Storage security rules, and open Realtime Database rules. Deterministic and offline.
  */
 import type { Finding, ScanContext, Scanner } from "@opscrew/contracts";
+import { discoverFirebaseCandidates, NOT_APPLICABLE_PREFIX } from "../scan/candidates";
 import { createFinding, type FindingInput } from "../scan/finding";
+import type { ScannerSkipReason } from "../scan/run";
 import { basename, compact, dirname, lineLocator, readText } from "../scan/text";
 
 const SOURCE = "opscrew-firebase";
@@ -16,11 +18,12 @@ const REFS = {
 } as const;
 
 /** Creates the built-in Firebase scanner. */
-export function createFirebaseScanner(): Scanner {
+export function createFirebaseScanner(): Scanner & ScannerSkipReason {
   return {
     id: SOURCE,
     kind: "builtin",
-    isAvailable: async () => true,
+    isAvailable: async (context) => discoverFirebaseCandidates(context).applicable,
+    skipReason: () => `${NOT_APPLICABLE_PREFIX}no Firebase config or rules files found.`,
     scan: scanFirebase,
   };
 }
@@ -345,21 +348,18 @@ function declaredRules(firebaseJson: string, dir: string): { rules: string[]; da
 }
 
 async function scanFirebase(context: ScanContext): Promise<Finding[]> {
+  const candidates = discoverFirebaseCandidates(context);
+  if (!candidates.applicable) return [];
   const read = (file: string) => readText(context, file);
-  const available = new Set(context.files);
-  const rulesFiles = new Set<string>();
-  const databaseFiles = new Set<string>();
-  for (const file of context.files) {
-    const name = basename(file);
-    if (name.endsWith(".rules.json")) databaseFiles.add(file);
-    else if (name.endsWith(".rules")) rulesFiles.add(file);
-    else if (name === "firebase.json") {
-      const text = await read(file);
-      if (text === undefined) continue;
-      const declared = declaredRules(text, dirname(file));
-      for (const path of declared.rules) if (available.has(path)) rulesFiles.add(path);
-      for (const path of declared.database) if (available.has(path)) databaseFiles.add(path);
-    }
+  const rulesFiles = new Set<string>(candidates.rulesFiles);
+  const databaseFiles = new Set<string>(candidates.databaseFiles);
+  for (const file of candidates.configFiles) {
+    const text = await read(file);
+    if (text === undefined) continue;
+    const declared = declaredRules(text, dirname(file));
+    for (const path of declared.rules) if (candidates.available.has(path)) rulesFiles.add(path);
+    for (const path of declared.database)
+      if (candidates.available.has(path)) databaseFiles.add(path);
   }
   const findings: Finding[] = [];
   for (const file of [...rulesFiles].sort()) {

@@ -65,10 +65,12 @@ afterAll(async () => {
 });
 
 describe("createFirebaseScanner", () => {
-  it("is a builtin scanner that is always available", async () => {
+  it("is a builtin scanner that is available only when Firebase config or rules exist", async () => {
     expect(scanner.id).toBe("opscrew-firebase");
     expect(scanner.kind).toBe("builtin");
-    expect(await scanner.isAvailable(memoryContext({}))).toBe(true);
+    expect(await scanner.isAvailable(memoryContext({}))).toBe(false);
+    expect(await scanner.isAvailable(memoryContext({ "firestore.rules": "" }))).toBe(true);
+    expect(await scanner.isAvailable(memoryContext({ "firebase.json": "{}" }))).toBe(true);
   });
 
   it("flags fully open Firestore, Storage and Realtime Database rules as critical (positive)", async () => {

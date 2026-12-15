@@ -5,6 +5,7 @@ import {
   SEVERITIES,
   type Severity,
 } from "@opscrew/contracts";
+import { isNotApplicableReason, notApplicableDetail } from "../scan/candidates";
 
 /** A severity as a heading or table label: `Critical`, `High`, … */
 export const SEVERITY_LABEL: Record<Severity, string> = {
@@ -131,13 +132,19 @@ export function renderScanMarkdown(report: ScanReport): string {
 
   out.push("## Scanners", "", "| Scanner | Status | Notes |", "|---|---|---|");
   for (const scanner of report.scanners) {
+    const notApplicable = scanner.status === "skipped" && isNotApplicableReason(scanner.reason);
+    const statusLabel = notApplicable ? "not applicable" : scanner.status;
+    const reason =
+      notApplicable && scanner.reason !== undefined
+        ? notApplicableDetail(scanner.reason)
+        : scanner.reason;
     const notes = [
-      scanner.reason,
+      reason,
       scanner.durationMs !== undefined ? `${scanner.durationMs} ms` : undefined,
     ]
       .filter((part): part is string => part !== undefined && part.length > 0)
       .join("; ");
-    out.push(`| ${tableCell(scanner.id)} | ${scanner.status} | ${tableCell(notes)} |`);
+    out.push(`| ${tableCell(scanner.id)} | ${statusLabel} | ${tableCell(notes)} |`);
   }
   out.push(
     "",

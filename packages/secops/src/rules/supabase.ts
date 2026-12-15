@@ -9,7 +9,13 @@
 import type { Finding, FindingCategory, ScanContext, Scanner } from "@opscrew/contracts";
 import { maskSecret, Redactor } from "@opscrew/core";
 import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
+import {
+  discoverSupabaseCandidates,
+  NOT_APPLICABLE_PREFIX,
+  SUPABASE_SQL_SIGNAL,
+} from "../scan/candidates";
 import { createFinding, type FindingInput } from "../scan/finding";
+import type { ScannerSkipReason } from "../scan/run";
 import {
   BINARY_EXTENSION,
   basename,
@@ -35,11 +41,13 @@ const REFS = {
 } as const;
 
 /** Creates the built-in Supabase scanner. */
-export function createSupabaseScanner(): Scanner {
+export function createSupabaseScanner(): Scanner & ScannerSkipReason {
   return {
     id: SOURCE,
     kind: "builtin",
-    isAvailable: async () => true,
+    isAvailable: async (context) => (await discoverSupabaseCandidates(context)).applicable,
+    skipReason: () =>
+      `${NOT_APPLICABLE_PREFIX}no Supabase project, dependency, or SQL signals found.`,
     scan: scanSupabase,
   };
 }
@@ -62,69 +70,12 @@ function makeFinding(
 // Project shape: frontend packages and Supabase usage
 // ---------------------------------------------------------------------------------------------
 
-const FRONTEND_DEPENDENCIES = [
-  "react",
-  "react-dom",
-  "vue",
-  "svelte",
-  "@sveltejs/kit",
-  "next",
-  "nuxt",
-  "vite",
-  "@angular/core",
-  "solid-js",
-  "preact",
-  "astro",
-  "@remix-run/react",
-  "react-native",
-  "expo",
-  "gatsby",
-];
-
 interface ProjectShape {
   /** Directories ("" = root) containing a package.json, mapped to "is a frontend app". */
   packages: Map<string, boolean>;
   /** Package directories that depend on Next.js (route handlers and API routes run on the server). */
   nextPackages: Set<string>;
   usesSupabase: boolean;
-}
-
-async function readProjectShape(context: ScanContext): Promise<ProjectShape> {
-  const packages = new Map<string, boolean>();
-  const nextPackages = new Set<string>();
-  let usesSupabase = context.files.some((file) => file.startsWith("supabase/"));
-  for (const file of context.files) {
-    const name = basename(file);
-    if (name === "package.json") {
-      const text = await readText(context, file);
-      let deps: Record<string, unknown> = {};
-      try {
-        const json = JSON.parse(text ?? "{}") as Record<string, unknown>;
-        for (const key of ["dependencies", "devDependencies", "peerDependencies"]) {
-          const value = json[key];
-          if (value && typeof value === "object") deps = { ...deps, ...value };
-        }
-      } catch {
-        // Unparseable manifest: treat as a non-frontend package.
-      }
-      const names = Object.keys(deps);
-      packages.set(
-        dirname(file),
-        names.some((dep) => FRONTEND_DEPENDENCIES.includes(dep)),
-      );
-      if (names.includes("next")) nextPackages.add(dirname(file));
-      if (names.some((dep) => dep.startsWith("@supabase/") || dep === "supabase")) {
-        usesSupabase = true;
-      }
-    } else if (
-      !usesSupabase &&
-      (/^requirements[^/]*\.txt$/.test(name) || name === "pyproject.toml")
-    ) {
-      const text = await readText(context, file);
-      if (text && /^\s*supabase\b/im.test(text)) usesSupabase = true;
-    }
-  }
-  return { packages, nextPackages, usesSupabase };
 }
 
 /** Nearest ancestor directory with a package.json, or undefined. */
@@ -252,7 +203,7 @@ interface KeyMatch {
 }
 
 /** Service-role JWTs and `sb_secret_` keys in `text` (anon/publishable keys are never returned). */
-function findSecretKeys(text: string): KeyMatch[] {
+export function findSupabaseSecretKeys(text: string): KeyMatch[] {
   const out: KeyMatch[] = [];
   for (const match of text.matchAll(JWT)) {
     if (jwtRole(match[0]) === "service_role") out.push({ value: match[0], index: match.index });
@@ -264,6 +215,8 @@ function findSecretKeys(text: string): KeyMatch[] {
   }
   return out;
 }
+
+const findSecretKeys = findSupabaseSecretKeys;
 
 function serviceRoleFinding(file: string, line: number, value: string, viaEnv?: string): Finding {
   const where = viaEnv
@@ -594,11 +547,6 @@ interface ParsedFile {
   statements: Statement[];
 }
 
-function isMigrationFile(file: string): boolean {
-  if (extension(file) !== "sql") return false;
-  return file.startsWith("supabase/migrations/") || /(^|\/)migrations\//i.test(file);
-}
-
 /**
  * Public tables created in the migrations without `enable row level security` (statements are
  * replayed in file order, so a later `drop table` or `disable row level security` counts).
@@ -913,35 +861,35 @@ function bucketFindings(files: ParsedFile[]): Finding[] {
 const READ_CONCURRENCY = 16;
 
 async function scanSupabase(context: ScanContext): Promise<Finding[]> {
-  const shape = await readProjectShape(context);
+  const discovered = await discoverSupabaseCandidates(context);
+  const shape: ProjectShape = {
+    packages: discovered.packages,
+    nextPackages: discovered.nextPackages,
+    usesSupabase: discovered.usesSupabase,
+  };
   const findings: Finding[] = [];
-  const migrations: ParsedFile[] = [];
-  const migrationFiles = context.files.filter(isMigrationFile).sort();
   const perFile = await mapConcurrent(
     context.files.filter((file) => !BINARY_EXTENSION.test(file)),
     READ_CONCURRENCY,
     async (file) => {
-      const text = await readText(context, file);
+      // Reuse migration text already read during discovery instead of reading it a second time.
+      const text = discovered.migrationTexts.get(file) ?? (await readText(context, file));
       if (text === undefined) return [];
       return scanKeysAndEnv(file, text, shape, context.gitTracked?.has(file) === true);
     },
   );
   findings.push(...perFile.flat());
-  for (const file of migrationFiles) {
-    const text = await readText(context, file);
-    if (text === undefined) continue;
-    migrations.push({ file, ...splitSql(text) });
-  }
-  // Generic `migrations/` folders count only in Supabase projects; plain Postgres apps that are
-  // not exposed through PostgREST do not need row-level security.
-  const supabaseMigrations = migrations.filter(
-    (parsed) =>
-      parsed.file.startsWith("supabase/") ||
+  const supabaseMigrations: ParsedFile[] = [];
+  for (const [file, text] of discovered.migrationTexts) {
+    if (
+      discovered.supabaseMigrationFiles.has(file) ||
+      file.startsWith("supabase/") ||
       shape.usesSupabase ||
-      /\bauth\s*\.\s*(?:uid\s*\(|users\b)|\bstorage\s*\.\s*buckets\b|\bto\s+(?:anon|authenticated)\b/i.test(
-        parsed.text,
-      ),
-  );
+      SUPABASE_SQL_SIGNAL.test(text)
+    ) {
+      supabaseMigrations.push({ file, ...splitSql(text) });
+    }
+  }
   if (supabaseMigrations.length > 0) {
     findings.push(
       ...rlsFindings(supabaseMigrations),
