@@ -156,7 +156,7 @@ function costText(option: DesignOption): string {
   if (option.target.provider === "hosting") {
     return "no price (the user already pays for this hosting account)";
   }
-  return option.target.provider === "own"
+  return isUnpriced(option)
     ? "no server price (the user already pays for this server)"
     : `${formatMoney(option.cost.monthly)}/month, ${priceLabel(option.cost)}`;
 }
@@ -190,7 +190,7 @@ function renderOption(option: DesignOption): string {
     isServerlessProvider(t.provider)
       ? []
       : [
-          `  Server: ${t.serverType} in ${t.location}, ${t.vcpus} vCPU (${t.cpuType}), ${t.memoryGb} GB RAM, ${t.diskGb} GB ${t.provider === "own" ? "free disk" : "disk"}`,
+          `  Server: ${t.serverType} in ${t.location}, ${t.vcpus} vCPU (${t.cpuType}), ${t.memoryGb} GB RAM, ${t.diskGb} GB ${unpriced ? "free disk" : "disk"}`,
         ]),
     ...(unpriced
       ? []
