@@ -176,6 +176,16 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     const workflow = await readFile(join(s.root, plan.cicd.workflowPath), "utf8");
     expect(workflow).toContain("opscrew-gamesrv-shop.service");
     expect(workflow).not.toMatch(/APP_IMAGE|docker build|railpack/i);
+    const applied = await runProvision(s.deps, {
+      services: s.services,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(applied.serverHostPlanHashes).toContain(hash);
+    const game = s.host.applies.find(({ plan }) =>
+      plan.steps.some((step) => step.id === "linuxgsm"),
+    );
+    expect(game?.options.approvedHash).toBe(hash);
+    expect(game?.options.approvedHash).not.toBe(applied.hostPlanHash);
   });
 
   it("public mode: pins the host key, plans DNS and the host, applies both after approval, and keeps the address out of the repository", async () => {

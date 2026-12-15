@@ -2281,6 +2281,8 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
       ...connection,
       ...(hasSupportingServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
       ...servicesOn(plan, APP_SERVER).map(({ name }) => serviceEnvSecret(name)),
+      ...offsiteEnvFiles(plan, APP_SERVER).map((env) => env.secret),
+      ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),
     ];
   }
   const servers = plan.servers ?? [];
@@ -2485,7 +2487,7 @@ function renderVpsFiles(
   const own = deploysInPlace(plan);
   const { connect, setup, reach } = own ? localDeploy(plan, upload) : sshDeploy(plan, ctx, upload);
   if (linuxGsmOf(plan) !== undefined) {
-    return [linuxGsmWorkflow(plan, ctx, { connect, setup, reach }, upload)];
+    return linuxGsmWorkflow(plan, ctx, { connect, setup, reach }, upload, split);
   }
   // The extra servers whose data a rollback changes need the app's server's version first.
   const others = rollbackServers(plan);
@@ -2620,10 +2622,38 @@ function linuxGsmWorkflow(
   ctx: RuntimeContext,
   { connect, setup, reach }: Deploy,
   upload: Upload,
-): RenderedFile {
+  split: boolean,
+): [RenderedFile, ...RenderedFile[]] {
   const supporting = hasSupportingServices(plan) || ctx.serverAgent === "on";
   const own = selfHosted(plan);
   const unit = linuxGsmService(plan);
+  const folder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
+  const steps = [
+    ...(supporting
+      ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
+      : []),
+    ...connect,
+    ...(supporting
+      ? [
+          ...cryptUnlockStep(plan, {
+            inPlace: deploysInPlace(plan),
+            env: reach.env,
+            prelude: reach.prelude,
+          }),
+          ...setup,
+        ]
+      : []),
+    `- name: Check ${unit}`,
+    ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
+    "  run: |",
+    "    set -euo pipefail",
+    ...reach.prelude,
+    `    ${reach.sh} -s <<'REMOTE'`,
+    ...remote(linuxGsmCheckScript(plan, supporting)),
+  ];
+  const moved = split
+    ? moveLongRuns(steps, { folder, job: "deploy", shell: own ? "bash" : undefined })
+    : { steps, files: [] };
   const lines = [
     ...workflowStart(
       plan,
@@ -2634,6 +2664,7 @@ function linuxGsmWorkflow(
         planFilePath(plan),
         plan.cicd.workflowPath,
         ...(supporting ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
+        ...(moved.files.length > 0 ? [inFolder(folder)] : []),
       ],
       DISPATCH_BY_HAND,
     ),
@@ -2645,27 +2676,17 @@ function linuxGsmWorkflow(
       runsOn: own ? `[self-hosted, ${runnerLabel(plan)}]` : undefined,
       shell: own ? "bash" : undefined,
       permissions: supporting ? ["contents: read"] : [],
-      steps: [
-        ...(supporting
-          ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
-          : []),
-        ...connect,
-        ...(supporting ? setup : []),
-        `- name: Check ${unit}`,
-        ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
-        "  run: |",
-        "    set -euo pipefail",
-        ...reach.prelude,
-        `    ${reach.sh} -s <<'REMOTE'`,
-        ...remote(linuxGsmCheckScript(plan, supporting)),
-      ],
+      steps: moved.steps,
     }),
     "",
   ];
-  return {
-    path: plan.cicd.workflowPath,
-    content: lines.join("\n"),
-    kind: "workflow",
-    template: templateOf("gha-deploy"),
-  };
+  return [
+    {
+      path: plan.cicd.workflowPath,
+      content: lines.join("\n"),
+      kind: "workflow",
+      template: templateOf("gha-deploy"),
+    },
+    ...moved.files,
+  ];
 }
