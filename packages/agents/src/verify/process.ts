@@ -140,7 +140,22 @@ export async function appProcessCheck(
     const result = await shell
       ?.run(linuxGsmProcessCommand(plan), { timeoutMs: 30_000 })
       .catch(() => undefined);
-    if (result?.exitCode === 0 && !result.timedOut) {
+    if (result === undefined || result.exitCode === 255 || result.timedOut) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "fail",
+        `The SSH check for LinuxGSM service ${unit} ${result?.timedOut ? "timed out" : "could not complete"}.`,
+        {
+          remediation:
+            shell === undefined
+              ? UNKNOWN_ADDRESS_REMEDIATION
+              : `Check SSH access to the server, then run \`${verifyCmd}\` again.`,
+        },
+      );
+    }
+    if (result.exitCode === 0) {
       return checkResult(
         id,
         title,
@@ -154,12 +169,13 @@ export async function appProcessCheck(
       title,
       "high",
       "fail",
-      `Could not confirm live tasks for LinuxGSM service ${unit}.`,
+      // systemctl is-active returns 3 for an inactive unit. Other failures include an
+      // active unit with no live tasks, so do not claim the game stopped in those cases.
+      result.exitCode === 3
+        ? `LinuxGSM service ${unit} is not active.`
+        : `Could not confirm live tasks for LinuxGSM service ${unit}.`,
       {
-        remediation:
-          shell === undefined
-            ? UNKNOWN_ADDRESS_REMEDIATION
-            : `Check SSH access and \`systemctl status ${unit}\` on the server, then run \`${verifyCmd}\` again.`,
+        remediation: `Check \`systemctl status ${unit}\` on the server, then run \`${verifyCmd}\` again.`,
       },
     );
   }

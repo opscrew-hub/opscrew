@@ -118,6 +118,12 @@ export function appDeployed(plan: Pick<DeployPlan, "deployment">): boolean {
   return plan.deployment.firstDeployAt !== undefined && plan.deployment.destroyedAt === undefined;
 }
 
+function missingServerLogin(message: string): OpsCrewError {
+  return new OpsCrewError("PHASE_PRECONDITION", message, {
+    hint: "Run the command on the computer that ran `opscrew provision` (the address is kept there, in .opscrew/server.json).",
+  });
+}
+
 /**
  * The app's containers on its server, read-only (FR-1331): on a server the user owns through the
  * host adapter's inspection, with the pinned host key; on a server OpsCrew created with `docker ps`
@@ -185,12 +191,8 @@ export async function readServerContainers(
   }
   const address = await serverAddress(deps, plan);
   if (address === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
+    throw missingServerLogin(
       "OpsCrew does not know the server's address on this computer, so it could not read the app's containers.",
-      {
-        hint: "Run the command on the computer that ran `opscrew provision` (the address is kept there, in .opscrew/server.json).",
-      },
     );
   }
   const remote = await appServerShell(deps, plan, { host: address.ipv4, port: 22 }, services);
@@ -763,17 +765,20 @@ export async function readComponentStatus(
   if (plan.target.provider === "localhost") return localComponentStatus(deps, plan);
   if (linuxGsmOf(plan) !== undefined) {
     const shell = await deployShell(deps, plan, options.services);
-    const game = await appProcessCheck(shell, plan);
-    if (shell !== undefined) {
-      openedShells?.set(APP_SERVER, shell);
-      await deps.audit.append({
-        kind: "remote-exec",
-        actor: "opscrew",
-        action: "check the LinuxGSM systemd service and live tasks (read-only)",
-        target: "server",
-        decision: "allow",
-      });
+    if (shell === undefined) {
+      throw missingServerLogin(
+        "OpsCrew has no deploy SSH login on this computer, so it could not check the LinuxGSM service.",
+      );
     }
+    openedShells?.set(APP_SERVER, shell);
+    const game = await appProcessCheck(shell, plan);
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: "check the LinuxGSM systemd service and live tasks (read-only)",
+      target: plan.target.provider === "own" ? "own server" : "server",
+      decision: "allow",
+    });
     const supporting = componentStatus(plan, []);
     const status =
       supporting.components.length === 0
@@ -785,7 +790,13 @@ export async function readComponentStatus(
               await readServerContainers(deps, plan, options, openedShells),
             ),
           );
-    return { ...status, linuxGsm: game.status === "pass" ? "running" : "unconfirmed" };
+    return {
+      ...status,
+      linuxGsm: game.status === "pass" ? "running" : "unconfirmed",
+      linuxGsmDetail: deps.redactor.redact(
+        [game.message, game.remediation].filter(Boolean).join(" "),
+      ),
+    };
   }
   const containers = await readServerContainers(deps, plan, options, openedShells);
   const app = serviceContainers(plan.app.name, containers);

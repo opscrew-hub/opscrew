@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FAKE_ZONE_ID, FakeZone } from "@opscrew/connector-cloudflare/testing";
+import { HostPlanSchema, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { FetchLike } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -14,7 +15,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
-import { parseDotenv, readServerAddresses } from "../shared";
+import { boundHostAdapter, hostPlanFile, parseDotenv, readServerAddresses } from "../shared";
 import { hasDeployment } from "../shared/server-address";
 import {
   createProject,
@@ -23,6 +24,7 @@ import {
   FakeEngine,
   type FakeEngineScenario,
   FakeGitHub,
+  FakeHostServer,
   fakeCloudflare,
   fakeSharedCloudflare,
   HOST_KEY,
@@ -1017,6 +1019,40 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(hidden.serverIpv4).toBeUndefined();
     expect(hidden.serverIpv6).toBeUndefined();
     expect(JSON.stringify(hidden)).not.toContain(SERVER_IPV4);
+  });
+
+  it("--plan-only previews the LinuxGSM host plan applied on an existing Hetzner server", async () => {
+    const base = testPlan({ provider: "hetzner", deployed: true, postgres: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { name: base.app.name, healthCheck: { kind: "process" }, env: [] },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const host = new FakeHostServer();
+    let hash = "";
+    const { deps, services, handler } = await setup({
+      plan,
+      engine: new FakeEngine({ changes: [] }),
+      services: { own: { host: boundHostAdapter(host) } },
+      answer: (request) => request.kind !== "host-apply" || request.planHash === hash,
+    });
+    const preview = await runProvision(deps, { services, planOnly: true });
+    expect(preview.applied).toBe(false);
+    expect(handler.requests.map((request) => request.kind)).not.toContain("host-apply");
+    expect(host.applies).toEqual([]);
+    hash = preview.serverHostPlanHashes?.[0] ?? "";
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    const saved = HostPlanSchema.parse(
+      JSON.parse(await readFile(hostPlanFile(deps.paths, hash), "utf8")),
+    );
+    expect(hostPlanHash(saved)).toBe(hash);
+    expect(saved.steps.map((step) => step.id)).toEqual(["linuxgsm"]);
+
+    const applied = await runProvision(deps, { services });
+    expect(applied.serverHostPlanHashes?.[0]).toBe(hash);
+    expect(handler.requests.find((request) => request.kind === "host-apply")?.planHash).toBe(hash);
+    expect(host.applies.map(({ options }) => options.approvedHash)).toEqual([hash]);
   });
 
   it("--plan-only saves the plan; --approve applies exactly that plan or refuses", async () => {

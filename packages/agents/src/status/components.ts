@@ -161,6 +161,8 @@ export interface ComponentState extends PlannedComponent {
 export interface ComponentStatus {
   /** The native game belongs to systemd, outside the Compose project. */
   linuxGsm?: "running" | "unconfirmed";
+  /** Redacted result of the native process check, including the next step on failure. */
+  linuxGsmDetail?: string;
   components: ComponentState[];
   /** The app's Compose services on the server that are no component of the plan, sorted. */
   others: string[];
@@ -317,6 +319,7 @@ export function componentStatusLines(
     server === APP_SERVER && linuxGsmOf(plan) !== undefined
       ? [
           `  LinuxGSM (${linuxGsmService(plan)})${status === undefined ? "" : `: ${status.linuxGsm ?? "unconfirmed"}`}`,
+          ...(status?.linuxGsmDetail ? [`    ${status.linuxGsmDetail}`] : []),
         ]
       : [];
   const under = (service: string) =>
