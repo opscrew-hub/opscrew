@@ -5,7 +5,8 @@ import { noWebProcessPlan, testContext } from "../__fixtures__/plans";
 import { renderDeployment } from "../render";
 import { renderRunbook } from "../runbook";
 import { renderCompose } from "../runtime";
-import { splitPlan } from "./__fixtures__/plans";
+import { buildGameAgentBounds, checkGameServerAgent, renderGameAgentFiles } from "../runtime/game-agent";
+import { inEnvironment, splitPlan } from "./__fixtures__/plans";
 import { DEPLOY_SECRETS, deploySecretNamesFor, renderWorkflowFiles } from "./index";
 
 function nativePlan(provider: "own" | "hetzner" = "own") {
@@ -123,6 +124,61 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
       .map((f) => f.content)
       .join("\n");
     expect(runtime).not.toMatch(/APP_IMAGE|opscrew-console-relay|docker\.sock/);
+    expect(renderGameAgentFiles(plan)).toEqual([]);
+    expect(buildGameAgentBounds(plan)).toMatchObject({
+      service: "opscrew-gamesrv-bot.service",
+      allowedActions: ["status"],
+      redactionSource: "agent-token",
+    });
+  });
+
+  it.each(["ssh", "server"])("delivers just the scoped action credentials on %s (#381)", (runner) => {
+    const base = nativePlan();
+    const plan = DeployPlanSchema.parse({
+      ...inEnvironment(base, { name: "staging", ...(runner === "server" ? { runner } : {}) }),
+      gameServer: {
+        ...base.gameServer,
+        agent: { enabled: true, console: "linuxgsm", allowedActions: ["status", "start", "stop", "restart"] },
+      },
+    });
+    const [workflow] = renderWorkflowFiles(plan, testContext());
+    const deploy = parse(workflow.content).jobs.deploy;
+    expect(deploy.permissions).toEqual({});
+    const delivery = deploy.steps.filter((s: { env?: Record<string, string> }) => s.env?.OPSCREW_GAME_AGENT_TOKEN);
+    expect(delivery).toHaveLength(1);
+    expect(delivery[0].env.OPSCREW_GAME_AGENT_URL).toBe(`\${{ vars.OPSCREW_GAME_AGENT_URL }}`);
+    expect(delivery[0].env.OPSCREW_GAME_AGENT_TOKEN).toBe(`\${{ secrets.OPSCREW_STAGING_GAME_AGENT_TOKEN }}`);
+    expect(delivery[0].run).toContain("umask 077");
+    expect(delivery[0].run).toContain("mktemp");
+    expect(delivery[0].run).toContain("mv -fT");
+    expect(delivery[0].run).toContain("game-agent.env");
+    expect(delivery[0].run).toContain("rm -f");
+    expect(delivery[0].run).toContain("systemctl is-active --quiet opscrew-game-agent-bot-staging.service");
+    expect(delivery[0].run).toContain("printf");
+    expect(delivery[0].run).not.toContain("secrets.");
+    expect(delivery[0].run.includes("deploy@")).toBe(runner === "ssh");
+    expect(workflow.content).not.toMatch(/docker|\.mjs|\.sock|apt-get|sudo|auto-install|console-relay/i);
+    expect(renderRunbook(plan, testContext()).content).toContain("opscrew-game-agent-bot-staging.service");
+    expect(renderWorkflowFiles(base, testContext())[0].content).not.toMatch(/GAME_AGENT_TOKEN|game-agent\.env/);
+  });
+
+  it("refuses unsupported native grants and unsupported CI before rendering", () => {
+    const base = nativePlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      gameServer: {
+        ...base.gameServer,
+        agent: { enabled: true, console: "linuxgsm", allowedActions: ["world-backup"], worldDir: "world", backupLimits: { dir: "backups", maxCount: 3, minFreeDiskMb: 1024 } },
+      },
+    });
+    expect(() => checkGameServerAgent(plan)).toThrow(/world-backup/);
+    expect(() => renderWorkflowFiles(plan, testContext())).toThrow(/world-backup/);
+    const gitlab = DeployPlanSchema.parse({
+      ...base,
+      cicd: { ...base.cicd, provider: "gitlab-ci", workflowPath: ".gitlab-ci.yml", registry: "gitlab-registry" },
+      gameServer: { ...base.gameServer, agent: { enabled: true, console: "linuxgsm", allowedActions: ["status"] } },
+    });
+    expect(() => checkGameServerAgent(gitlab)).toThrow(/GitHub Actions/);
   });
 
   it("keeps separate services without requiring an image for the game", () => {

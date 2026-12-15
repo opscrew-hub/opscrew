@@ -59,16 +59,30 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     expect(hostA).toBeDefined();
     expect(hostB).toBeDefined();
     if (!hostA || !hostB) throw new Error("expected host plans");
-    expect(hostA.steps).toHaveLength(1);
+    expect(hostA.steps.map((step) => step.id)).toEqual(["linuxgsm", "game-agent"]);
     expect(hostA.steps[0]?.id).toBe("linuxgsm");
     expect(hostA.steps[0]?.state).toBe("change");
     expect(hostA.steps[0]?.params.linuxgsmUrl).toBe(TOOLS.linuxgsm.url);
     expect(hostA.steps[0]?.params.linuxgsmSha256).toBe(TOOLS.linuxgsm.sha256);
-    expect(hostA.steps[0]?.params.agentUser).toBe("deploy");
-    expect(hostA.steps[0]?.params.console).toBe("linuxgsm");
+    const agent = hostA.steps[1];
+    expect(agent?.params.native).toBe(true);
+    expect(agent?.params.allowedActions).toBe("status,restart,console-command");
+    expect(agent?.params.script).toContain("OPSCREW_GAME_AGENT_TOKEN");
+    expect(agent?.params.boundsSha256).toMatch(/^[a-f0-9]{64}$/);
+    const statusOnly = DeployPlanSchema.parse({
+      ...planA,
+      gameServer: {
+        ...planA.gameServer,
+        agent: { ...planA.gameServer?.agent, allowedActions: ["status"] },
+      },
+    });
+    const narrower = cloudLinuxGsmPlan(statusOnly, undefined);
+    if (!narrower) throw new Error("expected status-only host plan");
+    expect(hostPlanHash(narrower)).not.toBe(hostPlanHash(hostA));
     expect(hostPlanHash(hostA)).not.toBe(hostPlanHash(hostB));
 
     const noAgent = cloudLinuxGsmPlan(linuxGsmPlan({ withAgent: false }), undefined);
+    expect(noAgent?.steps.map((step) => step.id)).toEqual(["linuxgsm"]);
     expect(noAgent?.steps[0]?.params.agentUser).toBeUndefined();
     expect(noAgent?.steps[0]?.params.sudoersSha256).toBeUndefined();
 
