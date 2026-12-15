@@ -20,7 +20,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import { type HostPrivilege, readAsRoot } from "./privilege";
-import { APT_FUNCTIONS, buildScript } from "./shell";
+import { APT_FUNCTIONS, buildScript, FAIL_FUNCTION } from "./shell";
 import type { StepScripts } from "./steps";
 import {
   AppNameSchema,
@@ -528,6 +528,8 @@ export const LinuxGsmFactsSchema = z.strictObject({
   gameFilesPresent: z.boolean().optional(),
   unitSha256: Sha256Schema.optional(),
   unitActive: z.boolean(),
+  unitEnabled: z.boolean().optional(),
+  unitFailed: z.boolean().optional(),
   sudoersSha256: Sha256Schema.optional(),
   updateHelperSha256: Sha256Schema.optional(),
   sendHelperSha256: Sha256Schema.optional(),
@@ -556,6 +558,8 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     gameFilesPresent: map.get("game_files") === "present",
     ...(sha("unit_sha256") === undefined ? {} : { unitSha256: sha("unit_sha256") }),
     unitActive: map.get("unit_active") === "active",
+    unitEnabled: map.get("unit_enabled") === "yes",
+    unitFailed: map.get("unit_failed") === "yes",
     ...(sha("sudoers_sha256") === undefined ? {} : { sudoersSha256: sha("sudoers_sha256") }),
     ...(sha("update_helper_sha256") === undefined
       ? {}
@@ -613,6 +617,8 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$UNIT_NA
 else
   echo "unit_active=inactive"
 fi
+systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null && echo "unit_enabled=yes" || echo "unit_enabled=no"
+systemctl is-failed --quiet "$UNIT_NAME" 2>/dev/null && echo "unit_failed=yes" || echo "unit_failed=no"
 if [ -f "$SUDOERS_PATH" ] && [ ! -L "$SUDOERS_PATH" ]; then
   echo "sudoers_sha256=$(sha256sum "$SUDOERS_PATH" | awk '{print $1}')"
 fi
@@ -768,7 +774,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     cur.envPresent !== false &&
     cur.serverScriptPresent &&
     cur.gameFilesPresent === true &&
-    cur.unitActive &&
+    cur.unitEnabled === true &&
+    cur.unitFailed === false &&
     cur.linuxgsmSha256 === parsed.data.linuxgsmSha256 &&
     cur.unitSha256 === parsed.data.unitSha256 &&
     cur.sudoersSha256 === parsed.data.sudoersSha256 &&
@@ -836,7 +843,7 @@ echo state=change`,
       apply: buildScript(
         "linuxgsm.remove.apply",
         scriptParams,
-        `${APT_FUNCTIONS}
+        `${FAIL_FUNCTION}
 if command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
 fi
@@ -856,7 +863,7 @@ fi`,
       verify: buildScript(
         "linuxgsm.remove.verify",
         scriptParams,
-        `${APT_FUNCTIONS}
+        `${FAIL_FUNCTION}
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
 [ ! -e "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH still exists." 5
 [ ! -e "$UPDATE_HELPER_PATH" ] || fail "Update helper $UPDATE_HELPER_PATH still exists." 5
@@ -919,6 +926,7 @@ fi`,
   const sendHelperPath = linuxGsmSendHelperPath(data.app);
 
   const scriptParams = {
+    APP: data.app,
     ROOT_DIR: LINUXGSM_ROOT_DIR,
     ETC_DIR: LINUXGSM_ETC_DIR,
     GAME_USER: gameUser,
@@ -957,7 +965,9 @@ fi`,
       `${GAME_FILES_PROBE}
 ok=1
 game_ready || ok=0
-systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null || ok=0
+# A successful 'stop' is intentional. Only repair missing, disabled or failed units.
+systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null || ok=0
+if systemctl is-failed --quiet "$UNIT_NAME" 2>/dev/null; then ok=0; fi
 g_uid=$(id -u "$GAME_USER" 2>/dev/null || echo '')
 g_gid=$(id -g "$GAME_USER" 2>/dev/null || echo '')
 [ -n "$g_uid" ] && [ -n "$g_gid" ] || ok=0
@@ -1041,7 +1051,15 @@ ${GAME_FILES_PROBE}
 [ ! -L "$ENV_PATH" ] || fail "$ENV_PATH must not be a symlink."
 [ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
 command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install systemd before retrying."
+# A stopped Compose container can also regain the game ports on the next restart.
+if command -v docker >/dev/null 2>&1; then
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
+    fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Migrate its data and retire the Docker deployment before switching to LinuxGSM."
+fi
 if [ "$NEEDS_I386" = "1" ]; then
+  [ "$(dpkg --print-architecture)" = amd64 ] ||
+    fail "$SERVER_SCRIPT requires i386 libraries for SteamCMD or the game itself. Use an x86-64 (amd64) server."
   dpkg --add-architecture i386
 fi
 apt_get update
@@ -1089,23 +1107,26 @@ if [ "$need_lgsm" = "1" ]; then
   rm -rf "$tmp_dir"
   trap - EXIT
 fi
-[ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
-if [ ! -x "$SCRIPT_PATH" ]; then
-  su -s /bin/bash "$GAME_USER" -c 'cd "$1" && ./linuxgsm.sh "$2"' -- opscrew "$HOME_DIR" "$SERVER_SCRIPT" </dev/null >/dev/null 2>&1 ||
-    fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
-fi
-[ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
-  fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
 
 # Do not adopt another apply's partial download. Only retry the same game's
 # interrupted installation. Keep installer output (which may contain secrets) off SSH.
 (
   flock -n 9 || fail "Another LinuxGSM installation is running. Wait for it to finish and retry."
+  [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
   probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
   if [ -e "$PENDING_INSTALL" ]; then
     [ -f "$PENDING_INSTALL" ] && [ "$(cat "$PENDING_INSTALL")" = "$SERVER_SCRIPT" ] ||
       fail "Another game has an unfinished install in $HOME_DIR. Check its files before retrying."
+  elif [ "$game_files" = present ] && [ ! -x "$SCRIPT_PATH" ]; then
+    # Refuse before creating a launcher, or the next retry would adopt these files.
+    fail "Existing game files in $HOME_DIR have no $SERVER_SCRIPT launcher. Move the files to a safe location or explicitly approve removal with purgeData before switching games."
   fi
+  if [ ! -x "$SCRIPT_PATH" ]; then
+    su -s /bin/bash "$GAME_USER" -c 'cd "$1" && ./linuxgsm.sh "$2"' -- opscrew "$HOME_DIR" "$SERVER_SCRIPT" 9<&- </dev/null >/dev/null 2>&1 ||
+      fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
+  fi
+  [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
+    fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
   if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
     if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
       fail "Stop $UNIT_NAME before retrying the game install. Check $HOME_DIR/serverfiles first."
@@ -1174,7 +1195,7 @@ systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check i
     verify: buildScript(
       "linuxgsm.install.verify",
       scriptParams,
-      `${APT_FUNCTIONS}
+      `${FAIL_FUNCTION}
 ${GAME_FILES_PROBE}
 id -u "$GAME_USER" >/dev/null 2>&1 || fail "Game user $GAME_USER was not created." 5
 g_uid=$(id -u "$GAME_USER")

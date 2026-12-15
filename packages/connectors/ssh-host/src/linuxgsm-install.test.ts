@@ -1,4 +1,5 @@
-import { renameSync, unlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, renameSync, unlinkSync } from "node:fs";
 import { sha256Hex } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
@@ -40,7 +41,14 @@ const scripts = linuxGsmStepScripts(install);
 const home = "/srv/gamesrv/arma";
 const start = "systemctl enable --now opscrew-gamesrv-arma.service";
 
-describe.skipIf(!BASH_AVAILABLE)("LinuxGSM install on a temporary host", () => {
+// Match the harness PATH instead of accidentally probing Windows' find.exe.
+const hasGnuFind =
+  spawnSync("sh", ["-c", "PATH=/usr/bin:/bin; find . -maxdepth 0 -printf x -quit"], {
+    encoding: "utf8",
+  }).stdout === "x";
+
+const supported = BASH_AVAILABLE && hasGnuFind;
+describe.skipIf(!supported)("LinuxGSM host install (requires Bash and GNU find)", () => {
   let h: ShellHarness;
   // Also remap LinuxGSM-specific paths outside the shared harness's directories.
   const run = (script: string) =>
@@ -70,7 +78,16 @@ describe.skipIf(!BASH_AVAILABLE)("LinuxGSM install on a temporary host", () => {
     h.write("/state/result", "ready");
     h.stub("curl", 'while [ "$1" != -o ]; do shift; done; cp "$S/bootstrap" "$2"');
     h.stub("apt-get", "exit 0");
-    h.stub("dpkg", "exit 0");
+    h.stub("docker", "exit 0");
+    h.stub("dpkg", 'if [ "$1" = --print-architecture ]; then echo amd64; fi');
+    // ShellHarness already stubs flock. Simulate timeout without GNU coreutils.
+    h.stub(
+      "timeout",
+      `[ "$1" = -k ] && [ "$2" = 30s ] && [ "$3" = 120m ] || exit 13
+[ "$(cat "$S/result")" != timeout ] || exit 124
+shift 3
+exec "$@"`,
+    );
     h.stub("id", "echo 42");
     h.stub(
       "stat",
@@ -91,8 +108,10 @@ exec "$shell" -c "$cmd" "$@"`,
     h.stub(
       "systemctl",
       `case "$1" in
-  enable) [ ! -f "$S/start-failed" ] || exit 1; touch "$S/active" ;;
+  enable) touch "$S/enabled"; [ ! -f "$S/start-failed" ] || exit 1; touch "$S/active" ;;
   is-active) [ -f "$S/active" ] ;;
+  is-enabled) [ -f "$S/enabled" ] ;;
+  is-failed) [ -f "$S/start-failed" ] ;;
 esac`,
     );
   });
@@ -117,11 +136,26 @@ esac`,
     expect(h.read(`${home}/serverfiles/game`)).toBe("player world");
   });
 
+  it("keeps a deliberately stopped, enabled unit in place, but detects a disabled unit", async () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    unlinkSync(h.native("/state/active"));
+    h.clearCalls();
+    const stopped = await inspect();
+    expect(stopped.unitActive).toBe(false);
+    expect(planLinuxGsm({ ...options, current: stopped }).steps[0]?.state).toBe("in-place");
+    expect(run(scripts.check).stdout).toContain("state=in-place");
+    expect(run(scripts.verify).status).not.toBe(0);
+    unlinkSync(h.native("/state/enabled"));
+    expect(planLinuxGsm({ ...options, current: await inspect() }).steps[0]?.state).toBe("change");
+    expect(run(scripts.check).stdout).toContain("state=change");
+    expect(h.calls()).not.toContain(start);
+  });
+
   it.each(["failed", "empty", "timeout"])(
     "keeps systemd stopped on install result '%s' and retries with the existing launcher",
     (result) => {
       h.write("/state/result", result);
-      if (result === "timeout") h.stub("timeout", "exit 124");
       const first = run(scripts.apply);
       expect(first.status).not.toBe(0);
       expect(first.stderr).toMatch(
@@ -131,7 +165,6 @@ esac`,
       expect(h.calls()).not.toContain(start);
       expect(h.read("/etc/opscrew/gamesrv/arma.installing")).toBe("armarserver\n");
       h.write("/state/result", "ready");
-      if (result === "timeout") h.stub("timeout", 'exec /usr/bin/timeout "$@"');
       h.clearCalls();
       const retry = run(scripts.apply);
       expect(retry.status, retry.stderr).toBe(0);
@@ -153,9 +186,11 @@ esac`,
     expect(run(scripts.verify).status).not.toBe(0);
   });
 
-  it("retries a failed start without installing over a pre-existing game directory", async () => {
+  it("retries a failed start without installing over a legacy game and its launcher", async () => {
     const save = `${home}/serverfiles/saves/world`;
     h.write(save, "existing data");
+    h.write(`${home}/armarserver`, "#!/bin/sh\nexit 1\n");
+    chmodSync(h.native(`${home}/armarserver`), 0o750);
     h.write("/state/start-failed", "");
     const first = run(scripts.apply);
     expect(first.status).not.toBe(0);
@@ -173,6 +208,33 @@ esac`,
     expect(h.read(save)).toBe("existing data");
   });
 
+  it("refuses a new launcher over another game's files even on retry", () => {
+    const save = `${home}/serverfiles/saves/world`;
+    h.write(save, "existing data");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = run(scripts.apply);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/move.*purgeData/i);
+      expect(h.exists(`${home}/armarserver`)).toBe(false);
+      expect(h.exists("/etc/opscrew/gamesrv/arma.installing")).toBe(false);
+    }
+    expect(h.calls()).not.toContain("bootstrap armarserver");
+    expect(h.calls()).not.toContain(start);
+    expect(h.read(save)).toBe("existing data");
+  });
+
+  it("preserves another game's pending installation and partial files", () => {
+    h.write(`${home}/serverfiles/part`, "partial");
+    h.write("/etc/opscrew/gamesrv/arma.installing", "vhserver\n");
+    const result = run(scripts.apply);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("unfinished install");
+    expect(h.exists(`${home}/armarserver`)).toBe(false);
+    expect(h.read("/etc/opscrew/gamesrv/arma.installing")).toBe("vhserver\n");
+    expect(h.read(`${home}/serverfiles/part`)).toBe("partial");
+    expect(h.calls()).not.toContain(start);
+  });
+
   it("rejects a bad bootstrap digest before generating a launcher or starting the unit", () => {
     h.write("/state/bootstrap", "wrong bytes");
     const result = run(scripts.apply);
@@ -182,7 +244,38 @@ esac`,
     expect(h.calls()).not.toContain(start);
   });
 
-  it("keeps amd64-only libraries off a non-Steam arm64 server", () => {
+  it("refuses SteamCMD on arm64 before changing dpkg architectures or installing packages", () => {
+    h.stub("dpkg", "echo arm64");
+    const result = run(scripts.apply);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/SteamCMD.*amd64/);
+    expect(h.calls()).toContain("dpkg --print-architecture");
+    expect(h.calls()).not.toContain("dpkg --add-architecture i386");
+    expect(h.calls().some((line) => line.startsWith("apt-get "))).toBe(false);
+    expect(h.calls()).not.toContain(start);
+  });
+
+  it.each(["existing app", "unavailable daemon"])(
+    "blocks Docker migration before any mutation on %s",
+    (state) => {
+      h.stub(
+        "docker",
+        state === "existing app" ? "echo stopped-container-id" : "echo untrusted >&2; exit 1",
+      );
+      const result = run(scripts.apply);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(
+        state === "existing app" ? /Docker.*migrat/i : /check.*Docker/i,
+      );
+      expect(result.stderr).not.toMatch(/stopped-container-id|untrusted/);
+      expect(h.calls()).toEqual([
+        "docker ps -aq --filter label=com.docker.compose.project=arma --filter label=com.docker.compose.service=app",
+      ]);
+      expect(h.exists(home)).toBe(false);
+    },
+  );
+
+  it("keeps amd64-only libraries off a non-Steam server", () => {
     const [step] = planLinuxGsm({
       ...options,
       serverScript: "mcserver",

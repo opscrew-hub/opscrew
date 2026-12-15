@@ -267,6 +267,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
         gameFilesPresent: true,
         unitSha256: String(params.unitSha256),
         unitActive: true,
+        unitEnabled: true,
+        unitFailed: false,
         sudoersSha256: String(params.sudoersSha256),
         updateHelperSha256: String(params.updateHelperSha256),
         sendHelperSha256: String(params.sendHelperSha256),
@@ -344,6 +346,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(noI386Scripts.apply);
     assertValidPosixShell(noI386Scripts.verify);
     expect(noI386Scripts.apply).toContain("NEEDS_I386='0'");
+    expect(noI386Scripts.verify).toContain("fail() {");
+    expect(noI386Scripts.verify).not.toContain("apt_get() {");
 
     const removePlan = planLinuxGsm({ app: "pz", enabled: false, purgeData: true });
     const [remove] = removePlan.steps;
@@ -353,6 +357,10 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(removeScripts.apply);
     assertValidPosixShell(removeScripts.verify);
     expect(removeScripts.apply).toContain("PURGE_DATA='1'");
+    for (const script of [removeScripts.apply, removeScripts.verify]) {
+      expect(script).toContain("fail() {");
+      expect(script).not.toContain("apt_get() {");
+    }
     expect(removeScripts.apply).toContain('"$UPDATE_HELPER_PATH"');
     expect(removeScripts.apply).toContain('"$ENV_PATH"');
     expect(removeScripts.apply).toContain('[ ! -L "$HOME_DIR" ] || fail');
@@ -407,6 +415,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "game_files=absent",
       `unit_sha256=${unitSha}`,
       "unit_active=active",
+      "unit_enabled=yes",
+      "unit_failed=no",
       `sudoers_sha256=${sudoSha}`,
       `send_helper_sha256=${helperSha}`,
     ].join("\n");
@@ -421,6 +431,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       gameFilesPresent: false,
       unitSha256: unitSha,
       unitActive: true,
+      unitEnabled: true,
+      unitFailed: false,
       sudoersSha256: sudoSha,
       sendHelperSha256: helperSha,
     });
