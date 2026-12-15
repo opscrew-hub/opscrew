@@ -20,6 +20,10 @@ the founder (they cost money or need his accounts), 032's website mention and 04
 Docker Swarm in Portainer.
 **Next:**
 
+- [#384](https://github.com/opscrew-hub/opscrew/issues/384) Publish a local project or template to
+  a connected Git host in one step and register a user-owned runner. Include Gitea and trusted
+  same-server jobs. Coordinate with [templates #43](https://github.com/opscrew-hub/templates/issues/43).
+
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
   before further feature work. GitHub rejected affected deploy workflows before starting
   a job. Verify that generated steps fit GitHub's limit and that deploy, promotion and rollback
