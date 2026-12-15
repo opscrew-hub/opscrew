@@ -1,6 +1,6 @@
 import type { CheckResult } from "@opscrew/contracts";
 import { webOnlyFromCloudflare } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
 import { planProvider, providerProfile } from "../providers";
 import { ipv6HttpsAnswers, providerConsole } from "../shared";
@@ -46,12 +46,13 @@ async function probeOwnPorts(
 ): Promise<CheckResult[]> {
   const timeoutMs = options.timeoutMs ?? 3000;
   const port = options.sshPort;
+  const hasWeb = webProcessOf(plan) !== undefined;
   const tunnel = plan.target.provider === "own" && plan.target.access === "tunnel";
   // In public mode behind Cloudflare's proxy, OpsCrew's web filter in Docker's DOCKER-USER chain
   // lets ports 80/443 in only from Cloudflare's IP ranges; in tunnel mode no web port is open.
-  const cloudflareOnly = !tunnel && webOnlyFromCloudflare(plan);
-  const [ssh, http, https] = await Promise.all(
-    [port, 80, 443].map((p) => options.connect(host, p, timeoutMs)),
+  const cloudflareOnly = hasWeb && !tunnel && webOnlyFromCloudflare(plan);
+  const [ssh, http = false, https = false] = await Promise.all(
+    (hasWeb ? [port, 80, 443] : [port]).map((p) => options.connect(host, p, timeoutMs)),
   );
   const sshBase = {
     id: "ssh-port-open",
@@ -89,6 +90,7 @@ async function probeOwnPorts(
       remediation: `Check that your server is on, that sshd listens on port ${port} and that its firewall (ufw, and any firewall of your hosting provider or router) lets SSH in.`,
     });
   }
+  if (!hasWeb) return out;
   for (const [web, open] of [
     [80, http],
     [443, https],
@@ -213,8 +215,9 @@ export async function probeExpectedPorts(
   options: { connect: TcpConnect; timeoutMs?: number },
 ): Promise<CheckResult[]> {
   const timeoutMs = options.timeoutMs ?? 3000;
-  const [ssh, http, https] = await Promise.all(
-    [22, 80, 443].map((port) => options.connect(host, port, timeoutMs)),
+  const hasWeb = webProcessOf(plan) !== undefined;
+  const [ssh, http = false, https = false] = await Promise.all(
+    (hasWeb ? [22, 80, 443] : [22]).map((port) => options.connect(host, port, timeoutMs)),
   );
   const out: CheckResult[] = [];
   const profile = providerProfile(planProvider(plan));
@@ -264,6 +267,8 @@ export async function probeExpectedPorts(
       target: host,
     });
   }
+
+  if (!hasWeb) return out;
 
   // Behind Cloudflare's proxy the cloud firewall lets ports 80/443 in only from Cloudflare.
   const cloudflareOnly = webOnlyFromCloudflare(plan);

@@ -778,4 +778,26 @@ describe("checkHosts", () => {
     const site = ssrPlan();
     expect(checkHosts(site)).toEqual([{ hostname: site.dns.domain, healthPath: "/" }]);
   });
+
+  it("returns an empty host list for process-only apps without crashing, keeping server checks (#366)", () => {
+    const base = withCheck(testPlan({ domain: undefined }));
+    const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+    const processOnly: DeployPlan = {
+      ...base,
+      app: { ...appRest, healthCheck: { kind: "process" } },
+      dns: { provider: "none", proxied: false, www: false },
+    };
+    expect(checkHosts(processOnly)).toEqual([]);
+    const rendered = renderCheck({ plans: [processOnly], repo: PUBLIC });
+    const env = configOf(rendered).environments[0];
+    expect(env?.hosts).toEqual([]);
+    expect(env?.server).toBeDefined();
+
+    // Even if a process-only app has a DNS domain, it has no web process or HTTP health route.
+    const processOnlyWithDomain: DeployPlan = {
+      ...processOnly,
+      dns: { provider: "none", domain: "play.example.com", proxied: false, www: false },
+    };
+    expect(checkHosts(processOnlyWithDomain)).toEqual([]);
+  });
 });

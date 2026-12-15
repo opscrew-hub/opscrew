@@ -8,6 +8,7 @@ import {
   isHostingTarget,
   isServerlessTarget,
   snapshotScheduleOf,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import type {
   CheckConfig,
@@ -111,12 +112,16 @@ export function checkEnvironmentKey(plan: DeployPlan): string {
 
 /**
  * The hostnames the check fetches for the plan, each with its health path: the plan's
- * `healthPath`, or `/` on a serverless target. The Actions check and the Cloudflare uptime Worker
- * check the same ones.
+ * `healthPath`, or `/` on a serverless target. Returns `[]` when there are no hostnames or no
+ * web process (process-only apps still keep disk and snapshot checks). The Actions check and the
+ * Cloudflare uptime Worker check the same ones.
  */
 export function checkHosts(plan: DeployPlan): CheckEnvironment["hosts"] {
+  const hosts = siteHosts(plan);
+  if (hosts.length === 0) return [];
+  if (!isServerlessTarget(plan.target) && webProcessOf(plan) === undefined) return [];
   const path = isServerlessTarget(plan.target) ? "/" : healthPath(plan);
-  return siteHosts(plan).map((hostname) => ({ hostname, healthPath: path }));
+  return hosts.map((hostname) => ({ hostname, healthPath: path }));
 }
 
 /**
