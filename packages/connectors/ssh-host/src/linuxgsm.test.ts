@@ -124,8 +124,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(helper).toContain('sock_dir="$TMUX_TMPDIR/tmux-$(id -u)"');
     expect(helper).toContain('for candidate in "$sock_dir"/vhserver-*; do');
     expect(helper).toContain('/usr/bin/tmux -S "$candidate" has-session -t "=vhserver"');
-    expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver" -l -- "$line"');
-    expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver" Enter');
+    expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver:" -l -- "$line"');
+    expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver:" Enter');
 
     const updateHelper = renderLinuxGsmUpdateHelper("valheim", "vhserver");
     assertValidPosixShell(updateHelper);
@@ -138,6 +138,15 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     );
     expect(updateHelper).toContain("/usr/bin/systemctl start opscrew-gamesrv-valheim.service");
     expect(updateHelper).toContain('exit "$rc"');
+  });
+
+  it("captures the active pane in the exact LinuxGSM session on the approved socket", () => {
+    const tail = renderLinuxGsmSendHelper("arma", "armarserver", true);
+    assertValidPosixShell(tail);
+    expect(tail).toContain('for candidate in "$sock_dir"/armarserver-*; do');
+    expect(tail).toContain('/usr/bin/tmux -S "$candidate" has-session -t "=armarserver"');
+    expect(tail).toContain('/usr/bin/tmux -S "$sock" capture-pane -p -S -200 -t "=armarserver:"');
+    expect(tail).not.toContain("send-keys");
   });
 
   it("passes $0 placeholder before positional args in all su -c calls (util-linux semantics, N1)", () => {
