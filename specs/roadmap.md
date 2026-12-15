@@ -1414,6 +1414,10 @@ for a model too weak for the Code-change agent.
 
 ## Later, not yet placed
 
+- **Other privilege tools, if requested.** Evaluate OpenDoas and systemd run0 when operators of
+  supported hosts need them. Require narrowly scoped, non-interactive grants and leave existing
+  account policies alone.
+
 - **Previews checked by a test run before promoting** (the dashboard's lead, 2026-11-25, for a
   module that writes end-to-end tests and runs them in the user's Actions): `promote` reads a named
   check's result for the preview's commit and refuses a failed one unless the user overrides it,
