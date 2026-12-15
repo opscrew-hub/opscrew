@@ -71,8 +71,12 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(unit).toContain("WorkingDirectory=/srv/gamesrv/valheim");
     expect(unit).toContain("Environment=TMUX_TMPDIR=/srv/gamesrv/valheim/.tmux");
     expect(unit).toContain("EnvironmentFile=-/etc/opscrew/gamesrv/valheim.env");
-    expect(unit).toContain("ExecStart=/srv/gamesrv/valheim/vhserver start");
-    expect(unit).toContain("ExecStop=/srv/gamesrv/valheim/vhserver stop");
+    expect(unit).toContain(
+      "ExecStart=/usr/bin/env SHELL=/bin/bash /srv/gamesrv/valheim/vhserver start",
+    );
+    expect(unit).toContain(
+      "ExecStop=/usr/bin/env SHELL=/bin/bash /srv/gamesrv/valheim/vhserver stop",
+    );
     expect(unit).toContain("NoNewPrivileges=true");
     expect(unit).toContain("ProtectSystem=strict");
     expect(unit).toContain("ProtectHome=true");
@@ -325,6 +329,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(scripts.check).toContain("0:$g_gid:640");
     // L2 & L3: nologin shell and enable --now
     expect(scripts.apply).toContain("nologin_shell=/usr/sbin/nologin");
+    expect(scripts.apply).toContain('--shell "$nologin_shell" "$GAME_USER"');
     expect(scripts.apply).toContain('systemctl enable --now "$UNIT_NAME"');
     // i386 support
     expect(scripts.apply).toContain("NEEDS_I386='1'");
