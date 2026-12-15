@@ -4,7 +4,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { applyHostPlan } from "../apply";
-import { BESZEL_TOKEN_PLACEHOLDER, RECORD_PATH } from "../constants";
+import { BESZEL_TOKEN_PLACEHOLDER, checkKeyLine, RECORD_PATH } from "../constants";
 import { HostRecordSchema } from "../facts";
 import type { GrantParams } from "../grant";
 import { hostPlanHash } from "../hash";
@@ -395,3 +395,24 @@ export function shSyntax(script: string): { ok: boolean; stderr: string } | unde
 }
 
 export const SH_AVAILABLE = shSyntax("true") !== undefined;
+
+/** Valid and invalid paths in both positions of the current and pre-encryption check commands. */
+export function storageCheckLines() {
+  const current = checkKeyLine(ed25519PublicKey(), "example/storage", "/data");
+  const legacy = current.replace(/ if test -d \$d\.crypt; .* done"/, ' done"');
+  if (current === legacy) throw new Error("Expected the current command to report the lock state.");
+  const deepest = "/d".repeat(32);
+  const longest = `/${"x".repeat(255)}`;
+  const kept: string[] = [];
+  const rejected: string[] = [];
+  for (const line of [current, legacy]) {
+    kept.push(
+      line.replace("/data", deepest).replace("/data", longest),
+      line.replace("/data", longest).replace("/data", deepest),
+    );
+    for (const bad of [`${deepest}/d`, `${longest}x`, "/../a", "/a//b", "/.hidden", "/a.b/"]) {
+      rejected.push(line.replace("/data", bad), line.replace("-B1 /data", `-B1 ${bad}`));
+    }
+  }
+  return { kept, rejected };
+}

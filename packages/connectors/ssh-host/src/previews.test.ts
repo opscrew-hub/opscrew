@@ -16,6 +16,7 @@ import {
   provision,
   rejection,
   SH_AVAILABLE,
+  storageCheckLines,
 } from "./__fixtures__/helpers";
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import { keyFingerprint } from "./addons";
@@ -732,19 +733,9 @@ esac`,
     expect(scripts.apply.includes("{0,254}){1,32}")).toBe(false);
     const h = harness();
     try {
-      const current = h.rooted(checkKeyLine(ed25519PublicKey(), REPOSITORY, "/data"));
-      const legacy = current.replace(/ if test -d \$d\.crypt; .* done"/, ' done"');
-      expect(legacy).not.toBe(current);
-      const deepest = "/d".repeat(32);
-      const longest = `/${"x".repeat(255)}`;
-      const kept: string[] = [];
-      const rejected: string[] = [];
-      for (const line of [current, legacy]) {
-        kept.push(line.replace("/data", deepest).replace("/data", longest));
-        for (const bad of [`${deepest}/d`, `${longest}x`, "/../a", "/a//b", "/.hidden", "/a.b/"]) {
-          rejected.push(line.replace("/data", bad), line.replace("-B1 /data", `-B1 ${bad}`));
-        }
-      }
+      const cases = storageCheckLines();
+      const kept = cases.kept.map((line) => h.rooted(line));
+      const rejected = cases.rejected.map((line) => h.rooted(line));
       const file = (lines: string[]) => `${lines.join("\n")}\n`;
       h.write(KEYS, file([...kept, ...rejected]));
       const result = h.run(scripts.apply);

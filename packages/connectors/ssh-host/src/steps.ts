@@ -599,19 +599,20 @@ const KEEP_RE =
   );
 const KEY_FILTER = `key_lines() {
   KEEP_RE="$KEEP_RE" awk -v want="$1" '
-    function bounded(path,    n, part, i) {
-      n = split(path, part, "/")
-      if (n > 33) return 0
-      for (i = 2; i <= n; i++) if (length(part[i]) > 255) return 0
-      return 1
-    }
     BEGIN { re = ENVIRON["KEEP_RE"]; prefix = "restrict,command=\\"${STORAGE_CHECK_PREFIX}" }
     {
       keep = ($0 ~ re)
       if (keep && index($0, prefix) == 1) {
         # After the prefix: <path> && df -P -B1 <path> | ...
         split(substr($0, length(prefix) + 1), fields, " ")
-        keep = bounded(fields[1]) && bounded(fields[6])
+        paths[1] = fields[1]
+        paths[2] = fields[6]
+        for (p in paths) {
+          # The leading slash makes part[1] empty.
+          n = split(paths[p], part, "/")
+          if (n < 2 || n - 1 > 32) keep = 0
+          for (i = 2; i <= n; i++) if (length(part[i]) > 255) keep = 0
+        }
       }
       if ((want == "keep") == keep) print
     }' "$2"
