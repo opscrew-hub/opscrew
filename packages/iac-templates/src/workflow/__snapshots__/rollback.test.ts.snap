@@ -1090,6 +1090,7 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
             done
             if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
               awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+              if ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' .edge.resolved 2> /dev/null; then echo "::error::Could not add /run/opscrew/unlocked:/run/opscrew/unlocked:ro to the shared edge Compose file." >&2; exit 1; fi
               _edge_file=.edge.resolved
             fi
             rm -f .edge.previous
@@ -2597,6 +2598,7 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
             done
             if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
               awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+              if ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' .edge.resolved 2> /dev/null; then echo "::error::Could not add /run/opscrew/unlocked:/run/opscrew/unlocked:ro to the shared edge Compose file." >&2; exit 1; fi
               _edge_file=.edge.resolved
             fi
             rm -f .edge.previous
@@ -4176,6 +4178,7 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
             done
             if [ -n "$_edge_crypt" ] && ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' "$_edge_file" 2> /dev/null; then
               awk '/^[ ]*- \\.\\/tls:.*:ro$/ { print; print "      - /run/opscrew/unlocked:/run/opscrew/unlocked:ro"; next } { print }' "$_edge_file" > .edge.resolved.crypt && mv -f .edge.resolved.crypt .edge.resolved
+              if ! grep -Fq '/run/opscrew/unlocked:/run/opscrew/unlocked:ro' .edge.resolved 2> /dev/null; then echo "::error::Could not add /run/opscrew/unlocked:/run/opscrew/unlocked:ro to the shared edge Compose file." >&2; exit 1; fi
               _edge_file=.edge.resolved
             fi
             rm -f .edge.previous
