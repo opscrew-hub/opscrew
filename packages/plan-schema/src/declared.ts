@@ -28,6 +28,7 @@ import {
 import {
   checkGameRcon,
   checkGameRuntime,
+  GameServerAgentSchema,
   GameServerConsoleSchema,
   GameServerRconSchema,
   GameServerRuntimeSchema,
@@ -344,6 +345,12 @@ export const DeclaredAppSchema = z
         linuxgsm: LinuxGsmConfigSchema.optional().describe(
           'With runtime: "linuxgsm" only: LinuxGSM server script name (for example armarserver), optional allowlisted Debian/Ubuntu apt packages, and optional systemd memory/CPU caps.',
         ),
+        agent: z
+          .union([GameServerAgentSchema, z.strictObject({ enabled: z.literal(false) })])
+          .optional()
+          .describe(
+            "Native LinuxGSM only. Declare the complete action agent bounds, set { enabled: false } to remove the agent, or omit to keep the plan’s choice.",
+          ),
         console: GameServerConsoleSchema.optional().describe(
           'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON), or "attach" (Docker container stdin, Docker runtime only).',
         ),
@@ -354,6 +361,28 @@ export const DeclaredAppSchema = z
       .superRefine((game, ctx) => {
         checkGameRuntime(game, ctx);
         checkGameRcon(game, ctx);
+        if (game.agent !== undefined) {
+          if (game.runtime !== "linuxgsm") {
+            ctx.addIssue({
+              code: "custom",
+              path: ["agent"],
+              message: 'is only supported with game.runtime: "linuxgsm"',
+            });
+          }
+          const agentConsole = "console" in game.agent ? game.agent.console : undefined;
+          if (
+            (agentConsole !== undefined && agentConsole !== "linuxgsm") ||
+            (game.console !== undefined && game.console !== "linuxgsm")
+          ) {
+            ctx.addIssue({
+              code: "custom",
+              path:
+                agentConsole && agentConsole !== "linuxgsm" ? ["agent", "console"] : ["console"],
+              message:
+                'the native action agent uses tmux. Set the console to "linuxgsm" and remove RCON settings.',
+            });
+          }
+        }
         if (game.runtime !== "linuxgsm" && game.console === undefined) {
           ctx.addIssue({
             code: "custom",
@@ -365,7 +394,7 @@ export const DeclaredAppSchema = z
       })
       .optional()
       .describe(
-        "The game server's runtime and console settings: copied into opscrew/plan.yaml's gameServer during design.",
+        "The game server's runtime, native action agent and console settings, copied into opscrew/plan.yaml's gameServer during design.",
       ),
     ...byDesign(
       "createdAt",

@@ -19,6 +19,7 @@ import {
 } from "@opscrew/detect";
 import {
   caddyMemoryMb,
+  checkGameServerAgent,
   type EdgeProxy,
   edgeMemoryMb,
   edgeProxy,
@@ -1950,6 +1951,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   };
   const plan =
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
+  // Reject grants the native backend cannot enforce before replacing a working plan.
+  if (inputs.declared?.game?.agent?.enabled) checkGameServerAgent(plan);
   if (shares !== undefined) {
     requireSharedEdge(plan, shares.first, {
       planFile: toPosixRelative(paths.root, paths.files.plan),
@@ -2824,12 +2827,20 @@ function requireLinuxGsmTarget(game: DeclaredApp["game"], provider: DeployProvid
   );
 }
 
-/** `agent` with the declared app's `game`: its console (when set), and its `rcon` (none without one). */
-function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"]>): GameAgent {
+/** Explicit native bounds replace all prior grants. The shorthand removes the agent. */
+function declaredGameAgent(
+  agent: GameAgent | undefined,
+  game: NonNullable<DeclaredApp["game"]>,
+): GameAgent | undefined {
+  if (game.agent !== undefined) {
+    return "allowedActions" in game.agent ? { ...game.agent, console: "linuxgsm" } : undefined;
+  }
+  if (agent === undefined || game.console === undefined) return agent;
+  // An explicit console still replaces the previous console and its associated RCON settings.
   const { rcon: _rcon, ...rest } = agent;
   return {
     ...rest,
-    ...(game.console === undefined ? {} : { console: game.console }),
+    console: game.console,
     ...(game.rcon === undefined ? {} : { rcon: game.rcon }),
   };
 }
@@ -2840,7 +2851,7 @@ function withDeclaredGameServer(
   game: NonNullable<DeclaredApp["game"]>,
 ): DeployPlan["gameServer"] {
   const runtime = game.runtime ?? existing?.runtime;
-  const agent = existing?.agent === undefined ? undefined : withDeclaredGame(existing.agent, game);
+  const agent = declaredGameAgent(existing?.agent, game);
   if (runtime === "linuxgsm") {
     const linuxgsm = game.linuxgsm ?? existing?.linuxgsm;
     if (linuxgsm === undefined) {
@@ -2873,14 +2884,11 @@ function withFreshDeclaredGame(fresh: DeployPlan, declared: DeclaredApp | undefi
       { hint: "Deploy this game server on its own server without shares." },
     );
   }
-  const gameServer: NonNullable<DeployPlan["gameServer"]> = {
-    runtime: "linuxgsm",
-    linuxgsm: declared.game.linuxgsm,
-  };
+  const gameServer = withDeclaredGameServer(undefined, declared.game);
   return {
     ...fresh,
     deploy: { ...fresh.deploy, strategy: "recreate" },
-    gameServer,
+    ...(gameServer === undefined ? {} : { gameServer }),
   };
 }
 
@@ -2953,7 +2961,7 @@ function withRconPassword(
  * written, and missing stays missing (prod's list never comes in). The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan. `gameServer` is kept too (not on a server-less
- * target), its agent taking `declared`'s `game` when it is set ({@link withDeclaredGame}); with
+ * target), its agent taking `declared`'s `game` when it is set ({@link declaredGameAgent}); with
  * `console: rcon`, RCON's password variable is a generated secret ({@link rconPasswordVariable}).
  */
 function keepPlanSettings(

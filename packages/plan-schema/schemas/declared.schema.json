@@ -1590,7 +1590,7 @@
       }
     },
     "game": {
-      "description": "The game server's runtime and console settings: copied into opscrew/plan.yaml's gameServer during design.",
+      "description": "The game server's runtime, native action agent and console settings, copied into opscrew/plan.yaml's gameServer during design.",
       "type": "object",
       "properties": {
         "runtime": {
@@ -1682,6 +1682,158 @@
           },
           "required": ["serverScript"],
           "additionalProperties": false
+        },
+        "agent": {
+          "description": "Native LinuxGSM only. Declare the complete action agent bounds, set { enabled: false } to remove the agent, or omit to keep the plan’s choice.",
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "dataDir": {
+                  "default": "data",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "appDataPath": {
+                  "default": "/game-data",
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 240,
+                  "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                },
+                "console": {
+                  "type": "string",
+                  "enum": ["attach", "linuxgsm", "rcon"]
+                },
+                "rcon": {
+                  "type": "object",
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "passwordVar": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                    }
+                  },
+                  "required": ["port", "passwordVar"],
+                  "additionalProperties": false
+                },
+                "worldDir": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "allowedActions": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "stop",
+                      "restart",
+                      "status",
+                      "console-stream",
+                      "console-command",
+                      "config-edit",
+                      "game-update",
+                      "world-backup"
+                    ]
+                  }
+                },
+                "writableConfigs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "allowedKeys": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^\\S(?:[^\\r\\n\\0]*\\S)?$"
+                        }
+                      }
+                    },
+                    "required": ["path", "allowedKeys"],
+                    "additionalProperties": false
+                  }
+                },
+                "updateLimits": {
+                  "type": "object",
+                  "properties": {
+                    "requireBackupFirst": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "minIntervalSeconds": {
+                      "default": 300,
+                      "type": "integer",
+                      "minimum": 60,
+                      "maximum": 9007199254740991
+                    },
+                    "minFreeDiskMb": {
+                      "default": 1024,
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 9007199254740991
+                    },
+                    "buildMarkerPath": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": ["requireBackupFirst"],
+                  "additionalProperties": false
+                },
+                "backupLimits": {
+                  "type": "object",
+                  "properties": {
+                    "dir": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "maxCount": {
+                      "default": 10,
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 100
+                    },
+                    "minFreeDiskMb": {
+                      "default": 1024,
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": ["dir"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["enabled", "allowedActions"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "const": false
+                }
+              },
+              "required": ["enabled"],
+              "additionalProperties": false
+            }
+          ]
         },
         "console": {
           "description": "How console-command reaches the game: \"linuxgsm\" (tmux session; default on bare-metal LinuxGSM), \"rcon\" (the game's RCON), or \"attach\" (Docker container stdin, Docker runtime only).",

@@ -571,6 +571,100 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     ).toBe(true);
   });
 
+  it("opts in to a native action agent on first design, then preserves, replaces and disables it", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    const design = async (settings = "") => {
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "game:",
+          "  runtime: linuxgsm",
+          "  linuxgsm: { serverScript: valheimserver }",
+          settings,
+          "",
+        ].join("\n"),
+      );
+      const { plan } = await runDesign(deps, { catalog: euCatalog() });
+      const saved = await readArtifact("plan", deps.paths.files.plan);
+      expect(saved.gameServer).toEqual(plan.gameServer);
+      expect(saved.deploy.strategy).toBe("recreate");
+      return saved.gameServer?.agent;
+    };
+    const initial = "  agent: { enabled: true, allowedActions: [status], dataDir: island }";
+    const first = await design(initial);
+    expect(first).toMatchObject({ enabled: true, console: "linuxgsm", allowedActions: ["status"] });
+    expect(await design(initial)).toEqual(first);
+    expect(await design()).toEqual(first);
+    const changed = await design(
+      "  console: linuxgsm\n  agent: { enabled: true, allowedActions: [start, stop, restart] }",
+    );
+    expect(changed).toMatchObject({
+      allowedActions: ["start", "stop", "restart"],
+      dataDir: "data",
+    });
+    expect(await design("  agent: { enabled: false }")).toBeUndefined();
+    expect(await design()).toBeUndefined();
+    expect(await design(initial)).toEqual(first);
+  });
+
+  it("keeps a plan's disabled agent and its console choices when neither is declared", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    await writeDeclared(
+      deps.paths.files.declared,
+      "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: valheimserver }\n",
+    );
+    const { plan } = await runDesign(deps, { catalog: euCatalog() });
+    const agent = {
+      enabled: false,
+      console: "rcon" as const,
+      rcon: { port: 25575, passwordVar: "RCON_PASSWORD" },
+      dataDir: "island",
+      appDataPath: "/island",
+      allowedActions: ["status" as const],
+    };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      gameServer: { ...plan.gameServer, agent },
+    });
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.gameServer?.agent).toEqual(agent);
+  });
+
+  it("checks declared native config bounds before overwriting a working plan", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    const game = [
+      "schemaVersion: 1",
+      "game:",
+      "  runtime: linuxgsm",
+      "  linuxgsm: { serverScript: valheimserver }",
+      "",
+    ].join("\n");
+    const bounds = (key: string) =>
+      writeDeclared(
+        deps.paths.files.declared,
+        game +
+          [
+            "  agent:",
+            "    enabled: true",
+            "    allowedActions: [config-edit]",
+            "    writableConfigs:",
+            "      - path: server.ini",
+            `        allowedKeys: [${key}]`,
+            "",
+          ].join("\n"),
+      );
+    await bounds("maxPlayers");
+    const { plan } = await runDesign(deps, { catalog: euCatalog() });
+    expect(plan.gameServer?.agent?.writableConfigs).toEqual([
+      { path: "server.ini", allowedKeys: ["maxPlayers"] },
+    ]);
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    await bounds("max players");
+    await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(/config key/);
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
   it("refuses game.runtime: linuxgsm in opscrew/declared.yaml on a serverless target", async () => {
     const { deps } = await setupFixture(
       "static-vite",
