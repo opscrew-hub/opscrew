@@ -432,6 +432,32 @@ export async function keyFilePath(
   return full;
 }
 
+/**
+ * Validates a pre-supplied first recovery key destination (`--key-out`) before provision writes
+ * infrastructure or deploy secrets (#380). Skipped when a recovery copy already has recipients,
+ * when `recipient` is also supplied (interactive prompts ask for an existing recipient first), or
+ * when no `keyOut` callback is given. Returns a memoized `keyOut` so the callback runs once while
+ * retaining the write-time {@link keyFilePath} check in `refreshRecoveryCopy`.
+ */
+export async function validateFirstKeyDestination<
+  T extends {
+    recipient?: () => Promise<string | undefined>;
+    keyOut?: () => Promise<string | undefined>;
+  },
+>(
+  paths: Pick<ProjectPaths, "root" | "homeDir" | "stateDir" | "app" | "artefactsDir">,
+  recovery: T | undefined,
+): Promise<T | undefined> {
+  if (recovery?.keyOut === undefined || recovery.recipient !== undefined) return recovery;
+  if ((await knownRecipients(paths)) !== undefined) return recovery;
+  const raw = await recovery.keyOut();
+  if (raw === undefined) {
+    return { ...recovery, keyOut: async () => undefined };
+  }
+  const validated = await keyFilePath(paths, raw);
+  return { ...recovery, keyOut: async () => validated };
+}
+
 /** The file a new age key was written to, once (mode 0600). The key itself is never returned. */
 export interface KeyHandover {
   path: string;

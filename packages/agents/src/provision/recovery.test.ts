@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { FetchLike } from "@opscrew/contracts";
-import { findExecutable, type OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { refreshRecoveryCopy, restoreRecoveryCopy } from "../secrets";
@@ -331,5 +331,53 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the recovery copy", 
     );
 
     await expectNothingPublished(s, deps, root);
+  });
+
+  it("refuses forbidden or existing first recovery key destinations before writing deploy secrets (#380)", async () => {
+    const s = await project();
+    const existingDir = await mkdtemp(join(tmpdir(), "opscrew-existing-key-"));
+    const existingFile = join(existingDir, "age-key.txt");
+    await writeFile(existingFile, "keep-me\n");
+
+    const invalidDestinations = [
+      join(s.deps.paths.homeDir, "age-key.txt"),
+      join(s.deps.paths.root, "age-key.txt"),
+      "relative-key.txt",
+      existingFile,
+    ];
+    for (const badPath of invalidDestinations) {
+      const error = (await runProvision(s.deps, {
+        services: s.services,
+        recovery: { keyOut: async () => badPath },
+      }).catch((e: unknown) => e)) as OpsCrewError;
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error.code).toBe("INVALID_INPUT");
+      expect(s.github.secrets.size).toBe(0);
+      expect(s.github.pulls).toEqual([]);
+      expect(s.engine.calls).toEqual([]);
+      expect(s.zone.calls).toEqual([]);
+      expect(s.handler.requests).toEqual([]);
+    }
+    expect(await readFile(existingFile, "utf8")).toBe("keep-me\n");
+  });
+
+  it("retains the write-time key destination check if a file appears after preflight (#380)", async () => {
+    const s = await project();
+    const keyDir = await mkdtemp(join(tmpdir(), "opscrew-race-key-"));
+    const raceFile = join(keyDir, "age-key.txt");
+    await writeFakeState(s.deps.paths);
+    // Create the file during the run (after preflight validated it didn't exist yet).
+    const origApply = s.engine.apply.bind(s.engine);
+    s.engine.apply = async (...args) => {
+      await writeFile(raceFile, "appeared-mid-run\n");
+      return origApply(...args);
+    };
+    const error = (await runProvision(s.deps, {
+      services: s.services,
+      recovery: { keyOut: async () => raceFile },
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(await readFile(raceFile, "utf8")).toBe("appeared-mid-run\n");
   });
 });

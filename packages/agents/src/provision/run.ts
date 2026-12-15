@@ -134,7 +134,12 @@ import {
   provisionRunnerMachines,
   type RunnerRepository,
 } from "../runners";
-import { readRecord, readRepositoryCopy, requireOwnCopy } from "../secrets/store";
+import {
+  readRecord,
+  readRepositoryCopy,
+  requireOwnCopy,
+  validateFirstKeyDestination,
+} from "../secrets/store";
 import { provisionCloudflareWorkers, provisionGithubPages } from "../serverless";
 import {
   addressFromOutputs,
@@ -655,10 +660,11 @@ async function savedInfrastructureHashes(
  */
 async function provisionFlow(
   deps: PhaseDeps,
-  options: ProvisionOptions,
+  optionsArg: ProvisionOptions,
   phase: ProvisionPhase,
   extras: PhaseFlowExtras,
 ): Promise<ProvisionResult> {
+  let options = optionsArg;
   const services = options.services ?? {};
   const root = deps.paths.root;
   let plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
@@ -720,6 +726,12 @@ async function provisionFlow(
   await requireSharedParts(deps.paths, plan);
   await requireOwnHostnames(deps.paths, plan);
   requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths));
+  if (options.planOnly !== true) {
+    const validatedRecovery = await validateFirstKeyDestination(deps.paths, options.recovery);
+    if (validatedRecovery !== options.recovery) {
+      options = { ...options, recovery: validatedRecovery };
+    }
+  }
   const git = await requireGitRepo(deps);
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
