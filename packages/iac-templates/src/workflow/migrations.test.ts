@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -337,8 +338,9 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
     fakeBin(`${work}/container`, { rails: FAKE_TOOL });
     mkdirSync(`${work}/container/web`, { recursive: true });
     mkdirSync(`${work}/container/api`, { recursive: true });
-    // The release command just wrote its output there.
+    // Model the release command, which writes this file under umask 077.
     write(at("release.log"), "the release command's output\n");
+    chmodSync(at("release.log"), 0o600);
   });
   afterEach(() => rmSync(work, { recursive: true, force: true }));
 
@@ -600,6 +602,8 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
     ])(
       "migrates %s in a one-off of the running image, then checks the result with the status in a second one",
       (_name, tool, was, now, calls, after) => {
+        // Exercise creation by rollback itself, independent of the prior release file.
+        rmSync(at("release.log"));
         recorded(was, now);
         write(`${work}/status.out`, after ?? AFTER[tool]);
         const result = rollback(PLANS[tool]);

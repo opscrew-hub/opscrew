@@ -20,7 +20,7 @@ import {
   ACTIVE_COPIES_FILE,
   ACTIVE_COPIES_NOTICE_PREFIX,
   copyServerSwitchCommands,
-  renderWorkflow,
+  renderWorkflowFiles,
   switchCommands,
 } from "./index";
 
@@ -293,13 +293,17 @@ describe.skipIf(!SH_OK)("ADR 0042 PR 6: start.sh upstreams & inactive copy deplo
 
   it("wires active_copies outputs and inactive copy mode into the rendered GitHub deploy workflow", () => {
     const plan = multiCopyPlan("caddy");
-    const rendered = renderWorkflow(plan, {
+    const [rendered, ...scripts] = renderWorkflowFiles(plan, {
       opscrewVersion: "0.2.15",
       github: { owner: "acme", repo: "shop" },
       deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey opscrew-deploy",
     });
-    expect(rendered.content).toContain(ACTIVE_COPIES_NOTICE_PREFIX);
-    expect(rendered.content).toContain("active_copies_set=true");
+    const start = scripts.find((file) => file.path === "opscrew/deploy-steps/deploy-start.sh");
+    expect(rendered.content).toContain(
+      'exec bash -e "$GITHUB_WORKSPACE/opscrew/deploy-steps/deploy-start.sh"',
+    );
+    expect(start?.content).toContain(ACTIVE_COPIES_NOTICE_PREFIX);
+    expect(start?.content).toContain("active_copies_set=true");
     expect(rendered.content).toContain(
       "COPY_ACTIVE_SET: ${{ steps.start.outputs.active_copies_set }}",
     );

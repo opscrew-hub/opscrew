@@ -3,7 +3,7 @@
  * Feature 081 (T8112): the app server's encrypted data volume (`module "volume_app"`,
  * `volumeIds` on server-side attachment providers, `var.volume_gb`, and `output "crypt_volume"`).
  */
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import { testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import type { RenderContext, RenderedFile } from "../types";
@@ -34,7 +34,7 @@ const ctx = (o: Partial<RenderContext> = {}) =>
   testContext({ cloudflare: testCloudflareAccount(), ...o });
 
 function encryptedPlan(
-  provider: "hetzner" | "digitalocean",
+  provider: CloudProvider,
   dataEncryption: { backing: "volume" | "file"; sizeGb: number },
 ) {
   const base = testPlan({ provider, domain: "shop.example.com" });

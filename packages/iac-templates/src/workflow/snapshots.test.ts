@@ -121,6 +121,8 @@ const FAKE_DOCKER = [
   'echo "docker $*" >> "$WORK/docker.log"',
   ...COMPOSE_PROLOGUE,
   'case "$1 $2" in',
+  // With pipefail, closing stdin before the producer writes turns the step into SIGPIPE (141).
+  '  "login "*) cat > /dev/null ;;',
   '  "network inspect") test -f "$WORK/network-$3" ;;',
   '  "volume inspect") case " ${NO_VOLUME:-} " in *" ${3##*_} "*) exit 1 ;; esac ;;',
   '  "network create") touch "$WORK/network-$3" ;;',
@@ -2649,7 +2651,11 @@ describe("storage server snapshots (feature 076, T7617)", () => {
     const script = snapshotScript(plan, "files").join("\n");
     expect(script).toContain("/srv/storage/.snapshots");
     expect(script).toContain(`/srv/storage/${plan.app.name}/files:/data:ro`);
-    expect(script).not.toContain("links.keys");
+    // The restore drill creates its own temporary links.keys. The capture functions
+    // must never read or archive a signing key, and no step may use the live key folder.
+    const capture = snapshotFunctions(plan, "files", '"$APPS_DIR"/shop').join("\n");
+    expect(capture).toContain("storage-files.tar");
+    expect(capture).not.toContain("links.keys");
     expect(script).not.toContain("/srv/storage-edge");
     // Volume space check: folder size + 1 GiB (1048576 KiB) before copying.
     expect(script).toContain("_sf_need=$(( _sf_used + 1048576 ))");
