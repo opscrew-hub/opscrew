@@ -61,10 +61,12 @@ export const KEYWORDS_AFTER: readonly string[] = ["cloudflare", "security", "sup
  * The names (never the values) of the variables Codex forwards to OpsCrew's server from the
  * environment it starts in: every cloud provider's credential variables, then the others.
  */
-export const CREDENTIAL_VARIABLES: readonly string[] = [
-  ...CLOUD_PROVIDERS.flatMap((provider) => provider.credentials.envVars),
-  ...OTHER_CREDENTIAL_VARIABLES,
-];
+export const CREDENTIAL_VARIABLES: readonly string[] = Array.from(
+  new Set([
+    ...CLOUD_PROVIDERS.flatMap((provider) => provider.credentials.envVars),
+    ...OTHER_CREDENTIAL_VARIABLES,
+  ]),
+);
 
 /** How every app starts OpsCrew's server: `npx -y opscrew@<version> mcp`, on every OS. */
 export function serverCommand(version: string): { command: string; args: string[] } {

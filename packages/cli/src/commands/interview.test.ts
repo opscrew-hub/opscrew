@@ -112,6 +112,7 @@ describe("opscrew interview", () => {
       "", // no domain, so the DNS provider question is skipped
       false, // no image signing
       "off", // no deploy tags
+      false, // no encryption at rest
       "15 USD", // budget, asked once the server is known
     ]);
     const ctx = projectContext(project, { interactive: true, services: { prompts } });
@@ -126,12 +127,15 @@ describe("opscrew interview", () => {
       "text",
       "confirm",
       "select",
+      "confirm",
       "text",
     ]);
     expect(prompts.calls[0]?.initial).toBe("<1k");
     expect(prompts.calls[0]?.options?.length).toBeGreaterThan(1);
     expect(prompts.calls[1]?.message).toContain("Where should OpsCrew run your app?");
     expect(prompts.calls[1]?.initial).toBe("hetzner");
+    expect(prompts.calls[8]?.message).toContain("Encrypt the app's data at rest");
+    expect(prompts.calls[8]?.initial).toBe(false);
     const requirements = await requirementsOf(project.root, project.env);
     expect(requirements.provider).toBe("digitalocean");
     expect(requirements.budgetMonthly).toEqual({ amount: 15, currency: "USD" });
@@ -288,6 +292,7 @@ describe("opscrew interview", () => {
         "",
         true, // sign the images
         "off",
+        false, // no encryption at rest
         "15 USD",
       ]);
       const ctx = projectContext(
@@ -337,12 +342,14 @@ describe("opscrew interview", () => {
       "cloudflare",
       false,
       "off",
+      false, // no encryption at rest
       "25 EUR",
     ]);
     const rerun = projectContext(project, { interactive: true, services: { prompts: answers } });
     expect(await run(rerun, "interview")).toBe(0);
     expect(answers.calls[0]?.initial).toBe("1k-10k");
-    expect(answers.calls[9]?.initial).toBe("20 EUR");
+    expect(answers.calls[9]?.initial).toBe(false);
+    expect(answers.calls[10]?.initial).toBe("20 EUR");
     expect(answers.calls[5]?.initial).toBe("shop.example.com");
 
     const quiet = projectContext(project);
