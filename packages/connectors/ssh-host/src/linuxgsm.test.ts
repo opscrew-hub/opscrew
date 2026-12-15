@@ -95,7 +95,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       agentUser: "deploy",
       console: "linuxgsm",
     });
-    expect(lgsmSudoers).not.toContain("*");
+    expect(lgsmSudoers).not.toMatch(/\*|^Defaults|requiretty/m);
     expect(lgsmSudoers).toContain(
       "deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start opscrew-gamesrv-valheim.service, /usr/bin/systemctl stop opscrew-gamesrv-valheim.service, /usr/bin/systemctl restart opscrew-gamesrv-valheim.service, /usr/bin/systemctl is-active opscrew-gamesrv-valheim.service",
     );
@@ -112,7 +112,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       agentUser: "deploy",
       console: "rcon",
     });
-    expect(rconSudoers).not.toContain("*");
+    expect(rconSudoers).not.toMatch(/\*|^Defaults|requiretty/m);
     expect(rconSudoers).not.toContain("opscrew-linuxgsm-send-valheim");
   });
 
@@ -250,6 +250,25 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(hostPlanHash(planBigger)).not.toBe(hostPlanHash(planA));
 
     const params = planA.steps[0]?.params ?? {};
+    const rules = renderLinuxGsmSudoers({
+      app: "cs2",
+      serverScript: "cs2server",
+      agentUser: "deploy",
+      console: "linuxgsm",
+    });
+    expect(params.sudoersSha256).toBe(sha256Hex(rules));
+    const previous = sha256Hex(rules.replace("\n", "\nDefaults:deploy !requiretty\n"));
+    const stale = {
+      ...planA,
+      steps: planA.steps.map((step) => ({
+        ...step,
+        params: { ...step.params, sudoersSha256: previous },
+      })),
+    };
+    expect(hostPlanHash(stale)).not.toBe(hostPlanHash(planA));
+    const staleStep = stale.steps[0];
+    if (!staleStep) throw new Error("Missing legacy host step");
+    expect(() => stepScripts(stale, staleStep)).toThrow(/sudoersSha256/);
     const inPlace = planLinuxGsm({
       app: "cs2",
       enabled: true,
