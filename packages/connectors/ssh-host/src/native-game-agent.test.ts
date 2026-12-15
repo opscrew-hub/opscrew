@@ -428,7 +428,8 @@ esac`,
           expect(verified.status, verified.stderr).toBe(0);
           expect(run(scripts.check).stdout).toContain("state=in-place");
         };
-        await install(["status", "restart", "console-command", "console-stream"]);
+        const actions = ["status", "restart", "console-command", "console-stream"];
+        await install(actions);
         const service = h.read(path);
         expect(service).toContain("User=deploy");
         expect(service).toContain(`BindReadOnlyPaths=${dir}:/run/opscrew-game-agent-arma`);
@@ -442,7 +443,25 @@ esac`,
         );
         expect(h.read(sudoers)).toContain(`${helpers}send-arma ""`);
         expect(h.read(sudoers)).toContain(`${helpers}tail-arma ""`);
-        expect(h.read(`${helpers}tail-arma`)).toContain("capture-pane");
+        // Existing helpers used a bare session name where tmux expects a pane target.
+        for (const kind of ["send", "tail"]) {
+          const file = `${helpers}${kind}-arma`;
+          const installed = h.read(file);
+          if (!installed) throw new Error(`Missing ${kind} helper`);
+          expect(installed).toContain('-t "=armarserver:"');
+          h.write(file, installed.replaceAll('=armarserver:"', '=armarserver"'));
+        }
+        const upgrade = planLinuxGsm({
+          ...base,
+          nativeAgent: nativeAgent(actions),
+          current: await inspect(),
+        });
+        expect(upgrade.steps[1]?.state).toBe("change");
+        await install(actions);
+        expect(h.read(`${helpers}tail-arma`)).toContain(
+          'capture-pane -p -S -200 -t "=armarserver:"',
+        );
+        expect(h.read(`${helpers}send-arma`)).toContain('send-keys -t "=armarserver:" Enter');
         expect(h.read(sudoers)).not.toMatch(/update|systemctl start |systemctl stop |\*/);
         await install(["status"]);
         expect(h.read(sudoers)).toContain(
