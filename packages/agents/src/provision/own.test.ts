@@ -166,6 +166,13 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     expect(result.applied).toBe(false);
     expect(s.host.applies).toHaveLength(0);
     expect(s.deps.reporter.text()).toContain("armarserver");
+    const hash = result.serverHostPlanHashes?.[0];
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    const host = HostPlanSchema.parse(
+      JSON.parse(await readFile(hostPlanFile(s.deps.paths, hash ?? ""), "utf8")),
+    );
+    expect(hostPlanHash(host)).toBe(hash);
+    expect(host.steps.map((step) => step.id)).toEqual(["linuxgsm"]);
     const workflow = await readFile(join(s.root, plan.cicd.workflowPath), "utf8");
     expect(workflow).toContain("opscrew-gamesrv-shop.service");
     expect(workflow).not.toMatch(/APP_IMAGE|docker build|railpack/i);

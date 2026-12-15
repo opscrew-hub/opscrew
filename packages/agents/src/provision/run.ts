@@ -55,6 +55,7 @@ import {
   isCloudTarget,
   isHostingTarget,
   isServerlessProvider,
+  linuxGsmOf,
   readArtifact,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -752,7 +753,7 @@ async function provisionFlow(
     }
     return provisionHosting(deps, options, { plan, requirements, git });
   }
-  await requireDockerfile(deps, git, plan);
+  if (linuxGsmOf(plan) === undefined) await requireDockerfile(deps, git, plan);
   if (plan.target.provider === "portainer") {
     if (plan.dns.provider === "dnssrv") {
       // Its records would need the Portainer host's public address, which OpsCrew doesn't record.
@@ -1836,6 +1837,13 @@ async function provisionFlow(
     command,
     phase,
   };
+  // LinuxGSM has its own approval in addition to the server's base setup.
+  let linuxGsmHost: HostPlanOutcome | undefined;
+  const serverHashes = (outcomes: readonly HostPlanOutcome[]) => {
+    const hashes = outcomes.map((outcome) => outcome.hash);
+    if (linuxGsmHost !== undefined) hashes.unshift(linuxGsmHost.hash);
+    return hashes.length > 0 ? { serverHostPlanHashes: hashes } : {};
+  };
   if (options.planOnly && approveHash === undefined) {
     refuseVolumeShrink(applied.plan);
     if (dnssrv !== undefined) {
@@ -1888,7 +1896,7 @@ async function provisionFlow(
         });
         hostPlanHash = host.hash;
         appPending = host.plan.steps.some((step) => step.state === "change");
-        await applyOwnLinuxGsm(deps, {
+        linuxGsmHost = await applyOwnLinuxGsm(deps, {
           plan,
           remote: ownRun.session.remote,
           privilege: ownRun.facts.privilege,
@@ -1921,6 +1929,14 @@ async function provisionFlow(
           repository: runnerRepository,
         })
       )?.hash;
+      linuxGsmHost = await applyCloudLinuxGsm(deps, {
+        plan,
+        services,
+        phase,
+        command,
+        planOnly: true,
+        hadLinuxGsm,
+      });
     }
     // The scheduled check's key on a server that exists: its host plan, shown and saved (a new
     // server gets it at its first boot, from the infrastructure plan).
@@ -2015,7 +2031,7 @@ async function provisionFlow(
       ...(checkKeyPlanHash !== undefined ? { checkKeyPlanHash } : {}),
       ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
       ...(machines.length > 0 ? { runnerHostPlanHashes: machines.map((m) => m.hash) } : {}),
-      ...(serverPlans.length > 0 ? { serverHostPlanHashes: serverPlans.map((p) => p.hash) } : {}),
+      ...serverHashes(serverPlans),
       applied: false,
       outputs: {},
     };
@@ -2370,7 +2386,7 @@ async function provisionFlow(
     plan = record(hostApplied);
     await writePlanIfChanged(deps, persisted(plan));
     // 7 (own server, bare-metal LinuxGSM): separate hash-approved host plan so both approvals are recorded.
-    const ownLinuxGsm = await applyOwnLinuxGsm(deps, {
+    linuxGsmHost = await applyOwnLinuxGsm(deps, {
       plan,
       remote: ownRun.session.remote,
       privilege: ownRun.facts.privilege,
@@ -2379,9 +2395,9 @@ async function provisionFlow(
       command,
       hadLinuxGsm,
     });
-    if (ownLinuxGsm?.approval) {
-      approvals.push(approvalEntry(ownLinuxGsm.approval));
-      hostApplied = hostApplied || ownLinuxGsm.applied;
+    if (linuxGsmHost?.approval) {
+      approvals.push(approvalEntry(linuxGsmHost.approval));
+      hostApplied = hostApplied || linuxGsmHost.applied;
       plan = record(hostApplied);
       await writePlanIfChanged(deps, persisted(plan));
     }
@@ -2437,7 +2453,7 @@ async function provisionFlow(
       await writePlanIfChanged(deps, persisted(plan));
     }
     // 7b-2b. Bare-metal LinuxGSM game-server runtime (ADR 0043, feature 082): root-owned host plan.
-    const linuxGsmHost = await applyCloudLinuxGsm(deps, {
+    linuxGsmHost = await applyCloudLinuxGsm(deps, {
       plan,
       services,
       phase,
@@ -3096,7 +3112,7 @@ async function provisionFlow(
     applied: applied.applied,
     ...(host !== undefined ? { hostPlanHash: host.hash, hostApplied: host.applied } : {}),
     ...(machines.length > 0 ? { runnerHostPlanHashes: machines.map((m) => m.hash) } : {}),
-    ...(serverPlans.length > 0 ? { serverHostPlanHashes: serverPlans.map((p) => p.hash) } : {}),
+    ...serverHashes(serverPlans),
     ...(previewsHost !== undefined
       ? { previewsHostPlanHash: previewsHost.hash, previewsApplied: previewsHost.applied }
       : {}),

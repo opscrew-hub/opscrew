@@ -12,6 +12,7 @@ import {
   type DeployPlan,
   isCloudTarget,
   isServerlessProvider,
+  linuxGsmOf,
   type Network,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -37,7 +38,7 @@ import {
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
 import { readStorageServerStatus, storageServerStatusLines } from "../storage-server/status";
-import { readAppProcessState } from "../verify/process";
+import { appProcessCheck, readAppProcessState } from "../verify/process";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { deployShell } from "./certificates";
 import { type CheckState, checkStateReport } from "./check-state";
@@ -360,7 +361,7 @@ export async function componentStatusReport(
     const openedShells = new Map<string, RemoteExec>();
     const components = await componentsReport(deps, plan, home.options, openedShells);
     const stopped =
-      components.status !== undefined
+      components.status !== undefined && linuxGsmOf(plan) === undefined
         ? await appStoppedReport(deps, plan, home.options, openedShells)
         : undefined;
     // The apps from other repositories on a server OpsCrew created, once it could be read (FR-3015).
@@ -388,7 +389,7 @@ export async function componentStatusReport(
         : {}),
     };
     // Nothing runs on a server, in Portainer or on this computer before provision ran.
-    if (hasDeployment(plan)) {
+    if (hasDeployment(plan) && linuxGsmOf(plan) === undefined) {
       const read = !appDeployed(plan)
         ? "not-read"
         : report.status !== undefined
@@ -542,7 +543,8 @@ async function componentsReport(
   openedShells?: Map<string, RemoteExec>,
 ): Promise<Omit<ComponentStatusReport, "check">> {
   const publicPortLines = publicPortsStatusLines(plan).map((line) => deps.redactor.redact(line));
-  if (!appDeployed(plan)) {
+  // The approved LinuxGSM host step starts the game during provision.
+  if (!appDeployed(plan) && !(linuxGsmOf(plan) !== undefined && hasDeployment(plan))) {
     return {
       lines: joinBlocks(
         ...appServers(plan).map((server) => componentStatusLines(plan, undefined, server)),
@@ -732,6 +734,7 @@ async function appServerReport(
     ...componentStatusLines(plan, status, APP_SERVER, below),
     ...agentStatusLines(status.agent, `opscrew provision${flags}`),
   ];
+  if (status.linuxGsm !== undefined && status.components.length === 0) return { lines, status };
   try {
     const resources = await readResources(deps, plan, read);
     return { lines: joinBlocks(lines, readingLines(deps, plan, resources)), status, resources };
@@ -758,6 +761,32 @@ export async function readComponentStatus(
     return componentStatus(plan, await readStackContainers(deps, plan, options.services));
   }
   if (plan.target.provider === "localhost") return localComponentStatus(deps, plan);
+  if (linuxGsmOf(plan) !== undefined) {
+    const shell = await deployShell(deps, plan, options.services);
+    const game = await appProcessCheck(shell, plan);
+    if (shell !== undefined) {
+      openedShells?.set(APP_SERVER, shell);
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: "check the LinuxGSM systemd service and live tasks (read-only)",
+        target: "server",
+        decision: "allow",
+      });
+    }
+    const supporting = componentStatus(plan, []);
+    const status =
+      supporting.components.length === 0
+        ? supporting
+        : componentStatus(
+            plan,
+            serviceContainers(
+              plan.app.name,
+              await readServerContainers(deps, plan, options, openedShells),
+            ),
+          );
+    return { ...status, linuxGsm: game.status === "pass" ? "running" : "unconfirmed" };
+  }
   const containers = await readServerContainers(deps, plan, options, openedShells);
   const app = serviceContainers(plan.app.name, containers);
   const agent = agentState(app);

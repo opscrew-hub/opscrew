@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { APP_KAMAL_PROXY_SERVICE, EDGE_PROJECT } from "@opscrew/iac-templates";
@@ -50,6 +52,27 @@ function fakeDockerPs(stdout: string) {
 }
 
 describe("status for an app without a web process (FR-6811)", () => {
+  it("reports the native LinuxGSM unit and its live tasks instead of a missing container", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...noWebPlan(),
+      processes: { workers: [], cron: [] },
+      services: [],
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const deps = await createTestPhaseDeps();
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "test deploy key");
+    const { remote, commands } = fakeDockerPs("");
+    const status = await readComponentStatus(deps, plan, { services: { remote } });
+    const lines = componentStatusLines(plan, status).join("\n");
+    expect(lines).toContain("opscrew-gamesrv-bot.service");
+    expect(lines).toContain("running");
+    expect(lines).not.toContain("no container");
+    expect(commands.join("\n")).toContain("TasksCurrent");
+    expect(commands.join("\n")).not.toContain("docker");
+  });
+
   it("names app 'the app's process' in plannedComponents and leaves web plans unchanged", () => {
     expect(plannedComponents(noWebPlan({ kind: "process" }))[0]).toEqual({
       service: "app",

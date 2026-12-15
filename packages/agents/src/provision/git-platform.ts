@@ -39,7 +39,7 @@ export function platformEnvironmentName(plan: DeployPlan): string {
     : gitlabEnvironmentName(plan);
 }
 
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
@@ -171,9 +171,10 @@ export async function setupGitPlatform(
  */
 export function registryLoginSecrets(
   deps: Pick<PhaseDeps, "env" | "redactor" | "reporter">,
-  plan: Pick<DeployPlan, "cicd">,
+  plan: Pick<DeployPlan, "cicd" | "gameServer">,
   options: { planOnly?: boolean } = {},
 ): Record<string, string> {
+  if (linuxGsmOf(plan) !== undefined) return {};
   const { provider, registry } = plan.cicd;
   const forge = provider === "forgejo-actions" || provider === "gitea-actions";
   const externalBitbucketRegistry =

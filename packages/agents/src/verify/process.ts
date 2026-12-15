@@ -6,7 +6,8 @@
  */
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, plural } from "@opscrew/core";
-import { companionsOf, type DeployPlan } from "@opscrew/plan-schema";
+import { linuxGsmProcessCommand, linuxGsmService } from "@opscrew/iac-templates";
+import { companionsOf, type DeployPlan, linuxGsmOf } from "@opscrew/plan-schema";
 import { namedEnvironmentFlag } from "../runners/words";
 import { checkResult } from "../shared";
 import { UNKNOWN_ADDRESS_REMEDIATION } from "./checks";
@@ -133,6 +134,35 @@ export async function appProcessCheck(
   const logs = `opscrew logs${flag}`;
   const statusCmd = `opscrew status${flag}`;
   const verifyCmd = `opscrew verify${flag}`;
+
+  if (linuxGsmOf(plan) !== undefined) {
+    const unit = linuxGsmService(plan);
+    const result = await shell
+      ?.run(linuxGsmProcessCommand(plan), { timeoutMs: 30_000 })
+      .catch(() => undefined);
+    if (result?.exitCode === 0 && !result.timedOut) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "pass",
+        `LinuxGSM service ${unit} is active and has live tasks.`,
+      );
+    }
+    return checkResult(
+      id,
+      title,
+      "high",
+      "fail",
+      `Could not confirm live tasks for LinuxGSM service ${unit}.`,
+      {
+        remediation:
+          shell === undefined
+            ? UNKNOWN_ADDRESS_REMEDIATION
+            : `Check SSH access and \`systemctl status ${unit}\` on the server, then run \`${verifyCmd}\` again.`,
+      },
+    );
+  }
 
   if (shell === undefined) {
     return checkResult(

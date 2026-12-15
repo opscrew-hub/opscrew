@@ -15,6 +15,7 @@ import {
   type DeployPlan,
   environmentsOf,
   isServerlessProvider,
+  linuxGsmOf,
   readArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -280,7 +281,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   const server = tunnelMode(plan) || portainer ? undefined : await serverAddress(deps, plan);
   // A server the user owns: terminal lines say "your server", never its addresses or login host.
   const hidden = plan.target.provider === "own" ? await ownServerNames(deps, plan, server) : [];
-  const hasWeb = webProcessOf(plan) !== undefined;
+  const hasWeb = linuxGsmOf(plan) === undefined && webProcessOf(plan) !== undefined;
   const fetch = options.fetch ?? deps.fetch;
   let github: Awaited<ReturnType<typeof githubContext>>;
   const deployRuns = async () => {
@@ -337,7 +338,10 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",
-        action: "check the app's container (read-only)",
+        action:
+          linuxGsmOf(plan) !== undefined
+            ? "check the LinuxGSM service (read-only)"
+            : "check the app's container (read-only)",
         target: plan.target.provider === "own" ? "own server" : "server",
         decision: "allow",
       });
