@@ -18,6 +18,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { refusedBeforeChange } from "../previews/host";
 import { deepDomainProblem } from "../shared/deep-domain";
 import type { MemoryLimit } from "../shared/memory";
+import { isUnpriced } from "../shared/unpriced";
 import { type Components, memoryText } from "./components";
 import { convertMoney } from "./cost";
 import { requirePostgisArch } from "./postgres-extensions";
@@ -551,6 +552,17 @@ export function ownServerOption(
     shares !== undefined ? sharedBackupsNote(shares.app) : (hostLine ?? OWN_SERVER_BACKUPS_NOTE),
   );
 
+  const target = {
+    provider: "own" as const,
+    location: created === undefined ? OWN_SERVER_LOCATION : server.location,
+    serverType: created === undefined ? OWN_SERVER_TYPE : created.serverType,
+    vcpus: server.vcpus,
+    // The option schema needs positive sizes; a full disk (0 GB free) already has its warning.
+    memoryGb: Math.max(server.memoryGb, 0.01),
+    diskGb: Math.max(server.diskGb, 0.01),
+    cpuType: server.cpuType,
+    architecture: server.architecture,
+  };
   const option = DesignOptionSchema.parse({
     id: OWN_SERVER_OPTION_ID,
     title:
@@ -562,26 +574,15 @@ export function ownServerOption(
             ? "Your server"
             : `${host.environment}'s server`,
     summary,
-    target: {
-      provider: "own",
-      location: created === undefined ? OWN_SERVER_LOCATION : server.location,
-      serverType: created === undefined ? OWN_SERVER_TYPE : created.serverType,
-      vcpus: server.vcpus,
-      // The option schema needs positive sizes; a full disk (0 GB free) already has its warning.
-      memoryGb: Math.max(server.memoryGb, 0.01),
-      diskGb: Math.max(server.diskGb, 0.01),
-      cpuType: server.cpuType,
-      architecture: server.architecture,
-    },
+    target,
     services: [...sizing.services],
     externalServices: [...sizing.externalServices],
     backups: false,
     cost,
-    fitsBudget:
-      created?.ordered?.cost === undefined
-        ? true
-        : convertMoney(cost.monthly, requirements.budgetMonthly.currency).amount <=
-          requirements.budgetMonthly.amount,
+    fitsBudget: isUnpriced({ target, cost })
+      ? true
+      : convertMoney(cost.monthly, requirements.budgetMonthly.currency).amount <=
+        requirements.budgetMonthly.amount,
     recommended: true,
     tradeoffs,
   });
