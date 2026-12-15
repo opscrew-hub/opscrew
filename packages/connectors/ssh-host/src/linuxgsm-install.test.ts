@@ -3,7 +3,13 @@ import { chmodSync, renameSync, unlinkSync } from "node:fs";
 import { sha256Hex } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
-import { inspectLinuxGsm, linuxGsmStepScripts, planLinuxGsm } from "./linuxgsm";
+import {
+  inspectLinuxGsm,
+  linuxGsmStepScripts,
+  linuxGsmUnitPath,
+  planLinuxGsm,
+  renderLinuxGsmUnit,
+} from "./linuxgsm";
 
 // The bootstrapper only creates the launcher. Like LinuxGSM, the launcher creates
 // serverfiles before downloading, and can leave files behind when a download fails.
@@ -128,12 +134,32 @@ esac`,
     expect(run(scripts.verify).status).toBe(0);
     expect(run(scripts.check).stdout).toContain("state=in-place");
     expect(planLinuxGsm({ ...options, current: await inspect() }).steps[0]?.state).toBe("in-place");
-    // Even when another change requires applying, never reinstall over existing data.
+    // An otherwise intact installation with the old unit needs a new approval.
+    const unit = renderLinuxGsmUnit(options);
+    const oldUnit = unit.replaceAll("/usr/bin/env SHELL=/bin/bash ", "");
+    h.write(linuxGsmUnitPath(options.app), oldUnit);
+    const oldParams = { ...install.params, unitSha256: sha256Hex(oldUnit) };
+    expect(() => linuxGsmStepScripts({ ...install, params: oldParams })).toThrow(/unitSha256/);
+    expect(planLinuxGsm({ ...options, current: await inspect() }).steps[0]?.state).toBe("change");
+    expect(run(scripts.check).stdout).toContain("state=change");
     h.write(`${home}/serverfiles/game`, "player world");
     h.clearCalls();
     expect(run(scripts.apply).status).toBe(0);
+    expect(h.read(linuxGsmUnitPath(options.app))).toBe(unit);
+    expect(run(scripts.check).stdout).toContain("state=in-place");
     expect(h.calls()).not.toContain("launcher auto-install");
     expect(h.read(`${home}/serverfiles/game`)).toBe("player world");
+  });
+
+  it("passes Bash to LinuxGSM even if the service inherits nologin", () => {
+    h.write(`${home}/armarserver`, '#!/bin/sh\nprintf "%s %s" "$SHELL" "$1"\n');
+    chmodSync(h.native(`${home}/armarserver`), 0o750);
+    const commands = renderLinuxGsmUnit(options).matchAll(/^Exec(?:Start|Stop)=(.+)$/gm);
+    const output = Array.from(
+      commands,
+      ([, command]) => run(`SHELL=/usr/sbin/nologin ${command}`).stdout,
+    );
+    expect(output).toEqual(["/bin/bash start", "/bin/bash stop"]);
   });
 
   it("keeps a deliberately stopped, enabled unit in place, but detects a disabled unit", async () => {

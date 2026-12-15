@@ -273,8 +273,10 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
     `WorkingDirectory=${home}`,
     `Environment=TMUX_TMPDIR=${tmuxDir}`,
     `EnvironmentFile=-${envFile}`,
-    `ExecStart=${home}/${input.serverScript} start`,
-    `ExecStop=${home}/${input.serverScript} stop`,
+    // tmux uses SHELL to launch the game. Set it after EnvironmentFile is loaded
+    // so neither that file nor the account's nologin shell can override it.
+    `ExecStart=/usr/bin/env SHELL=/bin/bash ${home}/${input.serverScript} start`,
+    `ExecStop=/usr/bin/env SHELL=/bin/bash ${home}/${input.serverScript} stop`,
     "NoNewPrivileges=true",
     "ProtectSystem=strict",
     "ProtectHome=true",
