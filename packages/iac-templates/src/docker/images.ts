@@ -65,6 +65,11 @@ export function nodeImage(major: string, resolve?: ResolveImageDigest): BaseImag
   return baseImage(`node:${major}-alpine`, IMAGES.nodeAlpine, resolve);
 }
 
+/** `node:<major>-trixie-slim` (glibc), pinned. */
+export function nodeDebianImage(major: string, resolve?: ResolveImageDigest): BaseImage {
+  return baseImage(`node:${major}-trixie-slim`, IMAGES.nodeDebian, resolve);
+}
+
 /** `python:<major.minor>-slim`, pinned. */
 export function pythonImage(minor: string, resolve?: ResolveImageDigest): BaseImage {
   return baseImage(`python:${minor}-slim`, IMAGES.python, resolve);

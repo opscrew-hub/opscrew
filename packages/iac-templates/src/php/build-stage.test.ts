@@ -38,6 +38,7 @@ function stages(options: Partial<PhpBuildStagesOptions> = {}) {
     runtime: "frankenphp-octane",
     framework: "laravel",
     base: "php",
+    libc: "glibc",
     facts: facts(),
     ...options,
   });
@@ -180,6 +181,12 @@ describe("phpBuildStages: Blade views", () => {
     );
   });
 
+  it("only makes the prewarm folder when the app's Composer scripts are skipped", () => {
+    const { stages: lines } = stages({ build: { phpSkipPostAutoloadScripts: true } });
+    expect(lines).toContain("RUN mkdir -p /app/.laravel-views-prewarm");
+    expect(lines.join("\n")).not.toContain("view:cache");
+  });
+
   it("compiles no views for another framework", () => {
     for (const framework of ["symfony", "wordpress", "php"] as const) {
       const all = Object.values(stages({ framework, runtime: "php-fpm" }))
@@ -198,17 +205,53 @@ describe("phpBuildStages: Node.js assets", () => {
     expect(app).toContain("COPY --from=build /app /app");
   });
 
-  it("builds the assets with npm on the pinned Node.js image, from the Composer stage's app", () => {
+  it("builds the assets with npm in the build stage, with the glibc Node.js copied in", () => {
     const { stages: lines, app } = stages({ facts: facts(VITE) });
-    const from = lines.indexOf(`FROM ${IMAGES.nodeAlpine.ref} AS assets`);
+    const from = lines.indexOf("FROM build AS assets");
     expect(from).toBeGreaterThan(lines.indexOf("FROM php AS build"));
-    expect(lines.slice(from)).toContain("COPY --from=build /app /app");
-    const build = runWith(lines.slice(from), "run build");
+    const assets = lines.slice(from);
+    expect(assets).not.toContain("COPY --from=build /app /app");
+    expect(assets).toContain(
+      `COPY --from=${IMAGES.nodeDebian.ref} /usr/local/bin/node /usr/local/bin/node`,
+    );
+    expect(assets).toContain(
+      `COPY --from=${IMAGES.nodeDebian.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,
+    );
+    const links = runWith(assets, "ln -s");
+    expect(links).toContain("ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm");
+    expect(links).toContain("ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx");
+    expect(links).not.toContain("apk");
+    const build = runWith(assets, "run build");
     expect(build).toContain("if [ -f package-lock.json ]; then npm ci; else npm install; fi");
     expect(build).toContain("npm run build");
     expect(build).toContain("rm -rf node_modules");
     expect(app).toContain("COPY --from=assets /app /app");
     expect(app).not.toContain("COPY --from=build /app /app");
+  });
+
+  it("copies the musl Node.js onto an Alpine PHP stage, with libstdc++", () => {
+    const assets = stages({ libc: "musl", runtime: "php-fpm", facts: facts(VITE) }).stages;
+    expect(assets).toContain(
+      `COPY --from=${IMAGES.nodeAlpine.ref} /usr/local/bin/node /usr/local/bin/node`,
+    );
+    expect(assets.join("\n")).not.toContain(IMAGES.nodeDebian.ref);
+    expect(runWith(assets, "ln -s")).toMatch(/^RUN apk add --no-cache libstdc\+\+ && ln -s /);
+  });
+
+  it("copies the app's Node.js major, pinned by the digest found, for either libc", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const resolve = (ref: string) => (ref.startsWith("node:22-") ? digest : undefined);
+    const node22 = facts({ ...VITE, runtimeVersions: { node: "22" } });
+    for (const [libc, tag] of [
+      ["musl", "node:22-alpine"],
+      ["glibc", "node:22-trixie-slim"],
+    ] as const) {
+      const lines = stages({ libc, facts: node22, resolveImageDigest: resolve }).stages;
+      expect(lines).toContain(
+        `COPY --from=${tag}@${digest} /usr/local/bin/node /usr/local/bin/node`,
+      );
+      expect(lines.some((l) => l.includes("pinned by tag only"))).toBe(false);
+    }
   });
 
   it("installs pnpm or Yarn with npm first", () => {
@@ -295,7 +338,12 @@ describe("phpBuildStages: the shared validator", () => {
           files: [
             {
               path: "Dockerfile",
-              content: dockerfile({ runtime, framework, facts: facts(vite ? VITE : {}) }),
+              content: dockerfile({
+                runtime,
+                framework,
+                libc: runtime === "php-fpm" ? "musl" : "glibc",
+                facts: facts(vite ? VITE : {}),
+              }),
             },
           ],
         });

@@ -164,8 +164,28 @@ const DOCKERIGNORE = [
   ".DS_Store",
   "Dockerfile",
   ".dockerignore",
-  "",
-].join("\n");
+];
+
+/**
+ * A PHP app's local build output, also kept out: the image's build installs `vendor/` without dev
+ * packages, Vite's dev-server marker `public/hot` would point the app at a dev server, and
+ * Laravel's caches in `bootstrap/cache/` are made from the build's own settings.
+ */
+const PHP_DOCKERIGNORE = [
+  "# PHP: the image's build makes these itself.",
+  "vendor",
+  "**/vendor",
+  "public/hot",
+  "**/public/hot",
+  "bootstrap/cache/*.php",
+  "**/bootstrap/cache/*.php",
+];
+
+/** `.dockerignore` for an app with `facts`. */
+function dockerignore(facts: ProjectFacts): string {
+  const php = facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
+  return [...DOCKERIGNORE, ...php, ""].join("\n");
+}
 
 function envExample(facts: ProjectFacts): string {
   const lines = [
@@ -202,7 +222,7 @@ export function renderDockerAssets(
   options: DockerAssetOptions,
 ): RenderedFile[] {
   const context: RenderedFile[] = [
-    { path: ".dockerignore", content: DOCKERIGNORE, kind: "docker" },
+    { path: ".dockerignore", content: dockerignore(facts), kind: "docker" },
     { path: ".env.example", content: envExample(facts), kind: "docker" },
   ];
   if (options.dockerfile === false) return context;

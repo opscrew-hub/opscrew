@@ -695,6 +695,30 @@ describe("renderDockerAssets", () => {
     expect(files[1]?.content).toContain("# Secret: keep it out of git.\nAPI_TOKEN=\n");
   });
 
+  it("keeps a PHP app's local vendor/, Vite marker and Laravel caches out of the build context", () => {
+    const php = facts({ languages: ["javascript", "php"] });
+    const ignore = renderDockerAssets(php, {
+      appPort: 8080,
+      healthPath: "/",
+      dockerfile: false,
+    })[0];
+    const lines = ignore?.content.split("\n") ?? [];
+    for (const entry of [
+      "vendor",
+      "**/vendor",
+      "public/hot",
+      "**/public/hot",
+      "bootstrap/cache/*.php",
+      "**/bootstrap/cache/*.php",
+    ]) {
+      expect(lines).toContain(entry);
+    }
+    const node = renderDockerAssets(nextApp, { appPort: 3000, healthPath: "/" });
+    const nodeIgnore = node.find((file) => file.path === ".dockerignore")?.content ?? "";
+    expect(nodeIgnore.split("\n")).not.toContain("vendor");
+    expect(ignore?.content.startsWith(nodeIgnore.slice(0, -1))).toBe(true);
+  });
+
   it("never emits secret-shaped strings", () => {
     for (const sample of [...Object.values(ALL), ...Object.values(SUBFOLDER)]) {
       for (const file of renderDockerAssets(sample, { appPort: 3000, healthPath: "/health" })) {

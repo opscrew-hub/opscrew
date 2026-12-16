@@ -226,7 +226,7 @@ describe("scanPhpImage", () => {
       fakeDocker([], undefined, {
         env: ["COMPOSER_AUTH="],
         history: [
-          "RUN --mount=type=secret,id=composer_auth,env=COMPOSER_AUTH /bin/sh -c composer install # buildkit",
+          "RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH /bin/sh -c composer install # buildkit",
         ],
       }),
       IMAGE,

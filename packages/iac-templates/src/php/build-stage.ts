@@ -11,8 +11,11 @@
  * (Laravel's `package:discover`, Filament's and Livewire's asset publishing) under a safe build
  * environment with no database or cache store to reach, and for Laravel compiles the Blade views
  * into `/app/.laravel-views-prewarm`, which the entrypoint (`phpEntrypointSh`) copies into
- * `/tmp/laravel/views`. An app with a `build` script in its `package.json` then gets an `assets`
- * stage on the pinned Node.js image, which builds its front end (Vite) in a copy of that app.
+ * `/tmp/laravel/views` (with `phpSkipPostAutoloadScripts`, which leaves the app's packages
+ * undiscovered, it only makes that folder: the views compile at runtime). An app with a `build`
+ * script in its `package.json` then gets an `assets` stage: the `build` stage with the pinned
+ * Node.js and npm of its libc added, so the front end's build (Vite) can run `php artisan`, as
+ * Wayfinder's and Ziggy's plugins do, in the same safe environment.
  *
  * A renderer writes its `# syntax=` header (the pinned frontend reads the secret mount's `env=`)
  * and its PHP stage, then {@link PhpBuildStages.stages}; its runtime stage, after its own steps as
@@ -20,8 +23,14 @@
  */
 import { OpsCrewError } from "@opscrew/core";
 import type { AppBuild, PhpFramework, ProjectFacts } from "@opscrew/plan-schema";
-import { nodeImage, nodeMajor, type ResolveImageDigest, tagOnlyNote } from "../docker/images";
-import { appDirectory, packageManagerSpec } from "../docker/stacks";
+import {
+  nodeDebianImage,
+  nodeImage,
+  nodeMajor,
+  type ResolveImageDigest,
+  tagOnlyNote,
+} from "../docker/images";
+import { appDirectory, copy, jsInstall } from "../docker/stacks";
 import { IMAGES } from "../pins";
 import { phpEntrypointEnv } from "./entrypoint";
 import type { SizedPhpRuntime } from "./sizer";
@@ -33,6 +42,8 @@ export interface PhpBuildStagesOptions {
   framework: PhpFramework;
   /** The renderer's stage with PHP and the app's extensions, which the `build` stage starts from. */
   base: string;
+  /** The C library of that stage: `musl` on Alpine, `glibc` on Debian. */
+  libc: "musl" | "glibc";
   /**
    * Detection's facts: `appDir` (the folder copied to `/app`), and for the `assets` stage
    * `build.buildCommand` (a `build` script), `packageManager` and the Node.js version.
@@ -105,15 +116,20 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
     "# environment stays in this stage, out of the image.",
     envLine({ COMPOSER_ALLOW_SUPERUSER: "1", ...safeBuildEnv(framework), ...runtimeEnv }),
     "WORKDIR /app",
-    copy([from("composer.json"), from("composer.lock*")], "./"),
+    copy("COPY", [from("composer.json"), from("composer.lock*")], "./"),
     "# Private Composer registries' credentials reach this step only, as the BuildKit secret",
     "# COMPOSER_AUTH: never an ARG, an ENV or an auth.json in the image.",
     "RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install --no-dev --no-scripts --no-autoloader --no-interaction --no-progress",
-    copy([dir === "." ? "." : `${dir}/`], "./"),
+    copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
     "# Dumping the autoloader runs the app's post-autoload-dump scripts (package:discover).",
     `RUN rm -f auth.json && ${dump}`,
   ];
-  if (framework === "laravel") {
+  if (framework === "laravel" && options.build?.phpSkipPostAutoloadScripts === true) {
+    stages.push(
+      "# Without package:discover the views can't compile here; they compile when first served.",
+      "RUN mkdir -p /app/.laravel-views-prewarm",
+    );
+  } else if (framework === "laravel") {
     stages.push(
       "# The Blade views compiled for VIEW_COMPILED_PATH, which the entrypoint copies there.",
       "RUN mkdir -p /tmp/laravel/views && php artisan view:cache --no-interaction && mv /tmp/laravel/views /app/.laravel-views-prewarm",
@@ -137,8 +153,9 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
 }
 
 /**
- * The `assets` stage: the front end built on the pinned Node.js image in a copy of the `build`
- * stage's app (Vite's Laravel plugin and Ziggy read `vendor/`), without its `node_modules`.
+ * The `assets` stage: the `build` stage with the pinned Node.js and npm of its libc (pnpm and Yarn
+ * installed with npm, as the other Dockerfiles do), which builds the front end, then removes its
+ * `node_modules`. Only `/app` goes on to the image.
  */
 function assetsStage(options: PhpBuildStagesOptions): string[] {
   const { facts } = options;
@@ -152,26 +169,19 @@ function assetsStage(options: PhpBuildStagesOptions): string[] {
       },
     );
   }
-  const node = nodeImage(nodeMajor(facts, undefined), options.resolveImageDigest);
+  const major = nodeMajor(facts, undefined);
+  const musl = options.libc === "musl";
+  const node = musl
+    ? nodeImage(major, options.resolveImageDigest)
+    : nodeDebianImage(major, options.resolveImageDigest);
   return [
     ...tagOnlyNote(node),
-    `FROM ${node.ref} AS assets`,
-    "WORKDIR /app",
-    "COPY --from=build /app /app",
-    `RUN ${jsInstall(pm)} && ${pm} run build && rm -rf node_modules`,
+    "FROM build AS assets",
+    `COPY --from=${node.ref} /usr/local/bin/node /usr/local/bin/node`,
+    `COPY --from=${node.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,
+    `RUN ${musl ? "apk add --no-cache libstdc++ && " : ""}ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx`,
+    `RUN ${jsInstall(facts)} && ${pm} run build && rm -rf node_modules`,
   ];
-}
-
-/** Installs the front end's packages with `pm`, from its lockfile when there is one. */
-function jsInstall(pm: "npm" | "pnpm" | "yarn"): string {
-  switch (pm) {
-    case "pnpm":
-      return `${packageManagerSpec("pnpm")} && npm install -g --no-audit --no-fund "$spec" && if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install; fi`;
-    case "yarn":
-      return `rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg && ${packageManagerSpec("yarn")} && npm install -g --no-audit --no-fund "$spec" && if [ -f yarn.lock ]; then yarn install --frozen-lockfile; else yarn install; fi`;
-    case "npm":
-      return "if [ -f package-lock.json ]; then npm ci; else npm install; fi";
-  }
 }
 
 /** One `ENV` line setting `env` (values hold no space or quote). */
@@ -179,15 +189,4 @@ function envLine(env: Record<string, string>): string {
   return `ENV ${Object.entries(env)
     .map(([name, value]) => `${name}=${value}`)
     .join(" ")}`;
-}
-
-/** A path a `COPY` takes as it is. */
-const PLAIN_SOURCE = /^[A-Za-z0-9._/@+*-]+$/;
-
-/** A `COPY` instruction, in the JSON form when a path needs quoting. */
-function copy(sources: string[], destination: string): string {
-  const paths = [...sources, destination];
-  return paths.every((path) => PLAIN_SOURCE.test(path))
-    ? `COPY ${paths.join(" ")}`
-    : `COPY [${paths.map((path) => JSON.stringify(path)).join(", ")}]`;
 }
