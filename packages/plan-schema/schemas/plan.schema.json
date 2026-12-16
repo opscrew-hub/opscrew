@@ -404,6 +404,60 @@
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_]*$"
               }
+            },
+            "phpRuntime": {
+              "type": "string",
+              "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+            },
+            "phpSwooleExtension": {
+              "type": "string",
+              "enum": ["swoole", "openswoole"]
+            },
+            "phpVersion": {
+              "type": "string",
+              "enum": ["8.2", "8.3", "8.4", "8.5"]
+            },
+            "phpWorkers": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256
+            },
+            "phpTaskWorkers": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 256
+            },
+            "phpMaxRequests": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "phpWorkerMemoryMb": {
+              "type": "integer",
+              "minimum": 32,
+              "maximum": 16384
+            },
+            "phpMemoryLimitMb": {
+              "type": "integer",
+              "minimum": 32,
+              "maximum": 16384
+            },
+            "phpRequestTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "phpConfigCache": {
+              "type": "boolean"
+            },
+            "phpSkipPostAutoloadScripts": {
+              "type": "boolean"
+            },
+            "phpAuthoritativeAutoload": {
+              "type": "boolean"
+            },
+            "phpSymfonyBuildWarmup": {
+              "type": "boolean"
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -5898,6 +5952,60 @@
                     "type": "string",
                     "pattern": "^[a-z][a-z0-9_]*$"
                   }
+                },
+                "phpRuntime": {
+                  "type": "string",
+                  "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+                },
+                "phpSwooleExtension": {
+                  "type": "string",
+                  "enum": ["swoole", "openswoole"]
+                },
+                "phpVersion": {
+                  "type": "string",
+                  "enum": ["8.2", "8.3", "8.4", "8.5"]
+                },
+                "phpWorkers": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 256
+                },
+                "phpTaskWorkers": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 256
+                },
+                "phpMaxRequests": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000000
+                },
+                "phpWorkerMemoryMb": {
+                  "type": "integer",
+                  "minimum": 32,
+                  "maximum": 16384
+                },
+                "phpMemoryLimitMb": {
+                  "type": "integer",
+                  "minimum": 32,
+                  "maximum": 16384
+                },
+                "phpRequestTimeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3600
+                },
+                "phpConfigCache": {
+                  "type": "boolean"
+                },
+                "phpSkipPostAutoloadScripts": {
+                  "type": "boolean"
+                },
+                "phpAuthoritativeAutoload": {
+                  "type": "boolean"
+                },
+                "phpSymfonyBuildWarmup": {
+                  "type": "boolean"
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],

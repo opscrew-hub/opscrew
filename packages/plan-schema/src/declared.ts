@@ -35,6 +35,7 @@ import {
   LinuxGsmConfigSchema,
 } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
+import { PHP_BUILD_FIELDS } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
 import {
@@ -150,6 +151,21 @@ const DeclaredBuildSchema = z.strictObject({
     "githubToken",
     "phpExtensions",
   ),
+  ...declaredFields(PHP_BUILD_FIELDS, {
+    phpRuntime: 'The runtime that serves the PHP app; left out, "frankenphp".',
+    phpSwooleExtension: 'With phpRuntime "swoole": "swoole" or "openswoole".',
+    phpVersion: "The PHP minor version of the image, 8.2 to 8.5.",
+    phpWorkers: "Web workers; left out, they are sized from the container's CPU and memory.",
+    phpTaskWorkers: 'With phpRuntime "swoole": Octane\'s task workers; left out, 0.',
+    phpMaxRequests: "Requests a worker serves before it is replaced.",
+    phpWorkerMemoryMb: "The memory, in MB, the worker sizing budgets per worker.",
+    phpMemoryLimitMb: "PHP's memory_limit, in MB; left out, 256.",
+    phpRequestTimeoutSeconds: "The longest a request may run, in seconds; left out, 60.",
+    phpConfigCache: "false skips Laravel's config, route and event caches at boot.",
+    phpSkipPostAutoloadScripts: "true skips the app's post-autoload-dump Composer scripts.",
+    phpAuthoritativeAutoload: "true dumps Composer's autoloader with --classmap-authoritative.",
+    phpSymfonyBuildWarmup: "true warms Symfony's cache in the build as well as at boot.",
+  }),
 });
 
 /** The app process (web process or process without HTTP). */

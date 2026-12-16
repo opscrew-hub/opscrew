@@ -128,6 +128,12 @@ export {
 } from "./migrations";
 export { isOutsideMember, monitoringOf, monitoringServerName } from "./monitoring";
 export {
+  ENABLED_PHP_RUNTIMES,
+  PHP_RUNTIMES,
+  type PhpRuntime,
+  PhpRuntimeSchema,
+} from "./php-runtime";
+export {
   appCopyServers,
   DeviceNameSchema,
   GRANTABLE_KINDS,
