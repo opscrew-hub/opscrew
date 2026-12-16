@@ -232,7 +232,9 @@ need keys to sign with. So `npx opscrew design` adds their production settings a
 - Rails: `RAILS_ENV=production`, and a generated `SECRET_KEY_BASE`;
 - Laravel: `APP_ENV=production`, `APP_DEBUG=false`, `LOG_CHANNEL=stderr` (the logs go to the
   container's output), and a generated `APP_KEY` in the format `php artisan key:generate` uses;
-- Symfony: a generated `APP_SECRET`;
+- Symfony: a generated `APP_SECRET`, and `DEFAULT_URI`, its address (as `APP_URL` below). Its
+  `APP_ENV=prod` comes from the image OpsCrew builds (its `.env.local.php`), so the plan sets no
+  `APP_ENV`;
 - WordPress: its 8 keys and salts generated (`AUTH_KEY`, `SECURE_AUTH_KEY`, `LOGGED_IN_KEY`,
   `NONCE_KEY`, `AUTH_SALT`, `SECURE_AUTH_SALT`, `LOGGED_IN_SALT` and `NONCE_SALT`), plus
   `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD`, filled from the MySQL OpsCrew runs for the
@@ -311,9 +313,10 @@ A PHP app without a framework, as made for shared hosting, has a `composer.json`
   service.
 - **The settings come from the environment.** When the app reads them, it gets
   `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL` (its domain over HTTPS, else the server's
-  address) and its database's settings (see [Databases](databases.md#the-split-settings)). A
-  variable of `.env.example` that the code reads with a default, such as
-  `getenv('LOG_LEVEL') ?: 'info'`, is optional: left unset, the default applies.
+  address or, on this computer, its `https://<app>.localhost` address) and its database's
+  settings (see [Databases](databases.md#the-split-settings)). A variable of `.env.example` that
+  the code reads with a default, such as `getenv('LOG_LEVEL') ?: 'info'`, is optional: left unset,
+  the default applies.
 - **The folder the app keeps** is `storage/`: every deploy keeps its files (see
   [Components](components.md#the-apps-kept-folder)).
 - **`cron.php`** at the app's root or `bin/cron.php` runs every minute (see

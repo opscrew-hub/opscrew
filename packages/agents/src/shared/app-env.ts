@@ -622,8 +622,8 @@ function appUrlValue(plan: DeployPlan, serverHost: string | undefined): string |
 /**
  * The value of a host list: the hosts the plan serves (the domain, and `www.<domain>` when
  * planned), or without a domain the server's address. Comma-separated; origins use `https://` on
- * a domain and `http://` on the bare address (it has no certificate). Undefined when neither is
- * known.
+ * a domain, the app's HTTPS address on this computer ({@link localhostUrl}) and `http://` on the
+ * bare address (it has no certificate). Undefined when neither is known.
  */
 function hostListValue(
   kind: HostListKind,
@@ -635,7 +635,10 @@ function hostListValue(
     return (kind === "hosts" ? hosts : hosts.map((host) => `https://${host}`)).join(",");
   }
   if (serverHost === undefined || serverHost === "") return undefined;
-  return kind === "hosts" ? serverHost : `http://${serverHost}`;
+  if (kind === "hosts") return serverHost;
+  return plan.target.provider === "localhost"
+    ? localhostUrl(serverHost, plan.target.ports.https)
+    : `http://${serverHost}`;
 }
 
 export interface AssembleAppEnvOptions {

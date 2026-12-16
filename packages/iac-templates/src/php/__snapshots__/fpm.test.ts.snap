@@ -25,7 +25,7 @@ RUN rm -f auth.json && composer dump-autoload --optimize --no-dev --no-interacti
 # the app reads the rest, APP_SECRET among it, from the container's environment.
 RUN composer dump-env prod --empty
 # The bundles' public assets, which composer install's skipped scripts would have copied.
-RUN php bin/console assets:install public --no-interaction
+RUN php bin/console assets:install --no-interaction
 
 # OpsCrew's configuration and scripts, copied into the final stage.
 FROM scratch AS opscrew-files

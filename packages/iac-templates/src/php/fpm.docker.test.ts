@@ -490,8 +490,21 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
       );
       // The build's placeholder DEFAULT_URI is not in the cache it warmed.
       expect(JSON.parse(curl(name, "/"))).toMatchObject({ env: "prod", default_uri: DEFAULT_URI });
-      // The container compiled in the build, copied into /tmp/symfony/cache at boot.
+      // The container compiled in the build, copied into /tmp/symfony/cache at boot with its
+      // times: one compiled again at boot would be newer than the image's copy.
       expect(containerDir(docker(["exec", name, "ls", "/tmp/symfony/cache/prod"]))).toEqual(baked);
+      const file = `prod/${baked[0]}/App_KernelProdContainer.php`;
+      const [image, copy] = docker([
+        "exec",
+        name,
+        "stat",
+        "-c",
+        "%Y",
+        `/app/.symfony-cache-prewarm/${file}`,
+        `/tmp/symfony/cache/${file}`,
+      ]).split("\n");
+      expect(copy).toBe(image);
+      expect(logs(name)).not.toContain("preserve");
       expect(stop(name)).toBe(0);
     },
     THIRTY_MINUTES,

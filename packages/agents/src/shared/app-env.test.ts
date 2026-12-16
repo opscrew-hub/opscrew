@@ -861,8 +861,13 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
     expect(addressVariable("DEFAULT_URI")).toBe(true);
   });
 
-  it("derives APP_URL and DEFAULT_URI on this computer as the app's HTTPS address there, with its port", async () => {
-    const env: Env = [derived("APP_URL"), derived("DEFAULT_URI")];
+  it("derives APP_URL, DEFAULT_URI and origins on this computer as the app's HTTPS address there, with its port", async () => {
+    const env: Env = [
+      derived("ALLOWED_HOSTS"),
+      derived("APP_URL"),
+      derived("CSRF_TRUSTED_ORIGINS"),
+      derived("DEFAULT_URI"),
+    ];
     for (const [https, port] of [
       [443, ""],
       [8443, ":8443"],
@@ -880,7 +885,9 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
       });
       const here = await assembleAppEnv({ plan: local, serverHost: "mysite.localhost" });
       expect(here.values.app).toEqual({
+        ALLOWED_HOSTS: "mysite.localhost",
         APP_URL: `https://mysite.localhost${port}`,
+        CSRF_TRUSTED_ORIGINS: `https://mysite.localhost${port}`,
         DEFAULT_URI: `https://mysite.localhost${port}`,
       });
     }

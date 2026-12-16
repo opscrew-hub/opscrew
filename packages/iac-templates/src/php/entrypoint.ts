@@ -3,10 +3,12 @@
  * through (after `tini`), for every process of the app's image.
  *
  * Without arguments, the image's default, it starts the web server: it stops at once when the
- * framework's key is missing (Laravel's `APP_KEY`, Symfony's `APP_SECRET`), sizes the workers
+ * framework's key is missing (Laravel's `APP_KEY`, Symfony's `APP_SECRET`) or, for Symfony,
+ * `APP_ENV` is set to anything but `prod`, sizes the workers
  * ({@link phpSizerSh}'s `opscrew_php_size`), prepares the framework's caches in `/tmp` before the
  * server forks its workers, and `exec`s the web command. With arguments, the command a queue
- * worker, Horizon, the scheduler or the release command runs, it checks the key and `exec`s that
+ * worker, Horizon, the scheduler or the release command runs, it makes the same checks and
+ * `exec`s that
  * command as it is, without the web's steps. The renderers set the script as the image's
  * `ENTRYPOINT` and set no `CMD`: an `ENTRYPOINT` clears the base image's `CMD`, so the web service,
  * which sets no command, starts it without arguments.
@@ -78,7 +80,7 @@ export function phpEntrypointEnv(
  * `storage/` never share it. That probe writes the value to a file under `/tmp/laravel/` and sends
  * everything the app prints to stderr, so neither its output nor its errors are taken for the
  * value. For Symfony it copies the cache the build warmed (`/app/.symfony-cache-prewarm`, with
- * `phpSymfonyBuildWarmup`), when there is one, into `/tmp/symfony/cache`, then runs
+ * `phpSymfonyBuildWarmup`), when there is one, into `/tmp/symfony/cache` with its times, then runs
  * `cache:warmup --env=prod`. WordPress, plain PHP and standalone RoadRunner run no framework step.
  */
 export function phpEntrypointSh(
@@ -115,17 +117,34 @@ export function phpEntrypointSh(
       "fi",
     );
   }
+  if (framework === "symfony") {
+    lines.push(
+      "# The image's .env.local.php sets prod; a container value would override it.",
+      `if [ -n "\${APP_ENV+set}" ] && [ "$APP_ENV" != prod ]; then`,
+      `  printf '%s\\n' "opscrew: APP_ENV must be unset or prod for OpsCrew's Symfony image (its .env.local.php sets prod); remove it from the app's settings." >&2`,
+      "  exit 1",
+      "fi",
+    );
+  }
   lines.push('if [ "$#" -gt 0 ]; then', '  exec "$@"', "fi", "", phpSizerSh(roots.cgroup));
   lines.push("opscrew_php_size");
   if (laravel) lines.push(...laravelSteps(options.configCache !== false, octane, roots));
   if (framework === "symfony") {
     const prewarm = `${roots.app}/.symfony-cache-prewarm`;
     const cache = `${roots.tmp}/symfony/cache`;
+    const copyErrors = `${roots.tmp}/symfony/cache-copy.err`;
     lines.push(
-      "# The cache the build warmed, with phpSymfonyBuildWarmup.",
+      "# The cache the build warmed, with phpSymfonyBuildWarmup, with the build's times. As uid",
+      "# 10001, cp -p can't keep root's ownership, which it reports and which fails nothing: its",
+      "# messages show only when the copy fails.",
       `if [ -d '${prewarm}' ]; then`,
       `  mkdir -p '${cache}'`,
-      `  cp -R '${prewarm}/.' '${cache}/'`,
+      `  if ! cp -Rp '${prewarm}/.' '${cache}/' 2>'${copyErrors}'; then`,
+      `    cat '${copyErrors}' >&2`,
+      `    printf 'opscrew: the cache the build warmed could not be copied into ${cache}, so the app does not start; the errors are above.\\n' >&2`,
+      "    exit 1",
+      "  fi",
+      `  rm -f '${copyErrors}'`,
       "fi",
       "if ! php bin/console cache:warmup --env=prod --no-interaction; then",
       "  printf 'opscrew: php bin/console cache:warmup failed, so the app does not start; fix what it reports above.\\n' >&2",

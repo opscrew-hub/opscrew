@@ -201,7 +201,8 @@ describe("phpBuildStages: Blade views", () => {
 describe("phpBuildStages: Symfony", () => {
   const SYMFONY = { framework: "symfony", runtime: "php-fpm", libc: "musl" } as const;
   const DUMP_ENV = "RUN composer dump-env prod --empty";
-  const ASSETS = "RUN php bin/console assets:install public --no-interaction";
+  // No target: the kernel's public folder (composer.json's extra.public-dir) is honoured.
+  const ASSETS = "RUN php bin/console assets:install --no-interaction";
   const WARMUP =
     "RUN php bin/console cache:warmup --env=prod --no-interaction && mv /tmp/symfony/cache /app/.symfony-cache-prewarm";
 
@@ -263,6 +264,10 @@ describe("phpBuildStages: Symfony", () => {
     }
   });
 
+  /** tailwind:build, then its CLI's downloaded binaries removed: only the built CSS stays. */
+  const TAILWIND =
+    "RUN php bin/console tailwind:build --minify --no-interaction && rm -rf var/tailwind/*/";
+
   it("installs the importmap's packages and builds Tailwind before compiling, in that order", () => {
     const { stages: lines } = stages({
       ...SYMFONY,
@@ -271,7 +276,7 @@ describe("phpBuildStages: Symfony", () => {
     const order = [
       ASSETS,
       "RUN php bin/console importmap:install --no-interaction",
-      "RUN php bin/console tailwind:build --minify --no-interaction",
+      TAILWIND,
       "RUN php bin/console asset-map:compile --no-interaction",
     ].map((line) => lines.indexOf(line));
     expect(order.every((at) => at > 0)).toBe(true);
@@ -299,6 +304,37 @@ describe("phpBuildStages: Symfony", () => {
       build: { phpSymfonyBuildWarmup: true },
     });
     expect(lines.indexOf("FROM build AS assets")).toBeGreaterThan(lines.indexOf(WARMUP));
+    expect(stage).toBe("assets");
+  });
+
+  it("keeps the Tailwind CLI's binary out of the image, and its built CSS in", () => {
+    const { stages: lines } = stages({
+      ...SYMFONY,
+      assetMapper: { importmap: false, tailwind: true },
+    });
+    expect(lines).toContain(TAILWIND);
+    expect(lines.filter((l) => l.startsWith("RUN ") && l.includes("var/tailwind"))).toEqual([
+      TAILWIND,
+    ]);
+  });
+
+  it("compiles AssetMapper's assets at the end of the assets stage, after the front end's build", () => {
+    const { stages: lines, stage } = stages({
+      ...SYMFONY,
+      facts: facts(VITE),
+      assetMapper: { importmap: true, tailwind: true },
+    });
+    const COMPILE = "RUN php bin/console asset-map:compile --no-interaction";
+    const from = lines.indexOf("FROM build AS assets");
+    const npm = lines.findIndex((l) => l.startsWith("RUN ") && l.includes("npm run build"));
+    expect(lines.filter((l) => l === COMPILE)).toHaveLength(1);
+    expect(lines.indexOf("RUN php bin/console importmap:install --no-interaction")).toBeLessThan(
+      from,
+    );
+    expect(lines.indexOf(TAILWIND)).toBeLessThan(from);
+    expect(npm).toBeGreaterThan(from);
+    expect(lines.indexOf(COMPILE)).toBeGreaterThan(npm);
+    expect(lines.at(-1)).toBe(COMPILE);
     expect(stage).toBe("assets");
   });
 

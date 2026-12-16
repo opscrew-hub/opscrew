@@ -62,9 +62,10 @@ export interface PhpBuildStagesOptions {
   /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
   resolveImageDigest?: ResolveImageDigest;
   /**
-   * Detection's `detectPhpRuntime().assetMapper`, for a Symfony app whose composer.lock installs
+   * From detection's `detectPhpRuntime().assetMapper`, for a Symfony app that installs
    * `symfony/asset-mapper`: the build compiles its assets, after installing the packages of its
-   * `importmap.php` (`importmap`) and building Tailwind (`tailwind`).
+   * `importmap.php` (`importmap`) and building Tailwind (`tailwind`: detection reports the
+   * Tailwind bundle).
    */
   assetMapper?: { importmap: boolean; tailwind: boolean };
 }
@@ -144,7 +145,16 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
     "# Dumping the autoloader runs the app's post-autoload-dump scripts (package:discover).",
     `RUN rm -f auth.json && ${dump}`,
   ];
-  if (framework === "symfony") stages.push(...symfonySteps(options.build, options.assetMapper));
+  const frontEnd = facts.build.buildCommand !== undefined;
+  const compile =
+    framework === "symfony" &&
+    options.assetMapper !== undefined &&
+    options.build?.phpSkipPostAutoloadScripts !== true
+      ? ["# AssetMapper's assets, versioned into public/assets/.", ASSET_MAP_COMPILE]
+      : [];
+  if (framework === "symfony") {
+    stages.push(...symfonySteps(options.build, options.assetMapper, frontEnd ? [] : compile));
+  }
   if (framework === "laravel" && options.build?.phpSkipPostAutoloadScripts === true) {
     stages.push(
       "# Without package:discover the views can't compile here; they compile when first served.",
@@ -156,8 +166,9 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
       "RUN mkdir -p /tmp/laravel/views && php artisan view:cache --no-interaction && mv /tmp/laravel/views /app/.laravel-views-prewarm",
     );
   }
-  const assets = facts.build.buildCommand === undefined ? undefined : assetsStage(options);
-  if (assets !== undefined) stages.push(...assets);
+  const assets = frontEnd ? assetsStage(options) : undefined;
+  // With a front end, AssetMapper compiles what its build made too.
+  if (assets !== undefined) stages.push(...assets, ...compile);
   const stage = assets === undefined ? "build" : "assets";
   const app = [`COPY --from=${stage} /app /app`, "WORKDIR /app"];
   if (framework === "laravel") {
@@ -177,8 +188,10 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
  * every `.env` file out of the build, so it holds only `APP_ENV=prod`, nothing secret, and the
  * app reads the rest from the container's environment); the bundles' public assets copied into
  * `public/bundles/` (Symfony hooks `assets:install` on `post-install-cmd`, which `--no-scripts`
- * skips) and, for an app with AssetMapper, its importmap's packages installed, its Tailwind CSS
- * built and its assets compiled into `public/assets/`, all unless
+ * skips; with no target, so the kernel's public folder, composer.json's `extra.public-dir`, is
+ * honoured) and, for an app with AssetMapper, its importmap's packages installed, its Tailwind CSS
+ * built and `compile`, its assets compiled into `public/assets/` (empty when the `assets` stage
+ * compiles them, after the front end's build), all unless
  * `phpSkipPostAutoloadScripts`; and with `phpSymfonyBuildWarmup` the cache warmed
  * into `/tmp/symfony/cache` and kept at `/app/.symfony-cache-prewarm`, which the entrypoint copies
  * back before its own `cache:warmup`.
@@ -186,6 +199,7 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
 function symfonySteps(
   build: PhpBuildStagesOptions["build"],
   assetMapper: PhpBuildStagesOptions["assetMapper"],
+  compile: readonly string[],
 ): string[] {
   const steps = [
     "# Symfony's .env.local.php for prod: only APP_ENV=prod, since no .env file is in the build;",
@@ -195,7 +209,7 @@ function symfonySteps(
   if (build?.phpSkipPostAutoloadScripts !== true) {
     steps.push(
       "# The bundles' public assets, which composer install's skipped scripts would have copied.",
-      "RUN php bin/console assets:install public --no-interaction",
+      "RUN php bin/console assets:install --no-interaction",
     );
     if (assetMapper?.importmap === true) {
       steps.push(
@@ -206,16 +220,12 @@ function symfonySteps(
     }
     if (assetMapper?.tailwind === true) {
       steps.push(
-        "# Tailwind's CSS, which AssetMapper then compiles.",
-        "RUN php bin/console tailwind:build --minify --no-interaction",
+        "# Tailwind's CSS (var/tailwind/*.css), which AssetMapper then compiles; the Tailwind CLI it",
+        "# downloaded into var/tailwind/<version>/ stays out of the image.",
+        "RUN php bin/console tailwind:build --minify --no-interaction && rm -rf var/tailwind/*/",
       );
     }
-    if (assetMapper !== undefined) {
-      steps.push(
-        "# AssetMapper's assets, versioned into public/assets/.",
-        "RUN php bin/console asset-map:compile --no-interaction",
-      );
-    }
+    steps.push(...compile);
   }
   if (build?.phpSymfonyBuildWarmup === true) {
     steps.push(
@@ -225,6 +235,9 @@ function symfonySteps(
   }
   return steps;
 }
+
+/** AssetMapper's compile step, into `public/assets/`. */
+const ASSET_MAP_COMPILE = "RUN php bin/console asset-map:compile --no-interaction";
 
 /**
  * The `assets` stage: the `build` stage with the pinned Node.js and npm of its libc (pnpm and Yarn

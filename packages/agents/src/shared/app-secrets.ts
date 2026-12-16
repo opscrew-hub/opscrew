@@ -223,6 +223,7 @@ export function registerNamedValues(
     // (`production`), and the storage server's public values are its address and login. None is
     // masked.
     if (
+      // Symfony's DEFAULT_URI too, for every app, on purpose: it holds the app's address.
       !addressVariable(name) &&
       !publicSplitSetting(name) &&
       !publicNames.has(name) &&
