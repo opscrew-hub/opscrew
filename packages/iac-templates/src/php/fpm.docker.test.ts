@@ -7,14 +7,14 @@
  *
  * The app's build stages stand in for T8304a's shared Composer stage: the plain app's files as
  * they are; for Laravel, `composer install` and the Blade views compiled into
- * `/app/.laravel-views-prewarm`.
+ * `/app/.laravel-views-prewarm`, with the extensions its Composer files require.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
  * pinned images, tini, the PECL tarball and Laravel's Composer packages.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,8 @@ import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
-import { type PhpFpmOptions, renderPhpFpmImage } from "./fpm";
+import { PHP_IMAGE_EXTENSIONS } from "./extensions";
+import { PHP_POST_MAX_MB, type PhpFpmOptions, renderPhpFpmImage } from "./fpm";
 
 const SKIP =
   process.env.OPSCREW_DOCKER_TESTS === "1" ? undefined : "set OPSCREW_DOCKER_TESTS=1 to run it";
@@ -119,6 +120,34 @@ function stop(name: string): number {
 const scan = (tag: string) =>
   scanPhpImage(localDocker(new NodeCommandRunner({ defaultTimeoutMs: 600_000 })), tag, "php-fpm");
 
+/** A form upload of `bytes` zero bytes to /upload.php, from inside: `<status> <body>`. */
+function upload(name: string, bytes: number): string {
+  const file = "/tmp/opscrew-upload";
+  return docker([
+    "exec",
+    name,
+    "sh",
+    "-c",
+    `head -c ${bytes} /dev/zero > ${file}; curl -sS -o ${file}.out -w '%{http_code}' -F upload=@${file} http://127.0.0.1:8080/upload.php; printf ' '; cat ${file}.out; rm -f ${file} ${file}.out`,
+  ]);
+}
+
+/**
+ * The extensions an app's Composer files require for a release, as detect reads them (feature
+ * 027): `composer.json`'s `require` and every package of `composer.lock`'s `packages`.
+ */
+function composerExtensions(app: string): string[] {
+  const read = (file: string) => JSON.parse(readFileSync(join(app, file), "utf8"));
+  const lock = read("composer.lock") as { packages: { require?: Record<string, string> }[] };
+  const requires = [read("composer.json").require, ...lock.packages.map((p) => p.require)];
+  const names = requires.flatMap((require) => Object.keys(require ?? {}));
+  return [
+    ...new Set(
+      names.filter((n) => n.startsWith("ext-")).map((n) => n.slice("ext-".length).toLowerCase()),
+    ),
+  ].sort();
+}
+
 describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
   it(
     "serves plain PHP hardened, as uid 10001, and drains a request in flight on SIGTERM",
@@ -137,8 +166,20 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         }),
       };
       const tag = build(PLAIN_FIXTURE, options);
-      expect(await scan(tag)).toEqual([]);
+      // The fixture's public/auth.json, there only to be refused by nginx below, is all it finds.
+      const findings = await scan(tag);
+      expect(findings.map((f) => `${f.severity} ${f.ruleId}`)).toEqual([
+        "high php-image/auth-json",
+      ]);
+      expect(findings[0]?.description).toContain("/app/public/auth.json");
       const name = await start(tag, renderPhpFpmImage(options).env, "/index.php");
+
+      // The modules extensions.ts takes as the pinned image's own are all loaded.
+      const modules = docker(["exec", name, "php", "-m"])
+        .toLowerCase()
+        .replace("zend opcache", "opcache")
+        .split("\n");
+      expect(modules).toEqual(expect.arrayContaining([...PHP_IMAGE_EXTENSIONS["8.4"]]));
 
       const info = JSON.parse(curl(name, "/"));
       expect(info).toEqual({
@@ -173,7 +214,20 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
       expect(status("/missing.php")).toBe("404");
       expect(status("/style.css/x.php")).toBe("404");
       expect(status("/src/info.php")).toBe("404");
+      // Composer's files and packages in the web root, and PHP under /vendor/; never the assets
+      // packages publish there.
+      expect(status("/vendor/autoload.php")).toBe("403");
+      expect(status("/composer.json")).toBe("403");
+      expect(status("/auth.json")).toBe("403");
+      expect(status("/vendor/opscrew-fixture/app.css")).toBe("200");
       expect(curl(name, "/__fpm_ping")).toBe("pong");
+      // The guard reads the connection's address: a forwarded visitor's can't stand in for it.
+      expect(curl(name, "/__fpm_ping", ["-H", "X-Forwarded-For: 203.0.113.7"])).toBe("pong");
+      expect(status("/__fpm_ping")).toBe("200");
+
+      // Above nginx's default 1 MB and PHP's default 2 MB upload, up to PHP_POST_MAX_MB.
+      expect(upload(name, 3_000_000)).toBe('200 {"size":3000000,"error":0}');
+      expect(upload(name, PHP_POST_MAX_MB * 1024 * 1024 + 1024).slice(0, 4)).toBe("413 ");
 
       const ps = docker(["exec", name, "ps", "-o", "user,args"]).split("\n").slice(1);
       expect(ps.filter((line) => !/^\s*10001\s/.test(line))).toEqual([]);
@@ -219,7 +273,7 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         build: { phpVersion: "8.4" },
         arch: process.arch === "arm64" ? "arm64" : "amd64",
         webRoot: "public",
-        extensions: [],
+        extensions: composerExtensions(LARAVEL_EXAMPLE),
         trustedProxies: TRUSTED,
         stopGraceSeconds: 40,
         appStages: (base) => ({
@@ -237,6 +291,9 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
           stage: "opscrew-app",
         }),
       };
+      // All of them come with the pinned image: the build installs none.
+      expect(options.extensions).toEqual(expect.arrayContaining(["dom", "mbstring", "tokenizer"]));
+      expect(renderPhpFpmImage(options).dockerfile).not.toContain("install-php-extensions");
       const tag = build(LARAVEL_EXAMPLE, options);
       expect(await scan(tag)).toEqual([]);
       const name = await start(

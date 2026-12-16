@@ -17,6 +17,8 @@ http {
   server_tokens off;
   access_log off;
   sendfile on;
+  # The largest request body, as PHP's post_max_size.
+  client_max_body_size 8m;
   client_body_temp_path /tmp/nginx/client_body;
   proxy_temp_path /tmp/nginx/proxy;
   fastcgi_temp_path /tmp/nginx/fastcgi;
@@ -58,6 +60,22 @@ http {
       deny all;
     }
 
+    # Never PHP under /vendor/: Composer's packages, should the web root hold them. Packages
+    # publish their assets there (Laravel Horizon's, Telescope's), which are served.
+    location ~ ^/vendor/.*\\.php$ {
+      deny all;
+    }
+
+    # Composer's files, wherever they are.
+    location ~ /(?:composer\\.(?:json|lock)|auth\\.json)$ {
+      deny all;
+    }
+
+    # Uploads under Laravel's public storage link, never run as PHP.
+    location ~ ^/storage/.*\\.php$ {
+      deny all;
+    }
+
     location / {
       try_files $uri $uri/ /index.php?$query_string;
     }
@@ -88,12 +106,14 @@ set -u
 _opscrew_fpm=
 _opscrew_nginx=
 
-# Waits for process $1 to end while seconds are left; returns 1 when it still runs.
+# Waits for process $1 to end while seconds are left; returns 1 when it still runs. It sends
+# SIGQUIT again each second: a server stopped just after it started may not take signals yet.
 opscrew_fpm_wait() {
   while kill -0 "$1" 2>/dev/null; do
     [ "$_opscrew_left" -gt 0 ] || return 1
     sleep 1
     _opscrew_left=$((_opscrew_left - 1))
+    kill -QUIT "$1" 2>/dev/null || :
   done
 }
 
@@ -115,7 +135,6 @@ opscrew_fpm_stop() {
   _opscrew_left=33
   opscrew_fpm_stop_one nginx "$_opscrew_nginx"
   opscrew_fpm_stop_one php-fpm "$_opscrew_fpm"
-  wait
   exit "$_opscrew_status"
 }
 
@@ -160,6 +179,9 @@ opcache.memory_consumption = 128
 opcache.validate_timestamps = 0
 ; A request may run for phpRequestTimeoutSeconds, not PHP's default 30 seconds.
 max_execution_time = 60
+; The largest request body and upload, as nginx's client_max_body_size.
+post_max_size = 8M
+upload_max_filesize = 8M
 expose_php = Off
 ; OpsCrew: PHP's memory limit, set apart from the workers' memory budget.
 memory_limit = \${OPSCREW_PHP_MEMORY_LIMIT}
@@ -204,9 +226,6 @@ exports[`renderPhpFpmImage > renders a Laravel app's image > Dockerfile 1`] = `
 
 # PHP-FPM on Alpine with the app's PHP extensions, each pinned; the app's build starts from it.
 FROM <pin:IMAGES.php84FpmAlpine> AS opscrew-php
-COPY --from=<pin:IMAGES.phpExtensionInstaller> /usr/bin/install-php-extensions /usr/local/bin/install-php-extensions
-RUN install-php-extensions opcache \\
-    && rm -f /usr/local/bin/install-php-extensions
 
 FROM opscrew-php AS opscrew-app
 WORKDIR /app
@@ -268,7 +287,7 @@ ADD --checksum=sha256:<pin:PECL_EXTENSIONS.redis.sha256> https://pecl.php.net/ge
 RUN mkdir /tmp/opscrew-pecl/redis \\
     && tar -xzf /tmp/opscrew-pecl/redis.tgz -C /tmp/opscrew-pecl/redis \\
     && mv /tmp/opscrew-pecl/redis/package.xml /tmp/opscrew-pecl/redis/redis-6.3.0/ \\
-    && install-php-extensions opcache pdo_mysql /tmp/opscrew-pecl/redis/redis-6.3.0 \\
+    && install-php-extensions pdo_mysql /tmp/opscrew-pecl/redis/redis-6.3.0 \\
     && rm -rf /tmp/opscrew-pecl /usr/local/bin/install-php-extensions
 
 FROM opscrew-php AS opscrew-app

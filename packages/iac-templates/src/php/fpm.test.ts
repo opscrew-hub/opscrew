@@ -9,6 +9,7 @@ import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import {
   PHP_FPM_BASE_STAGE,
   PHP_FPM_FILES,
+  PHP_POST_MAX_MB,
   type PhpFpmOptions,
   phpFpmSupervisorSh,
   renderPhpFpmImage,
@@ -82,17 +83,18 @@ describe("renderPhpFpmImage", () => {
     }
   });
 
-  it("builds OPcache and the app's extensions in the stage the app's build stages start from", () => {
+  it("builds the app's extensions in the stage the app's build stages start from", () => {
     const bases: string[] = [];
     const { dockerfile } = render({
-      extensions: ["pdo_mysql"],
+      extensions: ["pdo_mysql", "mbstring"],
       appStages: (base) => {
         bases.push(base);
         return PLAIN_STAGES(base);
       },
     });
     expect(bases).toEqual([PHP_FPM_BASE_STAGE]);
-    const install = dockerfile.indexOf("RUN install-php-extensions opcache pdo_mysql");
+    // mbstring and OPcache come with the pinned image.
+    const install = dockerfile.indexOf("RUN install-php-extensions pdo_mysql \\\n");
     const app = dockerfile.indexOf(`FROM ${PHP_FPM_BASE_STAGE} AS opscrew-app`);
     expect(install).toBeGreaterThan(dockerfile.indexOf(`AS ${PHP_FPM_BASE_STAGE}`));
     expect(app).toBeGreaterThan(install);
@@ -233,6 +235,18 @@ describe("renderPhpFpmImage", () => {
     expect(text).not.toMatch(/enable_cli/);
   });
 
+  it(`takes request bodies of up to PHP_POST_MAX_MB (${PHP_POST_MAX_MB} MB) in nginx and PHP alike`, () => {
+    expect(PHP_POST_MAX_MB).toBe(8);
+    const { files } = render();
+    const ini = files[PHP_FPM_FILES.ini] as string;
+    expect(ini).toContain(`\npost_max_size = ${PHP_POST_MAX_MB}M\n`);
+    expect(ini).toContain(`\nupload_max_filesize = ${PHP_POST_MAX_MB}M\n`);
+    const nginx = files[PHP_FPM_FILES.nginx] as string;
+    const http = nginx.slice(nginx.indexOf("http {"), nginx.indexOf("  server {"));
+    expect(http).toContain(`\n  client_max_body_size ${PHP_POST_MAX_MB}m;\n`);
+    expect(nginx.match(/client_max_body_size/g)).toHaveLength(1);
+  });
+
   describe("nginx", () => {
     const nginx = (o: Partial<PhpFpmOptions> = {}) =>
       render(o).files[PHP_FPM_FILES.nginx] as string;
@@ -277,6 +291,54 @@ describe("renderPhpFpmImage", () => {
       expect(text).toContain("fastcgi_pass unix:/tmp/php-fpm.sock;");
     });
 
+    /** The `location` lines of the server block, in order. */
+    const locations = (text: string) =>
+      text
+        .split("\n")
+        .filter((line) => /^\s*location /.test(line))
+        .map((line) => line.trim());
+
+    it("never serves Composer's files, nor PHP under /vendor/, before any PHP location", () => {
+      expect(locations(nginx({ framework: "php" }))).toEqual([
+        "location = /__fpm_ping {",
+        "location ~ /\\.(?!well-known/) {",
+        "location ~ ^/vendor/.*\\.php$ {",
+        "location ~ /(?:composer\\.(?:json|lock)|auth\\.json)$ {",
+        "location / {",
+        "location ~ \\.php$ {",
+      ]);
+      const deny = (text: string, location: string) =>
+        text.slice(text.indexOf(location)).split("\n").slice(0, 3).join("\n");
+      const text = nginx();
+      expect(deny(text, "location ~ /(?:composer")).toMatch(/\{\n\s+deny all;\n\s+\}$/);
+      expect(deny(text, "location ~ ^/vendor/")).toMatch(/\{\n\s+deny all;\n\s+\}$/);
+    });
+
+    it("serves none of vendor/ when the web root is the app's folder, which holds it", () => {
+      const text = nginx({ framework: "php", webRoot: "." });
+      expect(locations(text).slice(1, 4)).toEqual([
+        "location ~ /\\.(?!well-known/) {",
+        "location ^~ /vendor/ {",
+        "location ~ /(?:composer\\.(?:json|lock)|auth\\.json)$ {",
+      ]);
+      expect(text).toMatch(/location \^~ \/vendor\/ \{\n\s+deny all;\n\s+\}/);
+      expect(text).not.toContain("location ~ ^/vendor/");
+    });
+
+    it("never runs PHP under Laravel's public storage link", () => {
+      const storage = "location ~ ^/storage/.*\\.php$ {";
+      const laravel = locations(nginx({ framework: "laravel" }));
+      expect(laravel.indexOf(storage)).toBeGreaterThan(laravel.indexOf("location ~ /(?:composer"));
+      expect(laravel.indexOf(storage)).toBeLessThan(laravel.indexOf("location ~ \\.php$ {"));
+      expect(laravel.indexOf(storage)).toBeLessThan(laravel.indexOf("location / {"));
+      expect(nginx({ framework: "laravel" })).toMatch(
+        /location ~ \^\/storage\/\.\*\\\.php\$ \{\n\s+deny all;\n\s+\}/,
+      );
+      for (const framework of ["php", "symfony", "wordpress"] as PhpFramework[]) {
+        expect(locations(nginx({ framework }))).not.toContain(storage);
+      }
+    });
+
     it("answers PHP-FPM's ping only to a connection from inside the container", () => {
       const text = nginx();
       const ping = text.slice(text.indexOf("location = /__fpm_ping {"));
@@ -303,6 +365,12 @@ describe("renderPhpFpmImage", () => {
       );
       expect(text).toContain('kill -QUIT "$2"');
       expect(text).toContain('while kill -0 "$1" 2>/dev/null; do');
+      // SIGQUIT again after each second, for a server that didn't take signals yet.
+      expect(text).toContain(
+        '    sleep 1\n    _opscrew_left=$((_opscrew_left - 1))\n    kill -QUIT "$1" 2>/dev/null || :\n  done',
+      );
+      // No bare wait: it would also wait for a server started but not yet recorded.
+      expect(stop.slice(0, stop.indexOf("\n}\n"))).not.toMatch(/^\s*wait\b/m);
     });
 
     it("waits until 2 seconds before the container's stop grace period ends", () => {
@@ -397,25 +465,34 @@ function shellWorks(): boolean {
 
 /**
  * A fake nginx or php-fpm: it logs its start with its arguments, php-fpm creates its socket (a
- * plain file here), and on SIGQUIT it logs, waits OPSCREW_FAKE_<NAME>_DRAIN ms, logs its exit and
- * exits 0. OPSCREW_FAKE_<NAME>_IGNORE ignores SIGQUIT, OPSCREW_FAKE_<NAME>_DIE exits 1 after that
- * many ms on its own.
+ * plain file here), and on SIGQUIT it logs each one, waits OPSCREW_FAKE_<NAME>_DRAIN ms after the
+ * first, logs its exit and exits 0. OPSCREW_FAKE_<NAME>_IGNORE ignores SIGQUIT,
+ * OPSCREW_FAKE_<NAME>_LATE loses each SIGQUIT for that many ms after the start (as a server that
+ * hasn't installed its handler yet, with SIGQUIT ignored as its shell started it), and
+ * OPSCREW_FAKE_<NAME>_DIE exits 1 after that many ms on its own.
  */
 const fake = (name: "nginx" | "php-fpm") => `#!${process.execPath}
 const fs = require("fs");
 const env = process.env;
 const key = ${JSON.stringify(name === "nginx" ? "NGINX" : "FPM")};
 const log = (line) => fs.appendFileSync(env.OPSCREW_FAKE_LOG, line + "\\n");
+const late = Number(env["OPSCREW_FAKE_" + key + "_LATE"] || 0);
+let ready = late === 0;
+let quitting = false;
+// Taken before the start is logged: the tests stop it as soon as they read that line.
+process.on("SIGQUIT", () => {
+  if (!ready) { log(${JSON.stringify(name)} + " quit lost"); return; }
+  log(${JSON.stringify(name)} + " quit");
+  if (env["OPSCREW_FAKE_" + key + "_IGNORE"] || quitting) return;
+  quitting = true;
+  setTimeout(() => { log(${JSON.stringify(name)} + " exit"); process.exit(0); }, Number(env["OPSCREW_FAKE_" + key + "_DRAIN"] || 0));
+});
+if (!ready) setTimeout(() => { ready = true; }, late);
 log(${JSON.stringify(name)} + " start " + JSON.stringify(process.argv.slice(2)));
 if (${JSON.stringify(name)} === "php-fpm") {
   if (env.OPSCREW_FAKE_FPM_FAIL) { log("php-fpm failed"); process.exit(1); }
   fs.writeFileSync(env.OPSCREW_FAKE_TMP + "/php-fpm.sock", "");
 }
-process.on("SIGQUIT", () => {
-  log(${JSON.stringify(name)} + " quit");
-  if (env["OPSCREW_FAKE_" + key + "_IGNORE"]) return;
-  setTimeout(() => { log(${JSON.stringify(name)} + " exit"); process.exit(0); }, Number(env["OPSCREW_FAKE_" + key + "_DRAIN"] || 0));
-});
 const die = env["OPSCREW_FAKE_" + key + "_DIE"];
 if (die) setTimeout(() => { log(${JSON.stringify(name)} + " died"); process.exit(1); }, Number(die));
 setInterval(() => {}, 1000);
@@ -484,13 +561,16 @@ describe.skipIf(!shellWorks())(
       return { code, stderr, log: log() };
     }
 
+    /** The log with each run of the same line as one: the supervisor repeats SIGQUIT each second. */
+    const once = (log: string[]) => log.filter((line, i) => line !== log[i - 1]);
+
     it("drains nginx, then PHP-FPM, on SIGTERM and exits 0", async () => {
       const run = await supervise({
         grace: 10,
         term: true,
         env: { OPSCREW_FAKE_NGINX_DRAIN: "1500" },
       });
-      expect(run.log).toEqual([
+      expect(once(run.log)).toEqual([
         'php-fpm start ["--nodaemonize"]',
         'nginx start ["-e","/dev/stderr","-g","daemon off;"]',
         "nginx quit",
@@ -501,6 +581,25 @@ describe.skipIf(!shellWorks())(
       expect(run.code, run.stderr).toBe(0);
     });
 
+    it("drains nginx stopped before it took signals, by sending SIGQUIT again", async () => {
+      const run = await supervise({
+        grace: 10,
+        term: true,
+        env: { OPSCREW_FAKE_NGINX_LATE: "1200", OPSCREW_FAKE_NGINX_DRAIN: "300" },
+      });
+      expect(once(run.log)).toEqual([
+        'php-fpm start ["--nodaemonize"]',
+        'nginx start ["-e","/dev/stderr","-g","daemon off;"]',
+        "nginx quit lost",
+        "nginx quit",
+        "nginx exit",
+        "php-fpm quit",
+        "php-fpm exit",
+      ]);
+      expect(run.stderr).not.toContain("did not stop");
+      expect(run.code, run.stderr).toBe(0);
+    });
+
     it("kills nginx when it outlasts the stop grace period, and PHP-FPM with it", async () => {
       const run = await supervise({
         grace: 4,
@@ -508,7 +607,7 @@ describe.skipIf(!shellWorks())(
         env: { OPSCREW_FAKE_NGINX_IGNORE: "1", OPSCREW_FAKE_FPM_DRAIN: "3000" },
       });
       // No time is left for PHP-FPM: it gets SIGQUIT, then SIGKILL at once.
-      expect(run.log.slice(0, 3)).toEqual([
+      expect(once(run.log).slice(0, 3)).toEqual([
         'php-fpm start ["--nodaemonize"]',
         'nginx start ["-e","/dev/stderr","-g","daemon off;"]',
         "nginx quit",
@@ -537,7 +636,7 @@ describe.skipIf(!shellWorks())(
         term: false,
         env: { OPSCREW_FAKE_NGINX_DIE: "500" },
       });
-      expect(run.log).toEqual([
+      expect(once(run.log)).toEqual([
         'php-fpm start ["--nodaemonize"]',
         'nginx start ["-e","/dev/stderr","-g","daemon off;"]',
         "nginx died",

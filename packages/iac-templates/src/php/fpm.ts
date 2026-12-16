@@ -8,10 +8,12 @@
  * `/tmp/php-fpm.sock` is there, and drains nginx, then PHP-FPM, when the container stops. PHP-FPM
  * runs a fixed pool (`pm = static`) with no user switch, the php image's own pool configs (whose
  * `docker.conf` listens on port 9000) deleted; nginx writes only under `/tmp/nginx/`, serves the web
- * root on port 8080, hands PHP only the PHP files that exist, takes the visitor's address from
+ * root on port 8080, hands PHP only the PHP files that exist, never serves Composer's files nor PHP
+ * under `/vendor/` (nor any of it when the web root is the app's folder) nor, for Laravel, PHP under
+ * the public storage link, takes the visitor's address from
  * `X-Forwarded-For` through Caddy's and kamal-proxy's subnets, and tells PHP about HTTPS from
  * `X-Forwarded-Proto`. A request may run for `phpRequestTimeoutSeconds` (60 by default), apart from
- * the container's stop grace period.
+ * the container's stop grace period, and send a body of up to {@link PHP_POST_MAX_MB} MB.
  *
  * The rendered files go through `@opscrew/secops`' shared PHP runtime check: a `high` finding
  * refuses the image, a `medium` one comes back as a warning.
@@ -56,6 +58,12 @@ export const PHP_FPM_FILES = {
 
 /** The longest a request may run, in seconds, when `phpRequestTimeoutSeconds` is left out. */
 export const PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS = 60;
+
+/**
+ * The largest request body, in MB, that nginx passes on (`client_max_body_size`) and PHP takes
+ * (`post_max_size`), and the largest uploaded file (`upload_max_filesize`).
+ */
+export const PHP_POST_MAX_MB = 8;
 
 /** The port the app serves on inside its container. */
 const PORT = 8080;
@@ -109,8 +117,8 @@ export interface PhpFpmOptions {
   /** The folder nginx serves, relative to the app's (`public`, `web`, `.`). */
   webRoot: string;
   /**
-   * The PHP extensions to build into the image besides OPcache, as `install-php-extensions` names
-   * them; see {@link phpExtensionLines}.
+   * The PHP extensions the app needs, as `install-php-extensions` names them; those the pinned
+   * image already loads (OPcache among them) need no build. See {@link phpExtensionLines}.
    */
   extensions: readonly string[];
   trustedProxies: PhpTrustedProxies;
@@ -150,7 +158,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     [PHP_FPM_FILES.fpm]: fpmConf(timeout),
     [PHP_FPM_FILES.pool]: poolConf(timeout, build.phpMaxRequests),
     [PHP_FPM_FILES.ini]: phpIni(timeout),
-    [PHP_FPM_FILES.nginx]: nginxConf(root, timeout, options.trustedProxies),
+    [PHP_FPM_FILES.nginx]: nginxConf(framework, root, timeout, options.trustedProxies),
     [PHP_FPM_FILES.entrypoint]: phpEntrypointSh({
       runtime: "php-fpm",
       framework,
@@ -177,7 +185,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     "",
     "# PHP-FPM on Alpine with the app's PHP extensions, each pinned; the app's build starts from it.",
     `FROM ${PHP_RUNTIME_IMAGES[minor].fpmAlpine.ref} AS ${PHP_FPM_BASE_STAGE}`,
-    ...phpExtensionLines(minor, ["opcache", ...options.extensions]),
+    ...phpExtensionLines(minor, options.extensions),
     "",
     ...app.lines,
     "",
@@ -234,9 +242,11 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
  * The supervisor the entrypoint `exec`s (module comment). On SIGTERM, SIGQUIT or SIGINT it sends
  * nginx SIGQUIT (it stops taking connections and finishes the requests in flight) and waits for it
  * with `kill -0`, then does the same for PHP-FPM, whose workers finish theirs; both within
- * `stopGraceSeconds` less 2 of the signal, after which what still runs gets SIGKILL. It exits 0 when
+ * `stopGraceSeconds` less 2 of the signal, after which what still runs gets SIGKILL. While it waits
+ * it sends SIGQUIT again each second: a server started in the background ignores SIGQUIT until it
+ * installs its handler, so one stopped just after it started would miss the first. It exits 0 when
  * both stopped in time, 1 when one was killed or stopped by itself (taking the other down) or PHP-FPM
- * failed to open its socket.
+ * failed to open its socket. It leaves what it started and never recorded to tini, which reaps it.
  *
  * `tmp` is a test hook (the tests point it at a fake folder); it can't contain a single quote.
  */
@@ -258,12 +268,14 @@ set -u
 _opscrew_fpm=
 _opscrew_nginx=
 
-# Waits for process $1 to end while seconds are left; returns 1 when it still runs.
+# Waits for process $1 to end while seconds are left; returns 1 when it still runs. It sends
+# SIGQUIT again each second: a server stopped just after it started may not take signals yet.
 opscrew_fpm_wait() {
   while kill -0 "$1" 2>/dev/null; do
     [ "$_opscrew_left" -gt 0 ] || return 1
     sleep 1
     _opscrew_left=$((_opscrew_left - 1))
+    kill -QUIT "$1" 2>/dev/null || :
   done
 }
 
@@ -285,7 +297,6 @@ opscrew_fpm_stop() {
   _opscrew_left=${deadline}
   opscrew_fpm_stop_one nginx "$_opscrew_nginx"
   opscrew_fpm_stop_one php-fpm "$_opscrew_fpm"
-  wait
   exit "$_opscrew_status"
 }
 
@@ -364,12 +375,49 @@ opcache.memory_consumption = 128
 opcache.validate_timestamps = 0
 ; A request may run for phpRequestTimeoutSeconds, not PHP's default 30 seconds.
 max_execution_time = ${timeout}
+; The largest request body and upload, as nginx's client_max_body_size.
+post_max_size = ${PHP_POST_MAX_MB}M
+upload_max_filesize = ${PHP_POST_MAX_MB}M
 expose_php = Off
 ${phpSizingIni("php-fpm")}`;
 }
 
+/** `vendor/` when the web root is the app's folder: Composer's packages, none of them served. */
+const VENDOR_DENY_ALL = `    # Composer's packages: the web root is the app's folder, which holds vendor/.
+    location ^~ /vendor/ {
+      deny all;
+    }
+`;
+
+/**
+ * `vendor/` in a web root of its own (`public/vendor/`): the assets packages publish there
+ * (Laravel Horizon's, Telescope's) are served, never a PHP file.
+ */
+const VENDOR_DENY_PHP = `    # Never PHP under /vendor/: Composer's packages, should the web root hold them. Packages
+    # publish their assets there (Laravel Horizon's, Telescope's), which are served.
+    location ~ ^/vendor/.*\\.php$ {
+      deny all;
+    }
+`;
+
+/**
+ * Laravel's public storage link (`public/storage`, to `storage/app/public`) holds what visitors
+ * upload: nginx never hands PHP a file there.
+ */
+const LARAVEL_STORAGE_PHP = `
+    # Uploads under Laravel's public storage link, never run as PHP.
+    location ~ ^/storage/.*\\.php$ {
+      deny all;
+    }
+`;
+
 /** nginx's configuration: `root` is the web root's path in the image. */
-function nginxConf(root: string, timeout: number, proxies: PhpTrustedProxies): string {
+function nginxConf(
+  framework: PhpFramework,
+  root: string,
+  timeout: number,
+  proxies: PhpTrustedProxies,
+): string {
   const trusted = [
     ...trustedProxyLines("Caddy", proxies.caddy),
     ...trustedProxyLines("kamal-proxy", proxies.kamalProxy),
@@ -390,6 +438,8 @@ http {
   server_tokens off;
   access_log off;
   sendfile on;
+  # The largest request body, as PHP's post_max_size.
+  client_max_body_size ${PHP_POST_MAX_MB}m;
   client_body_temp_path /tmp/nginx/client_body;
   proxy_temp_path /tmp/nginx/proxy;
   fastcgi_temp_path /tmp/nginx/fastcgi;
@@ -429,6 +479,12 @@ ${trusted.join("\n")}
       deny all;
     }
 
+${root === "/app" ? VENDOR_DENY_ALL : VENDOR_DENY_PHP}
+    # Composer's files, wherever they are.
+    location ~ /(?:composer\\.(?:json|lock)|auth\\.json)$ {
+      deny all;
+    }
+${framework === "laravel" ? LARAVEL_STORAGE_PHP : ""}
     location / {
       try_files $uri $uri/ /index.php?$query_string;
     }

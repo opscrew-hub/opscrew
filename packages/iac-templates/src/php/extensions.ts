@@ -4,6 +4,7 @@
  * pinned image's own PHP source ({@link PHP_SOURCE_EXTENSIONS}) take that image's PHP release; a
  * PECL extension ({@link PECL_EXTENSIONS}) is built from its release tarball, which BuildKit checks
  * against the pinned SHA-256 before `install-php-extensions` (pinned too) builds it from that copy.
+ * The modules the pinned image already loads ({@link PHP_IMAGE_EXTENSIONS}) need no build.
  */
 import {
   IMAGES,
@@ -19,16 +20,68 @@ const PECL_DIR = "/tmp/opscrew-pecl";
 const SOURCE: ReadonlySet<string> = new Set(PHP_SOURCE_EXTENSIONS);
 const PECL: Readonly<Record<string, PeclExtensionPin>> = PECL_EXTENSIONS;
 
+/** The modules every pinned official PHP image loads, by their `php -m` names in lower case. */
+const IMAGE_MODULES = [
+  "core",
+  "ctype",
+  "curl",
+  "date",
+  "dom",
+  "fileinfo",
+  "filter",
+  "hash",
+  "iconv",
+  "json",
+  "libxml",
+  "mbstring",
+  "mysqlnd",
+  "opcache",
+  "openssl",
+  "pcre",
+  "pdo",
+  "pdo_sqlite",
+  "phar",
+  "posix",
+  "random",
+  "readline",
+  "reflection",
+  "session",
+  "simplexml",
+  "sodium",
+  "spl",
+  "sqlite3",
+  "standard",
+  "tokenizer",
+  "xml",
+  "xmlreader",
+  "xmlwriter",
+  "zlib",
+];
+
+/**
+ * The modules the pinned `php:<minor>-fpm-alpine` image of each PHP minor
+ * (`PHP_RUNTIME_IMAGES[minor].fpmAlpine`) already loads, as `php -m` lists them in lower case
+ * (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. Check them again when
+ * those pins change; the php-fpm smoke test checks PHP 8.4's.
+ */
+export const PHP_IMAGE_EXTENSIONS: Readonly<Record<PhpMinor, ReadonlySet<string>>> = {
+  "8.2": new Set(IMAGE_MODULES),
+  "8.3": new Set(IMAGE_MODULES),
+  "8.4": new Set(IMAGE_MODULES),
+  "8.5": new Set([...IMAGE_MODULES, "lexbor", "uri"]),
+};
+
 /**
  * The Dockerfile lines that build `extensions` (names as `install-php-extensions` takes them, such
- * as `pdo_mysql` or `redis`) into an image of PHP `minor`, each once; none for no extensions. It
- * refuses a name with no pin, a PECL extension whose pin leaves out `minor`, and one built with its
- * own `configure` flags (Swoole's and OpenSwoole's curl hooks), which only its runtime's image
- * builds. The extensions the official PHP image already has (`mbstring`, `curl`, …) have no pin
- * here: leave them out.
+ * as `pdo_mysql` or `redis`) into an image of PHP `minor`, each once; none when the image already
+ * loads them all. The modules the image already loads ({@link PHP_IMAGE_EXTENSIONS}: `mbstring`,
+ * `dom`, `opcache`, …) are left out. It refuses any other name with no pin, a PECL extension whose
+ * pin leaves out `minor`, and one built with its own `configure` flags (Swoole's and OpenSwoole's
+ * curl hooks), which only its runtime's image builds.
  */
 export function phpExtensionLines(minor: PhpMinor, extensions: readonly string[]): string[] {
-  const names = [...new Set(extensions)].sort();
+  const loaded = PHP_IMAGE_EXTENSIONS[minor];
+  const names = [...new Set(extensions)].filter((name) => !loaded.has(name)).sort();
   if (names.length === 0) return [];
   const pecl: [string, PeclExtensionPin][] = [];
   const fromSource: string[] = [];
@@ -37,7 +90,7 @@ export function phpExtensionLines(minor: PhpMinor, extensions: readonly string[]
     if (pin === undefined) {
       if (!SOURCE.has(name)) {
         throw new Error(
-          `OpsCrew has no pinned version of the PHP extension "${name}", so it can't build it into the image. Remove it from app.build.phpExtensions, or ask for its pin on OpsCrew's issue tracker.`,
+          `OpsCrew has no pinned version of the PHP extension "${name}", and PHP ${minor}'s image doesn't load it, so OpsCrew can't build it into the image. Check its name (as install-php-extensions names it, such as pdo_mysql), remove it from app.build.phpExtensions, or ask for its pin on OpsCrew's issue tracker.`,
         );
       }
       fromSource.push(name);
