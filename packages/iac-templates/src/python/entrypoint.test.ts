@@ -61,10 +61,11 @@ describe("drain alignment", () => {
 });
 
 describe("pythonEntrypointSh", () => {
-  it("starts with a shebang, set -eu, umask 077 and the app's folder", () => {
+  it("starts with a shebang, set -eu and umask 077, in the image's WORKDIR", () => {
     const script = pythonEntrypointSh({ runtime: "gunicorn", webCommand: ["x"] });
     expect(script.split("\n")[0]).toBe("#!/bin/sh");
-    expect(script).toContain("\nset -eu\numask 077\ncd '/app'\n");
+    expect(script).toContain("\nset -eu\numask 077\nif ");
+    expect(script).not.toMatch(/^cd /m);
     expect(script.trimEnd().split("\n").at(-1)).toBe("exec x");
   });
 
@@ -106,17 +107,35 @@ describe("pythonEntrypointSh", () => {
     expect(() => pythonEntrypointSh({ runtime: "gunicorn", webCommand })).toThrow(/can hold only/);
   });
 
-  it("reads only OpsCrew's own variables, so no secret reaches the server's command line", () => {
+  it("reads only OpsCrew's Python variables, so no secret reaches the server's command line", () => {
     for (const word of [
       `--key=\${SECRET_KEY}`,
       `\${DATABASE_URL}`,
       `\${OPSCREW}`,
-      `\${opscrew_x}`,
+      `\${OPSCREW_PYTHON}`,
+      `\${opscrew_python_x}`,
+      // OpsCrew's own secrets are OPSCREW_ variables too.
+      `--password=\${OPSCREW_DB_PASSWORD}`,
+      `\${OPSCREW_DATA_KEY}`,
+      `\${OPSCREW_AGENT_TOKEN}`,
     ]) {
       expect(() =>
         pythonEntrypointSh({ runtime: "uvicorn", webCommand: ["uvicorn", word] }),
-      ).toThrow(/OPSCREW_/);
+      ).toThrow(/OPSCREW_PYTHON_/);
     }
+  });
+
+  it("checks each variable the web command reads, once, right before it starts", () => {
+    const script = pythonEntrypointSh({
+      runtime: "gunicorn",
+      webCommand: ["x", `--a=\${OPSCREW_PYTHON_A}`, `\${OPSCREW_PYTHON_B}:\${OPSCREW_PYTHON_A}`],
+    });
+    const tail = script.trimEnd().split("\n").slice(-3);
+    expect(tail).toEqual([
+      `: "\${OPSCREW_PYTHON_A:?is not set: the web command reads it from the environment OpsCrew renders}"`,
+      `: "\${OPSCREW_PYTHON_B:?is not set: the web command reads it from the environment OpsCrew renders}"`,
+      `exec x "--a=\${OPSCREW_PYTHON_A}" "\${OPSCREW_PYTHON_B}:\${OPSCREW_PYTHON_A}"`,
+    ]);
   });
 
   it("refuses an empty web command and roots a shell can't hold as they are", () => {
@@ -134,7 +153,8 @@ describe("pythonEntrypointSh", () => {
 
 /**
  * The shell the harness runs the entrypoint with: `sh` (dash on Debian and Ubuntu, so on Linux
- * CI), or OPSCREW_TEST_SH, such as `dash` or `busybox sh`.
+ * CI; bash from Git Bash on Windows), or OPSCREW_TEST_SH, such as `dash`, or `busybox sh` for
+ * ash, the shell of Alpine and BusyBox images.
  */
 const SHELL = (process.env.OPSCREW_TEST_SH || "sh").split(" ");
 
@@ -163,8 +183,11 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}`, () => {
     dir = undefined;
   });
 
-  /** Fake app, /tmp and cgroup folders (2 CPUs, 1 GiB), with the fake server in the app's. */
-  function roots(): PythonEntrypointRoots {
+  /**
+   * Fake app, /tmp and cgroup folders (2 CPUs, 1 GiB), with the fake server in the app's, which
+   * the harness runs the entrypoint in, as the image's WORKDIR.
+   */
+  function roots(): PythonEntrypointRoots & { app: string } {
     dir = mkdtempSync(join(tmpdir(), "opscrew-python-entrypoint-"));
     const root = dir.replaceAll("\\", "/");
     const made = { app: `${root}/app`, tmp: `${root}/tmp`, cgroup: `${root}/cgroup` };
@@ -179,7 +202,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}`, () => {
   /** Writes the entrypoint for `runtime` and runs it with `args` and only `env` (plus PATH). */
   function run(
     runtime: PythonRuntime,
-    r: PythonEntrypointRoots,
+    r: PythonEntrypointRoots & { app: string },
     env: Record<string, string>,
     args: string[] = [],
     webCommand = ["sh", "./server.sh", `--workers=${WORKERS}`, `--timeout=${DRAIN}`],
@@ -188,6 +211,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}`, () => {
     const file = `${r.app}/entrypoint.sh`;
     writeFileSync(file, script);
     return spawnSync(SHELL[0] as string, [...SHELL.slice(1), file, ...args], {
+      cwd: r.app,
       env: { PATH: process.env.PATH, ...env },
       encoding: "utf8",
     });
@@ -204,6 +228,21 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}`, () => {
       "drain:30",
     ]);
     expect(result.stderr).toContain("opscrew: Python workers: 4, sized by min(2 x 2,");
+  });
+
+  it.each([
+    ["unset", undefined],
+    ["empty", ""],
+  ])("stops with a plain error when a variable the web command reads is %s", (_name, value) => {
+    const web = ["sh", "./server.sh", `--max-requests=\${OPSCREW_PYTHON_MAX_REQUESTS}`];
+    const env: Record<string, string> = { ...WEB_ENV };
+    if (value !== undefined) env.OPSCREW_PYTHON_MAX_REQUESTS = value;
+    const result = run("gunicorn", roots(), env, [], web);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(
+      /OPSCREW_PYTHON_MAX_REQUESTS: is not set: the web command reads it from the environment OpsCrew renders\n$/,
+    );
   });
 
   it("starts Daphne without sizing workers", () => {
@@ -271,7 +310,10 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}`, () => {
    * The web environment with a fake `ls` first on PATH, which shows `mode` for any folder: Windows
    * has no Unix modes, so a real /tmp's can't be set there.
    */
-  function withMode(r: PythonEntrypointRoots, mode: string): Record<string, string> {
+  function withMode(
+    r: PythonEntrypointRoots & { app: string },
+    mode: string,
+  ): Record<string, string> {
     const bin = `${r.app}/../bin`;
     mkdirSync(bin);
     writeFileSync(`${bin}/ls`, `#!/bin/sh\necho '${mode} 2 app app 40 Dec 16 12:00 /tmp'\n`, {

@@ -74,24 +74,25 @@ export interface PythonEntrypointOptions {
   /**
    * The web server's command, word by word, which the entrypoint `exec`s. A word holds only
    * letters, digits, `_@%+=:,./-` and parentheses (such as a Flask factory, `app:create_app()`),
-   * and may read one of OpsCrew's own variables as `${OPSCREW_…}`, such as
-   * `--workers=${OPSCREW_PYTHON_WORKERS}`; no other variable, so no secret reaches the server's
-   * command line.
+   * and may read the variables OpsCrew sets for a Python runtime as `${OPSCREW_PYTHON_…}`, such as
+   * `--workers=${OPSCREW_PYTHON_WORKERS}`; no other variable, OpsCrew's own secrets
+   * (`OPSCREW_DB_PASSWORD` and the like) included, so no secret reaches the server's command line.
+   * The entrypoint stops with a plain message when one it reads is unset or empty.
    */
   webCommand: readonly string[];
 }
 
 /**
- * Where the entrypoint finds the app, the container's `/tmp` and the cgroup files. Only tests
- * change them, to point at fake folders.
+ * Where the entrypoint finds the container's `/tmp` and the cgroup files. Only tests change them,
+ * to point at fake folders. The app's folder is the image's `WORKDIR` (`/app`), where the script
+ * starts.
  */
 export interface PythonEntrypointRoots {
-  app: string;
   tmp: string;
   cgroup: string;
 }
 
-const ROOTS: PythonEntrypointRoots = { app: "/app", tmp: "/tmp", cgroup: "/sys/fs/cgroup" };
+const ROOTS: PythonEntrypointRoots = { tmp: "/tmp", cgroup: "/sys/fs/cgroup" };
 
 /**
  * The entrypoint script (module comment) for `options`. It runs under `set -eu` and `umask 077`,
@@ -119,7 +120,6 @@ export function pythonEntrypointSh(
     "# them as they are.",
     "set -eu",
     "umask 077",
-    `cd '${roots.app}'`,
     'if [ "$#" -gt 0 ]; then',
     '  exec "$@"',
     "fi",
@@ -143,6 +143,11 @@ export function pythonEntrypointSh(
     "esac",
   ];
   if (runtime !== "daphne") lines.push("", pythonSizerSh(roots.cgroup), "opscrew_python_size");
+  for (const name of new Set(webCommand.flatMap(variablesOf))) {
+    lines.push(
+      `: "\${${name}:?is not set: the web command reads it from the environment OpsCrew renders}"`,
+    );
+  }
   lines.push(exec);
   return `${lines.join("\n")}\n`;
 }
@@ -154,11 +159,19 @@ export function pythonEntrypointSh(
 const PLAIN_PATH = /^[A-Za-z0-9_@+=:,./-]+$/;
 
 /**
- * A word that means nothing to a POSIX shell in double quotes, but for reads of OpsCrew's own
- * variables (`${OPSCREW_…}`): the server's command line is visible to every process in the
- * container, so no secret may reach it.
+ * A word that means nothing to a POSIX shell in double quotes, but for reads of the variables
+ * OpsCrew sets for a Python runtime (`${OPSCREW_PYTHON_…}`): the server's command line is visible
+ * to every process in the container, so no secret may reach it, OpsCrew's own (`OPSCREW_DB_PASSWORD`,
+ * `OPSCREW_DATA_KEY`, …) included.
  */
-const WEB_WORD = /^(?:[A-Za-z0-9_@%+=:,./()-]|\$\{OPSCREW_[A-Z0-9_]+\})+$/;
+const WEB_WORD = /^(?:[A-Za-z0-9_@%+=:,./()-]|\$\{OPSCREW_PYTHON_[A-Z0-9_]+\})+$/;
+
+/** The names of the variables `word` reads, in order. */
+function variablesOf(word: string): string[] {
+  return [...word.matchAll(/\$\{(OPSCREW_PYTHON_[A-Z0-9_]+)\}/g)].map(
+    (match) => match[1] as string,
+  );
+}
 
 /**
  * `word` for the shell: in double quotes when it reads a variable, in single quotes when it holds
@@ -167,7 +180,7 @@ const WEB_WORD = /^(?:[A-Za-z0-9_@%+=:,./()-]|\$\{OPSCREW_[A-Z0-9_]+\})+$/;
 function shellWord(word: string): string {
   if (!WEB_WORD.test(word)) {
     throw new Error(
-      `The Python web command's word "${word}" can hold only letters, digits, _@%+=:,./-, parentheses and \${OPSCREW_…} variables.`,
+      `The Python web command's word "${word}" can hold only letters, digits, _@%+=:,./-, parentheses and \${OPSCREW_PYTHON_…} variables.`,
     );
   }
   if (word.includes("$")) return `"${word}"`;

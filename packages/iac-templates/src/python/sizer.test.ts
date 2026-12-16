@@ -174,8 +174,9 @@ const MIB = 1024 * 1024;
 const V1_NO_LIMIT = "9223372036854771712";
 
 /**
- * The shell the harness runs the sizer with: `sh` (dash on Debian and Ubuntu, so on Linux CI), or
- * OPSCREW_TEST_SH, such as `dash` or `busybox sh`.
+ * The shell the harness runs the sizer with: `sh` (dash on Debian and Ubuntu, so on Linux CI;
+ * bash from Git Bash on Windows), or OPSCREW_TEST_SH, such as `dash`, or `busybox sh` for ash,
+ * the shell of Alpine and BusyBox images.
  */
 const SHELL = (process.env.OPSCREW_TEST_SH || "sh").split(" ");
 

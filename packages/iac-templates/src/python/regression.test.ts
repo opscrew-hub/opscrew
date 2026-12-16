@@ -2,10 +2,11 @@
 // (`pythonRuntime`, `pythonInterface`, `pythonWorkers`, `pythonWorkerMemoryMb`,
 // `pythonMaxRequests`) renders byte for byte as it did before the feature. The snapshot holds the
 // SHA-256 of each file a Python runtime's wiring reaches (the image's files, the runtime's Compose
-// files and the deploy steps, where kamal-proxy's flags live), taken before any Python runtime was
-// wired, so a feature 084 change that reaches these apps fails here and names the file: render the
-// plan on `main` and on the branch and diff that file. Only a change outside feature 084 that
-// means to change these files for every app updates the snapshot.
+// files, a Portainer stack, the edge's sites and the deploy steps, where kamal-proxy's flags
+// live), taken before any Python runtime was wired, so a feature 084 change that reaches these
+// apps fails here and names the file: render the plan on `main` and on the branch and diff that
+// file. Only a change outside feature 084 that means to change these files for every app updates
+// the snapshot.
 import { createHash } from "node:crypto";
 import {
   type AppBuild,
@@ -14,8 +15,9 @@ import {
   type ProjectFacts,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { designProbe, testContext, testPlan } from "../__fixtures__/plans";
+import { designProbe, testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import { renderDockerAssets } from "../docker";
+import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { renderDeployment } from "../render";
 import type { RenderedFile } from "../types";
 
@@ -73,6 +75,8 @@ interface Case {
   cron?: Record<string, unknown>[];
   deploy?: Record<string, unknown>;
   memoryMb?: number;
+  /** Where the app runs: a Hetzner server OpsCrew creates (default), the user's own, or Portainer. */
+  where?: "hetzner" | "own" | "portainer";
 }
 
 const CELERY = [
@@ -105,6 +109,20 @@ const CASES: Record<string, Case> = {
   },
   "FastAPI, Railpack": { facts: FASTAPI, builder: "railpack" },
   "FastAPI, own Dockerfile": { facts: FASTAPI, builder: "own-dockerfile" },
+  "Django, generated Dockerfile, the user's own server": {
+    facts: DJANGO,
+    builder: "generated-dockerfile",
+    releaseCommand: "python manage.py migrate --noinput",
+    workers: CELERY,
+    where: "own",
+  },
+  "Django, generated Dockerfile, Portainer": {
+    facts: DJANGO,
+    builder: "generated-dockerfile",
+    releaseCommand: "python manage.py migrate --noinput",
+    workers: CELERY,
+    where: "portainer",
+  },
   "Flask, generated Dockerfile": { facts: FLASK, builder: "generated-dockerfile" },
   "Gunicorn with Uvicorn workers, generated Dockerfile": {
     facts: GUNICORN_UVICORN,
@@ -114,7 +132,10 @@ const CASES: Record<string, Case> = {
 
 /** The plan for `c`: `shop` on a Hetzner server, with a Python build and no Python runtime field. */
 function planOf(c: Case): DeployPlan {
-  const base = testPlan();
+  const base =
+    c.where === "portainer"
+      ? portainerTestPlan()
+      : testPlan(c.where === "own" ? { provider: "own" } : {});
   return DeployPlanSchema.parse({
     ...base,
     app: {
@@ -136,13 +157,19 @@ function planOf(c: Case): DeployPlan {
   });
 }
 
-/** The image's files, the runtime's Compose files and the deploy steps. */
+/** The render context: the Portainer case's tunnel needs a Cloudflare account. */
+const CTX = testContext({ cloudflare: testCloudflareAccount() });
+
+/**
+ * The image's files, the runtime's Compose files (a server's app and edge, a Portainer stack) with
+ * the edge's sites, and the deploy steps.
+ */
 function reached(path: string): boolean {
   return (
     path === "Dockerfile" ||
     path === ".dockerignore" ||
     path === ".env.example" ||
-    (path.startsWith("opscrew/runtime/") && !path.startsWith("opscrew/runtime/edge/")) ||
+    path.startsWith("opscrew/runtime/") ||
     path.startsWith("opscrew/deploy-steps/")
   );
 }
@@ -154,7 +181,7 @@ function reached(path: string): boolean {
 function rendered(c: Case): RenderedFile[] {
   const plan = planOf(c);
   return [
-    ...renderDeployment(plan, testContext()),
+    ...renderDeployment(plan, CTX),
     ...renderDockerAssets(c.facts, {
       appPort: plan.app.port ?? 8000,
       healthPath: plan.app.healthPath ?? "/",
