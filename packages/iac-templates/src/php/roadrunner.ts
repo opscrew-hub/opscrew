@@ -325,7 +325,12 @@ function roadRunnerConfig(options: PhpRoadRunnerOptions, timeout: number): strin
   const serving = mapAt(root, ["http", "static"]);
   if (serving !== undefined) {
     const forbid = pairOf(serving, "forbid")?.value;
-    if (forbid !== undefined && forbid !== null && !isSeq(forbid)) {
+    if (
+      forbid !== undefined &&
+      forbid !== null &&
+      !(isScalar(forbid) && forbid.value === null) &&
+      !isSeq(forbid)
+    ) {
       throw new Error(
         "The app's .rr.yaml sets http.static.forbid to a value, where RoadRunner expects a list of file endings: fix http.static.forbid in .rr.yaml, then run OpsCrew again.",
       );
@@ -371,24 +376,33 @@ function checkOwnConfig(root: YAMLMap): void {
     for (const pair of node.items) {
       if (!isScalar(pair.key)) continue;
       const key = String(pair.key.value);
-      const first = seen.get(key.toLowerCase());
+      const first = seen.get(rrKey(key));
       if (first !== undefined) {
         const name = (k: string) => [...path, k].join(".");
         throw new Error(
           `The app's .rr.yaml has both ${name(first)} and ${name(key)}, which RoadRunner reads as one setting, since it ignores the case of keys: keep one of them, then run OpsCrew again.`,
         );
       }
-      seen.set(key.toLowerCase(), key);
+      seen.set(rrKey(key), key);
       visit(pair.value, [...path, key]);
     }
   };
   visit(root, []);
 }
 
+/**
+ * A YAML key as RoadRunner compares it: lower case by Unicode's simple mapping, as Go's
+ * `strings.ToLower` does, so the dotted capital I (U+0130) is a plain `i`, where JavaScript's
+ * `toLowerCase` makes it `i` plus a combining dot.
+ */
+function rrKey(key: string): string {
+  return key.replace(/\u0130/g, "i").toLowerCase();
+}
+
 /** The pair of `map` whose key is `key` (lower case) without regard to case, as RoadRunner reads keys. */
 function pairOf(map: YAMLMap, key: string): Pair | undefined {
   return map.items.find(
-    (pair): pair is Pair => isScalar(pair.key) && String(pair.key.value).toLowerCase() === key,
+    (pair): pair is Pair => isScalar(pair.key) && rrKey(String(pair.key.value)) === key,
   );
 }
 

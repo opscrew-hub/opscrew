@@ -380,13 +380,24 @@ describe("renderPhpRoadRunnerImage", () => {
       );
 
     it("refuses a top-level include, whose files RoadRunner reads over OpsCrew's settings", () => {
-      for (const key of ["include", "Include"]) {
+      // \u0130 is the dotted capital I, which RoadRunner (Go) lower-cases to a plain i.
+      for (const key of ["include", "Include", "\u0130nclude"]) {
         const config = `${STANDALONE_CONFIG}${key}: [.rr.prod.yaml]\n`;
         expect(() => standalone({ roadrunner: own(config) }), key).toThrow(
           /The app's \.rr\.yaml includes other files \(include\)[\s\S]*fold the included settings into \.rr\.yaml, then run OpsCrew again/,
         );
         expect(() => render({ roadrunner: own(config) }), key).toThrow(/includes other files/);
       }
+    });
+
+    it("refuses two keys that RoadRunner folds into one, the dotted capital I included", () => {
+      const config = STANDALONE_CONFIG.replace(
+        'version: "3"\n',
+        'version: "3"\nrpc:\n  l\u0130sten: tcp://0.0.0.0:6001\n  listen: tcp://127.0.0.1:6001\n',
+      );
+      expect(() => standalone({ roadrunner: own(config) })).toThrow(
+        /has both rpc\.l\u0130sten and rpc\.listen, which RoadRunner reads as one setting/,
+      );
     });
 
     it("writes OpsCrew's settings onto the app's own keys, whatever their case", () => {
@@ -447,6 +458,10 @@ describe("renderPhpRoadRunnerImage", () => {
         ".php",
         ".htaccess",
       ]);
+      // An empty forbid forbids nothing of the app's own.
+      expect(
+        config(standalone({ roadrunner: own(withStatic("    forbid:\n")) })).http.static.forbid,
+      ).toEqual([".php", ".htaccess"]);
       // With no static middleware, nothing to forbid.
       expect(config(standalone()).http.static).toBeUndefined();
 
