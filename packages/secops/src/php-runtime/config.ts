@@ -1032,7 +1032,8 @@ const DEBUG_SETTINGS = ["APP_DEBUG", "WP_DEBUG_DISPLAY"];
 
 /**
  * The debug setting that shows errors to visitors, when one is on: in the container's environment
- * or a pool's `env[NAME]` line (on unless Laravel reads it as false), or `wp-config.php`.
+ * or a pool's `env[NAME]` line (on unless Laravel reads it as false), or any of WordPress's settings
+ * files (`wp-config.php`, Bedrock's `config/application.php`).
  */
 function debugSetting(model: Model, files: readonly PhpRuntimeFile[]): string | undefined {
   for (const name of DEBUG_SETTINGS) {
@@ -1046,13 +1047,12 @@ function debugSetting(model: Model, files: readonly PhpRuntimeFile[]): string | 
       if (isOn((entry?.[2] ?? "").replace(/^["']|["']$/g, ""))) return name;
     }
   }
-  const wpConfig = files.find(
-    (f) => basename(f.path) === "wp-config.php" || f.path.endsWith("config/application.php"),
+  const showsErrors = files.some(
+    (f) =>
+      (basename(f.path) === "wp-config.php" || f.path.endsWith("config/application.php")) &&
+      definesTrue(f.content, "WP_DEBUG_DISPLAY"),
   );
-  if (wpConfig !== undefined && definesTrue(wpConfig.content, "WP_DEBUG_DISPLAY")) {
-    return "WP_DEBUG_DISPLAY";
-  }
-  return undefined;
+  return showsErrors ? "WP_DEBUG_DISPLAY" : undefined;
 }
 
 // ---------------------------------------------------------------------------------------------
