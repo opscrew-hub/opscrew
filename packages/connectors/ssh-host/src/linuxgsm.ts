@@ -253,6 +253,18 @@ export function linuxGsmUpdateHelperPath(app: string): string {
   return `${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-update-${app}`;
 }
 
+/** Root-owned read-only journal helper for `opscrew logs`: `/usr/local/libexec/opscrew-linuxgsm-journal-<app>`. */
+export function linuxGsmJournalHelperPath(app: string): string {
+  AppNameSchema.parse(app);
+  return `${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-journal-${app}`;
+}
+
+/** Sudoers drop-in path for read-only journal access: `/etc/sudoers.d/opscrew-linuxgsm-journal-<app>`. */
+export function linuxGsmJournalSudoersPath(app: string): string {
+  AppNameSchema.parse(app);
+  return `${LINUXGSM_SUDOERS_DIR}/opscrew-linuxgsm-journal-${app}`;
+}
+
 export interface LinuxGsmUnitInput {
   app: string;
   serverScript: string;
@@ -388,6 +400,86 @@ export function renderLinuxGsmUpdateHelper(app: string, serverScript: string): s
   ].join("\n");
 }
 
+/**
+ * Renders the root-owned read-only journal helper (`0755`, `root:root`) that runs only
+ * `/usr/bin/journalctl -u opscrew-gamesrv-<app>.service --utc --output=short-iso-precise --no-pager`
+ * with strictly validated `-n <tail>`, optional `--since @<epoch>`, and optional `-f`.
+ */
+export function renderLinuxGsmJournalHelper(app: string): string {
+  AppNameSchema.parse(app);
+  const unit = linuxGsmUnitName(app);
+  return [
+    "#!/bin/sh",
+    "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.",
+    "set -eu",
+    'tail_arg=""',
+    'since_arg=""',
+    'follow_arg=""',
+    'while [ "$#" -gt 0 ]; do',
+    '  case "$1" in',
+    "    -n)",
+    "      [ \"$#\" -ge 2 ] || { echo 'Missing value for -n.' >&2; exit 2; }",
+    '      case "$2" in',
+    "        ''|0*|*[!0-9]*) echo 'Invalid -n value.' >&2; exit 2 ;;",
+    "      esac",
+    "      [ \"${#2}\" -le 5 ] || { echo 'Invalid -n value.' >&2; exit 2; }",
+    '      tail_arg="$2"',
+    "      shift 2",
+    "      ;;",
+    "    --since)",
+    "      [ \"$#\" -ge 2 ] || { echo 'Missing value for --since.' >&2; exit 2; }",
+    '      val="${2#@}"',
+    '      if [ "$val" = "$2" ] || [ -z "$val" ]; then',
+    "        echo 'Invalid --since value.' >&2; exit 2",
+    "      fi",
+    '      case "$val" in',
+    "        *[!0-9]*) echo 'Invalid --since value.' >&2; exit 2 ;;",
+    "      esac",
+    "      [ \"${#val}\" -le 12 ] || { echo 'Invalid --since value.' >&2; exit 2; }",
+    '      since_arg="$2"',
+    "      shift 2",
+    "      ;;",
+    "    -f)",
+    '      follow_arg="-f"',
+    "      shift",
+    "      ;;",
+    "    *)",
+    '      echo "Unsupported argument: $1" >&2',
+    "      exit 2",
+    "      ;;",
+    "  esac",
+    "done",
+    `set -- -u ${unit} --utc --output=short-iso-precise --no-pager`,
+    'if [ -n "$tail_arg" ]; then',
+    '  set -- "$@" -n "$tail_arg"',
+    "fi",
+    'if [ -n "$since_arg" ]; then',
+    '  set -- "$@" --since "$since_arg"',
+    "fi",
+    'if [ -n "$follow_arg" ]; then',
+    '  set -- "$@" -f',
+    "fi",
+    'exec /usr/bin/journalctl "$@"',
+    "",
+  ].join("\n");
+}
+
+/**
+ * Renders the sudoers drop-in (`0440`, `root:root`) letting `deploy` (or another validated user)
+ * run only this app's read-only journal helper as root, without adding the user to `systemd-journal`.
+ */
+export function renderLinuxGsmJournalSudoers(app: string, user = "deploy"): string {
+  AppNameSchema.parse(app);
+  if (!LINUX_USER_RE.test(user)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid user "${user}".`);
+  }
+  return [
+    "# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.",
+    `${user} ALL=(root) NOPASSWD: ${linuxGsmJournalHelperPath(app)}`,
+    "",
+  ].join("\n");
+}
+
 export interface LinuxGsmSudoersInput {
   app: string;
   serverScript: string;
@@ -435,6 +527,8 @@ const LinuxGsmInstallParamsSchema = z
     linuxgsmUrl: LinuxGsmUrlSchema,
     linuxgsmSha256: Sha256Schema,
     unitSha256: Sha256Schema,
+    journalHelperSha256: Sha256Schema,
+    journalSudoersSha256: Sha256Schema,
     separateAgent: z.literal(true).optional(),
     agentUser: z.string().regex(LINUX_USER_RE).optional(),
     console: LinuxGsmConsoleSchema.optional(),
@@ -471,6 +565,22 @@ const LinuxGsmInstallParamsSchema = z
         code: "custom",
         path: ["unitSha256"],
         message: "unitSha256 does not match rendered systemd unit",
+      });
+    }
+    const expectedJournalHelper = sha256Hex(renderLinuxGsmJournalHelper(p.app));
+    if (p.journalHelperSha256 !== expectedJournalHelper) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["journalHelperSha256"],
+        message: "journalHelperSha256 does not match rendered journal helper",
+      });
+    }
+    const expectedJournalSudoers = sha256Hex(renderLinuxGsmJournalSudoers(p.app));
+    if (p.journalSudoersSha256 !== expectedJournalSudoers) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["journalSudoersSha256"],
+        message: "journalSudoersSha256 does not match rendered journal sudoers file",
       });
     }
     if (p.separateAgent && p.agentUser !== undefined) {
@@ -559,6 +669,8 @@ export const LinuxGsmFactsSchema = z.strictObject({
   serverScriptPresent: z.boolean(),
   gameFilesPresent: z.boolean().optional(),
   unitSha256: Sha256Schema.optional(),
+  journalHelperSha256: Sha256Schema.optional(),
+  journalSudoersSha256: Sha256Schema.optional(),
   unitActive: z.boolean(),
   unitEnabled: z.boolean().optional(),
   unitFailed: z.boolean().optional(),
@@ -591,6 +703,12 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     serverScriptPresent: map.get("server_script") === "present",
     gameFilesPresent: map.get("game_files") === "present",
     ...(sha("unit_sha256") === undefined ? {} : { unitSha256: sha("unit_sha256") }),
+    ...(sha("journal_helper_sha256") === undefined
+      ? {}
+      : { journalHelperSha256: sha("journal_helper_sha256") }),
+    ...(sha("journal_sudoers_sha256") === undefined
+      ? {}
+      : { journalSudoersSha256: sha("journal_sudoers_sha256") }),
     unitActive: map.get("unit_active") === "active",
     unitEnabled: map.get("unit_enabled") === "yes",
     unitFailed: map.get("unit_failed") === "yes",
@@ -630,6 +748,8 @@ export async function inspectLinuxGsm(
       SCRIPT_PATH: serverScript === undefined ? "" : `${linuxGsmHomeDir(app)}/${serverScript}`,
       UNIT_NAME: linuxGsmUnitName(app),
       UNIT_PATH: linuxGsmUnitPath(app),
+      JOURNAL_HELPER_PATH: linuxGsmJournalHelperPath(app),
+      JOURNAL_SUDOERS_PATH: linuxGsmJournalSudoersPath(app),
       SUDOERS_PATH: linuxGsmSudoersPath(app),
       UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(app),
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
@@ -650,6 +770,12 @@ else
 fi
 if [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ]; then
   echo "unit_sha256=$(sha256sum "$UNIT_PATH" | awk '{print $1}')"
+fi
+if [ -f "$JOURNAL_HELPER_PATH" ] && [ ! -L "$JOURNAL_HELPER_PATH" ]; then
+  echo "journal_helper_sha256=$(sha256sum "$JOURNAL_HELPER_PATH" | awk '{print $1}')"
+fi
+if [ -f "$JOURNAL_SUDOERS_PATH" ] && [ ! -L "$JOURNAL_SUDOERS_PATH" ]; then
+  echo "journal_sudoers_sha256=$(sha256sum "$JOURNAL_SUDOERS_PATH" | awk '{print $1}')"
 fi
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
   echo "unit_active=active"
@@ -724,6 +850,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       cur !== undefined &&
       !cur.unitActive &&
       cur.unitSha256 === undefined &&
+      cur.journalHelperSha256 === undefined &&
+      cur.journalSudoersSha256 === undefined &&
       cur.sudoersSha256 === undefined &&
       cur.updateHelperSha256 === undefined &&
       cur.sendHelperSha256 === undefined &&
@@ -762,6 +890,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     cpuQuotaPercent: options.cpuQuotaPercent,
   });
   const unitSha256 = sha256Hex(unitText);
+  const journalHelperSha256 = sha256Hex(renderLinuxGsmJournalHelper(options.app));
+  const journalSudoersSha256 = sha256Hex(renderLinuxGsmJournalSudoers(options.app));
 
   let sudoersSha256: string | undefined;
   let updateHelperSha256: string | undefined;
@@ -799,6 +929,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     linuxgsmUrl: options.linuxgsmUrl,
     linuxgsmSha256: options.linuxgsmSha256,
     unitSha256,
+    journalHelperSha256,
+    journalSudoersSha256,
     ...(options.agentUser === undefined ? {} : { agentUser: options.agentUser }),
     ...(options.console === undefined ? {} : { console: options.console }),
     ...(sudoersSha256 === undefined ? {} : { sudoersSha256 }),
@@ -827,6 +959,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     cur.unitFailed === false &&
     cur.linuxgsmSha256 === parsed.data.linuxgsmSha256 &&
     cur.unitSha256 === parsed.data.unitSha256 &&
+    cur.journalHelperSha256 === parsed.data.journalHelperSha256 &&
+    cur.journalSudoersSha256 === parsed.data.journalSudoersSha256 &&
     (parsed.data.separateAgent ||
       (cur.sudoersSha256 === parsed.data.sudoersSha256 &&
         cur.updateHelperSha256 === parsed.data.updateHelperSha256 &&
@@ -885,6 +1019,8 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       ENV_PATH: linuxGsmEnvPath(app),
       UNIT_NAME: linuxGsmUnitName(app),
       UNIT_PATH: linuxGsmUnitPath(app),
+      JOURNAL_HELPER_PATH: linuxGsmJournalHelperPath(app),
+      JOURNAL_SUDOERS_PATH: linuxGsmJournalSudoersPath(app),
       SUDOERS_PATH: linuxGsmSudoersPath(app),
       UPDATE_HELPER_PATH: linuxGsmUpdateHelperPath(app),
       SEND_HELPER_PATH: linuxGsmSendHelperPath(app),
@@ -894,7 +1030,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       check: buildScript(
         "linuxgsm.remove.check",
         scriptParams,
-        `if [ ! -e "$UNIT_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ]; then
+        `if [ ! -e "$UNIT_PATH" ] && [ ! -e "$JOURNAL_HELPER_PATH" ] && [ ! -e "$JOURNAL_SUDOERS_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ]; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -909,7 +1045,7 @@ echo state=change`,
 if command -v systemctl >/dev/null 2>&1; then
   systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
 fi
-rm -f "$UNIT_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$ENV_PATH"
+rm -f "$UNIT_PATH" "$JOURNAL_HELPER_PATH" "$JOURNAL_SUDOERS_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$ENV_PATH"
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi
@@ -927,6 +1063,8 @@ fi`,
         scriptParams,
         `${FAIL_FUNCTION}
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
+[ ! -e "$JOURNAL_HELPER_PATH" ] || fail "Journal helper $JOURNAL_HELPER_PATH still exists." 5
+[ ! -e "$JOURNAL_SUDOERS_PATH" ] || fail "Journal sudoers file $JOURNAL_SUDOERS_PATH still exists." 5
 [ ! -e "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH still exists." 5
 [ ! -e "$UPDATE_HELPER_PATH" ] || fail "Update helper $UPDATE_HELPER_PATH still exists." 5
 [ ! -e "$SEND_HELPER_PATH" ] || fail "Send helper $SEND_HELPER_PATH still exists." 5
@@ -961,6 +1099,8 @@ fi`,
     memoryMb: data.memoryMb,
     cpuQuotaPercent: data.cpuQuotaPercent,
   });
+  const journalHelperText = renderLinuxGsmJournalHelper(data.app);
+  const journalSudoersText = renderLinuxGsmJournalSudoers(data.app);
   const sudoersText =
     data.agentUser !== undefined && data.console !== undefined
       ? renderLinuxGsmSudoers({
@@ -983,6 +1123,8 @@ fi`,
   const envPath = linuxGsmEnvPath(data.app);
   const unitName = linuxGsmUnitName(data.app);
   const unitPath = linuxGsmUnitPath(data.app);
+  const journalHelperPath = linuxGsmJournalHelperPath(data.app);
+  const journalSudoersPath = linuxGsmJournalSudoersPath(data.app);
   const sudoersPath = linuxGsmSudoersPath(data.app);
   const updateHelperPath = linuxGsmUpdateHelperPath(data.app);
   const sendHelperPath = linuxGsmSendHelperPath(data.app);
@@ -1006,6 +1148,12 @@ fi`,
     UNIT_PATH: unitPath,
     UNIT_SHA: data.unitSha256,
     UNIT_B64: Buffer.from(unitText, "utf8").toString("base64"),
+    JOURNAL_HELPER_PATH: journalHelperPath,
+    JOURNAL_HELPER_SHA: data.journalHelperSha256,
+    JOURNAL_HELPER_B64: Buffer.from(journalHelperText, "utf8").toString("base64"),
+    JOURNAL_SUDOERS_PATH: journalSudoersPath,
+    JOURNAL_SUDOERS_SHA: data.journalSudoersSha256,
+    JOURNAL_SUDOERS_B64: Buffer.from(journalSudoersText, "utf8").toString("base64"),
     SUDOERS_PATH: sudoersPath,
     SEPARATE_AGENT: data.separateAgent ? "1" : "0",
     SUDOERS_SHA: data.sudoersSha256 ?? "",
@@ -1064,6 +1212,20 @@ if [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ]; then
   u_sha=$(sha256sum "$UNIT_PATH" | awk '{print $1}')
   echo "prev.unit_sha256=$u_sha"
   [ "$u_sha" = "$UNIT_SHA" ] || ok=0
+else
+  ok=0
+fi
+if [ -f "$JOURNAL_HELPER_PATH" ] && [ ! -L "$JOURNAL_HELPER_PATH" ]; then
+  jh_perm=$(stat -c '%u:%g:%a' "$JOURNAL_HELPER_PATH" 2>/dev/null || echo '')
+  jh_sha=$(sha256sum "$JOURNAL_HELPER_PATH" | awk '{print $1}')
+  [ "$jh_perm" = "0:0:755" ] && [ "$jh_sha" = "$JOURNAL_HELPER_SHA" ] || ok=0
+else
+  ok=0
+fi
+if [ -f "$JOURNAL_SUDOERS_PATH" ] && [ ! -L "$JOURNAL_SUDOERS_PATH" ]; then
+  js_perm=$(stat -c '%u:%g:%a' "$JOURNAL_SUDOERS_PATH" 2>/dev/null || echo '')
+  js_sha=$(sha256sum "$JOURNAL_SUDOERS_PATH" | awk '{print $1}')
+  [ "$js_perm" = "0:0:440" ] && [ "$js_sha" = "$JOURNAL_SUDOERS_SHA" ] || ok=0
 else
   ok=0
 fi
@@ -1217,6 +1379,23 @@ chown root:root "$tmp_unit"
 chmod 0644 "$tmp_unit"
 mv -f "$tmp_unit" "$UNIT_PATH"
 
+install -d -m 0755 -o root -g root "$SEND_HELPER_DIR"
+tmp_jhelper="$JOURNAL_HELPER_PATH.tmp.$$"
+rm -f "$tmp_jhelper"
+printf '%s' "$JOURNAL_HELPER_B64" | base64 -d > "$tmp_jhelper"
+chown root:root "$tmp_jhelper"
+chmod 0755 "$tmp_jhelper"
+mv -f "$tmp_jhelper" "$JOURNAL_HELPER_PATH"
+
+tmp_jsudo="$JOURNAL_SUDOERS_PATH.tmp.$$"
+rm -f "$tmp_jsudo"
+printf '%s' "$JOURNAL_SUDOERS_B64" | base64 -d > "$tmp_jsudo"
+chown root:root "$tmp_jsudo"
+chmod 0440 "$tmp_jsudo"
+command -v visudo >/dev/null 2>&1 || { rm -f "$tmp_jsudo"; fail "visudo is required to validate $JOURNAL_SUDOERS_PATH before installing."; }
+visudo -cf "$tmp_jsudo" >/dev/null || { rm -f "$tmp_jsudo"; fail "Generated journal sudoers file failed visudo validation."; }
+mv -f "$tmp_jsudo" "$JOURNAL_SUDOERS_PATH"
+
 if [ "$SEPARATE_AGENT" != "1" ]; then
 if [ -n "$UPDATE_HELPER_SHA" ]; then
   install -d -m 0755 -o root -g root "$SEND_HELPER_DIR"
@@ -1282,6 +1461,12 @@ systemctl is-active --quiet "$UNIT_NAME" || fail "$UNIT_NAME is not running. Che
 [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH is missing." 5
 actual_unit=$(sha256sum "$UNIT_PATH" | awk '{print $1}')
 [ "$actual_unit" = "$UNIT_SHA" ] || fail "Systemd unit SHA-256 mismatch ($actual_unit != $UNIT_SHA)." 5
+[ -f "$JOURNAL_HELPER_PATH" ] && [ ! -L "$JOURNAL_HELPER_PATH" ] || fail "Journal helper $JOURNAL_HELPER_PATH is missing." 5
+actual_jhelper=$(sha256sum "$JOURNAL_HELPER_PATH" | awk '{print $1}')
+[ "$actual_jhelper" = "$JOURNAL_HELPER_SHA" ] || fail "Journal helper SHA-256 mismatch ($actual_jhelper != $JOURNAL_HELPER_SHA)." 5
+[ -f "$JOURNAL_SUDOERS_PATH" ] && [ ! -L "$JOURNAL_SUDOERS_PATH" ] || fail "Journal sudoers file $JOURNAL_SUDOERS_PATH is missing." 5
+actual_jsudo=$(sha256sum "$JOURNAL_SUDOERS_PATH" | awk '{print $1}')
+[ "$actual_jsudo" = "$JOURNAL_SUDOERS_SHA" ] || fail "Journal sudoers SHA-256 mismatch ($actual_jsudo != $JOURNAL_SUDOERS_SHA)." 5
 if [ -n "$SUDOERS_SHA" ]; then
   [ -f "$SUDOERS_PATH" ] && [ ! -L "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH is missing." 5
   actual_sudo=$(sha256sum "$SUDOERS_PATH" | awk '{print $1}')

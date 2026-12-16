@@ -5,6 +5,7 @@
  * `since` of digits. Nothing else can reach a command.
  */
 import type { ContainerLogLine } from "@opscrew/connector-portainer";
+import { linuxGsmJournalHelperPath } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import { shellQuote } from "@opscrew/iac-templates";
 import { CONTAINER_NAME } from "../status/components";
@@ -87,9 +88,13 @@ export function dockerCommand(args: readonly string[]): string {
   return ["docker", ...args.map((arg) => (arg === NAMES_FORMAT ? shellQuote(arg) : arg))].join(" ");
 }
 
-/** {@link dockerCommand} for a login that reads Docker through passwordless sudo, or itself. */
-export function remoteRead(args: readonly string[], sudo: boolean): string {
-  return `${sudo ? "sudo -n " : ""}${dockerCommand(args)}`;
+function asCommand(command: string | readonly string[]): string {
+  return typeof command === "string" ? command : dockerCommand(command);
+}
+
+/** A command (or {@link dockerCommand} args) for a login that runs through passwordless sudo, or itself. */
+export function remoteRead(command: string | readonly string[], sudo: boolean): string {
+  return `${sudo ? "sudo -n " : ""}${asCommand(command)}`;
 }
 
 /**
@@ -101,41 +106,26 @@ function untilSshGoes(command: string, parent: string): string {
 }
 
 /**
- * The remote command that follows `docker <args>` and ends when ssh goes: the login shell's parent
- * is sshd's session, so the follower ends with it. Through sudo the wrapper runs as root, whose
- * own parent is sudo (which outlives ssh), so the login shell passes its parent's id in.
+ * The remote command that follows `command` (or `docker <args>`) and ends when ssh goes: the login
+ * shell's parent is sshd's session, so the follower ends with it. Through sudo the wrapper runs as
+ * root, whose own parent is sudo (which outlives ssh), so the login shell passes its parent's id in.
  */
-export function remoteFollow(args: readonly string[], sudo: boolean): string {
-  const command = dockerCommand(args);
+export function remoteFollow(command: string | readonly string[], sudo: boolean): string {
+  const cmd = asCommand(command);
   return sudo
-    ? `sudo -n sh -c ${shellQuote(untilSshGoes(command, '"$0"'))} "$PPID"`
-    : untilSshGoes(command, "$PPID");
+    ? `sudo -n sh -c ${shellQuote(untilSshGoes(cmd, '"$0"'))} "$PPID"`
+    : untilSshGoes(cmd, "$PPID");
 }
 
 /** Docker's timestamp at the start of a `--timestamps` line, then a space and the text. */
 const TIMESTAMPED = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})) ?/;
 
-/** Fixed systemd service unit name OpsCrew reads from journalctl (e.g. `opscrew-gamesrv-app.service`). */
-const SYSTEMD_UNIT_NAME = /^[a-z0-9][a-z0-9._-]{0,127}\.service$/;
-
-/** True when `unit` is a validated systemd service unit name a journalctl command may hold. */
-export function isSystemdUnitName(unit: string): boolean {
-  return SYSTEMD_UNIT_NAME.test(unit);
-}
-
-function checkedUnitName(unit: string): string {
-  if (!isSystemdUnitName(unit)) {
-    throw new OpsCrewError("INTERNAL", "A systemd unit name OpsCrew does not read logs of.");
-  }
-  return unit;
-}
-
 /**
- * `journalctl -u <unit> --no-pager --output=short-iso-precise -n <tail> [--since @<unix>] [-f]`
- * as arguments.
- * @throws OpsCrewError `INTERNAL` for an invalid unit name, tail, or `since`.
+ * Arguments for `/usr/local/libexec/opscrew-linuxgsm-journal-<app>`:
+ * `-n <tail> [--since @<unix>] [-f]`.
+ * @throws OpsCrewError `INTERNAL` for an invalid tail or `since`.
  */
-export function journalctlArgs(unit: string, query: LogsQuery): string[] {
+export function journalHelperArgs(query: LogsQuery): string[] {
   const { tail, since } = query;
   if (!Number.isSafeInteger(tail) || tail <= 0) {
     throw new OpsCrewError("INTERNAL", "The log tail is a positive whole number of lines.");
@@ -145,10 +135,6 @@ export function journalctlArgs(unit: string, query: LogsQuery): string[] {
   }
   const sinceSeconds = since === undefined ? undefined : since.split(".")[0];
   return [
-    "-u",
-    checkedUnitName(unit),
-    "--no-pager",
-    "--output=short-iso-precise",
     "-n",
     String(tail),
     ...(sinceSeconds === undefined ? [] : ["--since", `@${sinceSeconds}`]),
@@ -156,45 +142,27 @@ export function journalctlArgs(unit: string, query: LogsQuery): string[] {
   ];
 }
 
-/** The shell command line of `journalctl <args>` built by {@link journalctlArgs}. */
-export function journalctlCommand(args: readonly string[]): string {
-  return ["journalctl", ...args].join(" ");
+/**
+ * The shell command line of the root-owned read-only journal helper
+ * (`/usr/local/libexec/opscrew-linuxgsm-journal-<app> <args>`).
+ */
+export function journalHelperCommand(app: string, query: LogsQuery): string {
+  return [linuxGsmJournalHelperPath(app), ...journalHelperArgs(query)].join(" ");
 }
 
-/** {@link journalctlCommand} for a login that reads the journal through passwordless sudo, or itself. */
-export function remoteJournalRead(args: readonly string[], sudo: boolean): string {
-  return `${sudo ? "sudo -n " : ""}${journalctlCommand(args)}`;
-}
-
-/** The remote command that follows `journalctl <args>` and ends when ssh goes. */
-export function remoteJournalFollow(args: readonly string[], sudo: boolean): string {
-  const command = journalctlCommand(args);
-  return sudo
-    ? `sudo -n sh -c ${shellQuote(untilSshGoes(command, '"$0"'))} "$PPID"`
-    : untilSshGoes(command, "$PPID");
-}
-
-/** `journalctl --output=short-iso` / `short-iso-precise` timestamp at line start. */
-const JOURNAL_TIMESTAMPED =
-  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)(Z|[+-]\d{2}:?\d{2}) /;
+/** `journalctl --utc --output=short-iso-precise` timestamp at line start. */
+const JOURNAL_TIMESTAMPED = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)(?:Z|\+0000) /;
 
 /**
- * One line of `journalctl --output=short-iso-precise`, split into its normalised ISO-8601 time and
+ * One line of `journalctl --utc --output=short-iso-precise`, split into its UTC ISO-8601 time and
  * text; `undefined` for journalctl banners (`-- No entries --`, `-- Boot ... --`) or non-timestamped lines.
  */
 export function journalLogLine(text: string): ContainerLogLine | undefined {
   const match = JOURNAL_TIMESTAMPED.exec(text);
   if (match === null) return undefined;
-  const rawOffset = match[2] as string;
-  const offset =
-    rawOffset === "Z" || rawOffset === "+0000" || rawOffset === "+00:00"
-      ? "Z"
-      : rawOffset.includes(":")
-        ? rawOffset
-        : `${rawOffset.slice(0, 3)}:${rawOffset.slice(3)}`;
   return {
     stream: "stdout",
-    time: `${match[1] as string}${offset}`,
+    time: `${match[1] as string}Z`,
     line: text.slice(match[0].length),
   };
 }

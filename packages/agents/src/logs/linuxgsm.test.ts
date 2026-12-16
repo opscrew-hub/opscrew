@@ -2,14 +2,23 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import type { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { linuxGsmService } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { recordServerAddress } from "../shared";
-import { createTestPhaseDeps, ownPlan, testPlan } from "../testing";
-import { journalctlArgs, journalLogLine } from "./commands";
+import { recordOwnServer, recordServerAddress } from "../shared";
+import {
+  createTestPhaseDeps,
+  ED25519_FINGERPRINT,
+  FakeHostServer,
+  freshFacts,
+  OWN_IPV4,
+  ownPlan,
+  ownRunner,
+  testPlan,
+} from "../testing";
+import { journalHelperCommand, journalLogLine } from "./commands";
 import { logPart, logParts } from "./parts";
 import { readLogs } from "./read";
 
@@ -31,16 +40,21 @@ function nativeLinuxGsmPlan(own = false): DeployPlan {
   };
 }
 
-function fakeRemote(handler: (command: string) => CommandResult): {
+function fakeRemote(
+  handler: (
+    command: string,
+    options?: Parameters<RemoteExec["run"]>[1],
+  ) => CommandResult | Promise<CommandResult>,
+): {
   remote: RemoteExec;
   commands: string[];
 } {
   const commands: string[] = [];
   const remote: RemoteExec = {
     host: "203.0.113.42",
-    async run(command) {
+    async run(command, options) {
       commands.push(command);
-      return handler(command);
+      return handler(command, options);
     },
   };
   return { remote, commands };
@@ -67,7 +81,7 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
     expect(dockerApp.composeService).toBe("app");
   });
 
-  it("parses journalctl short-iso-precise lines and rejects invalid unit names", () => {
+  it("parses UTC journalctl short-iso-precise lines and rejects invalid app names", () => {
     expect(
       journalLogLine("2026-12-15T10:15:30.123456+0000 host armarserver[42]: failed to bind"),
     ).toEqual({
@@ -76,10 +90,10 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
       line: "host armarserver[42]: failed to bind",
     });
     expect(journalLogLine("-- No entries --")).toBeUndefined();
-    expect(() => journalctlArgs("bad;rm -rf /", { tail: 20 })).toThrow(OpsCrewError);
+    expect(() => journalHelperCommand("bad;rm -rf /", { tail: 20 })).toThrow();
   });
 
-  it("reads bounded, redacted journal lines for a failed first start before any deploy PR exists", async () => {
+  it("reads bounded, redacted journal lines through the root-owned helper before any deploy PR exists", async () => {
     const root = await mkdtemp(join(tmpdir(), "opscrew-lgsm-logs-"));
     const deps = await createTestPhaseDeps({
       root,
@@ -109,7 +123,7 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
     });
     const lines = await collectLines(read);
     expect(commands).toEqual([
-      "journalctl -u opscrew-gamesrv-arma.service --no-pager --output=short-iso-precise -n 2 --since @1797335100",
+      "sudo -n /usr/local/libexec/opscrew-linuxgsm-journal-arma -n 2 --since @1797335100",
     ]);
     expect(read.first).toContain("opscrew-gamesrv-arma.service");
     expect(lines).toHaveLength(2);
@@ -126,23 +140,149 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
     expect(await collectLines(explicit)).toHaveLength(3);
   });
 
-  it("reports a clear redacted error when systemd journalctl is unavailable", async () => {
+  it("reads through the root-owned helper on an own server", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-lgsm-own-"));
+    const deps = await createTestPhaseDeps({
+      root,
+      runner: ownRunner(),
+      interactive: false,
+    });
+    await recordOwnServer(deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "alice",
+      agent: true,
+      reachable: true,
+    });
+    const host = new FakeHostServer(freshFacts({ user: "alice", privilege: "sudo" }));
+    const { remote, commands } = fakeRemote((command) => {
+      if (command === "true") return { exitCode: 0, stdout: "", stderr: "" };
+      return {
+        exitCode: 0,
+        stdout: "2026-12-15T11:50:01.000000+0000 vps armarserver[42]: started\n",
+        stderr: "",
+      };
+    });
+
+    const read = await readLogs(deps, nativeLinuxGsmPlan(true), {
+      tail: 20,
+      hostKey: ED25519_FINGERPRINT,
+      services: { own: { host, remote: () => remote } },
+    });
+    const lines = await collectLines(read);
+    expect(commands).toEqual([
+      "true",
+      "sudo -n /usr/local/libexec/opscrew-linuxgsm-journal-arma -n 20",
+    ]);
+    expect(lines).toEqual([
+      {
+        time: "2026-12-15T11:50:01.000000Z",
+        service: "app",
+        stream: "stdout",
+        text: "vps armarserver[42]: started",
+      },
+    ]);
+  });
+
+  it("follows without repeating lines from the last second already read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-lgsm-follow-"));
+    const deps = await createTestPhaseDeps({ root });
+    const plan = nativeLinuxGsmPlan();
+    await recordServerAddress(deps.paths, { ipv4: "203.0.113.42" });
+
+    const { remote, commands } = fakeRemote((command, options) => {
+      if (command.includes(" -f")) {
+        options?.onLine?.(
+          "stdout",
+          "2026-12-15T11:50:03.200000+0000 vps armarserver[1]: earlier-same-second",
+        );
+        options?.onLine?.(
+          "stdout",
+          "2026-12-15T11:50:03.500000+0000 vps armarserver[1]: last-initial-line",
+        );
+        options?.onLine?.(
+          "stdout",
+          "2026-12-15T11:50:03.750000+0000 vps armarserver[1]: newer-same-second",
+        );
+        options?.onLine?.(
+          "stdout",
+          "2026-12-15T11:50:04.000000+0000 vps armarserver[1]: next-second",
+        );
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      return {
+        exitCode: 0,
+        stdout: [
+          "2026-12-15T11:50:03.200000+0000 vps armarserver[1]: earlier-same-second",
+          "2026-12-15T11:50:03.500000+0000 vps armarserver[1]: last-initial-line",
+        ].join("\n"),
+        stderr: "",
+      };
+    });
+
+    const read = await readLogs(deps, plan, {
+      tail: 10,
+      follow: true,
+      services: { remote: () => remote },
+    });
+    const lines = await collectLines(read);
+    expect(commands[0]).toBe("sudo -n /usr/local/libexec/opscrew-linuxgsm-journal-arma -n 10");
+    expect(commands[1]).toContain(
+      "sudo -n /usr/local/libexec/opscrew-linuxgsm-journal-arma -n 10 --since @1797335403 -f",
+    );
+    expect(lines.map((l) => l.text)).toEqual([
+      "vps armarserver[1]: earlier-same-second",
+      "vps armarserver[1]: last-initial-line",
+      "vps armarserver[1]: newer-same-second",
+      "vps armarserver[1]: next-second",
+    ]);
+  });
+
+  it("treats exit 0 with journalctl permission notice and -- No entries -- as COMMAND_FAILED", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-lgsm-noperm-"));
+    const deps = await createTestPhaseDeps({ root });
+    const plan = nativeLinuxGsmPlan();
+    await recordServerAddress(deps.paths, { ipv4: "203.0.113.42" });
+    const { remote } = fakeRemote(() => ({
+      exitCode: 0,
+      stdout: "-- No entries --\n",
+      stderr:
+        "Hint: You are currently not seeing messages from other users and the system.\nUsers in groups 'adm', 'systemd-journal' can see all messages.\n",
+    }));
+
+    const error = await readLogs(deps, plan, { services: { remote: () => remote } }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining("opscrew-gamesrv-arma.service"),
+    });
+    expect((error as OpsCrewError).hint).toContain(
+      "sudo journalctl -u opscrew-gamesrv-arma.service -n 50",
+    );
+  });
+
+  it("reports a clear redacted error when the journal helper fails", async () => {
     const root = await mkdtemp(join(tmpdir(), "opscrew-lgsm-nojournal-"));
     const deps = await createTestPhaseDeps({ root });
     const plan = nativeLinuxGsmPlan();
     await recordServerAddress(deps.paths, { ipv4: "203.0.113.42" });
     const { remote } = fakeRemote(() => ({
-      exitCode: 127,
+      exitCode: 1,
       stdout: "",
-      stderr: "sh: 1: journalctl: not found\n",
+      stderr: "sudo: /usr/local/libexec/opscrew-linuxgsm-journal-arma: command not found\n",
     }));
 
-    await expect(
-      readLogs(deps, plan, { services: { remote: () => remote } }),
-    ).rejects.toMatchObject({
+    const error = await readLogs(deps, plan, { services: { remote: () => remote } }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({
       code: "COMMAND_FAILED",
       message: expect.stringContaining("opscrew-gamesrv-arma.service"),
     });
+    expect((error as OpsCrewError).hint).toContain(
+      "sudo journalctl -u opscrew-gamesrv-arma.service -n 50",
+    );
   });
 
   it("points --failed users to opscrew logs when no failed-deploy files exist on a native LinuxGSM target", async () => {

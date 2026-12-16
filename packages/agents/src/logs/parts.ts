@@ -48,7 +48,7 @@ export function logParts(plan: DeployPlan): LogPart[] {
   }));
   // Native LinuxGSM runs as a systemd unit outside Compose; expose it as `app` (the default
   // `--service`) so `opscrew logs` reads its journal even after a failed first start (#376).
-  if (linuxGsmOf(plan) !== undefined && !components.some((c) => c.service === "app")) {
+  if (linuxGsmOf(plan) !== undefined) {
     const unit = linuxGsmService(plan);
     components.unshift({
       service: "app",

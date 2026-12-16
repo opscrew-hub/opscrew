@@ -58,14 +58,19 @@ const DEFAULT_TAIL = 200;
 const KEPT = "Each deploy starts new containers, and each keeps up to 30 MB of logs.";
 
 /** The first line: from when the lines are, and why older ones are gone. */
-function firstLine(oldest: string | undefined, since: string | undefined, note?: string): string {
+function firstLine(
+  oldest: string | undefined,
+  since: string | undefined,
+  note?: string,
+  kept = KEPT,
+): string {
   const range =
     oldest !== undefined
       ? `The oldest line here is from ${formatUtc(oldest)}.`
       : since !== undefined
         ? `No lines in the last ${since}.`
         : "No lines yet.";
-  return [range, KEPT, ...(note === undefined ? [] : [note])].join(" ");
+  return [range, kept, ...(note === undefined ? [] : [note])].join(" ");
 }
 
 /**
@@ -197,23 +202,26 @@ export async function readLogs(
     const past = (
       await place.read(unit, { tail, ...(since === undefined ? {} : { since }) })
     ).slice(-tail);
-    const range =
-      past[0]?.time !== undefined
-        ? `The oldest line here is from ${formatUtc(past[0].time)}.`
-        : options.since !== undefined
-          ? `No lines in the last ${options.since}.`
-          : "No lines yet.";
     const first = deps.redactor.redact(
-      `${range} These lines are from the server's systemd journal for ${unit}.`,
+      firstLine(
+        past[0]?.time,
+        options.since,
+        undefined,
+        `These lines are from the server's systemd journal for ${unit}.`,
+      ),
     );
     if (options.follow !== true) return logRead(first, past.map(line));
     const follow = async (push: (entry: LogLine) => void, signal: AbortSignal) => {
       const last = past.at(-1);
       const after = last === undefined ? since : sinceAfter(last.time);
+      const lastTime = last?.time;
       await place.follow(
         unit,
         { tail, ...(after === undefined ? {} : { since: after }) },
-        (raw) => push(line(raw)),
+        (raw) => {
+          if (lastTime !== undefined && raw.time <= lastTime) return;
+          push(line(raw));
+        },
         signal,
       );
     };
