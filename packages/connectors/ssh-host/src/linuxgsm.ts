@@ -82,6 +82,7 @@ export const LINUXGSM_BASE_APT_PACKAGES = [
   "pigz",
   "procps",
   "python3",
+  "sudo",
   "tar",
   "tmux",
   "unzip",
@@ -970,7 +971,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM and dependencies for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), then enable and start the service`,
+      : `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service`,
     state: inPlace ? "in-place" : "change",
     scope: "app",
     params: parsed.data,
@@ -1151,6 +1152,7 @@ fi`,
     JOURNAL_HELPER_PATH: journalHelperPath,
     JOURNAL_HELPER_SHA: data.journalHelperSha256,
     JOURNAL_HELPER_B64: Buffer.from(journalHelperText, "utf8").toString("base64"),
+    SUDOERS_DIR: LINUXGSM_SUDOERS_DIR,
     JOURNAL_SUDOERS_PATH: journalSudoersPath,
     JOURNAL_SUDOERS_SHA: data.journalSudoersSha256,
     JOURNAL_SUDOERS_B64: Buffer.from(journalSudoersText, "utf8").toString("base64"),
@@ -1387,6 +1389,7 @@ chown root:root "$tmp_jhelper"
 chmod 0755 "$tmp_jhelper"
 mv -f "$tmp_jhelper" "$JOURNAL_HELPER_PATH"
 
+install -d -m 0750 -o root -g root "$SUDOERS_DIR"
 tmp_jsudo="$JOURNAL_SUDOERS_PATH.tmp.$$"
 rm -f "$tmp_jsudo"
 printf '%s' "$JOURNAL_SUDOERS_B64" | base64 -d > "$tmp_jsudo"

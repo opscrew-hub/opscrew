@@ -120,9 +120,13 @@ export function remoteFollow(command: string | readonly string[], sudo: boolean)
 /** Docker's timestamp at the start of a `--timestamps` line, then a space and the text. */
 const TIMESTAMPED = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})) ?/;
 
+/** Maximum `-n` line count accepted by `/usr/local/libexec/opscrew-linuxgsm-journal-<app>`. */
+const MAX_JOURNAL_TAIL = 99_999;
+
 /**
  * Arguments for `/usr/local/libexec/opscrew-linuxgsm-journal-<app>`:
- * `-n <tail> [--since @<unix>] [-f]`.
+ * `-n <tail> [--since @<unix>] [-f]`. Caps `tail` at {@link MAX_JOURNAL_TAIL} to match the
+ * helper's 5-digit argument guard.
  * @throws OpsCrewError `INTERNAL` for an invalid tail or `since`.
  */
 export function journalHelperArgs(query: LogsQuery): string[] {
@@ -136,7 +140,7 @@ export function journalHelperArgs(query: LogsQuery): string[] {
   const sinceSeconds = since === undefined ? undefined : since.split(".")[0];
   return [
     "-n",
-    String(tail),
+    String(Math.min(tail, MAX_JOURNAL_TAIL)),
     ...(sinceSeconds === undefined ? [] : ["--since", `@${sinceSeconds}`]),
     ...(query.follow === true ? ["-f"] : []),
   ];

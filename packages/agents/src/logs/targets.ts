@@ -167,6 +167,8 @@ function noAnswer(server: string): OpsCrewError {
 interface SshAccess {
   remote: RemoteExec;
   sudo: boolean;
+  /** True when the login is not root and must invoke the read-only journal helper via `sudo -n`. */
+  journalSudo: boolean;
   words: Pick<DockerLogs, "where" | "audit"> & { server: string };
 }
 
@@ -227,6 +229,7 @@ async function cloudServerSsh(
   return {
     remote,
     sudo: false,
+    journalSudo: true,
     words: {
       where: named ? `on server ${APP_SERVER}` : "on the server",
       audit: "server",
@@ -253,6 +256,7 @@ async function extraServerLogs(
   return sshLogs(deps, {
     remote,
     sudo,
+    journalSudo: sudo,
     words: { where: `on server ${name}`, audit: `server ${name}`, server: `Server ${name}` },
   });
 }
@@ -289,6 +293,7 @@ async function ownServerSsh(
   return {
     remote: session.remote,
     sudo: facts.privilege === "sudo",
+    journalSudo: facts.privilege === "sudo",
     words: {
       where: named ? `on server ${APP_SERVER}` : "on your server",
       audit: "own server",
@@ -437,23 +442,32 @@ export interface JournalLogs {
 /** Notice journalctl prints on stderr with exit 0 when a user cannot read system unit journals. */
 const JOURNAL_PERMISSION_NOTICE = "not seeing messages from other users and the system";
 
+/** Stderr patterns indicating a server provisioned before the read-only journal helper existed. */
+function isMissingJournalHelper(stderr: string): boolean {
+  return (
+    stderr.includes(JOURNAL_PERMISSION_NOTICE) ||
+    stderr.includes("a password is required") ||
+    stderr.includes("command not found")
+  );
+}
+
 /** {@link JournalLogs} over SSH for a native systemd service (e.g. LinuxGSM, #376). */
 function sshJournalLogs(
   deps: Pick<PhaseDeps, "redactor">,
   app: string,
-  { remote, sudo, words }: SshAccess,
+  { remote, sudo, journalSudo, words }: SshAccess,
 ): JournalLogs {
   const noJournalPermission = (unit: string): OpsCrewError =>
     new OpsCrewError(
       "COMMAND_FAILED",
       `The SSH login ${words.where} cannot read the system journal for ${unit}.`,
       {
-        hint: `Run \`sudo journalctl -u ${unit} -n 50\` from an administrator login on the server, or re-apply the LinuxGSM host plan so the read-only journal helper is installed.`,
+        hint: `Run \`opscrew provision\` again to install the read-only journal helper, or run \`sudo journalctl -u ${unit} -n 50\` from an administrator login on the server.`,
       },
     );
   const failed = (unit: string, result: CommandResult): OpsCrewError => {
     if (result.exitCode === 255 || result.timedOut === true) return noAnswer(words.server);
-    if (result.stderr.includes(JOURNAL_PERMISSION_NOTICE)) return noJournalPermission(unit);
+    if (isMissingJournalHelper(result.stderr)) return noJournalPermission(unit);
     return new OpsCrewError(
       "COMMAND_FAILED",
       `Systemd journal ${words.where} could not read logs for ${unit} (exit code ${result.exitCode})${dockerSaid(result, deps.redactor)}.`,
@@ -465,7 +479,7 @@ function sshJournalLogs(
   return {
     ...words,
     async read(unit, query) {
-      const command = remoteRead(journalHelperCommand(app, query), true);
+      const command = remoteRead(journalHelperCommand(app, query), journalSudo);
       const result = await remote.run(command, { timeoutMs: 60_000 });
       if (result.exitCode !== 0) throw failed(unit, result);
       if (result.stderr.includes(JOURNAL_PERMISSION_NOTICE)) throw noJournalPermission(unit);
@@ -473,9 +487,16 @@ function sshJournalLogs(
     },
     async follow(unit, query, push, signal) {
       const helper = journalHelperCommand(app, { ...query, follow: true });
-      // On an own server with passwordless sudo, wrap in `sudo -n sh -c`; on a created server
-      // (`sudo === false`), `deploy` may only sudo the journal helper itself, not `sh -c`.
-      const command = sudo ? remoteFollow(helper, true) : remoteFollow(`sudo -n ${helper}`, false);
+      // On an own server with passwordless sudo, wrap in `sudo -n sh -c`. On a created server
+      // (`sudo === false, journalSudo === true`), `deploy` may only sudo the journal helper itself
+      // and cannot signal the root follower process, so stopping the follow relies on `journalctl`
+      // exiting when SSH closes its stdout. On an own server as root (`journalSudo === false`),
+      // run the helper directly without `sudo -n`.
+      const command = sudo
+        ? remoteFollow(helper, true)
+        : journalSudo
+          ? remoteFollow(`sudo -n ${helper}`, false)
+          : remoteFollow(helper, false);
       let result: CommandResult;
       try {
         result = await remote.run(command, {

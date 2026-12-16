@@ -91,6 +91,10 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
     });
     expect(journalLogLine("-- No entries --")).toBeUndefined();
     expect(() => journalHelperCommand("bad;rm -rf /", { tail: 20 })).toThrow();
+    // Large --tail values are capped to the helper's 5-digit limit (L6).
+    expect(journalHelperCommand("arma", { tail: 100_000 })).toBe(
+      "/usr/local/libexec/opscrew-linuxgsm-journal-arma -n 99999",
+    );
   });
 
   it("reads bounded, redacted journal lines through the root-owned helper before any deploy PR exists", async () => {
@@ -182,6 +186,41 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
         text: "vps armarserver[42]: started",
       },
     ]);
+
+    // On an own server logged in as root, invoke the helper directly without `sudo -n`.
+    const rootDir = await mkdtemp(join(tmpdir(), "opscrew-lgsm-own-root-"));
+    const rootDeps = await createTestPhaseDeps({
+      root: rootDir,
+      runner: ownRunner(),
+      interactive: false,
+    });
+    await recordOwnServer(rootDeps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+    });
+    const rootHost = new FakeHostServer(freshFacts({ user: "root", privilege: "root" }));
+    const rootRemote = fakeRemote((command) => {
+      if (command === "true") return { exitCode: 0, stdout: "", stderr: "" };
+      return {
+        exitCode: 0,
+        stdout: "2026-12-15T11:50:01.000000+0000 vps armarserver[42]: started\n",
+        stderr: "",
+      };
+    });
+    await collectLines(
+      await readLogs(rootDeps, nativeLinuxGsmPlan(true), {
+        tail: 20,
+        hostKey: ED25519_FINGERPRINT,
+        services: { own: { host: rootHost, remote: () => rootRemote.remote } },
+      }),
+    );
+    expect(rootRemote.commands).toEqual([
+      "true",
+      "/usr/local/libexec/opscrew-linuxgsm-journal-arma -n 20",
+    ]);
   });
 
   it("follows without repeating lines from the last second already read", async () => {
@@ -262,27 +301,35 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
     );
   });
 
-  it("reports a clear redacted error when the journal helper fails", async () => {
+  it("maps missing helper sudo errors on older servers to a plain provision/journalctl hint (L5)", async () => {
     const root = await mkdtemp(join(tmpdir(), "opscrew-lgsm-nojournal-"));
     const deps = await createTestPhaseDeps({ root });
     const plan = nativeLinuxGsmPlan();
     await recordServerAddress(deps.paths, { ipv4: "203.0.113.42" });
-    const { remote } = fakeRemote(() => ({
-      exitCode: 1,
-      stdout: "",
-      stderr: "sudo: /usr/local/libexec/opscrew-linuxgsm-journal-arma: command not found\n",
-    }));
 
-    const error = await readLogs(deps, plan, { services: { remote: () => remote } }).catch(
-      (e: unknown) => e,
-    );
-    expect(error).toMatchObject({
-      code: "COMMAND_FAILED",
-      message: expect.stringContaining("opscrew-gamesrv-arma.service"),
-    });
-    expect((error as OpsCrewError).hint).toContain(
-      "sudo journalctl -u opscrew-gamesrv-arma.service -n 50",
-    );
+    for (const stderr of [
+      "sudo: a password is required\n",
+      "sudo: /usr/local/libexec/opscrew-linuxgsm-journal-arma: command not found\n",
+    ]) {
+      const { remote } = fakeRemote(() => ({
+        exitCode: 1,
+        stdout: "",
+        stderr,
+      }));
+      const error = await readLogs(deps, plan, { services: { remote: () => remote } }).catch(
+        (e: unknown) => e,
+      );
+      expect(error).toMatchObject({
+        code: "COMMAND_FAILED",
+        message: expect.stringContaining(
+          "cannot read the system journal for opscrew-gamesrv-arma.service",
+        ),
+      });
+      expect((error as OpsCrewError).hint).toContain("opscrew provision");
+      expect((error as OpsCrewError).hint).toContain(
+        "sudo journalctl -u opscrew-gamesrv-arma.service -n 50",
+      );
+    }
   });
 
   it("points --failed users to opscrew logs when no failed-deploy files exist on a native LinuxGSM target", async () => {
