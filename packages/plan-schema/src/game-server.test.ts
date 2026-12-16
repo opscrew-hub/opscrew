@@ -1242,12 +1242,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini",
         [
           { pointer: "/ServerSettings/DifficultyOffset", type: "number", min: 0, max: 1 },
-          // Its section's SCRIPT name part keeps it read-only (spec FR-8906 checks every token).
-          {
-            pointer: "/~1Script~1ShooterGame.ShooterGameMode/bUseCorpseLocator",
-            type: "boolean",
-            access: "read",
-          },
+          { pointer: "/~1Script~1ShooterGame.ShooterGameMode/bUseCorpseLocator", type: "boolean" },
           { pointer: "/GlobalSetting", type: "string", maxLength: 8, enum: ["a", "b"] },
         ],
         { requireStopped: true },
@@ -1266,6 +1261,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     expect(parsed.writableConfigs).toHaveLength(4);
     const [json] = parsed.writableConfigs ?? [];
     expect(json).toMatchObject({ format: "json" });
+    expect(parsed.writableConfigs?.[1]).toMatchObject({
+      fields: [{ access: "read-write" }, { access: "read-write" }, { access: "read-write" }],
+    });
     expect(json && "fields" in json ? json.fields.map((field) => field.access) : []).toEqual([
       "read-write",
       "read-write",
@@ -1532,8 +1530,51 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       }
     });
 
+    it.each([
+      "/serverport",
+      "/rconport",
+      "/queryport",
+      "/game/serverhost",
+      "/webhookurl",
+      "/savedir",
+      "/logpath",
+      "/startcommand",
+      "/runcmd",
+      "/bindaddress",
+    ])("refuses read-write on the compound name %j, and grants it read", (pointer) => {
+      const format = pointer.split("/").length === 2 ? "properties" : "json";
+      const file = format === "json" ? "a.json" : "a.properties";
+      const issues = pointerIssues(format, file, intField(pointer));
+      // webhookurl is also secret-shaped (WEBHOOK), which no access may grant.
+      expect(issues).toHaveLength(1);
+      if (pointer !== "/webhookurl") {
+        expect(issues[0]).toContain("set access: read");
+        expect(pointerIssues(format, file, intField(pointer, { access: "read" }))).toEqual([]);
+      }
+    });
+
+    it("checks only the field's own key, never its section or parent names", () => {
+      const ark = "/~1Script~1ShooterGame.ShooterGameMode";
+      expect(pointerIssues("ini", "Game.ini", intField(`${ark}/bUseCorpseLocator`))).toEqual([]);
+      expect(
+        pointerIssues("ini", "Game.ini", intField(`${ark}/MaxNumberOfPlayersInTribe`)),
+      ).toEqual([]);
+      expect(pointerIssues("ini", "Game.ini", intField(`${ark}/RconPort`))).toEqual([
+        expect.stringContaining('names "RconPort", whose RCON'),
+      ]);
+      expect(pointerIssues("json", "a.json", intField("/network/hostPort/maxPlayers"))).toEqual([]);
+      expect(pointerIssues("json", "a.json", intField("/mods/workshop/enabledCount"))).toEqual([]);
+    });
+
     it("lets read-write names through that only contain those letters", () => {
-      for (const pointer of ["/gamemode", "/game_mode", "/level-name", "/hostname", "/ship"]) {
+      for (const pointer of [
+        "/gamemode",
+        "/game_mode",
+        "/level-name",
+        "/hostname",
+        "/ship",
+        "/portal",
+      ]) {
         expect(pointerIssues("properties", "a.properties", intField(pointer)), pointer).toEqual([]);
       }
     });

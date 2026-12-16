@@ -487,6 +487,20 @@ const READ_ONLY_NAME_PARTS = new Set([
   "WORKSHOP",
 ]);
 
+/**
+ * Endings that mark a compound name part as read-only too (`serverport`, `rconport`, `queryport`),
+ * while `hostname` and `gamemode` stay editable.
+ */
+const READ_ONLY_NAME_ENDINGS = ["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD"];
+
+/** The name part of `key` that keeps its field read-only (spec FR-8906), if any. */
+function readOnlyNamePart(key: string): string | undefined {
+  return keyTokens(key).find(
+    (part) =>
+      READ_ONLY_NAME_PARTS.has(part) || READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end)),
+  );
+}
+
 /** Whether owners may only read a typed field, or also change it (spec FR-8903). */
 export const GAME_CONFIG_ACCESS = ["read", "read-write"] as const;
 
@@ -531,8 +545,10 @@ export function formatGameConfigPointer(tokens: readonly string[]): string {
  * - its depth: `json` 1 to 8 tokens, `ini` `/<key>` or `/<section>/<key>`, `properties` and
  *   `keyvalue` exactly `/<key>`; an `ini` key never starts with `+`, `-`, `.` or `!`;
  * - no secret-shaped token anywhere ({@link isSecretGameConfigKey}), even with `access: read`;
- * - with `access: read-write`, no token with a name part that marks a port, an address, a command,
- *   a file location or loaded content.
+ * - with `access: read-write`, no name part of the field's own key (the last token; never a
+ *   section or parent name) that marks a port, an address, a command, a file location or loaded
+ *   content, nor a compound part ending in `port`, `host`, `address`, `url`, `path`, `dir`,
+ *   `command` or `cmd`.
  */
 export function gameConfigPointerIssue(
   pointer: string,
@@ -572,13 +588,9 @@ export function gameConfigPointerIssue(
   if (secret !== undefined) {
     return `names "${secret}", which looks like a secret or credential, so not even access: read may grant it (ADR 0043 D6); drop this field`;
   }
-  if (access === "read-write") {
-    for (const token of tokens) {
-      const part = keyTokens(token).find((name) => READ_ONLY_NAME_PARTS.has(name));
-      if (part !== undefined) {
-        return `names "${token}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
-      }
-    }
+  const part = access === "read-write" ? readOnlyNamePart(key) : undefined;
+  if (part !== undefined) {
+    return `names "${key}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
   }
   return undefined;
 }
