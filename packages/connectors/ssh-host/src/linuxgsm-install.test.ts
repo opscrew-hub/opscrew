@@ -324,6 +324,56 @@ esac`,
     expect(h.calls()).toContain("launcher auto-install");
   });
 
+  it("on Ubuntu, installs only with the universe component enabled, which it never enables itself", () => {
+    const universe =
+      "Enable Ubuntu's universe component (`sudo add-apt-repository universe`) and run `opscrew provision` again.";
+    const aptCalls = () => h.calls().filter((call) => /^(apt-get|dpkg --add)/.test(call));
+    h.write(
+      "/etc/os-release",
+      'NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\nVERSION_CODENAME=noble\n',
+    );
+    // Only main, and universe in a comment: nothing changes, and it says what to enable.
+    h.write("/etc/apt/sources.list", "# deb http://archive.ubuntu.com/ubuntu noble universe\n");
+    h.write(
+      "/etc/apt/sources.list.d/ubuntu.sources",
+      "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main restricted\n",
+    );
+    const missing = run(scripts.apply);
+    expect(missing.status).not.toBe(0);
+    expect(missing.stderr).toContain(universe);
+    expect(aptCalls()).toEqual([]);
+    expect(h.read("/etc/apt/sources.list.d/ubuntu.sources")).toContain(
+      "Components: main restricted\n",
+    );
+
+    // Enabled in the deb822 sources Ubuntu 24.04 ships, or in a one-line sources.list.
+    h.write(
+      "/etc/apt/sources.list.d/ubuntu.sources",
+      "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main restricted universe\n",
+    );
+    const deb822 = run(scripts.apply);
+    expect(deb822.status, deb822.stderr).toBe(0);
+    expect(aptCalls().some((call) => call.endsWith(" update"))).toBe(true);
+    h.write("/etc/apt/sources.list.d/ubuntu.sources", "Components: main\n");
+    h.write(
+      "/etc/apt/sources.list",
+      "deb [arch=amd64] http://archive.ubuntu.com/ubuntu noble main universe\n",
+    );
+    const oneLine = run(scripts.apply);
+    expect(oneLine.status, oneLine.stderr).toBe(0);
+  });
+
+  it("never asks for Ubuntu's universe component on another distribution", () => {
+    h.write("/etc/os-release", 'NAME="Debian GNU/Linux"\nID=debian\nVERSION_CODENAME=bookworm\n');
+    h.write("/etc/apt/sources.list", "deb http://deb.debian.org/debian bookworm main\n");
+    const result = run(scripts.apply);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).not.toContain("universe");
+    expect(h.calls().some((call) => call.startsWith("apt-get") && call.endsWith(" update"))).toBe(
+      true,
+    );
+  });
+
   it("deletes the empty environment file older versions left and keeps it gone", async () => {
     h.write("/etc/opscrew/gamesrv/arma.env", "");
     const result = run(scripts.apply);

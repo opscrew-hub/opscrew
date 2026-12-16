@@ -1005,6 +1005,20 @@ if command -v docker >/dev/null 2>&1; then
     fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
   [ -z "$containers" ] || fail "A Docker app container still exists for $APP. In-place migration is unsupported. Set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again, or back up the game and provision LinuxGSM on a fresh dedicated server."
 fi
+# pigz and some i386 libraries are in Ubuntu's universe component, which minimal images leave off.
+# Its sources stay the user's: say what to enable before anything changes.
+os_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d "\\"'" | head -n 1) || os_id=''
+if [ "$os_id" = ubuntu ]; then
+  universe=0
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$file" ] || continue
+    if grep -Eq '^[[:space:]]*(deb[[:space:]]|Components:).*[[:space:]]universe([[:space:]]|$)' "$file"; then
+      universe=1
+    fi
+  done
+  [ "$universe" = 1 ] ||
+    fail "Enable Ubuntu's universe component (\\\`sudo add-apt-repository universe\\\`) and run \\\`opscrew provision\\\` again."
+fi
 if [ "$NEEDS_I386" = "1" ]; then
   [ "$(dpkg --print-architecture)" = amd64 ] ||
     fail "$SERVER_SCRIPT requires i386 libraries for SteamCMD or the game itself. Use an x86-64 (amd64) server."
