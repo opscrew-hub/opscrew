@@ -85,3 +85,4 @@
   - **RoadRunner:** `rr serve -c /app/.rr.yaml -o http.pool.num_workers=${OPSCREW_PHP_WORKERS}`, with a rendered `.rr.yaml` carrying what Octane's flags would set.
   - **Details:** the measured table and the full environment list are in `research.md`, section "T8303b drain-gate spike".
   - **Octane config patch:** in direct mode OpsCrew writes the server options itself, so the `adapt` patch to `config/octane.php` is needed only when the app's own config sets them differently.
+- **Caddy admin off for FrankenPHP (T8303b review):** with direct starts, nothing uses Caddy's admin API (OpsCrew restarts containers rather than reloading), so the rendered Caddyfile sets `admin off`. Left on, it could be reached on loopback from the app (an SSRF to `localhost:2019` could `/load` or `/stop`). This supersedes T8304e's rule that the loopback admin stays enabled on 2019; T8305 changes the validator to match.
