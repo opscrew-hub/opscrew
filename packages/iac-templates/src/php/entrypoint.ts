@@ -41,6 +41,13 @@ export interface PhpEntrypointOptions {
    * Octane runtime only.
    */
   stateFile?: boolean;
+  /**
+   * For WordPress whose own settings read `WP_SITEURL` from the environment (Bedrock's, the
+   * Composer layout's): WordPress's own folder under the site's address, such as `/wp`. The
+   * entrypoint then exports `WP_SITEURL` as `WP_HOME` followed by it, for every process, unless
+   * the container sets `WP_SITEURL` itself. Segments of letters, digits, `.`, `-` and `_` only.
+   */
+  wordpressSiteUrlPath?: string;
 }
 
 /** {@link phpEntrypointEnv}'s options: {@link PhpEntrypointOptions.stateFile}. */
@@ -57,6 +64,9 @@ export interface PhpEntrypointRoots {
   tmp: string;
   cgroup: string;
 }
+
+/** {@link PhpEntrypointOptions.wordpressSiteUrlPath}: `/wp`, `/wordpress`, `/cms/wp`. */
+const SITE_URL_PATH = /^(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)+$/;
 
 const ROOTS: PhpEntrypointRoots = { app: "/app", tmp: "/tmp", cgroup: "/sys/fs/cgroup" };
 
@@ -146,6 +156,20 @@ export function phpEntrypointSh(
       `if [ -z "\${${key}:+set}" ]; then`,
       `  printf 'opscrew: ${key} is not set, so the app does not start. OpsCrew generates it on the first deploy; to make a new one, run npx opscrew rotate app:${key}\\n' >&2`,
       "  exit 1",
+      "fi",
+    );
+  }
+  const siteUrlPath = options.wordpressSiteUrlPath;
+  if (siteUrlPath !== undefined) {
+    if (framework !== "wordpress" || !SITE_URL_PATH.test(siteUrlPath)) {
+      throw new Error(
+        `WordPress's folder under the site's address must be a path such as /wp, for WordPress only: ${siteUrlPath}`,
+      );
+    }
+    lines.push(
+      "# WordPress's own folder under the site's address, for its settings that read WP_SITEURL.",
+      `if [ -z "\${WP_SITEURL:-}" ] && [ -n "\${WP_HOME:-}" ]; then`,
+      `  export WP_SITEURL="\${WP_HOME%/}${siteUrlPath}"`,
       "fi",
     );
   }

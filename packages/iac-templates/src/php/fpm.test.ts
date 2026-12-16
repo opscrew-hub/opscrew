@@ -22,6 +22,8 @@ import {
   type PhpFpmOptions,
   phpFpmSupervisorSh,
   phpFpmSymfonyStages,
+  phpWordPressImage,
+  phpWordPressSiteUrlPath,
   renderPhpFpmImage,
 } from "./fpm";
 import { phpSizerEnv } from "./sizer";
@@ -835,12 +837,39 @@ describe("renderPhpFpmImage for WordPress", () => {
     expect(classic().env).not.toHaveProperty("DISABLE_WP_CRON");
   });
 
+  it("gives Bedrock's and the Composer site's settings WP_SITEURL under WP_HOME, and the classic site none", () => {
+    const entrypoint = (image: ReturnType<typeof render>) =>
+      image.files[PHP_FPM_FILES.entrypoint] ?? "";
+    expect(entrypoint(bedrock())).toContain(`export WP_SITEURL="\${WP_HOME%/}/wp"`);
+    expect(entrypoint(composer())).toContain(`export WP_SITEURL="\${WP_HOME%/}/wordpress"`);
+    expect(entrypoint(classic())).not.toContain("WP_SITEURL");
+    expect(phpWordPressSiteUrlPath({ layout: "classic" })).toBeUndefined();
+    expect(phpWordPressSiteUrlPath({ layout: "bedrock" })).toBe("/wp");
+    expect(phpWordPressSiteUrlPath(composerSite())).toBe("/wordpress");
+  });
+
+  it("plans the uploads folder and WP-Cron's job from the layout alone, as the image has them", () => {
+    for (const [image, site] of [
+      [classic(), classicSite()],
+      [bedrock(), bedrockSite()],
+      [composer(), composerSite()],
+    ] as const) {
+      expect(phpWordPressImage(site)).toEqual(image.wordpress);
+    }
+    expect(() =>
+      phpWordPressImage({ layout: "composer", core: "wp", uploads: "public/up" }),
+    ).toThrow(/must be a folder in public\//);
+  });
+
   it("runs no Laravel step", () => {
-    for (const image of [classic(), bedrock(), composer()]) {
+    const siteUrlPaths = [undefined, "/wp", "/wordpress"];
+    for (const [i, image] of [classic(), bedrock(), composer()].entries()) {
+      const wordpressSiteUrlPath = siteUrlPaths[i];
       expect(image.files[PHP_FPM_FILES.entrypoint]).toBe(
         phpEntrypointSh({
           runtime: "php-fpm",
           framework: "wordpress",
+          ...(wordpressSiteUrlPath === undefined ? {} : { wordpressSiteUrlPath }),
           webCommand: [PHP_FPM_FILES.supervisor],
         }),
       );

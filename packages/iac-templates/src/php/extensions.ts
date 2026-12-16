@@ -76,12 +76,35 @@ export const PHP_IMAGE_EXTENSIONS: Readonly<Record<PhpMinor, ReadonlySet<string>
 };
 
 /**
+ * Why OpsCrew can't build the PHP extension `name` (as `install-php-extensions` names it) into an
+ * image of PHP `minor`, in a plain sentence that says what to do; undefined when it can: the image
+ * already loads it ({@link PHP_IMAGE_EXTENSIONS}), it is built from the image's PHP source
+ * ({@link PHP_SOURCE_EXTENSIONS}), or its PECL pin ({@link PECL_EXTENSIONS}) covers `minor` and
+ * needs no `configure` flags of its own (Swoole's and OpenSwoole's curl hooks, which only their
+ * runtime's image builds).
+ */
+export function phpExtensionProblem(minor: PhpMinor, name: string): string | undefined {
+  if (PHP_IMAGE_EXTENSIONS[minor].has(name) || SOURCE.has(name)) return undefined;
+  const pin = Object.hasOwn(PECL, name) ? PECL[name] : undefined;
+  if (pin === undefined) {
+    return `OpsCrew has no pinned version of the PHP extension "${name}", and PHP ${minor}'s image doesn't load it, so OpsCrew can't build it into the image. Check its name (as install-php-extensions names it, such as pdo_mysql), remove it from app.build.phpExtensions, or ask for its pin on OpsCrew's issue tracker.`;
+  }
+  if (!pin.php.includes(minor)) {
+    return `OpsCrew has no verified pin of ${name} for PHP ${minor} (only ${pin.php.join(", ")}): set app.build.phpVersion to one of those, or remove ${name}.`;
+  }
+  if (pin.configure !== undefined) {
+    return `The PHP extension ${name} is built with its own configure flags, only in the "${name === "openswoole" ? "swoole" : name}" runtime's image: choose phpRuntime "swoole", or remove ${name}.`;
+  }
+  return undefined;
+}
+
+/**
  * The Dockerfile lines that build `extensions` (names as `install-php-extensions` takes them, such
  * as `pdo_mysql` or `redis`) into an image of PHP `minor`, each once; none when the image already
  * loads them all. The modules the image already loads ({@link PHP_IMAGE_EXTENSIONS}: `mbstring`,
- * `dom`, `opcache`, …) are left out. It refuses any other name with no pin, a PECL extension whose
- * pin leaves out `minor`, and one built with its own `configure` flags (Swoole's and OpenSwoole's
- * curl hooks), which only its runtime's image builds.
+ * `dom`, `opcache`, …) are left out. It refuses, with {@link phpExtensionProblem}'s sentence, any
+ * other name with no pin, a PECL extension whose pin leaves out `minor`, and one built with its own
+ * `configure` flags.
  */
 export function phpExtensionLines(minor: PhpMinor, extensions: readonly string[]): string[] {
   const loaded = PHP_IMAGE_EXTENSIONS[minor];
@@ -90,25 +113,11 @@ export function phpExtensionLines(minor: PhpMinor, extensions: readonly string[]
   const pecl: [string, PeclExtensionPin][] = [];
   const fromSource: string[] = [];
   for (const name of names) {
+    const problem = phpExtensionProblem(minor, name);
+    if (problem !== undefined) throw new Error(problem);
     const pin = Object.hasOwn(PECL, name) ? PECL[name] : undefined;
-    if (pin === undefined) {
-      if (!SOURCE.has(name)) {
-        throw new Error(
-          `OpsCrew has no pinned version of the PHP extension "${name}", and PHP ${minor}'s image doesn't load it, so OpsCrew can't build it into the image. Check its name (as install-php-extensions names it, such as pdo_mysql), remove it from app.build.phpExtensions, or ask for its pin on OpsCrew's issue tracker.`,
-        );
-      }
-      fromSource.push(name);
-    } else if (!pin.php.includes(minor)) {
-      throw new Error(
-        `OpsCrew has no verified pin of ${name} for PHP ${minor} (only ${pin.php.join(", ")}): set app.build.phpVersion to one of those, or remove ${name}.`,
-      );
-    } else if (pin.configure !== undefined) {
-      throw new Error(
-        `The PHP extension ${name} is built with its own configure flags, only in the "${name === "openswoole" ? "swoole" : name}" runtime's image: choose phpRuntime "swoole", or remove ${name}.`,
-      );
-    } else {
-      pecl.push([name, pin]);
-    }
+    if (pin === undefined) fromSource.push(name);
+    else pecl.push([name, pin]);
   }
   const lines = [
     `COPY --from=${IMAGES.phpExtensionInstaller.ref} /usr/bin/install-php-extensions ${INSTALLER}`,
