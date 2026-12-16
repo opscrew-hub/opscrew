@@ -4,10 +4,10 @@
 
 ## Wave 1: Detection, Schema, Feature Gate & Native CI Matrix
 
-- [ ] **T8301** Confirm/add `symfony` & `wordpress` (classic + Bedrock) frameworks, detect `laravel/octane`, `ext-swoole`/`ext-openswoole`, locked `spiral/roadrunner-*`, `.rr.yaml`, repo-root `./rr`, `TrustProxies` (Laravel 11+ `bootstrap/app.php` AND ≤10 `TrustProxies.php`), WordPress `wp-config.php`/`.htaccess`, Laravel major version, and deterministic PHP minor derivation in `packages/detect` + unit tests
-- [ ] **T8302a** Add `ENABLED_PHP_RUNTIMES` release feature gate (with test) and `phpRuntime`, `phpSwooleExtension`, `phpVersion` (`8.2..8.5`), `phpWorkers`, `phpTaskWorkers`, `phpMaxRequests`, `phpWorkerMemoryMb`, `phpMemoryLimitMb`, `phpRequestTimeoutSeconds`, `phpConfigCache`, `phpSkipPostAutoloadScripts`, `phpAuthoritativeAutoload`, `phpSymfonyBuildWarmup` to `packages/plan-schema` and regenerate `declared.schema.json` + `plan.schema.json`
-- [ ] **T8302b** *(depends on T8301)* Implement and test `phpRuntime × builder × framework` validation matrix (3-column `own-dockerfile` hard-error enforcement per Constitution I, hard error on mismatched `phpSwooleExtension`/`phpTaskWorkers`, policy-level plan-hash binding) in `packages/plan-schema`
-- [ ] **T8302c** Add native `amd64` + `arm64` GitHub Actions runners for the PHP runtime smoke matrix (avoiding QEMU timeouts on Swoole/OpenSwoole compiles and gating the `0.2.18` release cut)
+- [x] **T8301** Confirm/add `symfony` & `wordpress` (classic + Bedrock) frameworks, detect `laravel/octane`, `ext-swoole`/`ext-openswoole`, locked `spiral/roadrunner-*`, `.rr.yaml`, repo-root `./rr`, `TrustProxies` (Laravel 11+ `bootstrap/app.php` AND ≤10 `TrustProxies.php`), WordPress `wp-config.php`/`.htaccess`, Laravel major version, and deterministic PHP minor derivation in `packages/detect` + unit tests
+- [x] **T8302a** Add `ENABLED_PHP_RUNTIMES` release feature gate (with test) and `phpRuntime`, `phpSwooleExtension`, `phpVersion` (`8.2..8.5`), `phpWorkers`, `phpTaskWorkers`, `phpMaxRequests`, `phpWorkerMemoryMb`, `phpMemoryLimitMb`, `phpRequestTimeoutSeconds`, `phpConfigCache`, `phpSkipPostAutoloadScripts`, `phpAuthoritativeAutoload`, `phpSymfonyBuildWarmup` to `packages/plan-schema` and regenerate `declared.schema.json` + `plan.schema.json`
+- [x] **T8302b** *(depends on T8301)* Implement and test `phpRuntime × builder × framework` validation matrix (3-column `own-dockerfile` hard-error enforcement per Constitution I, hard error on mismatched `phpSwooleExtension`/`phpTaskWorkers`, policy-level plan-hash binding) in `packages/plan-schema`
+- [x] **T8302c** Add native `amd64` + `arm64` GitHub Actions runners for the PHP runtime smoke matrix (avoiding QEMU timeouts on Swoole/OpenSwoole compiles and gating the `0.2.18` release cut)
 
 ## Wave 2: Pins, Drain-Gate Spike, Shared Base/Validators, Target Matrix & Runtime Renderers
 
