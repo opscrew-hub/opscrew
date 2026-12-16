@@ -12,7 +12,9 @@
  * environment with no database or cache store to reach, and for Laravel compiles the Blade views
  * into `/app/.laravel-views-prewarm`, which the entrypoint (`phpEntrypointSh`) copies into
  * `/tmp/laravel/views` (with `phpSkipPostAutoloadScripts`, which leaves the app's packages
- * undiscovered, it only makes that folder: the views compile at runtime). An app with a `build`
+ * undiscovered, it only makes that folder: the views compile at runtime). For Symfony it compiles
+ * `.env.local.php` for prod, installs the bundles' public assets and, when the plan asks, warms the
+ * cache into `/app/.symfony-cache-prewarm` ({@link symfonySteps}). An app with a `build`
  * script in its `package.json` then gets an `assets` stage: the `build` stage with the pinned
  * Node.js and npm of its libc added, so the front end's build (Vite) can run `php artisan`, as
  * Wayfinder's and Ziggy's plugins do, in the same safe environment.
@@ -49,8 +51,14 @@ export interface PhpBuildStagesOptions {
    * `build.buildCommand` (a `build` script), `packageManager` and the Node.js version.
    */
   facts: ProjectFacts;
-  /** The plan's `app.build`: `phpAuthoritativeAutoload` and `phpSkipPostAutoloadScripts`. */
-  build?: Pick<AppBuild, "phpAuthoritativeAutoload" | "phpSkipPostAutoloadScripts">;
+  /**
+   * The plan's `app.build`: `phpAuthoritativeAutoload`, `phpSkipPostAutoloadScripts` and, for
+   * Symfony, `phpSymfonyBuildWarmup`.
+   */
+  build?: Pick<
+    AppBuild,
+    "phpAuthoritativeAutoload" | "phpSkipPostAutoloadScripts" | "phpSymfonyBuildWarmup"
+  >;
   /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
   resolveImageDigest?: ResolveImageDigest;
 }
@@ -59,6 +67,8 @@ export interface PhpBuildStagesOptions {
 export interface PhpBuildStages {
   /** The `build` stage, then the `assets` stage when the app has one. */
   stages: string[];
+  /** The last of those stages, whose `/app` the runtime stage takes. */
+  stage: "build" | "assets";
   /**
    * The runtime stage's last lines: the app from the last of those stages, at `/app` and owned by
    * root; Laravel's `storage/` folders made for uid 10001; the entrypoint's environment
@@ -124,6 +134,7 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
     "# Dumping the autoloader runs the app's post-autoload-dump scripts (package:discover).",
     `RUN rm -f auth.json && ${dump}`,
   ];
+  if (framework === "symfony") stages.push(...symfonySteps(options.build));
   if (framework === "laravel" && options.build?.phpSkipPostAutoloadScripts === true) {
     stages.push(
       "# Without package:discover the views can't compile here; they compile when first served.",
@@ -137,10 +148,8 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   }
   const assets = facts.build.buildCommand === undefined ? undefined : assetsStage(options);
   if (assets !== undefined) stages.push(...assets);
-  const app = [
-    `COPY --from=${assets === undefined ? "build" : "assets"} /app /app`,
-    "WORKDIR /app",
-  ];
+  const stage = assets === undefined ? "build" : "assets";
+  const app = [`COPY --from=${stage} /app /app`, "WORKDIR /app"];
   if (framework === "laravel") {
     app.push(
       "# The folders the app writes to under storage/, its user's: a volume there starts with them.",
@@ -149,7 +158,38 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   }
   if (Object.keys(runtimeEnv).length > 0) app.push(envLine(runtimeEnv));
   app.push(`USER ${APP_USER}`);
-  return { stages, app };
+  return { stages, stage, app };
+}
+
+/**
+ * Symfony's build steps, after the autoloader's dump, in the safe build environment:
+ * `.env.local.php` for prod from `composer dump-env prod --empty` (OpsCrew's `.dockerignore` keeps
+ * every `.env` file out of the build, so it holds only `APP_ENV=prod`, nothing secret, and the
+ * app reads the rest from the container's environment); the bundles' public assets copied into
+ * `public/bundles/` (Symfony hooks `assets:install` on `post-install-cmd`, which `--no-scripts`
+ * skips), unless `phpSkipPostAutoloadScripts`; and with `phpSymfonyBuildWarmup` the cache warmed
+ * into `/tmp/symfony/cache` and kept at `/app/.symfony-cache-prewarm`, which the entrypoint copies
+ * back before its own `cache:warmup`.
+ */
+function symfonySteps(build: PhpBuildStagesOptions["build"]): string[] {
+  const steps = [
+    "# Symfony's .env.local.php for prod: only APP_ENV=prod, since no .env file is in the build;",
+    "# the app reads the rest, APP_SECRET among it, from the container's environment.",
+    "RUN composer dump-env prod --empty",
+  ];
+  if (build?.phpSkipPostAutoloadScripts !== true) {
+    steps.push(
+      "# The bundles' public assets, which composer install's skipped scripts would have copied.",
+      "RUN php bin/console assets:install public --no-interaction",
+    );
+  }
+  if (build?.phpSymfonyBuildWarmup === true) {
+    steps.push(
+      "# The cache warmed for APP_CACHE_DIR, which the entrypoint copies there before its warm-up.",
+      "RUN php bin/console cache:warmup --env=prod --no-interaction && mv /tmp/symfony/cache /app/.symfony-cache-prewarm",
+    );
+  }
+  return steps;
 }
 
 /**

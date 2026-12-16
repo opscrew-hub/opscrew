@@ -1,0 +1,6 @@
+# The skeleton's router.default_uri reads DEFAULT_URI; this fixture leaves it out, so APP_SECRET is
+# its only environment variable and its cache can warm in the build (phpSymfonyBuildWarmup).
+when@prod:
+    framework:
+        router:
+            strict_requirements: null

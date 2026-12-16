@@ -583,6 +583,29 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const missing = start(roots, options, {});
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("opscrew: APP_SECRET is not set");
+    // No cache warmed in the build: nothing to copy.
+    expect(existsSync(`${roots.tmp}/symfony/cache`)).toBe(false);
+  });
+
+  it("copies the cache the build warmed into /tmp/symfony/cache before cache:warmup", () => {
+    const roots = container();
+    mkdirSync(`${roots.app}/.symfony-cache-prewarm/prod`, { recursive: true });
+    writeFileSync(
+      `${roots.app}/.symfony-cache-prewarm/prod/App_KernelProdContainer.php`,
+      "<?php\n",
+    );
+    const options = {
+      runtime: "php-fpm",
+      framework: "symfony",
+      webCommand: ["echo", "sf"],
+    } as const;
+    // The warm-up fails, so the copy came first.
+    const run = start(roots, options, { APP_SECRET, OPSCREW_FAKE_FAIL: "cache:warmup" });
+    expect(run.status).toBe(1);
+    expect(
+      readFileSync(`${roots.tmp}/symfony/cache/prod/App_KernelProdContainer.php`, "utf8"),
+    ).toBe("<?php\n");
+    expect(start(roots, options, { APP_SECRET }).stdout).toBe("sf\n");
   });
 
   it.each<[SizedPhpRuntime, PhpFramework]>([

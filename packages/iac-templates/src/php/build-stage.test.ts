@@ -198,11 +198,74 @@ describe("phpBuildStages: Blade views", () => {
   });
 });
 
+describe("phpBuildStages: Symfony", () => {
+  const SYMFONY = { framework: "symfony", runtime: "php-fpm", libc: "musl" } as const;
+  const DUMP_ENV = "RUN composer dump-env prod --empty";
+  const ASSETS = "RUN php bin/console assets:install public --no-interaction";
+  const WARMUP =
+    "RUN php bin/console cache:warmup --env=prod --no-interaction && mv /tmp/symfony/cache /app/.symfony-cache-prewarm";
+
+  it("compiles .env.local.php for prod with no .env values, after the autoloader", () => {
+    const { stages: lines } = stages(SYMFONY);
+    expect(lines.indexOf(DUMP_ENV)).toBeGreaterThan(
+      lines.indexOf(runWith(lines, "composer dump-autoload")),
+    );
+    expect(lines.filter((l) => l.includes("dump-env"))).toEqual([DUMP_ENV]);
+  });
+
+  it("installs the bundles' public assets into public/bundles after the dump, in the safe build environment", () => {
+    const { stages: lines } = stages(SYMFONY);
+    const assets = lines.indexOf(ASSETS);
+    expect(assets).toBeGreaterThan(lines.indexOf(DUMP_ENV));
+    const env = lines.find((l) => l.startsWith("ENV ")) ?? "";
+    expect(lines.indexOf(env)).toBeLessThan(assets);
+    for (const pair of ["APP_ENV=prod", "DB_CONNECTION=null", "APP_CACHE_DIR=/tmp/symfony/cache"]) {
+      expect(env).toContain(pair);
+    }
+  });
+
+  it("skips assets:install when the app's Composer scripts are skipped, but still dumps the env", () => {
+    const { stages: lines } = stages({ ...SYMFONY, build: { phpSkipPostAutoloadScripts: true } });
+    expect(lines.join("\n")).not.toContain("assets:install");
+    expect(lines).toContain(DUMP_ENV);
+  });
+
+  it("warms the cache in the build only with phpSymfonyBuildWarmup, keeping it at /app/.symfony-cache-prewarm", () => {
+    expect(stages(SYMFONY).stages.join("\n")).not.toContain("cache:warmup");
+    const { stages: lines } = stages({ ...SYMFONY, build: { phpSymfonyBuildWarmup: true } });
+    expect(lines.indexOf(WARMUP)).toBeGreaterThan(lines.indexOf(ASSETS));
+  });
+
+  it("builds the front end after Symfony's steps", () => {
+    const { stages: lines, stage } = stages({
+      ...SYMFONY,
+      facts: facts(VITE),
+      build: { phpSymfonyBuildWarmup: true },
+    });
+    expect(lines.indexOf("FROM build AS assets")).toBeGreaterThan(lines.indexOf(WARMUP));
+    expect(stage).toBe("assets");
+  });
+
+  it("runs no Symfony step for another framework", () => {
+    for (const framework of ["laravel", "wordpress", "php"] as const) {
+      const all = stages({
+        framework,
+        runtime: "php-fpm",
+        build: { phpSymfonyBuildWarmup: true },
+      }).stages.join("\n");
+      for (const step of ["dump-env", "bin/console", ".symfony-cache-prewarm"]) {
+        expect(all).not.toContain(step);
+      }
+    }
+  });
+});
+
 describe("phpBuildStages: Node.js assets", () => {
   it("builds no assets stage for an app without a build script", () => {
-    const { stages: lines, app } = stages();
+    const { stages: lines, app, stage } = stages();
     expect(lines.some((l) => l.includes(" AS assets"))).toBe(false);
     expect(app).toContain("COPY --from=build /app /app");
+    expect(stage).toBe("build");
   });
 
   it("builds the assets with npm in the build stage, with the glibc Node.js copied in", () => {
@@ -227,6 +290,7 @@ describe("phpBuildStages: Node.js assets", () => {
     expect(build).toContain("rm -rf node_modules");
     expect(app).toContain("COPY --from=assets /app /app");
     expect(app).not.toContain("COPY --from=build /app /app");
+    expect(stages({ facts: facts(VITE) }).stage).toBe("assets");
   });
 
   it("copies the musl Node.js onto an Alpine PHP stage, with libstdc++", () => {

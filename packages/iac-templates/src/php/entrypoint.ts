@@ -77,7 +77,8 @@ export function phpEntrypointEnv(
  * `OCTANE_STATE_FILE`, as Octane 2.18 and later publish it), so two releases' containers sharing
  * `storage/` never share it. That probe writes the value to a file under `/tmp/laravel/` and sends
  * everything the app prints to stderr, so neither its output nor its errors are taken for the
- * value. For Symfony it runs
+ * value. For Symfony it copies the cache the build warmed (`/app/.symfony-cache-prewarm`, with
+ * `phpSymfonyBuildWarmup`), when there is one, into `/tmp/symfony/cache`, then runs
  * `cache:warmup --env=prod`. WordPress, plain PHP and standalone RoadRunner run no framework step.
  */
 export function phpEntrypointSh(
@@ -118,7 +119,14 @@ export function phpEntrypointSh(
   lines.push("opscrew_php_size");
   if (laravel) lines.push(...laravelSteps(options.configCache !== false, octane, roots));
   if (framework === "symfony") {
+    const prewarm = `${roots.app}/.symfony-cache-prewarm`;
+    const cache = `${roots.tmp}/symfony/cache`;
     lines.push(
+      "# The cache the build warmed, with phpSymfonyBuildWarmup.",
+      `if [ -d '${prewarm}' ]; then`,
+      `  mkdir -p '${cache}'`,
+      `  cp -R '${prewarm}/.' '${cache}/'`,
+      "fi",
       "if ! php bin/console cache:warmup --env=prod --no-interaction; then",
       "  printf 'opscrew: php bin/console cache:warmup failed, so the app does not start; fix what it reports above.\\n' >&2",
       "  exit 1",
