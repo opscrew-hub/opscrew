@@ -1997,6 +1997,19 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       webRoot?: string;
       githubToken?: boolean;
       phpExtensions?: string[];
+      phpRuntime?: "frankenphp" | "frankenphp-octane" | "php-fpm";
+      phpSwooleExtension?: "swoole" | "openswoole";
+      phpVersion?: "8.2" | "8.3" | "8.4" | "8.5";
+      phpWorkers?: number;
+      phpTaskWorkers?: number;
+      phpMaxRequests?: number;
+      phpWorkerMemoryMb?: number;
+      phpMemoryLimitMb?: number;
+      phpRequestTimeoutSeconds?: number;
+      phpConfigCache?: boolean;
+      phpSkipPostAutoloadScripts?: boolean;
+      phpAuthoritativeAutoload?: boolean;
+      phpSymfonyBuildWarmup?: boolean;
     }>();
     for (const probe of ["node", "python", "ruby", "php", "wget", "bash", "none"]) {
       expect(DeployPlanSchema.parse(withBuild(plan, { ...build, probe })).app.build?.probe).toBe(

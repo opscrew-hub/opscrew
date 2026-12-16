@@ -236,6 +236,73 @@
             "phpExtensions": {
               "description": "Set by design, not declared.",
               "not": {}
+            },
+            "phpRuntime": {
+              "description": "The runtime that serves the PHP app; left out, \"frankenphp\".",
+              "type": "string",
+              "enum": ["frankenphp", "frankenphp-octane", "php-fpm"]
+            },
+            "phpSwooleExtension": {
+              "description": "With phpRuntime \"swoole\": \"swoole\" or \"openswoole\".",
+              "type": "string",
+              "enum": ["swoole", "openswoole"]
+            },
+            "phpVersion": {
+              "description": "The PHP minor version of the image, 8.2 to 8.5.",
+              "type": "string",
+              "enum": ["8.2", "8.3", "8.4", "8.5"]
+            },
+            "phpWorkers": {
+              "description": "Web workers; left out, they are sized from the container's CPU and memory.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256
+            },
+            "phpTaskWorkers": {
+              "description": "With phpRuntime \"swoole\": Octane's task workers; left out, 0.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 256
+            },
+            "phpMaxRequests": {
+              "description": "Requests a worker serves before it is replaced.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "phpWorkerMemoryMb": {
+              "description": "The memory, in MB, the worker sizing budgets per worker.",
+              "type": "integer",
+              "minimum": 32,
+              "maximum": 16384
+            },
+            "phpMemoryLimitMb": {
+              "description": "PHP's memory_limit, in MB; left out, 256.",
+              "type": "integer",
+              "minimum": 32,
+              "maximum": 16384
+            },
+            "phpRequestTimeoutSeconds": {
+              "description": "The longest a request may run, in seconds; left out, 60.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "phpConfigCache": {
+              "description": "false skips Laravel's config, route and event caches at boot.",
+              "type": "boolean"
+            },
+            "phpSkipPostAutoloadScripts": {
+              "description": "true skips the app's post-autoload-dump Composer scripts.",
+              "type": "boolean"
+            },
+            "phpAuthoritativeAutoload": {
+              "description": "true dumps Composer's autoloader with --classmap-authoritative.",
+              "type": "boolean"
+            },
+            "phpSymfonyBuildWarmup": {
+              "description": "true warms Symfony's cache in the build as well as at boot.",
+              "type": "boolean"
             }
           },
           "additionalProperties": false
