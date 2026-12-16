@@ -6,7 +6,7 @@
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a running Docker that can pull the image.
  */
 import { NodeCommandRunner } from "@opscrew/core";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { localDocker } from "../deep";
 import { scanPhpImage } from "./image";
 
@@ -22,10 +22,16 @@ if (SKIP !== undefined) {
 }
 
 describe.skipIf(SKIP !== undefined)("scanPhpImage on the official php-fpm image", () => {
+  const docker = localDocker(new NodeCommandRunner({ defaultTimeoutMs: TEN_MINUTES }));
+
+  // The test pulled the image by its digest; remove it by that digest, leaving other tags alone.
+  afterAll(async () => {
+    await docker.run(["image", "rm", PHP_FPM_ALPINE], { timeoutMs: 60_000 });
+  });
+
   it(
     "finds the php image's own pool config still listening on port 9000",
     async () => {
-      const docker = localDocker(new NodeCommandRunner({ defaultTimeoutMs: TEN_MINUTES }));
       const pulled = await docker.run(["pull", PHP_FPM_ALPINE], { timeoutMs: TEN_MINUTES });
       expect(pulled.exitCode, pulled.stderr).toBe(0);
       const findings = await scanPhpImage(docker, PHP_FPM_ALPINE, "php-fpm");

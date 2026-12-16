@@ -644,6 +644,23 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
         ),
       ),
     ).toEqual(["high php-runtime/rr-config"]);
+    for (const merge of [
+      'metrics:\n  !!merge "<<": {address: "0.0.0.0:2112"}\n',
+      'metrics:\n  ? !!merge <<\n  : {address: "0.0.0.0:2112"}\n',
+      "metrics:\n  ? [a, b]\n  : {address: 0.0.0.0:2112}\n",
+    ]) {
+      expect(
+        rules(rr(`${RR_YAML.replace("metrics:\n  address: 127.0.0.1:2112\n", "")}${merge}`)),
+        merge,
+      ).toEqual(["high php-runtime/rr-config"]);
+    }
+    expect(
+      rules(
+        rr(
+          `%YAML 1.1\n---\n${RR_YAML.replace("metrics:\n  address: 127.0.0.1:2112\n", "")}metrics:\n  <<: {address: "0.0.0.0:2112"}\n`,
+        ),
+      ),
+    ).toEqual(["high php-runtime/rr-config"]);
     expect(
       rules(rr(RR_YAML.replace("listen: tcp://127.0.0.1:6001", "listen: [tcp://0.0.0.0:6001]"))),
     ).toEqual(["high php-runtime/rr-rpc"]);
@@ -747,6 +764,28 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
         }),
       ),
     ).toEqual(["high php-runtime/runtime-download"]);
+  });
+
+  it("finds the -c script past -o/+o/-O arguments and a --", () => {
+    const start = (content: string) =>
+      rules(
+        check({
+          runtime: "roadrunner",
+          framework: "laravel",
+          files: [{ path: "start.sh", content }],
+        }),
+      );
+    expect(
+      start(`exec bash -o pipefail -c "php artisan octane:start --server=roadrunner"\n`),
+    ).toEqual(["high php-runtime/rr-rpc"]);
+    expect(
+      start(
+        `exec bash +o histexpand -O extglob -ec "php artisan octane:start --server=roadrunner"\n`,
+      ),
+    ).toEqual(["high php-runtime/rr-rpc"]);
+    expect(start(`exec sh -c -- "php artisan octane:start --server=roadrunner"\n`)).toEqual([
+      "high php-runtime/rr-rpc",
+    ]);
   });
 
   it("reads PHP-FPM keys without regard to case", () => {

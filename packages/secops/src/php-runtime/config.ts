@@ -38,10 +38,17 @@ export interface PhpRuntimeConfigInput {
    * pools (`www.conf`, `php-fpm.conf`, `zz-docker.conf`, `php-fpm.d/*.conf`), `wp-config.php`,
    * Bedrock's `config/application.php`, `.htaccess`, an `rr` binary at the app's root, Laravel's
    * `bootstrap/app.php` and `app/Http/Middleware/TrustProxies.php`, and the app's `*.php` sources
-   * for the `env()` check. A check whose files are left out does not run.
+   * for the `env()` check. A check whose files are left out does not run. A Caddyfile whose global
+   * options use a `{$NAME}` without a default (FrankenPHP's `{$FRANKENPHP_CONFIG}`, Octane's
+   * `{$CADDY_SERVER_ADMIN_HOST}` or `{$CADDY_SERVER_WORKER_COUNT}`) is refused unless `env` (or a
+   * Dockerfile `ENV`) gives `NAME` a value.
    */
   files: readonly PhpRuntimeFile[];
-  /** The container's environment besides the Dockerfile's `ENV` (non-secret values only). */
+  /**
+   * The container's environment besides the Dockerfile's `ENV` (non-secret values only). It also
+   * fills the Caddyfile's `{$NAME}` placeholders: pass every `NAME` its global options use, an
+   * empty string included, or the Caddyfile is refused.
+   */
   env?: Readonly<Record<string, string>>;
   /** True when the app is served over HTTPS (a domain with TLS). */
   https?: boolean;
@@ -246,18 +253,28 @@ function commandWords(args: string): string[] {
 
 const SHELLS = new Set(["sh", "bash", "ash", "dash"]);
 
+/** Shell options that take the next word as their argument (`-o pipefail`, `-O extglob`). */
+const SHELL_OPTION_WITH_ARGUMENT = /^[-+][oO]$/;
+
 /**
- * `words` as commands: a shell's `-c` script (`sh -c '…'`, `bash -ec "…"`) is a command of its
- * own, checked the same way, down to any shell it runs in turn; the shell's command keeps the rest.
+ * `words` as commands: a shell's `-c` script (`sh -c '…'`, `bash -o pipefail -ec -- "…"`) is a
+ * command of its own, checked the same way, down to any shell it runs in turn; the shell's command
+ * keeps the rest.
  */
 function commandsOf(where: { file: string; line: number }, words: string[]): Command[] {
   const shell = words.findIndex((word) => SHELLS.has(basename(word)));
   for (let i = shell + 1; shell !== -1 && i < words.length; i++) {
     const word = words[i] as string;
-    if (!word.startsWith("-")) break;
-    const script = words[i + 1];
-    if (!/^-[a-z]*c[a-z]*$/i.test(word) || script === undefined) continue;
-    const rest = [...words.slice(0, i + 1), ...words.slice(i + 2)];
+    if (SHELL_OPTION_WITH_ARGUMENT.test(word)) {
+      i++;
+      continue;
+    }
+    if (!/^[-+]/.test(word)) break;
+    if (!/^-[a-z]*c[a-z]*$/i.test(word)) continue;
+    const at = words[i + 1] === "--" ? i + 2 : i + 1;
+    const script = words[at];
+    if (script === undefined) break;
+    const rest = [...words.slice(0, i + 1), ...words.slice(at + 1)];
     return [
       { ...where, words: rest, text: rest.join(" ") },
       ...commandsOf(where, shellWords(script)),
@@ -503,8 +520,18 @@ function hasIndirection(doc: ReturnType<typeof parseDocument>): boolean {
     Node(_, node) {
       if (isAlias(node) || node.anchor !== undefined) found = true;
     },
+    // A merge key in any spelling (`<<`, a `!!merge` tag, YAML 1.1's merge symbol) or any key that
+    // isn't a plain string, which Go's YAML reader may merge or read differently.
     Pair(_, pair) {
-      if (isScalar(pair.key) && pair.key.value === "<<") found = true;
+      const key = pair.key;
+      if (
+        !isScalar(key) ||
+        typeof key.value !== "string" ||
+        key.value === "<<" ||
+        key.tag?.endsWith(":merge")
+      ) {
+        found = true;
+      }
     },
   });
   return found;
