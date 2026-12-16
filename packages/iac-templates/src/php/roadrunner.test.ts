@@ -124,11 +124,11 @@ describe("renderPhpRoadRunnerImage", () => {
     );
   });
 
-  it("runs as uid 10001 under tini -g through the shared entrypoint, with no CMD", () => {
+  it("runs as uid 10001 under tini (without -g, so its one child is the server) through the shared entrypoint, with no CMD", () => {
     const final = finalStage(render().dockerfile);
     expect(final).toContain("USER 10001:10001");
     expect(final).toContain(
-      `ENTRYPOINT ["/usr/local/bin/tini", "-g", "--", "${PHP_ROADRUNNER_FILES.entrypoint}"]`,
+      `ENTRYPOINT ["/usr/local/bin/tini", "--", "${PHP_ROADRUNNER_FILES.entrypoint}"]`,
     );
     expect(final.some((line) => line.startsWith("CMD"))).toBe(false);
     expect(final).toContain("STOPSIGNAL SIGTERM");

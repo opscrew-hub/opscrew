@@ -3,8 +3,8 @@
  * Laravel Octane's server or on its own (a standalone app with its own `.rr.yaml` and worker), as
  * uid 10001 under tini.
  *
- * tini (`-g`, so a stop during the boot steps reaches their child too) runs the shared entrypoint
- * ({@link phpEntrypointSh}), which sizes the workers (`OPSCREW_PHP_WORKERS`), prepares Laravel's
+ * tini (without `-g`: once the entrypoint has exec'd, its one child is rr) runs the shared
+ * entrypoint ({@link phpEntrypointSh}), which sizes the workers (`OPSCREW_PHP_WORKERS`), prepares Laravel's
  * caches (a standalone app gets no `artisan` step) and `exec`s `rr serve -c /app/.rr.yaml`, never
  * `octane:start`, which cut the request in flight on SIGTERM (research.md, "T8303b drain-gate
  * spike"). RoadRunner reads `/app/.rr.yaml`, which OpsCrew renders ({@link PHP_ROADRUNNER_FILES}):
@@ -226,7 +226,7 @@ export function renderPhpRoadRunnerImage(options: PhpRoadRunnerOptions): PhpRoad
     `COPY --from=${FILES_STAGE} / /`,
     `EXPOSE ${PORT}`,
     "STOPSIGNAL SIGTERM",
-    `ENTRYPOINT ["/usr/local/bin/tini", "-g", "--", "${PHP_ROADRUNNER_FILES.entrypoint}"]`,
+    `ENTRYPOINT ["/usr/local/bin/tini", "--", "${PHP_ROADRUNNER_FILES.entrypoint}"]`,
     "",
   ].join("\n");
   const env = {
