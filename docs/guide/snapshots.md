@@ -186,9 +186,10 @@ new release starts. If a `pgvector` PostgreSQL service on the app server is chan
 example `0.8.7-pg17-trixie` to `1.0.0-pg17-trixie`), OpsCrew takes that snapshot **before**
 recreating the database container (failing closed if the snapshot fails), then runs
 `ALTER EXTENSION "vector" UPDATE;` after the new container is healthy. Rolling back across a
-`pgvector` major upgrade requires restoring that pre-upgrade snapshot (`opscrew rollback` with the
-database snapshot option), because PostgreSQL cannot load a `1.0.0` extension catalog on `0.8.7`
-binaries. On Portainer or split-server database hosts, take a manual snapshot with
+`pgvector` major upgrade requires restoring that pre-upgrade snapshot
+(`opscrew rollback --to <the previous version> --database snapshot`, see
+[Rolling back a release](rollback.md#the-database)), because PostgreSQL cannot load a `1.0.0`
+extension catalog on `0.8.7` binaries. On Portainer or split-server database hosts, take a manual snapshot with
 `opscrew snapshot` before changing the `pgvector` image pin.
 
 ## Restore drills
