@@ -1,4 +1,5 @@
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { phpRuntimeEnvironment } from "./php/server";
 
 /**
  * True for a Laravel app Railpack builds: PHP built by Railpack without a web root (a plain PHP
@@ -25,8 +26,12 @@ export function noStartMigrations(plan: DeployPlan): Record<string, string> {
  * What every container of the app's image gets besides `app.env`: with a release command,
  * {@link noStartMigrations}, so the web's start script leaves the migrations to the release step,
  * which runs them once before the new version takes traffic. Without a release command, Railpack's
- * start migrates, as the app's own image would.
+ * start migrates, as the app's own image would. On a PHP runtime that runs Laravel Octane, also
+ * Octane's environment ({@link phpRuntimeEnvironment}).
  */
 export function imageEnvironment(plan: DeployPlan): Record<string, string> {
-  return plan.app.releaseCommand === undefined ? {} : noStartMigrations(plan);
+  return {
+    ...(plan.app.releaseCommand === undefined ? {} : noStartMigrations(plan)),
+    ...phpRuntimeEnvironment(plan),
+  };
 }
