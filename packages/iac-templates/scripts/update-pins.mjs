@@ -8,15 +8,20 @@
 //
 // Without flags it refreshes src/pins.ts: image digests from the registries (the multi-arch
 // index), tool checksums from the GitHub releases (each asset's SHA-256 digest; for a release whose
-// notes give only a SHA-1, the asset is downloaded, checked against it and hashed), action commits
-// from the GitHub tags, sops's checksums from its GitHub release (each one checked against the
-// release's checksums file), Hugo's the same way, the GitHub Actions runner's from its release
-// body (the `BEGIN SHA <platform>` markers; a release without one is refused) and Lynis's from CISOfy's
+// notes give only a SHA-1, or that has a `.sha256sum` file beside each asset (tini), the asset is
+// downloaded, checked against it and hashed), action commits from the GitHub tags, sops's
+// checksums from its GitHub release (each one checked against the release's checksums file),
+// Hugo's the same way, the GitHub Actions runner's from its release body (the
+// `BEGIN SHA <platform>` markers; a release without one is refused), Lynis's from CISOfy's
 // downloads page (checked against the downloaded tarball; a newer release there is only
-// reported). Tags and versions stay as written in pins.ts: change one there first, then run
-// this. The Python packages (PYPI_PACKAGES), package managers (PACKAGE_MANAGERS: pnpm, Yarn and
-// Bun, npm's `bun` package) and Wrangler
-// (TOOLS.wrangler) move to their newest releases on PyPI and npm; check the Dockerfiles' Docker pass after a major moves.
+// reported) and the PECL extensions' tarball checksums from pecl.php.net (PECL publishes none, so
+// each tarball is hashed; the script refuses a PHP minor PECL_EXTENSIONS lists that the release's
+// package.xml or the pinned extension installer's data/supported-extensions leaves out, and a PHP
+// minor the installer lacks for any of PHP_SOURCE_EXTENSIONS). Tags and versions stay as written in
+// pins.ts: change one there first, then run this. The Python packages (PYPI_PACKAGES), package
+// managers (PACKAGE_MANAGERS: pnpm, Yarn and Bun, npm's `bun` package) and Wrangler
+// (TOOLS.wrangler) move to their newest releases on PyPI and npm; check the Dockerfiles' Docker
+// pass after a major moves.
 //
 // With --offers it refreshes only BUILDPACKS_OFFERS: it reads the pinned Paketo builder's metadata
 // label from the registry, then each dependency buildpack's buildpack.toml at the version the
@@ -26,6 +31,7 @@
 // and its registry requests in src/registry.ts (shared with `opscrew adapt`).
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, relative } from "node:path";
@@ -89,7 +95,11 @@ const {
   LOCAL_TOOLS,
   LYNIS_DOWNLOADS_PAGE,
   PACKAGE_MANAGERS,
+  PECL_EXTENSIONS,
+  PHP_RUNTIME_IMAGES,
+  PHP_SOURCE_EXTENSIONS,
   PYPI_PACKAGES,
+  peclTarballUrl,
   SOPS_RELEASE,
   TOOL_RELEASES,
   TOOLS,
@@ -101,14 +111,17 @@ const {
   buildpackTomlUrl,
   buildpackVersion,
   checkedAssetSha256,
+  checksumsFileSha256,
   dependencyVersions,
   formatActionPin,
+  installerPhpMinors,
   latestReleaseUrl,
   latestReleaseVersion,
   lynisPublished,
   OFFER_SOURCES,
   parseActionPin,
   parseImageRef,
+  peclPhpMinors,
   platformManifest,
   readBuilderConfig,
   releaseBodySha256,
@@ -117,6 +130,7 @@ const {
   replacePin,
   setAssetChecksum,
   setPackageVersion,
+  setPeclChecksum,
   setToolChecksum,
   setToolVersion,
   verifiedSha256,
@@ -185,9 +199,15 @@ async function updatePins(source) {
     const release = await github(`/repos/${where.repo}/releases/tags/${where.tag(tool.version)}`);
     for (const arch of ["amd64", "arm64"]) {
       const asset = where.asset[arch](tool.version);
+      const url = toolDownloadUrl(key, arch);
       const sha256 = where.sha1InReleaseNotes
-        ? await downloadedSha256(toolDownloadUrl(key, arch), releaseNotesSha1(release.body, asset))
-        : assetSha256(release, asset);
+        ? await downloadedSha256(url, releaseNotesSha1(release.body, asset))
+        : where.sha256SumFile
+          ? await downloadedSha256(
+              url,
+              checksumsFileSha256(await fetchText(`${url}.sha256sum`), asset),
+            )
+          : assetSha256(release, asset);
       if (sha256 === tool.sha256[arch]) continue;
       source = setToolChecksum(source, key, arch, sha256);
       changes.push(`TOOLS.${key}.sha256.${arch}: ${sha256}`);
@@ -250,6 +270,41 @@ async function updatePins(source) {
       source = setToolChecksum(source, "lynis", "sha256", sha256);
       changes.push(`TOOLS.lynis.sha256: ${sha256}`);
     }
+  }
+  const minors = Object.keys(PHP_RUNTIME_IMAGES);
+  const installer = parseImageRef(IMAGES.phpExtensionInstaller.ref).tag;
+  const supported = await fetchText(
+    `https://raw.githubusercontent.com/mlocati/docker-php-extension-installer/${installer}/data/supported-extensions`,
+  );
+  for (const name of PHP_SOURCE_EXTENSIONS) {
+    const missing = minors.filter((m) => !installerPhpMinors(supported, name).includes(m));
+    if (missing.length > 0) {
+      throw new Error(`The extension installer ${installer} lacks ${name} for PHP ${missing}.`);
+    }
+  }
+  for (const [name, pin] of Object.entries(PECL_EXTENSIONS)) {
+    const packageXml = await fetchText(
+      `https://pecl.php.net/rest/r/${name}/package.${pin.version}.xml`,
+    );
+    const declared = peclPhpMinors(packageXml, minors);
+    const installable = installerPhpMinors(supported, name);
+    const refused = pin.php.filter((m) => !declared.includes(m) || !installable.includes(m));
+    if (refused.length > 0) {
+      throw new Error(
+        `PECL_EXTENSIONS.${name} lists PHP ${refused}, which ${name} ${pin.version}'s package.xml or the extension installer ${installer} leaves out.`,
+      );
+    }
+    const response = await fetch(peclTarballUrl(name, pin.version));
+    if (!response.ok) throw new Error(`${response.url} answered ${response.status}.`);
+    const sha256 = createHash("sha256")
+      .update(new Uint8Array(await response.arrayBuffer()))
+      .digest("hex");
+    if (sha256 === pin.sha256) continue;
+    source = setPeclChecksum(source, name, sha256);
+    changes.push(`PECL_EXTENSIONS.${name}.sha256: ${sha256}`);
+    notes.push(
+      `PECL publishes no checksum: check that ${name}'s tarball changed only because you changed its version.`,
+    );
   }
   for (const { table, packages, registry } of PACKAGE_TABLES) {
     for (const [name, version] of Object.entries(packages)) {
