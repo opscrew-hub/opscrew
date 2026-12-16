@@ -22,7 +22,7 @@ import { NodeCommandRunner } from "@opscrew/core";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
-import { IMAGES } from "../pins";
+import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
 import { PHP_IMAGE_EXTENSIONS } from "./extensions";
 import { PHP_POST_MAX_MB, type PhpFpmOptions, renderPhpFpmImage } from "./fpm";
 
@@ -32,6 +32,11 @@ if (SKIP !== undefined) console.warn(`Skipping the php-fpm image smoke tests: ${
 
 const THIRTY_MINUTES = 1_800_000;
 const PLAIN_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-plain", import.meta.url));
+/**
+ * A Composer auth.json with no credentials, mounted at the plain app's `public/auth.json` when it
+ * starts, for nginx to refuse: the image itself holds none, so its scan finds nothing.
+ */
+const AUTH_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-auth.json", import.meta.url));
 const LARAVEL_EXAMPLE = fileURLToPath(new URL("../../../../examples/laravel-app", import.meta.url));
 
 /**
@@ -77,12 +82,20 @@ function build(app: string, options: PhpFpmOptions): string {
   return tag;
 }
 
-/** Starts the image hardened with `env`, and waits until `path` answers 200 from inside. */
-async function start(tag: string, env: Record<string, string>, path: string): Promise<string> {
+/**
+ * Starts the image hardened with `env` and `docker run`'s further `args`, and waits until `path`
+ * answers 200 from inside.
+ */
+async function start(
+  tag: string,
+  env: Record<string, string>,
+  path: string,
+  args: string[] = [],
+): Promise<string> {
   const name = `opscrew-php-fpm-smoke-${randomBytes(4).toString("hex")}`;
   containers.push(name);
   const vars = Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
-  docker(["run", "-d", "--name", name, ...HARDENED, ...vars, tag]);
+  docker(["run", "-d", "--name", name, ...HARDENED, ...vars, ...args, tag]);
   const until = Date.now() + 120_000;
   for (;;) {
     try {
@@ -149,6 +162,30 @@ function composerExtensions(app: string): string[] {
 }
 
 describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
+  it.each(Object.keys(PHP_RUNTIME_IMAGES) as PhpMinor[])(
+    "PHP %s's pinned image loads every module PHP_IMAGE_EXTENSIONS lists for it",
+    (minor) => {
+      const modules = docker(
+        [
+          "run",
+          "--rm",
+          "--network=none",
+          "--memory=4g",
+          "--cpus=4",
+          PHP_RUNTIME_IMAGES[minor].fpmAlpine.ref,
+          "php",
+          "-m",
+        ],
+        { timeoutMs: THIRTY_MINUTES },
+      )
+        .toLowerCase()
+        .replace("zend opcache", "opcache")
+        .split(/\r?\n/);
+      expect(modules).toEqual(expect.arrayContaining([...PHP_IMAGE_EXTENSIONS[minor]]));
+    },
+    THIRTY_MINUTES,
+  );
+
   it(
     "serves plain PHP hardened, as uid 10001, and drains a request in flight on SIGTERM",
     async () => {
@@ -166,20 +203,11 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         }),
       };
       const tag = build(PLAIN_FIXTURE, options);
-      // The fixture's public/auth.json, there only to be refused by nginx below, is all it finds.
-      const findings = await scan(tag);
-      expect(findings.map((f) => `${f.severity} ${f.ruleId}`)).toEqual([
-        "high php-image/auth-json",
+      expect(await scan(tag)).toEqual([]);
+      const name = await start(tag, renderPhpFpmImage(options).env, "/index.php", [
+        `--volume=${AUTH_FIXTURE}:/app/public/auth.json:ro`,
       ]);
-      expect(findings[0]?.description).toContain("/app/public/auth.json");
-      const name = await start(tag, renderPhpFpmImage(options).env, "/index.php");
-
-      // The modules extensions.ts takes as the pinned image's own are all loaded.
-      const modules = docker(["exec", name, "php", "-m"])
-        .toLowerCase()
-        .replace("zend opcache", "opcache")
-        .split("\n");
-      expect(modules).toEqual(expect.arrayContaining([...PHP_IMAGE_EXTENSIONS["8.4"]]));
+      expect(docker(["exec", name, "test", "-f", "/app/public/auth.json"])).toBe("");
 
       const info = JSON.parse(curl(name, "/"));
       expect(info).toEqual({
