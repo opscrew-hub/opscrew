@@ -19,11 +19,11 @@
     "@opscrew/edge-providers": "workspace:*",
     "@opscrew/plan-schema": "workspace:*",
     "@opscrew/providers": "workspace:*",
+    "@opscrew/secops": "workspace:*",
     "@opscrew/server-agent": "workspace:*",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@opscrew/iac-engine": "workspace:*",
-    "@opscrew/secops": "workspace:*"
+    "@opscrew/iac-engine": "workspace:*"
   }
 }

@@ -686,6 +686,9 @@ importers:
       '@opscrew/providers':
         specifier: workspace:*
         version: link:../providers/registry
+      '@opscrew/secops':
+        specifier: workspace:*
+        version: link:../secops
       '@opscrew/server-agent':
         specifier: workspace:*
         version: link:../server-agent
@@ -696,9 +699,6 @@ importers:
       '@opscrew/iac-engine':
         specifier: workspace:*
         version: link:../iac-engine
-      '@opscrew/secops':
-        specifier: workspace:*
-        version: link:../secops
 
   packages/mcp-server:
     dependencies:
