@@ -500,6 +500,33 @@ export function gameServerDataDirIssue(rawPath: string): string | undefined {
 }
 
 /**
+ * Why `rawPath` is one of LinuxGSM's own files (in an `lgsm` or `config-lgsm` folder, or a
+ * `secrets-*` file), or `undefined` when it is not. The caller adds what to do instead.
+ */
+function linuxGsmOwnFileIssue(rawPath: string): string | undefined {
+  const segments = rawPath.toLowerCase().split("/");
+  const lgsm = segments.find((segment) => LINUXGSM_CONFIG_SEGMENTS.has(segment));
+  if (lgsm !== undefined) {
+    return `must not be inside LinuxGSM's own \`${lgsm}\` folder, because LinuxGSM reads those files as shell scripts`;
+  }
+  if ((segments[segments.length - 1] ?? "").startsWith(LINUXGSM_SECRETS_PREFIX)) {
+    return "must not be a LinuxGSM `secrets-*` file, because those files hold secrets";
+  }
+  return undefined;
+}
+
+/**
+ * Validates `updateLimits.buildMarkerPath`: must satisfy {@link gameServerPathIssue} and not be one
+ * of LinuxGSM's own files, whose first line the agent would read.
+ */
+export function gameServerBuildMarkerPathIssue(rawPath: string): string | undefined {
+  const baseIssue = gameServerPathIssue(rawPath);
+  if (baseIssue !== undefined) return baseIssue;
+  const own = linuxGsmOwnFileIssue(rawPath);
+  return own === undefined ? undefined : `${own}; choose another marker file`;
+}
+
+/**
  * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, stay out of
  * LinuxGSM's own `lgsm`/`config-lgsm` folders and `secrets-*` files, AND end in a supported
  * `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured formats like
@@ -508,14 +535,8 @@ export function gameServerDataDirIssue(rawPath: string): string | undefined {
 export function gameServerWritableConfigPathIssue(rawPath: string): string | undefined {
   const baseIssue = gameServerPathIssue(rawPath);
   if (baseIssue !== undefined) return baseIssue;
-  const segments = rawPath.toLowerCase().split("/");
-  const lgsm = segments.find((segment) => LINUXGSM_CONFIG_SEGMENTS.has(segment));
-  if (lgsm !== undefined) {
-    return `must not be inside LinuxGSM's own \`${lgsm}\` folder, because LinuxGSM reads those files as shell scripts; remove this writableConfigs entry`;
-  }
-  if ((segments[segments.length - 1] ?? "").startsWith(LINUXGSM_SECRETS_PREFIX)) {
-    return "must not be a LinuxGSM `secrets-*` file, because those files hold secrets; remove this writableConfigs entry";
-  }
+  const own = linuxGsmOwnFileIssue(rawPath);
+  if (own !== undefined) return `${own}; remove this writableConfigs entry`;
   const lower = rawPath.toLowerCase();
   if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
     return `must use a supported key=value config extension (${ALLOWED_GAME_CONFIG_EXTENSIONS.join(", ")}) so config-edit never corrupts structured files like JSON or YAML`;
@@ -529,6 +550,17 @@ export const GameServerRelativePathSchema = z
   .min(1, "must be a non-empty relative path under the game data root")
   .superRefine((value, ctx) => {
     const issue = gameServerPathIssue(value);
+    if (issue !== undefined) {
+      ctx.addIssue({ code: "custom", message: issue });
+    }
+  });
+
+/** Safe relative build marker path, never one of LinuxGSM's own files. */
+export const GameServerBuildMarkerPathSchema = z
+  .string()
+  .min(1, "must be a non-empty relative path under the game data root")
+  .superRefine((value, ctx) => {
+    const issue = gameServerBuildMarkerPathIssue(value);
     if (issue !== undefined) {
       ctx.addIssue({ code: "custom", message: issue });
     }
@@ -600,7 +632,7 @@ export const GameServerUpdateLimitsSchema = z.strictObject({
    * Optional relative path inside `/game-data` holding the game's build/version marker (for
    * example `version.txt` or a Steam appmanifest) read before and after updates for the audit log.
    */
-  buildMarkerPath: GameServerRelativePathSchema.optional(),
+  buildMarkerPath: GameServerBuildMarkerPathSchema.optional(),
 });
 export type GameServerUpdateLimits = z.output<typeof GameServerUpdateLimitsSchema>;
 

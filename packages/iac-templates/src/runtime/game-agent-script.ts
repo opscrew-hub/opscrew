@@ -38,7 +38,7 @@ function redactValue(value, maxLen) {
 /**
  * Script source of the shared config-edit checks, written into both agents. LinuxGSM reads its own
  * `lgsm` and `config-lgsm` folders as shell scripts and keeps secrets in `secrets-*` files, so
- * neither is edited. A value is plain text: control characters and the characters a shell gives
+ * neither is edited or read as a build marker. A value is plain text: control characters and the characters a shell gives
  * meaning to are refused, since key=value lines are written unquoted.
  */
 export const GAME_CONFIG_EDIT_CHECKS = String.raw`
@@ -783,6 +783,11 @@ async function handleAction(bounds, request) {
       const limits = bounds.updateLimits;
       if (!limits || limits.requireBackupFirst !== true) {
         throw new Error("game-update refused: requireBackupFirst must be true.");
+      }
+      if (typeof limits.buildMarkerPath === "string" && LINUXGSM_OWN_CONFIG.test(limits.buildMarkerPath)) {
+        throw new Error(
+          "game-update refused: the build marker is one of LinuxGSM's own files, which LinuxGSM reads as a shell script or which holds secrets.",
+        );
       }
       if (typeof requestId !== "string" || !UPDATE_REQUEST_ID.test(requestId)) {
         throw new Error(

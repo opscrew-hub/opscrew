@@ -43,7 +43,8 @@ function validateDataBounds(b) {
     const limits = b.updateLimits;
     requireSafe(limits?.requireBackupFirst === true && validSpace(limits.minFreeDiskMb) &&
       Number.isSafeInteger(limits.minIntervalSeconds) && limits.minIntervalSeconds >= 60 &&
-      (limits.buildMarkerPath === undefined || relative(limits.buildMarkerPath)));
+      (limits.buildMarkerPath === undefined ||
+        (relative(limits.buildMarkerPath) && !LINUXGSM_OWN_CONFIG.test(limits.buildMarkerPath))));
   }
 }
 

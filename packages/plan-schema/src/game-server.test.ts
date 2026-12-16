@@ -367,6 +367,35 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
   });
 
   it.each([
+    ["config-lgsm/x/common.cfg", "shell scripts"],
+    ["lgsm/config-lgsm/x/x.cfg", "shell scripts"],
+    ["LGSM/version.txt", "shell scripts"],
+    ["secrets-common.cfg", "hold secrets"],
+    ["serverfiles/Secrets-x.cfg", "hold secrets"],
+  ])("keeps LinuxGSM's own file %j out of buildMarkerPath", (badPath, why) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      ...VALID_FULL_AGENT,
+      updateLimits: { ...VALID_FULL_AGENT.updateLimits, buildMarkerPath: badPath },
+    });
+    expect(parsed.success, badPath).toBe(false);
+    expect(parsed.error?.issues[0]?.path).toEqual(["updateLimits", "buildMarkerPath"]);
+    const message = parsed.error?.issues[0]?.message ?? "";
+    expect(message).toContain(why);
+    expect(message).toContain("choose another marker file");
+  });
+
+  it.each(["version.txt", "steamapps/appmanifest_294420.acf", "lgsm-version.txt"])(
+    "still accepts the game's own build marker %j",
+    (goodPath) => {
+      const parsed = GameServerAgentSchema.safeParse({
+        ...VALID_FULL_AGENT,
+        updateLimits: { ...VALID_FULL_AGENT.updateLimits, buildMarkerPath: goodPath },
+      });
+      expect(parsed.success, goodPath).toBe(true);
+    },
+  );
+
+  it.each([
     "serverfiles/server.cfg",
     "lgsm-notes.txt",
     "config/lgsmish/server.cfg",

@@ -181,6 +181,25 @@ describe("evaluateGameServerPolicies (ADR 0043 D6 & D7)", () => {
     },
   );
 
+  it.each(["config-lgsm/x/common.cfg", "lgsm/config-lgsm/x/x.cfg", "secrets-common.cfg"])(
+    "blocks LinuxGSM's own file %j as the build marker",
+    (badPath) => {
+      const raw = rawPlanWithAgent({
+        updateLimits: {
+          requireBackupFirst: true,
+          minIntervalSeconds: 300,
+          minFreeDiskMb: 1024,
+          buildMarkerPath: badPath,
+        },
+      });
+      const results = evaluatePlanPolicies({}, raw);
+      const rule = results.find((r) => r.policyId === "game-server-writable-config-paths-safe");
+      expect(rule?.passed, badPath).toBe(false);
+      expect(rule?.message, badPath).toContain("choose another marker file");
+      expect(blockingPolicyFailures(results).some((r) => r.policyId === rule?.policyId)).toBe(true);
+    },
+  );
+
   it("blocks unsafe or overlapping backupLimits.dir paths even when bypassing schema validation", () => {
     const traversal = rawPlanWithAgent({
       backupLimits: { dir: "../escape", maxCount: 5, minFreeDiskMb: 512 },

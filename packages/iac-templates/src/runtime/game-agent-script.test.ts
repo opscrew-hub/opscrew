@@ -796,6 +796,22 @@ describe("the game-server agent's config-edit", () => {
 });
 
 describe("the game-server agent's game-update", () => {
+  it.each(["config-lgsm/x/common.cfg", "lgsm/config-lgsm/x/x.cfg", "secrets-common.cfg"])(
+    "refuses an update whose build marker is LinuxGSM's own file %j, before stopping the game",
+    async (marker) => {
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(
+        { ...BOUNDS, updateLimits: { ...BOUNDS.updateLimits, buildMarkerPath: marker } },
+        { requestId: "req-0100", action: "game-update" },
+      );
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("LinuxGSM");
+      expect(docker.filter((call) => call.startsWith("POST"))).toEqual([]);
+      expect(readdirSync(at("game-backups"))).toEqual([]);
+      expect(request()).toBeUndefined();
+    },
+  );
+
   it("asks the game for its own update with the request's id, after the backup and before the start", async () => {
     writeFileSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`), "an-earlier-id\n");
     writeFileSync(at("game-data/.last-update"), "an-earlier-id");

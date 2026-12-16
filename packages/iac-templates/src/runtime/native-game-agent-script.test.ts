@@ -213,6 +213,25 @@ describe("native LinuxGSM action agent (#381)", () => {
       ).toThrow("Invalid game data or action bounds.");
     }
   });
+  it("refuses bounds naming LinuxGSM's own file as the build marker", () => {
+    const { backups, env } = folders();
+    for (const marker of [
+      "config-lgsm/x/common.cfg",
+      "lgsm/config-lgsm/x/x.cfg",
+      "secrets-common.cfg",
+    ]) {
+      const bounds = {
+        ...dataBounds,
+        updateLimits: { ...dataBounds.updateLimits, buildMarkerPath: marker },
+      };
+      for (const mode of ["--backup-before-update", "--build-after-update"]) {
+        expect(() => runData(env, bounds, mode), marker).toThrow(
+          "Invalid game data or action bounds.",
+        );
+      }
+    }
+    expect(readdirSync(backups)).toEqual([]);
+  });
   it("isolates and rotates world copies, verifies disk budgets and fingerprints updates", () => {
     const { data, backups, env } = folders();
     const before = runData(env, dataBounds, "--backup-before-update");
