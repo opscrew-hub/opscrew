@@ -4,8 +4,9 @@
 // itself is tested in python-runtime.test.ts.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { canonicalJson } from "@opscrew/core";
 import { describe, expect, it, vi } from "vitest";
-import type { z } from "zod";
+import { z } from "zod";
 import {
   AppBuildSchema,
   DeclaredAppSchema,
@@ -14,6 +15,7 @@ import {
   PYTHON_BUILD_FIELD_KINDS,
   PYTHON_RUNTIME_MATRIX,
   PYTHON_RUNTIMES,
+  PythonRuntimeSchema,
   parseArtifact,
   serializeArtifact,
 } from "./index";
@@ -71,6 +73,13 @@ const RUNTIME_ENV = ["pythonWorkers", "pythonWorkerMemoryMb", "pythonMaxRequests
 describe("PYTHON_RUNTIME_MATRIX", () => {
   it("is tested with the gate open to every runtime", () => {
     expect(ENABLED_PYTHON_RUNTIMES).toEqual([...PYTHON_RUNTIMES]);
+  });
+
+  it("publishes the enabled runtimes in the JSON schema", () => {
+    expect(z.toJSONSchema(PythonRuntimeSchema)).toMatchObject({
+      type: "string",
+      enum: [...ENABLED_PYTHON_RUNTIMES],
+    });
   });
 
   it("has a row for every runtime", () => {
@@ -424,6 +433,7 @@ describe("plan-hash binding", () => {
         app: { ...plan.app, build: buildFor("generated-dockerfile", { ...fields, ...extra }) },
       });
     const text = serializeArtifact("plan", withBuild({}));
+    const canonical = canonicalJson(withBuild({}));
     expect(parseArtifact("plan", text, "plan.yaml").app.build).toEqual(withBuild({}).app.build);
     const changes: Record<string, unknown> = {
       pythonRuntime: "uvicorn",
@@ -434,8 +444,9 @@ describe("plan-hash binding", () => {
     };
     expect(Object.keys(changes).sort()).toEqual(Object.keys(fields).sort());
     for (const [field, value] of Object.entries(changes)) {
-      const changed = serializeArtifact("plan", withBuild({ [field]: value }));
-      expect(sha256(changed), field).not.toBe(sha256(text));
+      const changed = withBuild({ [field]: value });
+      expect(sha256(serializeArtifact("plan", changed)), field).not.toBe(sha256(text));
+      expect(canonicalJson(changed), field).not.toBe(canonical);
     }
   });
 
