@@ -5,7 +5,14 @@ import { join } from "node:path";
 import { CronJobSchema, type PhpFramework } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor, TOOLS, toolDownloadUrl } from "../pins";
-import { bedrockSite, bedrockStages, classicSite, classicStages } from "./__fixtures__/wordpress";
+import {
+  bedrockSite,
+  bedrockStages,
+  classicSite,
+  classicStages,
+  composerSite,
+  composerStages,
+} from "./__fixtures__/wordpress";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import {
   PHP_FPM_BASE_STAGE,
@@ -485,6 +492,18 @@ describe("renderPhpFpmImage for WordPress", () => {
       appStages: bedrockStages,
       ...o,
     });
+  /** WordPress installed with Composer into public/wordpress, its content in public/ (WordPlate's). */
+  const composer = (o: Partial<PhpFpmOptions> = {}) =>
+    render({
+      framework: "wordpress",
+      webRoot: "public",
+      wordpress: composerSite(),
+      appStages: composerStages,
+      ...o,
+    });
+  /** The Composer site with other WordPress and uploads folders. */
+  const composerAt = (core: string, uploads: string) =>
+    composer({ wordpress: { ...composerSite(), core, uploads } });
 
   it("renders a classic site's image, with no composer.json", () => {
     const image = classic();
@@ -500,6 +519,14 @@ describe("renderPhpFpmImage for WordPress", () => {
     expect(image.dockerfile).toMatch(/\nRUN --mount=type=secret,id=COMPOSER_AUTH[^\n]* install /);
     expect(finalStage(image.dockerfile)).toContain("COPY --from=build /app /app");
     expect(image.files[PHP_FPM_FILES.nginx]).toMatch(/^\s*root \/app\/web;$/m);
+  });
+
+  it("renders the image of WordPress installed with Composer under public/, keeping its wp-config.php", () => {
+    const image = composer();
+    expect(withoutBodies(image.dockerfile)).toMatchSnapshot("Dockerfile");
+    expect(finalStage(image.dockerfile)).toContain("COPY --from=build /app /app");
+    expect(image.files[PHP_FPM_FILES.nginx]).toMatch(/^\s*root \/app\/public;$/m);
+    expect(Object.keys(image.files).filter((path) => path.startsWith("/app/"))).toEqual([]);
   });
 
   describe("OpsCrew's wp-config.php", () => {
@@ -553,7 +580,7 @@ describe("renderPhpFpmImage for WordPress", () => {
 
     it("never serves wp-config.php, database dumps, logs or readme.html, before any PHP location", () => {
       const deny = "location ~* (?:/wp-config\\.php|/readme\\.html|\\.sql|\\.log)$ {";
-      for (const image of [classic(), bedrock()]) {
+      for (const image of [classic(), bedrock(), composer()]) {
         const all = locations(nginx(image));
         expect(all).toContain(deny);
         expect(all.indexOf(deny)).toBeLessThan(all.indexOf("location / {"));
@@ -565,10 +592,20 @@ describe("renderPhpFpmImage for WordPress", () => {
       }
     });
 
-    it("never runs PHP under the uploads folder: wp-content/uploads, Bedrock's app/uploads", () => {
+    it("never runs PHP under the uploads folder: wp-content/uploads, Bedrock's app/uploads, the Composer site's", () => {
       const cases = [
         [classic(), "location ~ ^/wp-content/uploads/.*\\.php$ {"],
         [bedrock(), "location ~ ^/app/uploads/.*\\.php$ {"],
+        [composer(), "location ~ ^/uploads/.*\\.php$ {"],
+        [
+          composerAt("public/wp", "public/wp-content/uploads"),
+          "location ~ ^/wp-content/uploads/.*\\.php$ {",
+        ],
+        // A dot in a folder's name matches only a dot.
+        [
+          composerAt("public/wp", "public/content.v2/uploads"),
+          "location ~ ^/content\\.v2/uploads/.*\\.php$ {",
+        ],
       ] as const;
       for (const [image, uploads] of cases) {
         const all = locations(nginx(image));
@@ -590,6 +627,7 @@ describe("renderPhpFpmImage for WordPress", () => {
     const cases = [
       [classic(), "opscrew-app", "wp-content/uploads"],
       [bedrock(), "build", "web/app/uploads"],
+      [composer(), "build", "public/uploads"],
     ] as const;
     for (const [image, stage, uploads] of cases) {
       expect(image.wordpress?.uploads).toBe(uploads);
@@ -604,16 +642,24 @@ describe("renderPhpFpmImage for WordPress", () => {
     expect(render().dockerfile).not.toContain("chown");
   });
 
-  it("builds mysqli, WordPress's database driver, once", () => {
-    for (const extensions of [[], ["mysqli"], ["gd", "mysqli"]]) {
+  it("builds mysqli, WordPress's database driver, and gd and exif for its thumbnails, once each", () => {
+    const installed = (dockerfile: string) =>
+      /(?:^RUN|&&) install-php-extensions ([^\n\\]+)/m.exec(dockerfile)?.[1]?.trim().split(" ");
+    for (const extensions of [[], ["mysqli"], ["gd", "mysqli"], ["exif", "redis"]]) {
       const { dockerfile } = classic({ extensions });
-      const install = dockerfile
-        .split("\n")
-        .find((line) => line.startsWith("RUN install-php-extensions "));
-      expect(install, dockerfile).toMatch(/mysqli/);
-      expect(install?.match(/mysqli/g)).toHaveLength(1);
+      expect(installed(dockerfile), dockerfile).toEqual(
+        expect.arrayContaining(["exif", "gd", "mysqli"]),
+      );
+      for (const name of ["exif", "gd", "mysqli"]) {
+        expect(installed(dockerfile)?.filter((built) => built === name)).toEqual([name]);
+      }
     }
-    expect(render({ framework: "php" }).dockerfile).not.toContain("mysqli");
+    // Each from the pinned image's PHP source, at every PHP minor OpsCrew builds.
+    for (const minor of Object.keys(PHP_RUNTIME_IMAGES) as PhpMinor[]) {
+      const { dockerfile } = composer({ build: { phpVersion: minor } });
+      expect(installed(dockerfile)).toEqual(["exif", "gd", "mysqli"]);
+    }
+    expect(render({ framework: "php" }).dockerfile).not.toMatch(/mysqli|\bgd\b|exif/);
   });
 
   it("schedules WP-Cron as a cron job of the image, which page loads no longer start", () => {
@@ -623,17 +669,20 @@ describe("renderPhpFpmImage for WordPress", () => {
       command: "php wp-cron.php",
     });
     expect(bedrock().wordpress?.cron.command).toBe("php web/wp/wp-cron.php");
+    expect(composer().wordpress?.cron.command).toBe("php public/wordpress/wp-cron.php");
     expect(() => CronJobSchema.parse(classic().wordpress?.cron)).not.toThrow();
   });
 
-  it("sets DISABLE_WP_CRON for Bedrock, whose settings read it from the environment", () => {
-    expect(bedrock().env.DISABLE_WP_CRON).toBe("true");
-    expect(finalStage(bedrock().dockerfile)).toContain("ENV DISABLE_WP_CRON=true");
+  it("sets DISABLE_WP_CRON for Bedrock and the Composer site, whose settings read it from the environment", () => {
+    for (const image of [bedrock(), composer()]) {
+      expect(image.env.DISABLE_WP_CRON).toBe("true");
+      expect(finalStage(image.dockerfile)).toContain("ENV DISABLE_WP_CRON=true");
+    }
     expect(classic().env).not.toHaveProperty("DISABLE_WP_CRON");
   });
 
   it("runs no Laravel step", () => {
-    for (const image of [classic(), bedrock()]) {
+    for (const image of [classic(), bedrock(), composer()]) {
       expect(image.files[PHP_FPM_FILES.entrypoint]).toBe(
         phpEntrypointSh({
           runtime: "php-fpm",
@@ -654,6 +703,7 @@ describe("renderPhpFpmImage for WordPress", () => {
       const clearEnv = "medium php-runtime/fpm-clear-env usr/local/etc/php-fpm.d/www.conf";
       expect(rules(classic({ wordpress: { layout: "classic" } }))).toEqual([clearEnv]);
       expect(rules(bedrock())).toEqual([clearEnv]);
+      expect(rules(composer())).toEqual([clearEnv]);
     });
 
     it("warns that the site's .htaccess is ignored", () => {
@@ -691,13 +741,36 @@ describe("renderPhpFpmImage for WordPress", () => {
       ["classic", "web"],
       ["bedrock", "."],
       ["bedrock", "public"],
+      ["composer", "."],
+      ["composer", "web"],
     ] as const)("a %s site served from %s", (layout, webRoot) => {
-      const wordpress = layout === "classic" ? classicSite() : bedrockSite();
-      expect(() => classic({ wordpress, webRoot })).toThrow(/is served from/);
+      const sites = { classic: classicSite, bedrock: bedrockSite, composer: composerSite };
+      expect(() => classic({ wordpress: sites[layout](), webRoot })).toThrow(/is served from/);
     });
 
     it("a Bedrock site without its wp-config.php", () => {
       expect(() => bedrock({ wordpress: { layout: "bedrock" } })).toThrow(/web\/wp-config\.php/);
+    });
+
+    it("a Composer site without its wp-config.php, its WordPress folder or its uploads folder", () => {
+      const { wpConfig: _config, files: _files, ...noConfig } = composerSite();
+      expect(() => composer({ wordpress: noConfig })).toThrow(/public\/wp-config\.php/);
+      const { core: _core, ...noCore } = composerSite();
+      expect(() => composer({ wordpress: noCore })).toThrow(/WordPress folder and its uploads/);
+      const { uploads: _uploads, ...noUploads } = composerSite();
+      expect(() => composer({ wordpress: noUploads })).toThrow(/WordPress folder and its uploads/);
+    });
+
+    it.each([
+      ["public", "public/uploads"],
+      ["wordpress", "public/uploads"],
+      ["public/wp", "uploads"],
+      ["public/wp", "public/../uploads"],
+      ["public/wp", "public/up loads"],
+      ["public/wp", "public/uploads;"],
+      ["public/wp", "public/.hidden/uploads"],
+    ])("a Composer site's folders outside public/ or oddly named: %s and %s", (core, uploads) => {
+      expect(() => composerAt(core, uploads)).toThrow(/a folder in public\//);
     });
 
     it("a site's file whose text it wasn't given", () => {

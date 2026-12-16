@@ -12,6 +12,8 @@ import type { PhpAppStages, PhpWordPressSite } from "../fpm";
 
 export const CLASSIC_FIXTURE = fileURLToPath(new URL("./wordpress-classic", import.meta.url));
 export const BEDROCK_FIXTURE = fileURLToPath(new URL("./wordpress-bedrock", import.meta.url));
+/** WordPress installed with Composer into `public/wordpress`, its content in `public/` (WordPlate's). */
+export const COMPOSER_FIXTURE = fileURLToPath(new URL("./wordpress-composer", import.meta.url));
 
 /**
  * WordPress's release the classic fixture is served with, from wordpress.org, and the SHA-256 of
@@ -61,35 +63,57 @@ export function bedrockSite(): PhpWordPressSite {
   };
 }
 
-/** Detection's facts for the Bedrock fixture: PHP, WordPress, at the repository's root. */
-export const BEDROCK_FACTS: ProjectFacts = {
-  name: "wordpress-bedrock",
-  languages: ["php"],
-  packageManager: "none",
-  frameworks: [{ name: "wordpress", path: "." }],
-  appKind: "fullstack",
-  platformExport: { platform: "none", evidence: [] },
-  build: {},
-  runtimeVersions: {},
-  envVars: [],
-  services: [],
-  docker: {},
-  monorepo: false,
-  appDir: ".",
-  git: {},
-};
+/** Detection's facts for a fixture built with Composer: PHP, WordPress, at the repository's root. */
+function composerFacts(name: string): ProjectFacts {
+  return {
+    name,
+    languages: ["php"],
+    packageManager: "none",
+    frameworks: [{ name: "wordpress", path: "." }],
+    appKind: "fullstack",
+    platformExport: { platform: "none", evidence: [] },
+    build: {},
+    runtimeVersions: {},
+    envVars: [],
+    services: [],
+    docker: {},
+    monorepo: false,
+    appDir: ".",
+    git: {},
+  };
+}
+
+export const BEDROCK_FACTS = composerFacts("wordpress-bedrock");
+export const COMPOSER_FACTS = composerFacts("wordpress-composer");
 
 /**
- * Bedrock's build stages: the shared Composer stage (T8304a) on the php-fpm image's Alpine
+ * A fixture's build stages: the shared Composer stage (T8304a) on the php-fpm image's Alpine
  * stage, whose `build` stage holds the app.
  */
-export const bedrockStages: PhpAppStages = (base) => ({
-  lines: phpBuildStages({
-    runtime: "php-fpm",
-    framework: "wordpress",
-    base,
-    libc: "musl",
-    facts: BEDROCK_FACTS,
-  }).stages,
-  stage: "build",
-});
+const builtByComposer =
+  (facts: ProjectFacts): PhpAppStages =>
+  (base) => ({
+    lines: phpBuildStages({ runtime: "php-fpm", framework: "wordpress", base, libc: "musl", facts })
+      .stages,
+    stage: "build",
+  });
+
+export const bedrockStages = builtByComposer(BEDROCK_FACTS);
+
+/**
+ * The Composer fixture as detection reports it: WordPress's folder and its uploads folder from
+ * its composer.json, and its own wp-config.php.
+ */
+export function composerSite(): PhpWordPressSite {
+  return {
+    layout: "composer",
+    wpConfig: "public/wp-config.php",
+    core: "public/wordpress",
+    uploads: "public/uploads",
+    files: {
+      "public/wp-config.php": readFileSync(join(COMPOSER_FIXTURE, "public/wp-config.php"), "utf8"),
+    },
+  };
+}
+
+export const composerStages = builtByComposer(COMPOSER_FACTS);

@@ -15,13 +15,14 @@
  * `X-Forwarded-Proto`. A request may run for `phpRequestTimeoutSeconds` (60 by default), apart from
  * the container's stop grace period, and send a body of up to {@link PHP_POST_MAX_MB} MB.
  *
- * A WordPress site (T8306c), classic or Bedrock ({@link PhpWordPressSite}), also gets `mysqli`,
- * nginx's refusal of its settings, database dumps, logs and `readme.html` and of PHP under its
- * uploads folder, that folder made uid 10001's for the volume it is kept on, and WP-Cron as a cron
- * job ({@link PhpWordPressImage}). A classic site without a `wp-config.php` gets OpsCrew's, which
- * reads the database login, the 8 keys and salts and the site's address from the environment;
- * Bedrock's own settings already read them there. A site's own `wp-config.php` stays as it is,
- * and the check warns about what it leaves out.
+ * A WordPress site (T8306c), classic, Bedrock or installed with Composer under `public/`
+ * ({@link PhpWordPressSite}), also gets `mysqli`, `gd` and `exif`, nginx's refusal of its
+ * settings, database dumps, logs and `readme.html` and of PHP under its uploads folder, that folder
+ * made uid 10001's for the volume it is kept on, and WP-Cron as a cron job
+ * ({@link PhpWordPressImage}). A classic site without a `wp-config.php` gets OpsCrew's, which reads
+ * the database login, the 8 keys and salts and the site's address from the environment; Bedrock's
+ * own settings already read them there. A site's own `wp-config.php` stays as it is, and the check
+ * warns about what it leaves out.
  *
  * The rendered files go through `@opscrew/secops`' shared PHP runtime check: a `high` finding
  * refuses the image, a `medium` one comes back as a warning.
@@ -122,8 +123,10 @@ export interface PhpWordPressSite {
    * `classic`: WordPress's own files in the app's folder, which nginx serves (web root `.`).
    * `bedrock`: Bedrock's, served from `web/` (web root `web`), WordPress in `web/wp/`, its
    * content in `web/app/`, its settings read from the environment by `config/application.php`.
+   * `composer`: WordPress installed by Composer into a folder in `public/` (`core`), served from
+   * `public/` (web root `public`) with its `public/wp-config.php`, such as WordPlate's.
    */
-  layout: "classic" | "bedrock";
+  layout: "classic" | "bedrock" | "composer";
   /**
    * The site's own `wp-config.php`, by its path in the repository, which OpsCrew keeps (the
    * check warns about what it leaves out). A classic site without one gets OpsCrew's, which
@@ -132,6 +135,16 @@ export interface PhpWordPressSite {
   wpConfig?: string;
   /** The `.htaccess` of the folder the site serves, by its path: nginx ignores it, a warning. */
   htaccess?: string;
+  /**
+   * For `composer` (required): WordPress's own folder, relative to the app's, in `public/`
+   * (composer.json's `extra.wordpress-install-dir`, such as `public/wp`), as detection reports it.
+   */
+  core?: string;
+  /**
+   * For `composer` (required): its uploads folder, relative to the app's, in `public/` (such as
+   * `public/wp-content/uploads`, or WordPlate's `public/uploads`), as detection reports it.
+   */
+  uploads?: string;
   /**
    * The text of the site's files, by their path in the repository: `wpConfig` and `htaccess`
    * (required), and Bedrock's `config/application.php`, where its `DISALLOW_FILE_MODS` is.
@@ -156,43 +169,47 @@ export interface PhpWordPressImage {
 }
 
 /**
- * Each WordPress layout: the folder nginx serves, the uploads folder (relative to the app's) and
- * the address it is served at, WordPress's own folder, and the environment its settings read.
+ * Each WordPress layout: the folder nginx serves, the environment its settings read, and, unless
+ * the site's own composer.json places them (`composer`), WordPress's own folder and the uploads
+ * folder, relative to the app's.
  */
 const WORDPRESS_LAYOUTS: Readonly<
   Record<
     PhpWordPressSite["layout"],
     {
       webRoot: string;
-      uploads: string;
-      uploadsPath: string;
-      core: string;
       env: Readonly<Record<string, string>>;
+      folders?: { core: string; uploads: string };
     }
   >
 > = {
-  classic: {
-    webRoot: ".",
-    uploads: "wp-content/uploads",
-    uploadsPath: "/wp-content/uploads/",
-    core: "",
-    env: {},
-  },
+  classic: { webRoot: ".", env: {}, folders: { core: ".", uploads: "wp-content/uploads" } },
   bedrock: {
     webRoot: "web",
-    uploads: "web/app/uploads",
-    uploadsPath: "/app/uploads/",
-    core: "web/wp/",
     // Bedrock's config/application.php reads it from the environment (else false).
+    env: { DISABLE_WP_CRON: "true" },
+    folders: { core: "web/wp", uploads: "web/app/uploads" },
+  },
+  composer: {
+    webRoot: "public",
+    // WordPlate's wp-config.php reads it from the environment (else false); a site whose own
+    // settings don't still gets WP-Cron's job, and WordPress's lock keeps the two from overlapping.
     env: { DISABLE_WP_CRON: "true" },
   },
 };
 
+/** A folder of a `composer` site, in `public/`: each segment letters, digits, `.`, `-`, `_`. */
+const PUBLIC_FOLDER = /^public(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)+$/;
+
 /** OpsCrew's wp-config.php in the image, for a classic site with none of its own. */
 const WP_CONFIG = "/app/wp-config.php";
 
-/** WordPress's database driver, which the pinned image doesn't load. */
-const WORDPRESS_EXTENSION = "mysqli";
+/**
+ * The extensions WordPress needs that the pinned image doesn't load, each built from the image's
+ * PHP source: its database driver (`mysqli`), and `gd` and `exif`, with which it makes an uploaded
+ * image's smaller sizes and turns photos upright.
+ */
+const WORDPRESS_EXTENSIONS = ["exif", "gd", "mysqli"];
 
 /** What {@link renderPhpFpmImage} renders. */
 export interface PhpFpmOptions {
@@ -282,7 +299,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
   const imageEnv = { ...phpEntrypointEnv("php-fpm", framework), ...wordpress?.env };
   const minor = build.phpVersion;
   const extensions =
-    wordpress === undefined ? options.extensions : [...options.extensions, WORDPRESS_EXTENSION];
+    wordpress === undefined ? options.extensions : [...options.extensions, ...WORDPRESS_EXTENSIONS];
   const dockerfile = [
     `# syntax=${IMAGES.dockerfileSyntax.ref}`,
     `# Generated by OpsCrew for a ${FRAMEWORK_NAMES[framework]} app: PHP ${minor} served by PHP-FPM behind nginx`,
@@ -361,7 +378,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
             cron: {
               name: "wp-cron",
               schedule: "*/5 * * * *",
-              command: `php ${wordpress.core}wp-cron.php`,
+              command: `php ${wordpress.core === "." ? "" : `${wordpress.core}/`}wp-cron.php`,
             },
           },
         }),
@@ -369,25 +386,35 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
 }
 
 /**
- * The layout of a WordPress app's `site` ({@link WORDPRESS_LAYOUTS}). Throws when there is none,
- * when the web root isn't the layout's, for a Bedrock site without its `web/wp-config.php`, and
- * for a file of the site whose text the shared check would miss.
+ * The layout of a WordPress app's `site` ({@link WORDPRESS_LAYOUTS}), with its folders and the
+ * path its uploads are served at. Throws when there is none, when the web root isn't the layout's,
+ * for a Bedrock or Composer site without its `wp-config.php`, for a Composer site without its
+ * folders in `public/`, and for a file of the site whose text the shared check would miss.
  */
 function wordpressLayout(site: PhpWordPressSite | undefined, webRoot: string) {
   if (site === undefined) {
     throw new Error(
-      "A WordPress app needs its WordPress site's layout (classic or Bedrock), as OpsCrew's detection reports it, to render its PHP-FPM image.",
+      "A WordPress app needs its WordPress site's layout (classic, Bedrock or installed with Composer under public/), as OpsCrew's detection reports it, to render its PHP-FPM image.",
     );
   }
   const layout = WORDPRESS_LAYOUTS[site.layout];
+  const name = {
+    classic: "A classic WordPress site",
+    bedrock: "A Bedrock site",
+    composer: "WordPress installed with Composer",
+  }[site.layout];
   if (webRootPath(webRoot) !== webRootPath(layout.webRoot)) {
-    const name = site.layout === "bedrock" ? "A Bedrock site" : "A classic WordPress site";
     const from = layout.webRoot === "." ? "the app's folder (.)" : `${layout.webRoot}/`;
     throw new Error(`${name} is served from ${from}, not ${webRoot}.`);
   }
   if (site.layout === "bedrock" && site.wpConfig === undefined) {
     throw new Error(
       "A Bedrock site has a web/wp-config.php that loads its settings, and this one has none, so OpsCrew can't serve it.",
+    );
+  }
+  if (site.layout === "composer" && site.wpConfig === undefined) {
+    throw new Error(
+      "WordPress installed with Composer is served from public/, whose public/wp-config.php loads its settings, and this site has none, so OpsCrew can't serve it.",
     );
   }
   for (const path of [site.wpConfig, site.htaccess]) {
@@ -397,7 +424,37 @@ function wordpressLayout(site: PhpWordPressSite | undefined, webRoot: string) {
       );
     }
   }
-  return layout;
+  const folders = layout.folders ?? composerFolders(site);
+  return {
+    ...layout,
+    ...folders,
+    uploadsPath: `/${layout.webRoot === "." ? folders.uploads : folders.uploads.slice(layout.webRoot.length + 1)}/`,
+  };
+}
+
+/**
+ * The WordPress folder and uploads folder of a site installed with Composer, which detection
+ * reads from its composer.json. Throws when either is missing or isn't a plain folder in
+ * `public/`: they go into the Dockerfile and nginx's configuration as they are.
+ */
+function composerFolders(site: PhpWordPressSite): { core: string; uploads: string } {
+  const { core, uploads } = site;
+  if (core === undefined || uploads === undefined) {
+    throw new Error(
+      "WordPress installed with Composer needs its WordPress folder and its uploads folder (composer.json's extra.wordpress-install-dir and installer-paths), as OpsCrew's detection reports them, to render its PHP-FPM image.",
+    );
+  }
+  for (const [what, folder] of [
+    ["WordPress folder", core],
+    ["uploads folder", uploads],
+  ] as const) {
+    if (!PUBLIC_FOLDER.test(folder)) {
+      throw new Error(
+        `The site's ${what} "${folder}" must be a folder in public/, named with letters, digits, dots, dashes and underscores, for OpsCrew to serve it: set it so in composer.json's extra.wordpress-install-dir or installer-paths.`,
+      );
+    }
+  }
+  return { core, uploads };
 }
 
 /**
@@ -587,7 +644,7 @@ function wordpressLocations(uploadsPath: string): string {
     }
 
     # Uploads, never run as PHP.
-    location ~ ^${uploadsPath}.*\\.php$ {
+    location ~ ^${uploadsPath.replaceAll(".", "\\.")}.*\\.php$ {
       deny all;
     }
 `;

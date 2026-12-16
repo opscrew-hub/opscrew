@@ -1,6 +1,6 @@
 /**
  * The `php-fpm` image on Docker (T8306a, T8306c): the plain-PHP fixture, the Laravel example app
- * (`examples/laravel-app`) and the two WordPress fixtures, each built from
+ * (`examples/laravel-app`) and the three WordPress fixtures, each built from
  * {@link renderPhpFpmImage}'s Dockerfile and started as OpsCrew starts an app's container: uid
  * 10001, every capability dropped, no-new-privileges, a read-only file system with `/tmp` a 0700
  * tmpfs of uid 10001, and no network. Requests come from inside the container (`docker exec …
@@ -8,14 +8,15 @@
  *
  * The app's build stages stand in for T8304a's shared Composer stage: the plain app's files as
  * they are; for Laravel, `composer install` and the Blade views compiled into
- * `/app/.laravel-views-prewarm`, with the extensions its Composer files require. Bedrock is built
- * by the shared Composer stage itself (`phpBuildStages`), classic WordPress from WordPress's
- * release tarball with the fixture's files over it. Each WordPress site reaches a MariaDB that has
+ * `/app/.laravel-views-prewarm`, with the extensions its Composer files require. Bedrock and
+ * WordPress installed with Composer under `public/` are built by the shared Composer stage itself
+ * (`phpBuildStages`), classic WordPress from WordPress's release tarball with the fixture's files
+ * over it. Each WordPress site reaches a MariaDB that has
  * no network either: the site's container shares the database's loopback, and nothing else.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
- * pinned images, tini, the PECL tarball, Laravel's and Bedrock's Composer packages and
- * WordPress's release.
+ * pinned images, tini, the PECL tarball, Laravel's and the WordPress fixtures' Composer packages
+ * and WordPress's release.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -35,8 +36,12 @@ import {
   bedrockSite,
   bedrockStages,
   CLASSIC_FIXTURE,
+  COMPOSER_FACTS,
+  COMPOSER_FIXTURE,
   classicSite,
   classicStages,
+  composerSite,
+  composerStages,
 } from "./__fixtures__/wordpress";
 import { PHP_IMAGE_EXTENSIONS } from "./extensions";
 import { PHP_POST_MAX_MB, type PhpFpmOptions, renderPhpFpmImage } from "./fpm";
@@ -442,6 +447,32 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
     },
     THIRTY_MINUTES,
   );
+
+  it(
+    "serves WordPress installed with Composer under public/, its content there (WordPlate's layout)",
+    async () => {
+      const options: PhpFpmOptions = {
+        framework: "wordpress",
+        build: { phpVersion: "8.4" },
+        arch: process.arch === "arm64" ? "arm64" : "amd64",
+        webRoot: "public",
+        extensions: [],
+        trustedProxies: TRUSTED,
+        stopGraceSeconds: 40,
+        appStages: composerStages,
+        wordpress: composerSite(),
+      };
+      await serveWordPress({
+        fixture: COMPOSER_FIXTURE,
+        options,
+        extra: { ".dockerignore": dockerignore(COMPOSER_FACTS, true) },
+        core: "/wordpress",
+        env: { WP_HOME: `https://${WP_HOST}`, WP_SITEURL: `https://${WP_HOST}/wordpress` },
+        denied: ["/wp-config.php", "/wordpress/readme.html"],
+      });
+    },
+    THIRTY_MINUTES,
+  );
 });
 
 /** The WordPress sites' address in the smoke tests. */
@@ -518,7 +549,7 @@ interface WordPressSmoke {
   options: PhpFpmOptions;
   /** Files added to the build context, by their path in it. */
   extra: Record<string, string>;
-  /** Where WordPress's own files are served: `""`, or `/wp` in Bedrock. */
+  /** Where WordPress's own files are served: `""`, `/wp` in Bedrock, `/wordpress` in WordPlate's. */
   core: string;
   /** The site's address, as the deployment sets it. */
   env: Record<string, string>;
@@ -589,7 +620,8 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
 
   for (const path of o.denied) expect([path, status(path)]).toEqual([path, "403"]);
   // An upload is served, never run as PHP; the volume is the app user's.
-  const served = `/${uploads.replace(/^web\//, "")}`;
+  const webRoot = o.options.webRoot;
+  const served = `/${webRoot === "." ? uploads : uploads.slice(webRoot.length + 1)}`;
   docker([
     "exec",
     name,
@@ -600,6 +632,16 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
   expect(status(`${served}/opscrew.txt`)).toBe("200");
   expect(status(`${served}/opscrew.php`)).toBe("403");
   expect(docker(["exec", name, "stat", "-c", "%u", `/app/${uploads}`])).toBe("10001");
+
+  // The extensions WordPress makes an image's smaller sizes with, JPEG and PNG among them.
+  const media = docker([
+    "exec",
+    name,
+    "php",
+    "-r",
+    'echo json_encode([extension_loaded("gd"), extension_loaded("exif"), gd_info()["JPEG Support"], gd_info()["PNG Support"]]);',
+  ]);
+  expect(media).toBe("[true,true,true,true]");
 
   // WP-Cron's job, in a container of the image as a cron job runs.
   docker(["run", "--rm", ...hardened(db.network), ...envFlags(env), tag, ...cron], {
