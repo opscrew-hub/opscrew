@@ -42,6 +42,7 @@ import {
   toolDownloadUrl,
 } from "../pins";
 import { type PhpBuildStagesOptions, phpBuildStages } from "./build-stage";
+import { heredoc } from "./dockerfile";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
 import { PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS } from "./server";
@@ -84,7 +85,6 @@ const PING_PATH = "/__fpm_ping";
 const STOP_BUFFER_SECONDS = 2;
 /** Seconds nginx waits for PHP beyond the request timeout, so PHP-FPM's own limit ends a request. */
 const NGINX_READ_BUFFER_SECONDS = 5;
-const HEREDOC = "OPSCREW_EOF";
 const FRAMEWORK_NAMES: Readonly<Record<PhpFramework, string>> = {
   laravel: "Laravel",
   symfony: "Symfony",
@@ -878,19 +878,4 @@ function webRootPath(webRoot: string): string {
   }
   const inside = parts.filter((part) => part !== ".");
   return inside.length === 0 ? "/app" : `/app/${inside.join("/")}`;
-}
-
-/**
- * A `COPY` heredoc writing `content` to `path` in the files stage, executable for a script. The
- * content can't hold the heredoc's end marker, nor a line the shared check's Dockerfile reading
- * would take for a `FROM`.
- */
-export function heredoc(path: string, content: string): string[] {
-  for (const line of content.split("\n")) {
-    if (line === HEREDOC || /^\s*from\s/i.test(line)) {
-      throw new Error(`OpsCrew's file ${path} has a line a Dockerfile heredoc can't hold: ${line}`);
-    }
-  }
-  const chmod = path.endsWith(".sh") ? "--chmod=755 " : "";
-  return [`COPY ${chmod}<<'${HEREDOC}' ${path}`, `${content.trimEnd()}`, HEREDOC];
 }
