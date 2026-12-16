@@ -302,20 +302,36 @@ describe("collectCodeChangeSignals", () => {
 
   it("counts BuildKit's ignore file beside the app's own Dockerfile as its .dockerignore", async () => {
     const facts = makeFacts({ docker: { dockerfile: "deploy/web/Dockerfile" } });
-    const kinds = async (files: Record<string, string>) => {
+    const changesOf = async (files: Record<string, string>) => {
       const root = await project({ "package.json": "{}", ...files });
       const signals = await collectCodeChangeSignals(root, facts);
-      return deriveCodeChanges(facts, "own-dockerfile", undefined, signals).map((c) => c.kind);
+      return deriveCodeChanges(facts, "own-dockerfile", undefined, signals);
     };
     const dockerfile = { "deploy/web/Dockerfile": "FROM node:24\n" };
-    expect(
-      await kinds({ ...dockerfile, "deploy/web/Dockerfile.dockerignore": ".env\n.git\n" }),
-    ).not.toContain("dockerignore");
+    // An incomplete beside file gets a task targeting that beside file, never the root `.dockerignore`.
+    const incomplete = await changesOf({
+      ...dockerfile,
+      "deploy/web/Dockerfile.dockerignore": ".env\n.git\n",
+    });
+    expect(incomplete.find((c) => c.kind === "dockerignore")?.path).toBe(
+      "deploy/web/Dockerfile.dockerignore",
+    );
+    // A complete beside file covering all protective rules gets no dockerignore task.
+    const complete = await changesOf({
+      ...dockerfile,
+      "deploy/web/Dockerfile.dockerignore":
+        ".git\n.env\n.env.*\n**/.env\n**/.env.*\n*.pem\n*.key\n**/*.pem\n**/*.key\nopscrew\n.opscrew\n.terraform\n",
+    });
+    expect(complete.map((c) => c.kind)).not.toContain("dockerignore");
     // Without it, or beside another Dockerfile, the build context's root needs one.
-    expect(await kinds(dockerfile)).toContain("dockerignore");
+    expect((await changesOf(dockerfile)).find((c) => c.kind === "dockerignore")?.path).toBe(
+      ".dockerignore",
+    );
     expect(
-      await kinds({ ...dockerfile, "deploy/api/Dockerfile.dockerignore": ".env\n" }),
-    ).toContain("dockerignore");
+      (await changesOf({ ...dockerfile, "deploy/api/Dockerfile.dockerignore": ".env\n" })).find(
+        (c) => c.kind === "dockerignore",
+      )?.path,
+    ).toBe(".dockerignore");
   });
 
   it("asks no port change of a helper script when the app's own Dockerfile EXPOSEs its port, but keeps it for the app's server", async () => {

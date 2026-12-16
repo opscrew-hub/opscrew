@@ -1,8 +1,13 @@
-import { DOCKERIGNORE_RECOMMENDED_RULES } from "@opscrew/iac-templates";
+import { DOCKERIGNORE_PROTECTIVE_RULES } from "@opscrew/iac-templates";
 import { type ProjectFacts, ProjectFactsSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { deriveCodeChanges } from "./code-changes";
-import { analyzeDockerignore, patchDockerignore } from "./dockerignore";
+import {
+  analyzeDockerignore,
+  missingEnvExampleNames,
+  patchDockerignore,
+  patchEnvExample,
+} from "./dockerignore";
 
 function baseFacts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   return ProjectFactsSchema.parse({
@@ -24,18 +29,28 @@ function baseFacts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   });
 }
 
-describe("outdated .dockerignore detection and minimal patching (#374)", () => {
-  it("detects missing recommended exclusions and produces an idempotent minimal patch preserving custom rules", () => {
-    const existing = ["# Custom project rules", "local-scratch/", ".git/", ""].join("\n");
+describe("outdated .dockerignore and .env.example detection and minimal patching (#374)", () => {
+  it("detects missing protective exclusions only (never build output/caches), normalises leading /, and is idempotent", () => {
+    const existing = ["# Custom project rules", "local-scratch/", "/.git", "./.opscrew/", ""].join(
+      "\n",
+    );
     const first = patchDockerignore(existing);
     expect(first.changed).toBe(true);
     expect(first.conflicts).toEqual([]);
-    // `.git/` already covers `.git`, so `.git` is NOT duplicated.
+    // Leading `/` and `./` are normalised via BuildKit's dockerIgnoreRules.
     expect(first.missing).not.toContain(".git");
+    expect(first.missing).not.toContain(".opscrew");
     expect(first.missing).toContain(".env");
-    expect(first.missing).toContain(".opscrew");
+    expect(first.missing).toContain("opscrew");
+    // Build-output and cache directories are never added to an existing user-curated file.
+    expect(first.missing).not.toContain("build");
+    expect(first.missing).not.toContain("dist");
+    expect(first.missing).not.toContain(".next");
+    expect(first.missing).not.toContain("node_modules");
+    expect(first.missing).not.toContain("__pycache__");
+    expect(first.missing.some((r) => r.startsWith("!"))).toBe(false);
     expect(first.content.startsWith(existing)).toBe(true);
-    expect(first.content).toContain("# Added by OpsCrew (recommended exclusions):");
+    expect(first.content).toContain("# Added by OpsCrew (protective exclusions):");
     expect(first.content).toContain("local-scratch/");
 
     // Second pass is 100% idempotent.
@@ -45,19 +60,27 @@ describe("outdated .dockerignore detection and minimal patching (#374)", () => {
     expect(second.content).toBe(first.content);
   });
 
-  it("explains negation conflicts instead of silently overriding custom negation order", () => {
-    const existing = [".git", "dist", "!dist", "!opscrew", ""].join("\n");
-    const analysis = analyzeDockerignore(existing);
-    expect(analysis.conflicts).toContain("opscrew");
-    expect(analysis.missing).not.toContain("opscrew");
+  it("treats protective rules that match an existing ! negation target as conflicts and never appends ! exceptions", () => {
+    // `.env*` + `!.env.production`: appending `.env.*` or `**/.env.*` would drop `.env.production`.
+    const viteEnv = [".env*", "!.env.production", ""].join("\n");
+    const envAnalysis = analyzeDockerignore(viteEnv);
+    expect(envAnalysis.conflicts).toContain(".env.*");
+    expect(envAnalysis.conflicts).toContain("**/.env.*");
+    expect(envAnalysis.missing).not.toContain(".env.*");
+    expect(envAnalysis.missing).not.toContain("**/.env.*");
 
-    const patched = patchDockerignore(existing);
-    expect(patched.conflicts).toContain("opscrew");
-    expect(patched.content).toContain("!opscrew");
-    expect(patched.content).not.toMatch(/# Added by OpsCrew[\s\S]*\nopscrew\n/);
+    const envPatched = patchDockerignore(viteEnv);
+    expect(envPatched.content).toContain("!.env.production");
+    expect(envPatched.content).not.toMatch(/# Added by OpsCrew[\s\S]*\n\.env\.\*\n/);
+
+    // Allow-list `.dockerignore` never gets `!.env.example` appended.
+    const allowList = ["*", "!src", "!package.json", ""].join("\n");
+    const allowPatched = patchDockerignore(allowList);
+    expect(allowPatched.missing.some((r) => r.startsWith("!"))).toBe(false);
+    expect(allowPatched.content).not.toContain("!.env.example");
   });
 
-  it("derives an update task for an incomplete .dockerignore and respects Dockerfile-specific overrides & monorepo boundaries", () => {
+  it("derives an update task for an incomplete .dockerignore, skips buildpacks, and respects Dockerfile-specific overrides", () => {
     const facts = baseFacts({
       docker: { dockerfile: "Dockerfile", dockerignore: ".dockerignore" },
     });
@@ -68,12 +91,19 @@ describe("outdated .dockerignore detection and minimal patching (#374)", () => {
     const task = incomplete.find((c) => c.kind === "dockerignore");
     expect(task).toBeDefined();
     expect(task?.path).toBe(".dockerignore");
-    expect(task?.reason).toContain("missing recommended exclusions");
+    expect(task?.reason).toContain("missing protective exclusions");
+
+    // Buildpacks do not read `.dockerignore`: skip the update branch.
+    const buildpacks = deriveCodeChanges(facts, "buildpacks", undefined, {
+      files: ["Dockerfile", ".dockerignore"],
+      dockerignores: { ".dockerignore": ".git\n" },
+    });
+    expect(buildpacks.find((c) => c.kind === "dockerignore")).toBeUndefined();
 
     // Complete .dockerignore produces no task.
     const complete = deriveCodeChanges(facts, "own-dockerfile", undefined, {
       files: ["Dockerfile", ".dockerignore"],
-      dockerignores: { ".dockerignore": `${DOCKERIGNORE_RECOMMENDED_RULES.join("\n")}\n` },
+      dockerignores: { ".dockerignore": `${DOCKERIGNORE_PROTECTIVE_RULES.join("\n")}\n` },
     });
     expect(complete.find((c) => c.kind === "dockerignore")).toBeUndefined();
 
@@ -86,12 +116,40 @@ describe("outdated .dockerignore detection and minimal patching (#374)", () => {
     const override = deriveCodeChanges(monoFacts, "own-dockerfile", undefined, {
       files: [".dockerignore", "apps/api/Dockerfile", "apps/api/Dockerfile.dockerignore"],
       dockerignores: {
-        ".dockerignore": `${DOCKERIGNORE_RECOMMENDED_RULES.join("\n")}\n`,
+        ".dockerignore": `${DOCKERIGNORE_PROTECTIVE_RULES.join("\n")}\n`,
         "apps/api/Dockerfile.dockerignore": ".git\n",
       },
     });
     const overrideTask = override.find((c) => c.kind === "dockerignore");
     expect(overrideTask?.path).toBe("apps/api/Dockerfile.dockerignore");
+  });
+
+  it("detects missing .env.example variable names (names only, never values) and patches idempotently", () => {
+    const existing = "# Custom header\nDATABASE_URL=\n";
+    expect(missingEnvExampleNames(existing, ["DATABASE_URL", "STRIPE_KEY", "API_URL"])).toEqual([
+      "STRIPE_KEY",
+      "API_URL",
+    ]);
+    const patched = patchEnvExample(existing, ["DATABASE_URL", "STRIPE_KEY"]);
+    expect(patched.changed).toBe(true);
+    expect(patched.content.startsWith(existing)).toBe(true);
+    expect(patched.content).toContain("STRIPE_KEY=\n");
+    expect(patchEnvExample(patched.content, ["DATABASE_URL", "STRIPE_KEY"]).changed).toBe(false);
+
+    const facts = baseFacts({
+      envVars: [
+        { name: "DATABASE_URL", files: ["src/db.ts"], secretLikely: true, clientExposed: false },
+        { name: "STRIPE_KEY", files: ["src/pay.ts"], secretLikely: true, clientExposed: false },
+      ],
+    });
+    const changes = deriveCodeChanges(facts, "generated-dockerfile", undefined, {
+      files: [".env.example"],
+      envExample: { path: ".env.example", content: existing },
+    });
+    const envTask = changes.find((c) => c.kind === "env-example");
+    expect(envTask?.path).toBe(".env.example");
+    expect(envTask?.reason).toContain("STRIPE_KEY");
+    expect(envTask?.reason).toContain("never values");
   });
 
   it("skips container-only recommendations for native apps without a container build", () => {

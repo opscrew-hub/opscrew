@@ -1,16 +1,20 @@
 /**
- * Safe, deterministic `.dockerignore` drift analysis and minimal patching (#374).
+ * Safe, deterministic `.dockerignore` and `.env.example` drift analysis and minimal patching (#374).
  *
  * Compares an existing `.dockerignore` (or `<Dockerfile>.dockerignore`) against OpsCrew's
- * recommended exclusions without replacing custom rules, disturbing negation order, or silently
- * overriding explicit `!` negations.
+ * protective exclusions ({@link DOCKERIGNORE_PROTECTIVE_RULES}) using BuildKit's own
+ * {@link dockerIgnoreRules} semantics, without replacing custom rules, disturbing negation order,
+ * adding `!` exceptions, or appending exclusions that would silently undo existing `!` negations.
+ *
+ * For an existing `.env.example`, reports missing detected variable names and appends only
+ * `NAME=` lines (names only, never values) without overwriting existing lines.
  */
-import { DOCKERIGNORE_RECOMMENDED_RULES } from "@opscrew/iac-templates";
+import { DOCKERIGNORE_PROTECTIVE_RULES, dockerIgnoreRules } from "@opscrew/iac-templates";
 
 export interface DockerignoreAnalysis {
-  /** Recommended rules missing from the existing file and not in conflict with custom negations. */
+  /** Protective rules missing from the existing file and not in conflict with custom negations. */
   missing: string[];
-  /** Recommended rules explicitly negated by the existing file (left untouched and explained). */
+  /** Protective rules that would match and undo an existing `!` negation (left untouched). */
   conflicts: string[];
 }
 
@@ -19,58 +23,52 @@ export interface DockerignorePatch extends DockerignoreAnalysis {
   content: string;
 }
 
-/** Normalises a `.dockerignore` pattern for equivalence comparison (preserves leading `!`). */
-function normalizeRule(raw: string): string {
-  const trimmed = raw.trim();
-  const negated = trimmed.startsWith("!");
-  const body = (negated ? trimmed.slice(1) : trimmed)
+/** Normalises a single `!` target path (strips leading `!`, `/`, `./`, and trailing `/`). */
+function cleanNegatedTarget(rawLine: string): string {
+  return rawLine
     .trim()
-    .replace(/^(?:\.\/)+/, "")
+    .slice(1)
+    .trim()
+    .replace(/^(?:\/+|\.\/)+/, "")
     .replace(/\/+$/, "");
-  return negated ? `!${body}` : body;
 }
 
 /**
- * Compares `existingContent` against `recommended` rules:
- * - Preserves custom rules and negation order.
- * - Flags any recommended exclusion that an existing `!rule` explicitly re-includes as a conflict
- *   so callers explain it instead of silently overriding it.
- * - Keeps `.env.example` exceptions paired with `.env` exclusions.
+ * Compares `existingContent` against {@link DOCKERIGNORE_PROTECTIVE_RULES}:
+ * - Uses BuildKit's {@link dockerIgnoreRules} so leading `/` and `./` are normalised identically.
+ * - Preserves custom rules and negation order, and never appends `!` exceptions.
+ * - Flags any protective exclusion whose compiled pattern matches an existing `!` target path as a
+ *   conflict so callers leave it out and warn the user instead of silently undoing their negation.
  */
-export function analyzeDockerignore(
-  existingContent: string,
-  recommended: readonly string[] = DOCKERIGNORE_RECOMMENDED_RULES,
-): DockerignoreAnalysis {
-  const existingRules = new Set<string>();
-  const existingNegatedTargets = new Set<string>();
+export function analyzeDockerignore(existingContent: string): DockerignoreAnalysis {
+  const existingExcludeRegexes = new Set<string>();
+  const existingNegatedTargets: string[] = [];
 
   for (const rawLine of existingContent.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (trimmed === "" || trimmed.startsWith("#")) continue;
-    const norm = normalizeRule(trimmed);
-    existingRules.add(norm);
-    if (norm.startsWith("!")) {
-      existingNegatedTargets.add(norm.slice(1));
+    if (trimmed.startsWith("!")) {
+      const target = cleanNegatedTarget(trimmed);
+      if (target !== "") existingNegatedTargets.push(target);
+      continue;
+    }
+    const compiled = dockerIgnoreRules(trimmed, ".");
+    if (compiled !== undefined && compiled[0]?.exclude === true) {
+      existingExcludeRegexes.add(compiled[0].re);
     }
   }
 
   const missing: string[] = [];
   const conflicts: string[] = [];
 
-  for (const rule of recommended) {
-    const norm = normalizeRule(rule);
-    if (existingRules.has(norm)) continue;
+  for (const rule of DOCKERIGNORE_PROTECTIVE_RULES) {
+    const compiled = dockerIgnoreRules(rule, ".");
+    const compiledRule = compiled?.[0];
+    if (compiledRule === undefined || !compiledRule.exclude) continue;
+    if (existingExcludeRegexes.has(compiledRule.re)) continue;
 
-    if (norm.startsWith("!")) {
-      // Only add an exception like `!.env.example` when not already covered; never treat as a
-      // conflict with an existing exclusion.
-      missing.push(rule);
-      continue;
-    }
-
-    // If the user explicitly negated this exact path (e.g. `!.env`, `!dist`, `!opscrew`), do NOT
-    // append a conflicting exclusion after it — report the conflict plainly instead.
-    if (existingNegatedTargets.has(norm)) {
+    const matcher = new RegExp(compiledRule.re);
+    if (existingNegatedTargets.some((target) => matcher.test(target))) {
       conflicts.push(rule);
       continue;
     }
@@ -82,14 +80,11 @@ export function analyzeDockerignore(
 }
 
 /**
- * Produces a minimal, reviewable patch appending only non-conflicting missing recommended rules
+ * Produces a minimal, reviewable patch appending only non-conflicting missing protective rules
  * while keeping the existing `.dockerignore` content byte-for-byte intact. Idempotent on reruns.
  */
-export function patchDockerignore(
-  existingContent: string,
-  recommended: readonly string[] = DOCKERIGNORE_RECOMMENDED_RULES,
-): DockerignorePatch {
-  const { missing, conflicts } = analyzeDockerignore(existingContent, recommended);
+export function patchDockerignore(existingContent: string): DockerignorePatch {
+  const { missing, conflicts } = analyzeDockerignore(existingContent);
   if (missing.length === 0) {
     return { changed: false, content: existingContent, missing: [], conflicts };
   }
@@ -100,11 +95,76 @@ export function patchDockerignore(
       : existingContent.endsWith("\n")
         ? `${existingContent}${eol}`
         : `${existingContent}${eol}${eol}`;
-  const block = ["# Added by OpsCrew (recommended exclusions):", ...missing, ""].join(eol);
+  const block = ["# Added by OpsCrew (protective exclusions):", ...missing, ""].join(eol);
   return {
     changed: true,
     content: `${prefix}${block}`,
     missing,
     conflicts,
+  };
+}
+
+/** Pattern matching a variable declaration line in `.env.example` (names only). */
+const ENV_EXAMPLE_NAME = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+
+/**
+ * Returns detected variable names absent from `existingContent`, preserving order and deduping.
+ * Never reads or returns values.
+ */
+export function missingEnvExampleNames(
+  existingContent: string,
+  expectedNames: readonly string[],
+): string[] {
+  const present = new Set<string>();
+  for (const line of existingContent.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    const match = ENV_EXAMPLE_NAME.exec(trimmed);
+    if (match?.[1] !== undefined) present.add(match[1]);
+  }
+  const seen = new Set<string>();
+  const missing: string[] = [];
+  for (const name of expectedNames) {
+    if (present.has(name) || seen.has(name)) continue;
+    seen.add(name);
+    missing.push(name);
+  }
+  return missing;
+}
+
+export interface EnvExamplePatch {
+  changed: boolean;
+  content: string;
+  missing: string[];
+}
+
+/**
+ * Appends only missing `NAME=` lines (never values) to an existing `.env.example`, keeping all
+ * existing lines byte-for-byte intact. Idempotent on reruns.
+ */
+export function patchEnvExample(
+  existingContent: string,
+  expectedNames: readonly string[],
+): EnvExamplePatch {
+  const missing = missingEnvExampleNames(existingContent, expectedNames);
+  if (missing.length === 0) {
+    return { changed: false, content: existingContent, missing: [] };
+  }
+  const eol = existingContent.includes("\r\n") ? "\r\n" : "\n";
+  const prefix =
+    existingContent.length === 0
+      ? ""
+      : existingContent.endsWith("\n")
+        ? `${existingContent}${eol}`
+        : `${existingContent}${eol}${eol}`;
+  const block = [
+    "# Added by OpsCrew (names only, never values):",
+    ...missing.map((name) => `${name}=`),
+    "",
+  ].join(eol);
+  return {
+    changed: true,
+    content: `${prefix}${block}`,
+    missing,
   };
 }

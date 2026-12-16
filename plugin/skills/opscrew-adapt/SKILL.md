@@ -21,8 +21,10 @@ files in that app's folder.
   runtime version in `app.build.runtime.version` of `opscrew/plan.yaml` (the version the app
   declares, else OpsCrew's default), dependencies installed from the lockfile, `USER` set to a
   non-root user, the app listening on `0.0.0.0:$PORT`. Write no Dockerfile when `app.build.builder`
-  is `buildpacks`, `railpack` or `own-dockerfile`. `.env.example` lists variable names only, never
-  values.
+  is `buildpacks`, `railpack` or `own-dockerfile`. When the ignore file exists, append only the
+  missing rules the change names, under a `# Added by OpsCrew` block. Never remove or reorder the
+  user's lines, and never add a rule after a `!` line it would undo. `.env.example` lists variable
+  names only, never values.
 - **health-endpoint:** add a route that returns HTTP 200 with a tiny JSON body (`{"ok":true}`) and
   does no expensive work. Path: `/api/health` for Next.js (`app/api/health/route.ts` in the app
   router, `pages/api/health.ts` in the pages router); `/health` for Express, Fastify, NestJS, Hono,

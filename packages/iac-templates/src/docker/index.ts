@@ -168,13 +168,18 @@ const DOCKERIGNORE = [
 ].join("\n");
 
 /**
- * Recommended `.dockerignore` exclusion rules derived from OpsCrew's starter template (#374).
- * Used by `design` and `adapt` to detect outdated `.dockerignore` files and propose minimal,
- * reviewable additions without replacing custom rules.
+ * Protective `.dockerignore` exclusion rules for updating an existing user-curated ignore file
+ * (#374): `.git`, all non-negated exclusions from {@link SECRET_FILE_PATTERNS}, and OpsCrew /
+ * Terraform state directories. Build-output and cache directories stay only in newly created
+ * starter files so OpsCrew never breaks a user's Dockerfile that copies prebuilt artifacts.
  */
-export const DOCKERIGNORE_RECOMMENDED_RULES: readonly string[] = DOCKERIGNORE.split("\n")
-  .map((line) => line.trim())
-  .filter((line) => line !== "" && !line.startsWith("#"));
+export const DOCKERIGNORE_PROTECTIVE_RULES: readonly string[] = [
+  ".git",
+  ...SECRET_FILE_PATTERNS.filter((pattern) => !pattern.startsWith("!")),
+  "opscrew",
+  ".opscrew",
+  ".terraform",
+];
 
 function envExample(facts: ProjectFacts): string {
   const lines = [
