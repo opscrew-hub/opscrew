@@ -617,8 +617,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     const { plan } = await runDesign(deps, { catalog: euCatalog() });
     const agent = {
       enabled: false,
-      console: "rcon" as const,
-      rcon: { port: 25575, passwordVar: "RCON_PASSWORD" },
+      console: "linuxgsm" as const,
       dataDir: "island",
       appDataPath: "/island",
       allowedActions: ["status" as const],

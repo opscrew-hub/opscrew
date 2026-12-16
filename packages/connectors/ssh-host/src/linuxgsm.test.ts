@@ -2,19 +2,24 @@ import { execFileSync } from "node:child_process";
 import type { RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
+import type { HostFacts } from "./facts";
 import { hostPlanHash } from "./hash";
 import {
   inspectLinuxGsm,
   LINUXGSM_BASE_APT_PACKAGES,
   LINUXGSM_ETC_DIR,
+  type LinuxGsmFacts,
   linuxGsmEnvPath,
   linuxGsmHomeDir,
+  linuxGsmInstalled,
   linuxGsmJournalHelperPath,
   linuxGsmJournalSudoersPath,
   linuxGsmSendHelperPath,
   linuxGsmStepScripts,
   linuxGsmSudoersPath,
+  linuxGsmTeardownStep,
   linuxGsmTmuxDir,
+  linuxGsmUndoSteps,
   linuxGsmUnitName,
   linuxGsmUnitPath,
   linuxGsmUpdateHelperPath,
@@ -24,10 +29,9 @@ import {
   renderLinuxGsmJournalHelper,
   renderLinuxGsmJournalSudoers,
   renderLinuxGsmSendHelper,
-  renderLinuxGsmSudoers,
   renderLinuxGsmUnit,
-  renderLinuxGsmUpdateHelper,
 } from "./linuxgsm";
+import { parseLinuxGsmInstalls, parseLinuxGsmUsers } from "./parse";
 import { stepScripts } from "./steps";
 
 const PIN_URL =
@@ -39,7 +43,7 @@ function assertValidPosixShell(script: string): void {
 }
 
 describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
-  it("computes deterministic paths (with root-only .env dir) and clamps Linux usernames to <= 32 characters", () => {
+  it("computes deterministic paths and clamps Linux usernames to <= 32 characters", () => {
     expect(LINUXGSM_ETC_DIR).toBe("/etc/opscrew/gamesrv");
     expect(linuxGsmUser("valheim")).toBe("gamesrv-valheim");
     expect(linuxGsmHomeDir("valheim")).toBe("/srv/gamesrv/valheim");
@@ -65,7 +69,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(linuxGsmUser(longApp)).toBe(user);
   });
 
-  it("renders a hardened Type=oneshot systemd unit with PrivateTmp, TMUX_TMPDIR, root-owned EnvironmentFile, and cgroup limits", () => {
+  it("renders a hardened Type=oneshot systemd unit with PrivateTmp, TMUX_TMPDIR, and cgroup limits", () => {
     const unit = renderLinuxGsmUnit({
       app: "valheim",
       serverScript: "vhserver",
@@ -80,7 +84,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(unit).toContain("Group=gamesrv-valheim");
     expect(unit).toContain("WorkingDirectory=/srv/gamesrv/valheim");
     expect(unit).toContain("Environment=TMUX_TMPDIR=/srv/gamesrv/valheim/.tmux");
-    expect(unit).toContain("EnvironmentFile=-/etc/opscrew/gamesrv/valheim.env");
+    // Nothing writes an environment file for the game (console: rcon is Docker-only).
+    expect(unit).not.toContain("EnvironmentFile");
     expect(unit).toContain(
       "ExecStart=/usr/bin/env SHELL=/bin/bash /srv/gamesrv/valheim/vhserver start",
     );
@@ -98,33 +103,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(unit).not.toMatch(/RCON|PASSWORD|SECRET/i);
   });
 
-  it("renders fixed-argument sudoers rules with zero wildcards and explicit no-args marker for send helper", () => {
-    const lgsmSudoers = renderLinuxGsmSudoers({
-      app: "valheim",
-      serverScript: "vhserver",
-      agentUser: "deploy",
-      console: "linuxgsm",
-    });
-    expect(lgsmSudoers).not.toMatch(/\*|^Defaults|requiretty/m);
-    expect(lgsmSudoers).toContain(
-      "deploy ALL=(root) NOPASSWD: /usr/bin/systemctl start opscrew-gamesrv-valheim.service, /usr/bin/systemctl stop opscrew-gamesrv-valheim.service, /usr/bin/systemctl restart opscrew-gamesrv-valheim.service, /usr/bin/systemctl is-active opscrew-gamesrv-valheim.service",
-    );
-    expect(lgsmSudoers).toContain(
-      'deploy ALL=(root) NOPASSWD: /usr/local/libexec/opscrew-linuxgsm-update-valheim ""',
-    );
-    expect(lgsmSudoers).toContain(
-      'deploy ALL=(gamesrv-valheim) NOPASSWD: /usr/local/libexec/opscrew-linuxgsm-send-valheim ""',
-    );
-
-    const rconSudoers = renderLinuxGsmSudoers({
-      app: "valheim",
-      serverScript: "vhserver",
-      agentUser: "deploy",
-      console: "rcon",
-    });
-    expect(rconSudoers).not.toMatch(/\*|^Defaults|requiretty/m);
-    expect(rconSudoers).not.toContain("opscrew-linuxgsm-send-valheim");
-
+  it("renders a journal sudoers rule with zero wildcards for the read-only journal helper", () => {
     const journalSudoers = renderLinuxGsmJournalSudoers("valheim");
     expect(journalSudoers).not.toMatch(/\*|^Defaults|requiretty/m);
     expect(journalSudoers).toContain(
@@ -142,7 +121,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(helper).toContain("Unsupported argument");
   });
 
-  it("renders a valid POSIX stdin-only tmux send helper with hardcoded /usr/bin/tmux and root-owned update wrapper", () => {
+  it("renders a valid POSIX stdin-only tmux send helper with hardcoded /usr/bin/tmux", () => {
     const helper = renderLinuxGsmSendHelper("valheim", "vhserver");
     assertValidPosixShell(helper);
     expect(helper).not.toContain("OPSCREW_TMUX_BIN");
@@ -152,18 +131,9 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(helper).toContain('/usr/bin/tmux -S "$candidate" has-session -t "=vhserver"');
     expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver:" -l -- "$line"');
     expect(helper).toContain('/usr/bin/tmux -S "$sock" send-keys -t "=vhserver:" Enter');
-
-    const updateHelper = renderLinuxGsmUpdateHelper("valheim", "vhserver");
-    assertValidPosixShell(updateHelper);
     expect(linuxGsmUpdateHelperPath("valheim")).toBe(
       "/usr/local/libexec/opscrew-linuxgsm-update-valheim",
     );
-    expect(updateHelper).toContain("/usr/bin/systemctl stop opscrew-gamesrv-valheim.service");
-    expect(updateHelper).toContain(
-      `/usr/sbin/runuser -u gamesrv-valheim -- /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$2" ./"$3" update' opscrew /srv/gamesrv/valheim /srv/gamesrv/valheim/.tmux vhserver || rc=$?`,
-    );
-    expect(updateHelper).toContain("/usr/bin/systemctl start opscrew-gamesrv-valheim.service");
-    expect(updateHelper).toContain('exit "$rc"');
   });
 
   it("captures the active pane in the exact LinuxGSM session on the approved socket", () => {
@@ -175,26 +145,64 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(tail).not.toContain("send-keys");
   });
 
-  it("passes $0 placeholder before positional args in all su -c calls (util-linux semantics, N1)", () => {
+  it("runs the game user's commands with runuser, passing $0 before positional args (N1)", () => {
+    const [step] = planLinuxGsm({
+      app: "valheim",
+      enabled: true,
+      serverScript: "vhserver",
+      linuxgsmUrl: PIN_URL,
+      linuxgsmSha256: PIN_SHA,
+    }).steps;
+    if (!step) throw new Error("Expected an install step");
+    const { apply } = linuxGsmStepScripts(step);
+    expect(apply).not.toMatch(/\bsu -s\b/);
+    expect(apply.match(/runuser -u "\$GAME_USER" -- /g)).toHaveLength(5);
     const harness = [
       "set -eu",
-      "su() {",
-      '  while [ "$#" -gt 0 ]; do',
-      '    case "$1" in',
-      "      -s) shift 2 ;;",
-      '      -c) cmd="$2"; shift 2 ;;',
-      "      --) shift; break ;;",
-      "      *) shift ;;",
-      "    esac",
-      "  done",
-      '  sh -c "$cmd" "$@"',
-      "}",
-      `out1=$(su -s /bin/sh gamesrv-valheim -c 'printf "%s" "$1"' -- opscrew /srv/gamesrv/valheim/.tmux)`,
+      'runuser() { [ "$1" = -u ] && [ "$3" = -- ] || return 9; shift 3; "$@"; }',
+      `out1=$(runuser -u gamesrv-valheim -- /bin/sh -c 'printf "%s" "$1"' opscrew /srv/gamesrv/valheim/.tmux)`,
       '[ "$out1" = "/srv/gamesrv/valheim/.tmux" ]',
-      `out2=$(su -s /bin/bash gamesrv-valheim -c 'printf "%s|%s" "$1" "$2"' -- opscrew /srv/gamesrv/valheim vhserver)`,
-      '[ "$out2" = "/srv/gamesrv/valheim|vhserver" ]',
+      `out2=$(runuser -u gamesrv-valheim -- /usr/bin/env SHELL=/bin/bash /bin/sh -c 'printf "%s|%s|%s" "$1" "$2" "$SHELL"' opscrew /srv/gamesrv/valheim vhserver)`,
+      '[ "$out2" = "/srv/gamesrv/valheim|vhserver|/bin/bash" ]',
     ].join("\n");
     execFileSync("sh", ["-e"], { input: harness, stdio: ["pipe", "pipe", "pipe"] });
+  });
+
+  it("hashes linuxgsm.sh as the game user, only as a regular file and within a time limit", async () => {
+    const [step] = planLinuxGsm({
+      app: "valheim",
+      enabled: true,
+      serverScript: "vhserver",
+      linuxgsmUrl: PIN_URL,
+      linuxgsmSha256: PIN_SHA,
+    }).steps;
+    if (!step) throw new Error("Expected an install step");
+    const scripts = linuxGsmStepScripts(step);
+    let inspected = "";
+    await inspectLinuxGsm(
+      {
+        host: "198.51.100.10",
+        run: async (command) => {
+          inspected = command;
+          return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+        },
+      },
+      "valheim",
+      "vhserver",
+      "root",
+    );
+    for (const script of [inspected, scripts.check, scripts.apply, scripts.verify]) {
+      // Within 15 seconds and at most 1 MiB, well inside the inspection's minute.
+      expect(script).toContain('runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c');
+      expect(script).toContain(
+        '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] || exit 1; exec sha256sum < "$1"',
+      );
+      expect(script).toContain('opscrew "$HOME_DIR/linuxgsm.sh" </dev/null');
+      // Root itself never opens the file in the game user's home.
+      expect(script).not.toMatch(/sha256sum "\$(HOME_DIR\/linuxgsm\.sh|lgsm_dest)"/);
+    }
+    for (const script of [scripts.check, scripts.apply, scripts.verify])
+      assertValidPosixShell(script);
   });
 
   it("binds auto-install and SteamCMD prerequisites to approval before starting the service", () => {
@@ -240,7 +248,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
   });
 
   it("plans deterministic hash-bound install, in-place, and removal host plans", () => {
-    const planA = planLinuxGsm({
+    const desired = {
       app: "cs2",
       enabled: true,
       serverScript: "cs2server",
@@ -249,102 +257,73 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       cpuQuotaPercent: 400,
       linuxgsmUrl: PIN_URL,
       linuxgsmSha256: PIN_SHA,
-      agentUser: "deploy",
-      console: "linuxgsm",
-    });
+    } as const;
+    const planA = planLinuxGsm(desired);
     expect(planA.steps).toHaveLength(1);
     expect(planA.steps[0]?.id).toBe("linuxgsm");
     expect(planA.steps[0]?.state).toBe("change");
+    expect(hostPlanHash(planA)).toBe(hostPlanHash(planLinuxGsm(desired)));
+    expect(hostPlanHash(planLinuxGsm({ ...desired, memoryMb: 12_288 }))).not.toBe(
+      hostPlanHash(planA),
+    );
+    // The agent's sudoers rules and helpers an older version installed are no install parameters.
+    const step = planA.steps[0];
+    if (!step) throw new Error("Expected an install step");
+    const legacies: Record<string, string>[] = [
+      { agentUser: "deploy", console: "linuxgsm" },
+      { sudoersSha256: sha256Hex("rules") },
+    ];
+    for (const legacy of legacies) {
+      expect(() => stepScripts(planA, { ...step, params: { ...step.params, ...legacy } })).toThrow(
+        /invalid parameters/,
+      );
+    }
 
-    const planB = planLinuxGsm({
-      app: "cs2",
-      enabled: true,
-      serverScript: "cs2server",
-      aptPackages: ["lib32gcc-s1", "lib32stdc++6"],
-      memoryMb: 8192,
-      cpuQuotaPercent: 400,
-      linuxgsmUrl: PIN_URL,
-      linuxgsmSha256: PIN_SHA,
-      agentUser: "deploy",
-      console: "linuxgsm",
-    });
-    expect(hostPlanHash(planA)).toBe(hostPlanHash(planB));
-
-    const planBigger = planLinuxGsm({
-      app: "cs2",
-      enabled: true,
-      serverScript: "cs2server",
-      aptPackages: ["lib32gcc-s1", "lib32stdc++6"],
-      memoryMb: 12_288,
-      cpuQuotaPercent: 400,
-      linuxgsmUrl: PIN_URL,
-      linuxgsmSha256: PIN_SHA,
-      agentUser: "deploy",
-      console: "linuxgsm",
-    });
-    expect(hostPlanHash(planBigger)).not.toBe(hostPlanHash(planA));
-
-    const params = planA.steps[0]?.params ?? {};
-    const rules = renderLinuxGsmSudoers({
-      app: "cs2",
-      serverScript: "cs2server",
-      agentUser: "deploy",
-      console: "linuxgsm",
-    });
-    expect(params.sudoersSha256).toBe(sha256Hex(rules));
-    const previous = sha256Hex(rules.replace("\n", "\nDefaults:deploy !requiretty\n"));
-    const stale = {
-      ...planA,
-      steps: planA.steps.map((step) => ({
-        ...step,
-        params: { ...step.params, sudoersSha256: previous },
-      })),
-    };
-    expect(hostPlanHash(stale)).not.toBe(hostPlanHash(planA));
-    const staleStep = stale.steps[0];
-    if (!staleStep) throw new Error("Missing legacy host step");
-    expect(() => stepScripts(stale, staleStep)).toThrow(/sudoersSha256/);
-    const inPlace = planLinuxGsm({
-      app: "cs2",
-      enabled: true,
-      serverScript: "cs2server",
-      aptPackages: ["lib32gcc-s1", "lib32stdc++6"],
-      memoryMb: 8192,
-      cpuQuotaPercent: 400,
-      linuxgsmUrl: PIN_URL,
-      linuxgsmSha256: PIN_SHA,
-      agentUser: "deploy",
-      console: "linuxgsm",
-      current: {
-        userPresent: true,
-        homePresent: true,
-        tmuxDirPresent: true,
-        envPresent: true,
-        linuxgsmSha256: PIN_SHA,
-        serverScriptPresent: true,
-        gameFilesPresent: true,
-        unitSha256: String(params.unitSha256),
-        journalHelperSha256: String(params.journalHelperSha256),
-        journalSudoersSha256: String(params.journalSudoersSha256),
-        unitActive: true,
-        unitEnabled: true,
-        unitFailed: false,
-        sudoersSha256: String(params.sudoersSha256),
-        updateHelperSha256: String(params.updateHelperSha256),
-        sendHelperSha256: String(params.sendHelperSha256),
-      },
-    });
+    const params = step.params;
+    const inPlace = planLinuxGsm({ ...desired, current: installed(String(params.unitSha256)) });
     expect(inPlace.steps[0]?.state).toBe("in-place");
 
     const removeKeep = planLinuxGsm({ app: "cs2", enabled: false });
     expect(removeKeep.steps[0]?.state).toBe("change");
     expect(removeKeep.steps[0]?.params).toEqual({ app: "cs2", remove: true });
+    expect(removeKeep.steps[0]?.title).toContain("files in /srv/gamesrv/cs2 stay");
 
     const removePurge = planLinuxGsm({ app: "cs2", enabled: false, purgeData: true });
     expect(removePurge.steps[0]?.params).toEqual({ app: "cs2", remove: true, purgeData: true });
+    expect(removePurge.steps[0]?.title).toContain("user gamesrv-cs2");
   });
 
-  it("generates symlink-hardened, visudo-required POSIX check/apply/verify scripts via stepScripts", () => {
+  it("repairs a game home or tmux folder whose owner or mode changed (#398)", () => {
+    const desired = {
+      app: "cs2",
+      enabled: true,
+      serverScript: "cs2server",
+      linuxgsmUrl: PIN_URL,
+      linuxgsmSha256: PIN_SHA,
+    } as const;
+    const unitSha256 = String(planLinuxGsm(desired).steps[0]?.params.unitSha256);
+    const state = (current: LinuxGsmFacts) => planLinuxGsm({ ...desired, current }).steps[0]?.state;
+    expect(state(installed(unitSha256))).toBe("in-place");
+    for (const drifted of [
+      { homeStat: "998:998:755" },
+      { homeStat: "0:0:750" },
+      { tmuxDirStat: "998:998:777" },
+      { tmuxDirStat: "0:998:700" },
+      { userIds: undefined },
+      { envPresent: true },
+      { sendHelperSha256: sha256Hex("old helper") },
+      { journalHelperStat: "0:0:775" },
+      { journalHelperStat: "1000:0:755" },
+      { journalHelperStat: undefined },
+      { journalSudoersStat: "0:0:640" },
+    ]) {
+      expect(state({ ...installed(unitSha256), ...drifted }), JSON.stringify(drifted)).toBe(
+        "change",
+      );
+    }
+  });
+
+  it("generates symlink-hardened POSIX check/apply/verify scripts via stepScripts", () => {
     const installPlan = planLinuxGsm({
       app: "pz",
       enabled: true,
@@ -353,8 +332,6 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       memoryMb: 6144,
       linuxgsmUrl: PIN_URL,
       linuxgsmSha256: PIN_SHA,
-      agentUser: "deploy",
-      console: "linuxgsm",
     });
     const step = installPlan.steps[0];
     expect(step).toBeDefined();
@@ -365,24 +342,31 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(scripts.apply);
     assertValidPosixShell(scripts.verify);
 
-    // C1: symlink checks, root-only temp dir, .env under /etc/opscrew/gamesrv, su writes inside $HOME_DIR
+    // C1: symlink checks, root-only temp dir, the game user writes inside $HOME_DIR
     expect(scripts.apply).toContain("ETC_DIR='/etc/opscrew/gamesrv'");
-    expect(scripts.apply).toContain("ENV_PATH='/etc/opscrew/gamesrv/pz.env'");
     expect(scripts.apply).toContain('[ ! -L "$TMUX_DIR" ] || fail');
-    expect(scripts.apply).toContain('[ ! -L "$ENV_PATH" ] || fail');
     expect(scripts.apply).toContain('[ ! -L "$lgsm_dest" ] || fail');
     expect(scripts.apply).toContain("mktemp -d /tmp/opscrew-lgsm.XXXXXX");
-    expect(scripts.apply).toContain('su -s /bin/sh "$GAME_USER" -c');
-    expect(scripts.apply).toContain('-- opscrew "$TMUX_DIR"');
-    expect(scripts.apply).toContain('-- opscrew "$lgsm_dest"');
-    expect(scripts.apply).toContain('-- opscrew "$HOME_DIR" "$SERVER_SCRIPT"');
-    expect(scripts.apply).toContain('chown -h "root:$GAME_USER" "$ENV_PATH"');
-    // M2: fail closed if visudo is missing
-    expect(scripts.apply).toContain("visudo is required to validate");
+    expect(scripts.apply).toContain('runuser -u "$GAME_USER" -- /bin/sh -c');
+    expect(scripts.apply).toContain(' opscrew "$TMUX_DIR"');
+    expect(scripts.apply).toContain(' opscrew "$lgsm_dest"');
+    expect(scripts.apply).toContain(' opscrew "$HOME_DIR" "$SERVER_SCRIPT"');
+    // The empty environment file of older versions goes; nothing creates it again.
+    expect(scripts.apply).toContain('rm -f "$ENV_PATH"');
+    expect(scripts.apply).not.toMatch(/install [^\n]*"\$ENV_PATH"/);
+    expect(scripts.check).toContain('[ ! -e "$ENV_PATH" ] && [ ! -L "$ENV_PATH" ] || ok=0');
+    // Without the agent's own step, the agent files an older version installed go.
+    expect(scripts.apply).toContain(
+      'rm -f "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH"',
+    );
+    // visudo checks only the read-only journal helper's sudoers file, and fails closed without it.
+    expect(scripts.apply).toContain(
+      'fail "visudo is required to validate $JOURNAL_SUDOERS_PATH before installing."',
+    );
+    expect(scripts.apply.match(/visudo -cf/g)).toEqual(["visudo -cf"]);
     // L1: permission checks in check script
     expect(scripts.check).toContain("$g_uid:$g_gid:750");
     expect(scripts.check).toContain("$g_uid:$g_gid:700");
-    expect(scripts.check).toContain("0:$g_gid:640");
     // L2 & L3: nologin shell and enable --now
     expect(scripts.apply).toContain("nologin_shell=/usr/sbin/nologin");
     expect(scripts.apply).toContain('--shell "$nologin_shell" "$GAME_USER"');
@@ -433,6 +417,23 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(removeScripts.apply).toContain('"$UPDATE_HELPER_PATH"');
     expect(removeScripts.apply).toContain('"$ENV_PATH"');
     expect(removeScripts.apply).toContain('[ ! -L "$HOME_DIR" ] || fail');
+    expect(removeScripts.apply).toContain('[ ! -L "$ROOT_DIR" ] || fail');
+    // The game user's processes stop before userdel, which otherwise refuses with a clear message.
+    const purge = removeScripts.apply;
+    expect(purge.indexOf('pkill -KILL -u "$GAME_USER"')).toBeGreaterThan(-1);
+    const removeHome = 'rm -rf --one-file-system "$HOME_DIR"';
+    expect(purge.indexOf('pkill -KILL -u "$GAME_USER"')).toBeLessThan(purge.indexOf(removeHome));
+    expect(purge.indexOf(removeHome)).toBeLessThan(purge.indexOf('userdel "$GAME_USER"'));
+    // Its crontab and its files in the shared temporary folders go before the user does.
+    expect(purge.indexOf('crontab -r -u "$GAME_USER"')).toBeGreaterThan(
+      purge.indexOf('pkill -KILL -u "$GAME_USER"'),
+    );
+    expect(purge.indexOf('find "$dir" -xdev -user "$GAME_USER" -delete')).toBeLessThan(
+      purge.indexOf('userdel "$GAME_USER"'),
+    );
+    expect(purge).not.toMatch(/find [^\n]*(-L|-follow)/);
+    expect(purge).toContain('fail "Could not delete the user $GAME_USER.');
+    expect(purge).not.toMatch(/userdel[^\n]*\|\| true/);
   });
 
   it("refuses tampered hashes, unpinned URLs, and duplicate aptPackages", () => {
@@ -476,8 +477,11 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     const helperSha = sha256Hex("helper");
     const stdout = [
       "user=present",
+      "user_ids=998:997",
       "home=present",
+      "home_stat=998:997:750",
       "tmux_dir=present",
+      "tmux_dir_stat=998:997:700",
       "env_file=present",
       `linuxgsm_sha256=${PIN_SHA}`,
       "server_script=present",
@@ -488,12 +492,17 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "unit_failed=no",
       `sudoers_sha256=${sudoSha}`,
       `send_helper_sha256=${helperSha}`,
+      "journal_helper_stat=0:0:755",
+      "journal_sudoers_stat=0:0:440",
     ].join("\n");
 
     expect(parseLinuxGsmFacts(stdout)).toEqual({
       userPresent: true,
+      userIds: "998:997",
       homePresent: true,
+      homeStat: "998:997:750",
       tmuxDirPresent: true,
+      tmuxDirStat: "998:997:700",
       envPresent: true,
       linuxgsmSha256: PIN_SHA,
       serverScriptPresent: true,
@@ -504,6 +513,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       unitFailed: false,
       sudoersSha256: sudoSha,
       sendHelperSha256: helperSha,
+      journalHelperStat: "0:0:755",
+      journalSudoersStat: "0:0:440",
     });
 
     const remote: RemoteExec = {
@@ -516,4 +527,135 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(facts.unitActive).toBe(true);
     expect(facts.linuxgsmSha256).toBe(PIN_SHA);
   });
+
+  it("lists each app's game service and game folder from the server's inspection (#398)", () => {
+    const text = [
+      "cs2 home",
+      "arma unit",
+      "cs2 unit",
+      "Bad unit",
+      "x unit extra",
+      "kept home",
+      "old env",
+      "gone journal",
+      "user gamesrv-old",
+      "user root",
+      "user gamesrv-",
+      "",
+    ].join("\n");
+    expect(parseLinuxGsmInstalls(text)).toEqual([
+      { app: "arma", unit: true, home: false },
+      { app: "cs2", unit: true, home: true },
+      { app: "gone", unit: false, home: false, journal: true },
+      { app: "kept", unit: false, home: true },
+      { app: "old", unit: false, home: false, env: true },
+    ]);
+    expect(parseLinuxGsmUsers(text)).toEqual(["gamesrv-old"]);
+  });
+
+  it("removes the app's service in a teardown, and its user and files only with its data (#398)", () => {
+    const facts = (linuxGsm: HostFacts["linuxGsm"]) => ({ linuxGsm }) as HostFacts;
+    const both = facts([{ app: "cs2", unit: true, home: true }]);
+    expect(linuxGsmTeardownStep(both, "cs2", false)).toMatchObject({
+      id: "linuxgsm",
+      state: "change",
+      params: { app: "cs2", remove: true },
+    });
+    expect(linuxGsmTeardownStep(both, "cs2", false)?.params.purgeData).toBeUndefined();
+    expect(linuxGsmTeardownStep(both, "cs2", true)?.params).toEqual({
+      app: "cs2",
+      remove: true,
+      purgeData: true,
+    });
+    const filesOnly = facts([{ app: "cs2", unit: false, home: true }]);
+    expect(linuxGsmTeardownStep(filesOnly, "cs2", false)).toBeUndefined();
+    expect(linuxGsmTeardownStep(filesOnly, "cs2", true)?.params.purgeData).toBe(true);
+    expect(linuxGsmTeardownStep(both, "other", true)).toBeUndefined();
+    expect(linuxGsmTeardownStep({} as HostFacts, "cs2", true)).toBeUndefined();
+    // A game user whose unit and folder are gone goes with the data.
+    const userOnly = { linuxGsmUsers: ["gamesrv-cs2"] } as HostFacts;
+    expect(linuxGsmTeardownStep(userOnly, "cs2", false)).toBeUndefined();
+    expect(linuxGsmTeardownStep(userOnly, "cs2", true)?.params).toEqual({
+      app: "cs2",
+      remove: true,
+      purgeData: true,
+    });
+    // An environment file left without its unit goes in any teardown.
+    const envOnly = facts([{ app: "cs2", unit: false, home: false, env: true }]);
+    expect(linuxGsmTeardownStep(envOnly, "cs2", false)?.params).toEqual({
+      app: "cs2",
+      remove: true,
+    });
+    // So does a journal helper or its sudoers rule left without the unit.
+    const journalOnly = facts([{ app: "cs2", unit: false, home: false, journal: true }]);
+    expect(linuxGsmTeardownStep(journalOnly, "cs2", false)?.params).toEqual({
+      app: "cs2",
+      remove: true,
+    });
+
+    const undo = linuxGsmUndoSteps(
+      facts([
+        { app: "cs2", unit: true, home: true },
+        { app: "kept", unit: false, home: true },
+        { app: "old", unit: false, home: false, env: true },
+        { app: "rules", unit: false, home: false, journal: true },
+      ]),
+    );
+    expect(undo.map((step) => step.params.app)).toEqual(["cs2", "old", "rules"]);
+    expect(undo[0]).toMatchObject({
+      id: "linuxgsm",
+      scope: "shared",
+      params: { app: "cs2", remove: true },
+    });
+    expect(undo[0]?.params.purgeData).toBeUndefined();
+  });
+
+  it("tells an installed service or leftover agent file from a removed one", () => {
+    const gone: LinuxGsmFacts = {
+      userPresent: true,
+      homePresent: true,
+      tmuxDirPresent: true,
+      serverScriptPresent: true,
+      unitActive: false,
+      unitEnabled: false,
+      envPresent: false,
+    };
+    expect(linuxGsmInstalled(gone)).toBe(false);
+    for (const left of [
+      { unitActive: true },
+      { unitEnabled: true },
+      { unitSha256: sha256Hex("unit") },
+      { nativeAgentPresent: true },
+      { sudoersSha256: sha256Hex("rules") },
+      { updateHelperSha256: sha256Hex("helper") },
+      { sendHelperSha256: sha256Hex("helper") },
+      { envPresent: true },
+    ]) {
+      expect(linuxGsmInstalled({ ...gone, ...left }), JSON.stringify(left)).toBe(true);
+    }
+  });
 });
+
+/** An intact install's facts with the unit `unitSha256`. */
+function installed(unitSha256: string): LinuxGsmFacts {
+  return {
+    userPresent: true,
+    userIds: "998:997",
+    homePresent: true,
+    homeStat: "998:997:750",
+    tmuxDirPresent: true,
+    tmuxDirStat: "998:997:700",
+    envPresent: false,
+    linuxgsmSha256: PIN_SHA,
+    serverScriptPresent: true,
+    gameFilesPresent: true,
+    unitSha256,
+    journalHelperSha256: sha256Hex(renderLinuxGsmJournalHelper("cs2")),
+    journalSudoersSha256: sha256Hex(renderLinuxGsmJournalSudoers("cs2")),
+    journalHelperStat: "0:0:755",
+    journalSudoersStat: "0:0:440",
+    unitActive: true,
+    unitEnabled: true,
+    unitFailed: false,
+  };
+}

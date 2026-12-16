@@ -518,6 +518,8 @@ export {
 } from "./inspect";
 export {
   inspectLinuxGsm,
+  JOURNAL_HELPER_STAT,
+  JOURNAL_SUDOERS_STAT,
   LINUXGSM_BASE_APT_PACKAGES,
   LINUXGSM_ETC_DIR,
   LINUXGSM_LIBEXEC_DIR,
@@ -526,19 +528,20 @@ export {
   LINUXGSM_SERVER_SCRIPT_RE,
   LINUXGSM_SUDOERS_DIR,
   LINUXGSM_SYSTEMD_DIR,
-  type LinuxGsmConsole,
   type LinuxGsmFacts,
   LinuxGsmFactsSchema,
-  type LinuxGsmSudoersInput,
   type LinuxGsmUnitInput,
   linuxGsmEnvPath,
   linuxGsmHomeDir,
+  linuxGsmInstalled,
   linuxGsmJournalHelperPath,
   linuxGsmJournalSudoersPath,
   linuxGsmSendHelperPath,
   linuxGsmStepScripts,
   linuxGsmSudoersPath,
+  linuxGsmTeardownStep,
   linuxGsmTmuxDir,
+  linuxGsmUndoSteps,
   linuxGsmUnitName,
   linuxGsmUnitPath,
   linuxGsmUpdateHelperPath,
@@ -550,9 +553,7 @@ export {
   renderLinuxGsmJournalHelper,
   renderLinuxGsmJournalSudoers,
   renderLinuxGsmSendHelper,
-  renderLinuxGsmSudoers,
   renderLinuxGsmUnit,
-  renderLinuxGsmUpdateHelper,
 } from "./linuxgsm";
 export { localExec } from "./local";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";

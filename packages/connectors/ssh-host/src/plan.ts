@@ -119,6 +119,7 @@ import {
 } from "./findings";
 import { buildGameAgentStep } from "./game-agent";
 import { type GrantParams, GrantParamsSchema, grantEngine } from "./grant";
+import { linuxGsmTeardownStep, linuxGsmUndoSteps } from "./linuxgsm";
 import { nativeAgentRemovalStep } from "./native-game-agent";
 import {
   clashingRoutes,
@@ -2735,6 +2736,10 @@ function secondAppPlan(
  * before the record leaves it), and `opts.firstApp` the first app's name: a teardown of that
  * name, or of containers or volumes of the app's name with no record of this project's, has
  * every step blocked, with a finding that names it.
+ *
+ * A bare-metal LinuxGSM game server's service goes with the app; its user and its files in
+ * `/srv/gamesrv/<app>` only with `deleteData`, unless `opts.keepGameFiles` keeps them (a move,
+ * which copies only the app's data folders).
  */
 export function planTeardown(
   facts: HostFacts,
@@ -2747,6 +2752,7 @@ export function planTeardown(
     image?: string;
     deployKey?: string;
     firstApp?: string;
+    keepGameFiles?: true;
   },
   command: string,
 ): HostPlan {
@@ -2836,6 +2842,13 @@ export function planTeardown(
   if (own !== null && image === undefined && f.nativeGameAgents?.includes(app)) {
     steps.push(nativeAgentRemovalStep(app));
   }
+  // The app's bare-metal LinuxGSM game server, after its agent: its service always, its user and
+  // files with its data (a move that copies only the app's data folders keeps them).
+  const linuxGsm =
+    image === undefined
+      ? linuxGsmTeardownStep(f, app, deleteData && opts.keepGameFiles !== true)
+      : undefined;
+  if (linuxGsm !== undefined) steps.push(linuxGsm);
   // The scheduled drills go before the app, so none starts while it goes, and so does whatever a
   // drill left: its copy is never the app's data.
   const drill = drillProject(app).name;
@@ -3311,6 +3324,8 @@ export function planUndo(
   // Each app's teardown removes its autoscaling controller; what is left goes here.
   const autoscale = autoscaleUndoStep(f);
   if (autoscale !== undefined) steps.push(autoscale);
+  // Each app's teardown removes its LinuxGSM service; one an older teardown left goes here.
+  steps.push(...linuxGsmUndoSteps(f));
   const ufw = entry("ufw");
   if (ufw) {
     const removeRules = rulesToRemove(f, ufw.previous);

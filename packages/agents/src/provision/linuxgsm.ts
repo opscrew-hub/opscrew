@@ -16,6 +16,7 @@ import {
   type HostPrivilege,
   inspectLinuxGsm,
   type LinuxGsmFacts,
+  linuxGsmInstalled,
   linuxGsmUnitName,
   planLinuxGsm,
 } from "@opscrew/connector-ssh-host";
@@ -52,8 +53,9 @@ export interface CloudLinuxGsmHost {
 /**
  * True when the environment's committed `plan.yaml` (`HEAD:<planFile>`, falling back to the
  * working copy only when not in a git checkout with `HEAD`) declared `runtime: linuxgsm`.
- * Reading `HEAD` guarantees removal still runs when switching back to `runtime: docker` or
- * removing `gameServer` before `opscrew provision`.
+ * Reading `HEAD` keeps removal running when switching back to `runtime: docker` or removing
+ * `gameServer` before `opscrew provision`. A Docker game server is also checked on the server
+ * itself (`probe` in {@link applyLinuxGsmOnRemote}), for a change the history no longer shows.
  */
 function planTextHasLinuxGsm(text: string): boolean {
   try {
@@ -136,14 +138,16 @@ async function applyLinuxGsmOnRemote(
     command: string;
     planOnly?: boolean | undefined;
     removing: boolean;
+    /** Inspect the server and remove what is found there, though nothing says it was installed. */
+    probe?: boolean | undefined;
     purgeData?: boolean | undefined;
     inspect?: CloudLinuxGsmHost["inspect"] | undefined;
   },
 ): Promise<HostPlanOutcome | undefined> {
-  const { plan, remote, privilege, rootImage, removing } = input;
+  const { plan, remote, privilege, rootImage } = input;
   const lgsm = linuxGsmOf(plan);
   const enabled = lgsm !== undefined;
-  if (!enabled && !removing) return undefined;
+  if (!enabled && !input.removing && input.probe !== true) return undefined;
   if (enabled) requireValidGameServerPolicies(plan);
 
   const unit = linuxGsmUnitName(plan.app.name);
@@ -159,6 +163,9 @@ async function applyLinuxGsmOnRemote(
     target: "server",
     decision: "allow",
   });
+  // Found on the server: the service, its unit or the agent files of an earlier bare-metal runtime.
+  if (!enabled && !input.removing && !linuxGsmInstalled(current)) return undefined;
+  const removing = !enabled;
 
   const hostPlan = cloudLinuxGsmPlan(plan, current, {
     removing,
@@ -221,13 +228,16 @@ export async function applyCloudLinuxGsm(
     !enabled &&
     (input.removing === true ||
       (input.hadLinuxGsm ?? (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner))));
-  if (!enabled && !removing) return undefined;
+  // A Docker game server: the server may still run an earlier bare-metal runtime.
+  const probe = !enabled && !removing && plan.gameServer !== undefined;
+  if (!enabled && !removing && !probe) return undefined;
 
   if (enabled) requireValidGameServerPolicies(plan);
 
   const unit = linuxGsmUnitName(plan.app.name);
   const remote = await deployShell(deps, plan, input.services);
   if (remote === undefined) {
+    if (probe) return undefined;
     if (input.planOnly === true) {
       deps.reporter.info(
         `The server does not exist yet, so the bare-metal LinuxGSM host plan (${unit}) will be shown and approved once the server is created.`,
@@ -251,6 +261,7 @@ export async function applyCloudLinuxGsm(
     command: input.command,
     planOnly: input.planOnly,
     removing,
+    probe,
     purgeData: input.purgeData,
     inspect: input.host?.inspect,
   });
@@ -284,7 +295,14 @@ export async function applyOwnLinuxGsm(
     !enabled &&
     (input.removing === true ||
       (input.hadLinuxGsm ?? (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner))));
-  if (!enabled && !removing) return undefined;
+  // A Docker game server: the server may still run an earlier bare-metal runtime (read as root).
+  const probe =
+    !enabled &&
+    !removing &&
+    plan.gameServer !== undefined &&
+    input.privilege !== "sudo-password" &&
+    input.privilege !== "none";
+  if (!enabled && !removing && !probe) return undefined;
 
   if (input.privilege === "sudo-password" || input.privilege === "none") {
     throw new OpsCrewError(
@@ -305,6 +323,7 @@ export async function applyOwnLinuxGsm(
     command: input.command,
     planOnly: input.planOnly,
     removing,
+    probe,
     purgeData: input.purgeData,
     inspect: input.host?.inspect,
   });

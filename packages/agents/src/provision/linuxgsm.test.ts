@@ -12,7 +12,12 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
-import { applyCloudLinuxGsm, applyOwnLinuxGsm, cloudLinuxGsmPlan } from "./linuxgsm";
+import {
+  applyCloudLinuxGsm,
+  applyOwnLinuxGsm,
+  type CloudLinuxGsmHost,
+  cloudLinuxGsmPlan,
+} from "./linuxgsm";
 
 function linuxGsmPlan(overrides: {
   serverScript?: string;
@@ -247,6 +252,110 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
       remove: true,
       purgeData: true,
     });
+  });
+
+  it("removes a bare-metal service it finds on the server of a Docker game server, though the history shows none (#398)", async () => {
+    const base = testPlan();
+    const dockerGame = DeployPlanSchema.parse({ ...base, gameServer: { runtime: "docker" } });
+    const { root } = await createProject(dockerGame);
+    const approvals: ApprovalRequest[] = [];
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler((req) => {
+        approvals.push(req);
+        return true;
+      }),
+    });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    const services = {
+      remote: (host: string) => ({
+        host,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+    };
+    const applied: Record<string, unknown>[] = [];
+    const run = (facts: Awaited<ReturnType<NonNullable<CloudLinuxGsmHost["inspect"]>>>) =>
+      applyCloudLinuxGsm(deps, {
+        plan: dockerGame,
+        services,
+        phase: "provision",
+        command: "opscrew provision",
+        hadLinuxGsm: false,
+        host: {
+          inspect: async () => facts,
+          apply: async (_remote, hostPlan) => {
+            applied.push(...hostPlan.steps.map((step) => step.params));
+            return {
+              planHash: hostPlanHash(hostPlan),
+              applied: ["linuxgsm"],
+              skipped: [],
+              results: [],
+            };
+          },
+        },
+      });
+    const nothing = {
+      userPresent: true,
+      homePresent: true,
+      tmuxDirPresent: false,
+      serverScriptPresent: false,
+      unitActive: false,
+    };
+    // Nothing of it there: no plan, no approval.
+    expect(await run(nothing)).toBeUndefined();
+    expect(approvals).toHaveLength(0);
+
+    // Its stopped unit is still there: the removal keeps the game's files.
+    const outcome = await run({ ...nothing, unitSha256: "a".repeat(64) });
+    expect(outcome?.applied).toBe(true);
+    expect(approvals).toHaveLength(1);
+    expect(applied).toEqual([{ app: dockerGame.app.name, remove: true }]);
+  });
+
+  it("never inspects the server for an app that is no game server, or as a login without root", async () => {
+    const base = testPlan();
+    const ownTarget = {
+      provider: "own",
+      mode: "vps-compose",
+      arch: "amd64",
+      access: "public",
+      edge: "caddy",
+    } as const;
+    const plain = DeployPlanSchema.parse({ ...base, target: ownTarget });
+    const dockerGame = DeployPlanSchema.parse({ ...plain, gameServer: { runtime: "docker" } });
+    const { root } = await createProject(plain);
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    let inspections = 0;
+    const own = (plan: DeployPlan, privilege?: "sudo-password") =>
+      applyOwnLinuxGsm(deps, {
+        plan,
+        remote: { host: SERVER_IPV4, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+        ...(privilege === undefined ? {} : { privilege }),
+        phase: "provision",
+        command: "opscrew provision",
+        hadLinuxGsm: false,
+        host: {
+          inspect: async () => {
+            inspections++;
+            return {
+              userPresent: false,
+              homePresent: false,
+              tmuxDirPresent: false,
+              serverScriptPresent: false,
+              unitActive: false,
+            };
+          },
+        },
+      });
+    expect(await own(plain)).toBeUndefined();
+    expect(await own(dockerGame, "sudo-password")).toBeUndefined();
+    expect(inspections).toBe(0);
+    expect(await own(dockerGame)).toBeUndefined();
+    expect(inspections).toBe(1);
   });
 
   it("installs bare-metal LinuxGSM on a user-owned server without rootImage", async () => {

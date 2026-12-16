@@ -3,6 +3,7 @@ import {
   ALLOWED_LINUXGSM_APT_PACKAGES,
   DeclaredAppSchema,
   DeployPlanSchema,
+  GameServerSchema,
   gameServerRuntimeOf,
   linuxGsmOf,
 } from "./index";
@@ -111,6 +112,39 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
     });
     expect(parsed.game?.runtime).toBe("linuxgsm");
     expect(parsed.game?.linuxgsm?.serverScript).toBe("armarserver");
+  });
+
+  it("refuses console: rcon with runtime: linuxgsm, saying to use linuxgsm or Docker (#398)", () => {
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD" };
+    const declared = DeclaredAppSchema.safeParse({
+      schemaVersion: 1,
+      game: { runtime: "linuxgsm", linuxgsm: { serverScript: "mcserver" }, console: "rcon", rcon },
+    });
+    expect(declared.success).toBe(false);
+    expect(declared.error?.issues.map((issue) => issue.message).join("\n")).toMatch(
+      /cannot be "rcon" with runtime: "linuxgsm".*set console to "linuxgsm".*runtime: "docker"/,
+    );
+    const plan = GameServerSchema.safeParse({
+      runtime: "linuxgsm",
+      linuxgsm: { serverScript: "mcserver" },
+      agent: {
+        enabled: true,
+        allowedActions: ["status"],
+        console: "rcon",
+        rcon,
+      },
+    });
+    expect(plan.success).toBe(false);
+    expect(plan.error?.issues.map((issue) => issue.message).join("\n")).toContain(
+      'cannot be "rcon" with runtime: "linuxgsm"',
+    );
+    // RCON stays available on Docker.
+    expect(
+      DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: { runtime: "docker", console: "rcon", rcon },
+      }).success,
+    ).toBe(true);
   });
 
   it("refuses runtime: linuxgsm without linuxgsm config or with console: attach", () => {

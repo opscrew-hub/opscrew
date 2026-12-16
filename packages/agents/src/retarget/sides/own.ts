@@ -1,4 +1,10 @@
-import { appDirs, hostPlanHash, otherActiveApps, planTeardown } from "@opscrew/connector-ssh-host";
+import {
+  appDirs,
+  hostPlanHash,
+  linuxGsmHomeDir,
+  otherActiveApps,
+  planTeardown,
+} from "@opscrew/connector-ssh-host";
 import { listText, plural } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { serverData } from "../../destroy/checks";
@@ -225,6 +231,8 @@ async function remove(
     facts,
     {
       deleteData: true,
+      // The move copies the app's data folders only: a LinuxGSM game's files stay where they are.
+      keepGameFiles: true,
       app,
       projectId: deps.paths.projectId,
       ...(await project(deps)),
@@ -262,10 +270,15 @@ async function remove(
     `what it stored in ${appDirs(app).data} and in its volumes`,
     ...(snapshots === undefined ? [] : [`its snapshots in ${snapshots}`]),
   ];
+  // The teardown stops a LinuxGSM game server there but keeps its files (`keepGameFiles`).
+  const gameFiles = facts.linuxGsm?.some((item) => item.app === app && item.home) === true;
+  const gameKept = gameFiles
+    ? ` The game server's files in ${linuxGsmHomeDir(app)} stay there: the move does not copy them.`
+    : "";
   const dataWarning =
     which === "old"
-      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} The move copied it to the new side, where the app runs now${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.`
-      : `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} That is the move's copy; the app and its data stay on the old side.`;
+      ? `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} The move copied it to the new side, where the app runs now${shares === undefined ? "; OpsCrew takes no snapshot of your own server" : ""}.${gameKept}`
+      : `Removing the app from ${words} deletes its data there: ${listText(data)}.${offsiteCopiesStay(plan)} That is the move's copy; the app and its data stay on the old side.${gameKept}`;
   const hostSteps = changes.map((step) => step.title);
   deps.reporter.info(
     [`This removes ${app} from ${words}:`, ...hostSteps.map((title) => `  - ${title}`)].join("\n"),

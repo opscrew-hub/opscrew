@@ -6,6 +6,8 @@ import {
   type HostPlan,
   HostPlanSchema,
   hostPlanHash,
+  linuxGsmHomeDir,
+  linuxGsmUser,
   otherActiveApps,
   PORTAINER_PROJECT,
   planAddon,
@@ -542,16 +544,24 @@ export function offsiteCopiesStay(plan: DeployPlan): string {
     : ` The off-server copies of the snapshots stay in ${offsitePlace(plan, offsite)}: OpsCrew never deletes them, and with no more uploads nothing deletes the old ones.`;
 }
 
+/** The folder of the app's bare-metal LinuxGSM game server (`/srv/gamesrv/<app>`) when it's there. */
+function gameFiles(facts: HostFacts, app: string): string | undefined {
+  return facts.linuxGsm?.some((item) => item.app === app && item.home) === true
+    ? linuxGsmHomeDir(app)
+    : undefined;
+}
+
 /**
- * True when app data is on the server: files in its data folder, a Docker volume of the app or
- * its snapshots.
+ * True when app data is on the server: files in its data folder, a Docker volume of the app, its
+ * snapshots or its game server's files.
  */
 function hasAppData(facts: HostFacts, app: string): boolean {
   const data = facts.dirs.find((dir) => dir.path === appDirs(app).data);
   return (
     (data?.entries ?? 0) > 0 ||
     facts.volumeProjects.includes(app) ||
-    appSnapshots(facts, app) !== undefined
+    appSnapshots(facts, app) !== undefined ||
+    gameFiles(facts, app) !== undefined
   );
 }
 
@@ -566,6 +576,10 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
   );
   const snapshots = appSnapshots(facts, plan.app.name);
   if (snapshots !== undefined) lost.push(`its snapshots in ${snapshots}`);
+  const game = gameFiles(facts, plan.app.name);
+  if (game !== undefined) {
+    lost.push(`its game server's files in ${game} with its user ${linuxGsmUser(plan.app.name)}`);
+  }
   // Portainer is shared: it goes only with the last app (never a second app's, which isn't).
   if (
     facts.portainer.dataVolume &&
@@ -624,6 +638,11 @@ function keptData(facts: HostFacts, app: string, last: boolean): string | undefi
   if (snapshots !== undefined) {
     parts.push(`the app's snapshots in ${snapshots}`);
     commands.push(`\`rm -rf ${appDirs(app).app}\``);
+  }
+  const game = gameFiles(facts, app);
+  if (game !== undefined) {
+    parts.push(`the game server's files in ${game} and its user ${linuxGsmUser(app)}`);
+    commands.push(`\`rm -rf ${game} && userdel ${linuxGsmUser(app)}\``);
   }
   if (last && (facts.portainer.dataVolume || facts.volumeProjects.includes(PORTAINER_PROJECT))) {
     parts.push(
@@ -1034,10 +1053,15 @@ export async function destroyOwnServer(
         })
       : undefined;
   const previewSteps = (previews?.steps ?? []).filter((step) => step.state === "change");
-  // The teardown deletes the app's data (with `deleteData`) in its step that removes the app.
+  // The teardown deletes the app's data (with `deleteData`) in its step that removes the app, and
+  // the game server's files in the step that removes the game server.
   const deletesData =
     deleteData &&
-    (teardown?.steps ?? []).some((step) => step.id === "app-dirs" && step.state === "change");
+    (teardown?.steps ?? []).some(
+      (step) =>
+        step.state === "change" &&
+        (step.id === "app-dirs" || (step.id === "linuxgsm" && step.params.purgeData === true)),
+    );
   const others = facts === undefined ? [] : otherApps(plan, facts);
   const kept =
     facts === undefined
@@ -1066,8 +1090,15 @@ export async function destroyOwnServer(
   const vmChanges =
     vm === undefined ? [] : resources.filter((change) => change.address.startsWith(CREATED_MODULE));
   const snapshotsHere = facts === undefined ? undefined : appSnapshots(facts, name);
-  const keptSnapshots =
-    snapshotsHere === undefined ? "" : `, and its snapshots in ${snapshotsHere}`;
+  const gameHere = facts === undefined ? undefined : gameFiles(facts, name);
+  // What stays besides the data folder and the volumes, said after them: ", and X" or ", X, and Y".
+  const keptParts = [
+    ...(snapshotsHere === undefined ? [] : [`its snapshots in ${snapshotsHere}`]),
+    ...(gameHere === undefined ? [] : [`its game server's files in ${gameHere}`]),
+  ];
+  const keptSnapshots = keptParts
+    .map((part, i) => `, ${i === keptParts.length - 1 ? "and " : ""}${part}`)
+    .join("");
   // This app's hostnames in OpsCrew's shared Cloudflare rules: removed after the rest.
   const shared = removeApp ? await planSharedRemoval(deps, plan, services) : undefined;
   const cloudflarePlan = removalDetails(shared);

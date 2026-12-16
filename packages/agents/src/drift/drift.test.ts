@@ -844,6 +844,34 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     expect(text).toMatch(/create\s+module\.server\.hcloud_server\.this/);
   });
 
+  it("checks a bare-metal LinuxGSM game server on its server (#398)", async () => {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "valheimserver" } },
+    });
+    const inspected: string[] = [];
+    // The deploy user's shell: LinuxGSM's read-only inspection finds no game user yet.
+    const remote = (host: string): RemoteExec => ({
+      host,
+      run: async (_command, options) => {
+        if (options?.input?.includes("linuxgsm.inspect") === true) {
+          inspected.push(host);
+          return { exitCode: 0, stdout: "user=absent\nunit_active=inactive\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    const { deps, services } = await setup({ plan, services: { remote } });
+    const report = await runDrift(deps, { services });
+    expect(inspected).toEqual([SERVER_IPV4]);
+    expect(report.host?.differences).toContainEqual(
+      expect.objectContaining({ area: "linuxgsm", detail: "Its user gamesrv-shop is missing." }),
+    );
+    expect(report.clean).toBe(false);
+  });
+
   describe("the app's components on the server, once deployed (FR-1331)", () => {
     /** The deployed plan with a worker and MySQL, after a deploy `opscrew verify` saw. */
     function deployedPlan(provider: CloudProvider = "hetzner") {

@@ -133,6 +133,8 @@ export interface RetargetSummary {
    * strategy design picks for it (empty when they stay). They go into opscrew/plan.yaml.
    */
   changes: string[];
+  /** What the move does not carry over, said before it starts: a LinuxGSM game's world. */
+  warnings?: string[];
 }
 
 /**

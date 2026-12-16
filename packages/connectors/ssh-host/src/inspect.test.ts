@@ -15,10 +15,13 @@ import {
   SYSCTL_SNIPPET,
   sectionsScript,
 } from "./inspect";
+import { LINUXGSM_UNIT_HEADER } from "./linuxgsm";
 import {
   parseAddons,
   parseAppRecords,
   parseDirs,
+  parseLinuxGsmInstalls,
+  parseLinuxGsmUsers,
   parseRuntimeFiles,
   parseSysctl,
   splitSections,
@@ -515,6 +518,61 @@ describe("inspectHost: the apps' records and folders (real shell)", () => {
           ["/srv/apps/shop", "dir"],
           ["/srv/data/shop", "dir"],
         ]);
+      } finally {
+        sh.dispose();
+      }
+    },
+  );
+});
+
+describe("the apps' bare-metal LinuxGSM game servers", () => {
+  it.skipIf(!BASH_AVAILABLE)(
+    "are listed by their unit, folder, environment file, journal access and user (#398)",
+    () => {
+      const sh = new ShellHarness();
+      try {
+        sh.write(
+          "/etc/systemd/system/opscrew-gamesrv-cs2.service",
+          `${LINUXGSM_UNIT_HEADER}\n[Unit]\n`,
+        );
+        sh.write("/etc/systemd/system/opscrew-gamesrv-other.service", "[Unit]\n");
+        sh.write("/srv/gamesrv/cs2/.keep", "");
+        sh.write("/srv/gamesrv/kept/.keep", "");
+        sh.write("/etc/opscrew/gamesrv/old.env", "");
+        sh.write("/etc/opscrew/gamesrv/cs2.installing", "");
+        // The read-only journal helper and its sudoers rule, left without their unit.
+        sh.write("/usr/local/libexec/opscrew-linuxgsm-journal-logs", "#!/bin/sh\n");
+        sh.write("/etc/sudoers.d/opscrew-linuxgsm-journal-rules", "deploy ALL=(root)\n");
+        sh.write("/etc/sudoers.d/opscrew-linuxgsm-journal-rules.tmp.42", "");
+        sh.write("/etc/sudoers.d/opscrew-linuxgsm-journal-users", "");
+        sh.stub(
+          "stat",
+          'case "$3" in */opscrew-linuxgsm-journal-users) echo 1000 ;; *) echo 0 ;; esac',
+          {
+            log: false,
+          },
+        );
+        sh.stub(
+          "getent",
+          '[ "$1" = passwd ] && printf "%s\\n" "root:x:0:0::/root:/bin/sh" "gamesrv-old:x:998:998::/srv/gamesrv/old:/usr/sbin/nologin"',
+          { log: false },
+        );
+        const script = sectionsScript(
+          "t",
+          INSPECT_SECTIONS.filter(([name]) => name === "linuxgsm"),
+        );
+        const mapped = script.replace(/\/etc\/sudoers\.d|\/usr\/local\/libexec/g, (p) =>
+          sh.posix(p),
+        );
+        const text = splitSections(sh.run(mapped).stdout).get("linuxgsm")?.text ?? "";
+        expect(parseLinuxGsmInstalls(text)).toEqual([
+          { app: "cs2", unit: true, home: true },
+          { app: "kept", unit: false, home: true },
+          { app: "logs", unit: false, home: false, journal: true },
+          { app: "old", unit: false, home: false, env: true },
+          { app: "rules", unit: false, home: false, journal: true },
+        ]);
+        expect(parseLinuxGsmUsers(text)).toEqual(["gamesrv-old"]);
       } finally {
         sh.dispose();
       }

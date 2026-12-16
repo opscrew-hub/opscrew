@@ -168,16 +168,15 @@ export function evaluateGameServerPolicies(
     const agentEnabledForRuntime = rawAgentForRuntime?.enabled === true;
     const consoleVal = rawAgentForRuntime?.console;
     const consoleOk =
-      consoleVal !== "attach" &&
-      (!agentEnabledForRuntime || consoleVal === "linuxgsm" || consoleVal === "rcon");
+      consoleVal === "linuxgsm" || (consoleVal === undefined && !agentEnabledForRuntime);
     results.push({
       policyId: "game-server-linuxgsm-console",
-      title: "Bare-metal LinuxGSM uses linuxgsm or rcon console delivery (never attach)",
+      title: "Bare-metal LinuxGSM uses linuxgsm console delivery (never attach or rcon)",
       severity: "high",
       passed: consoleOk,
       message: consoleOk
-        ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) or "rcon" console delivery.'
-        : 'gameServer.agent.console must be explicitly "linuxgsm" or "rcon" (never omitted or "attach") when gameServer.runtime is "linuxgsm".',
+        ? 'Bare-metal LinuxGSM uses "linuxgsm" (direct tmux) console delivery.'
+        : 'gameServer.agent.console must be explicitly "linuxgsm" (never omitted, "attach" or "rcon") when gameServer.runtime is "linuxgsm"; use runtime: "docker" to reach a game over RCON.',
       resource: "gameServer.linuxgsm",
     });
     const target = deployPlan.target as { provider?: string; shares?: unknown } | undefined;

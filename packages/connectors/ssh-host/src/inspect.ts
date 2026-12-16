@@ -80,7 +80,14 @@ import {
 import { foreignFirewalls } from "./firewall";
 import { GAME_AGENT_HOST_DIR } from "./game-agent";
 import { type GrantParams, GrantParamsSchema } from "./grant";
-import { LINUXGSM_SYSTEMD_DIR, LINUXGSM_UNIT_HEADER } from "./linuxgsm";
+import {
+  LINUXGSM_ETC_DIR,
+  LINUXGSM_LIBEXEC_DIR,
+  LINUXGSM_ROOT_DIR,
+  LINUXGSM_SUDOERS_DIR,
+  LINUXGSM_SYSTEMD_DIR,
+  LINUXGSM_UNIT_HEADER,
+} from "./linuxgsm";
 import { NETWORK_DROP_IN, WIREGUARD_DIR } from "./network";
 import {
   NETWORK_FILTER_SCRIPT_PREFIX,
@@ -113,6 +120,8 @@ import {
   parseDrills,
   parseFree,
   parseIpv4Routes,
+  parseLinuxGsmInstalls,
+  parseLinuxGsmUsers,
   parseMonitoring,
   parseNetworkState,
   parseNsswitchPasswd,
@@ -889,6 +898,39 @@ for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-game-agent-*.service; do
   app_name "$app" && echo "$app"
 done`,
   ],
+  [
+    "linuxgsm",
+    `${APP_NAME_FN}
+for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-gamesrv-*.service; do
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
+  [ "$(stat -c '%u' "$file")" = 0 ] && [ "$(head -n 1 "$file")" = '${LINUXGSM_UNIT_HEADER}' ] || continue
+  app=\${file##*/opscrew-gamesrv-}
+  app=\${app%.service}
+  app_name "$app" && echo "$app unit"
+done
+if [ -d ${LINUXGSM_ROOT_DIR} ] && [ ! -L ${LINUXGSM_ROOT_DIR} ]; then
+  for dir in ${LINUXGSM_ROOT_DIR}/*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    app=\${dir##*/}
+    app_name "$app" && echo "$app home"
+  done
+fi
+if [ -d ${LINUXGSM_ETC_DIR} ] && [ ! -L ${LINUXGSM_ETC_DIR} ]; then
+  for file in ${LINUXGSM_ETC_DIR}/*.env; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    app=\${file##*/}
+    app=\${app%.env}
+    app_name "$app" && echo "$app env"
+  done
+fi
+for file in ${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-journal-* ${LINUXGSM_SUDOERS_DIR}/opscrew-linuxgsm-journal-*; do
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
+  [ "$(stat -c '%u' "$file")" = 0 ] || continue
+  app=\${file##*/opscrew-linuxgsm-journal-}
+  app_name "$app" && echo "$app journal"
+done
+getent passwd 2>/dev/null | awk -F: '$1 ~ /^gamesrv-/ { print "user " $1 }' || true`,
+  ],
   ["copy-control", COPY_CONTROL_SNIPPET],
   ["tailscale", TAILSCALE_INSPECT_SNIPPET],
 ];
@@ -1098,6 +1140,8 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
   const text = (name: string) => section(sections, name).text;
   const containers = parseContainers(ok(sections, "containers"));
   const nativeGameAgents = parseAppNames(text("native-game-agents"));
+  const linuxGsm = parseLinuxGsmInstalls(text("linuxgsm"));
+  const linuxGsmUsers = parseLinuxGsmUsers(text("linuxgsm"));
   const volumeProjects = [...new Set(linesOf(ok(sections, "volumes")))];
   const addons = parseAddons(text("addons"));
   const monitoring = parseMonitoring(text("monitoring"));
@@ -1326,6 +1370,8 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
       ? { gameAgentBounds: parseGameAgentBounds(text("game-agent-bounds")) }
       : {}),
     ...(nativeGameAgents.length > 0 ? { nativeGameAgents } : {}),
+    ...(linuxGsm.length > 0 ? { linuxGsm } : {}),
+    ...(linuxGsmUsers.length > 0 ? { linuxGsmUsers } : {}),
     ...(parseCopyControl(text("copy-control")) !== undefined
       ? { copyControl: parseCopyControl(text("copy-control")) }
       : {}),
