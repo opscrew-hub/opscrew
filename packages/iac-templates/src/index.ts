@@ -80,6 +80,7 @@ export {
   RCLONE_PROVIDERS,
   rcloneSettings,
 } from "./offsite";
+export * from "./php/sizer";
 export * from "./pins";
 export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
