@@ -1,0 +1,106 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > Django, Railpack 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "220202525f62c5cd94f4bbb40e7f509d4f8fd42b6b7f8fc37da29ce0505c1d59 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "0be53c03d131654e5fc326b75aef04878d43a1a3f4a5bf7cdf62a7436517b1dc 644",
+  "opscrew/runtime/compose.yaml": "dc026e6f652ee42cb057f12ea13e19333ec82d4ea83584fb985f01081289863e",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > Django, generated Dockerfile, Celery, migrations 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "b3192e71e1f13e0c7f75138f396cb0dc59820ebf0b7218cbbec3fdba1cd6e75a",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "b89c22c735a21cdf0c75ddfc72932446c1e6c1f866154a48daa21dde265e4827 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "d40c8e6b44caeb8b3a9a5cd70ec0ddc8657ce454282f78e4b058aba5ff621126 644",
+  "opscrew/runtime/compose.yaml": "fbdc9c1183ec7960e5c679db3f01b9561b805bc1b990dd1723227f35ae93cd27",
+  "opscrew/runtime/crontab": "2d40bdba74afe5ad5211fc21eacd30ac109c8fdb63a94a9c9f736f10f65c8ebb",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > Django, generated Dockerfile, rolling 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "b3192e71e1f13e0c7f75138f396cb0dc59820ebf0b7218cbbec3fdba1cd6e75a",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "42c3c1db00ea25885927cd5f19dea11cb3bb2f081179318850bc9c708e1388bf 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "2bb0f7953ce3f3be42641f32194ef01e7bc36beacd34e894b57b8d7b9f779f68 644",
+  "opscrew/runtime/compose.yaml": "e4af9827edce25d14e28df7e57241b68c9fa8325efe14422c011a4e70d8f0e85",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > Django, own Dockerfile 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "e93f0a374927605d7337dcb73a1245b458c131afce50b92868c502a05e86f976 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9e89f2a1adfa076e7302217ed6aa310458a4d1b58839382078d0a204f839bfe5 644",
+  "opscrew/runtime/compose.yaml": "489cadbc18fb4aaeaeaefc132f07d12e61dc02b0452ebfd6c4329b6a265cdf31",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > FastAPI, Railpack 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "df08aeb38d24d20399afabd2287866895f951457413c2335346a854693972b08 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9e89f2a1adfa076e7302217ed6aa310458a4d1b58839382078d0a204f839bfe5 644",
+  "opscrew/runtime/compose.yaml": "d9a0886fc96ad1f2b056f5394327e8bdbe4ae297ed7288efde6ce4c89927126d",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > FastAPI, generated Dockerfile, RQ 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "fdd38612ed2876952c26b1f60a33193279168a8ab04d5dd293ea4e4ac22e3a08",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "9397894b9eeca4db21eb65fa8d4ce93352225d2f95665d179b6343704815998d 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "7f2044fa6088890d92c21bdf51f48e5e05a92d2087ed18c1c8b5ffa2c81ed463 644",
+  "opscrew/runtime/compose.yaml": "0e7d39b8aac8ab8480e4692c3d6765d057f397be5294f94e61dccbd6b9c71021",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > FastAPI, own Dockerfile 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "e93f0a374927605d7337dcb73a1245b458c131afce50b92868c502a05e86f976 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9e89f2a1adfa076e7302217ed6aa310458a4d1b58839382078d0a204f839bfe5 644",
+  "opscrew/runtime/compose.yaml": "489cadbc18fb4aaeaeaefc132f07d12e61dc02b0452ebfd6c4329b6a265cdf31",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > Flask, generated Dockerfile 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "7b790f002e03da1111323786376a69c346a79aa88b581faad2aac5e962f5e41d",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "57600e305e73ebac349c8aa170aa79f2c1369885fa7b7a6426328c500401ffba 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9e89f2a1adfa076e7302217ed6aa310458a4d1b58839382078d0a204f839bfe5 644",
+  "opscrew/runtime/compose.yaml": "9ad4530824a935dd97512d94e281764115fd3ce2d726421caffa00f27fe46df6",
+}
+`;
+
+exports[`Python apps without a Python runtime render as before feature 084 (SC-8401) > Gunicorn with Uvicorn workers, generated Dockerfile 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "a6afb862ee036098b82d66a0af9b4d910300b91c614ba591b7577e0c5c1e7339",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "57600e305e73ebac349c8aa170aa79f2c1369885fa7b7a6426328c500401ffba 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9e89f2a1adfa076e7302217ed6aa310458a4d1b58839382078d0a204f839bfe5 644",
+  "opscrew/runtime/compose.yaml": "9ad4530824a935dd97512d94e281764115fd3ce2d726421caffa00f27fe46df6",
+}
+`;
