@@ -1352,7 +1352,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
 
     it("refuses writableConfigs whose JSON reaches 40 KiB, and keeps the most it accepts under it", () => {
       const pointer = (file: number, field: number) =>
-        `/${String(file)}/${String(field).padStart(2, "0")}/${"x".repeat(length)}`;
+        `/f${String(file)}/k${String(field).padStart(2, "0")}/${"x".repeat(length)}`;
       let length = 1;
       const grant = () =>
         Array.from({ length: GAME_CONFIG_LIMITS.typedFiles }, (_, file) =>
@@ -1621,7 +1621,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         const issues = field(intField("/a", unsafe > 0 ? { max: unsafe } : { min: unsafe }));
         expect(issues).toHaveLength(1);
         expect(issues[0]).toMatch(
-          /^writableConfigs\.0(\.fields\.0\.(min|max)|: fields\.0\.(min|max)): /,
+          /^writableConfigs\.0(\.fields\.0\.(min|max)|: fields\.0\.(min|max)): must be a safe integer/,
         );
       }
       expect(field({ pointer: "/a", type: "integer", min: 0 })).toEqual([
@@ -1635,14 +1635,14 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     it("refuses an enum with more than 32 values, or a value over 64 characters", () => {
       const values = (count: number) => Array.from({ length: count }, (_, i) => `v${i}`);
       const withEnum = (list: string[]) =>
-        field({ pointer: "/a", type: "string", maxLength: 64, enum: list });
+        field({ pointer: "/a", type: "string", maxLength: 256, enum: list });
       expect(withEnum(values(32))).toEqual([]);
       expect(withEnum(values(33))).toEqual([
         "writableConfigs.0: fields.0.enum: may list at most 32 values; drop enum and rely on maxLength, or list fewer",
       ]);
       expect(withEnum(["a".repeat(64)])).toEqual([]);
       expect(withEnum(["a".repeat(65)])).toEqual([
-        "writableConfigs.0.fields.0.enum.0: must be at most 64 characters; shorten the value, or drop enum",
+        "writableConfigs.0.fields.0.enum.0: must be 1 to 64 characters; shorten the value",
       ]);
     });
 
@@ -1689,9 +1689,187 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
   });
 
   it("names every format's own check through gameConfigPointerIssue", () => {
-    expect(gameConfigPointerIssue("/game/bindPort", "json")).toBeUndefined();
+    expect(gameConfigPointerIssue("/game/bindPort", "json", "read")).toBeUndefined();
     expect(gameConfigPointerIssue("/game/bindPort", "json", "read-write")).toContain(
       "access: read",
     );
+  });
+
+  describe("review #407", () => {
+    const props = (pointer: string, extra: Record<string, unknown> = {}) =>
+      pointerIssues("properties", "a.properties", intField(pointer, extra));
+
+    it.each(["/Port2", "/QueryPort2", "/ServerIPv6", "/MaxIPv4Clients", "/bind_ipv6"])(
+      "splits digits and IPv from %j's name parts, so it stays read-only",
+      (pointer) => {
+        expect(props(pointer)).toEqual([expect.stringContaining("set access: read")]);
+        expect(props(pointer, { access: "read" })).toEqual([]);
+      },
+    );
+
+    it.each([
+      "/bReportStats",
+      "/allowImport",
+      "/exportSaves",
+      "/transportSpeed",
+      "/viewportScale",
+      "/sportMode",
+      "/airportCount",
+      "/nadirAngle",
+    ])("keeps the common game word in %j editable", (pointer) => {
+      expect(props(pointer)).toEqual([]);
+    });
+
+    it("compares ini sections and keys without letter case", () => {
+      const ini = (...pointers: string[]) =>
+        issuesOf(
+          agentWith(
+            typed(
+              "ini",
+              "a.ini",
+              pointers.map((pointer) => intField(pointer)),
+            ),
+          ),
+        );
+      expect(ini("/S/MaxPlayers", "/s/maxplayers")).toEqual([
+        "writableConfigs.0.fields.1.pointer: repeats /S/MaxPlayers; keep one field for it",
+      ]);
+      expect(ini("/S", "/s/MaxPlayers")).toEqual([
+        expect.stringContaining("writableConfigs.0.fields.1.pointer: overlaps /S:"),
+      ]);
+      // json keeps letter case: two members.
+      expect(
+        issuesOf(agentWith(typed("json", "a.json", [intField("/a/B"), intField("/a/b")]))),
+      ).toEqual([]);
+    });
+
+    it.each(["/a=b", "/a:b", "/a b", "/a[b", "/a]b", "/a;b", "/a#b"])(
+      "refuses %j as a key in a text file",
+      (pointer) => {
+        for (const [format, file] of [
+          ["properties", "a.properties"],
+          ["keyvalue", "a.txt"],
+          ["ini", "a.ini"],
+        ]) {
+          expect(pointerIssues(format ?? "", file ?? "", intField(pointer)), format).toEqual([
+            expect.stringMatching(
+              /^writableConfigs\.0\.fields\.0\.pointer: names the key ".+", which holds =, :, a space, \[, \], ; or #, so no line of a text file can set it; drop this field$/,
+            ),
+          ]);
+        }
+      },
+    );
+
+    it("refuses ] in an ini section name, and accepts other punctuation there", () => {
+      expect(pointerIssues("ini", "a.ini", intField("/Sec]tion/MaxPlayers"))).toEqual([
+        'writableConfigs.0.fields.0.pointer: names the section "Sec]tion", which holds ], so no [section] line can name it; drop this field',
+      ]);
+      expect(pointerIssues("ini", "a.ini", intField("/~1Script~1Game.Mode/MaxPlayers"))).toEqual(
+        [],
+      );
+    });
+
+    it.each(["/players/0", "/list/-", "/0"])(
+      "refuses the array index in json pointer %j",
+      (pointer) => {
+        expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([
+          expect.stringMatching(
+            /^writableConfigs\.0\.fields\.0\.pointer: names ".+", an array index; a field names an object member, never an array element, so drop this field$/,
+          ),
+        ]);
+        expect(pointerIssues("json", "a.json", intField("/players0/a1"))).toEqual([]);
+      },
+    );
+
+    it("refuses enum values that are empty, hold control characters, repeat, or exceed maxLength", () => {
+      const withEnum = (values: string[], maxLength = 8) =>
+        pointerIssues("json", "a.json", { pointer: "/a", type: "string", maxLength, enum: values });
+      expect(withEnum([""])).toEqual([
+        "writableConfigs.0.fields.0.enum.0: must be 1 to 64 characters; drop the empty value",
+      ]);
+      expect(withEnum(["a\tb"])).toEqual([
+        "writableConfigs.0.fields.0.enum.0: must not hold control characters such as a tab or a line break; drop the value",
+      ]);
+      expect(withEnum(["easy", "easy"])).toEqual([
+        "writableConfigs.0.fields.0.enum: must not repeat a value; list each value once",
+      ]);
+      // \u00e9 takes two bytes in UTF-8: three of them are 6 bytes, over maxLength 5.
+      expect(withEnum(["\u00e9\u00e9\u00e9"], 5)).toEqual([
+        "writableConfigs.0.fields.0.enum.0: takes 6 UTF-8 bytes, over maxLength (5); raise maxLength or drop the value",
+      ]);
+      expect(withEnum(["\u00e9\u00e9\u00e9"], 6)).toEqual([]);
+    });
+
+    it("refuses text on a json boolean, which keeps JSON's own true and false", () => {
+      const bool = { pointer: "/pvp", type: "boolean", text: ["1", "0"] };
+      expect(pointerIssues("json", "a.json", bool)).toEqual([
+        "writableConfigs.0.fields.0.text: is only for ini, properties and keyvalue files; json keeps its own true and false, so remove text",
+      ]);
+      expect(pointerIssues("ini", "a.ini", bool)).toEqual([]);
+    });
+
+    it("says plainly what a wrong type, format, limit or entry should be", () => {
+      expect(pointerIssues("json", "a.json", { pointer: "/a", type: "text" })).toEqual([
+        expect.stringContaining("type must be string, integer, number or boolean"),
+      ]);
+      expect(issuesOf(agentWith(typed("yaml", "a.yaml", [intField("/a")])))).toEqual([
+        expect.stringContaining(
+          "format must be json (.json), ini (.ini, .cfg, .conf), properties (.properties) or keyvalue (.properties, .ini, .cfg, .conf, .txt)",
+        ),
+      ]);
+      expect(pointerIssues("json", "a.json", intField("/a", { max: 1.5 }))).toEqual([
+        expect.stringContaining("must be a safe integer"),
+      ]);
+      expect(
+        pointerIssues("json", "a.json", { pointer: "/a", type: "number", min: 0, max: "9" }),
+      ).toEqual([expect.stringContaining("must be a finite number")]);
+      expect(issuesOf(agentWith("server.properties"))).toEqual([
+        "writableConfigs.0: must be an object: { path, allowedKeys } for a key=value file, or { path, format, fields } for a typed file",
+      ]);
+    });
+
+    it("names the field and the fix for a declared app's typed grant", () => {
+      const declared = DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          console: "linuxgsm",
+          agent: agentWith(
+            typed("json", "serverfiles/a.json", [{ pointer: "/a", type: "string" }]),
+          ),
+        },
+      });
+      expect(
+        declared.error?.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`),
+      ).toEqual([
+        "game.agent: writableConfigs.0: fields.0.maxLength: is required for a string field: set it from 1 to 256 bytes",
+      ]);
+      // { enabled: false } still parses, and a malformed one says what it must be.
+      const off = (agent: unknown) =>
+        DeclaredAppSchema.safeParse({
+          schemaVersion: 1,
+          game: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" }, agent },
+        });
+      expect(off({ enabled: false }).success).toBe(true);
+    });
+
+    it("shows the pointer's length and characters in the generated schema", () => {
+      const schemas = toJsonSchemas() as unknown as {
+        plan: {
+          properties: {
+            gameServer: { properties: { agent: { properties: Record<string, unknown> } } };
+          };
+        };
+      };
+      const items = (
+        schemas.plan.properties.gameServer.properties.agent.properties.writableConfigs as {
+          items: { anyOf: { properties: { fields: { items: { oneOf: unknown[] } } } }[] };
+        }
+      ).items.anyOf[1]?.properties.fields.items.oneOf[0];
+      expect(items).toMatchObject({
+        properties: { pointer: { type: "string", maxLength: 256, pattern: expect.any(String) } },
+      });
+    });
   });
 });

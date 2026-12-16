@@ -334,6 +334,28 @@ const DeclaredServiceSchema = z.discriminatedUnion(
  * `opscrew/declared.yaml`: what is declared about the app, used over what analyse detects field
  * by field; lists merge by name.
  */
+/**
+ * The agent's own issues when a declared `game.agent` isn't `{ enabled: false }`, so a typed grant's
+ * message names its field and the fix rather than "Invalid input".
+ */
+function declaredGameAgentError(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "invalid_union") return undefined;
+  const input = issue.input;
+  if (
+    typeof input === "object" &&
+    input !== null &&
+    "enabled" in input &&
+    input.enabled === false
+  ) {
+    return undefined;
+  }
+  return issue.errors[0]
+    ?.map((inner) =>
+      inner.path.length === 0 ? inner.message : `${inner.path.join(".")}: ${inner.message}`,
+    )
+    .join("; ");
+}
+
 export const DeclaredAppSchema = z
   .strictObject({
     schemaVersion: z.literal(1).describe("The format's version: 1."),
@@ -382,7 +404,9 @@ export const DeclaredAppSchema = z
           'With runtime: "linuxgsm" only: LinuxGSM server script name (for example armarserver), optional allowlisted Debian/Ubuntu apt packages, and optional systemd memory/CPU caps.',
         ),
         agent: z
-          .union([GameServerAgentSchema, z.strictObject({ enabled: z.literal(false) })])
+          .union([GameServerAgentSchema, z.strictObject({ enabled: z.literal(false) })], {
+            error: declaredGameAgentError,
+          })
           .optional()
           .describe(
             "Native LinuxGSM only. Declare the complete action agent bounds, set { enabled: false } to remove the agent, or omit to keep the plan’s choice.",

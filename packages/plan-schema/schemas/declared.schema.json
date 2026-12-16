@@ -1893,7 +1893,9 @@
                                   "type": "object",
                                   "properties": {
                                     "pointer": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "maxLength": 256,
+                                      "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
                                     },
                                     "access": {
                                       "default": "read-write",
@@ -1915,7 +1917,9 @@
                                       "type": "array",
                                       "items": {
                                         "type": "string",
-                                        "maxLength": 64
+                                        "minLength": 1,
+                                        "maxLength": 64,
+                                        "pattern": "^[^\\x00-\\x1f\\x7f]*$"
                                       }
                                     }
                                   },
@@ -1926,7 +1930,9 @@
                                   "type": "object",
                                   "properties": {
                                     "pointer": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "maxLength": 256,
+                                      "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
                                     },
                                     "access": {
                                       "default": "read-write",
@@ -1955,7 +1961,9 @@
                                   "type": "object",
                                   "properties": {
                                     "pointer": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "maxLength": 256,
+                                      "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
                                     },
                                     "access": {
                                       "default": "read-write",
@@ -1980,7 +1988,9 @@
                                   "type": "object",
                                   "properties": {
                                     "pointer": {
-                                      "type": "string"
+                                      "type": "string",
+                                      "maxLength": 256,
+                                      "pattern": "^[\\x20\\x21\\x23-\\x5b\\x5d-\\x7e]*$"
                                     },
                                     "access": {
                                       "default": "read-write",
