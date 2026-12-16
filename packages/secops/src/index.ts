@@ -56,6 +56,7 @@ export {
   checkPhpRuntimeConfig,
   type PhpRuntimeConfigInput,
   type PhpRuntimeFile,
+  scanPhpImage,
 } from "./php-runtime";
 export {
   blockingPolicyFailures,
