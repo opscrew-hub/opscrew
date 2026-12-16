@@ -509,12 +509,15 @@ export const PECL_EXTENSIONS = {
     sha256: "e30be355ab79aaea4568692fbd6073fd7c7f50ea8d3cf12edce40fc0c921d868",
     php: ["8.2", "8.3", "8.4", "8.5"],
   },
-  /** Built with its native curl hook, so curl calls yield to other coroutines. */
+  /**
+   * Built with its native curl hook, so curl calls yield to other coroutines, and with OpenSSL,
+   * without which its TLS streams fail under the coroutine hooks.
+   */
   openswoole: {
     version: "26.11.1",
     sha256: "0b3b05abfa1b57cc45fc303ec88c9eb33f5a4a90a7f7f125f960e009880d5f60",
     php: ["8.3", "8.4", "8.5"],
-    configure: ["--enable-hook-curl"],
+    configure: ["--enable-hook-curl", "--enable-openssl"],
   },
   redis: {
     version: "6.3.0",

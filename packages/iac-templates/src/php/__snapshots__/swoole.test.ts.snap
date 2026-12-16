@@ -14,7 +14,7 @@ RUN apk add --no-cache $PHPIZE_DEPS linux-headers curl-dev openssl-dev zlib-dev 
     && tar -xzf /tmp/opscrew-pecl/openswoole.tgz -C /tmp/opscrew-pecl/openswoole \\
     && cd /tmp/opscrew-pecl/openswoole/openswoole-26.11.1 \\
     && phpize \\
-    && ./configure --enable-hook-curl \\
+    && ./configure --enable-hook-curl --enable-openssl \\
     && make -j"$(nproc)" \\
     && make install \\
     && scanelf --needed --nobanner --format '%n#p' "$(php-config --extension-dir)/openswoole.so" | tr ',' '\\n' | sort -u | awk 'system("[ -e /usr/local/lib/" $1 " ]") == 0 { next } { print "so:" $1 }' > /usr/local/lib/opscrew-openswoole.deps

@@ -31,7 +31,7 @@ import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { dockerignore } from "../docker";
-import { IMAGES, PECL_EXTENSIONS, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
+import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
 import { PHP_IMAGE_EXTENSIONS } from "./extensions";
 import { type PhpSwooleExtension, type PhpSwooleOptions, renderPhpSwooleImage } from "./swoole";
 
@@ -270,14 +270,6 @@ interface HookCheck {
   stream: { seconds: number; results: { body: string | false; error: string | null }[] };
 }
 
-/**
- * Whether OpenSwoole's pin builds it with OpenSSL: without `--enable-openssl`, its TLS streams fail
- * under `HOOK_ALL` ("Failed to open stream: operation failed"), while curl's TLS works.
- */
-const OPENSWOOLE_OPENSSL = (PECL_EXTENSIONS.openswoole.configure as readonly string[]).includes(
-  "--enable-openssl",
-);
-
 describe.skipIf(SKIP !== undefined)("the swoole image on Docker", () => {
   let context = "";
 
@@ -414,16 +406,12 @@ describe.skipIf(SKIP !== undefined)("the swoole image on Docker", () => {
           { body: "ok", status: 200, error: "", handle: "CurlHandle" },
           { body: "ok", status: 200, error: "", handle: "CurlHandle" },
         ]);
-        if (extension === "swoole" || OPENSWOOLE_OPENSSL) {
-          expect(check.stream.seconds).toBeLessThan(1.8);
-          expect(check.stream.results).toEqual([
-            { body: "ok", error: null },
-            { body: "ok", error: null },
-          ]);
-        } else {
-          // OpenSwoole built without OpenSSL: its pin needs --enable-openssl.
-          for (const result of check.stream.results) expect(result.body).toBe(false);
-        }
+        // OpenSwoole's TLS streams need its pin's --enable-openssl.
+        expect(check.stream.seconds).toBeLessThan(1.8);
+        expect(check.stream.results).toEqual([
+          { body: "ok", error: null },
+          { body: "ok", error: null },
+        ]);
         expect(stop(name).exitCode).toBe(0);
       },
       THIRTY_MINUTES,
