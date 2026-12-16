@@ -349,7 +349,6 @@ function declaredRules(firebaseJson: string, dir: string): { rules: string[]; da
 
 async function scanFirebase(context: ScanContext): Promise<Finding[]> {
   const candidates = discoverFirebaseCandidates(context);
-  if (!candidates.applicable) return [];
   const read = (file: string) => readText(context, file);
   const rulesFiles = new Set<string>(candidates.rulesFiles);
   const databaseFiles = new Set<string>(candidates.databaseFiles);

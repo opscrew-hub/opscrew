@@ -9,11 +9,7 @@
 import type { Finding, FindingCategory, ScanContext, Scanner } from "@opscrew/contracts";
 import { maskSecret, Redactor } from "@opscrew/core";
 import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
-import {
-  discoverSupabaseCandidates,
-  NOT_APPLICABLE_PREFIX,
-  SUPABASE_SQL_SIGNAL,
-} from "../scan/candidates";
+import { discoverSupabaseCandidates, NOT_APPLICABLE_PREFIX } from "../scan/candidates";
 import { createFinding, type FindingInput } from "../scan/finding";
 import type { ScannerSkipReason } from "../scan/run";
 import {
@@ -216,8 +212,6 @@ export function findSupabaseSecretKeys(text: string): KeyMatch[] {
   return out;
 }
 
-const findSecretKeys = findSupabaseSecretKeys;
-
 function serviceRoleFinding(file: string, line: number, value: string, viaEnv?: string): Finding {
   const where = viaEnv
     ? `It is assigned to \`${viaEnv}\`, a variable the bundler copies into browser code.`
@@ -305,7 +299,12 @@ function isScannable(file: string): boolean {
   );
 }
 
-function scanKeysAndEnv(
+/**
+ * Scans a file for hard-coded Supabase secret keys (`sb_secret_` and `service_role` JWTs),
+ * classifying client-side leaks as critical `supabase/service-role-in-client` and server-side
+ * leaks as `supabase/secret-key-in-source`, while leaving non-client `.env` values to `envFinding`.
+ */
+export function scanSupabaseKeys(
   file: string,
   text: string,
   shape: ProjectShape,
@@ -325,7 +324,7 @@ function scanKeysAndEnv(
     // Client-prefixed variables are browser-visible. Other values in a real `.env` file are the
     // secrets scanner's concern (committed `.env`); example and template files are committed by
     // design, so a real key there is hard-coded in the repository.
-    for (const key of findSecretKeys(text)) {
+    for (const key of findSupabaseSecretKeys(text)) {
       const lineStart = text.lastIndexOf("\n", key.index) + 1;
       const name = ENV_ASSIGNMENT.exec(text.slice(lineStart, key.index))?.[1];
       if (name && CLIENT_ENV_PREFIXES.some((p) => name.toUpperCase().startsWith(p))) {
@@ -337,16 +336,28 @@ function scanKeysAndEnv(
       }
     }
   } else if (isClientFile(file, shape)) {
-    for (const key of findSecretKeys(text)) {
+    for (const key of findSupabaseSecretKeys(text)) {
       const line = lineAt(key.index);
       keyLines.add(line);
       findings.push(serviceRoleFinding(file, line, key.value));
     }
   } else {
-    for (const key of findSecretKeys(text)) inSource(key);
+    for (const key of findSupabaseSecretKeys(text)) inSource(key);
   }
+  return findings;
+}
+
+function scanKeysAndEnv(
+  file: string,
+  text: string,
+  shape: ProjectShape,
+  tracked: boolean,
+): Finding[] {
+  const findings = scanSupabaseKeys(file, text, shape, tracked);
   if (!isScannable(file)) return findings;
 
+  const keyLines = new Set(findings.map((f) => f.line).filter((l): l is number => l !== undefined));
+  const lineAt = lineLocator(text);
   const seen = new Set<string>();
   for (const match of text.matchAll(CLIENT_SECRET_ENV)) {
     const name = match[0];
@@ -880,13 +891,9 @@ async function scanSupabase(context: ScanContext): Promise<Finding[]> {
   );
   findings.push(...perFile.flat());
   const supabaseMigrations: ParsedFile[] = [];
-  for (const [file, text] of discovered.migrationTexts) {
-    if (
-      discovered.supabaseMigrationFiles.has(file) ||
-      file.startsWith("supabase/") ||
-      shape.usesSupabase ||
-      SUPABASE_SQL_SIGNAL.test(text)
-    ) {
+  for (const file of discovered.supabaseMigrationFiles) {
+    const text = discovered.migrationTexts.get(file);
+    if (text !== undefined) {
       supabaseMigrations.push({ file, ...splitSql(text) });
     }
   }

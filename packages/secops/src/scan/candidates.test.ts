@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CommandRunner, FetchLike, ScanContext } from "@opscrew/contracts";
+import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderScanMarkdown, renderScanSummary } from "../report";
 import { createFirebaseScanner } from "../rules/firebase";
@@ -82,11 +83,11 @@ describe("skip inapplicable SecOps rules while preserving standalone secret dete
   });
 
   it("still detects standalone Supabase sb_secret_ and service_role JWT leaks without any Supabase manifest", async () => {
-    const sbSecret = `sb_secret_${"A1b2C3d4E5f6G7h8I9j0"}`;
+    const sbSecret = `sb_secret_${fakeSecret("cloudflare-token", "cand")}`;
     const jwt = fakeServiceRoleJwt();
     const root = await makeTempProject({
       "README.md": "# No manifest\n",
-      "src/app.ts": `export const k1 = "${sbSecret}";\nexport const k2 = "${jwt}";\n`,
+      "server/admin.ts": `export const k1 = "${sbSecret}";\nexport const k2 = "${jwt}";\n`,
     });
     const report = await runScan(root, {
       offline: true,
@@ -106,6 +107,117 @@ describe("skip inapplicable SecOps rules while preserving standalone secret dete
     for (const f of secretFindings) {
       expect(f.evidence).not.toContain(sbSecret);
       expect(f.evidence).not.toContain(jwt);
+    }
+  });
+
+  it("preserves critical supabase/service-role-in-client in a Supabase React app and leaves committed .env to envFinding", async () => {
+    const jwt = fakeServiceRoleJwt();
+    const sbSecret = `sb_secret_${fakeSecret("cloudflare-token", "env")}`;
+    const root = await makeTempProject({
+      "package.json": JSON.stringify({
+        name: "web",
+        dependencies: { react: "^19.0.0", "@supabase/supabase-js": "^2.49.0" },
+      }),
+      "src/App.tsx": `export const key = "${jwt}";\n`,
+      ".env": `SUPABASE_SERVICE_ROLE_KEY=${sbSecret}\n`,
+    });
+    const gitTrackedRunner: CommandRunner = {
+      async run(cmd, args) {
+        if (cmd === "git" && args[0] === "ls-files") {
+          return { exitCode: 0, stdout: "package.json\0src/App.tsx\0.env\0", stderr: "" };
+        }
+        return { exitCode: 127, stdout: "", stderr: "" };
+      },
+    };
+    const report = await runScan(root, {
+      offline: true,
+      fetch: dummyFetch,
+      runner: gitTrackedRunner,
+      scanners: defaultScanners({ includeExternal: false }),
+      version: "0.2.17",
+    });
+
+    expect(report.scanners.find((s) => s.id === "opscrew-supabase")?.status).toBe("ran");
+    const appFindings = report.findings.filter((f) => f.file === "src/App.tsx");
+    expect(appFindings).toEqual([
+      expect.objectContaining({
+        ruleId: "supabase/service-role-in-client",
+        severity: "critical",
+      }),
+    ]);
+    const envFindings = report.findings.filter((f) => f.file === ".env");
+    expect(envFindings.map((f) => f.ruleId)).toEqual(["secrets/committed-env"]);
+  });
+
+  it("reports critical supabase/service-role-in-client on a manifest-less static site", async () => {
+    const jwt = fakeServiceRoleJwt();
+    const root = await makeTempProject({
+      "index.html": `<script>const KEY = "${jwt}";</script>\n`,
+    });
+    const report = await runScan(root, {
+      offline: true,
+      fetch: dummyFetch,
+      runner: dummyRunner,
+      scanners: defaultScanners({ includeExternal: false }),
+      version: "0.2.17",
+    });
+
+    expect(report.scanners.find((s) => s.id === "opscrew-supabase")?.status).toBe("skipped");
+    expect(report.findings).toEqual([
+      expect.objectContaining({
+        ruleId: "supabase/service-role-in-client",
+        severity: "critical",
+        file: "index.html",
+      }),
+    ]);
+  });
+
+  it("marks Supabase and Firebase available across manifest, Python, nested folder, and *.rules.json paths", async () => {
+    const cases: Array<{
+      name: string;
+      files: Record<string, string>;
+      scanner: "supabase" | "firebase";
+    }> = [
+      {
+        name: "nested package.json @supabase/* dep",
+        files: {
+          "apps/web/package.json": JSON.stringify({
+            dependencies: { "@supabase/supabase-js": "^2.49.0" },
+          }),
+        },
+        scanner: "supabase",
+      },
+      {
+        name: "requirements.txt supabase dep",
+        files: { "requirements.txt": "fastapi==0.115.0\nsupabase>=2.0.0\n" },
+        scanner: "supabase",
+      },
+      {
+        name: "pyproject.toml supabase dep",
+        files: { "pyproject.toml": '[project]\ndependencies = ["supabase>=2.0"]\n' },
+        scanner: "supabase",
+      },
+      {
+        name: "nested apps/x/supabase/ folder",
+        files: { "apps/x/supabase/config.toml": 'project_id = "demo"\n' },
+        scanner: "supabase",
+      },
+      {
+        name: "Firebase repo with only *.rules.json",
+        files: { "database.rules.json": '{ "rules": { ".read": true, ".write": false } }\n' },
+        scanner: "firebase",
+      },
+    ];
+
+    for (const c of cases) {
+      const root = await makeTempProject(c.files);
+      const context = await createScanContext(root, {
+        offline: true,
+        fetch: dummyFetch,
+        runner: dummyRunner,
+      });
+      const scanner = c.scanner === "supabase" ? createSupabaseScanner() : createFirebaseScanner();
+      expect(await scanner.isAvailable(context), c.name).toBe(true);
     }
   });
 

@@ -825,4 +825,19 @@ describe("renderSecurityReport", () => {
     expect(a).toContain("**3 problems to fix** (1 critical, 2 medium) and 1 warning.");
     expect(a).toMatchSnapshot();
   });
+
+  it("separates not-applicable scanners from not-run scanners in the Code scan section (#372)", () => {
+    const input = fixedInput();
+    input.scan.scanners.push({
+      id: "opscrew-firebase",
+      status: "skipped",
+      reason: "Not applicable: no Firebase config or rules found",
+    });
+    const report = renderSecurityReport(input);
+    expect(report).toContain(
+      "Not applicable: opscrew-firebase (no Firebase config or rules found).",
+    );
+    expect(report).toContain("Not run: gitleaks (skipped: gitleaks is not installed).");
+    expect(report).not.toMatch(/Not run:.*opscrew-firebase/);
+  });
 });

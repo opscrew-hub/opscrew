@@ -177,7 +177,7 @@ export function discoverSupabaseCandidates(context: ScanContext): Promise<Supaba
     if (!usesSupabase) {
       for (const file of indexed.pythonManifestFiles) {
         const text = await readText(context, file);
-        if (text && /^\s*supabase\b/im.test(text)) {
+        if (text && /(?:^\s*|["'])supabase\b/im.test(text)) {
           usesSupabase = true;
           break;
         }

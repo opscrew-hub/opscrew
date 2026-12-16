@@ -2,6 +2,7 @@ import type { Finding, ScanContext, Scanner, Severity } from "@opscrew/contracts
 import { maskSecret, shannonEntropy, TOKEN_PATTERNS } from "@opscrew/core";
 import { GIT_PLATFORMS } from "@opscrew/git-platforms";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { discoverSupabaseCandidates } from "../scan/candidates";
 import { createFinding } from "../scan/finding";
 import {
   BINARY_EXTENSION,
@@ -14,7 +15,7 @@ import {
   readText,
   splitLines,
 } from "../scan/text";
-import { findSupabaseSecretKeys } from "./supabase";
+import { scanSupabaseKeys } from "./supabase";
 
 const SOURCE = "opscrew-secrets";
 
@@ -25,7 +26,9 @@ const ROTATE =
 
 /**
  * A token family with a recognisable shape (spec 000 FR-007); the shapes the redactor also masks
- * come from core's {@link TOKEN_PATTERNS}. JWTs are left to the Supabase rules.
+ * come from core's {@link TOKEN_PATTERNS}. Supabase `service_role` JWTs and `sb_secret_` keys are
+ * checked by the Supabase scanner when applicable, or delegated to `scanSupabaseKeys` below when
+ * the Supabase scanner skips as not applicable.
  */
 interface TokenRule {
   id: string;
@@ -405,43 +408,11 @@ function filesToScan(context: ScanContext): string[] {
   return [...files].sort();
 }
 
-/**
- * Standalone Supabase secret key detection (`sb_secret_` and `service_role` JWTs) so repositories
- * without a Supabase manifest or `supabase/` directory still flag leaked keys when
- * `opscrew-supabase` skips as not applicable (#372).
- */
-function scanSupabaseSecrets(file: string, text: string, tracked: boolean): Finding[] {
-  const keys = findSupabaseSecretKeys(text);
-  if (keys.length === 0) return [];
-  const lineAt = lineLocator(text);
-  return keys.map(({ value, index }) => {
-    const kind = value.startsWith("sb_secret_") ? "secret (`sb_secret_`)" : "service-role";
-    return createFinding({
-      ruleId: "supabase/secret-key-in-source",
-      title: "Supabase secret key hard-coded in source",
-      severity: tracked ? "critical" : "high",
-      category: "secret",
-      file,
-      line: lineAt(index),
-      rawMatch: value,
-      evidence: maskSecret(value),
-      description:
-        `A Supabase ${kind} key is written directly in this file. It bypasses row-level security, ` +
-        "so anyone who can read the file can read, change or delete every row in the database. " +
-        (tracked
-          ? "The file is committed to git, so everyone with access to the repository or its history has the key."
-          : "The file is not ignored by git, so the next commit will publish the key."),
-      remediation:
-        "Rotate the key in the Supabase dashboard (Project Settings > API) if it was ever committed " +
-        "or shared, remove it from the file and read it from an environment variable such as " +
-        "`SUPABASE_SERVICE_ROLE_KEY` (set on the server, never in git).",
-      references: ["https://supabase.com/docs/guides/api/api-keys"],
-      source: SOURCE,
-    });
-  });
-}
-
-async function scanFile(context: ScanContext, file: string): Promise<Finding[]> {
+async function scanFile(
+  context: ScanContext,
+  file: string,
+  supabaseShape?: Parameters<typeof scanSupabaseKeys>[2],
+): Promise<Finding[]> {
   const name = basename(file);
   if (SKIPPED_FILES.has(name)) return [];
   if (KEY_CONTAINER.test(name)) {
@@ -468,7 +439,7 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
   const findings = [
     ...scanPrivateKeys(file, text),
     ...scanLines(file, text),
-    ...scanSupabaseSecrets(file, text, tracked),
+    ...(supabaseShape === undefined ? [] : scanSupabaseKeys(file, text, supabaseShape, tracked)),
   ];
   if (isEnvFile(file)) {
     const env = envFinding(context, file, text);
@@ -484,9 +455,9 @@ const READ_CONCURRENCY = 16;
  * AWS, Stripe, Slack, Google, labelled Cloudflare tokens, the cloud server providers' tokens, URL passwords), generic
  * high-entropy values assigned to secret-like names, PEM private keys and key stores, and dotenv
  * files with values (git-tracked → critical `secrets/committed-env`; present but not ignored → high
- * `secrets/env-not-ignored`). JWTs and `sb_secret_` keys are left to the Supabase scanner, which
- * can tell service-role keys from public anon keys and reports them in client and server code.
- * Evidence is always masked with `maskSecret`.
+ * `secrets/env-not-ignored`). When `opscrew-supabase` skips as not applicable, this scanner also
+ * runs `scanSupabaseKeys` so leaked `service_role` JWTs and `sb_secret_` keys are still caught with
+ * full client/server classification. Evidence is always masked with `maskSecret`.
  */
 export function createSecretsScanner(): Scanner {
   return {
@@ -494,8 +465,16 @@ export function createSecretsScanner(): Scanner {
     kind: "builtin",
     isAvailable: async () => true,
     async scan(context) {
+      const supabase = await discoverSupabaseCandidates(context);
+      const supabaseShape = supabase.applicable
+        ? undefined
+        : {
+            packages: supabase.packages,
+            nextPackages: supabase.nextPackages,
+            usesSupabase: supabase.usesSupabase,
+          };
       const results = await mapConcurrent(filesToScan(context), READ_CONCURRENCY, (file) =>
-        scanFile(context, file),
+        scanFile(context, file, supabaseShape),
       );
       return results.flat();
     },

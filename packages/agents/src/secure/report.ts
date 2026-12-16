@@ -13,6 +13,8 @@ import {
   formatCounts,
   formatUtc,
   inlineCode,
+  isNotApplicableReason,
+  notApplicableDetail,
   prose,
   renderScanSummary,
   SEVERITY_LABEL,
@@ -349,7 +351,15 @@ export function renderSecurityReport(input: SecurityReportInput): string {
     }
     out.push("");
   }
-  const notRun = input.scan.scanners.filter((scanner) => scanner.status !== "ran");
+  const skippedOrFailed = input.scan.scanners.filter((scanner) => scanner.status !== "ran");
+  const notApplicable = skippedOrFailed.filter((scanner) => isNotApplicableReason(scanner.reason));
+  const notRun = skippedOrFailed.filter((scanner) => !isNotApplicableReason(scanner.reason));
+  if (notApplicable.length > 0) {
+    out.push(
+      `Not applicable: ${notApplicable.map((s) => `${s.id} (${prose(notApplicableDetail(s.reason ?? ""))})`).join("; ")}.`,
+      "",
+    );
+  }
   if (notRun.length > 0) {
     out.push(
       `Not run: ${notRun.map((s) => `${s.id} (${s.status}${s.reason ? `: ${prose(s.reason)}` : ""})`).join("; ")}.`,

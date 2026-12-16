@@ -92,6 +92,7 @@ export {
 } from "./report";
 export { scanDockerfile } from "./rules/config";
 export { createSecretsScanner } from "./rules/secrets";
+export { isNotApplicableReason, notApplicableDetail } from "./scan/candidates";
 export { SEVERITY_RANK } from "./scan/finding";
 export { runScan } from "./scan/run";
 export { defaultScanners } from "./scanners";
