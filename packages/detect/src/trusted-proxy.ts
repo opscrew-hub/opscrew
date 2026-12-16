@@ -403,7 +403,7 @@ export function inspectDjangoTrustedProxy(content: string): {
   detail: string;
 } {
   const active = stripComments(content, "hash");
-  const match = /^\s*SECURE_PROXY_SSL_HEADER\s*=\s*(.+)$/m.exec(active);
+  const match = /^[ \t]*SECURE_PROXY_SSL_HEADER[ \t]*=[ \t]*(.+)$/m.exec(active);
   if (!match?.[1]) {
     return {
       state: "missing",
@@ -435,12 +435,14 @@ export function inspectUvicornTrustedProxy(
 ): { state: TrustedProxyState; detail: string } | undefined {
   if (isDockerfilePath(filePath)) {
     const joined = joinDockerfileContinuations(stripComments(content, "hash"));
-    const runtimeLines = [...joined.matchAll(/^\s*(?:CMD|ENTRYPOINT)\s+.*$/gim)].map((m) => m[0]);
+    const runtimeLines = [...joined.matchAll(/^[ \t]*(?:CMD|ENTRYPOINT)[ \t]+.*$/gim)].map(
+      (m) => m[0],
+    );
     if (!runtimeLines.some((line) => UVICORN_CLI.test(line))) return undefined;
 
     const envMatches = [
       ...joined.matchAll(
-        /^\s*ENV\s+FORWARDED_ALLOW_IPS(?:\s*=\s*|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/gim,
+        /^[ \t]*ENV[ \t]+FORWARDED_ALLOW_IPS(?:[ \t]*=[ \t]*|[ \t]+)(?:"([^"]+)"|'([^']+)'|(\S+))/gim,
       ),
     ];
     const flagResults = runtimeLines.map(extractForwardedAllowIpsFlags);

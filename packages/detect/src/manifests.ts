@@ -379,11 +379,11 @@ function readGradle(text: string, deps: Dependency[], catalog: ReadonlyMap<strin
       extras: [],
     });
   for (const match of body.matchAll(
-    /^\s*(\w+)\s*\(?\s*["']([\w.-]+):([\w.-]+)(?::([^"'@:]+))?[^"']*["']/gm,
+    /^[ \t]*(\w+)[ \t]*(?:\(\s*)?["']([\w.-]+):([\w.-]+)(?::([^"'@:]+))?[^"']*["']/gm,
   )) {
     add(match[1] as string, `${match[2]}:${match[3]}`, match[4]);
   }
-  for (const match of body.matchAll(/^\s*(\w+)\s*\(?\s*libs\.([\w.]+?)\s*\)?\s*$/gm)) {
+  for (const match of body.matchAll(/^[ \t]*(\w+)[ \t]*(?:\(\s*)?libs\.([\w.]+?)\s*\)?\s*$/gm)) {
     const name = catalog.get(match[2] as string);
     if (name) add(match[1] as string, name);
   }

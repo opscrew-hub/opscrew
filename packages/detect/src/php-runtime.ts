@@ -264,7 +264,7 @@ function lockedVersions(lock: unknown): Map<string, string | undefined> {
 
 /** The server `.env.example` sets for Octane, else the default config/octane.php gives it. */
 function octaneServer(envExample: string | undefined, config: string | undefined) {
-  const fromEnv = /^\s*OCTANE_SERVER\s*=\s*["']?([\w-]+)["']?(?:\s+#.*)?\s*$/m.exec(
+  const fromEnv = /^[ \t]*OCTANE_SERVER[ \t]*=[ \t]*["']?([\w-]+)["']?(?:[ \t]+#.*)?[ \t]*$/m.exec(
     envExample ?? "",
   )?.[1];
   if (fromEnv !== undefined && OCTANE_SERVERS.has(fromEnv)) return fromEnv as OctaneServer;

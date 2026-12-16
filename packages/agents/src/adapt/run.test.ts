@@ -1155,6 +1155,99 @@ describe.skipIf(GIT === undefined)("runAdapt (real git repository)", () => {
     });
   });
 
+  it("updates an existing incomplete .dockerignore safely, skips on rerun, warns on ! conflicts, and appends missing .env.example names (#374)", async () => {
+    const initialIgnore = "# My custom rules\nlocal-scratch/\n.git\n";
+    const initialEnv = "# Existing vars\nDATABASE_URL=\n";
+    const repo = await setup({
+      agent: null,
+      files: {
+        ".dockerignore": initialIgnore,
+        ".env.example": initialEnv,
+      },
+      facts: {
+        ...nextFacts(),
+        envVars: [
+          { name: "DATABASE_URL", files: ["src/db.ts"], secretLikely: true, clientExposed: false },
+          { name: "STRIPE_KEY", files: ["src/pay.ts"], secretLikely: true, clientExposed: false },
+        ],
+      },
+      changes: [
+        {
+          id: "dockerignore",
+          kind: "dockerignore",
+          path: ".dockerignore",
+          reason: "Update .dockerignore to add missing protective exclusions.",
+          status: "pending",
+        },
+        {
+          id: "env-example",
+          kind: "env-example",
+          path: ".env.example",
+          reason: "Update .env.example to list missing environment variable names.",
+          status: "pending",
+        },
+      ],
+    });
+
+    const first = await runAdapt(repo.deps, { ai: false, push: false });
+    expect(await statusOf(repo)).toMatchObject({
+      dockerignore: "applied",
+      "env-example": "applied",
+    });
+    const updatedIgnore = await readFile(join(repo.root, ".dockerignore"), "utf8");
+    expect(updatedIgnore.startsWith(initialIgnore)).toBe(true);
+    expect(updatedIgnore).toContain("local-scratch/");
+    expect(updatedIgnore).toContain("# Added by OpsCrew (protective exclusions):");
+    expect(updatedIgnore).toContain(".env");
+    expect(updatedIgnore).not.toContain("build");
+
+    const updatedEnv = await readFile(join(repo.root, ".env.example"), "utf8");
+    expect(updatedEnv.startsWith(initialEnv)).toBe(true);
+    expect(updatedEnv).toContain("STRIPE_KEY=\n");
+    expect(first.editedFiles).toEqual(expect.arrayContaining([".dockerignore", ".env.example"]));
+
+    // Second run with the already-updated files: skipped and unchanged.
+    const repo2 = await setup({
+      agent: null,
+      files: { ".dockerignore": updatedIgnore },
+      changes: [
+        {
+          id: "dockerignore",
+          kind: "dockerignore",
+          path: ".dockerignore",
+          reason: "Update .dockerignore.",
+          status: "pending",
+        },
+      ],
+    });
+    await runAdapt(repo2.deps, { ai: false, push: false });
+    expect(await statusOf(repo2)).toMatchObject({ dockerignore: "skipped" });
+    expect(await readFile(join(repo2.root, ".dockerignore"), "utf8")).toBe(updatedIgnore);
+
+    // Conflicting `!` line: warning emitted + in note, `!` line preserved, conflicting rule not appended.
+    const conflictIgnore = ".env*\n!.env.production\n";
+    const repo3 = await setup({
+      agent: null,
+      files: { ".dockerignore": conflictIgnore },
+      changes: [
+        {
+          id: "dockerignore",
+          kind: "dockerignore",
+          path: ".dockerignore",
+          reason: "Update .dockerignore.",
+          status: "pending",
+        },
+      ],
+    });
+    const third = await runAdapt(repo3.deps, { ai: false, push: false });
+    expect(await statusOf(repo3)).toMatchObject({ dockerignore: "applied" });
+    const afterConflict = await readFile(join(repo3.root, ".dockerignore"), "utf8");
+    expect(afterConflict).toContain("!.env.production");
+    expect(afterConflict).not.toMatch(/# Added by OpsCrew[\s\S]*\n\.env\.\*\n/);
+    expect(repo3.deps.reporter.text()).toContain("remove the `!` line if they hold secrets");
+    expect(third.notes.dockerignore).toContain("remove the `!` line if they hold secrets");
+  });
+
   it("requires the plan", async () => {
     const repo = await setup();
     await writeFile(repo.deps.paths.files.plan, "");
