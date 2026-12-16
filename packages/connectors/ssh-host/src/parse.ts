@@ -1012,22 +1012,32 @@ export function parseAppNames(text: string): string[] {
 }
 
 /**
- * The apps' bare-metal LinuxGSM game servers from the `linuxgsm` section (`<app> unit` and
- * `<app> home` lines), by app name.
+ * The apps' bare-metal LinuxGSM game servers from the `linuxgsm` section (`<app> unit`,
+ * `<app> home` and `<app> env` lines), by app name.
  */
 export function parseLinuxGsmInstalls(
   text: string,
-): { app: string; unit: boolean; home: boolean }[] {
-  const found = new Map<string, { app: string; unit: boolean; home: boolean }>();
+): { app: string; unit: boolean; home: boolean; env?: true }[] {
+  const found = new Map<string, { app: string; unit: boolean; home: boolean; env?: true }>();
   for (const line of linesOf(text)) {
     const [app = "", what, ...rest] = line.split(" ");
-    if (rest.length > 0 || (what !== "unit" && what !== "home")) continue;
+    if (rest.length > 0 || (what !== "unit" && what !== "home" && what !== "env")) continue;
     if (!AppNameSchema.safeParse(app).success) continue;
     const item = found.get(app) ?? { app, unit: false, home: false };
-    item[what] = true;
+    if (what === "env") item.env = true;
+    else item[what] = true;
     found.set(app, item);
   }
   return [...found.values()].sort((a, b) => a.app.localeCompare(b.app));
+}
+
+/** The game users (`user gamesrv-…` lines) of the `linuxgsm` section, sorted. */
+export function parseLinuxGsmUsers(text: string): string[] {
+  const users = linesOf(text).flatMap((line) => {
+    const match = /^user (gamesrv-[a-z0-9][a-z0-9-]{0,23})$/.exec(line);
+    return match?.[1] === undefined ? [] : [match[1]];
+  });
+  return [...new Set(users)].sort();
 }
 
 /** The filter table of `iptables-save` (or `ip6tables-save`) output: its chain and rule lines. */

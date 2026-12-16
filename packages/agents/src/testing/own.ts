@@ -17,6 +17,7 @@ import {
   type HostPlan,
   type HostStepId,
   hostPlanHash,
+  linuxGsmUser,
   planHost,
   SHARED_DIRS,
   sshdDropIn,
@@ -719,18 +720,32 @@ function changes(plan: HostPlan, id: HostStepId, app?: string): boolean {
   );
 }
 
-/** A LinuxGSM game server's service after `plan` removed it, and its files after a purge. */
-function goneLinuxGsm(installs: HostFacts["linuxGsm"], plan: HostPlan): HostFacts["linuxGsm"] {
-  if (installs === undefined) return undefined;
-  const removal = (app: string) =>
-    plan.steps.find((s) => s.id === "linuxgsm" && s.state === "change" && s.params.app === app);
-  const left = installs.flatMap((install) => {
+/**
+ * A LinuxGSM game server's service and environment file after `plan` removed it, and its files
+ * and its user after a purge.
+ */
+function goneLinuxGsm(
+  facts: HostFacts,
+  plan: HostPlan,
+): Pick<HostFacts, "linuxGsm" | "linuxGsmUsers"> {
+  const removals = plan.steps.filter((s) => s.id === "linuxgsm" && s.state === "change");
+  const removal = (app: string) => removals.find((s) => s.params.app === app);
+  const left = (facts.linuxGsm ?? []).flatMap((install) => {
     const step = removal(install.app);
     if (step === undefined) return [install];
     const home = install.home && step.params.purgeData !== true;
-    return home ? [{ ...install, unit: false, home }] : [];
+    return home ? [{ app: install.app, unit: false, home }] : [];
   });
-  return left.length > 0 ? left : undefined;
+  const purged = new Set(
+    removals
+      .filter((s) => s.params.purgeData === true)
+      .map((s) => linuxGsmUser(String(s.params.app))),
+  );
+  const users = (facts.linuxGsmUsers ?? []).filter((user) => !purged.has(user));
+  return {
+    linuxGsm: left.length > 0 ? left : undefined,
+    linuxGsmUsers: users.length > 0 ? users : undefined,
+  };
 }
 
 /**
@@ -774,7 +789,7 @@ function tornDownFacts(before: HostFacts, plan: HostPlan): HostFacts {
   }
   f.tunnels = f.tunnels.filter((tunnel) => tunnel.app !== plan.app);
   f.runners = f.runners.filter((runner) => !changes(plan, "github-runner", runner.app));
-  f.linuxGsm = goneLinuxGsm(f.linuxGsm, plan);
+  Object.assign(f, goneLinuxGsm(f, plan));
   if (paramsOf(plan, "portainer") !== undefined) {
     f.portainer = { ...ADDON, dataVolume: deleteData ? false : f.portainer.dataVolume };
   }
@@ -818,7 +833,7 @@ function undoneFacts(before: HostFacts, plan: HostPlan): HostFacts {
   f.fail2ban = { active: false, jail: null, sshdJail: false };
   f.autoUpgrades = false;
   f.dockerDaemonJson = "absent";
-  f.linuxGsm = goneLinuxGsm(f.linuxGsm, plan);
+  Object.assign(f, goneLinuxGsm(f, plan));
   f.dirs = f.dirs.map((dir) =>
     (dir.entries ?? 0) === 0 ? { path: dir.path, kind: "absent" as const } : dir,
   );

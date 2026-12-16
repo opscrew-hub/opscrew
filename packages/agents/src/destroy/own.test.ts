@@ -403,6 +403,35 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(result.remaining.join("\n")).not.toContain("/srv/gamesrv/shop");
   });
 
+  it("removes a game user left without its folder only with --delete-data, and an old environment file always (#398)", async () => {
+    const s = await deployed();
+    s.host.facts = HostFactsSchema.parse({
+      ...s.host.facts,
+      linuxGsm: [{ app: "shop", unit: false, home: false, env: true }],
+      linuxGsmUsers: ["gamesrv-shop"],
+    });
+    await runDestroy(s.deps, { services: services(s) });
+    const kept = s.host.applies.find((a) => a.plan.purpose === "teardown")?.plan;
+    const step = kept?.steps.find((item) => item.id === "linuxgsm");
+    expect(step).toMatchObject({ state: "change", params: { app: "shop", remove: true } });
+    expect(step?.params.purgeData).toBeUndefined();
+    expect(s.host.facts.linuxGsm).toBeUndefined();
+    expect(s.host.facts.linuxGsmUsers).toEqual(["gamesrv-shop"]);
+
+    const again = await deployed();
+    again.host.facts = HostFactsSchema.parse({
+      ...again.host.facts,
+      linuxGsmUsers: ["gamesrv-shop"],
+    });
+    await runDestroy(again.deps, { services: services(again), deleteData: true });
+    const purge = again.host.applies.find((a) => a.plan.purpose === "teardown")?.plan;
+    expect(purge?.steps.find((item) => item.id === "linuxgsm")).toMatchObject({
+      state: "change",
+      params: { app: "shop", remove: true, purgeData: true },
+    });
+    expect(again.host.facts.linuxGsmUsers).toBeUndefined();
+  });
+
   it("--undo-host stops a LinuxGSM game server left on the server, keeping its files (#398)", async () => {
     const s = await deployed();
     // A game server of an app destroyed before OpsCrew removed them still runs there.

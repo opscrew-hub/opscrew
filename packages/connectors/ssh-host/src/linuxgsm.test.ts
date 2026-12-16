@@ -27,7 +27,7 @@ import {
   renderLinuxGsmSendHelper,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
-import { parseLinuxGsmInstalls } from "./parse";
+import { parseLinuxGsmInstalls, parseLinuxGsmUsers } from "./parse";
 import { stepScripts } from "./steps";
 
 const PIN_URL =
@@ -481,17 +481,26 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
   });
 
   it("lists each app's game service and game folder from the server's inspection (#398)", () => {
-    expect(
-      parseLinuxGsmInstalls(
-        ["cs2 home", "arma unit", "cs2 unit", "Bad unit", "x unit extra", "kept home", ""].join(
-          "\n",
-        ),
-      ),
-    ).toEqual([
+    const text = [
+      "cs2 home",
+      "arma unit",
+      "cs2 unit",
+      "Bad unit",
+      "x unit extra",
+      "kept home",
+      "old env",
+      "user gamesrv-old",
+      "user root",
+      "user gamesrv-",
+      "",
+    ].join("\n");
+    expect(parseLinuxGsmInstalls(text)).toEqual([
       { app: "arma", unit: true, home: false },
       { app: "cs2", unit: true, home: true },
       { app: "kept", unit: false, home: true },
+      { app: "old", unit: false, home: false, env: true },
     ]);
+    expect(parseLinuxGsmUsers(text)).toEqual(["gamesrv-old"]);
   });
 
   it("removes the app's service in a teardown, and its user and files only with its data (#398)", () => {
@@ -513,14 +522,29 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(linuxGsmTeardownStep(filesOnly, "cs2", true)?.params.purgeData).toBe(true);
     expect(linuxGsmTeardownStep(both, "other", true)).toBeUndefined();
     expect(linuxGsmTeardownStep({} as HostFacts, "cs2", true)).toBeUndefined();
+    // A game user whose unit and folder are gone goes with the data.
+    const userOnly = { linuxGsmUsers: ["gamesrv-cs2"] } as HostFacts;
+    expect(linuxGsmTeardownStep(userOnly, "cs2", false)).toBeUndefined();
+    expect(linuxGsmTeardownStep(userOnly, "cs2", true)?.params).toEqual({
+      app: "cs2",
+      remove: true,
+      purgeData: true,
+    });
+    // An environment file left without its unit goes in any teardown.
+    const envOnly = facts([{ app: "cs2", unit: false, home: false, env: true }]);
+    expect(linuxGsmTeardownStep(envOnly, "cs2", false)?.params).toEqual({
+      app: "cs2",
+      remove: true,
+    });
 
     const undo = linuxGsmUndoSteps(
       facts([
         { app: "cs2", unit: true, home: true },
         { app: "kept", unit: false, home: true },
+        { app: "old", unit: false, home: false, env: true },
       ]),
     );
-    expect(undo).toHaveLength(1);
+    expect(undo.map((step) => step.params.app)).toEqual(["cs2", "old"]);
     expect(undo[0]).toMatchObject({
       id: "linuxgsm",
       scope: "shared",
