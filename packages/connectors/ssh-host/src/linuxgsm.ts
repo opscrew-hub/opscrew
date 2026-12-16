@@ -261,6 +261,10 @@ export function linuxGsmJournalHelperPath(app: string): string {
   return `${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-journal-${app}`;
 }
 
+/** Owner, group and mode (`uid:gid:mode`) of the journal helper and of its sudoers rule. */
+export const JOURNAL_HELPER_STAT = "0:0:755";
+export const JOURNAL_SUDOERS_STAT = "0:0:440";
+
 /** Sudoers drop-in path for read-only journal access: `/etc/sudoers.d/opscrew-linuxgsm-journal-<app>`. */
 export function linuxGsmJournalSudoersPath(app: string): string {
   AppNameSchema.parse(app);
@@ -552,6 +556,9 @@ export const LinuxGsmFactsSchema = z.strictObject({
   unitSha256: Sha256Schema.optional(),
   journalHelperSha256: Sha256Schema.optional(),
   journalSudoersSha256: Sha256Schema.optional(),
+  /** `uid:gid:mode` of the journal helper (`0:0:755`) and its sudoers rule (`0:0:440`). */
+  journalHelperStat: StatSchema.optional(),
+  journalSudoersStat: StatSchema.optional(),
   unitActive: z.boolean(),
   unitEnabled: z.boolean().optional(),
   unitFailed: z.boolean().optional(),
@@ -595,6 +602,8 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
     ...optional("unitSha256", sha("unit_sha256")),
     ...optional("journalHelperSha256", sha("journal_helper_sha256")),
     ...optional("journalSudoersSha256", sha("journal_sudoers_sha256")),
+    ...optional("journalHelperStat", matching("journal_helper_stat", StatSchema)),
+    ...optional("journalSudoersStat", matching("journal_sudoers_stat", StatSchema)),
     unitActive: map.get("unit_active") === "active",
     unitEnabled: map.get("unit_enabled") === "yes",
     unitFailed: map.get("unit_failed") === "yes",
@@ -678,9 +687,11 @@ if [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ]; then
 fi
 if [ -f "$JOURNAL_HELPER_PATH" ] && [ ! -L "$JOURNAL_HELPER_PATH" ]; then
   echo "journal_helper_sha256=$(sha256sum "$JOURNAL_HELPER_PATH" | awk '{print $1}')"
+  echo "journal_helper_stat=$(stat -c '%u:%g:%a' "$JOURNAL_HELPER_PATH")"
 fi
 if [ -f "$JOURNAL_SUDOERS_PATH" ] && [ ! -L "$JOURNAL_SUDOERS_PATH" ]; then
   echo "journal_sudoers_sha256=$(sha256sum "$JOURNAL_SUDOERS_PATH" | awk '{print $1}')"
+  echo "journal_sudoers_stat=$(stat -c '%u:%g:%a' "$JOURNAL_SUDOERS_PATH")"
 fi
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
   echo "unit_active=active"
@@ -895,6 +906,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     cur.unitSha256 === parsed.data.unitSha256 &&
     cur.journalHelperSha256 === parsed.data.journalHelperSha256 &&
     cur.journalSudoersSha256 === parsed.data.journalSudoersSha256 &&
+    cur.journalHelperStat === JOURNAL_HELPER_STAT &&
+    cur.journalSudoersStat === JOURNAL_SUDOERS_STAT &&
     (parsed.data.separateAgent === true ||
       (cur.sudoersSha256 === undefined &&
         cur.updateHelperSha256 === undefined &&

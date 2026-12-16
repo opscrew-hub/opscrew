@@ -518,6 +518,8 @@ export {
 } from "./inspect";
 export {
   inspectLinuxGsm,
+  JOURNAL_HELPER_STAT,
+  JOURNAL_SUDOERS_STAT,
   LINUXGSM_BASE_APT_PACKAGES,
   LINUXGSM_ETC_DIR,
   LINUXGSM_LIBEXEC_DIR,

@@ -312,6 +312,10 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       { userIds: undefined },
       { envPresent: true },
       { sendHelperSha256: sha256Hex("old helper") },
+      { journalHelperStat: "0:0:775" },
+      { journalHelperStat: "1000:0:755" },
+      { journalHelperStat: undefined },
+      { journalSudoersStat: "0:0:640" },
     ]) {
       expect(state({ ...installed(unitSha256), ...drifted }), JSON.stringify(drifted)).toBe(
         "change",
@@ -488,6 +492,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "unit_failed=no",
       `sudoers_sha256=${sudoSha}`,
       `send_helper_sha256=${helperSha}`,
+      "journal_helper_stat=0:0:755",
+      "journal_sudoers_stat=0:0:440",
     ].join("\n");
 
     expect(parseLinuxGsmFacts(stdout)).toEqual({
@@ -507,6 +513,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       unitFailed: false,
       sudoersSha256: sudoSha,
       sendHelperSha256: helperSha,
+      journalHelperStat: "0:0:755",
+      journalSudoersStat: "0:0:440",
     });
 
     const remote: RemoteExec = {
@@ -644,6 +652,8 @@ function installed(unitSha256: string): LinuxGsmFacts {
     unitSha256,
     journalHelperSha256: sha256Hex(renderLinuxGsmJournalHelper("cs2")),
     journalSudoersSha256: sha256Hex(renderLinuxGsmJournalSudoers("cs2")),
+    journalHelperStat: "0:0:755",
+    journalSudoersStat: "0:0:440",
     unitActive: true,
     unitEnabled: true,
     unitFailed: false,

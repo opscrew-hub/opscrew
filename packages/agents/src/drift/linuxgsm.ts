@@ -8,6 +8,8 @@ import {
   type HostPrivilege,
   type HostStep,
   inspectLinuxGsm,
+  JOURNAL_HELPER_STAT,
+  JOURNAL_SUDOERS_STAT,
   type LinuxGsmFacts,
   linuxGsmEnvPath,
   linuxGsmHomeDir,
@@ -68,6 +70,13 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   ) {
     out.push(
       `The read-only journal helper ${linuxGsmJournalHelperPath(app)} that \`opscrew logs\` runs, or its sudoers rule ${linuxGsmJournalSudoersPath(app)}, is missing or differs from ${PLAN}.`,
+    );
+  } else if (
+    current.journalHelperStat !== JOURNAL_HELPER_STAT ||
+    current.journalSudoersStat !== JOURNAL_SUDOERS_STAT
+  ) {
+    out.push(
+      `The read-only journal helper ${linuxGsmJournalHelperPath(app)} is not root's with mode 755, or its sudoers rule ${linuxGsmJournalSudoersPath(app)} is not root's with mode 440.`,
     );
   }
   if (current.unitEnabled !== true) out.push(`The service ${unit} does not start at boot.`);

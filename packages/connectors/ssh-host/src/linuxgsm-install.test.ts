@@ -541,6 +541,34 @@ esac`,
     expect(run(scripts.check).stdout).toContain("state=change");
   });
 
+  it("reports the journal helper's and its sudoers rule's owner and mode, and repairs them (#398)", async () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    const current = await inspect();
+    expect(current).toMatchObject({ journalHelperStat: "0:0:755", journalSudoersStat: "0:0:440" });
+    expect(planLinuxGsm({ ...options, current }).steps[0]?.state).toBe("in-place");
+    for (const [path, stat] of [
+      ["libexec/opscrew-linuxgsm-journal-*", "0:0:775"],
+      ["libexec/opscrew-linuxgsm-journal-*", "42:0:755"],
+      ["sudoers.d/opscrew-linuxgsm-journal-*", "0:0:640"],
+    ]) {
+      h.stub(
+        "stat",
+        `if [ "$2" = %s ]; then wc -c < "$3" | tr -d ' '; exit; fi
+case "$3" in
+  */.tmux) echo 42:42:700 ;;
+  */${path}) echo ${stat} ;;
+  */libexec/opscrew-linuxgsm-journal-*) echo 0:0:755 ;;
+  */sudoers.d/opscrew-linuxgsm-journal-*) echo 0:0:440 ;;
+  *) echo 42:42:750 ;;
+esac`,
+      );
+      const drifted = await inspect();
+      expect(planLinuxGsm({ ...options, current: drifted }).steps[0]?.state, stat).toBe("change");
+      expect(run(scripts.check).stdout, stat).toContain("state=change");
+    }
+  });
+
   it("stops the game user's processes before deleting the user and its files", () => {
     const first = run(scripts.apply);
     expect(first.status, first.stderr).toBe(0);

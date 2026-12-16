@@ -37,6 +37,8 @@ function healthy(plan: DeployPlan): LinuxGsmFacts {
     unitSha256: String(params?.unitSha256),
     journalHelperSha256: String(params?.journalHelperSha256),
     journalSudoersSha256: String(params?.journalSudoersSha256),
+    journalHelperStat: "0:0:755",
+    journalSudoersStat: "0:0:440",
     unitActive: true,
     unitEnabled: true,
     unitFailed: false,
@@ -58,6 +60,8 @@ function printed(facts: LinuxGsmFacts): string {
     `unit_sha256=${facts.unitSha256 ?? ""}`,
     `journal_helper_sha256=${facts.journalHelperSha256 ?? ""}`,
     `journal_sudoers_sha256=${facts.journalSudoersSha256 ?? ""}`,
+    `journal_helper_stat=${facts.journalHelperStat ?? ""}`,
+    `journal_sudoers_stat=${facts.journalSudoersStat ?? ""}`,
     `unit_active=${facts.unitActive ? "active" : "inactive"}`,
     `unit_enabled=${facts.unitEnabled ? "yes" : "no"}`,
     `unit_failed=${facts.unitFailed ? "yes" : "no"}`,
@@ -91,6 +95,19 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
       `The service opscrew-gamesrv-${app}.service does not start at boot.`,
       `The environment file an older version created (/etc/opscrew/gamesrv/${app}.env) is there.`,
     ]);
+  });
+
+  it("names a journal helper whose owner or mode changed (#398)", () => {
+    const plan = gamePlan("linuxgsm");
+    const app = plan.app.name;
+    const detail = `The read-only journal helper /usr/local/libexec/opscrew-linuxgsm-journal-${app} is not root's with mode 755, or its sudoers rule /etc/sudoers.d/opscrew-linuxgsm-journal-${app} is not root's with mode 440.`;
+    for (const changed of [
+      { journalHelperStat: "0:0:777" },
+      { journalSudoersStat: "1000:0:440" },
+    ]) {
+      const differences = linuxGsmDifferences(plan, { ...healthy(plan), ...changed });
+      expect(differences.map((d) => d.detail)).toEqual([detail]);
+    }
   });
 
   it("reports a bare-metal service left on a Docker game server's server, and nothing without one", () => {
