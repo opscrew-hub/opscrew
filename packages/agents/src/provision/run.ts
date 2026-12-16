@@ -63,7 +63,11 @@ import {
 import { ordersInLocation } from "@opscrew/providers";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
-import { readyEc2ComposeHost, storeEc2ComposeDeploySecrets } from "../aws/server";
+import {
+  readyEc2ComposeHost,
+  requireCloudflareDnsToken,
+  storeEc2ComposeDeploySecrets,
+} from "../aws/server";
 import { runAzureProvision } from "../azure";
 import { hasCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
@@ -3781,6 +3785,8 @@ async function provisionManagedCloud(
     options.planOnly !== true
   ) {
     github = (await managedGitHubTarget(deps, options)) ?? null;
+    // The deploy secrets stored after the apply need this token: check it before any change.
+    if (github !== null && options.secrets !== false) requireCloudflareDnsToken(deps, plan);
     if (github !== null) {
       const placed = await placeDeploySecrets(deps, github.github, plan, {
         command: `opscrew provision${flag}`,
