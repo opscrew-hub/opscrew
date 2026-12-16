@@ -6,14 +6,18 @@ import {
   buildpackTomlUrl,
   buildpackVersion,
   checkedAssetSha256,
+  checksumsFileSha256,
   dependencyVersions,
   formatActionPin,
+  installerPhpMinors,
   latestReleaseUrl,
   latestReleaseVersion,
   lynisPublished,
+  nextPeclChecksum,
   OFFER_SOURCES,
   parseActionPin,
   parseImageRef,
+  peclPhpMinors,
   platformManifest,
   readBuilderConfig,
   releaseBodySha256,
@@ -22,6 +26,7 @@ import {
   replacePin,
   setAssetChecksum,
   setPackageVersion,
+  setPeclChecksum,
   setToolChecksum,
   setToolVersion,
   verifiedSha256,
@@ -37,7 +42,11 @@ import {
   LOCAL_TOOLS,
   LYNIS_DOWNLOADS_PAGE,
   PACKAGE_MANAGERS,
+  PECL_EXTENSIONS,
+  PHP_RUNTIME_IMAGES,
+  PHP_SOURCE_EXTENSIONS,
   PYPI_PACKAGES,
+  peclTarballUrl,
   RUNTIME_DEFAULTS,
   SOPS_RELEASE,
   TOOL_RELEASES,
@@ -112,6 +121,8 @@ describe("pins.ts", () => {
       pgvector: "1.0.0-pg17-trixie",
       postgis: "17-3.7-alpine",
       composer: "2.11.2",
+      roadrunner: "2025.1.15",
+      phpExtensionInstaller: "2.13.4",
     });
     // Distroless publishes no versioned tags; the digest pins it, update-pins refreshes it.
     expect(parseImageRef(IMAGES.pgvector.ref).repo).toBe("pgvector/pgvector");
@@ -138,6 +149,17 @@ describe("pins.ts", () => {
     expect(parseImageRef(IMAGES.grafana.ref).repo).toBe("grafana/grafana");
     expect(parseImageRef(IMAGES.gitea.ref).repo).toBe("gitea/gitea");
     expect(parseImageRef(IMAGES.headscale.ref).repo).toBe("ghcr.io/juanfont/headscale");
+    expect(parseImageRef(IMAGES.roadrunner.ref).repo).toBe("ghcr.io/roadrunner-server/roadrunner");
+    expect(parseImageRef(IMAGES.phpExtensionInstaller.ref).repo).toBe(
+      "mlocati/php-extension-installer",
+    );
+    const phpImages = ["frankenphp", "php"].flatMap((name) =>
+      ["82", "83", "84", "85"].flatMap((minor) =>
+        name === "frankenphp"
+          ? [`frankenphp${minor}`]
+          : [`php${minor}CliAlpine`, `php${minor}CliDebian`, `php${minor}FpmAlpine`],
+      ),
+    );
     expect(Object.keys(IMAGES).sort()).toEqual(
       [
         "alloy",
@@ -181,6 +203,8 @@ describe("pins.ts", () => {
         "paketoRun",
         "pebble",
         "pgbouncer",
+        ...phpImages,
+        "phpExtensionInstaller",
         "php74Cli",
         "php80Cli",
         "php81Cli",
@@ -196,6 +220,7 @@ describe("pins.ts", () => {
         "python",
         "railpackFrontend",
         "rabbitmq",
+        "roadrunner",
         "rclone",
         "redpanda",
         "sshAudit",
@@ -212,6 +237,8 @@ describe("pins.ts", () => {
     expect(Object.keys(TOOLS.age.sha256).sort()).toEqual(["amd64", "arm64"]);
     expect(TOOLS.railpack.version).toBe("0.42.0");
     expect(TOOLS.supercronic.version).toBe("0.2.50");
+    expect(TOOLS.tini.version).toBe("0.19.0");
+    expect(Object.keys(TOOLS.tini.sha256).sort()).toEqual(["amd64", "arm64"]);
     expect(TOOLS.cosign).not.toHaveProperty("sha256");
     for (const [tool, pin] of Object.entries(TOOLS)) {
       if (!("sha256" in pin) || typeof pin.sha256 === "string") continue;
@@ -360,6 +387,105 @@ describe("pins.ts", () => {
     expect(HUGO_RELEASE.checksums("0.168.0")).toBe("hugo_0.168.0_checksums.txt");
   });
 
+  it("pins FrankenPHP on Debian, the PHP CLI on Alpine and Debian and PHP-FPM on Alpine for every PHP minor a plan takes", () => {
+    const minors = AppBuildSchema.shape.phpVersion.unwrap().options;
+    expect(Object.keys(PHP_RUNTIME_IMAGES)).toEqual([...minors]);
+    const pinned = Object.values(IMAGES).map(({ ref }) => ref);
+    const frankenphpReleases = new Set<string>();
+    for (const minor of minors) {
+      const images = PHP_RUNTIME_IMAGES[minor];
+      expect(Object.keys(images).sort(), minor).toEqual([
+        "cliAlpine",
+        "cliDebian",
+        "fpmAlpine",
+        "frankenphp",
+      ]);
+      // Each is an IMAGES entry, so update-pins refreshes its digest.
+      for (const { ref } of Object.values(images)) expect(pinned, ref).toContain(ref);
+      const frankenphp = parseImageRef(images.frankenphp.ref);
+      expect(frankenphp.repo).toBe("dunglas/frankenphp");
+      const [, release, php] = /^(\d+\.\d+\.\d+)-php(\d+\.\d+)-trixie$/.exec(frankenphp.tag) ?? [];
+      expect(php, frankenphp.tag).toBe(minor);
+      frankenphpReleases.add(release as string);
+      expect(parseImageRef(images.cliAlpine.ref)).toMatchObject({
+        repo: "php",
+        tag: `${minor}-cli-alpine`,
+      });
+      expect(parseImageRef(images.cliDebian.ref)).toMatchObject({
+        repo: "php",
+        tag: `${minor}-cli-trixie`,
+      });
+      expect(parseImageRef(images.fpmAlpine.ref)).toMatchObject({
+        repo: "php",
+        tag: `${minor}-fpm-alpine`,
+      });
+    }
+    expect([...frankenphpReleases]).toEqual(["1.14.1"]);
+  });
+
+  it("pins RoadRunner at a release every Octane takes without downloading another", () => {
+    // Octane before 2.23 offers to download another rr for any version below 2023.3.0, which
+    // RoadRunner 3.x is by number; a calendar release from 2023.3.0 passes every Octane's check.
+    const [year = 0, minor = 0] = parseImageRef(IMAGES.roadrunner.ref).tag.split(".").map(Number);
+    expect(year * 100 + minor).toBeGreaterThanOrEqual(2023 * 100 + 3);
+  });
+
+  it("pins every PECL extension by release, tarball SHA-256 and the PHP minors it builds on", () => {
+    const minors: readonly string[] = AppBuildSchema.shape.phpVersion.unwrap().options;
+    expect(Object.keys(PECL_EXTENSIONS).sort()).toEqual([
+      "amqp",
+      "apcu",
+      "igbinary",
+      "imagick",
+      "memcached",
+      "mongodb",
+      "msgpack",
+      "openswoole",
+      "redis",
+      "swoole",
+    ]);
+    const shas = new Set<string>();
+    for (const [name, pin] of Object.entries(PECL_EXTENSIONS)) {
+      expect(pin.version, name).toMatch(/^\d+\.\d+\.\d+(?:RC\d+)?$/);
+      expect(pin.sha256, name).toMatch(HEX64);
+      shas.add(pin.sha256);
+      expect(pin.php.length, name).toBeGreaterThan(0);
+      expect(
+        pin.php.every((m) => minors.includes(m)),
+        name,
+      ).toBe(true);
+      expect([...pin.php], name).toEqual(minors.filter((m) => pin.php.includes(m as never)));
+    }
+    expect(shas.size).toBe(Object.keys(PECL_EXTENSIONS).length);
+    // The compile-time curl hooks of each Swoole flavour.
+    expect(PECL_EXTENSIONS.swoole.configure).toEqual(["--enable-swoole-curl"]);
+    expect(PECL_EXTENSIONS.openswoole.configure).toEqual(["--enable-hook-curl"]);
+    // OpenSwoole 26 needs PHP 8.3 or later.
+    expect(PECL_EXTENSIONS.openswoole.php).toEqual(["8.3", "8.4", "8.5"]);
+    expect(PECL_EXTENSIONS.swoole.php).toEqual(minors);
+    expect(peclTarballUrl("swoole", PECL_EXTENSIONS.swoole.version)).toBe(
+      `https://pecl.php.net/get/swoole-${PECL_EXTENSIONS.swoole.version}.tgz`,
+    );
+  });
+
+  it("lists the extensions built from the pinned image's own PHP source, without a version", () => {
+    for (const name of [
+      "intl",
+      "gd",
+      "ldap",
+      "pcntl",
+      "opcache",
+      "pdo_mysql",
+      "pdo_pgsql",
+      "tidy",
+      "zip",
+    ]) {
+      expect(PHP_SOURCE_EXTENSIONS, name).toContain(name);
+    }
+    expect(PHP_SOURCE_EXTENSIONS.filter((name) => name in PECL_EXTENSIONS)).toEqual([]);
+    expect([...PHP_SOURCE_EXTENSIONS]).toEqual([...PHP_SOURCE_EXTENSIONS].sort());
+  });
+
   it("pins the Python packages and package managers the Dockerfiles install by exact version", () => {
     expect(Object.keys(PYPI_PACKAGES).sort()).toEqual([
       "gunicorn",
@@ -506,7 +632,13 @@ describe("the pin script's helpers", () => {
       "pack",
       "railpack",
       "supercronic",
+      "tini",
     ]);
+    expect(toolDownloadUrl("tini", "arm64")).toBe(
+      "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64",
+    );
+    expect(TOOL_RELEASES.tini.sha256SumFile).toBe(true);
+    expect(TOOL_RELEASES.pack.sha256SumFile).toBeUndefined();
     expect(toolDownloadUrl("supercronic", "arm64")).toBe(
       `https://github.com/aptible/supercronic/releases/download/v${TOOLS.supercronic.version}/supercronic-linux-arm64`,
     );
@@ -691,6 +823,58 @@ describe("the pin script's helpers", () => {
     ]);
     expect(latestReleaseVersion("npm", { name: "wrangler", version: "4.152.0" })).toBe("4.152.0");
     expect(() => setToolVersion(source, "hugo", "1.0.0")).toThrow(/hugo version/);
+  });
+
+  it("reads one file's SHA-256 from a checksums file, as tini publishes one beside each asset", () => {
+    const sha = "a".repeat(64);
+    expect(checksumsFileSha256(`${sha}  tini-static-arm64\n`, "tini-static-arm64")).toBe(sha);
+    expect(checksumsFileSha256(`${sha} *tini-static-arm64\r\n`, "tini-static-arm64")).toBe(sha);
+    expect(() => checksumsFileSha256(`${sha}  tini-static-arm64\n`, "tini-static-arm")).toThrow(
+      /lists no tini-static-arm\./,
+    );
+  });
+
+  it("reads the PHP minors a PECL release's package.xml allows", () => {
+    const minors = ["8.2", "8.3", "8.4", "8.5"];
+    const xml = (php: string) =>
+      `<package><dependencies><required>\r\n<php>${php}</php>\r\n<pearinstaller><min>1.4.0</min></pearinstaller></required>` +
+      `<optional><php><min>9.0.0</min></php></optional></dependencies></package>`;
+    expect(peclPhpMinors(xml("<min>8.3.0</min>"), minors)).toEqual(["8.3", "8.4", "8.5"]);
+    expect(peclPhpMinors(xml("<min>8.2.0</min><max>8.5.99</max>"), minors)).toEqual(minors);
+    expect(peclPhpMinors(xml("<min>7.0.0-dev</min>\n <max>8.3.99</max>"), minors)).toEqual([
+      "8.2",
+      "8.3",
+    ]);
+    expect(() => peclPhpMinors("<package></package>", minors)).toThrow(/package\.xml/);
+  });
+
+  it("reads the PHP minors the extension installer supports for one extension", () => {
+    const supported = "amqp 8.2 8.3 8.4 8.5\napcu 8.3 8.4\r\napcu2 8.2\n";
+    expect(installerPhpMinors(supported, "apcu")).toEqual(["8.3", "8.4"]);
+    expect(installerPhpMinors(supported, "amqp")).toEqual(["8.2", "8.3", "8.4", "8.5"]);
+    expect(installerPhpMinors(supported, "redis")).toEqual([]);
+  });
+
+  it("fills an empty PECL checksum and refuses a tarball that changed under a pinned one", () => {
+    const [pinned, other] = ["a".repeat(64), "b".repeat(64)];
+    expect(nextPeclChecksum("redis", "6.3.0", "", pinned)).toBe(pinned);
+    expect(nextPeclChecksum("redis", "6.3.0", pinned, pinned)).toBe(pinned);
+    expect(() => nextPeclChecksum("redis", "6.3.0", pinned, other)).toThrow(
+      /redis 6\.3\.0's tarball hashes to b{64}, not the pinned a{64}/,
+    );
+  });
+
+  it("sets one PECL tarball checksum and leaves the rest alone", async () => {
+    const source = await SOURCE;
+    const sha = "f".repeat(64);
+    const before = source.split("\n");
+    const next = setPeclChecksum(source, "openswoole", sha);
+    expect(next.split("\n").filter((line, i) => line !== before[i])).toEqual([
+      before
+        .find((line) => line.includes(PECL_EXTENSIONS.openswoole.sha256))
+        ?.replace(PECL_EXTENSIONS.openswoole.sha256, sha),
+    ]);
+    expect(() => setPeclChecksum(source, "xdebug", sha)).toThrow(/xdebug/);
   });
 
   it("reads the version and SHA-256 from Lynis's downloads page", () => {
