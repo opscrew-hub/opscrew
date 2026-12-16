@@ -373,6 +373,7 @@ them, and later tasks reuse them.
   - **Reads:** D4, D6, D7, D8; spec FR-8920 to FR-8932, FR-8934; research.md R5, R6, R7.
   - **Depends:** T8902, T8907.
   - **Accept:**
+    - (from the T8902 review, 2026-12-17) `packages/connectors/ssh-host/src/native-game-agent.ts`'s `boundsSchema` accepts typed entries; until then a native plan with one fails at the host step, closed, and the connector turns the zod error into a plain message;
     - **byte identity:** without a typed entry, the native script, the helper, the host step,
       `scriptSha256`, the installation fingerprint and the host plan's hash are unchanged, byte for
       byte, for every existing fixture;
