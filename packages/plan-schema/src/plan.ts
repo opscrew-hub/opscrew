@@ -75,6 +75,7 @@ import {
   targetName,
 } from "./placement";
 import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
+import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { StorageServerSchema } from "./storage-server";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
@@ -2425,6 +2426,8 @@ export const AppBuildSchema = z
     phpExtensions: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)).optional(),
     /** Feature 083's PHP runtime and its tuning: see {@link PHP_BUILD_FIELDS}. */
     ...PHP_BUILD_FIELDS,
+    /** Feature 084's Python runtime and its tuning: see {@link PYTHON_BUILD_FIELDS}. */
+    ...PYTHON_BUILD_FIELDS,
   })
   .superRefine((build, ctx) => {
     for (const field of ["webRoot", "phpExtensions"] as const) {
@@ -2449,6 +2452,9 @@ export const AppBuildSchema = z
       });
     }
     for (const { path, message } of phpBuildIssues(build, build.phpRuntime ?? "frankenphp")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of pythonBuildIssues(build, "plan")) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
