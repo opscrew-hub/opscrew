@@ -160,7 +160,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
   linuxgsm:
-    "Bare-metal LinuxGSM game-server runtime (/srv/gamesrv, /etc/opscrew/gamesrv/*.env, systemd unit, sudoers and tmux send helper)",
+    "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
   autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
@@ -937,9 +937,8 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
         "The root-owned game-server bounds manifest (/etc/opscrew/game-agent) is missing or its SHA-256 differs from opscrew/plan.yaml.",
       ];
     case "linuxgsm":
-      return [
-        "The bare-metal LinuxGSM runtime (/srv/gamesrv, /etc/opscrew/gamesrv/*.env, systemd unit, fixed-argument sudoers, or tmux send helper) is missing or its SHA-256 differs from opscrew/plan.yaml.",
-      ];
+      // Its own host plan, compared by `linuxGsmDrift` (./linuxgsm).
+      return [];
     case "copy-control":
       return [
         "The copy-control script (/usr/local/sbin/opscrew-copy-control) or its forced-command authorized_keys line is missing or differs from the approved plan.",

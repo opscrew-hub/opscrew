@@ -44,6 +44,7 @@ import {
   stateHoldsNothing,
   storageDrift,
 } from "./infra";
+import { linuxGsmDrift } from "./linuxgsm";
 import { monitoringDrift } from "./monitoring";
 import { ownSwarmDrift } from "./own-swarm";
 import { portainerDrift } from "./portainer";
@@ -300,6 +301,13 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   const cryptDiffs = await dataCryptDrift(deps, plan, services, notes);
   if (cryptDiffs.length > 0) {
     host = { ...host, differences: [...(host?.differences ?? []), ...cryptDiffs] };
+  }
+  // 5d1b. A game server's bare-metal LinuxGSM runtime (feature 082, #398): its service, user,
+  // folders and agent, or a service an earlier runtime left on a Docker game server's server.
+  const gameDiffs =
+    sharedHost === undefined ? await linuxGsmDrift(deps, plan, services, notes) : [];
+  if (gameDiffs.length > 0) {
+    host = { ...host, differences: [...(host?.differences ?? []), ...gameDiffs] };
   }
 
   // 5e. Marked workflows on GitHub's deploy branch against their approved markers (FR-6105).
