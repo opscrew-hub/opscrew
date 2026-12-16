@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { AppBuildSchema } from "@opscrew/plan-schema";
 import { checkPhpRuntimeConfig } from "@opscrew/secops";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -11,6 +12,7 @@ import {
   PHP_WORKER_PROFILES,
   type PhpLimits,
   type PhpSizingFields,
+  phpMemoryLimitDockerfileEnv,
   phpSizerEnv,
   phpSizerSh,
   phpSizing,
@@ -69,6 +71,9 @@ describe("phpWorkerCount", () => {
 
   it("never sizes more workers than phpWorkers allows", () => {
     expect(PHP_MAX_WORKERS).toBe(256);
+    const phpWorkers = AppBuildSchema.shape.phpWorkers;
+    expect(phpWorkers.safeParse(PHP_MAX_WORKERS).success).toBe(true);
+    expect(phpWorkers.safeParse(PHP_MAX_WORKERS + 1).success).toBe(false);
   });
 });
 
@@ -104,6 +109,24 @@ describe("phpSizing", () => {
       undefined,
     );
     expect(phpSizing("roadrunner", {}, { cpus: 2, memoryMb: 8192 }).warning).toBe(undefined);
+  });
+
+  it("counts Swoole's task workers in the worst case", () => {
+    // 3 workers × 256M = 768 MiB fits in 1024 MiB; with 2 task workers, 5 × 256M = 1280 MiB does not.
+    expect(phpSizing("swoole", { phpWorkers: 3 }, { cpus: 2, memoryMb: 1024 }).warning).toBe(
+      undefined,
+    );
+    expect(
+      phpSizing("swoole", { phpWorkers: 3, phpTaskWorkers: 0 }, { cpus: 2, memoryMb: 1024 }),
+    ).toEqual({ workers: 3, memoryLimitMb: 256 });
+    expect(
+      phpSizing("swoole", { phpWorkers: 3, phpTaskWorkers: 2 }, { cpus: 2, memoryMb: 1024 }),
+    ).toEqual({
+      workers: 3,
+      memoryLimitMb: 256,
+      warning:
+        "3 PHP workers and 2 task workers with memory_limit 256M can use up to 1280 MiB, more than the 1024 MiB the container has; lower phpWorkers or phpMemoryLimitMb, or give the app more memory.",
+    });
   });
 });
 
@@ -157,11 +180,36 @@ describe("phpSizerEnv", () => {
       OPSCREW_PHP_FALLBACK_MEMORY_MB: "2048",
     });
   });
+
+  it("passes Swoole's task workers when set", () => {
+    expect(phpSizerEnv("swoole", { phpTaskWorkers: 2 })).toMatchObject({
+      OPSCREW_PHP_TASK_WORKERS: "2",
+    });
+    expect(phpSizerEnv("swoole", {})).not.toHaveProperty("OPSCREW_PHP_TASK_WORKERS");
+  });
+});
+
+describe("phpMemoryLimitDockerfileEnv", () => {
+  it("gives the final stage the memory_limit phpSizerEnv passes", () => {
+    expect(phpMemoryLimitDockerfileEnv({})).toBe("ENV OPSCREW_PHP_MEMORY_LIMIT=256M");
+    expect(phpMemoryLimitDockerfileEnv({ phpMemoryLimitMb: 1024 })).toBe(
+      "ENV OPSCREW_PHP_MEMORY_LIMIT=1024M",
+    );
+    for (const build of [{}, { phpMemoryLimitMb: 64 }]) {
+      expect(phpMemoryLimitDockerfileEnv(build)).toBe(
+        `ENV OPSCREW_PHP_MEMORY_LIMIT=${phpSizerEnv("swoole", build).OPSCREW_PHP_MEMORY_LIMIT}`,
+      );
+    }
+  });
 });
 
 describe("phpSizerSh", () => {
   it("reads /sys/fs/cgroup by default", () => {
-    expect(phpSizerSh()).toContain("/sys/fs/cgroup");
+    expect(phpSizerSh()).toContain("_opscrew_root='/sys/fs/cgroup'");
+  });
+
+  it("refuses a cgroup root its single quotes cannot hold", () => {
+    expect(() => phpSizerSh("/tmp/it's")).toThrow(/single quote/);
   });
 
   it("passes the shared PHP runtime validator as a start-time script", () => {
@@ -178,7 +226,7 @@ describe("phpSizerSh", () => {
   });
 });
 
-/** A container's cgroup files, relative to the cgroup root; `null` leaves a file out. */
+/** A container's cgroup files, relative to the cgroup root; a missing key leaves a file out. */
 type CgroupFiles = Record<string, string>;
 
 const V2 = (cpu: string, memory: string): CgroupFiles => ({
@@ -226,6 +274,15 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
 
   /** Runs `opscrew_php_size` under `set -eu` and returns what it exported and logged. */
   function size(files: CgroupFiles, env: Record<string, string>) {
+    const result = run(files, env);
+    expect(result.status, result.stderr).toBe(0);
+    const [workers, maxChildren] = result.stdout.trim().split(" ").map(Number);
+    expect(maxChildren).toBe(workers);
+    return { workers, log: result.stderr.trim().split("\n") };
+  }
+
+  /** Runs `opscrew_php_size` under `set -eu` on `files` with `env`, then prints its exports. */
+  function run(files: CgroupFiles, env: Record<string, string>) {
     dir = mkdtempSync(join(tmpdir(), "opscrew-php-sizer-"));
     for (const [name, content] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -238,11 +295,7 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
       // Exported, so the runtime's processes see them.
       "sh -c 'echo \"$OPSCREW_PHP_WORKERS $OPSCREW_FPM_MAX_CHILDREN\"'",
     ].join("\n");
-    const result = runShell(script, env);
-    expect(result.status, result.stderr).toBe(0);
-    const [workers, maxChildren] = result.stdout.trim().split(" ").map(Number);
-    expect(maxChildren).toBe(workers);
-    return { workers, log: result.stderr.trim().split("\n") };
+    return runShell(script, env);
   }
 
   it.each<[string, SizedPhpRuntime, CgroupFiles, PhpLimits]>([
@@ -253,6 +306,23 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
       "roadrunner",
       V2("400000 100000", `${512 * MIB}`),
       { cpus: 4, memoryMb: 512 },
+    ],
+    ["v2 period 50000", "php-fpm", V2("75000 50000", `${4096 * MIB}`), { cpus: 2, memoryMb: 4096 }],
+    [
+      "v2 with blanks and a tab",
+      "php-fpm",
+      { "cpu.max": "  200000\t100000  \n", "memory.max": `  ${2048 * MIB} \n` },
+      { cpus: 2, memoryMb: 2048 },
+    ],
+    [
+      "v1 with blanks",
+      "swoole",
+      {
+        "cpu/cpu.cfs_quota_us": " 150000 \n",
+        "cpu/cpu.cfs_period_us": "\t100000\n",
+        "memory/memory.limit_in_bytes": ` ${1024 * MIB}\n`,
+      },
+      { cpus: 2, memoryMb: 1024 },
     ],
     ["v2 below reserve", "swoole", V2("100000 100000", `${128 * MIB}`), { cpus: 1, memoryMb: 128 }],
     ["v1 limits", "swoole", V1("300000", "100000", `${2048 * MIB}`), { cpus: 3, memoryMb: 2048 }],
@@ -347,6 +417,39 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
     const { warning } = phpSizing("php-fpm", build, { cpus: 2, memoryMb: 1024 });
     expect(warning).toBeDefined();
     expect(log[1]).toBe(`opscrew: warning: ${warning}`);
+  });
+
+  it("counts Swoole's task workers in the boot warning, as design does", () => {
+    const build = { phpWorkers: 3, phpTaskWorkers: 2 };
+    const { workers, log } = size(
+      V2("200000 100000", `${1024 * MIB}`),
+      phpSizerEnv("swoole", build),
+    );
+    expect(workers).toBe(3);
+    const { warning } = phpSizing("swoole", build, { cpus: 2, memoryMb: 1024 });
+    expect(warning).toContain("and 2 task workers");
+    expect(log[1]).toBe(`opscrew: warning: ${warning}`);
+  });
+
+  it.each<[string, string]>([
+    ["OPSCREW_PHP_FIXED_WORKERS", "abc"],
+    ["OPSCREW_PHP_FIXED_WORKERS", "0"],
+    ["OPSCREW_PHP_CPU_MULTIPLIER", "0"],
+    ["OPSCREW_PHP_PER_WORKER_MB", "0"],
+    ["OPSCREW_PHP_RESERVE_MB", "-1"],
+    ["OPSCREW_PHP_TASK_WORKERS", "two"],
+    ["OPSCREW_PHP_FALLBACK_CPUS", "1.5"],
+    ["OPSCREW_PHP_FALLBACK_MEMORY_MB", "08"],
+    ["OPSCREW_PHP_MEMORY_LIMIT", "256"],
+    ["OPSCREW_PHP_MEMORY_LIMIT", "1GM"],
+  ])("stops with a plain error when %s is %s", (name, value) => {
+    const env = { ...phpSizerEnv("swoole", {}, { cpus: 2, memoryMb: 1024 }), [name]: value };
+    // No cgroup files, so the fallbacks are read too.
+    const result = run({}, env);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trim()).toMatch(new RegExp(`^opscrew: ${name} must be `));
+    expect(result.stderr).toContain(`"${value}"`);
   });
 
   it("logs no warning when the worst case fits", () => {

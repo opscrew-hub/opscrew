@@ -57,6 +57,8 @@ export const PHP_MEMORY_LIMIT_DEFAULT_MB = 256;
 /** The `app.build` fields the sizer reads. */
 export interface PhpSizingFields {
   phpWorkers?: number;
+  /** Swoole's task workers: they count in the worst case, not in the sized web workers. */
+  phpTaskWorkers?: number;
   phpWorkerMemoryMb?: number;
   phpMemoryLimitMb?: number;
 }
@@ -76,7 +78,10 @@ export interface PhpSizing {
   workers: number;
   /** PHP's `memory_limit`, in MiB. */
   memoryLimitMb: number;
-  /** Set when every worker at `memory_limit` at once would need more than the container has. */
+  /**
+   * Set when every worker and task worker at `memory_limit` at once would need more than the
+   * container has.
+   */
   warning?: string;
 }
 
@@ -88,12 +93,17 @@ export function phpSizing(
 ): PhpSizing {
   const workers = build.phpWorkers ?? phpWorkerCount(limits, profileOf(runtime, build));
   const memoryLimitMb = memoryLimitOf(build);
-  const worstCase = workers * memoryLimitMb;
+  const taskWorkers = build.phpTaskWorkers ?? 0;
+  const worstCase = (workers + taskWorkers) * memoryLimitMb;
   if (worstCase <= limits.memoryMb) return { workers, memoryLimitMb };
+  const who =
+    taskWorkers > 0
+      ? `${workers} PHP workers and ${taskWorkers} task workers`
+      : `${workers} PHP workers`;
   return {
     workers,
     memoryLimitMb,
-    warning: overcommitWarning(workers, memoryLimitMb, worstCase, limits.memoryMb),
+    warning: overcommitWarning(who, memoryLimitMb, worstCase, limits.memoryMb),
   };
 }
 
@@ -102,6 +112,12 @@ export function phpSizing(
  * environment ({@link phpSizerEnv}'s `OPSCREW_PHP_MEMORY_LIMIT`), OPcache for the CLI on the
  * runtimes that serve requests from PHP's CLI (`swoole`, `roadrunner`), and RoadRunner's
  * per-worker OPcache of {@link ROADRUNNER_OPCACHE_MB}.
+ *
+ * Every process that loads this ini needs `OPSCREW_PHP_MEMORY_LIMIT` in its environment, the
+ * entrypoint's and a `docker exec` alike: unset, PHP 8.4 and 8.5 print "Failed to set memory limit
+ * to 0 bytes" on every run (which breaks a CLI command's `--json` output), and PHP 8.2 has no
+ * `${VAR:-default}`. So the image's final stage sets it with {@link phpMemoryLimitDockerfileEnv},
+ * and the container's environment ({@link phpSizerEnv}) overrides it.
  */
 export function phpSizingIni(runtime: SizedPhpRuntime): string {
   const lines = [
@@ -122,9 +138,18 @@ export function phpSizingIni(runtime: SizedPhpRuntime): string {
 }
 
 /**
+ * The final-stage Dockerfile line that gives every process in the image PHP's `memory_limit`
+ * (`ENV OPSCREW_PHP_MEMORY_LIMIT=<n>M`); see {@link phpSizingIni}. The container's environment
+ * from {@link phpSizerEnv}, with the same value, overrides it.
+ */
+export function phpMemoryLimitDockerfileEnv(build: PhpSizingFields): string {
+  return `ENV OPSCREW_PHP_MEMORY_LIMIT=${memoryLimitOf(build)}M`;
+}
+
+/**
  * The container environment {@link phpSizerSh} reads: the runtime's budget (with
- * `phpWorkerMemoryMb`), `memory_limit`, `phpWorkers` when set, and the plan's limits, when known,
- * for a cgroup that sets none.
+ * `phpWorkerMemoryMb`), `memory_limit`, `phpWorkers` and `phpTaskWorkers` when set, and the plan's
+ * limits, when known, for a cgroup that sets none.
  */
 export function phpSizerEnv(
   runtime: SizedPhpRuntime,
@@ -140,6 +165,9 @@ export function phpSizerEnv(
     ...(build.phpWorkers === undefined
       ? {}
       : { OPSCREW_PHP_FIXED_WORKERS: String(build.phpWorkers) }),
+    ...(build.phpTaskWorkers === undefined
+      ? {}
+      : { OPSCREW_PHP_TASK_WORKERS: String(build.phpTaskWorkers) }),
     ...(planLimits === undefined
       ? {}
       : {
@@ -156,13 +184,19 @@ export function phpSizerEnv(
  * plan's limits and then {@link PHP_SIZER_FALLBACK} for each one the cgroup does not set. It
  * exports `OPSCREW_PHP_WORKERS` and `OPSCREW_FPM_MAX_CHILDREN` (the same count, for PHP-FPM's
  * `pm.max_children`), logs the count, its inputs and `memory_limit` to stderr, and warns there as
- * {@link phpSizing} does. A sized count stops at {@link PHP_MAX_WORKERS}, and the log says so. It
- * runs under `set -eu` and stops when {@link phpSizerEnv}'s settings
- * are missing.
+ * {@link phpSizing} does (task workers included). A sized count stops at {@link PHP_MAX_WORKERS},
+ * and the log says so. It runs under `set -eu`, and stops the entrypoint with a plain message when
+ * {@link phpSizerEnv}'s settings are missing or not whole numbers.
+ *
+ * `cgroupRoot` is a test hook (the tests point it at fake cgroup files); it can't contain a single
+ * quote.
  */
 export function phpSizerSh(cgroupRoot = "/sys/fs/cgroup"): string {
+  if (cgroupRoot.includes("'")) {
+    throw new Error(`The cgroup root can't contain a single quote: ${cgroupRoot}`);
+  }
   const warning = overcommitWarning(
-    "$OPSCREW_PHP_WORKERS",
+    "$_opscrew_who",
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable, not JavaScript.
     "${_opscrew_limit_mb}",
     "$_opscrew_worst",
@@ -176,11 +210,37 @@ opscrew_php_limit() {
   [ "\${#1}" -lt 19 ] && [ "$1" -gt 0 ]
 }
 
+# Stops the entrypoint unless $2, the value of setting $1, is a whole number of at least $3.
+opscrew_php_whole() {
+  case "$2" in
+    '' | *[!0-9]* | 0?*) ;;
+    *) [ "\${#2}" -lt 10 ] && [ "$2" -ge "$3" ] && return 0 ;;
+  esac
+  printf 'opscrew: %s must be a whole number of at least %s, not "%s"; the PHP worker sizer reads it from the environment OpsCrew renders.\\n' "$1" "$3" "$2" >&2
+  exit 1
+}
+
 opscrew_php_size() {
   : "\${OPSCREW_PHP_CPU_MULTIPLIER:?is not set: the PHP worker sizer needs the environment OpsCrew renders}"
   : "\${OPSCREW_PHP_RESERVE_MB:?is not set: the PHP worker sizer needs the environment OpsCrew renders}"
   : "\${OPSCREW_PHP_PER_WORKER_MB:?is not set: the PHP worker sizer needs the environment OpsCrew renders}"
   : "\${OPSCREW_PHP_MEMORY_LIMIT:?is not set: the PHP worker sizer needs the environment OpsCrew renders}"
+  opscrew_php_whole OPSCREW_PHP_CPU_MULTIPLIER "$OPSCREW_PHP_CPU_MULTIPLIER" 1
+  opscrew_php_whole OPSCREW_PHP_RESERVE_MB "$OPSCREW_PHP_RESERVE_MB" 0
+  opscrew_php_whole OPSCREW_PHP_PER_WORKER_MB "$OPSCREW_PHP_PER_WORKER_MB" 1
+  _opscrew_limit_mb=x
+  case "$OPSCREW_PHP_MEMORY_LIMIT" in *M) _opscrew_limit_mb=\${OPSCREW_PHP_MEMORY_LIMIT%M} ;; esac
+  case "$_opscrew_limit_mb" in
+    '' | *[!0-9]* | 0*)
+      printf 'opscrew: OPSCREW_PHP_MEMORY_LIMIT must be a whole number of MiB followed by M, such as 256M, not "%s"; the PHP worker sizer reads it from the environment OpsCrew renders.\\n' "$OPSCREW_PHP_MEMORY_LIMIT" >&2
+      exit 1
+      ;;
+  esac
+  _opscrew_tasks=\${OPSCREW_PHP_TASK_WORKERS:-0}
+  opscrew_php_whole OPSCREW_PHP_TASK_WORKERS "$_opscrew_tasks" 0
+  if [ -n "\${OPSCREW_PHP_FIXED_WORKERS:-}" ]; then opscrew_php_whole OPSCREW_PHP_FIXED_WORKERS "$OPSCREW_PHP_FIXED_WORKERS" 1; fi
+  if [ -n "\${OPSCREW_PHP_FALLBACK_CPUS:-}" ]; then opscrew_php_whole OPSCREW_PHP_FALLBACK_CPUS "$OPSCREW_PHP_FALLBACK_CPUS" 1; fi
+  if [ -n "\${OPSCREW_PHP_FALLBACK_MEMORY_MB:-}" ]; then opscrew_php_whole OPSCREW_PHP_FALLBACK_MEMORY_MB "$OPSCREW_PHP_FALLBACK_MEMORY_MB" 1; fi
   _opscrew_root='${cgroupRoot}'
   _opscrew_quota=
   _opscrew_period=
@@ -240,8 +300,9 @@ opscrew_php_size() {
   printf 'opscrew: PHP workers: %s, %s; container: CPU %s (%s), memory %s MiB (%s); memory_limit %s\\n' \\
     "$OPSCREW_PHP_WORKERS" "$_opscrew_why" "$_opscrew_cpus" "$_opscrew_cpu_from" \\
     "$_opscrew_mem" "$_opscrew_mem_from" "$OPSCREW_PHP_MEMORY_LIMIT" >&2
-  _opscrew_limit_mb=\${OPSCREW_PHP_MEMORY_LIMIT%M}
-  _opscrew_worst=$(( $OPSCREW_PHP_WORKERS * $_opscrew_limit_mb ))
+  _opscrew_worst=$(( ($OPSCREW_PHP_WORKERS + $_opscrew_tasks) * $_opscrew_limit_mb ))
+  _opscrew_who="$OPSCREW_PHP_WORKERS PHP workers"
+  if [ "$_opscrew_tasks" -gt 0 ]; then _opscrew_who="$_opscrew_who and $_opscrew_tasks task workers"; fi
   if [ "$_opscrew_worst" -gt "$_opscrew_mem" ]; then
     printf 'opscrew: warning: %s\\n' "${warning}" >&2
   fi
@@ -258,12 +319,15 @@ function memoryLimitOf(build: PhpSizingFields): number {
   return build.phpMemoryLimitMb ?? PHP_MEMORY_LIMIT_DEFAULT_MB;
 }
 
-/** The overcommit warning; the sizer's sh passes its variables' names as the numbers. */
+/**
+ * The overcommit warning; `who` names the workers ("8 PHP workers", with "and 2 task workers").
+ * The sizer's sh passes its variables' names as the values.
+ */
 function overcommitWarning(
-  workers: number | string,
+  who: string,
   memoryLimitMb: number | string,
   worstCaseMb: number | string,
   memoryMb: number | string,
 ): string {
-  return `${workers} PHP workers with memory_limit ${memoryLimitMb}M can use up to ${worstCaseMb} MiB, more than the ${memoryMb} MiB the container has; lower phpWorkers or phpMemoryLimitMb, or give the app more memory.`;
+  return `${who} with memory_limit ${memoryLimitMb}M can use up to ${worstCaseMb} MiB, more than the ${memoryMb} MiB the container has; lower phpWorkers or phpMemoryLimitMb, or give the app more memory.`;
 }
