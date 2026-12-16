@@ -63,6 +63,16 @@ function isExcludedByRules(
   return excluded;
 }
 
+/** True when a `!` negation line names a directory (trailing `/`, a directory in `repoFiles`, or extensionless name when `repoFiles` is omitted). */
+function isNegatedFolder(rawLine: string, target: string, repoFiles?: readonly string[]): boolean {
+  if (rawLine.trim().endsWith("/")) return true;
+  if (repoFiles !== undefined) {
+    return repoFiles.some((file) => file.startsWith(`${target}/`));
+  }
+  const base = target.split("/").at(-1) ?? target;
+  return !base.includes(".");
+}
+
 /**
  * Compares `existingContent` against {@link DOCKERIGNORE_PROTECTIVE_RULES}:
  * - Uses BuildKit's {@link dockerIgnoreRules} so leading `/` and `./`, broader wildcard patterns
@@ -72,16 +82,25 @@ function isExcludedByRules(
  * - Flags any protective exclusion whose compiled pattern matches an existing `!` target path as a
  *   conflict so callers leave it out and warn the user instead of silently undoing their negation.
  */
-export function analyzeDockerignore(existingContent: string): DockerignoreAnalysis {
+export function analyzeDockerignore(
+  existingContent: string,
+  repoFiles?: readonly string[],
+): DockerignoreAnalysis {
   const existingExcludeRegexes = new Set<string>();
   const existingNegatedTargets: string[] = [];
+  const existingNegatedFolders: string[] = [];
 
   for (const rawLine of existingContent.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (trimmed === "" || trimmed.startsWith("#")) continue;
     if (trimmed.startsWith("!")) {
       const target = cleanNegatedTarget(trimmed);
-      if (target !== "") existingNegatedTargets.push(target);
+      if (target !== "") {
+        existingNegatedTargets.push(target);
+        if (isNegatedFolder(trimmed, target, repoFiles)) {
+          existingNegatedFolders.push(target);
+        }
+      }
       continue;
     }
     const compiled = dockerIgnoreRules(trimmed, ".");
@@ -98,13 +117,13 @@ export function analyzeDockerignore(existingContent: string): DockerignoreAnalys
     const compiled = dockerIgnoreRules(rule, ".");
     const compiledRule = compiled?.[0];
     if (compiledRule === undefined || !compiledRule.exclude) continue;
-    if (existingExcludeRegexes.has(compiledRule.re)) continue;
+    if (fullRules === undefined && existingExcludeRegexes.has(compiledRule.re)) continue;
 
     const samplePath = PROTECTIVE_SAMPLE_PATHS[rule];
     if (fullRules !== undefined && samplePath !== undefined) {
       const sampleFile = samplePath.split("/").at(-1) ?? samplePath;
       const samples = rule.startsWith("**/")
-        ? [samplePath, ...existingNegatedTargets.map((target) => `${target}/${sampleFile}`)]
+        ? [samplePath, ...existingNegatedFolders.map((folder) => `${folder}/${sampleFile}`)]
         : [samplePath];
       if (samples.every((sample) => isExcludedByRules(fullRules, sample))) {
         continue;
@@ -127,8 +146,11 @@ export function analyzeDockerignore(existingContent: string): DockerignoreAnalys
  * Produces a minimal, reviewable patch appending only non-conflicting missing protective rules
  * while keeping the existing `.dockerignore` content byte-for-byte intact. Idempotent on reruns.
  */
-export function patchDockerignore(existingContent: string): DockerignorePatch {
-  const { missing, conflicts } = analyzeDockerignore(existingContent);
+export function patchDockerignore(
+  existingContent: string,
+  repoFiles?: readonly string[],
+): DockerignorePatch {
+  const { missing, conflicts } = analyzeDockerignore(existingContent, repoFiles);
   if (missing.length === 0) {
     return { changed: false, content: existingContent, missing: [], conflicts };
   }

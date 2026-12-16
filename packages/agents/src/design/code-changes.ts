@@ -372,7 +372,7 @@ export function deriveCodeChanges(
     } else if (builder !== "buildpacks") {
       const existingContent = signals.dockerignores?.[effectiveIgnore];
       if (existingContent !== undefined) {
-        const { missing, conflicts } = analyzeDockerignore(existingContent);
+        const { missing, conflicts } = analyzeDockerignore(existingContent, signals.files);
         if (missing.length > 0) {
           const preview = missing.slice(0, 4).join(", ");
           const more = missing.length > 4 ? `, +${missing.length - 4} more` : "";

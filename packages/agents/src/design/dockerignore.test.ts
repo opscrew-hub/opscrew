@@ -84,12 +84,17 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(broadEnv.missing).not.toContain("**/.env");
     expect(broadEnv.missing).not.toContain("**/.env.*");
 
-    // A plain allow-list `.dockerignore` (`*`) excludes all 12 protective rules with no additions.
+    // A plain allow-list `.dockerignore` (`*`) or one that only brings back files (`!package.json`)
+    // excludes all 12 protective rules with no additions (finding 2).
     const plainAllow = patchDockerignore("*\n");
     expect(plainAllow.changed).toBe(false);
     expect(plainAllow.missing).toEqual([]);
     expect(plainAllow.conflicts).toEqual([]);
     expect(plainAllow.content).not.toContain("!.env.example");
+
+    const fileOnlyAllow = patchDockerignore("*\n!package.json\n");
+    expect(fileOnlyAllow.changed).toBe(false);
+    expect(fileOnlyAllow.missing).toEqual([]);
 
     // An allow-list file that brings folders back (`!src`, `!certs`) still needs recursive `**/`
     // secret exclusions so `src/.env` and `certs/server.key` stay out of the image (finding A).
@@ -101,6 +106,13 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(folderAllow.missing).not.toContain(".env");
     expect(folderAllow.missing).not.toContain("opscrew");
     expect(folderAllow.missing.some((r) => r.startsWith("!"))).toBe(false);
+
+    // A protective rule written before a `!src` folder line is undone by `!src`, so it must be
+    // appended after `!src`, and patching a second time is a no-op (round 4 finding 1).
+    const undoneBeforeFolder = patchDockerignore("*\n**/.env\n!src\n");
+    expect(undoneBeforeFolder.changed).toBe(true);
+    expect(undoneBeforeFolder.missing).toContain("**/.env");
+    expect(patchDockerignore(undoneBeforeFolder.content).changed).toBe(false);
 
     // Every protective rule has a sample path in PROTECTIVE_SAMPLE_PATHS (Nit).
     for (const rule of DOCKERIGNORE_PROTECTIVE_RULES) {

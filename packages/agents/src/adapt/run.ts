@@ -420,7 +420,8 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     } else if (await exists(join(paths.root, change.path))) {
       if (change.kind === "dockerignore") {
         const existing = (await readTextIfExists(join(paths.root, change.path))) ?? "";
-        const patched = patchDockerignore(existing);
+        const { files: repoFiles } = await listProjectFiles(paths.root);
+        const patched = patchDockerignore(existing, repoFiles);
         const conflictNote =
           patched.conflicts.length > 0
             ? `${change.path} has custom negation rules that conflict with OpsCrew's protective exclusions (${patched.conflicts.join(", ")}); OpsCrew left those untouched. Those files still go into the image; remove the \`!\` line if they hold secrets.`
