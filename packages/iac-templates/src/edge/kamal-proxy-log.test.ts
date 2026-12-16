@@ -57,8 +57,8 @@ function filtered(line: string): string {
 }
 
 /**
- * A kamal-proxy request line, as v0.10.2's JSON log handler writes it: `query` (JSON-encoded) is
- * its last field.
+ * A kamal-proxy request line, as the JSON log handler of v0.10.2 to v0.10.4 writes it: `query`
+ * (JSON-encoded) is its last field.
  */
 function requestLine(query: string, fields: Record<string, string> = {}): string {
   return JSON.stringify({
