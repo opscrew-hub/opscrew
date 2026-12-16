@@ -467,7 +467,9 @@ function sshJournalLogs(
     );
   const failed = (unit: string, result: CommandResult): OpsCrewError => {
     if (result.exitCode === 255 || result.timedOut === true) return noAnswer(words.server);
-    if (isMissingJournalHelper(result.stderr)) return noJournalPermission(unit);
+    if (result.exitCode === 127 || isMissingJournalHelper(result.stderr)) {
+      return noJournalPermission(unit);
+    }
     return new OpsCrewError(
       "COMMAND_FAILED",
       `Systemd journal ${words.where} could not read logs for ${unit} (exit code ${result.exitCode})${dockerSaid(result, deps.redactor)}.`,

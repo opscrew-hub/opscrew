@@ -307,15 +307,20 @@ describe("native LinuxGSM systemd journal logs (#376)", () => {
     const plan = nativeLinuxGsmPlan();
     await recordServerAddress(deps.paths, { ipv4: "203.0.113.42" });
 
-    for (const stderr of [
-      "sudo: a password is required\n",
-      "sudo: /usr/local/libexec/opscrew-linuxgsm-journal-arma: command not found\n",
-    ]) {
-      const { remote } = fakeRemote(() => ({
+    for (const response of [
+      { exitCode: 1, stdout: "", stderr: "sudo: a password is required\n" },
+      {
         exitCode: 1,
         stdout: "",
-        stderr,
-      }));
+        stderr: "sudo: /usr/local/libexec/opscrew-linuxgsm-journal-arma: command not found\n",
+      },
+      {
+        exitCode: 127,
+        stdout: "",
+        stderr: "sh: 1: /usr/local/libexec/opscrew-linuxgsm-journal-arma: not found\n",
+      },
+    ]) {
+      const { remote } = fakeRemote(() => response);
       const error = await readLogs(deps, plan, { services: { remote: () => remote } }).catch(
         (e: unknown) => e,
       );
