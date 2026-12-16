@@ -145,7 +145,7 @@ export function pythonEntrypointSh(
   if (runtime !== "daphne") lines.push("", pythonSizerSh(roots.cgroup), "opscrew_python_size");
   for (const name of new Set(webCommand.flatMap(variablesOf))) {
     lines.push(
-      `: "\${${name}:?is not set: the web command reads it from the environment OpsCrew renders}"`,
+      `: "\${${name}:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"`,
     );
   }
   lines.push(exec);

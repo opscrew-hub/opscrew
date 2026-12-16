@@ -161,7 +161,7 @@ function planOf(c: Case): DeployPlan {
 const CTX = testContext({ cloudflare: testCloudflareAccount() });
 
 /**
- * The image's files, the runtime's Compose files (a server's app and edge, a Portainer stack) with
+ * The image's files, the runtime's Compose files (a server's app, a Portainer stack; not the shared edge stack) with
  * the edge's sites, and the deploy steps.
  */
 function reached(path: string): boolean {
@@ -169,7 +169,7 @@ function reached(path: string): boolean {
     path === "Dockerfile" ||
     path === ".dockerignore" ||
     path === ".env.example" ||
-    path.startsWith("opscrew/runtime/") ||
+    (path.startsWith("opscrew/runtime/") && path !== "opscrew/runtime/edge/compose.yaml") ||
     path.startsWith("opscrew/deploy-steps/")
   );
 }

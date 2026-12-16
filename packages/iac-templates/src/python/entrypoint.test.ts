@@ -132,8 +132,8 @@ describe("pythonEntrypointSh", () => {
     });
     const tail = script.trimEnd().split("\n").slice(-3);
     expect(tail).toEqual([
-      `: "\${OPSCREW_PYTHON_A:?is not set: the web command reads it from the environment OpsCrew renders}"`,
-      `: "\${OPSCREW_PYTHON_B:?is not set: the web command reads it from the environment OpsCrew renders}"`,
+      `: "\${OPSCREW_PYTHON_A:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"`,
+      `: "\${OPSCREW_PYTHON_B:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"`,
       `exec x "--a=\${OPSCREW_PYTHON_A}" "\${OPSCREW_PYTHON_B}:\${OPSCREW_PYTHON_A}"`,
     ]);
   });
@@ -241,7 +241,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}`, () => {
     expect(result.status).not.toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toMatch(
-      /OPSCREW_PYTHON_MAX_REQUESTS: is not set: the web command reads it from the environment OpsCrew renders\n$/,
+      /OPSCREW_PYTHON_MAX_REQUESTS: is not set or is empty: the web command reads it from the environment OpsCrew renders\n$/,
     );
   });
 
