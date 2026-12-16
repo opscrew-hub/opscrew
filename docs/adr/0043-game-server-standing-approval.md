@@ -365,3 +365,32 @@ per-game container images. Docker remains available as an explicit opt-in second
 - **Disclosure (D7):** root and anything able to edit systemd units, sudoers rules, or
   `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy` user if in the `docker`
   group) can exceed these bounds. The plan, design summary and guide state this plainly.
+
+## Amendment (2026-12-16, #398): removal, drift and console on bare-metal LinuxGSM
+
+This changes the bare-metal amendment above where they differ.
+
+- **Console:** bare-metal LinuxGSM takes only `console: "linuxgsm"`. The plan schema and SecOps
+  refuse `"rcon"` and `"attach"` with `runtime: "linuxgsm"`, so no RCON password is generated for a
+  bare-metal game, and the unit has no `EnvironmentFile=`. The `linuxgsm` step deletes the empty
+  `/etc/opscrew/gamesrv/<app>.env` older versions created, on install and on removal. A game
+  reached over RCON uses `runtime: "docker"`.
+- **The agent's files:** the sudoers rule and the update and send helpers belong to the native
+  agent's own step (`game-agent`). The `linuxgsm` step only deletes the ones an older version
+  installed beside it.
+- **Install checks:** inspection reports the owner, group and mode of the game home and its
+  `.tmux` folder, and the step changes when they differ. The game user reads and hashes
+  `linuxgsm.sh` (a regular file only, with a time limit), and the step runs its commands as the
+  game user with `runuser`.
+- **Removal:** the main host inspection lists each app's `opscrew-gamesrv-<app>.service` and
+  `/srv/gamesrv/<app>`. `opscrew destroy` adds a `linuxgsm` removal step to its teardown plan: it
+  stops and removes the service, its unit and the agent's files, and keeps the game's files and
+  user. With `--delete-data` it also stops the game user's processes and deletes
+  `/srv/gamesrv/<app>` and the user, and the destroy's data warning names them first.
+  `--undo-host` removes, keeping files, any game service still on the server. `opscrew retarget`
+  away from a server the user owns stops the service there and keeps the game's files, which the
+  move does not copy. Provision removes the service of a Docker game server when the committed plan
+  had `runtime: "linuxgsm"` or when it finds the service or the agent's files on the server.
+- **Drift:** `opscrew drift` inspects the game server read-only and reports each change the
+  `linuxgsm` and native `game-agent` steps would make, including a service left on a Docker game
+  server's server.

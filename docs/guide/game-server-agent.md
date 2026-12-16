@@ -54,7 +54,7 @@ game:
     aptPackages: [libpulse0]      # optional allowlisted Debian/Ubuntu packages
     memoryMb: 4096                # optional systemd MemoryMax
     cpuQuotaPercent: 200          # optional systemd CPUQuota
-  console: linuxgsm               # "linuxgsm" (tmux) or "rcon"
+  console: linuxgsm               # always "linuxgsm" (tmux) on bare metal
 ```
 
 - **Pinned `linuxgsm.sh` download:** `linuxgsm.sh` is downloaded into a root-only temporary
@@ -81,21 +81,36 @@ game:
   unexpectedly crashed tmux game process (the unit stays `active`); use LinuxGSM's
   `./<serverScript> monitor` (e.g. via cron or a systemd timer) or the agent's `restart` action to
   recover a crashed server.
-- **RCON secrets (`console: "rcon"`):** generated RCON passwords are stored in a root-owned
-  directory outside the game home at `/etc/opscrew/gamesrv/<app>.env` (`root:gamesrv-<app>`,
-  mode `0640`) and loaded via `EnvironmentFile=`, never placed in a systemd `Environment=` line
-  (which `systemctl show` exposes).
+- **Console:** bare-metal LinuxGSM sends console commands through the game's tmux session, so
+  `console` must be `linuxgsm` there. `console: rcon` (and `attach`) is refused with
+  `runtime: linuxgsm`; use `runtime: docker` for a game you reach over RCON. The unit loads no
+  environment file, and provision deletes the empty `/etc/opscrew/gamesrv/<app>.env` older
+  versions created.
 - **Fixed-argument sudoers (zero wildcards, `visudo -cf` enforced):** when `gameServer.agent.enabled: true`,
   OpsCrew installs `/etc/sudoers.d/opscrew-game-agent-<app>` (`root:root`, mode `0440`, failing
   closed if `visudo` is absent or rejects the file) permitting only
   `systemctl start|stop|restart|is-active opscrew-gamesrv-<app>.service`,
   the root-owned no-arg update wrapper `/usr/local/libexec/opscrew-linuxgsm-update-<app> ""` (stops
   the unit, runs LinuxGSM `update` as `gamesrv-<app>`, and starts the unit again so systemd
-  sandboxing, `TMUX_TMPDIR`, `EnvironmentFile`, and cgroup limits remain intact), and (with
+  sandboxing, `TMUX_TMPDIR`, and cgroup limits remain intact), and (with
   `console: "linuxgsm"`)
   the root-owned stdin-only tmux send helper `/usr/local/libexec/opscrew-linuxgsm-send-<app> ""`
   (explicit empty-argument marker; locates LinuxGSM's named socket under `$TMUX_TMPDIR/tmux-$(id -u)/`
   and targets `=<serverScript>`).
+- **Drift:** `opscrew drift` reads the game server read-only and lists what provision would put
+  back: a missing user, a game folder or tmux folder with another owner or mode, a changed
+  `linuxgsm.sh` or unit, a service that doesn't start at boot or failed, the agent's files, and a
+  bare-metal service still on the server of a game you moved to `runtime: docker`.
+- **Switching back to Docker:** provision removes the service, its unit and the agent's files
+  when the committed plan had `runtime: linuxgsm`, or when it finds them on the server of a Docker
+  game server. The game's files in `/srv/gamesrv/<app>` and its user stay.
+- **Removing the app from a server you own:** `opscrew destroy` stops and removes the service, its
+  unit and the agent's files. The game's files in `/srv/gamesrv/<app>` and the user
+  `gamesrv-<app>` stay, and "What remains" says how to delete them, unless you pass
+  `--delete-data`: then the destroy stops the user's processes and deletes its files and the user
+  too. `opscrew destroy --undo-host` also stops a service an earlier destroy left on the server,
+  keeping its files. `opscrew retarget` away from the server stops the service there and keeps the
+  game's files, which the move does not copy.
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.
