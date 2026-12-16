@@ -13,7 +13,7 @@ function dockerfile(final: string[], extra: string[] = []): PhpRuntimeFile {
     content: [
       `FROM composer:2.8@${PIN} AS vendor`,
       "WORKDIR /app",
-      "RUN --mount=type=secret,id=composer_auth,env=COMPOSER_AUTH \\",
+      "RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH \\",
       "    composer install --no-dev --no-scripts --no-interaction",
       "RUN curl -fsSL https://example.org/tool.tar.gz -o /tmp/tool.tar.gz",
       `FROM php:8.3-cli-bookworm@${PIN} AS runtime`,

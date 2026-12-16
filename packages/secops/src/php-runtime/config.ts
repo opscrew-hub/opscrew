@@ -1072,7 +1072,7 @@ function composerAuthHits(model: Model): Hit[] {
           title: `COMPOSER_AUTH in a Dockerfile ${keyword}`,
           description: `${path} declares COMPOSER_AUTH with ${keyword}. Its value, the private Composer registries' credentials, is then kept in the image's history or environment, where anyone who pulls the image can read it.`,
           remediation:
-            "Pass it as a BuildKit secret instead: RUN --mount=type=secret,id=composer_auth,env=COMPOSER_AUTH composer install …, and remove the ARG or ENV line.",
+            "Pass it as a BuildKit secret instead: RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install …, and remove the ARG or ENV line.",
           file: path,
           line,
           match: `${keyword} COMPOSER_AUTH`,

@@ -75,6 +75,7 @@ describe("pins.ts", () => {
     );
     expect(tags).toMatchObject({
       nodeAlpine: "24-alpine",
+      nodeDebian: "24-trixie-slim",
       kamalProxy: "v0.10.4",
       railpackFrontend: "v0.42.0",
       paketoBuilder: "0.0.203",
@@ -191,6 +192,7 @@ describe("pins.ts", () => {
         "mysql",
         "nats",
         "nodeAlpine",
+        "nodeDebian",
         "opensearch",
         "elasticsearch",
         "meilisearch",

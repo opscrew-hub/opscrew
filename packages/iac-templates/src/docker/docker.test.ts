@@ -16,6 +16,7 @@ import {
 import {
   containerPort,
   detectStack,
+  dockerignore,
   imageReleaseCommand,
   isBuildValue,
   releaseCommandInImage,
@@ -693,6 +694,35 @@ describe("renderDockerAssets", () => {
     const node = renderDockerAssets(nextApp, { appPort: 3000, healthPath: "/" });
     expect(files[0]?.content).toBe(node.find((file) => file.path === ".dockerignore")?.content);
     expect(files[1]?.content).toContain("# Secret: keep it out of git.\nAPI_TOKEN=\n");
+  });
+
+  it("leaves the .dockerignore of a PHP app another builder builds as it was (SC-8301)", () => {
+    const php = facts({ languages: ["javascript", "php"] });
+    const ignore = renderDockerAssets(php, { appPort: 8080, healthPath: "/", dockerfile: false });
+    const node = renderDockerAssets(nextApp, { appPort: 3000, healthPath: "/" });
+    expect(ignore[0]?.content).toBe(node.find((file) => file.path === ".dockerignore")?.content);
+  });
+
+  it("keeps a PHP app's local vendor/, Vite marker and Laravel caches out of OpsCrew's own build", () => {
+    // renderDockerAssets has no PHP stack yet: the PHP runtimes' renderers (T8305 to T8308) call
+    // dockerignore() for the build context of their Dockerfile.
+    const php = facts({ languages: ["php"] });
+    expect(() => renderDockerAssets(php, { appPort: 8080, healthPath: "/" })).toThrow(
+      /no container template/,
+    );
+    const lines = dockerignore(php, true).split("\n");
+    for (const entry of [
+      "vendor",
+      "**/vendor",
+      "public/hot",
+      "**/public/hot",
+      "bootstrap/cache/*.php",
+      "**/bootstrap/cache/*.php",
+    ]) {
+      expect(lines).toContain(entry);
+    }
+    expect(dockerignore(php, false).split("\n")).not.toContain("vendor");
+    expect(dockerignore(facts({}), true).split("\n")).not.toContain("vendor");
   });
 
   it("never emits secret-shaped strings", () => {

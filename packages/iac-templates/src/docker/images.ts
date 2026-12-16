@@ -65,16 +65,24 @@ export function nodeImage(major: string, resolve?: ResolveImageDigest): BaseImag
   return baseImage(`node:${major}-alpine`, IMAGES.nodeAlpine, resolve);
 }
 
+/** `node:<major>-trixie-slim` (glibc), pinned. */
+export function nodeDebianImage(major: string, resolve?: ResolveImageDigest): BaseImage {
+  return baseImage(`node:${major}-trixie-slim`, IMAGES.nodeDebian, resolve);
+}
+
 /** `python:<major.minor>-slim`, pinned. */
 export function pythonImage(minor: string, resolve?: ResolveImageDigest): BaseImage {
   return baseImage(`python:${minor}-slim`, IMAGES.python, resolve);
 }
 
-/** Header lines saying an image is pinned by tag only, and how to pin it (none when pinned). */
-export function tagOnlyNote(image: BaseImage): string[] {
+/**
+ * Header lines saying an image is pinned by tag only, and how to pin it (none when pinned):
+ * `lines` names the instructions that name the image.
+ */
+export function tagOnlyNote(image: BaseImage, lines = "FROM lines"): string[] {
   if (!image.tagOnly) return [];
   return [
     `# ${image.tag} is pinned by tag only: OpsCrew could not look up its digest. Pin it by adding`,
-    `# @sha256:<digest> to the FROM lines (\`docker buildx imagetools inspect ${image.tag}\` shows it).`,
+    `# @sha256:<digest> to the ${lines} (\`docker buildx imagetools inspect ${image.tag}\` shows it).`,
   ];
 }

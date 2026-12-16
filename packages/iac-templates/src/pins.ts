@@ -43,6 +43,13 @@ export const IMAGES = {
   nodeAlpine: {
     ref: "node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53",
   },
+  /**
+   * The glibc Node.js whose `node` and npm the PHP runtimes' assets stage copies onto a Debian PHP
+   * image (083; read from Docker Hub 2026-12-16, the index lists linux/amd64 and linux/arm64).
+   */
+  nodeDebian: {
+    ref: "node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7",
+  },
   /** Base of the generated Python Dockerfiles. */
   python: {
     ref: "python:3.14-slim@sha256:0514bc76712d64f8bb48adcb95b1ab0d88c69fee95d62fe4c18ee948bee9b1e1",

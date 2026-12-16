@@ -1,0 +1,192 @@
+/**
+ * Feature 083's shared build stage (T8304a): the Dockerfile stages every PHP runtime's image
+ * builds the app in, and the lines its runtime stage takes the app with.
+ *
+ * The `build` stage starts from the renderer's own stage with PHP and the app's extensions, copies
+ * the pinned Composer, and installs the app's packages with `--no-dev --no-scripts` from
+ * `composer.json` and its lock. Private registries' credentials reach that one step only, as the
+ * BuildKit secret `COMPOSER_AUTH` (the plan's secret build value of that name), never as an `ARG`,
+ * an `ENV` or an `auth.json` in the image (Constitution IV). Once the secret is gone it copies the
+ * app, dumps the optimized autoloader, which runs the app's `post-autoload-dump` scripts
+ * (Laravel's `package:discover`, Filament's and Livewire's asset publishing) under a safe build
+ * environment with no database or cache store to reach, and for Laravel compiles the Blade views
+ * into `/app/.laravel-views-prewarm`, which the entrypoint (`phpEntrypointSh`) copies into
+ * `/tmp/laravel/views` (with `phpSkipPostAutoloadScripts`, which leaves the app's packages
+ * undiscovered, it only makes that folder: the views compile at runtime). An app with a `build`
+ * script in its `package.json` then gets an `assets` stage: the `build` stage with the pinned
+ * Node.js and npm of its libc added, so the front end's build (Vite) can run `php artisan`, as
+ * Wayfinder's and Ziggy's plugins do, in the same safe environment.
+ *
+ * A renderer writes its `# syntax=` header (the pinned frontend reads the secret mount's `env=`)
+ * and its PHP stage, then {@link PhpBuildStages.stages}; its runtime stage, after its own steps as
+ * root, ends with {@link PhpBuildStages.app}.
+ */
+import { OpsCrewError } from "@opscrew/core";
+import type { AppBuild, PhpFramework, ProjectFacts } from "@opscrew/plan-schema";
+import {
+  nodeDebianImage,
+  nodeImage,
+  nodeMajor,
+  type ResolveImageDigest,
+  tagOnlyNote,
+} from "../docker/images";
+import { appDirectory, copy, jsInstall } from "../docker/stacks";
+import { IMAGES } from "../pins";
+import { phpEntrypointEnv } from "./entrypoint";
+import type { SizedPhpRuntime } from "./sizer";
+
+/** What {@link phpBuildStages} builds. */
+export interface PhpBuildStagesOptions {
+  runtime: SizedPhpRuntime;
+  /** The app's PHP framework, `php` for none. */
+  framework: PhpFramework;
+  /** The renderer's stage with PHP and the app's extensions, which the `build` stage starts from. */
+  base: string;
+  /** The C library of that stage: `musl` on Alpine, `glibc` on Debian. */
+  libc: "musl" | "glibc";
+  /**
+   * Detection's facts: `appDir` (the folder copied to `/app`), and for the `assets` stage
+   * `build.buildCommand` (a `build` script), `packageManager` and the Node.js version.
+   */
+  facts: ProjectFacts;
+  /** The plan's `app.build`: `phpAuthoritativeAutoload` and `phpSkipPostAutoloadScripts`. */
+  build?: Pick<AppBuild, "phpAuthoritativeAutoload" | "phpSkipPostAutoloadScripts">;
+  /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
+  resolveImageDigest?: ResolveImageDigest;
+}
+
+/** The lines {@link phpBuildStages} renders. */
+export interface PhpBuildStages {
+  /** The `build` stage, then the `assets` stage when the app has one. */
+  stages: string[];
+  /**
+   * The runtime stage's last lines: the app from the last of those stages, at `/app` and owned by
+   * root; Laravel's `storage/` folders made for uid 10001; the entrypoint's environment
+   * ({@link phpEntrypointEnv}); and `USER 10001:10001`.
+   */
+  app: string[];
+}
+
+/** The app user's `uid:gid`. */
+const APP_USER = "10001:10001";
+
+/**
+ * The folders under Laravel's `storage/` the app writes to: made in the image and owned by the
+ * app's user, so a volume on `storage/` starts with them, theirs.
+ */
+const LARAVEL_STORAGE = [
+  "storage/app/public",
+  "storage/framework/cache/data",
+  "storage/framework/sessions",
+  "storage/framework/views",
+  "storage/logs",
+];
+
+/**
+ * The environment the app's Composer scripts and `view:cache` run in: no database, cache store or
+ * session to reach (Laravel 11's `CACHE_STORE` and Laravel 10's `CACHE_DRIVER`). It stays in the
+ * `build` stage, out of the image.
+ */
+function safeBuildEnv(framework: PhpFramework): Record<string, string> {
+  return {
+    APP_ENV: framework === "symfony" ? "prod" : "production",
+    DB_CONNECTION: "null",
+    CACHE_STORE: "array",
+    CACHE_DRIVER: "array",
+    SESSION_DRIVER: "array",
+  };
+}
+
+/** The {@link PhpBuildStages} for `options`. Throws `INVALID_INPUT` for a front end built with Bun. */
+export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
+  const { runtime, framework, facts } = options;
+  const dir = appDirectory(facts);
+  const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
+  const runtimeEnv = phpEntrypointEnv(runtime, framework);
+  const dump = [
+    "composer dump-autoload --optimize --no-dev",
+    ...(options.build?.phpAuthoritativeAutoload === true ? ["--classmap-authoritative"] : []),
+    ...(options.build?.phpSkipPostAutoloadScripts === true ? ["--no-scripts"] : []),
+    "--no-interaction",
+  ].join(" ");
+  const stages = [
+    `FROM ${options.base} AS build`,
+    `COPY --from=${IMAGES.composer.ref} /usr/bin/composer /usr/local/bin/composer`,
+    "# The app's Composer scripts run with no database, cache store or session to reach. This",
+    "# environment stays in this stage, out of the image.",
+    envLine({ COMPOSER_ALLOW_SUPERUSER: "1", ...safeBuildEnv(framework), ...runtimeEnv }),
+    "WORKDIR /app",
+    copy("COPY", [from("composer.json"), from("composer.lock*")], "./"),
+    "# Private Composer registries' credentials reach this step only, as the BuildKit secret",
+    "# COMPOSER_AUTH: never an ARG, an ENV or an auth.json in the image.",
+    "RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install --no-dev --no-scripts --no-autoloader --no-interaction --no-progress",
+    copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
+    "# Dumping the autoloader runs the app's post-autoload-dump scripts (package:discover).",
+    `RUN rm -f auth.json && ${dump}`,
+  ];
+  if (framework === "laravel" && options.build?.phpSkipPostAutoloadScripts === true) {
+    stages.push(
+      "# Without package:discover the views can't compile here; they compile when first served.",
+      "RUN mkdir -p /app/.laravel-views-prewarm",
+    );
+  } else if (framework === "laravel") {
+    stages.push(
+      "# The Blade views compiled for VIEW_COMPILED_PATH, which the entrypoint copies there.",
+      "RUN mkdir -p /tmp/laravel/views && php artisan view:cache --no-interaction && mv /tmp/laravel/views /app/.laravel-views-prewarm",
+    );
+  }
+  const assets = facts.build.buildCommand === undefined ? undefined : assetsStage(options);
+  if (assets !== undefined) stages.push(...assets);
+  const app = [
+    `COPY --from=${assets === undefined ? "build" : "assets"} /app /app`,
+    "WORKDIR /app",
+  ];
+  if (framework === "laravel") {
+    app.push(
+      "# The folders the app writes to under storage/, its user's: a volume there starts with them.",
+      `RUN mkdir -p ${LARAVEL_STORAGE.join(" ")} && chown -R ${APP_USER} storage`,
+    );
+  }
+  if (Object.keys(runtimeEnv).length > 0) app.push(envLine(runtimeEnv));
+  app.push(`USER ${APP_USER}`);
+  return { stages, app };
+}
+
+/**
+ * The `assets` stage: the `build` stage with the pinned Node.js and npm of its libc (pnpm and Yarn
+ * installed with npm, as the other Dockerfiles do), which builds the front end, then removes its
+ * `node_modules`. Only `/app` goes on to the image.
+ */
+function assetsStage(options: PhpBuildStagesOptions): string[] {
+  const { facts } = options;
+  const pm = facts.packageManager;
+  if (pm !== "npm" && pm !== "pnpm" && pm !== "yarn") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `OpsCrew's PHP images build the front end with npm, pnpm or Yarn, and this app uses ${pm}.`,
+      {
+        hint: "Build the front end with npm, pnpm or Yarn (set packageManager in package.json), or build the image with your own Dockerfile.",
+      },
+    );
+  }
+  const major = nodeMajor(facts, undefined);
+  const musl = options.libc === "musl";
+  const node = musl
+    ? nodeImage(major, options.resolveImageDigest)
+    : nodeDebianImage(major, options.resolveImageDigest);
+  return [
+    ...tagOnlyNote(node, "COPY --from= lines"),
+    "FROM build AS assets",
+    `COPY --from=${node.ref} /usr/local/bin/node /usr/local/bin/node`,
+    `COPY --from=${node.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,
+    `RUN ${musl ? "apk add --no-cache libstdc++ && " : ""}ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx`,
+    `RUN ${jsInstall(facts)} && ${pm} run build && rm -rf node_modules`,
+  ];
+}
+
+/** One `ENV` line setting `env` (values hold no space or quote). */
+function envLine(env: Record<string, string>): string {
+  return `ENV ${Object.entries(env)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(" ")}`;
+}

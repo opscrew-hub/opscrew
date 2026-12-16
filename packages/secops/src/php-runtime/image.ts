@@ -114,7 +114,7 @@ function imageHits(
       title: `COMPOSER_AUTH is kept in the ${where}`,
       description: `The ${where} holds a COMPOSER_AUTH value, the private Composer registries' credentials${where === "image history" ? " (a build argument a RUN step used is recorded with its value)" : ""}, which anyone who pulls the image can read.`,
       remediation:
-        "Remove COMPOSER_AUTH from the Dockerfile's ARG and ENV lines and pass it as a BuildKit secret instead: RUN --mount=type=secret,id=composer_auth,env=COMPOSER_AUTH composer install …",
+        "Remove COMPOSER_AUTH from the Dockerfile's ARG and ENV lines and pass it as a BuildKit secret instead: RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install …",
       evidence: where,
     });
   }
@@ -137,7 +137,7 @@ function imageHits(
       title: "A Composer auth.json is left in the image",
       description: `${path} is in the image. A Composer auth.json holds the credentials of private package registries, which anyone who pulls the image can then read.`,
       remediation:
-        "Give Composer its credentials only during the install, as a BuildKit secret (RUN --mount=type=secret,id=composer_auth,env=COMPOSER_AUTH composer install …), never with COPY, and add auth.json to .dockerignore.",
+        "Give Composer its credentials only during the install, as a BuildKit secret (RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install …), never with COPY, and add auth.json to .dockerignore.",
       evidence: path,
     });
   }
