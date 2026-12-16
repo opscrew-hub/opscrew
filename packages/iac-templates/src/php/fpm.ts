@@ -41,7 +41,7 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
-import { type PhpBuildStagesOptions, phpBuildStages } from "./build-stage";
+import { type PhpBuildStagesOptions, phpAppFolderLines, phpBuildStages } from "./build-stage";
 import { heredoc } from "./dockerfile";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
@@ -351,6 +351,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     `COPY --from=${FILES_STAGE} / /`,
     `COPY --from=${app.stage} /app /app`,
     "WORKDIR /app",
+    ...phpAppFolderLines(framework),
     ...(wordpress === undefined
       ? []
       : [

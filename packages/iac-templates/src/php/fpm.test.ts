@@ -114,6 +114,16 @@ describe("renderPhpFpmImage", () => {
     expect(finalStage(dockerfile)[0]).toBe(`FROM ${PHP_FPM_BASE_STAGE}`);
   });
 
+  it("makes Laravel's storage folders its user's in the final stage, as the shared stage's app lines do", () => {
+    const final = finalStage(render().dockerfile);
+    const storage = final.findIndex((line) => line.startsWith("RUN mkdir -p storage/app/public "));
+    expect(storage).toBeGreaterThan(final.indexOf("WORKDIR /app"));
+    expect(final[storage]).toContain("&& chown -R 10001:10001 storage");
+    for (const framework of ["php", "symfony"] as const) {
+      expect(render({ framework }).dockerfile).not.toContain("storage/app/public");
+    }
+  });
+
   it("removes the php image's own pool configs, docker.conf's listen = 9000 included", () => {
     const image = render();
     const final = finalStage(image.dockerfile);
@@ -782,7 +792,8 @@ describe("renderPhpFpmImage for WordPress", () => {
       expect(run).toBeLessThan(final.indexOf("USER 10001:10001"));
     }
     expect(render().wordpress).toBeUndefined();
-    expect(render().dockerfile).not.toContain("chown");
+    // Laravel's storage folders are chowned; a plain-PHP app has no folder of its own to make.
+    expect(render({ framework: "php" }).dockerfile).not.toContain("chown");
   });
 
   it("builds mysqli, WordPress's database driver, and gd and exif for its thumbnails, once each", () => {

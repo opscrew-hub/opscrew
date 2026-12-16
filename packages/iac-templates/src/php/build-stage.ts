@@ -74,6 +74,12 @@ export interface PhpBuildStagesOptions {
    * swoole runtime's): its path then goes into the image's environment with the entrypoint's.
    */
   stateFile?: boolean;
+  /**
+   * False for an app without a `composer.json` (classic WordPress with its files committed, or
+   * plain PHP): the `build` stage copies the app as it is, with no Composer step. Default true;
+   * Laravel and Symfony always have one.
+   */
+  composer?: boolean;
 }
 
 /** The lines {@link phpBuildStages} renders. */
@@ -124,42 +130,33 @@ function safeBuildEnv(framework: PhpFramework): Record<string, string> {
   };
 }
 
-/** The {@link PhpBuildStages} for `options`. Throws `INVALID_INPUT` for a front end built with Bun. */
+/**
+ * The {@link PhpBuildStages} for `options`. Throws `INVALID_INPUT` for a front end built with Bun,
+ * and for a Laravel or Symfony app without Composer.
+ */
 export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   const { runtime, framework, facts } = options;
   const dir = appDirectory(facts);
-  const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
+  if (options.composer === false && (framework === "laravel" || framework === "symfony")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `A ${framework === "laravel" ? "Laravel" : "Symfony"} app installs its packages with Composer, and OpsCrew found no composer.json for it.`,
+      {
+        hint: "Commit the app's composer.json and composer.lock, then run `opscrew analyze` again.",
+      },
+    );
+  }
   const runtimeEnv = phpEntrypointEnv(runtime, framework, {
     stateFile: options.stateFile === true,
   });
-  const dump = [
-    "composer dump-autoload --optimize --no-dev",
-    ...(options.build?.phpAuthoritativeAutoload === true ? ["--classmap-authoritative"] : []),
-    ...(options.build?.phpSkipPostAutoloadScripts === true ? ["--no-scripts"] : []),
-    "--no-interaction",
-  ].join(" ");
-  const stages = [
-    `FROM ${options.base} AS build`,
-    `COPY --from=${IMAGES.composer.ref} /usr/bin/composer /usr/local/bin/composer`,
-    ...(options.libc === "glibc"
+  const stages =
+    options.composer === false
       ? [
-          "# Composer unpacks the packages' zip files with unzip, which Debian's PHP images lack",
-          "# (Alpine's busybox has one); in this stage only.",
-          "RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*",
+          `FROM ${options.base} AS build`,
+          "WORKDIR /app",
+          copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
         ]
-      : []),
-    "# The app's Composer scripts run with no database, cache store or session to reach. This",
-    "# environment stays in this stage, out of the image.",
-    envLine({ COMPOSER_ALLOW_SUPERUSER: "1", ...safeBuildEnv(framework), ...runtimeEnv }),
-    "WORKDIR /app",
-    copy("COPY", [from("composer.json"), from("composer.lock*")], "./"),
-    "# Private Composer registries' credentials reach this step only, as the BuildKit secret",
-    "# COMPOSER_AUTH: never an ARG, an ENV or an auth.json in the image.",
-    "RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install --no-dev --no-scripts --no-autoloader --no-interaction --no-progress",
-    copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
-    "# Dumping the autoloader runs the app's post-autoload-dump scripts (package:discover).",
-    `RUN rm -f auth.json && ${dump}`,
-  ];
+      : composerSteps(options, dir, runtimeEnv);
   const frontEnd = facts.build.buildCommand !== undefined;
   const compile =
     framework === "symfony" &&
@@ -186,15 +183,64 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   if (assets !== undefined) stages.push(...assets, ...compile);
   const stage = assets === undefined ? "build" : "assets";
   const app = [`COPY --from=${stage} /app /app`, "WORKDIR /app"];
-  if (framework === "laravel") {
-    app.push(
-      "# The folders the app writes to under storage/, its user's: a volume there starts with them.",
-      `RUN mkdir -p ${LARAVEL_STORAGE.join(" ")} && chown -R ${APP_USER} storage`,
-    );
-  }
+  app.push(...phpAppFolderLines(framework));
   if (Object.keys(runtimeEnv).length > 0) app.push(envLine(runtimeEnv));
   app.push(`USER ${APP_USER}`);
   return { stages, stage, app };
+}
+
+/**
+ * The runtime stage's lines, after `WORKDIR /app`, that make the folders the framework writes to
+ * its user's: Laravel's under `storage/`, so a volume there starts with them; none for the others.
+ */
+export function phpAppFolderLines(framework: PhpFramework): string[] {
+  if (framework !== "laravel") return [];
+  return [
+    "# The folders the app writes to under storage/, its user's: a volume there starts with them.",
+    `RUN mkdir -p ${LARAVEL_STORAGE.join(" ")} && chown -R ${APP_USER} storage`,
+  ];
+}
+
+/**
+ * The `build` stage of an app with a `composer.json`: the pinned Composer, the packages installed
+ * from `composer.json` and its lock with Composer's credentials as a BuildKit secret, then the app
+ * and the autoloader's dump in the safe build environment.
+ */
+function composerSteps(
+  options: PhpBuildStagesOptions,
+  dir: string,
+  runtimeEnv: Record<string, string>,
+): string[] {
+  const { framework } = options;
+  const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
+  const dump = [
+    "composer dump-autoload --optimize --no-dev",
+    ...(options.build?.phpAuthoritativeAutoload === true ? ["--classmap-authoritative"] : []),
+    ...(options.build?.phpSkipPostAutoloadScripts === true ? ["--no-scripts"] : []),
+    "--no-interaction",
+  ].join(" ");
+  return [
+    `FROM ${options.base} AS build`,
+    `COPY --from=${IMAGES.composer.ref} /usr/bin/composer /usr/local/bin/composer`,
+    ...(options.libc === "glibc"
+      ? [
+          "# Composer unpacks the packages' zip files with unzip, which Debian's PHP images lack",
+          "# (Alpine's busybox has one); in this stage only.",
+          "RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*",
+        ]
+      : []),
+    "# The app's Composer scripts run with no database, cache store or session to reach. This",
+    "# environment stays in this stage, out of the image.",
+    envLine({ COMPOSER_ALLOW_SUPERUSER: "1", ...safeBuildEnv(framework), ...runtimeEnv }),
+    "WORKDIR /app",
+    copy("COPY", [from("composer.json"), from("composer.lock*")], "./"),
+    "# Private Composer registries' credentials reach this step only, as the BuildKit secret",
+    "# COMPOSER_AUTH: never an ARG, an ENV or an auth.json in the image.",
+    "RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install --no-dev --no-scripts --no-autoloader --no-interaction --no-progress",
+    copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
+    "# Dumping the autoloader runs the app's post-autoload-dump scripts (package:discover).",
+    `RUN rm -f auth.json && ${dump}`,
+  ];
 }
 
 /**
