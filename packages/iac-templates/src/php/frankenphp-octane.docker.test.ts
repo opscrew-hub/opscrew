@@ -35,6 +35,7 @@ import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
+import { OCTANE_COMPOSER_PACKAGES } from "./__fixtures__/octane-packages";
 import { PHP_IMAGE_EXTENSIONS } from "./extensions";
 import { type FrankenPhpOctaneOptions, renderFrankenPhpOctaneImage } from "./frankenphp-octane";
 
@@ -49,14 +50,16 @@ const ROUTES = fileURLToPath(
 );
 
 /**
- * What Composer adds to examples/laravel-app: the Octane release the T8303b spike measured and the
- * packages it pulls in, at the drain-gate harness's pins.
+ * What Composer adds to examples/laravel-app for FrankenPHP: Octane and the packages it pulls in,
+ * at the shared Octane pins (FrankenPHP needs none of RoadRunner's).
  */
-const OCTANE_PACKAGES = {
-  "laravel/octane": "2.28.0",
-  "laminas/laminas-diactoros": "3.10.1",
-  "symfony/psr-http-message-bridge": "8.2.2",
-};
+const OCTANE_PACKAGES: Record<string, string> = Object.fromEntries(
+  OCTANE_COMPOSER_PACKAGES.map((pin) => pin.split(":") as [string, string]).filter(([name]) =>
+    ["laravel/octane", "laminas/laminas-diactoros", "symfony/psr-http-message-bridge"].includes(
+      name,
+    ),
+  ),
+);
 
 /** How OpsCrew starts an app's container, short of its network. */
 const HARDENED = [

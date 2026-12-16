@@ -33,7 +33,7 @@ import {
 import { phpBuildStages } from "./build-stage";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
-import { phpFileHeredoc } from "./fpm";
+import { heredoc } from "./fpm";
 import { PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS } from "./server";
 import {
   PHP_SIZER_FALLBACK,
@@ -164,7 +164,7 @@ export function renderFrankenPhpOctaneImage(
     "",
     "# OpsCrew's configuration and scripts, copied into the final stage.",
     `FROM scratch AS ${FILES_STAGE}`,
-    ...Object.entries(files).flatMap(([path, content]) => phpFileHeredoc(path, content)),
+    ...Object.entries(files).flatMap(([path, content]) => heredoc(path, content)),
     "",
     `FROM ${FRANKENPHP_OCTANE_BASE_STAGE}`,
     "# PHP's production settings; frankenphp must be the pinned image's, copied over itself, which",

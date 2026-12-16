@@ -338,7 +338,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     "",
     "# OpsCrew's configuration and scripts, copied into the final stage.",
     `FROM scratch AS ${FILES_STAGE}`,
-    ...Object.entries(files).flatMap(([path, content]) => phpFileHeredoc(path, content)),
+    ...Object.entries(files).flatMap(([path, content]) => heredoc(path, content)),
     "",
     `FROM ${PHP_FPM_BASE_STAGE}`,
     "# nginx from the Alpine release of the pinned image. The php image's own pool configs go:",
@@ -881,11 +881,11 @@ function webRootPath(webRoot: string): string {
 }
 
 /**
- * A `COPY` heredoc writing `content` to `path` in a PHP runtime image's files stage, executable for
- * a script. The content can't hold the heredoc's end marker, nor a line the shared check's
- * Dockerfile reading would take for a `FROM`.
+ * A `COPY` heredoc writing `content` to `path` in the files stage, executable for a script. The
+ * content can't hold the heredoc's end marker, nor a line the shared check's Dockerfile reading
+ * would take for a `FROM`.
  */
-export function phpFileHeredoc(path: string, content: string): string[] {
+export function heredoc(path: string, content: string): string[] {
   for (const line of content.split("\n")) {
     if (line === HEREDOC || /^\s*from\s/i.test(line)) {
       throw new Error(`OpsCrew's file ${path} has a line a Dockerfile heredoc can't hold: ${line}`);

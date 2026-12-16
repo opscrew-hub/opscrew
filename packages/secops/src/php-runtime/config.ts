@@ -508,13 +508,22 @@ interface Leaf {
   offset: number;
 }
 
+/**
+ * A YAML key as RoadRunner compares it: lower case by Unicode's simple mapping, as Go's
+ * `strings.ToLower` does, so the dotted capital I (U+0130) is a plain `i`, where JavaScript's
+ * `toLowerCase` makes it `i` plus a combining dot.
+ */
+function rrKey(key: string): string {
+  return key.replace(/\u0130/g, "i").toLowerCase();
+}
+
 /** The plain values of a YAML mapping, by key, and every value of a listener (a list's one by one). */
 function leaves(node: unknown, prefix: string[] = []): Leaf[] {
   if (!isMap(node)) return [];
   const out: Leaf[] = [];
   for (const pair of node.items) {
     if (!isScalar(pair.key)) continue;
-    const path = [...prefix, String(pair.key.value).toLowerCase()];
+    const path = [...prefix, rrKey(String(pair.key.value))];
     const key = path.join(".");
     const value = pair.value;
     const offset = pair.key.range?.[0] ?? 0;
@@ -566,7 +575,7 @@ function indirection(doc: ReturnType<typeof parseDocument>): Indirection | undef
       const key = pair.key;
       const parent = path
         .filter(isPair)
-        .map((p) => (isScalar(p.key) ? String(p.key.value).toLowerCase() : "?"))
+        .map((p) => (isScalar(p.key) ? rrKey(String(p.key.value)) : "?"))
         .join(".");
       const under = parent === "" ? "at the top" : `under ${parent}`;
       const offset = isScalar(key) || isMap(key) || isSeq(key) ? key.range?.[0] : undefined;
@@ -626,6 +635,20 @@ function roadRunnerConfigHits(file: PhpRuntimeFile, env: ReadonlyMap<string, Env
       indirect.problem,
       indirect.offset === undefined ? undefined : lineOf(indirect.offset),
       indirect.remediation,
+    );
+  }
+  // RoadRunner reads the included files after this one and lets their settings win.
+  const include = isMap(doc.contents)
+    ? doc.contents.items.find(
+        (pair) => isScalar(pair.key) && rrKey(String(pair.key.value)) === "include",
+      )
+    : undefined;
+  if (include !== undefined) {
+    const offset = isScalar(include.key) ? include.key.range?.[0] : undefined;
+    return unreadable(
+      "includes other files (include), whose settings RoadRunner applies over its own",
+      offset === undefined ? undefined : lineOf(offset),
+      `Fold the included settings into ${file.path} and remove include, then run OpsCrew again.`,
     );
   }
   const hits: Hit[] = [];

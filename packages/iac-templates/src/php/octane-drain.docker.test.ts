@@ -41,6 +41,7 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
+import { OCTANE_COMPOSER_PACKAGES } from "./__fixtures__/octane-packages";
 import { phpEntrypointSh } from "./entrypoint";
 import {
   phpMemoryLimitDockerfileEnv,
@@ -76,25 +77,6 @@ const LARAVEL_APP = fileURLToPath(new URL("../../../../examples/laravel-app/", i
 
 /** examples/laravel-app requires PHP ^8.4. */
 const PHP = PHP_RUNTIME_IMAGES["8.4"];
-
-/**
- * What Composer adds to examples/laravel-app (its lock stays as it is for everything else): the
- * Octane release the spike measured and, for RoadRunner, the PSR-7 worker Octane's RoadRunner
- * server needs, and every package they pull in, each at the version Composer resolved on
- * 2026-12-16 (no locked package changed).
- */
-const COMPOSER_PACKAGES = [
-  "laravel/octane:2.28.0",
-  "laminas/laminas-diactoros:3.10.1",
-  "symfony/psr-http-message-bridge:8.2.2",
-  "spiral/roadrunner-http:4.2.3",
-  "google/protobuf:5.37.0",
-  "roadrunner/api-dto:2.5.0",
-  "roadrunner/goridge:4.6.0",
-  "roadrunner/roadrunner:3.5.0",
-  "roadrunner/worker:3.8.2",
-  "symfony/polyfill-php83:1.44.1",
-];
 
 /** `docker stop -t`: the stop grace the renderers give the container. */
 const GRACE_SECONDS = 30;
@@ -413,7 +395,7 @@ function dockerfile(arch: PinArch): string {
     "ENV COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_NO_INTERACTION=1",
     "WORKDIR /app",
     "COPY app/ /app/",
-    `RUN composer require --no-scripts --no-progress --update-no-dev ${COMPOSER_PACKAGES.join(" ")}`,
+    `RUN composer require --no-scripts --no-progress --update-no-dev ${OCTANE_COMPOSER_PACKAGES.join(" ")}`,
     "ENV APP_ENV=production DB_CONNECTION=null CACHE_STORE=array CACHE_DRIVER=array SESSION_DRIVER=array LOG_CHANNEL=stderr",
     "COPY spike/octane.php /app/config/octane.php",
     "COPY spike/rr.yaml /app/.rr.yaml",
