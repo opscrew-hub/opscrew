@@ -20,6 +20,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import { requireManagedPhpTarget } from "../design/managed-php";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -228,6 +229,13 @@ export async function runGcpDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
+  requireManagedPhpTarget({
+    cloud: "gcp",
+    compute: finalTarget.compute,
+    build: rawDeclared?.app?.build,
+    facts,
+    file: declaredPath,
+  });
 
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
