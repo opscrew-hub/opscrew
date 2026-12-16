@@ -529,6 +529,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "x unit extra",
       "kept home",
       "old env",
+      "gone journal",
       "user gamesrv-old",
       "user root",
       "user gamesrv-",
@@ -537,6 +538,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(parseLinuxGsmInstalls(text)).toEqual([
       { app: "arma", unit: true, home: false },
       { app: "cs2", unit: true, home: true },
+      { app: "gone", unit: false, home: false, journal: true },
       { app: "kept", unit: false, home: true },
       { app: "old", unit: false, home: false, env: true },
     ]);
@@ -576,15 +578,22 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       app: "cs2",
       remove: true,
     });
+    // So does a journal helper or its sudoers rule left without the unit.
+    const journalOnly = facts([{ app: "cs2", unit: false, home: false, journal: true }]);
+    expect(linuxGsmTeardownStep(journalOnly, "cs2", false)?.params).toEqual({
+      app: "cs2",
+      remove: true,
+    });
 
     const undo = linuxGsmUndoSteps(
       facts([
         { app: "cs2", unit: true, home: true },
         { app: "kept", unit: false, home: true },
         { app: "old", unit: false, home: false, env: true },
+        { app: "rules", unit: false, home: false, journal: true },
       ]),
     );
-    expect(undo.map((step) => step.params.app)).toEqual(["cs2", "old"]);
+    expect(undo.map((step) => step.params.app)).toEqual(["cs2", "old", "rules"]);
     expect(undo[0]).toMatchObject({
       id: "linuxgsm",
       scope: "shared",

@@ -82,7 +82,9 @@ import { GAME_AGENT_HOST_DIR } from "./game-agent";
 import { type GrantParams, GrantParamsSchema } from "./grant";
 import {
   LINUXGSM_ETC_DIR,
+  LINUXGSM_LIBEXEC_DIR,
   LINUXGSM_ROOT_DIR,
+  LINUXGSM_SUDOERS_DIR,
   LINUXGSM_SYSTEMD_DIR,
   LINUXGSM_UNIT_HEADER,
 } from "./linuxgsm";
@@ -921,6 +923,12 @@ if [ -d ${LINUXGSM_ETC_DIR} ] && [ ! -L ${LINUXGSM_ETC_DIR} ]; then
     app_name "$app" && echo "$app env"
   done
 fi
+for file in ${LINUXGSM_LIBEXEC_DIR}/opscrew-linuxgsm-journal-* ${LINUXGSM_SUDOERS_DIR}/opscrew-linuxgsm-journal-*; do
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
+  [ "$(stat -c '%u' "$file")" = 0 ] || continue
+  app=\${file##*/opscrew-linuxgsm-journal-}
+  app_name "$app" && echo "$app journal"
+done
 getent passwd 2>/dev/null | awk -F: '$1 ~ /^gamesrv-/ { print "user " $1 }' || true`,
   ],
   ["copy-control", COPY_CONTROL_SNIPPET],

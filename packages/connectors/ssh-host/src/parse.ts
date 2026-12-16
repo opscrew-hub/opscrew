@@ -1013,19 +1013,23 @@ export function parseAppNames(text: string): string[] {
 
 /**
  * The apps' bare-metal LinuxGSM game servers from the `linuxgsm` section (`<app> unit`,
- * `<app> home` and `<app> env` lines), by app name.
+ * `<app> home`, `<app> env` and `<app> journal` lines), by app name.
  */
 export function parseLinuxGsmInstalls(
   text: string,
-): { app: string; unit: boolean; home: boolean; env?: true }[] {
-  const found = new Map<string, { app: string; unit: boolean; home: boolean; env?: true }>();
+): { app: string; unit: boolean; home: boolean; env?: true; journal?: true }[] {
+  type Install = { app: string; unit: boolean; home: boolean; env?: true; journal?: true };
+  const found = new Map<string, Install>();
   for (const line of linesOf(text)) {
     const [app = "", what, ...rest] = line.split(" ");
-    if (rest.length > 0 || (what !== "unit" && what !== "home" && what !== "env")) continue;
+    if (
+      rest.length > 0 ||
+      !(what === "unit" || what === "home" || what === "env" || what === "journal")
+    )
+      continue;
     if (!AppNameSchema.safeParse(app).success) continue;
     const item = found.get(app) ?? { app, unit: false, home: false };
-    if (what === "env") item.env = true;
-    else item[what] = true;
+    item[what] = true;
     found.set(app, item);
   }
   return [...found.values()].sort((a, b) => a.app.localeCompare(b.app));

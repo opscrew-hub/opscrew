@@ -784,8 +784,9 @@ function installsOf(facts: HostFacts): NonNullable<HostFacts["linuxGsm"]> {
 }
 
 /**
- * The teardown's removal of the app's bare-metal LinuxGSM game server: its service and an older
- * version's environment file, and with `purgeData` its user and files in `/srv/gamesrv/<app>`;
+ * The teardown's removal of the app's bare-metal LinuxGSM game server: its service, its journal
+ * helper and sudoers rule and an older version's environment file, and with `purgeData` its user
+ * and files in `/srv/gamesrv/<app>`;
  * undefined when nothing of it is left to remove.
  */
 export function linuxGsmTeardownStep(
@@ -794,7 +795,7 @@ export function linuxGsmTeardownStep(
   purgeData: boolean,
 ): HostStep | undefined {
   const found = installsOf(facts).find((item) => item.app === app);
-  const service = found?.unit === true || found?.env === true;
+  const service = found?.unit === true || found?.env === true || found?.journal === true;
   const data = found?.home === true || (facts.linuxGsmUsers ?? []).includes(linuxGsmUser(app));
   if (!service && !(purgeData && data)) return undefined;
   return removalStep(app, purgeData, "change");
@@ -807,7 +808,7 @@ export function linuxGsmTeardownStep(
  */
 export function linuxGsmUndoSteps(facts: HostFacts): HostStep[] {
   return installsOf(facts)
-    .filter((item) => item.unit || item.env === true)
+    .filter((item) => item.unit || item.env === true || item.journal === true)
     .map((item) => removalStep(item.app, false, "change", "shared"));
 }
 

@@ -728,8 +728,9 @@ export const HostFactsSchema = z.object({
   nativeGameAgents: z.array(AppNameSchema).optional(),
   /**
    * The apps' bare-metal LinuxGSM game servers (feature 082), by app: whether OpsCrew's unit
-   * (`opscrew-gamesrv-<app>.service`), the game home (`/srv/gamesrv/<app>`) and the empty
-   * environment file older versions created (`/etc/opscrew/gamesrv/<app>.env`) are there.
+   * (`opscrew-gamesrv-<app>.service`), the game home (`/srv/gamesrv/<app>`), the empty
+   * environment file older versions created (`/etc/opscrew/gamesrv/<app>.env`) and the read-only
+   * journal helper or its sudoers rule (`opscrew-linuxgsm-journal-<app>`) are there.
    */
   linuxGsm: z
     .array(
@@ -738,6 +739,7 @@ export const HostFactsSchema = z.object({
         unit: z.boolean(),
         home: z.boolean(),
         env: z.literal(true).optional(),
+        journal: z.literal(true).optional(),
       }),
     )
     .optional(),
