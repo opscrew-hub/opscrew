@@ -493,11 +493,15 @@ const READ_ONLY_NAME_PARTS = new Set([
  */
 const READ_ONLY_NAME_ENDINGS = ["PORT", "HOST", "ADDRESS", "URL", "PATH", "DIR", "COMMAND", "CMD"];
 
+/** Common game words the endings would catch, which stay editable (`crossplaySupport`). */
+const EDITABLE_NAME_PARTS = new Set(["SUPPORT", "TELEPORT", "GHOST"]);
+
 /** The name part of `key` that keeps its field read-only (spec FR-8906), if any. */
 function readOnlyNamePart(key: string): string | undefined {
   return keyTokens(key).find(
     (part) =>
-      READ_ONLY_NAME_PARTS.has(part) || READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end)),
+      READ_ONLY_NAME_PARTS.has(part) ||
+      (!EDITABLE_NAME_PARTS.has(part) && READ_ONLY_NAME_ENDINGS.some((end) => part.endsWith(end))),
   );
 }
 

@@ -1111,7 +1111,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
   describe("byte identity for plans without typed entries", () => {
     const fixtures = path.resolve(import.meta.dirname, "__fixtures__");
 
-    // Recorded from the schema before typed entries existed (commit 0f00430db).
+    // Recorded before typed entries existed: values at 0f00430db, schemas at c611b1e79 (main).
     const BEFORE = {
       "plan.yaml": "840f365f6c73e5be81fb61baacbfec35e975bebfb6afb456049316dd85e5bcb0",
       "plan-no-web.yaml": "9bbfd275ca0d97932755b8df04561a81de0515c2bf38aadb1107515ab7caee0e",
@@ -1132,10 +1132,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "legacy plan": "c364173f1ac479f638a64a38bc0b52773171b8ae6268e5b425f88079c4716201",
       "legacy declared": "c9d05b3dca2b23f56949696be582431769dc9f92a2f5f4deef41fcd6deddae82",
       "schema app": "50defe16a399ff2e902248f47eb3bffcd4c9ed04d28fbc2c0c7d87b315df405c",
-      "schema declared": "7e48e82f891823bd91165ecb13f8855b6ac50c861fde466e50ef6581583a95a0",
+      "schema declared": "1980cc380bebe30d84560d9da5db4579455a6079a8accdcd448c1536ad3c21cc",
       "schema architecture": "296492006cd0e0849ec84fc1dae2fd5e801592b70717a47c34d1363ea69d92d7",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "2c32c4f502e6de43afebd95d5b3517da7a17b3eec5f196c8a509baab16bfb770",
+      "schema plan": "27371b9376da5f9fc231b31de9c7f8b325d6ea32136b42ecc6b1a0a74380dabe",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 
@@ -1316,12 +1316,20 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       ["serverfiles/Config-LGSM/x.ini", "ini", "shell scripts"],
       ["serverfiles/secrets-armarserver.cfg", "keyvalue", "hold secrets"],
       ["LGSM/settings.json", "json", "shell scripts"],
-    ])("refuses typed path %j, as legacy entries are refused", (badPath, format, why) => {
+      [".settings.json", "json", "starts with `.`"],
+      ["serverfiles/.server.ini", "ini", "starts with `.`"],
+      ["tmux/game.conf", "ini", "the system reads"],
+      ["systemd/user/game.conf", "keyvalue", "the system reads"],
+      ["environment.d/game.conf", "keyvalue", "the system reads"],
+      ["pip/pip.conf", "ini", "the system reads"],
+      ["gnupg/gpg.conf", "keyvalue", "the system reads"],
+    ])("refuses typed path %j exactly as legacy entries are refused", (badPath, format, why) => {
       const issues = issuesOf(agentWith(typed(format, badPath, [intField("/a")])));
       expect(issues).toHaveLength(1);
       expect(issues[0]).toMatch(/^writableConfigs\.0\.path: /);
       expect(issues[0]).toContain(why);
       expect(issues[0]).toContain("remove this writableConfigs entry");
+      expect(issues).toEqual(issuesOf(agentWith({ path: badPath, allowedKeys: ["motd"] })));
     });
 
     it("refuses more than 8 typed files", () => {
@@ -1532,6 +1540,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
 
     it.each([
       "/serverport",
+      "/warpath",
+      "/curl",
       "/rconport",
       "/queryport",
       "/game/serverhost",
@@ -1574,6 +1584,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         "/hostname",
         "/ship",
         "/portal",
+        "/crossplaySupport",
+        "/allowTeleport",
+        "/ghostMode",
       ]) {
         expect(pointerIssues("properties", "a.properties", intField(pointer)), pointer).toEqual([]);
       }
