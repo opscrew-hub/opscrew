@@ -58,6 +58,22 @@ describe("bare-metal LinuxGSM SecOps policies (Feature 082, #346)", () => {
     ]);
   });
 
+  it("blocks console: rcon on bare-metal LinuxGSM (#398)", () => {
+    const results = evaluateGameServerPolicies({
+      app: { name: "arma", env: [] },
+      target: { provider: "hetzner", mode: "vps-compose", arch: "amd64" },
+      deploy: { strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: { enabled: true, console: "rcon" },
+      },
+    } as never);
+    const consolePolicy = results.find((r) => r.policyId === "game-server-linuxgsm-console");
+    expect(consolePolicy?.passed).toBe(false);
+    expect(consolePolicy?.message).toContain('runtime: "docker"');
+  });
+
   it("fails closed on unknown gameServer.runtime values", () => {
     const results = evaluateGameServerPolicies({
       app: { name: "arma", env: [] },

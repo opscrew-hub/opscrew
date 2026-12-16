@@ -1836,7 +1836,7 @@
           ]
         },
         "console": {
-          "description": "How console-command reaches the game: \"linuxgsm\" (tmux session; default on bare-metal LinuxGSM), \"rcon\" (the game's RCON), or \"attach\" (Docker container stdin, Docker runtime only).",
+          "description": "How console-command reaches the game: \"linuxgsm\" (tmux session; default on bare-metal LinuxGSM), \"rcon\" (the game's RCON, Docker runtime only), or \"attach\" (Docker container stdin, Docker runtime only).",
           "type": "string",
           "enum": ["attach", "linuxgsm", "rcon"]
         },

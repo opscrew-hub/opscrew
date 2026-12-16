@@ -352,7 +352,7 @@ export const DeclaredAppSchema = z
             "Native LinuxGSM only. Declare the complete action agent bounds, set { enabled: false } to remove the agent, or omit to keep the plan’s choice.",
           ),
         console: GameServerConsoleSchema.optional().describe(
-          'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON), or "attach" (Docker container stdin, Docker runtime only).',
+          'How console-command reaches the game: "linuxgsm" (tmux session; default on bare-metal LinuxGSM), "rcon" (the game\'s RCON, Docker runtime only), or "attach" (Docker container stdin, Docker runtime only).',
         ),
         rcon: GameServerRconSchema.optional().describe(
           "With console: rcon only: the TCP port the game listens on for RCON, and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env).",

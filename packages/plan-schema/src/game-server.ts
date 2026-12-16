@@ -180,12 +180,12 @@ export function checkGameRuntime(
           'is required with runtime: "linuxgsm": set linuxgsm.serverScript (for example { serverScript: "armarserver" })',
       });
     }
-    if (game.console === "attach") {
+    // The native agent reaches the game only through its tmux session; nothing sets up RCON.
+    if (game.console === "attach" || game.console === "rcon") {
       ctx.addIssue({
         code: "custom",
         path: ["console"],
-        message:
-          'cannot be "attach" with runtime: "linuxgsm": bare-metal LinuxGSM uses "linuxgsm" (direct tmux) or "rcon"',
+        message: `cannot be "${game.console}" with runtime: "linuxgsm": bare-metal LinuxGSM sends console commands through the game's tmux session, so set console to "linuxgsm"${game.console === "rcon" ? ' (or use runtime: "docker" to reach the game over RCON)' : ""}`,
       });
     }
   } else if (game.linuxgsm !== undefined) {
@@ -783,7 +783,7 @@ export const GameServerSchema = z
         code: "custom",
         path: ["agent", "console"],
         message:
-          'is required when gameServer.runtime is "linuxgsm" and gameServer.agent.enabled is true: set console to "linuxgsm" or "rcon"',
+          'is required when gameServer.runtime is "linuxgsm" and gameServer.agent.enabled is true: set console to "linuxgsm"',
       });
     }
   });
