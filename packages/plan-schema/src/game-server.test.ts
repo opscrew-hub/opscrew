@@ -1,4 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: testing Docker Compose interpolation payload rejection.
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
@@ -11,15 +13,21 @@ import {
   DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS,
   DeclaredAppSchema,
   DeployPlanSchema,
+  formatGameConfigPointer,
   GAME_APP_TMUX_ROOT,
+  GAME_CONFIG_FORMATS,
+  GAME_CONFIG_LIMITS,
   GAME_SERVER_ACTIONS,
   GAME_SERVER_CONSOLES,
   GameServerAgentSchema,
+  gameConfigPointerIssue,
   gamePathsOverlap,
   gameServerAgentOf,
   isSecretGameConfigKey,
+  parseGameConfigPointer,
   readArtifact,
 } from "./index";
+import { toJsonSchemas } from "./json-schema";
 
 const PLAN_FIXTURE = path.resolve(import.meta.dirname, "__fixtures__/plan.yaml");
 
@@ -1061,5 +1069,575 @@ describe("gameServer.agent.appDataPath: where the game's container sees the shar
       gameServer: { agent: { ...VALID_FULL_AGENT, appDataPath: "/data" } },
     });
     expect(parsed.error?.issues ?? []).toEqual([]);
+  });
+});
+
+describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendment)", () => {
+  const sha256 = (value: unknown) =>
+    createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+  /** An enabled agent granting `config-edit` on `entries`. */
+  const agentWith = (...entries: unknown[]) => ({
+    enabled: true,
+    allowedActions: ["status", "config-edit"],
+    writableConfigs: entries,
+  });
+
+  /** Every issue of parsing `agent`, as `path: message`. */
+  const issuesOf = (agent: unknown) =>
+    (GameServerAgentSchema.safeParse(agent).error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+
+  const typed = (
+    format: string,
+    path: string,
+    fields: unknown[],
+    extra: Record<string, unknown> = {},
+  ) => ({ path, format, fields, ...extra });
+
+  const intField = (pointer: string, extra: Record<string, unknown> = {}) => ({
+    pointer,
+    type: "integer",
+    min: 0,
+    max: 100,
+    ...extra,
+  });
+
+  /** One field of `file`, refused at its pointer. */
+  const pointerIssues = (format: string, file: string, field: Record<string, unknown>) =>
+    issuesOf(agentWith(typed(format, file, [field])));
+
+  describe("byte identity for plans without typed entries", () => {
+    const fixtures = path.resolve(import.meta.dirname, "__fixtures__");
+
+    // Recorded from the schema before typed entries existed (commit 0f00430db).
+    const BEFORE = {
+      "plan.yaml": "840f365f6c73e5be81fb61baacbfec35e975bebfb6afb456049316dd85e5bcb0",
+      "plan-no-web.yaml": "9bbfd275ca0d97932755b8df04561a81de0515c2bf38aadb1107515ab7caee0e",
+      "before-placement/plan-cloudflare-workers.yaml":
+        "64a810a1e3a5f766632c3e7a7a7395313d9ab57e0803cf20336179ffe93e28ff",
+      "before-placement/plan-digitalocean.yaml":
+        "0202db171fcfa48d3428b19cb579e4709aed7420992fbc6ff9f0fd3391a576b6",
+      "before-placement/plan-github-pages.yaml":
+        "321ae55e8ffe8cd10a1c77d7fd1df3f656f40b58df1de373334e9824bfadcf3c",
+      "before-placement/plan-hetzner.yaml":
+        "bb9748bc1cfcdb028ae0651b6a64b3c5cf9863618e76300a1f64340f932d5235",
+      "before-placement/plan-localhost.yaml":
+        "36d0ac144d4b0e505f0ddd2d75f9fa081c1868be549725ae75531da2e66f233f",
+      "before-placement/plan-own.yaml":
+        "4b9540df526f4e39d545f6299877ef7bed5e1049c25045973d2106eb2000a16c",
+      "before-placement/plan-portainer.yaml":
+        "215d16431302e70e6a1ef871331534ff580886502a2870a44a86561f1264d2cf",
+      "legacy plan": "c364173f1ac479f638a64a38bc0b52773171b8ae6268e5b425f88079c4716201",
+      "legacy declared": "c9d05b3dca2b23f56949696be582431769dc9f92a2f5f4deef41fcd6deddae82",
+      "schema app": "50defe16a399ff2e902248f47eb3bffcd4c9ed04d28fbc2c0c7d87b315df405c",
+      "schema declared": "7e48e82f891823bd91165ecb13f8855b6ac50c861fde466e50ef6581583a95a0",
+      "schema architecture": "296492006cd0e0849ec84fc1dae2fd5e801592b70717a47c34d1363ea69d92d7",
+      "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
+      "schema plan": "2c32c4f502e6de43afebd95d5b3517da7a17b3eec5f196c8a509baab16bfb770",
+      "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
+    };
+
+    it("parses every fixture plan and a legacy plan and declared app to the same value", async () => {
+      const files = [
+        "plan.yaml",
+        "plan-no-web.yaml",
+        ...(await readdir(path.join(fixtures, "before-placement"))).map(
+          (file) => `before-placement/${file}`,
+        ),
+      ];
+      const now: Record<string, string> = {};
+      for (const file of files) {
+        now[file] = sha256(await readArtifact("plan", path.join(fixtures, file)));
+      }
+      const base = await basePlan();
+      now["legacy plan"] = sha256(
+        DeployPlanSchema.parse({
+          ...base,
+          deploy: recreateDeploy(base),
+          gameServer: { agent: VALID_FULL_AGENT },
+        }),
+      );
+      now["legacy declared"] = sha256(
+        DeclaredAppSchema.parse({
+          schemaVersion: 1,
+          game: {
+            runtime: "linuxgsm",
+            linuxgsm: { serverScript: "armarserver" },
+            console: "linuxgsm",
+            agent: {
+              enabled: true,
+              allowedActions: ["status", "config-edit"],
+              writableConfigs: [
+                { path: "serverfiles/server.cfg", allowedKeys: ["hostname", "maxplayers"] },
+              ],
+            },
+          },
+        }),
+      );
+      const expected = Object.fromEntries(
+        Object.entries(BEFORE).filter(([name]) => !name.startsWith("schema ")),
+      );
+      expect(now).toEqual(expected);
+    });
+
+    it("changes the generated schemas only by the typed entry beside the legacy one", () => {
+      const typedBranches: unknown[] = [];
+      /** The schema with each `writableConfigs` union put back to its legacy branch. */
+      const legacyOnly = (node: unknown): unknown => {
+        if (Array.isArray(node)) return node.map(legacyOnly);
+        if (typeof node !== "object" || node === null) return node;
+        const out: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(node)) {
+          const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
+          if (key === "writableConfigs" && items?.anyOf !== undefined) {
+            expect(items.anyOf).toHaveLength(2);
+            typedBranches.push(items.anyOf[1]);
+            out[key] = { ...(value as object), items: items.anyOf[0] };
+          } else {
+            out[key] = legacyOnly(value);
+          }
+        }
+        return out;
+      };
+      const schemas = toJsonSchemas();
+      const now = Object.fromEntries(
+        Object.entries(schemas).map(([kind, schema]) => [
+          `schema ${kind}`,
+          sha256(legacyOnly(schema)),
+        ]),
+      );
+      const expected = Object.fromEntries(
+        Object.entries(BEFORE).filter(([name]) => name.startsWith("schema ")),
+      );
+      expect(now).toEqual(expected);
+      // The plan's gameServer.agent and the declared app's game.agent, each the same new shape.
+      expect(typedBranches).toHaveLength(2);
+      expect(typedBranches[1]).toEqual(typedBranches[0]);
+      expect(typedBranches[0]).toMatchObject({
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "format", "fields"],
+        properties: {
+          format: { enum: [...GAME_CONFIG_FORMATS] },
+          requireStopped: { type: "boolean" },
+          fields: { minItems: 1, maxItems: 50, items: { oneOf: expect.any(Array) } },
+        },
+      });
+    });
+  });
+
+  it("parses a typed entry for each format, defaulting access to read-write", () => {
+    const entries = [
+      typed("json", "serverfiles/armarserver_config.json", [
+        { pointer: "/game/name", type: "string", maxLength: 64 },
+        { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+        { pointer: "/game/visible", type: "boolean" },
+        { pointer: "/game/gameProperties/disableThirdPerson", type: "boolean" },
+        { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+      ]),
+      typed(
+        "ini",
+        "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini",
+        [
+          { pointer: "/ServerSettings/DifficultyOffset", type: "number", min: 0, max: 1 },
+          // Its section's SCRIPT name part keeps it read-only (spec FR-8906 checks every token).
+          {
+            pointer: "/~1Script~1ShooterGame.ShooterGameMode/bUseCorpseLocator",
+            type: "boolean",
+            access: "read",
+          },
+          { pointer: "/GlobalSetting", type: "string", maxLength: 8, enum: ["a", "b"] },
+        ],
+        { requireStopped: true },
+      ),
+      typed("properties", "server.properties", [
+        { pointer: "/motd", type: "string", maxLength: 59 },
+        { pointer: "/difficulty", type: "string", maxLength: 8, enum: ["easy", "hard"] },
+        { pointer: "/pvp", type: "boolean", text: ["true", "false"] },
+      ]),
+      typed("keyvalue", "serverfiles/cfg/server.cfg", [
+        { pointer: "/hostname", type: "string", maxLength: 64 },
+        { pointer: "/sv_cheats", type: "boolean", text: ["1", "0"] },
+      ]),
+    ];
+    const parsed = GameServerAgentSchema.parse(agentWith(...entries));
+    expect(parsed.writableConfigs).toHaveLength(4);
+    const [json] = parsed.writableConfigs ?? [];
+    expect(json).toMatchObject({ format: "json" });
+    expect(json && "fields" in json ? json.fields.map((field) => field.access) : []).toEqual([
+      "read-write",
+      "read-write",
+      "read-write",
+      "read-write",
+      "read",
+    ]);
+    // A legacy entry beside typed ones is unchanged.
+    const mixed = GameServerAgentSchema.parse(
+      agentWith(entries[0], { path: "lgsm-free.cfg", allowedKeys: ["motd"] }),
+    );
+    expect(mixed.writableConfigs?.[1]).toEqual({ path: "lgsm-free.cfg", allowedKeys: ["motd"] });
+  });
+
+  it("round-trips ~0 and ~1 through parseGameConfigPointer and formatGameConfigPointer", () => {
+    const pointer = "/~1Script~1ShooterGame.ShooterGameMode/a~0b/~01";
+    const tokens = parseGameConfigPointer(pointer);
+    expect(tokens).toEqual(["/Script/ShooterGame.ShooterGameMode", "a~b", "~1"]);
+    expect(formatGameConfigPointer(tokens)).toBe(pointer);
+    expect(parseGameConfigPointer(formatGameConfigPointer(["~/", "x"]))).toEqual(["~/", "x"]);
+    expect(() => parseGameConfigPointer("game/name")).toThrow(/start with \//);
+    expect(() => parseGameConfigPointer("/a~2")).toThrow(/~0/);
+  });
+
+  describe("refusals of the entry", () => {
+    it("refuses an entry with both allowedKeys and fields", () => {
+      expect(
+        issuesOf(
+          agentWith({ ...typed("json", "a.json", [intField("/a")]), allowedKeys: ["motd"] }),
+        ),
+      ).toEqual([
+        "writableConfigs.0: has both allowedKeys and fields: keep allowedKeys for a key=value file edited by key, or format and fields for a typed file, never both",
+      ]);
+    });
+
+    it("refuses a format whose extension doesn't fit the path", () => {
+      expect(issuesOf(agentWith(typed("json", "server.cfg", [intField("/a")])))).toEqual([
+        "writableConfigs.0.path: must end in .json for format: json; choose the format that fits the file, or another file",
+      ]);
+      expect(issuesOf(agentWith(typed("properties", "a.json", [intField("/a")])))[0]).toContain(
+        "must end in .properties for format: properties",
+      );
+      expect(issuesOf(agentWith(typed("ini", "a.txt", [intField("/a")])))[0]).toContain(
+        "must end in .ini, .cfg, .conf for format: ini",
+      );
+    });
+
+    it.each([
+      ["lgsm/config-lgsm/x/x.cfg", "keyvalue", "shell scripts"],
+      ["serverfiles/Config-LGSM/x.ini", "ini", "shell scripts"],
+      ["serverfiles/secrets-armarserver.cfg", "keyvalue", "hold secrets"],
+      ["LGSM/settings.json", "json", "shell scripts"],
+    ])("refuses typed path %j, as legacy entries are refused", (badPath, format, why) => {
+      const issues = issuesOf(agentWith(typed(format, badPath, [intField("/a")])));
+      expect(issues).toHaveLength(1);
+      expect(issues[0]).toMatch(/^writableConfigs\.0\.path: /);
+      expect(issues[0]).toContain(why);
+      expect(issues[0]).toContain("remove this writableConfigs entry");
+    });
+
+    it("refuses more than 8 typed files", () => {
+      const files = Array.from({ length: 9 }, (_, i) =>
+        typed("json", `c${i}.json`, [intField("/a")]),
+      );
+      expect(issuesOf(agentWith(...files.slice(0, 8)))).toEqual([]);
+      expect(issuesOf(agentWith(...files))).toEqual([
+        "writableConfigs: has 9 typed files, over the 8 a plan may grant; drop some, or move their fields into fewer files",
+      ]);
+    });
+
+    it("refuses more than 50 fields in one file", () => {
+      const fields = Array.from({ length: 51 }, (_, i) => intField(`/f${i}`));
+      expect(issuesOf(agentWith(typed("json", "a.json", fields.slice(0, 50))))).toEqual([]);
+      expect(issuesOf(agentWith(typed("json", "a.json", fields)))).toEqual([
+        "writableConfigs.0: fields: may list at most 50 fields in one file; grant fewer fields",
+      ]);
+    });
+
+    it("refuses writableConfigs whose JSON reaches 40 KiB, and keeps the most it accepts under it", () => {
+      const pointer = (file: number, field: number) =>
+        `/${String(file)}/${String(field).padStart(2, "0")}/${"x".repeat(length)}`;
+      let length = 1;
+      const grant = () =>
+        Array.from({ length: GAME_CONFIG_LIMITS.typedFiles }, (_, file) =>
+          typed(
+            "json",
+            `c${file}.json`,
+            Array.from({ length: GAME_CONFIG_LIMITS.fieldsPerFile }, (_, field) =>
+              intField(pointer(file, field)),
+            ),
+          ),
+        );
+      // Grow every pointer until the grant reaches the budget: the one before is the most accepted.
+      while (issuesOf(agentWith(...grant())).length === 0) length += 1;
+      expect(issuesOf(agentWith(...grant()))).toEqual([
+        expect.stringMatching(
+          /^writableConfigs: takes \d+ bytes as JSON, reaching the 40 KiB \(40960 bytes\) the bounds manifest allows; grant fewer fields/,
+        ),
+      ]);
+      length -= 1;
+      const most = GameServerAgentSchema.parse(agentWith(...grant()));
+      const bytes = new TextEncoder().encode(JSON.stringify(most.writableConfigs)).length;
+      expect(bytes).toBeLessThan(40 * 1024);
+      expect(bytes).toBeGreaterThan(40 * 1024 - 400);
+    });
+
+    it("keeps the legacy refusals and messages", () => {
+      expect(
+        issuesOf(agentWith({ path: "config-lgsm/x/common.cfg", allowedKeys: ["motd"] }))[0],
+      ).toContain("remove this writableConfigs entry");
+      expect(issuesOf(agentWith({ path: "settings.json", allowedKeys: ["motd"] }))[0]).toContain(
+        "must use a supported key=value config extension",
+      );
+      expect(
+        issuesOf(
+          agentWith(
+            { path: "server.properties", allowedKeys: ["motd"] },
+            typed("properties", "server.properties", [intField("/max-players")]),
+          ),
+        ),
+      ).toEqual([
+        'writableConfigs.1.path: repeats "server.properties" in writableConfigs; combine its fields into a single entry',
+      ]);
+    });
+  });
+
+  describe("refusals of the pointer", () => {
+    it.each([
+      ["json", "/a/b/c/d/e/f/g/h/i", "names 9 nested members, over the 8 a json pointer may name"],
+      ["ini", "/Section/Sub/Key", "must be /<key> or /<section>/<key> in an ini file"],
+      ["properties", "/a/b", "must be /<key> in a properties file"],
+      ["keyvalue", "/a/b", "must be /<key> in a keyvalue file"],
+    ])("refuses the wrong depth for %s: %j", (format, pointer, message) => {
+      const file = { json: "a.json", ini: "a.ini", properties: "a.properties", keyvalue: "a.txt" }[
+        format
+      ];
+      expect(pointerIssues(format, file ?? "", intField(pointer))).toEqual([
+        expect.stringContaining(`writableConfigs.0.fields.0.pointer: ${message}`),
+      ]);
+      expect(pointerIssues(format, file ?? "", intField("/a"))).toEqual([]);
+    });
+
+    it("refuses a pointer over 256 characters", () => {
+      const at = (length: number) => intField(`/${"a".repeat(length - 1)}`);
+      expect(pointerIssues("json", "a.json", at(256))).toEqual([]);
+      expect(pointerIssues("json", "a.json", at(257))).toEqual([
+        "writableConfigs.0.fields.0.pointer: is 257 characters long, over the 256 a pointer may have; drop this field",
+      ]);
+    });
+
+    it.each(["/caf\u00e9", "/tab\there", "/new\nline", '/say"hi"', "/back\\slash", "/\u007f"])(
+      "refuses a character outside printable ASCII, or a quote or backslash: %j",
+      (pointer) => {
+        expect(pointerIssues("json", "a.json", intField(pointer))).toEqual([
+          'writableConfigs.0.fields.0.pointer: must be printable ASCII without " or \\; drop this field',
+        ]);
+      },
+    );
+
+    it.each(["game/name", "", "/a//b", "/a/", "/a~2"])(
+      "refuses a malformed pointer %j",
+      (pointer) => {
+        const issues = pointerIssues("json", "a.json", intField(pointer));
+        expect(issues).toHaveLength(1);
+        expect(issues[0]).toMatch(/^writableConfigs\.0\.fields\.0\.pointer: /);
+      },
+    );
+
+    it.each(["+ActiveMaps", "-ActiveMaps", ".Value", "!Bans"])(
+      "refuses an ini key starting with %j's first character",
+      (key) => {
+        expect(pointerIssues("ini", "a.ini", intField(`/Section/${key}`))).toEqual([
+          expect.stringMatching(
+            /^writableConfigs\.0\.fields\.0\.pointer: names ".+", whose leading . marks an Unreal list line rather than one value; drop this field$/,
+          ),
+        ]);
+        expect(pointerIssues("ini", "a.ini", intField(`/${key}`))).toHaveLength(1);
+        // The section's name may start with them; only keys are lines of their own.
+        expect(pointerIssues("ini", "a.ini", intField(`/${key}/MaxPlayers`))).toEqual([]);
+      },
+    );
+
+    it("refuses duplicate and overlapping pointers", () => {
+      expect(
+        issuesOf(agentWith(typed("json", "a.json", [intField("/game/x"), intField("/game/x")]))),
+      ).toEqual(["writableConfigs.0.fields.1.pointer: repeats /game/x; keep one field for it"]);
+      expect(
+        issuesOf(agentWith(typed("json", "a.json", [intField("/game/x"), intField("/game")]))),
+      ).toEqual([
+        "writableConfigs.0.fields.1.pointer: overlaps /game/x: a field names one value, never a member, section or key holding another; drop one of them",
+      ]);
+      expect(
+        issuesOf(agentWith(typed("json", "a.json", [intField("/game"), intField("/game/x")]))),
+      ).toHaveLength(1);
+      // Siblings, and names that only share a prefix, don't overlap.
+      expect(
+        issuesOf(
+          agentWith(
+            typed("json", "a.json", [
+              intField("/game/x"),
+              intField("/game/xy"),
+              intField("/gamer"),
+            ]),
+          ),
+        ),
+      ).toEqual([]);
+    });
+
+    it.each([
+      "/password",
+      "/rcon/password",
+      "/adminPassword/x",
+      "/game/passwordAdmin/x",
+      "/a/b/serverToken",
+      "/~1Script~1Session/MaxPlayers",
+    ])("refuses the secret-shaped token in %j, even read-only", (pointer) => {
+      for (const access of ["read", "read-write"]) {
+        expect(pointerIssues("json", "a.json", intField(pointer, { access }))).toEqual([
+          expect.stringMatching(
+            /^writableConfigs\.0\.fields\.0\.pointer: names ".+", which looks like a secret or credential, so not even access: read may grant it \(ADR 0043 D6\); drop this field$/,
+          ),
+        ]);
+      }
+    });
+
+    it.each([
+      "PORT",
+      "IP",
+      "ADDRESS",
+      "BIND",
+      "HOST",
+      "URL",
+      "URI",
+      "ENDPOINT",
+      "RCON",
+      "QUERY",
+      "EXEC",
+      "CMD",
+      "COMMAND",
+      "SCRIPT",
+      "PATH",
+      "DIR",
+      "DIRECTORY",
+      "FOLDER",
+      "FILE",
+      "MOD",
+      "MODS",
+      "PLUGIN",
+      "PLUGINS",
+      "WORKSHOP",
+    ])("refuses read-write on a field named with %s, and grants it read", (part) => {
+      for (const pointer of [
+        `/server_${part.toLowerCase()}`,
+        `/game/server${part[0]}${part.slice(1).toLowerCase()}`,
+      ]) {
+        const format = pointer.split("/").length === 2 ? "properties" : "json";
+        const file = format === "json" ? "a.json" : "a.properties";
+        expect(pointerIssues(format, file, intField(pointer))).toEqual([
+          expect.stringContaining(
+            `writableConfigs.0.fields.0.pointer: names "${pointer.split("/").pop()}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`,
+          ),
+        ]);
+        expect(pointerIssues(format, file, intField(pointer, { access: "read" }))).toEqual([]);
+      }
+    });
+
+    it("lets read-write names through that only contain those letters", () => {
+      for (const pointer of ["/gamemode", "/game_mode", "/level-name", "/hostname", "/ship"]) {
+        expect(pointerIssues("properties", "a.properties", intField(pointer)), pointer).toEqual([]);
+      }
+    });
+  });
+
+  describe("refusals of the limits", () => {
+    const field = (extra: Record<string, unknown>) => pointerIssues("json", "a.json", extra);
+
+    it("refuses a string without maxLength, or with maxLength over 256", () => {
+      expect(field({ pointer: "/a", type: "string" })).toEqual([
+        "writableConfigs.0: fields.0.maxLength: is required for a string field: set it from 1 to 256 bytes",
+      ]);
+      expect(field({ pointer: "/a", type: "string", maxLength: 256 })).toEqual([]);
+      expect(field({ pointer: "/a", type: "string", maxLength: 257 })).toEqual([
+        "writableConfigs.0.fields.0.maxLength: counts UTF-8 bytes and may be at most 256; lower it, or drop this field",
+      ]);
+      expect(field({ pointer: "/a", type: "string", maxLength: 0 })).toHaveLength(1);
+    });
+
+    it("refuses min above max, and an unsafe integer limit", () => {
+      expect(field(intField("/a", { min: 5, max: 4 }))).toEqual([
+        "writableConfigs.0.fields.0.min: must not be above max; swap min and max, or fix one of them",
+      ]);
+      expect(field({ pointer: "/a", type: "number", min: 1.5, max: 1 })).toEqual([
+        "writableConfigs.0.fields.0.min: must not be above max; swap min and max, or fix one of them",
+      ]);
+      expect(
+        field(intField("/a", { min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER })),
+      ).toEqual([]);
+      for (const unsafe of [2 ** 53, -(2 ** 53)]) {
+        const issues = field(intField("/a", unsafe > 0 ? { max: unsafe } : { min: unsafe }));
+        expect(issues).toHaveLength(1);
+        expect(issues[0]).toMatch(
+          /^writableConfigs\.0(\.fields\.0\.(min|max)|: fields\.0\.(min|max)): /,
+        );
+      }
+      expect(field({ pointer: "/a", type: "integer", min: 0 })).toEqual([
+        "writableConfigs.0: fields.0.max: is required for an integer field: set a safe integer",
+      ]);
+      expect(
+        field({ pointer: "/a", type: "number", min: 0, max: Number.POSITIVE_INFINITY }),
+      ).toHaveLength(1);
+    });
+
+    it("refuses an enum with more than 32 values, or a value over 64 characters", () => {
+      const values = (count: number) => Array.from({ length: count }, (_, i) => `v${i}`);
+      const withEnum = (list: string[]) =>
+        field({ pointer: "/a", type: "string", maxLength: 64, enum: list });
+      expect(withEnum(values(32))).toEqual([]);
+      expect(withEnum(values(33))).toEqual([
+        "writableConfigs.0: fields.0.enum: may list at most 32 values; drop enum and rely on maxLength, or list fewer",
+      ]);
+      expect(withEnum(["a".repeat(64)])).toEqual([]);
+      expect(withEnum(["a".repeat(65)])).toEqual([
+        "writableConfigs.0.fields.0.enum.0: must be at most 64 characters; shorten the value, or drop enum",
+      ]);
+    });
+
+    it("refuses boolean spellings that are the same or unsafe in a text file", () => {
+      const bool = (text: unknown) =>
+        pointerIssues("properties", "a.properties", { pointer: "/pvp", type: "boolean", text });
+      expect(bool(["on", "off"])).toEqual([]);
+      expect(bool(["1", "1"])).toEqual([
+        "writableConfigs.0.fields.0.text: must give two different spellings, such as [1, 0]",
+      ]);
+      expect(bool(["yes\nrcon=1", "no"])).toHaveLength(1);
+    });
+  });
+
+  it("refuses dataDir: game-config-recovery, where the agent keeps its recovery copies", () => {
+    expect(
+      issuesOf({ enabled: true, dataDir: "game-config-recovery", allowedActions: ["status"] }),
+    ).toEqual([
+      'dataDir: must not use OpsCrew\'s reserved runtime name "game-config-recovery"; choose a dedicated data folder name such as "data"',
+    ]);
+  });
+
+  it("checks typed pointers with the declared app's game.agent too", () => {
+    const declared = (pointer: string) =>
+      DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          console: "linuxgsm",
+          agent: agentWith(typed("json", "serverfiles/a.json", [intField(pointer)])),
+        },
+      });
+    expect(declared("/game/maxPlayers").success).toBe(true);
+    expect(declared("/game/bindPort").error?.issues[0]?.path).toEqual([
+      "game",
+      "agent",
+      "writableConfigs",
+      0,
+      "fields",
+      0,
+      "pointer",
+    ]);
+  });
+
+  it("names every format's own check through gameConfigPointerIssue", () => {
+    expect(gameConfigPointerIssue("/game/bindPort", "json")).toBeUndefined();
+    expect(gameConfigPointerIssue("/game/bindPort", "json", "read-write")).toContain(
+      "access: read",
+    );
   });
 });

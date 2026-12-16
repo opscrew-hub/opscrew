@@ -285,6 +285,7 @@ export const RESERVED_GAME_DATA_DIRS = new Set([
   "backups",
   "crontab",
   "compose.yaml",
+  "game-config-recovery",
 ]);
 
 /** Supported key=value configuration file extensions for `writableConfigs[].path` (review-177 S5). */
@@ -295,6 +296,46 @@ export const ALLOWED_GAME_CONFIG_EXTENSIONS = [
   ".conf",
   ".txt",
 ] as const;
+
+/**
+ * The file formats a typed `writableConfigs` entry may name (spec FR-8902; ADR 0043, 2026-12-16
+ * amendment). Read by the plan's schema and by both game agents' config adapters, one per format.
+ */
+export const GAME_CONFIG_FORMATS = ["json", "ini", "properties", "keyvalue"] as const;
+
+export type GameConfigFormat = (typeof GAME_CONFIG_FORMATS)[number];
+
+/** The extensions each typed format fits (spec FR-8902). */
+const GAME_CONFIG_FORMAT_EXTENSIONS: Readonly<Record<GameConfigFormat, readonly string[]>> = {
+  json: [".json"],
+  ini: [".ini", ".cfg", ".conf"],
+  properties: [".properties"],
+  keyvalue: [".properties", ".ini", ".cfg", ".conf", ".txt"],
+};
+
+/**
+ * The typed grants' limits (spec FR-8903, FR-8904, FR-8908; research.md R9). They keep the bounds
+ * manifest under about 48 KiB and the largest read reply about 31 KiB, under both agents' 64 KiB
+ * limits. Read by the plan's schema here; the agents get the checked grants in the manifest.
+ */
+export const GAME_CONFIG_LIMITS = {
+  /** Typed files per plan. */
+  typedFiles: 8,
+  /** Fields per typed file. */
+  fieldsPerFile: 50,
+  /** Characters (printable ASCII, so also bytes) per pointer. */
+  pointerLength: 256,
+  /** Tokens per `json` pointer. */
+  jsonPointerTokens: 8,
+  /** A `string` field's largest `maxLength`, in UTF-8 bytes. */
+  stringBytes: 256,
+  /** Values per `enum`. */
+  enumValues: 32,
+  /** Characters per `enum` value. */
+  enumValueLength: 64,
+  /** The JSON of all `writableConfigs` stays below this many bytes when a typed entry is there. */
+  writableConfigsJsonBytes: 40 * 1024,
+} as const;
 
 /**
  * LinuxGSM's own config folders (case-insensitive). LinuxGSM reads the files inside them as shell
@@ -413,6 +454,133 @@ export function isSecretGameConfigKey(key: string): boolean {
   return keyTokens(key).some(
     (token) => SECRET_KEY_TOKENS.has(token) || token.endsWith("PASS") || token.endsWith("PW"),
   );
+}
+
+/**
+ * Name parts that keep a typed field `read` (spec FR-8906): network endpoints, code, locations and
+ * content loaded. A name check backing up the owner's review of the plan, not a boundary.
+ */
+const READ_ONLY_NAME_PARTS = new Set([
+  "PORT",
+  "IP",
+  "ADDRESS",
+  "BIND",
+  "HOST",
+  "URL",
+  "URI",
+  "ENDPOINT",
+  "RCON",
+  "QUERY",
+  "EXEC",
+  "CMD",
+  "COMMAND",
+  "SCRIPT",
+  "PATH",
+  "DIR",
+  "DIRECTORY",
+  "FOLDER",
+  "FILE",
+  "MOD",
+  "MODS",
+  "PLUGIN",
+  "PLUGINS",
+  "WORKSHOP",
+]);
+
+/** Whether owners may only read a typed field, or also change it (spec FR-8903). */
+export const GAME_CONFIG_ACCESS = ["read", "read-write"] as const;
+
+export type GameConfigAccess = (typeof GAME_CONFIG_ACCESS)[number];
+
+/** A `~` that doesn't start `~0` or `~1`, which RFC 6901 doesn't allow. */
+const BAD_POINTER_ESCAPE = /~(?![01])/;
+
+/**
+ * Splits an RFC 6901 JSON Pointer into its tokens, unescaping `~1` to `/` and then `~0` to `~`.
+ * Read by the plan's checks here and by the game agents' config adapters, which get only pointers
+ * {@link gameConfigPointerIssue} accepted.
+ * @throws Error when `pointer` doesn't start with `/` or uses `~` outside `~0` and `~1`.
+ */
+export function parseGameConfigPointer(pointer: string): string[] {
+  if (!pointer.startsWith("/")) {
+    throw new Error(`"${pointer}" is not a JSON Pointer to a value: it must start with /`);
+  }
+  if (BAD_POINTER_ESCAPE.test(pointer)) {
+    throw new Error(`"${pointer}" uses ~ outside ~0 (for ~) and ~1 (for /)`);
+  }
+  return pointer
+    .slice(1)
+    .split("/")
+    .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"));
+}
+
+/**
+ * Writes tokens as an RFC 6901 JSON Pointer, escaping `~` as `~0` and then `/` as `~1`: the inverse
+ * of {@link parseGameConfigPointer}, for code that builds a pointer from member, section or key
+ * names.
+ */
+export function formatGameConfigPointer(tokens: readonly string[]): string {
+  return tokens.map((token) => `/${token.replace(/~/g, "~0").replace(/\//g, "~1")}`).join("");
+}
+
+/**
+ * Why `pointer` can't name a field of a typed `format` file with `access`, or `undefined` when it
+ * can (spec FR-8904 to FR-8906). Read by the plan's schema; SecOps and the agents rely on it.
+ * - every pointer: at most 256 characters of printable ASCII, without `"` or `\`, starting with
+ *   `/`, with valid escapes and no empty token;
+ * - its depth: `json` 1 to 8 tokens, `ini` `/<key>` or `/<section>/<key>`, `properties` and
+ *   `keyvalue` exactly `/<key>`; an `ini` key never starts with `+`, `-`, `.` or `!`;
+ * - no secret-shaped token anywhere ({@link isSecretGameConfigKey}), even with `access: read`;
+ * - with `access: read-write`, no token with a name part that marks a port, an address, a command,
+ *   a file location or loaded content.
+ */
+export function gameConfigPointerIssue(
+  pointer: string,
+  format: GameConfigFormat,
+  access: GameConfigAccess = "read",
+): string | undefined {
+  if (pointer.length > GAME_CONFIG_LIMITS.pointerLength) {
+    return `is ${pointer.length} characters long, over the ${GAME_CONFIG_LIMITS.pointerLength} a pointer may have; drop this field`;
+  }
+  if (!/^[\x20-\x7e]*$/.test(pointer) || /["\\]/.test(pointer)) {
+    return 'must be printable ASCII without " or \\; drop this field';
+  }
+  if (!pointer.startsWith("/")) {
+    return "must be a JSON Pointer starting with /, such as /game/maxPlayers";
+  }
+  if (BAD_POINTER_ESCAPE.test(pointer)) {
+    return "uses ~ outside ~0 (for ~) and ~1 (for /); escape the name as RFC 6901 says";
+  }
+  const tokens = parseGameConfigPointer(pointer);
+  if (tokens.some((token) => token.length === 0)) {
+    return "must not have an empty name (// or a trailing /); name each member, section or key";
+  }
+  if (format === "json" && tokens.length > GAME_CONFIG_LIMITS.jsonPointerTokens) {
+    return `names ${tokens.length} nested members, over the ${GAME_CONFIG_LIMITS.jsonPointerTokens} a json pointer may name; drop this field`;
+  }
+  if (format === "ini" && tokens.length > 2) {
+    return "must be /<key> or /<section>/<key> in an ini file";
+  }
+  if ((format === "properties" || format === "keyvalue") && tokens.length !== 1) {
+    return `must be /<key> in a ${format} file`;
+  }
+  const key = tokens[tokens.length - 1] ?? "";
+  if (format === "ini" && /^[+\-.!]/.test(key)) {
+    return `names "${key}", whose leading ${key[0]} marks an Unreal list line rather than one value; drop this field`;
+  }
+  const secret = tokens.find((token) => isSecretGameConfigKey(token));
+  if (secret !== undefined) {
+    return `names "${secret}", which looks like a secret or credential, so not even access: read may grant it (ADR 0043 D6); drop this field`;
+  }
+  if (access === "read-write") {
+    for (const token of tokens) {
+      const part = keyTokens(token).find((name) => READ_ONLY_NAME_PARTS.has(name));
+      if (part !== undefined) {
+        return `names "${token}", whose ${part} marks a port, address, command, file location or mod that owners may not change; set access: read, or drop this field`;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -554,17 +722,29 @@ export function gameServerBuildMarkerPathIssue(rawPath: string): string | undefi
 
 /**
  * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, not be a file
- * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd`/`pip`/`gnupg` folders,
- * `secrets-*` files, files whose name starts with `.`), AND end in a supported
- * `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured formats like
- * `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).
+ * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd`/`pip`/`gnupg`
+ * folders, `secrets-*` files, files whose name starts with `.`), AND end in an extension that fits
+ * how it is edited. Without `format` (a legacy `allowedKeys` entry) that is a `key=value` extension
+ * (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`), so structured formats like `.json`, `.yaml`, or
+ * `.yml` are never corrupted by line edits (review-177 S5); with `format` (a typed entry) it is
+ * that format's extensions.
  */
-export function gameServerWritableConfigPathIssue(rawPath: string): string | undefined {
+export function gameServerWritableConfigPathIssue(
+  rawPath: string,
+  format?: GameConfigFormat,
+): string | undefined {
   const baseIssue = gameServerPathIssue(rawPath);
   if (baseIssue !== undefined) return baseIssue;
   const own = notGameFileIssue(rawPath);
   if (own !== undefined) return `${own}; remove this writableConfigs entry`;
   const lower = rawPath.toLowerCase();
+  if (format !== undefined) {
+    const extensions = GAME_CONFIG_FORMAT_EXTENSIONS[format];
+    if (!extensions.some((ext) => lower.endsWith(ext))) {
+      return `must end in ${extensions.join(", ")} for format: ${format}; choose the format that fits the file, or another file`;
+    }
+    return undefined;
+  }
   if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
     return `must use a supported key=value config extension (${ALLOWED_GAME_CONFIG_EXTENSIONS.join(", ")}) so config-edit never corrupts structured files like JSON or YAML`;
   }
@@ -630,8 +810,11 @@ export const GameServerConfigKeySchema = z
     }
   });
 
-/** One writable game config file and its exact allowlisted non-secret key names. */
-export const GameServerWritableConfigSchema = z.strictObject({
+/**
+ * A legacy writable game config file and its exact allowlisted non-secret key names, which both
+ * agents' `config-edit` sets by line, never reading the file.
+ */
+export const GameServerLegacyConfigSchema = z.strictObject({
   /** Relative `key=value` config file path inside `/game-data`, for example `server.properties`. */
   path: GameServerWritableConfigPathSchema,
   /** Exact non-secret key names permitted to be edited in this file. */
@@ -642,6 +825,205 @@ export const GameServerWritableConfigSchema = z.strictObject({
       message: "allowedKeys must not contain duplicate key names",
     }),
 });
+export type GameServerLegacyConfig = z.output<typeof GameServerLegacyConfigSchema>;
+
+/** The two spellings of a boolean in a text file, such as `true`/`false` or `1`/`0`. */
+const GameConfigBooleanSpellingSchema = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9_.-]{1,32}$/,
+    "must be 1 to 32 letters, digits, '.', '_' or '-', such as true or 1",
+  );
+
+/** Fields every typed field has (spec FR-8903). */
+const gameConfigFieldBase = {
+  /**
+   * RFC 6901 JSON Pointer to one scalar value, checked against the file's format by
+   * {@link gameConfigPointerIssue}. Read by both agents' config adapters, which read and patch
+   * only granted pointers.
+   */
+  pointer: z.string(),
+  /**
+   * `read-write` (when absent) lets owners change the value; `read` only shows it. Read by both
+   * agents, which refuse a patch to a `read` field.
+   */
+  access: z.enum(GAME_CONFIG_ACCESS).default("read-write"),
+};
+
+/** A message for a limit that must be there, or the default one when it is there but invalid. */
+function requiredLimit(message: string) {
+  return (issue: { readonly input?: unknown }) => (issue.input === undefined ? message : undefined);
+}
+
+/** A typed field's limits put `min` above `max`. */
+const MIN_ABOVE_MAX = {
+  path: ["min"],
+  message: "must not be above max; swap min and max, or fix one of them",
+};
+
+/**
+ * One typed field of a config file: its pointer, its type with limits, and its access (spec
+ * FR-8903). Read by both agents' config adapters: a stored value outside the limits reads as
+ * `invalid` with no value, and a patch must keep within them.
+ */
+export const GameConfigFieldSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...gameConfigFieldBase,
+    type: z.literal("string"),
+    /** The longest value, counted in UTF-8 bytes (1 to 256), not in characters. */
+    maxLength: z
+      .int({ error: requiredLimit("is required for a string field: set it from 1 to 256 bytes") })
+      .min(1, "must be at least 1 byte")
+      .max(
+        GAME_CONFIG_LIMITS.stringBytes,
+        "counts UTF-8 bytes and may be at most 256; lower it, or drop this field",
+      ),
+    /** The only values owners may set: at most 32, each at most 64 characters. */
+    enum: z
+      .array(
+        z
+          .string()
+          .max(
+            GAME_CONFIG_LIMITS.enumValueLength,
+            "must be at most 64 characters; shorten the value, or drop enum",
+          ),
+      )
+      .min(1, "must list at least one value, or be left out")
+      .max(
+        GAME_CONFIG_LIMITS.enumValues,
+        "may list at most 32 values; drop enum and rely on maxLength, or list fewer",
+      )
+      .optional(),
+  }),
+  z
+    .strictObject({
+      ...gameConfigFieldBase,
+      type: z.literal("integer"),
+      /** The lowest value, a safe integer. */
+      min: z.int({ error: requiredLimit("is required for an integer field: set a safe integer") }),
+      /** The highest value, a safe integer. */
+      max: z.int({ error: requiredLimit("is required for an integer field: set a safe integer") }),
+    })
+    .refine((field) => field.min <= field.max, MIN_ABOVE_MAX),
+  z
+    .strictObject({
+      ...gameConfigFieldBase,
+      type: z.literal("number"),
+      /** The lowest value, a finite number. */
+      min: z.number({
+        error: requiredLimit("is required for a number field: set a finite number"),
+      }),
+      /** The highest value, a finite number. */
+      max: z.number({
+        error: requiredLimit("is required for a number field: set a finite number"),
+      }),
+    })
+    .refine((field) => field.min <= field.max, MIN_ABOVE_MAX),
+  z.strictObject({
+    ...gameConfigFieldBase,
+    type: z.literal("boolean"),
+    /**
+     * The spellings of true and false in `ini`, `properties` and `keyvalue` files (when absent,
+     * `true` and `false`). `json` files keep JSON's own booleans.
+     */
+    text: z
+      .tuple([GameConfigBooleanSpellingSchema, GameConfigBooleanSpellingSchema])
+      .refine(([on, off]) => on !== off, "must give two different spellings, such as [1, 0]")
+      .optional(),
+  }),
+]);
+export type GameConfigField = z.output<typeof GameConfigFieldSchema>;
+
+/** True when one token list equals the other or starts it. */
+function pointerTokensOverlap(a: readonly string[], b: readonly string[]): boolean {
+  const shorter = a.length <= b.length ? a : b;
+  const longer = shorter === a ? b : a;
+  return shorter.every((token, index) => token === longer[index]);
+}
+
+/**
+ * A typed writable game config file: its format and the fields owners may read or change (spec
+ * FR-8901 to FR-8907; ADR 0043, 2026-12-16 amendment). Read by both agents, which read and patch
+ * it through the format's adapter.
+ */
+export const GameServerTypedConfigSchema = z
+  .strictObject({
+    /** Relative config file path inside `/game-data`, with an extension that fits `format`. */
+    path: z.string().min(1, "must be a non-empty relative config file path"),
+    /** How the agents parse and patch the file. */
+    format: z.enum(GAME_CONFIG_FORMATS),
+    /** The granted fields: 1 to 50, no two the same or one inside another. */
+    fields: z
+      .array(GameConfigFieldSchema)
+      .min(1, "must list at least one field")
+      .max(
+        GAME_CONFIG_LIMITS.fieldsPerFile,
+        "may list at most 50 fields in one file; grant fewer fields",
+      ),
+    /**
+     * True for a file the game writes back while it runs or as it stops (ARK's
+     * `GameUserSettings.ini`): both agents refuse to patch it while the game runs; reads still work.
+     */
+    requireStopped: z.boolean().optional(),
+  })
+  .superRefine((entry, ctx) => {
+    const pathIssue = gameServerWritableConfigPathIssue(entry.path, entry.format);
+    if (pathIssue !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["path"], message: pathIssue });
+    }
+    const seen: { readonly pointer: string; readonly tokens: readonly string[] }[] = [];
+    for (const [index, field] of entry.fields.entries()) {
+      const issue = gameConfigPointerIssue(field.pointer, entry.format, field.access);
+      if (issue !== undefined) {
+        ctx.addIssue({ code: "custom", path: ["fields", index, "pointer"], message: issue });
+        continue;
+      }
+      const tokens = parseGameConfigPointer(field.pointer);
+      const other = seen.find((earlier) => pointerTokensOverlap(earlier.tokens, tokens));
+      if (other !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["fields", index, "pointer"],
+          message:
+            other.pointer === field.pointer
+              ? `repeats ${field.pointer}; keep one field for it`
+              : `overlaps ${other.pointer}: a field names one value, never a member, section or key holding another; drop one of them`,
+        });
+      }
+      seen.push({ pointer: field.pointer, tokens });
+    }
+  });
+export type GameServerTypedConfig = z.output<typeof GameServerTypedConfigSchema>;
+
+/** A plain answer when a `writableConfigs` entry fits neither shape. */
+function writableConfigEntryError(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== "invalid_union") return undefined;
+  const input = issue.input;
+  if (typeof input !== "object" || input === null) return undefined;
+  if ("allowedKeys" in input && "fields" in input) {
+    return "has both allowedKeys and fields: keep allowedKeys for a key=value file edited by key, or format and fields for a typed file, never both";
+  }
+  const branch = "allowedKeys" in input ? 0 : "fields" in input || "format" in input ? 1 : -1;
+  const issues = issue.errors[branch];
+  if (issues === undefined) {
+    return "must list allowedKeys (a key=value file edited by key) or format and fields (a typed file)";
+  }
+  return issues
+    .map((inner) =>
+      inner.path.length === 0 ? inner.message : `${inner.path.join(".")}: ${inner.message}`,
+    )
+    .join("; ");
+}
+
+/**
+ * One writable game config file: a legacy entry (`path`, `allowedKeys`) or a typed one (`path`,
+ * `format`, `fields`, optional `requireStopped`), never both (spec FR-8901). Read by both agents'
+ * `config-edit` through the bounds manifest.
+ */
+export const GameServerWritableConfigSchema = z.union(
+  [GameServerLegacyConfigSchema, GameServerTypedConfigSchema],
+  { error: writableConfigEntryError },
+);
 export type GameServerWritableConfig = z.output<typeof GameServerWritableConfigSchema>;
 
 /** Safety bounds required when `"game-update"` is in `allowedActions` (ADR 0043 D2 & D3). */
@@ -716,7 +1098,12 @@ export const GameServerAgentSchema = z
       .refine((actions) => new Set(actions).size === actions.length, {
         message: "allowedActions must not contain duplicate actions",
       }),
-    /** Relative `key=value` config files inside `/game-data` and allowlisted non-secret keys (required when `config-edit` is allowed). */
+    /**
+     * Config files inside `/game-data` that `config-edit` may change (required when it is
+     * allowed): legacy `key=value` files with allowlisted non-secret keys, or at most 8 typed files
+     * with granted fields, whose JSON stays under 40 KiB. Read by both agents through the bounds
+     * manifest.
+     */
     writableConfigs: z.array(GameServerWritableConfigSchema).optional(),
     /** Update safety bounds (required when `game-update` is allowed). */
     updateLimits: GameServerUpdateLimitsSchema.optional(),
@@ -803,10 +1190,28 @@ export const GameServerAgentSchema = z
           ctx.addIssue({
             code: "custom",
             path: ["writableConfigs", index, "path"],
-            message: `repeats "${entry.path}" in writableConfigs; combine its allowedKeys into a single entry`,
+            message: `repeats "${entry.path}" in writableConfigs; combine its ${"fields" in entry ? "fields" : "allowedKeys"} into a single entry`,
           });
         }
         seen.add(normalized);
+      }
+      // Only with a typed entry, so every plan that parsed before still parses the same.
+      const typed = agent.writableConfigs.filter((entry) => "fields" in entry).length;
+      if (typed > GAME_CONFIG_LIMITS.typedFiles) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["writableConfigs"],
+          message: `has ${typed} typed files, over the ${GAME_CONFIG_LIMITS.typedFiles} a plan may grant; drop some, or move their fields into fewer files`,
+        });
+      }
+      const bytes =
+        typed === 0 ? 0 : new TextEncoder().encode(JSON.stringify(agent.writableConfigs)).length;
+      if (bytes >= GAME_CONFIG_LIMITS.writableConfigsJsonBytes) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["writableConfigs"],
+          message: `takes ${bytes} bytes as JSON, reaching the 40 KiB (${GAME_CONFIG_LIMITS.writableConfigsJsonBytes} bytes) the bounds manifest allows; grant fewer fields, or shorter pointers and enums`,
+        });
       }
     }
     if (agent.backupLimits !== undefined) {
