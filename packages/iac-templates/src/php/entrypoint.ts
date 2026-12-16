@@ -26,8 +26,9 @@ export interface PhpEntrypointOptions {
   configCache?: boolean;
   /**
    * The web server's command, word by word, which the entrypoint `exec`s. A word holds only
-   * letters, digits and `_@%+=:,./-`, and may read an environment variable as `${NAME}`, such as
-   * `--workers=${OPSCREW_PHP_WORKERS}`, which `opscrew_php_size` exports.
+   * letters, digits and `_@%+=:,./-`, and may read one of OpsCrew's own variables as
+   * `${OPSCREW_…}`, such as `--workers=${OPSCREW_PHP_WORKERS}`, which `opscrew_php_size` exports;
+   * no other variable, so no secret reaches the server's command line.
    */
   webCommand: readonly string[];
 }
@@ -67,12 +68,16 @@ export function phpEntrypointEnv(
 /**
  * The entrypoint script (module comment) for `options`. It runs under `set -eu` and `umask 077`,
  * and every step fails closed: a cache command that fails stops the container with a plain
- * message, as does a missing key, which it names without its value. For Laravel it copies the
+ * message, as does a missing key, which it names without its value (even under `sh -x`). For
+ * Laravel it copies the
  * Blade views the build compiled (`/app/.laravel-views-prewarm`) into `/tmp/laravel/views`, then
  * runs `config:cache`, `route:cache` and `event:cache` (unless `configCache` is false); under
- * Octane it then checks that Octane's state file resolves to `/tmp/laravel/octane-server-state.json`
- * (the app's `config/octane.php` must read `OCTANE_STATE_FILE`, as Octane 2.18 and later publish
- * it), so two releases' containers sharing `storage/` never share it. For Symfony it runs
+ * Octane it then boots the app once to check that Octane's state file resolves to
+ * `/tmp/laravel/octane-server-state.json` (the app's `config/octane.php` must read
+ * `OCTANE_STATE_FILE`, as Octane 2.18 and later publish it), so two releases' containers sharing
+ * `storage/` never share it. That probe writes the value to a file under `/tmp/laravel/` and sends
+ * everything the app prints to stderr, so neither its output nor its errors are taken for the
+ * value. For Symfony it runs
  * `cache:warmup --env=prod`. WordPress, plain PHP and standalone RoadRunner run no framework step.
  */
 export function phpEntrypointSh(
@@ -81,8 +86,9 @@ export function phpEntrypointSh(
 ): string {
   const { runtime, framework, webCommand } = options;
   for (const [name, path] of Object.entries(roots)) {
-    if (path.includes("'"))
-      throw new Error(`The ${name} root can't contain a single quote: ${path}`);
+    if (!PLAIN_PATH.test(path)) {
+      throw new Error(`The ${name} root can hold only letters, digits and _@%+=:,./-: ${path}`);
+    }
   }
   if (webCommand.length === 0) throw new Error("The PHP web command can't be empty.");
   const laravel = framework === "laravel";
@@ -101,8 +107,9 @@ export function phpEntrypointSh(
   ];
   if (key !== undefined) {
     lines.push(
-      `if [ -z "\${${key}:-}" ]; then`,
-      `  printf 'opscrew: ${key} is not set, so the app does not start. OpsCrew generates it on the first deploy; to set it yourself, run npx opscrew values set --redeploy ${key}\\n' >&2`,
+      // `:+set`, so a trace (`sh -x`) shows "set", never the value.
+      `if [ -z "\${${key}:+set}" ]; then`,
+      `  printf 'opscrew: ${key} is not set, so the app does not start. OpsCrew generates it on the first deploy; to make a new one, run npx opscrew rotate app:${key}\\n' >&2`,
       "  exit 1",
       "fi",
     );
@@ -149,11 +156,26 @@ function laravelSteps(configCache: boolean, octane: boolean, roots: PhpEntrypoin
   }
   if (octane) {
     const state = `${roots.tmp}/laravel/octane-server-state.json`;
+    const probe = `${roots.tmp}/laravel/octane-state-probe`;
+    const why =
+      "where the containers of two releases sharing storage/ cannot overwrite it. Add this line to config/octane.php, as Octane 2.18 and later publish it: %s\\n";
+    const line = `"'state_file' => env('OCTANE_STATE_FILE', storage_path('logs/octane-server-state.json')),"`;
     lines.push(
       "# Octane reads octane.state_file, which the app's config/octane.php takes from OCTANE_STATE_FILE.",
-      `_opscrew_state=$(php -d display_errors=stderr -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); echo $app->make("config")->get("octane.state_file", "");')`,
+      "# The app boots to tell, writing the value to a file; what it prints goes to stderr.",
+      `if ! php -d display_errors=stderr -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); file_put_contents("${probe}", (string) $app->make("config")->get("octane.state_file", ""));' >&2; then`,
+      "  printf 'opscrew: the app could not boot to read octane.state_file, so it does not start; fix what it reports above.\\n' >&2",
+      "  exit 1",
+      "fi",
+      "_opscrew_state=",
+      `read -r _opscrew_state < '${probe}' || :`,
+      `rm -f '${probe}'`,
+      'if [ -z "$_opscrew_state" ]; then',
+      `  printf 'opscrew: config/octane.php has no state_file, so Octane would keep its state file at storage/logs/octane-server-state.json, not ${state}, ${why}' ${line} >&2`,
+      "  exit 1",
+      "fi",
       `if [ "$_opscrew_state" != '${state}' ]; then`,
-      `  printf 'opscrew: Octane would keep its state file at "%s", not ${state}, where the containers of two releases sharing storage/ cannot overwrite it. Add this line to config/octane.php, as Octane 2.18 and later publish it: %s\\n' "$_opscrew_state" "'state_file' => env('OCTANE_STATE_FILE', storage_path('logs/octane-server-state.json'))," >&2`,
+      `  printf 'opscrew: Octane would keep its state file at "%s", not ${state}, ${why}' "$_opscrew_state" ${line} >&2`,
       "  exit 1",
       "fi",
     );
@@ -181,14 +203,21 @@ function envOf(
   };
 }
 
-/** A word that means nothing to a POSIX shell, but for `${NAME}` variable reads. */
-const WEB_WORD = /^(?:[A-Za-z0-9_@%+=:,./-]|\$\{[A-Za-z_][A-Za-z0-9_]*\})+$/;
+/** A path that means nothing to a POSIX shell or in a PHP string, so it goes in either as it is. */
+const PLAIN_PATH = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/**
+ * A word that means nothing to a POSIX shell, but for reads of OpsCrew's own variables
+ * (`${OPSCREW_…}`): the server's command line is visible to every process in the container, so
+ * no secret may reach it.
+ */
+const WEB_WORD = /^(?:[A-Za-z0-9_@%+=:,./-]|\$\{OPSCREW_[A-Z0-9_]+\})+$/;
 
 /** `word` for the shell: as it is, or in double quotes when it reads a variable. */
 function shellWord(word: string): string {
   if (!WEB_WORD.test(word)) {
     throw new Error(
-      `The PHP web command's word "${word}" can hold only letters, digits, _@%+=:,./- and \${NAME} variables.`,
+      `The PHP web command's word "${word}" can hold only letters, digits, _@%+=:,./- and \${OPSCREW_…} variables.`,
     );
   }
   return word.includes("$") ? `"${word}"` : word;

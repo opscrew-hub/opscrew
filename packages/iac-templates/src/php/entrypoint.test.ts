@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -153,14 +153,30 @@ describe("phpEntrypointSh", () => {
     );
   });
 
-  it("refuses an empty web command and roots with a single quote", () => {
+  it("reads only OpsCrew's own variables, so no secret reaches the server's command line", () => {
+    for (const word of [`--key=\${APP_KEY}`, `\${DB_PASSWORD}`, `\${OPSCREW}`, `\${opscrew_x}`]) {
+      expect(() =>
+        phpEntrypointSh({ runtime: "php-fpm", framework: "php", webCommand: ["php", word] }),
+      ).toThrow(/OPSCREW_/);
+    }
+    const script = phpEntrypointSh({
+      runtime: "php-fpm",
+      framework: "php",
+      webCommand: ["x", `\${OPSCREW_FPM_MAX_CHILDREN}`],
+    });
+    expect(script.trimEnd().split("\n").at(-1)).toBe(`exec x "\${OPSCREW_FPM_MAX_CHILDREN}"`);
+  });
+
+  it("refuses an empty web command and roots a shell or PHP string can't hold as they are", () => {
     expect(() => phpEntrypointSh({ runtime: "php-fpm", framework: "php", webCommand: [] })).toThrow(
       /can't be empty/,
     );
-    const roots = { app: "/app", tmp: "/t'mp", cgroup: "/sys/fs/cgroup" };
-    expect(() =>
-      phpEntrypointSh({ runtime: "php-fpm", framework: "php", webCommand: ["x"] }, roots),
-    ).toThrow(/single quote/);
+    for (const tmp of ["/t'mp", '/t"mp', "/t$mp", "/t mp", "C:\\tmp"]) {
+      const roots = { app: "/app", tmp, cgroup: "/sys/fs/cgroup" };
+      expect(() =>
+        phpEntrypointSh({ runtime: "swoole", framework: "laravel", webCommand: ["x"] }, roots),
+      ).toThrow(/root can hold only/);
+    }
   });
 });
 
@@ -182,16 +198,28 @@ function shellWorks(): boolean {
 }
 
 /**
- * A fake `php`: it logs its arguments, fails when one of them is OPSCREW_FAKE_FAIL, and answers
- * `php -r` (the Octane state-file check) with OPSCREW_FAKE_STATE_FILE.
+ * A fake `php`: it logs its arguments, each in brackets; prints OPSCREW_FAKE_NOISE to stdout, as
+ * an app's own output during boot; fails, with its error on stdout as Laravel's console prints
+ * it, when one of its arguments is OPSCREW_FAKE_FAIL; logs the cache paths `config:cache` sees;
+ * and answers `php -r` (the Octane state-file probe) by writing OPSCREW_FAKE_STATE_FILE to
+ * OPSCREW_FAKE_PROBE.
  */
 const FAKE_PHP = `#!/bin/sh
-printf '%s\\n' "php $*" >> "$OPSCREW_FAKE_LOG"
+{ printf 'php'; printf '[%s]' "$@"; printf '\\n'; } >> "$OPSCREW_FAKE_LOG"
+if [ -n "\${OPSCREW_FAKE_NOISE:-}" ]; then printf '%s\\n' "$OPSCREW_FAKE_NOISE"; fi
 for arg in "$@"; do
-  if [ "$arg" = "\${OPSCREW_FAKE_FAIL:-}" ]; then echo "fake php: $arg failed" >&2; exit 1; fi
+  if [ "$arg" = "\${OPSCREW_FAKE_FAIL:-}" ]; then echo "fake php: $arg failed"; exit 1; fi
 done
-if [ "$3" = "-r" ]; then printf '%s' "\${OPSCREW_FAKE_STATE_FILE:-}"; fi
+if [ "$2" = "config:cache" ]; then
+  printf 'APP_CONFIG_CACHE=%s\\nAPP_ROUTES_CACHE=%s\\nAPP_EVENTS_CACHE=%s\\nOCTANE_STATE_FILE=%s\\n' \\
+    "\${APP_CONFIG_CACHE-}" "\${APP_ROUTES_CACHE-}" "\${APP_EVENTS_CACHE-}" "\${OCTANE_STATE_FILE-}" \\
+    > "$OPSCREW_FAKE_LOG.env"
+fi
+if [ "$3" = "-r" ]; then printf '%s' "\${OPSCREW_FAKE_STATE_FILE:-}" > "$OPSCREW_FAKE_PROBE"; fi
 `;
+
+/** The fake php's log line for a call with `words`. */
+const call = (...words: string[]) => `php${words.map((word) => `[${word}]`).join("")}`;
 
 const MIB = 1024 * 1024;
 
@@ -222,12 +250,16 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     return roots;
   }
 
-  /** Runs the entrypoint for `options` with `args`, the sizer's env and `env`, in {@link SHELL}. */
+  /**
+   * Runs the entrypoint for `options` with `args`, the sizer's env and `env`, in {@link SHELL}
+   * with `flags` (such as `-x`).
+   */
   function start(
     roots: PhpEntrypointRoots,
     options: PhpEntrypointOptions,
     env: Record<string, string>,
     args: readonly string[] = [],
+    flags: readonly string[] = [],
   ) {
     const script = [
       // The fake php first on PATH, as a POSIX path (Git Bash's on Windows).
@@ -238,11 +270,12 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     writeFileSync(`${dir}/entrypoint.sh`, script);
     const result = spawnSync(
       SHELL[0] as string,
-      [...SHELL.slice(1), `${dir}/entrypoint.sh`, ...args],
+      [...SHELL.slice(1), ...flags, `${dir}/entrypoint.sh`, ...args],
       {
         env: {
           PATH: process.env.PATH,
           OPSCREW_FAKE_LOG: `${dir}/php.log`,
+          OPSCREW_FAKE_PROBE: `${roots.tmp}/laravel/octane-state-probe`,
           ...phpSizerEnv(options.runtime, {}),
           ...env,
         },
@@ -250,7 +283,11 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
       },
     );
     const php = readFileSync(`${dir}/php.log`, "utf8").split("\n").filter(Boolean);
-    return { ...result, php };
+    const cacheEnvFile = `${dir}/php.log.env`;
+    const cacheEnv = existsSync(cacheEnvFile)
+      ? readFileSync(cacheEnvFile, "utf8").split("\n").filter(Boolean)
+      : undefined;
+    return { ...result, php, cacheEnv };
   }
 
   const APP_KEY = fakeSecret("generic-password", "laravel-app-key");
@@ -258,10 +295,12 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
   const octaneState = (roots: PhpEntrypointRoots) =>
     `${roots.tmp}/laravel/octane-server-state.json`;
   const LARAVEL_CACHES = [
-    "php artisan config:cache --no-interaction",
-    "php artisan route:cache --no-interaction",
-    "php artisan event:cache --no-interaction",
+    call("artisan", "config:cache", "--no-interaction"),
+    call("artisan", "route:cache", "--no-interaction"),
+    call("artisan", "event:cache", "--no-interaction"),
   ];
+  const PROBE =
+    /^php\[-d\]\[display_errors=stderr\]\[-r\]\[require "vendor\/autoload\.php"; .*octane\.state_file/;
 
   it("starts Octane: sizes the workers, copies the views, caches, checks the state file", () => {
     const roots = container();
@@ -280,9 +319,8 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     expect(run.stderr).toContain("opscrew: PHP workers: 4, sized by min(2 x 2, (1024 - 256) / 96)");
     expect(run.php.slice(0, 3)).toEqual(LARAVEL_CACHES);
     expect(run.php).toHaveLength(4);
-    expect(run.php[3]).toMatch(
-      /^php -d display_errors=stderr -r require "vendor\/autoload\.php"; .*octane\.state_file/,
-    );
+    expect(run.php[3]).toMatch(PROBE);
+    expect(existsSync(`${roots.tmp}/laravel/octane-state-probe`)).toBe(false);
     expect(readFileSync(`${roots.tmp}/laravel/views/0a1b.php`, "utf8")).toContain("compiled view");
     expect(readFileSync(`${roots.tmp}/laravel/views/sub/2c3d.php`, "utf8")).toContain("nested");
     expect(`${run.stdout}${run.stderr}`).not.toContain(APP_KEY);
@@ -296,6 +334,13 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
       { APP_KEY, OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
     );
     expect(run.status, run.stderr).toBe(0);
+    // What config:cache saw when it ran.
+    expect(run.cacheEnv).toEqual([
+      `APP_CONFIG_CACHE=${roots.tmp}/laravel/config.php`,
+      `APP_ROUTES_CACHE=${roots.tmp}/laravel/routes.php`,
+      `APP_EVENTS_CACHE=${roots.tmp}/laravel/events.php`,
+      `OCTANE_STATE_FILE=${roots.tmp}/laravel/octane-server-state.json`,
+    ]);
     for (const [name, value] of Object.entries(phpEntrypointEnv("swoole", "laravel"))) {
       expect(run.stdout).toContain(`${name}=${value.replace("/tmp", roots.tmp)}\n`);
     }
@@ -334,7 +379,8 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toBe("rr\n");
     expect(run.php).toHaveLength(1);
-    expect(run.php[0]).toMatch(/^php -d display_errors=stderr -r /);
+    expect(run.php[0]).toMatch(PROBE);
+    expect(run.cacheEnv).toBeUndefined();
     expect(readFileSync(`${roots.tmp}/laravel/views/0a1b.php`, "utf8")).toContain("compiled view");
   });
 
@@ -348,7 +394,8 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
         { APP_KEY, OPSCREW_FAKE_FAIL: step, OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
       );
       expect(run.status).toBe(1);
-      expect(run.stdout).toBe("");
+      // Artisan's own error, and no web server.
+      expect(run.stdout).toBe(`fake php: ${step} failed\n`);
       expect(run.stderr).toContain(
         `opscrew: php artisan ${step} failed, so the app does not start; fix what it reports above, or set build.phpConfigCache to false to start without the caches.`,
       );
@@ -373,7 +420,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
       expect(run.status).toBe(1);
       expect(run.stdout).toBe("");
       expect(run.stderr).toBe(
-        "opscrew: APP_KEY is not set, so the app does not start. OpsCrew generates it on the first deploy; to set it yourself, run npx opscrew values set --redeploy APP_KEY\n",
+        "opscrew: APP_KEY is not set, so the app does not start. OpsCrew generates it on the first deploy; to make a new one, run npx opscrew rotate app:APP_KEY\n",
       );
       expect(run.php).toEqual([]);
     }
@@ -397,6 +444,87 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     );
   });
 
+  it("says when the app's config/octane.php has no state_file", () => {
+    const roots = container();
+    const run = start(
+      roots,
+      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"] },
+      { APP_KEY, OPSCREW_FAKE_STATE_FILE: "" },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stdout).not.toContain("web");
+    expect(run.stderr).toContain(
+      "opscrew: config/octane.php has no state_file, so Octane would keep its state file at storage/logs/octane-server-state.json, not ",
+    );
+    expect(run.stderr).toContain("Add this line to config/octane.php");
+  });
+
+  it("stops with a plain message when the state-file probe can't boot the app", () => {
+    const roots = container();
+    const run = start(
+      roots,
+      { runtime: "frankenphp-octane", framework: "laravel", webCommand: ["echo", "web"] },
+      { APP_KEY, OPSCREW_FAKE_FAIL: "-r", OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
+    );
+    expect(run.status).toBe(1);
+    // The app's error (on PHP's stdout) goes to stderr, followed by OpsCrew's message.
+    expect(run.stderr).toContain(
+      "fake php: -r failed\nopscrew: the app could not boot to read octane.state_file, so it does not start; fix what it reports above.\n",
+    );
+    expect(run.stdout).not.toContain("fake php: -r failed");
+    expect(run.stdout).not.toContain("web");
+  });
+
+  it("starts when the app prints while it boots for the probe, and never compares that output", () => {
+    const roots = container();
+    const run = start(
+      roots,
+      {
+        runtime: "roadrunner",
+        framework: "laravel",
+        configCache: false,
+        webCommand: ["echo", "rr"],
+      },
+      {
+        APP_KEY,
+        OPSCREW_FAKE_NOISE: "Deprecated: something",
+        OPSCREW_FAKE_STATE_FILE: octaneState(roots),
+      },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe("rr\n");
+    expect(run.stderr).toContain("Deprecated: something\n");
+  });
+
+  it.each<[string, PhpEntrypointOptions, Record<string, string>, string]>([
+    [
+      "APP_KEY",
+      { runtime: "frankenphp-octane", framework: "laravel", webCommand: ["echo", "web"] },
+      {},
+      "web",
+    ],
+    [
+      "APP_SECRET",
+      { runtime: "php-fpm", framework: "symfony", webCommand: ["echo", "sf"] },
+      {},
+      "sf",
+    ],
+  ])("never shows %s under sh -x", (name, options, extra, web) => {
+    const roots = container();
+    const value = fakeSecret("generic-password", `trace-${name}`);
+    const run = start(
+      roots,
+      options,
+      { [name]: value, OPSCREW_FAKE_STATE_FILE: octaneState(roots), ...extra },
+      [],
+      ["-x"],
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe(`${web}\n`);
+    expect(run.stderr).toContain("+ ");
+    expect(`${run.stdout}${run.stderr}`).not.toContain(value);
+  });
+
   it("stops with a plain error when the image has no prewarmed views", () => {
     const roots = container({ prewarm: false });
     const run = start(
@@ -414,7 +542,9 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const options = { runtime: "php-fpm", framework: "symfony", webCommand: ["env"] } as const;
     const run = start(roots, options, { APP_SECRET });
     expect(run.status, run.stderr).toBe(0);
-    expect(run.php).toEqual(["php bin/console cache:warmup --env=prod --no-interaction"]);
+    expect(run.php).toEqual([
+      call("bin/console", "cache:warmup", "--env=prod", "--no-interaction"),
+    ]);
     expect(run.stdout).toContain(`APP_CACHE_DIR=${roots.tmp}/symfony/cache\n`);
     expect(run.stdout).toContain(`APP_LOG_DIR=${roots.tmp}/symfony/log\n`);
 
@@ -448,19 +578,19 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
       [
         "a queue worker",
         ["php", "artisan", "queue:work", "--tries=3"],
-        "php artisan queue:work --tries=3",
+        call("artisan", "queue:work", "--tries=3"),
       ],
-      ["Horizon", ["php", "artisan", "horizon"], "php artisan horizon"],
-      ["the scheduler", ["php", "artisan", "schedule:work"], "php artisan schedule:work"],
+      ["Horizon", ["php", "artisan", "horizon"], call("artisan", "horizon")],
+      ["the scheduler", ["php", "artisan", "schedule:work"], call("artisan", "schedule:work")],
       [
         "a worker through sh -c",
         ["sh", "-c", 'exec php artisan queue:work --queue="high, low"'],
-        "php artisan queue:work --queue=high, low",
+        call("artisan", "queue:work", "--queue=high, low"),
       ],
       [
         "the release command",
         ["php", "artisan", "migrate", "--force"],
-        "php artisan migrate --force",
+        call("artisan", "migrate", "--force"),
       ],
     ])("%s runs as it is, without the web's steps", (_name, args, logged) => {
       const roots = container();
