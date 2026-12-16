@@ -204,3 +204,130 @@ describe("the ASGI and WSGI entrypoints of an app", () => {
     expect(signals.asgi?.target).toBe("proj.asgi:application");
   });
 });
+
+describe("the dependencies it reads (review of #404)", () => {
+  it("skips a Pipfile's dev-packages", async () => {
+    const signals = await runtimeOf({
+      Pipfile: '[packages]\ndjango = "*"\ngunicorn = "*"\n\n[dev-packages]\nuvicorn = "*"\n',
+    });
+    expect(signals.servers).toEqual(["gunicorn"]);
+    expect(signals.gunicornUvicorn).toBe(false);
+  });
+
+  it("reads requirements with comments, markers and hash continuations", async () => {
+    const hash = `sha256:${"0".repeat(64)}`;
+    const signals = await runtimeOf({
+      "requirements.txt": [
+        "# uvicorn is only for development",
+        "# uvicorn==0.32.0",
+        `gunicorn==23.0.0 \\`,
+        `    --hash=${hash}`,
+        'granian==2.5.0 ; python_version >= "3.10"  # the server',
+        "",
+      ].join("\n"),
+    });
+    expect(signals.servers).toEqual(["granian", "gunicorn"]);
+  });
+});
+
+describe("Django's settings and entrypoints (review of #404)", () => {
+  it("reads a settings file of many blank lines in linear time", async () => {
+    const settings = `${"\n".repeat(200_000)}WSGI_APPLICATION = "proj.wsgi.application"\n`;
+    const started = performance.now();
+    const signals = await runtimeOf({
+      "requirements.txt": "django\n",
+      "proj/settings.py": settings,
+      "proj/wsgi.py": "application = get_wsgi_application()\n",
+    });
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(signals.wsgi?.target).toBe("proj.wsgi:application");
+  });
+
+  it("reads a parenthesised value split over lines", async () => {
+    const signals = await runtimeOf({
+      "requirements.txt": "django\n",
+      "config/settings.py": 'WSGI_APPLICATION = (\n    "config.wsgi.application"\n)\n',
+      "config/wsgi.py": "application = get_wsgi_application()\n",
+      "app/wsgi.py": "application = None\n",
+    });
+    expect(signals.wsgi?.file).toBe("config/wsgi.py");
+  });
+
+  it("ignores a setting inside a triple-quoted string", async () => {
+    const signals = await runtimeOf({
+      "requirements.txt": "django\n",
+      "config/settings.py": [
+        '"""Settings.',
+        "",
+        "WSGI_APPLICATION = 'decoy.wsgi.application'",
+        '"""',
+        "NOTE = '''",
+        "WSGI_APPLICATION = 'decoy.wsgi.application'",
+        "'''",
+        "WSGI_APPLICATION = 'config.wsgi.application'",
+        "",
+      ].join("\n"),
+      "config/wsgi.py": "application = get_wsgi_application()\n",
+      "decoy/wsgi.py": "application = None\n",
+    });
+    expect(signals.wsgi?.file).toBe("config/wsgi.py");
+  });
+
+  it("prefers the asgi.py and wsgi.py beside the settings over the alphabetically first", async () => {
+    const flat = await runtimeOf({
+      "requirements.txt": "django\n",
+      "proj/settings.py": "DEBUG = False\n",
+      "proj/wsgi.py": "application = get_wsgi_application()\n",
+      "proj/asgi.py": "application = get_asgi_application()\n",
+      "bad/wsgi.py": "application = None\n",
+      "bad/asgi.py": "application = None\n",
+    });
+    expect(flat.wsgi?.file).toBe("proj/wsgi.py");
+    expect(flat.asgi?.file).toBe("proj/asgi.py");
+
+    const settingsPackage = await runtimeOf({
+      "requirements.txt": "django\n",
+      "proj/settings/production.py": "DEBUG = False\n",
+      "proj/wsgi.py": "application = get_wsgi_application()\n",
+      "bad/wsgi.py": "application = None\n",
+    });
+    expect(settingsPackage.wsgi?.file).toBe("proj/wsgi.py");
+  });
+
+  it("names the interface only from an entrypoint it found, not from Channels alone", async () => {
+    const channelsWsgiOnly = await runtimeOf({
+      "requirements.txt": "django\nchannels\n",
+      "proj/wsgi.py": "application = get_wsgi_application()\n",
+    });
+    expect(channelsWsgiOnly.wsgi?.file).toBe("proj/wsgi.py");
+    expect(channelsWsgiOnly.interface).toBeUndefined();
+
+    const asgiOnly = await runtimeOf({
+      "requirements.txt": "django\n",
+      "proj/asgi.py": "application = get_asgi_application()\n",
+    });
+    expect(asgiOnly.asgi?.file).toBe("proj/asgi.py");
+    expect(asgiOnly.interface).toBeUndefined();
+  });
+});
+
+describe("app objects (review of #404)", () => {
+  it("skips docs, fixtures and migrations", async () => {
+    const signals = await runtimeOf({
+      "requirements.txt": "fastapi\nuvicorn\n",
+      "docs/tutorial/app.py": "app = FastAPI()\n",
+      "fixtures/app.py": "app = FastAPI()\n",
+      "migrations/app.py": "app = FastAPI()\n",
+      "src/svc/main.py": "app = FastAPI()\n",
+    });
+    expect(signals.asgi?.file).toBe("src/svc/main.py");
+  });
+
+  it("reads a file that starts with a UTF-8 byte order mark", async () => {
+    const signals = await runtimeOf({
+      "requirements.txt": "flask\n",
+      "app.py": "\uFEFFapp = Flask(__name__)\n",
+    });
+    expect(signals.wsgi?.target).toBe("app:app");
+  });
+});

@@ -3,8 +3,8 @@ import { readTextIfExists } from "@opscrew/core";
 import { normalizeAppDir } from "./app-dir";
 import { listProjectFiles } from "./files";
 import { type Dependency, readUnits } from "./manifests";
-import { basenameRel, depthOf, dirnameRel, isWithin, relativeTo } from "./paths";
-import { isAppCodeFile, pythonModule } from "./sources";
+import { basenameRel, depthOf, dirnameRel, isWithin, joinRel, relativeTo } from "./paths";
+import { isNonAppEnvDir, isRuntimeCodeFile, pythonModule, scanSource } from "./sources";
 import { DJANGO_SETTINGS, MAX_SOURCE_FILES, stripComments } from "./trusted-proxy";
 
 /** A production ASGI/WSGI server an app can install (feature 084). */
@@ -59,22 +59,13 @@ const EXTRA_SERVERS: Record<string, Record<string, PythonServer>> = {
   channels: { daphne: "daphne" },
 };
 
-/** An app object of a framework: `app = FastAPI()`, `app: Litestar = litestar.Litestar(...)`. */
-const APP_OBJECT =
-  /^([A-Za-z_]\w*)\s*(?::\s*[\w.]+\s*)?=\s*(?:[\w.]+\.)?(FastAPI|Starlette|Litestar|Quart|Flask)\(/gm;
-const APP_FRAMEWORKS: Record<string, PythonWebFramework> = {
-  FastAPI: "fastapi",
-  Starlette: "starlette",
-  Litestar: "litestar",
-  Quart: "quart",
-  Flask: "flask",
+const WEB_FRAMEWORKS: Record<string, "asgi" | "wsgi"> = {
+  fastapi: "asgi",
+  starlette: "asgi",
+  litestar: "asgi",
+  quart: "asgi",
+  flask: "wsgi",
 };
-const ASGI_FRAMEWORKS: ReadonlySet<PythonWebFramework> = new Set([
-  "fastapi",
-  "starlette",
-  "litestar",
-  "quart",
-]);
 
 /** The shallowest path first, then by name. */
 const byDepth = (a: string, b: string) => depthOf(a) - depthOf(b) || (a < b ? -1 : 1);
@@ -122,7 +113,13 @@ export async function detectPythonRuntime(
   if (installed.size === 0) return signals;
 
   const code = files
-    .filter((file) => file.endsWith(".py") && isWithin(dir, file) && isAppCodeFile(file))
+    .filter(
+      (file) =>
+        file.endsWith(".py") &&
+        isWithin(dir, file) &&
+        isRuntimeCodeFile(file) &&
+        !isNonAppEnvDir(file),
+    )
     .sort(byDepth)
     .slice(0, MAX_SOURCE_FILES);
   const entrypoint = (
@@ -141,18 +138,18 @@ export async function detectPythonRuntime(
       if (found !== undefined) signals[kind] = entrypoint(found.file, found.variable, "django");
     }
     if (signals.asgi !== undefined || signals.wsgi !== undefined) {
-      signals.interface = signals.channels ? "asgi" : "wsgi";
+      const wanted = signals.channels ? "asgi" : "wsgi";
+      if (signals[wanted] !== undefined) signals.interface = wanted;
       return signals;
     }
   }
 
   for (const file of code) {
-    const text = await read(file);
-    for (const match of text?.matchAll(APP_OBJECT) ?? []) {
-      const framework = APP_FRAMEWORKS[match[2] ?? ""];
-      if (match[1] === undefined || framework === undefined || !installed.has(framework)) continue;
-      const kind = ASGI_FRAMEWORKS.has(framework) ? "asgi" : "wsgi";
-      signals[kind] = entrypoint(file, match[1], framework);
+    const text = (await read(file))?.replace(/^\uFEFF/, "") ?? "";
+    for (const { variable, framework } of scanSource(text).appObjects) {
+      const kind = WEB_FRAMEWORKS[framework];
+      if (kind === undefined || !installed.has(framework)) continue;
+      signals[kind] = entrypoint(file, variable, framework as PythonWebFramework);
       signals.interface = kind;
       return signals;
     }
@@ -162,24 +159,51 @@ export async function detectPythonRuntime(
 
 /**
  * Django's ASGI or WSGI application: the module `ASGI_APPLICATION` or `WSGI_APPLICATION` names in
- * its settings, when its file is among `code`, else the shallowest `asgi.py` or `wsgi.py`.
+ * its settings, when its file is among `code`, else the `asgi.py` or `wsgi.py` of a settings
+ * file's package (the folder above a `settings/` package), else the shallowest one.
  */
 async function djangoEntrypoint(
   kind: "asgi" | "wsgi",
   code: readonly string[],
   read: (file: string) => Promise<string | undefined>,
 ): Promise<{ file: string; variable: string } | undefined> {
+  // [ \t] rather than \s before the name and around `=`, so a run of blank lines can't make
+  // the search quadratic; only the span after `(` may hold newlines.
   const setting = new RegExp(
-    `^\\s*${kind.toUpperCase()}_APPLICATION\\s*=\\s*["']([\\w.]+)\\.(\\w+)["']`,
+    `^[ \\t]*${kind.toUpperCase()}_APPLICATION[ \\t]*=[ \\t]*(?:\\([ \\t\\r\\n]*)?["']([\\w.]+)\\.(\\w+)["']`,
     "m",
   );
-  for (const file of code.filter((f) => DJANGO_SETTINGS.test(f))) {
-    const match = setting.exec(stripComments((await read(file)) ?? "", "hash"));
+  const settings = code.filter((f) => DJANGO_SETTINGS.test(f));
+  for (const file of settings) {
+    const text = stripComments(dropTripleQuoted((await read(file)) ?? ""), "hash");
+    const match = setting.exec(text);
     if (match?.[1] === undefined || match[2] === undefined) continue;
     const path = `${match[1].split(".").join("/")}.py`;
     const module = code.find((f) => f === path || f.endsWith(`/${path}`));
     if (module !== undefined) return { file: module, variable: match[2] };
   }
+  const files = new Set(code);
+  for (const file of settings) {
+    const folder = dirnameRel(file);
+    const project = basenameRel(folder) === "settings" ? dirnameRel(folder) : folder;
+    const beside = joinRel(project, `${kind}.py`);
+    if (files.has(beside)) return { file: beside, variable: "application" };
+  }
   const file = code.find((f) => basenameRel(f) === `${kind}.py`);
   return file === undefined ? undefined : { file, variable: "application" };
+}
+
+/** `text` without its triple-quoted strings (docstrings), each scanned once. */
+function dropTripleQuoted(text: string): string {
+  const opener = /"""|'''/g;
+  let out = "";
+  let at = 0;
+  for (let match = opener.exec(text); match !== null; match = opener.exec(text)) {
+    out += text.slice(at, match.index);
+    const close = text.indexOf(match[0], match.index + 3);
+    if (close === -1) return out;
+    at = close + 3;
+    opener.lastIndex = at;
+  }
+  return out + text.slice(at);
 }

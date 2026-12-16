@@ -60,6 +60,16 @@ describe("source signals", () => {
       { variable: "server", framework: "flask" },
     ]);
     expect(py.ports).toEqual([8001]);
+    expect(
+      scanSource(
+        "a = Starlette()\nb = starlette.applications.Starlette()\nc: Litestar = litestar.Litestar([])\nd = quart.Quart(__name__)",
+      ).appObjects,
+    ).toEqual([
+      { variable: "a", framework: "starlette" },
+      { variable: "b", framework: "starlette" },
+      { variable: "c", framework: "litestar" },
+      { variable: "d", framework: "quart" },
+    ]);
     expect(py.urlSchemes).toEqual(["redis"]);
   });
 

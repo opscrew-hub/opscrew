@@ -80,9 +80,12 @@ export function isEnvSourceFile(path: string): boolean {
   return !isNonAppEnvDir(path);
 }
 
-/** A Python app object such as `app = FastAPI()`, `app = Celery("proj")` or `huey = RedisHuey()`. */
+/**
+ * A Python app object such as `app = FastAPI()`, `app = Litestar(...)`, `app = Celery("proj")` or
+ * `huey = RedisHuey()`.
+ */
 export interface PythonAppObject {
-  framework: "fastapi" | "flask" | "celery" | "huey";
+  framework: "fastapi" | "flask" | "starlette" | "litestar" | "quart" | "celery" | "huey";
   variable: string;
 }
 
@@ -245,10 +248,13 @@ const FILE_ROUTES: readonly RegExp[] = [
 ];
 
 const APP_OBJECT =
-  /^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[\w.]+\s*)?=\s*(?:fastapi\.|flask\.|celery\.|huey\.)?(FastAPI|Flask|Celery|(?:Redis|PriorityRedis|RedisExpire|PriorityRedisExpire|Sqlite|Memory|File)?Huey)\(/gm;
+  /^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[\w.]+\s*)?=\s*(?:fastapi\.|flask\.|celery\.|huey\.|starlette\.(?:applications\.)?|litestar\.|quart\.)?(FastAPI|Flask|Starlette|Litestar|Quart|Celery|(?:Redis|PriorityRedis|RedisExpire|PriorityRedisExpire|Sqlite|Memory|File)?Huey)\(/gm;
 const APP_FRAMEWORKS: Record<string, PythonAppObject["framework"]> = {
   FastAPI: "fastapi",
   Flask: "flask",
+  Starlette: "starlette",
+  Litestar: "litestar",
+  Quart: "quart",
   Celery: "celery",
 };
 const SQLITE_FILE = /\bnew\s+(?:\w+\.)?Database\(\s*["'`]([^"'`]+\.(?:db|sqlite3?))["'`]/g;
