@@ -106,5 +106,31 @@ describe("volumeOwnerWarning", () => {
     expect(
       volumeOwnerWarning(onSqlite("railpack", { deployed: false }), onSqlite("buildpacks")),
     ).toBeUndefined();
+    expect(
+      volumeOwnerWarning(onSqlite("own-dockerfile"), onSqlite("own-dockerfile")),
+    ).toBeUndefined();
+  });
+
+  it("gives the chown when a PHP runtime changes the image's user on the same builder (083)", () => {
+    // OpsCrew's Dockerfile runs a PHP runtime as 10001:10001, its Node.js image as 1000:1000.
+    const php = (phpRuntime?: "php-fpm") => {
+      const plan = onSqlite("generated-dockerfile");
+      return DeployPlanSchema.parse({
+        ...plan,
+        app: {
+          ...plan.app,
+          build: {
+            ...plan.app.build,
+            runtime: { language: "php", version: "8.4" },
+            probe: "php",
+            ...(phpRuntime === undefined ? {} : { phpRuntime }),
+          },
+        },
+      });
+    };
+    expect(volumeOwnerWarning(php(), php("php-fpm"))).toBe(
+      `The app's image now runs as 10001:10001 instead of 1000:1000 (its PHP runtime is now php-fpm, app.build.phpRuntime in opscrew/plan.yaml), but its SQLite volume keeps the owner Docker gave it when it was made (1000:1000), so the new version may not be able to write its database. Before you deploy it, run on the server: \`docker run --rm --user 0 --entrypoint chown -v shop_sqlite:/d ${IMAGES.caddy.ref} -R 10001:10001 /d\`.`,
+    );
+    expect(volumeOwnerWarning(php("php-fpm"), php("php-fpm"))).toBeUndefined();
   });
 });
