@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { otherActiveApps } from "@opscrew/connector-ssh-host";
+import { linuxGsmHomeDir, otherActiveApps } from "@opscrew/connector-ssh-host";
 import {
   exists,
   formatMoney,
@@ -19,6 +19,7 @@ import {
   isCloudProvider,
   isCloudTarget,
   isServerlessProvider,
+  linuxGsmOf,
   monitoringOf,
   monitoringServerName,
   type ProjectFacts,
@@ -688,6 +689,7 @@ export function moveSummary(
     ? `; the app stays offline from then ${untilSwitched(plan)}`
     : "";
   const cloudOld = isCloudProvider(from.provider);
+  const world = gameWorldWarning(plan, from, { old, fresh });
   const prepare = isCloudTarget(to)
     ? `Create ${fresh} (${to.serverType} in ${to.location}) next to ${old}.`
     : to.provider === "own" && to.shares !== undefined
@@ -725,7 +727,26 @@ export function moveSummary(
     ...(minutes !== undefined ? { expectedDowntimeMinutes: minutes } : {}),
     ...(preCopy !== undefined ? { preCopyMinutes: preCopy } : {}),
     changes,
+    ...(world !== undefined ? { warnings: [world] } : {}),
   };
+}
+
+/**
+ * A bare-metal LinuxGSM game server's files, its world and saves, are no data the move copies:
+ * the game starts afresh on the new side, and the old side keeps them only on a server the user
+ * owns (`--finish` deletes a cloud server with them).
+ */
+function gameWorldWarning(
+  plan: DeployPlan,
+  from: DeployTarget,
+  words: { old: string; fresh: string },
+): string | undefined {
+  if (linuxGsmOf(plan) === undefined) return undefined;
+  const home = linuxGsmHomeDir(plan.app.name);
+  const after = isCloudProvider(from.provider)
+    ? `, and \`${FINISH_COMMAND}\` deletes ${words.old} with them`
+    : `; they stay on ${words.old}`;
+  return `Game world: the LinuxGSM game server's files in ${home} (its world and saves) are not copied, so the game starts with a fresh world on ${words.fresh}${after}. To keep them, back up ${home} on ${words.old} before you start the move.`;
 }
 
 /** A data mount in words, for the summary. */
@@ -734,7 +755,8 @@ function dataLine(plan: DeployPlan, mount: MoveData): string {
   return mount.copy ? `${what}, copied` : `${what}, starts empty. ${emptyLoses(plan, mount.owner)}`;
 }
 
-function summaryText(
+/** The move's summary as said before it starts (exported for tests). */
+export function summaryText(
   summary: RetargetSummary,
   plan: DeployPlan,
   bucketLines: string[],
@@ -755,6 +777,7 @@ function summaryText(
       ? `Extra cost: none for ${fresh}${billed}.`
       : `Extra cost while both run: ${formatMoney(summary.extraMonthly)} per month for ${fresh}${billed}.`,
     ...notes,
+    ...(summary.warnings ?? []),
     ...(summary.data.length === 0
       ? summary.expectedDowntimeMinutes === undefined
         ? [`Data: none on ${old}, so the app stays online until the switch.`]
