@@ -134,6 +134,105 @@ describe("the PHP runtime signals of an app", () => {
     expect(signals.phpVersion).toEqual({ minor: "8.5", from: "constraint" });
   });
 
+  it("finds Symfony's AssetMapper only in composer.lock's production packages", async () => {
+    const composer = json({ require: { "symfony/framework-bundle": "7.4.*" } });
+    const locked = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": lock([{ name: "Symfony/Asset-Mapper", version: "v7.4.0" }]),
+    });
+    expect(locked.assetMapper).toEqual({ importmap: false });
+    const none = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": json({
+        packages: [{ name: "symfony/asset", version: "v7.4.0" }],
+        "packages-dev": [{ name: "symfony/asset-mapper", version: "v7.4.0" }],
+      }),
+      "importmap.php": "<?php\nreturn [];\n",
+    });
+    expect(none.assetMapper).toBeUndefined();
+    // Without composer.lock, composer.json's require (never require-dev) tells.
+    const unlocked = await runtimeOf({
+      "composer.json": json({
+        require: { "symfony/asset-mapper": "7.4.*" },
+        "require-dev": { "symfonycasts/tailwind-bundle": "^0.10" },
+      }),
+    });
+    expect(unlocked.assetMapper).toEqual({ importmap: false });
+    const devOnly = await runtimeOf({
+      "composer.json": json({ "require-dev": { "symfony/asset-mapper": "7.4.*" } }),
+    });
+    expect(devOnly.assetMapper).toBeUndefined();
+    // A lock that leaves it out wins over composer.json.
+    const stale = await runtimeOf({
+      "composer.json": json({ require: { "symfony/asset-mapper": "7.4.*" } }),
+      "composer.lock": lock([]),
+    });
+    expect(stale.assetMapper).toBeUndefined();
+  });
+
+  it("finds AssetMapper's importmap.php and the Tailwind bundle locked for production", async () => {
+    const composer = json({ require: { "symfony/framework-bundle": "7.4.*" } });
+    const both = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": lock([
+        { name: "symfony/asset-mapper", version: "v7.4.0" },
+        { name: "symfonycasts/tailwind-bundle", version: "v0.10.0" },
+      ]),
+      "importmap.php": "<?php\nreturn [];\n",
+    });
+    expect(both.assetMapper).toEqual({ importmap: true, tailwind: { binary: false } });
+    const devTailwind = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": json({
+        packages: [{ name: "symfony/asset-mapper", version: "v7.4.0" }],
+        "packages-dev": [{ name: "symfonycasts/tailwind-bundle", version: "v0.10.0" }],
+      }),
+    });
+    expect(devTailwind.assetMapper).toEqual({ importmap: false });
+    const inFolder = await runtimeOf(
+      {
+        "apps/shop/composer.json": composer,
+        "apps/shop/composer.lock": lock([{ name: "symfony/asset-mapper", version: "v7.4.0" }]),
+        "apps/shop/importmap.php": "<?php\nreturn [];\n",
+      },
+      "apps/shop",
+    );
+    expect(inFolder.assetMapper).toEqual({ importmap: true });
+    const unlockedTailwind = await runtimeOf({
+      "composer.json": json({
+        require: { "symfony/asset-mapper": "7.4.*", "symfonycasts/tailwind-bundle": "^0.10" },
+      }),
+    });
+    expect(unlockedTailwind.assetMapper).toEqual({ importmap: false, tailwind: { binary: false } });
+  });
+
+  it("reads the Tailwind bundle's binary_version major and whether it names its own binary", async () => {
+    const files = (config: string) => ({
+      "composer.json": json({ require: { "symfony/framework-bundle": "7.4.*" } }),
+      "composer.lock": lock([
+        { name: "symfony/asset-mapper", version: "v7.4.0" },
+        { name: "symfonycasts/tailwind-bundle", version: "v0.10.0" },
+      ]),
+      "config/packages/symfonycasts_tailwind.yaml": config,
+    });
+    const v3 = await runtimeOf(files("symfonycasts_tailwind:\n    binary_version: 'v3.4.17'\n"));
+    expect(v3.assetMapper?.tailwind).toEqual({ major: 3, binary: false });
+    const own = await runtimeOf(
+      files(
+        "symfonycasts_tailwind:\n    binary_version: v4.1.0\n    binary: node_modules/.bin/tailwindcss\n",
+      ),
+    );
+    expect(own.assetMapper?.tailwind).toEqual({ major: 4, binary: true });
+    for (const config of [
+      "symfonycasts_tailwind:\n    input_css: assets/styles/app.css\n",
+      "symfonycasts_tailwind:\n    binary_version: latest\n",
+      "symfonycasts_tailwind: [unclosed\n",
+    ]) {
+      const unknown = await runtimeOf(files(config));
+      expect(unknown.assetMapper?.tailwind, config).toEqual({ binary: false });
+    }
+  });
+
   it("tells classic WordPress from Bedrock, with wp-config.php and .htaccess", async () => {
     const classic = await runtimeOf({
       "wp-settings.php": "<?php\n",

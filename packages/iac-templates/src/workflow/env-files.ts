@@ -49,11 +49,11 @@ export function serviceEnvFiles(services: readonly PlanService[]): EnvFile[] {
 /**
  * The names of the values that hold the app's own address, as a shell `case` pattern: the host
  * lists as plan-schema's `hostListKind` reads them (`ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, each
- * with or without a prefix) and `APP_URL` (013 US8). The masking file leaves them alone, as the
- * redactor does.
+ * with or without a prefix), `APP_URL` (013 US8) and Symfony's `DEFAULT_URI` (083). The masking
+ * file leaves them alone, as the redactor does.
  */
 const HOST_LIST_NAMES =
-  "ALLOWED_HOSTS|?*_ALLOWED_HOSTS|CSRF_TRUSTED_ORIGINS|?*_CSRF_TRUSTED_ORIGINS|APP_URL";
+  "ALLOWED_HOSTS|?*_ALLOWED_HOSTS|CSRF_TRUSTED_ORIGINS|?*_CSRF_TRUSTED_ORIGINS|APP_URL|DEFAULT_URI";
 
 /** The app's env file on the app's server, from its deploy secret. */
 export const APP_ENV_FILE: EnvFile = { file: "app.env", secret: DEPLOY_SECRETS.appEnv };

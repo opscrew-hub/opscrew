@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { exists, isRecord, orText, readTextIfExists } from "@opscrew/core";
 import { normalizeAppDir } from "./app-dir";
-import { parseJson } from "./manifests";
+import { parseJson, parseYamlSafe } from "./manifests";
 import { joinRel } from "./paths";
 import { detectPhpNeeds } from "./php-needs";
 import { stripComments } from "./trusted-proxy";
@@ -50,6 +50,22 @@ export interface PhpRuntimeSignals {
     config?: string;
     /** True when an `rr` binary sits in the app's folder. */
     binary: boolean;
+  };
+  /**
+   * Symfony's AssetMapper, when composer.lock installs `symfony/asset-mapper` in production (or,
+   * with no composer.lock, composer.json requires it): the build compiles its assets
+   * (`asset-map:compile`).
+   */
+  assetMapper?: {
+    /** True when the app has `importmap.php`: the build installs its packages (`importmap:install`). */
+    importmap: boolean;
+    /**
+     * `symfonycasts/tailwind-bundle` (which needs AssetMapper), installed in production: the build
+     * runs `tailwind:build --minify`. From its `config/packages/symfonycasts_tailwind.yaml`:
+     * `binary_version`'s major (`v3.4.17` is 3; absent when it sets none or no version) and whether
+     * it names the app's own Tailwind executable (`binary`).
+     */
+    tailwind?: { major?: number; binary: boolean };
   };
   /**
    * A WordPress site: classic (`wp-settings.php` or `wp-config*.php` at its root), Bedrock, or
@@ -278,6 +294,17 @@ function lockedVersions(lock: unknown): Map<string, string | undefined> {
   return versions;
 }
 
+/** The Tailwind bundle's `binary_version` major and `binary` from its parsed config file. */
+function tailwindConfig(config: unknown): { major?: number; binary: boolean } {
+  const settings = isRecord(config) ? config.symfonycasts_tailwind : undefined;
+  const version = isRecord(settings) ? settings.binary_version : undefined;
+  const major = typeof version === "string" ? /^v?(\d+)\./.exec(version.trim())?.[1] : undefined;
+  return {
+    ...(major === undefined ? {} : { major: Number(major) }),
+    binary: isRecord(settings) && typeof settings.binary === "string" && settings.binary !== "",
+  };
+}
+
 /** The server `.env.example` sets for Octane, else the default config/octane.php gives it. */
 function octaneServer(envExample: string | undefined, config: string | undefined) {
   const fromEnv = /^\s*OCTANE_SERVER\s*=\s*["']?([\w-]+)["']?(?:\s+#.*)?\s*$/m.exec(
@@ -369,6 +396,16 @@ export async function detectPhpRuntime(
     .filter((name) => name.startsWith("spiral/roadrunner-"))
     .sort();
   if (await has(".rr.yaml")) signals.roadrunner.config = at(".rr.yaml");
+  // Installed in production: composer.lock's packages, else composer.json's require.
+  const installed = (name: string) => (lock === undefined ? require.has(name) : locked.has(name));
+  if (installed("symfony/asset-mapper")) {
+    signals.assetMapper = { importmap: await has("importmap.php") };
+    if (installed("symfonycasts/tailwind-bundle")) {
+      signals.assetMapper.tailwind = tailwindConfig(
+        parseYamlSafe(await read("config/packages/symfonycasts_tailwind.yaml")),
+      );
+    }
+  }
 
   const wordpress = await wordpressLayout(has, composer);
   if (wordpress !== undefined) {

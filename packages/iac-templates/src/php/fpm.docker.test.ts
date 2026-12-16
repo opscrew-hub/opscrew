@@ -1,30 +1,31 @@
 /**
- * The `php-fpm` image on Docker (T8306a, T8306c): the plain-PHP fixture, the Laravel example app
- * (`examples/laravel-app`) and the three WordPress fixtures, each built from
- * {@link renderPhpFpmImage}'s Dockerfile and started as OpsCrew starts an app's container: uid
- * 10001, every capability dropped, no-new-privileges, a read-only file system with `/tmp` a 0700
- * tmpfs of uid 10001, and no network. Requests come from inside the container (`docker exec …
- * curl`), standing in for kamal-proxy on loopback.
+ * The `php-fpm` image on Docker (T8306a, T8306b, T8306c): the plain-PHP fixture, the Laravel
+ * example app (`examples/laravel-app`), the Symfony fixture and the three WordPress fixtures, each
+ * built from {@link renderPhpFpmImage}'s Dockerfile and started as OpsCrew starts an app's
+ * container: uid 10001, every capability dropped, no-new-privileges, a read-only file system with
+ * `/tmp` a 0700 tmpfs of uid 10001, and no network. Requests come from inside the container
+ * (`docker exec … curl`), standing in for kamal-proxy on loopback.
  *
  * The app's build stages stand in for T8304a's shared Composer stage: the plain app's files as
  * they are; for Laravel, `composer install` and the Blade views compiled into
- * `/app/.laravel-views-prewarm`, with the extensions its Composer files require. Bedrock and
- * WordPress installed with Composer under `public/` are built by the shared Composer stage itself
- * (`phpBuildStages`), classic WordPress from WordPress's release tarball with the fixture's files
- * over it. Each WordPress site reaches a MariaDB that has
- * no network either: the site's container shares the database's loopback, and nothing else.
+ * `/app/.laravel-views-prewarm`, with the extensions its Composer files require. Symfony, Bedrock
+ * and WordPress installed with Composer under `public/` are built by the shared Composer stage
+ * itself (`phpBuildStages`), classic WordPress from WordPress's release tarball with the fixture's
+ * files over it. Each WordPress site reaches a MariaDB that has no network either: the site's
+ * container shares the database's loopback, and nothing else.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
- * pinned images, tini, the PECL tarball, Laravel's and the WordPress fixtures' Composer packages
- * and WordPress's release.
+ * pinned images, tini, the PECL tarball, the Composer packages of Laravel and of the Symfony and
+ * WordPress fixtures, and WordPress's release.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeCommandRunner } from "@opscrew/core";
+import type { ProjectFacts } from "@opscrew/plan-schema";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
@@ -44,7 +45,7 @@ import {
   composerStages,
 } from "./__fixtures__/wordpress";
 import { PHP_IMAGE_EXTENSIONS } from "./extensions";
-import { PHP_POST_MAX_MB, type PhpFpmOptions, renderPhpFpmImage } from "./fpm";
+import { PHP_POST_MAX_MB, type PhpFpmOptions, phpFpmSymfonyStages, renderPhpFpmImage } from "./fpm";
 
 const SKIP =
   process.env.OPSCREW_DOCKER_TESTS === "1" ? undefined : "set OPSCREW_DOCKER_TESTS=1 to run it";
@@ -58,6 +59,12 @@ const PLAIN_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-plain", impo
  */
 const AUTH_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-auth.json", import.meta.url));
 const LARAVEL_EXAMPLE = fileURLToPath(new URL("../../../../examples/laravel-app", import.meta.url));
+/**
+ * A Symfony 7.4 skeleton with AssetMapper, a bundle whose public assets assets:install copies, and
+ * a controller that reports the kernel's environment, folders, secret (as its SHA-256) and
+ * DEFAULT_URI.
+ */
+const SYMFONY_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-symfony", import.meta.url));
 
 /**
  * kamal-proxy reaches the container on loopback here, and a made-up Caddy network sits in front of
@@ -202,6 +209,49 @@ function composerExtensions(app: string): string[] {
     ),
   ].sort();
 }
+
+/** Detection's facts for the Symfony fixture, as the shared build stage reads them. */
+const SYMFONY_FACTS: ProjectFacts = {
+  name: "symfony",
+  languages: ["php"],
+  packageManager: "none",
+  frameworks: [{ name: "symfony", path: "." }],
+  appKind: "fullstack",
+  platformExport: { platform: "none", evidence: [] },
+  build: {},
+  runtimeVersions: {},
+  envVars: [],
+  services: [],
+  docker: {},
+  monorepo: false,
+  appDir: ".",
+  git: {},
+};
+
+/** The Symfony fixture's options, built through the shared build stage with `build`. */
+function symfonyOptions(build: { phpSymfonyBuildWarmup?: boolean } = {}): PhpFpmOptions {
+  return {
+    framework: "symfony",
+    build: { phpVersion: "8.4" },
+    arch: process.arch === "arm64" ? "arm64" : "amd64",
+    webRoot: "public",
+    extensions: composerExtensions(SYMFONY_FIXTURE),
+    trustedProxies: TRUSTED,
+    stopGraceSeconds: 40,
+    // Its composer.lock installs symfony/asset-mapper and it has an importmap.php, as
+    // detectPhpRuntime reports them.
+    appStages: phpFpmSymfonyStages({
+      facts: SYMFONY_FACTS,
+      build,
+      assetMapper: { importmap: true },
+    }),
+  };
+}
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** The app's address, as design fills DEFAULT_URI; the build's placeholder is http://localhost. */
+const DEFAULT_URI = "https://shop.example.test";
 
 describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
   it.each(Object.keys(PHP_RUNTIME_IMAGES) as PhpMinor[])(
@@ -384,6 +434,119 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         expect.arrayContaining(["config.php", "events.php", "routes.php", "views"]),
       );
       expect(logs(name)).toContain("opscrew: PHP workers: 16");
+      expect(stop(name)).toBe(0);
+    },
+    THIRTY_MINUTES,
+  );
+
+  it(
+    "serves Symfony in prod with its cache and logs in /tmp/symfony and public/bundles built, and stops with exit 0",
+    async () => {
+      const options = symfonyOptions();
+      const tag = build(SYMFONY_FIXTURE, options);
+      expect(await scan(tag)).toEqual([]);
+      const env = renderPhpFpmImage(options).env;
+
+      // Without APP_SECRET the container stops at once, saying so.
+      const missing = spawnSync("docker", ["run", "--rm", ...HARDENED, tag], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 120_000,
+      });
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain("opscrew: APP_SECRET is not set");
+
+      const secret = randomBytes(32).toString("hex");
+      const name = await start(tag, { ...env, APP_SECRET: secret, DEFAULT_URI }, "/");
+      expect(JSON.parse(curl(name, "/"))).toEqual({
+        uid: 10001,
+        env: "prod",
+        debug: false,
+        cache_dir: "/tmp/symfony/cache/prod",
+        log_dir: "/tmp/symfony/log",
+        secret_sha256: sha256(secret),
+        default_uri: DEFAULT_URI,
+      });
+      const status = (path: string) => curl(name, path, ["-o", "/dev/null", "-w", "%{http_code}"]);
+      expect(status("/bundles/opscrewfixture/fixture.css")).toBe("200");
+      // AssetMapper's compiled assets, under versioned names.
+      const manifest = JSON.parse(
+        docker(["exec", name, "cat", "/app/public/assets/manifest.json"]),
+      );
+      expect(manifest["styles/app.css"]).toMatch(/^\/assets\/styles\/app-[\w-]+\.css$/);
+      expect(curl(name, manifest["styles/app.css"])).toContain("skyblue");
+      expect(status(manifest["app.js"])).toBe("200");
+      // The importmap's package, which importmap:install downloaded in the build: the fixture
+      // commits no assets/vendor/.
+      expect(status(manifest["vendor/@hotwired/stimulus/stimulus.index.js"])).toBe("200");
+      expect(docker(["exec", name, "ls", "/app/public/bundles"])).toBe("opscrewfixture");
+      // .env.local.php holds APP_ENV only: no .env file reached the build.
+      const dumped = docker([
+        "exec",
+        name,
+        "php",
+        "-r",
+        "echo json_encode(require '/app/.env.local.php');",
+      ]);
+      expect(JSON.parse(dumped)).toEqual({ APP_ENV: "prod" });
+      expect(docker(["exec", name, "ls", "-a", "/app"]).split("\n")).not.toEqual(
+        expect.arrayContaining([".symfony-cache-prewarm"]),
+      );
+      expect(docker(["exec", name, "ls", "/tmp/symfony/cache/prod"]).split("\n")).toContain(
+        "App_KernelProdContainer.php",
+      );
+      expect(logs(name)).not.toContain(secret);
+      expect(stop(name)).toBe(0);
+    },
+    THIRTY_MINUTES,
+  );
+
+  it(
+    "warms Symfony's cache in the build with phpSymfonyBuildWarmup and serves from that cache",
+    async () => {
+      const options = symfonyOptions({ phpSymfonyBuildWarmup: true });
+      const tag = build(SYMFONY_FIXTURE, options);
+      expect(await scan(tag)).toEqual([]);
+      const containerDir = (lines: string) =>
+        lines.split("\n").filter((l) => l.startsWith("Container"));
+      const baked = containerDir(
+        docker([
+          "run",
+          "--rm",
+          "--network=none",
+          "--entrypoint",
+          "ls",
+          tag,
+          "/app/.symfony-cache-prewarm/prod",
+        ]),
+      );
+      expect(baked).toHaveLength(1);
+      const name = await start(
+        tag,
+        {
+          ...renderPhpFpmImage(options).env,
+          APP_SECRET: randomBytes(32).toString("hex"),
+          DEFAULT_URI,
+        },
+        "/",
+      );
+      // The build's placeholder DEFAULT_URI is not in the cache it warmed.
+      expect(JSON.parse(curl(name, "/"))).toMatchObject({ env: "prod", default_uri: DEFAULT_URI });
+      // The container compiled in the build, copied into /tmp/symfony/cache at boot with its
+      // times: one compiled again at boot would be newer than the image's copy.
+      expect(containerDir(docker(["exec", name, "ls", "/tmp/symfony/cache/prod"]))).toEqual(baked);
+      const file = `prod/${baked[0]}/App_KernelProdContainer.php`;
+      const [image, copy] = docker([
+        "exec",
+        name,
+        "stat",
+        "-c",
+        "%Y",
+        `/app/.symfony-cache-prewarm/${file}`,
+        `/tmp/symfony/cache/${file}`,
+      ]).split("\n");
+      expect(copy).toBe(image);
+      expect(logs(name)).not.toContain("preserve");
       expect(stop(name)).toBe(0);
     },
     THIRTY_MINUTES,

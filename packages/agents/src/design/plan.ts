@@ -328,7 +328,8 @@ export function withServerThreads(
  * (`deployStrategyFor`). The variables the services and the object storage fill come from the
  * catalog ({@link serviceAppVariables}), a WordPress app off a hosting account always gets its
  * database login's names ({@link WORDPRESS_DATABASE}), and `CRON_SECRET` is generated for route
- * jobs. Host lists and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG`, and the values of
+ * jobs. Host lists and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG` (a Symfony app gets
+ * no `APP_ENV`, its image's `prod`, and a derived `DEFAULT_URI`), and the values of
  * the app's example that chose a service ({@link choosingSettings}) are derived; a plain PHP app
  * built by Railpack gets its web root (`app.build.webRoot`). Every documented default is filled by
  * `DeployPlanSchema`.
@@ -368,7 +369,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       // user.
       source: GENERATED_SECRETS.test(variable.name)
         ? "generated"
-        : addressVariable(variable.name)
+        : addressVariable(variable.name) && variable.name !== "DEFAULT_URI"
           ? "derived"
           : "user",
       // A code default for a secret is a development placeholder: production needs a value.
@@ -395,6 +396,13 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // A plain PHP app that reads Laravel's names for them gets the same production values.
   if (facts.webRoot !== undefined) {
     for (const name of PLAIN_PHP_FIXED) if (env.has(name)) env.set(name, derived(name, false));
+  }
+  // Symfony (083) reads APP_ENV=prod from the .env.local.php its image's build compiles
+  // (`composer dump-env prod`), which a container value, Laravel's `production` above, would
+  // override; and its router reads DEFAULT_URI at boot: the app's address.
+  if (facts.frameworks.some((f) => f.name === "symfony")) {
+    env.delete("APP_ENV");
+    env.set("DEFAULT_URI", derived("DEFAULT_URI", false));
   }
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.

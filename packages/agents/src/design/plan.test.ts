@@ -1233,6 +1233,35 @@ describe("Symfony and WordPress: their keys and the database login on the first 
     expect(serializeArtifact("plan", plan)).not.toContain(secret);
   });
 
+  it("leaves Symfony's APP_ENV to its image's .env.local.php (prod) and plans DEFAULT_URI from the domain", async () => {
+    for (const envVars of [
+      [
+        variable("APP_ENV"),
+        variable("APP_SECRET", { secretLikely: true }),
+        variable("DEFAULT_URI"),
+      ],
+      // An example that names neither still gets DEFAULT_URI, which the router reads at boot.
+      [],
+    ]) {
+      const plan = await planOf(await phpFacts("symfony", envVars));
+      const env = byName(plan);
+      expect(env.APP_ENV).toBeUndefined();
+      expect(env.DEFAULT_URI).toEqual(derived("DEFAULT_URI"));
+      const assembled = await assembleAppEnv({ plan, dotenvText: "APP_ENV=dev\n" });
+      expect(assembled.values.app.DEFAULT_URI).toBe("https://blog.example.com");
+      expect(assembled.values.app).not.toHaveProperty("APP_ENV");
+    }
+  });
+
+  it("keeps Laravel's and plain PHP's APP_ENV, and a DEFAULT_URI they read the user's", async () => {
+    for (const framework of ["laravel", "php"]) {
+      const facts = await phpFacts(framework, [variable("APP_ENV"), variable("DEFAULT_URI")]);
+      const env = byName(await planOf(facts));
+      expect(env.APP_ENV).toEqual(derived("APP_ENV"));
+      expect(env.DEFAULT_URI).toEqual({ name: "DEFAULT_URI", secret: false, source: "user" });
+    }
+  });
+
   it("plans WordPress's 8 keys and salts as generated, and its database login from MySQL", async () => {
     // Bedrock's example names the login but leaves DB_HOST commented out.
     const plan = await planOf(

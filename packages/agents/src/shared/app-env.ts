@@ -144,11 +144,11 @@ export { type HostListKind, hostListKind } from "@opscrew/plan-schema";
 
 /**
  * True for a variable that holds the app's own address, which `design` plans as `derived` and
- * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338). They
- * hold no secret.
+ * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338), and
+ * Symfony's `DEFAULT_URI` (083), which `design` plans for Symfony apps only. They hold no secret.
  */
 export function addressVariable(name: string): boolean {
-  return hostListKind(name) !== undefined || name === "APP_URL";
+  return hostListKind(name) !== undefined || name === "APP_URL" || name === "DEFAULT_URI";
 }
 
 /**
@@ -598,17 +598,32 @@ export function serviceFilledNames(plan: DeployPlan): Set<string> {
   return names;
 }
 
-/** `APP_URL`'s value: the domain over HTTPS, else the server's address; undefined with neither. */
+/**
+ * The app's address on this computer (the localhost target): `https://<hostname>`, with the port
+ * when it is not 443.
+ */
+export function localhostUrl(hostname: string, httpsPort: number): string {
+  return `https://${hostname}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
+}
+
+/**
+ * `APP_URL`'s value, and Symfony's `DEFAULT_URI`'s: the domain over HTTPS, else on this computer
+ * its address there ({@link localhostUrl}, `serverHost` being its hostname), else the server's
+ * address; undefined with none.
+ */
 function appUrlValue(plan: DeployPlan, serverHost: string | undefined): string | undefined {
   if (plan.dns.domain !== undefined) return `https://${plan.dns.domain}`;
-  return serverHost === undefined || serverHost === "" ? undefined : `http://${serverHost}`;
+  if (serverHost === undefined || serverHost === "") return undefined;
+  return plan.target.provider === "localhost"
+    ? localhostUrl(serverHost, plan.target.ports.https)
+    : `http://${serverHost}`;
 }
 
 /**
  * The value of a host list: the hosts the plan serves (the domain, and `www.<domain>` when
  * planned), or without a domain the server's address. Comma-separated; origins use `https://` on
- * a domain and `http://` on the bare address (it has no certificate). Undefined when neither is
- * known.
+ * a domain, the app's HTTPS address on this computer ({@link localhostUrl}) and `http://` on the
+ * bare address (it has no certificate). Undefined when neither is known.
  */
 function hostListValue(
   kind: HostListKind,
@@ -620,7 +635,10 @@ function hostListValue(
     return (kind === "hosts" ? hosts : hosts.map((host) => `https://${host}`)).join(",");
   }
   if (serverHost === undefined || serverHost === "") return undefined;
-  return kind === "hosts" ? serverHost : `http://${serverHost}`;
+  if (kind === "hosts") return serverHost;
+  return plan.target.provider === "localhost"
+    ? localhostUrl(serverHost, plan.target.ports.https)
+    : `http://${serverHost}`;
 }
 
 export interface AssembleAppEnvOptions {
@@ -867,7 +885,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     let value: string | undefined;
     if (serviceUrl !== undefined) {
       value = serviceUrl;
-    } else if (hostList !== undefined || (derived && variable.name === "APP_URL")) {
+    } else if (hostList !== undefined || (derived && addressVariable(variable.name))) {
       value =
         hostList === undefined
           ? appUrlValue(plan, options.serverHost)
