@@ -78,8 +78,8 @@ export const LINUXGSM_SERVER_SCRIPT_RE = /^[a-z][a-z0-9]{1,31}$/;
 export const ALLOWED_LINUXGSM_APT_PACKAGES = [
   "cpio",
   "dos2unix",
-  "dotnet-runtime-8.0",
   "dotnet-runtime-10.0",
+  "dotnet-runtime-8.0",
   "lib32tinfo6",
   "lib32z1",
   "libatomic1",

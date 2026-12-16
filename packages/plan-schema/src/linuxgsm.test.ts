@@ -292,6 +292,8 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
     ] as const;
     expect(ALLOWED_LINUXGSM_APT_PACKAGES).toHaveLength(54);
     expect(new Set(ALLOWED_LINUXGSM_APT_PACKAGES).size).toBe(54);
+    // Kept in byte order, so a new entry has one place to go and a diff shows it.
+    expect([...ALLOWED_LINUXGSM_APT_PACKAGES]).toEqual([...ALLOWED_LINUXGSM_APT_PACKAGES].sort());
     const parsed = DeclaredAppSchema.parse({
       schemaVersion: 1,
       game: {
