@@ -360,6 +360,10 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     [".config/TMUX/tmux.conf", "not as a game config"],
     [".config/environment.d/game.conf", "not as a game config"],
     [".config/systemd/user/game.conf", "not as a game config"],
+    [".config/pip/pip.conf", "not as a game config"],
+    [".PIP/pip.conf", "not as a game config"],
+    [".gnupg/gpg.conf", "not as a game config"],
+    ["home/gnupg/gpg.conf", "not as a game config"],
   ])("keeps LinuxGSM's own config file %j out of writableConfigs", (badPath, why) => {
     const parsed = GameServerAgentSchema.safeParse({
       enabled: true,

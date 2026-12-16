@@ -172,6 +172,8 @@ describe("evaluateGameServerPolicies (ADR 0043 D6 & D7)", () => {
     "secrets-common.cfg",
     ".tmux.conf",
     ".config/tmux/tmux.conf",
+    ".config/pip/pip.conf",
+    ".gnupg/gpg.conf",
   ])("blocks LinuxGSM's own config file %j as a writable config", (badPath) => {
     const raw = rawPlanWithAgent({
       writableConfigs: [{ path: badPath, allowedKeys: ["motd"] }],

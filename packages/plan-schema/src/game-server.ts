@@ -304,10 +304,19 @@ const LINUXGSM_CONFIG_SEGMENTS = new Set(["lgsm", "config-lgsm"]);
 
 /**
  * Folders whose files the system reads as commands or settings (case-insensitive): tmux's config
- * folder, systemd's user units and login environment. In a LinuxGSM image the data folder is the
+ * folder, systemd's user units and login environment, pip's and GnuPG's settings (`pip` or `.pip`,
+ * `gnupg` or `.gnupg`). In a LinuxGSM image the data folder is the
  * game user's home, so `.config/<name>/` there is read by the system, not by the game.
  */
-const SYSTEM_CONFIG_SEGMENTS = new Set(["tmux", "environment.d", "systemd"]);
+const SYSTEM_CONFIG_SEGMENTS = new Set([
+  "tmux",
+  "environment.d",
+  "systemd",
+  "pip",
+  ".pip",
+  "gnupg",
+  ".gnupg",
+]);
 
 /** LinuxGSM's secrets file prefix (`secrets-common.cfg`, `secrets-<instance>.cfg`), case-insensitive. */
 const LINUXGSM_SECRETS_PREFIX = "secrets-";
@@ -508,7 +517,7 @@ export function gameServerDataDirIssue(rawPath: string): string | undefined {
 
 /**
  * Why `rawPath` is a file LinuxGSM or the system reads rather than a game config (in an `lgsm`,
- * `config-lgsm`, `tmux`, `environment.d` or `systemd` folder, a `secrets-*` file, or a file whose
+ * `config-lgsm`, `tmux`, `environment.d`, `systemd`, `pip` or `gnupg` folder, a `secrets-*` file, or a file whose
  * name starts with `.`), or `undefined` when it is not. Dot-folders such as `.klei/` stay allowed.
  * The caller adds what to do instead.
  */
@@ -545,7 +554,7 @@ export function gameServerBuildMarkerPathIssue(rawPath: string): string | undefi
 
 /**
  * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, not be a file
- * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd` folders,
+ * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd`/`pip`/`gnupg` folders,
  * `secrets-*` files, files whose name starts with `.`), AND end in a supported
  * `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured formats like
  * `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).

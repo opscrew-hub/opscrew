@@ -41,19 +41,20 @@ function redactValue(value, maxLen) {
  * The path rule keeps files that a shell, tmux or the system reads out of the grants: LinuxGSM
  * sources its `lgsm` and `config-lgsm` folders and keeps secrets in `secrets-*` files, and in a
  * LinuxGSM image the data folder is the game user's home, where dotfiles and the `tmux`,
- * `environment.d` and `systemd` folders are read as commands or settings. Such a file is never
+ * `environment.d`, `systemd`, `pip`/`.pip` and `gnupg`/`.gnupg` folders are read as commands or settings. Such a file is never
  * edited or read as a build marker.
  *
  * The value rule keeps an edit on its one line and keeps `$` and backticks from expanding: text or
  * a finite number (written with `String(n)`), at most 1024 characters, no control characters or
- * line separators, and no backslash at the end, which would continue the line. It doesn't make a
+ * line separators, no `;` (Source `.cfg` files run what follows it as another console command),
+ * and no backslash at the end, which would continue the line. It doesn't make a
  * value safe for a shell; the path rule keeps shell-read files out.
  */
 export const GAME_CONFIG_EDIT_CHECKS = String.raw`
-const NOT_GAME_FILE = /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd)\/|(?:^|\/)(?:secrets-|\.)[^\/]*$/i;
+const NOT_GAME_FILE = /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg)\/|(?:^|\/)(?:secrets-|\.)[^\/]*$/i;
 const CONFIG_CONTINUED = /\0|\\(?:\r?\n|$)|\r(?!\n)/;
-const CONFIG_VALUE_REFUSED = /[\x00-\x1f\x7f-\x9f\u2028\u2029$\`]|\\$/;
-const CONFIG_VALUE_RULE = "text or a finite number of up to 1024 characters on one line, without control characters, $ or \`, and not ending in \\";
+const CONFIG_VALUE_REFUSED = /[\x00-\x1f\x7f-\x9f\u2028\u2029$\`;]|\\$/;
+const CONFIG_VALUE_RULE = "text or a finite number of up to 1024 characters on one line, without control characters, $, \` or ;, and not ending in \\";
 function validConfigValue(value) {
   const text = typeof value === "number" && Number.isFinite(value) ? String(value) : value;
   return typeof text === "string" && text.length <= 1024 && !CONFIG_VALUE_REFUSED.test(text);
@@ -614,9 +615,15 @@ function applyConfigEdit(bounds, relPath, updates) {
     try {
       const st = fs.fstatSync(fd);
       if (!st.isFile()) throw new Error(\`Config file is not a regular file: \${relPath}\`);
+      if (st.size > 1048576) throw new Error(\`Config file \${relPath} is over 1 MiB; the agent edits only small config files.\`);
       fileMode = st.mode & 0o777;
       owner = { uid: st.uid, gid: st.gid };
-      current = fs.readFileSync(fd, "utf8");
+      const bytes = fs.readFileSync(fd);
+      try {
+        current = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw new Error(\`Config file \${relPath} isn't valid UTF-8; the agent leaves it as it is.\`);
+      }
     } finally {
       fs.closeSync(fd);
     }

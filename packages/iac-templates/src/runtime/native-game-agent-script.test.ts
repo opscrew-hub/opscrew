@@ -157,7 +157,18 @@ describe("native LinuxGSM action agent (#381)", () => {
   it("refuses values that would break the line or expand, too long or not text, and writes nothing", async () => {
     const { data, env } = folders();
     const request = { action: "config-edit", path: "server.cfg" };
-    const refused = ["$(x)", "$HOME", "a`b", "a\nb", "a\rb", "a\tb", "a\u2028b", "a\u2029b", "a\\"];
+    const refused = [
+      "$(x)",
+      "$HOME",
+      "a`b",
+      "a\nb",
+      "a\rb",
+      "a\tb",
+      "a\u2028b",
+      "a\u2029b",
+      "a\\",
+      "x; sv_cheats 1",
+    ];
     const notText = [Number.NaN, Number.POSITIVE_INFINITY, true, null, ["a"], { a: 1 }];
     for (const value of [...refused, "x".repeat(1025), ...notText]) {
       expect(
@@ -174,7 +185,7 @@ describe("native LinuxGSM action agent (#381)", () => {
         updates: { name: value },
       });
       expect(reply, String(value)).toMatchObject({ ok: false });
-      expect(String(reply?.error)).toContain("without control characters, $ or `");
+      expect(String(reply?.error)).toContain("without control characters, $, ` or ;");
     }
     expect(s.execute).not.toHaveBeenCalled();
   });
@@ -190,7 +201,7 @@ describe("native LinuxGSM action agent (#381)", () => {
       ["\u00a7cHello", "\u00a7cHello"],
       ["Bob's World", "Bob's World"],
       ["Tom & Jerry", "Tom & Jerry"],
-      ['a;b|c<d>e"f', 'a;b|c<d>e"f'],
+      ['a|b<c>d"e', 'a|b<c>d"e'],
       ["C:\\games\\x", "C:\\games\\x"],
       [100, "100"],
       [2.5, "2.5"],
@@ -220,6 +231,9 @@ describe("native LinuxGSM action agent (#381)", () => {
       ".config/tmux/tmux.conf",
       ".config/environment.d/game.conf",
       ".config/systemd/user/game.conf",
+      ".config/pip/pip.conf",
+      ".pip/pip.conf",
+      ".gnupg/gpg.conf",
     ]) {
       const bounds = { ...dataBounds, writableConfigs: [{ path, allowedKeys: ["name"] }] };
       expect(

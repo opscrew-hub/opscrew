@@ -718,6 +718,7 @@ describe("the game-server agent's config-edit", () => {
     ["a line separator", "a\u2028b"],
     ["a paragraph separator", "a\u2029b"],
     ["a backslash at the end", "a\\"],
+    ["a semicolon", "x; sv_cheats 1"],
     ["more than 1024 characters", "x".repeat(1025)],
     ["NaN", Number.NaN],
     ["Infinity", Number.POSITIVE_INFINITY],
@@ -733,7 +734,7 @@ describe("the game-server agent's config-edit", () => {
 
     expect(reply.ok).toBe(false);
     expect(reply.error).toContain('Config value for "motd"');
-    expect(reply.error).toContain("without control characters, $ or `");
+    expect(reply.error).toContain("without control characters, $, ` or ;");
     expect(read(file)).toBe(original);
     expect(readdirSync(at("game-data/serverfiles"))).toEqual(["server.properties"]);
     expect(audit().at(-1)).toMatchObject({ requestId: "cfg-4", outcome: "refused" });
@@ -752,7 +753,7 @@ describe("the game-server agent's config-edit", () => {
       ["\u00a7cHello", "\u00a7cHello"],
       ["Bob's World", "Bob's World"],
       ["Tom & Jerry", "Tom & Jerry"],
-      ['a;b|c<d>e"f', 'a;b|c<d>e"f'],
+      ['a|b<c>d"e', 'a|b<c>d"e'],
       ["C:\\games\\x", "C:\\games\\x"],
       [100, "100"],
       [2.5, "2.5"],
@@ -794,6 +795,26 @@ describe("the game-server agent's config-edit", () => {
     expect(read(file)).toBe(continued);
   });
 
+  it("refuses a file over 1 MiB before reading it, leaving it as it is", async () => {
+    const big = `motd=${"x".repeat(1024 * 1024)}\n`;
+    writeFileSync(at(file), big);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, edit("cfg-16", { motd: "New" }));
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("1 MiB");
+    expect(read(file)).toBe(big);
+  });
+
+  it("refuses a file that isn't valid UTF-8, leaving it as it is", async () => {
+    const latin1 = Buffer.from("motd=Caf\xe9\npvp=true\n", "latin1");
+    writeFileSync(at(file), latin1);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, edit("cfg-17", { motd: "New" }));
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("UTF-8");
+    expect(readFileSync(at(file)).equals(latin1)).toBe(true);
+  });
+
   it("refuses a granted file that doesn't exist yet, creating nothing", async () => {
     rmSync(at(file));
     const agent = await loadAgent();
@@ -828,6 +849,9 @@ describe("the game-server agent's config-edit", () => {
     ".tmux.conf",
     ".config/tmux/tmux.conf",
     ".config/systemd/user/game.conf",
+    ".config/pip/pip.conf",
+    ".pip/pip.conf",
+    ".gnupg/gpg.conf",
   ])(
     "refuses an edit of LinuxGSM's own config file %j even when the bounds grant it",
     async (relPath) => {
