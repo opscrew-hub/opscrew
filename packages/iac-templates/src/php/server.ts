@@ -5,14 +5,14 @@
  * (`--forward-headers`) so the app sees the visitor's address and HTTPS; kamal-proxy checks the
  * app's own health route, waits {@link PHP_DEPLOY_TIMEOUT_SECONDS} for the boot's cache warm-up,
  * and drains for the request timeout ({@link drainSecondsOf}), which Docker's stop grace covers
- * ({@link stopGraceSecondsOf}). The app gets a `/tmp` only its user can open ({@link PHP_TMPFS})
- * and Octane's environment ({@link phpRuntimeEnvironment}).
+ * ({@link stopGraceSecondsOf}). The app gets a `/tmp` only its user can open ({@link PHP_TMPFS}),
+ * and the worker sizer's and Octane's environment ({@link phpRuntimeEnvironment}).
  *
  * Standard FrankenPHP (`phpRuntime` left out or `frankenphp`) gets none of it, so its files stay
  * byte for byte as they were (SC-8301).
  */
 import type { DeployPlan } from "@opscrew/plan-schema";
-import type { SizedPhpRuntime } from "./sizer";
+import { phpSizerEnv, type SizedPhpRuntime } from "./sizer";
 
 /**
  * The plan's PHP runtime when it is one feature 083 adds; undefined for standard FrankenPHP
@@ -92,20 +92,41 @@ const OCTANE_SERVERS: Partial<Record<SizedPhpRuntime, string>> = {
 };
 
 /**
- * What every container of the app's image gets on a runtime that runs Laravel Octane:
- * `OCTANE_SERVER`, and when the app is served over HTTPS (on a domain, or on this computer at
- * `https://<app>.localhost`) `OCTANE_HTTPS=true`, so the links Octane makes use HTTPS. Empty for
- * PHP-FPM and for every other app.
+ * Whether the plan's app is a Laravel app: the plan names no framework, and design plans Laravel's
+ * `APP_KEY` as a generated value, which no other framework gets. Only RoadRunner serves Laravel
+ * and other PHP alike; the other Octane runtimes serve Laravel alone.
+ */
+function laravelApp(plan: DeployPlan): boolean {
+  return plan.app.env.some((v) => v.name === "APP_KEY" && v.source === "generated");
+}
+
+/**
+ * What every container of the app's image gets on a PHP runtime feature 083 adds. From the
+ * Dockerfile OpsCrew writes, the worker sizer's settings ({@link phpSizerEnv}: the runtime's
+ * budget, `memory_limit`, `phpWorkers` and `phpTaskWorkers`), which its entrypoint reads at start,
+ * so a change to them needs no new image; the container's own memory limit sizes the workers. On
+ * a runtime that runs Laravel Octane (RoadRunner only for a Laravel app, never for a standalone
+ * one): `OCTANE_SERVER`, and when the app is served over HTTPS (on a domain, or on this computer
+ * at `https://<app>.localhost`) `OCTANE_HTTPS=true`, so the links Octane makes use HTTPS. Empty for
+ * standard FrankenPHP and for every other app.
  */
 export function phpRuntimeEnvironment(plan: DeployPlan): Record<string, string> {
   const runtime = phpRuntimeOf(plan);
-  const server = runtime === undefined ? undefined : OCTANE_SERVERS[runtime];
-  if (server === undefined) return {};
+  if (runtime === undefined) return {};
+  const build = plan.app.build;
+  const sizer = build?.builder === "generated-dockerfile" ? phpSizerEnv(runtime, build) : undefined;
+  const server =
+    runtime === "roadrunner" && !laravelApp(plan) ? undefined : OCTANE_SERVERS[runtime];
   return {
-    OCTANE_SERVER: server,
-    ...(plan.dns.domain !== undefined || plan.target.provider === "localhost"
-      ? { OCTANE_HTTPS: "true" }
-      : {}),
+    ...sizer,
+    ...(server === undefined
+      ? {}
+      : {
+          OCTANE_SERVER: server,
+          ...(plan.dns.domain !== undefined || plan.target.provider === "localhost"
+            ? { OCTANE_HTTPS: "true" }
+            : {}),
+        }),
   };
 }
 
