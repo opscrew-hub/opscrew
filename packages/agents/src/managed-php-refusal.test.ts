@@ -61,7 +61,11 @@ async function makeDeps(): Promise<PhaseDeps> {
   };
 }
 
-function laravelFacts(): ProjectFacts {
+/**
+ * A Laravel app as detection reports it: `storage/app` is always its kept folder, and with
+ * `s3: true` its S3 disk (`league/flysystem-aws-s3-v3`) as the `s3` service and `objectStorage`.
+ */
+function laravelFacts({ s3 = false }: { s3?: boolean } = {}): ProjectFacts {
   return {
     name: "shop",
     languages: ["php"],
@@ -73,7 +77,17 @@ function laravelFacts(): ProjectFacts {
     port: 8080,
     runtimeVersions: {},
     envVars: [],
-    services: [],
+    services: s3 ? [{ kind: "s3", evidence: ["dependency:league/flysystem-aws-s3-v3"] }] : [],
+    ...(s3
+      ? {
+          objectStorage: {
+            client: "league/flysystem-aws-s3-v3",
+            presignedUploads: false,
+            variables: ["AWS_BUCKET"],
+          },
+        }
+      : {}),
+    files: { dir: "storage/app" },
     docker: {},
     healthEndpoint: "/up",
     monorepo: false,
@@ -115,21 +129,32 @@ async function planWritten(deps: PhaseDeps): Promise<boolean> {
 }
 
 describe("managed-cloud design refuses a PHP runtime its compute can't run (T8304g)", () => {
-  it("Google Cloud: refuses a request timeout longer than Cloud Run's 10-second stop grace", async () => {
+  it("Google Cloud: bounds requests by Cloud Run's 300-second request timeout", async () => {
     const deps = await makeDeps();
     const error = await refusalOf(
       runGcpDesign(deps, {
         optionId: "gcp-balanced",
-        facts: laravelFacts(),
+        facts: laravelFacts({ s3: true }),
         requirements: requirements("gcp"),
-        declared: declared({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 30 }),
+        declared: declared({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 600 }),
         allowWorkspaceFallback: true,
       }),
     );
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain("Cloud Run on Google Cloud is not offered for this app");
-    expect(error.hint).toContain("10 or less");
+    expect(error.hint).toContain("300 or less");
     expect(await planWritten(deps)).toBe(false);
+
+    const accepted = await makeDeps();
+    const res = await runGcpDesign(accepted, {
+      optionId: "gcp-balanced",
+      facts: laravelFacts({ s3: true }),
+      requirements: requirements("gcp"),
+      declared: declared({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 120 }),
+      allowWorkspaceFallback: true,
+    });
+    expect(res.target.compute).toBe("cloud-run");
+    expect(await planWritten(accepted)).toBe(true);
   });
 
   it("Google Cloud: refuses a PHP runtime moved to Compute Engine by --set", async () => {
@@ -149,18 +174,19 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
     expect(await planWritten(deps)).toBe(false);
   });
 
-  it("Azure: refuses an app that keeps files on Container Apps", async () => {
+  it("Azure: refuses a Laravel app without an S3 disk on Container Apps", async () => {
     const deps = await makeDeps();
     const error = await refusalOf(
       runAzureDesign(deps, {
         optionId: "azure-balanced",
-        facts: { ...laravelFacts(), files: { dir: "storage" } },
+        facts: laravelFacts(),
         requirements: requirements("azure"),
         declared: declared({ phpRuntime: "php-fpm" }),
         allowWorkspaceFallback: true,
       }),
     );
     expect(error.message).toContain("Container Apps on Azure is not offered for this app");
+    expect(error.message).toContain("the app keeps files in storage/app/");
     expect(error.message).toContain("Azure Files, which OpsCrew doesn't mount yet");
     expect(await planWritten(deps)).toBe(false);
   });
@@ -186,7 +212,7 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
     const timeout = await refusalOf(
       runAwsDesign(tooLong, {
         optionId: "aws-balanced",
-        facts: laravelFacts(),
+        facts: laravelFacts({ s3: true }),
         requirements: requirements("aws"),
         declared: declared({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 300 }),
         allowWorkspaceFallback: true,
@@ -197,7 +223,7 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
     const accepted = await makeDeps();
     const res = await runAwsDesign(accepted, {
       optionId: "aws-balanced",
-      facts: laravelFacts(),
+      facts: laravelFacts({ s3: true }),
       requirements: requirements("aws"),
       declared: declared({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 30 }),
       allowWorkspaceFallback: true,
