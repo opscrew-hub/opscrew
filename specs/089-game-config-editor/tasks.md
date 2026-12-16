@@ -115,6 +115,8 @@ them, and later tasks reuse them.
       closed until T8908 and T8909 (lead, 2026-12-16).
   - **Reads:** D1, D2, D5; spec FR-8901 to FR-8909 and FR-8942; research.md R9.
   - **Depends:** built beside T8901; merges only after T8901 lands, in its own pull request.
+    It merges (#407) right after the 0.2.18 release is cut, so 0.2.18 doesn't carry a schema no
+    agent can serve; feature 089 ships in 0.2.19 (lead, 2026-12-17).
   - **Accept:**
     - every existing fixture plan and declared app parses to the same value. The generated schemas
       change only by the new optional shapes (a test diff);
