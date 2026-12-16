@@ -96,12 +96,14 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(fileOnlyAllow.changed).toBe(false);
     expect(fileOnlyAllow.missing).toEqual([]);
 
-    // An unlisted / gitignored folder (`!config` with no tracked files under it) fails safe and
-    // still proposes the recursive `**/` secret rules (round 5 L1).
+    // An unlisted / gitignored folder (`!config` with no tracked files under it) or glob negation
+    // (`!src/**`, `!**/config`) fails safe and still proposes the recursive `**/` secret rules.
     const untrackedFolderAllow = analyzeDockerignore("*\n!config\n", ["package.json"]);
     expect(untrackedFolderAllow.missing).toEqual(
       expect.arrayContaining(["**/.env", "**/.env.*", "**/*.pem", "**/*.key"]),
     );
+    expect(analyzeDockerignore("*\n!src/**\n", ["src/a.ts"]).missing).toContain("**/.env");
+    expect(analyzeDockerignore("*\n!**/config\n", ["package.json"]).missing).toContain("**/.env");
 
     // Railpack with a subfolder build context (`apps/api`) evaluates `!src` relative to `apps/api`.
     const railpackSubfolderFacts = baseFacts({

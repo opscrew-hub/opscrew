@@ -95,7 +95,7 @@ function isNegatedKnownFile(
   contextFiles?: readonly string[],
 ): boolean {
   if (rawLine.trim().endsWith("/")) return false;
-  if (STARTER_EXCEPTION_TARGETS.has(target) || /[*?[]/.test(target)) return true;
+  if (STARTER_EXCEPTION_TARGETS.has(target)) return true;
   if (contextFiles === undefined) return false;
   return contextFiles.includes(target);
 }
