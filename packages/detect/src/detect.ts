@@ -366,9 +366,10 @@ export async function detectProjectDetails(
           isWithin(unit.dir, file) &&
           /(?:^|\/)templates\/.+\.html?$/i.test(relativeTo(unit.dir, file)),
       ),
-      // Symfony is served like a plain PHP app, from its `public/` folder.
+      // Symfony, and WordPress installed with Composer into `public/`, are served like a plain PHP
+      // app from that folder (Bedrock serves `web/`, so it has no `public/index.php`).
       plainPhp:
-        frameworks.every((framework) => framework.name === "symfony") &&
+        frameworks.every((f) => f.name === "symfony" || f.name === "wordpress") &&
         unit.manifests.includes(joinRel(unit.dir, "composer.json")) &&
         fileSet.has(joinRel(unit.dir, "public/index.php")),
     };

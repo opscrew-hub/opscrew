@@ -57,6 +57,12 @@ describe("the PHP runtime signals of an app", () => {
     });
     expect(fromConfig.octane).toEqual({ server: "roadrunner", config: "config/octane.php" });
 
+    const commented = await runtimeOf({
+      "composer.json": composer,
+      ".env.example": "OCTANE_SERVER=swoole # or frankenphp\n",
+    });
+    expect(commented.octane).toEqual({ server: "swoole" });
+
     const bare = await runtimeOf({ "composer.json": composer });
     expect(bare.octane).toEqual({});
   });
@@ -100,6 +106,14 @@ describe("the PHP runtime signals of an app", () => {
       config: ".rr.yaml",
       binary: true,
     });
+  });
+
+  it("counts rr as the RoadRunner binary only when it is a file", async () => {
+    const signals = await runtimeOf({
+      "composer.json": json({ require: { php: "^8.2" } }),
+      "rr/README.md": "a folder named rr\n",
+    });
+    expect(signals.roadrunner.binary).toBe(false);
   });
 
   it("reads an app in a folder, with its files there", async () => {
@@ -183,8 +197,18 @@ describe("the PHP minor version an app builds with", () => {
     ["8.*", "8.5"],
     ["*", "8.5"],
     ["^8.2@stable", "8.5"],
+    [">=8.2,!=8.5.*", "8.4"],
+    [">=8.2 !=8.*", undefined],
+    [">=8.2,!=8.5.0", "8.5"],
+    ["^8.4.0-RC1", "8.5"],
+    [">=8.2 <8.4.0-dev", "8.3"],
+    [">=8.2 <8.5.0-beta2", "8.4"],
   ])("takes the highest minor %s allows: %s", (require, minor) => {
-    expect(phpMinorFor({ require })).toEqual({ minor, from: "constraint" });
+    expect(phpMinorFor({ require })).toEqual(
+      minor === undefined
+        ? { refused: expect.stringContaining(require) }
+        : { minor, from: "constraint" },
+    );
   });
 
   it("meets both composer.json's constraint and composer.lock's platform", () => {

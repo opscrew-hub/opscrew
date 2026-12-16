@@ -708,6 +708,23 @@ describe("plain PHP apps", () => {
     expect(facts.webRoot).toBe("public");
   });
 
+  it("serves WordPress installed with Composer into public/ like a plain PHP app", async () => {
+    const facts = await detectProject(
+      await php(
+        {
+          require: { php: ">=8.2", "johnpbloch/wordpress": "^6.8" },
+          extra: { "wordpress-install-dir": "public/wp" },
+        },
+        { "public/wp-config.php": "<?php\n" },
+      ),
+    );
+    expect(facts.frameworks).toEqual([{ name: "wordpress", version: "^6.8", path: "." }]);
+    expect(facts.appKind).toBe("fullstack");
+    expect(facts.port).toBe(8080);
+    expect(facts.healthEndpoint).toBe("/");
+    expect(facts.webRoot).toBe("public");
+  });
+
   it("names WordPress installed with Composer (Bedrock's roots/wordpress)", async () => {
     const facts = await detectProject(
       await tree({
@@ -721,7 +738,10 @@ describe("plain PHP apps", () => {
     );
     expect(facts.frameworks).toEqual([{ name: "wordpress", version: "^6.8", path: "." }]);
     expect(facts.appKind).toBe("fullstack");
+    // Bedrock serves web/, not public/: none of the plain-PHP defaults apply.
     expect(facts.webRoot).toBeUndefined();
+    expect(facts.port).toBeUndefined();
+    expect(facts.healthEndpoint).toBeUndefined();
   });
 
   it("stays unknown without public/index.php", async () => {

@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { exists, isRecord, orText, readTextIfExists } from "@opscrew/core";
 import { normalizeAppDir } from "./app-dir";
@@ -83,16 +84,24 @@ const bump = (parts: Parts, index: number): number[] => [
 /** Just above `parts` (a fourth part), for an inclusive upper or an exclusive lower bound. */
 const above = (parts: Parts): number[] => [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, 1];
 
-/** The versions a constraint allows: from `low` up to (not including) `high`, none is no bound. */
+/**
+ * The versions a constraint allows: from `low` up to (not including) `high`, none is no bound,
+ * except those in the ranges `!=` takes out (`!=8.5.*`).
+ */
 interface Range {
   low: Parts;
   high?: Parts;
+  not?: readonly Range[];
 }
 
 const COMPARATOR =
-  /^(>=|<=|>|<|!=|==|=|\^|~)?v?(\d+|[*x])(?:\.(\d+|[*x]))?(?:\.(\d+|[*x]))?(?:\.\d+)?$/i;
+  /^(>=|<=|>|<|!=|==|=|\^|~)?v?(\d+|[*x])(?:\.(\d+|[*x]))?(?:\.(\d+|[*x]))?(?:\.\d+)?(?:-(?:dev|alpha|beta|rc)\d*)?$/i;
 
-/** One Composer comparator (`^8.2`, `<8.4`, `8.3.*`, `!=8.1.0`) as a range, else undefined. */
+/**
+ * One Composer comparator (`^8.2`, `<8.4`, `8.3.*`, `!=8.5.*`, `<8.4.0-dev`) as a range, else
+ * undefined. A stability suffix (`-RC1`) is dropped; `!=` takes out a wildcard's releases and is
+ * no bound for one release.
+ */
 function comparatorRange(token: string): Range | undefined {
   const match = COMPARATOR.exec(token);
   if (match === null) return undefined;
@@ -105,7 +114,12 @@ function comparatorRange(token: string): Range | undefined {
   }
   const wildcard = parts.length < given.length;
   const n = parts.length;
-  if (n === 0 || op === "!=") return { low: [] };
+  if (op === "!=") {
+    return wildcard && n > 0
+      ? { low: [], not: [{ low: parts, high: bump(parts, n - 1) }] }
+      : { low: [] };
+  }
+  if (n === 0) return { low: [] };
   switch (op) {
     case "^": {
       const first = parts.findIndex((part) => part !== 0);
@@ -159,9 +173,11 @@ function constraintRanges(constraint: string): Range[] | undefined {
         next.high === undefined || (range.high !== undefined && compare(range.high, next.high) <= 0)
           ? range.high
           : next.high;
+      const not = [...(range.not ?? []), ...(next.not ?? [])];
       range = {
         low: compare(next.low, range.low) > 0 ? next.low : range.low,
         ...(high === undefined ? {} : { high }),
+        ...(not.length === 0 ? {} : { not }),
       };
     }
     ranges.push(range);
@@ -176,7 +192,10 @@ function allowsMinor(ranges: readonly Range[], minor: string): boolean {
   return ranges.some((range) => {
     const from = compare(range.low, low) > 0 ? range.low : low;
     const to = range.high !== undefined && compare(range.high, high) < 0 ? range.high : high;
-    return compare(from, to) < 0;
+    const takenOut = (range.not ?? []).some(
+      (out) => compare(out.low, from) <= 0 && out.high !== undefined && compare(to, out.high) <= 0,
+    );
+    return compare(from, to) < 0 && !takenOut;
   });
 }
 
@@ -245,7 +264,9 @@ function lockedVersions(lock: unknown): Map<string, string | undefined> {
 
 /** The server `.env.example` sets for Octane, else the default config/octane.php gives it. */
 function octaneServer(envExample: string | undefined, config: string | undefined) {
-  const fromEnv = /^\s*OCTANE_SERVER\s*=\s*["']?([\w-]+)["']?\s*$/m.exec(envExample ?? "")?.[1];
+  const fromEnv = /^\s*OCTANE_SERVER\s*=\s*["']?([\w-]+)["']?(?:\s+#.*)?\s*$/m.exec(
+    envExample ?? "",
+  )?.[1];
   if (fromEnv !== undefined && OCTANE_SERVERS.has(fromEnv)) return fromEnv as OctaneServer;
   const active = config === undefined ? "" : stripComments(config, "php");
   const fromConfig =
@@ -293,7 +314,7 @@ export async function detectPhpRuntime(
 
   const signals: PhpRuntimeSignals = {
     swooleExtensions: [],
-    roadrunner: { packages: [], binary: await has("rr") },
+    roadrunner: { packages: [], binary: await isFile(join(root, folder, "rr")) },
     phpVersion: phpMinorFor(
       {
         require: stringAt(composer, "require", "php"),
@@ -347,6 +368,11 @@ export async function detectPhpRuntime(
     };
   }
   return signals;
+}
+
+/** True when `path` is a file (not a folder). */
+async function isFile(path: string): Promise<boolean> {
+  return (await stat(path).catch(() => undefined))?.isFile() === true;
 }
 
 /**

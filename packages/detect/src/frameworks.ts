@@ -108,7 +108,7 @@ export interface AppKindHints {
   djangoTemplates: boolean;
   /**
    * A PHP app served as plain PHP: `composer.json` and a `public/index.php` front controller, with
-   * no framework other than Symfony.
+   * no framework other than Symfony or WordPress.
    */
   plainPhp: boolean;
 }
