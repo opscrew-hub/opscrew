@@ -134,6 +134,13 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   const stages = [
     `FROM ${options.base} AS build`,
     `COPY --from=${IMAGES.composer.ref} /usr/bin/composer /usr/local/bin/composer`,
+    ...(options.libc === "glibc"
+      ? [
+          "# Composer unpacks the packages' zip files with unzip, which Debian's PHP images lack",
+          "# (Alpine's busybox has one); in this stage only.",
+          "RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*",
+        ]
+      : []),
     "# The app's Composer scripts run with no database, cache store or session to reach. This",
     "# environment stays in this stage, out of the image.",
     envLine({ COMPOSER_ALLOW_SUPERUSER: "1", ...safeBuildEnv(framework), ...runtimeEnv }),
