@@ -231,8 +231,8 @@ opscrew_php_size() {
   _opscrew_limit_mb=x
   case "$OPSCREW_PHP_MEMORY_LIMIT" in *M) _opscrew_limit_mb=\${OPSCREW_PHP_MEMORY_LIMIT%M} ;; esac
   case "$_opscrew_limit_mb" in
-    '' | *[!0-9]* | 0*)
-      printf 'opscrew: OPSCREW_PHP_MEMORY_LIMIT must be a whole number of MiB followed by M, such as 256M, not "%s"; the PHP worker sizer reads it from the environment OpsCrew renders.\\n' "$OPSCREW_PHP_MEMORY_LIMIT" >&2
+    '' | *[!0-9]* | 0* | ??????????*)
+      printf 'opscrew: OPSCREW_PHP_MEMORY_LIMIT must be a whole number of MiB with fewer than 10 digits, followed by M (such as 256M), not "%s"; the PHP worker sizer reads it from the environment OpsCrew renders.\\n' "$OPSCREW_PHP_MEMORY_LIMIT" >&2
       exit 1
       ;;
   esac

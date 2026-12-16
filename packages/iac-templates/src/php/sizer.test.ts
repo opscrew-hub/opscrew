@@ -442,6 +442,7 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
     ["OPSCREW_PHP_FALLBACK_MEMORY_MB", "08"],
     ["OPSCREW_PHP_MEMORY_LIMIT", "256"],
     ["OPSCREW_PHP_MEMORY_LIMIT", "1GM"],
+    ["OPSCREW_PHP_MEMORY_LIMIT", "99999999999999999999M"],
   ])("stops with a plain error when %s is %s", (name, value) => {
     const env = { ...phpSizerEnv("swoole", {}, { cpus: 2, memoryMb: 1024 }), [name]: value };
     // No cgroup files, so the fallbacks are read too.
