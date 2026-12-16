@@ -62,12 +62,13 @@ export interface PhpBuildStagesOptions {
   /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
   resolveImageDigest?: ResolveImageDigest;
   /**
-   * From detection's `detectPhpRuntime().assetMapper`, for a Symfony app that installs
+   * Detection's `detectPhpRuntime().assetMapper`, passed as it is (the same shape, copied since
+   * iac-templates does not depend on detect), for a Symfony app that installs
    * `symfony/asset-mapper`: the build compiles its assets, after installing the packages of its
-   * `importmap.php` (`importmap`) and building Tailwind (`tailwind`: detection reports the
-   * Tailwind bundle).
+   * `importmap.php` (`importmap`) and building Tailwind whenever detection reports the Tailwind
+   * bundle (`tailwind`; its `major` and `binary` are for the checks that refuse a build).
    */
-  assetMapper?: { importmap: boolean; tailwind: boolean };
+  assetMapper?: { importmap: boolean; tailwind?: { major?: number; binary: boolean } };
 }
 
 /** The lines {@link phpBuildStages} renders. */
@@ -218,7 +219,7 @@ function symfonySteps(
         "RUN php bin/console importmap:install --no-interaction",
       );
     }
-    if (assetMapper?.tailwind === true) {
+    if (assetMapper?.tailwind !== undefined) {
       steps.push(
         "# Tailwind's CSS (var/tailwind/*.css), which AssetMapper then compiles; the Tailwind CLI it",
         "# downloaded into var/tailwind/<version>/ stays out of the image.",

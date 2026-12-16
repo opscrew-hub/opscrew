@@ -247,6 +247,23 @@ describe("renderPhpFpmImage", () => {
       expect(dockerfile).toContain("RUN apk add --no-cache libstdc++ && ln -s ");
       expect(finalStage(dockerfile)).toContain("COPY --from=assets /app /app");
     });
+
+    it("passes detection's assetMapper to the build stage", () => {
+      const assetMapper = { importmap: true, tailwind: { major: 4, binary: false } };
+      const { dockerfile } = symfony({ facts: symfonyFacts(), assetMapper });
+      const stage = phpBuildStages({
+        runtime: "php-fpm",
+        framework: "symfony",
+        base: PHP_FPM_BASE_STAGE,
+        libc: "musl",
+        facts: symfonyFacts(),
+        assetMapper,
+      });
+      expect(dockerfile).toContain(`\n${stage.stages.join("\n")}\n`);
+      expect(dockerfile).toContain("RUN php bin/console importmap:install --no-interaction");
+      expect(dockerfile).toContain("RUN php bin/console tailwind:build --minify --no-interaction");
+      expect(dockerfile).toContain("RUN php bin/console asset-map:compile --no-interaction");
+    });
   });
 
   describe("PHP-FPM's pool", () => {

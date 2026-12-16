@@ -201,7 +201,7 @@ function symfonyOptions(build: { phpSymfonyBuildWarmup?: boolean } = {}): PhpFpm
     appStages: phpFpmSymfonyStages({
       facts: SYMFONY_FACTS,
       build,
-      assetMapper: { importmap: true, tailwind: false },
+      assetMapper: { importmap: true },
     }),
   };
 }
