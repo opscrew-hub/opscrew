@@ -54,7 +54,7 @@ const DJANGO_JOINED_PATHS = [
 /** The `.sqlite3` databases of the `production` section of Rails' `config/database.yml`. */
 function railsProductionDatabases(text: string): string[] {
   const section = /^production:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$)|[ \t]*\r?\n)*)/m.exec(text)?.[1];
-  return [...(section ?? "").matchAll(/^\s+database:\s*["']?([^"'\s#]+\.sqlite3)\b/gm)].map(
+  return [...(section ?? "").matchAll(/^[ \t]+database:\s*["']?([^"'\s#]+\.sqlite3)\b/gm)].map(
     (match) => match[1] as string,
   );
 }

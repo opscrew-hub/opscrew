@@ -671,7 +671,7 @@ export async function detectProjectDetails(
     for (const file of scopedFiles) {
       if (!isWithin(appDir, file) || !SAIL_DOCKERFILE.test(relativeTo(appDir, file))) continue;
       const text = (await read(file)) ?? "";
-      if (/^\s*COPY\s+start-container\s/m.test(text) && /\bsupervisord\b/.test(text)) {
+      if (/^[ \t]*COPY[ \t]+start-container\s/m.test(text) && /\bsupervisord\b/.test(text)) {
         sailDockerfiles.add(file);
       }
     }
@@ -781,7 +781,8 @@ export async function detectProjectDetails(
   ]
     .flatMap((command) => (command ? portsInCommand(command) : []))
     .at(0);
-  const exposedPort = Number(/^\s*EXPOSE\s+(\d{1,5})\b/im.exec(dockerText ?? "")?.[1]) || undefined;
+  const exposedPort =
+    Number(/^[ \t]*EXPOSE[ \t]+(\d{1,5})\b/im.exec(dockerText ?? "")?.[1]) || undefined;
   const sourcePort = appCode.flatMap((f) => signals.get(f)?.ports ?? []).at(0);
   const servesHttp = appKind !== "static-spa" && appKind !== "worker";
   const port = servesHttp

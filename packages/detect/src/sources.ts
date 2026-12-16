@@ -97,7 +97,7 @@ const MARKERS: readonly (readonly [SourceMarker, RegExp])[] = [
     "celery-beat",
     /\bbeat_schedule\b|\bCELERY_BEAT_SCHEDULE\b|\bCELERYBEAT_SCHEDULE\b|\.add_periodic_task\(/,
   ],
-  ["dramatiq-actor", /^\s*@(?:dramatiq\.)?actor\b/m],
+  ["dramatiq-actor", /^[ \t]*@(?:dramatiq\.)?actor\b/m],
   [
     "presigned-upload",
     /\bgenerate_presigned_(?:url|post)\b|\bcreatePresignedPost\b|\bpresigned_?[Pp]ut_?[Oo]bject\b|\bpresigned_?[Pp]ost_?[Pp]olicy\b/,
@@ -254,7 +254,7 @@ const APP_FRAMEWORKS: Record<string, PythonAppObject["framework"]> = {
 const SQLITE_FILE = /\bnew\s+(?:\w+\.)?Database\(\s*["'`]([^"'`]+\.(?:db|sqlite3?))["'`]/g;
 const PYTHON_SQLITE_FILE = /\bsqlite3\.connect\(\s*["']([^"'{}]+\.(?:db|sqlite3?))["']/g;
 const PYTHON_SQLITE_USE =
-  /\bsqlite3\.connect\s*\(|(?:^|\n)\s*(?:import\s+sqlite3\b|from\s+sqlite3\s+import\b)/;
+  /\bsqlite3\.connect\s*\(|(?:^|\n)[ \t]*(?:import[ \t]+sqlite3\b|from[ \t]+sqlite3[ \t]+import\b)/;
 /**
  * A SQLAlchemy URL's database file, `sqlite:///data/app.db` or `sqlite+pysqlite:///app.db`; four
  * slashes give an absolute path (`sqlite:////srv/app.db`), which keeps its leading slash.
@@ -614,7 +614,8 @@ function laravelHealthRoute(texts: Readonly<Record<string, string>>): string | u
 export function builtInHealthEndpoint(texts: Readonly<Record<string, string>>): string | undefined {
   const routes = texts["config/routes.rb"];
   if (routes !== undefined) {
-    const rails = /^\s*get\s+["']\/?([\w/-]+)["']\s*(?:=>|,\s*to:)\s*["']rails\/health#show["']/m;
+    const rails =
+      /^[ \t]*get[ \t]+["']\/?([\w/-]+)["']\s*(?:=>|,\s*to:)\s*["']rails\/health#show["']/m;
     const path = rails.exec(uncommented(routes))?.[1];
     if (path) return `/${path}`;
   }

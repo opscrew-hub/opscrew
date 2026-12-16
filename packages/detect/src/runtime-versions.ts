@@ -65,7 +65,7 @@ export async function declaredRuntimeVersions(
 
   const ruby =
     firstLine(await text(".ruby-version")) ??
-    capture(await text("Gemfile"), /^\s*ruby\s+["']([^"']+)["']/m);
+    capture(await text("Gemfile"), /^[ \t]*ruby[ \t]+["']([^"']+)["']/m);
   if (ruby) versions.ruby = ruby;
 
   const goMod = await text("go.mod");

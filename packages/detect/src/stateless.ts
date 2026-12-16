@@ -72,12 +72,12 @@ function stripJsComments(text: string): string {
 
 /** Strips `# ...` full-line comments from Python / Ruby config files. */
 function stripHashComments(text: string): string {
-  return text.replace(/^\s*#.*$/gm, "");
+  return text.replace(/^[ \t]*#.*$/gm, "");
 }
 
 /** Strips PHP `//`, `#`, and `/* ... *\/` comments from config files. */
 function stripPhpComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*(?:\/\/|#).*$/gm, "");
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*(?:\/\/|#).*$/gm, "");
 }
 
 function hasRuntimeDep(
@@ -275,7 +275,7 @@ function detectDjangoIssues(ctx: StatelessContext): StatelessIssue[] {
   // 1. Local sessions: SESSION_ENGINE set to a file backend (unless overridden safely in prod settings).
   const prodSettings = settings.filter(([file]) => /(?:^|\/)prod(?:uction)?\.py$/i.test(file));
   const prodSafeSession = prodSettings.some(([, text]) => {
-    const engine = /^\s*SESSION_ENGINE\s*=\s*["']([^"']+)["']/m
+    const engine = /^[ \t]*SESSION_ENGINE[ \t]*=[ \t]*["']([^"']+)["']/m
       .exec(stripHashComments(text))?.[1]
       ?.trim();
     return engine !== undefined && !/(?:^|\.)backends\.file$/.test(engine);
@@ -283,7 +283,7 @@ function detectDjangoIssues(ctx: StatelessContext): StatelessIssue[] {
   if (!prodSafeSession) {
     for (const [file, text] of settings) {
       const cleaned = stripHashComments(text);
-      const match = /^\s*SESSION_ENGINE\s*=\s*["']([^"']+)["']/m.exec(cleaned);
+      const match = /^[ \t]*SESSION_ENGINE[ \t]*=[ \t]*["']([^"']+)["']/m.exec(cleaned);
       const engine = match?.[1]?.trim();
       if (engine !== undefined && /(?:^|\.)backends\.file$/.test(engine)) {
         issues.push({
@@ -308,7 +308,7 @@ function detectDjangoIssues(ctx: StatelessContext): StatelessIssue[] {
   if (!hasS3Backend) {
     for (const [file, text] of settings) {
       const cleaned = stripHashComments(text);
-      if (/^\s*MEDIA_ROOT\s*=\s*(?!None\b|["']\s*["'])\S+/m.test(cleaned)) {
+      if (/^[ \t]*MEDIA_ROOT[ \t]*=[ \t]*(?!None\b|["']\s*["'])\S+/m.test(cleaned)) {
         issues.push({
           kind: "local-uploads",
           framework: "django",
