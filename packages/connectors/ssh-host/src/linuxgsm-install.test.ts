@@ -124,6 +124,7 @@ case "$3" in
   *) echo 42:42:750 ;;
 esac`,
     );
+    h.stub("crontab", "exit 0");
     // Commands in the game home run as the game user (runuser sets USER and HOME as su does).
     h.stub(
       "runuser",
@@ -137,6 +138,8 @@ exec "$@"`,
       "systemctl",
       `case "$1" in
   enable) touch "$S/enabled"; [ ! -f "$S/start-failed" ] || exit 1; touch "$S/active" ;;
+  disable) rm -f "$S/enabled" ;;
+  stop) [ -f "$S/stuck" ] || rm -f "$S/active" ;;
   is-active) [ -f "$S/active" ] ;;
   is-enabled) [ -f "$S/enabled" ] ;;
   is-failed) [ -f "$S/start-failed" ] ;;
@@ -483,19 +486,54 @@ esac`,
     const removal = linuxGsmStepScripts(purge);
     h.stub("id", '[ -f "$S/deleted" ] && exit 1; echo 42');
     h.stub("userdel", 'touch "$S/deleted"');
+    // Its files outside its home: never the real temporary folders in a test.
+    h.stub("find", "exit 0");
     h.clearCalls();
     const removed = run(removal.apply);
     expect(removed.status, removed.stderr).toBe(0);
     const calls = h.calls();
-    expect(calls).toContain("systemctl disable --now opscrew-gamesrv-arma.service");
-    expect(calls.indexOf("pkill -KILL -u gamesrv-arma")).toBeGreaterThan(-1);
-    expect(calls.indexOf("pkill -KILL -u gamesrv-arma")).toBeLessThan(
-      calls.indexOf("userdel gamesrv-arma"),
+    const at = (call: string) => calls.indexOf(call);
+    expect(calls).toContain("systemctl stop opscrew-gamesrv-arma.service");
+    expect(at("pkill -KILL -u gamesrv-arma")).toBeGreaterThan(-1);
+    // Its processes, then its scheduled jobs and its files in /tmp, then the user.
+    expect(at("pkill -KILL -u gamesrv-arma")).toBeLessThan(at("crontab -r -u gamesrv-arma"));
+    expect(at("crontab -r -u gamesrv-arma")).toBeLessThan(at("userdel gamesrv-arma"));
+    expect(at("find /tmp -xdev -user gamesrv-arma -delete")).toBeGreaterThan(-1);
+    expect(at("find /tmp -xdev -user gamesrv-arma -delete")).toBeLessThan(
+      at("userdel gamesrv-arma"),
     );
+    expect(removal.apply).toContain('rm -rf --one-file-system "$HOME_DIR"');
+    expect(removal.apply).toContain("for dir in /tmp /var/tmp /dev/shm; do");
     expect(h.exists(home)).toBe(false);
     expect(h.exists(linuxGsmUnitPath("arma"))).toBe(false);
     expect(run(removal.verify).status).toBe(0);
     expect(run(removal.check).stdout).toContain("state=in-place");
+  });
+
+  it("stops the service in a removal, and refuses to finish while it still runs (#398)", () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    const [remove] = planLinuxGsm({ app: "arma", enabled: false }).steps;
+    if (!remove) throw new Error("Expected a removal step");
+    const removal = linuxGsmStepScripts(remove);
+    h.write("/state/stuck", "");
+    const stuck = run(removal.apply);
+    expect(stuck.status).not.toBe(0);
+    expect(stuck.stderr).toContain(
+      "The service opscrew-gamesrv-arma.service still runs. Stop it (systemctl stop opscrew-gamesrv-arma.service), then run the command again.",
+    );
+    expect(run(removal.check).stdout).toContain("state=change");
+    expect(run(removal.verify).status).not.toBe(0);
+
+    unlinkSync(h.native("/state/stuck"));
+    h.clearCalls();
+    const removed = run(removal.apply);
+    expect(removed.status, removed.stderr).toBe(0);
+    expect(h.calls()).toContain("systemctl stop opscrew-gamesrv-arma.service");
+    expect(run(removal.check).stdout).toContain("state=in-place");
+    expect(run(removal.verify).status).toBe(0);
+    // The game's files stay without purgeData.
+    expect(h.exists(`${home}/serverfiles/game`)).toBe(true);
   });
 
   it("explains a game user that cannot be deleted", () => {

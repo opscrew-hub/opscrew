@@ -827,7 +827,7 @@ export function linuxGsmStepScripts(step: HostStep): StepScripts {
       check: buildScript(
         "linuxgsm.remove.check",
         scriptParams,
-        `if [ ! -e "$UNIT_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ]; then
+        `if ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null && [ ! -e "$UNIT_PATH" ] && [ ! -e "$SUDOERS_PATH" ] && [ ! -e "$UPDATE_HELPER_PATH" ] && [ ! -e "$SEND_HELPER_PATH" ] && [ ! -e "$ENV_PATH" ]; then
   if [ "$PURGE_DATA" != "1" ] || { [ ! -e "$HOME_DIR" ] && ! id -u "$GAME_USER" >/dev/null 2>&1; }; then
     echo state=in-place
     exit 0
@@ -840,7 +840,10 @@ echo state=change`,
         scriptParams,
         `${FAIL_FUNCTION}
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1 || true
+  systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || true
+  systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
+  ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null ||
+    fail "The service $UNIT_NAME still runs. Stop it (systemctl stop $UNIT_NAME), then run the command again."
 fi
 # The agent files and the empty environment file of older versions go too.
 rm -f "$UNIT_PATH" "$SUDOERS_PATH" "$UPDATE_HELPER_PATH" "$SEND_HELPER_PATH" "$ENV_PATH"
@@ -859,8 +862,14 @@ if [ "$PURGE_DATA" = "1" ]; then
       [ "$tries" -le 10 ] || fail "Processes of $GAME_USER still run. Stop them (see ps -u $GAME_USER), then run the command again."
       sleep 1
     done
+    # Its scheduled jobs and its files outside its home go too, never through a link.
+    crontab -r -u "$GAME_USER" >/dev/null 2>&1 || true
+    for dir in /tmp /var/tmp /dev/shm; do
+      [ -d "$dir" ] || continue
+      find "$dir" -xdev -user "$GAME_USER" -delete >/dev/null 2>&1 || true
+    done
   fi
-  rm -rf "$HOME_DIR"
+  rm -rf --one-file-system "$HOME_DIR"
   rm -f "$PENDING_INSTALL"
   if id -u "$GAME_USER" >/dev/null 2>&1; then
     userdel "$GAME_USER" >/dev/null 2>&1 ||
@@ -873,6 +882,7 @@ fi`,
         "linuxgsm.remove.verify",
         scriptParams,
         `${FAIL_FUNCTION}
+! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null || fail "Service $UNIT_NAME still runs." 5
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
 [ ! -e "$SUDOERS_PATH" ] || fail "Sudoers file $SUDOERS_PATH still exists." 5
 [ ! -e "$UPDATE_HELPER_PATH" ] || fail "Update helper $UPDATE_HELPER_PATH still exists." 5

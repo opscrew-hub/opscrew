@@ -377,10 +377,17 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     // The game user's processes stop before userdel, which otherwise refuses with a clear message.
     const purge = removeScripts.apply;
     expect(purge.indexOf('pkill -KILL -u "$GAME_USER"')).toBeGreaterThan(-1);
-    expect(purge.indexOf('pkill -KILL -u "$GAME_USER"')).toBeLessThan(
-      purge.indexOf('rm -rf "$HOME_DIR"'),
+    const removeHome = 'rm -rf --one-file-system "$HOME_DIR"';
+    expect(purge.indexOf('pkill -KILL -u "$GAME_USER"')).toBeLessThan(purge.indexOf(removeHome));
+    expect(purge.indexOf(removeHome)).toBeLessThan(purge.indexOf('userdel "$GAME_USER"'));
+    // Its crontab and its files in the shared temporary folders go before the user does.
+    expect(purge.indexOf('crontab -r -u "$GAME_USER"')).toBeGreaterThan(
+      purge.indexOf('pkill -KILL -u "$GAME_USER"'),
     );
-    expect(purge.indexOf('rm -rf "$HOME_DIR"')).toBeLessThan(purge.indexOf('userdel "$GAME_USER"'));
+    expect(purge.indexOf('find "$dir" -xdev -user "$GAME_USER" -delete')).toBeLessThan(
+      purge.indexOf('userdel "$GAME_USER"'),
+    );
+    expect(purge).not.toMatch(/find [^\n]*(-L|-follow)/);
     expect(purge).toContain('fail "Could not delete the user $GAME_USER.');
     expect(purge).not.toMatch(/userdel[^\n]*\|\| true/);
   });
