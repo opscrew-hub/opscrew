@@ -10,6 +10,7 @@ import {
   PHP_RUNTIMES,
   parseArtifact,
 } from "./index";
+import { PHP_BUILD_FIELDS } from "./php-runtime";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
 const validPlan = async () =>
@@ -28,12 +29,14 @@ function issuesOf(result: { success: boolean; error?: z.ZodError }) {
   return result.error?.issues.map((i) => ({ path: i.path.join("."), message: i.message })) ?? [];
 }
 
+/**
+ * Every field a build with an enabled runtime takes: `phpSwooleExtension` and `phpTaskWorkers` are
+ * only for the gated `swoole` runtime (T8302b).
+ */
 const every = {
   phpRuntime: "frankenphp-octane",
-  phpSwooleExtension: "swoole",
   phpVersion: "8.4",
   phpWorkers: 4,
-  phpTaskWorkers: 0,
   phpMaxRequests: 500,
   phpWorkerMemoryMb: 96,
   phpMemoryLimitMb: 256,
@@ -131,10 +134,10 @@ describe("PHP runtime build fields", () => {
     ];
     for (const [field, value] of bad) {
       const issues = issuesOf(AppBuildSchema.safeParse({ ...build, [field]: value }));
-      expect(
-        issues.map((i) => i.path),
-        `${field}: ${String(value)}`,
-      ).toEqual([field]);
+      // A swoole-only field also gets the matrix's issue on the same path (T8302b).
+      expect([...new Set(issues.map((i) => i.path))], `${field}: ${String(value)}`).toEqual([
+        field,
+      ]);
     }
   });
 
@@ -157,7 +160,12 @@ describe("PHP runtime build fields", () => {
       ["phpRequestTimeoutSeconds", 3600],
     ];
     for (const [field, value] of good) {
-      expect(AppBuildSchema.safeParse({ ...build, [field]: value }).success, field).toBe(true);
+      // The swoole-only fields need the gated swoole runtime in a build, so their own schema.
+      const result =
+        field.startsWith("phpSwoole") || field === "phpTaskWorkers"
+          ? PHP_BUILD_FIELDS[field as "phpTaskWorkers"].safeParse(value)
+          : AppBuildSchema.safeParse({ ...build, [field]: value });
+      expect(result.success, `${field}: ${String(value)}`).toBe(true);
     }
   });
 

@@ -5,6 +5,7 @@
  * covers them.
  */
 import { z } from "zod";
+import type { ImageBuilder, RuntimeLanguage } from "./enums";
 
 /**
  * Every PHP runtime OpsCrew knows: standard FrankenPHP (`frankenphp`, the same as leaving
@@ -74,3 +75,119 @@ export const PHP_BUILD_FIELDS = {
   /** True warms Symfony's cache in the build as well as at boot; absent means false. */
   phpSymfonyBuildWarmup: z.boolean().optional(),
 };
+
+/** A field of {@link PHP_BUILD_FIELDS}. */
+export type PhpBuildField = keyof typeof PHP_BUILD_FIELDS;
+
+/**
+ * The spec's three columns for the user's own Dockerfile (builder `own-dockerfile`), which OpsCrew
+ * never rewrites (Constitution I): `runtime` (`phpRuntime`, allowed: it sets the runtime's
+ * environment and SecOps checks), `build-time` (written into the Dockerfile) and `runtime-env`
+ * (applied by OpsCrew's entrypoint). The last two are refused there; design strips them with a
+ * plan diff.
+ */
+export const PHP_BUILD_FIELD_KINDS = {
+  phpRuntime: "runtime",
+  phpVersion: "build-time",
+  phpSwooleExtension: "build-time",
+  phpAuthoritativeAutoload: "build-time",
+  phpSkipPostAutoloadScripts: "build-time",
+  phpSymfonyBuildWarmup: "build-time",
+  phpWorkers: "runtime-env",
+  phpTaskWorkers: "runtime-env",
+  phpMaxRequests: "runtime-env",
+  phpWorkerMemoryMb: "runtime-env",
+  phpMemoryLimitMb: "runtime-env",
+  phpRequestTimeoutSeconds: "runtime-env",
+  phpConfigCache: "runtime-env",
+} as const satisfies Record<PhpBuildField, "runtime" | "build-time" | "runtime-env">;
+
+/** A framework a PHP runtime serves, as detection names it, and `php` for plain PHP. */
+export type PhpFramework = "laravel" | "symfony" | "wordpress" | "php";
+
+const DOCKERFILES = ["generated-dockerfile", "own-dockerfile"] as const;
+const EVERY_FRAMEWORK = ["laravel", "symfony", "wordpress", "php"] as const;
+
+/**
+ * Which builders build each runtime's image and which frameworks it serves, gated runtimes
+ * included, so enabling one is only a change to {@link ENABLED_PHP_RUNTIMES}. The schema checks the
+ * builders; the plan has no framework, so design checks the frameworks against detection
+ * (RoadRunner serves plain PHP only with the app's own `.rr.yaml`).
+ */
+export const PHP_RUNTIME_MATRIX = {
+  frankenphp: { builders: ["railpack", ...DOCKERFILES], frameworks: EVERY_FRAMEWORK },
+  "frankenphp-octane": { builders: DOCKERFILES, frameworks: ["laravel"] },
+  "php-fpm": { builders: DOCKERFILES, frameworks: EVERY_FRAMEWORK },
+  swoole: { builders: DOCKERFILES, frameworks: ["laravel"] },
+  roadrunner: { builders: DOCKERFILES, frameworks: ["laravel", "php"] },
+} as const satisfies Record<
+  PhpRuntime,
+  { builders: readonly ImageBuilder[]; frameworks: readonly PhpFramework[] }
+>;
+
+/** `"a"`, `"a" or "b"`, `"a", "b" or "c"`. */
+const either = (values: readonly string[]) =>
+  values.length === 1
+    ? `"${values[0]}"`
+    : `${quoted(values.slice(0, -1))} or "${values[values.length - 1]}"`;
+
+/** The fields of a build the matrix reads; any left out is not known yet. */
+export type PhpBuildView = {
+  builder?: ImageBuilder;
+  runtime?: { language: RuntimeLanguage };
+} & { [K in PhpBuildField]?: unknown };
+
+/**
+ * The matrix's issues with a build's PHP fields, at most one per field: a PHP field on another
+ * language's build, `phpRuntime` with a builder its {@link PHP_RUNTIME_MATRIX} row leaves out, a
+ * `build-time` or `runtime-env` field (see {@link PHP_BUILD_FIELD_KINDS}) on an image OpsCrew
+ * doesn't write the Dockerfile of, and `phpSwooleExtension` or `phpTaskWorkers` without the
+ * `swoole` runtime. `phpRuntime` is the build's runtime, `frankenphp` when the plan leaves it out,
+ * or undefined while design has yet to choose it; a rule on a field not known is skipped.
+ */
+export function phpBuildIssues(
+  build: PhpBuildView,
+  phpRuntime: PhpRuntime | undefined,
+): { path: PhpBuildField; message: string }[] {
+  const issues: { path: PhpBuildField; message: string }[] = [];
+  for (const field of Object.keys(PHP_BUILD_FIELD_KINDS) as PhpBuildField[]) {
+    if (build[field] === undefined) continue;
+    const message = fieldIssue(field, build, phpRuntime);
+    if (message !== undefined) issues.push({ path: field, message });
+  }
+  return issues;
+}
+
+function fieldIssue(
+  field: PhpBuildField,
+  { builder, runtime }: PhpBuildView,
+  phpRuntime: PhpRuntime | undefined,
+): string | undefined {
+  if (runtime !== undefined && runtime.language !== "php") {
+    return 'is only for a PHP app (app.build.runtime.language "php"); remove it';
+  }
+  const kind = PHP_BUILD_FIELD_KINDS[field];
+  if (builder !== undefined && kind === "runtime" && phpRuntime !== undefined) {
+    const builders: readonly ImageBuilder[] = PHP_RUNTIME_MATRIX[phpRuntime].builders;
+    if (!builders.includes(builder)) {
+      return `can't be "${phpRuntime}" with builder "${builder}": it runs only in an image built by builder ${either(builders)}; set app.build.builder to one of them, or choose another phpRuntime`;
+    }
+  }
+  if (builder === "own-dockerfile" && kind === "build-time") {
+    return 'is a build setting OpsCrew can\'t apply to your own Dockerfile (builder "own-dockerfile"), which it never rewrites; remove it, or make the change in your Dockerfile';
+  }
+  if (builder === "own-dockerfile" && kind === "runtime-env") {
+    return 'is a runtime setting OpsCrew can\'t apply to your own Dockerfile (builder "own-dockerfile"): it never rewrites your Dockerfile or its entrypoint; remove it, or set it in your image';
+  }
+  if ((builder === "railpack" || builder === "buildpacks") && kind !== "runtime") {
+    return `is only for an image built from the Dockerfile OpsCrew writes (builder "generated-dockerfile"), which builder "${builder}" doesn't use; remove it, or set app.build.builder to "generated-dockerfile"`;
+  }
+  if (
+    (field === "phpSwooleExtension" || field === "phpTaskWorkers") &&
+    phpRuntime !== undefined &&
+    phpRuntime !== "swoole"
+  ) {
+    return `is only for phpRuntime "swoole", and this build's is "${phpRuntime}"; remove it`;
+  }
+  return undefined;
+}

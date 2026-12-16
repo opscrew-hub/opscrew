@@ -66,7 +66,7 @@ import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
-import { PHP_BUILD_FIELDS } from "./php-runtime";
+import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import {
   checkPlacement,
   MoveSchema,
@@ -2447,6 +2447,9 @@ export const AppBuildSchema = z
         message:
           'is only for a build from your own Dockerfile (builder "own-dockerfile"); remove it',
       });
+    }
+    for (const { path, message } of phpBuildIssues(build, build.phpRuntime ?? "frankenphp")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
 export type AppBuild = z.output<typeof AppBuildSchema>;
