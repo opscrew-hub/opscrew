@@ -77,9 +77,10 @@ governs every specification, plan, task and line of code in this repository.
   the hash of the plan that installs it (ADR 0043). The agent runs on the server with no inbound
   listening port and MAY execute only the day-to-day actions declared in the installing plan
   (`start`, `stop`, `restart`, `status`, `console-stream`, `console-command`, allowlisted relative
-  `config-edit` keys, `game-update`, and `world-backup`). The installing plan MUST name every
-  bound, including allowlisted relative config paths and non-secret key names, backup limits, and
-  update limits; the agent MUST enforce those bounds on the target itself regardless of what the
+  `config-edit` keys or typed fields, read and changed within their types and limits,
+  `game-update`, and `world-backup`). The installing plan MUST name every bound, including
+  allowlisted relative config paths with their non-secret key names or typed fields (each with its
+  type, limits and whether it may be changed), backup limits, and update limits; the agent MUST enforce those bounds on the target itself regardless of what the
   caller sends, record every action redacted in the audit log, and take a world backup plus record
   the game build before and after any update. Servers, sizes, firewall ports, DNS, installing or
   removing the agent, changing any bound, restoring over or wiping world data, and modifying
@@ -259,4 +260,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.15.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-12
+**Version**: 1.16.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-16
