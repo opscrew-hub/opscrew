@@ -25,7 +25,7 @@ import {
 import { z } from "zod";
 import { readValidJson } from "../shared/files";
 import { runtimeLanguageOf } from "./builder";
-import { analyzeDockerignore, missingEnvExampleNames } from "./dockerignore";
+import { analyzeDockerignore, filesInBuildContext, missingEnvExampleNames } from "./dockerignore";
 
 /** One entry of `plan.codeChanges`. */
 export type CodeChange = DeployPlan["codeChanges"][number];
@@ -369,10 +369,15 @@ export function deriveCodeChanges(
         dockerignore,
         "Keeps .env files, git data and local build output out of the container image.",
       );
-    } else if (builder !== "buildpacks") {
+    } else if (builder !== undefined && builder !== "buildpacks") {
       const existingContent = signals.dockerignores?.[effectiveIgnore];
       if (existingContent !== undefined) {
-        const { missing, conflicts } = analyzeDockerignore(existingContent, signals.files);
+        const ignoreContext = ignoreBeside ? "." : buildContextFor(facts, builder);
+        const contextFiles =
+          signals.files === undefined
+            ? undefined
+            : filesInBuildContext(signals.files, ignoreContext);
+        const { missing, conflicts } = analyzeDockerignore(existingContent, contextFiles);
         if (missing.length > 0) {
           const preview = missing.slice(0, 4).join(", ");
           const more = missing.length > 4 ? `, +${missing.length - 4} more` : "";

@@ -92,9 +92,32 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(plainAllow.conflicts).toEqual([]);
     expect(plainAllow.content).not.toContain("!.env.example");
 
-    const fileOnlyAllow = patchDockerignore("*\n!package.json\n");
+    const fileOnlyAllow = patchDockerignore("*\n!package.json\n", ["package.json"]);
     expect(fileOnlyAllow.changed).toBe(false);
     expect(fileOnlyAllow.missing).toEqual([]);
+
+    // An unlisted / gitignored folder (`!config` with no tracked files under it) fails safe and
+    // still proposes the recursive `**/` secret rules (round 5 L1).
+    const untrackedFolderAllow = analyzeDockerignore("*\n!config\n", ["package.json"]);
+    expect(untrackedFolderAllow.missing).toEqual(
+      expect.arrayContaining(["**/.env", "**/.env.*", "**/*.pem", "**/*.key"]),
+    );
+
+    // Railpack with a subfolder build context (`apps/api`) evaluates `!src` relative to `apps/api`.
+    const railpackSubfolderFacts = baseFacts({
+      languages: ["python"],
+      packageManager: "pip",
+      appDir: "apps/api",
+      monorepo: true,
+      docker: { dockerignore: "apps/api/.dockerignore" },
+    });
+    const railpackSubfolder = deriveCodeChanges(railpackSubfolderFacts, "railpack", undefined, {
+      files: ["apps/api/.dockerignore", "apps/api/requirements.txt", "apps/api/src/main.py"],
+      dockerignores: { "apps/api/.dockerignore": "*\n!src\n!requirements.txt\n" },
+    });
+    const railpackTask = railpackSubfolder.find((c) => c.kind === "dockerignore");
+    expect(railpackTask?.path).toBe("apps/api/.dockerignore");
+    expect(railpackTask?.reason).toContain("**/.env");
 
     // An allow-list file that brings folders back (`!src`, `!certs`) still needs recursive `**/`
     // secret exclusions so `src/.env` and `certs/server.key` stay out of the image (finding A).

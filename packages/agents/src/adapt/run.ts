@@ -36,7 +36,7 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { backgroundJobsWarning } from "../design/background-jobs";
 import { type CodeChange, readScanReport } from "../design/code-changes";
-import { patchDockerignore, patchEnvExample } from "../design/dockerignore";
+import { filesInBuildContext, patchDockerignore, patchEnvExample } from "../design/dockerignore";
 import { releaseCommandNote } from "../design/release";
 import { scanSecrets } from "../provision/checklist";
 import {
@@ -405,6 +405,7 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       warn(`${error.message} The Dockerfile change is left to the Code-change agent or to you.`);
     }
   }
+  let projectFiles: Promise<readonly string[]> | undefined;
   const toWrite: RenderedFile[] = [];
   for (const change of templated) {
     // Written at the change's path, which design sets to where the plan's build expects it. Only
@@ -420,8 +421,9 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     } else if (await exists(join(paths.root, change.path))) {
       if (change.kind === "dockerignore") {
         const existing = (await readTextIfExists(join(paths.root, change.path))) ?? "";
-        const { files: repoFiles } = await listProjectFiles(paths.root);
-        const patched = patchDockerignore(existing, repoFiles);
+        projectFiles ??= listProjectFiles(paths.root).then((r) => r.files);
+        const contextFiles = filesInBuildContext(await projectFiles, plan.app.buildContext);
+        const patched = patchDockerignore(existing, contextFiles);
         const conflictNote =
           patched.conflicts.length > 0
             ? `${change.path} has custom negation rules that conflict with OpsCrew's protective exclusions (${patched.conflicts.join(", ")}); OpsCrew left those untouched. Those files still go into the image; remove the \`!\` line if they hold secrets.`
@@ -552,7 +554,6 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     manualReasons.set(change.id, reason);
     forAgent.push(change);
   };
-  let projectFiles: Promise<readonly string[]> | undefined;
   /** True when adapt changed `app.healthPath` to where the new route answers. */
   let planChanged = false;
   for (const change of pending.filter((c) => DETERMINISTIC[c.kind] === undefined)) {

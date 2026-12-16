@@ -63,14 +63,29 @@ function isExcludedByRules(
   return excluded;
 }
 
-/** True when a `!` negation line names a directory (trailing `/`, a directory in `repoFiles`, or extensionless name when `repoFiles` is omitted). */
-function isNegatedFolder(rawLine: string, target: string, repoFiles?: readonly string[]): boolean {
-  if (rawLine.trim().endsWith("/")) return true;
-  if (repoFiles !== undefined) {
-    return repoFiles.some((file) => file.startsWith(`${target}/`));
-  }
-  const base = target.split("/").at(-1) ?? target;
-  return !base.includes(".");
+/** Filters repo-relative file paths to those inside `context` and strips the `context/` prefix. */
+export function filesInBuildContext(repoFiles: readonly string[], context: string): string[] {
+  const clean = context.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  if (clean === "" || clean === ".") return [...repoFiles];
+  const prefix = `${clean}/`;
+  return repoFiles
+    .filter((file) => file.startsWith(prefix))
+    .map((file) => file.slice(prefix.length));
+}
+
+/**
+ * True only when a `!` negation line names an exact known file in the build context.
+ * Everything else (trailing `/`, directories, gitignored/unlisted folders, or when no file list is
+ * provided) is treated as a folder so secret protections fail safe.
+ */
+function isNegatedKnownFile(
+  rawLine: string,
+  target: string,
+  contextFiles?: readonly string[],
+): boolean {
+  if (rawLine.trim().endsWith("/")) return false;
+  if (contextFiles === undefined) return false;
+  return contextFiles.includes(target);
 }
 
 /**
@@ -84,7 +99,7 @@ function isNegatedFolder(rawLine: string, target: string, repoFiles?: readonly s
  */
 export function analyzeDockerignore(
   existingContent: string,
-  repoFiles?: readonly string[],
+  contextFiles?: readonly string[],
 ): DockerignoreAnalysis {
   const existingExcludeRegexes = new Set<string>();
   const existingNegatedTargets: string[] = [];
@@ -97,7 +112,7 @@ export function analyzeDockerignore(
       const target = cleanNegatedTarget(trimmed);
       if (target !== "") {
         existingNegatedTargets.push(target);
-        if (isNegatedFolder(trimmed, target, repoFiles)) {
+        if (!isNegatedKnownFile(trimmed, target, contextFiles)) {
           existingNegatedFolders.push(target);
         }
       }
@@ -148,9 +163,9 @@ export function analyzeDockerignore(
  */
 export function patchDockerignore(
   existingContent: string,
-  repoFiles?: readonly string[],
+  contextFiles?: readonly string[],
 ): DockerignorePatch {
-  const { missing, conflicts } = analyzeDockerignore(existingContent, repoFiles);
+  const { missing, conflicts } = analyzeDockerignore(existingContent, contextFiles);
   if (missing.length === 0) {
     return { changed: false, content: existingContent, missing: [], conflicts };
   }
