@@ -55,7 +55,15 @@ export interface PhpRuntimeSignals {
    * Symfony's AssetMapper, when composer.lock installs `symfony/asset-mapper` in production: the
    * build compiles its assets (`asset-map:compile`).
    */
-  assetMapper?: true;
+  assetMapper?: {
+    /** True when the app has `importmap.php`: the build installs its packages (`importmap:install`). */
+    importmap: boolean;
+    /**
+     * True when composer.lock installs `symfonycasts/tailwind-bundle` (which needs AssetMapper) in
+     * production: the build runs `tailwind:build --minify`.
+     */
+    tailwind: boolean;
+  };
   /** A WordPress site: classic (`wp-settings.php` or `wp-config*.php` at its root) or Bedrock. */
   wordpress?: {
     layout: "classic" | "bedrock";
@@ -358,7 +366,12 @@ export async function detectPhpRuntime(
     .filter((name) => name.startsWith("spiral/roadrunner-"))
     .sort();
   if (await has(".rr.yaml")) signals.roadrunner.config = at(".rr.yaml");
-  if (locked.has("symfony/asset-mapper")) signals.assetMapper = true;
+  if (locked.has("symfony/asset-mapper")) {
+    signals.assetMapper = {
+      importmap: await has("importmap.php"),
+      tailwind: locked.has("symfonycasts/tailwind-bundle"),
+    };
+  }
 
   const wordpress = await wordpressLayout(has);
   if (wordpress !== undefined) {

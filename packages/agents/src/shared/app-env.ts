@@ -598,23 +598,25 @@ export function serviceFilledNames(plan: DeployPlan): Set<string> {
   return names;
 }
 
-/** `APP_URL`'s value: the domain over HTTPS, else the server's address; undefined with neither. */
-function appUrlValue(plan: DeployPlan, serverHost: string | undefined): string | undefined {
-  if (plan.dns.domain !== undefined) return `https://${plan.dns.domain}`;
-  return serverHost === undefined || serverHost === "" ? undefined : `http://${serverHost}`;
+/**
+ * The app's address on this computer (the localhost target): `https://<hostname>`, with the port
+ * when it is not 443.
+ */
+export function localhostUrl(hostname: string, httpsPort: number): string {
+  return `https://${hostname}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
 }
 
 /**
- * Symfony's `DEFAULT_URI` (the router's URL outside a request): {@link appUrlValue}, but on this
- * computer the app's HTTPS address there (`localAddress`: `https://<app>.localhost`, with the port
- * when it is not 443), `serverHost` being its hostname.
+ * `APP_URL`'s value, and Symfony's `DEFAULT_URI`'s: the domain over HTTPS, else on this computer
+ * its address there ({@link localhostUrl}, `serverHost` being its hostname), else the server's
+ * address; undefined with none.
  */
-function defaultUriValue(plan: DeployPlan, serverHost: string | undefined): string | undefined {
-  if (plan.target.provider !== "localhost" || serverHost === undefined || serverHost === "") {
-    return appUrlValue(plan, serverHost);
-  }
-  const port = plan.target.ports.https === 443 ? "" : `:${plan.target.ports.https}`;
-  return `https://${serverHost}${port}`;
+function appUrlValue(plan: DeployPlan, serverHost: string | undefined): string | undefined {
+  if (plan.dns.domain !== undefined) return `https://${plan.dns.domain}`;
+  if (serverHost === undefined || serverHost === "") return undefined;
+  return plan.target.provider === "localhost"
+    ? localhostUrl(serverHost, plan.target.ports.https)
+    : `http://${serverHost}`;
 }
 
 /**
@@ -882,11 +884,9 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       value = serviceUrl;
     } else if (hostList !== undefined || (derived && addressVariable(variable.name))) {
       value =
-        hostList !== undefined
-          ? hostListValue(hostList, plan, options.serverHost)
-          : variable.name === "DEFAULT_URI"
-            ? defaultUriValue(plan, options.serverHost)
-            : appUrlValue(plan, options.serverHost);
+        hostList === undefined
+          ? appUrlValue(plan, options.serverHost)
+          : hostListValue(hostList, plan, options.serverHost);
       if (value === undefined) {
         unresolved.push(variable.name);
         continue;

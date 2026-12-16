@@ -10,7 +10,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { environmentPaths } from "../environments/paths";
-import { readValidJson } from "../shared";
+import { localhostUrl, readValidJson } from "../shared";
 
 /**
  * The app's hostname on this computer (FR-1505): `<app>.localhost`, or `<env>.<app>.localhost`
@@ -59,8 +59,7 @@ export async function servedSite(paths: ProjectPaths, plan: DeployPlan): Promise
 
 /** The app's address on this computer: `https://<hostname>`, with the port when it is not 443. */
 export function localAddress(site: LocalhostSite, target: LocalhostDeployTarget): string {
-  const port = target.ports.https === 443 ? "" : `:${target.ports.https}`;
-  return `https://${site.hostname}${port}`;
+  return localhostUrl(site.hostname, target.ports.https);
 }
 
 /** The plan's localhost target; any other target here is a bug in OpsCrew. */

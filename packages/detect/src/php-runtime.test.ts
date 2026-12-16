@@ -140,19 +140,50 @@ describe("the PHP runtime signals of an app", () => {
       "composer.json": composer,
       "composer.lock": lock([{ name: "Symfony/Asset-Mapper", version: "v7.4.0" }]),
     });
-    expect(locked.assetMapper).toBe(true);
+    expect(locked.assetMapper).toEqual({ importmap: false, tailwind: false });
     const none = await runtimeOf({
       "composer.json": composer,
       "composer.lock": json({
         packages: [{ name: "symfony/asset", version: "v7.4.0" }],
         "packages-dev": [{ name: "symfony/asset-mapper", version: "v7.4.0" }],
       }),
+      "importmap.php": "<?php\nreturn [];\n",
     });
     expect(none.assetMapper).toBeUndefined();
     const unlocked = await runtimeOf({
       "composer.json": json({ require: { "symfony/asset-mapper": "7.4.*" } }),
     });
     expect(unlocked.assetMapper).toBeUndefined();
+  });
+
+  it("finds AssetMapper's importmap.php and the Tailwind bundle locked for production", async () => {
+    const composer = json({ require: { "symfony/framework-bundle": "7.4.*" } });
+    const both = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": lock([
+        { name: "symfony/asset-mapper", version: "v7.4.0" },
+        { name: "symfonycasts/tailwind-bundle", version: "v0.10.0" },
+      ]),
+      "importmap.php": "<?php\nreturn [];\n",
+    });
+    expect(both.assetMapper).toEqual({ importmap: true, tailwind: true });
+    const devTailwind = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": json({
+        packages: [{ name: "symfony/asset-mapper", version: "v7.4.0" }],
+        "packages-dev": [{ name: "symfonycasts/tailwind-bundle", version: "v0.10.0" }],
+      }),
+    });
+    expect(devTailwind.assetMapper).toEqual({ importmap: false, tailwind: false });
+    const inFolder = await runtimeOf(
+      {
+        "apps/shop/composer.json": composer,
+        "apps/shop/composer.lock": lock([{ name: "symfony/asset-mapper", version: "v7.4.0" }]),
+        "apps/shop/importmap.php": "<?php\nreturn [];\n",
+      },
+      "apps/shop",
+    );
+    expect(inFolder.assetMapper).toEqual({ importmap: true, tailwind: false });
   });
 
   it("tells classic WordPress from Bedrock, with wp-config.php and .htaccess", async () => {

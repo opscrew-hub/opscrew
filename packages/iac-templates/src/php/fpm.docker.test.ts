@@ -196,8 +196,13 @@ function symfonyOptions(build: { phpSymfonyBuildWarmup?: boolean } = {}): PhpFpm
     extensions: composerExtensions(SYMFONY_FIXTURE),
     trustedProxies: TRUSTED,
     stopGraceSeconds: 40,
-    // Its composer.lock installs symfony/asset-mapper, as detectPhpRuntime reports it.
-    appStages: phpFpmSymfonyStages({ facts: SYMFONY_FACTS, build, assetMapper: true }),
+    // Its composer.lock installs symfony/asset-mapper and it has an importmap.php, as
+    // detectPhpRuntime reports them.
+    appStages: phpFpmSymfonyStages({
+      facts: SYMFONY_FACTS,
+      build,
+      assetMapper: { importmap: true, tailwind: false },
+    }),
   };
 }
 
@@ -429,6 +434,9 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
       expect(manifest["styles/app.css"]).toMatch(/^\/assets\/styles\/app-[\w-]+\.css$/);
       expect(curl(name, manifest["styles/app.css"])).toContain("skyblue");
       expect(status(manifest["app.js"])).toBe("200");
+      // The importmap's package, which importmap:install downloaded in the build: the fixture
+      // commits no assets/vendor/.
+      expect(status(manifest["vendor/@hotwired/stimulus/stimulus.index.js"])).toBe("200");
       expect(docker(["exec", name, "ls", "/app/public/bundles"])).toBe("opscrewfixture");
       // .env.local.php holds APP_ENV only: no .env file reached the build.
       const dumped = docker([

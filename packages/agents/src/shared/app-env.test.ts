@@ -845,7 +845,7 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
     expect(later.unresolved).toEqual(["APP_URL"]);
   });
 
-  it("derives Symfony's DEFAULT_URI as APP_URL, but over HTTPS at the app's address on this computer", async () => {
+  it("derives Symfony's DEFAULT_URI as APP_URL", async () => {
     const env: Env = [derived("DEFAULT_URI")];
     const domain = await assembleAppEnv({
       plan: on(env, [], { provider: "none", domain: "shop.example.com", www: true }),
@@ -857,6 +857,12 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
     expect(address.values.app.DEFAULT_URI).toBe(`http://${ADDRESS}`);
     const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
     expect(later.unresolved).toEqual(["DEFAULT_URI"]);
+    // It holds the app's address, no secret.
+    expect(addressVariable("DEFAULT_URI")).toBe(true);
+  });
+
+  it("derives APP_URL and DEFAULT_URI on this computer as the app's HTTPS address there, with its port", async () => {
+    const env: Env = [derived("APP_URL"), derived("DEFAULT_URI")];
     for (const [https, port] of [
       [443, ""],
       [8443, ":8443"],
@@ -873,10 +879,11 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
         },
       });
       const here = await assembleAppEnv({ plan: local, serverHost: "mysite.localhost" });
-      expect(here.values.app.DEFAULT_URI).toBe(`https://mysite.localhost${port}`);
+      expect(here.values.app).toEqual({
+        APP_URL: `https://mysite.localhost${port}`,
+        DEFAULT_URI: `https://mysite.localhost${port}`,
+      });
     }
-    // It holds the app's address, no secret.
-    expect(addressVariable("DEFAULT_URI")).toBe(true);
   });
 
   it("gives a plain PHP app's APP_ENV and APP_DEBUG their production values", async () => {

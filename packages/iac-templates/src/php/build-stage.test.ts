@@ -241,17 +241,48 @@ describe("phpBuildStages: Symfony", () => {
   it("compiles AssetMapper's assets after assets:install when the app locks symfony/asset-mapper", () => {
     const COMPILE = "RUN php bin/console asset-map:compile --no-interaction";
     expect(stages(SYMFONY).stages.join("\n")).not.toContain("asset-map:compile");
-    const { stages: lines } = stages({ ...SYMFONY, assetMapper: true });
+    const plain = { importmap: false, tailwind: false };
+    const { stages: lines } = stages({ ...SYMFONY, assetMapper: plain });
     expect(lines.indexOf(COMPILE)).toBe(lines.indexOf(ASSETS) + 2);
-    const skipped = stages({
+    expect(lines.join("\n")).not.toMatch(/importmap:install|tailwind:build/);
+    for (const assetMapper of [plain, { importmap: true, tailwind: true }]) {
+      const skipped = stages({
+        ...SYMFONY,
+        assetMapper,
+        build: { phpSkipPostAutoloadScripts: true },
+      });
+      expect(skipped.stages.join("\n")).not.toMatch(
+        /asset-map:compile|importmap:install|tailwind:build/,
+      );
+      for (const framework of ["laravel", "php"] as const) {
+        const other = stages({ framework, runtime: "php-fpm", assetMapper });
+        expect(other.stages.join("\n")).not.toMatch(
+          /asset-map:compile|importmap:install|tailwind:build/,
+        );
+      }
+    }
+  });
+
+  it("installs the importmap's packages and builds Tailwind before compiling, in that order", () => {
+    const { stages: lines } = stages({
       ...SYMFONY,
-      assetMapper: true,
-      build: { phpSkipPostAutoloadScripts: true },
+      assetMapper: { importmap: true, tailwind: true },
     });
-    expect(skipped.stages.join("\n")).not.toContain("asset-map:compile");
-    for (const framework of ["laravel", "php"] as const) {
-      const other = stages({ framework, runtime: "php-fpm", assetMapper: true });
-      expect(other.stages.join("\n")).not.toContain("asset-map:compile");
+    const order = [
+      ASSETS,
+      "RUN php bin/console importmap:install --no-interaction",
+      "RUN php bin/console tailwind:build --minify --no-interaction",
+      "RUN php bin/console asset-map:compile --no-interaction",
+    ].map((line) => lines.indexOf(line));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    for (const [importmap, tailwind] of [
+      [true, false],
+      [false, true],
+    ] as const) {
+      const text = stages({ ...SYMFONY, assetMapper: { importmap, tailwind } }).stages.join("\n");
+      expect(text.includes("importmap:install")).toBe(importmap);
+      expect(text.includes("tailwind:build")).toBe(tailwind);
     }
   });
 

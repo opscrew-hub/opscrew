@@ -62,10 +62,11 @@ export interface PhpBuildStagesOptions {
   /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
   resolveImageDigest?: ResolveImageDigest;
   /**
-   * True when a Symfony app's composer.lock installs `symfony/asset-mapper` (detection's
-   * `detectPhpRuntime().assetMapper`): the build compiles its assets.
+   * Detection's `detectPhpRuntime().assetMapper`, for a Symfony app whose composer.lock installs
+   * `symfony/asset-mapper`: the build compiles its assets, after installing the packages of its
+   * `importmap.php` (`importmap`) and building Tailwind (`tailwind`).
    */
-  assetMapper?: boolean;
+  assetMapper?: { importmap: boolean; tailwind: boolean };
 }
 
 /** The lines {@link phpBuildStages} renders. */
@@ -176,12 +177,16 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
  * every `.env` file out of the build, so it holds only `APP_ENV=prod`, nothing secret, and the
  * app reads the rest from the container's environment); the bundles' public assets copied into
  * `public/bundles/` (Symfony hooks `assets:install` on `post-install-cmd`, which `--no-scripts`
- * skips) and, for an app with AssetMapper, its assets compiled into `public/assets/`, both unless
+ * skips) and, for an app with AssetMapper, its importmap's packages installed, its Tailwind CSS
+ * built and its assets compiled into `public/assets/`, all unless
  * `phpSkipPostAutoloadScripts`; and with `phpSymfonyBuildWarmup` the cache warmed
  * into `/tmp/symfony/cache` and kept at `/app/.symfony-cache-prewarm`, which the entrypoint copies
  * back before its own `cache:warmup`.
  */
-function symfonySteps(build: PhpBuildStagesOptions["build"], assetMapper = false): string[] {
+function symfonySteps(
+  build: PhpBuildStagesOptions["build"],
+  assetMapper: PhpBuildStagesOptions["assetMapper"],
+): string[] {
   const steps = [
     "# Symfony's .env.local.php for prod: only APP_ENV=prod, since no .env file is in the build;",
     "# the app reads the rest, APP_SECRET among it, from the container's environment.",
@@ -192,7 +197,20 @@ function symfonySteps(build: PhpBuildStagesOptions["build"], assetMapper = false
       "# The bundles' public assets, which composer install's skipped scripts would have copied.",
       "RUN php bin/console assets:install public --no-interaction",
     );
-    if (assetMapper) {
+    if (assetMapper?.importmap === true) {
+      steps.push(
+        "# The importmap's packages into assets/vendor/, which composer install's skipped scripts",
+        "# would have downloaded.",
+        "RUN php bin/console importmap:install --no-interaction",
+      );
+    }
+    if (assetMapper?.tailwind === true) {
+      steps.push(
+        "# Tailwind's CSS, which AssetMapper then compiles.",
+        "RUN php bin/console tailwind:build --minify --no-interaction",
+      );
+    }
+    if (assetMapper !== undefined) {
       steps.push(
         "# AssetMapper's assets, versioned into public/assets/.",
         "RUN php bin/console asset-map:compile --no-interaction",
