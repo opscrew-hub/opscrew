@@ -89,26 +89,32 @@ describe.skipIf(!supported)("LinuxGSM host install (requires Bash and GNU find)"
     // ShellHarness already stubs flock. Simulate timeout without GNU coreutils.
     h.stub(
       "timeout",
-      `[ "$1" = -k ] && [ "$2" = 30s ] && [ "$3" = 120m ] || exit 13
-[ "$(cat "$S/result")" != timeout ] || exit 124
+      `[ "$1" = -k ] || exit 13
+case "$2 $3" in
+  "30s 120m") [ "$(cat "$S/result")" != timeout ] || exit 124 ;;
+  "5s 60s") ;;
+  *) exit 13 ;;
+esac
 shift 3
 exec "$@"`,
+      { log: false },
     );
     h.stub("id", "echo 42");
+    h.stub("pgrep", "exit 1", { log: false });
     h.stub(
       "stat",
       `case "$3" in
   */.tmux) echo 42:42:700 ;;
-  *.env) echo 0:42:640 ;;
   *) echo 42:42:750 ;;
 esac`,
     );
+    // Commands in the game home run as the game user (runuser sets USER and HOME as su does).
     h.stub(
-      "su",
-      `[ "$1" = -s ] && [ "$3" = gamesrv-arma ] && [ "$4" = -c ] && [ "$6" = -- ] || exit 12
-export USER="$3" HOME="${h.posix(home)}" LOG="${h.posix("/calls.log")}" S
-shell=$2; cmd=$5; shift 6
-exec "$shell" -c "$cmd" "$@"`,
+      "runuser",
+      `[ "$1" = -u ] && [ "$2" = gamesrv-arma ] && [ "$3" = -- ] || exit 12
+export USER="$2" HOME="${h.posix(home)}" LOG="${h.posix("/calls.log")}" S
+shift 3
+exec "$@"`,
       { log: false },
     );
     h.stub(
@@ -316,5 +322,89 @@ esac`,
     expect(apt).not.toMatch(/lib32gcc-s1|lib32stdc|:i386/);
     expect(h.calls()).not.toContain("dpkg --add-architecture i386");
     expect(h.calls()).toContain("launcher auto-install");
+  });
+
+  it("deletes the empty environment file older versions left and keeps it gone", async () => {
+    h.write("/etc/opscrew/gamesrv/arma.env", "");
+    const result = run(scripts.apply);
+    expect(result.status, result.stderr).toBe(0);
+    expect(h.exists("/etc/opscrew/gamesrv/arma.env")).toBe(false);
+    expect(run(scripts.verify).status).toBe(0);
+    h.write("/etc/opscrew/gamesrv/arma.env", "");
+    const current = await inspect();
+    expect(current.envPresent).toBe(true);
+    expect(planLinuxGsm({ ...options, current }).steps[0]?.state).toBe("change");
+    expect(run(scripts.check).stdout).toContain("state=change");
+    expect(run(scripts.verify).status).not.toBe(0);
+  });
+
+  it("hashes only a regular linuxgsm.sh, as the game user", async () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    expect((await inspect()).linuxgsmSha256).toBe(options.linuxgsmSha256);
+    unlinkSync(h.native(`${home}/linuxgsm.sh`));
+    h.write(`${home}/linuxgsm.sh/inside`, "not a file");
+    const current = await inspect();
+    expect(current.linuxgsmSha256).toBeUndefined();
+    expect(planLinuxGsm({ ...options, current }).steps[0]?.state).toBe("change");
+    expect(run(scripts.check).stdout).toContain("state=change");
+    const verified = run(scripts.verify);
+    expect(verified.status).not.toBe(0);
+    expect(verified.stderr).toContain("linuxgsm.sh is missing.");
+  });
+
+  it("reports the game home's owner and mode, and plans a repair when they drift", async () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    const current = await inspect();
+    expect(current).toMatchObject({
+      userIds: "42:42",
+      homeStat: "42:42:750",
+      tmuxDirStat: "42:42:700",
+    });
+    expect(planLinuxGsm({ ...options, current }).steps[0]?.state).toBe("in-place");
+    h.stub(
+      "stat",
+      `case "$3" in
+  */.tmux) echo 42:42:700 ;;
+  *) echo 0:0:755 ;;
+esac`,
+    );
+    const drifted = await inspect();
+    expect(drifted.homeStat).toBe("0:0:755");
+    expect(planLinuxGsm({ ...options, current: drifted }).steps[0]?.state).toBe("change");
+    expect(run(scripts.check).stdout).toContain("state=change");
+  });
+
+  it("stops the game user's processes before deleting the user and its files", () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    const [purge] = planLinuxGsm({ app: "arma", enabled: false, purgeData: true }).steps;
+    if (!purge) throw new Error("Expected a removal step");
+    const removal = linuxGsmStepScripts(purge);
+    h.stub("id", '[ -f "$S/deleted" ] && exit 1; echo 42');
+    h.stub("userdel", 'touch "$S/deleted"');
+    h.clearCalls();
+    const removed = run(removal.apply);
+    expect(removed.status, removed.stderr).toBe(0);
+    const calls = h.calls();
+    expect(calls).toContain("systemctl disable --now opscrew-gamesrv-arma.service");
+    expect(calls.indexOf("pkill -KILL -u gamesrv-arma")).toBeGreaterThan(-1);
+    expect(calls.indexOf("pkill -KILL -u gamesrv-arma")).toBeLessThan(
+      calls.indexOf("userdel gamesrv-arma"),
+    );
+    expect(h.exists(home)).toBe(false);
+    expect(h.exists(linuxGsmUnitPath("arma"))).toBe(false);
+    expect(run(removal.verify).status).toBe(0);
+    expect(run(removal.check).stdout).toContain("state=in-place");
+  });
+
+  it("explains a game user that cannot be deleted", () => {
+    const [purge] = planLinuxGsm({ app: "arma", enabled: false, purgeData: true }).steps;
+    if (!purge) throw new Error("Expected a removal step");
+    h.stub("userdel", "exit 8");
+    const removed = run(linuxGsmStepScripts(purge).apply);
+    expect(removed.status).not.toBe(0);
+    expect(removed.stderr).toMatch(/Could not delete the user gamesrv-arma.*ps -u gamesrv-arma/);
   });
 });

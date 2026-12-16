@@ -1011,6 +1011,25 @@ export function parseAppNames(text: string): string[] {
   return [...new Set(apps)].sort();
 }
 
+/**
+ * The apps' bare-metal LinuxGSM game servers from the `linuxgsm` section (`<app> unit` and
+ * `<app> home` lines), by app name.
+ */
+export function parseLinuxGsmInstalls(
+  text: string,
+): { app: string; unit: boolean; home: boolean }[] {
+  const found = new Map<string, { app: string; unit: boolean; home: boolean }>();
+  for (const line of linesOf(text)) {
+    const [app = "", what, ...rest] = line.split(" ");
+    if (rest.length > 0 || (what !== "unit" && what !== "home")) continue;
+    if (!AppNameSchema.safeParse(app).success) continue;
+    const item = found.get(app) ?? { app, unit: false, home: false };
+    item[what] = true;
+    found.set(app, item);
+  }
+  return [...found.values()].sort((a, b) => a.app.localeCompare(b.app));
+}
+
 /** The filter table of `iptables-save` (or `ip6tables-save`) output: its chain and rule lines. */
 function filterTable(save: string): string[] {
   const lines: string[] = [];

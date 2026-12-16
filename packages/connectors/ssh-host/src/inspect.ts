@@ -80,7 +80,7 @@ import {
 import { foreignFirewalls } from "./firewall";
 import { GAME_AGENT_HOST_DIR } from "./game-agent";
 import { type GrantParams, GrantParamsSchema } from "./grant";
-import { LINUXGSM_SYSTEMD_DIR, LINUXGSM_UNIT_HEADER } from "./linuxgsm";
+import { LINUXGSM_ROOT_DIR, LINUXGSM_SYSTEMD_DIR, LINUXGSM_UNIT_HEADER } from "./linuxgsm";
 import { NETWORK_DROP_IN, WIREGUARD_DIR } from "./network";
 import {
   NETWORK_FILTER_SCRIPT_PREFIX,
@@ -113,6 +113,7 @@ import {
   parseDrills,
   parseFree,
   parseIpv4Routes,
+  parseLinuxGsmInstalls,
   parseMonitoring,
   parseNetworkState,
   parseNsswitchPasswd,
@@ -889,6 +890,24 @@ for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-game-agent-*.service; do
   app_name "$app" && echo "$app"
 done`,
   ],
+  [
+    "linuxgsm",
+    `${APP_NAME_FN}
+for file in ${LINUXGSM_SYSTEMD_DIR}/opscrew-gamesrv-*.service; do
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
+  [ "$(stat -c '%u' "$file")" = 0 ] && [ "$(head -n 1 "$file")" = '${LINUXGSM_UNIT_HEADER}' ] || continue
+  app=\${file##*/opscrew-gamesrv-}
+  app=\${app%.service}
+  app_name "$app" && echo "$app unit"
+done
+if [ -d ${LINUXGSM_ROOT_DIR} ] && [ ! -L ${LINUXGSM_ROOT_DIR} ]; then
+  for dir in ${LINUXGSM_ROOT_DIR}/*; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    app=\${dir##*/}
+    app_name "$app" && echo "$app home"
+  done
+fi`,
+  ],
   ["copy-control", COPY_CONTROL_SNIPPET],
   ["tailscale", TAILSCALE_INSPECT_SNIPPET],
 ];
@@ -1098,6 +1117,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
   const text = (name: string) => section(sections, name).text;
   const containers = parseContainers(ok(sections, "containers"));
   const nativeGameAgents = parseAppNames(text("native-game-agents"));
+  const linuxGsm = parseLinuxGsmInstalls(text("linuxgsm"));
   const volumeProjects = [...new Set(linesOf(ok(sections, "volumes")))];
   const addons = parseAddons(text("addons"));
   const monitoring = parseMonitoring(text("monitoring"));
@@ -1326,6 +1346,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
       ? { gameAgentBounds: parseGameAgentBounds(text("game-agent-bounds")) }
       : {}),
     ...(nativeGameAgents.length > 0 ? { nativeGameAgents } : {}),
+    ...(linuxGsm.length > 0 ? { linuxGsm } : {}),
     ...(parseCopyControl(text("copy-control")) !== undefined
       ? { copyControl: parseCopyControl(text("copy-control")) }
       : {}),

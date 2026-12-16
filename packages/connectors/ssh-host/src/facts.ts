@@ -726,6 +726,13 @@ export const HostFactsSchema = z.object({
   gameAgentBounds: z.record(z.string(), z.string()).optional(),
   /** Managed native game agent units, including inactive ones needing teardown. */
   nativeGameAgents: z.array(AppNameSchema).optional(),
+  /**
+   * The apps' bare-metal LinuxGSM game servers (feature 082), by app: whether OpsCrew's unit
+   * (`opscrew-gamesrv-<app>.service`) and the game home (`/srv/gamesrv/<app>`) are there.
+   */
+  linuxGsm: z
+    .array(z.object({ app: AppNameSchema, unit: z.boolean(), home: z.boolean() }))
+    .optional(),
   /** Copy-control forced command script on a copy server (`/usr/local/sbin/opscrew-copy-control`, ADR 0042). */
   copyControl: z
     .object({
