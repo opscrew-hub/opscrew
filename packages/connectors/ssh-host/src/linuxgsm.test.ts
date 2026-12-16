@@ -164,8 +164,11 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       "root",
     );
     for (const script of [inspected, scripts.check, scripts.apply, scripts.verify]) {
-      expect(script).toContain('runuser -u "$GAME_USER" -- timeout -k 5s 60s /bin/sh -c');
-      expect(script).toContain('[ -f "$1" ] && [ ! -L "$1" ] || exit 1; exec sha256sum < "$1"');
+      // Within 15 seconds and at most 1 MiB, well inside the inspection's minute.
+      expect(script).toContain('runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c');
+      expect(script).toContain(
+        '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] || exit 1; exec sha256sum < "$1"',
+      );
       expect(script).toContain('opscrew "$HOME_DIR/linuxgsm.sh" </dev/null');
       // Root itself never opens the file in the game user's home.
       expect(script).not.toMatch(/sha256sum "\$(HOME_DIR\/linuxgsm\.sh|lgsm_dest)"/);

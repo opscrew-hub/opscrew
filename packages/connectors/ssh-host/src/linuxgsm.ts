@@ -490,10 +490,12 @@ export function parseLinuxGsmFacts(stdout: string): LinuxGsmFacts {
 
 /**
  * `lgsm_sha` prints the SHA-256 of `linuxgsm.sh` in the game home, or nothing: the game user
- * hashes it, like every file in its home, as a regular file only and within a minute.
+ * hashes it, like every file in its home, as a regular file of at most 1 MiB and within 15
+ * seconds, so the inspection around it always finishes within its minute. Any other file has no
+ * hash, which the step repairs.
  */
 const LGSM_SHA_FUNCTION = `lgsm_sha() {
-  runuser -u "$GAME_USER" -- timeout -k 5s 60s /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ] || exit 1; exec sha256sum < "$1"' opscrew "$HOME_DIR/linuxgsm.sh" </dev/null 2>/dev/null | awk '{print $1}'
+  runuser -u "$GAME_USER" -- timeout -k 2s 15s /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le 1048576 ] || exit 1; exec sha256sum < "$1"' opscrew "$HOME_DIR/linuxgsm.sh" </dev/null 2>/dev/null | awk '{print $1}'
 }`;
 
 /** Read-only host inspection for a bare-metal LinuxGSM app. */

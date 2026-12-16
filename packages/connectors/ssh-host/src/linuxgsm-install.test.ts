@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, renameSync, unlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
@@ -54,6 +56,19 @@ const hasGnuFind =
   }).stdout === "x";
 
 const supported = BASH_AVAILABLE && hasGnuFind;
+
+// Windows without developer mode cannot create symbolic links.
+const canSymlink = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "opscrew-link-"));
+  try {
+    symlinkSync(join(dir, "target"), join(dir, "link"));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
 describe.skipIf(!supported)("LinuxGSM host install (requires Bash and GNU find)", () => {
   let h: ShellHarness;
   // Also remap LinuxGSM-specific paths outside the shared harness's directories.
@@ -92,7 +107,7 @@ describe.skipIf(!supported)("LinuxGSM host install (requires Bash and GNU find)"
       `[ "$1" = -k ] || exit 13
 case "$2 $3" in
   "30s 120m") [ "$(cat "$S/result")" != timeout ] || exit 124 ;;
-  "5s 60s") ;;
+  "2s 15s") ;;
   *) exit 13 ;;
 esac
 shift 3
@@ -103,7 +118,8 @@ exec "$@"`,
     h.stub("pgrep", "exit 1", { log: false });
     h.stub(
       "stat",
-      `case "$3" in
+      `if [ "$2" = %s ]; then wc -c < "$3" | tr -d ' '; exit; fi
+case "$3" in
   */.tmux) echo 42:42:700 ;;
   *) echo 42:42:750 ;;
 esac`,
@@ -403,6 +419,38 @@ esac`,
     expect(verified.stderr).toContain("linuxgsm.sh is missing.");
   });
 
+  it("leaves a linuxgsm.sh over 1 MiB unhashed, so the inspection still completes (#398)", async () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    h.write(`${home}/linuxgsm.sh`, "#".repeat(1024 * 1024));
+    expect((await inspect()).linuxgsmSha256).toBe(sha256Hex("#".repeat(1024 * 1024)));
+    h.write(`${home}/linuxgsm.sh`, "#".repeat(1024 * 1024 + 1));
+    const current = await inspect();
+    expect(current.linuxgsmSha256).toBeUndefined();
+    expect(current.userPresent).toBe(true);
+    expect(planLinuxGsm({ ...options, current }).steps[0]?.state).toBe("change");
+    expect(run(scripts.check).stdout).toContain("state=change");
+  });
+
+  it.skipIf(!canSymlink)(
+    "never hashes or reads a linuxgsm.sh linked to a root-only file (#398)",
+    async () => {
+      const first = run(scripts.apply);
+      expect(first.status, first.stderr).toBe(0);
+      const secret = "root only\n";
+      h.write("/state/root-only", secret);
+      chmodSync(h.native("/state/root-only"), 0o600);
+      unlinkSync(h.native(`${home}/linuxgsm.sh`));
+      symlinkSync(h.native("/state/root-only"), h.native(`${home}/linuxgsm.sh`));
+      const result = run(scripts.check);
+      expect(result.stdout).toContain("state=change");
+      expect(result.stdout).not.toContain(sha256Hex(secret));
+      const current = await inspect();
+      expect(current.linuxgsmSha256).toBeUndefined();
+      expect(run(scripts.verify).status).not.toBe(0);
+    },
+  );
+
   it("reports the game home's owner and mode, and plans a repair when they drift", async () => {
     const first = run(scripts.apply);
     expect(first.status, first.stderr).toBe(0);
@@ -415,7 +463,8 @@ esac`,
     expect(planLinuxGsm({ ...options, current }).steps[0]?.state).toBe("in-place");
     h.stub(
       "stat",
-      `case "$3" in
+      `if [ "$2" = %s ]; then wc -c < "$3" | tr -d ' '; exit; fi
+case "$3" in
   */.tmux) echo 42:42:700 ;;
   *) echo 0:0:755 ;;
 esac`,
