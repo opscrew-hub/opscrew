@@ -34,7 +34,7 @@ function cleanNegatedTarget(rawLine: string): string {
 }
 
 /** Representative sample paths used to check whether an existing `.dockerignore` already excludes each protective rule. */
-const PROTECTIVE_SAMPLE_PATHS: Readonly<Record<string, string>> = {
+export const PROTECTIVE_SAMPLE_PATHS: Readonly<Record<string, string>> = {
   ".git": ".git/config",
   ".env": ".env",
   ".env.*": ".env.local",
@@ -101,12 +101,14 @@ export function analyzeDockerignore(existingContent: string): DockerignoreAnalys
     if (existingExcludeRegexes.has(compiledRule.re)) continue;
 
     const samplePath = PROTECTIVE_SAMPLE_PATHS[rule];
-    if (
-      fullRules !== undefined &&
-      samplePath !== undefined &&
-      isExcludedByRules(fullRules, samplePath)
-    ) {
-      continue;
+    if (fullRules !== undefined && samplePath !== undefined) {
+      const sampleFile = samplePath.split("/").at(-1) ?? samplePath;
+      const samples = rule.startsWith("**/")
+        ? [samplePath, ...existingNegatedTargets.map((target) => `${target}/${sampleFile}`)]
+        : [samplePath];
+      if (samples.every((sample) => isExcludedByRules(fullRules, sample))) {
+        continue;
+      }
     }
 
     const matcher = new RegExp(compiledRule.re);

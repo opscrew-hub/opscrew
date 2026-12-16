@@ -8,6 +8,7 @@ import { collectCodeChangeSignals, deriveCodeChanges } from "./code-changes";
 import {
   analyzeDockerignore,
   missingEnvExampleNames,
+  PROTECTIVE_SAMPLE_PATHS,
   patchDockerignore,
   patchEnvExample,
 } from "./dockerignore";
@@ -83,13 +84,28 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(broadEnv.missing).not.toContain("**/.env");
     expect(broadEnv.missing).not.toContain("**/.env.*");
 
-    // Allow-list `.dockerignore` (`*` + `!src` + `!package.json`) already excludes all 12 protective rules.
-    const allowList = ["*", "!src", "!package.json", ""].join("\n");
-    const allowPatched = patchDockerignore(allowList);
-    expect(allowPatched.changed).toBe(false);
-    expect(allowPatched.missing).toEqual([]);
-    expect(allowPatched.conflicts).toEqual([]);
-    expect(allowPatched.content).not.toContain("!.env.example");
+    // A plain allow-list `.dockerignore` (`*`) excludes all 12 protective rules with no additions.
+    const plainAllow = patchDockerignore("*\n");
+    expect(plainAllow.changed).toBe(false);
+    expect(plainAllow.missing).toEqual([]);
+    expect(plainAllow.conflicts).toEqual([]);
+    expect(plainAllow.content).not.toContain("!.env.example");
+
+    // An allow-list file that brings folders back (`!src`, `!certs`) still needs recursive `**/`
+    // secret exclusions so `src/.env` and `certs/server.key` stay out of the image (finding A).
+    const folderAllow = analyzeDockerignore("*\n!src\n!certs\n");
+    expect(folderAllow.missing).toEqual(
+      expect.arrayContaining(["**/.env", "**/.env.*", "**/*.pem", "**/*.key"]),
+    );
+    expect(folderAllow.missing).not.toContain(".git");
+    expect(folderAllow.missing).not.toContain(".env");
+    expect(folderAllow.missing).not.toContain("opscrew");
+    expect(folderAllow.missing.some((r) => r.startsWith("!"))).toBe(false);
+
+    // Every protective rule has a sample path in PROTECTIVE_SAMPLE_PATHS (Nit).
+    for (const rule of DOCKERIGNORE_PROTECTIVE_RULES) {
+      expect(PROTECTIVE_SAMPLE_PATHS[rule], `missing sample path for ${rule}`).toBeDefined();
+    }
   });
 
   it("derives an update task for an incomplete .dockerignore, skips buildpacks, and respects Dockerfile-specific overrides", () => {
@@ -189,6 +205,21 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
       expect(signals.envExample).toBeUndefined();
       const changes = deriveCodeChanges(webFacts, "generated-dockerfile", undefined, signals);
       expect(changes.find((c) => c.path === "apps/admin/.env.example")).toBeUndefined();
+
+      // When a root `.env.example` exists for a subfolder app, design proposes updating it
+      // (rather than saying the app "has no .env.example", finding B).
+      await writeFile(join(root, ".env.example"), "OTHER_VAR=\n", "utf8");
+      const withRootSignals = await collectCodeChangeSignals(root, webFacts);
+      expect(withRootSignals.envExample?.path).toBe(".env.example");
+      const withRootChanges = deriveCodeChanges(
+        webFacts,
+        "generated-dockerfile",
+        undefined,
+        withRootSignals,
+      );
+      const envTask = withRootChanges.find((c) => c.kind === "env-example");
+      expect(envTask?.path).toBe(".env.example");
+      expect(envTask?.reason).toContain("Update .env.example to list 1 missing");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
