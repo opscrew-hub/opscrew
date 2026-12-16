@@ -1,8 +1,10 @@
 // Feature 084's `pythonRuntime × builder × framework` matrix, the own-dockerfile field table and
-// the plan-hash binding of the Python build fields (T8402).
+// the plan-hash binding of the Python build fields (T8402), with every runtime let through the
+// release gate, so the rules are checked as they will run once a runtime is enabled. The gate
+// itself is tested in python-runtime.test.ts.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import {
   AppBuildSchema,
@@ -16,6 +18,18 @@ import {
   serializeArtifact,
 } from "./index";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
+import { ENABLED_PYTHON_RUNTIMES } from "./python-runtime-gate";
+
+vi.mock("./python-runtime-gate", () => ({
+  ENABLED_PYTHON_RUNTIMES: [
+    "gunicorn",
+    "gunicorn-uvicorn",
+    "uvicorn",
+    "granian",
+    "hypercorn",
+    "daphne",
+  ],
+}));
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
 const validPlan = async () =>
@@ -55,6 +69,10 @@ const BUILD_TIME = ["pythonInterface"];
 const RUNTIME_ENV = ["pythonWorkers", "pythonWorkerMemoryMb", "pythonMaxRequests"];
 
 describe("PYTHON_RUNTIME_MATRIX", () => {
+  it("is tested with the gate open to every runtime", () => {
+    expect(ENABLED_PYTHON_RUNTIMES).toEqual([...PYTHON_RUNTIMES]);
+  });
+
   it("has a row for every runtime", () => {
     expect(Object.keys(PYTHON_RUNTIME_MATRIX)).toEqual([...PYTHON_RUNTIMES]);
   });

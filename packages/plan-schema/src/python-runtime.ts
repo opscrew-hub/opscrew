@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import type { ImageBuilder, RuntimeLanguage } from "./enums";
+import { ENABLED_PYTHON_RUNTIMES } from "./python-runtime-gate";
 
 /**
  * Every Python server OpsCrew runs: Gunicorn with its WSGI workers (`gunicorn`), Gunicorn with
@@ -28,10 +29,28 @@ export type PythonInterface = (typeof PYTHON_INTERFACES)[number];
 
 const quoted = (values: readonly string[]) => values.map((v) => `"${v}"`).join(", ");
 
-/** `app.build.pythonRuntime`: one of {@link PYTHON_RUNTIMES}. */
-export const PythonRuntimeSchema = z.enum(PYTHON_RUNTIMES, {
-  error: () => `must be one of ${quoted(PYTHON_RUNTIMES)}`,
-});
+/** The message for a `pythonRuntime` while the gate has no runtime in it. */
+const NONE_ENABLED =
+  "can't be set yet: no Python runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove pythonRuntime, and the app builds as it does today";
+
+/**
+ * `app.build.pythonRuntime`: one of {@link ENABLED_PYTHON_RUNTIMES}, the release gate, out of
+ * {@link PYTHON_RUNTIMES}. The JSON schemas publish only the enabled ones.
+ */
+export const PythonRuntimeSchema = z
+  .enum(PYTHON_RUNTIMES, {
+    error: () =>
+      ENABLED_PYTHON_RUNTIMES.length === 0
+        ? NONE_ENABLED
+        : `must be one of ${quoted(ENABLED_PYTHON_RUNTIMES)}`,
+  })
+  .refine((runtime) => ENABLED_PYTHON_RUNTIMES.includes(runtime), {
+    error: (issue) =>
+      ENABLED_PYTHON_RUNTIMES.length === 0
+        ? NONE_ENABLED
+        : `"${String(issue.input)}" is not available in this release yet: its smoke tests have not passed on amd64 and arm64; choose one of ${quoted(ENABLED_PYTHON_RUNTIMES)}`,
+  })
+  .meta({ enum: [...ENABLED_PYTHON_RUNTIMES] });
 
 /**
  * The Python runtime fields of `app.build`, all optional and without defaults, so a plan that
@@ -200,9 +219,10 @@ function fieldIssue(
     return `is only for an image built from the Dockerfile OpsCrew writes (builder "generated-dockerfile"), which builder "${builder}" doesn't use; remove it, or set app.build.builder to "generated-dockerfile"`;
   }
   if (row === undefined) {
-    return stage === "plan" && kind !== "runtime"
-      ? "needs app.build.pythonRuntime, the server that runs the app; set it, or remove this field"
-      : undefined;
+    if (stage !== "plan" || kind === "runtime") return undefined;
+    return ENABLED_PYTHON_RUNTIMES.length === 0
+      ? "needs app.build.pythonRuntime, which no runtime can be in this release yet; remove this field, and the app builds as it does today"
+      : "needs app.build.pythonRuntime, the server that runs the app; set it, or remove this field";
   }
   const interfaces: readonly unknown[] = row.interfaces;
   if (field === "pythonInterface" && !interfaces.includes(build.pythonInterface)) {

@@ -461,7 +461,7 @@
             },
             "pythonRuntime": {
               "type": "string",
-              "enum": ["gunicorn", "gunicorn-uvicorn", "uvicorn", "granian", "hypercorn", "daphne"]
+              "enum": []
             },
             "pythonInterface": {
               "type": "string",
@@ -6040,14 +6040,7 @@
                 },
                 "pythonRuntime": {
                   "type": "string",
-                  "enum": [
-                    "gunicorn",
-                    "gunicorn-uvicorn",
-                    "uvicorn",
-                    "granian",
-                    "hypercorn",
-                    "daphne"
-                  ]
+                  "enum": []
                 },
                 "pythonInterface": {
                   "type": "string",

@@ -1,4 +1,5 @@
-// Feature 084's Python runtime build fields (T8402).
+// Feature 084's Python runtime build fields and the release gate on `pythonRuntime` (T8402). The
+// matrix's rules, with every runtime let through the gate, are in python-runtime-matrix.test.ts.
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
@@ -6,13 +7,16 @@ import {
   AppBuildSchema,
   DeclaredAppSchema,
   DeployPlanSchema,
+  ENABLED_PYTHON_RUNTIMES,
   PYTHON_RUNTIMES,
   parseArtifact,
+  serializeArtifact,
 } from "./index";
+import { PYTHON_BUILD_FIELDS } from "./python-runtime";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
-const validPlan = async () =>
-  parseArtifact("plan", await readFile(new URL("plan.yaml", FIXTURES), "utf8"), "fixture");
+const fixtureText = () => readFile(new URL("plan.yaml", FIXTURES), "utf8");
+const validPlan = async () => parseArtifact("plan", await fixtureText(), "fixture");
 
 const build = {
   builder: "generated-dockerfile",
@@ -27,17 +31,11 @@ function issuesOf(result: { success: boolean; error?: z.ZodError }) {
   return result.error?.issues.map((i) => ({ path: i.path.join("."), message: i.message })) ?? [];
 }
 
-/** Every field, valid together. */
-const every = {
-  pythonRuntime: "gunicorn-uvicorn",
-  pythonInterface: "asgi",
-  pythonWorkers: 4,
-  pythonWorkerMemoryMb: 96,
-  pythonMaxRequests: 1000,
-} as const;
+const NONE_ENABLED =
+  "can't be set yet: no Python runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove pythonRuntime, and the app builds as it does today";
 
-describe("PYTHON_RUNTIMES", () => {
-  it("names the six servers, each taken in the plan's build", () => {
+describe("ENABLED_PYTHON_RUNTIMES", () => {
+  it("names the six runtimes OpsCrew knows, and lets none through yet", () => {
     expect(PYTHON_RUNTIMES).toEqual([
       "gunicorn",
       "gunicorn-uvicorn",
@@ -46,48 +44,72 @@ describe("PYTHON_RUNTIMES", () => {
       "hypercorn",
       "daphne",
     ]);
-    for (const pythonRuntime of PYTHON_RUNTIMES) {
-      expect(AppBuildSchema.parse({ ...build, pythonRuntime }).pythonRuntime).toBe(pythonRuntime);
+    expect(ENABLED_PYTHON_RUNTIMES).toEqual([]);
+  });
+
+  it("refuses every runtime in the plan's build, saying none is in this release", async () => {
+    const plan = await validPlan();
+    for (const pythonRuntime of [...PYTHON_RUNTIMES, "waitress"]) {
+      const result = DeployPlanSchema.safeParse({
+        ...plan,
+        app: { ...plan.app, build: { ...build, pythonRuntime } },
+      });
+      expect(issuesOf(result), pythonRuntime).toEqual([
+        { path: "app.build.pythonRuntime", message: NONE_ENABLED },
+      ]);
     }
   });
 
-  it("refuses an unknown runtime with the ones it can be", () => {
-    const [issue, ...rest] = issuesOf(
-      AppBuildSchema.safeParse({ ...build, pythonRuntime: "waitress" }),
-    );
+  it("refuses every runtime in opscrew/declared.yaml too", () => {
+    for (const pythonRuntime of PYTHON_RUNTIMES) {
+      const result = DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        app: { build: { pythonRuntime } },
+      });
+      expect(issuesOf(result), pythonRuntime).toEqual([
+        { path: "app.build.pythonRuntime", message: NONE_ENABLED },
+      ]);
+    }
+  });
+
+  it("refuses the other fields in the plan too, which need a runtime", () => {
+    const [issue, ...rest] = issuesOf(AppBuildSchema.safeParse({ ...build, pythonWorkers: 2 }));
     expect(rest).toEqual([]);
     expect(issue).toEqual({
-      path: "pythonRuntime",
+      path: "pythonWorkers",
       message:
-        'must be one of "gunicorn", "gunicorn-uvicorn", "uvicorn", "granian", "hypercorn", "daphne"',
+        "needs app.build.pythonRuntime, which no runtime can be in this release yet; remove this field, and the app builds as it does today",
     });
   });
 
-  it("publishes the runtimes and interfaces in the JSON schemas", async () => {
+  it("publishes no runtime in the JSON schemas", async () => {
     for (const file of ["plan.schema.json", "declared.schema.json"]) {
       const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
-      expect(text, file).toContain('"pythonRuntime"');
+      expect(text, file).toMatch(/"pythonRuntime": \{[^}]*"enum": \[\]/);
+      expect(text, file).not.toContain('"granian"');
       expect(text, file).toContain('"enum": ["wsgi", "asgi", "rsgi"]');
       expect(text, file).toContain('"const": "auto"');
     }
   });
 });
 
-describe("Python runtime build fields", () => {
-  it("keeps every field in the plan's build", async () => {
+describe("a plan without the Python fields (SC-8401)", () => {
+  it("parses and is written back byte for byte as before", async () => {
+    const text = await fixtureText();
     const plan = await validPlan();
-    const parsed = DeployPlanSchema.parse({
-      ...plan,
-      app: { ...plan.app, build: { ...build, ...every } },
-    });
-    expect(parsed.app.build).toEqual({ ...build, ...every });
+    expect(serializeArtifact("plan", plan)).toBe(text);
+    const withBuild = DeployPlanSchema.parse({ ...plan, app: { ...plan.app, build } });
+    expect(withBuild.app.build).toEqual(build);
+    expect(serializeArtifact("plan", withBuild)).not.toMatch(/^\s*python[A-Z]\w*:/m);
   });
 
-  it("adds none of them to a build that leaves them out", () => {
+  it("gets none of the fields added", () => {
     const parsed = AppBuildSchema.parse(build);
     expect(Object.keys(parsed).filter((key) => key.startsWith("python"))).toEqual([]);
   });
+});
 
+describe("Python runtime build fields", () => {
   it("refuses values outside each field's range", () => {
     const bad: [string, unknown][] = [
       ["pythonInterface", "http"],
@@ -104,16 +126,17 @@ describe("Python runtime build fields", () => {
     ];
     for (const [field, value] of bad) {
       const issues = issuesOf(
-        AppBuildSchema.safeParse({ ...build, pythonRuntime: "gunicorn-uvicorn", [field]: value }),
+        DeclaredAppSchema.safeParse({ schemaVersion: 1, app: { build: { [field]: value } } }),
       );
-      expect([...new Set(issues.map((i) => i.path))], `${field}: ${String(value)}`).toEqual([
-        field,
-      ]);
+      expect(
+        issues.map((i) => i.path),
+        `${field}: ${String(value)}`,
+      ).toEqual([`app.build.${field}`]);
     }
   });
 
   it("accepts each field's bounds and auto workers", () => {
-    const good: [string, unknown][] = [
+    const good: [keyof typeof PYTHON_BUILD_FIELDS, unknown][] = [
       ["pythonInterface", "asgi"],
       ["pythonWorkers", 1],
       ["pythonWorkers", 64],
@@ -124,25 +147,18 @@ describe("Python runtime build fields", () => {
       ["pythonMaxRequests", 100_000],
     ];
     for (const [field, value] of good) {
-      const result = AppBuildSchema.safeParse({
-        ...build,
-        pythonRuntime: "gunicorn-uvicorn",
-        [field]: value,
-      });
-      expect(result.success, `${field}: ${String(value)}`).toBe(true);
+      expect(PYTHON_BUILD_FIELDS[field].safeParse(value).success, `${field}: ${value}`).toBe(true);
     }
   });
 
-  it("lets the user declare them in opscrew/declared.yaml", () => {
-    const declared = (fields: object) =>
-      DeclaredAppSchema.safeParse({ schemaVersion: 1, app: { build: fields } });
-    const parsed = DeclaredAppSchema.parse({ schemaVersion: 1, app: { build: every } });
-    expect(parsed.app?.build).toEqual(every);
-    expect(issuesOf(declared({ pythonRuntime: "waitress" })).map((i) => i.path)).toEqual([
-      "app.build.pythonRuntime",
-    ]);
-    expect(issuesOf(declared({ pythonWorkers: 0 })).map((i) => i.path)).toEqual([
-      "app.build.pythonWorkers",
-    ]);
+  it("lets the user declare the fields but pythonRuntime in opscrew/declared.yaml, for design", () => {
+    const fields = {
+      pythonInterface: "asgi",
+      pythonWorkers: "auto",
+      pythonWorkerMemoryMb: 96,
+      pythonMaxRequests: 1000,
+    } as const;
+    const parsed = DeclaredAppSchema.parse({ schemaVersion: 1, app: { build: fields } });
+    expect(parsed.app?.build).toEqual(fields);
   });
 });
