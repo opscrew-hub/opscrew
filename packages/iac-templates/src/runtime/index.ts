@@ -47,6 +47,7 @@ import {
   openlitespeedSite,
 } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
+import { phpTmpfs, stopGraceSecondsOf } from "../php/server";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { imageEnvironment } from "../railpack-laravel";
@@ -344,8 +345,9 @@ export function renderCompose(
     ...environment(),
     ...appVolumes(plan, gameAgentAppVolumes(plan)),
     ...(healthcheck === undefined ? {} : { healthcheck }),
+    ...phpTmpfs(plan),
     // Docker waits this long after SIGTERM: the drain, plus time to finish shutting down.
-    stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
+    stop_grace_period: `${stopGraceSecondsOf(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
     ...gameAgentAppNetworks(plan),
@@ -524,7 +526,8 @@ export function renderServerCompose(
       restart: "unless-stopped",
       ...environment(),
       ...(healthcheck === undefined ? {} : { healthcheck }),
-      stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
+      ...phpTmpfs(plan),
+      stop_grace_period: `${stopGraceSecondsOf(plan)}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),
       ...appCapAdd(plan),

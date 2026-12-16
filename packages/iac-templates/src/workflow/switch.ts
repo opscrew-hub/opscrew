@@ -54,6 +54,13 @@ import {
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import {
+  drainSecondsOf,
+  PHP_DEPLOY_TIMEOUT_SECONDS,
+  phpKamalProxyFlags,
+  phpRequestTimeoutSeconds,
+  phpRuntimeOf,
+} from "../php/server";
+import {
   cryptVolumeDevice,
   FILES_VOLUME,
   hostSettingsServices,
@@ -855,6 +862,26 @@ const DEPLOY_TIMEOUT_SECONDS = 60;
  */
 const TARGET_TIMEOUT_SECONDS = 300;
 
+/**
+ * How long kamal-proxy waits for the plan's new copy to pass its health check: on a PHP runtime
+ * {@link PHP_DEPLOY_TIMEOUT_SECONDS}, which covers its boot's cache warm-up, else
+ * {@link DEPLOY_TIMEOUT_SECONDS}.
+ */
+function deployTimeoutSeconds(plan: DeployPlan): number {
+  return phpRuntimeOf(plan) === undefined ? DEPLOY_TIMEOUT_SECONDS : PHP_DEPLOY_TIMEOUT_SECONDS;
+}
+
+/**
+ * `kamal-proxy deploy`'s flags after its target and hosts: the app's health route (`what` names
+ * the step for a plan without one), the timeouts, and a PHP runtime's own flags
+ * ({@link phpKamalProxyFlags}). The drain is {@link drainSecondsOf}; a PHP runtime's request
+ * timeout raises {@link TARGET_TIMEOUT_SECONDS} when it is longer.
+ */
+function deployOptions(plan: DeployPlan, what?: string): string {
+  const target = Math.max(TARGET_TIMEOUT_SECONDS, phpRequestTimeoutSeconds(plan) ?? 0);
+  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}`;
+}
+
 const BUILDER_LABEL: Record<ImageBuilder, string> = {
   "generated-dockerfile": "the Dockerfile OpsCrew generates",
   "own-dockerfile": "your own Dockerfile",
@@ -1325,7 +1352,10 @@ function canaryPercentCheck(): string[] {
 function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
   const app = plan.app.name;
   const web = requireWebProcess(plan, "the canary rollout");
-  const drain = `${plan.deploy.drainSeconds}s`;
+  const drain = `${drainSecondsOf(plan)}s`;
+  // kamal-proxy's own 30 s would remove a PHP runtime's canary still warming its caches.
+  const canaryDeployTimeout =
+    phpRuntimeOf(plan) === undefined ? "" : ` --deploy-timeout ${PHP_DEPLOY_TIMEOUT_SECONDS}s`;
   const cleanup = [
     `${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
     `${kamalProxy(`rollout remove ${app} --drain-timeout ${drain}`)} > /dev/null 2>&1 || true`,
@@ -1346,7 +1376,7 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
     "    exit 1",
     "  fi",
     '  _canary_name="$(docker inspect --format \'{{.Name}}\' "$_canary_id")"',
-    `  if ! ${kamalProxy(`rollout deploy ${app} --target "\${_canary_name#/}:${web.port}" --drain-timeout ${drain}`)}; then`,
+    `  if ! ${kamalProxy(`rollout deploy ${app} --target "\${_canary_name#/}:${web.port}" --drain-timeout ${drain}${canaryDeployTimeout}`)}; then`,
     '    keep_failed canary "$_canary_id" health',
     `    echo ${shellQuote(`::error::The canary container did not pass its health check (GET ${healthPath(plan, "the canary rollout")} on port ${web.port}), so OpsCrew removed it and left production traffic unchanged.`)}`,
     ...cleanup.map((line) => `    ${line}`),
@@ -1371,7 +1401,7 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
  */
 export function canaryRollbackCommands(plan: DeployPlan): string[] {
   const app = plan.app.name;
-  const drain = `${plan.deploy.drainSeconds}s`;
+  const drain = `${drainSecondsOf(plan)}s`;
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -1422,7 +1452,7 @@ export function holdRequests(plan: DeployPlan, onExit: readonly string[]): strin
 /** kamal-proxy holds the app's requests: the line of {@link holdRequests} without its trap. */
 export function pauseRequests(plan: DeployPlan): string {
   if (webProcessOf(plan) === undefined) return "";
-  const args = `pause ${plan.app.name} --drain-timeout ${plan.deploy.drainSeconds}s --max-pause ${MAX_PAUSE_SECONDS}s`;
+  const args = `pause ${plan.app.name} --drain-timeout ${drainSecondsOf(plan)}s --max-pause ${MAX_PAUSE_SECONDS}s`;
   return `${kamalProxy(args)} > /dev/null 2>&1 || true; ${sharedKamalProxy(args)} > /dev/null 2>&1 || true`;
 }
 
@@ -1529,7 +1559,7 @@ function switchLines(
   onExit: readonly string[],
   hooks: SwitchHooks = {},
 ): string[] {
-  const { strategy, drainSeconds } = plan.deploy;
+  const { strategy } = plan.deploy;
   const app = plan.app.name;
   const writeEnv = hooks.writeEnv ?? writeEnvFor(plan, APP_SERVER);
   const healthCheck = plan.app.healthCheck;
@@ -1581,7 +1611,7 @@ function switchLines(
     ];
   }
   const deployArgs = (target: string) =>
-    `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
+    `deploy ${app} --target ${target}${hosts} ${deployOptions(plan)}`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
     `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,
@@ -1656,7 +1686,7 @@ function healthFailed(plan: DeployPlan): string {
       ? " It received no traffic: the previous version keeps serving."
       : "";
   const { port } = requireWebProcess(plan, "the deploy switch");
-  return `::error::The new version did not pass its health check (GET ${path} on port ${port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it.${traffic} Its last lines are kept on the server: \`${failedLogs(plan)}\`. Check that the app listens on port ${port} (app.port in ${planFilePath(plan)}, passed to the app as PORT) and answers ${path}. ${builderHint(plan)}`;
+  return `::error::The new version did not pass its health check (GET ${path} on port ${port}) within ${deployTimeoutSeconds(plan)} seconds, so OpsCrew removed it.${traffic} Its last lines are kept on the server: \`${failedLogs(plan)}\`. Check that the app listens on port ${port} (app.port in ${planFilePath(plan)}, passed to the app as PORT) and answers ${path}. ${builderHint(plan)}`;
 }
 
 /** Shown when an app without a web process exits or restarts within 30 seconds (FR-6807). */
@@ -2034,7 +2064,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     "    _old_first=\"$(printf '%s' \"$old\" | awk '{print $1}')\"",
     '    _old_name="$(docker inspect --format \'{{.Name}}\' "$_old_first" 2> /dev/null || true)"',
     '    if [ -n "$_old_name" ]; then',
-    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} --health-check-path ${shellQuote(healthPath(plan, "the deploy switch"))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${plan.deploy.drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`)} > /dev/null 2>&1 || true`,
+    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} ${deployOptions(plan, "the deploy switch")}`)} > /dev/null 2>&1 || true`,
     "    fi",
     "  else",
     `    ${kamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
@@ -3591,10 +3621,11 @@ export function switchCopyApp(
   onExit: readonly string[] = [],
   writeEnv: string = writeEnvFor(plan, server),
 ): string[] {
-  const { strategy, drainSeconds } = plan.deploy;
+  const { strategy } = plan.deploy;
+  const drainSeconds = drainSecondsOf(plan);
   const app = plan.app.name;
   const deployArgs = (target: string) =>
-    `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
+    `deploy ${app} --target ${target}${hosts} ${deployOptions(plan)}`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
     `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,
@@ -3754,7 +3785,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           hosts,
           [
             'keep_failed app "$new" health',
-            `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
+            `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${deployTimeoutSeconds(plan)} seconds, so OpsCrew removed it and will roll back.`)}`,
           ],
           [],
           writeEnv,
