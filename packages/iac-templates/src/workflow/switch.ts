@@ -1353,6 +1353,9 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
   const app = plan.app.name;
   const web = requireWebProcess(plan, "the canary rollout");
   const drain = `${drainSecondsOf(plan)}s`;
+  // kamal-proxy's own 30 s would remove a PHP runtime's canary still warming its caches.
+  const canaryDeployTimeout =
+    phpRuntimeOf(plan) === undefined ? "" : ` --deploy-timeout ${PHP_DEPLOY_TIMEOUT_SECONDS}s`;
   const cleanup = [
     `${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
     `${kamalProxy(`rollout remove ${app} --drain-timeout ${drain}`)} > /dev/null 2>&1 || true`,
@@ -1373,7 +1376,7 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
     "    exit 1",
     "  fi",
     '  _canary_name="$(docker inspect --format \'{{.Name}}\' "$_canary_id")"',
-    `  if ! ${kamalProxy(`rollout deploy ${app} --target "\${_canary_name#/}:${web.port}" --drain-timeout ${drain}`)}; then`,
+    `  if ! ${kamalProxy(`rollout deploy ${app} --target "\${_canary_name#/}:${web.port}" --drain-timeout ${drain}${canaryDeployTimeout}`)}; then`,
     '    keep_failed canary "$_canary_id" health',
     `    echo ${shellQuote(`::error::The canary container did not pass its health check (GET ${healthPath(plan, "the canary rollout")} on port ${web.port}), so OpsCrew removed it and left production traffic unchanged.`)}`,
     ...cleanup.map((line) => `    ${line}`),

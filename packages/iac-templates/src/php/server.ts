@@ -93,8 +93,9 @@ const OCTANE_SERVERS: Partial<Record<SizedPhpRuntime, string>> = {
 
 /**
  * What every container of the app's image gets on a runtime that runs Laravel Octane:
- * `OCTANE_SERVER`, and with a domain (served over HTTPS) `OCTANE_HTTPS=true`, so the links Octane
- * makes use HTTPS. Empty for PHP-FPM and for every other app.
+ * `OCTANE_SERVER`, and when the app is served over HTTPS (on a domain, or on this computer at
+ * `https://<app>.localhost`) `OCTANE_HTTPS=true`, so the links Octane makes use HTTPS. Empty for
+ * PHP-FPM and for every other app.
  */
 export function phpRuntimeEnvironment(plan: DeployPlan): Record<string, string> {
   const runtime = phpRuntimeOf(plan);
@@ -102,7 +103,9 @@ export function phpRuntimeEnvironment(plan: DeployPlan): Record<string, string> 
   if (server === undefined) return {};
   return {
     OCTANE_SERVER: server,
-    ...(plan.dns.domain === undefined ? {} : { OCTANE_HTTPS: "true" }),
+    ...(plan.dns.domain !== undefined || plan.target.provider === "localhost"
+      ? { OCTANE_HTTPS: "true" }
+      : {}),
   };
 }
 
@@ -119,7 +122,8 @@ export function phpTmpfs(plan: DeployPlan): { tmpfs?: string[] } {
 /**
  * The kamal-proxy flags a PHP runtime adds to `kamal-proxy deploy`: `--forward-headers`, so
  * kamal-proxy passes on the `X-Forwarded-For` and `X-Forwarded-Proto` Caddy set instead of its
- * own; empty for any other app.
+ * own. kamal-proxy already does that by default while its TLS is off, as OpsCrew runs it; the
+ * flag pins the default, so a later `--tls` can't turn it off. Empty for any other app.
  */
 export function phpKamalProxyFlags(plan: DeployPlan): string {
   return phpRuntimeOf(plan) === undefined ? "" : " --forward-headers";

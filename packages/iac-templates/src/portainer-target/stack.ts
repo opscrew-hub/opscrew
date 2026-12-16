@@ -32,6 +32,7 @@ import {
   caddyMemoryMb,
 } from "../edge";
 import { offsiteVariables } from "../offsite";
+import { phpRuntimeOf, phpTmpfs, stopGraceSecondsOf } from "../php/server";
 import { IMAGES } from "../pins";
 import { previousValueVariables } from "../previous-values";
 import { portainerTarget } from "../providers";
@@ -693,6 +694,11 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     restart: "unless-stopped",
     environment: environment(),
     ...appVolumes(plan),
+    ...phpTmpfs(plan),
+    // A PHP runtime drains its requests on SIGTERM; Docker's own 10 s would cut them.
+    ...(phpRuntimeOf(plan) === undefined
+      ? {}
+      : { stop_grace_period: `${stopGraceSecondsOf(plan)}s` }),
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
     ...appCapAdd(plan),
