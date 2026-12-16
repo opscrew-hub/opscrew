@@ -35,10 +35,11 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
+import { MAX_PAUSE_SECONDS } from "../workflow/switch";
 import { phpBuildStages } from "./build-stage";
+import { heredoc, runLines } from "./dockerfile";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
-import { heredoc } from "./fpm";
 import { drainSecondsOf, PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS, phpRuntimeOf } from "./server";
 import {
   type PhpLimits,
@@ -242,7 +243,7 @@ export function renderPhpSwooleImage(options: PhpSwooleOptions): PhpSwooleImage 
     `COPY --from=${EXTENSION_STAGE} /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/`,
     `COPY --from=${EXTENSION_STAGE} ${deps} ${deps}`,
     ...runLines([
-      `apk add --no-cache $(cat ${deps})`,
+      `apk add --no-cache --upgrade $(cat ${deps})`,
       `rm ${deps}`,
       `docker-php-ext-enable ${extension}`,
       `php -m | grep -qx ${extension}`,
@@ -405,19 +406,6 @@ opcache.validate_timestamps = 0
 ${phpSizingIni("swoole")}`;
 }
 
-/** `steps` as one `RUN`, each step after the first on its own `&&` line. */
-function runLines(steps: readonly string[]): string[] {
-  return steps.map(
-    (step, i) => `${i === 0 ? "RUN " : "    && "}${step}${i < steps.length - 1 ? " \\" : ""}`,
-  );
-}
-
-/**
- * How long kamal-proxy holds an app's requests on a recreate deploy (`deploy.strategy: recreate`)
- * while the old copy stops and the new one starts: `MAX_PAUSE_SECONDS` in `workflow/switch.ts`.
- */
-const RECREATE_MAX_PAUSE_SECONDS = 90;
-
 /**
  * The warning design shows for a plan on the `swoole` runtime with the Swoole extension and a
  * recreate deploy (SQLite apps get one): Swoole takes its whole `max_wait_time` (the drain,
@@ -429,5 +417,5 @@ export function phpSwooleRecreateWarning(plan: DeployPlan): string | undefined {
   if (phpRuntimeOf(plan) !== "swoole" || plan.deploy.strategy !== "recreate") return undefined;
   if ((plan.app.build?.phpSwooleExtension ?? "swoole") !== "swoole") return undefined;
   const wait = drainSecondsOf(plan);
-  return `Swoole waits its whole max_wait_time of ${wait} seconds (the drain) before it stops, even with no request in flight, and on a recreate deploy kamal-proxy holds the app's requests while the old copy stops and the new one starts, for at most ${RECREATE_MAX_PAUSE_SECONDS} seconds: each deploy holds every request for at least ${wait} seconds${wait >= RECREATE_MAX_PAUSE_SECONDS ? ", and those it holds longer than that fail" : ""}. To shorten it, lower app.build.phpRequestTimeoutSeconds and deploy.drainSeconds, use deploy.strategy "rolling" when the app's data allows it, or set app.build.phpSwooleExtension to "openswoole", which stops once its requests finish.`;
+  return `Swoole waits its whole max_wait_time of ${wait} seconds (the drain) before it stops, even with no request in flight, and on a recreate deploy kamal-proxy holds the app's requests while the old copy stops and the new one starts, for at most ${MAX_PAUSE_SECONDS} seconds: each deploy holds every request for at least ${wait} seconds${wait >= MAX_PAUSE_SECONDS ? ", and those it holds longer than that fail" : ""}. To shorten it, lower app.build.phpRequestTimeoutSeconds and deploy.drainSeconds, use deploy.strategy "rolling" when the app's data allows it, or set app.build.phpSwooleExtension to "openswoole", which stops once its requests finish.`;
 }

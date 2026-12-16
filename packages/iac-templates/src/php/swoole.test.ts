@@ -15,7 +15,7 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
-import { pauseRequests } from "../workflow/switch";
+import { MAX_PAUSE_SECONDS, pauseRequests } from "../workflow/switch";
 import { phpBuildStages } from "./build-stage";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { drainSecondsOf, stopGraceSecondsOf } from "./server";
@@ -143,7 +143,8 @@ describe("renderPhpSwooleImage", () => {
       );
       expect(base.join("\n")).toContain(
         [
-          `RUN apk add --no-cache $(cat /usr/local/lib/opscrew-${extension}.deps) \\`,
+          // --upgrade: the versions the extension was compiled against, not the image's older ones.
+          `RUN apk add --no-cache --upgrade $(cat /usr/local/lib/opscrew-${extension}.deps) \\`,
           `    && rm /usr/local/lib/opscrew-${extension}.deps \\`,
           `    && docker-php-ext-enable ${extension} \\`,
           `    && php -m | grep -qx ${extension}`,
@@ -425,7 +426,7 @@ describe("phpSwooleRecreateWarning", () => {
   it("warns that Swoole holds a recreate deploy's requests for its whole max_wait_time", () => {
     const warning = phpSwooleRecreateWarning(swoolePlan({}, { strategy: "recreate" }));
     expect(warning).toMatch(/^Swoole waits its whole max_wait_time of 60 seconds/);
-    expect(warning).toContain("for at most 90 seconds");
+    expect(warning).toContain(`for at most ${MAX_PAUSE_SECONDS} seconds`);
     expect(warning).not.toContain("fail");
     expect(
       phpSwooleRecreateWarning(
@@ -435,7 +436,10 @@ describe("phpSwooleRecreateWarning", () => {
   });
 
   it("holds requests for as long as kamal-proxy's pause on a recreate deploy", () => {
-    expect(pauseRequests(swoolePlan({}, { strategy: "recreate" }))).toContain("--max-pause 90s");
+    expect(MAX_PAUSE_SECONDS).toBe(90);
+    expect(pauseRequests(swoolePlan({}, { strategy: "recreate" }))).toContain(
+      `--max-pause ${MAX_PAUSE_SECONDS}s`,
+    );
   });
 
   it("says nothing for a rolling deploy, OpenSwoole or another runtime", () => {

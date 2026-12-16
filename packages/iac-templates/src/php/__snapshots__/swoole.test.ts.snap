@@ -31,7 +31,7 @@ RUN mkdir /tmp/opscrew-pecl/redis \\
     && rm -rf /tmp/opscrew-pecl /usr/local/bin/install-php-extensions
 COPY --from=opscrew-swoole /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
 COPY --from=opscrew-swoole /usr/local/lib/opscrew-openswoole.deps /usr/local/lib/opscrew-openswoole.deps
-RUN apk add --no-cache $(cat /usr/local/lib/opscrew-openswoole.deps) \\
+RUN apk add --no-cache --upgrade $(cat /usr/local/lib/opscrew-openswoole.deps) \\
     && rm /usr/local/lib/opscrew-openswoole.deps \\
     && docker-php-ext-enable openswoole \\
     && php -m | grep -qx openswoole
@@ -197,7 +197,7 @@ RUN install-php-extensions pcntl \\
     && rm -f /usr/local/bin/install-php-extensions
 COPY --from=opscrew-swoole /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
 COPY --from=opscrew-swoole /usr/local/lib/opscrew-swoole.deps /usr/local/lib/opscrew-swoole.deps
-RUN apk add --no-cache $(cat /usr/local/lib/opscrew-swoole.deps) \\
+RUN apk add --no-cache --upgrade $(cat /usr/local/lib/opscrew-swoole.deps) \\
     && rm /usr/local/lib/opscrew-swoole.deps \\
     && docker-php-ext-enable swoole \\
     && php -m | grep -qx swoole

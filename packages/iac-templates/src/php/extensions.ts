@@ -14,6 +14,7 @@ import {
   type PhpMinor,
   peclTarballUrl,
 } from "../pins";
+import { runLines } from "./dockerfile";
 
 const INSTALLER = "/usr/local/bin/install-php-extensions";
 const PECL_DIR = "/tmp/opscrew-pecl";
@@ -59,10 +60,12 @@ const IMAGE_MODULES = [
 ];
 
 /**
- * The modules the pinned `php:<minor>-fpm-alpine` image of each PHP minor
- * (`PHP_RUNTIME_IMAGES[minor].fpmAlpine`) already loads, as `php -m` lists them in lower case
- * (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. The php-fpm smoke
- * test checks each list against its pinned image, so a pin that drops a module fails it.
+ * The modules the pinned PHP images on Alpine of each PHP minor already load, both
+ * `php:<minor>-fpm-alpine` (`PHP_RUNTIME_IMAGES[minor].fpmAlpine`, the php-fpm runtime's) and
+ * `php:<minor>-cli-alpine` (`.cliAlpine`, the swoole runtime's), as `php -m` lists them in lower
+ * case (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. The php-fpm and
+ * swoole smoke tests check each list against their pinned images, so a pin that drops a module
+ * fails them.
  */
 export const PHP_IMAGE_EXTENSIONS: Readonly<Record<PhpMinor, ReadonlySet<string>>> = {
   "8.2": new Set(IMAGE_MODULES),
@@ -128,10 +131,6 @@ export function phpExtensionLines(minor: PhpMinor, extensions: readonly string[]
     `install-php-extensions ${builds.join(" ")}`,
     pecl.length === 0 ? `rm -f ${INSTALLER}` : `rm -rf ${PECL_DIR} ${INSTALLER}`,
   );
-  lines.push(
-    ...steps.map(
-      (step, i) => `${i === 0 ? "RUN " : "    && "}${step}${i < steps.length - 1 ? " \\" : ""}`,
-    ),
-  );
+  lines.push(...runLines(steps));
   return lines;
 }

@@ -1117,7 +1117,7 @@ export function proxyHosts(plan: DeployPlan, localhost: LocalhostSite | undefine
  * seconds) and the new copy's health check ({@link DEPLOY_TIMEOUT_SECONDS}), below the 100 seconds
  * Cloudflare's proxy waits for an answer.
  */
-const MAX_PAUSE_SECONDS = 90;
+export const MAX_PAUSE_SECONDS = 90;
 
 /** `kamal-proxy <words>` in this app's own kamal-proxy, with no stdin (the script arrives on it). */
 function kamalProxy(words: string): string {

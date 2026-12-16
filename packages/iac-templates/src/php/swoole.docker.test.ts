@@ -487,7 +487,8 @@ describe.skipIf(SKIP !== undefined)("the swoole image on Docker", () => {
         // flight, and OpenSwoole does not.
         if (extension === "swoole")
           expect(stopped.seconds).toBeGreaterThanOrEqual(DRAIN_SECONDS - 2);
-        else expect(stopped.seconds).toBeLessThan(DRAIN_SECONDS / 2);
+        // The T8303b spike measured 6.5 to 14.6 s with a request in flight; idle, 0.2 s here.
+        else expect(stopped.seconds).toBeLessThan(DRAIN_SECONDS - 5);
       },
       THIRTY_MINUTES,
     );
