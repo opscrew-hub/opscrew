@@ -64,3 +64,8 @@
   runs it ahead of the pinned binary); `pm.status_path` is refused whenever set; TrustProxies,
   `env()` outside `config/`, the WordPress checks and a Caddyfile without `file_server` or
   `php_server` are warnings, since they concern app files OpsCrew does not change.
+- **Pins (T8303a):** openswoole is allowed on PHP 8.3–8.5 (its `package.xml` has no maximum and
+  upstream CI builds 8.3–8.5); the swoole runtimes stay gated by `ENABLED_PHP_RUNTIMES` until T8307's
+  native smoke tests pass. RoadRunner is pinned to the 2025.1.x line, not 3.x: Octane before 2.23.0
+  rejects `rr` 3.x by number and offers to download another binary at runtime. igbinary is pinned to
+  3.2.17RC1, the first release that supports PHP 8.5 (PECL marks it stable).
