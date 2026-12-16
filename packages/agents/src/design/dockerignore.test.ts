@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { DOCKERIGNORE_PROTECTIVE_RULES } from "@opscrew/iac-templates";
+import { DOCKERIGNORE_PROTECTIVE_RULES, renderDockerAssets } from "@opscrew/iac-templates";
 import { type ProjectFacts, ProjectFactsSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { collectCodeChangeSignals, deriveCodeChanges } from "./code-changes";
@@ -141,6 +141,20 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     for (const rule of DOCKERIGNORE_PROTECTIVE_RULES) {
       expect(PROTECTIVE_SAMPLE_PATHS[rule], `missing sample path for ${rule}`).toBeDefined();
     }
+
+    // Invariant: OpsCrew's own rendered starter `.dockerignore` is never flagged or patched (round 6 B1).
+    const starter = renderDockerAssets(baseFacts(), {
+      dockerfile: false,
+      appPort: 3000,
+      healthPath: "/health",
+    }).find((f) => f.path === ".dockerignore")?.content;
+    expect(starter).toBeDefined();
+    expect(patchDockerignore(starter ?? "", [])).toEqual({
+      changed: false,
+      content: starter,
+      missing: [],
+      conflicts: [],
+    });
   });
 
   it("derives an update task for an incomplete .dockerignore, skips buildpacks, and respects Dockerfile-specific overrides", () => {

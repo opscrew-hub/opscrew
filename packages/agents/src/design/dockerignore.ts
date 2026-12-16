@@ -9,7 +9,18 @@
  * For an existing `.env.example`, reports missing detected variable names and appends only
  * `NAME=` lines (names only, never values) without overwriting existing lines.
  */
-import { DOCKERIGNORE_PROTECTIVE_RULES, dockerIgnoreRules } from "@opscrew/iac-templates";
+import {
+  DOCKERIGNORE_PROTECTIVE_RULES,
+  dockerIgnoreRules,
+  SECRET_FILE_PATTERNS,
+} from "@opscrew/iac-templates";
+
+/** OpsCrew's own `!` exception targets from {@link SECRET_FILE_PATTERNS} (always files, never folders). */
+const STARTER_EXCEPTION_TARGETS = new Set(
+  SECRET_FILE_PATTERNS.filter((pattern) => pattern.startsWith("!")).map((pattern) =>
+    pattern.slice(1),
+  ),
+);
 
 export interface DockerignoreAnalysis {
   /** Protective rules missing from the existing file and not in conflict with custom negations. */
@@ -84,6 +95,7 @@ function isNegatedKnownFile(
   contextFiles?: readonly string[],
 ): boolean {
   if (rawLine.trim().endsWith("/")) return false;
+  if (STARTER_EXCEPTION_TARGETS.has(target) || /[*?[]/.test(target)) return true;
   if (contextFiles === undefined) return false;
   return contextFiles.includes(target);
 }

@@ -372,11 +372,10 @@ export function deriveCodeChanges(
     } else if (builder !== undefined && builder !== "buildpacks") {
       const existingContent = signals.dockerignores?.[effectiveIgnore];
       if (existingContent !== undefined) {
-        const ignoreContext = ignoreBeside ? "." : buildContextFor(facts, builder);
         const contextFiles =
           signals.files === undefined
             ? undefined
-            : filesInBuildContext(signals.files, ignoreContext);
+            : filesInBuildContext(signals.files, buildContextFor(facts, builder));
         const { missing, conflicts } = analyzeDockerignore(existingContent, contextFiles);
         if (missing.length > 0) {
           const preview = missing.slice(0, 4).join(", ");
