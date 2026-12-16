@@ -53,6 +53,11 @@ export {
   type TcpConnect,
 } from "./hardening";
 export {
+  checkPhpRuntimeConfig,
+  type PhpRuntimeConfigInput,
+  type PhpRuntimeFile,
+} from "./php-runtime";
+export {
   blockingPolicyFailures,
   type DataEncryptionPolicyInput,
   type EvaluatePlanPoliciesOptions,
