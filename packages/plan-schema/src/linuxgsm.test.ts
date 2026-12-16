@@ -300,5 +300,18 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
       },
     });
     expect(parsed.game?.linuxgsm?.aptPackages).toEqual([...added24]);
+    // Every entry parses, at most 24 to a list as aptPackages allows.
+    for (let i = 0; i < ALLOWED_LINUXGSM_APT_PACKAGES.length; i += 24) {
+      const chunk = ALLOWED_LINUXGSM_APT_PACKAGES.slice(i, i + 24);
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: { runtime: "linuxgsm", linuxgsm: { serverScript: "mcserver", aptPackages: chunk } },
+      });
+      expect(declared.game?.linuxgsm?.aptPackages).toEqual(chunk);
+    }
+    // The ssh-host connector's package name check (`APT_PACKAGE_RE`) accepts every entry.
+    for (const name of ALLOWED_LINUXGSM_APT_PACKAGES) {
+      expect(name).toMatch(/^[a-z0-9][a-z0-9+.-]{0,63}(?::i386)?$/);
+    }
   });
 });
