@@ -362,6 +362,14 @@ per-game container images. Docker remains available as an explicit opt-in second
   file) and loaded via `EnvironmentFile=` — never placed in a systemd `Environment=` line (which
   `systemctl show` exposes; Constitution IV). Note: the SHA-256 pin covers `linuxgsm.sh`; LinuxGSM's
   own runtime modules fetched during `./<serverScript>` or `update` come from upstream LinuxGSM.
+- **Read-only journal access for `opscrew logs` (#376):** on a created server, `deploy` is not in
+  `systemd-journal`, so `journalctl -u opscrew-gamesrv-<app>.service` returns no system entries.
+  The `linuxgsm` host step installs a root-owned helper
+  `/usr/local/libexec/opscrew-linuxgsm-journal-<app>` (`0755`, `root:root`) that validates `-n`,
+  `--since @<epoch>`, and `-f` and runs only `journalctl -u opscrew-gamesrv-<app>.service --utc
+  --output=short-iso-precise --no-pager`, plus a `visudo`-checked drop-in
+  `/etc/sudoers.d/opscrew-linuxgsm-journal-<app>` (`0440`) allowing `deploy` to run that helper
+  as root. `deploy` is never added to `systemd-journal`, so it cannot read other units' journals.
 - **Disclosure (D7):** root and anything able to edit systemd units, sudoers rules, or
   `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy` user if in the `docker`
   group) can exceed these bounds. The plan, design summary and guide state this plainly.

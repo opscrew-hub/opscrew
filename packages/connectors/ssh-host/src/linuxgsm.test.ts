@@ -9,6 +9,8 @@ import {
   LINUXGSM_ETC_DIR,
   linuxGsmEnvPath,
   linuxGsmHomeDir,
+  linuxGsmJournalHelperPath,
+  linuxGsmJournalSudoersPath,
   linuxGsmSendHelperPath,
   linuxGsmStepScripts,
   linuxGsmSudoersPath,
@@ -19,6 +21,8 @@ import {
   linuxGsmUser,
   parseLinuxGsmFacts,
   planLinuxGsm,
+  renderLinuxGsmJournalHelper,
+  renderLinuxGsmJournalSudoers,
   renderLinuxGsmSendHelper,
   renderLinuxGsmSudoers,
   renderLinuxGsmUnit,
@@ -46,6 +50,12 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     expect(linuxGsmSudoersPath("valheim")).toBe("/etc/sudoers.d/opscrew-game-agent-valheim");
     expect(linuxGsmSendHelperPath("valheim")).toBe(
       "/usr/local/libexec/opscrew-linuxgsm-send-valheim",
+    );
+    expect(linuxGsmJournalHelperPath("valheim")).toBe(
+      "/usr/local/libexec/opscrew-linuxgsm-journal-valheim",
+    );
+    expect(linuxGsmJournalSudoersPath("valheim")).toBe(
+      "/etc/sudoers.d/opscrew-linuxgsm-journal-valheim",
     );
 
     const longApp = "my-very-long-dedicated-valheim-game-srv";
@@ -114,6 +124,22 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     });
     expect(rconSudoers).not.toMatch(/\*|^Defaults|requiretty/m);
     expect(rconSudoers).not.toContain("opscrew-linuxgsm-send-valheim");
+
+    const journalSudoers = renderLinuxGsmJournalSudoers("valheim");
+    expect(journalSudoers).not.toMatch(/\*|^Defaults|requiretty/m);
+    expect(journalSudoers).toContain(
+      "deploy ALL=(root) NOPASSWD: /usr/local/libexec/opscrew-linuxgsm-journal-valheim",
+    );
+  });
+
+  it("renders a valid POSIX read-only journal helper that validates -n, --since, and -f", () => {
+    const helper = renderLinuxGsmJournalHelper("valheim");
+    assertValidPosixShell(helper);
+    expect(helper).toContain(
+      "set -- -u opscrew-gamesrv-valheim.service --utc --output=short-iso-precise --no-pager",
+    );
+    expect(helper).toContain('exec /usr/bin/journalctl "$@"');
+    expect(helper).toContain("Unsupported argument");
   });
 
   it("renders a valid POSIX stdin-only tmux send helper with hardcoded /usr/bin/tmux and root-owned update wrapper", () => {
@@ -298,6 +324,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
         serverScriptPresent: true,
         gameFilesPresent: true,
         unitSha256: String(params.unitSha256),
+        journalHelperSha256: String(params.journalHelperSha256),
+        journalSudoersSha256: String(params.journalSudoersSha256),
         unitActive: true,
         unitEnabled: true,
         unitFailed: false,
@@ -379,6 +407,12 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     assertValidPosixShell(noI386Scripts.apply);
     assertValidPosixShell(noI386Scripts.verify);
     expect(noI386Scripts.apply).toContain("NEEDS_I386='0'");
+    expect(noI386Scripts.apply).toContain(
+      "JOURNAL_HELPER_PATH='/usr/local/libexec/opscrew-linuxgsm-journal-mc'",
+    );
+    expect(noI386Scripts.apply).toContain(
+      "JOURNAL_SUDOERS_PATH='/etc/sudoers.d/opscrew-linuxgsm-journal-mc'",
+    );
     expect(noI386Scripts.verify).toContain("fail() {");
     expect(noI386Scripts.verify).not.toContain("apt_get() {");
 
@@ -394,6 +428,8 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
       expect(script).toContain("fail() {");
       expect(script).not.toContain("apt_get() {");
     }
+    expect(removeScripts.apply).toContain('"$JOURNAL_HELPER_PATH"');
+    expect(removeScripts.apply).toContain('"$JOURNAL_SUDOERS_PATH"');
     expect(removeScripts.apply).toContain('"$UPDATE_HELPER_PATH"');
     expect(removeScripts.apply).toContain('"$ENV_PATH"');
     expect(removeScripts.apply).toContain('[ ! -L "$HOME_DIR" ] || fail');
