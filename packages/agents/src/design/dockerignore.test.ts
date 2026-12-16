@@ -1,7 +1,10 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { DOCKERIGNORE_PROTECTIVE_RULES } from "@opscrew/iac-templates";
 import { type ProjectFacts, ProjectFactsSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { deriveCodeChanges } from "./code-changes";
+import { collectCodeChangeSignals, deriveCodeChanges } from "./code-changes";
 import {
   analyzeDockerignore,
   missingEnvExampleNames,
@@ -60,23 +63,32 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(second.content).toBe(first.content);
   });
 
-  it("treats protective rules that match an existing ! negation target as conflicts and never appends ! exceptions", () => {
-    // `.env*` + `!.env.production`: appending `.env.*` or `**/.env.*` would drop `.env.production`.
+  it("treats protective rules that match an existing ! negation target as conflicts and recognises broader/allow-list coverage", () => {
+    // `.env*` already covers `.env` and `.env.*`; `**/.env.*` conflicts with `!.env.production` and is not appended.
     const viteEnv = [".env*", "!.env.production", ""].join("\n");
     const envAnalysis = analyzeDockerignore(viteEnv);
-    expect(envAnalysis.conflicts).toContain(".env.*");
-    expect(envAnalysis.conflicts).toContain("**/.env.*");
+    expect(envAnalysis.missing).not.toContain(".env");
     expect(envAnalysis.missing).not.toContain(".env.*");
+    expect(envAnalysis.conflicts).toContain("**/.env.*");
     expect(envAnalysis.missing).not.toContain("**/.env.*");
 
     const envPatched = patchDockerignore(viteEnv);
     expect(envPatched.content).toContain("!.env.production");
     expect(envPatched.content).not.toMatch(/# Added by OpsCrew[\s\S]*\n\.env\.\*\n/);
 
-    // Allow-list `.dockerignore` never gets `!.env.example` appended.
+    // Broader `.env*` + `**/.env*` already covers all four `.env` protective rules.
+    const broadEnv = analyzeDockerignore(".env*\n**/.env*\n");
+    expect(broadEnv.missing).not.toContain(".env");
+    expect(broadEnv.missing).not.toContain(".env.*");
+    expect(broadEnv.missing).not.toContain("**/.env");
+    expect(broadEnv.missing).not.toContain("**/.env.*");
+
+    // Allow-list `.dockerignore` (`*` + `!src` + `!package.json`) already excludes all 12 protective rules.
     const allowList = ["*", "!src", "!package.json", ""].join("\n");
     const allowPatched = patchDockerignore(allowList);
-    expect(allowPatched.missing.some((r) => r.startsWith("!"))).toBe(false);
+    expect(allowPatched.changed).toBe(false);
+    expect(allowPatched.missing).toEqual([]);
+    expect(allowPatched.conflicts).toEqual([]);
     expect(allowPatched.content).not.toContain("!.env.example");
   });
 
@@ -150,6 +162,36 @@ describe("outdated .dockerignore and .env.example detection and minimal patching
     expect(envTask?.path).toBe(".env.example");
     expect(envTask?.reason).toContain("STRIPE_KEY");
     expect(envTask?.reason).toContain("never values");
+  });
+
+  it("never picks a sibling app's .env.example in a multi-app monorepo (#374)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-374-sibling-"));
+    try {
+      const sibling = join(root, "apps/admin/.env.example");
+      await mkdir(dirname(sibling), { recursive: true });
+      await writeFile(sibling, "ADMIN_ONLY=\n", "utf8");
+      await mkdir(join(root, "apps/web"), { recursive: true });
+      await writeFile(join(root, "apps/web/package.json"), "{}", "utf8");
+
+      const webFacts = baseFacts({
+        appDir: "apps/web",
+        monorepo: true,
+        envVars: [
+          {
+            name: "DATABASE_URL",
+            files: ["apps/web/src/db.ts"],
+            secretLikely: true,
+            clientExposed: false,
+          },
+        ],
+      });
+      const signals = await collectCodeChangeSignals(root, webFacts);
+      expect(signals.envExample).toBeUndefined();
+      const changes = deriveCodeChanges(webFacts, "generated-dockerfile", undefined, signals);
+      expect(changes.find((c) => c.path === "apps/admin/.env.example")).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("skips container-only recommendations for native apps without a container build", () => {

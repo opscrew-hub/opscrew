@@ -253,9 +253,11 @@ export async function collectCodeChangeSignals(
     }
     signals.dockerignores = dockerignores;
   }
+  // Look for `.env.example` (or sample/template) only inside the app's own folder (repository root
+  // only when `appDir` is `.`); never pick a sibling app's file in a multi-app repository.
   const examplePath =
-    files.find((file) => file === ".env.example") ??
-    files.find((file) => /^\.env\.(?:example|sample|template)$/.test(file.split("/").at(-1) ?? ""));
+    files.find((file) => file === under(appDir, ".env.example")) ??
+    files.find((file) => isEnvExampleInApp(file, appDir));
   if (examplePath !== undefined) {
     signals.envExample = { path: examplePath, content: await read(examplePath) };
   }
@@ -290,11 +292,21 @@ function isDotenvFile(file: string): boolean {
   return /^\.env(?:\..*)?$/.test(file.split("/").at(-1) ?? "");
 }
 
+function isEnvExampleInApp(file: string, appDir: string): boolean {
+  const slash = file.lastIndexOf("/");
+  const dir = slash === -1 ? "." : file.slice(0, slash);
+  const base = slash === -1 ? file : file.slice(slash + 1);
+  return dir === appDir && /^\.env\.(?:example|sample|template)$/.test(base);
+}
+
 function hasEnvExample(facts: ProjectFacts, signals: CodeChangeSignals): boolean {
-  const isExample = (file: string) =>
-    /^\.env\.(?:example|sample|template)$/.test(file.split("/").at(-1) ?? "");
-  if (signals.files !== undefined) return signals.files.some(isExample);
-  return facts.envVars.some((variable) => variable.files.some(isExample));
+  const appDir = appDirOf(facts);
+  if (signals.files !== undefined) {
+    return signals.files.some((file) => isEnvExampleInApp(file, appDir));
+  }
+  return facts.envVars.some((variable) =>
+    variable.files.some((file) => isEnvExampleInApp(file, appDir)),
+  );
 }
 
 /**

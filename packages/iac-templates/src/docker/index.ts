@@ -201,8 +201,9 @@ function envExample(facts: ProjectFacts): string {
 }
 
 /**
- * `Dockerfile`, `.dockerignore` and `.env.example` for the detected stack. Callers write them only
- * when the files are missing (the user owns them afterwards). For an app in a subfolder
+ * `Dockerfile`, `.dockerignore` and `.env.example` for the detected stack. Callers write them when
+ * the files are missing, and `adapt` appends missing protective rules or variable names (never
+ * values) to existing `.dockerignore` and `.env.example` files (#374). For an app in a subfolder
  * (`facts.appDir`) the Dockerfile is `<appDir>/Dockerfile`. A `.dockerignore` applies only at the
  * root of the build context; this returns it at the repository root, the build context of
  * OpsCrew's Dockerfile, which builds an app in a subfolder from there. For Buildpacks and Railpack

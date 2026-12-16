@@ -33,9 +33,41 @@ function cleanNegatedTarget(rawLine: string): string {
     .replace(/\/+$/, "");
 }
 
+/** Representative sample paths used to check whether an existing `.dockerignore` already excludes each protective rule. */
+const PROTECTIVE_SAMPLE_PATHS: Readonly<Record<string, string>> = {
+  ".git": ".git/config",
+  ".env": ".env",
+  ".env.*": ".env.local",
+  "**/.env": "sub/.env",
+  "**/.env.*": "sub/.env.local",
+  "*.pem": "secret.pem",
+  "*.key": "secret.key",
+  "**/*.pem": "sub/secret.pem",
+  "**/*.key": "sub/secret.key",
+  opscrew: "opscrew/plan.yaml",
+  ".opscrew": ".opscrew/state.json",
+  ".terraform": ".terraform/terraform.tfstate",
+};
+
+/** Evaluates BuildKit ignore rules in order (last-match-wins) for a single repo-relative path. */
+function isExcludedByRules(
+  rules: readonly { re: string; exclude: boolean }[],
+  samplePath: string,
+): boolean {
+  let excluded = false;
+  for (const rule of rules) {
+    if (new RegExp(rule.re).test(samplePath)) {
+      excluded = rule.exclude;
+    }
+  }
+  return excluded;
+}
+
 /**
  * Compares `existingContent` against {@link DOCKERIGNORE_PROTECTIVE_RULES}:
- * - Uses BuildKit's {@link dockerIgnoreRules} so leading `/` and `./` are normalised identically.
+ * - Uses BuildKit's {@link dockerIgnoreRules} so leading `/` and `./`, broader wildcard patterns
+ *   (such as `.env*`), and allow-list files (`*` with `!` inclusions) are recognised as already
+ *   covering matching protective rules.
  * - Preserves custom rules and negation order, and never appends `!` exceptions.
  * - Flags any protective exclusion whose compiled pattern matches an existing `!` target path as a
  *   conflict so callers leave it out and warn the user instead of silently undoing their negation.
@@ -58,6 +90,7 @@ export function analyzeDockerignore(existingContent: string): DockerignoreAnalys
     }
   }
 
+  const fullRules = dockerIgnoreRules(existingContent, ".");
   const missing: string[] = [];
   const conflicts: string[] = [];
 
@@ -66,6 +99,15 @@ export function analyzeDockerignore(existingContent: string): DockerignoreAnalys
     const compiledRule = compiled?.[0];
     if (compiledRule === undefined || !compiledRule.exclude) continue;
     if (existingExcludeRegexes.has(compiledRule.re)) continue;
+
+    const samplePath = PROTECTIVE_SAMPLE_PATHS[rule];
+    if (
+      fullRules !== undefined &&
+      samplePath !== undefined &&
+      isExcludedByRules(fullRules, samplePath)
+    ) {
+      continue;
+    }
 
     const matcher = new RegExp(compiledRule.re);
     if (existingNegatedTargets.some((target) => matcher.test(target))) {
