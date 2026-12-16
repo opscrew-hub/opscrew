@@ -81,6 +81,8 @@ export {
   rcloneSettings,
 } from "./offsite";
 export * from "./php/entrypoint";
+export * from "./php/extensions";
+export * from "./php/fpm";
 export * from "./php/server";
 export * from "./php/sizer";
 export * from "./pins";
