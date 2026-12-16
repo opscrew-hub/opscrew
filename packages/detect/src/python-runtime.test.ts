@@ -243,6 +243,28 @@ describe("Django's settings and entrypoints (review of #404)", () => {
     expect(signals.wsgi?.target).toBe("proj.wsgi:application");
   });
 
+  it("reads an app file of many blank lines in linear time, with LF and CRLF", async () => {
+    for (const newline of ["\n", "\r\n"]) {
+      const root = await makeTree(
+        {
+          "requirements.txt": "fastapi\n",
+          "main.py": `${newline.repeat(200_000)}app = FastAPI()${newline}`,
+        },
+        "python-runtime",
+      );
+      roots.push(root);
+      const started = performance.now();
+      const signals = await detectPythonRuntime(root);
+      expect(performance.now() - started, JSON.stringify(newline)).toBeLessThan(5_000);
+      expect(signals.asgi, JSON.stringify(newline)).toEqual({
+        target: "main:app",
+        file: "main.py",
+        framework: "fastapi",
+      });
+      expect(signals.interface).toBe("asgi");
+    }
+  });
+
   it("reads a parenthesised value split over lines", async () => {
     const signals = await runtimeOf({
       "requirements.txt": "django\n",
