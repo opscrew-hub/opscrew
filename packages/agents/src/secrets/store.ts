@@ -23,6 +23,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { readValidJson } from "../shared/files";
+import type { RefreshRecoveryOptions } from "./copy";
 import { copyPath } from "./files";
 
 /** The creation rule's file in the repository (committed). */
@@ -439,22 +440,14 @@ export async function keyFilePath(
  * when no `keyOut` callback is given. Returns a memoized `keyOut` so the callback runs once while
  * retaining the write-time {@link keyFilePath} check in `refreshRecoveryCopy`.
  */
-export async function validateFirstKeyDestination<
-  T extends {
-    recipient?: () => Promise<string | undefined>;
-    keyOut?: () => Promise<string | undefined>;
-  },
->(
+export async function validateFirstKeyDestination(
   paths: Pick<ProjectPaths, "root" | "homeDir" | "stateDir" | "app" | "artefactsDir">,
-  recovery: T | undefined,
-): Promise<T | undefined> {
+  recovery: Pick<RefreshRecoveryOptions, "recipient" | "keyOut"> | undefined,
+): Promise<Pick<RefreshRecoveryOptions, "recipient" | "keyOut"> | undefined> {
   if (recovery?.keyOut === undefined || recovery.recipient !== undefined) return recovery;
   if ((await knownRecipients(paths)) !== undefined) return recovery;
   const raw = await recovery.keyOut();
-  if (raw === undefined) {
-    return { ...recovery, keyOut: async () => undefined };
-  }
-  const validated = await keyFilePath(paths, raw);
+  const validated = raw === undefined ? undefined : await keyFilePath(paths, raw);
   return { ...recovery, keyOut: async () => validated };
 }
 

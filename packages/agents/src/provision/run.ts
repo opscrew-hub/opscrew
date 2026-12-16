@@ -664,10 +664,17 @@ async function provisionFlow(
   phase: ProvisionPhase,
   extras: PhaseFlowExtras,
 ): Promise<ProvisionResult> {
-  let options = optionsArg;
-  const services = options.services ?? {};
   const root = deps.paths.root;
   let plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
+  const initialRecovery =
+    optionsArg.planOnly === true
+      ? optionsArg.recovery
+      : await validateFirstKeyDestination(deps.paths, optionsArg.recovery);
+  const options: ProvisionOptions = {
+    ...optionsArg,
+    ...(initialRecovery === undefined ? {} : { recovery: initialRecovery }),
+  };
+  const services = options.services ?? {};
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
     throw new OpsCrewError(
@@ -726,12 +733,6 @@ async function provisionFlow(
   await requireSharedParts(deps.paths, plan);
   await requireOwnHostnames(deps.paths, plan);
   requireOwnCopy(deps.paths, await readRepositoryCopy(deps.paths), await readRecord(deps.paths));
-  if (options.planOnly !== true) {
-    const validatedRecovery = await validateFirstKeyDestination(deps.paths, options.recovery);
-    if (validatedRecovery !== options.recovery) {
-      options = { ...options, recovery: validatedRecovery };
-    }
-  }
   const git = await requireGitRepo(deps);
   // A run that commits stops off the environment's branch before it reaches anything.
   if (!options.planOnly || (options.approveHashes ?? []).length > 0) {
