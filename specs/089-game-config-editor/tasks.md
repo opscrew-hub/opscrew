@@ -109,7 +109,10 @@ them, and later tasks reuse them.
       pointer helpers, the extension-by-format check, the limits and the size budget, and
       `game-config-recovery` in `RESERVED_GAME_DATA_DIRS`), `game-server.test.ts`, the exports in
       `index.ts`, and `schemas/*.schema.json` (generated);
-    - a test only in `packages/agents/src/design/declared.test.ts`.
+    - a test only in `packages/agents/src/design/declared.test.ts`;
+    - in `packages/iac-templates/src/runtime/game-agent.ts`, only the guard that passes typed
+      entries through `checkGameServerAgent` and `buildGameAgentBounds` unchanged, so they fail
+      closed until T8908 and T8909 (lead, 2026-12-16).
   - **Reads:** D1, D2, D5; spec FR-8901 to FR-8909 and FR-8942; research.md R9.
   - **Depends:** built beside T8901; merges only after T8901 lands, in its own pull request.
   - **Accept:**
