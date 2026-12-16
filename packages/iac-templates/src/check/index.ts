@@ -111,12 +111,14 @@ export function checkEnvironmentKey(plan: DeployPlan): string {
 
 /**
  * The hostnames the check fetches for the plan, each with its health path: the plan's
- * `healthPath`, or `/` on a serverless target. The Actions check and the Cloudflare uptime Worker
- * check the same ones.
+ * `healthPath`, or `/` on a serverless target. Returns `[]` when there are no hostnames. The
+ * Actions check and the Cloudflare uptime Worker check the same ones.
  */
 export function checkHosts(plan: DeployPlan): CheckEnvironment["hosts"] {
+  const hosts = siteHosts(plan);
+  if (hosts.length === 0) return [];
   const path = isServerlessTarget(plan.target) ? "/" : healthPath(plan);
-  return siteHosts(plan).map((hostname) => ({ hostname, healthPath: path }));
+  return hosts.map((hostname) => ({ hostname, healthPath: path }));
 }
 
 /**
