@@ -28,7 +28,7 @@ function validateDataBounds(b) {
   const actions = b.allowedActions;
   if (actions.includes("config-edit")) {
     requireSafe(Array.isArray(b.writableConfigs) && b.writableConfigs.length &&
-      b.writableConfigs.every((cfg) => relative(cfg.path) && !LINUXGSM_OWN_CONFIG.test(cfg.path) &&
+      b.writableConfigs.every((cfg) => relative(cfg.path) && !NOT_GAME_FILE.test(cfg.path) &&
         /\.(properties|ini|cfg|conf|txt)$/i.test(cfg.path) &&
         Array.isArray(cfg.allowedKeys) && cfg.allowedKeys.length &&
         cfg.allowedKeys.every((key) => typeof key === "string" && CONFIG_KEY.test(key))));
@@ -44,7 +44,7 @@ function validateDataBounds(b) {
     requireSafe(limits?.requireBackupFirst === true && validSpace(limits.minFreeDiskMb) &&
       Number.isSafeInteger(limits.minIntervalSeconds) && limits.minIntervalSeconds >= 60 &&
       (limits.buildMarkerPath === undefined ||
-        (relative(limits.buildMarkerPath) && !LINUXGSM_OWN_CONFIG.test(limits.buildMarkerPath))));
+        (relative(limits.buildMarkerPath) && !NOT_GAME_FILE.test(limits.buildMarkerPath))));
   }
 }
 
@@ -92,7 +92,7 @@ function editConfig(data, bounds, request) {
   const { target, st, bytes } = readData(data, request.path);
   const current = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   // Appending or rewriting one line of a continued assignment could change a different key.
-  requireSafe(!/\0|\\(?:\r?\n|$)|\r(?!\n)/.test(current));
+  requireSafe(!CONFIG_CONTINUED.test(current));
   const updates = request.updates;
 ${GAME_CONFIG_PATCH.slice(1)}
   const temp = target + ".tmp-" + randomBytes(8).toString("hex");

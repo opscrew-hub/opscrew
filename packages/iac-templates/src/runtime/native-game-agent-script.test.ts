@@ -154,32 +154,48 @@ describe("native LinuxGSM action agent (#381)", () => {
     ).toThrow();
     expect(readFileSync(join(data, "server.cfg"), "utf8")).toBe("name=new\nother=preserved\n");
   });
-  it("refuses values with control or shell characters, too long or not a string, and writes nothing", async () => {
+  it("refuses values that would break the line or expand, too long or not text, and writes nothing", async () => {
     const { data, env } = folders();
     const request = { action: "config-edit", path: "server.cfg" };
-    const refused = ["a;b", "$(x)", "a`b", "a\nb", "a\\b", "a|b", "a&b", "a<b", 'a"b', "a'b"];
-    for (const value of [...refused, "x".repeat(1025), 100, null, ["a"]]) {
-      expect(() =>
-        runData(env, dataBounds, "--data", { ...request, updates: { name: value } }),
+    const refused = ["$(x)", "$HOME", "a`b", "a\nb", "a\rb", "a\tb", "a\u2028b", "a\u2029b", "a\\"];
+    const notText = [Number.NaN, Number.POSITIVE_INFINITY, true, null, ["a"], { a: 1 }];
+    for (const value of [...refused, "x".repeat(1025), ...notText]) {
+      expect(
+        () => runData(env, dataBounds, "--data", { ...request, updates: { name: value } }),
+        String(value),
       ).toThrow();
     }
     expect(readFileSync(join(data, "server.cfg"), "utf8")).toBe("name=old\nother=preserved\n");
     const s = setup(dataBounds.allowedActions);
     const socket = s.open();
-    for (const value of refused) {
+    for (const value of [...refused, ...notText]) {
       const reply = await socket.ask("config-edit", {
         path: "server.cfg",
         updates: { name: value },
       });
-      expect(reply).toMatchObject({ ok: false });
-      expect(String(reply?.error)).toContain("$ ` \\ ; | & < > \" or '");
+      expect(reply, String(value)).toMatchObject({ ok: false });
+      expect(String(reply?.error)).toContain("without control characters, $ or `");
     }
     expect(s.execute).not.toHaveBeenCalled();
   });
-  it("still sets plain values, MOTD punctuation included", () => {
+  it("still sets plain values and finite numbers, MOTD punctuation included", () => {
     const { data, env } = folders();
     const motd = "Welcome! Ready? Rules: no griefing, be kind - see /rules (v2.1)_ok";
-    for (const value of ["My Server 2", "100", "true", motd, "x".repeat(1024)]) {
+    for (const [value, written] of [
+      ["My Server 2", "My Server 2"],
+      ["100", "100"],
+      ["true", "true"],
+      [motd, motd],
+      ["x".repeat(1024), "x".repeat(1024)],
+      ["\u00a7cHello", "\u00a7cHello"],
+      ["Bob's World", "Bob's World"],
+      ["Tom & Jerry", "Tom & Jerry"],
+      ['a;b|c<d>e"f', 'a;b|c<d>e"f'],
+      ["C:\\games\\x", "C:\\games\\x"],
+      [100, "100"],
+      [2.5, "2.5"],
+      [-3, "-3"],
+    ] as const) {
       expect(
         runData(env, dataBounds, "--data", {
           action: "config-edit",
@@ -188,7 +204,7 @@ describe("native LinuxGSM action agent (#381)", () => {
         }),
       ).toEqual({ ok: true });
       expect(readFileSync(join(data, "server.cfg"), "utf8")).toBe(
-        `name=${value}\nother=preserved\n`,
+        `name=${written}\nother=preserved\n`,
       );
     }
   });
@@ -200,6 +216,10 @@ describe("native LinuxGSM action agent (#381)", () => {
       "LGSM/x.cfg",
       "secrets-common.cfg",
       "sub/Secrets-x.cfg",
+      ".tmux.conf",
+      ".config/tmux/tmux.conf",
+      ".config/environment.d/game.conf",
+      ".config/systemd/user/game.conf",
     ]) {
       const bounds = { ...dataBounds, writableConfigs: [{ path, allowedKeys: ["name"] }] };
       expect(
@@ -213,12 +233,29 @@ describe("native LinuxGSM action agent (#381)", () => {
       ).toThrow("Invalid game data or action bounds.");
     }
   });
+  it("still grants a game's config inside a dot-folder", () => {
+    const { data, env } = folders();
+    for (const path of [
+      ".klei/DoNotStarveTogether/Cluster_1/cluster.ini",
+      ".config/unity3d/Company/Game/prefs.txt",
+    ]) {
+      mkdirSync(join(data, ...path.split("/").slice(0, -1)), { recursive: true });
+      writeFileSync(join(data, path), "name=old\n");
+      const bounds = { ...dataBounds, writableConfigs: [{ path, allowedKeys: ["name"] }] };
+      expect(
+        runData(env, bounds, "--data", { action: "config-edit", path, updates: { name: "new" } }),
+      ).toEqual({ ok: true });
+      expect(readFileSync(join(data, path), "utf8")).toBe("name=new\n");
+    }
+  });
   it("refuses bounds naming LinuxGSM's own file as the build marker", () => {
     const { backups, env } = folders();
     for (const marker of [
       "config-lgsm/x/common.cfg",
       "lgsm/config-lgsm/x/x.cfg",
       "secrets-common.cfg",
+      ".tmux.conf",
+      ".config/tmux/tmux.conf",
     ]) {
       const bounds = {
         ...dataBounds,

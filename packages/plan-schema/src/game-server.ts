@@ -302,6 +302,13 @@ export const ALLOWED_GAME_CONFIG_EXTENSIONS = [
  */
 const LINUXGSM_CONFIG_SEGMENTS = new Set(["lgsm", "config-lgsm"]);
 
+/**
+ * Folders whose files the system reads as commands or settings (case-insensitive): tmux's config
+ * folder, systemd's user units and login environment. In a LinuxGSM image the data folder is the
+ * game user's home, so `.config/<name>/` there is read by the system, not by the game.
+ */
+const SYSTEM_CONFIG_SEGMENTS = new Set(["tmux", "environment.d", "systemd"]);
+
 /** LinuxGSM's secrets file prefix (`secrets-common.cfg`, `secrets-<instance>.cfg`), case-insensitive. */
 const LINUXGSM_SECRETS_PREFIX = "secrets-";
 
@@ -500,42 +507,53 @@ export function gameServerDataDirIssue(rawPath: string): string | undefined {
 }
 
 /**
- * Why `rawPath` is one of LinuxGSM's own files (in an `lgsm` or `config-lgsm` folder, or a
- * `secrets-*` file), or `undefined` when it is not. The caller adds what to do instead.
+ * Why `rawPath` is a file LinuxGSM or the system reads rather than a game config (in an `lgsm`,
+ * `config-lgsm`, `tmux`, `environment.d` or `systemd` folder, a `secrets-*` file, or a file whose
+ * name starts with `.`), or `undefined` when it is not. Dot-folders such as `.klei/` stay allowed.
+ * The caller adds what to do instead.
  */
-function linuxGsmOwnFileIssue(rawPath: string): string | undefined {
+function notGameFileIssue(rawPath: string): string | undefined {
   const segments = rawPath.toLowerCase().split("/");
+  const base = segments[segments.length - 1] ?? "";
   const lgsm = segments.find((segment) => LINUXGSM_CONFIG_SEGMENTS.has(segment));
   if (lgsm !== undefined) {
     return `must not be inside LinuxGSM's own \`${lgsm}\` folder, because LinuxGSM reads those files as shell scripts`;
   }
-  if ((segments[segments.length - 1] ?? "").startsWith(LINUXGSM_SECRETS_PREFIX)) {
+  const system = segments.slice(0, -1).find((segment) => SYSTEM_CONFIG_SEGMENTS.has(segment));
+  if (system !== undefined) {
+    return `must not be inside a \`${system}\` folder, because the system reads those files as commands or settings, not as a game config`;
+  }
+  if (base.startsWith(".")) {
+    return `must not be \`${base}\`, because the system reads a file whose name starts with \`.\` in the game user's home folder as commands or settings, not as a game config`;
+  }
+  if (base.startsWith(LINUXGSM_SECRETS_PREFIX)) {
     return "must not be a LinuxGSM `secrets-*` file, because those files hold secrets";
   }
   return undefined;
 }
 
 /**
- * Validates `updateLimits.buildMarkerPath`: must satisfy {@link gameServerPathIssue} and not be one
- * of LinuxGSM's own files, whose first line the agent would read.
+ * Validates `updateLimits.buildMarkerPath`: must satisfy {@link gameServerPathIssue} and not be a
+ * file LinuxGSM or the system reads (see `notGameFileIssue`), whose first line the agent would read.
  */
 export function gameServerBuildMarkerPathIssue(rawPath: string): string | undefined {
   const baseIssue = gameServerPathIssue(rawPath);
   if (baseIssue !== undefined) return baseIssue;
-  const own = linuxGsmOwnFileIssue(rawPath);
+  const own = notGameFileIssue(rawPath);
   return own === undefined ? undefined : `${own}; choose another marker file`;
 }
 
 /**
- * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, stay out of
- * LinuxGSM's own `lgsm`/`config-lgsm` folders and `secrets-*` files, AND end in a supported
+ * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, not be a file
+ * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd` folders,
+ * `secrets-*` files, files whose name starts with `.`), AND end in a supported
  * `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured formats like
  * `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).
  */
 export function gameServerWritableConfigPathIssue(rawPath: string): string | undefined {
   const baseIssue = gameServerPathIssue(rawPath);
   if (baseIssue !== undefined) return baseIssue;
-  const own = linuxGsmOwnFileIssue(rawPath);
+  const own = notGameFileIssue(rawPath);
   if (own !== undefined) return `${own}; remove this writableConfigs entry`;
   const lower = rawPath.toLowerCase();
   if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
