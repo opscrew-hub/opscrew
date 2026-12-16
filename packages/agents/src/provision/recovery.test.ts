@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { FetchLike } from "@opscrew/contracts";
-import { findExecutable, type OpsCrewError } from "@opscrew/core";
+import { exists, findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
+import { localPlan } from "../localhost/__fixtures__/computer";
 import { refreshRecoveryCopy, restoreRecoveryCopy } from "../secrets";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { planAndCopyFiles } from "../secrets/__fixtures__/world";
@@ -32,6 +33,7 @@ import {
 import { runVerify } from "../verify";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { runProvision } from "./run";
+import { requireOffsiteRecipient } from "./storage";
 import type { ProvisionServices } from "./types";
 
 const STRIPE = fakeSecret("stripe-live-key");
@@ -331,5 +333,103 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the recovery copy", 
     );
 
     await expectNothingPublished(s, deps, root);
+  });
+
+  it("refuses forbidden or existing first recovery key destinations before writing deploy secrets (#380)", async () => {
+    const s = await project();
+    const existingDir = await mkdtemp(join(tmpdir(), "opscrew-existing-key-"));
+    const existingFile = join(existingDir, "age-key.txt");
+    await writeFile(existingFile, "keep-me\n");
+
+    const invalidDestinations = [
+      join(s.deps.paths.homeDir, "age-key.txt"),
+      join(s.deps.paths.root, "age-key.txt"),
+      "relative-key.txt",
+      existingFile,
+    ];
+    for (const badPath of invalidDestinations) {
+      const error = (await runProvision(s.deps, {
+        services: s.services,
+        recovery: { keyOut: async () => badPath },
+      }).catch((e: unknown) => e)) as OpsCrewError;
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error.code).toBe("INVALID_INPUT");
+      expect(s.github.secrets.size).toBe(0);
+      expect(s.github.pulls).toEqual([]);
+      expect(s.engine.calls).toEqual([]);
+      expect(s.zone.calls).toEqual([]);
+      expect(s.handler.requests).toEqual([]);
+    }
+    expect(await readFile(existingFile, "utf8")).toBe("keep-me\n");
+  });
+
+  it("retains the write-time key destination check if a file appears after preflight (#380)", async () => {
+    const s = await project();
+    const keyDir = await mkdtemp(join(tmpdir(), "opscrew-race-key-"));
+    const raceFile = join(keyDir, "age-key.txt");
+    await writeFakeState(s.deps.paths);
+    // Create the file during the run (after preflight validated it didn't exist yet).
+    const origApply = s.engine.apply.bind(s.engine);
+    s.engine.apply = async (...args) => {
+      await writeFile(raceFile, "appeared-mid-run\n");
+      return origApply(...args);
+    };
+    const error = (await runProvision(s.deps, {
+      services: s.services,
+      recovery: { keyOut: async () => raceFile },
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(await readFile(raceFile, "utf8")).toBe("appeared-mid-run\n");
+  });
+
+  it("refuses forbidden or existing first recovery key destinations on localhost before storing deploy secrets (#380)", async () => {
+    const created = await createProject(localPlan());
+    const handler = new ScriptedApprovalHandler(() => true);
+    const sops = new FakeSops();
+    const { clock } = steppedClock();
+    const deps = await depsFor(created.root, { sops, clock, handler });
+    const existingDir = await mkdtemp(join(tmpdir(), "opscrew-local-existing-key-"));
+    const existingFile = join(existingDir, "age-key.txt");
+    await writeFile(existingFile, "keep-me\n");
+
+    for (const badPath of [join(deps.paths.homeDir, "age-key.txt"), existingFile]) {
+      const error = (await runProvision(deps, {
+        recovery: { keyOut: async () => badPath },
+      }).catch((e: unknown) => e)) as OpsCrewError;
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error.code).toBe("INVALID_INPUT");
+      expect(await exists(deps.paths.files.deploySecrets)).toBe(false);
+      expect(handler.requests).toEqual([]);
+    }
+    expect(await readFile(existingFile, "utf8")).toBe("keep-me\n");
+  });
+
+  it("refuses a forbidden interactive keyOut in requireOffsiteRecipient before anything is written (#380)", async () => {
+    const s = await project();
+    const base = testPlan({ domain: "shop.example.com" });
+    const offsitePlan = {
+      ...base,
+      snapshots: {
+        ...base.snapshots,
+        offsite: {
+          provider: "r2" as const,
+          bucket: "shop-backups",
+        },
+      },
+    };
+    const badPath = join(s.deps.paths.homeDir, "offsite-age-key.txt");
+    const error = (await requireOffsiteRecipient(
+      s.deps,
+      offsitePlan,
+      {
+        recipient: async () => undefined,
+        keyOut: async () => badPath,
+      },
+      "opscrew provision",
+    ).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(await exists(badPath)).toBe(false);
   });
 });

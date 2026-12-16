@@ -36,7 +36,7 @@ import type { PhaseDeps } from "../context";
 import { CONTABO_STORAGE_GB } from "../design/storage";
 import { vpsConnector } from "../providers";
 import type { RefreshRecoveryOptions } from "../secrets";
-import { knownRecipients } from "../secrets/store";
+import { keyFilePath, knownRecipients } from "../secrets/store";
 import {
   backupsStateFile,
   r2Endpoint,
@@ -1144,10 +1144,11 @@ export async function requireOffsiteRecipient(
   if (snapshotOffsiteOf(plan) === undefined) return recovery;
   if ((await knownRecipients(deps.paths))?.[0] !== undefined) return recovery;
   const own = await recovery?.recipient?.();
-  const keyOut = own === undefined ? await recovery?.keyOut?.() : undefined;
-  if (own === undefined && keyOut === undefined) {
+  const rawKeyOut = own === undefined ? await recovery?.keyOut?.() : undefined;
+  if (own === undefined && rawKeyOut === undefined) {
     throw noAgeKey(command, "Nothing was changed.");
   }
+  const keyOut = rawKeyOut === undefined ? undefined : await keyFilePath(deps.paths, rawKeyOut);
   return { ...recovery, recipient: async () => own, keyOut: async () => keyOut };
 }
 
