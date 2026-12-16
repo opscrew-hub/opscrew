@@ -28,7 +28,14 @@ const WORKERS = `\${OPSCREW_PHP_WORKERS}`;
 
 /** Web commands like the runtime renderers' (T8305–T8308), with the sized worker count. */
 const WEB: Readonly<Record<SizedPhpRuntime, readonly string[]>> = {
-  "frankenphp-octane": ["frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"],
+  "frankenphp-octane": [
+    "env",
+    "LARAVEL_OCTANE=1",
+    "frankenphp",
+    "run",
+    "--config",
+    "/etc/frankenphp/Caddyfile",
+  ],
   swoole: [
     "php",
     "artisan",
@@ -55,6 +62,14 @@ const WEB: Readonly<Record<SizedPhpRuntime, readonly string[]>> = {
   "php-fpm": ["/usr/local/bin/opscrew-fpm-supervisor"],
 };
 
+/** Whether each runtime's start reads Octane's state file, as its renderer says (Swoole's only). */
+const STATE_FILE: Readonly<Record<SizedPhpRuntime, boolean>> = {
+  "frankenphp-octane": false,
+  swoole: true,
+  roadrunner: false,
+  "php-fpm": false,
+};
+
 /** Each runtime with the frameworks it serves (the plan schema's matrix). */
 const CASES: readonly [SizedPhpRuntime, PhpFramework][] = [
   ["frankenphp-octane", "laravel"],
@@ -69,14 +84,34 @@ const CASES: readonly [SizedPhpRuntime, PhpFramework][] = [
 
 describe("phpEntrypointEnv", () => {
   it("puts Laravel's caches, views and Octane's state file under /tmp/laravel", () => {
-    expect(phpEntrypointEnv("frankenphp-octane", "laravel")).toEqual({
+    const caches = {
       APP_CONFIG_CACHE: "/tmp/laravel/config.php",
       APP_ROUTES_CACHE: "/tmp/laravel/routes.php",
       APP_EVENTS_CACHE: "/tmp/laravel/events.php",
       VIEW_COMPILED_PATH: "/tmp/laravel/views",
+    };
+    expect(phpEntrypointEnv("swoole", "laravel", { stateFile: true })).toEqual({
+      ...caches,
       OCTANE_STATE_FILE: "/tmp/laravel/octane-server-state.json",
     });
-    expect(phpEntrypointEnv("php-fpm", "laravel")).not.toHaveProperty("OCTANE_STATE_FILE");
+    // FrankenPHP and RoadRunner, started directly, never read a state file.
+    for (const runtime of ["frankenphp-octane", "roadrunner", "swoole", "php-fpm"] as const) {
+      expect(phpEntrypointEnv(runtime, "laravel"), runtime).toEqual(caches);
+    }
+  });
+
+  it("refuses a state file outside Laravel on an Octane runtime", () => {
+    expect(() => phpEntrypointEnv("php-fpm", "laravel", { stateFile: true })).toThrow(
+      /Octane's state file is only for Laravel on an Octane runtime/,
+    );
+    expect(() =>
+      phpEntrypointSh({
+        runtime: "roadrunner",
+        framework: "php",
+        webCommand: ["x"],
+        stateFile: true,
+      }),
+    ).toThrow(/Octane's state file is only for Laravel on an Octane runtime/);
   });
 
   it("puts Symfony's cache and logs under /tmp/symfony, and sets nothing for the others", () => {
@@ -105,12 +140,13 @@ describe("phpEntrypointSh", () => {
                 framework,
                 configCache,
                 webCommand: WEB[runtime],
+                stateFile: STATE_FILE[runtime],
               }),
             },
           ],
           env: {
             ...phpSizerEnv(runtime, {}),
-            ...phpEntrypointEnv(runtime, framework),
+            ...phpEntrypointEnv(runtime, framework, { stateFile: STATE_FILE[runtime] }),
           },
         });
         expect(findings, `${runtime} ${framework}`).toEqual([]);
@@ -151,7 +187,12 @@ describe("phpEntrypointSh", () => {
   });
 
   it("exits the probe with 1 when PHP can't write the value", () => {
-    const script = phpEntrypointSh({ runtime: "swoole", framework: "laravel", webCommand: ["x"] });
+    const script = phpEntrypointSh({
+      runtime: "swoole",
+      framework: "laravel",
+      webCommand: ["x"],
+      stateFile: true,
+    });
     expect(script).toContain(
       'exit(file_put_contents("/tmp/laravel/octane-state-probe", (string) $app->make("config")->get("octane.state_file", "")) === false ? 1 : 0);',
     );
@@ -313,16 +354,17 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const run = start(
       roots,
       {
-        runtime: "frankenphp-octane",
+        runtime: "swoole",
         framework: "laravel",
         webCommand: ["echo", "web", `--workers=${WORKERS}`],
+        stateFile: true,
       },
       { APP_KEY, OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
     );
     expect(run.status, run.stderr).toBe(0);
-    // frankenphp-octane on 2 CPUs and 1 GiB: min(2 x 2, (1024 - 256) / 96) = 4.
+    // swoole on 2 CPUs and 1 GiB: min(2 x 2, (1024 - 224) / 80) = 4.
     expect(run.stdout).toBe("web --workers=4\n");
-    expect(run.stderr).toContain("opscrew: PHP workers: 4, sized by min(2 x 2, (1024 - 256) / 96)");
+    expect(run.stderr).toContain("opscrew: PHP workers: 4, sized by min(2 x 2, (1024 - 224) / 80)");
     expect(run.php.slice(0, 3)).toEqual(LARAVEL_CACHES);
     expect(run.php).toHaveLength(4);
     expect(run.php[3]).toMatch(PROBE);
@@ -332,11 +374,30 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     expect(`${run.stdout}${run.stderr}`).not.toContain(APP_KEY);
   });
 
+  it("starts FrankenPHP and RoadRunner without the state-file check or OCTANE_STATE_FILE", () => {
+    for (const runtime of ["frankenphp-octane", "roadrunner"] as const) {
+      const roots = container();
+      const run = start(
+        roots,
+        { runtime, framework: "laravel", webCommand: ["env"] },
+        { APP_KEY, OPSCREW_FAKE_STATE_FILE: "/app/storage/logs/octane-server-state.json" },
+      );
+      expect(run.status, `${runtime}: ${run.stderr}`).toBe(0);
+      expect(run.php, runtime).toEqual(LARAVEL_CACHES);
+      expect(run.stdout, runtime).not.toContain("OCTANE_STATE_FILE");
+      expect(run.cacheEnv, runtime).toContain("OCTANE_STATE_FILE=");
+      expect(
+        phpEntrypointSh({ runtime, framework: "laravel", webCommand: ["x"] }),
+        runtime,
+      ).not.toMatch(/octane\.state_file|OCTANE_STATE_FILE|octane-state-probe/);
+    }
+  });
+
   it("exports the cache paths before caching, so config:cache records them", () => {
     const roots = container();
     const run = start(
       roots,
-      { runtime: "swoole", framework: "laravel", webCommand: ["env"] },
+      { runtime: "swoole", framework: "laravel", webCommand: ["env"], stateFile: true },
       { APP_KEY, OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
     );
     expect(run.status, run.stderr).toBe(0);
@@ -347,7 +408,9 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
       `APP_EVENTS_CACHE=${roots.tmp}/laravel/events.php`,
       `OCTANE_STATE_FILE=${roots.tmp}/laravel/octane-server-state.json`,
     ]);
-    for (const [name, value] of Object.entries(phpEntrypointEnv("swoole", "laravel"))) {
+    for (const [name, value] of Object.entries(
+      phpEntrypointEnv("swoole", "laravel", { stateFile: true }),
+    )) {
       expect(run.stdout).toContain(`${name}=${value.replace("/tmp", roots.tmp)}\n`);
     }
     expect(run.stdout).toMatch(/^OPSCREW_PHP_WORKERS=4$/m);
@@ -375,10 +438,11 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const run = start(
       roots,
       {
-        runtime: "roadrunner",
+        runtime: "swoole",
         framework: "laravel",
         configCache: false,
         webCommand: ["echo", "rr"],
+        stateFile: true,
       },
       { APP_KEY, OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
     );
@@ -437,7 +501,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const elsewhere = "/app/storage/logs/octane-server-state.json";
     const run = start(
       roots,
-      { runtime: "frankenphp-octane", framework: "laravel", webCommand: ["echo", "web"] },
+      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"], stateFile: true },
       { APP_KEY, OPSCREW_FAKE_STATE_FILE: elsewhere },
     );
     expect(run.status).toBe(1);
@@ -454,7 +518,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const roots = container();
     const run = start(
       roots,
-      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"] },
+      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"], stateFile: true },
       { APP_KEY, OPSCREW_FAKE_STATE_FILE: "" },
     );
     expect(run.status).toBe(1);
@@ -472,7 +536,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     writeFileSync(`${roots.tmp}/laravel/octane-state-probe`, octaneState(roots));
     const run = start(
       roots,
-      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"] },
+      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"], stateFile: true },
       { APP_KEY, OPSCREW_FAKE_PROBE_SKIP: "1", OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
     );
     expect(run.status).toBe(1);
@@ -487,7 +551,7 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const roots = container();
     const run = start(
       roots,
-      { runtime: "frankenphp-octane", framework: "laravel", webCommand: ["echo", "web"] },
+      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"], stateFile: true },
       { APP_KEY, OPSCREW_FAKE_FAIL: "-r", OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
     );
     expect(run.status).toBe(1);
@@ -504,10 +568,11 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const run = start(
       roots,
       {
-        runtime: "roadrunner",
+        runtime: "swoole",
         framework: "laravel",
         configCache: false,
         webCommand: ["echo", "rr"],
+        stateFile: true,
       },
       {
         APP_KEY,

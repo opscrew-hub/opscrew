@@ -12,7 +12,8 @@
  * bounds that drain, and `REQUEST_MAX_EXECUTION_TIME` (`phpRequestTimeoutSeconds`) each request.
  * The Caddyfile is Octane's own, with the sized worker count and Caddy's admin API off (nothing
  * needs it once the container is replaced on each deploy rather than reloaded); the image sets the
- * environment `octane:start` would give FrankenPHP.
+ * environment `octane:start` would give FrankenPHP, but for `LARAVEL_OCTANE`, which the web command
+ * sets for the web server alone.
  *
  * The rendered files go through `@opscrew/secops`' shared PHP runtime check: a `high` finding
  * refuses the image, a `medium` one comes back as a warning.
@@ -30,8 +31,9 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
+import { FRANKENPHP_SEAL } from "../workflow/build";
 import { phpBuildStages } from "./build-stage";
-import { heredoc } from "./dockerfile";
+import { heredoc, runLines } from "./dockerfile";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
 import { PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS } from "./server";
@@ -61,6 +63,23 @@ export const FRANKENPHP_OCTANE_FILES = {
 
 /** The pinned image's `frankenphp`, which the build checks `PATH` finds. */
 const FRANKENPHP_BINARY = "/usr/local/bin/frankenphp";
+
+/** Octane's FrankenPHP worker script, which the build copies into `public/` when the app has none. */
+const OCTANE_WORKER_STUB = "vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php";
+
+/**
+ * The web command: `frankenphp run` with OpsCrew's Caddyfile. `env` sets `LARAVEL_OCTANE` for the
+ * web server alone (a queue worker or the scheduler isn't Octane's) and `exec`s FrankenPHP, so it
+ * stays tini's one child.
+ */
+const WEB_COMMAND = [
+  "env",
+  "LARAVEL_OCTANE=1",
+  "frankenphp",
+  "run",
+  "--config",
+  FRANKENPHP_OCTANE_FILES.caddyfile,
+] as const;
 
 /**
  * Requests a worker serves before Octane replaces it when `phpMaxRequests` is left out: Octane's
@@ -134,7 +153,7 @@ export function renderFrankenPhpOctaneImage(
       runtime: "frankenphp-octane",
       framework: "laravel",
       ...(build.phpConfigCache === undefined ? {} : { configCache: build.phpConfigCache }),
-      webCommand: ["frankenphp", "run", "--config", FRANKENPHP_OCTANE_FILES.caddyfile],
+      webCommand: WEB_COMMAND,
     }),
   };
   const app = phpBuildStages({
@@ -167,14 +186,16 @@ export function renderFrankenPhpOctaneImage(
     ...Object.entries(files).flatMap(([path, content]) => heredoc(path, content)),
     "",
     `FROM ${FRANKENPHP_OCTANE_BASE_STAGE}`,
-    "# PHP's production settings; frankenphp must be the pinned image's, copied over itself, which",
-    "# drops its file capability (cap_net_bind_service, which no-new-privileges with every capability",
-    "# dropped refuses to start); and the extensions Octane and the queue workers need, loaded.",
-    `RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \\`,
-    '    && bin="$(command -v frankenphp)" \\',
-    `    && [ "$bin" = ${FRANKENPHP_BINARY} ] \\`,
-    '    && cp "$bin" "$bin.new" && mv "$bin.new" "$bin" \\',
-    `    && php -r 'foreach (["pcntl", "posix", "Zend OPcache"] as $m) { if (!extension_loaded($m)) { fwrite(STDERR, "opscrew: PHP does not load $m\\n"); exit(1); } }'`,
+    "# frankenphp must be the pinned image's; the seal copies it over itself, which drops its file",
+    "# capability (cap_net_bind_service, which no-new-privileges with every capability dropped",
+    "# refuses to start).",
+    `RUN [ "$(command -v frankenphp)" = ${FRANKENPHP_BINARY} ]`,
+    FRANKENPHP_SEAL,
+    "# PHP's production settings, and the extensions Octane and the queue workers need, loaded.",
+    ...runLines([
+      'cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"',
+      `php -r 'foreach (["pcntl", "posix", "Zend OPcache"] as $m) { if (!extension_loaded($m)) { fwrite(STDERR, "opscrew: PHP does not load $m\\n"); exit(1); } }'`,
+    ]),
     "# tini, PID 1, pinned by SHA-256.",
     `ADD --checksum=sha256:${TOOLS.tini.sha256[options.arch]} --chmod=755 ${toolDownloadUrl("tini", options.arch)} /usr/local/bin/tini`,
     phpMemoryLimitDockerfileEnv(build),
@@ -184,8 +205,12 @@ export function renderFrankenPhpOctaneImage(
     `COPY --from=${FILES_STAGE} / /`,
     ...app.app.slice(0, -1),
     "# Octane's FrankenPHP worker script, which octane:start copies into public/ when the app has",
-    "# none, a write the read-only image refuses.",
-    "RUN if [ ! -f public/frankenphp-worker.php ]; then cp vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php public/frankenphp-worker.php; fi",
+    "# none, a write the read-only image refuses. Without laravel/octane there is none to copy.",
+    `RUN if [ ! -f ${OCTANE_WORKER_STUB} ]; then \\`,
+    `      printf '%s\\n' '${MISSING_OCTANE}' >&2; \\`,
+    "      exit 1; \\",
+    "    fi \\",
+    `    && if [ ! -f public/frankenphp-worker.php ]; then cp ${OCTANE_WORKER_STUB} public/frankenphp-worker.php; fi`,
     ...app.app.slice(-1),
     `EXPOSE ${PORT}`,
     "STOPSIGNAL SIGTERM",
@@ -235,18 +260,22 @@ export function renderFrankenPhpOctaneImage(
   };
 }
 
+/** What the build says when the app doesn't install Octane, so has no worker script to copy. */
+const MISSING_OCTANE =
+  'opscrew: phpRuntime "frankenphp-octane" needs laravel/octane in composer.json; run composer require laravel/octane';
+
 /**
  * The environment `octane:start --server=frankenphp` gives FrankenPHP (Octane 2.28's
  * StartFrankenPhpCommand), which OpsCrew's Caddyfile and Octane's worker script read: the worker's
- * paths, `LARAVEL_OCTANE`, the requests a worker serves (`MAX_REQUESTS`) and the longest one may run
+ * paths, the requests a worker serves (`MAX_REQUESTS`) and the longest one may run
  * (`REQUEST_MAX_EXECUTION_TIME`), and Caddy's settings, without the admin API's. Caddy saves its
- * state under `XDG_CONFIG_HOME` and `XDG_DATA_HOME`, in `/tmp`.
+ * state under `XDG_CONFIG_HOME` and `XDG_DATA_HOME`, in `/tmp`. `LARAVEL_OCTANE` is the web
+ * command's alone ({@link WEB_COMMAND}).
  */
 function octaneEnv(build: FrankenPhpOctaneBuild): Record<string, string> {
   return {
     APP_BASE_PATH: "/app",
     APP_PUBLIC_PATH: "/app/public",
-    LARAVEL_OCTANE: "1",
     MAX_REQUESTS: String(build.phpMaxRequests ?? OCTANE_MAX_REQUESTS_DEFAULT),
     REQUEST_MAX_EXECUTION_TIME: String(
       build.phpRequestTimeoutSeconds ?? PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS,

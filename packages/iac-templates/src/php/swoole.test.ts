@@ -197,6 +197,7 @@ describe("renderPhpSwooleImage", () => {
       libc: "musl",
       facts: FACTS,
       build,
+      stateFile: true,
     });
     expect(dockerfile).toContain(`\n${shared.stages.join("\n")}\n`);
     expect(dockerfile).toContain("--classmap-authoritative");
@@ -256,6 +257,7 @@ describe("renderPhpSwooleImage", () => {
             framework: "laravel",
             ...(phpConfigCache === undefined ? {} : { configCache: phpConfigCache }),
             webCommand: [PHP_SWOOLE_FILES.start],
+            stateFile: true,
           }),
         );
       }
@@ -287,7 +289,7 @@ describe("renderPhpSwooleImage", () => {
       expect(php).toContain(
         "(new Laravel\\Octane\\Swoole\\ServerStateFile('/tmp/laravel/octane-server-state.json'))->writeState([",
       );
-      expect(phpEntrypointEnv("swoole", "laravel").OCTANE_STATE_FILE).toBe(
+      expect(phpEntrypointEnv("swoole", "laravel", { stateFile: true }).OCTANE_STATE_FILE).toBe(
         "/tmp/laravel/octane-server-state.json",
       );
       for (const line of [
@@ -337,7 +339,7 @@ describe("renderPhpSwooleImage", () => {
     const planLimits = { cpus: 2, memoryMb: 2048 };
     expect(render({ build, planLimits }).env).toEqual({
       ...phpSizerEnv("swoole", build, planLimits),
-      ...phpEntrypointEnv("swoole", "laravel"),
+      ...phpEntrypointEnv("swoole", "laravel", { stateFile: true }),
     });
     expect(render({ build }).env.OPSCREW_PHP_TASK_WORKERS).toBe("2");
   });

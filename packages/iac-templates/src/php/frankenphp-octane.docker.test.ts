@@ -316,6 +316,15 @@ describe.skipIf(SKIP !== undefined)("the frankenphp-octane image on Docker", () 
         appKey,
       );
 
+      // Caddy's admin API is off: nothing listens on its default port, 2019.
+      const admin = spawnSync(
+        "docker",
+        ["exec", name, "curl", "-sS", "-o", "/dev/null", "http://127.0.0.1:2019/config/"],
+        { encoding: "utf8" },
+      );
+      expect(admin.status).not.toBe(0);
+      expect(admin.stderr).toMatch(/Failed to connect/);
+
       // FrankenPHP, started directly, is tini's one child; everything runs as uid 10001.
       const ps = processes(name);
       expect(ps.find((line) => line.startsWith("1 "))).toMatch(
@@ -327,6 +336,13 @@ describe.skipIf(SKIP !== undefined)("the frankenphp-octane image on Docker", () 
         /^\d+ 1 10001 frankenphp run --config \/etc\/frankenphp\/Caddyfile$/,
       );
       expect(ps.filter((line) => line.split(" ")[2] !== "10001")).toEqual([]);
+      // The web command sets LARAVEL_OCTANE (env execs FrankenPHP); the image's environment, which a
+      // queue worker or docker exec gets, doesn't.
+      const server = (children[0] as string).split(" ")[0] as string;
+      expect(
+        docker(["exec", name, "sh", "-c", `tr '\\0' '\\n' < /proc/${server}/environ`]).split("\n"),
+      ).toContain("LARAVEL_OCTANE=1");
+      expect(spawnSync("docker", ["exec", name, "printenv", "LARAVEL_OCTANE"]).status).toBe(1);
 
       // Octane's worker, with the sizer's memory_limit and the request timeout.
       expect(JSON.parse(curl(name, "/opscrew/info"))).toEqual({

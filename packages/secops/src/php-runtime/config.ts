@@ -4,6 +4,10 @@
  * Caddyfile, PHP-FPM pools, `wp-config.php`) and the app's own files those runtimes read. Every
  * renderer (T8305–T8308) runs it on its output; a `high` finding fails closed, a `medium` one is a
  * warning to show the user.
+ *
+ * The Caddy-admin rules (a Caddyfile must set `admin off`) and the one against `octane:start` with
+ * FrankenPHP judge the start files OpsCrew renders, which start FrankenPHP directly. They are not
+ * rules for a user's own Dockerfile or Caddyfile, which OpsCrew replaces with its own.
  */
 
 import { posix } from "node:path";

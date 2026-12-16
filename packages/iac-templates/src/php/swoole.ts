@@ -188,6 +188,8 @@ export function renderPhpSwooleImage(options: PhpSwooleOptions): PhpSwooleImage 
       framework: "laravel",
       ...(build.phpConfigCache === undefined ? {} : { configCache: build.phpConfigCache }),
       webCommand: [PHP_SWOOLE_FILES.start],
+      // The start writes Octane's state file, and Octane's Swoole server reads it.
+      stateFile: true,
     }),
     [PHP_SWOOLE_FILES.start]: phpSwooleStartSh(),
     [PHP_SWOOLE_FILES.state]: phpSwooleStatePhp({
@@ -203,6 +205,7 @@ export function renderPhpSwooleImage(options: PhpSwooleOptions): PhpSwooleImage 
     libc: "musl",
     facts: options.facts,
     build,
+    stateFile: true,
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
@@ -270,7 +273,7 @@ export function renderPhpSwooleImage(options: PhpSwooleOptions): PhpSwooleImage 
   ].join("\n");
   const env = {
     ...phpSizerEnv("swoole", build, options.planLimits),
-    ...phpEntrypointEnv("swoole", "laravel"),
+    ...phpEntrypointEnv("swoole", "laravel", { stateFile: true }),
   };
   const findings = checkPhpRuntimeConfig({
     runtime: "swoole",

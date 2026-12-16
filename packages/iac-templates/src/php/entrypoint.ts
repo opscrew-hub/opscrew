@@ -33,6 +33,19 @@ export interface PhpEntrypointOptions {
    * no other variable, so no secret reaches the server's command line.
    */
   webCommand: readonly string[];
+  /**
+   * Whether the web command reads Octane's state file, as Octane's Swoole server does (the swoole
+   * renderer's start writes it first). The entrypoint then exports `OCTANE_STATE_FILE` and checks
+   * that the app resolves it to `/tmp/laravel/octane-server-state.json`. FrankenPHP
+   * (`frankenphp run`) and RoadRunner (`rr serve`), started directly, never read one. Laravel on an
+   * Octane runtime only.
+   */
+  stateFile?: boolean;
+}
+
+/** {@link phpEntrypointEnv}'s options: {@link PhpEntrypointOptions.stateFile}. */
+export interface PhpEntrypointEnvOptions {
+  stateFile?: boolean;
 }
 
 /**
@@ -55,16 +68,34 @@ const OCTANE_RUNTIMES: ReadonlySet<SizedPhpRuntime> = new Set([
 
 /**
  * The environment the entrypoint exports for every process, so a worker and the web server read
- * the same caches: Laravel's config, route and event caches, its compiled views and Octane's state
- * file under `/tmp/laravel/` (`bootstrap/cache/{packages,services}.php` stay baked in the image),
- * and Symfony's cache and log folders under `/tmp/symfony/`. A renderer may also set them as `ENV`,
- * so a `docker exec` sees them, and passes them to `checkPhpRuntimeConfig`.
+ * the same caches: Laravel's config, route and event caches, its compiled views and, with
+ * `stateFile`, Octane's state file, under `/tmp/laravel/` (`bootstrap/cache/{packages,services}.php`
+ * stay baked in the image), and Symfony's cache and log folders under `/tmp/symfony/`. A renderer
+ * may also set them as `ENV`, so a `docker exec` sees them, and passes them to
+ * `checkPhpRuntimeConfig`. Throws when `stateFile` is set for anything but Laravel on an Octane
+ * runtime.
  */
 export function phpEntrypointEnv(
   runtime: SizedPhpRuntime,
   framework: PhpFramework,
+  options: PhpEntrypointEnvOptions = {},
 ): Record<string, string> {
-  return envOf(runtime, framework, ROOTS.tmp);
+  return envOf(framework, ROOTS.tmp, stateFileOf(runtime, framework, options));
+}
+
+/** `options.stateFile`, refused for anything but Laravel on an Octane runtime. */
+function stateFileOf(
+  runtime: SizedPhpRuntime,
+  framework: PhpFramework,
+  options: PhpEntrypointEnvOptions,
+): boolean {
+  if (options.stateFile !== true) return false;
+  if (framework !== "laravel" || !OCTANE_RUNTIMES.has(runtime)) {
+    throw new Error(
+      `Octane's state file is only for Laravel on an Octane runtime, not ${framework} on ${runtime}.`,
+    );
+  }
+  return true;
 }
 
 /**
@@ -73,8 +104,9 @@ export function phpEntrypointEnv(
  * message, as does a missing key, which it names without its value (even under `sh -x`). For
  * Laravel it copies the
  * Blade views the build compiled (`/app/.laravel-views-prewarm`) into `/tmp/laravel/views`, then
- * runs `config:cache`, `route:cache` and `event:cache` (unless `configCache` is false); under
- * Octane it then boots the app once to check that Octane's state file resolves to
+ * runs `config:cache`, `route:cache` and `event:cache` (unless `configCache` is false); with
+ * `stateFile` (a start that reads Octane's state file, Swoole's) it then boots the app once to
+ * check that Octane's state file resolves to
  * `/tmp/laravel/octane-server-state.json` (the app's `config/octane.php` must read
  * `OCTANE_STATE_FILE`, as Octane 2.18 and later publish it), so two releases' containers sharing
  * `storage/` never share it. That probe writes the value to a file under `/tmp/laravel/` and sends
@@ -95,8 +127,8 @@ export function phpEntrypointSh(
   }
   if (webCommand.length === 0) throw new Error("The PHP web command can't be empty.");
   const laravel = framework === "laravel";
-  const octane = laravel && OCTANE_RUNTIMES.has(runtime);
-  const env = envOf(runtime, framework, roots.tmp);
+  const stateFile = stateFileOf(runtime, framework, options);
+  const env = envOf(framework, roots.tmp, stateFile);
   const key = laravel ? "APP_KEY" : framework === "symfony" ? "APP_SECRET" : undefined;
   const lines = [
     "#!/bin/sh",
@@ -128,7 +160,7 @@ export function phpEntrypointSh(
   }
   lines.push('if [ "$#" -gt 0 ]; then', '  exec "$@"', "fi", "", phpSizerSh(roots.cgroup));
   lines.push("opscrew_php_size");
-  if (laravel) lines.push(...laravelSteps(options.configCache !== false, octane, roots));
+  if (laravel) lines.push(...laravelSteps(options.configCache !== false, stateFile, roots));
   if (framework === "symfony") {
     const prewarm = `${roots.app}/.symfony-cache-prewarm`;
     const cache = `${roots.tmp}/symfony/cache`;
@@ -156,7 +188,11 @@ export function phpEntrypointSh(
   return `${lines.join("\n")}\n`;
 }
 
-function laravelSteps(configCache: boolean, octane: boolean, roots: PhpEntrypointRoots): string[] {
+function laravelSteps(
+  configCache: boolean,
+  stateFile: boolean,
+  roots: PhpEntrypointRoots,
+): string[] {
   const prewarm = `${roots.app}/.laravel-views-prewarm`;
   const views = `${roots.tmp}/laravel/views`;
   const lines = [
@@ -181,7 +217,7 @@ function laravelSteps(configCache: boolean, octane: boolean, roots: PhpEntrypoin
       "opscrew_php_cache event:cache",
     );
   }
-  if (octane) {
+  if (stateFile) {
     const state = `${roots.tmp}/laravel/octane-server-state.json`;
     const probe = `${roots.tmp}/laravel/octane-state-probe`;
     const why =
@@ -211,11 +247,7 @@ function laravelSteps(configCache: boolean, octane: boolean, roots: PhpEntrypoin
   return lines;
 }
 
-function envOf(
-  runtime: SizedPhpRuntime,
-  framework: PhpFramework,
-  tmp: string,
-): Record<string, string> {
+function envOf(framework: PhpFramework, tmp: string, stateFile: boolean): Record<string, string> {
   if (framework === "symfony") {
     return { APP_CACHE_DIR: `${tmp}/symfony/cache`, APP_LOG_DIR: `${tmp}/symfony/log` };
   }
@@ -225,9 +257,7 @@ function envOf(
     APP_ROUTES_CACHE: `${tmp}/laravel/routes.php`,
     APP_EVENTS_CACHE: `${tmp}/laravel/events.php`,
     VIEW_COMPILED_PATH: `${tmp}/laravel/views`,
-    ...(OCTANE_RUNTIMES.has(runtime)
-      ? { OCTANE_STATE_FILE: `${tmp}/laravel/octane-server-state.json` }
-      : {}),
+    ...(stateFile ? { OCTANE_STATE_FILE: `${tmp}/laravel/octane-server-state.json` } : {}),
   };
 }
 

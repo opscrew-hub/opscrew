@@ -524,7 +524,11 @@ describe("the shared build stage in the RoadRunner image", () => {
     expect(dockerfile).toContain("--classmap-authoritative");
     const final = finalStage(dockerfile).join("\n");
     expect(final).toContain("chown -R 10001:10001 storage");
-    expect(final).toContain("OCTANE_STATE_FILE=/tmp/laravel/octane-server-state.json");
+    // rr serve never reads Octane's state file: no path for it, and no check of it at start.
+    expect(final).not.toContain("OCTANE_STATE_FILE");
+    expect(render().files[PHP_ROADRUNNER_FILES.entrypoint]).not.toMatch(
+      /octane\.state_file|OCTANE_STATE_FILE/,
+    );
   });
 
   it("builds a standalone app with no Laravel step", () => {

@@ -77,7 +77,7 @@ COPY --from=<pin:IMAGES.composer> /usr/bin/composer /usr/local/bin/composer
 RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
 # The app's Composer scripts run with no database, cache store or session to reach. This
 # environment stays in this stage, out of the image.
-ENV COMPOSER_ALLOW_SUPERUSER=1 APP_ENV=production DB_CONNECTION=null CACHE_STORE=array CACHE_DRIVER=array SESSION_DRIVER=array APP_CONFIG_CACHE=/tmp/laravel/config.php APP_ROUTES_CACHE=/tmp/laravel/routes.php APP_EVENTS_CACHE=/tmp/laravel/events.php VIEW_COMPILED_PATH=/tmp/laravel/views OCTANE_STATE_FILE=/tmp/laravel/octane-server-state.json
+ENV COMPOSER_ALLOW_SUPERUSER=1 APP_ENV=production DB_CONNECTION=null CACHE_STORE=array CACHE_DRIVER=array SESSION_DRIVER=array APP_CONFIG_CACHE=/tmp/laravel/config.php APP_ROUTES_CACHE=/tmp/laravel/routes.php APP_EVENTS_CACHE=/tmp/laravel/events.php VIEW_COMPILED_PATH=/tmp/laravel/views
 WORKDIR /app
 COPY composer.json composer.lock* ./
 # Private Composer registries' credentials reach this step only, as the BuildKit secret
@@ -102,13 +102,13 @@ COPY --chmod=755 <<'OPSCREW_EOF' /usr/local/bin/opscrew-entrypoint.sh
 OPSCREW_EOF
 
 FROM opscrew-php
-# PHP's production settings; frankenphp must be the pinned image's, copied over itself, which
-# drops its file capability (cap_net_bind_service, which no-new-privileges with every capability
-# dropped refuses to start); and the extensions Octane and the queue workers need, loaded.
+# frankenphp must be the pinned image's; the seal copies it over itself, which drops its file
+# capability (cap_net_bind_service, which no-new-privileges with every capability dropped
+# refuses to start).
+RUN [ "$(command -v frankenphp)" = /usr/local/bin/frankenphp ]
+RUN bin="$(command -v frankenphp)" && cp "$bin" "$bin.new" && mv "$bin.new" "$bin"
+# PHP's production settings, and the extensions Octane and the queue workers need, loaded.
 RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \\
-    && bin="$(command -v frankenphp)" \\
-    && [ "$bin" = /usr/local/bin/frankenphp ] \\
-    && cp "$bin" "$bin.new" && mv "$bin.new" "$bin" \\
     && php -r 'foreach (["pcntl", "posix", "Zend OPcache"] as $m) { if (!extension_loaded($m)) { fwrite(STDERR, "opscrew: PHP does not load $m\\n"); exit(1); } }'
 # tini, PID 1, pinned by SHA-256.
 ADD --checksum=sha256:<pin:TOOLS.tini.sha256.amd64> --chmod=755 https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-amd64 /usr/local/bin/tini
@@ -117,7 +117,6 @@ ENV OPSCREW_PHP_MEMORY_LIMIT=256M
 # and /data are root's).
 ENV APP_BASE_PATH=/app
 ENV APP_PUBLIC_PATH=/app/public
-ENV LARAVEL_OCTANE=1
 ENV MAX_REQUESTS=500
 ENV REQUEST_MAX_EXECUTION_TIME=60
 ENV CADDY_GLOBAL_OPTIONS="auto_https disable_redirects"
@@ -131,10 +130,14 @@ COPY --from=build /app /app
 WORKDIR /app
 # The folders the app writes to under storage/, its user's: a volume there starts with them.
 RUN mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs && chown -R 10001:10001 storage
-ENV APP_CONFIG_CACHE=/tmp/laravel/config.php APP_ROUTES_CACHE=/tmp/laravel/routes.php APP_EVENTS_CACHE=/tmp/laravel/events.php VIEW_COMPILED_PATH=/tmp/laravel/views OCTANE_STATE_FILE=/tmp/laravel/octane-server-state.json
+ENV APP_CONFIG_CACHE=/tmp/laravel/config.php APP_ROUTES_CACHE=/tmp/laravel/routes.php APP_EVENTS_CACHE=/tmp/laravel/events.php VIEW_COMPILED_PATH=/tmp/laravel/views
 # Octane's FrankenPHP worker script, which octane:start copies into public/ when the app has
-# none, a write the read-only image refuses.
-RUN if [ ! -f public/frankenphp-worker.php ]; then cp vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php public/frankenphp-worker.php; fi
+# none, a write the read-only image refuses. Without laravel/octane there is none to copy.
+RUN if [ ! -f vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php ]; then \\
+      printf '%s\\n' 'opscrew: phpRuntime "frankenphp-octane" needs laravel/octane in composer.json; run composer require laravel/octane' >&2; \\
+      exit 1; \\
+    fi \\
+    && if [ ! -f public/frankenphp-worker.php ]; then cp vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php public/frankenphp-worker.php; fi
 USER 10001:10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM

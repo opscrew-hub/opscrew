@@ -1,8 +1,13 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { checkPhpRuntimeConfig } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { dockerignore } from "../docker";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor, TOOLS, toolDownloadUrl } from "../pins";
+import { FRANKENPHP_SEAL } from "../workflow/build";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import {
   FRANKENPHP_OCTANE_BASE_STAGE,
@@ -44,6 +49,10 @@ function options(o: Partial<FrankenPhpOctaneOptions> = {}): FrankenPhpOctaneOpti
 
 const render = (o: Partial<FrankenPhpOctaneOptions> = {}) =>
   renderFrankenPhpOctaneImage(options(o));
+
+/** Whether a POSIX `sh` runs here (Git Bash's on Windows), for the steps run in a shell. */
+const SHELL_WORKS =
+  spawnSync("sh", ["-c", "echo ok"], { encoding: "utf8" }).stdout?.trim() === "ok";
 
 /** The Dockerfile's final stage, from its last FROM. */
 function finalStage(dockerfile: string): string[] {
@@ -113,13 +122,21 @@ describe("renderFrankenPhpOctaneImage", () => {
     expect(finalStage(vite)).toContain("COPY --from=assets /app /app");
   });
 
-  it("seals frankenphp, checks it is the pinned image's, and loads pcntl, posix and OPcache", () => {
-    const final = finalStage(render().dockerfile).join("\n");
-    expect(final).toContain('cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"');
-    expect(final).toContain('bin="$(command -v frankenphp)"');
-    expect(final).toContain('[ "$bin" = /usr/local/bin/frankenphp ]');
-    expect(final).toContain('cp "$bin" "$bin.new" && mv "$bin.new" "$bin"');
-    for (const module of ["pcntl", "posix", "Zend OPcache"]) expect(final).toContain(`"${module}"`);
+  it("checks frankenphp is the pinned image's, seals it, then loads pcntl, posix and OPcache", () => {
+    const final = finalStage(render().dockerfile);
+    const check = final.indexOf('RUN [ "$(command -v frankenphp)" = /usr/local/bin/frankenphp ]');
+    const seal = final.indexOf(FRANKENPHP_SEAL);
+    const ini = final.findIndex((line) =>
+      line.includes('cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"'),
+    );
+    expect(check).toBeGreaterThan(0);
+    expect(seal).toBeGreaterThan(check);
+    expect(ini).toBeGreaterThan(seal);
+    expect(final[ini]).toMatch(/^RUN /);
+    const modules = final.slice(ini).join("\n");
+    for (const module of ["pcntl", "posix", "Zend OPcache"]) {
+      expect(modules).toContain(`"${module}"`);
+    }
   });
 
   it("adds tini by its pinned SHA-256 for the image's architecture", () => {
@@ -146,26 +163,91 @@ describe("renderFrankenPhpOctaneImage", () => {
   it("copies Octane's FrankenPHP worker script into public/ at build, as root, when the app has none", () => {
     const final = finalStage(render().dockerfile);
     const copy = final.findIndex((line) => line.includes("frankenphp-worker.php"));
-    expect(final[copy]).toContain(
-      "cp vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php public/frankenphp-worker.php",
-    );
-    expect(final[copy]).toMatch(/^RUN if \[ ! -f public\/frankenphp-worker\.php \]/);
+    expect(final[copy]).toMatch(/^RUN /);
     expect(copy).toBeGreaterThan(final.indexOf("COPY --from=build /app /app"));
     expect(copy).toBeLessThan(final.indexOf("USER 10001:10001"));
   });
 
-  it("starts frankenphp run with OpsCrew's Caddyfile, never octane:start", () => {
+  describe.skipIf(!SHELL_WORKS)("the worker script's step, run in a shell", () => {
+    const STUB = "vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php";
+    const MISSING =
+      'opscrew: phpRuntime "frankenphp-octane" needs laravel/octane in composer.json; run composer require laravel/octane\n';
+
+    /** Runs the step in a copy of `files` (by path) and returns its result and the app's folder. */
+    function step(files: Record<string, string>) {
+      const final = finalStage(render().dockerfile);
+      const start = final.findIndex((line) => line.includes("frankenphp-worker.php"));
+      const end = final.findIndex((line, i) => i >= start && !line.endsWith("\\"));
+      const run = final
+        .slice(start, end + 1)
+        .join("\n")
+        .replace(/^RUN /, "");
+      const app = mkdtempSync(join(tmpdir(), "opscrew-frankenphp-worker-"));
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(join(app, path, ".."), { recursive: true });
+        writeFileSync(join(app, path), content);
+      }
+      const result = spawnSync("sh", ["-c", run], { cwd: app, encoding: "utf8" });
+      return { result, app };
+    }
+
+    it("stops the build, saying what to do, when the app doesn't require laravel/octane", () => {
+      const { result, app } = step({ "public/index.php": "<?php\n" });
+      try {
+        expect(result.status).toBe(1);
+        expect(result.stderr).toBe(MISSING);
+      } finally {
+        rmSync(app, { recursive: true, force: true });
+      }
+    });
+
+    it("copies Octane's stub when the app has no worker script, and keeps the app's own", () => {
+      const copied = step({ [STUB]: "<?php // Octane's stub\n", "public/index.php": "<?php\n" });
+      const own = step({
+        [STUB]: "<?php // Octane's stub\n",
+        "public/frankenphp-worker.php": "<?php // the app's own\n",
+      });
+      try {
+        expect(copied.result.status, copied.result.stderr).toBe(0);
+        expect(readFileSync(join(copied.app, "public/frankenphp-worker.php"), "utf8")).toBe(
+          "<?php // Octane's stub\n",
+        );
+        expect(own.result.status, own.result.stderr).toBe(0);
+        expect(readFileSync(join(own.app, "public/frankenphp-worker.php"), "utf8")).toBe(
+          "<?php // the app's own\n",
+        );
+      } finally {
+        rmSync(copied.app, { recursive: true, force: true });
+        rmSync(own.app, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it("starts frankenphp run with OpsCrew's Caddyfile and LARAVEL_OCTANE, never octane:start", () => {
     const image = render();
     expect(image.files[FRANKENPHP_OCTANE_FILES.entrypoint]).toBe(
       phpEntrypointSh({
         runtime: "frankenphp-octane",
         framework: "laravel",
-        webCommand: ["frankenphp", "run", "--config", FRANKENPHP_OCTANE_FILES.caddyfile],
+        webCommand: [
+          "env",
+          "LARAVEL_OCTANE=1",
+          "frankenphp",
+          "run",
+          "--config",
+          FRANKENPHP_OCTANE_FILES.caddyfile,
+        ],
       }),
     );
+    // env execs FrankenPHP, so it is still tini's one child.
     expect(image.files[FRANKENPHP_OCTANE_FILES.entrypoint]).toContain(
-      "\nexec frankenphp run --config /etc/frankenphp/Caddyfile\n",
+      "\nexec env LARAVEL_OCTANE=1 frankenphp run --config /etc/frankenphp/Caddyfile\n",
     );
+    // frankenphp run never reads Octane's state file.
+    expect(image.files[FRANKENPHP_OCTANE_FILES.entrypoint]).not.toMatch(
+      /octane\.state_file|OCTANE_STATE_FILE/,
+    );
+    expect(image.dockerfile).not.toContain("OCTANE_STATE_FILE");
     const commands = image.dockerfile.split("\n").filter((l) => !l.trimStart().startsWith("#"));
     expect(commands.join("\n")).not.toContain("octane:start");
     // phpConfigCache false reaches the entrypoint.
@@ -205,7 +287,6 @@ describe("renderFrankenPhpOctaneImage", () => {
     for (const line of [
       "ENV APP_BASE_PATH=/app",
       "ENV APP_PUBLIC_PATH=/app/public",
-      "ENV LARAVEL_OCTANE=1",
       "ENV MAX_REQUESTS=500",
       "ENV REQUEST_MAX_EXECUTION_TIME=60",
       'ENV CADDY_GLOBAL_OPTIONS="auto_https disable_redirects"',
@@ -218,6 +299,10 @@ describe("renderFrankenPhpOctaneImage", () => {
       expect(final).toContain(line);
     }
     expect(final.join("\n")).not.toContain("CADDY_SERVER_ADMIN");
+    // Only the web server is Octane's: its command sets LARAVEL_OCTANE, not the image.
+    expect(final.filter((line) => line.startsWith("ENV ")).join("\n")).not.toContain(
+      "LARAVEL_OCTANE",
+    );
     const custom = finalStage(
       render({ build: { phpVersion: "8.4", phpMaxRequests: 2000, phpRequestTimeoutSeconds: 120 } })
         .dockerfile,
@@ -246,10 +331,11 @@ describe("renderFrankenPhpOctaneImage", () => {
     expect(env).toMatchObject({
       ...phpSizerEnv("frankenphp-octane", build, limits),
       ...phpEntrypointEnv("frankenphp-octane", "laravel"),
-      LARAVEL_OCTANE: "1",
       MAX_REQUESTS: "500",
     });
     expect(env.OPSCREW_PHP_FIXED_WORKERS).toBe("3");
+    expect(env).not.toHaveProperty("LARAVEL_OCTANE");
+    expect(env).not.toHaveProperty("OCTANE_STATE_FILE");
   });
 
   it("returns the build context's .dockerignore, with the PHP block", () => {
