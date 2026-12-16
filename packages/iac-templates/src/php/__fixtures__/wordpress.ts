@@ -88,15 +88,20 @@ export const COMPOSER_FACTS = composerFacts("wordpress-composer");
 
 /**
  * A fixture's build stages: the shared Composer stage (T8304a) on the php-fpm image's Alpine
- * stage, whose `build` stage holds the app.
+ * stage; the stage `phpBuildStages` names holds the app.
  */
 const builtByComposer =
   (facts: ProjectFacts): PhpAppStages =>
-  (base) => ({
-    lines: phpBuildStages({ runtime: "php-fpm", framework: "wordpress", base, libc: "musl", facts })
-      .stages,
-    stage: "build",
-  });
+  (base) => {
+    const { stages, stage } = phpBuildStages({
+      runtime: "php-fpm",
+      framework: "wordpress",
+      base,
+      libc: "musl",
+      facts,
+    });
+    return { lines: stages, stage };
+  };
 
 export const bedrockStages = builtByComposer(BEDROCK_FACTS);
 

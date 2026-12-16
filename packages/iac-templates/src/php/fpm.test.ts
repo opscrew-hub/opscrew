@@ -730,7 +730,9 @@ describe("renderPhpFpmImage for WordPress", () => {
       const served = ["/wp-admin/index.php", "/wp-admin/install-helper.php", "/install.php"];
       expect(denied.filter((path) => !pattern(install).test(path))).toEqual([]);
       expect(served.filter((path) => pattern(install).test(path))).toEqual([]);
-      expect(locations(nginx(render({ framework: "php" })))).not.toContain(install);
+      for (const framework of ["laravel", "symfony", "php"] as PhpFramework[]) {
+        expect(locations(nginx(render({ framework })))).not.toContain(install);
+      }
     });
 
     it("never runs PHP under the uploads folder: wp-content/uploads, Bedrock's app/uploads, the Composer site's", () => {
