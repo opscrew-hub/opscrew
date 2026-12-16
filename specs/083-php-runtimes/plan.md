@@ -39,3 +39,19 @@
      diff / overcommit warnings, non-mutating `adapt` patches, `--set` flags).
    - `T8310` User guide `docs/guide/php-runtimes.md` linked from `docs/guide/builders.md` and
      `docs/guide/index.md`.
+
+## Lead decisions during the build (2026-12-16)
+
+- **The gate (T8302a):** `ENABLED_PHP_RUNTIMES` lives in `packages/plan-schema/src/php-runtime.ts`
+  next to `PHP_RUNTIMES` and `PhpRuntimeSchema`, all exported from the package root. `frankenphp`
+  is a `phpRuntime` value meaning the same as leaving the field out (SC-8301). The JSON schemas
+  list only the enabled runtimes; turning `swoole` or `roadrunner` on means adding it to the gate
+  and regenerating the schemas.
+- **No zod defaults for the `php*` fields:** the spec's defaults (`phpMemoryLimitMb` 256,
+  `phpRequestTimeoutSeconds` 60, `phpConfigCache` true, `phpTaskWorkers` 0) are documented in the
+  schema descriptions and applied by the renderers (`T8304b`, `T8304c`). A zod `.default()` would
+  add them to every app's build, Node apps included, and break SC-8301's byte-identical output and
+  `T8302b`'s `own-dockerfile` hard error.
+- **Bounds the spec left open:** `phpWorkers` and `phpTaskWorkers` up to 256 (task workers from
+  0), `phpMaxRequests` up to 1,000,000, `phpWorkerMemoryMb` and `phpMemoryLimitMb` 32 to 16384,
+  `phpRequestTimeoutSeconds` 1 to 3600.
