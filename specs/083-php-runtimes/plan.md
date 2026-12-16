@@ -74,3 +74,8 @@
   bounded by the service's request timeout, not by its 10 s SIGTERM grace: on a normal shutdown Cloud
   Run lets requests already being processed complete before SIGTERM, so a 10 s cap would cut ordinary
   requests the platform itself lets finish.
+- **kamal-proxy timings on server targets (T8304d):**
+  - **Deploy timeout:** 120 s for PHP runtimes (`PHP_DEPLOY_TIMEOUT_SECONDS`); other apps keep 60 s. A PHP app's first boot can be slow: opcache, Octane workers and a view prewarm.
+  - **Stop grace:** `stop_grace_period` is the drain plus 10 s (`PHP_STOP_BUFFER_SECONDS`; other apps keep plus 5 s). The drain is `max(deploy.drainSeconds, phpRequestTimeoutSeconds ?? 60)`, so the supervisor's ordered shutdown fits inside the grace.
+  - **Request timeout:** `--target-timeout` rises from 300 s to `phpRequestTimeoutSeconds` when that is longer, so the proxy never cuts a request the plan allows.
+  - **Recreate pause:** stays at 90 s (`MAX_PAUSE_SECONDS`, under Cloudflare's 100 s). A PHP boot slower than that makes held requests time out during a recreate. Rolling deploys are unaffected.
