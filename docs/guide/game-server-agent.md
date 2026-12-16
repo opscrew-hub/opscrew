@@ -102,8 +102,10 @@ game:
   and targets `=<serverScript>`).
 - **Drift:** `opscrew drift` reads the game server read-only and lists what provision would put
   back: a missing user, a game folder or tmux folder with another owner or mode, a changed
-  unit, a `linuxgsm.sh` that changed, isn't a regular file or is over 1 MiB, a service that doesn't start at boot or failed, the agent's files, and a
-  bare-metal service still on the server of a game you moved to `runtime: docker`.
+  unit, a `linuxgsm.sh` that changed, isn't a regular file or is over 1 MiB, a missing or changed
+  journal helper or its sudoers rule (which `opscrew logs` uses), a service that doesn't start at
+  boot or failed, the agent's files, and a bare-metal service still on the server of a game you
+  moved to `runtime: docker`.
 - **Switching back to Docker:** provision removes the service, its unit and the agent's files
   when the committed plan had `runtime: linuxgsm`, or when it finds them on the server of a Docker
   game server. The game's files in `/srv/gamesrv/<app>` and its user stay.

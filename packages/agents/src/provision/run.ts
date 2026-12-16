@@ -134,7 +134,12 @@ import {
   provisionRunnerMachines,
   type RunnerRepository,
 } from "../runners";
-import { readRecord, readRepositoryCopy, requireOwnCopy } from "../secrets/store";
+import {
+  readRecord,
+  readRepositoryCopy,
+  requireOwnCopy,
+  validateFirstKeyDestination,
+} from "../secrets/store";
 import { provisionCloudflareWorkers, provisionGithubPages } from "../serverless";
 import {
   addressFromOutputs,
@@ -655,13 +660,21 @@ async function savedInfrastructureHashes(
  */
 async function provisionFlow(
   deps: PhaseDeps,
-  options: ProvisionOptions,
+  optionsArg: ProvisionOptions,
   phase: ProvisionPhase,
   extras: PhaseFlowExtras,
 ): Promise<ProvisionResult> {
-  const services = options.services ?? {};
   const root = deps.paths.root;
   let plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
+  const initialRecovery =
+    optionsArg.planOnly === true
+      ? optionsArg.recovery
+      : await validateFirstKeyDestination(deps.paths, optionsArg.recovery);
+  const options: ProvisionOptions = {
+    ...optionsArg,
+    ...(initialRecovery === undefined ? {} : { recovery: initialRecovery }),
+  };
+  const services = options.services ?? {};
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
     throw new OpsCrewError(

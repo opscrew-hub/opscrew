@@ -22,7 +22,7 @@ function gamePlan(runtime: "linuxgsm" | "docker"): DeployPlan {
 
 /** What inspection reports of a game server installed as provision installs it. */
 function healthy(plan: DeployPlan): LinuxGsmFacts {
-  const unitSha256 = String(cloudLinuxGsmPlan(plan, undefined)?.steps[0]?.params.unitSha256);
+  const params = cloudLinuxGsmPlan(plan, undefined)?.steps[0]?.params;
   return {
     userPresent: true,
     userIds: "1001:1001",
@@ -34,7 +34,9 @@ function healthy(plan: DeployPlan): LinuxGsmFacts {
     linuxgsmSha256: TOOLS.linuxgsm.sha256,
     serverScriptPresent: true,
     gameFilesPresent: true,
-    unitSha256,
+    unitSha256: String(params?.unitSha256),
+    journalHelperSha256: String(params?.journalHelperSha256),
+    journalSudoersSha256: String(params?.journalSudoersSha256),
     unitActive: true,
     unitEnabled: true,
     unitFailed: false,
@@ -54,6 +56,8 @@ function printed(facts: LinuxGsmFacts): string {
     `tmux_dir_stat=${facts.tmuxDirStat ?? ""}`,
     `server_script=${facts.serverScriptPresent ? "present" : "absent"}`,
     `unit_sha256=${facts.unitSha256 ?? ""}`,
+    `journal_helper_sha256=${facts.journalHelperSha256 ?? ""}`,
+    `journal_sudoers_sha256=${facts.journalSudoersSha256 ?? ""}`,
     `unit_active=${facts.unitActive ? "active" : "inactive"}`,
     `unit_enabled=${facts.unitEnabled ? "yes" : "no"}`,
     `unit_failed=${facts.unitFailed ? "yes" : "no"}`,
@@ -72,6 +76,7 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
       ...healthy(plan),
       homeStat: "0:0:755",
       unitSha256: "b".repeat(64),
+      journalSudoersSha256: undefined,
       unitEnabled: false,
       envPresent: true,
     };
@@ -82,6 +87,7 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
     expect(differences.map((d) => d.detail)).toEqual([
       `The folder /srv/gamesrv/${app} is missing, or not gamesrv-${app}'s with mode 750.`,
       `The systemd unit /etc/systemd/system/opscrew-gamesrv-${app}.service is missing or differs from opscrew/plan.yaml.`,
+      `The read-only journal helper /usr/local/libexec/opscrew-linuxgsm-journal-${app} that \`opscrew logs\` runs, or its sudoers rule /etc/sudoers.d/opscrew-linuxgsm-journal-${app}, is missing or differs from opscrew/plan.yaml.`,
       `The service opscrew-gamesrv-${app}.service does not start at boot.`,
       `The environment file an older version created (/etc/opscrew/gamesrv/${app}.env) is there.`,
     ]);

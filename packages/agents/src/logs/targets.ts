@@ -26,6 +26,8 @@ import { serverShell } from "../status/servers";
 import {
   dockerLogLine,
   isContainerName,
+  journalHelperCommand,
+  journalLogLine,
   type LogsQuery,
   listArgs,
   logsArgs,
@@ -165,6 +167,8 @@ function noAnswer(server: string): OpsCrewError {
 interface SshAccess {
   remote: RemoteExec;
   sudo: boolean;
+  /** True when the login is not root and must invoke the read-only journal helper via `sudo -n`. */
+  journalSudo: boolean;
   words: Pick<DockerLogs, "where" | "audit"> & { server: string };
 }
 
@@ -225,6 +229,7 @@ async function cloudServerSsh(
   return {
     remote,
     sudo: false,
+    journalSudo: true,
     words: {
       where: named ? `on server ${APP_SERVER}` : "on the server",
       audit: "server",
@@ -251,6 +256,7 @@ async function extraServerLogs(
   return sshLogs(deps, {
     remote,
     sudo,
+    journalSudo: sudo,
     words: { where: `on server ${name}`, audit: `server ${name}`, server: `Server ${name}` },
   });
 }
@@ -287,6 +293,7 @@ async function ownServerSsh(
   return {
     remote: session.remote,
     sudo: facts.privilege === "sudo",
+    journalSudo: facts.privilege === "sudo",
     words: {
       where: named ? `on server ${APP_SERVER}` : "on your server",
       audit: "own server",
@@ -371,6 +378,25 @@ function localLogs(deps: Pick<PhaseDeps, "runner" | "redactor">): DockerLogs {
   );
 }
 
+/** Connects to the plan's cloud or own app server over SSH, or returns `undefined` for non-server targets. */
+async function serverSsh(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: LogServices,
+  hostKey: string | undefined,
+): Promise<SshAccess | undefined> {
+  // A preview environment on another environment's server: through that environment's login.
+  const server = await previewServer(deps, plan);
+  const { provider } = server.plan.target;
+  if (isCloudProvider(provider)) {
+    return cloudServerSsh(server.deps, server.plan, services);
+  }
+  if (provider === "own") {
+    return ownServerSsh(server.deps, server.plan, services, hostKey);
+  }
+  return undefined;
+}
+
 /**
  * The containers' place of the plan's target, connected (an own server's host key checked): the
  * app's server, or the extra server `server` that runs the part.
@@ -388,22 +414,133 @@ export async function dockerLogs(
   if (options.server !== undefined && options.server !== APP_SERVER) {
     return extraServerLogs(deps, plan, options.server, services);
   }
-  // A preview environment on another environment's server: through that environment's login.
-  const server = await previewServer(deps, plan);
-  const { provider } = server.plan.target;
-  if (isCloudProvider(provider)) {
-    return sshLogs(deps, await cloudServerSsh(server.deps, server.plan, services));
-  }
-  switch (provider) {
+  const access = await serverSsh(deps, plan, services, options.hostKey);
+  if (access !== undefined) return sshLogs(deps, access);
+  switch (plan.target.provider) {
     case "portainer":
       return portainerLogs(deps, plan, services);
     case "localhost":
       return localLogs(deps);
-    case "own":
-      return sshLogs(deps, await ownServerSsh(server.deps, server.plan, services, options.hostKey));
     default:
       throw new Error(`A site on ${plan.target.provider} has no containers.`);
   }
+}
+
+/** A place whose native systemd journal lines `logs` reads, read-only. */
+export interface JournalLogs {
+  where: string;
+  audit: string;
+  read(unit: string, query: Omit<LogsQuery, "follow">): Promise<ContainerLogLine[]>;
+  follow(
+    unit: string,
+    query: Omit<LogsQuery, "follow">,
+    push: (line: ContainerLogLine) => void,
+    signal: AbortSignal,
+  ): Promise<void>;
+}
+
+/** Notice journalctl prints on stderr with exit 0 when a user cannot read system unit journals. */
+const JOURNAL_PERMISSION_NOTICE = "not seeing messages from other users and the system";
+
+/** Stderr patterns indicating a server provisioned before the read-only journal helper existed. */
+function isMissingJournalHelper(stderr: string): boolean {
+  return (
+    stderr.includes(JOURNAL_PERMISSION_NOTICE) ||
+    stderr.includes("a password is required") ||
+    stderr.includes("command not found")
+  );
+}
+
+/** {@link JournalLogs} over SSH for a native systemd service (e.g. LinuxGSM, #376). */
+function sshJournalLogs(
+  deps: Pick<PhaseDeps, "redactor">,
+  app: string,
+  { remote, sudo, journalSudo, words }: SshAccess,
+): JournalLogs {
+  const noJournalPermission = (unit: string): OpsCrewError =>
+    new OpsCrewError(
+      "COMMAND_FAILED",
+      `The SSH login ${words.where} cannot read the system journal for ${unit}.`,
+      {
+        hint: `Run \`opscrew provision\` again to install the read-only journal helper, or run \`sudo journalctl -u ${unit} -n 50\` from an administrator login on the server.`,
+      },
+    );
+  const failed = (unit: string, result: CommandResult): OpsCrewError => {
+    if (result.exitCode === 255 || result.timedOut === true) return noAnswer(words.server);
+    if (result.exitCode === 127 || isMissingJournalHelper(result.stderr)) {
+      return noJournalPermission(unit);
+    }
+    return new OpsCrewError(
+      "COMMAND_FAILED",
+      `Systemd journal ${words.where} could not read logs for ${unit} (exit code ${result.exitCode})${dockerSaid(result, deps.redactor)}.`,
+      {
+        hint: `Run \`sudo journalctl -u ${unit} -n 50\` from an administrator login on the server, or run \`opscrew status\` to inspect the service.`,
+      },
+    );
+  };
+  return {
+    ...words,
+    async read(unit, query) {
+      const command = remoteRead(journalHelperCommand(app, query), journalSudo);
+      const result = await remote.run(command, { timeoutMs: 60_000 });
+      if (result.exitCode !== 0) throw failed(unit, result);
+      if (result.stderr.includes(JOURNAL_PERMISSION_NOTICE)) throw noJournalPermission(unit);
+      return result.stdout.split(/\r?\n/).flatMap((line) => journalLogLine(line) ?? []);
+    },
+    async follow(unit, query, push, signal) {
+      const helper = journalHelperCommand(app, { ...query, follow: true });
+      // On an own server with passwordless sudo, wrap in `sudo -n sh -c`. On a created server
+      // (`sudo === false, journalSudo === true`), `deploy` may only sudo the journal helper itself
+      // and cannot signal the root follower process, so stopping the follow relies on `journalctl`
+      // exiting when SSH closes its stdout. On an own server as root (`journalSudo === false`),
+      // run the helper directly without `sudo -n`.
+      const command = sudo
+        ? remoteFollow(helper, true)
+        : journalSudo
+          ? remoteFollow(`sudo -n ${helper}`, false)
+          : remoteFollow(helper, false);
+      let result: CommandResult;
+      try {
+        result = await remote.run(command, {
+          timeoutMs: Number.POSITIVE_INFINITY,
+          onLine: (_stream, text) => {
+            const parsed = journalLogLine(text);
+            if (parsed !== undefined) push(parsed);
+          },
+          signal,
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      if (!signal.aborted) {
+        if (result.exitCode !== 0) throw failed(unit, result);
+        if (result.stderr.includes(JOURNAL_PERMISSION_NOTICE)) throw noJournalPermission(unit);
+      }
+    },
+  };
+}
+
+/**
+ * The native systemd journal place of the plan's app server, connected over SSH (cloud or own
+ * server, including before a deployment PR exists).
+ */
+export async function journalLogs(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: {
+    services?: LogServices | undefined;
+    hostKey?: string | undefined;
+  },
+): Promise<JournalLogs> {
+  const access = await serverSsh(deps, plan, options.services ?? {}, options.hostKey);
+  if (access === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Native systemd journal logs are only available on server targets, not ${plan.target.provider}.`,
+    );
+  }
+  return sshJournalLogs(deps, plan.app.name, access);
 }
 
 /** A place whose files in the app's folder `logs --failed` reads, read-only. */

@@ -20,7 +20,7 @@ import { readFailedLogs } from "./failed";
 import { type LogLine, type LogRead, logRead } from "./lines";
 import { logPart } from "./parts";
 import { siteDeployRuns } from "./sites";
-import { byTime, dockerLogs, type LogServices } from "./targets";
+import { byTime, dockerLogs, journalLogs, type LogServices } from "./targets";
 
 /** Options of {@link readLogs}: the command's flags, and fakes in tests. */
 export interface LogOptions {
@@ -58,14 +58,19 @@ const DEFAULT_TAIL = 200;
 const KEPT = "Each deploy starts new containers, and each keeps up to 30 MB of logs.";
 
 /** The first line: from when the lines are, and why older ones are gone. */
-function firstLine(oldest: string | undefined, since: string | undefined, note?: string): string {
+function firstLine(
+  oldest: string | undefined,
+  since: string | undefined,
+  note?: string,
+  kept = KEPT,
+): string {
   const range =
     oldest !== undefined
       ? `The oldest line here is from ${formatUtc(oldest)}.`
       : since !== undefined
         ? `No lines in the last ${since}.`
         : "No lines yet.";
-  return [range, KEPT, ...(note === undefined ? [] : [note])].join(" ");
+  return [range, kept, ...(note === undefined ? [] : [note])].join(" ");
 }
 
 /**
@@ -172,6 +177,56 @@ export async function readLogs(
   }
 
   const part = logPart(plan, options.service ?? "app");
+  const since =
+    seconds === undefined
+      ? undefined
+      : String(Math.floor(deps.clock.now().getTime() / 1000) - seconds);
+  const line = (raw: ContainerLogLine): LogLine => ({
+    time: raw.time,
+    service: part.service,
+    stream: raw.stream,
+    text: deps.redactor.redact(raw.line),
+  });
+  if (part.systemdUnit !== undefined) {
+    const unit = part.systemdUnit;
+    const place = await journalLogs(deps, plan, options);
+    deps.reporter.step(`Reading the lines of ${part.what} ${place.where} (read-only)`);
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: "read the app's systemd journal logs (read-only)",
+      target: place.audit,
+      decision: "allow",
+      detail: `${part.service} (${unit})${options.follow === true ? ", following" : ""}`,
+    });
+    const past = (
+      await place.read(unit, { tail, ...(since === undefined ? {} : { since }) })
+    ).slice(-tail);
+    const first = deps.redactor.redact(
+      firstLine(
+        past[0]?.time,
+        options.since,
+        undefined,
+        `These lines are from the server's systemd journal for ${unit}.`,
+      ),
+    );
+    if (options.follow !== true) return logRead(first, past.map(line));
+    const follow = async (push: (entry: LogLine) => void, signal: AbortSignal) => {
+      const last = past.at(-1);
+      const after = last === undefined ? since : sinceAfter(last.time);
+      const lastTime = last?.time;
+      await place.follow(
+        unit,
+        { tail, ...(after === undefined ? {} : { since: after }) },
+        (raw) => {
+          if (lastTime !== undefined && raw.time <= lastTime) return;
+          push(line(raw));
+        },
+        signal,
+      );
+    };
+    return logRead(first, past.map(line), follow, options.signal);
+  }
   const place = await dockerLogs(deps, plan, { ...options, server: part.server });
   deps.reporter.step(`Reading the lines of ${part.what} ${place.where} (read-only)`);
   await deps.audit.append({
@@ -190,10 +245,6 @@ export async function readLogs(
       { hint: "`opscrew status` shows what runs. A part starts with the app's next deploy." },
     );
   }
-  const since =
-    seconds === undefined
-      ? undefined
-      : String(Math.floor(deps.clock.now().getTime() / 1000) - seconds);
   const read = await Promise.all(
     containers.map(async (container) =>
       (await place.read(container, { tail, ...(since === undefined ? {} : { since }) })).sort(
@@ -201,12 +252,6 @@ export async function readLogs(
       ),
     ),
   );
-  const line = (raw: ContainerLogLine): LogLine => ({
-    time: raw.time,
-    service: part.service,
-    stream: raw.stream,
-    text: deps.redactor.redact(raw.line),
-  });
   const past = read.flat().sort(byTime).slice(-tail);
   // With extra servers, the first line says which server the lines are from.
   const from = hasExtraServers(plan) ? [`These lines are from server ${part.server}.`] : [];

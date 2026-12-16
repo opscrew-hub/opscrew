@@ -12,6 +12,8 @@ import {
   linuxGsmEnvPath,
   linuxGsmHomeDir,
   linuxGsmInstalled,
+  linuxGsmJournalHelperPath,
+  linuxGsmJournalSudoersPath,
   linuxGsmTmuxDir,
   linuxGsmUnitName,
   linuxGsmUnitPath,
@@ -59,6 +61,14 @@ function linuxGsmDetails(plan: DeployPlan, step: HostStep, current: LinuxGsmFact
   }
   if (current.unitSha256 !== step.params.unitSha256) {
     out.push(`The systemd unit ${linuxGsmUnitPath(app)} is missing or differs from ${PLAN}.`);
+  }
+  if (
+    current.journalHelperSha256 !== step.params.journalHelperSha256 ||
+    current.journalSudoersSha256 !== step.params.journalSudoersSha256
+  ) {
+    out.push(
+      `The read-only journal helper ${linuxGsmJournalHelperPath(app)} that \`opscrew logs\` runs, or its sudoers rule ${linuxGsmJournalSudoersPath(app)}, is missing or differs from ${PLAN}.`,
+    );
   }
   if (current.unitEnabled !== true) out.push(`The service ${unit} does not start at boot.`);
   if (current.unitFailed === true) out.push(`The service ${unit} failed.`);

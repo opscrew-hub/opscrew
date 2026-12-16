@@ -7,9 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import {
   inspectLinuxGsm,
+  linuxGsmJournalHelperPath,
+  linuxGsmJournalSudoersPath,
   linuxGsmStepScripts,
   linuxGsmUnitPath,
   planLinuxGsm,
+  renderLinuxGsmJournalHelper,
+  renderLinuxGsmJournalSudoers,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
 
@@ -94,12 +98,14 @@ describe.skipIf(!supported)("LinuxGSM host install (requires Bash and GNU find)"
   beforeEach(() => {
     h = new ShellHarness();
     h.write("/etc/systemd/system/.keep", "");
+    h.write("/etc/sudoers.d/.keep", "");
     h.write("/tmp/.keep", "");
     h.write("/state/bootstrap", bootstrap);
     h.write("/state/result", "ready");
     h.stub("curl", 'while [ "$1" != -o ]; do shift; done; cp "$S/bootstrap" "$2"');
     h.stub("apt-get", "exit 0");
     h.stub("docker", "exit 0");
+    h.stub("visudo", "exit 0");
     h.stub("dpkg", 'if [ "$1" = --print-architecture ]; then echo amd64; fi');
     // ShellHarness already stubs flock. Simulate timeout without GNU coreutils.
     h.stub(
@@ -121,6 +127,8 @@ exec "$@"`,
       `if [ "$2" = %s ]; then wc -c < "$3" | tr -d ' '; exit; fi
 case "$3" in
   */.tmux) echo 42:42:700 ;;
+  */libexec/opscrew-linuxgsm-journal-*) echo 0:0:755 ;;
+  */sudoers.d/opscrew-linuxgsm-journal-*) echo 0:0:440 ;;
   *) echo 42:42:750 ;;
 esac`,
     );
@@ -156,6 +164,12 @@ esac`,
     );
     expect(result.stderr).not.toContain("untrusted installer output");
     expect(h.read(`${home}/serverfiles/game`)).toBe("installed\n");
+    expect(h.read(linuxGsmJournalHelperPath(options.app))).toBe(
+      renderLinuxGsmJournalHelper(options.app),
+    );
+    expect(h.read(linuxGsmJournalSudoersPath(options.app))).toBe(
+      renderLinuxGsmJournalSudoers(options.app),
+    );
     expect(run(scripts.verify).status).toBe(0);
     expect(run(scripts.check).stdout).toContain("state=in-place");
     expect(planLinuxGsm({ ...options, current: await inspect() }).steps[0]?.state).toBe("in-place");

@@ -532,6 +532,8 @@ export {
   linuxGsmEnvPath,
   linuxGsmHomeDir,
   linuxGsmInstalled,
+  linuxGsmJournalHelperPath,
+  linuxGsmJournalSudoersPath,
   linuxGsmSendHelperPath,
   linuxGsmStepScripts,
   linuxGsmSudoersPath,
@@ -546,6 +548,8 @@ export {
   type PlanLinuxGsmOptions,
   parseLinuxGsmFacts,
   planLinuxGsm,
+  renderLinuxGsmJournalHelper,
+  renderLinuxGsmJournalSudoers,
   renderLinuxGsmSendHelper,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
