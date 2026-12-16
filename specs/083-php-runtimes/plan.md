@@ -69,3 +69,8 @@
   native smoke tests pass. RoadRunner is pinned to the 2025.1.x line, not 3.x: Octane before 2.23.0
   rejects `rr` 3.x by number and offers to download another binary at runtime. igbinary is pinned to
   3.2.17RC1, the first release that supports PHP 8.5 (PECL marks it stable).
+- **Request-timeout bound per managed target (T8304g review):** ECS Fargate and Container Apps bound
+  `phpRequestTimeoutSeconds` by the stop grace the web task gets (30 s each today). Cloud Run is
+  bounded by the service's request timeout, not by its 10 s SIGTERM grace: on a normal shutdown Cloud
+  Run lets requests already being processed complete before SIGTERM, so a 10 s cap would cut ordinary
+  requests the platform itself lets finish.
