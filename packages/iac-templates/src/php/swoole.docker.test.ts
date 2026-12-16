@@ -97,11 +97,12 @@ const containers: string[] = [];
 const images: string[] = [];
 const dirs: string[] = [];
 
+// Each removal may take its own two minutes on a busy machine: past Vitest's 10 s for a hook.
 afterAll(() => {
   for (const name of containers) docker(["rm", "-fv", name], { timeoutMs: 120_000 });
   for (const tag of images) docker(["image", "rm", "-f", tag], { timeoutMs: 120_000 });
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
+}, THIRTY_MINUTES);
 
 /** Docker's environment: this process's, without Git Bash's path conversion, and `extra`. */
 const dockerEnv = (extra: Record<string, string> = {}) => ({
