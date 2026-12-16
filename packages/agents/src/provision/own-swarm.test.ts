@@ -488,7 +488,9 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     ).remote;
     await expect(
       destroyOwnSwarm(deps, plan, { services: { own: { remote: () => otherCluster } } }),
-    ).rejects.toThrow(/cluster/i);
+    ).rejects.toThrow(
+      `This app is pinned to Docker Swarm cluster ${CLUSTER_1}, but SSH now reaches cluster cluster-99999999999999999.`,
+    );
     expect(await readOwnSwarmPin(deps.paths)).toEqual({ clusterId: CLUSTER_1, dataNodeId: NODE_A });
   });
 
@@ -513,5 +515,28 @@ describe("own Swarm lifecycle: interview, design, provision, verify, drift, dest
     const report = await ownSwarmDrift(deps, plan, { services: { own: { remote: () => remote } } });
     expect(report.clean).toBe(false);
     expect(report.host?.differences.some((d) => d.title.includes("ports-taken"))).toBe(true);
+  });
+
+  it("reports no ports-taken drift for the ports the app's own stack publishes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-own-swarm-own-ports-"));
+    dirs.push(dir);
+    const deps = await makeDeps(dir);
+    const plan = await makeOwnSwarmPlan();
+    await recordOwnSwarmPin(deps.paths, { clusterId: CLUSTER_1, dataNodeId: NODE_A });
+    const { remote } = makeFakeRemote(
+      swarmInspectStdout({
+        stacks: [{ Name: `opscrew-${plan.app.name}`, Services: 1 }],
+        services: [
+          {
+            ID: "s1",
+            Name: `opscrew-${plan.app.name}_app`,
+            Replicas: "1/1",
+            Ports: "*:80->80/tcp, *:443->443/tcp",
+          },
+        ],
+      }),
+    );
+    const report = await ownSwarmDrift(deps, plan, { services: { own: { remote: () => remote } } });
+    expect(report.host?.differences.some((d) => d.title.includes("ports-taken"))).toBe(false);
   });
 });
