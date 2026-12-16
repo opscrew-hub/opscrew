@@ -414,4 +414,22 @@ describe("collectCodeChangeSignals", () => {
       )?.path,
     ).toBe("next.config.ts");
   });
+
+  it("plans secret-removal for supabase/secret-key-in-source findings (#372)", () => {
+    const changes = deriveCodeChanges(nextPostgresFacts(), "generated-dockerfile", {
+      findings: [
+        {
+          ruleId: "supabase/secret-key-in-source",
+          title: "Supabase secret key hard-coded in source",
+          file: "server/admin.ts",
+        },
+      ],
+    });
+    expect(changes).toContainEqual(
+      expect.objectContaining({
+        kind: "secret-removal",
+        path: "server/admin.ts",
+      }),
+    );
+  });
 });

@@ -4,6 +4,7 @@ import {
   SEVERITIES,
   type Severity,
 } from "@opscrew/contracts";
+import { isNotApplicableReason, notApplicableDetail } from "../scan/candidates";
 import { findingLocation } from "./markdown";
 
 export interface ScanSummaryOptions {
@@ -87,7 +88,19 @@ export function renderScanSummary(report: ScanReport, options: ScanSummaryOption
 
   if (report.ignored !== undefined) lines.push(...formatIgnored(report.ignored));
 
-  const notRun = report.scanners.filter((s) => s.status !== "ran");
+  const notApplicable = report.scanners.filter(
+    (s) => s.status === "skipped" && isNotApplicableReason(s.reason),
+  );
+  const notRun = report.scanners.filter(
+    (s) => s.status !== "ran" && !(s.status === "skipped" && isNotApplicableReason(s.reason)),
+  );
+  if (notApplicable.length > 0) {
+    lines.push(
+      `Not applicable: ${notApplicable
+        .map((s) => `${s.id}${s.reason ? ` (${notApplicableDetail(s.reason)})` : ""}`)
+        .join("; ")}`,
+    );
+  }
   if (notRun.length > 0) {
     lines.push(
       `Not run: ${notRun.map((s) => `${s.id} (${s.status}${s.reason ? `: ${s.reason}` : ""})`).join("; ")}`,

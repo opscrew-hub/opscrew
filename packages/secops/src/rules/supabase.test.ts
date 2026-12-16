@@ -99,10 +99,11 @@ afterAll(async () => {
 });
 
 describe("createSupabaseScanner", () => {
-  it("is a builtin scanner that is always available", async () => {
+  it("is a builtin scanner that is available only when Supabase signals exist", async () => {
     expect(scanner.id).toBe("opscrew-supabase");
     expect(scanner.kind).toBe("builtin");
-    expect(await scanner.isAvailable(memoryContext({}))).toBe(true);
+    expect(await scanner.isAvailable(memoryContext({}))).toBe(false);
+    expect(await scanner.isAvailable(memoryContext({ "supabase/config.toml": "" }))).toBe(true);
   });
 
   it("returns nothing for an empty project", async () => {

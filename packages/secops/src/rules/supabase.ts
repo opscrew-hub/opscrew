@@ -9,7 +9,9 @@
 import type { Finding, FindingCategory, ScanContext, Scanner } from "@opscrew/contracts";
 import { maskSecret, Redactor } from "@opscrew/core";
 import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
+import { discoverSupabaseCandidates, NOT_APPLICABLE_PREFIX } from "../scan/candidates";
 import { createFinding, type FindingInput } from "../scan/finding";
+import type { ScannerSkipReason } from "../scan/run";
 import {
   BINARY_EXTENSION,
   basename,
@@ -35,11 +37,13 @@ const REFS = {
 } as const;
 
 /** Creates the built-in Supabase scanner. */
-export function createSupabaseScanner(): Scanner {
+export function createSupabaseScanner(): Scanner & ScannerSkipReason {
   return {
     id: SOURCE,
     kind: "builtin",
-    isAvailable: async () => true,
+    isAvailable: async (context) => (await discoverSupabaseCandidates(context)).applicable,
+    skipReason: () =>
+      `${NOT_APPLICABLE_PREFIX}no Supabase project, dependency, or SQL signals found.`,
     scan: scanSupabase,
   };
 }
@@ -52,34 +56,23 @@ const redactor = new Redactor();
 
 /** A Supabase finding (category `supabase` unless given); `rawMatch` is only hashed into its id. */
 function makeFinding(
-  input: Omit<FindingInput, "category" | "source"> & { category?: FindingCategory },
+  input: Omit<FindingInput, "category" | "source"> & {
+    category?: FindingCategory;
+    source?: string;
+  },
 ): Finding {
-  const { rawMatch, category, ...rest } = input;
-  return createFinding({ ...rest, category: category ?? "supabase", source: SOURCE, rawMatch });
+  const { rawMatch, category, source, ...rest } = input;
+  return createFinding({
+    ...rest,
+    category: category ?? "supabase",
+    source: source ?? SOURCE,
+    rawMatch,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
 // Project shape: frontend packages and Supabase usage
 // ---------------------------------------------------------------------------------------------
-
-const FRONTEND_DEPENDENCIES = [
-  "react",
-  "react-dom",
-  "vue",
-  "svelte",
-  "@sveltejs/kit",
-  "next",
-  "nuxt",
-  "vite",
-  "@angular/core",
-  "solid-js",
-  "preact",
-  "astro",
-  "@remix-run/react",
-  "react-native",
-  "expo",
-  "gatsby",
-];
 
 interface ProjectShape {
   /** Directories ("" = root) containing a package.json, mapped to "is a frontend app". */
@@ -87,44 +80,6 @@ interface ProjectShape {
   /** Package directories that depend on Next.js (route handlers and API routes run on the server). */
   nextPackages: Set<string>;
   usesSupabase: boolean;
-}
-
-async function readProjectShape(context: ScanContext): Promise<ProjectShape> {
-  const packages = new Map<string, boolean>();
-  const nextPackages = new Set<string>();
-  let usesSupabase = context.files.some((file) => file.startsWith("supabase/"));
-  for (const file of context.files) {
-    const name = basename(file);
-    if (name === "package.json") {
-      const text = await readText(context, file);
-      let deps: Record<string, unknown> = {};
-      try {
-        const json = JSON.parse(text ?? "{}") as Record<string, unknown>;
-        for (const key of ["dependencies", "devDependencies", "peerDependencies"]) {
-          const value = json[key];
-          if (value && typeof value === "object") deps = { ...deps, ...value };
-        }
-      } catch {
-        // Unparseable manifest: treat as a non-frontend package.
-      }
-      const names = Object.keys(deps);
-      packages.set(
-        dirname(file),
-        names.some((dep) => FRONTEND_DEPENDENCIES.includes(dep)),
-      );
-      if (names.includes("next")) nextPackages.add(dirname(file));
-      if (names.some((dep) => dep.startsWith("@supabase/") || dep === "supabase")) {
-        usesSupabase = true;
-      }
-    } else if (
-      !usesSupabase &&
-      (/^requirements[^/]*\.txt$/.test(name) || name === "pyproject.toml")
-    ) {
-      const text = await readText(context, file);
-      if (text && /^\s*supabase\b/im.test(text)) usesSupabase = true;
-    }
-  }
-  return { packages, nextPackages, usesSupabase };
 }
 
 /** Nearest ancestor directory with a package.json, or undefined. */
@@ -252,7 +207,7 @@ interface KeyMatch {
 }
 
 /** Service-role JWTs and `sb_secret_` keys in `text` (anon/publishable keys are never returned). */
-function findSecretKeys(text: string): KeyMatch[] {
+export function findSupabaseSecretKeys(text: string): KeyMatch[] {
   const out: KeyMatch[] = [];
   for (const match of text.matchAll(JWT)) {
     if (jwtRole(match[0]) === "service_role") out.push({ value: match[0], index: match.index });
@@ -265,7 +220,13 @@ function findSecretKeys(text: string): KeyMatch[] {
   return out;
 }
 
-function serviceRoleFinding(file: string, line: number, value: string, viaEnv?: string): Finding {
+function serviceRoleFinding(
+  file: string,
+  line: number,
+  value: string,
+  viaEnv?: string,
+  source = SOURCE,
+): Finding {
   const where = viaEnv
     ? `It is assigned to \`${viaEnv}\`, a variable the bundler copies into browser code.`
     : "This file is part of the code that is sent to every visitor's browser.";
@@ -287,6 +248,7 @@ function serviceRoleFinding(file: string, line: number, value: string, viaEnv?: 
       "server-side code such as Supabase Edge Functions or a backend, read from an environment " +
       "variable without a client prefix.",
     references: [REFS.apiKeys, REFS.cve],
+    source,
   });
 }
 
@@ -295,6 +257,7 @@ function secretInSourceFinding(
   line: number,
   value: string,
   tracked: boolean,
+  source = SOURCE,
 ): Finding {
   const kind = value.startsWith("sb_secret_") ? "secret (`sb_secret_`)" : "service-role";
   return makeFinding({
@@ -317,6 +280,7 @@ function secretInSourceFinding(
       "or shared, remove it from the file and read it from an environment variable such as " +
       "`SUPABASE_SERVICE_ROLE_KEY` (set on the server, never in git).",
     references: [REFS.apiKeys],
+    source,
   });
 }
 
@@ -352,11 +316,17 @@ function isScannable(file: string): boolean {
   );
 }
 
-function scanKeysAndEnv(
+/**
+ * Scans a file for hard-coded Supabase secret keys (`sb_secret_` and `service_role` JWTs),
+ * classifying client-side leaks as critical `supabase/service-role-in-client` and server-side
+ * leaks as `supabase/secret-key-in-source`, while leaving non-client `.env` values to `envFinding`.
+ */
+export function scanSupabaseKeys(
   file: string,
   text: string,
   shape: ProjectShape,
   tracked: boolean,
+  source = SOURCE,
 ): Finding[] {
   const findings: Finding[] = [];
   const keyLines = new Set<number>();
@@ -366,34 +336,46 @@ function scanKeysAndEnv(
     const line = lineAt(key.index);
     if (keyLines.has(line)) return;
     keyLines.add(line);
-    findings.push(secretInSourceFinding(file, line, key.value, tracked));
+    findings.push(secretInSourceFinding(file, line, key.value, tracked, source));
   };
   if (isDotenvFile(file)) {
     // Client-prefixed variables are browser-visible. Other values in a real `.env` file are the
     // secrets scanner's concern (committed `.env`); example and template files are committed by
     // design, so a real key there is hard-coded in the repository.
-    for (const key of findSecretKeys(text)) {
+    for (const key of findSupabaseSecretKeys(text)) {
       const lineStart = text.lastIndexOf("\n", key.index) + 1;
       const name = ENV_ASSIGNMENT.exec(text.slice(lineStart, key.index))?.[1];
       if (name && CLIENT_ENV_PREFIXES.some((p) => name.toUpperCase().startsWith(p))) {
         const line = lineAt(key.index);
         keyLines.add(line);
-        findings.push(serviceRoleFinding(file, line, key.value, name));
+        findings.push(serviceRoleFinding(file, line, key.value, name, source));
       } else if (!isEnvFile(file)) {
         inSource(key);
       }
     }
   } else if (isClientFile(file, shape)) {
-    for (const key of findSecretKeys(text)) {
+    for (const key of findSupabaseSecretKeys(text)) {
       const line = lineAt(key.index);
       keyLines.add(line);
-      findings.push(serviceRoleFinding(file, line, key.value));
+      findings.push(serviceRoleFinding(file, line, key.value, undefined, source));
     }
   } else {
-    for (const key of findSecretKeys(text)) inSource(key);
+    for (const key of findSupabaseSecretKeys(text)) inSource(key);
   }
+  return findings;
+}
+
+function scanKeysAndEnv(
+  file: string,
+  text: string,
+  shape: ProjectShape,
+  tracked: boolean,
+): Finding[] {
+  const findings = scanSupabaseKeys(file, text, shape, tracked);
   if (!isScannable(file)) return findings;
 
+  const keyLines = new Set(findings.map((f) => f.line).filter((l): l is number => l !== undefined));
+  const lineAt = lineLocator(text);
   const seen = new Set<string>();
   for (const match of text.matchAll(CLIENT_SECRET_ENV)) {
     const name = match[0];
@@ -592,11 +574,6 @@ interface ParsedFile {
   file: string;
   text: string;
   statements: Statement[];
-}
-
-function isMigrationFile(file: string): boolean {
-  if (extension(file) !== "sql") return false;
-  return file.startsWith("supabase/migrations/") || /(^|\/)migrations\//i.test(file);
 }
 
 /**
@@ -913,35 +890,31 @@ function bucketFindings(files: ParsedFile[]): Finding[] {
 const READ_CONCURRENCY = 16;
 
 async function scanSupabase(context: ScanContext): Promise<Finding[]> {
-  const shape = await readProjectShape(context);
+  const discovered = await discoverSupabaseCandidates(context);
+  const shape: ProjectShape = {
+    packages: discovered.packages,
+    nextPackages: discovered.nextPackages,
+    usesSupabase: discovered.usesSupabase,
+  };
   const findings: Finding[] = [];
-  const migrations: ParsedFile[] = [];
-  const migrationFiles = context.files.filter(isMigrationFile).sort();
   const perFile = await mapConcurrent(
     context.files.filter((file) => !BINARY_EXTENSION.test(file)),
     READ_CONCURRENCY,
     async (file) => {
-      const text = await readText(context, file);
+      // Reuse migration text already read during discovery instead of reading it a second time.
+      const text = discovered.migrationTexts.get(file) ?? (await readText(context, file));
       if (text === undefined) return [];
       return scanKeysAndEnv(file, text, shape, context.gitTracked?.has(file) === true);
     },
   );
   findings.push(...perFile.flat());
-  for (const file of migrationFiles) {
-    const text = await readText(context, file);
-    if (text === undefined) continue;
-    migrations.push({ file, ...splitSql(text) });
+  const supabaseMigrations: ParsedFile[] = [];
+  for (const file of discovered.supabaseMigrationFiles) {
+    const text = discovered.migrationTexts.get(file);
+    if (text !== undefined) {
+      supabaseMigrations.push({ file, ...splitSql(text) });
+    }
   }
-  // Generic `migrations/` folders count only in Supabase projects; plain Postgres apps that are
-  // not exposed through PostgREST do not need row-level security.
-  const supabaseMigrations = migrations.filter(
-    (parsed) =>
-      parsed.file.startsWith("supabase/") ||
-      shape.usesSupabase ||
-      /\bauth\s*\.\s*(?:uid\s*\(|users\b)|\bstorage\s*\.\s*buckets\b|\bto\s+(?:anon|authenticated)\b/i.test(
-        parsed.text,
-      ),
-  );
   if (supabaseMigrations.length > 0) {
     findings.push(
       ...rlsFindings(supabaseMigrations),

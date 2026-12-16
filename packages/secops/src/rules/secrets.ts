@@ -2,6 +2,7 @@ import type { Finding, ScanContext, Scanner, Severity } from "@opscrew/contracts
 import { maskSecret, shannonEntropy, TOKEN_PATTERNS } from "@opscrew/core";
 import { GIT_PLATFORMS } from "@opscrew/git-platforms";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { discoverSupabaseCandidates } from "../scan/candidates";
 import { createFinding } from "../scan/finding";
 import {
   BINARY_EXTENSION,
@@ -14,6 +15,7 @@ import {
   readText,
   splitLines,
 } from "../scan/text";
+import { scanSupabaseKeys } from "./supabase";
 
 const SOURCE = "opscrew-secrets";
 
@@ -24,7 +26,9 @@ const ROTATE =
 
 /**
  * A token family with a recognisable shape (spec 000 FR-007); the shapes the redactor also masks
- * come from core's {@link TOKEN_PATTERNS}. JWTs are left to the Supabase rules.
+ * come from core's {@link TOKEN_PATTERNS}. Supabase `service_role` JWTs and `sb_secret_` keys are
+ * checked by the Supabase scanner when applicable, or delegated to `scanSupabaseKeys` below when
+ * the Supabase scanner skips as not applicable.
  */
 interface TokenRule {
   id: string;
@@ -404,7 +408,11 @@ function filesToScan(context: ScanContext): string[] {
   return [...files].sort();
 }
 
-async function scanFile(context: ScanContext, file: string): Promise<Finding[]> {
+async function scanFile(
+  context: ScanContext,
+  file: string,
+  supabaseShape?: Parameters<typeof scanSupabaseKeys>[2],
+): Promise<Finding[]> {
   const name = basename(file);
   if (SKIPPED_FILES.has(name)) return [];
   if (KEY_CONTAINER.test(name)) {
@@ -427,7 +435,14 @@ async function scanFile(context: ScanContext, file: string): Promise<Finding[]> 
   if (BINARY_EXTENSION.test(name)) return [];
   const text = await readText(context, file);
   if (text === undefined) return [];
-  const findings = [...scanPrivateKeys(file, text), ...scanLines(file, text)];
+  const tracked = context.gitTracked?.has(file) === true;
+  const findings = [
+    ...scanPrivateKeys(file, text),
+    ...scanLines(file, text),
+    ...(supabaseShape === undefined
+      ? []
+      : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),
+  ];
   if (isEnvFile(file)) {
     const env = envFinding(context, file, text);
     if (env) findings.push(env);
@@ -442,9 +457,9 @@ const READ_CONCURRENCY = 16;
  * AWS, Stripe, Slack, Google, labelled Cloudflare tokens, the cloud server providers' tokens, URL passwords), generic
  * high-entropy values assigned to secret-like names, PEM private keys and key stores, and dotenv
  * files with values (git-tracked → critical `secrets/committed-env`; present but not ignored → high
- * `secrets/env-not-ignored`). JWTs and `sb_secret_` keys are left to the Supabase scanner, which
- * can tell service-role keys from public anon keys and reports them in client and server code.
- * Evidence is always masked with `maskSecret`.
+ * `secrets/env-not-ignored`). When `opscrew-supabase` skips as not applicable, this scanner also
+ * runs `scanSupabaseKeys` so leaked `service_role` JWTs and `sb_secret_` keys are still caught with
+ * full client/server classification. Evidence is always masked with `maskSecret`.
  */
 export function createSecretsScanner(): Scanner {
   return {
@@ -452,8 +467,16 @@ export function createSecretsScanner(): Scanner {
     kind: "builtin",
     isAvailable: async () => true,
     async scan(context) {
+      const supabase = await discoverSupabaseCandidates(context);
+      const supabaseShape = supabase.applicable
+        ? undefined
+        : {
+            packages: supabase.packages,
+            nextPackages: supabase.nextPackages,
+            usesSupabase: supabase.usesSupabase,
+          };
       const results = await mapConcurrent(filesToScan(context), READ_CONCURRENCY, (file) =>
-        scanFile(context, file),
+        scanFile(context, file, supabaseShape),
       );
       return results.flat();
     },

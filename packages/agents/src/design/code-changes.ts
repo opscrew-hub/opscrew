@@ -107,8 +107,13 @@ const SERVER_ENTRY = [
   /\bFlask\(__name__/,
   /\bcreateServer\(/,
 ];
-/** Scan rules whose findings are hard-coded secrets (built-in, gitleaks and Supabase service role). */
-const SECRET_RULE_PREFIXES = ["secrets/", "gitleaks/", "supabase/service-role-"];
+/** Scan rules whose findings are hard-coded secrets (built-in, gitleaks and Supabase keys). */
+const SECRET_RULE_PREFIXES = [
+  "secrets/",
+  "gitleaks/",
+  "supabase/service-role-",
+  "supabase/secret-key-",
+];
 
 /** `<dir>/<path>` for a repo-relative folder, or `path` for the repository root. */
 export function under(dir: string, path: string): string {
