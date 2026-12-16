@@ -144,11 +144,11 @@ export { type HostListKind, hostListKind } from "@opscrew/plan-schema";
 
 /**
  * True for a variable that holds the app's own address, which `design` plans as `derived` and
- * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338). They
- * hold no secret.
+ * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338), and
+ * Symfony's `DEFAULT_URI` (083), which `design` plans for Symfony apps only. They hold no secret.
  */
 export function addressVariable(name: string): boolean {
-  return hostListKind(name) !== undefined || name === "APP_URL";
+  return hostListKind(name) !== undefined || name === "APP_URL" || name === "DEFAULT_URI";
 }
 
 /**
@@ -605,6 +605,19 @@ function appUrlValue(plan: DeployPlan, serverHost: string | undefined): string |
 }
 
 /**
+ * Symfony's `DEFAULT_URI` (the router's URL outside a request): {@link appUrlValue}, but on this
+ * computer the app's HTTPS address there (`localAddress`: `https://<app>.localhost`, with the port
+ * when it is not 443), `serverHost` being its hostname.
+ */
+function defaultUriValue(plan: DeployPlan, serverHost: string | undefined): string | undefined {
+  if (plan.target.provider !== "localhost" || serverHost === undefined || serverHost === "") {
+    return appUrlValue(plan, serverHost);
+  }
+  const port = plan.target.ports.https === 443 ? "" : `:${plan.target.ports.https}`;
+  return `https://${serverHost}${port}`;
+}
+
+/**
  * The value of a host list: the hosts the plan serves (the domain, and `www.<domain>` when
  * planned), or without a domain the server's address. Comma-separated; origins use `https://` on
  * a domain and `http://` on the bare address (it has no certificate). Undefined when neither is
@@ -867,11 +880,13 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     let value: string | undefined;
     if (serviceUrl !== undefined) {
       value = serviceUrl;
-    } else if (hostList !== undefined || (derived && variable.name === "APP_URL")) {
+    } else if (hostList !== undefined || (derived && addressVariable(variable.name))) {
       value =
-        hostList === undefined
-          ? appUrlValue(plan, options.serverHost)
-          : hostListValue(hostList, plan, options.serverHost);
+        hostList !== undefined
+          ? hostListValue(hostList, plan, options.serverHost)
+          : variable.name === "DEFAULT_URI"
+            ? defaultUriValue(plan, options.serverHost)
+            : appUrlValue(plan, options.serverHost);
       if (value === undefined) {
         unresolved.push(variable.name);
         continue;

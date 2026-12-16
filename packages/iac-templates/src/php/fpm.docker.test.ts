@@ -40,8 +40,9 @@ const PLAIN_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-plain", impo
 const AUTH_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-auth.json", import.meta.url));
 const LARAVEL_EXAMPLE = fileURLToPath(new URL("../../../../examples/laravel-app", import.meta.url));
 /**
- * A Symfony 7.4 skeleton with a bundle whose public assets assets:install copies, and a controller
- * that reports the kernel's environment, folders and secret (as its SHA-256).
+ * A Symfony 7.4 skeleton with AssetMapper, a bundle whose public assets assets:install copies, and
+ * a controller that reports the kernel's environment, folders, secret (as its SHA-256) and
+ * DEFAULT_URI.
  */
 const SYMFONY_FIXTURE = fileURLToPath(new URL("./__fixtures__/php-fpm-symfony", import.meta.url));
 
@@ -195,11 +196,15 @@ function symfonyOptions(build: { phpSymfonyBuildWarmup?: boolean } = {}): PhpFpm
     extensions: composerExtensions(SYMFONY_FIXTURE),
     trustedProxies: TRUSTED,
     stopGraceSeconds: 40,
-    appStages: phpFpmSymfonyStages({ facts: SYMFONY_FACTS, build }),
+    // Its composer.lock installs symfony/asset-mapper, as detectPhpRuntime reports it.
+    appStages: phpFpmSymfonyStages({ facts: SYMFONY_FACTS, build, assetMapper: true }),
   };
 }
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** The app's address, as design fills DEFAULT_URI; the build's placeholder is http://localhost. */
+const DEFAULT_URI = "https://shop.example.test";
 
 describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
   it.each(Object.keys(PHP_RUNTIME_IMAGES) as PhpMinor[])(
@@ -405,7 +410,7 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
       expect(missing.stderr).toContain("opscrew: APP_SECRET is not set");
 
       const secret = randomBytes(32).toString("hex");
-      const name = await start(tag, { ...env, APP_SECRET: secret }, "/");
+      const name = await start(tag, { ...env, APP_SECRET: secret, DEFAULT_URI }, "/");
       expect(JSON.parse(curl(name, "/"))).toEqual({
         uid: 10001,
         env: "prod",
@@ -413,9 +418,17 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         cache_dir: "/tmp/symfony/cache/prod",
         log_dir: "/tmp/symfony/log",
         secret_sha256: sha256(secret),
+        default_uri: DEFAULT_URI,
       });
       const status = (path: string) => curl(name, path, ["-o", "/dev/null", "-w", "%{http_code}"]);
       expect(status("/bundles/opscrewfixture/fixture.css")).toBe("200");
+      // AssetMapper's compiled assets, under versioned names.
+      const manifest = JSON.parse(
+        docker(["exec", name, "cat", "/app/public/assets/manifest.json"]),
+      );
+      expect(manifest["styles/app.css"]).toMatch(/^\/assets\/styles\/app-[\w-]+\.css$/);
+      expect(curl(name, manifest["styles/app.css"])).toContain("skyblue");
+      expect(status(manifest["app.js"])).toBe("200");
       expect(docker(["exec", name, "ls", "/app/public/bundles"])).toBe("opscrewfixture");
       // .env.local.php holds APP_ENV only: no .env file reached the build.
       const dumped = docker([
@@ -460,10 +473,15 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
       expect(baked).toHaveLength(1);
       const name = await start(
         tag,
-        { ...renderPhpFpmImage(options).env, APP_SECRET: randomBytes(32).toString("hex") },
+        {
+          ...renderPhpFpmImage(options).env,
+          APP_SECRET: randomBytes(32).toString("hex"),
+          DEFAULT_URI,
+        },
         "/",
       );
-      expect(JSON.parse(curl(name, "/")).env).toBe("prod");
+      // The build's placeholder DEFAULT_URI is not in the cache it warmed.
+      expect(JSON.parse(curl(name, "/"))).toMatchObject({ env: "prod", default_uri: DEFAULT_URI });
       // The container compiled in the build, copied into /tmp/symfony/cache at boot.
       expect(containerDir(docker(["exec", name, "ls", "/tmp/symfony/cache/prod"]))).toEqual(baked);
       expect(stop(name)).toBe(0);

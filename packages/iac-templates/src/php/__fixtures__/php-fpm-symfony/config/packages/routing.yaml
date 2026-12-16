@@ -1,5 +1,9 @@
-# The skeleton's router.default_uri reads DEFAULT_URI; this fixture leaves it out, so APP_SECRET is
-# its only environment variable and its cache can warm in the build (phpSymfonyBuildWarmup).
+framework:
+    router:
+        # Configure how to generate URLs in non-HTTP contexts, such as CLI commands.
+        # See https://symfony.com/doc/current/routing.html#generating-urls-in-commands
+        default_uri: '%env(DEFAULT_URI)%'
+
 when@prod:
     framework:
         router:

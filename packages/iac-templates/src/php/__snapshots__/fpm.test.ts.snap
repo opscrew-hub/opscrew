@@ -12,7 +12,7 @@ FROM opscrew-php AS build
 COPY --from=<pin:IMAGES.composer> /usr/bin/composer /usr/local/bin/composer
 # The app's Composer scripts run with no database, cache store or session to reach. This
 # environment stays in this stage, out of the image.
-ENV COMPOSER_ALLOW_SUPERUSER=1 APP_ENV=prod DB_CONNECTION=null CACHE_STORE=array CACHE_DRIVER=array SESSION_DRIVER=array APP_CACHE_DIR=/tmp/symfony/cache APP_LOG_DIR=/tmp/symfony/log
+ENV COMPOSER_ALLOW_SUPERUSER=1 APP_ENV=prod DB_CONNECTION=null CACHE_STORE=array CACHE_DRIVER=array SESSION_DRIVER=array DEFAULT_URI=http://localhost APP_CACHE_DIR=/tmp/symfony/cache APP_LOG_DIR=/tmp/symfony/log
 WORKDIR /app
 COPY composer.json composer.lock* ./
 # Private Composer registries' credentials reach this step only, as the BuildKit secret

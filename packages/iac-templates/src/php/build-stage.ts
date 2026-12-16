@@ -61,6 +61,11 @@ export interface PhpBuildStagesOptions {
   >;
   /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
   resolveImageDigest?: ResolveImageDigest;
+  /**
+   * True when a Symfony app's composer.lock installs `symfony/asset-mapper` (detection's
+   * `detectPhpRuntime().assetMapper`): the build compiles its assets.
+   */
+  assetMapper?: boolean;
 }
 
 /** The lines {@link phpBuildStages} renders. */
@@ -94,8 +99,11 @@ const LARAVEL_STORAGE = [
 
 /**
  * The environment the app's Composer scripts and `view:cache` run in: no database, cache store or
- * session to reach (Laravel 11's `CACHE_STORE` and Laravel 10's `CACHE_DRIVER`). It stays in the
- * `build` stage, out of the image.
+ * session to reach (Laravel 11's `CACHE_STORE` and Laravel 10's `CACHE_DRIVER`). For Symfony, a
+ * placeholder `DEFAULT_URI`, which the skeleton's router reads (`%env(DEFAULT_URI)%`) when a
+ * console command boots it: a non-secret stand-in for the build only, since the compiled container
+ * reads the variable when the app runs, where design fills it with the app's address. It stays in
+ * the `build` stage, out of the image.
  */
 function safeBuildEnv(framework: PhpFramework): Record<string, string> {
   return {
@@ -104,6 +112,7 @@ function safeBuildEnv(framework: PhpFramework): Record<string, string> {
     CACHE_STORE: "array",
     CACHE_DRIVER: "array",
     SESSION_DRIVER: "array",
+    ...(framework === "symfony" ? { DEFAULT_URI: "http://localhost" } : {}),
   };
 }
 
@@ -134,7 +143,7 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
     "# Dumping the autoloader runs the app's post-autoload-dump scripts (package:discover).",
     `RUN rm -f auth.json && ${dump}`,
   ];
-  if (framework === "symfony") stages.push(...symfonySteps(options.build));
+  if (framework === "symfony") stages.push(...symfonySteps(options.build, options.assetMapper));
   if (framework === "laravel" && options.build?.phpSkipPostAutoloadScripts === true) {
     stages.push(
       "# Without package:discover the views can't compile here; they compile when first served.",
@@ -167,11 +176,12 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
  * every `.env` file out of the build, so it holds only `APP_ENV=prod`, nothing secret, and the
  * app reads the rest from the container's environment); the bundles' public assets copied into
  * `public/bundles/` (Symfony hooks `assets:install` on `post-install-cmd`, which `--no-scripts`
- * skips), unless `phpSkipPostAutoloadScripts`; and with `phpSymfonyBuildWarmup` the cache warmed
+ * skips) and, for an app with AssetMapper, its assets compiled into `public/assets/`, both unless
+ * `phpSkipPostAutoloadScripts`; and with `phpSymfonyBuildWarmup` the cache warmed
  * into `/tmp/symfony/cache` and kept at `/app/.symfony-cache-prewarm`, which the entrypoint copies
  * back before its own `cache:warmup`.
  */
-function symfonySteps(build: PhpBuildStagesOptions["build"]): string[] {
+function symfonySteps(build: PhpBuildStagesOptions["build"], assetMapper = false): string[] {
   const steps = [
     "# Symfony's .env.local.php for prod: only APP_ENV=prod, since no .env file is in the build;",
     "# the app reads the rest, APP_SECRET among it, from the container's environment.",
@@ -182,6 +192,12 @@ function symfonySteps(build: PhpBuildStagesOptions["build"]): string[] {
       "# The bundles' public assets, which composer install's skipped scripts would have copied.",
       "RUN php bin/console assets:install public --no-interaction",
     );
+    if (assetMapper) {
+      steps.push(
+        "# AssetMapper's assets, versioned into public/assets/.",
+        "RUN php bin/console asset-map:compile --no-interaction",
+      );
+    }
   }
   if (build?.phpSymfonyBuildWarmup === true) {
     steps.push(

@@ -230,6 +230,31 @@ describe("phpBuildStages: Symfony", () => {
     expect(lines).toContain(DUMP_ENV);
   });
 
+  it("gives the build a placeholder DEFAULT_URI, which stays out of the image", () => {
+    const { stages: lines, app } = stages(SYMFONY);
+    const env = lines.find((l) => l.startsWith("ENV ")) ?? "";
+    expect(env).toContain("DEFAULT_URI=http://localhost");
+    expect(app.join("\n")).not.toContain("DEFAULT_URI");
+    expect(stages().stages.join("\n")).not.toContain("DEFAULT_URI");
+  });
+
+  it("compiles AssetMapper's assets after assets:install when the app locks symfony/asset-mapper", () => {
+    const COMPILE = "RUN php bin/console asset-map:compile --no-interaction";
+    expect(stages(SYMFONY).stages.join("\n")).not.toContain("asset-map:compile");
+    const { stages: lines } = stages({ ...SYMFONY, assetMapper: true });
+    expect(lines.indexOf(COMPILE)).toBe(lines.indexOf(ASSETS) + 2);
+    const skipped = stages({
+      ...SYMFONY,
+      assetMapper: true,
+      build: { phpSkipPostAutoloadScripts: true },
+    });
+    expect(skipped.stages.join("\n")).not.toContain("asset-map:compile");
+    for (const framework of ["laravel", "php"] as const) {
+      const other = stages({ framework, runtime: "php-fpm", assetMapper: true });
+      expect(other.stages.join("\n")).not.toContain("asset-map:compile");
+    }
+  });
+
   it("warms the cache in the build only with phpSymfonyBuildWarmup, keeping it at /app/.symfony-cache-prewarm", () => {
     expect(stages(SYMFONY).stages.join("\n")).not.toContain("cache:warmup");
     const { stages: lines } = stages({ ...SYMFONY, build: { phpSymfonyBuildWarmup: true } });

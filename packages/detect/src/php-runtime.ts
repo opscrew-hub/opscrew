@@ -51,6 +51,11 @@ export interface PhpRuntimeSignals {
     /** True when an `rr` binary sits in the app's folder. */
     binary: boolean;
   };
+  /**
+   * Symfony's AssetMapper, when composer.lock installs `symfony/asset-mapper` in production: the
+   * build compiles its assets (`asset-map:compile`).
+   */
+  assetMapper?: true;
   /** A WordPress site: classic (`wp-settings.php` or `wp-config*.php` at its root) or Bedrock. */
   wordpress?: {
     layout: "classic" | "bedrock";
@@ -353,6 +358,7 @@ export async function detectPhpRuntime(
     .filter((name) => name.startsWith("spiral/roadrunner-"))
     .sort();
   if (await has(".rr.yaml")) signals.roadrunner.config = at(".rr.yaml");
+  if (locked.has("symfony/asset-mapper")) signals.assetMapper = true;
 
   const wordpress = await wordpressLayout(has);
   if (wordpress !== undefined) {

@@ -134,6 +134,27 @@ describe("the PHP runtime signals of an app", () => {
     expect(signals.phpVersion).toEqual({ minor: "8.5", from: "constraint" });
   });
 
+  it("finds Symfony's AssetMapper only in composer.lock's production packages", async () => {
+    const composer = json({ require: { "symfony/framework-bundle": "7.4.*" } });
+    const locked = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": lock([{ name: "Symfony/Asset-Mapper", version: "v7.4.0" }]),
+    });
+    expect(locked.assetMapper).toBe(true);
+    const none = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": json({
+        packages: [{ name: "symfony/asset", version: "v7.4.0" }],
+        "packages-dev": [{ name: "symfony/asset-mapper", version: "v7.4.0" }],
+      }),
+    });
+    expect(none.assetMapper).toBeUndefined();
+    const unlocked = await runtimeOf({
+      "composer.json": json({ require: { "symfony/asset-mapper": "7.4.*" } }),
+    });
+    expect(unlocked.assetMapper).toBeUndefined();
+  });
+
   it("tells classic WordPress from Bedrock, with wp-config.php and .htaccess", async () => {
     const classic = await runtimeOf({
       "wp-settings.php": "<?php\n",

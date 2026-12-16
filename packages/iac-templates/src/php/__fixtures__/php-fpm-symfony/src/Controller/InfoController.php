@@ -15,6 +15,7 @@ final class InfoController
     public function __construct(
         private readonly KernelInterface $kernel,
         #[Autowire('%kernel.secret%')] private readonly string $secret,
+        #[Autowire('%env(DEFAULT_URI)%')] private readonly string $defaultUri,
     ) {
     }
 
@@ -28,6 +29,7 @@ final class InfoController
             'cache_dir' => $this->kernel->getCacheDir(),
             'log_dir' => $this->kernel->getLogDir(),
             'secret_sha256' => hash('sha256', $this->secret),
+            'default_uri' => $this->defaultUri,
         ]);
     }
 }

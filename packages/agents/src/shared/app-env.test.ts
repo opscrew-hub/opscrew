@@ -3,6 +3,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
 import {
+  addressVariable,
   appEnvText,
   assembleAppEnv,
   buildLinesText,
@@ -842,6 +843,40 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
     const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
     expect(later.values.app.APP_URL).toBeUndefined();
     expect(later.unresolved).toEqual(["APP_URL"]);
+  });
+
+  it("derives Symfony's DEFAULT_URI as APP_URL, but over HTTPS at the app's address on this computer", async () => {
+    const env: Env = [derived("DEFAULT_URI")];
+    const domain = await assembleAppEnv({
+      plan: on(env, [], { provider: "none", domain: "shop.example.com", www: true }),
+      dotenvText: "DEFAULT_URI=http://localhost\n",
+      serverHost: ADDRESS,
+    });
+    expect(domain.values.app.DEFAULT_URI).toBe("https://shop.example.com");
+    const address = await assembleAppEnv({ plan: on(env, []), serverHost: ADDRESS });
+    expect(address.values.app.DEFAULT_URI).toBe(`http://${ADDRESS}`);
+    const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
+    expect(later.unresolved).toEqual(["DEFAULT_URI"]);
+    for (const [https, port] of [
+      [443, ""],
+      [8443, ":8443"],
+    ] as const) {
+      const local = DeployPlanSchema.parse({
+        ...on(env, []),
+        target: {
+          provider: "localhost",
+          mode: "local-compose",
+          arch: "amd64",
+          ports: { https, http: https === 443 ? 80 : 8080 },
+          image: "local-build",
+          edge: "caddy",
+        },
+      });
+      const here = await assembleAppEnv({ plan: local, serverHost: "mysite.localhost" });
+      expect(here.values.app.DEFAULT_URI).toBe(`https://mysite.localhost${port}`);
+    }
+    // It holds the app's address, no secret.
+    expect(addressVariable("DEFAULT_URI")).toBe(true);
   });
 
   it("gives a plain PHP app's APP_ENV and APP_DEBUG their production values", async () => {
