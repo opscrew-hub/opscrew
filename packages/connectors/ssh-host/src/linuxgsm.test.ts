@@ -291,7 +291,7 @@ describe("bare-metal LinuxGSM host step (feature 082, ADR 0043)", () => {
     }
   });
 
-  it("generates symlink-hardened, visudo-required POSIX check/apply/verify scripts via stepScripts", () => {
+  it("generates symlink-hardened POSIX check/apply/verify scripts via stepScripts", () => {
     const installPlan = planLinuxGsm({
       app: "pz",
       enabled: true,
