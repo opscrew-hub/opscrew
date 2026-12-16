@@ -26,6 +26,7 @@ import { readDeclared } from "../declared";
 import { runPhase } from "../shared/phase-status";
 import { appDetectOptions } from "./detect-options";
 import { renderArchitectureMarkdown } from "./markdown";
+import { phpRuntimeSignals, withWordPressFacts } from "./php";
 import { ANALYST_SYSTEM_PROMPT, buildAnalystPrompt } from "./prompts";
 import { APP_KIND_LABELS, summarizeFacts } from "./summary";
 
@@ -174,13 +175,21 @@ export async function runAnalyze(
         "The repository has more files than OpsCrew inspects (20,000); detection may be incomplete.",
       );
     }
+    // A WordPress site detection names only through its PHP runtime signals (a classic site with
+    // its files committed) is served by OpsCrew's PHP-FPM image (083).
+    const detected = detection.facts.languages.includes("php")
+      ? withWordPressFacts(
+          detection.facts,
+          await phpRuntimeSignals(paths.root, detection.facts.appDir),
+        )
+      : detection.facts;
     const summarizeOptions = { appCandidates: detection.appCandidates };
-    const deterministic = summarizeFacts(detection.facts, summarizeOptions);
+    const deterministic = summarizeFacts(detected, summarizeOptions);
     let architecture: Architecture = {
       schemaVersion: 1,
       generatedAt: deps.clock.now().toISOString(),
       generator: { tool: "opscrew", version: deps.version },
-      facts: detection.facts,
+      facts: detected,
       summary: deterministic.summary,
       risks: deterministic.risks,
       aiEnriched: false,

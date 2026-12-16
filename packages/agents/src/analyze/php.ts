@@ -1,0 +1,51 @@
+/**
+ * Feature 083's PHP runtime signals, as analyze, design and adapt read them: detection's
+ * `detectPhpRuntime`, its PHP minor picked only from those OpsCrew has pinned images for, and the
+ * WordPress site it reports turned into the facts its PHP-FPM image serves it with.
+ */
+import { detectPhpRuntime, type PhpRuntimeSignals } from "@opscrew/detect";
+import { PHP_RUNTIME_IMAGES } from "@opscrew/iac-templates";
+import type { ProjectFacts } from "@opscrew/plan-schema";
+
+/** The PHP minors OpsCrew has pinned images for (T8303a), oldest first. */
+export const PINNED_PHP_MINORS: readonly string[] = Object.keys(PHP_RUNTIME_IMAGES);
+
+/** Detection's PHP runtime signals of the app in `appDir`, its PHP minor one OpsCrew pins. */
+export function phpRuntimeSignals(root: string, appDir: string): Promise<PhpRuntimeSignals> {
+  return detectPhpRuntime(root, appDir, PINNED_PHP_MINORS);
+}
+
+/** The folder each WordPress layout serves, relative to the app's. */
+const WORDPRESS_WEB_ROOTS: Readonly<
+  Record<NonNullable<PhpRuntimeSignals["wordpress"]>["layout"], string>
+> = {
+  classic: ".",
+  bedrock: "web",
+  composer: "public",
+};
+
+/** The port OpsCrew's PHP images serve on (and Railpack's, for a plain PHP app). */
+const PHP_PORT = 8080;
+
+/**
+ * `facts` for a WordPress site detection reports (`signals.wordpress`), which it may not name as a
+ * framework (a classic site with its files committed, with or without a composer.json): the
+ * `wordpress` framework, app kind `fullstack`, port 8080 unless detection found one, and the
+ * folder its layout serves as the web root. `facts` itself for any other app.
+ */
+export function withWordPressFacts(
+  facts: ProjectFacts,
+  signals: Pick<PhpRuntimeSignals, "wordpress">,
+): ProjectFacts {
+  const site = signals.wordpress;
+  if (site === undefined) return facts;
+  return {
+    ...facts,
+    frameworks: facts.frameworks.some((f) => f.name === "wordpress")
+      ? facts.frameworks
+      : [...facts.frameworks, { name: "wordpress", path: facts.appDir }],
+    appKind: "fullstack",
+    port: facts.port ?? PHP_PORT,
+    webRoot: WORDPRESS_WEB_ROOTS[site.layout],
+  };
+}
