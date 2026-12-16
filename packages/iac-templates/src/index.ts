@@ -80,6 +80,7 @@ export {
   RCLONE_PROVIDERS,
   rcloneSettings,
 } from "./offsite";
+export * from "./php/build-stage";
 export * from "./php/entrypoint";
 export * from "./php/sizer";
 export * from "./pins";

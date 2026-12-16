@@ -1,0 +1,307 @@
+import type { PhpFramework, ProjectFacts } from "@opscrew/plan-schema";
+import { checkPhpRuntimeConfig } from "@opscrew/secops";
+import { describe, expect, it } from "vitest";
+import { IMAGES } from "../pins";
+import { type PhpBuildStagesOptions, phpBuildStages } from "./build-stage";
+import { phpEntrypointEnv } from "./entrypoint";
+import type { SizedPhpRuntime } from "./sizer";
+
+function facts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
+  return {
+    name: "app",
+    languages: ["php"],
+    packageManager: "none",
+    frameworks: [{ name: "laravel", path: "." }],
+    appKind: "fullstack",
+    platformExport: { platform: "none", evidence: [] },
+    build: {},
+    runtimeVersions: {},
+    envVars: [],
+    services: [],
+    docker: {},
+    monorepo: false,
+    appDir: ".",
+    git: {},
+    ...overrides,
+  };
+}
+
+/** A Laravel app with Vite, as detection reports one with npm. */
+const VITE: Partial<ProjectFacts> = {
+  languages: ["javascript", "php"],
+  packageManager: "npm",
+  build: { installCommand: "npm ci", buildCommand: "npm run build" },
+};
+
+function stages(options: Partial<PhpBuildStagesOptions> = {}) {
+  return phpBuildStages({
+    runtime: "frankenphp-octane",
+    framework: "laravel",
+    base: "php",
+    facts: facts(),
+    ...options,
+  });
+}
+
+/** A whole Dockerfile as a renderer assembles one: its header and base stage, then these. */
+function dockerfile(options: Partial<PhpBuildStagesOptions> = {}): string {
+  const { stages: lines, app } = stages(options);
+  return [
+    `# syntax=${IMAGES.dockerfileSyntax.ref}`,
+    `FROM ${IMAGES.frankenphp84.ref} AS php`,
+    ...lines,
+    "FROM php",
+    ...app,
+    'ENTRYPOINT ["/usr/local/bin/opscrew-entrypoint"]',
+    "",
+  ].join("\n");
+}
+
+/** The `RUN` instruction whose command holds `needle`. */
+function runWith(lines: readonly string[], needle: string): string {
+  const line = lines.find((l) => l.startsWith("RUN ") && l.includes(needle));
+  if (line === undefined) throw new Error(`No RUN line holds ${needle}:\n${lines.join("\n")}`);
+  return line;
+}
+
+describe("phpBuildStages: Composer", () => {
+  it("installs with Composer's credentials only as a BuildKit secret, without dev packages or scripts", () => {
+    const { stages: lines } = stages();
+    const install = runWith(lines, "composer install");
+    expect(install).toMatch(
+      /^RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install /,
+    );
+    expect(install).toContain("--no-dev");
+    expect(install).toContain("--no-scripts");
+    expect(install).toContain("--no-interaction");
+    // No instruction names COMPOSER_AUTH but the secret mount.
+    const named = lines.filter((l) => !l.startsWith("#") && l.includes("COMPOSER_AUTH"));
+    expect(named).toEqual([install]);
+    expect(lines.some((l) => /^(ARG|ENV)\b.*COMPOSER_AUTH/.test(l))).toBe(false);
+  });
+
+  it("copies the pinned Composer and starts from the renderer's PHP stage", () => {
+    const { stages: lines } = stages({ base: "php-ext" });
+    expect(lines).toContain("FROM php-ext AS build");
+    expect(lines).toContain(
+      `COPY --from=${IMAGES.composer.ref} /usr/bin/composer /usr/local/bin/composer`,
+    );
+    expect(lines).toContain("WORKDIR /app");
+  });
+
+  it("installs from composer.json and its lock before the rest of the app is copied", () => {
+    const { stages: lines } = stages();
+    const manifests = lines.indexOf("COPY composer.json composer.lock* ./");
+    const install = lines.indexOf(runWith(lines, "composer install"));
+    const source = lines.indexOf("COPY . ./");
+    expect(manifests).toBeGreaterThan(-1);
+    expect(manifests).toBeLessThan(install);
+    expect(install).toBeLessThan(source);
+  });
+
+  it("dumps the optimized autoloader after the secret step, without the secret, running the app's scripts", () => {
+    const { stages: lines } = stages();
+    const dump = runWith(lines, "composer dump-autoload");
+    expect(lines.indexOf(dump)).toBeGreaterThan(lines.indexOf(runWith(lines, "composer install")));
+    expect(dump).not.toContain("--mount");
+    expect(dump).toContain("--optimize");
+    expect(dump).toContain("--no-dev");
+    expect(dump).not.toContain("--no-scripts");
+    expect(dump).not.toContain("--classmap-authoritative");
+  });
+
+  it("takes --classmap-authoritative and the scripts' opt-out from the plan", () => {
+    const dump = runWith(
+      stages({ build: { phpAuthoritativeAutoload: true, phpSkipPostAutoloadScripts: true } })
+        .stages,
+      "composer dump-autoload",
+    );
+    expect(dump).toContain("--classmap-authoritative");
+    expect(dump).toContain("--no-scripts");
+  });
+
+  it("runs the app's scripts under a safe build environment, which stays out of the image", () => {
+    const { stages: lines, app } = stages();
+    const env = lines.filter((l) => l.startsWith("ENV "));
+    for (const pair of [
+      "APP_ENV=production",
+      "DB_CONNECTION=null",
+      "CACHE_STORE=array",
+      "CACHE_DRIVER=array",
+      "SESSION_DRIVER=array",
+    ]) {
+      expect(env.join("\n")).toContain(pair);
+      expect(app.join("\n")).not.toContain(pair);
+    }
+    // Declared before the dump, which runs the scripts.
+    const firstEnv = lines.indexOf(env[0] ?? "");
+    expect(firstEnv).toBeLessThan(lines.indexOf(runWith(lines, "composer dump-autoload")));
+  });
+
+  it("builds a Symfony app in Symfony's prod environment", () => {
+    const env = stages({ framework: "symfony", runtime: "php-fpm" })
+      .stages.filter((l) => l.startsWith("ENV "))
+      .join("\n");
+    expect(env).toContain("APP_ENV=prod");
+    expect(env).not.toContain("APP_ENV=production");
+  });
+
+  it("keeps a committed auth.json out of the image", () => {
+    const { stages: lines } = stages();
+    const remove = runWith(lines, "rm -f auth.json");
+    expect(lines.indexOf(remove)).toBeGreaterThan(lines.indexOf("COPY . ./"));
+  });
+
+  it("copies an app in a subfolder from its folder", () => {
+    const { stages: lines } = stages({ facts: facts({ appDir: "apps/shop" }) });
+    expect(lines).toContain("COPY apps/shop/composer.json apps/shop/composer.lock* ./");
+    expect(lines).toContain("COPY apps/shop/ ./");
+  });
+
+  it("quotes a subfolder that needs it", () => {
+    const { stages: lines } = stages({ facts: facts({ appDir: "my shop" }) });
+    expect(lines).toContain('COPY ["my shop/composer.json", "my shop/composer.lock*", "./"]');
+    expect(lines).toContain('COPY ["my shop/", "./"]');
+  });
+});
+
+describe("phpBuildStages: Blade views", () => {
+  it("compiles Laravel's views into /tmp/laravel/views and keeps them at /app/.laravel-views-prewarm", () => {
+    const { stages: lines } = stages();
+    expect(lines.filter((l) => l.startsWith("ENV ")).join("\n")).toContain(
+      "VIEW_COMPILED_PATH=/tmp/laravel/views",
+    );
+    const cache = runWith(lines, "view:cache");
+    expect(cache).toContain("mkdir -p /tmp/laravel/views");
+    expect(cache).toContain("php artisan view:cache --no-interaction");
+    expect(cache).toContain("mv /tmp/laravel/views /app/.laravel-views-prewarm");
+    expect(lines.indexOf(cache)).toBeGreaterThan(
+      lines.indexOf(runWith(lines, "composer dump-autoload")),
+    );
+  });
+
+  it("compiles no views for another framework", () => {
+    for (const framework of ["symfony", "wordpress", "php"] as const) {
+      const all = Object.values(stages({ framework, runtime: "php-fpm" }))
+        .flat()
+        .join("\n");
+      expect(all).not.toContain("view:cache");
+      expect(all).not.toContain(".laravel-views-prewarm");
+    }
+  });
+});
+
+describe("phpBuildStages: Node.js assets", () => {
+  it("builds no assets stage for an app without a build script", () => {
+    const { stages: lines, app } = stages();
+    expect(lines.some((l) => l.includes(" AS assets"))).toBe(false);
+    expect(app).toContain("COPY --from=build /app /app");
+  });
+
+  it("builds the assets with npm on the pinned Node.js image, from the Composer stage's app", () => {
+    const { stages: lines, app } = stages({ facts: facts(VITE) });
+    const from = lines.indexOf(`FROM ${IMAGES.nodeAlpine.ref} AS assets`);
+    expect(from).toBeGreaterThan(lines.indexOf("FROM php AS build"));
+    expect(lines.slice(from)).toContain("COPY --from=build /app /app");
+    const build = runWith(lines.slice(from), "run build");
+    expect(build).toContain("if [ -f package-lock.json ]; then npm ci; else npm install; fi");
+    expect(build).toContain("npm run build");
+    expect(build).toContain("rm -rf node_modules");
+    expect(app).toContain("COPY --from=assets /app /app");
+    expect(app).not.toContain("COPY --from=build /app /app");
+  });
+
+  it("installs pnpm or Yarn with npm first", () => {
+    const pnpm = runWith(
+      stages({ facts: facts({ ...VITE, packageManager: "pnpm" }) }).stages,
+      "run build",
+    );
+    expect(pnpm).toContain('npm install -g --no-audit --no-fund "$spec"');
+    expect(pnpm).toContain("pnpm install --frozen-lockfile");
+    expect(pnpm).toContain("pnpm run build");
+    const yarn = runWith(
+      stages({ facts: facts({ ...VITE, packageManager: "yarn" }) }).stages,
+      "run build",
+    );
+    expect(yarn).toContain("rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg");
+    expect(yarn).toContain("yarn install --frozen-lockfile");
+    expect(yarn).toContain("yarn run build");
+  });
+
+  it("refuses a Bun app, saying what to do", () => {
+    expect(() => stages({ facts: facts({ ...VITE, packageManager: "bun" }) })).toThrow(
+      /npm, pnpm or Yarn/,
+    );
+  });
+});
+
+describe("phpBuildStages: the runtime stage", () => {
+  it("makes Laravel's storage folders for uid 10001 and runs as 10001:10001", () => {
+    const { app } = stages();
+    const dirs = runWith(app, "mkdir -p");
+    for (const dir of [
+      "storage/app/public",
+      "storage/framework/cache/data",
+      "storage/framework/sessions",
+      "storage/framework/views",
+      "storage/logs",
+    ]) {
+      expect(dirs).toContain(dir);
+    }
+    expect(dirs).toContain("chown -R 10001:10001 storage");
+    expect(app.at(-1)).toBe("USER 10001:10001");
+    expect(app.indexOf(dirs)).toBeLessThan(app.length - 1);
+  });
+
+  it("makes no folders for another framework, and still runs as 10001:10001", () => {
+    const { app } = stages({ framework: "php", runtime: "php-fpm" });
+    expect(app.some((l) => l.includes("mkdir"))).toBe(false);
+    expect(app.at(-1)).toBe("USER 10001:10001");
+  });
+
+  it("sets the entrypoint's environment, so docker exec reads the same caches", () => {
+    const cases: [SizedPhpRuntime, PhpFramework][] = [
+      ["frankenphp-octane", "laravel"],
+      ["php-fpm", "laravel"],
+      ["php-fpm", "symfony"],
+    ];
+    for (const [runtime, framework] of cases) {
+      const env = stages({ runtime, framework }).app.filter((l) => l.startsWith("ENV "));
+      for (const [name, value] of Object.entries(phpEntrypointEnv(runtime, framework))) {
+        expect(env.join("\n")).toContain(`${name}=${value}`);
+      }
+    }
+    expect(
+      stages({ runtime: "php-fpm", framework: "php" }).app.some((l) => l.startsWith("ENV ")),
+    ).toBe(false);
+  });
+});
+
+describe("phpBuildStages: the shared validator", () => {
+  it("passes checkPhpRuntimeConfig with no finding about the build", () => {
+    const cases: [SizedPhpRuntime, PhpFramework][] = [
+      ["frankenphp-octane", "laravel"],
+      ["php-fpm", "symfony"],
+      ["php-fpm", "wordpress"],
+      ["php-fpm", "php"],
+    ];
+    for (const [runtime, framework] of cases) {
+      for (const vite of [false, true]) {
+        const findings = checkPhpRuntimeConfig({
+          runtime,
+          framework,
+          // What the frankenphp-octane renderer sets (T8305), which this test has no part of.
+          env: runtime === "frankenphp-octane" ? { CADDY_SERVER_ADMIN_PORT: "2019" } : {},
+          files: [
+            {
+              path: "Dockerfile",
+              content: dockerfile({ runtime, framework, facts: facts(vite ? VITE : {}) }),
+            },
+          ],
+        });
+        expect(findings.filter((f) => f.severity === "high")).toEqual([]);
+        expect(findings.map((f) => f.ruleId)).not.toContain("php-runtime/composer-auth-build");
+      }
+    }
+  });
+});
