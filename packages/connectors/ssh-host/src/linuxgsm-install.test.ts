@@ -382,6 +382,55 @@ esac`,
     expect(oneLine.status, oneLine.stderr).toBe(0);
   });
 
+  it("reads Ubuntu's apt sources per stanza, as apt does (#398)", () => {
+    h.write("/etc/os-release", "ID=ubuntu\n");
+    // Stop right after the check: an arm64 server cannot take this game's i386 libraries.
+    h.stub("dpkg", 'if [ "$1" = --print-architecture ]; then echo arm64; fi');
+    const cases: [string, string, string, boolean][] = [
+      ["lower-case field names", "", "types: deb\ncomponents: main universe\n", true],
+      ["no space after the colon", "", "Types: deb\nComponents:universe\n", true],
+      ["a continuation line", "", "Types: deb\nComponents: main\n restricted universe\n", true],
+      [
+        "a later stanza",
+        "",
+        "Types: deb\nComponents: main\n\nTypes: deb-src deb\nComponents: universe\n",
+        true,
+      ],
+      ["a one-line source", "deb http://archive.ubuntu.com/ubuntu noble universe\n", "", true],
+      ["source packages only", "", "Types: deb-src\nComponents: main universe\n", false],
+      ["a disabled stanza", "", "Types: deb\nEnabled: no\nComponents: main universe\n", false],
+      ["another word for no", "", "Types: deb\nenabled: False\nComponents: universe\n", false],
+      ["an enabled stanza", "", "Types: deb\nEnabled: yes\nComponents: universe\n", true],
+      [
+        "a one-line source with options",
+        "deb [arch=amd64 signed-by=/usr/share/keyrings/ubuntu.gpg] http://archive.ubuntu.com/ubuntu noble main universe\n",
+        "",
+        true,
+      ],
+      ["a comment", "", "Types: deb\n# Components: universe\nComponents: main\n", false],
+      [
+        "a one-line source package",
+        "deb-src http://archive.ubuntu.com/ubuntu noble universe\n",
+        "",
+        false,
+      ],
+      [
+        "a commented one-line source",
+        "# deb http://archive.ubuntu.com/ubuntu noble universe\n",
+        "",
+        false,
+      ],
+    ];
+    for (const [what, list, sources, enabled] of cases) {
+      h.write("/etc/apt/sources.list", list);
+      h.write("/etc/apt/sources.list.d/ubuntu.sources", sources);
+      const result = run(scripts.apply);
+      expect(result.status, what).not.toBe(0);
+      expect(result.stderr.includes("Enable Ubuntu's universe component"), what).toBe(!enabled);
+      expect(result.stderr.includes("Use an x86-64 (amd64) server"), what).toBe(enabled);
+    }
+  });
+
   it("never asks for Ubuntu's universe component on another distribution", () => {
     h.write("/etc/os-release", 'NAME="Debian GNU/Linux"\nID=debian\nVERSION_CODENAME=bookworm\n');
     h.write("/etc/apt/sources.list", "deb http://deb.debian.org/debian bookworm main\n");

@@ -1022,9 +1022,35 @@ fi
 os_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d "\\"'" | head -n 1) || os_id=''
 if [ "$os_id" = ubuntu ]; then
   universe=0
-  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+  # One-line sources: a "deb" line naming universe.
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
     [ -f "$file" ] || continue
-    if grep -Eq '^[[:space:]]*(deb[[:space:]]|Components:).*[[:space:]]universe([[:space:]]|$)' "$file"; then
+    if awk '{ sub(/#.*/, "") } $1 == "deb" { for (i = 2; i <= NF; i++) if ($i == "universe") found = 1 } END { exit found ? 0 : 1 }' "$file"; then
+      universe=1
+    fi
+  done
+  # deb822 sources, stanza by stanza: field names in any case, values continued on indented
+  # lines; a stanza counts only with "deb" in Types, universe in Components and not turned off
+  # (Enabled: no, or another of apt's words for no).
+  for file in /etc/apt/sources.list.d/*.sources; do
+    [ -f "$file" ] || continue
+    if awk '
+      function stanza_end() {
+        if (types ~ / deb / && comps ~ / universe / && enabled !~ / (no|false|without|off|disable) /) found = 1
+        types = ""; comps = ""; enabled = ""; field = ""
+      }
+      function add(v) {
+        v = " " tolower(v) " "; gsub(/[ \\t]+/, " ", v)
+        if (field == "types") types = types v
+        else if (field == "components") comps = comps v
+        else if (field == "enabled") enabled = enabled v
+      }
+      /^#/ { next }
+      /^[ \\t]*$/ { stanza_end(); next }
+      /^[ \\t]/ { add($0); next }
+      { i = index($0, ":"); if (i == 0) { field = ""; next }
+        field = tolower(substr($0, 1, i - 1)); add(substr($0, i + 1)) }
+      END { stanza_end(); exit found ? 0 : 1 }' "$file"; then
       universe=1
     fi
   done
