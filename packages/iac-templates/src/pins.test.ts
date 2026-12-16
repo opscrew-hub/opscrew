@@ -461,7 +461,10 @@ describe("pins.ts", () => {
     expect(shas.size).toBe(Object.keys(PECL_EXTENSIONS).length);
     // The compile-time curl hooks of each Swoole flavour.
     expect(PECL_EXTENSIONS.swoole.configure).toEqual(["--enable-swoole-curl"]);
-    expect(PECL_EXTENSIONS.openswoole.configure).toEqual(["--enable-hook-curl"]);
+    expect(PECL_EXTENSIONS.openswoole.configure).toEqual([
+      "--enable-hook-curl",
+      "--enable-openssl",
+    ]);
     // OpenSwoole 26 needs PHP 8.3 or later.
     expect(PECL_EXTENSIONS.openswoole.php).toEqual(["8.3", "8.4", "8.5"]);
     expect(PECL_EXTENSIONS.swoole.php).toEqual(minors);

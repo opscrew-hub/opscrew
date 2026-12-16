@@ -37,9 +37,9 @@ import {
   toolDownloadUrl,
 } from "../pins";
 import { type PhpBuildStagesOptions, phpBuildStages } from "./build-stage";
+import { heredoc } from "./dockerfile";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
-import { heredoc } from "./fpm";
 import { PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS } from "./server";
 import {
   type PhpLimits,

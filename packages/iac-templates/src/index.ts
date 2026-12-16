@@ -88,6 +88,7 @@ export * from "./php/frankenphp-octane";
 export * from "./php/roadrunner";
 export * from "./php/server";
 export * from "./php/sizer";
+export * from "./php/swoole";
 export * from "./pins";
 export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
