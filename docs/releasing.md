@@ -11,9 +11,10 @@ which pin the same version. Follow these steps in order for every release.
   `main`: `gh workflow run localhost.yml --ref main`, then watch the run to its end.
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
 - Every `docs/guide/*.md` page syncs cleanly into `opscrew-hub/opscrew-website`: run
-  `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` in a checkout of
-  `opscrew-website` (then discard its working-tree edits with `git checkout -- . && git clean -fd
-  sites/docs/src/content/docs`), so missing `# heading` or link issues are caught before tagging.
+  `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` from the root of a clean
+  checkout of `opscrew-website`, with no local edits of your own (then discard the synced pages
+  with `git checkout -- . && git clean -fd sites/docs/src/content/docs`, which also drops any
+  other uncommitted edit there), so missing `# heading` or link issues are caught before tagging.
 - Core's template action pins match any merged Dependabot updates to
   `.github/workflows/opscrew-template-pins.yml`: run
   `node packages/iac-templates/scripts/update-pins.mjs --from-workflow` to copy newer pins (with
