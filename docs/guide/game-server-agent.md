@@ -102,10 +102,10 @@ game:
   and targets `=<serverScript>`).
 - **Drift:** `opscrew drift` reads the game server read-only and lists what provision would put
   back: a missing user, a game folder or tmux folder with another owner or mode, a changed
-  unit, a `linuxgsm.sh` that changed, isn't a regular file or is over 1 MiB, a missing or changed
-  journal helper or its sudoers rule (which `opscrew logs` uses), a service that doesn't start at
-  boot or failed, the agent's files, and a bare-metal service still on the server of a game you
-  moved to `runtime: docker`.
+  unit, a `linuxgsm.sh` that changed, isn't a regular file or is over 1 MiB, a journal helper or
+  its sudoers rule (which `opscrew logs` uses) that is missing, changed, or not root's with its
+  mode, a service that doesn't start at boot or failed, the agent's files, and a bare-metal
+  service still on the server of a game you moved to `runtime: docker`.
 - **Switching back to Docker:** provision removes the service, its unit and the agent's files
   when the committed plan had `runtime: linuxgsm`, or when it finds them on the server of a Docker
   game server. The game's files in `/srv/gamesrv/<app>` and its user stay.
@@ -114,9 +114,10 @@ game:
   game's files in `/srv/gamesrv/<app>` and the user `gamesrv-<app>` stay, and "What remains" says
   how to delete them, unless you pass `--delete-data`: then the destroy stops the user's
   processes, deletes its crontab, its files in `/tmp`, `/var/tmp` and `/dev/shm`, its game folder
-  and the user too. `opscrew destroy --undo-host` also stops a service an earlier destroy left on
-  the server, keeping its files. `opscrew retarget` away from the server stops the service there
-  and keeps the game's files.
+  and the user too. A disk mounted in the game folder stops the destroy with a message, before the
+  user goes: unmount it and run the command again. `opscrew destroy --undo-host` also stops a
+  service an earlier destroy left on the server, keeping its files. `opscrew retarget` away from
+  the server stops the service there and keeps the game's files.
 - **Moving the app:** `opscrew retarget` does not copy a LinuxGSM game's world: the game starts
   with a fresh world on the new side. The move's summary says so before you confirm it, and names
   the folder to back up first (`/srv/gamesrv/<app>` on the old side). Away from a cloud server,
