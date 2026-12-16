@@ -370,6 +370,119 @@ describe("renderPhpRoadRunnerImage", () => {
     });
   });
 
+  describe("an app's .rr.yaml that RoadRunner reads otherwise than it looks", () => {
+    const own = (config: string) => ({ config, binary: false, packages: OCTANE_PACKAGES });
+    /** The standalone config with the static middleware serving its folder, with `forbid` lines. */
+    const withStatic = (forbid: string) =>
+      STANDALONE_CONFIG.replace(
+        '  middleware: ["gzip"]\n',
+        `  middleware: ["static"]\n  static:\n    dir: .\n${forbid}`,
+      );
+
+    it("refuses a top-level include, whose files RoadRunner reads over OpsCrew's settings", () => {
+      for (const key of ["include", "Include"]) {
+        const config = `${STANDALONE_CONFIG}${key}: [.rr.prod.yaml]\n`;
+        expect(() => standalone({ roadrunner: own(config) }), key).toThrow(
+          /The app's \.rr\.yaml includes other files \(include\)[\s\S]*fold the included settings into \.rr\.yaml, then run OpsCrew again/,
+        );
+        expect(() => render({ roadrunner: own(config) }), key).toThrow(/includes other files/);
+      }
+    });
+
+    it("writes OpsCrew's settings onto the app's own keys, whatever their case", () => {
+      const octane = render({
+        roadrunner: own(
+          'version: "3"\nHTTP:\n  address: 127.0.0.1:8000\n  pool:\n    destroy_timeout: 1s\n',
+        ),
+      });
+      const text = octane.files[PHP_ROADRUNNER_FILES.config] as string;
+      expect(text.match(/^http:/gim)).toHaveLength(1);
+      expect(text.match(/destroy_timeout/gi)).toHaveLength(1);
+      expect(config(octane).HTTP).toMatchObject({
+        address: "0.0.0.0:8080",
+        pool: { destroy_timeout: "60s" },
+      });
+
+      const app = standalone({
+        roadrunner: own(
+          STANDALONE_CONFIG.replace(
+            "  pool:\n    num_workers: 4\n",
+            "  Pool:\n    num_workers: 4\n    Destroy_Timeout: 1s\n",
+          ),
+        ),
+      });
+      const rr = config(app);
+      expect(rr.http.Pool).toEqual({
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: RoadRunner reads the variable.
+        num_workers: "${OPSCREW_PHP_WORKERS}",
+        Destroy_Timeout: "60s",
+        supervisor: { exec_ttl: "60s" },
+      });
+      expect(rr.http.pool).toBeUndefined();
+    });
+
+    it("refuses two keys in one mapping that differ only in case", () => {
+      const twice = `${STANDALONE_CONFIG}HTTP:\n  address: 0.0.0.0:9000\n`;
+      expect(() => standalone({ roadrunner: own(twice) })).toThrow(
+        /The app's \.rr\.yaml has both http and HTTP, which RoadRunner reads as one setting/,
+      );
+      const nested = STANDALONE_CONFIG.replace(
+        "    num_workers: 4\n",
+        "    num_workers: 4\n    NUM_WORKERS: 2\n",
+      );
+      expect(() => standalone({ roadrunner: own(nested) })).toThrow(
+        /both http\.pool\.num_workers and http\.pool\.NUM_WORKERS/,
+      );
+    });
+
+    it("never serves a .php or .htaccess file as it is, keeping the app's own forbidden files", () => {
+      const standaloneRr = config(
+        standalone({ roadrunner: own(withStatic('    forbid: [".env", ".yaml", ".php"]\n')) }),
+      );
+      expect(standaloneRr.http.static).toEqual({
+        dir: ".",
+        forbid: [".env", ".yaml", ".php", ".htaccess"],
+      });
+      expect(config(standalone({ roadrunner: own(withStatic("")) })).http.static.forbid).toEqual([
+        ".php",
+        ".htaccess",
+      ]);
+      // With no static middleware, nothing to forbid.
+      expect(config(standalone()).http.static).toBeUndefined();
+
+      const octaneRr = config(
+        render({
+          roadrunner: own(
+            'version: "3"\nhttp:\n  static:\n    dir: public\n    forbid: [".env", ".yaml"]\n',
+          ),
+        }),
+      );
+      expect(octaneRr.http.static).toEqual({
+        dir: "/app/public",
+        forbid: [".env", ".yaml", ".php", ".htaccess"],
+      });
+    });
+
+    it("says which key must be a mapping when the app's holds a value", () => {
+      for (const [config, key] of [
+        ['version: "3"\nhttp:\n', "http"],
+        ['version: "3"\nhttp: on\n', "http"],
+        ['version: "3"\nhttp:\n  pool: 4\n', "http.pool"],
+      ]) {
+        expect(() => render({ roadrunner: own(config as string) }), config).toThrow(
+          `The app's .rr.yaml sets ${key} to a value, where RoadRunner expects a mapping of settings: fix ${key} in .rr.yaml, then run OpsCrew again.`,
+        );
+      }
+      expect(() =>
+        standalone({
+          roadrunner: own(withStatic('    forbid: ".php"\n')),
+        }),
+      ).toThrow(
+        "The app's .rr.yaml sets http.static.forbid to a value, where RoadRunner expects a list",
+      );
+    });
+  });
+
   describe("refuses inputs it can't render safely", () => {
     it("a drain shorter than the request timeout, or not whole seconds", () => {
       expect(() =>

@@ -630,6 +630,20 @@ function roadRunnerConfigHits(file: PhpRuntimeFile, env: ReadonlyMap<string, Env
       indirect.remediation,
     );
   }
+  // RoadRunner reads the included files after this one and lets their settings win.
+  const include = isMap(doc.contents)
+    ? doc.contents.items.find(
+        (pair) => isScalar(pair.key) && String(pair.key.value).toLowerCase() === "include",
+      )
+    : undefined;
+  if (include !== undefined) {
+    const offset = isScalar(include.key) ? include.key.range?.[0] : undefined;
+    return unreadable(
+      "includes other files (include), whose settings RoadRunner applies over its own",
+      offset === undefined ? undefined : lineOf(offset),
+      `Fold the included settings into ${file.path} and remove include, then run OpsCrew again.`,
+    );
+  }
   const hits: Hit[] = [];
   const all = leaves(doc.contents);
   const version = all.find((leaf) => leaf.key === "version");

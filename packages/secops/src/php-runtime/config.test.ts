@@ -686,6 +686,17 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
     ).toEqual(["high php-runtime/rr-listener"]);
   });
 
+  it("refuses a top-level include, whose files RoadRunner reads over this one", () => {
+    for (const key of ["include", "Include", "INCLUDE"]) {
+      const findings = rr(`${RR_YAML}${key}: [.rr.prod.yaml]\n`);
+      expect(rules(findings), key).toEqual(["high php-runtime/rr-config"]);
+      expect(findings[0]?.description).toContain("includes other files");
+      expect(findings[0]?.remediation).toContain("Fold the included settings into");
+    }
+    // Only at the top: a key of that name under another one is not RoadRunner's include.
+    expect(rr(`${RR_YAML}kv:\n  include:\n    driver: memory\n`)).toEqual([]);
+  });
+
   it("checks RoadRunner's own listeners only, not the services it connects to", () => {
     const token = fakeSecret("github-token");
     expect(
