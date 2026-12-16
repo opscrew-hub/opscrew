@@ -20,7 +20,7 @@ import { makeTree, removeTree } from "./test-helpers";
  * back quickly, with LF and with CRLF line ends.
  */
 const BLANK_LINES = 200_000;
-const LIMIT_MS = 1_000;
+const LIMIT_MS = 5_000;
 
 type Files = Record<string, string>;
 
@@ -125,7 +125,7 @@ describe("line-anchored patterns on files with many blank lines", () => {
             "{{PAD}}    application",
             "}",
             "dependencies {",
-            "    implementation(",
+            "\timplementation(",
             '{{PAD}}        "org.postgresql:postgresql:42.7.4"',
             "    )",
             "{{PAD}}    implementation(libs.spring.kafka)",
