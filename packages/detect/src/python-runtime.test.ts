@@ -312,12 +312,14 @@ describe("Django's settings and entrypoints (review of #404)", () => {
 });
 
 describe("app objects (review of #404)", () => {
-  it("skips docs, fixtures and migrations", async () => {
+  it("skips docs, fixtures, migrations and examples", async () => {
     const signals = await runtimeOf({
       "requirements.txt": "fastapi\nuvicorn\n",
       "docs/tutorial/app.py": "app = FastAPI()\n",
       "fixtures/app.py": "app = FastAPI()\n",
       "migrations/app.py": "app = FastAPI()\n",
+      "examples/basic.py": "app = FastAPI()\n",
+      "example/app.py": "app = FastAPI()\n",
       "src/svc/main.py": "app = FastAPI()\n",
     });
     expect(signals.asgi?.file).toBe("src/svc/main.py");

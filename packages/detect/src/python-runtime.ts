@@ -67,6 +67,9 @@ const WEB_FRAMEWORKS: Record<string, "asgi" | "wsgi"> = {
   flask: "wsgi",
 };
 
+/** Example code a project ships beside the app, never its entrypoint. */
+const EXAMPLES = /(?:^|\/)examples?\//;
+
 /** The shallowest path first, then by name. */
 const byDepth = (a: string, b: string) => depthOf(a) - depthOf(b) || (a < b ? -1 : 1);
 
@@ -118,7 +121,8 @@ export async function detectPythonRuntime(
         file.endsWith(".py") &&
         isWithin(dir, file) &&
         isRuntimeCodeFile(file) &&
-        !isNonAppEnvDir(file),
+        !isNonAppEnvDir(file) &&
+        !EXAMPLES.test(file),
     )
     .sort(byDepth)
     .slice(0, MAX_SOURCE_FILES);
