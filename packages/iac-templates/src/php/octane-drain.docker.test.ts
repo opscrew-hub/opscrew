@@ -17,10 +17,12 @@
  * `-vvv`, so its log shows the signal it passed on and to which process. Each case's expected
  * outcome is the spike's finding, so the test fails when a pin change alters one.
  *
- * Gated by `OPSCREW_DOCKER_TESTS=1`. It builds with its own BuildKit builder
- * (`opscrew-t8303b-builder`, 4 GiB and 4 CPUs) and runs each container with `--memory 4g --cpus
- * 4`, one at a time; afterwards it removes its containers, its images and the builder, whose
- * state holds the build cache.
+ * An on-demand harness: it runs only with both `OPSCREW_DOCKER_TESTS=1` and
+ * `OPSCREW_OCTANE_SPIKE=1` (about 15 to 20 minutes), so the PHP runtimes' CI job skips it; the
+ * renderers' own smoke tests check the drain on their real images. It builds with its own
+ * BuildKit builder (`opscrew-t8303b-builder`, on {@link BUILDKIT_IMAGE}, 4 GiB and 4 CPUs) and
+ * runs each container with `--memory 4g --cpus 4`, one at a time; afterwards it removes its
+ * containers, its images and the builder, whose state holds the build cache.
  */
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -48,7 +50,9 @@ import {
 } from "./sizer";
 
 function dockerSkipReason(): string | undefined {
-  if (process.env.OPSCREW_DOCKER_TESTS !== "1") return "set OPSCREW_DOCKER_TESTS=1 to run it";
+  if (process.env.OPSCREW_DOCKER_TESTS !== "1" || process.env.OPSCREW_OCTANE_SPIKE !== "1") {
+    return "it runs on demand: set OPSCREW_DOCKER_TESTS=1 and OPSCREW_OCTANE_SPIKE=1 to run it";
+  }
   const check = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], {
     timeout: 30_000,
     stdio: "ignore",
@@ -61,6 +65,12 @@ if (SKIP !== undefined) console.warn(`Skipping the 083 Octane drain-gate spike: 
 
 const PREFIX = "opscrew-t8303b";
 const BUILDER = `${PREFIX}-builder`;
+/**
+ * The builder's BuildKit image: `moby/buildkit:buildx-stable-1`, the tag buildx uses by default,
+ * pinned by its multi-arch index digest (amd64 and arm64, read from Docker Hub 2026-12-16).
+ */
+const BUILDKIT_IMAGE =
+  "moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c";
 const FIXTURES = fileURLToPath(new URL("./__fixtures__/octane-drain/", import.meta.url));
 const LARAVEL_APP = fileURLToPath(new URL("../../../../examples/laravel-app/", import.meta.url));
 
@@ -684,6 +694,8 @@ describe.skipIf(SKIP !== undefined)("083 Octane SIGTERM drain gate (T8303b)", ()
       "cpu-period=100000",
       "--driver-opt",
       "cpu-quota=400000",
+      "--driver-opt",
+      `image=${BUILDKIT_IMAGE}`,
     ]);
   }, 300_000);
 

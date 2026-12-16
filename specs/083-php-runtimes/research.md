@@ -59,8 +59,12 @@
 
 ## T8303b drain-gate spike (2026-12-16)
 
-**Harness:** `packages/iac-templates/src/php/octane-drain.docker.test.ts` (runs only with
-`OPSCREW_DOCKER_TESTS=1`; fixtures in `src/php/__fixtures__/octane-drain/`). It adds the pinned
+**Harness:** `packages/iac-templates/src/php/octane-drain.docker.test.ts`, kept as an on-demand
+harness: it runs only with both `OPSCREW_DOCKER_TESTS=1` and `OPSCREW_OCTANE_SPIKE=1` (about 15
+to 20 minutes), so the PHP runtimes' CI job skips it, and the renderers' own smoke tests (T8305,
+T8307, T8308) check the drain on their real images. Fixtures are in
+`src/php/__fixtures__/octane-drain/`; its BuildKit builder runs on `moby/buildkit:buildx-stable-1`
+pinned by digest in the test. It adds the pinned
 `laravel/octane` 2.28.0 (and `spiral/roadrunner-http` 4.2.3, every added package pinned, no locked
 package changed) to `examples/laravel-app` (Laravel 13.37, PHP 8.4), builds on the pinned
 `PHP_RUNTIME_IMAGES["8.4"]` images with `ext-pcntl`, the pinned tini, the pinned Swoole 6.3.1 /
