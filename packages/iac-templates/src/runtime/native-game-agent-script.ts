@@ -171,7 +171,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
     };
     if (!allowed) return refuse("Action outside the approved bounds.");
     if (action === "config-edit") {
-      if (!validEdit(bounds, request)) return refuse("Use an approved config file, keys and single-line values.");
+      if (!validEdit(bounds, request)) return refuse("Use an approved config file and keys, each value " + CONFIG_VALUE_RULE + ".");
       entry.target = request.path;
       entry.keys = Object.keys(request.updates);
     }

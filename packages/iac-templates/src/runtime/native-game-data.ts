@@ -1,4 +1,4 @@
-import { GAME_CONFIG_PATCH } from "./game-agent-script";
+import { GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script";
 
 /** A key must name exactly one plain assignment, never a comment, section or escape. */
 export const NATIVE_CONFIG_KEY = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -11,6 +11,7 @@ export const NATIVE_GAME_DATA = String.raw`
 const CONFIG_KEY = ${NATIVE_CONFIG_KEY};
 const BACKUP_ID = /^world-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[0-9a-f]{12}$/;
 const BUILD_ID = /^sha256:[0-9a-f]{64}$/;
+${GAME_CONFIG_EDIT_CHECKS.slice(1)}
 function requireSafe(ok) {
   if (!ok) throw new Error("Invalid game data or action bounds.");
 }
@@ -27,7 +28,8 @@ function validateDataBounds(b) {
   const actions = b.allowedActions;
   if (actions.includes("config-edit")) {
     requireSafe(Array.isArray(b.writableConfigs) && b.writableConfigs.length &&
-      b.writableConfigs.every((cfg) => relative(cfg.path) && /\.(properties|ini|cfg|conf|txt)$/i.test(cfg.path) &&
+      b.writableConfigs.every((cfg) => relative(cfg.path) && !LINUXGSM_OWN_CONFIG.test(cfg.path) &&
+        /\.(properties|ini|cfg|conf|txt)$/i.test(cfg.path) &&
         Array.isArray(cfg.allowedKeys) && cfg.allowedKeys.length &&
         cfg.allowedKeys.every((key) => typeof key === "string" && CONFIG_KEY.test(key))));
   }
@@ -51,8 +53,7 @@ function validEdit(b, request) {
   if (!allowed || !values || typeof values !== "object" || Array.isArray(values)) return false;
   const entries = Object.entries(values);
   return entries.length > 0 && entries.length <= 50 && entries.every(([key, value]) =>
-    allowed.allowedKeys.includes(key) && typeof value === "string" && value.length <= 1024 &&
-    !/[\x00-\x1f\x7f-\x9f\u2028\u2029]|\\$/.test(value));
+    allowed.allowedKeys.includes(key) && validConfigValue(value));
 }
 
 function directory(root, name = "", create = false) {

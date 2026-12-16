@@ -296,6 +296,15 @@ export const ALLOWED_GAME_CONFIG_EXTENSIONS = [
   ".txt",
 ] as const;
 
+/**
+ * LinuxGSM's own config folders (case-insensitive). LinuxGSM reads the files inside them as shell
+ * scripts, so a key=value line written there would run as a command.
+ */
+const LINUXGSM_CONFIG_SEGMENTS = new Set(["lgsm", "config-lgsm"]);
+
+/** LinuxGSM's secrets file prefix (`secrets-common.cfg`, `secrets-<instance>.cfg`), case-insensitive. */
+const LINUXGSM_SECRETS_PREFIX = "secrets-";
+
 /** Exact filenames forbidden regardless of directory (case-insensitive). */
 const FORBIDDEN_BASENAMES = new Set([
   ".env",
@@ -491,13 +500,22 @@ export function gameServerDataDirIssue(rawPath: string): string | undefined {
 }
 
 /**
- * Validates a writable config file path: must satisfy {@link gameServerPathIssue} AND end in a
- * supported `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured
- * formats like `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).
+ * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, stay out of
+ * LinuxGSM's own `lgsm`/`config-lgsm` folders and `secrets-*` files, AND end in a supported
+ * `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured formats like
+ * `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).
  */
 export function gameServerWritableConfigPathIssue(rawPath: string): string | undefined {
   const baseIssue = gameServerPathIssue(rawPath);
   if (baseIssue !== undefined) return baseIssue;
+  const segments = rawPath.toLowerCase().split("/");
+  const lgsm = segments.find((segment) => LINUXGSM_CONFIG_SEGMENTS.has(segment));
+  if (lgsm !== undefined) {
+    return `must not be inside LinuxGSM's own \`${lgsm}\` folder, because LinuxGSM reads those files as shell scripts; remove this writableConfigs entry`;
+  }
+  if ((segments[segments.length - 1] ?? "").startsWith(LINUXGSM_SECRETS_PREFIX)) {
+    return "must not be a LinuxGSM `secrets-*` file, because those files hold secrets; remove this writableConfigs entry";
+  }
   const lower = rawPath.toLowerCase();
   if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
     return `must use a supported key=value config extension (${ALLOWED_GAME_CONFIG_EXTENSIONS.join(", ")}) so config-edit never corrupts structured files like JSON or YAML`;

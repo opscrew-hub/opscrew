@@ -165,6 +165,9 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   (`PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
   `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`)
   are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`.
+  LinuxGSM's own files can't be granted either: anything in an `lgsm` or `config-lgsm` folder
+  (LinuxGSM reads them as shell scripts) and `secrets-*` files. An edited value is one line of up
+  to 1024 characters and can't contain control characters or any of `` $ ` \ ; | & < > " ' ``.
 - **`worldDir` and `backupLimits`**: backups are stored in an isolated sibling host folder
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder

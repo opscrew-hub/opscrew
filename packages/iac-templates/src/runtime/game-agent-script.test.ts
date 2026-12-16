@@ -708,6 +708,71 @@ describe("the game-server agent's config-edit", () => {
     });
   });
 
+  it.each([
+    ["a semicolon", "a;b"],
+    ["a command substitution", "$(x)"],
+    ["a backtick", "a`b"],
+    ["a newline", "a\nb"],
+    ["a backslash", "a\\b"],
+    ["a pipe", "a|b"],
+    ["an ampersand", "a&b"],
+    ["a redirect", "a>b"],
+    ["a quote", 'a"b'],
+    ["an apostrophe", "a'b"],
+    ["a control character", "a\tb"],
+    ["more than 1024 characters", "x".repeat(1025)],
+    ["a number instead of text", 100],
+    ["an object instead of text", { a: 1 }],
+  ])("refuses a value with %s and writes nothing", async (_label, value) => {
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, {
+      ...edit("cfg-4", {}),
+      updates: { "max-players": "20", motd: value },
+    });
+
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain('Config value for "motd"');
+    expect(read(file)).toBe(original);
+    expect(readdirSync(at("game-data/serverfiles"))).toEqual(["server.properties"]);
+    expect(audit().at(-1)).toMatchObject({ requestId: "cfg-4", outcome: "refused" });
+  });
+
+  it("still sets plain values, MOTD punctuation included", async () => {
+    const agent = await loadAgent();
+    const motd = "Welcome! Ready? Rules: no griefing, be kind - see /rules (v2.1)_ok";
+    for (const [id, value] of [
+      ["cfg-5", "My Server 2"],
+      ["cfg-6", "100"],
+      ["cfg-7", "true"],
+      ["cfg-8", motd],
+      ["cfg-9", "x".repeat(1024)],
+    ] as const) {
+      expect(await agent.handleAction(CONFIG, edit(id, { motd: value }))).toEqual({
+        ok: true,
+        requestId: id,
+      });
+      expect(read(file)).toBe(`# A server\nmotd=${value}\npvp=true\n`);
+    }
+  });
+
+  it.each(["config-lgsm/x/common.cfg", "lgsm/config-lgsm/x/x.cfg", "secrets-common.cfg"])(
+    "refuses an edit of LinuxGSM's own config file %j even when the bounds grant it",
+    async (relPath) => {
+      const folder = relPath.split("/").slice(0, -1).join("/");
+      if (folder) mkdirSync(at(`game-data/${folder}`), { recursive: true });
+      writeFileSync(at(`game-data/${relPath}`), "motd=old\n");
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(
+        { ...CONFIG, writableConfigs: [{ path: relPath, allowedKeys: ["motd"] }] },
+        { requestId: "cfg-10", action: "config-edit", path: relPath, updates: { motd: "new" } },
+      );
+
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("LinuxGSM");
+      expect(read(`game-data/${relPath}`)).toBe("motd=old\n");
+    },
+  );
+
   it("leaves a file of another user as it is, since the agent's copy would change its owner", async () => {
     const agent = await loadAgent();
     // The game's own user owns the file: the edit's first fstat, the file's, reports its ids.

@@ -35,6 +35,20 @@ function redactValue(value, maxLen) {
   return value;
 }`;
 
+/**
+ * Script source of the shared config-edit checks, written into both agents. LinuxGSM reads its own
+ * `lgsm` and `config-lgsm` folders as shell scripts and keeps secrets in `secrets-*` files, so
+ * neither is edited. A value is plain text: control characters and the characters a shell gives
+ * meaning to are refused, since key=value lines are written unquoted.
+ */
+export const GAME_CONFIG_EDIT_CHECKS = String.raw`
+const LINUXGSM_OWN_CONFIG = /(?:^|\/)(?:lgsm|config-lgsm)\/|(?:^|\/)secrets-[^\/]*$/i;
+const CONFIG_VALUE_REFUSED = /[\x00-\x1f\x7f-\x9f\u2028\u2029$\`\\;|&<>"']/;
+const CONFIG_VALUE_RULE = "one line of up to 1024 characters, without control characters or any of $ \` \\ ; | & < > \" or '";
+function validConfigValue(value) {
+  return typeof value === "string" && value.length <= 1024 && !CONFIG_VALUE_REFUSED.test(value);
+}`;
+
 /** Shared key=value patch, after each backend has validated the path, keys and values. */
 export const GAME_CONFIG_PATCH = `
   // The final newline ends the last line; it starts no empty one.
@@ -137,6 +151,7 @@ const AGENT_TOKEN = process.env.OPSCREW_GAME_AGENT_TOKEN || "";
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 const ALLOWED_CONFIG_EXTS = new Set([".properties", ".ini", ".cfg", ".conf", ".txt"]);
+${GAME_CONFIG_EDIT_CHECKS.slice(1)}
 const MAX_WS_MESSAGE_BYTES = 65_536;
 const MAX_CONSOLE_OUTPUT_BYTES = 65_536;
 const MAX_CONSOLE_CMD_CHARS = 256;
@@ -555,13 +570,24 @@ function auditBuildId(marker, info) {
 function applyConfigEdit(bounds, relPath, updates) {
   const rule = (bounds.writableConfigs || []).find((entry) => entry.path === relPath);
   if (!rule) throw new Error(\`Config file not allowlisted: \${relPath}\`);
+  if (LINUXGSM_OWN_CONFIG.test(relPath)) {
+    throw new Error(
+      \`Config file \${relPath} is LinuxGSM's own: LinuxGSM reads it as a shell script or it holds secrets, so the agent never edits it.\`,
+    );
+  }
   const ext = path.extname(relPath).toLowerCase();
   if (!ALLOWED_CONFIG_EXTS.has(ext)) {
     throw new Error(\`Config file extension "\${ext || "(none)"}" is not supported for key=value edits.\`);
   }
+  if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+    throw new Error("Config updates must be an object of key=value pairs.");
+  }
   const allowed = new Set(rule.allowedKeys || []);
-  for (const key of Object.keys(updates || {})) {
+  for (const [key, value] of Object.entries(updates)) {
     if (!allowed.has(key)) throw new Error(\`Config key not allowlisted: \${key}\`);
+    if (!validConfigValue(value)) {
+      throw new Error(\`Config value for "\${key}" must be \${CONFIG_VALUE_RULE}.\`);
+    }
   }
   const target = resolveInsideDataRoot(relPath);
   let current = "";

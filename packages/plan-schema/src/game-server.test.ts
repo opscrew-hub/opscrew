@@ -347,6 +347,40 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
   });
 
   it.each([
+    ["config-lgsm/x/common.cfg", "shell scripts"],
+    ["lgsm/config-lgsm/x/x.cfg", "shell scripts"],
+    ["LGSM/server.cfg", "shell scripts"],
+    ["serverfiles/Config-LGSM/x/x.cfg", "shell scripts"],
+    ["secrets-common.cfg", "hold secrets"],
+    ["config-lgsm/x/Secrets-x.cfg", "shell scripts"],
+    ["serverfiles/SECRETS-armarserver.cfg", "hold secrets"],
+  ])("keeps LinuxGSM's own config file %j out of writableConfigs", (badPath, why) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      enabled: true,
+      allowedActions: ["config-edit"],
+      writableConfigs: [{ path: badPath, allowedKeys: ["motd"] }],
+    });
+    expect(parsed.success, badPath).toBe(false);
+    const message = parsed.error?.issues[0]?.message ?? "";
+    expect(message).toContain(why);
+    expect(message).toContain("remove");
+  });
+
+  it.each([
+    "serverfiles/server.cfg",
+    "lgsm-notes.txt",
+    "config/lgsmish/server.cfg",
+    "secretsauce.cfg",
+  ])("still grants the game's own config file %j", (goodPath) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      enabled: true,
+      allowedActions: ["config-edit"],
+      writableConfigs: [{ path: goodPath, allowedKeys: ["motd"] }],
+    });
+    expect(parsed.success, goodPath).toBe(true);
+  });
+
+  it.each([
     "PASSWORD",
     "PASS",
     "PW",

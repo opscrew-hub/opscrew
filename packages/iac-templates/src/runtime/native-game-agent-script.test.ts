@@ -154,6 +154,65 @@ describe("native LinuxGSM action agent (#381)", () => {
     ).toThrow();
     expect(readFileSync(join(data, "server.cfg"), "utf8")).toBe("name=new\nother=preserved\n");
   });
+  it("refuses values with control or shell characters, too long or not a string, and writes nothing", async () => {
+    const { data, env } = folders();
+    const request = { action: "config-edit", path: "server.cfg" };
+    const refused = ["a;b", "$(x)", "a`b", "a\nb", "a\\b", "a|b", "a&b", "a<b", 'a"b', "a'b"];
+    for (const value of [...refused, "x".repeat(1025), 100, null, ["a"]]) {
+      expect(() =>
+        runData(env, dataBounds, "--data", { ...request, updates: { name: value } }),
+      ).toThrow();
+    }
+    expect(readFileSync(join(data, "server.cfg"), "utf8")).toBe("name=old\nother=preserved\n");
+    const s = setup(dataBounds.allowedActions);
+    const socket = s.open();
+    for (const value of refused) {
+      const reply = await socket.ask("config-edit", {
+        path: "server.cfg",
+        updates: { name: value },
+      });
+      expect(reply).toMatchObject({ ok: false });
+      expect(String(reply?.error)).toContain("$ ` \\ ; | & < > \" or '");
+    }
+    expect(s.execute).not.toHaveBeenCalled();
+  });
+  it("still sets plain values, MOTD punctuation included", () => {
+    const { data, env } = folders();
+    const motd = "Welcome! Ready? Rules: no griefing, be kind - see /rules (v2.1)_ok";
+    for (const value of ["My Server 2", "100", "true", motd, "x".repeat(1024)]) {
+      expect(
+        runData(env, dataBounds, "--data", {
+          action: "config-edit",
+          path: "server.cfg",
+          updates: { name: value },
+        }),
+      ).toEqual({ ok: true });
+      expect(readFileSync(join(data, "server.cfg"), "utf8")).toBe(
+        `name=${value}\nother=preserved\n`,
+      );
+    }
+  });
+  it("refuses bounds granting LinuxGSM's own config files", () => {
+    const { env } = folders();
+    for (const path of [
+      "config-lgsm/x/common.cfg",
+      "lgsm/config-lgsm/x/x.cfg",
+      "LGSM/x.cfg",
+      "secrets-common.cfg",
+      "sub/Secrets-x.cfg",
+    ]) {
+      const bounds = { ...dataBounds, writableConfigs: [{ path, allowedKeys: ["name"] }] };
+      expect(
+        () =>
+          runData(env, bounds, "--data", {
+            action: "config-edit",
+            path,
+            updates: { name: "new" },
+          }),
+        path,
+      ).toThrow("Invalid game data or action bounds.");
+    }
+  });
   it("isolates and rotates world copies, verifies disk budgets and fingerprints updates", () => {
     const { data, backups, env } = folders();
     const before = runData(env, dataBounds, "--backup-before-update");
