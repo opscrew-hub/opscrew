@@ -3,6 +3,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
 import {
+  addressVariable,
   appEnvText,
   assembleAppEnv,
   buildLinesText,
@@ -842,6 +843,54 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
     const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
     expect(later.values.app.APP_URL).toBeUndefined();
     expect(later.unresolved).toEqual(["APP_URL"]);
+  });
+
+  it("derives Symfony's DEFAULT_URI as APP_URL", async () => {
+    const env: Env = [derived("DEFAULT_URI")];
+    const domain = await assembleAppEnv({
+      plan: on(env, [], { provider: "none", domain: "shop.example.com", www: true }),
+      dotenvText: "DEFAULT_URI=http://localhost\n",
+      serverHost: ADDRESS,
+    });
+    expect(domain.values.app.DEFAULT_URI).toBe("https://shop.example.com");
+    const address = await assembleAppEnv({ plan: on(env, []), serverHost: ADDRESS });
+    expect(address.values.app.DEFAULT_URI).toBe(`http://${ADDRESS}`);
+    const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
+    expect(later.unresolved).toEqual(["DEFAULT_URI"]);
+    // It holds the app's address, no secret.
+    expect(addressVariable("DEFAULT_URI")).toBe(true);
+  });
+
+  it("derives APP_URL, DEFAULT_URI and origins on this computer as the app's HTTPS address there, with its port", async () => {
+    const env: Env = [
+      derived("ALLOWED_HOSTS"),
+      derived("APP_URL"),
+      derived("CSRF_TRUSTED_ORIGINS"),
+      derived("DEFAULT_URI"),
+    ];
+    for (const [https, port] of [
+      [443, ""],
+      [8443, ":8443"],
+    ] as const) {
+      const local = DeployPlanSchema.parse({
+        ...on(env, []),
+        target: {
+          provider: "localhost",
+          mode: "local-compose",
+          arch: "amd64",
+          ports: { https, http: https === 443 ? 80 : 8080 },
+          image: "local-build",
+          edge: "caddy",
+        },
+      });
+      const here = await assembleAppEnv({ plan: local, serverHost: "mysite.localhost" });
+      expect(here.values.app).toEqual({
+        ALLOWED_HOSTS: "mysite.localhost",
+        APP_URL: `https://mysite.localhost${port}`,
+        CSRF_TRUSTED_ORIGINS: `https://mysite.localhost${port}`,
+        DEFAULT_URI: `https://mysite.localhost${port}`,
+      });
+    }
   });
 
   it("gives a plain PHP app's APP_ENV and APP_DEBUG their production values", async () => {

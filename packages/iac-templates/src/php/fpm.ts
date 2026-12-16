@@ -30,6 +30,7 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
+import { type PhpBuildStagesOptions, phpBuildStages } from "./build-stage";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
 import { PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS } from "./server";
@@ -104,6 +105,27 @@ export interface PhpTrustedProxies {
  * and the stage whose `/app` the final stage copies.
  */
 export type PhpAppStages = (base: string) => { lines: readonly string[]; stage: string };
+
+/**
+ * A Symfony app's {@link PhpAppStages}: the shared build stage ({@link phpBuildStages}) on the
+ * PHP-FPM stage's Alpine (musl), whose last stage the final stage takes `/app` from; Symfony's
+ * steps (`.env.local.php`, `public/bundles/`, AssetMapper's `public/assets/`, the optional
+ * build-time warm-up) are its own.
+ */
+export function phpFpmSymfonyStages(
+  options: Pick<PhpBuildStagesOptions, "facts" | "build" | "resolveImageDigest" | "assetMapper">,
+): PhpAppStages {
+  return (base) => {
+    const { stages, stage } = phpBuildStages({
+      ...options,
+      runtime: "php-fpm",
+      framework: "symfony",
+      base,
+      libc: "musl",
+    });
+    return { lines: stages, stage };
+  };
+}
 
 /** What {@link renderPhpFpmImage} renders. */
 export interface PhpFpmOptions {

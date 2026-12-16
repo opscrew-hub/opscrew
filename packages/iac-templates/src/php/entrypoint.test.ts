@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -583,6 +592,80 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     const missing = start(roots, options, {});
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("opscrew: APP_SECRET is not set");
+    // No cache warmed in the build: nothing to copy.
+    expect(existsSync(`${roots.tmp}/symfony/cache`)).toBe(false);
+  });
+
+  it("refuses a Symfony app's APP_ENV other than prod, for the web and any other command", () => {
+    const roots = container();
+    const options = {
+      runtime: "php-fpm",
+      framework: "symfony",
+      webCommand: ["echo", "sf"],
+    } as const;
+    const message =
+      "opscrew: APP_ENV must be unset or prod for OpsCrew's Symfony image (its .env.local.php sets prod); remove it from the app's settings.\n";
+    for (const [value, args] of [
+      ["production", []],
+      ["dev", ["php", "bin/console", "messenger:consume"]],
+      ["", []],
+    ] as const) {
+      const run = start(roots, options, { APP_SECRET, APP_ENV: value }, args);
+      expect(run.status, value).toBe(1);
+      expect(run.stderr).toBe(message);
+      expect(run.php).toEqual([]);
+    }
+    expect(start(roots, options, { APP_SECRET, APP_ENV: "prod" }).stdout).toBe("sf\n");
+    // Laravel's own APP_ENV is no business of this check.
+    const laravel = start(
+      roots,
+      { runtime: "php-fpm", framework: "laravel", webCommand: ["echo", "web"] },
+      { APP_KEY, APP_ENV: "production" },
+    );
+    expect(laravel.status, laravel.stderr).toBe(0);
+  });
+
+  /** When the build warmed the cache, for the copy's times. */
+  const BUILT = new Date("2026-01-02T03:04:05.000Z");
+
+  it("copies the cache the build warmed into /tmp/symfony/cache before cache:warmup", () => {
+    const roots = container();
+    mkdirSync(`${roots.app}/.symfony-cache-prewarm/prod`, { recursive: true });
+    const built = `${roots.app}/.symfony-cache-prewarm/prod/App_KernelProdContainer.php`;
+    writeFileSync(built, "<?php\n");
+    utimesSync(built, BUILT, BUILT);
+    const options = {
+      runtime: "php-fpm",
+      framework: "symfony",
+      webCommand: ["echo", "sf"],
+    } as const;
+    // The warm-up fails, so the copy came first.
+    const run = start(roots, options, { APP_SECRET, OPSCREW_FAKE_FAIL: "cache:warmup" });
+    expect(run.status).toBe(1);
+    const copied = `${roots.tmp}/symfony/cache/prod/App_KernelProdContainer.php`;
+    expect(readFileSync(copied, "utf8")).toBe("<?php\n");
+    // With the build's times, so a smoke test can tell a recompile from the copy.
+    expect(statSync(copied).mtimeMs).toBe(BUILT.getTime());
+    expect(start(roots, options, { APP_SECRET }).stdout).toBe("sf\n");
+    expect(existsSync(`${roots.tmp}/symfony/cache-copy.err`)).toBe(false);
+  });
+
+  it("stops with a plain error when the build's cache can't be copied", () => {
+    const roots = container();
+    mkdirSync(`${roots.app}/.symfony-cache-prewarm/prod`, { recursive: true });
+    // A file where the copy's folder goes.
+    mkdirSync(`${roots.tmp}/symfony/cache`, { recursive: true });
+    writeFileSync(`${roots.tmp}/symfony/cache/prod`, "not a folder\n");
+    const run = start(
+      roots,
+      { runtime: "php-fpm", framework: "symfony", webCommand: ["echo", "sf"] },
+      { APP_SECRET },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(
+      `opscrew: the cache the build warmed could not be copied into ${roots.tmp}/symfony/cache, so the app does not start`,
+    );
+    expect(run.php).toEqual([]);
   });
 
   it.each<[SizedPhpRuntime, PhpFramework]>([

@@ -198,11 +198,182 @@ describe("phpBuildStages: Blade views", () => {
   });
 });
 
+describe("phpBuildStages: Symfony", () => {
+  const SYMFONY = { framework: "symfony", runtime: "php-fpm", libc: "musl" } as const;
+  const DUMP_ENV = "RUN composer dump-env prod --empty";
+  // No target: the kernel's public folder (composer.json's extra.public-dir) is honoured.
+  const ASSETS = "RUN php bin/console assets:install --no-interaction";
+  const WARMUP =
+    "RUN php bin/console cache:warmup --env=prod --no-interaction && mv /tmp/symfony/cache /app/.symfony-cache-prewarm";
+
+  it("compiles .env.local.php for prod with no .env values, after the autoloader", () => {
+    const { stages: lines } = stages(SYMFONY);
+    expect(lines.indexOf(DUMP_ENV)).toBeGreaterThan(
+      lines.indexOf(runWith(lines, "composer dump-autoload")),
+    );
+    expect(lines.filter((l) => l.includes("dump-env"))).toEqual([DUMP_ENV]);
+  });
+
+  it("installs the bundles' public assets into public/bundles after the dump, in the safe build environment", () => {
+    const { stages: lines } = stages(SYMFONY);
+    const assets = lines.indexOf(ASSETS);
+    expect(assets).toBeGreaterThan(lines.indexOf(DUMP_ENV));
+    const env = lines.find((l) => l.startsWith("ENV ")) ?? "";
+    expect(lines.indexOf(env)).toBeLessThan(assets);
+    for (const pair of ["APP_ENV=prod", "DB_CONNECTION=null", "APP_CACHE_DIR=/tmp/symfony/cache"]) {
+      expect(env).toContain(pair);
+    }
+  });
+
+  it("skips assets:install when the app's Composer scripts are skipped, but still dumps the env", () => {
+    const { stages: lines } = stages({ ...SYMFONY, build: { phpSkipPostAutoloadScripts: true } });
+    expect(lines.join("\n")).not.toContain("assets:install");
+    expect(lines).toContain(DUMP_ENV);
+  });
+
+  it("gives the build a placeholder DEFAULT_URI, which stays out of the image", () => {
+    const { stages: lines, app } = stages(SYMFONY);
+    const env = lines.find((l) => l.startsWith("ENV ")) ?? "";
+    expect(env).toContain("DEFAULT_URI=http://localhost");
+    expect(app.join("\n")).not.toContain("DEFAULT_URI");
+    expect(stages().stages.join("\n")).not.toContain("DEFAULT_URI");
+  });
+
+  it("compiles AssetMapper's assets after assets:install when the app locks symfony/asset-mapper", () => {
+    const COMPILE = "RUN php bin/console asset-map:compile --no-interaction";
+    expect(stages(SYMFONY).stages.join("\n")).not.toContain("asset-map:compile");
+    const plain = { importmap: false };
+    const { stages: lines } = stages({ ...SYMFONY, assetMapper: plain });
+    expect(lines.indexOf(COMPILE)).toBe(lines.indexOf(ASSETS) + 2);
+    expect(lines.join("\n")).not.toMatch(/importmap:install|tailwind:build/);
+    for (const assetMapper of [plain, { importmap: true, tailwind: { major: 4, binary: false } }]) {
+      const skipped = stages({
+        ...SYMFONY,
+        assetMapper,
+        build: { phpSkipPostAutoloadScripts: true },
+      });
+      expect(skipped.stages.join("\n")).not.toMatch(
+        /asset-map:compile|importmap:install|tailwind:build/,
+      );
+      for (const framework of ["laravel", "php"] as const) {
+        const other = stages({ framework, runtime: "php-fpm", assetMapper });
+        expect(other.stages.join("\n")).not.toMatch(
+          /asset-map:compile|importmap:install|tailwind:build/,
+        );
+      }
+    }
+  });
+
+  /** tailwind:build, then its CLI's downloaded binaries removed: only the built CSS stays. */
+  const TAILWIND =
+    "RUN php bin/console tailwind:build --minify --no-interaction && rm -rf var/tailwind/*/";
+
+  it("installs the importmap's packages and builds Tailwind before compiling, in that order", () => {
+    const { stages: lines } = stages({
+      ...SYMFONY,
+      assetMapper: { importmap: true, tailwind: { binary: false } },
+    });
+    const order = [
+      ASSETS,
+      "RUN php bin/console importmap:install --no-interaction",
+      TAILWIND,
+      "RUN php bin/console asset-map:compile --no-interaction",
+    ].map((line) => lines.indexOf(line));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    for (const assetMapper of [
+      { importmap: true },
+      { importmap: false, tailwind: { major: 4, binary: true } },
+    ]) {
+      const text = stages({ ...SYMFONY, assetMapper }).stages.join("\n");
+      expect(text.includes("importmap:install")).toBe(assetMapper.importmap);
+      expect(text.includes("tailwind:build")).toBe(assetMapper.tailwind !== undefined);
+    }
+  });
+
+  it("warms the cache in the build only with phpSymfonyBuildWarmup, keeping it at /app/.symfony-cache-prewarm", () => {
+    expect(stages(SYMFONY).stages.join("\n")).not.toContain("cache:warmup");
+    const { stages: lines } = stages({ ...SYMFONY, build: { phpSymfonyBuildWarmup: true } });
+    expect(lines.indexOf(WARMUP)).toBeGreaterThan(lines.indexOf(ASSETS));
+  });
+
+  it("builds the front end after Symfony's steps", () => {
+    const { stages: lines, stage } = stages({
+      ...SYMFONY,
+      facts: facts(VITE),
+      build: { phpSymfonyBuildWarmup: true },
+    });
+    expect(lines.indexOf("FROM build AS assets")).toBeGreaterThan(lines.indexOf(WARMUP));
+    expect(stage).toBe("assets");
+  });
+
+  it("takes detection's assetMapper as it is, building Tailwind whenever it reports the bundle", () => {
+    // A copy of @opscrew/detect's DetectedPhpRuntime["assetMapper"] (iac-templates does not depend
+    // on detect): its value passes straight in.
+    type Detected = { importmap: boolean; tailwind?: { major?: number; binary: boolean } };
+    const detected: Detected[] = [
+      { importmap: true },
+      { importmap: true, tailwind: { binary: false } },
+      { importmap: false, tailwind: { major: 3, binary: true } },
+    ];
+    for (const assetMapper of detected) {
+      const options: PhpBuildStagesOptions["assetMapper"] = assetMapper;
+      const text = stages({ ...SYMFONY, assetMapper: options }).stages.join("\n");
+      expect(text.includes(TAILWIND)).toBe(assetMapper.tailwind !== undefined);
+    }
+  });
+
+  it("keeps the Tailwind CLI's binary out of the image, and its built CSS in", () => {
+    const { stages: lines } = stages({
+      ...SYMFONY,
+      assetMapper: { importmap: false, tailwind: { major: 4, binary: false } },
+    });
+    expect(lines).toContain(TAILWIND);
+    expect(lines.filter((l) => l.startsWith("RUN ") && l.includes("var/tailwind"))).toEqual([
+      TAILWIND,
+    ]);
+  });
+
+  it("compiles AssetMapper's assets at the end of the assets stage, after the front end's build", () => {
+    const { stages: lines, stage } = stages({
+      ...SYMFONY,
+      facts: facts(VITE),
+      assetMapper: { importmap: true, tailwind: { binary: false } },
+    });
+    const COMPILE = "RUN php bin/console asset-map:compile --no-interaction";
+    const from = lines.indexOf("FROM build AS assets");
+    const npm = lines.findIndex((l) => l.startsWith("RUN ") && l.includes("npm run build"));
+    expect(lines.filter((l) => l === COMPILE)).toHaveLength(1);
+    expect(lines.indexOf("RUN php bin/console importmap:install --no-interaction")).toBeLessThan(
+      from,
+    );
+    expect(lines.indexOf(TAILWIND)).toBeLessThan(from);
+    expect(npm).toBeGreaterThan(from);
+    expect(lines.indexOf(COMPILE)).toBeGreaterThan(npm);
+    expect(lines.at(-1)).toBe(COMPILE);
+    expect(stage).toBe("assets");
+  });
+
+  it("runs no Symfony step for another framework", () => {
+    for (const framework of ["laravel", "wordpress", "php"] as const) {
+      const all = stages({
+        framework,
+        runtime: "php-fpm",
+        build: { phpSymfonyBuildWarmup: true },
+      }).stages.join("\n");
+      for (const step of ["dump-env", "bin/console", ".symfony-cache-prewarm"]) {
+        expect(all).not.toContain(step);
+      }
+    }
+  });
+});
+
 describe("phpBuildStages: Node.js assets", () => {
   it("builds no assets stage for an app without a build script", () => {
-    const { stages: lines, app } = stages();
+    const { stages: lines, app, stage } = stages();
     expect(lines.some((l) => l.includes(" AS assets"))).toBe(false);
     expect(app).toContain("COPY --from=build /app /app");
+    expect(stage).toBe("build");
   });
 
   it("builds the assets with npm in the build stage, with the glibc Node.js copied in", () => {
@@ -227,6 +398,7 @@ describe("phpBuildStages: Node.js assets", () => {
     expect(build).toContain("rm -rf node_modules");
     expect(app).toContain("COPY --from=assets /app /app");
     expect(app).not.toContain("COPY --from=build /app /app");
+    expect(stages({ facts: facts(VITE) }).stage).toBe("assets");
   });
 
   it("copies the musl Node.js onto an Alpine PHP stage, with libstdc++", () => {

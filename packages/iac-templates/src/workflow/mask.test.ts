@@ -140,6 +140,13 @@ describe("the masking file in the deploy job (Grafana Cloud)", () => {
     expect(mask).toBe("(https://other\\.example\\.com)");
   });
 
+  it("leaves Symfony's DEFAULT_URI (the app's own address, 083) out too, but not a prefixed one", async () => {
+    const mask = await maskFor(
+      "DEFAULT_URI=https://shop.example.com\nOTHER_DEFAULT_URI=https://other.example.com\n",
+    );
+    expect(mask).toBe("(https://other\\.example\\.com)");
+  });
+
   it("holds a pattern that never matches when app.env has no long value", async () => {
     for (const appEnv of ["", "PORT=3000\n", "# only a comment\n"]) {
       const mask = await maskFor(appEnv);

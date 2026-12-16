@@ -2,9 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PhpFramework } from "@opscrew/plan-schema";
+import type { PhpFramework, ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor, TOOLS, toolDownloadUrl } from "../pins";
+import { phpBuildStages } from "./build-stage";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import {
   PHP_FPM_BASE_STAGE,
@@ -12,6 +13,7 @@ import {
   PHP_POST_MAX_MB,
   type PhpFpmOptions,
   phpFpmSupervisorSh,
+  phpFpmSymfonyStages,
   renderPhpFpmImage,
 } from "./fpm";
 import { phpSizerEnv } from "./sizer";
@@ -181,6 +183,86 @@ describe("renderPhpFpmImage", () => {
     expect(render({ build, planLimits: limits }).env).toEqual({
       ...phpSizerEnv("php-fpm", build, limits),
       ...phpEntrypointEnv("php-fpm", "laravel"),
+    });
+  });
+
+  describe("a Symfony app, built in the shared build stage", () => {
+    function symfonyFacts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
+      return {
+        name: "app",
+        languages: ["php"],
+        packageManager: "none",
+        frameworks: [{ name: "symfony", path: "." }],
+        appKind: "fullstack",
+        platformExport: { platform: "none", evidence: [] },
+        build: {},
+        runtimeVersions: {},
+        envVars: [],
+        services: [],
+        docker: {},
+        monorepo: false,
+        appDir: ".",
+        git: {},
+        ...overrides,
+      };
+    }
+    const symfony = (stages: Parameters<typeof phpFpmSymfonyStages>[0]) =>
+      render({ framework: "symfony", appStages: phpFpmSymfonyStages(stages) });
+
+    it("renders its image", () => {
+      const image = symfony({ facts: symfonyFacts() });
+      expect(withoutBodies(image.dockerfile)).toMatchSnapshot("Dockerfile");
+    });
+
+    it("builds from the PHP-FPM stage with the shared Composer stage, and takes /app from it", () => {
+      const { dockerfile } = symfony({
+        facts: symfonyFacts(),
+        build: { phpSymfonyBuildWarmup: true },
+      });
+      const stage = phpBuildStages({
+        runtime: "php-fpm",
+        framework: "symfony",
+        base: PHP_FPM_BASE_STAGE,
+        libc: "musl",
+        facts: symfonyFacts(),
+        build: { phpSymfonyBuildWarmup: true },
+      });
+      expect(dockerfile).toContain(`\n${stage.stages.join("\n")}\n`);
+      expect(dockerfile).toContain(`\nFROM ${PHP_FPM_BASE_STAGE} AS build\n`);
+      expect(finalStage(dockerfile)).toContain("COPY --from=build /app /app");
+      for (const [name, value] of Object.entries(phpEntrypointEnv("php-fpm", "symfony"))) {
+        expect(finalStage(dockerfile)).toContain(`ENV ${name}=${value}`);
+      }
+    });
+
+    it("takes /app from the assets stage when the app builds a front end, with Alpine's Node.js", () => {
+      const { dockerfile } = symfony({
+        facts: symfonyFacts({
+          languages: ["javascript", "php"],
+          packageManager: "npm",
+          build: { installCommand: "npm ci", buildCommand: "npm run build" },
+        }),
+      });
+      expect(dockerfile).toContain("\nFROM build AS assets\n");
+      expect(dockerfile).toContain("RUN apk add --no-cache libstdc++ && ln -s ");
+      expect(finalStage(dockerfile)).toContain("COPY --from=assets /app /app");
+    });
+
+    it("passes detection's assetMapper to the build stage", () => {
+      const assetMapper = { importmap: true, tailwind: { major: 4, binary: false } };
+      const { dockerfile } = symfony({ facts: symfonyFacts(), assetMapper });
+      const stage = phpBuildStages({
+        runtime: "php-fpm",
+        framework: "symfony",
+        base: PHP_FPM_BASE_STAGE,
+        libc: "musl",
+        facts: symfonyFacts(),
+        assetMapper,
+      });
+      expect(dockerfile).toContain(`\n${stage.stages.join("\n")}\n`);
+      expect(dockerfile).toContain("RUN php bin/console importmap:install --no-interaction");
+      expect(dockerfile).toContain("RUN php bin/console tailwind:build --minify --no-interaction");
+      expect(dockerfile).toContain("RUN php bin/console asset-map:compile --no-interaction");
     });
   });
 
