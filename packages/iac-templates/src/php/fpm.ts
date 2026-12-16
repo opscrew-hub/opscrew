@@ -32,6 +32,7 @@ import {
 } from "../pins";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
+import { PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS } from "./server";
 import {
   type PhpLimits,
   type PhpSizingFields,
@@ -55,9 +56,6 @@ export const PHP_FPM_FILES = {
   entrypoint: "/usr/local/bin/opscrew-entrypoint.sh",
   supervisor: "/usr/local/bin/opscrew-fpm-supervisor.sh",
 } as const;
-
-/** The longest a request may run, in seconds, when `phpRequestTimeoutSeconds` is left out. */
-export const PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS = 60;
 
 /**
  * The largest request body, in MB, that nginx passes on (`client_max_body_size`) and PHP takes
