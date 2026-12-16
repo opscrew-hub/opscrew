@@ -1008,7 +1008,9 @@ if [ "$PURGE_DATA" = "1" ]; then
       find "$dir" -xdev -user "$GAME_USER" -delete >/dev/null 2>&1 || true
     done
   fi
-  rm -rf --one-file-system "$HOME_DIR"
+  # rm skips a disk mounted in the game folder (or the folder itself when it is one), and says so.
+  rm -rf --one-file-system "$HOME_DIR" ||
+    fail "Could not delete all of $HOME_DIR: a disk is mounted in it. Unmount it, then run the command again."
   rm -f "$PENDING_INSTALL"
   if id -u "$GAME_USER" >/dev/null 2>&1; then
     userdel "$GAME_USER" >/dev/null 2>&1 ||

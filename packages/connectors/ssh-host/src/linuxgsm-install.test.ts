@@ -599,6 +599,28 @@ esac`,
     expect(h.exists(`${home}/serverfiles/game`)).toBe(true);
   });
 
+  it("says a disk mounted in the game folder stops its deletion, before the user goes (#398)", () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    const [purge] = planLinuxGsm({ app: "arma", enabled: false, purgeData: true }).steps;
+    if (!purge) throw new Error("Expected a removal step");
+    h.stub("find", "exit 0");
+    // rm skips a file system mounted in the folder and exits non-zero; other rm calls are real.
+    h.stub(
+      "rm",
+      `case " $* " in *" --one-file-system "*) echo "rm: skipping '$3/mnt', since it's on a different device" >&2; exit 1 ;; esac
+export PATH=/usr/bin:/bin
+exec rm "$@"`,
+    );
+    h.clearCalls();
+    const removed = run(linuxGsmStepScripts(purge).apply);
+    expect(removed.status).not.toBe(0);
+    expect(removed.stderr).toMatch(
+      /Could not delete all of \S*\/srv\/gamesrv\/arma: a disk is mounted in it\. Unmount it, then run the command again\./,
+    );
+    expect(h.calls().some((call) => call.startsWith("userdel"))).toBe(false);
+  });
+
   it("explains a game user that cannot be deleted", () => {
     const [purge] = planLinuxGsm({ app: "arma", enabled: false, purgeData: true }).steps;
     if (!purge) throw new Error("Expected a removal step");
