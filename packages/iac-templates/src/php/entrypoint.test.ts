@@ -153,6 +153,13 @@ describe("phpEntrypointSh", () => {
     );
   });
 
+  it("exits the probe with 1 when PHP can't write the value", () => {
+    const script = phpEntrypointSh({ runtime: "swoole", framework: "laravel", webCommand: ["x"] });
+    expect(script).toContain(
+      'exit(file_put_contents("/tmp/laravel/octane-state-probe", (string) $app->make("config")->get("octane.state_file", "")) === false ? 1 : 0);',
+    );
+  });
+
   it("reads only OpsCrew's own variables, so no secret reaches the server's command line", () => {
     for (const word of [`--key=\${APP_KEY}`, `\${DB_PASSWORD}`, `\${OPSCREW}`, `\${opscrew_x}`]) {
       expect(() =>
@@ -171,7 +178,7 @@ describe("phpEntrypointSh", () => {
     expect(() => phpEntrypointSh({ runtime: "php-fpm", framework: "php", webCommand: [] })).toThrow(
       /can't be empty/,
     );
-    for (const tmp of ["/t'mp", '/t"mp', "/t$mp", "/t mp", "C:\\tmp"]) {
+    for (const tmp of ["/t'mp", '/t"mp', "/t$mp", "/t mp", "C:\\tmp", "/t%smp", "/t%%"]) {
       const roots = { app: "/app", tmp, cgroup: "/sys/fs/cgroup" };
       expect(() =>
         phpEntrypointSh({ runtime: "swoole", framework: "laravel", webCommand: ["x"] }, roots),
@@ -215,7 +222,9 @@ if [ "$2" = "config:cache" ]; then
     "\${APP_CONFIG_CACHE-}" "\${APP_ROUTES_CACHE-}" "\${APP_EVENTS_CACHE-}" "\${OCTANE_STATE_FILE-}" \\
     > "$OPSCREW_FAKE_LOG.env"
 fi
-if [ "$3" = "-r" ]; then printf '%s' "\${OPSCREW_FAKE_STATE_FILE:-}" > "$OPSCREW_FAKE_PROBE"; fi
+if [ "$3" = "-r" ] && [ -z "\${OPSCREW_FAKE_PROBE_SKIP:-}" ]; then
+  printf '%s' "\${OPSCREW_FAKE_STATE_FILE:-}" > "$OPSCREW_FAKE_PROBE"
+fi
 `;
 
 /** The fake php's log line for a call with `words`. */
@@ -457,6 +466,24 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
       "opscrew: config/octane.php has no state_file, so Octane would keep its state file at storage/logs/octane-server-state.json, not ",
     );
     expect(run.stderr).toContain("Add this line to config/octane.php");
+  });
+
+  it("fails plainly when the probe exits 0 without writing, and never reads a stale value", () => {
+    const roots = container();
+    // A stale probe file from an earlier start, holding the right value.
+    mkdirSync(`${roots.tmp}/laravel`, { recursive: true });
+    writeFileSync(`${roots.tmp}/laravel/octane-state-probe`, octaneState(roots));
+    const run = start(
+      roots,
+      { runtime: "swoole", framework: "laravel", webCommand: ["echo", "web"] },
+      { APP_KEY, OPSCREW_FAKE_PROBE_SKIP: "1", OPSCREW_FAKE_STATE_FILE: octaneState(roots) },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stdout).not.toContain("web");
+    expect(run.stderr).toContain(
+      "opscrew: the app could not boot to read octane.state_file, so it does not start; fix what it reports above.\n",
+    );
+    expect(run.stderr).not.toContain("has no state_file");
   });
 
   it("stops with a plain message when the state-file probe can't boot the app", () => {

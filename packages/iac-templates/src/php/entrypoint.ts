@@ -87,7 +87,7 @@ export function phpEntrypointSh(
   const { runtime, framework, webCommand } = options;
   for (const [name, path] of Object.entries(roots)) {
     if (!PLAIN_PATH.test(path)) {
-      throw new Error(`The ${name} root can hold only letters, digits and _@%+=:,./-: ${path}`);
+      throw new Error(`The ${name} root can hold only letters, digits and _@+=:,./-: ${path}`);
     }
   }
   if (webCommand.length === 0) throw new Error("The PHP web command can't be empty.");
@@ -163,7 +163,8 @@ function laravelSteps(configCache: boolean, octane: boolean, roots: PhpEntrypoin
     lines.push(
       "# Octane reads octane.state_file, which the app's config/octane.php takes from OCTANE_STATE_FILE.",
       "# The app boots to tell, writing the value to a file; what it prints goes to stderr.",
-      `if ! php -d display_errors=stderr -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); file_put_contents("${probe}", (string) $app->make("config")->get("octane.state_file", ""));' >&2; then`,
+      `rm -f '${probe}'`,
+      `if ! php -d display_errors=stderr -r 'require "vendor/autoload.php"; $app = require "bootstrap/app.php"; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); exit(file_put_contents("${probe}", (string) $app->make("config")->get("octane.state_file", "")) === false ? 1 : 0);' >&2 || [ ! -f '${probe}' ]; then`,
       "  printf 'opscrew: the app could not boot to read octane.state_file, so it does not start; fix what it reports above.\\n' >&2",
       "  exit 1",
       "fi",
@@ -203,8 +204,11 @@ function envOf(
   };
 }
 
-/** A path that means nothing to a POSIX shell or in a PHP string, so it goes in either as it is. */
-const PLAIN_PATH = /^[A-Za-z0-9_@%+=:,./-]+$/;
+/**
+ * A path that means nothing to a POSIX shell, in a PHP string or in a `printf` format (no `%`), so
+ * it goes in any of them as it is.
+ */
+const PLAIN_PATH = /^[A-Za-z0-9_@+=:,./-]+$/;
 
 /**
  * A word that means nothing to a POSIX shell, but for reads of OpsCrew's own variables
