@@ -636,6 +636,9 @@ export function gameConfigPointerIssue(
       return `names the section "${section}", which holds ], so no [section] line can name it; drop this field`;
     }
   }
+  if (format === "properties" && key.startsWith("!")) {
+    return `names "${key}", whose leading ! makes the line a comment in a properties file; drop this field`;
+  }
   if (format === "ini" && /^[+\-.!]/.test(key)) {
     return `names "${key}", whose leading ${key[0]} marks an Unreal list line rather than one value; drop this field`;
   }

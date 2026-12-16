@@ -1699,6 +1699,11 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     const props = (pointer: string, extra: Record<string, unknown> = {}) =>
       pointerIssues("properties", "a.properties", intField(pointer, extra));
 
+    it("refuses a properties key that starts with !, which Java reads as a comment", () => {
+      expect(gameConfigPointerIssue("/!motd", "properties", "read")).toContain("comment");
+      expect(gameConfigPointerIssue("/motd!", "properties", "read")).toBeUndefined();
+    });
+
     it.each(["/Port2", "/QueryPort2", "/ServerIPv6", "/MaxIPv4Clients", "/bind_ipv6"])(
       "splits digits and IPv from %j's name parts, so it stays read-only",
       (pointer) => {

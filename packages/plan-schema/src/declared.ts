@@ -331,10 +331,6 @@ const DeclaredServiceSchema = z.discriminatedUnion(
 );
 
 /**
- * `opscrew/declared.yaml`: what is declared about the app, used over what analyse detects field
- * by field; lists merge by name.
- */
-/**
  * The agent's own issues when a declared `game.agent` isn't `{ enabled: false }`, so a typed grant's
  * message names its field and the fix rather than "Invalid input".
  */
@@ -356,6 +352,10 @@ function declaredGameAgentError(issue: z.core.$ZodRawIssue): string | undefined 
     .join("; ");
 }
 
+/**
+ * `opscrew/declared.yaml`: what is declared about the app, used over what analyse detects field
+ * by field; lists merge by name.
+ */
 export const DeclaredAppSchema = z
   .strictObject({
     schemaVersion: z.literal(1).describe("The format's version: 1."),
