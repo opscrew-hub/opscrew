@@ -5,6 +5,8 @@
  * renderer (T8305–T8308) runs it on its output; a `high` finding fails closed, a `medium` one is a
  * warning to show the user.
  */
+
+import { posix } from "node:path";
 import type { Finding, FindingCategory } from "@opscrew/contracts";
 import {
   inspectLaravelTrustedProxy,
@@ -13,7 +15,7 @@ import {
   type TrustedProxyState,
 } from "@opscrew/detect";
 import type { PhpFramework, PhpRuntime } from "@opscrew/plan-schema";
-import { isMap, isScalar, type Node, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { envPairs, type Instruction, parseDockerfile, shellWords } from "../rules/config";
 import { createFinding, sortFindings } from "../scan/finding";
 import { basename, isTestFile, lineLocator, splitLines } from "../scan/text";
@@ -138,7 +140,9 @@ type Listen = { socket: true } | { socket: false; host?: string; port?: string }
 function parseListen(value: string): Listen {
   const text = value.trim();
   if (/^(?:unix:|unix\/|\/)/i.test(text) || text === "pipes") return { socket: true };
-  const rest = text.replace(/^tcp[46]?(?::\/\/|\/)/i, "");
+  const address = text.replace(/^[a-z][a-z0-9+.-]*(?::\/\/|\/)/i, "");
+  // Credentials before the host (`user:password@host:port`) are never part of where it listens.
+  const rest = address.slice(address.lastIndexOf("@") + 1);
   const v6 = /^\[([^\]]*)\](?::(.*))?$/.exec(rest);
   const colon = rest.lastIndexOf(":");
   const host = v6 ? v6[1] : colon === -1 ? rest : rest.slice(0, colon);
@@ -154,6 +158,11 @@ const isLoopback = (host: string) => /^(?:localhost|127(?:\.\d{1,3}){3}|::1)$/i.
 
 const truthy = (value: string | undefined) =>
   value !== undefined && /^(?:true|\(true\)|1|on|yes)$/i.test(value.trim());
+
+/** The values Laravel's `(bool) env(…)` reads as false; any other value is on. */
+const OFF_VALUES = new Set(["false", "(false)", "0", "", "null", "(null)", "empty", "(empty)"]);
+const isOn = (value: string | undefined) =>
+  value !== undefined && !OFF_VALUES.has(value.trim().toLowerCase());
 
 // ---------------------------------------------------------------------------------------------
 // Files
@@ -221,18 +230,40 @@ function scriptLines(text: string): { text: string; line: number }[] {
   return out;
 }
 
-/** An instruction's command: exec form (`["a", "b"]`) joined with spaces, else as written. */
-function commandText(args: string): string {
+/** An instruction's command words: exec form (`["a", "b"]`) as written, else split as a shell does. */
+function commandWords(args: string): string[] {
   const text = args.trim();
   if (text.startsWith("[")) {
     try {
       const parsed: unknown = JSON.parse(text);
-      if (Array.isArray(parsed)) return parsed.map(String).join(" ");
+      if (Array.isArray(parsed)) return parsed.map(String);
     } catch {
       // Not exec form after all: Docker runs it with a shell.
     }
   }
-  return text;
+  return shellWords(text);
+}
+
+const SHELLS = new Set(["sh", "bash", "ash", "dash"]);
+
+/**
+ * `words` as commands: a shell's `-c` script (`sh -c '…'`, `bash -ec "…"`) is a command of its
+ * own, checked the same way, down to any shell it runs in turn; the shell's command keeps the rest.
+ */
+function commandsOf(where: { file: string; line: number }, words: string[]): Command[] {
+  const shell = words.findIndex((word) => SHELLS.has(basename(word)));
+  for (let i = shell + 1; shell !== -1 && i < words.length; i++) {
+    const word = words[i] as string;
+    if (!word.startsWith("-")) break;
+    const script = words[i + 1];
+    if (!/^-[a-z]*c[a-z]*$/i.test(word) || script === undefined) continue;
+    const rest = [...words.slice(0, i + 1), ...words.slice(i + 2)];
+    return [
+      { ...where, words: rest, text: rest.join(" ") },
+      ...commandsOf(where, shellWords(script)),
+    ];
+  }
+  return [{ ...where, words, text: words.join(" ") }];
 }
 
 interface Model {
@@ -245,8 +276,8 @@ function modelOf(input: PhpRuntimeConfigInput): Model {
   const env = new Map<string, EnvValue>();
   const commands: Command[] = [];
   const dockerfiles: Model["dockerfiles"] = [];
-  const add = (file: string, line: number, text: string) =>
-    commands.push({ file, line, text, words: shellWords(text) });
+  const add = (file: string, line: number, words: string[]) =>
+    commands.push(...commandsOf({ file, line }, words));
   for (const { path, content } of input.files) {
     if (isDockerfile(path)) {
       const stages = stagesOf(content);
@@ -258,15 +289,15 @@ function modelOf(input: PhpRuntimeConfigInput): Model {
               env.set(name, { value: value ?? "", file: path, line });
             }
           } else if (keyword === "CMD" || keyword === "ENTRYPOINT") {
-            add(path, line, commandText(args));
+            add(path, line, commandWords(args));
           } else if (keyword === "HEALTHCHECK") {
             const command = /(?:^|\s)CMD\s+(.*)$/i.exec(args)?.[1];
-            if (command !== undefined) add(path, line, commandText(command));
+            if (command !== undefined) add(path, line, commandWords(command));
           }
         }
       }
     } else if (isScript(path)) {
-      for (const { text, line } of scriptLines(content)) add(path, line, text);
+      for (const { text, line } of scriptLines(content)) add(path, line, shellWords(text));
     }
   }
   for (const [name, value] of Object.entries(input.env ?? {})) env.set(name, { value });
@@ -286,47 +317,96 @@ function flagValue(words: readonly string[], name: string): string | undefined {
 // RoadRunner
 
 const RR_TITLE = "RoadRunner listens where it shouldn't";
-const LISTENER_KEYS = new Set(["address", "listen", "addr", "relay"]);
 
-/** The problems with one RoadRunner listener at `key` (`rpc.listen`, `metrics.address`). */
+/**
+ * RoadRunner's own listeners, by lower-case key (`*` is any one name), from RoadRunner's reference
+ * `.rr.yaml`. Every other address in its config is a service RoadRunner connects to (`amqp.addr`,
+ * `temporal.address`, `centrifuge.grpc_api_address`), which these checks leave alone.
+ */
+const LISTENERS = [
+  "rpc.listen",
+  "http.address",
+  "http.ssl.address",
+  "http.fcgi.address",
+  "http.http3.address",
+  "grpc.listen",
+  "metrics.address",
+  "status.address",
+  "server.relay",
+  "fileserver.address",
+  "tcp.servers.*.addr",
+  "centrifuge.proxy_address",
+  "temporal.metrics.prometheus.address",
+].map((key) => key.split("."));
+
+function isListener(key: string): boolean {
+  const parts = key.split(".");
+  return LISTENERS.some(
+    (listener) =>
+      listener.length === parts.length &&
+      listener.every((part, i) => part === "*" || part === parts[i]),
+  );
+}
+
+/** A listener hit: `rr-rpc` for RoadRunner's RPC, `rr-listener` for the others. */
+function listenerHit(key: string, problem: string, remediation: string, where: Where): Hit {
+  const rpc = key === "rpc.listen";
+  return {
+    rule: rpc ? "rr-rpc" : "rr-listener",
+    severity: "high",
+    category: "exposure",
+    title: rpc ? "RoadRunner's RPC isn't on loopback port 6001" : RR_TITLE,
+    description: `${key} ${problem}. ${
+      rpc
+        ? `RoadRunner's RPC can reset and stop its workers, so it must be tcp://127.0.0.1:${RR_RPC_PORT}: reachable from outside the container it is a way in, and on another port it can collide with the app.`
+        : `Only the app's HTTP port ${APP_PORT} may be reached from outside the container; RoadRunner's other listeners (RPC, metrics, status, gRPC, its workers' relay) must stay on loopback.`
+    }`,
+    remediation,
+    ...where,
+    match: key,
+  };
+}
+
+/**
+ * The problems with one RoadRunner listener at lower-case `key`; `raw` undefined when its value is
+ * not a plain value. Findings name the key and port only, never the value.
+ */
 function listenerHits(
   key: string,
-  raw: string,
+  raw: string | undefined,
   env: ReadonlyMap<string, EnvValue>,
   where: Where,
 ): Hit[] {
-  if (key.endsWith(".relay") && !/^tcp/i.test(raw.trim())) return [];
+  const literal =
+    key === "rpc.listen"
+      ? `Set rpc.listen to tcp://127.0.0.1:${RR_RPC_PORT} in .rr.yaml.`
+      : `Write ${key} as one literal address, such as 127.0.0.1:<port>, in .rr.yaml.`;
+  if (raw === undefined) {
+    return [
+      listenerHit(
+        key,
+        "is not a plain address, so OpsCrew can't check where it listens",
+        literal,
+        where,
+      ),
+    ];
+  }
+  if (key === "server.relay" && !/^tcp/i.test(raw.trim())) return [];
   const listen = parseListen(substitute(raw, env));
   if (listen.socket) return [];
   const { host, port } = listen;
-  const shown = `${key} (${raw.trim()})`;
   if (key === "rpc.listen") {
     if (host !== undefined && isLoopback(host) && port === RR_RPC_PORT) return [];
-    return [
-      {
-        rule: "rr-rpc",
-        severity: "high",
-        category: "exposure",
-        title: "RoadRunner's RPC isn't on loopback port 6001",
-        description: `${shown} must be tcp://127.0.0.1:${RR_RPC_PORT}. RoadRunner's RPC can reset and stop its workers; reachable from outside the container, or on another port than OpsCrew's, it is a way in or collides with the app.`,
-        remediation: `Set rpc.listen to tcp://127.0.0.1:${RR_RPC_PORT} in .rr.yaml.`,
-        ...where,
-        match: `${key}=${raw}`,
-      },
-    ];
+    return [listenerHit(key, "is not loopback port 6001", literal, where)];
   }
   if (host === undefined || port === undefined) {
     return [
-      {
-        rule: "rr-listener",
-        severity: "high",
-        category: "exposure",
-        title: RR_TITLE,
-        description: `OpsCrew can't tell where ${shown} listens: it uses a variable without a value or default, so it might listen on every interface.`,
-        remediation: `Write ${key} as a literal address, such as 127.0.0.1:<port>, in .rr.yaml.`,
-        ...where,
-        match: `${key}=${raw}`,
-      },
+      listenerHit(
+        key,
+        "uses a variable without a value or default, so OpsCrew can't tell where it listens",
+        literal,
+        where,
+      ),
     ];
   }
   if (Number(port) < 1024) {
@@ -335,40 +415,32 @@ function listenerHits(
         rule: "rr-privileged-port",
         severity: "high",
         title: "RoadRunner listens on a privileged port",
-        description: `${shown} uses port ${port}, below 1024. OpsCrew runs the app as user 10001 with every capability dropped, which can't open such a port, so RoadRunner would fail to start.`,
+        description: `${key} uses port ${port}, below 1024. OpsCrew runs the app as user 10001 with every capability dropped, which can't open such a port, so RoadRunner would fail to start.`,
         remediation: `Use a port above 1024 for ${key}: ${APP_PORT} for HTTP, a loopback port for anything else.`,
         ...where,
-        match: `${key}=${raw}`,
+        match: key,
       },
     ];
   }
   if (port === APP_PORT) {
     if (key === "http.address") return [];
     return [
-      {
-        rule: "rr-listener",
-        severity: "high",
-        category: "exposure",
-        title: RR_TITLE,
-        description: `${shown} uses port ${APP_PORT}, which is the app's HTTP port; only http.address may listen there.`,
-        remediation: `Give ${key} another port on 127.0.0.1 in .rr.yaml.`,
-        ...where,
-        match: `${key}=${raw}`,
-      },
+      listenerHit(
+        key,
+        `uses port ${APP_PORT}, the app's HTTP port, where only http.address may listen`,
+        `Give ${key} another port on 127.0.0.1 in .rr.yaml.`,
+        where,
+      ),
     ];
   }
   if (isLoopback(host)) return [];
   return [
-    {
-      rule: "rr-listener",
-      severity: "high",
-      category: "exposure",
-      title: RR_TITLE,
-      description: `${shown} listens on ${host === "" ? "every interface" : host}. Only the app's HTTP port ${APP_PORT} may be reached from outside the container; RoadRunner's other listeners (metrics, status, gRPC, its workers' relay) must stay on loopback.`,
-      remediation: `Bind ${key} to 127.0.0.1 in .rr.yaml (for example 127.0.0.1:${port}).`,
-      ...where,
-      match: `${key}=${raw}`,
-    },
+    listenerHit(
+      key,
+      `listens on port ${port} on ${host === "" ? "every interface" : "an address other than loopback"}`,
+      `Bind ${key} to 127.0.0.1 in .rr.yaml (for example 127.0.0.1:${port}).`,
+      where,
+    ),
   ];
 }
 
@@ -379,52 +451,86 @@ function versionHit(value: string | undefined, where: Where): Hit[] {
       rule: "rr-version",
       severity: "high",
       title: 'RoadRunner config isn\'t version "3"',
-      description:
-        value === undefined
-          ? 'The RoadRunner config has no version. OpsCrew\'s pinned RoadRunner reads only version "3" configs, and checks their listeners in that layout.'
-          : `The RoadRunner config is version "${value}". OpsCrew's pinned RoadRunner reads only version "3" configs, and checks their listeners in that layout.`,
+      description: `The RoadRunner config ${value === undefined ? "has no version" : 'is not version "3"'}. OpsCrew's pinned RoadRunner reads only version "3" configs, and checks their listeners in that layout.`,
       remediation:
         'Set version: "3" at the top of .rr.yaml and move its settings to the version 3 layout (RoadRunner\'s upgrade guide lists the changes).',
       ...where,
-      match: `version=${value ?? ""}`,
+      match: "version",
     },
   ];
 }
 
-/** The leaves of a YAML mapping, by dotted key, with their text and offset. */
-function leaves(
-  node: Node | null,
-  prefix: string[] = [],
-): { key: string; value: string; offset: number }[] {
+interface Leaf {
+  /** Dotted, lower-case: RoadRunner reads its keys without regard to case. */
+  key: string;
+  /** Undefined for a listener whose value is not a plain value. */
+  value?: string;
+  offset: number;
+}
+
+/** The plain values of a YAML mapping, by key, and every value of a listener (a list's one by one). */
+function leaves(node: unknown, prefix: string[] = []): Leaf[] {
   if (!isMap(node)) return [];
-  const out: { key: string; value: string; offset: number }[] = [];
+  const out: Leaf[] = [];
   for (const pair of node.items) {
     if (!isScalar(pair.key)) continue;
-    const path = [...prefix, String(pair.key.value)];
-    const value = pair.value as Node | null;
-    if (isMap(value)) out.push(...leaves(value, path));
-    else if (isScalar(value) && value.value !== null) {
-      out.push({ key: path.join("."), value: String(value.value), offset: value.range?.[0] ?? 0 });
+    const path = [...prefix, String(pair.key.value).toLowerCase()];
+    const key = path.join(".");
+    const value = pair.value;
+    const offset = pair.key.range?.[0] ?? 0;
+    if (isListener(key)) {
+      for (const item of isSeq(value) ? value.items : [value]) {
+        if (isScalar(item) && item.value === null) continue;
+        out.push(
+          isScalar(item) && typeof item.value !== "object"
+            ? { key, value: String(item.value), offset: item.range?.[0] ?? offset }
+            : { key, offset },
+        );
+      }
+    } else if (isMap(value)) {
+      out.push(...leaves(value, path));
+    } else if (isScalar(value) && value.value !== null) {
+      out.push({ key, value: String(value.value), offset: value.range?.[0] ?? offset });
     }
   }
   return out;
 }
 
+/** True when a YAML document uses an anchor, an alias or a `<<` merge key. */
+function hasIndirection(doc: ReturnType<typeof parseDocument>): boolean {
+  let found = false;
+  visit(doc, {
+    Node(_, node) {
+      if (isAlias(node) || node.anchor !== undefined) found = true;
+    },
+    Pair(_, pair) {
+      if (isScalar(pair.key) && pair.key.value === "<<") found = true;
+    },
+  });
+  return found;
+}
+
 function roadRunnerConfigHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>): Hit[] {
   const doc = parseDocument(file.content);
   const lineOf = lineLocator(file.content);
-  if (doc.errors.length > 0 || (doc.contents !== null && !isMap(doc.contents))) {
-    return [
-      {
-        rule: "rr-config",
-        severity: "high",
-        title: "RoadRunner config can't be read",
-        description: `${file.path} is not a valid YAML mapping (${doc.errors[0]?.message.split("\n")[0] ?? "it is not a mapping"}), so OpsCrew can't check where RoadRunner listens.`,
-        remediation: `Fix ${file.path} so it parses as YAML, then run OpsCrew again.`,
-        file: file.path,
-        match: file.content,
-      },
-    ];
+  const unreadable = (problem: string, line?: number): Hit[] => [
+    {
+      rule: "rr-config",
+      severity: "high",
+      title: "RoadRunner config can't be checked",
+      description: `${file.path} ${problem}, so OpsCrew can't check where RoadRunner listens.`,
+      remediation: `Write ${file.path} as a plain YAML mapping, without anchors (&), aliases (*) or merge keys (<<), then run OpsCrew again.`,
+      file: file.path,
+      ...(line !== undefined ? { line } : {}),
+      match: file.content,
+    },
+  ];
+  if (doc.errors.length > 0) {
+    return unreadable("is not valid YAML", doc.errors[0]?.linePos?.[0]?.line);
+  }
+  if (doc.contents !== null && !isMap(doc.contents)) return unreadable("is not a YAML mapping");
+  if (hasIndirection(doc)) {
+    return unreadable("uses YAML anchors, aliases or merge keys, which can hide a value");
   }
   const hits: Hit[] = [];
   const all = leaves(doc.contents);
@@ -448,9 +554,7 @@ function roadRunnerConfigHits(file: PhpRuntimeFile, env: ReadonlyMap<string, Env
         match: leaf.key,
       });
     }
-    if (LISTENER_KEYS.has(leaf.key.split(".").at(-1) ?? "")) {
-      hits.push(...listenerHits(leaf.key, leaf.value, env, where));
-    }
+    if (isListener(leaf.key)) hits.push(...listenerHits(leaf.key, leaf.value, env, where));
   }
   return hits;
 }
@@ -473,17 +577,16 @@ function roadRunnerCommandHits(
   if (rr !== -1) {
     for (let i = rr + 1; i < words.length; i++) {
       const word = words[i] as string;
-      const inline = /^(?:-o|--override)=(.*)$/.exec(word)?.[1];
+      const inline = /^(?:-o|--override)=(.*)$/.exec(word)?.[1] ?? /^-o(.+)$/.exec(word)?.[1];
       const override = inline ?? (word === "-o" || word === "--override" ? words[++i] : undefined);
       if (override === undefined) continue;
       const eq = override.indexOf("=");
-      const key = eq === -1 ? override : override.slice(0, eq);
+      const key = (eq === -1 ? override : override.slice(0, eq)).toLowerCase();
       const value = eq === -1 ? "" : override.slice(eq + 1);
       if (ALLOWED_OVERRIDE.test(key)) continue;
       if (key === "version") hits.push(...versionHit(value, where));
-      else if (LISTENER_KEYS.has(key.split(".").at(-1) ?? "")) {
-        hits.push(...listenerHits(key, value, env, where));
-      } else {
+      else if (isListener(key)) hits.push(...listenerHits(key, value, env, where));
+      else {
         hits.push({
           rule: "rr-override",
           severity: "high",
@@ -506,7 +609,7 @@ function roadRunnerCommandHits(
         severity: "high",
         category: "exposure",
         title: "Octane's RoadRunner RPC isn't on loopback port 6001",
-        description: `octane:start runs RoadRunner's RPC on ${host ?? "the --host address"}:${port ?? "the app's port minus 1999"} here. Without --rpc-host=127.0.0.1 Octane binds it to --host (every interface in a container), where it could reset and stop the app's workers.`,
+        description: `octane:start runs RoadRunner's RPC without --rpc-host=127.0.0.1 --rpc-port=${RR_RPC_PORT}. Without them Octane binds it to --host (every interface in a container) on the app's port minus 1999, where it could reset and stop the app's workers.`,
         remediation: `Pass --rpc-host=127.0.0.1 --rpc-port=${RR_RPC_PORT} to octane:start.`,
         ...where,
         match: command.text,
@@ -559,17 +662,26 @@ function octaneCommand(
 
 const ADMIN_TITLE = "Caddy's admin API isn't on loopback port 2019";
 
-/** Why a Caddy admin address is wrong, or undefined when it is loopback port 2019. */
-function adminProblem(raw: string, env: ReadonlyMap<string, EnvValue>): string | undefined {
+/**
+ * Why the Caddy admin address `raw` (which `label` names) is wrong, or undefined when it is
+ * loopback port 2019. It names the port only, never the value.
+ */
+function adminProblem(
+  label: string,
+  raw: string,
+  env: ReadonlyMap<string, EnvValue>,
+): string | undefined {
   const listen = parseListen(substitute(raw, env));
   if (listen.socket) return undefined;
   const { host, port } = listen;
   if (host === undefined || port === undefined) {
-    return `OpsCrew can't tell where ${raw} listens: it uses a variable without a value or default`;
+    return `${label} uses a variable without a value or default, so OpsCrew can't tell where it listens`;
   }
-  if (!isLoopback(host)) return `${raw} listens on ${host === "" ? "every interface" : host}`;
-  if (port === APP_PORT) return `${raw} takes the app's port ${APP_PORT}`;
-  if (port !== CADDY_ADMIN_PORT) return `${raw} is not port ${CADDY_ADMIN_PORT}`;
+  if (!isLoopback(host)) {
+    return `${label} listens on ${host === "" ? "every interface" : "an address other than loopback"}`;
+  }
+  if (port === APP_PORT) return `${label} takes the app's port ${APP_PORT}`;
+  if (port !== CADDY_ADMIN_PORT) return `${label} is port ${port}, not ${CADDY_ADMIN_PORT}`;
   return undefined;
 }
 
@@ -593,37 +705,51 @@ function caddyfileHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>)
   let global = false;
   let serves = false;
   for (const [index, raw] of splitLines(file.content).entries()) {
-    const text = raw.replace(/(?:^|\s)#.*$/, "").trim();
-    if (text === "") continue;
-    if (first) {
-      first = false;
-      if (text === "{") {
-        global = true;
-        depth = 1;
+    const where = { file: file.path, line: index + 1 };
+    // Caddy fills {$NAME} before it reads the file, so a value may hold whole directives.
+    for (const part of splitLines(substitute(raw, env))) {
+      const text = part.replace(/(?:^|\s)#.*$/, "").trim();
+      if (text === "") continue;
+      if (first) {
+        first = false;
+        if (text === "{") {
+          global = true;
+          depth = 1;
+          continue;
+        }
+      }
+      if (global && text.includes(UNKNOWN)) {
+        hits.push(
+          adminHit(
+            "The Caddyfile's global options use a variable without a value or default, which could set the admin API anywhere",
+            where,
+            raw,
+          ),
+        );
         continue;
       }
-    }
-    const words = text.split(/\s+/);
-    const where = { file: file.path, line: index + 1 };
-    if (global && depth === 1 && words[0] === "admin" && words[1] !== undefined) {
-      if (words[1] === "off") {
-        hits.push({
-          rule: "caddy-admin",
-          severity: "high",
-          title: "Caddy's admin API is off",
-          description: `${file.path} turns Caddy's admin API off. Laravel Octane reloads and stops FrankenPHP through that API, so the app couldn't stop cleanly when a deploy replaces it.`,
-          remediation: `Replace "admin off" with "admin localhost:${CADDY_ADMIN_PORT}" in ${file.path}.`,
-          ...where,
-          match: text,
-        });
-      } else {
-        const problem = adminProblem(words[1], env);
-        if (problem !== undefined) hits.push(adminHit(problem, where, text));
+      const words = text.split(/\s+/);
+      const address = words[1]?.replace(/^["'`]|["'`]$/g, "");
+      if (global && depth === 1 && words[0] === "admin" && address !== undefined) {
+        if (address === "off") {
+          hits.push({
+            rule: "caddy-admin",
+            severity: "high",
+            title: "Caddy's admin API is off",
+            description: `${file.path} turns Caddy's admin API off. Laravel Octane reloads and stops FrankenPHP through that API, so the app couldn't stop cleanly when a deploy replaces it.`,
+            remediation: `Replace "admin off" with "admin localhost:${CADDY_ADMIN_PORT}" in ${file.path}.`,
+            ...where,
+            match: text,
+          });
+        } else if (address !== "{") {
+          const problem = adminProblem("The Caddyfile's admin option", address, env);
+          if (problem !== undefined) hits.push(adminHit(problem, where, text));
+        }
       }
+      if (words[0] === "file_server" || words[0] === "php_server") serves = true;
+      depth += (text.match(/\{/g)?.length ?? 0) - (text.match(/\}/g)?.length ?? 0);
+      if (global && depth <= 0) global = false;
     }
-    if (words[0] === "file_server" || words[0] === "php_server") serves = true;
-    depth += (text.match(/\{/g)?.length ?? 0) - (text.match(/\}/g)?.length ?? 0);
-    if (global && depth <= 0) global = false;
   }
   if (!serves) {
     hits.push({
@@ -654,9 +780,9 @@ function caddyEnvHits(model: Model, input: PhpRuntimeConfigInput): Hit[] {
   } else if (port !== undefined && port.value !== CADDY_ADMIN_PORT) {
     hits.push(
       adminHit(
-        `CADDY_SERVER_ADMIN_PORT is ${port.value}`,
+        `CADDY_SERVER_ADMIN_PORT is not ${CADDY_ADMIN_PORT}`,
         whereOf(port),
-        `CADDY_SERVER_ADMIN_PORT=${port.value}`,
+        "CADDY_SERVER_ADMIN_PORT",
       ),
     );
   }
@@ -664,16 +790,17 @@ function caddyEnvHits(model: Model, input: PhpRuntimeConfigInput): Hit[] {
   if (host !== undefined && !isLoopback(host.value)) {
     hits.push(
       adminHit(
-        `CADDY_SERVER_ADMIN_HOST is ${host.value || "empty (every interface)"}`,
+        `CADDY_SERVER_ADMIN_HOST is ${host.value.trim() === "" ? "empty (every interface)" : "not a loopback address"}`,
         whereOf(host),
         "CADDY_SERVER_ADMIN_HOST",
       ),
     );
   }
   const admin = env.get("CADDY_ADMIN");
-  const adminIssue = admin === undefined ? undefined : adminProblem(admin.value, env);
+  const adminIssue =
+    admin === undefined ? undefined : adminProblem("CADDY_ADMIN", admin.value, env);
   if (admin !== undefined && adminIssue !== undefined) {
-    hits.push(adminHit(`CADDY_ADMIN: ${adminIssue}`, whereOf(admin), "CADDY_ADMIN"));
+    hits.push(adminHit(adminIssue, whereOf(admin), "CADDY_ADMIN"));
   }
   for (const command of model.commands) {
     const octane = octaneCommand(command, env, input.runtime);
@@ -681,11 +808,19 @@ function caddyEnvHits(model: Model, input: PhpRuntimeConfigInput): Hit[] {
     const where = { file: command.file, line: command.line };
     const flagPort = flagValue(octane.flags, "--admin-port");
     if (flagPort !== undefined && flagPort !== CADDY_ADMIN_PORT) {
-      hits.push(adminHit(`octane:start passes --admin-port=${flagPort}`, where, command.text));
+      hits.push(
+        adminHit(
+          `octane:start passes --admin-port other than ${CADDY_ADMIN_PORT}`,
+          where,
+          command.text,
+        ),
+      );
     }
     const flagHost = flagValue(octane.flags, "--admin-host");
     if (flagHost !== undefined && !isLoopback(flagHost)) {
-      hits.push(adminHit(`octane:start passes --admin-host=${flagHost}`, where, command.text));
+      hits.push(
+        adminHit("octane:start passes an --admin-host that is not loopback", where, command.text),
+      );
     }
   }
   return hits;
@@ -702,7 +837,8 @@ const DOWNLOADS: readonly { label: string; pattern: RegExp }[] = [
   },
   {
     label: "composer install, update or require",
-    pattern: /\bcomposer(?:\.phar)?\s+(?:global\s+)?(?:install|update|require|create-project)\b/,
+    pattern:
+      /\bcomposer(?:\.phar)?\s+(?:global\s+)?(?:install|i|update|u|upgrade|require|r|create-project)\b/,
   },
   { label: "a PECL install", pattern: /\bpecl\s+(?:install|download)\b/ },
   {
@@ -749,7 +885,7 @@ function fpmHits(file: PhpRuntimeFile, debug: string | undefined): Hit[] {
   for (const [index, raw] of splitLines(file.content).entries()) {
     const entry = /^\s*([\w.[\]]+)\s*=\s*(.*?)\s*$/.exec(raw);
     if (entry === null || /^\s*[;#]/.test(raw)) continue;
-    const key = entry[1] as string;
+    const key = (entry[1] as string).toLowerCase();
     const value = (entry[2] as string).replace(/^["']|["']$/g, "");
     const where = { file: file.path, line: index + 1 };
     if (key === "user" || key === "group") {
@@ -757,7 +893,7 @@ function fpmHits(file: PhpRuntimeFile, debug: string | undefined): Hit[] {
         rule: "fpm-user",
         severity: "high",
         title: `PHP-FPM pool sets ${key}`,
-        description: `${file.path} sets ${key} = ${value}. OpsCrew runs PHP-FPM as user 10001 with every capability dropped, where it can't switch users; the pool must run as the container's own user.`,
+        description: `${file.path} sets ${key}. OpsCrew runs PHP-FPM as user 10001 with every capability dropped, where it can't switch users; the pool must run as the container's own user.`,
         remediation: `Remove the ${key} line from ${file.path}.`,
         ...where,
         match: raw,
@@ -768,7 +904,7 @@ function fpmHits(file: PhpRuntimeFile, debug: string | undefined): Hit[] {
         severity: "high",
         category: "exposure",
         title: "PHP-FPM status page is on",
-        description: `${file.path} turns on PHP-FPM's status page (pm.status_path = ${value}), which shows every request in flight, with its address and query, to whoever reaches it.`,
+        description: `${file.path} turns on PHP-FPM's status page (pm.status_path), which shows every request in flight, with its address and query, to whoever reaches it.`,
         remediation: `Remove pm.status_path from ${file.path}; health checks use the loopback-only ping.path /__fpm_ping.`,
         ...where,
         match: raw,
@@ -794,10 +930,23 @@ function fpmHits(file: PhpRuntimeFile, debug: string | undefined): Hit[] {
   return hits;
 }
 
-/** The debug setting that shows errors to visitors, when one is on. */
+const DEBUG_SETTINGS = ["APP_DEBUG", "WP_DEBUG_DISPLAY"];
+
+/**
+ * The debug setting that shows errors to visitors, when one is on: in the container's environment
+ * or a pool's `env[NAME]` line (on unless Laravel reads it as false), or `wp-config.php`.
+ */
 function debugSetting(model: Model, files: readonly PhpRuntimeFile[]): string | undefined {
-  for (const name of ["APP_DEBUG", "WP_DEBUG_DISPLAY"]) {
-    if (truthy(model.env.get(name)?.value)) return name;
+  for (const name of DEBUG_SETTINGS) {
+    if (isOn(model.env.get(name)?.value)) return name;
+  }
+  for (const file of files.filter((f) => isFpmConfig(f.path))) {
+    for (const line of splitLines(file.content)) {
+      const entry = /^\s*env\[\s*(\w+)\s*\]\s*=\s*(.*?)\s*$/i.exec(line);
+      const name = entry?.[1];
+      if (name === undefined || !DEBUG_SETTINGS.includes(name)) continue;
+      if (isOn((entry?.[2] ?? "").replace(/^["']|["']$/g, ""))) return name;
+    }
   }
   const wpConfig = files.find(
     (f) => basename(f.path) === "wp-config.php" || f.path.endsWith("config/application.php"),
@@ -847,10 +996,10 @@ function octaneHttpsHits(model: Model, input: PhpRuntimeConfigInput): Hit[] {
       rule: "octane-https",
       severity: "high",
       title: "Octane doesn't know the app is served over HTTPS",
-      description: `The app is served over HTTPS, but OCTANE_HTTPS is ${set === undefined ? "not set" : `"${set.value}"`}. Octane then builds http:// links and redirects, which browsers block as mixed content or follow into a redirect loop.`,
+      description: `The app is served over HTTPS, but OCTANE_HTTPS is ${set === undefined ? "not set" : "not true"}. Octane then builds http:// links and redirects, which browsers block as mixed content or follow into a redirect loop.`,
       remediation: "Set OCTANE_HTTPS=true in the container's environment.",
       ...(set ? whereOf(set) : {}),
-      match: `OCTANE_HTTPS=${set?.value ?? ""}`,
+      match: "OCTANE_HTTPS",
     },
   ];
 }
@@ -973,7 +1122,7 @@ export function checkPhpRuntimeConfig(input: PhpRuntimeConfigInput): Finding[] {
     if (isRoadRunnerConfig(file.path)) hits.push(...roadRunnerConfigHits(file, model.env));
     if (isCaddyfile(file.path)) hits.push(...caddyfileHits(file, model.env));
     if (isFpmConfig(file.path)) hits.push(...fpmHits(file, debugSetting(model, files)));
-    if (file.path === "rr" && runtime === "roadrunner") {
+    if (posix.normalize(file.path) === "rr" && runtime === "roadrunner") {
       hits.push(repoBinaryHit({ file: file.path }, file.path));
     }
   }

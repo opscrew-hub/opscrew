@@ -585,3 +585,270 @@ describe("checkPhpRuntimeConfig: secrets, HTTPS and the app", () => {
     );
   });
 });
+
+describe("checkPhpRuntimeConfig: review fixes", () => {
+  const rr = (content: string) =>
+    check({ runtime: "roadrunner", framework: "php", files: [{ path: ".rr.yaml", content }] });
+
+  it("reads RoadRunner keys without regard to case, as viper does", () => {
+    expect(
+      rules(
+        rr(
+          RR_YAML.replace(
+            "rpc:\n  listen: tcp://127.0.0.1:6001",
+            "RPC:\n  Listen: tcp://0.0.0.0:6001",
+          ),
+        ),
+      ),
+    ).toEqual(["high php-runtime/rr-rpc"]);
+    expect(
+      rules(
+        rr(
+          RR_YAML.replace(
+            "metrics:\n  address: 127.0.0.1:2112",
+            "Metrics: {Address: 0.0.0.0:2112}",
+          ),
+        ),
+      ),
+    ).toEqual(["high php-runtime/rr-listener"]);
+    expect(
+      rules(
+        rr(
+          RR_YAML.replace("server:", "Server:").replace(
+            "  relay: pipes",
+            "  relay: pipes\n  User: root",
+          ),
+        ),
+      ),
+    ).toEqual(["high php-runtime/rr-server-user"]);
+    expect(rules(rr(RR_YAML.replace('version: "3"', 'Version: "2.7"')))).toEqual([
+      "high php-runtime/rr-version",
+    ]);
+  });
+
+  it("refuses anchors, aliases and merge keys, and a listener that isn't a plain value", () => {
+    expect(
+      rules(
+        rr(
+          `x: &a "tcp://0.0.0.0:6001"\n${RR_YAML.replace("listen: tcp://127.0.0.1:6001", "listen: *a")}`,
+        ),
+      ),
+    ).toContain("high php-runtime/rr-config");
+    expect(
+      rules(
+        rr(
+          RR_YAML.replace(
+            "rpc:\n  listen: tcp://127.0.0.1:6001",
+            "rpc:\n  <<: {listen: tcp://0.0.0.0:6001}",
+          ),
+        ),
+      ),
+    ).toEqual(["high php-runtime/rr-config"]);
+    expect(
+      rules(rr(RR_YAML.replace("listen: tcp://127.0.0.1:6001", "listen: [tcp://0.0.0.0:6001]"))),
+    ).toEqual(["high php-runtime/rr-rpc"]);
+    expect(
+      rules(rr(RR_YAML.replace("  address: 127.0.0.1:2112", "  address: {host: 0.0.0.0}"))),
+    ).toEqual(["high php-runtime/rr-listener"]);
+  });
+
+  it("checks RoadRunner's own listeners only, not the services it connects to", () => {
+    const token = fakeSecret("github-token");
+    expect(
+      rr(
+        `${RR_YAML}amqp:\n  addr: amqp://guest:${token}@rabbitmq:5672\ntemporal:\n  address: temporal:7233\n  metrics:\n    prometheus:\n      address: 127.0.0.1:9091\nnats:\n  addr: demo.nats.io:4222\ncentrifuge:\n  grpc_api_address: tcp://centrifugo:10000\n  proxy_address: [tcp://127.0.0.1:30000]\n`,
+      ),
+    ).toEqual([]);
+    for (const extra of [
+      "centrifuge:\n  proxy_address: tcp://0.0.0.0:30000\n",
+      "centrifuge:\n  proxy_address: [tcp://127.0.0.1:30000, tcp://0.0.0.0:30001]\n",
+      "fileserver:\n  address: 0.0.0.0:10101\n",
+      "temporal:\n  metrics:\n    prometheus:\n      address: 0.0.0.0:9091\n",
+      "tcp:\n  servers:\n    first:\n      addr: tcp://0.0.0.0:7777\n",
+      "grpc:\n  listen: tcp://0.0.0.0:9001\n",
+    ]) {
+      expect(rules(rr(`${RR_YAML}${extra}`)), extra).toEqual(["high php-runtime/rr-listener"]);
+    }
+    for (const key of ["ssl", "fcgi", "http3"]) {
+      const content = RR_YAML.replace(
+        "  middleware:",
+        `  ${key}:\n    address: tcp://0.0.0.0:7921\n  middleware:`,
+      );
+      expect(rules(rr(content)), key).toEqual(["high php-runtime/rr-listener"]);
+    }
+  });
+
+  it("never puts a value into a finding", () => {
+    const token = fakeSecret("github-token");
+    const findings = [
+      ...rr(
+        `version: "${token}"\nrpc:\n  listen: tcp://user:${token}@0.0.0.0:6001\nmetrics:\n  address: ${token}@0.0.0.0:2112\nstatus:\n  address: \${${token}}\nserver:\n  user: ${token}\n`,
+      ),
+      ...check({
+        runtime: "frankenphp-octane",
+        framework: "laravel",
+        https: true,
+        env: {
+          CADDY_SERVER_ADMIN_PORT: token,
+          CADDY_SERVER_ADMIN_HOST: token,
+          CADDY_ADMIN: `${token}:2019`,
+          OCTANE_HTTPS: token,
+          APP_DEBUG: token,
+        },
+        files: [
+          {
+            path: "Caddyfile",
+            content: `{\n  admin ${token}:2019\n}\n:8080 {\n  php_server\n}\n`,
+          },
+          {
+            path: "www.conf",
+            content: `[www]\nuser = ${token}\npm.status_path = /${token}\nclear_env = no\n`,
+          },
+          {
+            path: "start.sh",
+            content: `php artisan octane:start --server=frankenphp --admin-port=${token} --admin-host=${token}\nphp artisan octane:start --server=roadrunner --rpc-host=${token} --rpc-port=${token}\nrr serve -o rpc.listen=tcp://${token}@0.0.0.0:1 -o version=${token} -o http.pool.debug=${token}\ncurl https://x:${token}@example.org/a\n`,
+          },
+        ],
+      }),
+    ];
+    expect(findings.length).toBeGreaterThan(10);
+    expect(JSON.stringify(findings)).not.toContain(token);
+  });
+
+  it("checks the command inside sh -c, in shell and exec form", () => {
+    expect(
+      rules(
+        check({
+          runtime: "roadrunner",
+          framework: "laravel",
+          files: [
+            {
+              path: "start.sh",
+              content:
+                "#!/bin/sh\nexec sh -c 'php artisan octane:start --server=roadrunner --host=0.0.0.0'\n",
+            },
+          ],
+        }),
+      ),
+    ).toEqual(["high php-runtime/rr-rpc"]);
+    expect(
+      rules(
+        check({
+          runtime: "roadrunner",
+          framework: "php",
+          files: [dockerfile(['CMD ["sh", "-c", "rr serve -o rpc.listen=tcp://0.0.0.0:6001"]'])],
+        }),
+      ),
+    ).toEqual(["high php-runtime/rr-rpc"]);
+    expect(
+      rules(
+        check({
+          files: [{ path: "start.sh", content: `exec bash -ec "dash -c 'composer install'"\n` }],
+        }),
+      ),
+    ).toEqual(["high php-runtime/runtime-download"]);
+  });
+
+  it("reads PHP-FPM keys without regard to case", () => {
+    const pool = (line: string) =>
+      rules(check({ files: [{ path: "www.conf", content: `[www]\n${line}\n` }] }));
+    expect(pool("USER = root")).toEqual(["high php-runtime/fpm-user"]);
+    expect(pool("PM.STATUS_PATH = /status")).toEqual(["high php-runtime/fpm-status-path"]);
+    expect(pool("CLEAR_ENV = no")).toEqual(["medium php-runtime/fpm-clear-env"]);
+  });
+
+  it("checks rr serve's attached -o form", () => {
+    expect(
+      rules(
+        check({
+          runtime: "roadrunner",
+          framework: "php",
+          files: [dockerfile(["CMD rr serve -orpc.listen=tcp://0.0.0.0:6001"])],
+        }),
+      ),
+    ).toEqual(["high php-runtime/rr-rpc"]);
+  });
+
+  it("fills a Caddyfile's {$VAR} before reading it, and refuses one left empty in the global block", () => {
+    const caddy = (env: Record<string, string>) =>
+      rules(
+        check({
+          runtime: "frankenphp-octane",
+          framework: "laravel",
+          env: { CADDY_SERVER_ADMIN_PORT: "2019", ...env },
+          files: [
+            {
+              path: "Caddyfile",
+              content: "{\n  {$CADDY_GLOBAL_OPTIONS}\n}\n:8080 {\n  php_server\n}\n",
+            },
+          ],
+        }),
+      );
+    expect(caddy({ CADDY_GLOBAL_OPTIONS: "admin 0.0.0.0:2019" })).toEqual([
+      "high php-runtime/caddy-admin",
+    ]);
+    expect(caddy({})).toEqual(["high php-runtime/caddy-admin"]);
+    expect(caddy({ CADDY_GLOBAL_OPTIONS: "frankenphp" })).toEqual([]);
+  });
+
+  it("reads APP_DEBUG as Laravel does, and from the pool's env[] lines", () => {
+    const pool = (env: Record<string, string>, extra = "") =>
+      rules(
+        check({ env, files: [{ path: "www.conf", content: `[www]\nclear_env = no\n${extra}` }] }),
+      );
+    for (const value of ["true", "1", "2", "local", "TRUE "]) {
+      expect(pool({ APP_DEBUG: value }), value).toEqual(["high php-runtime/fpm-clear-env"]);
+    }
+    for (const value of [
+      "false",
+      "(false)",
+      "0",
+      "",
+      "null",
+      "(null)",
+      "empty",
+      "(empty)",
+      " FALSE",
+    ]) {
+      expect(pool({ APP_DEBUG: value }), value).toEqual(["medium php-runtime/fpm-clear-env"]);
+    }
+    expect(pool({}, "env[APP_DEBUG] = true\n")).toEqual(["high php-runtime/fpm-clear-env"]);
+    expect(pool({}, "env[WP_DEBUG_DISPLAY] = 1\n")).toEqual(["high php-runtime/fpm-clear-env"]);
+    expect(pool({}, "env[APP_DEBUG] = false\n")).toEqual(["medium php-runtime/fpm-clear-env"]);
+  });
+
+  it("finds the repository's rr however its path is written", () => {
+    expect(
+      rules(
+        check({
+          runtime: "roadrunner",
+          framework: "laravel",
+          files: [{ path: "./rr", content: "" }],
+        }),
+      ),
+    ).toEqual(["high php-runtime/rr-repo-binary"]);
+  });
+
+  it("accepts admin with a block or a quoted address", () => {
+    const caddy = (content: string) =>
+      check({
+        runtime: "frankenphp-octane",
+        framework: "laravel",
+        env: { CADDY_SERVER_ADMIN_PORT: "2019" },
+        files: [{ path: "Caddyfile", content }],
+      });
+    expect(
+      caddy("{\n  admin {\n    origins localhost\n  }\n}\n:8080 {\n  php_server\n}\n"),
+    ).toEqual([]);
+    expect(caddy('{\n  admin "localhost:2019"\n}\n:8080 {\n  php_server\n}\n')).toEqual([]);
+  });
+
+  it("catches composer's short command names", () => {
+    for (const command of ["composer i", "composer u", "composer r acme/pkg", "composer upgrade"]) {
+      expect(
+        rules(check({ files: [{ path: "start.sh", content: `${command}\n` }] })),
+        command,
+      ).toEqual(["high php-runtime/runtime-download"]);
+    }
+  });
+});
