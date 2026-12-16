@@ -2,9 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PhpFramework } from "@opscrew/plan-schema";
+import { CronJobSchema, type PhpFramework } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor, TOOLS, toolDownloadUrl } from "../pins";
+import { bedrockSite, bedrockStages, classicSite, classicStages } from "./__fixtures__/wordpress";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import {
   PHP_FPM_BASE_STAGE,
@@ -35,6 +36,8 @@ function options(o: Partial<PhpFpmOptions> = {}): PhpFpmOptions {
     trustedProxies: TRUSTED,
     stopGraceSeconds: 35,
     appStages: PLAIN_STAGES,
+    // A classic WordPress site, unless a test says otherwise.
+    ...(o.framework === "wordpress" ? { webRoot: ".", wordpress: { layout: "classic" } } : {}),
     ...o,
   };
 }
@@ -443,6 +446,267 @@ describe("renderPhpFpmImage", () => {
       expect(() =>
         render({ appStages: (base) => ({ lines: [`FROM ${base} AS x`], stage }) }),
       ).toThrow(/stage/);
+    });
+  });
+});
+
+describe("renderPhpFpmImage for WordPress", () => {
+  /** OpsCrew's wp-config.php in the image, for a classic site with none of its own. */
+  const WP_CONFIG = "/app/wp-config.php";
+  /** The 8 keys and salts T8304f generates, and the database login it wires. */
+  const SECRETS = [
+    "DB_NAME",
+    "DB_USER",
+    "DB_PASSWORD",
+    "DB_HOST",
+    "AUTH_KEY",
+    "SECURE_AUTH_KEY",
+    "LOGGED_IN_KEY",
+    "NONCE_KEY",
+    "AUTH_SALT",
+    "SECURE_AUTH_SALT",
+    "LOGGED_IN_SALT",
+    "NONCE_SALT",
+  ];
+
+  const classic = (o: Partial<PhpFpmOptions> = {}) =>
+    render({
+      framework: "wordpress",
+      webRoot: ".",
+      wordpress: classicSite(),
+      appStages: classicStages,
+      ...o,
+    });
+  const bedrock = (o: Partial<PhpFpmOptions> = {}) =>
+    render({
+      framework: "wordpress",
+      webRoot: "web",
+      wordpress: bedrockSite(),
+      appStages: bedrockStages,
+      ...o,
+    });
+
+  it("renders a classic site's image, with no composer.json", () => {
+    const image = classic();
+    expect(withoutBodies(image.dockerfile)).toMatchSnapshot("Dockerfile");
+    expect(image.files[WP_CONFIG]).toMatchSnapshot("wp-config.php");
+    expect(image.files[PHP_FPM_FILES.nginx]).toMatchSnapshot("nginx.conf");
+  });
+
+  it("renders a Bedrock site's image, built by the shared Composer stage", () => {
+    const image = bedrock();
+    expect(withoutBodies(image.dockerfile)).toMatchSnapshot("Dockerfile");
+    expect(image.dockerfile).toContain(`\nFROM ${PHP_FPM_BASE_STAGE} AS build\n`);
+    expect(image.dockerfile).toMatch(/\nRUN --mount=type=secret,id=COMPOSER_AUTH[^\n]* install /);
+    expect(finalStage(image.dockerfile)).toContain("COPY --from=build /app /app");
+    expect(image.files[PHP_FPM_FILES.nginx]).toMatch(/^\s*root \/app\/web;$/m);
+  });
+
+  describe("OpsCrew's wp-config.php", () => {
+    const wpConfig = () => classic().files[WP_CONFIG] as string;
+
+    it("reads the database login and the 8 keys and salts from the environment, none in the image", () => {
+      const text = wpConfig();
+      expect(text.split("\n")[0]).toBe("<?php");
+      for (const name of SECRETS) expect(text).toContain(`'${name}'`);
+      expect(text).toContain("define($opscrew_name, (string) getenv($opscrew_name));");
+      // No value of its own: every define of a secret reads the environment.
+      for (const name of SECRETS) expect(text).not.toMatch(new RegExp(`define\\('${name}'`));
+      expect(text).toMatch(/^\$table_prefix = 'wp_';$/m);
+    });
+
+    it("sets the site's address from WP_HOME, the admin over HTTPS, and no file changes or WP-Cron on page loads", () => {
+      const text = wpConfig();
+      expect(text).toContain("$opscrew_home = rtrim((string) getenv('WP_HOME'), '/');");
+      expect(text).toContain(
+        "  define('WP_HOME', $opscrew_home);\n  define('WP_SITEURL', $opscrew_home);",
+      );
+      expect(text).toContain(
+        "define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));",
+      );
+      expect(text).toContain("define('DISALLOW_FILE_MODS', true);");
+      expect(text).toContain("define('DISABLE_WP_CRON', true);");
+      expect(text.trimEnd().split("\n").at(-1)).toBe("require_once ABSPATH . 'wp-settings.php';");
+    });
+
+    it("goes only into a classic site with no wp-config.php of its own", () => {
+      expect(Object.keys(classic().files)).toContain(WP_CONFIG);
+      const own = {
+        layout: "classic" as const,
+        wpConfig: "wp-config.php",
+        files: { "wp-config.php": "<?php\ndefine('DISALLOW_FILE_MODS', true);\n" },
+      };
+      expect(Object.keys(classic({ wordpress: own }).files)).not.toContain(WP_CONFIG);
+      expect(Object.keys(bedrock().files).filter((path) => path.startsWith("/app/"))).toEqual([]);
+    });
+  });
+
+  describe("nginx", () => {
+    const nginx = (image: ReturnType<typeof render>) => image.files[PHP_FPM_FILES.nginx] as string;
+    const locations = (text: string) =>
+      text
+        .split("\n")
+        .filter((line) => /^\s*location /.test(line))
+        .map((line) => line.trim());
+    const denies = (text: string, location: string) =>
+      text.slice(text.indexOf(location)).split("\n").slice(0, 3).join("\n");
+
+    it("never serves wp-config.php, database dumps, logs or readme.html, before any PHP location", () => {
+      const deny = "location ~* (?:/wp-config\\.php|/readme\\.html|\\.sql|\\.log)$ {";
+      for (const image of [classic(), bedrock()]) {
+        const all = locations(nginx(image));
+        expect(all).toContain(deny);
+        expect(all.indexOf(deny)).toBeLessThan(all.indexOf("location / {"));
+        expect(all.indexOf(deny)).toBeLessThan(all.indexOf("location ~ \\.php$ {"));
+        expect(denies(nginx(image), deny)).toMatch(/\{\n\s+deny all;\n\s+\}$/);
+      }
+      for (const framework of ["laravel", "symfony", "php"] as PhpFramework[]) {
+        expect(locations(nginx(render({ framework })))).not.toContain(deny);
+      }
+    });
+
+    it("never runs PHP under the uploads folder: wp-content/uploads, Bedrock's app/uploads", () => {
+      const cases = [
+        [classic(), "location ~ ^/wp-content/uploads/.*\\.php$ {"],
+        [bedrock(), "location ~ ^/app/uploads/.*\\.php$ {"],
+      ] as const;
+      for (const [image, uploads] of cases) {
+        const all = locations(nginx(image));
+        expect(all.indexOf(uploads)).toBeGreaterThan(0);
+        expect(all.indexOf(uploads)).toBeLessThan(all.indexOf("location ~ \\.php$ {"));
+        expect(denies(nginx(image), uploads)).toMatch(/\{\n\s+deny all;\n\s+\}$/);
+      }
+    });
+
+    it("serves none of a classic site's vendor/ nor Composer's files", () => {
+      const all = locations(nginx(classic()));
+      expect(all).toContain("location ^~ /vendor/ {");
+      expect(all).toContain("location ~ /(?:composer\\.(?:json|lock)|auth\\.json)$ {");
+      expect(nginx(classic())).toMatch(/^\s*root \/app;$/m);
+    });
+  });
+
+  it("makes the uploads folder, the only one to keep on a volume, uid 10001's", () => {
+    const cases = [
+      [classic(), "opscrew-app", "wp-content/uploads"],
+      [bedrock(), "build", "web/app/uploads"],
+    ] as const;
+    for (const [image, stage, uploads] of cases) {
+      expect(image.wordpress?.uploads).toBe(uploads);
+      const final = finalStage(image.dockerfile);
+      const run = final.indexOf(
+        `RUN mkdir -p /app/${uploads} && chown -R 10001:10001 /app/${uploads}`,
+      );
+      expect(run).toBeGreaterThan(final.indexOf(`COPY --from=${stage} /app /app`));
+      expect(run).toBeLessThan(final.indexOf("USER 10001:10001"));
+    }
+    expect(render().wordpress).toBeUndefined();
+    expect(render().dockerfile).not.toContain("chown");
+  });
+
+  it("builds mysqli, WordPress's database driver, once", () => {
+    for (const extensions of [[], ["mysqli"], ["gd", "mysqli"]]) {
+      const { dockerfile } = classic({ extensions });
+      const install = dockerfile
+        .split("\n")
+        .find((line) => line.startsWith("RUN install-php-extensions "));
+      expect(install, dockerfile).toMatch(/mysqli/);
+      expect(install?.match(/mysqli/g)).toHaveLength(1);
+    }
+    expect(render({ framework: "php" }).dockerfile).not.toContain("mysqli");
+  });
+
+  it("schedules WP-Cron as a cron job of the image, which page loads no longer start", () => {
+    expect(classic().wordpress?.cron).toEqual({
+      name: "wp-cron",
+      schedule: "*/5 * * * *",
+      command: "php wp-cron.php",
+    });
+    expect(bedrock().wordpress?.cron.command).toBe("php web/wp/wp-cron.php");
+    expect(() => CronJobSchema.parse(classic().wordpress?.cron)).not.toThrow();
+  });
+
+  it("sets DISABLE_WP_CRON for Bedrock, whose settings read it from the environment", () => {
+    expect(bedrock().env.DISABLE_WP_CRON).toBe("true");
+    expect(finalStage(bedrock().dockerfile)).toContain("ENV DISABLE_WP_CRON=true");
+    expect(classic().env).not.toHaveProperty("DISABLE_WP_CRON");
+  });
+
+  it("runs no Laravel step", () => {
+    for (const image of [classic(), bedrock()]) {
+      expect(image.files[PHP_FPM_FILES.entrypoint]).toBe(
+        phpEntrypointSh({
+          runtime: "php-fpm",
+          framework: "wordpress",
+          webCommand: [PHP_FPM_FILES.supervisor],
+        }),
+      );
+      expect(finalStage(image.dockerfile).join("\n")).not.toMatch(/artisan|laravel|APP_/i);
+      expect(Object.keys(image.env).filter((name) => name.startsWith("APP_"))).toEqual([]);
+    }
+  });
+
+  describe("the shared PHP runtime check", () => {
+    const rules = (image: ReturnType<typeof render>) =>
+      image.warnings.map((f) => `${f.severity} ${f.ruleId} ${f.file}`);
+
+    it("passes OpsCrew's wp-config.php and Bedrock's settings, warning only that PHP-FPM keeps the environment", () => {
+      const clearEnv = "medium php-runtime/fpm-clear-env usr/local/etc/php-fpm.d/www.conf";
+      expect(rules(classic({ wordpress: { layout: "classic" } }))).toEqual([clearEnv]);
+      expect(rules(bedrock())).toEqual([clearEnv]);
+    });
+
+    it("warns that the site's .htaccess is ignored", () => {
+      expect(rules(classic())).toContain("medium php-runtime/wp-htaccess .htaccess");
+    });
+
+    it("warns when the site's own wp-config.php lets WordPress change its files", () => {
+      const own = {
+        layout: "classic" as const,
+        wpConfig: "wp-config.php",
+        files: { "wp-config.php": "<?php\nrequire_once ABSPATH . 'wp-settings.php';\n" },
+      };
+      expect(rules(classic({ wordpress: own }))).toContain(
+        "medium php-runtime/wp-file-mods wp-config.php",
+      );
+    });
+
+    it("refuses a site's own wp-config.php that shows errors to visitors", () => {
+      const own = {
+        layout: "classic" as const,
+        wpConfig: "wp-config.php",
+        files: { "wp-config.php": "<?php\ndefine('WP_DEBUG_DISPLAY', true);\n" },
+      };
+      expect(() => classic({ wordpress: own })).toThrow(/refused[\s\S]*WP_DEBUG_DISPLAY/);
+    });
+  });
+
+  describe("refuses", () => {
+    it("a WordPress app without its site", () => {
+      expect(() => classic({ wordpress: undefined })).toThrow(/WordPress site's layout/);
+    });
+
+    it.each([
+      ["classic", "public"],
+      ["classic", "web"],
+      ["bedrock", "."],
+      ["bedrock", "public"],
+    ] as const)("a %s site served from %s", (layout, webRoot) => {
+      const wordpress = layout === "classic" ? classicSite() : bedrockSite();
+      expect(() => classic({ wordpress, webRoot })).toThrow(/is served from/);
+    });
+
+    it("a Bedrock site without its wp-config.php", () => {
+      expect(() => bedrock({ wordpress: { layout: "bedrock" } })).toThrow(/web\/wp-config\.php/);
+    });
+
+    it("a site's file whose text it wasn't given", () => {
+      expect(() => classic({ wordpress: { layout: "classic", htaccess: ".htaccess" } })).toThrow(
+        /text of \.htaccess/,
+      );
+      expect(() =>
+        bedrock({ wordpress: { layout: "bedrock", wpConfig: "web/wp-config.php" } }),
+      ).toThrow(/text of web\/wp-config\.php/);
     });
   });
 });

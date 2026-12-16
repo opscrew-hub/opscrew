@@ -1,28 +1,43 @@
 /**
- * The `php-fpm` image on Docker (T8306a): the plain-PHP fixture and the Laravel example app
- * (`examples/laravel-app`), each built from {@link renderPhpFpmImage}'s Dockerfile and started as
- * OpsCrew starts an app's container: uid 10001, every capability dropped, no-new-privileges, a
- * read-only file system with `/tmp` a 0700 tmpfs of uid 10001, and no network. Requests come from
- * inside the container (`docker exec … curl`), standing in for kamal-proxy on loopback.
+ * The `php-fpm` image on Docker (T8306a, T8306c): the plain-PHP fixture, the Laravel example app
+ * (`examples/laravel-app`) and the two WordPress fixtures, each built from
+ * {@link renderPhpFpmImage}'s Dockerfile and started as OpsCrew starts an app's container: uid
+ * 10001, every capability dropped, no-new-privileges, a read-only file system with `/tmp` a 0700
+ * tmpfs of uid 10001, and no network. Requests come from inside the container (`docker exec …
+ * curl`), standing in for kamal-proxy on loopback.
  *
  * The app's build stages stand in for T8304a's shared Composer stage: the plain app's files as
  * they are; for Laravel, `composer install` and the Blade views compiled into
- * `/app/.laravel-views-prewarm`, with the extensions its Composer files require.
+ * `/app/.laravel-views-prewarm`, with the extensions its Composer files require. Bedrock is built
+ * by the shared Composer stage itself (`phpBuildStages`), classic WordPress from WordPress's
+ * release tarball with the fixture's files over it. Each WordPress site reaches a MariaDB that has
+ * no network either: the site's container shares the database's loopback, and nothing else.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
- * pinned images, tini, the PECL tarball and Laravel's Composer packages.
+ * pinned images, tini, the PECL tarball, Laravel's and Bedrock's Composer packages and
+ * WordPress's release.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeCommandRunner } from "@opscrew/core";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
+import { dockerignore } from "../docker";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
+import {
+  BEDROCK_FACTS,
+  BEDROCK_FIXTURE,
+  bedrockSite,
+  bedrockStages,
+  CLASSIC_FIXTURE,
+  classicSite,
+  classicStages,
+} from "./__fixtures__/wordpress";
 import { PHP_IMAGE_EXTENSIONS } from "./extensions";
 import { PHP_POST_MAX_MB, type PhpFpmOptions, renderPhpFpmImage } from "./fpm";
 
@@ -59,19 +74,30 @@ const HARDENED = [
 
 const containers: string[] = [];
 const images: string[] = [];
+const volumes: string[] = [];
 const dirs: string[] = [];
 
 afterAll(() => {
-  for (const name of containers) docker(["rm", "-f", name], { timeoutMs: 120_000 });
+  // In reverse: a WordPress site's container before the database whose network it shares; with
+  // their anonymous volumes (MariaDB's data).
+  for (const name of containers.reverse()) docker(["rm", "-fv", name], { timeoutMs: 120_000 });
   for (const tag of images) docker(["image", "rm", "-f", tag], { timeoutMs: 120_000 });
+  for (const volume of volumes) docker(["volume", "rm", "-f", volume], { timeoutMs: 120_000 });
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Builds `options`' image from a copy of `app` and returns its tag. */
-function build(app: string, options: PhpFpmOptions): string {
+/**
+ * Builds `options`' image from a copy of `app`, with the `extra` files (by their path in it) added
+ * to that copy, and returns its tag.
+ */
+function build(app: string, options: PhpFpmOptions, extra: Record<string, string> = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "opscrew-php-fpm-image-"));
   dirs.push(dir);
   cpSync(app, join(dir, "context"), { recursive: true });
+  for (const [path, content] of Object.entries(extra)) {
+    mkdirSync(dirname(join(dir, "context", path)), { recursive: true });
+    writeFileSync(join(dir, "context", path), content);
+  }
   const image = renderPhpFpmImage(options);
   writeFileSync(join(dir, "Dockerfile"), image.dockerfile);
   const tag = `opscrew-php-fpm-smoke-${randomBytes(4).toString("hex")}:test`;
@@ -83,19 +109,30 @@ function build(app: string, options: PhpFpmOptions): string {
 }
 
 /**
- * Starts the image hardened with `env` and `docker run`'s further `args`, and waits until `path`
- * answers 200 from inside.
+ * `docker run`'s hardening, with `network` (`--network=container:<db>`, a database's loopback)
+ * instead of none when given.
+ */
+const hardened = (network?: string) =>
+  network === undefined ? HARDENED : [...HARDENED.filter((a) => a !== "--network=none"), network];
+
+/** The `-e` flags of `env`. */
+const envFlags = (env: Record<string, string>) =>
+  Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+
+/**
+ * Starts the image hardened with `env` and `docker run`'s further `args` (in `network` when
+ * given), and waits until `path` answers 200 from inside.
  */
 async function start(
   tag: string,
   env: Record<string, string>,
   path: string,
   args: string[] = [],
+  network?: string,
 ): Promise<string> {
   const name = `opscrew-php-fpm-smoke-${randomBytes(4).toString("hex")}`;
   containers.push(name);
-  const vars = Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
-  docker(["run", "-d", "--name", name, ...HARDENED, ...vars, ...args, tag]);
+  docker(["run", "-d", "--name", name, ...hardened(network), ...envFlags(env), ...args, tag]);
   const until = Date.now() + 120_000;
   for (;;) {
     try {
@@ -346,4 +383,229 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
     },
     THIRTY_MINUTES,
   );
+
+  it(
+    "serves classic WordPress, with OpsCrew's wp-config.php, hardened and with its uploads kept",
+    async () => {
+      const options: PhpFpmOptions = {
+        framework: "wordpress",
+        build: { phpVersion: "8.4" },
+        arch: process.arch === "arm64" ? "arm64" : "amd64",
+        webRoot: ".",
+        extensions: [],
+        trustedProxies: TRUSTED,
+        stopGraceSeconds: 40,
+        appStages: classicStages,
+        wordpress: classicSite(),
+      };
+      await serveWordPress({
+        fixture: CLASSIC_FIXTURE,
+        options,
+        // A log a classic repository may hold; the repository's .gitignore keeps it out of Git.
+        extra: { "wp-content/debug.log": "PHP Notice: a log WordPress wrote\n" },
+        core: "",
+        env: { WP_HOME: `https://${WP_HOST}` },
+        denied: [
+          "/wp-config.php",
+          "/readme.html",
+          "/dump.sql",
+          "/wp-content/debug.log",
+          "/.htaccess",
+        ],
+      });
+    },
+    THIRTY_MINUTES,
+  );
+
+  it(
+    "serves Bedrock built by the shared Composer stage, hardened and with its uploads kept",
+    async () => {
+      const options: PhpFpmOptions = {
+        framework: "wordpress",
+        build: { phpVersion: "8.4" },
+        arch: process.arch === "arm64" ? "arm64" : "amd64",
+        webRoot: "web",
+        extensions: [],
+        trustedProxies: TRUSTED,
+        stopGraceSeconds: 40,
+        appStages: bedrockStages,
+        wordpress: bedrockSite(),
+      };
+      await serveWordPress({
+        fixture: BEDROCK_FIXTURE,
+        options,
+        extra: { ".dockerignore": dockerignore(BEDROCK_FACTS, true) },
+        core: "/wp",
+        env: { WP_HOME: `https://${WP_HOST}`, WP_SITEURL: `https://${WP_HOST}/wp` },
+        denied: ["/wp-config.php", "/wp/readme.html", "/composer.json"],
+      });
+    },
+    THIRTY_MINUTES,
+  );
 });
+
+/** The WordPress sites' address in the smoke tests. */
+const WP_HOST = "wp.opscrew.test";
+
+/** A visitor's request as kamal-proxy passes it on from Caddy: the site's host, over HTTPS. */
+const VISITOR = ["-H", `Host: ${WP_HOST}`, "-H", "X-Forwarded-Proto: https"];
+
+/** The settings OpsCrew's secret store fills for WordPress: the database login, the keys and salts. */
+const WORDPRESS_SECRETS = [
+  "DB_NAME",
+  "DB_USER",
+  "DB_PASSWORD",
+  "DB_HOST",
+  "AUTH_KEY",
+  "SECURE_AUTH_KEY",
+  "LOGGED_IN_KEY",
+  "NONCE_KEY",
+  "AUTH_SALT",
+  "SECURE_AUTH_SALT",
+  "LOGGED_IN_SALT",
+  "NONCE_SALT",
+];
+
+/**
+ * Starts the pinned MariaDB with no network and waits until it takes the login it returns, as
+ * WordPress's `DB_*` settings (generated here), with the `--network` flag of its loopback.
+ */
+async function database(): Promise<{ network: string; env: Record<string, string> }> {
+  const name = `opscrew-php-fpm-db-${randomBytes(4).toString("hex")}`;
+  containers.push(name);
+  const env = {
+    DB_HOST: "127.0.0.1",
+    DB_NAME: "wordpress",
+    DB_USER: "wordpress",
+    DB_PASSWORD: randomBytes(16).toString("hex"),
+  };
+  const login = {
+    MARIADB_RANDOM_ROOT_PASSWORD: "1",
+    MARIADB_DATABASE: env.DB_NAME,
+    MARIADB_USER: env.DB_USER,
+    MARIADB_PASSWORD: env.DB_PASSWORD,
+  };
+  docker(
+    [
+      "run",
+      "-d",
+      "--name",
+      name,
+      "--network=none",
+      "--memory=4g",
+      "--cpus=4",
+      ...envFlags(login),
+      IMAGES.mariadb.ref,
+    ],
+    { timeoutMs: THIRTY_MINUTES },
+  );
+  const until = Date.now() + 300_000;
+  const query = ["mariadb", "-h127.0.0.1", `-u${env.DB_USER}`, env.DB_NAME, "-e", "SELECT 1"];
+  for (;;) {
+    try {
+      docker(["exec", "-e", `MYSQL_PWD=${env.DB_PASSWORD}`, name, ...query]);
+      return { network: `--network=container:${name}`, env };
+    } catch {
+      if (Date.now() > until) throw new Error(`MariaDB never took its login:\n${logs(name)}`);
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+  }
+}
+
+/** What {@link serveWordPress} serves and checks. */
+interface WordPressSmoke {
+  fixture: string;
+  options: PhpFpmOptions;
+  /** Files added to the build context, by their path in it. */
+  extra: Record<string, string>;
+  /** Where WordPress's own files are served: `""`, or `/wp` in Bedrock. */
+  core: string;
+  /** The site's address, as the deployment sets it. */
+  env: Record<string, string>;
+  /** Paths nginx must refuse. */
+  denied: string[];
+}
+
+/**
+ * Builds the site's image, checks its layers, starts it beside MariaDB with its uploads on a new
+ * volume, installs WordPress, and checks what a visitor gets, the settings OpsCrew hardens, the
+ * uploads, WP-Cron's job and the drain.
+ */
+async function serveWordPress(o: WordPressSmoke): Promise<void> {
+  const image = renderPhpFpmImage(o.options);
+  const uploads = image.wordpress?.uploads as string;
+  const cron = image.wordpress?.cron.command.split(" ") as string[];
+  const tag = build(o.fixture, o.options, o.extra);
+  expect(await scan(tag)).toEqual([]);
+  const db = await database();
+  const volume = `opscrew-php-fpm-uploads-${randomBytes(4).toString("hex")}`;
+  volumes.push(volume);
+  docker(["volume", "create", volume]);
+  const salts = Object.fromEntries(
+    WORDPRESS_SECRETS.filter((name) => !name.startsWith("DB_")).map((name) => [
+      name,
+      randomBytes(32).toString("hex"),
+    ]),
+  );
+  const env = { ...image.env, ...db.env, ...salts, ...o.env };
+  const name = await start(
+    tag,
+    env,
+    `${o.core}/license.txt`,
+    [`--volume=${volume}:/app/${uploads}`],
+    db.network,
+  );
+
+  const password = randomBytes(16).toString("hex");
+  const form = {
+    weblog_title: "OpsCrew WordPress",
+    user_name: "opscrew",
+    admin_password: password,
+    admin_password2: password,
+    admin_email: "opscrew@example.com",
+    blog_public: "0",
+  };
+  const fields = Object.entries(form).flatMap(([k, v]) => ["--data-urlencode", `${k}=${v}`]);
+  expect(curl(name, `${o.core}/wp-admin/install.php?step=2`, [...VISITOR, ...fields])).toContain(
+    "Success!",
+  );
+  const status = (path: string, args: string[] = []) =>
+    curl(name, path, [...args, "-o", "/dev/null", "-w", "%{http_code}"]);
+  expect(status("/", VISITOR)).toBe("200");
+  expect(curl(name, "/", VISITOR)).toContain("OpsCrew WordPress");
+
+  expect(JSON.parse(curl(name, "/opscrew-check.php", VISITOR))).toEqual({
+    uid: 10001,
+    home: `https://${WP_HOST}`,
+    siteurl: `https://${WP_HOST}${o.core}`,
+    https: true,
+    force_ssl_admin: true,
+    file_mods: false,
+    cron_disabled: true,
+    from_env: Object.fromEntries(WORDPRESS_SECRETS.map((secret) => [secret, true])),
+    uploads: `/app/${uploads}`,
+    uploads_writable: true,
+  });
+
+  for (const path of o.denied) expect([path, status(path)]).toEqual([path, "403"]);
+  // An upload is served, never run as PHP; the volume is the app user's.
+  const served = `/${uploads.replace(/^web\//, "")}`;
+  docker([
+    "exec",
+    name,
+    "sh",
+    "-c",
+    `printf '<?php echo 1;' > /app/${uploads}/opscrew.php && printf ok > /app/${uploads}/opscrew.txt`,
+  ]);
+  expect(status(`${served}/opscrew.txt`)).toBe("200");
+  expect(status(`${served}/opscrew.php`)).toBe("403");
+  expect(docker(["exec", name, "stat", "-c", "%u", `/app/${uploads}`])).toBe("10001");
+
+  // WP-Cron's job, in a container of the image as a cron job runs.
+  docker(["run", "--rm", ...hardened(db.network), ...envFlags(env), tag, ...cron], {
+    timeoutMs: 300_000,
+  });
+
+  expect(stop(name)).toBe(0);
+  expect(logs(name)).not.toMatch(/did not stop|stopped by itself/);
+}

@@ -15,6 +15,14 @@
  * `X-Forwarded-Proto`. A request may run for `phpRequestTimeoutSeconds` (60 by default), apart from
  * the container's stop grace period, and send a body of up to {@link PHP_POST_MAX_MB} MB.
  *
+ * A WordPress site (T8306c), classic or Bedrock ({@link PhpWordPressSite}), also gets `mysqli`,
+ * nginx's refusal of its settings, database dumps, logs and `readme.html` and of PHP under its
+ * uploads folder, that folder made uid 10001's for the volume it is kept on, and WP-Cron as a cron
+ * job ({@link PhpWordPressImage}). A classic site without a `wp-config.php` gets OpsCrew's, which
+ * reads the database login, the 8 keys and salts and the site's address from the environment;
+ * Bedrock's own settings already read them there. A site's own `wp-config.php` stays as it is,
+ * and the check warns about what it leaves out.
+ *
  * The rendered files go through `@opscrew/secops`' shared PHP runtime check: a `high` finding
  * refuses the image, a `medium` one comes back as a warning.
  */
@@ -105,6 +113,87 @@ export interface PhpTrustedProxies {
  */
 export type PhpAppStages = (base: string) => { lines: readonly string[]; stage: string };
 
+/**
+ * A WordPress site (framework `wordpress`) as detection reports it
+ * (`detectPhpRuntime().wordpress`), with the text of its files the shared check reads.
+ */
+export interface PhpWordPressSite {
+  /**
+   * `classic`: WordPress's own files in the app's folder, which nginx serves (web root `.`).
+   * `bedrock`: Bedrock's, served from `web/` (web root `web`), WordPress in `web/wp/`, its
+   * content in `web/app/`, its settings read from the environment by `config/application.php`.
+   */
+  layout: "classic" | "bedrock";
+  /**
+   * The site's own `wp-config.php`, by its path in the repository, which OpsCrew keeps (the
+   * check warns about what it leaves out). A classic site without one gets OpsCrew's, which
+   * reads every setting from the container's environment.
+   */
+  wpConfig?: string;
+  /** The `.htaccess` of the folder the site serves, by its path: nginx ignores it, a warning. */
+  htaccess?: string;
+  /**
+   * The text of the site's files, by their path in the repository: `wpConfig` and `htaccess`
+   * (required), and Bedrock's `config/application.php`, where its `DISALLOW_FILE_MODS` is.
+   */
+  files?: Readonly<Record<string, string>>;
+}
+
+/** What a WordPress site's image needs from the deployment. */
+export interface PhpWordPressImage {
+  /**
+   * The uploads folder, relative to the app's: the one folder WordPress writes to, and the only
+   * one to keep on a volume (`storage.files.dir`). The image makes it uid 10001's, so a new
+   * volume there starts as theirs.
+   */
+  uploads: string;
+  /**
+   * The cron job that runs WP-Cron, WordPress's scheduled tasks (publishing scheduled posts,
+   * its checks), every 5 minutes in a container of the image: OpsCrew's wp-config.php and
+   * Bedrock's (through `DISABLE_WP_CRON`) keep page loads from starting them.
+   */
+  cron: { name: string; schedule: string; command: string };
+}
+
+/**
+ * Each WordPress layout: the folder nginx serves, the uploads folder (relative to the app's) and
+ * the address it is served at, WordPress's own folder, and the environment its settings read.
+ */
+const WORDPRESS_LAYOUTS: Readonly<
+  Record<
+    PhpWordPressSite["layout"],
+    {
+      webRoot: string;
+      uploads: string;
+      uploadsPath: string;
+      core: string;
+      env: Readonly<Record<string, string>>;
+    }
+  >
+> = {
+  classic: {
+    webRoot: ".",
+    uploads: "wp-content/uploads",
+    uploadsPath: "/wp-content/uploads/",
+    core: "",
+    env: {},
+  },
+  bedrock: {
+    webRoot: "web",
+    uploads: "web/app/uploads",
+    uploadsPath: "/app/uploads/",
+    core: "web/wp/",
+    // Bedrock's config/application.php reads it from the environment (else false).
+    env: { DISABLE_WP_CRON: "true" },
+  },
+};
+
+/** OpsCrew's wp-config.php in the image, for a classic site with none of its own. */
+const WP_CONFIG = "/app/wp-config.php";
+
+/** WordPress's database driver, which the pinned image doesn't load. */
+const WORDPRESS_EXTENSION = "mysqli";
+
 /** What {@link renderPhpFpmImage} renders. */
 export interface PhpFpmOptions {
   /** The app's PHP framework, `php` for none. */
@@ -130,6 +219,8 @@ export interface PhpFpmOptions {
    * check reads with the rendered files.
    */
   env?: Readonly<Record<string, string>>;
+  /** For WordPress (and only for it): the site, as detection reports it. */
+  wordpress?: PhpWordPressSite;
 }
 
 /** The image {@link renderPhpFpmImage} renders. */
@@ -137,10 +228,15 @@ export interface PhpFpmImage {
   dockerfile: string;
   /** OpsCrew's files the Dockerfile writes into the image, by their path there. */
   files: Readonly<Record<string, string>>;
-  /** The environment the container needs: the worker sizer's and the entrypoint's. */
+  /**
+   * The environment the container needs: the worker sizer's and the entrypoint's, and for
+   * Bedrock `DISABLE_WP_CRON`.
+   */
   env: Readonly<Record<string, string>>;
   /** The check's `medium` findings, to show the user. */
   warnings: readonly Finding[];
+  /** For WordPress: its uploads folder and WP-Cron's job. */
+  wordpress?: PhpWordPressImage;
 }
 
 /**
@@ -151,12 +247,20 @@ export interface PhpFpmImage {
 export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
   const { framework, build } = options;
   const root = webRootPath(options.webRoot);
+  const site = framework === "wordpress" ? options.wordpress : undefined;
+  const wordpress = framework === "wordpress" ? wordpressLayout(site, options.webRoot) : undefined;
   const timeout = build.phpRequestTimeoutSeconds ?? PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS;
   const files: Record<string, string> = {
     [PHP_FPM_FILES.fpm]: fpmConf(timeout),
     [PHP_FPM_FILES.pool]: poolConf(timeout, build.phpMaxRequests),
     [PHP_FPM_FILES.ini]: phpIni(timeout),
-    [PHP_FPM_FILES.nginx]: nginxConf(framework, root, timeout, options.trustedProxies),
+    [PHP_FPM_FILES.nginx]: nginxConf(
+      framework,
+      root,
+      timeout,
+      options.trustedProxies,
+      wordpress?.uploadsPath,
+    ),
     [PHP_FPM_FILES.entrypoint]: phpEntrypointSh({
       runtime: "php-fpm",
       framework,
@@ -165,6 +269,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     }),
     [PHP_FPM_FILES.supervisor]: phpFpmSupervisorSh(options.stopGraceSeconds),
   };
+  if (site !== undefined && site.wpConfig === undefined) files[WP_CONFIG] = WORDPRESS_CONFIG;
   const app = options.appStages(PHP_FPM_BASE_STAGE);
   if (
     !/^[a-z0-9][a-z0-9_.-]*$/.test(app.stage) ||
@@ -174,8 +279,10 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
       `The app's build stage "${app.stage}" must be a lowercase stage name other than ${PHP_FPM_BASE_STAGE} and ${FILES_STAGE}.`,
     );
   }
-  const entrypointEnv = phpEntrypointEnv("php-fpm", framework);
+  const imageEnv = { ...phpEntrypointEnv("php-fpm", framework), ...wordpress?.env };
   const minor = build.phpVersion;
+  const extensions =
+    wordpress === undefined ? options.extensions : [...options.extensions, WORDPRESS_EXTENSION];
   const dockerfile = [
     `# syntax=${IMAGES.dockerfileSyntax.ref}`,
     `# Generated by OpsCrew for a ${FRAMEWORK_NAMES[framework]} app: PHP ${minor} served by PHP-FPM behind nginx`,
@@ -183,7 +290,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     "",
     "# PHP-FPM on Alpine with the app's PHP extensions, each pinned; the app's build starts from it.",
     `FROM ${PHP_RUNTIME_IMAGES[minor].fpmAlpine.ref} AS ${PHP_FPM_BASE_STAGE}`,
-    ...phpExtensionLines(minor, options.extensions),
+    ...phpExtensionLines(minor, extensions),
     "",
     ...app.lines,
     "",
@@ -202,15 +309,21 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     `COPY --from=${FILES_STAGE} / /`,
     `COPY --from=${app.stage} /app /app`,
     "WORKDIR /app",
+    ...(wordpress === undefined
+      ? []
+      : [
+          "# WordPress's uploads, the one folder it writes to, its user's: a volume there starts as theirs.",
+          `RUN mkdir -p /app/${wordpress.uploads} && chown -R ${USER} /app/${wordpress.uploads}`,
+        ]),
     phpMemoryLimitDockerfileEnv(build),
-    ...Object.entries(entrypointEnv).map(([name, value]) => `ENV ${name}=${value}`),
+    ...Object.entries(imageEnv).map(([name, value]) => `ENV ${name}=${value}`),
     `USER ${USER}`,
     `EXPOSE ${PORT}`,
     "STOPSIGNAL SIGTERM",
     `ENTRYPOINT ["/usr/local/bin/tini", "--", "${PHP_FPM_FILES.entrypoint}"]`,
     "",
   ].join("\n");
-  const env = { ...phpSizerEnv("php-fpm", build, options.planLimits), ...entrypointEnv };
+  const env = { ...phpSizerEnv("php-fpm", build, options.planLimits), ...imageEnv };
   const findings = checkPhpRuntimeConfig({
     runtime: "php-fpm",
     framework,
@@ -218,6 +331,8 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     files: [
       { path: "Dockerfile", content: dockerfile },
       ...Object.entries(files).map(([path, content]) => ({ path: path.slice(1), content })),
+      // The site's own files, by their path in the repository.
+      ...Object.entries(site?.files ?? {}).map(([path, content]) => ({ path, content })),
     ],
     env: { ...env, ...options.env },
   });
@@ -233,7 +348,56 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
       ].join("\n"),
     );
   }
-  return { dockerfile, files, env, warnings: findings };
+  return {
+    dockerfile,
+    files,
+    env,
+    warnings: findings,
+    ...(wordpress === undefined
+      ? {}
+      : {
+          wordpress: {
+            uploads: wordpress.uploads,
+            cron: {
+              name: "wp-cron",
+              schedule: "*/5 * * * *",
+              command: `php ${wordpress.core}wp-cron.php`,
+            },
+          },
+        }),
+  };
+}
+
+/**
+ * The layout of a WordPress app's `site` ({@link WORDPRESS_LAYOUTS}). Throws when there is none,
+ * when the web root isn't the layout's, for a Bedrock site without its `web/wp-config.php`, and
+ * for a file of the site whose text the shared check would miss.
+ */
+function wordpressLayout(site: PhpWordPressSite | undefined, webRoot: string) {
+  if (site === undefined) {
+    throw new Error(
+      "A WordPress app needs its WordPress site's layout (classic or Bedrock), as OpsCrew's detection reports it, to render its PHP-FPM image.",
+    );
+  }
+  const layout = WORDPRESS_LAYOUTS[site.layout];
+  if (webRootPath(webRoot) !== webRootPath(layout.webRoot)) {
+    const name = site.layout === "bedrock" ? "A Bedrock site" : "A classic WordPress site";
+    const from = layout.webRoot === "." ? "the app's folder (.)" : `${layout.webRoot}/`;
+    throw new Error(`${name} is served from ${from}, not ${webRoot}.`);
+  }
+  if (site.layout === "bedrock" && site.wpConfig === undefined) {
+    throw new Error(
+      "A Bedrock site has a web/wp-config.php that loads its settings, and this one has none, so OpsCrew can't serve it.",
+    );
+  }
+  for (const path of [site.wpConfig, site.htaccess]) {
+    if (path !== undefined && site.files?.[path] === undefined) {
+      throw new Error(
+        `The text of ${path} is missing from the WordPress site's files: OpsCrew's check reads it.`,
+      );
+    }
+  }
+  return layout;
 }
 
 /**
@@ -409,12 +573,83 @@ const LARAVEL_STORAGE_PHP = `
     }
 `;
 
-/** nginx's configuration: `root` is the web root's path in the image. */
+/**
+ * WordPress's files nginx never serves, wherever they are (its settings, database dumps, logs and
+ * `readme.html`, which names WordPress's version), and no PHP run under its uploads folder,
+ * served at `uploadsPath`.
+ */
+function wordpressLocations(uploadsPath: string): string {
+  return `
+    # WordPress's settings, database dumps, logs and readme.html (which names WordPress's
+    # version), never served.
+    location ~* (?:/wp-config\\.php|/readme\\.html|\\.sql|\\.log)$ {
+      deny all;
+    }
+
+    # Uploads, never run as PHP.
+    location ~ ^${uploadsPath}.*\\.php$ {
+      deny all;
+    }
+`;
+}
+
+/**
+ * OpsCrew's wp-config.php for a classic site with none of its own: what differs between
+ * deployments comes from the container's environment, so none of it is in the image.
+ */
+const WORDPRESS_CONFIG = `<?php
+/**
+ * OpsCrew's wp-config.php (feature 083), for a WordPress site with none of its own. What differs
+ * between deployments comes from the container's environment, which OpsCrew fills from its secret
+ * store, so none of it is in the image: the database login (DB_NAME, DB_USER, DB_PASSWORD,
+ * DB_HOST), the 8 keys and salts, and the site's address (WP_HOME).
+ */
+foreach (
+  [
+    'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST',
+    'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY',
+    'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT',
+  ] as $opscrew_name
+) {
+  define($opscrew_name, (string) getenv($opscrew_name));
+}
+define('DB_CHARSET', 'utf8mb4');
+define('DB_COLLATE', '');
+$table_prefix = 'wp_';
+
+// The site's address, WordPress's own files at its root. Without it, WordPress takes the address
+// its database holds.
+$opscrew_home = rtrim((string) getenv('WP_HOME'), '/');
+if ($opscrew_home !== '') {
+  define('WP_HOME', $opscrew_home);
+  define('WP_SITEURL', $opscrew_home);
+}
+// The admin only over HTTPS, but on a site served over plain HTTP (at an address, with no domain
+// yet), which has no HTTPS to send it to.
+define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));
+// The image is read-only: no plugin, theme or WordPress installs and updates, and no file editor
+// in the admin. Change them in the repository.
+define('DISALLOW_FILE_MODS', true);
+// WP-Cron runs from its cron job every 5 minutes, not on visitors' page loads.
+define('DISABLE_WP_CRON', true);
+unset($opscrew_name, $opscrew_home);
+
+if (!defined('ABSPATH')) {
+  define('ABSPATH', __DIR__ . '/');
+}
+require_once ABSPATH . 'wp-settings.php';
+`;
+
+/**
+ * nginx's configuration: `root` is the web root's path in the image; for WordPress,
+ * `wordpressUploads` is the path its uploads are served at.
+ */
 function nginxConf(
   framework: PhpFramework,
   root: string,
   timeout: number,
   proxies: PhpTrustedProxies,
+  wordpressUploads: string | undefined,
 ): string {
   const trusted = [
     ...trustedProxyLines("Caddy", proxies.caddy),
@@ -482,7 +717,7 @@ ${root === "/app" ? VENDOR_DENY_ALL : VENDOR_DENY_PHP}
     location ~ /(?:composer\\.(?:json|lock)|auth\\.json)$ {
       deny all;
     }
-${framework === "laravel" ? LARAVEL_STORAGE_PHP : ""}
+${framework === "laravel" ? LARAVEL_STORAGE_PHP : wordpressUploads === undefined ? "" : wordpressLocations(wordpressUploads)}
     location / {
       try_files $uri $uri/ /index.php?$query_string;
     }
