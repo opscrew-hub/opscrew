@@ -9,6 +9,9 @@ which pin the same version. Follow these steps in order for every release.
   succeeded.
 - The macOS and Windows passes, which run only weekly or by hand to save Actions minutes, pass on
   `main`: `gh workflow run localhost.yml --ref main`, then watch the run to its end.
+- If the release enables `swoole` or `roadrunner` in `ENABLED_PHP_RUNTIMES`, both legs (amd64 and
+  arm64) of the PHP runtimes workflow are green on the release commit:
+  `gh workflow run php-runtimes.yml --ref main`, then watch the run to its end.
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
 - Every `docs/guide/*.md` page syncs cleanly into `opscrew-hub/opscrew-website`: run
   `OPSCREW_GUIDE_DIR=<opscrew>/docs/guide node scripts/sync-docs.mjs` in a checkout of

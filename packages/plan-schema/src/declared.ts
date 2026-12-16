@@ -35,6 +35,7 @@ import {
   LinuxGsmConfigSchema,
 } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
+import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
 import {
@@ -133,24 +134,46 @@ const DeclaredVariableSchema = z
   );
 
 /** How the app's image is built: the builder and its runtime and health probe. */
-const DeclaredBuildSchema = z.strictObject({
-  builder: ImageBuilderSchema.optional().describe("The builder that builds the app's image."),
-  runtime: AppBuildSchema.shape.runtime
-    .optional()
-    .describe("The language and its version the builder is given."),
-  probe: AppBuildSchema.shape.probe
-    .optional()
-    .describe("The tool in the image the health check probes the health route with."),
-  ...byDesign(
-    "chosen",
-    "reason",
-    "automatic",
-    "workdir",
-    "webRoot",
-    "githubToken",
-    "phpExtensions",
-  ),
-});
+const DeclaredBuildSchema = z
+  .strictObject({
+    builder: ImageBuilderSchema.optional().describe("The builder that builds the app's image."),
+    runtime: AppBuildSchema.shape.runtime
+      .optional()
+      .describe("The language and its version the builder is given."),
+    probe: AppBuildSchema.shape.probe
+      .optional()
+      .describe("The tool in the image the health check probes the health route with."),
+    ...byDesign(
+      "chosen",
+      "reason",
+      "automatic",
+      "workdir",
+      "webRoot",
+      "githubToken",
+      "phpExtensions",
+    ),
+    ...declaredFields(PHP_BUILD_FIELDS, {
+      phpRuntime: 'The runtime that serves the PHP app; left out, "frankenphp".',
+      phpSwooleExtension: 'With phpRuntime "swoole": "swoole" or "openswoole".',
+      phpVersion: "The PHP minor version of the image, 8.2 to 8.5.",
+      phpWorkers: "Web workers; left out, they are sized from the container's CPU and memory.",
+      phpTaskWorkers: 'With phpRuntime "swoole": Octane\'s task workers; left out, 0.',
+      phpMaxRequests: "Requests a worker serves before it is replaced.",
+      phpWorkerMemoryMb: "The memory, in MB, the worker sizing budgets per worker.",
+      phpMemoryLimitMb: "PHP's memory_limit, in MB; left out, 256.",
+      phpRequestTimeoutSeconds: "The longest a request may run, in seconds; left out, 60.",
+      phpConfigCache: "false skips Laravel's config, route and event caches at boot.",
+      phpSkipPostAutoloadScripts: "true skips the app's post-autoload-dump Composer scripts.",
+      phpAuthoritativeAutoload: "true dumps Composer's autoloader with --classmap-authoritative.",
+      phpSymfonyBuildWarmup: "true warms Symfony's cache in the build as well as at boot.",
+    }),
+  })
+  .superRefine((build, ctx) => {
+    // Design fills in what is left out; a rule on a field not declared waits for the plan.
+    for (const { path, message } of phpBuildIssues(build, build.phpRuntime)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+  });
 
 /** The app process (web process or process without HTTP). */
 const DeclaredWebSchema = z

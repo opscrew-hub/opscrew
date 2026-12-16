@@ -49,6 +49,10 @@ const FRAMEWORK_RULES: readonly FrameworkRule[] = [
   { ecosystem: "pypi", match: "django", name: "django", role: "django" },
   { ecosystem: "gem", match: "rails", name: "rails", role: "fullstack" },
   { ecosystem: "composer", match: "laravel/framework", name: "laravel", role: "fullstack" },
+  { ecosystem: "composer", match: "symfony/framework-bundle", name: "symfony", role: "fullstack" },
+  // WordPress installed with Composer: Bedrock (`roots/wordpress`) or the older package.
+  { ecosystem: "composer", match: "roots/wordpress", name: "wordpress", role: "fullstack" },
+  { ecosystem: "composer", match: "johnpbloch/wordpress", name: "wordpress", role: "fullstack" },
 ];
 
 const WORKER_LIBRARIES: Record<DependencyEcosystem, readonly string[]> = {
@@ -102,7 +106,10 @@ export interface AppKindHints {
   astroServer: boolean;
   /** Django project has HTML templates. */
   djangoTemplates: boolean;
-  /** A PHP app with no known framework: `composer.json` and a `public/index.php` front controller. */
+  /**
+   * A PHP app served as plain PHP: `composer.json` and a `public/index.php` front controller, with
+   * no framework other than Symfony or WordPress.
+   */
   plainPhp: boolean;
 }
 

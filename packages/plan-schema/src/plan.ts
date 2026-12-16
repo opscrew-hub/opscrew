@@ -66,6 +66,7 @@ import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
+import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import {
   checkPlacement,
   MoveSchema,
@@ -2422,6 +2423,8 @@ export const AppBuildSchema = z
      * and `install-php-extensions` may not be able to install it.
      */
     phpExtensions: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)).optional(),
+    /** Feature 083's PHP runtime and its tuning: see {@link PHP_BUILD_FIELDS}. */
+    ...PHP_BUILD_FIELDS,
   })
   .superRefine((build, ctx) => {
     for (const field of ["webRoot", "phpExtensions"] as const) {
@@ -2444,6 +2447,9 @@ export const AppBuildSchema = z
         message:
           'is only for a build from your own Dockerfile (builder "own-dockerfile"); remove it',
       });
+    }
+    for (const { path, message } of phpBuildIssues(build, build.phpRuntime ?? "frankenphp")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
 export type AppBuild = z.output<typeof AppBuildSchema>;
