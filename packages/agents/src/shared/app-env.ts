@@ -152,10 +152,11 @@ export function addressVariable(name: string): boolean {
 }
 
 /**
- * Production settings for frameworks that otherwise start in development, by framework name
- * (`facts.frameworks`): `fixed` settings, which `design` plans as `derived`, and the keys the app
- * signs or encrypts with, which it plans as `generated`, each with its format. A value the user
- * sets in the production env file wins (see {@link assembleAppEnv}).
+ * What frameworks need in production, by framework name (`facts.frameworks`): production settings
+ * for those that otherwise start in development (`fixed`, which `design` plans as `derived`), keys
+ * the app signs or encrypts with (`generated`, which it plans as `generated`, each with its
+ * format), or both. A value the user sets in the production env file wins (see
+ * {@link assembleAppEnv}).
  */
 export const FRAMEWORK_ENV: Readonly<
   Record<
