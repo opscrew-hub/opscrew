@@ -67,6 +67,9 @@ game:
   starting the service. For games with a licence prompt, LinuxGSM can accept the terms on your
   behalf. Allow enough disk space and time for the game download. If the download fails, preview
   provisioning again and review the retry. OpsCrew preserves existing installations on reruns.
+  On Ubuntu, the packages need its `universe` component: when your server's apt sources leave it
+  off, the install stops before changing anything and asks you to run
+  `sudo add-apt-repository universe`. OpsCrew never edits your apt sources itself.
 - **Deployment:** systemd owns the game process and game ports. The deployment workflow checks
   the native service without building a game image or publishing the same ports in Compose.
   To change the installed game version, use LinuxGSM's update command as the game user.
