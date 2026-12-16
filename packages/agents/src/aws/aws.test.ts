@@ -2535,6 +2535,11 @@ describe("opscrew provision readies an ec2-compose host for its deploy (#87)", (
       answer?: (request: ApprovalRequest) => boolean;
       staging?: boolean;
       secrets?: false;
+      /**
+       * CloudFront in front of the host and the apply's KeyValueStore output, with Route 53 DNS-01
+       * unless `keepCloudflareDns`.
+       */
+      cloudFront?: { kvsArn: string; connector: ManagedCloudConnector; keepCloudflareDns?: true };
     } = {},
   ) {
     const { root } = await createProject();
@@ -2558,11 +2563,23 @@ describe("opscrew provision readies an ec2-compose host for its deploy (#87)", (
     await writeArtifact("requirements", deps.paths.files.requirements, sampleRequirements());
     const designed = await runAwsDesign(deps, {
       optionId: "aws-lean",
-      setFlags: ["compute.service=ec2-compose"],
+      setFlags: [
+        "compute.service=ec2-compose",
+        ...(options.cloudFront === undefined
+          ? []
+          : [
+              "pins.cloudFront=true",
+              "edge.httpsListener=true",
+              `pins.keepCloudflareDns=${options.cloudFront.keepCloudflareDns === true}`,
+            ]),
+      ],
       allowWorkspaceFallback: true,
     });
     const { domain: _domain, ...dns } = designed.plan.dns;
-    const plan: DeployPlan = { ...designed.plan, dns: { ...dns, provider: "none" } };
+    const plan: DeployPlan =
+      options.cloudFront === undefined
+        ? { ...designed.plan, dns: { ...dns, provider: "none" } }
+        : { ...designed.plan, dns: { ...designed.plan.dns, provider: "none" } };
     await writeArtifact("plan", deps.paths.files.plan, plan);
     if (options.staging === true) {
       await writeArtifact("plan", environmentPaths(deps.paths, "staging").files.plan, {
@@ -2574,11 +2591,15 @@ describe("opscrew provision readies an ec2-compose host for its deploy (#87)", (
       });
     }
     const plugin = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
-    registerBundledManagedProvider({ ...plugin, createConnector: () => fakeConnector() });
+    const connector = options.cloudFront?.connector ?? fakeConnector();
+    registerBundledManagedProvider({ ...plugin, createConnector: () => connector });
     const engine = fakeEngine({
       outputs: {
         app_endpoint: "ec2-3-120-0-10.compute.amazonaws.com",
         instance_public_ip: HOST_IP,
+        ...(options.cloudFront === undefined
+          ? {}
+          : { cloudfront_origin_kvs_arn: options.cloudFront.kvsArn }),
       },
     });
     const github = new FakeGitHub();
@@ -2592,8 +2613,13 @@ describe("opscrew provision readies an ec2-compose host for its deploy (#87)", (
         sleep: async () => undefined,
       },
     });
-    return { deps, github, handler, run };
+    return { deps, engine, github, handler, run };
   }
+
+  /** A deploy secret's value as stored in GitHub, in the repository or one of its environments. */
+  const storedSecretValue = (github: FakeGitHub, name: string) =>
+    github.secrets.get(name) ??
+    [...github.environments.values()].map((secrets) => secrets.get(name)).find(Boolean);
 
   /** Every deploy secret stored in GitHub, in the repository and in its environments. */
   const storedSecrets = (github: FakeGitHub) => [
@@ -2617,6 +2643,46 @@ describe("opscrew provision readies an ec2-compose host for its deploy (#87)", (
       );
       // status, logs and verify reach the host at the address provision recorded.
       expect((await readServerAddresses(deps.paths)).deployment?.ipv4).toBe(HOST_IP);
+    },
+  );
+
+  it.skipIf(!findExecutable("git"))(
+    "passes the apply's CloudFront KeyValueStore to the deploy secrets, which seed its origin token",
+    async () => {
+      const kvsArn = "arn:aws:cloudfront::123456789012:key-value-store/origin-verify-id";
+      const getCloudFrontKvsKey = vi.fn(async () => undefined);
+      const putCloudFrontKvsKey = vi.fn(async () => ({ etag: "etag-2" }));
+      const connector = Object.assign(fakeConnector(), {
+        getCloudFrontKvsKey,
+        putCloudFrontKvsKey,
+      });
+      const { github, run } = await provisionWithGitHub({ cloudFront: { kvsArn, connector } });
+      await run;
+
+      expect(getCloudFrontKvsKey).toHaveBeenCalledWith({ kvsArn, key: "origin_verify" });
+      const token = storedSecretValue(github, DEPLOY_SECRETS.edgeOriginToken);
+      expect(token).toMatch(/^[0-9a-f]{64}$/);
+      expect(putCloudFrontKvsKey).toHaveBeenCalledWith(
+        expect.objectContaining({ kvsArn, key: "origin_verify", value: token }),
+      );
+    },
+  );
+
+  it.skipIf(!findExecutable("git"))(
+    "refuses before the apply when Caddy's Cloudflare DNS-01 has no zone-scoped token",
+    async () => {
+      const { engine, run } = await provisionWithGitHub({
+        cloudFront: {
+          kvsArn: "arn:aws:cloudfront::123456789012:key-value-store/origin-verify-id",
+          connector: fakeConnector(),
+          keepCloudflareDns: true,
+        },
+      });
+      await expect(run).rejects.toMatchObject({
+        code: "CREDENTIALS_MISSING",
+        message: expect.stringContaining("OPSCREW_CLOUDFLARE_DNS_TOKEN is required"),
+      });
+      expect(engine.applyCalls).toBe(0);
     },
   );
 

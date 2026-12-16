@@ -262,11 +262,11 @@ const CERTBOT_MEMORY_MB = 64;
 /**
  * kamal-proxy logs each request as JSON with its raw `query`, which can hold one-time tokens, and
  * has no setting to leave it out: sed (GNU, from kamal-proxy's image) replaces each request's
- * query with `<opscrew:query>` before Docker stores the line. kamal-proxy v0.10.2 writes `query`
- * as the line's last field, so the filter masks from its key to the line's end: no group, so sed's
- * memory stays a few MB on a 1 MB query (a grouped pattern took up to 37 MB, past the proxy's
- * 32 MiB), a line cut short is masked too, and a field a later kamal-proxy adds after `query` is
- * masked rather than kept. JSON escapes every quote inside a string, so no other field can forge the
+ * query with `<opscrew:query>` before Docker stores the line. kamal-proxy (v0.10.2 to the pinned
+ * v0.10.4) writes `query` as the line's last field, so the filter masks from its key to the line's
+ * end: no group, so sed's memory stays a few MB on a 1 MB query (a grouped pattern took up to
+ * 37 MB, past the proxy's 32 MiB), a line cut short is masked too, and a field a later kamal-proxy
+ * adds after `query` is masked rather than kept. JSON escapes every quote inside a string, so no other field can forge the
  * key. An empty query stays `""`.
  */
 const KAMAL_PROXY_LOG_FILTER = String.raw`s/"query":"[^"].*$/"query":"<opscrew:query>"}/`;

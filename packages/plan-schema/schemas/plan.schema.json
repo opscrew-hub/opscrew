@@ -4737,8 +4737,8 @@
                 "enum": [
                   "cpio",
                   "dos2unix",
-                  "dotnet-runtime-8.0",
                   "dotnet-runtime-10.0",
+                  "dotnet-runtime-8.0",
                   "lib32tinfo6",
                   "lib32z1",
                   "libatomic1",

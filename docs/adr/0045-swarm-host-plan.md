@@ -74,4 +74,3 @@ deploying and removing an app's Docker Swarm stack over SSH on an existing Swarm
   `StackPlan` without touching host firewall, systemd, or Swarm cluster membership.
 - Moving an app's data to another Swarm node is explicit: stop the app, copy its
   `<stack>_*` volumes to the new node, remove `.opscrew/own-swarm.json`, and re-provision.
-

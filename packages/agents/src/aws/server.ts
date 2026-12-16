@@ -84,6 +84,32 @@ export async function readyEc2ComposeHost(
 }
 
 /**
+ * The zone-scoped Cloudflare token Caddy's DNS-01 needs on an ec2-compose host behind CloudFront
+ * whose DNS stays on Cloudflare, registered with the redactor; `undefined` when the plan needs
+ * none. Provision checks it before the apply too, so a missing token stops the run before any
+ * change. Never falls back to the operator's broad `CLOUDFLARE_API_TOKEN`.
+ * @throws OpsCrewError `CREDENTIALS_MISSING` when the plan needs it and it is not set.
+ */
+export function requireCloudflareDnsToken(
+  deps: Pick<PhaseDeps, "env" | "redactor">,
+  plan: DeployPlan,
+): string | undefined {
+  if (caddyDnsModule(plan) !== "github.com/caddy-dns/cloudflare") return undefined;
+  const raw = deps.env.OPSCREW_CLOUDFLARE_DNS_TOKEN?.trim();
+  if (!raw) {
+    throw new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      "OPSCREW_CLOUDFLARE_DNS_TOKEN is required for Caddy DNS-01 TLS on AWS ec2-compose behind CloudFront.",
+      {
+        hint: "Create a zone-scoped Cloudflare API token with only Zone:DNS:Edit for your app's zone, export it as OPSCREW_CLOUDFLARE_DNS_TOKEN, and re-run `opscrew provision`.",
+      },
+    );
+  }
+  deps.redactor.addLiteral(raw, "OPSCREW_CLOUDFLARE_DNS_TOKEN");
+  return raw;
+}
+
+/**
  * Stores the deploy workflow's secrets in GitHub, after their approval: the host's address and
  * pinned SSH host key, the deploy key, and the app's settings (`OPSCREW_APP_ENV`, from `.env` or
  * asked), as for a server OpsCrew creates. Values never reach the reporter or the audit log.
@@ -156,23 +182,7 @@ export async function storeEc2ComposeDeploySecrets(
     await writeEdgeOriginToken(deps, { current: edgeOriginToken });
   }
 
-  let cloudflareDnsToken: string | undefined;
-  if (caddyDnsModule(plan) === "github.com/caddy-dns/cloudflare") {
-    // Require an explicit zone-scoped DNS-01 token — never fall back to the operator's broad
-    // CLOUDFLARE_API_TOKEN (Finding N).
-    const raw = deps.env.OPSCREW_CLOUDFLARE_DNS_TOKEN?.trim();
-    if (!raw) {
-      throw new OpsCrewError(
-        "CREDENTIALS_MISSING",
-        "OPSCREW_CLOUDFLARE_DNS_TOKEN is required for Caddy DNS-01 TLS on AWS ec2-compose behind CloudFront.",
-        {
-          hint: "Create a zone-scoped Cloudflare API token with only Zone:DNS:Edit for your app's zone, export it as OPSCREW_CLOUDFLARE_DNS_TOKEN, and re-run `opscrew provision`.",
-        },
-      );
-    }
-    cloudflareDnsToken = raw;
-    deps.redactor.addLiteral(raw, "OPSCREW_CLOUDFLARE_DNS_TOKEN");
-  }
+  const cloudflareDnsToken = requireCloudflareDnsToken(deps, plan);
 
   const secrets = deploySecrets({
     plan,

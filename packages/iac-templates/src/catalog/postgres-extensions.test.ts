@@ -340,6 +340,12 @@ describe("PostgreSQL extensions (045)", () => {
     expect(empty.calls).toBe("CALLED:release");
     expect(empty.stdout).toContain("TAKEN=1");
 
+    // 3b. Empty running image (a failed inspect) -> also fails closed by taking snapshot
+    const unread = runBranch({ cur: "", next: IMAGES.pgvector.ref, snapRc: 0 });
+    expect(unread.status, unread.stderr).toBe(0);
+    expect(unread.calls).toBe("CALLED:release");
+    expect(unread.stdout).toContain("TAKEN=1");
+
     // 4. Snapshot failure -> exits 1 before recreating the database container
     const failed = runBranch({
       cur: "pgvector/pgvector:0.8.7-pg17-trixie@sha256:old",
