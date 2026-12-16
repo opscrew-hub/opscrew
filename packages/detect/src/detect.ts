@@ -366,8 +366,9 @@ export async function detectProjectDetails(
           isWithin(unit.dir, file) &&
           /(?:^|\/)templates\/.+\.html?$/i.test(relativeTo(unit.dir, file)),
       ),
+      // Symfony is served like a plain PHP app, from its `public/` folder.
       plainPhp:
-        frameworks.length === 0 &&
+        frameworks.every((framework) => framework.name === "symfony") &&
         unit.manifests.includes(joinRel(unit.dir, "composer.json")) &&
         fileSet.has(joinRel(unit.dir, "public/index.php")),
     };

@@ -697,6 +697,33 @@ describe("plain PHP apps", () => {
     ]);
   });
 
+  it("names Symfony and still serves it like a plain PHP app from public/", async () => {
+    const facts = await detectProject(
+      await php({ require: { php: ">=8.2", "symfony/framework-bundle": "7.3.*" } }),
+    );
+    expect(facts.frameworks).toEqual([{ name: "symfony", version: "7.3.*", path: "." }]);
+    expect(facts.appKind).toBe("fullstack");
+    expect(facts.port).toBe(8080);
+    expect(facts.healthEndpoint).toBe("/");
+    expect(facts.webRoot).toBe("public");
+  });
+
+  it("names WordPress installed with Composer (Bedrock's roots/wordpress)", async () => {
+    const facts = await detectProject(
+      await tree({
+        "composer.json": JSON.stringify({
+          require: { php: ">=8.2", "roots/wordpress": "^6.8", "roots/bedrock-autoloader": "^1" },
+        }),
+        "config/application.php": "<?php\n",
+        "web/index.php": "<?php\n",
+        "web/wp-config.php": "<?php\n",
+      }),
+    );
+    expect(facts.frameworks).toEqual([{ name: "wordpress", version: "^6.8", path: "." }]);
+    expect(facts.appKind).toBe("fullstack");
+    expect(facts.webRoot).toBeUndefined();
+  });
+
   it("stays unknown without public/index.php", async () => {
     const root = await tree({
       "composer.json": JSON.stringify({ require: { php: ">=8.3" } }),

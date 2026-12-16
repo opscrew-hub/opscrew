@@ -3,8 +3,9 @@
  * reads git metadata without a git binary and detects frameworks, app kind, build/start
  * commands, port, environment variables, services (self-hostable and hosted), workers, cron jobs,
  * SQLite files, object storage, builder platform and Docker files, the seed command, the local
- * workspace packages the app's build uses, the site a server-less target publishes (`detectSite`)
- * and what a PHP app needs from the PHP it runs on (`detectPhpNeeds`).
+ * workspace packages the app's build uses, the site a server-less target publishes (`detectSite`),
+ * what a PHP app needs from the PHP it runs on (`detectPhpNeeds`) and what decides its PHP runtime
+ * (`detectPhpRuntime`).
  * All paths are repo-relative POSIX paths on every platform.
  */
 export { normalizeAppDir } from "./app-dir";
@@ -29,6 +30,14 @@ export {
 } from "./files";
 export { type GitRemote, parseGitRemote, readGitInfo } from "./git";
 export { detectPhpNeeds, PHP_8_EXTENSIONS, type PhpNeeds } from "./php-needs";
+export {
+  detectPhpRuntime,
+  type OctaneServer,
+  PHP_MINORS,
+  type PhpRuntimeSignals,
+  type PhpVersionChoice,
+  phpMinorFor,
+} from "./php-runtime";
 export {
   type CloudflareAdapter,
   type CloudflareFramework,
