@@ -788,6 +788,39 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
     ]);
   });
 
+  it("finds the script past --rcfile, --init-file, -co pipefail, a lone -, in zsh and in eval", () => {
+    const start = (content: string) =>
+      rules(
+        check({
+          runtime: "roadrunner",
+          framework: "laravel",
+          files: [{ path: "start.sh", content }],
+        }),
+      );
+    const octane = "php artisan octane:start --server=roadrunner";
+    for (const line of [
+      `exec bash --rcfile /etc/opscrew.rc -c "${octane}"`,
+      `exec bash --init-file /etc/opscrew.rc -c "${octane}"`,
+      `exec bash -co pipefail '${octane}'`,
+      `exec bash -eco pipefail '${octane}'`,
+      `exec sh -c - '${octane}'`,
+      `exec zsh -c '${octane}'`,
+      `eval "${octane}"`,
+      `eval ${octane}`,
+      `exec sh -c 'eval "${octane}"'`,
+    ]) {
+      expect(start(`${line}\n`), line).toEqual(["high php-runtime/rr-rpc"]);
+    }
+  });
+
+  it("names a key that isn't a string, and says quoting it fixes it", () => {
+    const findings = rr(`${RR_YAML}jobs:\n  pipelines:\n    1:\n      driver: memory\n`);
+    expect(rules(findings)).toEqual(["high php-runtime/rr-config"]);
+    expect(findings[0]?.description).toContain("jobs.pipelines.1");
+    expect(findings[0]?.remediation).toContain('"1"');
+    expect(findings[0]?.line).toBe(RR_YAML.split("\n").length + 2);
+  });
+
   it("reads PHP-FPM keys without regard to case", () => {
     const pool = (line: string) =>
       rules(check({ files: [{ path: "www.conf", content: `[www]\n${line}\n` }] }));

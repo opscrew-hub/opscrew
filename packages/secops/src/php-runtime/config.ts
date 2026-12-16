@@ -15,7 +15,7 @@ import {
   type TrustedProxyState,
 } from "@opscrew/detect";
 import type { PhpFramework, PhpRuntime } from "@opscrew/plan-schema";
-import { isAlias, isMap, isScalar, isSeq, parseDocument, visit } from "yaml";
+import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
 import { envPairs, type Instruction, parseDockerfile, shellWords } from "../rules/config";
 import { createFinding, sortFindings } from "../scan/finding";
 import { basename, isTestFile, lineLocator, splitLines } from "../scan/text";
@@ -251,36 +251,61 @@ function commandWords(args: string): string[] {
   return shellWords(text);
 }
 
-const SHELLS = new Set(["sh", "bash", "ash", "dash"]);
+const SHELLS = new Set(["sh", "bash", "ash", "dash", "zsh"]);
 
-/** Shell options that take the next word as their argument (`-o pipefail`, `-O extglob`). */
-const SHELL_OPTION_WITH_ARGUMENT = /^[-+][oO]$/;
+/** Shell options that take the next word as their argument (`-o pipefail`, `--rcfile <file>`). */
+const SHELL_OPTION_WITH_ARGUMENT = /^(?:[-+][oO]|--rcfile|--init-file)$/;
 
 /**
- * `words` as commands: a shell's `-c` script (`sh -c '…'`, `bash -o pipefail -ec -- "…"`) is a
- * command of its own, checked the same way, down to any shell it runs in turn; the shell's command
- * keeps the rest.
+ * Where the `-c` script of the shell at `shell` in `words` is, or undefined when it runs none. A
+ * short-option group's `o` and `O` each take the next word (`-co pipefail '…'`), and a `--` or a
+ * lone `-` after the `-c` group ends the options.
  */
-function commandsOf(where: { file: string; line: number }, words: string[]): Command[] {
-  const shell = words.findIndex((word) => SHELLS.has(basename(word)));
-  for (let i = shell + 1; shell !== -1 && i < words.length; i++) {
+function shellScript(words: readonly string[], shell: number): number | undefined {
+  for (let i = shell + 1; i < words.length; i++) {
     const word = words[i] as string;
     if (SHELL_OPTION_WITH_ARGUMENT.test(word)) {
       i++;
       continue;
     }
-    if (!/^[-+]/.test(word)) break;
-    if (!/^-[a-z]*c[a-z]*$/i.test(word)) continue;
-    const at = words[i + 1] === "--" ? i + 2 : i + 1;
-    const script = words[at];
-    if (script === undefined) break;
-    const rest = [...words.slice(0, i + 1), ...words.slice(at + 1)];
+    if (word === "--" || word === "-" || !/^(?:[-+][a-zA-Z]+|--[a-z-]+)$/.test(word))
+      return undefined;
+    if (word.startsWith("--")) continue;
+    const args = word.match(/[oO]/g)?.length ?? 0;
+    if (!word.startsWith("-") || !word.includes("c")) {
+      i += args;
+      continue;
+    }
+    let at = i + 1 + args;
+    if (words[at] === "--" || words[at] === "-") at++;
+    return at < words.length ? at : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * `words` as commands: a shell's `-c` script (`sh -c '…'`, `bash -o pipefail -ec -- "…"`) and
+ * `eval`'s joined arguments are commands of their own, checked the same way, down to any shell or
+ * `eval` they run in turn; the outer command keeps the rest.
+ */
+function commandsOf(where: { file: string; line: number }, words: string[]): Command[] {
+  const whole = { ...where, words, text: words.join(" ") };
+  const at = words.findIndex((word) => word === "eval" || SHELLS.has(basename(word)));
+  if (at === -1) return [whole];
+  if (words[at] === "eval") {
+    const rest = words.slice(0, at + 1);
     return [
       { ...where, words: rest, text: rest.join(" ") },
-      ...commandsOf(where, shellWords(script)),
+      ...commandsOf(where, shellWords(words.slice(at + 1).join(" "))),
     ];
   }
-  return [{ ...where, words, text: words.join(" ") }];
+  const script = shellScript(words, at);
+  if (script === undefined) return [whole];
+  const rest = [...words.slice(0, script), ...words.slice(script + 1)];
+  return [
+    { ...where, words: rest, text: rest.join(" ") },
+    ...commandsOf(where, shellWords(words[script] as string)),
+  ];
 }
 
 interface Model {
@@ -513,24 +538,63 @@ function leaves(node: unknown, prefix: string[] = []): Leaf[] {
   return out;
 }
 
-/** True when a YAML document uses an anchor, an alias or a `<<` merge key. */
-function hasIndirection(doc: ReturnType<typeof parseDocument>): boolean {
-  let found = false;
+/** Why an RR config can't be checked as written: where, what, and how to fix it. */
+interface Indirection {
+  problem: string;
+  remediation: string;
+  offset?: number;
+}
+
+/**
+ * The first anchor, alias or merge key (`<<`, a `!!merge` tag, YAML 1.1's merge symbol) in a YAML
+ * document, or key that isn't a plain string, which Go's YAML reader may merge or read
+ * differently. It names keys only, never values.
+ */
+function indirection(doc: ReturnType<typeof parseDocument>): Indirection | undefined {
+  let found: Indirection | undefined;
+  const plain = `Write the file as a plain YAML mapping, without anchors (&), aliases (*) or merge keys (<<), then run OpsCrew again.`;
   visit(doc, {
     Node(_, node) {
-      if (isAlias(node) || node.anchor !== undefined) found = true;
+      if (found === undefined && (isAlias(node) || node.anchor !== undefined)) {
+        found = {
+          problem: "uses a YAML anchor or alias, which can hide a value",
+          remediation: plain,
+          offset: node.range?.[0],
+        };
+      }
     },
-    // A merge key in any spelling (`<<`, a `!!merge` tag, YAML 1.1's merge symbol) or any key that
-    // isn't a plain string, which Go's YAML reader may merge or read differently.
-    Pair(_, pair) {
+    Pair(_, pair, path) {
+      if (found !== undefined) return;
       const key = pair.key;
+      const parent = path
+        .filter(isPair)
+        .map((p) => (isScalar(p.key) ? String(p.key.value).toLowerCase() : "?"))
+        .join(".");
+      const under = parent === "" ? "at the top" : `under ${parent}`;
+      const offset = isScalar(key) || isMap(key) || isSeq(key) ? key.range?.[0] : undefined;
       if (
-        !isScalar(key) ||
-        typeof key.value !== "string" ||
-        key.value === "<<" ||
-        key.tag?.endsWith(":merge")
+        isScalar(key) &&
+        (key.value === "<<" || key.tag?.endsWith(":merge") || typeof key.value === "symbol")
       ) {
-        found = true;
+        found = {
+          problem: `uses a YAML merge key (<<) ${under}, which can hide a value`,
+          remediation: plain,
+          offset,
+        };
+      } else if (!isScalar(key)) {
+        found = {
+          problem: `has a key ${under} that is a list or mapping, not a name`,
+          remediation: "Give the key a plain name, quoted as a string, then run OpsCrew again.",
+          offset,
+        };
+      } else if (typeof key.value !== "string") {
+        const name = String(key.value);
+        const full = parent === "" ? name : `${parent}.${name}`;
+        found = {
+          problem: `has the key ${full}, which YAML reads as a ${key.value === null ? "null" : typeof key.value}, not a name, so RoadRunner may read it differently`,
+          remediation: `Quote the key as a string ("${name}"), for example a numeric pipeline name under jobs.pipelines, then run OpsCrew again.`,
+          offset,
+        };
       }
     },
   });
@@ -540,13 +604,15 @@ function hasIndirection(doc: ReturnType<typeof parseDocument>): boolean {
 function roadRunnerConfigHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>): Hit[] {
   const doc = parseDocument(file.content);
   const lineOf = lineLocator(file.content);
-  const unreadable = (problem: string, line?: number): Hit[] => [
+  const unreadable = (problem: string, line?: number, remediation?: string): Hit[] => [
     {
       rule: "rr-config",
       severity: "high",
       title: "RoadRunner config can't be checked",
       description: `${file.path} ${problem}, so OpsCrew can't check where RoadRunner listens.`,
-      remediation: `Write ${file.path} as a plain YAML mapping, without anchors (&), aliases (*) or merge keys (<<), then run OpsCrew again.`,
+      remediation:
+        remediation ??
+        `Write ${file.path} as a plain YAML mapping, without anchors (&), aliases (*) or merge keys (<<), then run OpsCrew again.`,
       file: file.path,
       ...(line !== undefined ? { line } : {}),
       match: file.content,
@@ -556,8 +622,13 @@ function roadRunnerConfigHits(file: PhpRuntimeFile, env: ReadonlyMap<string, Env
     return unreadable("is not valid YAML", doc.errors[0]?.linePos?.[0]?.line);
   }
   if (doc.contents !== null && !isMap(doc.contents)) return unreadable("is not a YAML mapping");
-  if (hasIndirection(doc)) {
-    return unreadable("uses YAML anchors, aliases or merge keys, which can hide a value");
+  const indirect = indirection(doc);
+  if (indirect !== undefined) {
+    return unreadable(
+      indirect.problem,
+      indirect.offset === undefined ? undefined : lineOf(indirect.offset),
+      indirect.remediation,
+    );
   }
   const hits: Hit[] = [];
   const all = leaves(doc.contents);
