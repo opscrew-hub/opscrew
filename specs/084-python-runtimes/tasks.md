@@ -2,8 +2,8 @@
 
 ## Wave 1: Detection & Schema
 
-- [ ] **T8401** Detect `granian`, `hypercorn`, `daphne`, `gunicorn`+`uvicorn`, ASGI/WSGI entrypoints, and Django Channels in `packages/detect` + unit tests
-- [ ] **T8402** Add `pythonRuntime`, `pythonInterface`, `pythonWorkers` (schema error on `daphne`), `pythonWorkerMemoryMb`, and `pythonMaxRequests` + validation matrix (hard schema error on build-time fields with `own-dockerfile`, Constitution I) in `packages/plan-schema` and regenerate `declared.schema.json` + `plan.schema.json`
+- [X] **T8401** Detect `granian`, `hypercorn`, `daphne`, `gunicorn`+`uvicorn`, ASGI/WSGI entrypoints, and Django Channels in `packages/detect` + unit tests
+- [X] **T8402** Add `pythonRuntime`, `pythonInterface`, `pythonWorkers` (schema error on `daphne`), `pythonWorkerMemoryMb`, and `pythonMaxRequests` + validation matrix (hard schema error on build-time fields with `own-dockerfile`, Constitution I) in `packages/plan-schema` and regenerate `declared.schema.json` + `plan.schema.json`
 
 ## Wave 2: Cgroup Sizer, Entrypoint & Runtime Renderers
 
