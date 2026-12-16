@@ -90,6 +90,19 @@ describe("phpBuildStages: Composer", () => {
     expect(lines).toContain("WORKDIR /app");
   });
 
+  it("gives Composer unzip on Debian, in the build stage only, before it installs", () => {
+    const { stages: lines, app } = stages({ libc: "glibc" });
+    const unzip = lines.indexOf(runWith(lines, "unzip"));
+    expect(lines[unzip]).toBe(
+      "RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*",
+    );
+    expect(unzip).toBeGreaterThan(lines.indexOf("FROM php AS build"));
+    expect(unzip).toBeLessThan(lines.indexOf(runWith(lines, "composer install")));
+    expect(app.some((l) => l.includes("unzip"))).toBe(false);
+    // Alpine's busybox has its own unzip.
+    expect(stages({ libc: "musl" }).stages.some((l) => l.includes("unzip"))).toBe(false);
+  });
+
   it("installs from composer.json and its lock before the rest of the app is copied", () => {
     const { stages: lines } = stages();
     const manifests = lines.indexOf("COPY composer.json composer.lock* ./");
@@ -520,8 +533,6 @@ describe("phpBuildStages: the shared validator", () => {
         const findings = checkPhpRuntimeConfig({
           runtime,
           framework,
-          // What the frankenphp-octane renderer sets (T8305), which this test has no part of.
-          env: runtime === "frankenphp-octane" ? { CADDY_SERVER_ADMIN_PORT: "2019" } : {},
           files: [
             {
               path: "Dockerfile",

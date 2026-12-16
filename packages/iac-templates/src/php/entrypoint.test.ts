@@ -28,17 +28,7 @@ const WORKERS = `\${OPSCREW_PHP_WORKERS}`;
 
 /** Web commands like the runtime renderers' (T8305–T8308), with the sized worker count. */
 const WEB: Readonly<Record<SizedPhpRuntime, readonly string[]>> = {
-  "frankenphp-octane": [
-    "php",
-    "artisan",
-    "octane:start",
-    "--server=frankenphp",
-    "--host=0.0.0.0",
-    "--port=8080",
-    "--admin-port=2019",
-    `--workers=${WORKERS}`,
-    "--no-interaction",
-  ],
+  "frankenphp-octane": ["frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"],
   swoole: [
     "php",
     "artisan",
@@ -121,8 +111,6 @@ describe("phpEntrypointSh", () => {
           env: {
             ...phpSizerEnv(runtime, {}),
             ...phpEntrypointEnv(runtime, framework),
-            // The frankenphp-octane renderer pins Caddy's admin port; the check asks for it.
-            CADDY_SERVER_ADMIN_PORT: "2019",
           },
         });
         expect(findings, `${runtime} ${framework}`).toEqual([]);

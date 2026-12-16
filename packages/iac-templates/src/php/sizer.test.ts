@@ -218,8 +218,7 @@ describe("phpSizerSh", () => {
         runtime,
         framework: "laravel",
         files: [{ path: "opscrew-php-sizer.sh", content: phpSizerSh() }],
-        // The frankenphp-octane renderer pins Caddy's admin port; the check asks for it.
-        env: { ...phpSizerEnv(runtime, {}), CADDY_SERVER_ADMIN_PORT: "2019" },
+        env: phpSizerEnv(runtime, {}),
       });
       expect(findings).toEqual([]);
     }

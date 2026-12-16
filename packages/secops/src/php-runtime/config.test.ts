@@ -52,6 +52,23 @@ const OCTANE_RR =
   'CMD ["php", "artisan", "octane:start", "--server=roadrunner", "--host=0.0.0.0", "--port=8080", "--rpc-host=127.0.0.1", "--rpc-port=6001", "--workers=4", "--no-interaction"]';
 const OCTANE_FRANKEN =
   'CMD ["php", "artisan", "octane:start", "--server=frankenphp", "--host=0.0.0.0", "--port=8080", "--admin-port=2019", "--workers=4", "--no-interaction"]';
+/** FrankenPHP started directly, as OpsCrew's frankenphp-octane image does (T8305). */
+const FRANKEN_DIRECT = 'CMD ["frankenphp", "run", "--config", "/etc/frankenphp/Caddyfile"]';
+/** A Caddyfile like OpsCrew's for frankenphp-octane: Caddy's admin API off. */
+const CADDYFILE_OFF = `{
+  admin off
+  frankenphp {
+    worker {
+      file /app/public/frankenphp-worker.php
+      num 4
+    }
+  }
+}
+:8080 {
+  root * /app/public
+  php_server
+}
+`;
 
 function check(
   input: Partial<PhpRuntimeConfigInput> & Pick<PhpRuntimeConfigInput, "files">,
@@ -87,13 +104,16 @@ describe("checkPhpRuntimeConfig: hardened output passes", () => {
     expect(findings).toEqual([]);
   });
 
-  it("passes a FrankenPHP Octane image with the admin port pinned", () => {
+  it("passes a FrankenPHP Octane image started directly, with Caddy's admin API off", () => {
     const findings = check({
       runtime: "frankenphp-octane",
       framework: "laravel",
       https: true,
       env: { OCTANE_HTTPS: "true" },
-      files: [dockerfile([OCTANE_FRANKEN], ["ENV CADDY_SERVER_ADMIN_PORT=2019"])],
+      files: [
+        dockerfile([FRANKEN_DIRECT]),
+        { path: "etc/frankenphp/Caddyfile", content: CADDYFILE_OFF },
+      ],
     });
     expect(findings).toEqual([]);
   });
@@ -314,62 +334,74 @@ describe("checkPhpRuntimeConfig: RoadRunner", () => {
 describe("checkPhpRuntimeConfig: FrankenPHP's Caddy admin API", () => {
   const franken = (input: Partial<PhpRuntimeConfigInput>) =>
     check({ runtime: "frankenphp-octane", framework: "laravel", files: [], ...input });
+  const caddy = (content: string, env: Record<string, string> = {}) =>
+    franken({ env, files: [{ path: "Caddyfile", content }] });
+  const site = ":8080 {\n  root * public\n  php_server\n}\n";
 
-  it("requires CADDY_SERVER_ADMIN_PORT pinned to 2019", () => {
-    expect(rules(franken({ env: {} }))).toEqual(["high php-runtime/caddy-admin"]);
-    expect(rules(franken({ env: { CADDY_SERVER_ADMIN_PORT: "8080" } }))).toEqual([
-      "high php-runtime/caddy-admin",
-    ]);
-    expect(franken({ env: { CADDY_SERVER_ADMIN_PORT: "2019" } })).toEqual([]);
-    const fromDockerfile = franken({
-      files: [dockerfile([], ["ENV CADDY_SERVER_ADMIN_PORT=2099"])],
-    });
-    expect(rules(fromDockerfile)).toEqual(["high php-runtime/caddy-admin"]);
-    expect(fromDockerfile[0]).toMatchObject({ file: "Dockerfile", line: 7 });
-  });
-
-  it("refuses a non-loopback admin host or CADDY_ADMIN, and a different --admin-port", () => {
-    const env = { CADDY_SERVER_ADMIN_PORT: "2019" };
-    expect(rules(franken({ env: { ...env, CADDY_SERVER_ADMIN_HOST: "0.0.0.0" } }))).toEqual([
-      "high php-runtime/caddy-admin",
-    ]);
-    expect(franken({ env: { ...env, CADDY_SERVER_ADMIN_HOST: "localhost" } })).toEqual([]);
-    expect(rules(franken({ env: { ...env, CADDY_ADMIN: ":2019" } }))).toEqual([
-      "high php-runtime/caddy-admin",
-    ]);
-    expect(franken({ env: { ...env, CADDY_ADMIN: "127.0.0.1:2019" } })).toEqual([]);
+  it("accepts a Caddyfile whose global options turn the admin API off", () => {
+    expect(caddy(CADDYFILE_OFF)).toEqual([]);
+    expect(caddy(`{\n  admin "off"\n}\n${site}`)).toEqual([]);
     expect(
-      rules(franken({ env, files: [dockerfile([OCTANE_FRANKEN.replace("2019", "2099")])] })),
-    ).toEqual(["high php-runtime/caddy-admin"]);
-  });
-
-  it("checks a Caddyfile's admin option and warns when it serves no files", () => {
-    const env = { CADDY_SERVER_ADMIN_PORT: "2019" };
-    const caddy = (content: string) => franken({ env, files: [{ path: "Caddyfile", content }] });
-    const site = ":8080 {\n  root * public\n  php_server\n}\n";
-    expect(caddy(`{\n  admin localhost:2019\n  frankenphp\n}\n${site}`)).toEqual([]);
-    expect(
-      caddy(
-        `{\n  admin {$CADDY_SERVER_ADMIN_HOST:localhost}:{$CADDY_SERVER_ADMIN_PORT}\n}\n${site}`,
-      ),
+      caddy(`{\n  {$CADDY_GLOBAL_OPTIONS}\n}\n${site}`, { CADDY_GLOBAL_OPTIONS: "admin off" }),
     ).toEqual([]);
-    const off = caddy(`{\n  admin off\n}\n${site}`);
-    expect(rules(off)).toEqual(["high php-runtime/caddy-admin"]);
-    expect(off[0]).toMatchObject({ file: "Caddyfile", line: 2 });
-    expect(off[0]?.description).toContain("Octane");
-    expect(rules(caddy(`{\n  admin 0.0.0.0:2019\n}\n${site}`))).toEqual([
-      "high php-runtime/caddy-admin",
-    ]);
-    expect(rules(caddy(`{\n  admin localhost:8080\n}\n${site}`))).toEqual([
-      "high php-runtime/caddy-admin",
-    ]);
-    expect(rules(caddy(`{\n  admin {$ADMIN_ADDR}\n}\n${site}`))).toEqual([
-      "high php-runtime/caddy-admin",
-    ]);
-    expect(rules(caddy(":8080 {\n  root * public\n  php\n}\n"))).toEqual([
+  });
+
+  it("refuses a Caddyfile that turns the admin API on, on loopback or elsewhere", () => {
+    for (const admin of [
+      "admin localhost:2019",
+      "admin 0.0.0.0:2019",
+      "admin {$CADDY_SERVER_ADMIN_HOST}:{$CADDY_SERVER_ADMIN_PORT}",
+      "admin {\n    origins localhost\n  }",
+      "admin",
+    ]) {
+      const findings = caddy(`{\n  ${admin}\n}\n${site}`, {
+        CADDY_SERVER_ADMIN_HOST: "localhost",
+        CADDY_SERVER_ADMIN_PORT: "2019",
+      });
+      expect(rules(findings), admin).toEqual(["high php-runtime/caddy-admin"]);
+      expect(findings[0], admin).toMatchObject({ file: "Caddyfile", line: 2 });
+      expect(findings[0]?.remediation, admin).toContain('"admin off"');
+    }
+  });
+
+  it("refuses a Caddyfile that leaves the admin API on by having no admin option", () => {
+    const global = caddy(`# OpsCrew\n{\n  frankenphp\n}\n${site}`);
+    expect(rules(global)).toEqual(["high php-runtime/caddy-admin"]);
+    expect(global[0]).toMatchObject({ file: "Caddyfile", line: 2 });
+    expect(global[0]?.description).toContain("localhost:2019");
+    const none = caddy(site);
+    expect(rules(none)).toEqual(["high php-runtime/caddy-admin"]);
+    expect(none[0]).toMatchObject({ file: "Caddyfile" });
+    expect(none[0]?.line).toBeUndefined();
+  });
+
+  it("refuses octane:start for FrankenPHP, whose own Caddyfile turns the admin API on", () => {
+    const start = franken({ files: [dockerfile([OCTANE_FRANKEN])] });
+    expect(rules(start)).toEqual(["high php-runtime/caddy-admin"]);
+    expect(start[0]).toMatchObject({ file: "Dockerfile" });
+    // The runtime names the server when --server is left out.
+    const implicit = franken({
+      files: [{ path: "start.sh", content: "exec php artisan octane:start --port=8080\n" }],
+    });
+    expect(rules(implicit)).toEqual(["high php-runtime/caddy-admin"]);
+    expect(implicit[0]).toMatchObject({ file: "start.sh", line: 1 });
+    expect(franken({ files: [dockerfile([FRANKEN_DIRECT])] })).toEqual([]);
+  });
+
+  it("needs no admin settings in the environment once the Caddyfile turns the API off", () => {
+    expect(franken({ env: {} })).toEqual([]);
+    expect(
+      caddy(CADDYFILE_OFF, { CADDY_SERVER_ADMIN_HOST: "0.0.0.0", CADDY_ADMIN: ":2019" }),
+    ).toEqual([]);
+  });
+
+  it("warns when a Caddyfile serves no files", () => {
+    expect(rules(caddy("{\n  admin off\n}\n:8080 {\n  root * public\n  php\n}\n"))).toEqual([
       "medium php-runtime/caddy-file-server",
     ]);
-    expect(caddy(":8080 {\n  root * public\n  php\n  file_server\n}\n")).toEqual([]);
+    expect(caddy("{\n  admin off\n}\n:8080 {\n  root * public\n  php\n  file_server\n}\n")).toEqual(
+      [],
+    );
   });
 });
 
@@ -864,7 +896,7 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
         check({
           runtime: "frankenphp-octane",
           framework: "laravel",
-          env: { CADDY_SERVER_ADMIN_PORT: "2019", ...env },
+          env,
           files: [
             {
               path: "Caddyfile",
@@ -877,7 +909,7 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
       "high php-runtime/caddy-admin",
     ]);
     expect(caddy({})).toEqual(["high php-runtime/caddy-admin"]);
-    expect(caddy({ CADDY_GLOBAL_OPTIONS: "frankenphp" })).toEqual([]);
+    expect(caddy({ CADDY_GLOBAL_OPTIONS: "frankenphp\nadmin off" })).toEqual([]);
   });
 
   it("reads APP_DEBUG as Laravel does, and from the pool's env[] lines", () => {
@@ -916,20 +948,6 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
         }),
       ),
     ).toEqual(["high php-runtime/rr-repo-binary"]);
-  });
-
-  it("accepts admin with a block or a quoted address", () => {
-    const caddy = (content: string) =>
-      check({
-        runtime: "frankenphp-octane",
-        framework: "laravel",
-        env: { CADDY_SERVER_ADMIN_PORT: "2019" },
-        files: [{ path: "Caddyfile", content }],
-      });
-    expect(
-      caddy("{\n  admin {\n    origins localhost\n  }\n}\n:8080 {\n  php_server\n}\n"),
-    ).toEqual([]);
-    expect(caddy('{\n  admin "localhost:2019"\n}\n:8080 {\n  php_server\n}\n')).toEqual([]);
   });
 
   it("catches composer's short command names", () => {

@@ -38,10 +38,10 @@ export interface PhpRuntimeConfigInput {
    * pools (`www.conf`, `php-fpm.conf`, `zz-docker.conf`, `php-fpm.d/*.conf`), `wp-config.php`,
    * Bedrock's `config/application.php`, `.htaccess`, an `rr` binary at the app's root, Laravel's
    * `bootstrap/app.php` and `app/Http/Middleware/TrustProxies.php`, and the app's `*.php` sources
-   * for the `env()` check. A check whose files are left out does not run. A Caddyfile whose global
-   * options use a `{$NAME}` without a default (FrankenPHP's `{$FRANKENPHP_CONFIG}`, Octane's
-   * `{$CADDY_SERVER_ADMIN_HOST}` or `{$CADDY_SERVER_WORKER_COUNT}`) is refused unless `env` (or a
-   * Dockerfile `ENV`) gives `NAME` a value.
+   * for the `env()` check. A check whose files are left out does not run. A Caddyfile must turn
+   * Caddy's admin API off (`admin off` in its global options), and one whose global options use a
+   * `{$NAME}` without a default (FrankenPHP's `{$FRANKENPHP_CONFIG}`, OpsCrew's
+   * `{$OPSCREW_PHP_WORKERS}`) is refused unless `env` (or a Dockerfile `ENV`) gives `NAME` a value.
    */
   files: readonly PhpRuntimeFile[];
   /**
@@ -61,8 +61,6 @@ const SOURCE = "opscrew-php-runtime";
 const APP_PORT = "8080";
 /** RoadRunner's RPC port, pinned (Octane's own default derives it from the app's port). */
 const RR_RPC_PORT = "6001";
-/** Caddy's admin API port, pinned (Octane needs the API to reload and stop FrankenPHP). */
-const CADDY_ADMIN_PORT = "2019";
 const OCTANE_RUNTIMES: ReadonlySet<PhpRuntime> = new Set([
   "frankenphp-octane",
   "swoole",
@@ -758,49 +756,40 @@ function octaneCommand(
 // ---------------------------------------------------------------------------------------------
 // Caddy
 
-const ADMIN_TITLE = "Caddy's admin API isn't on loopback port 2019";
+/** What Caddy's admin API left on lets the app do, and why nothing needs it (plan.md, T8303b). */
+const ADMIN_RISK =
+  "Nothing needs it: OpsCrew starts FrankenPHP directly and replaces its container on each deploy rather than reloading it. Left on, it answers on loopback, where a request the app is tricked into sending (server-side request forgery) could load another configuration into the server or stop it.";
 
-/**
- * Why the Caddy admin address `raw` (which `label` names) is wrong, or undefined when it is
- * loopback port 2019. It names the port only, never the value.
- */
-function adminProblem(
-  label: string,
-  raw: string,
-  env: ReadonlyMap<string, EnvValue>,
-): string | undefined {
-  const listen = parseListen(substitute(raw, env));
-  if (listen.socket) return undefined;
-  const { host, port } = listen;
-  if (host === undefined || port === undefined) {
-    return `${label} uses a variable without a value or default, so OpsCrew can't tell where it listens`;
-  }
-  if (!isLoopback(host)) {
-    return `${label} listens on ${host === "" ? "every interface" : "an address other than loopback"}`;
-  }
-  if (port === APP_PORT) return `${label} takes the app's port ${APP_PORT}`;
-  if (port !== CADDY_ADMIN_PORT) return `${label} is port ${port}, not ${CADDY_ADMIN_PORT}`;
-  return undefined;
-}
-
-function adminHit(problem: string, where: Where, match: string): Hit {
+function adminHit(
+  title: string,
+  how: string,
+  remediation: string,
+  where: Where,
+  match: string,
+): Hit {
   return {
     rule: "caddy-admin",
     severity: "high",
     category: "exposure",
-    title: ADMIN_TITLE,
-    description: `${problem}. Caddy's admin API changes the whole server's configuration, so it must stay on loopback, and on port ${CADDY_ADMIN_PORT}, apart from the app's port ${APP_PORT}.`,
-    remediation: `Use localhost:${CADDY_ADMIN_PORT} for Caddy's admin API (CADDY_SERVER_ADMIN_PORT=${CADDY_ADMIN_PORT}, and a loopback CADDY_SERVER_ADMIN_HOST or CADDY_ADMIN when set).`,
+    title,
+    description: `${how}. ${ADMIN_RISK}`,
+    remediation,
     ...where,
     match,
   };
 }
 
+const ADMIN_ON = "Caddy's admin API is on";
+
 function caddyfileHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>): Hit[] {
   const hits: Hit[] = [];
+  const remediation = `Set "admin off" in the global options of ${file.path} (the block at its top).`;
   let depth = 0;
   let first = true;
   let global = false;
+  let globalLine: number | undefined;
+  let admin = false;
+  let unknown = false;
   let serves = false;
   for (const [index, raw] of splitLines(file.content).entries()) {
     const where = { file: file.path, line: index + 1 };
@@ -812,14 +801,18 @@ function caddyfileHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>)
         first = false;
         if (text === "{") {
           global = true;
+          globalLine = where.line;
           depth = 1;
           continue;
         }
       }
       if (global && text.includes(UNKNOWN)) {
+        unknown = true;
         hits.push(
           adminHit(
-            "The Caddyfile's global options use a variable without a value or default, which could set the admin API anywhere",
+            "Caddy's admin API may be on",
+            `${file.path}'s global options use a variable without a value or default, which could turn the admin API on anywhere`,
+            `Give the variable a value in the container's environment, or a default, and set "admin off" in the global options of ${file.path}.`,
             where,
             raw,
           ),
@@ -827,27 +820,35 @@ function caddyfileHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>)
         continue;
       }
       const words = text.split(/\s+/);
-      const address = words[1]?.replace(/^["'`]|["'`]$/g, "");
-      if (global && depth === 1 && words[0] === "admin" && address !== undefined) {
-        if (address === "off") {
-          hits.push({
-            rule: "caddy-admin",
-            severity: "high",
-            title: "Caddy's admin API is off",
-            description: `${file.path} turns Caddy's admin API off. Laravel Octane reloads and stops FrankenPHP through that API, so the app couldn't stop cleanly when a deploy replaces it.`,
-            remediation: `Replace "admin off" with "admin localhost:${CADDY_ADMIN_PORT}" in ${file.path}.`,
-            ...where,
-            match: text,
-          });
-        } else if (address !== "{") {
-          const problem = adminProblem("The Caddyfile's admin option", address, env);
-          if (problem !== undefined) hits.push(adminHit(problem, where, text));
+      if (global && depth === 1 && words[0] === "admin") {
+        admin = true;
+        if (words[1]?.replace(/^["'`]|["'`]$/g, "") !== "off") {
+          hits.push(
+            adminHit(
+              ADMIN_ON,
+              `${file.path}'s admin option turns Caddy's admin API on`,
+              remediation,
+              where,
+              text,
+            ),
+          );
         }
       }
       if (words[0] === "file_server" || words[0] === "php_server") serves = true;
       depth += (text.match(/\{/g)?.length ?? 0) - (text.match(/\}/g)?.length ?? 0);
       if (global && depth <= 0) global = false;
     }
+  }
+  if (!admin && !unknown) {
+    hits.push(
+      adminHit(
+        ADMIN_ON,
+        `${file.path} has no admin option in its global options, so Caddy turns its admin API on, at localhost:2019`,
+        remediation,
+        { file: file.path, ...(globalLine === undefined ? {} : { line: globalLine }) },
+        file.path,
+      ),
+    );
   }
   if (!serves) {
     hits.push({
@@ -863,65 +864,19 @@ function caddyfileHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>)
   return hits;
 }
 
-function caddyEnvHits(model: Model, input: PhpRuntimeConfigInput): Hit[] {
-  const hits: Hit[] = [];
-  const { env } = model;
-  const port = env.get("CADDY_SERVER_ADMIN_PORT");
-  if (port === undefined && input.runtime === "frankenphp-octane") {
-    hits.push(
+/** `octane:start` for FrankenPHP, whose own Caddyfile turns the admin API on. */
+function octaneAdminHits(model: Model, runtime: PhpRuntime): Hit[] {
+  return model.commands
+    .filter((command) => octaneCommand(command, model.env, runtime)?.server === "frankenphp")
+    .map((command) =>
       adminHit(
-        "CADDY_SERVER_ADMIN_PORT is not set, so Octane picks the admin port from the app's port",
-        {},
-        "CADDY_SERVER_ADMIN_PORT",
+        ADMIN_ON,
+        "octane:start runs FrankenPHP with Octane's own Caddyfile, which turns Caddy's admin API on for Octane's stop and reload commands",
+        'Start FrankenPHP directly, with frankenphp run --config and a Caddyfile whose global options set "admin off", as OpsCrew\'s image does.',
+        { file: command.file, line: command.line },
+        command.text,
       ),
     );
-  } else if (port !== undefined && port.value !== CADDY_ADMIN_PORT) {
-    hits.push(
-      adminHit(
-        `CADDY_SERVER_ADMIN_PORT is not ${CADDY_ADMIN_PORT}`,
-        whereOf(port),
-        "CADDY_SERVER_ADMIN_PORT",
-      ),
-    );
-  }
-  const host = env.get("CADDY_SERVER_ADMIN_HOST");
-  if (host !== undefined && !isLoopback(host.value)) {
-    hits.push(
-      adminHit(
-        `CADDY_SERVER_ADMIN_HOST is ${host.value.trim() === "" ? "empty (every interface)" : "not a loopback address"}`,
-        whereOf(host),
-        "CADDY_SERVER_ADMIN_HOST",
-      ),
-    );
-  }
-  const admin = env.get("CADDY_ADMIN");
-  const adminIssue =
-    admin === undefined ? undefined : adminProblem("CADDY_ADMIN", admin.value, env);
-  if (admin !== undefined && adminIssue !== undefined) {
-    hits.push(adminHit(adminIssue, whereOf(admin), "CADDY_ADMIN"));
-  }
-  for (const command of model.commands) {
-    const octane = octaneCommand(command, env, input.runtime);
-    if (octane?.server !== "frankenphp") continue;
-    const where = { file: command.file, line: command.line };
-    const flagPort = flagValue(octane.flags, "--admin-port");
-    if (flagPort !== undefined && flagPort !== CADDY_ADMIN_PORT) {
-      hits.push(
-        adminHit(
-          `octane:start passes --admin-port other than ${CADDY_ADMIN_PORT}`,
-          where,
-          command.text,
-        ),
-      );
-    }
-    const flagHost = flagValue(octane.flags, "--admin-host");
-    if (flagHost !== undefined && !isLoopback(flagHost)) {
-      hits.push(
-        adminHit("octane:start passes an --admin-host that is not loopback", where, command.text),
-      );
-    }
-  }
-  return hits;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1228,7 +1183,7 @@ export function checkPhpRuntimeConfig(input: PhpRuntimeConfigInput): Finding[] {
     hits.push(...downloadHits(command), ...roadRunnerCommandHits(command, model.env, runtime));
   }
   hits.push(
-    ...caddyEnvHits(model, input),
+    ...octaneAdminHits(model, runtime),
     ...composerAuthHits(model),
     ...octaneHttpsHits(model, input),
   );

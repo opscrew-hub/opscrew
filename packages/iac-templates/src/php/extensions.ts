@@ -61,8 +61,10 @@ const IMAGE_MODULES = [
 /**
  * The modules the pinned `php:<minor>-fpm-alpine` image of each PHP minor
  * (`PHP_RUNTIME_IMAGES[minor].fpmAlpine`) already loads, as `php -m` lists them in lower case
- * (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. The php-fpm smoke
- * test checks each list against its pinned image, so a pin that drops a module fails it.
+ * (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. Each minor's pinned
+ * FrankenPHP image (`PHP_RUNTIME_IMAGES[minor].frankenphp`) loads the same ones. The php-fpm and
+ * frankenphp-octane smoke tests check each list against those pinned images, so a pin that drops a
+ * module fails them.
  */
 export const PHP_IMAGE_EXTENSIONS: Readonly<Record<PhpMinor, ReadonlySet<string>>> = {
   "8.2": new Set(IMAGE_MODULES),
