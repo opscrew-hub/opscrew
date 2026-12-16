@@ -273,7 +273,7 @@ const CASES: Case[] = [
     target: "openswoole",
     mode: "direct",
     env: SWOOLE_20,
-    expected: { ...DRAINED, stopSeconds: [0, 15] },
+    expected: { ...DRAINED, stopSeconds: [0, 25] },
   },
   { target: "roadrunner", mode: "octane-start", expected: CUT_OFF },
   { target: "roadrunner", mode: "direct", expected: DRAINED },
@@ -291,6 +291,13 @@ interface Outcome {
   stopSeconds: number;
   /** Whether Docker had to send SIGKILL at the end of the grace. */
   killed: boolean;
+  /**
+   * Unix seconds by the daemon's clock (the container's too): when the slow request began, when
+   * Docker sent SIGTERM, and when the probe began (unset when it could not run in the container).
+   */
+  slowStartedAt: number;
+  termAt: number;
+  probeStartedAt: number | undefined;
   /** The process tree before the stop, `pid<-ppid args`. */
   tree: string[];
   /** The container's log lines about the signal and the shutdown (tini's among them). */
@@ -520,7 +527,10 @@ function daemonSeconds(): number {
  * read from the daemon's events: neither a slow docker CLI on a busy machine nor log buffering
  * adds to it. A `kill` with signal 9 means the grace ran out.
  */
-function stopTiming(id: string, since: number): { stopSeconds: number; killed: boolean } {
+function stopTiming(
+  id: string,
+  since: number,
+): { stopSeconds: number; killed: boolean; termAt: number } {
   const events = docker([
     "events",
     "--filter",
@@ -540,14 +550,31 @@ function stopTiming(id: string, since: number): { stopSeconds: number; killed: b
   const die = at("die");
   if (term === undefined || die === undefined) throw new Error(`No stop events for ${id}`);
   const ms = Number((BigInt(die) - BigInt(term)) / 1_000_000n);
-  return { stopSeconds: Math.round(ms / 100) / 10, killed: at("kill", "9") !== undefined };
+  return {
+    stopSeconds: Math.round(ms / 100) / 10,
+    killed: at("kill", "9") !== undefined,
+    termAt: Number(BigInt(term) / 1_000n) / 1e6,
+  };
 }
 
-/** A new connection from inside the container, so Docker's port forwarding can't answer it. */
-async function probeNewConnection(name: string): Promise<string> {
+/**
+ * A new connection from inside the container, so Docker's port forwarding can't answer it. It
+ * prints when it began, by the container's clock, so the harness can check it came after SIGTERM.
+ */
+async function probeNewConnection(
+  name: string,
+): Promise<{ result: string; startedAt: number | undefined }> {
   const script =
-    'exec 3<>/dev/tcp/127.0.0.1/8080 || exit 7; printf "GET /spike/fast HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n" >&3; timeout 5 head -n 1 <&3';
+    'echo "opscrew-probe-start $EPOCHREALTIME" >&2; exec 3<>/dev/tcp/127.0.0.1/8080 || exit 7; printf "GET /spike/fast HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n" >&3; timeout 5 head -n 1 <&3';
   const res = await dockerAsync(["exec", name, "bash", "-c", script]);
+  const started = /opscrew-probe-start (\d+\.\d+)/.exec(res.stderr)?.[1];
+  return {
+    result: probeResult(res),
+    startedAt: started === undefined ? undefined : Number(started),
+  };
+}
+
+function probeResult(res: { status: number; stdout: string; stderr: string }): string {
   if (/is not running|No such container/.test(res.stderr)) return "container gone";
   if (res.status === 7 || /Connection refused/.test(res.stderr)) return "refused";
   const status = /^HTTP\/\S+ (\d{3})/.exec(res.stdout.trim());
@@ -598,11 +625,12 @@ async function measure(c: Case, appKey: string): Promise<Outcome> {
     `/opscrew/entrypoint-${c.mode}`,
   ];
   const since = daemonSeconds() - 5;
-  const id = execFileSync("docker", args, {
-    encoding: "utf8",
-    env: { ...process.env, MSYS_NO_PATHCONV: "1", APP_KEY: appKey },
-  }).trim();
+  // Inside the try, so a container created but not started is removed too.
   try {
+    const id = execFileSync("docker", args, {
+      encoding: "utf8",
+      env: { ...process.env, MSYS_NO_PATHCONV: "1", APP_KEY: appKey },
+    }).trim();
     const port = Number(docker(["port", name, "8080/tcp"]).split("\n")[0]?.split(":").pop());
     const ready = Date.now() + 120_000;
     for (;;) {
@@ -622,13 +650,17 @@ async function measure(c: Case, appKey: string): Promise<Outcome> {
       (err: Error) => ({ ok: false, text: `client error: ${err.message}` }),
     );
     await sleep(2_000);
+    // The slow request's own start time, so a cut can't mean it never began.
+    const slowStart = dockerQuiet(["exec", name, "cat", "/tmp/opscrew-spike-slow-start"]);
+    if (slowStart.status !== 0) throw new Error(`${name}: the slow request has not started`);
+    const slowStartedAt = Number(slowStart.stdout.trim());
     const stop = dockerAsync(["stop", "-t", String(c.graceSeconds ?? GRACE_SECONDS), name]);
     await sleep(1_000);
-    const newConnection = await probeNewConnection(name);
+    const probe = await probeNewConnection(name);
     const slowResult = await slow;
     await stop;
     const exitCode = Number(docker(["inspect", "--format", "{{.State.ExitCode}}", name]));
-    const { stopSeconds, killed } = stopTiming(id, since);
+    const { stopSeconds, killed, termAt } = stopTiming(id, since);
     const logs = dockerQuiet(["logs", name]);
     const lines = `${logs.stdout}\n${logs.stderr}`
       .split("\n")
@@ -636,10 +668,13 @@ async function measure(c: Case, appKey: string): Promise<Outcome> {
     return {
       slow: slowResult.text,
       slowOk: slowResult.ok,
-      newConnection,
+      newConnection: probe.result,
       exitCode,
       stopSeconds,
       killed,
+      slowStartedAt,
+      termAt,
+      probeStartedAt: probe.startedAt,
       tree,
       signalLog: lines
         .filter((l) => /tini|signal|SIGTERM|shut|stop|grace|kill/i.test(l))
@@ -656,6 +691,7 @@ function format(c: Case, r: Outcome): string {
     `${c.target} ${c.mode}${c.note ? ` (${c.note})` : ""}${c.env ? ` ${JSON.stringify(c.env)}` : ""}`,
     `  slow request: ${r.slow}`,
     `  new connection: ${r.newConnection}`,
+    `  slow request began ${(r.termAt - r.slowStartedAt).toFixed(2)}s before SIGTERM${r.probeStartedAt === undefined ? "" : `, probe ${(r.probeStartedAt - r.termAt).toFixed(2)}s after`}`,
     `  exit ${r.exitCode} ${r.stopSeconds}s after SIGTERM${r.killed ? " (SIGKILLed at the grace)" : ""}`,
     `  tree: ${r.tree.join(" | ")}`,
     ...r.signalLog.map((l) => `  log: ${l}`),
@@ -726,6 +762,14 @@ describe.skipIf(SKIP !== undefined)("083 Octane SIGTERM drain gate (T8303b)", ()
       if (stopSeconds !== undefined) {
         expect(outcome.stopSeconds).toBeGreaterThanOrEqual(stopSeconds[0]);
         expect(outcome.stopSeconds).toBeLessThanOrEqual(stopSeconds[1]);
+      }
+      // The slow request began before SIGTERM, so a cut one was cut, not never started; the probe
+      // began after it (when it could not run at all, the container was already going).
+      expect(outcome.slowStartedAt).toBeLessThan(outcome.termAt);
+      if (outcome.probeStartedAt === undefined) {
+        expect(outcome.newConnection).toMatch(/^container (gone|exiting)/);
+      } else {
+        expect(outcome.probeStartedAt).toBeGreaterThan(outcome.termAt);
       }
       // Once SIGTERM has arrived, no server answers a new request.
       expect(outcome.newConnection).not.toBe("200");

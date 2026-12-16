@@ -74,8 +74,12 @@ workers). Each container runs as `10001:10001` with `--read-only`, a `/tmp` tmpf
 (`mode=0700,uid=10001`), `--cap-drop ALL`, `no-new-privileges`, `--memory 4g --cpus 4`, and
 `tini -vvv` as PID 1. Per case: an 8 s request (`/spike/slow`) is in flight, `docker stop -t 30`
 sends SIGTERM 2 s into it, a new connection is opened from inside the container 1 s after the
-signal, and the stop time is read from the daemon's `kill`/`die` events. Measured on amd64 (Docker
-Desktop 29.10); the native arm64 leg runs in `.github/workflows/php-runtimes.yml`.
+signal, and the stop time is read from the daemon's `kill`/`die` events. Since the review, the
+harness also checks, by the daemon's clock, that the slow request began before SIGTERM and the
+probe after it; that check was added after the final run below and has not run yet. Measured on
+amd64 (Docker Desktop 29.10) only: CI does not set `OPSCREW_OCTANE_SPIKE`, so the arm64 leg of
+`.github/workflows/php-runtimes.yml` skips the harness; the renderers' own smoke tests on that leg
+(T8305, T8307, T8308) check the drain there.
 
 ### Results (final run, all 14 cases as asserted by the harness)
 
@@ -145,28 +149,41 @@ handling, which loses `--task-workers=0` (below).
   no SIGKILL), not the exit code alone. Octane's `octane:status`/`octane:stop`/`octane:reload` do
   not apply to a directly started FrankenPHP or RoadRunner server (they read the state file
   `octane:start` writes); OpsCrew restarts containers instead.
-- **T8305 FrankenPHP:** render Octane's Caddyfile (its stub, as in the fixture) with the worker
-  count read as `num {$OPSCREW_PHP_WORKERS}`, and set the environment `octane:start` would:
+- **T8305 FrankenPHP:** render Octane's Caddyfile from its stub, as the fixture does: the worker
+  count read as `num {$OPSCREW_PHP_WORKERS}` instead of `{$CADDY_SERVER_WORKER_DIRECTIVE}`, and
+  without the `{$CADDY_SERVER_WATCH_DIRECTIVES}` line, the `{$CADDY_EXTRA_CONFIG}` line, the
+  Mercure matcher `@compressible not path /.well-known/mercure` (so `encode` takes no matcher) and
+  the Mercure placeholder line `{$CADDY_SERVER_EXTRA_DIRECTIVES}` (T8305 may keep the matcher, which
+  only matters with Mercure). **Lead decision:** in direct mode Caddy's admin API is off (`admin
+  off` in the global options instead of the stub's `admin` line), since nothing uses it and the app
+  could otherwise reach it on loopback; T8305 changes T8304e's validator to expect `admin off`.
+  Caddy's source (v2.11.2, `sigtrap_posix.go` and `caddy.go`) shows the drain doesn't depend on it:
+  SIGTERM runs `exitProcess`, which stops the apps (the HTTP servers' graceful shutdown) and only
+  then shuts down the admin servers, if any; FrankenPHP 1.14.1's admin module only adds optional
+  routes (`/frankenphp/workers/restart`, `/frankenphp/threads`). Set the environment
+  `octane:start` would:
   `APP_BASE_PATH=/app`, `APP_PUBLIC_PATH=/app/public`, `LARAVEL_OCTANE=1`,
   `MAX_REQUESTS=<phpMaxRequests>` (Octane's worker script reads it; FrankenPHP's own
   `max_requests` stays 0), `REQUEST_MAX_EXECUTION_TIME=<phpRequestTimeoutSeconds>` (it ends a
-  request with 500 at that limit, as an earlier 40 s run without it showed at 30 s), `CADDY_GLOBAL_OPTIONS=auto_https
-  disable_redirects`, `CADDY_SERVER_ADMIN_HOST=localhost`, `CADDY_SERVER_ADMIN_PORT=2019`,
-  `CADDY_SERVER_LOG_LEVEL=WARN`, `CADDY_SERVER_LOGGER=json`, `CADDY_SERVER_SERVER_NAME=http://:8080`.
+  request with 500 at that limit, as an earlier 40 s run without it showed at 30 s),
+  `CADDY_GLOBAL_OPTIONS=auto_https disable_redirects`, `CADDY_SERVER_LOG_LEVEL=WARN`,
+  `CADDY_SERVER_LOGGER=json`, `CADDY_SERVER_SERVER_NAME=http://:8080` (the `CADDY_SERVER_ADMIN_*`
+  ones go with the admin API).
   Copy `vendor/laravel/octane/src/Commands/stubs/frankenphp-worker.php` to
   `public/frankenphp-worker.php` at build (Octane copies it at start, which a read-only image
   refuses), set `XDG_CONFIG_HOME`/`XDG_DATA_HOME` under `/tmp` (Caddy autosaves its config there;
   the base image's `/config` and `/data` are root's), and keep `FRANKENPHP_SEAL`. Caddy's grace is
   eternal by default, so the container's `stop_grace_period` is what bounds it; a Caddyfile
-  `grace_period` below it would let Caddy end on its own (not measured). With no `octane:start`,
-  the `--admin-port=2019` Accept line is met by `CADDY_SERVER_ADMIN_PORT=2019` in the Caddyfile's
-  `admin` line, which the shared validator checks.
+  `grace_period` below it would let Caddy end on its own (not measured). With no `octane:start`
+  and the admin API off, T8305's `--admin-port=2019` Accept line no longer applies.
 - **T8307 Swoole / OpenSwoole:** a boot step after `opscrew_php_size` writes the state file
   `octane:start` would (the fixture's `swoole-state.php` mirrors Octane 2.28.0's
   `writeServerStateFile`): host `0.0.0.0`, port 8080, `worker_num`/`reactor_num` from
   `OPSCREW_PHP_WORKERS`, `task_worker_num` from `phpTaskWorkers` (default 0), `max_request` and
   `task_max_request` from `phpMaxRequests`, `octaneConfig` with `tick => false` when there are no
-  task workers (Octane's tick is a task every second; with none, Swoole warns every second), and
+  task workers (Octane's tick is a task every second; with none, Swoole warns every second) and
+  `max_execution_time => phpRequestTimeoutSeconds` (always above 0, overriding the app's config:
+  0 cuts the request in flight, as measured; T8307's smoke test covers an app config with 0), and
   a fresh `taskSecret`. The file is written mode 0600 on the container's own `/tmp` tmpfs, so two
   releases never share it. Put `log_file => /dev/stderr` in the server options (Octane's default,
   `storage/logs/swoole_http.log`, is on the read-only image), `max_wait_time` = the drain seconds,
@@ -178,10 +195,15 @@ handling, which loses `--task-workers=0` (below).
   because Octane reads `0` as unset and falls back to `auto`. Swoole 6.3.1 then takes the whole
   `max_wait_time` to stop, busy or idle (20.4 s idle with 20, measured by hand), while Octane's
   `max_execution_time` watchdog timer runs in the master; with the watchdog off (0) it stops
-  without waiting (0.4 s idle, by hand) but cuts the request in flight. Keep the watchdog (it is also what ends runaway requests,
-  at `phpRequestTimeoutSeconds`) and budget `stop_grace_period >= max_wait_time + 10 s`: one run
-  with `reload_async` on took 31.8 s for a 20 s `max_wait_time`; with it off, 20.6–21.1 s in three
-  runs. OpenSwoole 26 does not wait out `max_wait_time` (6.5–14.6 s across runs).
+  without waiting (0.4 s idle, by hand) but cuts the request in flight. Keep the watchdog (it is
+  also what ends runaway requests, at `phpRequestTimeoutSeconds`) and budget
+  `stop_grace_period >= max_wait_time + 10 s`: one run with `reload_async` on took 31.8 s for a
+  20 s `max_wait_time`; with it off, 20.6–21.1 s in three runs. OpenSwoole 26 does not wait out
+  `max_wait_time` (6.5–14.6 s across runs). Since Swoole waits the whole `max_wait_time` even when
+  idle, a drain derived from the default `phpRequestTimeoutSeconds` (60 s) makes every Swoole stop
+  take about 60 s, most of the 90 s `MAX_PAUSE_SECONDS` (`workflow/switch.ts`) that kamal-proxy
+  holds requests for on a recreate deploy. T8307 must account for it: warn, or cap
+  `max_wait_time` for recreate.
 - **T8308 RoadRunner:** render `.rr.yaml` with everything `octane:start`'s `-o` flags set
   (`version: "3"`, `rpc.listen: tcp://127.0.0.1:6001`, `server.command: php
   /app/vendor/bin/roadrunner-worker`, `server.env` with `APP_BASE_PATH=/app` and
@@ -190,8 +212,11 @@ handling, which loses `--task-workers=0` (below).
   `http.pool.supervisor.exec_ttl: <phpRequestTimeoutSeconds>s`, `logs` to stdout in JSON) as the
   fixture's `rr.yaml` does, and pass only the sized worker count with `-o`. `rr` reports a 30 s
   grace by default (`endure.grace_period`); set it to the drain seconds and keep
-  `stop_grace_period` above it. If `octane:start` is ever used anyway, it needs `--rr-config`:
-  without it Octane `touch`es `.rr.yaml`, which a read-only image refuses.
+  `stop_grace_period` above it. Also set `http.pool.destroy_timeout` to at least the drain seconds
+  (the time a worker gets to finish before it is killed; rr 2025.1's `.rr.yaml` reference gives
+  60 s as its default, and 30 s for `endure.grace_period`); not measured. If `octane:start` is
+  ever used anyway, it needs `--rr-config`: without it Octane `touch`es `.rr.yaml`, which a
+  read-only image refuses.
 - **`--max-requests`:** with no `octane:start`, each renderer passes the recycle limit itself
   (FrankenPHP `MAX_REQUESTS`, Swoole `max_request`, RoadRunner `http.pool.max_jobs`). A worker
   recycles between requests; the spike did not measure a recycle during a drain.
@@ -200,5 +225,7 @@ handling, which loses `--task-workers=0` (below).
   `/tmp/laravel/octane-server-state.json` stays right for all three (it keeps the Swoole path and
   any `octane:*` command run in the container on the per-container tmpfs).
 
-**Not measured:** arm64 (the CI leg runs the same harness), a `--max-requests` recycle during a
-drain, and a Caddyfile `grace_period`.
+**Not measured:** arm64 (the harness is on demand; the renderers' smoke tests on the arm64 leg,
+T8305, T8307 and T8308, check the drain there), a `--max-requests` recycle during a drain, a
+Caddyfile `grace_period`, `admin off` (checked in Caddy's source only, above), RoadRunner's
+`http.pool.destroy_timeout`, and OpenSwoole with a request in flight near `max_wait_time`.
