@@ -238,6 +238,21 @@ describe("phpBuildStages: Node.js assets", () => {
     expect(runWith(assets, "ln -s")).toMatch(/^RUN apk add --no-cache libstdc\+\+ && ln -s /);
   });
 
+  it("says to pin the COPY --from= lines when no digest is found", () => {
+    const node22 = facts({ ...VITE, runtimeVersions: { node: "22" } });
+    for (const [libc, tag] of [
+      ["musl", "node:22-alpine"],
+      ["glibc", "node:22-trixie-slim"],
+    ] as const) {
+      const lines = stages({ libc, facts: node22 }).stages;
+      expect(lines).toContain(`COPY --from=${tag} /usr/local/bin/node /usr/local/bin/node`);
+      const note = lines.filter((l) => l.startsWith("# ")).join("\n");
+      expect(note).toContain(`# ${tag} is pinned by tag only`);
+      expect(note).toContain("to the COPY --from= lines");
+      expect(note).not.toContain("FROM lines");
+    }
+  });
+
   it("copies the app's Node.js major, pinned by the digest found, for either libc", () => {
     const digest = `sha256:${"a".repeat(64)}`;
     const resolve = (ref: string) => (ref.startsWith("node:22-") ? digest : undefined);

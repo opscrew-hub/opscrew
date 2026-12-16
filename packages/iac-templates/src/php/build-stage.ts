@@ -175,7 +175,7 @@ function assetsStage(options: PhpBuildStagesOptions): string[] {
     ? nodeImage(major, options.resolveImageDigest)
     : nodeDebianImage(major, options.resolveImageDigest);
   return [
-    ...tagOnlyNote(node),
+    ...tagOnlyNote(node, "COPY --from= lines"),
     "FROM build AS assets",
     `COPY --from=${node.ref} /usr/local/bin/node /usr/local/bin/node`,
     `COPY --from=${node.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,

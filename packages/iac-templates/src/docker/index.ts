@@ -181,9 +181,14 @@ const PHP_DOCKERIGNORE = [
   "**/bootstrap/cache/*.php",
 ];
 
-/** `.dockerignore` for an app with `facts`. */
-function dockerignore(facts: ProjectFacts): string {
-  const php = facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
+/**
+ * `.dockerignore` for an app with `facts`. The PHP block goes only into the build context of
+ * OpsCrew's own Dockerfile (`dockerfile` true; the PHP runtimes' renderers, T8305 to T8308), whose
+ * build installs `vendor/` itself: Railpack, Buildpacks and the user's own Dockerfile keep the
+ * file they had.
+ */
+export function dockerignore(facts: ProjectFacts, dockerfile: boolean): string {
+  const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
   return [...DOCKERIGNORE, ...php, ""].join("\n");
 }
 
@@ -222,7 +227,11 @@ export function renderDockerAssets(
   options: DockerAssetOptions,
 ): RenderedFile[] {
   const context: RenderedFile[] = [
-    { path: ".dockerignore", content: dockerignore(facts), kind: "docker" },
+    {
+      path: ".dockerignore",
+      content: dockerignore(facts, options.dockerfile !== false),
+      kind: "docker",
+    },
     { path: ".env.example", content: envExample(facts), kind: "docker" },
   ];
   if (options.dockerfile === false) return context;
