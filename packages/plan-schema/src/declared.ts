@@ -38,6 +38,7 @@ import { HealthCheckSchema } from "./health-check";
 import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
+import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
 import {
   checkServiceEntryVariables,
   checkServiceVariablesUnique,
@@ -167,10 +168,22 @@ const DeclaredBuildSchema = z
       phpAuthoritativeAutoload: "true dumps Composer's autoloader with --classmap-authoritative.",
       phpSymfonyBuildWarmup: "true warms Symfony's cache in the build as well as at boot.",
     }),
+    ...declaredFields(PYTHON_BUILD_FIELDS, {
+      pythonRuntime:
+        "The server that runs the Python app; left out, the one OpsCrew starts for its framework.",
+      pythonInterface: 'How the server calls the app: "wsgi", "asgi", or "rsgi" with "granian".',
+      pythonWorkers:
+        'Worker processes, 1 to 64; "auto" or left out, sized from the container\'s CPU and memory. Never with "daphne".',
+      pythonWorkerMemoryMb: "The memory, in MB, the worker sizing budgets per worker.",
+      pythonMaxRequests: "Requests a worker serves before it is replaced; 0 or left out, never.",
+    }),
   })
   .superRefine((build, ctx) => {
     // Design fills in what is left out; a rule on a field not declared waits for the plan.
     for (const { path, message } of phpBuildIssues(build, build.phpRuntime)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of pythonBuildIssues(build, "declared")) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });

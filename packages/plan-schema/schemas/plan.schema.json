@@ -458,6 +458,37 @@
             },
             "phpSymfonyBuildWarmup": {
               "type": "boolean"
+            },
+            "pythonRuntime": {
+              "type": "string",
+              "enum": []
+            },
+            "pythonInterface": {
+              "type": "string",
+              "enum": ["wsgi", "asgi", "rsgi"]
+            },
+            "pythonWorkers": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 64
+                },
+                {
+                  "type": "string",
+                  "const": "auto"
+                }
+              ]
+            },
+            "pythonWorkerMemoryMb": {
+              "type": "integer",
+              "minimum": 32,
+              "maximum": 16384
+            },
+            "pythonMaxRequests": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -6006,6 +6037,37 @@
                 },
                 "phpSymfonyBuildWarmup": {
                   "type": "boolean"
+                },
+                "pythonRuntime": {
+                  "type": "string",
+                  "enum": []
+                },
+                "pythonInterface": {
+                  "type": "string",
+                  "enum": ["wsgi", "asgi", "rsgi"]
+                },
+                "pythonWorkers": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 64
+                    },
+                    {
+                      "type": "string",
+                      "const": "auto"
+                    }
+                  ]
+                },
+                "pythonWorkerMemoryMb": {
+                  "type": "integer",
+                  "minimum": 32,
+                  "maximum": 16384
+                },
+                "pythonMaxRequests": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 100000
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],
