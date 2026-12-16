@@ -49,6 +49,9 @@ RUN install-php-extensions pcntl sockets \\
 
 FROM opscrew-php AS build
 COPY --from=<pin:IMAGES.composer> /usr/bin/composer /usr/local/bin/composer
+# Composer unpacks the packages' zip files with unzip, which Debian's PHP images lack
+# (Alpine's busybox has one); in this stage only.
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
 # The app's Composer scripts run with no database, cache store or session to reach. This
 # environment stays in this stage, out of the image.
 ENV COMPOSER_ALLOW_SUPERUSER=1 APP_ENV=production DB_CONNECTION=null CACHE_STORE=array CACHE_DRIVER=array SESSION_DRIVER=array APP_CONFIG_CACHE=/tmp/laravel/config.php APP_ROUTES_CACHE=/tmp/laravel/routes.php APP_EVENTS_CACHE=/tmp/laravel/events.php VIEW_COMPILED_PATH=/tmp/laravel/views OCTANE_STATE_FILE=/tmp/laravel/octane-server-state.json
