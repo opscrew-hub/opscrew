@@ -23,6 +23,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@opscrew/iac-engine": "workspace:*"
+    "@opscrew/iac-engine": "workspace:*",
+    "@opscrew/secops": "workspace:*"
   }
 }
