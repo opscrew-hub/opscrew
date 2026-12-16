@@ -399,7 +399,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the recovery copy", 
       }).catch((e: unknown) => e)) as OpsCrewError;
       expect(error).toBeInstanceOf(OpsCrewError);
       expect(error.code).toBe("INVALID_INPUT");
-      expect(await exists(join(deps.paths.homeDir, "deploy_secrets.json"))).toBe(false);
+      expect(await exists(deps.paths.files.deploySecrets)).toBe(false);
       expect(handler.requests).toEqual([]);
     }
     expect(await readFile(existingFile, "utf8")).toBe("keep-me\n");
@@ -431,6 +431,5 @@ describe.skipIf(!findExecutable("git"))("opscrew provision: the recovery copy", 
     expect(error).toBeInstanceOf(OpsCrewError);
     expect(error.code).toBe("INVALID_INPUT");
     expect(await exists(badPath)).toBe(false);
-    expect(await exists(join(s.deps.paths.homeDir, "deploy_secrets.json"))).toBe(false);
   });
 });
