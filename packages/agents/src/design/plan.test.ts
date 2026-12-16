@@ -1167,3 +1167,131 @@ describe("detect's php-plain and laravel-sail fixtures: facts → plan → produ
     });
   });
 });
+
+describe("Symfony and WordPress: their keys and the database login on the first deploy (083)", () => {
+  const SALTS = [
+    "AUTH_KEY",
+    "AUTH_SALT",
+    "LOGGED_IN_KEY",
+    "LOGGED_IN_SALT",
+    "NONCE_KEY",
+    "NONCE_SALT",
+    "SECURE_AUTH_KEY",
+    "SECURE_AUTH_SALT",
+  ];
+  const ROOT = fileURLToPath(new URL("../../../../examples/php-plain-mysql/", import.meta.url));
+  type EnvVar = ProjectFacts["envVars"][number];
+  const variable = (name: string, extra: Partial<EnvVar> = {}): EnvVar => ({
+    name,
+    files: [".env.example"],
+    clientExposed: false,
+    secretLikely: false,
+    ...extra,
+  });
+  /** The PHP example with MySQL, as detection would see it under `framework`. */
+  async function phpFacts(
+    framework: string,
+    envVars: EnvVar[],
+    services?: ProjectFacts["services"],
+  ) {
+    const facts = await detectProject(ROOT);
+    return {
+      ...facts,
+      frameworks: [{ name: framework, path: "." }],
+      envVars,
+      ...(services === undefined ? {} : { services }),
+    };
+  }
+  async function planOf(facts: ProjectFacts) {
+    const requirements = makeRequirements({ dnsProvider: "other", domain: "blog.example.com" });
+    const [option] = await buildDesignOptions({ facts, requirements, catalog: euCatalog() });
+    if (!option) throw new Error("no option");
+    return optionToPlan(option, {
+      facts,
+      requirements,
+      now: NOW,
+      codeChanges: [],
+      build: autoBuild(facts),
+    });
+  }
+  const byName = (plan: Awaited<ReturnType<typeof planOf>>) =>
+    Object.fromEntries(plan.app.env.map((v) => [v.name, v]));
+  const generated = (name: string) => ({ name, secret: true, source: "generated" });
+  const derived = (name: string, secret = false) => ({ name, secret, source: "derived" });
+
+  it("plans Symfony's APP_SECRET as generated, and generates it once", async () => {
+    const plan = await planOf(
+      await phpFacts("symfony", [variable("APP_SECRET", { secretLikely: true })]),
+    );
+    expect(byName(plan).APP_SECRET).toEqual(generated("APP_SECRET"));
+    const first = await assembleAppEnv({ plan, dotenvText: "" });
+    const secret = first.values.app.APP_SECRET as string;
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.generated.env).toMatchObject({ APP_SECRET: secret });
+    const again = await assembleAppEnv({ plan, dotenvText: "", previous: first.generated });
+    expect(again.values.app.APP_SECRET).toBe(secret);
+    expect(serializeArtifact("plan", plan)).not.toContain(secret);
+  });
+
+  it("plans WordPress's 8 keys and salts as generated, and its database login from MySQL", async () => {
+    // Bedrock's example names the login but leaves DB_HOST commented out.
+    const plan = await planOf(
+      await phpFacts("wordpress", [
+        variable("AUTH_KEY", { secretLikely: true }),
+        variable("DB_NAME"),
+        variable("DB_PASSWORD", { secretLikely: true }),
+        variable("DB_USER"),
+      ]),
+    );
+    expect(plan.services.filter((s) => s.enabled).map((s) => s.kind)).toEqual(["mysql"]);
+    const env = byName(plan);
+    for (const name of SALTS) expect(env[name]).toEqual(generated(name));
+    expect(env.DB_HOST).toEqual(derived("DB_HOST"));
+    expect(env.DB_NAME).toEqual(derived("DB_NAME"));
+    expect(env.DB_USER).toEqual(derived("DB_USER"));
+    expect(env.DB_PASSWORD).toEqual(derived("DB_PASSWORD", true));
+
+    const asked: string[] = [];
+    const first = await assembleAppEnv({
+      plan,
+      ask: async (question) => {
+        asked.push(question.name);
+        return { skip: true };
+      },
+    });
+    // Nothing of the keys or the database's login is asked.
+    expect(asked.filter((name) => SALTS.includes(name) || name.startsWith("DB_"))).toEqual([]);
+    const password = first.values.services.mysql?.password as string;
+    expect(password).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.values.app).toMatchObject({
+      DB_HOST: "mysql",
+      DB_NAME: "app",
+      DB_USER: "app",
+      DB_PASSWORD: password,
+    });
+    const salts = SALTS.map((name) => first.values.app[name] as string);
+    for (const salt of salts) expect(salt).toMatch(/^[0-9a-f]{64}$/);
+    expect(new Set(salts).size).toBe(SALTS.length);
+    expect(first.generated.env).toEqual(Object.fromEntries(SALTS.map((n, i) => [n, salts[i]])));
+    expect(first.generated.services?.mysql?.password).toBe(password);
+    // Kept on the next deploy, and never in the plan.
+    const again = await assembleAppEnv({ plan, dotenvText: "", previous: first.generated });
+    expect(again.values.app).toEqual(first.values.app);
+    const text = serializeArtifact("plan", plan);
+    for (const value of [password, ...salts]) expect(text).not.toContain(value);
+  });
+
+  it("asks for WordPress's database login when OpsCrew runs no database for it", async () => {
+    const plan = await planOf(await phpFacts("wordpress", [], []));
+    expect(plan.services.filter((s) => s.enabled)).toEqual([]);
+    const env = byName(plan);
+    expect(env.DB_HOST).toEqual({ name: "DB_HOST", secret: false, source: "user" });
+    expect(env.DB_NAME).toEqual({ name: "DB_NAME", secret: false, source: "user" });
+    expect(env.DB_USER).toEqual({ name: "DB_USER", secret: false, source: "user" });
+    expect(env.DB_PASSWORD).toEqual({ name: "DB_PASSWORD", secret: true, source: "user" });
+    await expect(assembleAppEnv({ plan, dotenvText: "" })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: "Production values are missing for: DB_HOST, DB_NAME, DB_PASSWORD, DB_USER.",
+    });
+  });
+});

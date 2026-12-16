@@ -152,10 +152,11 @@ export function addressVariable(name: string): boolean {
 }
 
 /**
- * Production settings for frameworks that otherwise start in development, by framework name
- * (`facts.frameworks`): `fixed` settings, which `design` plans as `derived`, and the keys the app
- * signs or encrypts with, which it plans as `generated`, each with its format. A value the user
- * sets in the production env file wins (see {@link assembleAppEnv}).
+ * What frameworks need in production, by framework name (`facts.frameworks`): production settings
+ * for those that otherwise start in development (`fixed`, which `design` plans as `derived`), keys
+ * the app signs or encrypts with (`generated`, which it plans as `generated`, each with its
+ * format), or both. A value the user sets in the production env file wins (see
+ * {@link assembleAppEnv}).
  */
 export const FRAMEWORK_ENV: Readonly<
   Record<
@@ -171,6 +172,22 @@ export const FRAMEWORK_ENV: Readonly<
     fixed: { APP_ENV: "production", APP_DEBUG: "false", LOG_CHANNEL: "stderr" },
     // `php artisan key:generate`'s format for the default cipher, AES-256-CBC.
     generated: { APP_KEY: "b64k32" },
+  },
+  // Symfony signs with APP_SECRET (its recipe writes random hex); feature 083.
+  symfony: { fixed: {}, generated: { APP_SECRET: "hex32" } },
+  // The 8 keys and salts OpsCrew's wp-config.php reads (WordPress's own are 64 characters long).
+  wordpress: {
+    fixed: {},
+    generated: {
+      AUTH_KEY: "hex32",
+      SECURE_AUTH_KEY: "hex32",
+      LOGGED_IN_KEY: "hex32",
+      NONCE_KEY: "hex32",
+      AUTH_SALT: "hex32",
+      SECURE_AUTH_SALT: "hex32",
+      LOGGED_IN_SALT: "hex32",
+      NONCE_SALT: "hex32",
+    },
   },
 };
 
