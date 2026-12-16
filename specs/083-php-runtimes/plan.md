@@ -55,3 +55,12 @@
 - **Bounds the spec left open:** `phpWorkers` and `phpTaskWorkers` up to 256 (task workers from
   0), `phpMaxRequests` up to 1,000,000, `phpWorkerMemoryMb` and `phpMemoryLimitMb` 32 to 16384,
   `phpRequestTimeoutSeconds` 1 to 3600.
+- **SecOps validator API (T8304e, T8304h):** the renderers call `checkPhpRuntimeConfig` from
+  `@opscrew/secops` on their rendered files and refuse output with any `high` finding (`medium` is
+  a warning shown to the user); each smoke test also asserts `scanPhpImage` returns no findings.
+  `@opscrew/iac-templates` gets `@opscrew/secops` as a devDependency for those tests (no cycle:
+  secops does not depend on iac-templates); the lead adds it on the wave branch.
+- **Validator interpretations accepted:** a repo-root `./rr` is refused under `roadrunner` (Octane
+  runs it ahead of the pinned binary); `pm.status_path` is refused whenever set; TrustProxies,
+  `env()` outside `config/`, the WordPress checks and a Caddyfile without `file_server` or
+  `php_server` are warnings, since they concern app files OpsCrew does not change.
