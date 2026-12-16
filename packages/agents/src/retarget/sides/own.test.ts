@@ -352,6 +352,22 @@ describe.skipIf(!findExecutable("git"))("a side on a server the user owns", () =
     );
   });
 
+  it("stops a LinuxGSM game server on the old side and keeps its files, which the move does not copy (#398)", async () => {
+    const s = await moving({ from: "own" });
+    s.host.facts = HostFactsSchema.parse({
+      ...preparedServerFacts(s.deps.paths.projectId),
+      linuxGsm: [{ app: "shop", unit: true, home: true }],
+    });
+    expect(await ownSide("old", s.services).remove(s.session, s.confirm)).toBeUndefined();
+    const step = s.host.applies[0]?.plan.steps.find((item) => item.id === "linuxgsm");
+    expect(step).toMatchObject({ state: "change", params: { app: "shop", remove: true } });
+    expect(step?.params.purgeData).toBeUndefined();
+    expect(s.confirmed[0]?.dataWarning).toContain(
+      "The game server's files in /srv/gamesrv/shop stay there: the move does not copy them.",
+    );
+    expect(s.host.facts.linuxGsm).toEqual([{ app: "shop", unit: false, home: true }]);
+  });
+
   it("waits for --approve and the typed name in a script before a teardown", async () => {
     const s = await moving({ interactive: false });
     s.host.facts = preparedServerFacts(s.deps.paths.projectId);
