@@ -56,8 +56,8 @@ export interface ManagedPhpCapability {
  * - Container Apps: SIGKILL follows SIGTERM after 30 seconds ("Application lifecycle management",
  *   learn.microsoft.com/azure/container-apps/application-lifecycle-management; the template's
  *   `terminationGracePeriodSeconds` defaults to 30, which OpsCrew leaves as is). Replica-scoped
- *   `EmptyDir` storage lasts as long as the replica; Azure Files keeps files ("Use storage mounts in
- *   Azure Container Apps", learn.microsoft.com/azure/container-apps/storage-mounts).
+ *   `EmptyDir` storage lasts as long as the replica; Azure Files keeps files ("Use storage mounts
+ *   in Azure Container Apps", learn.microsoft.com/azure/container-apps/storage-mounts).
  */
 export const MANAGED_PHP_TARGETS = {
   aws: {
