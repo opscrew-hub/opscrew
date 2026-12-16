@@ -256,6 +256,18 @@ describe("canary rollout host plans & JSON parsing (058)", () => {
     }
   });
 
+  it("drains up to a PHP runtime's longest request timeout (3600 s), and no longer (083)", () => {
+    const params = { app: "shop", server: "app", action: "abort" as const };
+    expect(CanaryRolloutParamsSchema.safeParse({ ...params, drainSeconds: 3600 }).success).toBe(
+      true,
+    );
+    expect(CanaryRolloutParamsSchema.safeParse({ ...params, drainSeconds: 3601 }).success).toBe(
+      false,
+    );
+    const step = planCanaryRollout({ ...params, drainSeconds: 900 }).steps[0];
+    expect(step?.params.drainSeconds).toBe(900);
+  });
+
   it("parses kamal-proxy list --json with zod and fails plainly on bad output", () => {
     const parsed = parseKamalProxyList(
       JSON.stringify({

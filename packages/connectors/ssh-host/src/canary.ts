@@ -108,7 +108,12 @@ export const CanaryRolloutParamsSchema = z
     /** Pinned canary image digest bound into the promote approval hash and verified on the host. */
     image: PinnedImageDigestSchema.optional(),
     port: z.number().int().min(1).max(65535).default(3000),
-    drainSeconds: z.number().int().min(1).max(300).default(30),
+    /**
+     * How long kamal-proxy drains the canary on `rollout remove` (`--drain-timeout`): the plan's
+     * drain, which a PHP runtime raises to its request timeout (`phpRequestTimeoutSeconds`, up to
+     * 3600), as the deploy workflow's canary cleanup does.
+     */
+    drainSeconds: z.number().int().min(1).max(3600).default(30),
     /** Cloud servers run directly as the `deploy` login; own servers run via sudo as `deploy`. */
     runAs: z.literal("login").optional(),
   })
