@@ -69,6 +69,11 @@ export interface PhpBuildStagesOptions {
    * bundle (`tailwind`; its `major` and `binary` are for the checks that refuse a build).
    */
   assetMapper?: { importmap: boolean; tailwind?: { major?: number; binary: boolean } };
+  /**
+   * Whether the runtime's start reads Octane's state file (`PhpEntrypointOptions.stateFile`, the
+   * swoole runtime's): its path then goes into the image's environment with the entrypoint's.
+   */
+  stateFile?: boolean;
 }
 
 /** The lines {@link phpBuildStages} renders. */
@@ -124,7 +129,9 @@ export function phpBuildStages(options: PhpBuildStagesOptions): PhpBuildStages {
   const { runtime, framework, facts } = options;
   const dir = appDirectory(facts);
   const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
-  const runtimeEnv = phpEntrypointEnv(runtime, framework);
+  const runtimeEnv = phpEntrypointEnv(runtime, framework, {
+    stateFile: options.stateFile === true,
+  });
   const dump = [
     "composer dump-autoload --optimize --no-dev",
     ...(options.build?.phpAuthoritativeAutoload === true ? ["--classmap-authoritative"] : []),

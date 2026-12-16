@@ -4,7 +4,8 @@ import {
   DeployPlanSchema,
   type ProjectFacts,
 } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { checkPhpRuntimeConfig } from "@opscrew/secops";
+import { describe, expect, it, vi } from "vitest";
 import { testPlan } from "../__fixtures__/plans";
 import {
   IMAGES,
@@ -28,6 +29,13 @@ import {
   phpSwooleStartSh,
   renderPhpSwooleImage,
 } from "./swoole";
+
+// The shared check, spied on: no input of the Swoole renderer's own makes it find a `high` problem
+// in the files it renders.
+vi.mock("@opscrew/secops", async (importOriginal) => {
+  const secops = await importOriginal<typeof import("@opscrew/secops")>();
+  return { ...secops, checkPhpRuntimeConfig: vi.fn(secops.checkPhpRuntimeConfig) };
+});
 
 const FACTS: ProjectFacts = {
   name: "shop",
@@ -189,6 +197,7 @@ describe("renderPhpSwooleImage", () => {
       libc: "musl",
       facts: FACTS,
       build,
+      stateFile: true,
     });
     expect(dockerfile).toContain(`\n${shared.stages.join("\n")}\n`);
     expect(dockerfile).toContain("--classmap-authoritative");
@@ -248,6 +257,7 @@ describe("renderPhpSwooleImage", () => {
             framework: "laravel",
             ...(phpConfigCache === undefined ? {} : { configCache: phpConfigCache }),
             webCommand: [PHP_SWOOLE_FILES.start],
+            stateFile: true,
           }),
         );
       }
@@ -279,7 +289,7 @@ describe("renderPhpSwooleImage", () => {
       expect(php).toContain(
         "(new Laravel\\Octane\\Swoole\\ServerStateFile('/tmp/laravel/octane-server-state.json'))->writeState([",
       );
-      expect(phpEntrypointEnv("swoole", "laravel").OCTANE_STATE_FILE).toBe(
+      expect(phpEntrypointEnv("swoole", "laravel", { stateFile: true }).OCTANE_STATE_FILE).toBe(
         "/tmp/laravel/octane-server-state.json",
       );
       for (const line of [
@@ -329,7 +339,7 @@ describe("renderPhpSwooleImage", () => {
     const planLimits = { cpus: 2, memoryMb: 2048 };
     expect(render({ build, planLimits }).env).toEqual({
       ...phpSizerEnv("swoole", build, planLimits),
-      ...phpEntrypointEnv("swoole", "laravel"),
+      ...phpEntrypointEnv("swoole", "laravel", { stateFile: true }),
     });
     expect(render({ build }).env.OPSCREW_PHP_TASK_WORKERS).toBe("2");
   });
@@ -342,8 +352,22 @@ describe("renderPhpSwooleImage", () => {
     });
 
     it("refuses the image when a high finding comes up", () => {
-      expect(() => render({ env: { CADDY_SERVER_ADMIN_PORT: "8080" } })).toThrow(
-        /OpsCrew refused the Swoole image it rendered[\s\S]*CADDY_SERVER_ADMIN_PORT/,
+      vi.mocked(checkPhpRuntimeConfig).mockReturnValueOnce([
+        {
+          id: "high",
+          ruleId: "php-runtime/caddy-admin",
+          title: "A high finding",
+          severity: "high",
+          category: "exposure",
+          file: "usr/local/bin/opscrew-entrypoint.sh",
+          line: 3,
+          description: "What is wrong.",
+          remediation: "What to do.",
+          source: "opscrew-php-runtime",
+        },
+      ]);
+      expect(() => render()).toThrow(
+        /OpsCrew refused the Swoole image it rendered[\s\S]*A high finding \(usr\/local\/bin\/opscrew-entrypoint\.sh:3\): What is wrong\. What to do\./,
       );
     });
   });

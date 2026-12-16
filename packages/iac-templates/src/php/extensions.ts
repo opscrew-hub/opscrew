@@ -60,12 +60,13 @@ const IMAGE_MODULES = [
 ];
 
 /**
- * The modules the pinned PHP images on Alpine of each PHP minor already load, both
+ * The modules the pinned PHP images of each PHP minor already load: on Alpine both
  * `php:<minor>-fpm-alpine` (`PHP_RUNTIME_IMAGES[minor].fpmAlpine`, the php-fpm runtime's) and
- * `php:<minor>-cli-alpine` (`.cliAlpine`, the swoole runtime's), as `php -m` lists them in lower
- * case (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. The php-fpm and
- * swoole smoke tests check each list against their pinned images, so a pin that drops a module
- * fails them.
+ * `php:<minor>-cli-alpine` (`.cliAlpine`, the swoole runtime's), and on Debian FrankenPHP's
+ * (`.frankenphp`, the frankenphp-octane runtime's), as `php -m` lists them in lower case
+ * (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. The php-fpm, swoole
+ * and frankenphp-octane smoke tests check each list against their pinned images, so a pin that
+ * drops a module fails them.
  */
 export const PHP_IMAGE_EXTENSIONS: Readonly<Record<PhpMinor, ReadonlySet<string>>> = {
   "8.2": new Set(IMAGE_MODULES),

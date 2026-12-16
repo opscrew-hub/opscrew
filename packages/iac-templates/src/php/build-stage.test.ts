@@ -518,6 +518,16 @@ describe("phpBuildStages: the runtime stage", () => {
       stages({ runtime: "php-fpm", framework: "php" }).app.some((l) => l.startsWith("ENV ")),
     ).toBe(false);
   });
+
+  it("sets Octane's state file only for a start that reads it", () => {
+    const env = (stateFile?: boolean) =>
+      stages({ runtime: "swoole", ...(stateFile === undefined ? {} : { stateFile }) })
+        .app.filter((l) => l.startsWith("ENV "))
+        .join("\n");
+    expect(env(true)).toContain("OCTANE_STATE_FILE=/tmp/laravel/octane-server-state.json");
+    expect(env()).not.toContain("OCTANE_STATE_FILE");
+    expect(stages().stages.join("\n")).not.toContain("OCTANE_STATE_FILE");
+  });
 });
 
 describe("phpBuildStages: the shared validator", () => {
@@ -533,8 +543,6 @@ describe("phpBuildStages: the shared validator", () => {
         const findings = checkPhpRuntimeConfig({
           runtime,
           framework,
-          // What the frankenphp-octane renderer sets (T8305), which this test has no part of.
-          env: runtime === "frankenphp-octane" ? { CADDY_SERVER_ADMIN_PORT: "2019" } : {},
           files: [
             {
               path: "Dockerfile",
