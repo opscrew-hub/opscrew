@@ -686,6 +686,25 @@ describe("checkPhpRuntimeConfig: review fixes", () => {
     ).toEqual(["high php-runtime/rr-listener"]);
   });
 
+  it("refuses a top-level include, whose files RoadRunner reads over this one", () => {
+    // \u0130 is the dotted capital I, which RoadRunner (Go) lower-cases to a plain i.
+    for (const key of ["include", "Include", "INCLUDE", "\u0130nclude"]) {
+      const findings = rr(`${RR_YAML}${key}: [.rr.prod.yaml]\n`);
+      expect(rules(findings), key).toEqual(["high php-runtime/rr-config"]);
+      expect(findings[0]?.description).toContain("includes other files");
+      expect(findings[0]?.remediation).toContain("Fold the included settings into");
+    }
+    // Only at the top: a key of that name under another one is not RoadRunner's include.
+    expect(rr(`${RR_YAML}kv:\n  include:\n    driver: memory\n`)).toEqual([]);
+  });
+
+  it("reads keys as RoadRunner does, folding the dotted capital I to a plain i", () => {
+    const findings = rr(
+      RR_YAML.replace("  listen: tcp://127.0.0.1:6001", "  l\u0130sten: tcp://0.0.0.0:6001"),
+    );
+    expect(rules(findings)).toContain("high php-runtime/rr-rpc");
+  });
+
   it("checks RoadRunner's own listeners only, not the services it connects to", () => {
     const token = fakeSecret("github-token");
     expect(

@@ -1,0 +1,16 @@
+# The standalone fixture's own RoadRunner config. OpsCrew sets its listeners, workers and drain
+# over it; the worker and the rest stay the app's.
+version: "3"
+
+server:
+  command: "php worker.php"
+
+http:
+  address: 127.0.0.1:8000
+  pool:
+    num_workers: 1
+
+logs:
+  mode: production
+  level: warn
+  encoding: json

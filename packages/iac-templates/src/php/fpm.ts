@@ -885,7 +885,7 @@ function webRootPath(webRoot: string): string {
  * content can't hold the heredoc's end marker, nor a line the shared check's Dockerfile reading
  * would take for a `FROM`.
  */
-function heredoc(path: string, content: string): string[] {
+export function heredoc(path: string, content: string): string[] {
   for (const line of content.split("\n")) {
     if (line === HEREDOC || /^\s*from\s/i.test(line)) {
       throw new Error(`OpsCrew's file ${path} has a line a Dockerfile heredoc can't hold: ${line}`);
