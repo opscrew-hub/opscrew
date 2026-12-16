@@ -16,6 +16,7 @@ const tempDirs: string[] = [];
 async function makeTempProject(files: Record<string, string>): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "opscrew-secops-372-"));
   tempDirs.push(dir);
+  await mkdir(path.join(dir, ".git"));
   for (const [rel, content] of Object.entries(files)) {
     const abs = path.join(dir, rel);
     await mkdir(path.dirname(abs), { recursive: true });
@@ -168,6 +169,7 @@ describe("skip inapplicable SecOps rules while preserving standalone secret dete
         ruleId: "supabase/service-role-in-client",
         severity: "critical",
         file: "index.html",
+        source: "opscrew-secrets",
       }),
     ]);
   });

@@ -56,10 +56,18 @@ const redactor = new Redactor();
 
 /** A Supabase finding (category `supabase` unless given); `rawMatch` is only hashed into its id. */
 function makeFinding(
-  input: Omit<FindingInput, "category" | "source"> & { category?: FindingCategory },
+  input: Omit<FindingInput, "category" | "source"> & {
+    category?: FindingCategory;
+    source?: string;
+  },
 ): Finding {
-  const { rawMatch, category, ...rest } = input;
-  return createFinding({ ...rest, category: category ?? "supabase", source: SOURCE, rawMatch });
+  const { rawMatch, category, source, ...rest } = input;
+  return createFinding({
+    ...rest,
+    category: category ?? "supabase",
+    source: source ?? SOURCE,
+    rawMatch,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -212,7 +220,13 @@ export function findSupabaseSecretKeys(text: string): KeyMatch[] {
   return out;
 }
 
-function serviceRoleFinding(file: string, line: number, value: string, viaEnv?: string): Finding {
+function serviceRoleFinding(
+  file: string,
+  line: number,
+  value: string,
+  viaEnv?: string,
+  source = SOURCE,
+): Finding {
   const where = viaEnv
     ? `It is assigned to \`${viaEnv}\`, a variable the bundler copies into browser code.`
     : "This file is part of the code that is sent to every visitor's browser.";
@@ -234,6 +248,7 @@ function serviceRoleFinding(file: string, line: number, value: string, viaEnv?: 
       "server-side code such as Supabase Edge Functions or a backend, read from an environment " +
       "variable without a client prefix.",
     references: [REFS.apiKeys, REFS.cve],
+    source,
   });
 }
 
@@ -242,6 +257,7 @@ function secretInSourceFinding(
   line: number,
   value: string,
   tracked: boolean,
+  source = SOURCE,
 ): Finding {
   const kind = value.startsWith("sb_secret_") ? "secret (`sb_secret_`)" : "service-role";
   return makeFinding({
@@ -264,6 +280,7 @@ function secretInSourceFinding(
       "or shared, remove it from the file and read it from an environment variable such as " +
       "`SUPABASE_SERVICE_ROLE_KEY` (set on the server, never in git).",
     references: [REFS.apiKeys],
+    source,
   });
 }
 
@@ -309,6 +326,7 @@ export function scanSupabaseKeys(
   text: string,
   shape: ProjectShape,
   tracked: boolean,
+  source = SOURCE,
 ): Finding[] {
   const findings: Finding[] = [];
   const keyLines = new Set<number>();
@@ -318,7 +336,7 @@ export function scanSupabaseKeys(
     const line = lineAt(key.index);
     if (keyLines.has(line)) return;
     keyLines.add(line);
-    findings.push(secretInSourceFinding(file, line, key.value, tracked));
+    findings.push(secretInSourceFinding(file, line, key.value, tracked, source));
   };
   if (isDotenvFile(file)) {
     // Client-prefixed variables are browser-visible. Other values in a real `.env` file are the
@@ -330,7 +348,7 @@ export function scanSupabaseKeys(
       if (name && CLIENT_ENV_PREFIXES.some((p) => name.toUpperCase().startsWith(p))) {
         const line = lineAt(key.index);
         keyLines.add(line);
-        findings.push(serviceRoleFinding(file, line, key.value, name));
+        findings.push(serviceRoleFinding(file, line, key.value, name, source));
       } else if (!isEnvFile(file)) {
         inSource(key);
       }
@@ -339,7 +357,7 @@ export function scanSupabaseKeys(
     for (const key of findSupabaseSecretKeys(text)) {
       const line = lineAt(key.index);
       keyLines.add(line);
-      findings.push(serviceRoleFinding(file, line, key.value));
+      findings.push(serviceRoleFinding(file, line, key.value, undefined, source));
     }
   } else {
     for (const key of findSupabaseSecretKeys(text)) inSource(key);

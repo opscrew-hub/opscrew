@@ -439,7 +439,9 @@ async function scanFile(
   const findings = [
     ...scanPrivateKeys(file, text),
     ...scanLines(file, text),
-    ...(supabaseShape === undefined ? [] : scanSupabaseKeys(file, text, supabaseShape, tracked)),
+    ...(supabaseShape === undefined
+      ? []
+      : scanSupabaseKeys(file, text, supabaseShape, tracked, SOURCE)),
   ];
   if (isEnvFile(file)) {
     const env = envFinding(context, file, text);
