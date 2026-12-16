@@ -165,7 +165,7 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
     expect(await planWritten(deps)).toBe(false);
   });
 
-  it("AWS: refuses a PHP runtime on Lightsail and accepts it on ECS Fargate within 120 seconds", async () => {
+  it("AWS: refuses a PHP runtime on Lightsail and accepts it on ECS Fargate within 30 seconds", async () => {
     const refused = await makeDeps();
     const error = await refusalOf(
       runAwsDesign(refused, {
@@ -192,14 +192,14 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
         allowWorkspaceFallback: true,
       }),
     );
-    expect(timeout.message).toContain("ECS Fargate gives a stopping container at most 120 seconds");
+    expect(timeout.message).toContain("ECS Fargate gives a stopping container at most 30 seconds");
 
     const accepted = await makeDeps();
     const res = await runAwsDesign(accepted, {
       optionId: "aws-balanced",
       facts: laravelFacts(),
       requirements: requirements("aws"),
-      declared: declared({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 120 }),
+      declared: declared({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 30 }),
       allowWorkspaceFallback: true,
     });
     expect(res.target.compute).toBe("ecs-fargate");

@@ -25,7 +25,7 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
   it("records ECS Fargate, Cloud Run and Container Apps with their stop grace and storage", () => {
     expect(MANAGED_PHP_TARGETS.aws["ecs-fargate"]).toMatchObject({
       tmp: "ephemeral bind mount",
-      stopGraceSeconds: 120,
+      stopGraceSeconds: 30,
       fileShare: "Amazon EFS",
     });
     expect(MANAGED_PHP_TARGETS.gcp["cloud-run"]).toMatchObject({
@@ -151,12 +151,12 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
         },
         file: FILE,
       }),
-    ).toBe(60);
+    ).toBe(30);
   });
 
   it("refuses a phpRequestTimeoutSeconds longer than the target's stop grace", () => {
     const cases = [
-      ["aws", "ecs-fargate", 121, 120, "ECS Fargate"],
+      ["aws", "ecs-fargate", 31, 30, "ECS Fargate"],
       ["gcp", "cloud-run", 11, 10, "Cloud Run"],
       ["azure", "container-apps", 31, 30, "Container Apps"],
     ] as const;
@@ -194,7 +194,7 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
     const build = { phpRuntime: "frankenphp-octane" };
     const timeout = (cloud: "aws" | "gcp" | "azure", compute: string) =>
       requireManagedPhpTarget({ cloud, compute, build, facts: laravel(), file: FILE });
-    expect(timeout("aws", "ecs-fargate")).toBe(60);
+    expect(timeout("aws", "ecs-fargate")).toBe(30);
     expect(timeout("gcp", "cloud-run")).toBe(10);
     expect(timeout("azure", "container-apps")).toBe(30);
   });

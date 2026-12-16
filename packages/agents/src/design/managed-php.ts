@@ -34,7 +34,9 @@ export interface ManagedPhpCapability {
  * Sources (checked 2026-12-16):
  * - ECS Fargate: `stopTimeout` defaults to 30 seconds and is at most 120 ("Amazon ECS task
  *   definition parameters for Fargate", docs.aws.amazon.com/AmazonECS/latest/developerguide/
- *   task_definition_parameters.html). A bind mount lives as long as the task's containers and is
+ *   task_definition_parameters.html). The row uses 30, the default the web task gets today
+ *   (`@opscrew/provider-aws` sets `stopTimeout` only on workers); it rises to 120 once the web
+ *   task's `stopTimeout` is set from the bounded request timeout. A bind mount lives as long as the task's containers and is
  *   removed when the task stops ("Use bind mounts with Amazon ECS", bind-mounts.html); Amazon EFS
  *   volumes keep files (same page, "Storage options").
  * - Cloud Run: SIGTERM starts "a 10 second period" before SIGKILL; the writable filesystem is in
@@ -51,7 +53,7 @@ export const MANAGED_PHP_TARGETS = {
     "ecs-fargate": {
       title: "ECS Fargate",
       tmp: "ephemeral bind mount",
-      stopGraceSeconds: 120,
+      stopGraceSeconds: 30,
       fileShare: "Amazon EFS",
       setFlag: "compute.service=ecs-fargate",
     },
