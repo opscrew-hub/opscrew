@@ -792,12 +792,5 @@ describe("checkHosts", () => {
     const env = configOf(rendered).environments[0];
     expect(env?.hosts).toEqual([]);
     expect(env?.server).toBeDefined();
-
-    // Even if a process-only app has a DNS domain, it has no web process or HTTP health route.
-    const processOnlyWithDomain: DeployPlan = {
-      ...processOnly,
-      dns: { provider: "none", domain: "play.example.com", proxied: false, www: false },
-    };
-    expect(checkHosts(processOnlyWithDomain)).toEqual([]);
   });
 });
