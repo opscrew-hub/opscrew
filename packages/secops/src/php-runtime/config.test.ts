@@ -453,6 +453,23 @@ describe("checkPhpRuntimeConfig: PHP-FPM pools", () => {
       ],
     });
     expect(rules(wpDebug)).toEqual(["high php-runtime/fpm-clear-env"]);
+    // Every settings file counts, not only the first: Bedrock's wp-config.php only loads
+    // config/application.php, where the setting is.
+    const bedrockDebug = pool(["clear_env = no"], {
+      framework: "wordpress",
+      files: [
+        {
+          path: "web/wp-config.php",
+          content: "<?php\nrequire_once dirname(__DIR__) . '/config/application.php';\n",
+        },
+        {
+          path: "config/application.php",
+          content:
+            "<?php\nConfig::define('DISALLOW_FILE_MODS', true);\nConfig::define('WP_DEBUG_DISPLAY', true);\n",
+        },
+      ],
+    });
+    expect(rules(bedrockDebug)).toEqual(["high php-runtime/fpm-clear-env"]);
     expect(
       rules(pool(["clear_env = no"], { files: [dockerfile([], ["ENV APP_DEBUG=true"])] })),
     ).toEqual(["high php-runtime/fpm-clear-env"]);

@@ -250,6 +250,20 @@ describe("the PHP runtime signals of an app", () => {
       });
       expect([dir, signals.wordpress]).toEqual([dir, undefined]);
     }
+    // A setting that names no folder, and a map whose folders aren't text.
+    for (const setting of [42, true, null, ["public/wp"], { "roots/wordpress-no-content": 7 }]) {
+      const signals = await runtimeOf({
+        "composer.json": json({ extra: { "wordpress-install-dir": setting } }),
+        "public/wp-config.php": "<?php\n",
+      });
+      expect([setting, signals.wordpress]).toEqual([setting, undefined]);
+    }
+    // A composer.json that isn't JSON: no layout, and no error.
+    const malformed = await runtimeOf({
+      "composer.json": '{ "extra": { "wordpress-install-dir": "public/wp" ',
+      "public/wp-config.php": "<?php\n",
+    });
+    expect(malformed.wordpress).toBeUndefined();
     // Without the setting, Composer installs WordPress into wordpress/, outside public/.
     const unset = await runtimeOf({
       "composer.json": json({ require: { "roots/wordpress": "^7.2" } }),

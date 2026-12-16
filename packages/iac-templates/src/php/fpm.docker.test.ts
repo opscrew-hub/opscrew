@@ -412,8 +412,10 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         env: { WP_HOME: `https://${WP_HOST}` },
         denied: [
           "/wp-config.php",
+          "/wp-config.php.bak",
           "/readme.html",
           "/dump.sql",
+          "/dump.sql.gz",
           "/wp-content/debug.log",
           "/.htaccess",
         ],
@@ -553,19 +555,44 @@ interface WordPressSmoke {
   core: string;
   /** The site's address, as the deployment sets it. */
   env: Record<string, string>;
-  /** Paths nginx must refuse. */
+  /** Paths nginx must refuse, besides WordPress's install pages. */
   denied: string[];
 }
 
 /**
+ * Installs WordPress from inside the container, as a script run there does it rather than its
+ * install page, which nginx refuses: the site, its admin (with a generated password), and
+ * permalinks by post name. Prints `installed <permalink structure>`.
+ */
+const INSTALL = `
+$_SERVER['HTTP_HOST'] = getenv('OPSCREW_HOST');
+$_SERVER['HTTPS'] = 'on';
+define('WP_INSTALLING', true);
+require getenv('OPSCREW_WP_LOAD');
+require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+$result = wp_install('OpsCrew WordPress', 'opscrew', 'opscrew@example.com', false, '', getenv('OPSCREW_ADMIN_PASSWORD'));
+if (is_wp_error($result)) {
+  echo $result->get_error_message();
+  exit(1);
+}
+global $wp_rewrite;
+$wp_rewrite->set_permalink_structure('/%postname%/');
+$wp_rewrite->flush_rules(false);
+echo 'installed ', get_option('permalink_structure');
+`;
+
+/**
  * Builds the site's image, checks its layers, starts it beside MariaDB with its uploads on a new
- * volume, installs WordPress, and checks what a visitor gets, the settings OpsCrew hardens, the
- * uploads, WP-Cron's job and the drain.
+ * volume, checks that its install pages are refused, installs WordPress from inside, and checks
+ * what a visitor gets (a pretty permalink too), the settings OpsCrew hardens, the uploads, the
+ * image extensions, WP-Cron's job and the drain.
  */
 async function serveWordPress(o: WordPressSmoke): Promise<void> {
   const image = renderPhpFpmImage(o.options);
   const uploads = image.wordpress?.uploads as string;
   const cron = image.wordpress?.cron.command.split(" ") as string[];
+  /** WordPress's folder in the image: `/app/`, `/app/web/wp/`, `/app/public/wordpress/`. */
+  const coreDir = `/app/${(cron[1] as string).replace(/wp-cron\.php$/, "")}`;
   const tag = build(o.fixture, o.options, o.extra);
   expect(await scan(tag)).toEqual([]);
   const db = await database();
@@ -587,23 +614,37 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
     db.network,
   );
 
-  const password = randomBytes(16).toString("hex");
-  const form = {
-    weblog_title: "OpsCrew WordPress",
-    user_name: "opscrew",
-    admin_password: password,
-    admin_password2: password,
-    admin_email: "opscrew@example.com",
-    blog_public: "0",
-  };
-  const fields = Object.entries(form).flatMap(([k, v]) => ["--data-urlencode", `${k}=${v}`]);
-  expect(curl(name, `${o.core}/wp-admin/install.php?step=2`, [...VISITOR, ...fields])).toContain(
-    "Success!",
-  );
   const status = (path: string, args: string[] = []) =>
     curl(name, path, [...args, "-o", "/dev/null", "-w", "%{http_code}"]);
+  // A fresh site's install pages, which would let anyone install it and take its admin account.
+  const installPages = [`${o.core}/wp-admin/install.php`, `${o.core}/wp-admin/setup-config.php`];
+  for (const path of installPages) {
+    expect([path, status(path, VISITOR)]).toEqual([path, "403"]);
+    expect([path, status(`${path}?step=2`, ["-d", "weblog_title=x", ...VISITOR])]).toEqual([
+      path,
+      "403",
+    ]);
+  }
+
+  const installed = docker([
+    "exec",
+    "-e",
+    `OPSCREW_HOST=${WP_HOST}`,
+    "-e",
+    `OPSCREW_WP_LOAD=${coreDir}wp-load.php`,
+    "-e",
+    `OPSCREW_ADMIN_PASSWORD=${randomBytes(16).toString("hex")}`,
+    name,
+    "php",
+    "-r",
+    INSTALL,
+  ]);
+  expect(installed).toBe("installed /%postname%/");
   expect(status("/", VISITOR)).toBe("200");
   expect(curl(name, "/", VISITOR)).toContain("OpsCrew WordPress");
+  // A pretty permalink, through nginx's fallback to WordPress's index.php.
+  expect(status("/hello-world/", VISITOR)).toBe("200");
+  expect(curl(name, "/hello-world/", VISITOR)).toContain("OpsCrew WordPress");
 
   expect(JSON.parse(curl(name, "/opscrew-check.php", VISITOR))).toEqual({
     uid: 10001,
@@ -618,7 +659,9 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
     uploads_writable: true,
   });
 
-  for (const path of o.denied) expect([path, status(path)]).toEqual([path, "403"]);
+  for (const path of [...o.denied, ...installPages]) {
+    expect([path, status(path)]).toEqual([path, "403"]);
+  }
   // An upload is served, never run as PHP; the volume is the app user's.
   const webRoot = o.options.webRoot;
   const served = `/${webRoot === "." ? uploads : uploads.slice(webRoot.length + 1)}`;
@@ -644,9 +687,21 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
   expect(media).toBe("[true,true,true,true]");
 
   // WP-Cron's job, in a container of the image as a cron job runs.
-  docker(["run", "--rm", ...hardened(db.network), ...envFlags(env), tag, ...cron], {
-    timeoutMs: 300_000,
-  });
+  const cronContainer = `opscrew-php-fpm-cron-${randomBytes(4).toString("hex")}`;
+  containers.push(cronContainer);
+  docker(
+    [
+      "run",
+      "--rm",
+      "--name",
+      cronContainer,
+      ...hardened(db.network),
+      ...envFlags(env),
+      tag,
+      ...cron,
+    ],
+    { timeoutMs: 300_000 },
+  );
 
   expect(stop(name)).toBe(0);
   expect(logs(name)).not.toMatch(/did not stop|stopped by itself/);

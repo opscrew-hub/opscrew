@@ -16,18 +16,20 @@
  * the container's stop grace period, and send a body of up to {@link PHP_POST_MAX_MB} MB.
  *
  * A WordPress site (T8306c), classic, Bedrock or installed with Composer under `public/`
- * ({@link PhpWordPressSite}), also gets `mysqli`, `gd` and `exif`, nginx's refusal of its
- * settings, database dumps, logs and `readme.html` and of PHP under its uploads folder, that folder
- * made uid 10001's for the volume it is kept on, and WP-Cron as a cron job
- * ({@link PhpWordPressImage}). A classic site without a `wp-config.php` gets OpsCrew's, which reads
- * the database login, the 8 keys and salts and the site's address from the environment; Bedrock's
- * own settings already read them there. A site's own `wp-config.php` stays as it is, and the check
- * warns about what it leaves out.
+ * ({@link PhpWordPressSite}), also gets `mysqli`, `gd` and `exif`; nginx's refusal of its
+ * settings and their backups, database dumps, logs, `readme.html`, its install pages and PHP under
+ * its uploads folder; that folder made uid 10001's for the volume it is kept on; and WP-Cron as a
+ * cron job ({@link PhpWordPressImage}). A classic site without a `wp-config.php` gets OpsCrew's,
+ * which reads the database login, the 8 keys and salts and the site's address from the
+ * environment; Bedrock's own settings already read them there, as WordPlate's do in the Composer
+ * layout. A site's own `wp-config.php` stays as it is, and the check warns about what it leaves
+ * out.
  *
  * The rendered files go through `@opscrew/secops`' shared PHP runtime check: a `high` finding
  * refuses the image, a `medium` one comes back as a warning.
  */
 import { isIP } from "node:net";
+import { posix } from "node:path";
 import type { Finding } from "@opscrew/contracts";
 import type { PhpFramework } from "@opscrew/plan-schema";
 import { checkPhpRuntimeConfig } from "@opscrew/secops";
@@ -162,8 +164,9 @@ export interface PhpWordPressImage {
   uploads: string;
   /**
    * The cron job that runs WP-Cron, WordPress's scheduled tasks (publishing scheduled posts,
-   * its checks), every 5 minutes in a container of the image: OpsCrew's wp-config.php and
-   * Bedrock's (through `DISABLE_WP_CRON`) keep page loads from starting them.
+   * its checks), every 5 minutes in a container of the image: OpsCrew's wp-config.php, and
+   * Bedrock's and the Composer layout's settings that read `DISABLE_WP_CRON` (WordPlate's), keep
+   * page loads from starting them.
    */
   cron: { name: string; schedule: string; command: string };
 }
@@ -247,7 +250,7 @@ export interface PhpFpmImage {
   files: Readonly<Record<string, string>>;
   /**
    * The environment the container needs: the worker sizer's and the entrypoint's, and for
-   * Bedrock `DISABLE_WP_CRON`.
+   * Bedrock and the Composer layout `DISABLE_WP_CRON`.
    */
   env: Readonly<Record<string, string>>;
   /** The check's `medium` findings, to show the user. */
@@ -421,6 +424,18 @@ function wordpressLayout(site: PhpWordPressSite | undefined, webRoot: string) {
     if (path !== undefined && site.files?.[path] === undefined) {
       throw new Error(
         `The text of ${path} is missing from the WordPress site's files: OpsCrew's check reads it.`,
+      );
+    }
+  }
+  if (site.layout === "bedrock" && site.wpConfig !== undefined) {
+    // Bedrock's settings, beside its web/ folder: web/wp-config.php only loads them.
+    const application = posix.join(
+      posix.dirname(posix.dirname(site.wpConfig)),
+      "config/application.php",
+    );
+    if (site.files?.[application] === undefined) {
+      throw new Error(
+        `A Bedrock site's settings are in ${application}, and its text is missing from the WordPress site's files: OpsCrew's check reads it.`,
       );
     }
   }
@@ -631,15 +646,21 @@ const LARAVEL_STORAGE_PHP = `
 `;
 
 /**
- * WordPress's files nginx never serves, wherever they are (its settings, database dumps, logs and
- * `readme.html`, which names WordPress's version), and no PHP run under its uploads folder,
- * served at `uploadsPath`.
+ * WordPress's files nginx never serves, wherever they are (its settings and their backups,
+ * database dumps, compressed or not, logs and `readme.html`, which names WordPress's version), its
+ * install pages, and no PHP run under its uploads folder, served at `uploadsPath`.
  */
 function wordpressLocations(uploadsPath: string): string {
   return `
-    # WordPress's settings, database dumps, logs and readme.html (which names WordPress's
-    # version), never served.
-    location ~* (?:/wp-config\\.php|/readme\\.html|\\.sql|\\.log)$ {
+    # WordPress's settings and their backups (wp-config.php.bak), database dumps, logs and
+    # readme.html (which names WordPress's version), never served.
+    location ~* (?:/wp-config\\.php[^/]*|/readme\\.html|\\.sql(?:\\.(?:gz|bz2|xz|zip))?|\\.log)$ {
+      deny all;
+    }
+
+    # WordPress's install pages: on a site whose database has no WordPress yet, anyone reaching
+    # them could install it and take its admin account. OpsCrew installs it another way.
+    location ~* /wp-admin/(?:install|setup-config)\\.php$ {
       deny all;
     }
 
@@ -680,10 +701,11 @@ $opscrew_home = rtrim((string) getenv('WP_HOME'), '/');
 if ($opscrew_home !== '') {
   define('WP_HOME', $opscrew_home);
   define('WP_SITEURL', $opscrew_home);
+  // The admin only over HTTPS, but on a site served over plain HTTP (at an address, with no
+  // domain yet), which has no HTTPS to send it to. Without WP_HOME, WordPress decides from the
+  // address its database holds.
+  define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));
 }
-// The admin only over HTTPS, but on a site served over plain HTTP (at an address, with no domain
-// yet), which has no HTTPS to send it to.
-define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));
 // The image is read-only: no plugin, theme or WordPress installs and updates, and no file editor
 // in the admin. Change them in the repository.
 define('DISALLOW_FILE_MODS', true);

@@ -545,12 +545,18 @@ describe("renderPhpFpmImage for WordPress", () => {
     it("sets the site's address from WP_HOME, the admin over HTTPS, and no file changes or WP-Cron on page loads", () => {
       const text = wpConfig();
       expect(text).toContain("$opscrew_home = rtrim((string) getenv('WP_HOME'), '/');");
-      expect(text).toContain(
+      // Only with WP_HOME: without it, WordPress decides from the address its database holds.
+      const block = text.slice(
+        text.indexOf("if ($opscrew_home !== '') {"),
+        text.indexOf("\n}\n", text.indexOf("if ($opscrew_home !== '') {")),
+      );
+      expect(block).toContain(
         "  define('WP_HOME', $opscrew_home);\n  define('WP_SITEURL', $opscrew_home);",
       );
-      expect(text).toContain(
-        "define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));",
+      expect(block).toContain(
+        "  define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));",
       );
+      expect(text.match(/FORCE_SSL_ADMIN/g)).toHaveLength(1);
       expect(text).toContain("define('DISALLOW_FILE_MODS', true);");
       expect(text).toContain("define('DISABLE_WP_CRON', true);");
       expect(text.trimEnd().split("\n").at(-1)).toBe("require_once ABSPATH . 'wp-settings.php';");
@@ -578,8 +584,14 @@ describe("renderPhpFpmImage for WordPress", () => {
     const denies = (text: string, location: string) =>
       text.slice(text.indexOf(location)).split("\n").slice(0, 3).join("\n");
 
-    it("never serves wp-config.php, database dumps, logs or readme.html, before any PHP location", () => {
-      const deny = "location ~* (?:/wp-config\\.php|/readme\\.html|\\.sql|\\.log)$ {";
+    const deny =
+      "location ~* (?:/wp-config\\.php[^/]*|/readme\\.html|\\.sql(?:\\.(?:gz|bz2|xz|zip))?|\\.log)$ {";
+    const install = "location ~* /wp-admin/(?:install|setup-config)\\.php$ {";
+    /** A location's case-insensitive regex (`~*`) as JavaScript reads it, the same for these. */
+    const pattern = (location: string) =>
+      new RegExp(location.slice("location ~* ".length, -" {".length), "i");
+
+    it("never serves wp-config.php or its backups, database dumps, logs or readme.html, before any PHP location", () => {
       for (const image of [classic(), bedrock(), composer()]) {
         const all = locations(nginx(image));
         expect(all).toContain(deny);
@@ -590,6 +602,53 @@ describe("renderPhpFpmImage for WordPress", () => {
       for (const framework of ["laravel", "symfony", "php"] as PhpFramework[]) {
         expect(locations(nginx(render({ framework })))).not.toContain(deny);
       }
+    });
+
+    it("denies settings backups and compressed dumps, and not WordPress's other files", () => {
+      const denied = [
+        "/wp-config.php",
+        "/wp-config.php.bak",
+        "/wp-config.php~",
+        "/WP-CONFIG.PHP.save",
+        "/wp/readme.html",
+        "/dump.sql",
+        "/backups/site.SQL.gz",
+        "/dump.sql.bz2",
+        "/dump.sql.xz",
+        "/dump.sql.zip",
+        "/wp-content/debug.log",
+      ];
+      const served = [
+        "/",
+        "/index.php",
+        "/wp-config-sample.php",
+        "/wp-login.php",
+        "/sql/",
+        "/dump.sql.tar",
+        "/wp-content/uploads/2026/12/photo.jpg",
+        "/hello-world/",
+      ];
+      expect(denied.filter((path) => !pattern(deny).test(path))).toEqual([]);
+      expect(served.filter((path) => pattern(deny).test(path))).toEqual([]);
+    });
+
+    it("never serves WordPress's install pages, in every layout, before any PHP location", () => {
+      for (const image of [classic(), bedrock(), composer()]) {
+        const all = locations(nginx(image));
+        expect(all.indexOf(install)).toBeGreaterThan(0);
+        expect(all.indexOf(install)).toBeLessThan(all.indexOf("location ~ \\.php$ {"));
+        expect(denies(nginx(image), install)).toMatch(/\{\n\s+deny all;\n\s+\}$/);
+      }
+      const denied = [
+        "/wp-admin/install.php",
+        "/wp-admin/setup-config.php",
+        "/wp/wp-admin/install.php",
+        "/wordpress/wp-admin/Install.php",
+      ];
+      const served = ["/wp-admin/index.php", "/wp-admin/install-helper.php", "/install.php"];
+      expect(denied.filter((path) => !pattern(install).test(path))).toEqual([]);
+      expect(served.filter((path) => pattern(install).test(path))).toEqual([]);
+      expect(locations(nginx(render({ framework: "php" })))).not.toContain(install);
     });
 
     it("never runs PHP under the uploads folder: wp-content/uploads, Bedrock's app/uploads, the Composer site's", () => {
@@ -729,6 +788,18 @@ describe("renderPhpFpmImage for WordPress", () => {
       };
       expect(() => classic({ wordpress: own })).toThrow(/refused[\s\S]*WP_DEBUG_DISPLAY/);
     });
+
+    it("refuses a Bedrock site whose config/application.php shows errors to visitors", () => {
+      const site = bedrockSite();
+      const application = site.files?.["config/application.php"] as string;
+      expect(application).toContain("Config::define('WP_DEBUG_DISPLAY', false);");
+      const shows = application.replace(
+        "Config::define('WP_DEBUG_DISPLAY', false);",
+        "Config::define('WP_DEBUG_DISPLAY', true);",
+      );
+      const wordpress = { ...site, files: { ...site.files, "config/application.php": shows } };
+      expect(() => bedrock({ wordpress })).toThrow(/refused[\s\S]*WP_DEBUG_DISPLAY/);
+    });
   });
 
   describe("refuses", () => {
@@ -750,6 +821,30 @@ describe("renderPhpFpmImage for WordPress", () => {
 
     it("a Bedrock site without its wp-config.php", () => {
       expect(() => bedrock({ wordpress: { layout: "bedrock" } })).toThrow(/web\/wp-config\.php/);
+    });
+
+    it("a Bedrock site without the text of its config/application.php, beside its web/", () => {
+      const site = bedrockSite();
+      const wpConfig = site.files?.["web/wp-config.php"] as string;
+      const without = { ...site, files: { "web/wp-config.php": wpConfig } };
+      expect(() => bedrock({ wordpress: without })).toThrow(
+        /settings are in config\/application\.php, and its text is missing/,
+      );
+      // In a monorepo's app folder, its settings are in that folder's config/.
+      const nested = {
+        layout: "bedrock" as const,
+        wpConfig: "apps/blog/web/wp-config.php",
+        files: { "apps/blog/web/wp-config.php": wpConfig },
+      };
+      expect(() => bedrock({ wordpress: nested })).toThrow(/apps\/blog\/config\/application\.php/);
+      const withIt = {
+        ...nested,
+        files: {
+          ...nested.files,
+          "apps/blog/config/application.php": site.files?.["config/application.php"] as string,
+        },
+      };
+      expect(() => bedrock({ wordpress: withIt })).not.toThrow();
     });
 
     it("a Composer site without its wp-config.php, its WordPress folder or its uploads folder", () => {

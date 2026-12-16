@@ -534,9 +534,15 @@ http {
       deny all;
     }
 
-    # WordPress's settings, database dumps, logs and readme.html (which names WordPress's
-    # version), never served.
-    location ~* (?:/wp-config\\.php|/readme\\.html|\\.sql|\\.log)$ {
+    # WordPress's settings and their backups (wp-config.php.bak), database dumps, logs and
+    # readme.html (which names WordPress's version), never served.
+    location ~* (?:/wp-config\\.php[^/]*|/readme\\.html|\\.sql(?:\\.(?:gz|bz2|xz|zip))?|\\.log)$ {
+      deny all;
+    }
+
+    # WordPress's install pages: on a site whose database has no WordPress yet, anyone reaching
+    # them could install it and take its admin account. OpsCrew installs it another way.
+    location ~* /wp-admin/(?:install|setup-config)\\.php$ {
       deny all;
     }
 
@@ -592,10 +598,11 @@ $opscrew_home = rtrim((string) getenv('WP_HOME'), '/');
 if ($opscrew_home !== '') {
   define('WP_HOME', $opscrew_home);
   define('WP_SITEURL', $opscrew_home);
+  // The admin only over HTTPS, but on a site served over plain HTTP (at an address, with no
+  // domain yet), which has no HTTPS to send it to. Without WP_HOME, WordPress decides from the
+  // address its database holds.
+  define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));
 }
-// The admin only over HTTPS, but on a site served over plain HTTP (at an address, with no domain
-// yet), which has no HTTPS to send it to.
-define('FORCE_SSL_ADMIN', !str_starts_with($opscrew_home, 'http://'));
 // The image is read-only: no plugin, theme or WordPress installs and updates, and no file editor
 // in the admin. Change them in the repository.
 define('DISALLOW_FILE_MODS', true);
