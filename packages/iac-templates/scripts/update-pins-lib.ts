@@ -121,7 +121,7 @@ export function checksumsFileSha256(checksums: string, name: string): string {
   return line[1] as string;
 }
 
-/** `8.3` for a PHP version such as `8.3.0`, `7.0.0-dev` or `8.5.99`. */
+/** The major and minor of a PHP version, `[8, 3]` for `8.3.0`, `8.3.99` or `8.3.0-dev`. */
 function phpMinor(version: string): number[] {
   return (/^(\d+)\.(\d+)/.exec(version) ?? []).slice(1).map(Number);
 }
@@ -157,6 +157,25 @@ export function installerPhpMinors(supported: string, extension: string): string
     if (name === extension) return minors;
   }
   return [];
+}
+
+/**
+ * The checksum to pin for a PECL tarball that hashes to `computed`: it fills an empty `pinned`
+ * (written when the version changes) and refuses any other difference, since PECL publishes no
+ * checksum to tell a new upload of the same release from a tampered one.
+ */
+export function nextPeclChecksum(
+  name: string,
+  version: string,
+  pinned: string,
+  computed: string,
+): string {
+  if (pinned !== "" && pinned !== computed) {
+    throw new Error(
+      `${name} ${version}'s tarball hashes to ${computed}, not the pinned ${pinned}: PECL publishes no checksum, so find out why it changed before you pin it (set sha256 to "" to take it).`,
+    );
+  }
+  return computed;
 }
 
 /** Sets `PECL_EXTENSIONS[name].sha256` in the source of pins.ts. */

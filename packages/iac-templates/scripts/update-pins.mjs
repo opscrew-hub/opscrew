@@ -15,10 +15,12 @@
 // `BEGIN SHA <platform>` markers; a release without one is refused), Lynis's from CISOfy's
 // downloads page (checked against the downloaded tarball; a newer release there is only
 // reported) and the PECL extensions' tarball checksums from pecl.php.net (PECL publishes none, so
-// each tarball is hashed; the script refuses a PHP minor PECL_EXTENSIONS lists that the release's
-// package.xml or the pinned extension installer's data/supported-extensions leaves out, and a PHP
-// minor the installer lacks for any of PHP_SOURCE_EXTENSIONS). Tags and versions stay as written in
-// pins.ts: change one there first, then run this. The Python packages (PYPI_PACKAGES), package
+// each tarball is hashed: it fills a `sha256: ""`, which you write when you change a version, and
+// refuses a tarball that no longer matches its pinned checksum; it also refuses a PHP minor
+// PECL_EXTENSIONS lists that the release's package.xml or the pinned extension installer's
+// data/supported-extensions leaves out, and a PHP minor the installer lacks for any of
+// PHP_SOURCE_EXTENSIONS). Tags and versions stay as written in pins.ts: change one there first,
+// then run this. The Python packages (PYPI_PACKAGES), package
 // managers (PACKAGE_MANAGERS: pnpm, Yarn and Bun, npm's `bun` package) and Wrangler
 // (TOOLS.wrangler) move to their newest releases on PyPI and npm; check the Dockerfiles' Docker
 // pass after a major moves.
@@ -118,6 +120,7 @@ const {
   latestReleaseUrl,
   latestReleaseVersion,
   lynisPublished,
+  nextPeclChecksum,
   OFFER_SOURCES,
   parseActionPin,
   parseImageRef,
@@ -299,12 +302,9 @@ async function updatePins(source) {
     const sha256 = createHash("sha256")
       .update(new Uint8Array(await response.arrayBuffer()))
       .digest("hex");
-    if (sha256 === pin.sha256) continue;
+    if (nextPeclChecksum(name, pin.version, pin.sha256, sha256) === pin.sha256) continue;
     source = setPeclChecksum(source, name, sha256);
     changes.push(`PECL_EXTENSIONS.${name}.sha256: ${sha256}`);
-    notes.push(
-      `PECL publishes no checksum: check that ${name}'s tarball changed only because you changed its version.`,
-    );
   }
   for (const { table, packages, registry } of PACKAGE_TABLES) {
     for (const [name, version] of Object.entries(packages)) {

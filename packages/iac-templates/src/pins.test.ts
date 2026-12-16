@@ -13,6 +13,7 @@ import {
   latestReleaseUrl,
   latestReleaseVersion,
   lynisPublished,
+  nextPeclChecksum,
   OFFER_SOURCES,
   parseActionPin,
   parseImageRef,
@@ -468,7 +469,17 @@ describe("pins.ts", () => {
   });
 
   it("lists the extensions built from the pinned image's own PHP source, without a version", () => {
-    for (const name of ["intl", "gd", "pcntl", "opcache", "pdo_mysql", "pdo_pgsql", "zip"]) {
+    for (const name of [
+      "intl",
+      "gd",
+      "ldap",
+      "pcntl",
+      "opcache",
+      "pdo_mysql",
+      "pdo_pgsql",
+      "tidy",
+      "zip",
+    ]) {
       expect(PHP_SOURCE_EXTENSIONS, name).toContain(name);
     }
     expect(PHP_SOURCE_EXTENSIONS.filter((name) => name in PECL_EXTENSIONS)).toEqual([]);
@@ -842,6 +853,15 @@ describe("the pin script's helpers", () => {
     expect(installerPhpMinors(supported, "apcu")).toEqual(["8.3", "8.4"]);
     expect(installerPhpMinors(supported, "amqp")).toEqual(["8.2", "8.3", "8.4", "8.5"]);
     expect(installerPhpMinors(supported, "redis")).toEqual([]);
+  });
+
+  it("fills an empty PECL checksum and refuses a tarball that changed under a pinned one", () => {
+    const [pinned, other] = ["a".repeat(64), "b".repeat(64)];
+    expect(nextPeclChecksum("redis", "6.3.0", "", pinned)).toBe(pinned);
+    expect(nextPeclChecksum("redis", "6.3.0", pinned, pinned)).toBe(pinned);
+    expect(() => nextPeclChecksum("redis", "6.3.0", pinned, other)).toThrow(
+      /redis 6\.3\.0's tarball hashes to b{64}, not the pinned a{64}/,
+    );
   });
 
   it("sets one PECL tarball checksum and leaves the rest alone", async () => {

@@ -28,7 +28,9 @@ const PIN_TABLES = {
 
 /**
  * Keys of a pin that describe it rather than pin it: a local tool's name and env override, a PECL
- * extension's PHP minors and configure flags.
+ * extension's PHP minors and configure flags. A PECL version stays as it is in its usual forms
+ * (`redis-6.3.0`, `swoole-6.3.1.tgz`), joined to its name, so a snapshot shows it; versions are
+ * changed by hand, unlike the checksums update-pins refreshes.
  */
 const NOT_PINNED = new Set(["name", "envOverride", "php", "configure"]);
 

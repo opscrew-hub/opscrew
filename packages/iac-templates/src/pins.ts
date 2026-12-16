@@ -430,6 +430,7 @@ export const PHP_SOURCE_EXTENSIONS = [
   "gettext",
   "gmp",
   "intl",
+  "ldap",
   "mysqli",
   "opcache",
   "pcntl",
@@ -442,6 +443,7 @@ export const PHP_SOURCE_EXTENSIONS = [
   "sysvmsg",
   "sysvsem",
   "sysvshm",
+  "tidy",
   "xsl",
   "zip",
 ] as const;
@@ -460,8 +462,9 @@ export interface PeclExtensionPin {
 
 // The PECL extensions (2026-12-16): each one's newest release on pecl.php.net (igbinary's
 // 3.2.17RC1, which PECL marks stable, is its first with PHP 8.5). PECL publishes no checksum, so
-// each SHA-256 is of the tarball downloaded from pecl.php.net that day; update-pins hashes it
-// again. The PHP minors are those both the release's package.xml and the pinned installer's
+// each SHA-256 is of the tarball downloaded from pecl.php.net that day. update-pins hashes it
+// again and refuses a tarball that no longer matches; to change a version, set its sha256 to ""
+// and update-pins fills it. The PHP minors are those both the release's package.xml and the pinned installer's
 // `data/supported-extensions` allow: OpenSwoole 26 requires PHP 8.3 or later.
 export const PECL_EXTENSIONS = {
   amqp: {
