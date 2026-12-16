@@ -114,7 +114,7 @@ async function go(ctx: ReleaseContext): Promise<ReleaseDetection | undefined> {
     return atStartup("The app runs its golang-migrate migrations (`Up()`) when it starts");
   }
   const sql = sourceFiles(ctx, /\.sql$/);
-  const goose = await ctx.firstMatching(sql, /^\s*--\s*\+goose\s+Up\b/im, 200);
+  const goose = await ctx.firstMatching(sql, /^[ \t]*--[ \t]*\+goose[ \t]+Up\b/im, 200);
   if (goose) {
     return {
       command: ctx.at(".", `goose -dir ${dirnameRel(goose)} postgres "$DATABASE_URL" up`),

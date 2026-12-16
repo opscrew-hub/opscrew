@@ -165,6 +165,13 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   (`PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
   `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`)
   are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`.
+  Files LinuxGSM or the system reads can't be granted, nor named as `buildMarkerPath`: anything in
+  an `lgsm`, `config-lgsm`, `tmux`, `environment.d`, `systemd`, `pip`, `.pip`, `gnupg` or
+  `.gnupg` folder, `secrets-*` files, and files whose name starts with `.` (in a LinuxGSM image the
+  data folder is the game user's home).
+  A game's config in a dot-folder, such as `.klei/DoNotStarveTogether/Cluster_1/cluster.ini`, is
+  fine. An edited value is text or a number of up to 1024 characters on one line, with no control
+  characters, `$`, `` ` `` or `;`, and no `\` at its end.
 - **`worldDir` and `backupLimits`**: backups are stored in an isolated sibling host folder
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder

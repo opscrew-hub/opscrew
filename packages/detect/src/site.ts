@@ -127,7 +127,7 @@ const HUGO_CONFIGS = ["hugo.toml", "hugo.yaml", "hugo.yml", "hugo.json"] as cons
 const LEGACY_HUGO_CONFIGS = ["config.toml", "config.yaml", "config.yml", "config.json"] as const;
 
 /** Hugo's publishDir in TOML, YAML or JSON. */
-const PUBLISH_DIR = /^\s*["']?publishDir["']?\s*[=:]\s*["']?([^"'\s,#}]+)/m;
+const PUBLISH_DIR = /^[ \t]*["']?publishDir["']?\s*[=:]\s*["']?([^"'\s,#}]+)/m;
 
 /** Folders that hold a site with no build, below the app's folder, in order. */
 const NO_BUILD_FOLDERS = ["public", "docs", "site", "www"] as const;

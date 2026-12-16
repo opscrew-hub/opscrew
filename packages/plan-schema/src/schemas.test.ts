@@ -2010,6 +2010,17 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       phpSkipPostAutoloadScripts?: boolean;
       phpAuthoritativeAutoload?: boolean;
       phpSymfonyBuildWarmup?: boolean;
+      pythonRuntime?:
+        | "gunicorn"
+        | "gunicorn-uvicorn"
+        | "uvicorn"
+        | "granian"
+        | "hypercorn"
+        | "daphne";
+      pythonInterface?: "wsgi" | "asgi" | "rsgi";
+      pythonWorkers?: number | "auto";
+      pythonWorkerMemoryMb?: number;
+      pythonMaxRequests?: number;
     }>();
     for (const probe of ["node", "python", "ruby", "php", "wget", "bash", "none"]) {
       expect(DeployPlanSchema.parse(withBuild(plan, { ...build, probe })).app.build?.probe).toBe(

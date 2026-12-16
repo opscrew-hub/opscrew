@@ -413,3 +413,73 @@ This changes the bare-metal amendment above where they differ.
   `linuxgsm` and native `game-agent` steps would make, including a service left on a Docker game
   server's server. The inspection reports the journal helper's and its sudoers rule's owner and
   mode, which the step's check compares with `0:0:755` and `0:0:440`.
+
+## Amendment (2026-12-16, #392): reading and editing structured game configs
+
+**Context.** `config-edit` changes only `key=value` files, by key name, and never reads them. Many
+games keep their settings in JSON (Arma Reforger), INI sections (ARK) or Java properties
+(Minecraft), and an owner needs to see a setting before changing it.
+
+**Decision (the founder, 2026-12-16).**
+- **The plan still grants everything.** A `writableConfigs` entry may name a `format` (`json`,
+  `ini`, `properties` or `keyvalue`) and `fields` instead of `allowedKeys`. Each field is a JSON
+  Pointer to one scalar value, never an array, an object or a whole file. It has a type
+  (`string`, `integer`, `number` or `boolean`) with its limits, and says whether owners may change
+  it or only read it. A file the game rewrites while it runs may be marked `requireStopped`. The
+  bounds manifest carries all of this and the plan's hash binds it. The approval prompt and the
+  design summary list every typed file with its read-write fields. Catalog metadata, the
+  dashboard and a request may propose fields; none of them grants anything.
+- **Bounded reads.** `config-edit` may return the current values of a granted file's granted
+  fields, with an opaque revision: a keyed hash that changes whenever the agent restarts. It
+  never returns the file, another field, a comment or a recovery copy. A value that holds a
+  secret-shaped assignment or a known secret, or that redaction would change, is reported without
+  its value.
+- **Typed patches against a revision.** A patch names the revision it read and sets granted
+  read-write fields to values within their limits. It may also add a granted field that is
+  missing when its parent object or section exists, and nothing else. The agent refuses a stale
+  revision. It changes only the bytes of the changed values and the one added member or line, so
+  unknown fields, comments, order and formatting stay.
+- **Safe writes.** The write runs as the file's owner: in Docker the deploy user; natively the
+  game user, through the data helper. It writes a temporary file in the same folder, syncs it,
+  checks that the file didn't change meanwhile, renames it into place and syncs the folder.
+  Before each patch the agent keeps the previous bytes as one recovery copy where no grant can
+  name it. In Docker that is a new folder, `./game-config-recovery/<dataDir>`, mounted only in
+  `opscrew-game-agent`, never in the game or its workers. Natively it is a folder in the game
+  user's home, outside the game's data root, which the game user can also change.
+- **Rollback.** The agent may put back its own recovery copy of a config file, only while the file
+  is still exactly what the agent wrote, and it then removes that copy. This is not D5's restore
+  over live data: it covers one config file the agent itself just changed, never world data.
+- **Refusals.** The agent refuses:
+  - unsupported formats and mixed content;
+  - scripts and sourced files, including LinuxGSM's own configs (never parsed as data, never
+    evaluated);
+  - path escapes, links, and files with more than one link;
+  - secret-shaped fields;
+  - a new value that holds a secret-shaped assignment or a known secret;
+  - writes to fields whose names mark ports, addresses, hosts, URLs, commands, mods or file
+    locations (a name check that backs up the owner's review, not a boundary);
+  - stale revisions;
+  - files of another owner;
+  - `requireStopped` files while the game runs.
+- **Restarts.** A change takes effect at the game's next start, unless the game reads it live. An
+  edit never restarts the game. The reply says whether a restart is needed, and the owner uses
+  `restart` if the plan grants it.
+- **Older agents.** A manifest with typed entries has schema version 2, which older agents refuse
+  to load. Agents announce the capability in their hello. A typed request names its file in a
+  field older agents don't read, so they find no grant and refuse it.
+- **Unchanged.** `allowedKeys` entries, their requests, the bytes they write and their bounds
+  manifest; the agent scripts of plans without typed entries, byte for byte, and so the hashes of
+  their host plans; the actions list; the proxy; nothing runs as root; no new sudo rule. Audit
+  entries for typed edits name the file and the fields, never a value.
+
+**What this widens (D7's disclosure).**
+- **A leaked token** can now read the granted fields' values, read-only fields included, not only
+  set allowlisted keys. It can also undo the agent's last write to a file. Values it sets are
+  typed and bounded.
+- **In Docker,** the agent gets one more writable folder. It holds copies of config files, which
+  may contain the game's secrets, and the game can't reach it. A tampered agent's reach is
+  otherwise unchanged: it could already write the data folder.
+- **Natively,** the data helper parses the files as the game user, so a parser fault reaches only
+  what the game user can already change. The helper checks every request against the root-owned
+  bounds.
+- The plan, the design summary and the guide say this plainly.

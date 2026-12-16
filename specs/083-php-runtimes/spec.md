@@ -87,8 +87,9 @@ hash-bound approvals per Constitution I, and zero secrets in images/logs/state p
     (`T8303b`) + direct-exec fallback contracts (`frankenphp run` with `APP_BASE_PATH`/`LARAVEL_OCTANE`/
     worker script env; `swoole-server <state-file-path>`; `rr serve`).
   - **`frankenphp-octane`:** Debian `dunglas/frankenphp`, `FRANKENPHP_SEAL`, `which frankenphp`,
-    pinned `CADDY_SERVER_ADMIN_PORT=2019` (≠ `8080`, loopback enabled), auto `num_threads >= workers`,
-    state file in `/tmp/laravel/`.
+    started with `frankenphp run` and Octane's Caddyfile with Caddy's admin API off (`admin off`),
+    auto `num_threads >= workers`, no Octane state file (lead, 2026-12-16; plan.md "Octane start
+    command").
   - **`swoole`:** SHA-256-verified pinned `swoole` (`--enable-swoole-curl`) / `openswoole`
     (`--enable-hook-curl`), `opcache.enable_cli=1`, matching runtime shared libs, zero compilers,
     `OCTANE_SWOOLE_MAX_WAIT_TIME` (pinned Octane default `60`, non-mutating `adapt` patch),

@@ -185,6 +185,18 @@ export {
   PublicPortsSchema,
   publicPortsOf,
 } from "./public-ports";
+export {
+  PYTHON_BUILD_FIELD_KINDS,
+  PYTHON_INTERFACES,
+  PYTHON_RUNTIME_MATRIX,
+  PYTHON_RUNTIMES,
+  type PythonBuildField,
+  type PythonFramework,
+  type PythonInterface,
+  type PythonRuntime,
+  PythonRuntimeSchema,
+} from "./python-runtime";
+export { ENABLED_PYTHON_RUNTIMES } from "./python-runtime-gate";
 export * from "./requirements";
 export * from "./scan-config";
 export {

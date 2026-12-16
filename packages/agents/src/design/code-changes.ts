@@ -25,6 +25,7 @@ import {
 import { z } from "zod";
 import { readValidJson } from "../shared/files";
 import { runtimeLanguageOf } from "./builder";
+import { analyzeDockerignore, filesInBuildContext, missingEnvExampleNames } from "./dockerignore";
 
 /** One entry of `plan.codeChanges`. */
 export type CodeChange = DeployPlan["codeChanges"][number];
@@ -55,6 +56,10 @@ export interface CodeChangeSignals {
   djangoSettings?: { path: string; staticRoot: boolean };
   /** Trusted-proxy detection findings across Express, Laravel, Django, and uvicorn. */
   trustedProxy?: readonly TrustedProxyFinding[];
+  /** Existing `.dockerignore` and `<Dockerfile>.dockerignore` contents keyed by repo-relative path (#374). */
+  dockerignores?: Readonly<Record<string, string>>;
+  /** Existing `.env.example` (or sample/template) path and content for names-only drift checks (#374). */
+  envExample?: { path: string; content: string };
 }
 
 /** The subset of a scan report that code-change derivation reads. */
@@ -238,6 +243,31 @@ export async function collectCodeChangeSignals(
   signals.trustedProxy = await detectTrustedProxy(root, facts, files, {
     ...(signals.djangoSettings ? { djangoSettingsPath: signals.djangoSettings.path } : {}),
   });
+  // Read only the context-root `.dockerignore` (repo root or app folder) and BuildKit's
+  // `<Dockerfile>.dockerignore` beside the app's Dockerfile (N1).
+  const candidateIgnores = new Set<string>([".dockerignore"]);
+  if (!isRootDir(appDir)) candidateIgnores.add(under(appDir, ".dockerignore"));
+  if (facts.docker.dockerfile !== undefined) {
+    candidateIgnores.add(`${facts.docker.dockerfile}.dockerignore`);
+  }
+  const ignoreFiles = files.filter((file) => candidateIgnores.has(file)).sort();
+  if (ignoreFiles.length > 0) {
+    const dockerignores: Record<string, string> = {};
+    for (const file of ignoreFiles) {
+      dockerignores[file] = await read(file);
+    }
+    signals.dockerignores = dockerignores;
+  }
+  // Look for `.env.example` (or sample/template) in the app's own folder first, then the
+  // repository root; never pick a sibling app's file in a multi-app repository.
+  const examplePath =
+    files.find((file) => file === under(appDir, ".env.example")) ??
+    files.find((file) => isEnvExampleInDir(file, appDir)) ??
+    files.find((file) => file === ".env.example") ??
+    files.find((file) => isEnvExampleInDir(file, "."));
+  if (examplePath !== undefined) {
+    signals.envExample = { path: examplePath, content: await read(examplePath) };
+  }
   return signals;
 }
 
@@ -269,24 +299,36 @@ function isDotenvFile(file: string): boolean {
   return /^\.env(?:\..*)?$/.test(file.split("/").at(-1) ?? "");
 }
 
+function isEnvExampleInDir(file: string, expectedDir: string): boolean {
+  const slash = file.lastIndexOf("/");
+  const dir = slash === -1 ? "." : file.slice(0, slash);
+  const base = slash === -1 ? file : file.slice(slash + 1);
+  return dir === expectedDir && /^\.env\.(?:example|sample|template)$/.test(base);
+}
+
 function hasEnvExample(facts: ProjectFacts, signals: CodeChangeSignals): boolean {
-  const isExample = (file: string) =>
-    /^\.env\.(?:example|sample|template)$/.test(file.split("/").at(-1) ?? "");
-  if (signals.files !== undefined) return signals.files.some(isExample);
-  return facts.envVars.some((variable) => variable.files.some(isExample));
+  const appDir = appDirOf(facts);
+  const matches = (file: string) => isEnvExampleInDir(file, appDir) || isEnvExampleInDir(file, ".");
+  if (signals.files !== undefined) {
+    return signals.files.some(matches);
+  }
+  return facts.envVars.some((variable) => variable.files.some(matches));
 }
 
 /**
- * Code changes the app needs before it can be deployed (plan.md): Dockerfile, `.dockerignore`,
- * health endpoint, port from the environment, `.env.example`, Next.js standalone output (plus
- * `outputFileTracingRoot` for an app in a monorepo folder), and one `secret-removal` per source
- * file with a hard-coded secret found by the scan (`secrets/*`, `gitleaks/*`,
- * `supabase/service-role-*`; `.env` files are excluded). Ids are stable: the kind, plus a number
- * for kinds that can repeat (`port-config-1`, `secret-removal-2`). All start `pending`. The
- * Dockerfile change is derived only when OpsCrew's Dockerfile builds the image (`builder`
- * `generated-dockerfile`): Buildpacks, Railpack and the user's own Dockerfile need none. The
- * `.dockerignore` goes to the root of the build context ({@link buildContextFor}). With no image
- * (`builder` undefined, a server-less target) only `.env.example` and the secret removals apply.
+ * Code changes the app needs before it can be deployed (plan.md): Dockerfile, `.dockerignore`
+ * (created when missing, or updated with missing protective exclusions when an existing ignore
+ * file is incomplete for Docker/Railpack builds), health endpoint, port from the environment,
+ * `.env.example` (created when missing, or updated with missing detected variable names — never
+ * values — when incomplete), Next.js standalone output (plus `outputFileTracingRoot` for an app
+ * in a monorepo folder), and one `secret-removal` per source file with a hard-coded secret found
+ * by the scan (`secrets/*`, `gitleaks/*`, `supabase/service-role-*`; `.env` files are excluded).
+ * Ids are stable: the kind, plus a number for kinds that can repeat (`port-config-1`,
+ * `secret-removal-2`). All start `pending`. The Dockerfile change is derived only when OpsCrew's
+ * Dockerfile builds the image (`builder` `generated-dockerfile`): Buildpacks, Railpack and the
+ * user's own Dockerfile need none. The `.dockerignore` goes to the root of the build context
+ * ({@link buildContextFor}). With no image (`builder` undefined, a server-less target) only
+ * `.env.example` and the secret removals apply.
  */
 export function deriveCodeChanges(
   facts: ProjectFacts,
@@ -321,13 +363,41 @@ export function deriveCodeChanges(
       : undefined;
   const ignoreBeside =
     besideDockerfile !== undefined && (signals.files ?? []).includes(besideDockerfile);
-  if (dockerignore !== undefined && facts.docker.dockerignore !== dockerignore && !ignoreBeside) {
-    add(
-      "dockerignore",
-      "dockerignore",
-      dockerignore,
-      "Keeps .env files, git data and local build output out of the container image.",
-    );
+  if (dockerignore !== undefined) {
+    const effectiveIgnore =
+      ignoreBeside && besideDockerfile !== undefined ? besideDockerfile : dockerignore;
+    const effectiveExists = ignoreBeside || facts.docker.dockerignore === dockerignore;
+    if (!effectiveExists) {
+      add(
+        "dockerignore",
+        "dockerignore",
+        dockerignore,
+        "Keeps .env files, git data and local build output out of the container image.",
+      );
+    } else if (builder !== undefined && builder !== "buildpacks") {
+      const existingContent = signals.dockerignores?.[effectiveIgnore];
+      if (existingContent !== undefined) {
+        const contextFiles =
+          signals.files === undefined
+            ? undefined
+            : filesInBuildContext(signals.files, buildContextFor(facts, builder));
+        const { missing, conflicts } = analyzeDockerignore(existingContent, contextFiles);
+        if (missing.length > 0) {
+          const preview = missing.slice(0, 4).join(", ");
+          const more = missing.length > 4 ? `, +${missing.length - 4} more` : "";
+          const conflictNote =
+            conflicts.length > 0
+              ? ` Custom negation conflicts (${conflicts.join(", ")}) will be kept and reported.`
+              : "";
+          add(
+            "dockerignore",
+            "dockerignore",
+            effectiveIgnore,
+            `Update ${effectiveIgnore} to add missing protective exclusions (${preview}${more}) while keeping your existing rules.${conflictNote}`,
+          );
+        }
+      }
+    }
   }
 
   const health = healthRouteFor(facts, signals);
@@ -358,13 +428,30 @@ export function deriveCodeChanges(
     });
   }
 
-  if (facts.envVars.length > 0 && !hasEnvExample(facts, signals)) {
-    add(
-      "env-example",
-      "env-example",
-      ".env.example",
-      `The app reads ${plural(facts.envVars.length, "environment variable")} but has no .env.example; OpsCrew lists their names (never values).`,
-    );
+  if (facts.envVars.length > 0) {
+    if (!hasEnvExample(facts, signals)) {
+      add(
+        "env-example",
+        "env-example",
+        ".env.example",
+        `The app reads ${plural(facts.envVars.length, "environment variable")} but has no .env.example; OpsCrew lists their names (never values).`,
+      );
+    } else if (signals.envExample !== undefined) {
+      const missingVars = missingEnvExampleNames(
+        signals.envExample.content,
+        facts.envVars.map((v) => v.name),
+      );
+      if (missingVars.length > 0) {
+        const preview = missingVars.slice(0, 4).join(", ");
+        const more = missingVars.length > 4 ? `, +${missingVars.length - 4} more` : "";
+        add(
+          "env-example",
+          "env-example",
+          signals.envExample.path,
+          `Update ${signals.envExample.path} to list ${plural(missingVars.length, "missing environment variable name")} (${preview}${more}); names only, never values, keeping existing lines.`,
+        );
+      }
+    }
   }
 
   const next = nextDir(facts);

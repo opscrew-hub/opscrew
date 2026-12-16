@@ -35,6 +35,31 @@ function redactValue(value, maxLen) {
   return value;
 }`;
 
+/**
+ * Script source of the shared config-edit checks, written into both agents.
+ *
+ * The path rule keeps files that a shell, tmux or the system reads out of the grants: LinuxGSM
+ * sources its `lgsm` and `config-lgsm` folders and keeps secrets in `secrets-*` files, and in a
+ * LinuxGSM image the data folder is the game user's home, where dotfiles and the `tmux`,
+ * `environment.d`, `systemd`, `pip`/`.pip` and `gnupg`/`.gnupg` folders are read as commands or settings. Such a file is never
+ * edited or read as a build marker.
+ *
+ * The value rule keeps an edit on its one line and keeps `$` and backticks from expanding: text or
+ * a finite number (written with `String(n)`), at most 1024 characters, no control characters or
+ * line separators, no `;` (Source `.cfg` files run what follows it as another console command),
+ * and no backslash at the end, which would continue the line. It doesn't make a
+ * value safe for a shell; the path rule keeps shell-read files out.
+ */
+export const GAME_CONFIG_EDIT_CHECKS = String.raw`
+const NOT_GAME_FILE = /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg)\/|(?:^|\/)(?:secrets-|\.)[^\/]*$/i;
+const CONFIG_CONTINUED = /\0|\\(?:\r?\n|$)|\r(?!\n)/;
+const CONFIG_VALUE_REFUSED = /[\x00-\x1f\x7f-\x9f\u2028\u2029$\`;]|\\$/;
+const CONFIG_VALUE_RULE = "text or a finite number of up to 1024 characters on one line, without control characters, $, \` or ;, and not ending in \\";
+function validConfigValue(value) {
+  const text = typeof value === "number" && Number.isFinite(value) ? String(value) : value;
+  return typeof text === "string" && text.length <= 1024 && !CONFIG_VALUE_REFUSED.test(text);
+}`;
+
 /** Shared key=value patch, after each backend has validated the path, keys and values. */
 export const GAME_CONFIG_PATCH = `
   // The final newline ends the last line; it starts no empty one.
@@ -137,6 +162,7 @@ const AGENT_TOKEN = process.env.OPSCREW_GAME_AGENT_TOKEN || "";
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 const ALLOWED_CONFIG_EXTS = new Set([".properties", ".ini", ".cfg", ".conf", ".txt"]);
+${GAME_CONFIG_EDIT_CHECKS.slice(1)}
 const MAX_WS_MESSAGE_BYTES = 65_536;
 const MAX_CONSOLE_OUTPUT_BYTES = 65_536;
 const MAX_CONSOLE_CMD_CHARS = 256;
@@ -555,17 +581,32 @@ function auditBuildId(marker, info) {
 function applyConfigEdit(bounds, relPath, updates) {
   const rule = (bounds.writableConfigs || []).find((entry) => entry.path === relPath);
   if (!rule) throw new Error(\`Config file not allowlisted: \${relPath}\`);
+  if (NOT_GAME_FILE.test(relPath)) {
+    throw new Error(
+      \`Config file \${relPath} is read by LinuxGSM or the system as commands, settings or secrets, not as a game config, so the agent never edits it.\`,
+    );
+  }
   const ext = path.extname(relPath).toLowerCase();
   if (!ALLOWED_CONFIG_EXTS.has(ext)) {
     throw new Error(\`Config file extension "\${ext || "(none)"}" is not supported for key=value edits.\`);
   }
+  if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+    throw new Error("Config updates must be an object of key=value pairs.");
+  }
+  const entries = Object.entries(updates);
+  if (entries.length === 0 || entries.length > 50) {
+    throw new Error("A config edit must change 1 to 50 keys.");
+  }
   const allowed = new Set(rule.allowedKeys || []);
-  for (const key of Object.keys(updates || {})) {
+  for (const [key, value] of entries) {
     if (!allowed.has(key)) throw new Error(\`Config key not allowlisted: \${key}\`);
+    if (!validConfigValue(value)) {
+      throw new Error(\`Config value for "\${key}" must be \${CONFIG_VALUE_RULE}.\`);
+    }
   }
   const target = resolveInsideDataRoot(relPath);
-  let current = "";
-  let fileMode = 0o644;
+  let current;
+  let fileMode;
   let owner;
   try {
     // Non-blocking and regular files only: the game owns its data, and a named pipe in a config's
@@ -574,14 +615,28 @@ function applyConfigEdit(bounds, relPath, updates) {
     try {
       const st = fs.fstatSync(fd);
       if (!st.isFile()) throw new Error(\`Config file is not a regular file: \${relPath}\`);
-      if (st.mode) fileMode = st.mode & 0o777;
+      if (st.size > 1048576) throw new Error(\`Config file \${relPath} is over 1 MiB; the agent edits only small config files.\`);
+      fileMode = st.mode & 0o777;
       owner = { uid: st.uid, gid: st.gid };
-      current = fs.readFileSync(fd, "utf8");
+      const bytes = fs.readFileSync(fd);
+      try {
+        current = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        throw new Error(\`Config file \${relPath} isn't valid UTF-8; the agent leaves it as it is.\`);
+      }
     } finally {
       fs.closeSync(fd);
     }
   } catch (err) {
-    if (!err || err.code !== "ENOENT") throw err;
+    // As on a native server, only a file the game already has is edited.
+    if (err && err.code === "ENOENT") {
+      throw new Error(\`Config file \${relPath} doesn't exist; start the game once so it writes its config, then edit it.\`);
+    }
+    throw err;
+  }
+  // Rewriting one line of a continued assignment could change a different key.
+  if (CONFIG_CONTINUED.test(current)) {
+    throw new Error(\`Config file \${relPath} has continued lines or stray line breaks; the agent edits only plain key=value lines.\`);
   }
 ${GAME_CONFIG_PATCH.slice(1)}
   writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
@@ -757,6 +812,11 @@ async function handleAction(bounds, request) {
       const limits = bounds.updateLimits;
       if (!limits || limits.requireBackupFirst !== true) {
         throw new Error("game-update refused: requireBackupFirst must be true.");
+      }
+      if (typeof limits.buildMarkerPath === "string" && NOT_GAME_FILE.test(limits.buildMarkerPath)) {
+        throw new Error(
+          "game-update refused: the build marker is a file LinuxGSM or the system reads as commands, settings or secrets, not a game file.",
+        );
       }
       if (typeof requestId !== "string" || !UPDATE_REQUEST_ID.test(requestId)) {
         throw new Error(

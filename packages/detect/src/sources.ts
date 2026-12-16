@@ -80,9 +80,12 @@ export function isEnvSourceFile(path: string): boolean {
   return !isNonAppEnvDir(path);
 }
 
-/** A Python app object such as `app = FastAPI()`, `app = Celery("proj")` or `huey = RedisHuey()`. */
+/**
+ * A Python app object such as `app = FastAPI()`, `app = Litestar(...)`, `app = Celery("proj")` or
+ * `huey = RedisHuey()`.
+ */
 export interface PythonAppObject {
-  framework: "fastapi" | "flask" | "celery" | "huey";
+  framework: "fastapi" | "flask" | "starlette" | "litestar" | "quart" | "celery" | "huey";
   variable: string;
 }
 
@@ -97,7 +100,7 @@ const MARKERS: readonly (readonly [SourceMarker, RegExp])[] = [
     "celery-beat",
     /\bbeat_schedule\b|\bCELERY_BEAT_SCHEDULE\b|\bCELERYBEAT_SCHEDULE\b|\.add_periodic_task\(/,
   ],
-  ["dramatiq-actor", /^\s*@(?:dramatiq\.)?actor\b/m],
+  ["dramatiq-actor", /^[ \t]*@(?:dramatiq\.)?actor\b/m],
   [
     "presigned-upload",
     /\bgenerate_presigned_(?:url|post)\b|\bcreatePresignedPost\b|\bpresigned_?[Pp]ut_?[Oo]bject\b|\bpresigned_?[Pp]ost_?[Pp]olicy\b/,
@@ -245,16 +248,19 @@ const FILE_ROUTES: readonly RegExp[] = [
 ];
 
 const APP_OBJECT =
-  /^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[\w.]+\s*)?=\s*(?:fastapi\.|flask\.|celery\.|huey\.)?(FastAPI|Flask|Celery|(?:Redis|PriorityRedis|RedisExpire|PriorityRedisExpire|Sqlite|Memory|File)?Huey)\(/gm;
+  /^([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*[\w.]+\s*)?=\s*(?:fastapi\.|flask\.|celery\.|huey\.|starlette\.(?:applications\.)?|litestar\.|quart\.)?(FastAPI|Flask|Starlette|Litestar|Quart|Celery|(?:Redis|PriorityRedis|RedisExpire|PriorityRedisExpire|Sqlite|Memory|File)?Huey)\(/gm;
 const APP_FRAMEWORKS: Record<string, PythonAppObject["framework"]> = {
   FastAPI: "fastapi",
   Flask: "flask",
+  Starlette: "starlette",
+  Litestar: "litestar",
+  Quart: "quart",
   Celery: "celery",
 };
 const SQLITE_FILE = /\bnew\s+(?:\w+\.)?Database\(\s*["'`]([^"'`]+\.(?:db|sqlite3?))["'`]/g;
 const PYTHON_SQLITE_FILE = /\bsqlite3\.connect\(\s*["']([^"'{}]+\.(?:db|sqlite3?))["']/g;
 const PYTHON_SQLITE_USE =
-  /\bsqlite3\.connect\s*\(|(?:^|\n)\s*(?:import\s+sqlite3\b|from\s+sqlite3\s+import\b)/;
+  /\bsqlite3\.connect\s*\(|(?:^|\n)[ \t]*(?:import[ \t]+sqlite3\b|from[ \t]+sqlite3[ \t]+import\b)/;
 /**
  * A SQLAlchemy URL's database file, `sqlite:///data/app.db` or `sqlite+pysqlite:///app.db`; four
  * slashes give an absolute path (`sqlite:////srv/app.db`), which keeps its leading slash.
@@ -614,7 +620,8 @@ function laravelHealthRoute(texts: Readonly<Record<string, string>>): string | u
 export function builtInHealthEndpoint(texts: Readonly<Record<string, string>>): string | undefined {
   const routes = texts["config/routes.rb"];
   if (routes !== undefined) {
-    const rails = /^\s*get\s+["']\/?([\w/-]+)["']\s*(?:=>|,\s*to:)\s*["']rails\/health#show["']/m;
+    const rails =
+      /^[ \t]*get[ \t]+["']\/?([\w/-]+)["']\s*(?:=>|,\s*to:)\s*["']rails\/health#show["']/m;
     const path = rails.exec(uncommented(routes))?.[1];
     if (path) return `/${path}`;
   }

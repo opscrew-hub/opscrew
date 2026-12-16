@@ -147,6 +147,12 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
     ).toMatchObject({ state: "missing" });
     expect(
       inspectUvicornTrustedProxy(
+        "Dockerfile",
+        'FROM python:3.13\nENV FORWARDED_ALLOW_IPS=\nCMD ["uvicorn", "app:app"]\n',
+      )?.state,
+    ).toBe("missing");
+    expect(
+      inspectUvicornTrustedProxy(
         "main.py",
         'uvicorn.run(app, host="0.0.0.0", port=8000, proxy_headers=True, forwarded_allow_ips="*")\n',
       ),

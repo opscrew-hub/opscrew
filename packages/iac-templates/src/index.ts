@@ -184,6 +184,7 @@ export {
   gameAgentUploadEnv,
   gameAgentUploadLines,
 } from "./workflow/game-agent";
+export { dockerIgnoreRules } from "./workflow/ignore";
 export { workflowStepPaths } from "./workflow/long-runs";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {

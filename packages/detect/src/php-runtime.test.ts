@@ -63,6 +63,13 @@ describe("the PHP runtime signals of an app", () => {
     });
     expect(commented.octane).toEqual({ server: "swoole" });
 
+    const emptyInEnv = await runtimeOf({
+      "composer.json": composer,
+      "config/octane.php": OCTANE_CONFIG,
+      ".env.example": "OCTANE_SERVER=\nAPP_NAME=swoole\n",
+    });
+    expect(emptyInEnv.octane).toEqual({ server: "roadrunner", config: "config/octane.php" });
+
     const bare = await runtimeOf({ "composer.json": composer });
     expect(bare.octane).toEqual({});
   });

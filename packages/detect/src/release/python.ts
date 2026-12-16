@@ -194,7 +194,7 @@ async function yoyoSources(
     return sources.length > 0 ? { dir, sources } : undefined;
   }
   const steps = ctx.matching(/(?:^|\/)migrations\/[^/]+\.py$/);
-  const step = await ctx.firstMatching(steps, /^\s*from\s+yoyo\s+import\b/m, 50);
+  const step = await ctx.firstMatching(steps, /^[ \t]*from[ \t]+yoyo[ \t]+import\b/m, 50);
   return step && PLAIN_WORD.test(ctx.dirOf(step))
     ? { dir: ".", sources: [ctx.dirOf(step)] }
     : undefined;

@@ -64,3 +64,31 @@
   runs it ahead of the pinned binary); `pm.status_path` is refused whenever set; TrustProxies,
   `env()` outside `config/`, the WordPress checks and a Caddyfile without `file_server` or
   `php_server` are warnings, since they concern app files OpsCrew does not change.
+- **Pins (T8303a):** openswoole is allowed on PHP 8.3–8.5 (its `package.xml` has no maximum and
+  upstream CI builds 8.3–8.5); the swoole runtimes stay gated by `ENABLED_PHP_RUNTIMES` until T8307's
+  native smoke tests pass. RoadRunner is pinned to the 2025.1.x line, not 3.x: Octane before 2.23.0
+  rejects `rr` 3.x by number and offers to download another binary at runtime. igbinary is pinned to
+  3.2.17RC1, the first release that supports PHP 8.5 (PECL marks it stable).
+- **Request-timeout bound per managed target (T8304g review):** ECS Fargate and Container Apps bound
+  `phpRequestTimeoutSeconds` by the stop grace the web task gets (30 s each today). Cloud Run is
+  bounded by the service's request timeout, not by its 10 s SIGTERM grace: on a normal shutdown Cloud
+  Run lets requests already being processed complete before SIGTERM, so a 10 s cap would cut ordinary
+  requests the platform itself lets finish.
+- **kamal-proxy timings on server targets (T8304d):**
+  - **Deploy timeout:** 120 s for PHP runtimes (`PHP_DEPLOY_TIMEOUT_SECONDS`); other apps keep 60 s. A PHP app's first boot can be slow: opcache, Octane workers and a view prewarm.
+  - **Stop grace:** `stop_grace_period` is the drain plus 10 s (`PHP_STOP_BUFFER_SECONDS`; other apps keep plus 5 s). The drain is `max(deploy.drainSeconds, phpRequestTimeoutSeconds ?? 60)`, so the supervisor's ordered shutdown fits inside the grace.
+  - **Request timeout:** `--target-timeout` rises from 300 s to `phpRequestTimeoutSeconds` when that is longer, so the proxy never cuts a request the plan allows.
+  - **Recreate pause:** stays at 90 s (`MAX_PAUSE_SECONDS`, under Cloudflare's 100 s). A PHP boot slower than that makes held requests time out during a recreate. Rolling deploys are unaffected.
+- **Octane start command (T8303b spike):** T8305, T8307 and T8308 start the server directly under tini. They do not use `php artisan octane:start`, which on SIGTERM killed the request in flight on Swoole, OpenSwoole and RoadRunner at once, and on FrankenPHP after Octane's 30 s HTTP timeout, while still exiting 0.
+  - **FrankenPHP:** `frankenphp run --config <rendered Octane Caddyfile>`. `CADDY_SERVER_ADMIN_PORT=2019` pins the admin port, so the `--admin-port` flag from T8305's Accept is moot.
+  - **Swoole and OpenSwoole:** a boot step writes `/tmp/laravel/octane-server-state.json`, then the entrypoint runs `php vendor/laravel/octane/bin/swoole-server <state file>`. Set `max_wait_time` to the drain seconds, because Octane sets none and Swoole's 3 s default cuts requests. Also set `reload_async => false`, keep Octane's `max_execution_time` watchdog, and keep `stop_grace_period >= max_wait_time + 10 s`. With zero task workers, set `tick => false`.
+  - **RoadRunner:** `rr serve -c /app/.rr.yaml`, with a rendered `.rr.yaml` carrying what Octane's flags would set.
+    - **Worker count:** the file sets `http.pool.num_workers: ${OPSCREW_PHP_WORKERS}` through rr's environment expansion, not `-o`. That's a lead decision from the T8308 build: T8304e's validator refuses `-o http.pool.*`, and loosening it isn't needed.
+    - **An app's own `.rr.yaml`:** OpsCrew's settings are layered over it, keeping its other plugins. A standalone app must bring its own.
+  - **Details:** the measured table and the full environment list are in `research.md`, section "T8303b drain-gate spike".
+  - **Octane config patch:** in direct mode OpsCrew writes the server options itself, so the `adapt` patch to `config/octane.php` is needed only when the app's own config sets them differently.
+- **Caddy admin off for FrankenPHP (T8303b review):** with direct starts, nothing uses Caddy's admin API (OpsCrew restarts containers rather than reloading), so the rendered Caddyfile sets `admin off`. Left on, it could be reached on loopback from the app (an SSRF to `localhost:2019` could `/load` or `/stop`). This supersedes T8304e's rule that the loopback admin stays enabled on 2019; T8305 changes the validator to match.
+- **tini without `-g` (T8307 build):** every PHP image runs tini as PID 1 without `-g`. This supersedes the T8304c review's "Accept also" lines asking for `tini -g`.
+  - **With `-g`:** tini would send SIGTERM to the whole process group. Swoole's manager and workers, and PHP-FPM's children, would then stop at once instead of draining, which defeats the measured drain.
+  - **Without `-g`:** a SIGTERM during a boot step (an `artisan` cache command) ends `sh` with its default action. tini's only child then exits, so tini exits and the container stops. The boot step is killed with the container, and it writes only under `/tmp`.
+- **OpenSwoole built with OpenSSL (T8307 build):** OpenSwoole's PECL pin compiles with `--enable-openssl` as well as `--enable-hook-curl`. Without it, TLS streams fail under `HOOK_ALL` while curl's TLS works.
