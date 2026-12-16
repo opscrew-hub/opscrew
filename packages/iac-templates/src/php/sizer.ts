@@ -48,6 +48,9 @@ export interface PhpLimits {
 /** The limits the sizer assumes when neither the cgroup nor the plan sets one. */
 export const PHP_SIZER_FALLBACK: Readonly<PhpLimits> = { cpus: 2, memoryMb: 512 };
 
+/** The most workers the sizer starts: `phpWorkers`' upper bound in the plan schema. */
+export const PHP_MAX_WORKERS = 256;
+
 /** PHP's `memory_limit`, in MiB, when `phpMemoryLimitMb` is left out. */
 export const PHP_MEMORY_LIMIT_DEFAULT_MB = 256;
 
@@ -58,11 +61,14 @@ export interface PhpSizingFields {
   phpMemoryLimitMb?: number;
 }
 
-/** The sizer's worker count for `limits` (fractional CPUs round up). */
+/**
+ * The sizer's worker count for `limits` (fractional CPUs round up), from 1 to
+ * {@link PHP_MAX_WORKERS}.
+ */
 export function phpWorkerCount(limits: PhpLimits, profile: PhpWorkerProfile): number {
   const byCpu = Math.ceil(limits.cpus) * profile.cpuMultiplier;
   const byMemory = Math.floor((limits.memoryMb - profile.reserveMb) / profile.perWorkerMb);
-  return Math.max(1, Math.min(byCpu, byMemory));
+  return Math.min(PHP_MAX_WORKERS, Math.max(1, Math.min(byCpu, byMemory)));
 }
 
 /** What {@link phpSizing} works out. */
@@ -150,7 +156,8 @@ export function phpSizerEnv(
  * plan's limits and then {@link PHP_SIZER_FALLBACK} for each one the cgroup does not set. It
  * exports `OPSCREW_PHP_WORKERS` and `OPSCREW_FPM_MAX_CHILDREN` (the same count, for PHP-FPM's
  * `pm.max_children`), logs the count, its inputs and `memory_limit` to stderr, and warns there as
- * {@link phpSizing} does. It runs under `set -eu` and stops when {@link phpSizerEnv}'s settings
+ * {@link phpSizing} does. A sized count stops at {@link PHP_MAX_WORKERS}, and the log says so. It
+ * runs under `set -eu` and stops when {@link phpSizerEnv}'s settings
  * are missing.
  */
 export function phpSizerSh(cgroupRoot = "/sys/fs/cgroup"): string {
@@ -223,6 +230,10 @@ opscrew_php_size() {
     if [ "$_opscrew_by_mem" -lt "$OPSCREW_PHP_WORKERS" ]; then OPSCREW_PHP_WORKERS=$_opscrew_by_mem; fi
     if [ "$OPSCREW_PHP_WORKERS" -lt 1 ]; then OPSCREW_PHP_WORKERS=1; fi
     _opscrew_why="sized by min($_opscrew_cpus x $OPSCREW_PHP_CPU_MULTIPLIER, ($_opscrew_mem - $OPSCREW_PHP_RESERVE_MB) / $OPSCREW_PHP_PER_WORKER_MB)"
+    if [ "$OPSCREW_PHP_WORKERS" -gt ${PHP_MAX_WORKERS} ]; then
+      OPSCREW_PHP_WORKERS=${PHP_MAX_WORKERS}
+      _opscrew_why="$_opscrew_why, capped at ${PHP_MAX_WORKERS}"
+    fi
   fi
   OPSCREW_FPM_MAX_CHILDREN=$OPSCREW_PHP_WORKERS
   export OPSCREW_PHP_WORKERS OPSCREW_FPM_MAX_CHILDREN

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkPhpRuntimeConfig } from "@opscrew/secops";
 import { afterEach, describe, expect, it } from "vitest";
-import { shWorks } from "../workflow/__fixtures__/sh";
 import {
+  PHP_MAX_WORKERS,
   PHP_MEMORY_LIMIT_DEFAULT_MB,
   PHP_SIZER_FALLBACK,
   PHP_WORKER_PROFILES,
@@ -60,8 +60,15 @@ describe("phpWorkerCount", () => {
     ["roadrunner", { cpus: 2, memoryMb: 4096 }, 4], // 4 by CPU, 31 by memory
     ["roadrunner", { cpus: 1, memoryMb: 128 }, 1], // memory below the reserve: never under 1
     ["php-fpm", { cpus: 1, memoryMb: 224 }, 1], // memory equal to the reserve
+    ["php-fpm", { cpus: 64, memoryMb: 65536 }, 256], // 256 by CPU, 816 by memory: at the cap
+    ["php-fpm", { cpus: 96, memoryMb: 131072 }, 256], // 384 by CPU, 1635 by memory: capped
+    ["swoole", { cpus: 200, memoryMb: 262144 }, 256], // 400 by CPU, 3274 by memory: capped
   ])("%s with %o runs %i workers", (runtime, limits, workers) => {
     expect(phpWorkerCount(limits, PHP_WORKER_PROFILES[runtime])).toBe(workers);
+  });
+
+  it("never sizes more workers than phpWorkers allows", () => {
+    expect(PHP_MAX_WORKERS).toBe(256);
   });
 });
 
@@ -184,10 +191,33 @@ const V1 = (quota: string, period: string, memory: string): CgroupFiles => ({
   "memory/memory.limit_in_bytes": `${memory}\n`,
 });
 const MIB = 1024 * 1024;
+
+/**
+ * The shell the harness runs the sizer with: `sh` (dash on Debian and Ubuntu, so on Linux CI), or
+ * OPSCREW_TEST_SH, such as `dash` or `busybox sh`.
+ */
+const SHELL = (process.env.OPSCREW_TEST_SH || "sh").split(" ");
+
+/** Runs `script` with {@link SHELL} and only `env` (plus PATH) in its environment. */
+function runShell(script: string, env: Record<string, string> = {}) {
+  return spawnSync(SHELL[0] as string, [...SHELL.slice(1), "-c", script], {
+    env: { PATH: process.env.PATH, ...env },
+    encoding: "utf8",
+  });
+}
+
+/** Whether {@link SHELL} runs here (Git Bash on Windows); the sh tests skip without it. */
+function shellWorks(): boolean {
+  try {
+    return runShell("echo ok").stdout?.trim() === "ok";
+  } catch {
+    return false;
+  }
+}
 /** cgroup v1's "no limit" (`PAGE_COUNTER_MAX` pages of 4 KiB). */
 const V1_NO_LIMIT = "9223372036854771712";
 
-describe.skipIf(!shWorks())("the sizer in sh, on fake cgroup files", () => {
+describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup files`, () => {
   let dir: string | undefined;
   afterEach(() => {
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
@@ -208,10 +238,7 @@ describe.skipIf(!shWorks())("the sizer in sh, on fake cgroup files", () => {
       // Exported, so the runtime's processes see them.
       "sh -c 'echo \"$OPSCREW_PHP_WORKERS $OPSCREW_FPM_MAX_CHILDREN\"'",
     ].join("\n");
-    const result = spawnSync("sh", ["-c", script], {
-      env: { PATH: process.env.PATH, ...env },
-      encoding: "utf8",
-    });
+    const result = runShell(script, env);
     expect(result.status, result.stderr).toBe(0);
     const [workers, maxChildren] = result.stdout.trim().split(" ").map(Number);
     expect(maxChildren).toBe(workers);
@@ -293,6 +320,27 @@ describe.skipIf(!shWorks())("the sizer in sh, on fake cgroup files", () => {
     );
   });
 
+  it("caps the count at 256 and says so", () => {
+    const { workers, log } = size(
+      V2("9600000 100000", `${131072 * MIB}`),
+      phpSizerEnv("php-fpm", {}),
+    );
+    expect(workers).toBe(phpSizing("php-fpm", {}, { cpus: 96, memoryMb: 131072 }).workers);
+    expect(workers).toBe(256);
+    expect(log[0]).toBe(
+      "opscrew: PHP workers: 256, sized by min(96 x 4, (131072 - 224) / 80), capped at 256; container: CPU 96 (cgroup v2), memory 131072 MiB (cgroup v2); memory_limit 256M",
+    );
+  });
+
+  it("does not mention the cap when the count is exactly 256", () => {
+    const { workers, log } = size(
+      V2("6400000 100000", `${65536 * MIB}`),
+      phpSizerEnv("php-fpm", {}),
+    );
+    expect(workers).toBe(256);
+    expect(log[0]).not.toContain("capped");
+  });
+
   it("warns about the worst-case overcommit with the same words as design", () => {
     const build = { phpMemoryLimitMb: 512 };
     const { log } = size(V2("200000 100000", `${1024 * MIB}`), phpSizerEnv("php-fpm", build));
@@ -308,10 +356,8 @@ describe.skipIf(!shWorks())("the sizer in sh, on fake cgroup files", () => {
 
   it("stops with a plain error when the renderer's settings are missing", () => {
     dir = mkdtempSync(join(tmpdir(), "opscrew-php-sizer-"));
-    const result = spawnSync(
-      "sh",
-      ["-c", `set -eu\n${phpSizerSh(dir.replaceAll("\\", "/"))}\nopscrew_php_size\necho reached`],
-      { env: { PATH: process.env.PATH }, encoding: "utf8" },
+    const result = runShell(
+      `set -eu\n${phpSizerSh(dir.replaceAll("\\", "/"))}\nopscrew_php_size\necho reached`,
     );
     expect(result.status).not.toBe(0);
     expect(result.stdout).not.toContain("reached");
