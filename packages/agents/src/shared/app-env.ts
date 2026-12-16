@@ -172,6 +172,22 @@ export const FRAMEWORK_ENV: Readonly<
     // `php artisan key:generate`'s format for the default cipher, AES-256-CBC.
     generated: { APP_KEY: "b64k32" },
   },
+  // Symfony signs with APP_SECRET (its recipe writes random hex); feature 083.
+  symfony: { fixed: {}, generated: { APP_SECRET: "hex32" } },
+  // The 8 keys and salts OpsCrew's wp-config.php reads (WordPress's own are 64 characters long).
+  wordpress: {
+    fixed: {},
+    generated: {
+      AUTH_KEY: "hex32",
+      SECURE_AUTH_KEY: "hex32",
+      LOGGED_IN_KEY: "hex32",
+      NONCE_KEY: "hex32",
+      AUTH_SALT: "hex32",
+      SECURE_AUTH_SALT: "hex32",
+      LOGGED_IN_SALT: "hex32",
+      NONCE_SALT: "hex32",
+    },
+  },
 };
 
 const FIXED_VALUES = new Map(Object.values(FRAMEWORK_ENV).flatMap((f) => Object.entries(f.fixed)));
