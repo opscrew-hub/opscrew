@@ -74,48 +74,71 @@ export const WordPressInstallParamsSchema = WordPressTargetSchema.extend({
 export type WordPressInstallParams = z.infer<typeof WordPressInstallParamsSchema>;
 
 /**
+ * PHP's `opscrew_same_address($home, $guess, $path)`: whether `$guess`, the address WordPress
+ * would record (`wp_guess_url()`), is `$home` (`WP_HOME`, parsed, scheme in lower case) with
+ * WordPress's folder `$path`: the same scheme, the same port (the scheme's own when none is
+ * given), the same host in any letter case, and the folder. Exported for the image's Docker test.
+ */
+export const WORDPRESS_ADDRESS_CHECK = [
+  "function opscrew_same_address($home, $guess, $path) {",
+  "  $seen = parse_url($guess);",
+  "  if (!is_array($seen) || !isset($seen['scheme'], $seen['host'])) { return false; }",
+  "  $scheme = strtolower($seen['scheme']);",
+  "  $port = isset($seen['port']) ? (int) $seen['port'] : ($scheme === 'https' ? 443 : 80);",
+  "  $home_port = isset($home['port']) ? (int) $home['port'] : ($home['scheme'] === 'https' ? 443 : 80);",
+  "  return $scheme === $home['scheme'] && $port === $home_port",
+  "    && strtolower($seen['host']) === strtolower($home['host'])",
+  "    && rtrim($seen['path'] ?? '', '/') === $path;",
+  "}",
+].join("\n");
+
+/**
  * The PHP program, fixed: it reads its settings as JSON on standard input. It exits 2 without
  * settings, 3 when WordPress made no admin, 4 when WordPress stopped (`wp_die`, such as an
- * unreachable database; the message on standard error), 5 when `WP_HOME` is no http(s) address or
- * WordPress would record another address than `WP_HOME`'s host with WordPress's folder. Its last
- * line on standard output is `opscrew-wordpress=<state>`, after a line break.
+ * unreachable database; the message's first 300 characters, as text, on standard error), 5 when
+ * `WP_HOME` is no http(s) address or WordPress would record another address than `WP_HOME` with
+ * WordPress's folder ({@link WORDPRESS_ADDRESS_CHECK}). Its last line on standard output is
+ * `opscrew-wordpress=<state>`, after a line break. Its variables start with `opscrew_wpi_`, since it
+ * shares the global scope with the site's `wp-config.php`, OpsCrew's own (`$opscrew_home`, …) too.
  */
 const PROGRAM = [
-  "$in = json_decode(stream_get_contents(STDIN), true);",
-  "if (!is_array($in)) { fwrite(STDERR, 'OpsCrew sent no settings.' . PHP_EOL); exit(2); }",
-  "$home = parse_url(rtrim((string) getenv('WP_HOME'), '/'));",
-  "if (!is_array($home) || !isset($home['host']) || !in_array($home['scheme'] ?? '', ['http', 'https'], true)) {",
+  "$opscrew_wpi_in = json_decode(stream_get_contents(STDIN), true);",
+  "if (!is_array($opscrew_wpi_in)) { fwrite(STDERR, 'OpsCrew sent no settings.' . PHP_EOL); exit(2); }",
+  "$opscrew_wpi_home = parse_url(rtrim((string) getenv('WP_HOME'), '/'));",
+  "if (is_array($opscrew_wpi_home) && isset($opscrew_wpi_home['scheme'])) { $opscrew_wpi_home['scheme'] = strtolower($opscrew_wpi_home['scheme']); }",
+  "if (!is_array($opscrew_wpi_home) || !isset($opscrew_wpi_home['host']) || !in_array($opscrew_wpi_home['scheme'] ?? '', ['http', 'https'], true)) {",
   "  fwrite(STDERR, 'WP_HOME, the site\\'s address, is not an http or https address in the app\\'s container.' . PHP_EOL); exit(5);",
   "}",
-  "$host = $home['host'] . (isset($home['port']) ? ':' . $home['port'] : '');",
-  "$_SERVER['HTTP_HOST'] = $host;",
-  "$_SERVER['SERVER_NAME'] = $home['host'];",
-  "if ($home['scheme'] === 'https') { $_SERVER['HTTPS'] = 'on'; }",
+  "$opscrew_wpi_host = $opscrew_wpi_home['host'] . (isset($opscrew_wpi_home['port']) ? ':' . $opscrew_wpi_home['port'] : '');",
+  "$_SERVER['HTTP_HOST'] = $opscrew_wpi_host;",
+  "$_SERVER['SERVER_NAME'] = $opscrew_wpi_home['host'];",
+  "if ($opscrew_wpi_home['scheme'] === 'https') { $_SERVER['HTTPS'] = 'on'; }",
   "// As WordPress's install page would be requested, so its guess of the address has the folder.",
-  "$script = $in['path'] . '/wp-admin/install.php';",
-  "$_SERVER['REQUEST_URI'] = $script;",
-  "$_SERVER['PHP_SELF'] = $script;",
-  "$_SERVER['SCRIPT_NAME'] = $script;",
-  "$_SERVER['SCRIPT_FILENAME'] = dirname($in['load']) . '/wp-admin/install.php';",
+  "$opscrew_wpi_script = $opscrew_wpi_in['path'] . '/wp-admin/install.php';",
+  "$_SERVER['REQUEST_URI'] = $opscrew_wpi_script;",
+  "$_SERVER['PHP_SELF'] = $opscrew_wpi_script;",
+  "$_SERVER['SCRIPT_NAME'] = $opscrew_wpi_script;",
+  "$_SERVER['SCRIPT_FILENAME'] = dirname($opscrew_wpi_in['load']) . '/wp-admin/install.php';",
   "function opscrew_wp_die($message) {",
   "  if (is_object($message) && method_exists($message, 'get_error_message')) { $message = $message->get_error_message(); }",
-  "  fwrite(STDERR, trim(preg_replace('/\\s+/', ' ', strip_tags((string) $message))) . PHP_EOL);",
+  "  $text = trim((string) preg_replace('/\\s+/', ' ', html_entity_decode(strip_tags((string) $message), ENT_QUOTES | ENT_HTML5, 'UTF-8')));",
+  "  fwrite(STDERR, (preg_match('/^.{0,300}/us', $text, $first) === 1 ? $first[0] : substr($text, 0, 300)) . PHP_EOL);",
   "  exit(4);",
   "}",
+  WORDPRESS_ADDRESS_CHECK,
   "$GLOBALS['wp_filter']['wp_die_handler'][10][] = ['function' => function () { return 'opscrew_wp_die'; }, 'accepted_args' => 1];",
   "define('WP_INSTALLING', true);",
   "function wp_new_blog_notification() {}",
-  "require $in['load'];",
+  "require $opscrew_wpi_in['load'];",
   "require_once ABSPATH . 'wp-admin/includes/upgrade.php';",
   "if (is_blog_installed()) { echo PHP_EOL, 'opscrew-wordpress=installed', PHP_EOL; exit(0); }",
-  "if ($in['mode'] !== 'install') { echo PHP_EOL, 'opscrew-wordpress=not-installed', PHP_EOL; exit(0); }",
-  "$guess = wp_guess_url();",
-  "$seen = parse_url($guess);",
-  "if (!is_array($seen) || !in_array($seen['scheme'] ?? '', ['http', 'https'], true) || ($seen['host'] ?? '') !== $home['host'] || rtrim($seen['path'] ?? '', '/') !== $in['path']) {",
-  "  fwrite(STDERR, 'WordPress would record its address as \"' . $guess . '\", not ' . $home['scheme'] . '://' . $host . $in['path'] . '.' . PHP_EOL); exit(5);",
+  "if ($opscrew_wpi_in['mode'] !== 'install') { echo PHP_EOL, 'opscrew-wordpress=not-installed', PHP_EOL; exit(0); }",
+  "$opscrew_wpi_guess = wp_guess_url();",
+  "if (!opscrew_same_address($opscrew_wpi_home, $opscrew_wpi_guess, $opscrew_wpi_in['path'])) {",
+  "  fwrite(STDERR, 'WordPress would record its address as \"' . $opscrew_wpi_guess . '\", not ' . $opscrew_wpi_home['scheme'] . '://' . $opscrew_wpi_host . $opscrew_wpi_in['path'] . '.' . PHP_EOL); exit(5);",
   "}",
-  "$result = wp_install($in['title'], $in['user'], $in['email'], true, '', wp_slash($in['password']));",
-  "if (!is_array($result) || empty($result['user_id'])) { fwrite(STDERR, 'WordPress made no admin user.' . PHP_EOL); exit(3); }",
+  "$opscrew_wpi_result = wp_install($opscrew_wpi_in['title'], $opscrew_wpi_in['user'], $opscrew_wpi_in['email'], true, '', wp_slash($opscrew_wpi_in['password']));",
+  "if (!is_array($opscrew_wpi_result) || empty($opscrew_wpi_result['user_id'])) { fwrite(STDERR, 'WordPress made no admin user.' . PHP_EOL); exit(3); }",
   "echo PHP_EOL, 'opscrew-wordpress=done', PHP_EOL;",
 ].join("\n");
 
@@ -204,11 +227,20 @@ export function renderWordPressScript(
   ].join("\n");
 }
 
-/** The last lines of the installer's error output, for the message (the caller redacts it). */
-function said(stderr: string): string {
-  const tail = stderr.trim().split("\n").slice(-3).join(" ").trim().slice(-400);
+/**
+ * The first 300 characters of the installer's last `lines` lines of error output, for the message
+ * (the caller redacts it): WordPress's own message is one line ({@link PROGRAM}'s `wp_die`).
+ */
+function said(stderr: string, lines = 3): string {
+  const tail = stderr.trim().split("\n").slice(-lines).join(" ").trim().slice(0, 300);
   return tail === "" ? "" : ` It said: ${tail}`;
 }
+
+/**
+ * A failure after which WordPress may have installed anyway: a run that timed out (the timeout
+ * stops ssh, not PHP), an unknown failure, or a run that ended without its answer.
+ */
+export class WordPressOutcomeUnknownError extends OpsCrewError {}
 
 async function run(
   docker: RemoteExec,
@@ -224,7 +256,7 @@ async function run(
     timeoutMs: RUN_TIMEOUT_MS,
   });
   if (result.timedOut) {
-    throw new OpsCrewError(
+    throw new WordPressOutcomeUnknownError(
       "COMMAND_FAILED",
       "WordPress's installer did not finish within 3 minutes on the server.",
       { hint: "Check the app's logs (`opscrew logs`), then run the command again." },
@@ -251,10 +283,24 @@ async function run(
         "The app's container changed since the plan was made (a deploy, a start, a stop or a restart), so WordPress was not installed.",
         { hint: "Run the command again to make a new plan." },
       );
+    case 2:
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        "OpsCrew's settings did not reach WordPress's installer, so WordPress was not installed.",
+        { hint: "Run the command again; if it fails the same way, report it to OpsCrew." },
+      );
+    case 3:
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `WordPress's installer made no admin user.${said(result.stderr)}`,
+        {
+          hint: "Check the app's logs (`opscrew logs`) and that the app's database takes writes, then run the command again.",
+        },
+      );
     case 4:
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `WordPress stopped in the app's container, so it was not installed.${said(result.stderr)}`,
+        `WordPress stopped in the app's container, so it was not installed.${said(result.stderr, 1)}`,
         {
           hint: "Check that the app's database is running and takes the app's login (`opscrew status`, `opscrew logs`), then run the command again.",
         },
@@ -277,7 +323,7 @@ async function run(
         },
       );
     default:
-      throw new OpsCrewError(
+      throw new WordPressOutcomeUnknownError(
         "COMMAND_FAILED",
         `WordPress's installer failed in the app's container (exit ${result.exitCode}).${said(result.stderr)}`,
         {
@@ -287,7 +333,7 @@ async function run(
   }
   const state = /^opscrew-wordpress=([a-z-]+)$/m.exec(result.stdout)?.[1];
   if (state === undefined) {
-    throw new OpsCrewError(
+    throw new WordPressOutcomeUnknownError(
       "COMMAND_FAILED",
       `WordPress's installer ended without saying how it went.${said(result.stderr)}`,
       { hint: "Check the app's logs (`opscrew logs`), then run the command again." },
@@ -329,7 +375,7 @@ export async function installWordPress(
 ): Promise<"done" | "installed"> {
   const state = await run(docker, "install", params);
   if (state !== "done" && state !== "installed") {
-    throw new OpsCrewError(
+    throw new WordPressOutcomeUnknownError(
       "COMMAND_FAILED",
       `WordPress's installer gave an unknown answer (${state}).`,
     );

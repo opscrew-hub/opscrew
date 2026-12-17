@@ -24,7 +24,11 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { WORDPRESS_COMMAND, wordPressInput } from "@opscrew/connector-ssh-host";
+import {
+  WORDPRESS_ADDRESS_CHECK,
+  WORDPRESS_COMMAND,
+  wordPressInput,
+} from "@opscrew/connector-ssh-host";
 import { NodeCommandRunner } from "@opscrew/core";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
@@ -770,7 +774,8 @@ interface WordPressSmoke {
 
 /**
  * A classic site's own wp-config.php that sets neither WP_HOME nor WP_SITEURL: WordPress takes its
- * address from what its installer recorded.
+ * address from what its installer recorded. It sets global variables of the names a site may well
+ * use, which OpsCrew's program, in the same global scope, must not read as its own.
  */
 const OWN_WP_CONFIG = `<?php
 foreach (
@@ -787,6 +792,7 @@ define('DB_COLLATE', '');
 define('DISALLOW_FILE_MODS', true);
 define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');
 $table_prefix = 'wp_';
+$home = 'x'; $host = 'y'; $in = 'z'; $guess = 'g'; $seen = 's'; $script = 'p'; $result = 'r';
 if (!defined('ABSPATH')) {
   define('ABSPATH', __DIR__ . '/');
 }
@@ -824,6 +830,40 @@ function wordPressProgram(
     },
   );
   return { status: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
+}
+
+/**
+ * The program's address check on PHP in the container: `WP_HOME` (parsed, as the program has it),
+ * the address WordPress would record, WordPress's folder, and whether it may install.
+ */
+const ADDRESS_CASES: [string, string, string, boolean][] = [
+  ["https://shop.test", "https://shop.test", "", true],
+  ["https://shop.test", "https://Shop.TEST/wp", "/wp", true],
+  ["https://shop.test", "https://shop.test:443/wp/", "/wp", true],
+  ["https://shop.test:8443", "https://shop.test:8443/wp", "/wp", true],
+  ["http://shop.test", "http://shop.test:80", "", true],
+  // An own wp-config.php's WP_SITEURL at another port and scheme, or http:// for an https site.
+  ["https://shop.test", "http://shop.test:8081", "", false],
+  ["https://shop.test", "http://shop.test", "", false],
+  ["https://shop.test", "https://shop.test:8443", "", false],
+  ["https://shop.test:8443", "https://shop.test/wp", "/wp", false],
+  ["https://shop.test", "https://other.test", "", false],
+  ["https://shop.test", "https://shop.test/app", "/wp", false],
+  ["https://shop.test", "shop.test", "", false],
+];
+
+function sameAddress(name: string): boolean[] {
+  const code = `${WORDPRESS_ADDRESS_CHECK}
+$cases = json_decode(stream_get_contents(STDIN), true);
+echo json_encode(array_map(function ($c) { return opscrew_same_address(parse_url($c[0]), $c[1], $c[2]); }, $cases));`;
+  const result = spawnSync("docker", ["exec", "-i", name, "php", "-r", code], {
+    input: JSON.stringify(ADDRESS_CASES),
+    encoding: "utf8",
+    env: { ...process.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" },
+    timeout: 60_000,
+  });
+  expect([result.status, result.stderr]).toEqual([0, ""]);
+  return JSON.parse(result.stdout) as boolean[];
 }
 
 /** One SQL query's output in the site's MariaDB (\`db\`), with WordPress's own login. */
@@ -1034,6 +1074,9 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
     { timeoutMs: 300_000 },
   );
 
+  // The check before wp_install: scheme, port, host in any letter case, and WordPress's folder.
+  expect(sameAddress(name)).toEqual(ADDRESS_CASES.map((c) => c[3]));
+
   // With no database to reach (a container of the image whose loopback has none, as when MariaDB
   // is stopped), the check stops with WordPress's own message on standard error.
   const [, php, ...rest] = WORDPRESS_COMMAND as string[];
@@ -1048,7 +1091,11 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
     },
   );
   expect([down.status, down.stdout.trim()]).toEqual([4, ""]);
-  expect(down.stderr).toMatch(/database/i);
+  // WordPress's message as text, from its start, at most 300 characters, on its own last line.
+  const said = down.stderr.trim().split("\n").at(-1) as string;
+  expect(said).toMatch(/^Error establishing a database connection/);
+  expect(said.length).toBeLessThanOrEqual(300);
+  expect(said).not.toMatch(/&#?\w+;|</);
 
   expect(stop(name)).toBe(0);
   expect(logs(name)).not.toMatch(/did not stop|stopped by itself/);

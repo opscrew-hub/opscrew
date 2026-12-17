@@ -7,8 +7,14 @@ import {
   installWordPress,
   readWordPressInstall,
   renderWordPressScript,
+  WORDPRESS_ADDRESS_CHECK,
+  WORDPRESS_COMMAND,
   type WordPressInstallParams,
+  WordPressOutcomeUnknownError,
 } from "./wordpress";
+
+/** The PHP program, the command's last word. */
+const PROGRAM = WORDPRESS_COMMAND[WORDPRESS_COMMAND.length - 1] as string;
 
 const CONTAINER = "a".repeat(64);
 
@@ -68,6 +74,40 @@ describe("renderWordPressScript", () => {
     for (const value of [password, "ana@example.com", "Ana", "/app/web/wp"]) {
       expect(script).not.toContain(value);
     }
+  });
+
+  it("names its variables opscrew_wpi_*, apart from wp-config.php's, OpsCrew's own too ($opscrew_home)", () => {
+    // Top-level statements start at the line's beginning; function bodies are indented.
+    const names = PROGRAM.split("\n")
+      .filter((line) => !/^\s|^function |^}/.test(line))
+      .flatMap((line) => [...line.matchAll(/\$([A-Za-z_]\w*)/g)].map((m) => m[1] as string));
+    expect(names.length).toBeGreaterThan(10);
+    expect(names.filter((name) => !/^opscrew_wpi_|^_SERVER$|^GLOBALS$/.test(name))).toEqual([]);
+  });
+
+  it("checks the address's scheme, port, host in any case and folder before installing", () => {
+    expect(PROGRAM).toContain(WORDPRESS_ADDRESS_CHECK);
+    expect(PROGRAM).toContain(
+      "if (!opscrew_same_address($opscrew_wpi_home, $opscrew_wpi_guess, $opscrew_wpi_in['path']))",
+    );
+    expect(PROGRAM.indexOf("opscrew_same_address($opscrew_wpi_home")).toBeLessThan(
+      PROGRAM.indexOf("wp_install("),
+    );
+    expect(WORDPRESS_ADDRESS_CHECK).toContain("$scheme === $home['scheme']");
+    expect(WORDPRESS_ADDRESS_CHECK).toContain("$port === $home_port");
+    expect(WORDPRESS_ADDRESS_CHECK).toContain("($scheme === 'https' ? 443 : 80)");
+    expect(WORDPRESS_ADDRESS_CHECK).toContain(
+      "strtolower($seen['host']) === strtolower($home['host'])",
+    );
+    // WP_HOME's scheme in lower case, as the check compares it.
+    expect(PROGRAM).toContain(
+      "$opscrew_wpi_home['scheme'] = strtolower($opscrew_wpi_home['scheme'])",
+    );
+  });
+
+  it("gives wp_die's message as text: entities decoded, its first 300 characters", () => {
+    expect(PROGRAM).toContain("html_entity_decode(strip_tags((string) $message), ENT_QUOTES");
+    expect(PROGRAM).toContain("preg_match('/^.{0,300}/us', $text, $first)");
   });
 
   it("checks without the lock: reading changes nothing", () => {
@@ -162,6 +202,44 @@ describe("installWordPress", () => {
     await expect(installWordPress(docker, params(fakeSecret("hcloud-token")))).rejects.toThrow(
       /WordPress stopped.*Error establishing a database connection/,
     );
+  });
+
+  it("keeps the start of WordPress's message, its one line, after PHP's warnings", async () => {
+    const message = `Error establishing a database connection. ${"x".repeat(520)} END`;
+    const { docker } = fakeDocker({
+      exitCode: 4,
+      stderr: `PHP Deprecated: a plugin's warning\nPHP Warning: another\n${message}\n`,
+    });
+    const error = (await installWordPress(docker, params(fakeSecret("hcloud-token"))).catch(
+      (e: unknown) => e,
+    )) as Error;
+    expect(error.message).toContain(`It said: ${message.slice(0, 300)}`);
+    expect(error.message).not.toContain("warning");
+    expect(error.message).not.toContain("END");
+  });
+
+  it("marks only the failures after which WordPress may have installed anyway", async () => {
+    const unsure: Partial<CommandResult>[] = [
+      { exitCode: 124, timedOut: true },
+      { exitCode: 1, stderr: "PHP Fatal error: x\n" },
+      { stdout: "<html>…</html>" },
+      { stdout: "opscrew-wordpress=maybe\n" },
+    ];
+    for (const result of unsure) {
+      const error = await installWordPress(
+        fakeDocker(result).docker,
+        params(fakeSecret("hcloud-token")),
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(WordPressOutcomeUnknownError);
+    }
+    for (const exitCode of [2, 3, 4, 5, 75, 76, 77, 126, 127]) {
+      const error = await installWordPress(
+        fakeDocker({ exitCode }).docker,
+        params(fakeSecret("hcloud-token")),
+      ).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error).not.toBeInstanceOf(WordPressOutcomeUnknownError);
+    }
   });
 
   it("refuses an address WordPress would record other than the site's", async () => {
