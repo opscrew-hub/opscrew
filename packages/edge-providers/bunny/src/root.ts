@@ -93,6 +93,16 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       type: "bool",
       description: "Add Bunny's free BlockRequest Edge Rule for common probes.",
     },
+    ...(input.wordpress === true
+      ? [
+          {
+            name: "bunny_wordpress",
+            type: "bool",
+            description:
+              "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open.",
+          },
+        ]
+      : []),
     ...(input.manageDns
       ? [
           {
@@ -132,6 +142,9 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       : []),
     ["proxied", "var.bunny_proxied"],
     ["waf_custom_rules", "var.bunny_waf_custom_rules"],
+    ...(input.wordpress === true
+      ? ([["wordpress", "var.bunny_wordpress"]] as [string, string][])
+      : []),
     ["manage_dns", input.manageDns ? "true" : "false"],
     ...(input.manageDns
       ? ([
@@ -181,6 +194,7 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       bunny_pullzone_name: bunnyPullzoneName(input.appName, input.environmentName),
       bunny_proxied: input.proxied,
       bunny_waf_custom_rules: input.wafCustomRules,
+      ...(input.wordpress === true ? { bunny_wordpress: true } : {}),
       ...(input.manageDns
         ? {
             bunny_dns_zone_id: input.dnsZoneId,

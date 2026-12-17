@@ -99,7 +99,9 @@ with the recorded token pair so live traffic is never dropped.
   HTML, API responses, and cookies are not cached unexpectedly.
 - **Free probe blocking:** When `security.wafCustomRules: true`, Terraform creates a free
   `BlockRequest` Edge Rule on the Pull Zone blocking `/.env`, `/.git/`, `/wp-admin`,
-  `/wp-login.php`, `/xmlrpc.php`, and `/phpmyadmin` at the edge.
+  `/wp-login.php`, `/xmlrpc.php`, and `/phpmyadmin` at the edge. For a
+  [WordPress site](php-runtimes.md#the-edges-probe-rule) the rule leaves `/wp-admin` and
+  `/wp-login.php` open, so its owner can sign in, and blocks the other four.
 
 ## What stays Cloudflare-only
 

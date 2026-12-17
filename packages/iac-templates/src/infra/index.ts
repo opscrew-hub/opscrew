@@ -411,6 +411,7 @@ function thirdPartyEdgeRoots(
           proxied: plan.dns.proxied,
           manageDns: !splitDns && plan.dns.provider === edgeId,
           wafCustomRules: plan.security.wafCustomRules,
+          ...(ctx.wordpress === true ? { wordpress: true } : {}),
           ipv4Expr: ipv4,
           ipv6Expr: ipv6,
           hasDomainVar,

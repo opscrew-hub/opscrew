@@ -649,6 +649,42 @@ describe.skipIf(!shellWorks())(`the entrypoint in ${SHELL.join(" ")}, with a fak
     expect(existsSync(`${roots.tmp}/symfony/cache`)).toBe(false);
   });
 
+  it("exports WP_SITEURL as WP_HOME with WordPress's folder, unless the container sets it", () => {
+    const roots = container({ prewarm: false });
+    const options = {
+      runtime: "php-fpm",
+      framework: "wordpress",
+      wordpressSiteUrlPath: "/wp",
+      webCommand: ["env"],
+    } as const;
+    const web = start(roots, options, { WP_HOME: "https://example.test/" });
+    expect(web.status, web.stderr).toBe(0);
+    expect(web.stdout).toContain("WP_SITEURL=https://example.test/wp\n");
+    // A cron job's command (WP-Cron's) gets it too.
+    const cron = start(roots, options, { WP_HOME: "https://example.test" }, ["env"]);
+    expect(cron.stdout).toContain("WP_SITEURL=https://example.test/wp\n");
+    const own = start(roots, options, {
+      WP_HOME: "https://example.test",
+      WP_SITEURL: "https://example.test/core",
+    });
+    expect(own.stdout).toContain("WP_SITEURL=https://example.test/core\n");
+    const none = start(roots, options, {});
+    expect(none.status, none.stderr).toBe(0);
+    expect(none.stdout).not.toContain("WP_SITEURL=");
+  });
+
+  it("refuses a WordPress folder path a shell string can't hold, and one outside WordPress", () => {
+    const options = { runtime: "php-fpm", framework: "wordpress", webCommand: ["env"] } as const;
+    for (const wordpressSiteUrlPath of ["wp", "/wp/", "/w p", '/wp"', "/$HOME"]) {
+      expect(() => phpEntrypointSh({ ...options, wordpressSiteUrlPath })).toThrow(
+        /must be a path such as \/wp/,
+      );
+    }
+    expect(() =>
+      phpEntrypointSh({ ...options, framework: "laravel", wordpressSiteUrlPath: "/wp" }),
+    ).toThrow(/for WordPress only/);
+  });
+
   it("refuses a Symfony app's APP_ENV other than prod, for the web and any other command", () => {
     const roots = container();
     const options = {

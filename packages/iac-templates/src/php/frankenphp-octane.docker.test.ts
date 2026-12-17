@@ -34,9 +34,8 @@ import type { ProjectFacts } from "@opscrew/plan-schema";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
-import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
+import { IMAGES, PHP_IMAGE_EXTENSIONS, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
 import { OCTANE_COMPOSER_PACKAGES } from "./__fixtures__/octane-packages";
-import { PHP_IMAGE_EXTENSIONS } from "./extensions";
 import { type FrankenPhpOctaneOptions, renderFrankenPhpOctaneImage } from "./frankenphp-octane";
 
 const SKIP =

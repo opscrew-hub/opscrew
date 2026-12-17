@@ -41,7 +41,7 @@ import {
   TOOLS,
   toolDownloadUrl,
 } from "../pins";
-import { type PhpBuildStagesOptions, phpBuildStages } from "./build-stage";
+import { type PhpBuildStagesOptions, phpAppFolderLines, phpBuildStages } from "./build-stage";
 import { heredoc } from "./dockerfile";
 import { phpEntrypointEnv, phpEntrypointSh } from "./entrypoint";
 import { phpExtensionLines } from "./extensions";
@@ -166,8 +166,8 @@ export interface PhpWordPressImage {
   /**
    * The cron job that runs WP-Cron, WordPress's scheduled tasks (publishing scheduled posts,
    * its checks), every 5 minutes in a container of the image: OpsCrew's wp-config.php, and
-   * Bedrock's and the Composer layout's settings that read `DISABLE_WP_CRON` (WordPlate's), keep
-   * page loads from starting them.
+   * the settings that read `DISABLE_WP_CRON` (Bedrock's, WordPlate's, a classic site's with the
+   * line `opscrew adapt` proposes), keep page loads from starting them.
    */
   cron: { name: string; schedule: string; command: string };
 }
@@ -187,7 +187,12 @@ const WORDPRESS_LAYOUTS: Readonly<
     }
   >
 > = {
-  classic: { webRoot: ".", env: {}, folders: { core: ".", uploads: "wp-content/uploads" } },
+  classic: {
+    webRoot: ".",
+    // The line adapt proposes for the site's own wp-config.php reads it (else false).
+    env: { DISABLE_WP_CRON: "true" },
+    folders: { core: ".", uploads: "wp-content/uploads" },
+  },
   bedrock: {
     webRoot: "web",
     // Bedrock's config/application.php reads it from the environment (else false).
@@ -272,7 +277,7 @@ export interface PhpFpmImage {
   files: Readonly<Record<string, string>>;
   /**
    * The environment the container needs: the worker sizer's and the entrypoint's, and for
-   * Bedrock and the Composer layout `DISABLE_WP_CRON`.
+   * WordPress `DISABLE_WP_CRON`.
    */
   env: Readonly<Record<string, string>>;
   /** The check's `medium` findings, to show the user. */
@@ -292,6 +297,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
   const site = framework === "wordpress" ? options.wordpress : undefined;
   const wordpress = framework === "wordpress" ? wordpressLayout(site, options.webRoot) : undefined;
   const timeout = build.phpRequestTimeoutSeconds ?? PHP_REQUEST_TIMEOUT_DEFAULT_SECONDS;
+  const siteUrlPath = site === undefined ? undefined : phpWordPressSiteUrlPath(site);
   const files: Record<string, string> = {
     [PHP_FPM_FILES.fpm]: fpmConf(timeout),
     [PHP_FPM_FILES.pool]: poolConf(timeout, build.phpMaxRequests),
@@ -307,6 +313,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
       runtime: "php-fpm",
       framework,
       ...(build.phpConfigCache === undefined ? {} : { configCache: build.phpConfigCache }),
+      ...(siteUrlPath === undefined ? {} : { wordpressSiteUrlPath: siteUrlPath }),
       webCommand: [PHP_FPM_FILES.supervisor],
     }),
     [PHP_FPM_FILES.supervisor]: phpFpmSupervisorSh(options.stopGraceSeconds),
@@ -351,6 +358,7 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     `COPY --from=${FILES_STAGE} / /`,
     `COPY --from=${app.stage} /app /app`,
     "WORKDIR /app",
+    ...phpAppFolderLines(framework),
     ...(wordpress === undefined
       ? []
       : [
@@ -395,19 +403,41 @@ export function renderPhpFpmImage(options: PhpFpmOptions): PhpFpmImage {
     files,
     env,
     warnings: findings,
-    ...(wordpress === undefined
-      ? {}
-      : {
-          wordpress: {
-            uploads: wordpress.uploads,
-            cron: {
-              name: "wp-cron",
-              schedule: "*/5 * * * *",
-              command: `php ${wordpress.core === "." ? "" : `${wordpress.core}/`}wp-cron.php`,
-            },
-          },
-        }),
+    ...(site === undefined ? {} : { wordpress: phpWordPressImage(site) }),
   };
+}
+
+/**
+ * A WordPress site's uploads folder and WP-Cron's job ({@link PhpWordPressImage}) from its layout
+ * and, for `composer`, its folders (checked as the renderer checks them): what design plans as
+ * `storage.files.dir` and a cron job, before any image is rendered.
+ */
+export function phpWordPressImage(
+  site: Pick<PhpWordPressSite, "layout" | "core" | "uploads">,
+): PhpWordPressImage {
+  const { core, uploads } = WORDPRESS_LAYOUTS[site.layout].folders ?? composerFolders(site);
+  return {
+    uploads,
+    cron: {
+      name: "wp-cron",
+      schedule: "*/5 * * * *",
+      command: `php ${core === "." ? "" : `${core}/`}wp-cron.php`,
+    },
+  };
+}
+
+/**
+ * WordPress's own folder under the site's address, for the layouts whose settings read
+ * `WP_SITEURL` from the environment: Bedrock's `/wp`, and for `composer` its WordPress folder
+ * without `public/` (`/wordpress`). Undefined for a classic site, whose WordPress is at the
+ * site's address (OpsCrew's wp-config.php sets `WP_SITEURL` to `WP_HOME`).
+ */
+export function phpWordPressSiteUrlPath(
+  site: Pick<PhpWordPressSite, "layout" | "core" | "uploads">,
+): string | undefined {
+  if (site.layout === "classic") return undefined;
+  if (site.layout === "bedrock") return "/wp";
+  return `/${composerFolders(site).core.slice("public/".length)}`;
 }
 
 /**
@@ -474,7 +504,10 @@ function wordpressLayout(site: PhpWordPressSite | undefined, webRoot: string) {
  * reads from its composer.json. Throws when either is missing or isn't a plain folder in
  * `public/`: they go into the Dockerfile and nginx's configuration as they are.
  */
-function composerFolders(site: PhpWordPressSite): { core: string; uploads: string } {
+function composerFolders(site: Pick<PhpWordPressSite, "core" | "uploads">): {
+  core: string;
+  uploads: string;
+} {
   const { core, uploads } = site;
   if (core === undefined || uploads === undefined) {
     throw new Error(

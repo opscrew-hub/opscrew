@@ -21,6 +21,7 @@ import type { RenderedFile } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -174,6 +175,7 @@ export async function runGcpProvision(
     branch: plan.cicd.branch,
     containerPort: requireWebProcess(plan, "the Google Cloud render").port,
     ...(declaredSecretNames.length > 0 ? { secretNames: declaredSecretNames } : {}),
+    ...managedRenderInputs(plan),
   });
 
   const workflowFile = plugin.renderWorkflow({

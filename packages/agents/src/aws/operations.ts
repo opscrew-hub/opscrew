@@ -27,6 +27,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { managedRenderInputs } from "../design/managed-php";
 import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -35,6 +36,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { isWordPressSite } from "../shared/wordpress-site";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -261,6 +263,8 @@ export async function runAwsDrift(
       ? { sshAllowedCidrs: plan.security.sshAllowedCidrs, ...webAllowedCidrs(plan, ranges) }
       : {}),
     ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
+    ...managedRenderInputs(plan),
+    ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
   });
 
   const driftedFiles: string[] = [];

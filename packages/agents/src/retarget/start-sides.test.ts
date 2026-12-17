@@ -366,6 +366,49 @@ describe.skipIf(!findExecutable("git"))("startMove: the new side must run the ap
     expect(error.message).toContain("Nothing was changed.");
     expect(await snapshot(h)).toBe(before);
   });
+
+  it("refuses an own server of another architecture than OpsCrew's PHP Dockerfile, saying what to remove (083)", async () => {
+    const h = await moveHarness();
+    const plan = await readArtifact("plan", h.paths.files.plan);
+    await writeArtifact("plan", h.paths.files.plan, {
+      ...plan,
+      app: {
+        ...plan.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "PHP-FPM.",
+          runtime: { language: "php", version: "8.4" },
+          probe: "php",
+          phpRuntime: "php-fpm",
+          phpVersion: "8.4",
+        },
+      },
+    });
+    const keys = ownRunner();
+    const previous = h.deps.runner;
+    h.deps.runner = new ScriptedRunner(async (command, args, options) =>
+      command === "ssh-keyscan"
+        ? keys.run(command, args, options)
+        : previous.run(command, args, options),
+    );
+    const before = await snapshot(h);
+    const error = await refused(h, {
+      services: {
+        ...h.services,
+        own: { host: new FakeHostServer(freshFacts({ arch: "arm64" })), homeDir: h.root },
+      },
+      to: "own",
+      ownServer: OWN_ANSWERS,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("is rendered for amd64, and the new side runs arm64");
+    expect(error.hint).toBe(
+      "Move the app to an amd64 server, or, before the move, remove app.build.phpRuntime and its php* settings from opscrew/plan.yaml, then run opscrew design and opscrew adapt.",
+    );
+    expect(await snapshot(h)).toBe(before);
+  });
 });
 
 describe.skipIf(!findExecutable("git"))("startMove onto the user's own server or Portainer", () => {

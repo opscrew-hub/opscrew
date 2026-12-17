@@ -31,6 +31,7 @@ import {
 } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -276,6 +277,8 @@ export async function runAzureProvision(
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
       containerPort: requireWebProcess(plan, "the Azure render").port,
+      secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
+      ...managedRenderInputs(plan),
     });
     for (const file of hclFiles) safeRepoPath(infraDir, file.path);
     await mkdir(infraDir, { recursive: true });

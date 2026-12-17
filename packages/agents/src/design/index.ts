@@ -3,6 +3,7 @@ export { backupsOnOrderPage, orderPageBackupsText } from "./backups";
 export { convertMoney, costFor, EXCHANGE_RATE_NOTE, priceLabel } from "./cost";
 export { type BuildDesignOptionsInput, buildDesignOptions } from "./options";
 export { OWN_SERVER_BACKUPS_NOTE, OWN_SERVER_LOCATION } from "./own";
+export { PHP_SET_FIELDS } from "./php-runtime";
 export {
   type PlacementEstimate,
   type PlacementEstimateInput,

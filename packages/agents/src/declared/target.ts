@@ -1,4 +1,4 @@
-import type { DeclaredApp } from "@opscrew/plan-schema";
+import { type DeclaredApp, PHP_BUILD_FIELD_KINDS } from "@opscrew/plan-schema";
 
 /** Target categories that use only a subset of `opscrew/declared.yaml` (FR-6607, spec Edge Cases). */
 export type DeclaredTargetKind = "serverless" | "serverless-static" | "hosting" | "managed-cloud";
@@ -54,7 +54,8 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * `app.healthCheck` is kept on every target (never stripped or reported as "not used") so design
  * refuses unsupported targets plainly with the no-web reason (FR-6803).
  * - `managed-cloud` (AWS, Azure, Google Cloud): keeps only `app.port`, `app.healthPath`,
- *   `app.healthCheck` and `app.env`.
+ *   `app.healthCheck`, `app.env` and the PHP fields of `app.build` (083: the managed design
+ *   builds the PHP runtime's image from them); the rest of `app.build` is reported per field.
  * - Every kind strips `app.capAdd`: none runs a container of the app to add capabilities to.
  * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
  *   and image/server-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
@@ -89,7 +90,22 @@ export function declaredForTarget(
       const value = declared.app[key];
       if (value === undefined) continue;
       if (allowedApp.has(key)) keptApp[key] = value;
-      else unused(`app.${key}`);
+      else if (key === "build" && kind === "managed-cloud") {
+        const build = declared.app.build ?? {};
+        const php = Object.keys(build).filter((field) =>
+          Object.hasOwn(PHP_BUILD_FIELD_KINDS, field),
+        );
+        if (php.length === 0) {
+          unused("app.build");
+          continue;
+        }
+        keptApp.build = Object.fromEntries(
+          php.map((field) => [field, build[field as keyof typeof build]]),
+        );
+        for (const field of Object.keys(build)) {
+          if (!php.includes(field)) unused(`app.build.${field}`);
+        }
+      } else unused(`app.${key}`);
     }
   }
 

@@ -24,6 +24,8 @@ const FRAMEWORK_NAMES: Record<string, string> = {
   django: "Django",
   rails: "Rails",
   laravel: "Laravel",
+  symfony: "Symfony",
+  wordpress: "WordPress",
 };
 
 /** Display name of a detected framework (`next` → `Next.js`). */

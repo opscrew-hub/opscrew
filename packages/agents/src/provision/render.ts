@@ -51,6 +51,7 @@ import {
 } from "../shared";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
+import { isWordPressSite } from "../shared/wordpress-site";
 import { type AgentGitHub, previewServerAgent } from "./agent";
 import { buildFilesContext } from "./build-files";
 import { type CloudflareSetup, setupCloudflare } from "./credentials";
@@ -113,7 +114,7 @@ export function siteContext(
  * A server the user owns never gets its address into a rendered file (FR-902): the engine reads it
  * from `TF_VAR_server_ipv4`/`TF_VAR_server_ipv6`. It names the folders of the repository's other
  * apps (`otherAppDirs`), which the deploy workflow of an app built from the repository root leaves
- * out of its push filter.
+ * out of its push filter, and says when the analysis found a WordPress site (`wordpress`, T8313).
  */
 export async function deploymentRenderContext(
   deps: PhaseDeps,
@@ -160,6 +161,8 @@ export async function deploymentRenderContext(
   const others = await otherAppDirs(deps.paths);
   const buildFiles = await buildFilesContext(deps, input.plan);
   const serverSshPorts = await ownServerSshPorts(deps, input.plan);
+  // The probe rule of an edge in front of a WordPress site leaves its sign-in open (T8313).
+  const wordpress = await isWordPressSite(deps.paths);
   const gameAgentRemoved =
     gameServerAgentOf(input.plan) === undefined &&
     (input.plan.gameServer?.agent?.enabled === false ||
@@ -183,6 +186,7 @@ export async function deploymentRenderContext(
     ...(input.dashboardsOnNetwork === true ? { dashboardsOnNetwork: true } : {}),
     ...(input.serverAgent !== undefined ? { serverAgent: input.serverAgent } : {}),
     ...(gameAgentRemoved ? { gameAgent: "removed" as const } : {}),
+    ...(wordpress ? { wordpress: true } : {}),
     ...(input.loadBalancerStage !== undefined
       ? { loadBalancerStage: input.loadBalancerStage }
       : {}),

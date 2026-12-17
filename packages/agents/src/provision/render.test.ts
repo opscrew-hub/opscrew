@@ -9,6 +9,7 @@ import {
   type AppBuild,
   type DeployPlan,
   DeployPlanSchema,
+  readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -30,6 +31,7 @@ import {
   sitePlan,
   testKeyMaker,
   testPlan,
+  writeArchitecture,
 } from "../testing";
 import { serverAgentOf } from "./agent";
 import { buildFilesContext } from "./build-files";
@@ -403,5 +405,50 @@ describe.skipIf(!findExecutable("git"))("a move and provision render one plan al
     expect(moved?.content).toBeDefined();
     expect(moved?.content).toBe(provisioned?.content);
     expect(h.reporter.text()).not.toContain("keep-out-of-logs");
+  });
+});
+
+// T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+describe("deploymentRenderContext and the probe rule of an edge in front of a WordPress site", () => {
+  /** A server app behind Bunny.net, which also hosts its DNS. */
+  const plan = DeployPlanSchema.parse({
+    ...testPlan({ domain: "shop.example.com" }),
+    dns: {
+      provider: "bunny",
+      domain: "shop.example.com",
+      zone: "example.com",
+      proxied: true,
+      www: false,
+    },
+  });
+  const input = { ...inputFor(plan), thirdPartyEdge: { dnsZoneId: 42 } };
+  const main = (files: { path: string; content: string }[]) =>
+    files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+
+  it("asks the edge to leave the sign-in open for an app the analysis names WordPress", async () => {
+    const deps = await createTestPhaseDeps();
+    const file = deps.paths.files.architecture;
+    await writeArchitecture(file, "shop");
+    const architecture = await readArtifact("architecture", file);
+    await writeArtifact("architecture", file, {
+      ...architecture,
+      facts: { ...architecture.facts, frameworks: [{ name: "wordpress", path: "." }] },
+    });
+    const ctx = await deploymentRenderContext(deps, input);
+    expect(ctx.wordpress).toBe(true);
+    expect(main(deploymentFiles(plan, ctx))).toMatch(/\n {2}wordpress\s+= var\.bunny_wordpress\n/);
+  });
+
+  it("renders every other app as before, with or without an analysis", async () => {
+    const without = await createTestPhaseDeps();
+    const before = await deploymentRenderContext(without, input);
+    expect(before).not.toHaveProperty("wordpress");
+
+    const other = await createTestPhaseDeps();
+    await writeArchitecture(other.paths.files.architecture, "shop");
+    const ctx = await deploymentRenderContext(other, input);
+    expect(ctx).not.toHaveProperty("wordpress");
+    expect(main(deploymentFiles(plan, ctx))).toBe(main(deploymentFiles(plan, before)));
+    expect(main(deploymentFiles(plan, ctx))).not.toContain("wordpress");
   });
 });

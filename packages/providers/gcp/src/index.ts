@@ -148,6 +148,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.dnsProvider === undefined ? {} : { dnsProvider: input.dnsProvider }),
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
+      ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       github: {
         owner,
         repo,

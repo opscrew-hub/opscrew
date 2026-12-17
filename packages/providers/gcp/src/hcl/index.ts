@@ -20,7 +20,7 @@
 import { createHash } from "node:crypto";
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
-import { gcpDbInstanceName, gcpServiceName } from "../connector";
+import { GcpProviderError, gcpDbInstanceName, gcpServiceName } from "../connector";
 
 export const GCP_PROVIDER_VERSION = "~> 8.0";
 
@@ -36,6 +36,12 @@ export interface RenderGcpHclContext {
   readonly dnsProvider?: string;
   readonly containerPort?: number;
   readonly secretNames?: readonly string[];
+  /**
+   * The app's plain, non-secret environment variables (the contract's `appEnv`): Cloud Run's
+   * container gets each; Compute Engine refuses them ({@link checkedGcpAppEnv}). Cloud Run's stop
+   * grace is fixed (10 seconds after SIGTERM), so the contract's `stopGraceSeconds` isn't taken.
+   */
+  readonly appEnv?: Readonly<Record<string, string>>;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -549,8 +555,15 @@ locals {
   const ingress = albActive ? "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" : "INGRESS_TRAFFIC_ALL";
   const deletionProtection = ctx.target.preset === "production-ha";
 
-  const secretEnvBlocks = secretEntries
-    .map(
+  const plainEnvBlocks = checkedGcpAppEnv(ctx).map(
+    ([envName, value]) => `      env {
+        name  = ${hclString(envName)}
+        value = ${hclString(value)}
+      }`,
+  );
+  const secretEnvBlocks = [
+    ...plainEnvBlocks,
+    ...secretEntries.map(
       (s) => `      env {
         name = ${hclString(s.envName)}
         value_source {
@@ -560,8 +573,8 @@ locals {
           }
         }
       }`,
-    )
-    .join("\n\n");
+    ),
+  ].join("\n\n");
 
   return `resource "google_cloud_run_v2_service" "app" {
   name                = ${hclString(name)}
@@ -935,7 +948,50 @@ output "app_endpoint" {
 ${acmeOutput}`;
 }
 
+/** A name a shell and Cloud Run take for an environment variable. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The app's plain environment variables (the contract's `appEnv`), checked: names a shell takes,
+ * none of the app's secrets (a secret never goes in as a plain value), single-line values, and
+ * only on Cloud Run, whose container takes them. Sorted by name, so the HCL is stable.
+ */
+export function checkedGcpAppEnv(
+  ctx: Pick<RenderGcpHclContext, "target" | "appEnv" | "secretNames">,
+): [name: string, value: string][] {
+  const entries = Object.entries(ctx.appEnv ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+  if (entries.length === 0) return [];
+  if (ctx.target.compute !== "cloud-run") {
+    throw new GcpProviderError(
+      "INVALID_INPUT",
+      `OpsCrew passes plain environment variables (${entries.map(([n]) => n).join(", ")}) to the app only on Cloud Run, not on ${ctx.target.compute}. Move the app to Cloud Run (--set compute=cloud-run) and run opscrew design again.`,
+    );
+  }
+  for (const [name, value] of entries) {
+    if (!ENV_NAME.test(name)) {
+      throw new GcpProviderError(
+        "INVALID_INPUT",
+        `The environment variable name "${name}" can't name a variable: use letters, digits and underscores, not starting with a digit. Fix app.env in opscrew/plan.yaml and try again.`,
+      );
+    }
+    if (ctx.secretNames?.includes(name) === true) {
+      throw new GcpProviderError(
+        "INVALID_INPUT",
+        `${name} is one of the app's secrets, so it can't also go in as a plain environment variable, where its value would be in the infrastructure files. Run opscrew design again, which keeps secrets apart.`,
+      );
+    }
+    if (/[\r\n\0]/.test(value)) {
+      throw new GcpProviderError(
+        "INVALID_INPUT",
+        `The value of ${name} must be a single line. Fix it in opscrew/plan.yaml and try again.`,
+      );
+    }
+  }
+  return entries;
+}
+
 export function renderGcpHcl(ctx: RenderGcpHclContext): readonly ManagedCloudRenderedFile[] {
+  checkedGcpAppEnv(ctx);
   const files: ManagedCloudRenderedFile[] = [
     { path: "versions.tf", content: renderVersionsTf(), kind: "iac" },
     { path: "variables.tf", content: renderVariablesTf(ctx), kind: "iac" },

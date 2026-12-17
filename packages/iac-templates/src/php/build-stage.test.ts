@@ -177,6 +177,49 @@ describe("phpBuildStages: Composer", () => {
     expect(lines).toContain('COPY ["my shop/composer.json", "my shop/composer.lock*", "./"]');
     expect(lines).toContain('COPY ["my shop/", "./"]');
   });
+
+  it("copies an app without composer.json as it is, with no Composer step (classic WordPress, plain PHP)", () => {
+    const wordpress = facts({ frameworks: [{ name: "wordpress", path: "." }] });
+    for (const [framework, appFacts] of [
+      ["wordpress", wordpress],
+      ["php", facts({ frameworks: [] })],
+    ] as const) {
+      const {
+        stages: lines,
+        stage,
+        app,
+      } = stages({
+        runtime: "php-fpm",
+        framework,
+        libc: "musl",
+        facts: appFacts,
+        composer: false,
+      });
+      expect(lines).toEqual(["FROM php AS build", "WORKDIR /app", "COPY . ./"]);
+      expect(stage).toBe("build");
+      expect(app).toContain("COPY --from=build /app /app");
+      expect(app.at(-1)).toBe("USER 10001:10001");
+    }
+  });
+
+  it("still builds the front end of an app without composer.json", () => {
+    const { stages: lines, stage } = stages({
+      runtime: "php-fpm",
+      framework: "php",
+      libc: "musl",
+      facts: facts({ ...VITE, frameworks: [] }),
+      composer: false,
+    });
+    expect(lines.some((l) => l.includes("composer"))).toBe(false);
+    expect(stage).toBe("assets");
+    expect(lines).toContain("FROM build AS assets");
+  });
+
+  it("refuses to skip Composer for Laravel or Symfony, which always have a composer.json", () => {
+    for (const framework of ["laravel", "symfony"] as const) {
+      expect(() => stages({ framework, composer: false })).toThrow(/composer\.json/);
+    }
+  });
 });
 
 describe("phpBuildStages: Blade views", () => {
