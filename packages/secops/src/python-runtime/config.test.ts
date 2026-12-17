@@ -199,6 +199,21 @@ describe("checkPythonRuntimeConfig: shell lines", () => {
     ).toEqual([]);
   });
 
+  it("reads a quoted word starting with # as a comment too, an accepted miss (R2-N3)", () => {
+    expect(check({ files: [script('echo "# boot"; exec uvicorn main:app --reload')] })).toEqual([]);
+  });
+
+  it("gives one finding when a line hits a rule twice (R2-N1)", () => {
+    const findings = check({
+      files: [
+        script(
+          "if x; then exec uvicorn a:app --reload; else exec uvicorn a:app --reload --port 1; fi",
+        ),
+      ],
+    });
+    expect(rules(findings)).toEqual(["high python-runtime/reload"]);
+  });
+
   it("doesn't take a flag's value for the server (N1)", () => {
     const findings = check({
       files: [script("exec env --chdir=/app/flask daphne --proxy-headers config.asgi:application")],
@@ -239,6 +254,9 @@ describe("checkPythonRuntimeConfig: development servers", () => {
               "python manage.py migrate --noinput",
               "python manage.py collectstatic",
               "flask db upgrade",
+              "flask --app run db upgrade && exec gunicorn run:app",
+              "flask -A run db upgrade",
+              "flask --env-file=.env jobs run",
               "fastapi run main.py",
               "pip install flask fastapi",
               "",
@@ -534,6 +552,8 @@ describe("checkPythonRuntimeConfig: Django's SECRET_KEY", () => {
     'os.environ.get("DJANGO_SECRET_KEY") or get_random_secret_key()',
     'env("SECRET_KEY", default=utils.get_random_secret_key())',
     "get_random_secret_key()",
+    "secrets.token_urlsafe(50)",
+    'os.environ.get("DJANGO_SECRET_KEY", secrets.token_hex(32))',
   ])("warns on a random key: %s (L7)", (value) => {
     const findings = check({ framework: "django", files: [settings([`SECRET_KEY = ${value}`])] });
     expect(rules(findings)).toEqual(["medium python-runtime/django-random-secret-key"]);

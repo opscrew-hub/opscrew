@@ -117,7 +117,9 @@ function serverOf(words: readonly string[]): { server: Server; flags: string[] }
 
 /**
  * A shell line's simple commands: its words split at `;`, `&&`, `||`, `|` and `&`, also where one
- * ends a word (`--reload;`), without the comment a word starting with `#` begins.
+ * ends a word (`--reload;`), without the comment a word starting with `#` begins. The words come
+ * with their quotes removed, so a quoted word starting with `#` (`echo "# boot"`) also ends the
+ * line here: a rare miss, accepted over changing the shared word splitter.
  */
 function simpleCommands(words: readonly string[]): string[][] {
   const commands: string[][] = [];
@@ -199,15 +201,27 @@ function forwardedHit(what: string, remedy: string, where: Where, match: string)
   };
 }
 
+/** Flask's group options that take a value: `-A`/`--app` and `-e`/`--env-file`. */
+const FLASK_VALUE_OPTIONS = new Set(["-A", "--app", "-e", "--env-file"]);
+
+/** The command after `flask`, past its group options and their values (`--app run db upgrade`). */
+function flaskSubcommand(flags: readonly string[]): string | undefined {
+  for (let index = 0; index < flags.length; index += 1) {
+    const flag = flags[index] as string;
+    if (FLASK_VALUE_OPTIONS.has(flag)) index += 1;
+    else if (!flag.startsWith("-")) return flag;
+  }
+  return undefined;
+}
+
 /** The development server a command starts, when it starts one. */
 function devServer(server: Server, flags: readonly string[]): string | undefined {
   const subcommand = flags.find((flag) => !flag.startsWith("-"));
   if (server === "manage.py" || server === "django-admin") {
     return subcommand === "runserver" ? "Django's development server (runserver)" : undefined;
   }
-  // Flask's options before the subcommand take values (`--app shop run`).
   if (server === "flask") {
-    return flags.includes("run") ? "Flask's development server (flask run)" : undefined;
+    return flaskSubcommand(flags) === "run" ? "Flask's development server (flask run)" : undefined;
   }
   if (server === "fastapi") {
     return subcommand === "dev" ? "FastAPI's development server (fastapi dev)" : undefined;
@@ -229,7 +243,7 @@ function commandHits(words: readonly string[], where: Where, from?: string): Hit
       rule: "dev-server",
       severity: "high",
       title: "The app is served by a development server",
-      description: `${place} starts ${development}. It is made for a developer's own computer: it handles few requests at a time, reloads on file changes, and its makers say not to use it in production.`,
+      description: `${place} starts ${development}. It is made for a developer's own computer: it is not built for load or checked for security, and its makers say not to use it in production.`,
       remediation:
         "Serve the app with the runtime the plan sets (app.build.pythonRuntime, such as gunicorn or uvicorn) instead of this command.",
       ...where,
@@ -498,8 +512,8 @@ const FALLBACK = new RegExp(
   `(?:\\bdefault\\s*=\\s*|\\bor\\s+|(?:\\benviron\\.get|\\bgetenv|\\benv(?:\\.str)?|(?<![.\\w])config)\\(\\s*${literal("*")}\\s*,\\s*)${literal("+")}`,
 );
 
-/** Django's own generator of a new key, called where the settings are read. */
-const RANDOM_KEY = /\bget_random_secret_key\s*\(/;
+/** A new random key made where the settings are read: Django's generator or Python's `secrets`. */
+const RANDOM_KEY = /\b(?:get_random_secret_key|token_urlsafe|token_hex)\s*\(/;
 
 const READ_FROM_ENVIRONMENT =
   'read the key from the environment with no fallback, so the app stops when it is missing: SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]';
@@ -663,5 +677,13 @@ export function checkPythonRuntimeConfig(input: PythonRuntimeConfigInput): Findi
       hits.push(...secretKeyHits(file), ...proxySslHeaderHits(file));
     }
   }
-  return sortFindings(hits.map(toFinding));
+  // One finding per rule, file, line and match: a line may hit one rule twice (`if …; then …`).
+  const seen = new Set<string>();
+  const unique = hits.filter((hit) => {
+    const key = JSON.stringify([hit.rule, hit.file, hit.line, hit.match]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return sortFindings(unique.map(toFinding));
 }
