@@ -305,6 +305,7 @@ describe("OpsCrew's shared Cloudflare rules in the zone (feature 011)", () => {
     const before = {
       "opscrew-block-probes": ["shop.example.com"],
       "opscrew-block-probes-wordpress": undefined,
+      "opscrew-block-probes-wordpress-xmlrpc": undefined,
       "opscrew-strict-tls": undefined,
       "opscrew-www-redirect": undefined,
       "opscrew-https-redirect": undefined,
@@ -322,6 +323,7 @@ describe("OpsCrew's shared Cloudflare rules in the zone (feature 011)", () => {
         {
           "opscrew-block-probes": undefined,
           "opscrew-block-probes-wordpress": undefined,
+          "opscrew-block-probes-wordpress-xmlrpc": undefined,
           "opscrew-strict-tls": undefined,
           "opscrew-www-redirect": undefined,
           "opscrew-https-redirect": undefined,
