@@ -205,11 +205,14 @@ resource "bunnynet_pullzone_edgerule" "block_probes" {
 
 # Bunny DNS records (only when dns.provider is "bunny"): PullZone record flattens apex routing
 # natively when proxied; A/AAAA/CNAME records point directly at the server when DNS-only.
+# The provider requires value on every record: a PullZone record takes the Pull Zone name there,
+# next to pullzone_id.
 resource "bunnynet_dns_record" "pullzone" {
   count       = var.manage_dns && var.proxied ? 1 : 0
   zone        = var.dns_zone_id
   name        = var.record_name
   type        = "PullZone"
+  value       = bunnynet_pullzone.this[0].name
   pullzone_id = bunnynet_pullzone.this[0].id
   enabled     = true
 }
@@ -219,6 +222,7 @@ resource "bunnynet_dns_record" "www_pullzone" {
   zone        = var.dns_zone_id
   name        = var.www_record_name
   type        = "PullZone"
+  value       = bunnynet_pullzone.this[0].name
   pullzone_id = bunnynet_pullzone.this[0].id
   enabled     = true
 }
