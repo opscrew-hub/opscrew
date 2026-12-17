@@ -92,3 +92,14 @@
   - **With `-g`:** tini would send SIGTERM to the whole process group. Swoole's manager and workers, and PHP-FPM's children, would then stop at once instead of draining, which defeats the measured drain.
   - **Without `-g`:** a SIGTERM during a boot step (an `artisan` cache command) ends `sh` with its default action. tini's only child then exits, so tini exits and the container stops. The boot step is killed with the container, and it writes only under `/tmp`.
 - **OpenSwoole built with OpenSSL (T8307 build):** OpenSwoole's PECL pin compiles with `--enable-openssl` as well as `--enable-hook-curl`. Without it, TLS streams fail under `HOOK_ALL` while curl's TLS works.
+
+## Lead decisions (T8312, 2026-12-17)
+
+- **`opscrew wordpress install` stays inside the safety model.** It runs WordPress's own
+  `wp_install()` through PHP CLI in the app's running container, on the existing single-use
+  `remote-exec` approval bound to a hash (the app, environment, container id and image, the
+  `wp-load.php` path, title, user and email), as `opscrew start`/`stop`/`restart` (feature 079)
+  do. Approval is interactive only, every run; it adds no standing approval and changes no
+  approval kind. The fixed script goes through the typed ssh-host adapter, takes the start lock,
+  refuses a hold and a replaced container, and gets every value, the generated password included,
+  as JSON on standard input. An installed site is reported and left alone.
