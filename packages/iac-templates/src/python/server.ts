@@ -6,8 +6,9 @@
  * `X-Forwarded-*` headers (`--forward-headers`), and the server trusts them only from private and
  * loopback addresses. Docker's stop grace is the drain plus `PYTHON_STOP_BUFFER_SECONDS`, so
  * the server's graceful shutdown ends before Docker kills it. On the image OpsCrew writes, the app
- * gets a `/tmp` only its user can open ({@link PYTHON_TMPFS}) and the drain the entrypoint passes
- * to the server ({@link pythonEntrypointEnv}).
+ * gets a `/tmp` only its user can open ({@link PYTHON_TMPFS}), the drain the entrypoint passes
+ * to the server ({@link pythonEntrypointEnv}) and, for a runtime with sized workers, the plan's
+ * memory for the worker sizer.
  *
  * A plan without `pythonRuntime` gets none of it, so its files stay byte for byte as they were
  * (SC-8401).
@@ -28,11 +29,19 @@ function pythonImage(plan: DeployPlan): boolean {
 
 /**
  * The environment every container of the app's image gets on the image OpsCrew writes for a
- * Python runtime: the drain the entrypoint checks and passes to the server's graceful shutdown.
- * Empty for any other app.
+ * Python runtime: the drain the entrypoint checks and passes to the server's graceful shutdown,
+ * and for a runtime with sized workers the plan's memory (`app.memoryMb`), which the worker sizer
+ * takes where the container's cgroup sets no memory limit (the sizer's plan step; the plan holds
+ * no CPU count, so the sizer counts the server's CPUs itself). Empty for any other app.
  */
 export function pythonRuntimeEnvironment(plan: DeployPlan): Record<string, string> {
-  return pythonImage(plan) ? pythonEntrypointEnv(plan.deploy.drainSeconds) : {};
+  if (!pythonImage(plan)) return {};
+  const runtime = pythonRuntimeOf(plan);
+  const sized = runtime !== "daphne" && runtime !== "hypercorn";
+  return {
+    ...pythonEntrypointEnv(plan.deploy.drainSeconds),
+    ...(sized ? { OPSCREW_PYTHON_FALLBACK_MEMORY_MB: String(plan.app.memoryMb) } : {}),
+  };
 }
 
 /**

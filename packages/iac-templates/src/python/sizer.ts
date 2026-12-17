@@ -5,8 +5,9 @@
  * The count is `max(1, min(ceil(cpus) * cpuMultiplier, floor((memoryMb - reserveMb) /
  * perWorkerMb)))`, at most {@link PYTHON_MAX_WORKERS}. The renderers give the container
  * {@link pythonSizerEnv}'s environment and the entrypoint runs {@link pythonSizerSh}'s
- * `opscrew_python_size`, which reads the limits from the cgroup when the container starts, logs the
- * count and exports it as `OPSCREW_PYTHON_WORKERS`; {@link pythonSizing} works the same count out
+ * `opscrew_python_size`, which reads the limits from the cgroup when the container starts (else
+ * the plan's, else for the CPUs the server's own count, else {@link PYTHON_SIZER_FALLBACK}), logs
+ * the count and exports it as `OPSCREW_PYTHON_WORKERS`; {@link pythonSizing} works the same count out
  * from the plan's limits for `design`. Daphne runs one process and Hypercorn one worker (until a
  * release fixes pgjones/hypercorn#386), so neither is sized.
  */
@@ -42,7 +43,10 @@ export interface PythonLimits {
   memoryMb: number;
 }
 
-/** The limits the sizer assumes when neither the cgroup nor the plan sets one. */
+/**
+ * The limits the sizer assumes when neither the cgroup nor the plan sets one, and for the CPUs
+ * when the server's own count can't be read either.
+ */
 export const PYTHON_SIZER_FALLBACK: Readonly<PythonLimits> = { cpus: 2, memoryMb: 512 };
 
 /** The most workers the sizer starts: `pythonWorkers`' upper bound in the plan schema. */
@@ -125,8 +129,11 @@ export function pythonSizerEnv(
 /**
  * The POSIX sh functions the entrypoint includes. `opscrew_python_size` reads the container's CPU
  * and memory limits from cgroup v2 (`cpu.max`, `memory.max`) or v1 (`cpu/cpu.cfs_quota_us` and
- * `cpu.cfs_period_us`, `memory/memory.limit_in_bytes`) under `cgroupRoot`, falling back to the
- * plan's limits and then {@link PYTHON_SIZER_FALLBACK} for each one the cgroup does not set. It
+ * `cpu.cfs_period_us`, `memory/memory.limit_in_bytes`) under `cgroupRoot`. For each one the cgroup
+ * does not set it falls back to the plan's (`OPSCREW_PYTHON_FALLBACK_*`; the Compose file gives
+ * the plan's memory, and the plan holds no CPU count), then for the CPUs to the server's own, as
+ * `nproc` counts them (OpsCrew's Compose file limits the app's memory, never its CPUs, so this is
+ * the step a server's container takes), then to {@link PYTHON_SIZER_FALLBACK}. It
  * exports `OPSCREW_PYTHON_WORKERS`, logs the count and its inputs to stderr, and warns there as
  * {@link pythonSizing} does. A sized count stops at {@link PYTHON_MAX_WORKERS}, and the log says
  * so. It runs under `set -eu`, and stops the entrypoint with a plain message when
@@ -194,8 +201,13 @@ opscrew_python_size() {
     _opscrew_cpus=$OPSCREW_PYTHON_FALLBACK_CPUS
     _opscrew_cpu_from='the plan'
   else
-    _opscrew_cpus=${PYTHON_SIZER_FALLBACK.cpus}
-    _opscrew_cpu_from='the default'
+    _opscrew_cpus=$(nproc 2>/dev/null || :)
+    if opscrew_python_limit "$_opscrew_cpus"; then
+      _opscrew_cpu_from='the server'
+    else
+      _opscrew_cpus=${PYTHON_SIZER_FALLBACK.cpus}
+      _opscrew_cpu_from='the default'
+    fi
   fi
   if [ -r "$_opscrew_root/memory.max" ]; then
     read -r _opscrew_bytes _opscrew_rest < "$_opscrew_root/memory.max" || :

@@ -204,14 +204,18 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
   });
 
   /** Runs `opscrew_python_size` under `set -eu` and returns what it exported and logged. */
-  function size(files: CgroupFiles, env: Record<string, string>) {
-    const result = run(files, env);
+  function size(files: CgroupFiles, env: Record<string, string>, server?: string) {
+    const result = run(files, env, server);
     expect(result.status, result.stderr).toBe(0);
     return { workers: Number(result.stdout.trim()), log: result.stderr.trim().split("\n") };
   }
 
-  /** Runs `opscrew_python_size` under `set -eu` on `files` with `env`, then prints its export. */
-  function run(files: CgroupFiles, env: Record<string, string>) {
+  /**
+   * Runs `opscrew_python_size` under `set -eu` on `files` with `env`, then prints its export.
+   * `server` is what `nproc` prints, the server's CPUs; without it `nproc` fails, as where the
+   * image has none, so the test machine's own count never decides a result.
+   */
+  function run(files: CgroupFiles, env: Record<string, string>, server?: string) {
     dir = mkdtempSync(join(tmpdir(), "opscrew-python-sizer-"));
     for (const [name, content] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -219,6 +223,7 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
     }
     const script = [
       "set -eu",
+      server === undefined ? "nproc() { return 1; }" : `nproc() { echo '${server}'; }`,
       pythonSizerSh(dir.replaceAll("\\", "/")),
       "opscrew_python_size",
       // Exported, so the server's processes see it.
@@ -290,6 +295,37 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
     const { workers, log } = size({}, pythonSizerEnv("granian", {}));
     expect(workers).toBe(pythonSizing("granian", {}, PYTHON_SIZER_FALLBACK).workers);
     expect(log[0]).toContain("container: CPU 2 (the default), memory 512 MiB (the default)");
+  });
+
+  it("counts the server's CPUs when the cgroup sets no CPU limit and the plan gives none", () => {
+    // OpsCrew's Compose file limits the app's memory, never its CPUs.
+    const { workers, log } = size(
+      V2("max 100000", `${1024 * MIB}`),
+      pythonSizerEnv("gunicorn", {}),
+      "4",
+    );
+    expect(workers).toBe(pythonSizing("gunicorn", {}, { cpus: 4, memoryMb: 1024 }).workers);
+    expect(log).toEqual([
+      "opscrew: Python workers: 8, sized by min(4 x 2, (1024 - 96) / 64); container: CPU 4 (the server), memory 1024 MiB (cgroup v2)",
+    ]);
+    const one = size(V1("-1", "100000", `${2048 * MIB}`), pythonSizerEnv("uvicorn", {}), "1");
+    expect(one.workers).toBe(1);
+    expect(one.log[0]).toContain("container: CPU 1 (the server), memory 2048 MiB (cgroup v1)");
+  });
+
+  it("takes the cgroup's CPU limit and the plan's before the server's CPUs", () => {
+    const limited = size(V2("200000 100000", `${4096 * MIB}`), pythonSizerEnv("uvicorn", {}), "16");
+    expect(limited.log[0]).toContain("container: CPU 2 (cgroup v2)");
+    const env = pythonSizerEnv("uvicorn", {}, { cpus: 3, memoryMb: 4096 });
+    const planned = size(V2("max 100000", "max"), env, "16");
+    expect(planned.log[0]).toContain("container: CPU 3 (the plan), memory 4096 MiB (the plan)");
+  });
+
+  it("falls back to 2 CPUs when the server's count is not a whole number above 0", () => {
+    for (const count of ["", "0", "many", "2.5", "-4"]) {
+      const { log } = size(V2("max 100000", `${512 * MIB}`), pythonSizerEnv("granian", {}), count);
+      expect(log[0], count).toContain("container: CPU 2 (the default), memory 512 MiB (cgroup v2)");
+    }
   });
 
   it("takes each limit from where it is set: CPU from the plan, memory from the cgroup", () => {
