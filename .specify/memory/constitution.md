@@ -78,9 +78,13 @@ governs every specification, plan, task and line of code in this repository.
   listening port and MAY execute only the day-to-day actions declared in the installing plan
   (`start`, `stop`, `restart`, `status`, `console-stream`, `console-command`, allowlisted relative
   `config-edit` keys or typed fields, read and changed within their types and limits,
-  `game-update`, and `world-backup`). The installing plan MUST name every bound, including
+  `game-update`, and `world-backup`), and individually granted typed controls, each a stable id
+  at an approved version with typed, bounded parameters, run by a handler built into the agent: the
+  actions above, or, through the game's RCON, reading the roster and the ban list, kicking, banning
+  for a bounded time or permanently, and unbanning. The installing plan MUST name every bound, including
   allowlisted relative config paths with their non-secret key names or typed fields (each with its
-  type, limits and whether it may be changed), backup limits, and update limits; the agent MUST enforce those bounds on the target itself regardless of what the
+  type, limits and whether it may be changed), backup limits, update limits, and each granted control with its version, handler and parameter
+  limits, and the game's RCON protocol, port and the permission OpsCrew sets; the agent MUST enforce those bounds on the target itself regardless of what the
   caller sends, record every action redacted in the audit log, and take a world backup plus record
   the game build before and after any update. Servers, sizes, firewall ports, DNS, installing or
   removing the agent, changing any bound, restoring over or wiping world data, and modifying
@@ -260,4 +264,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.16.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-16
+**Version**: 1.17.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-17
