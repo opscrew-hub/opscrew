@@ -3,21 +3,17 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import {
+  PYTHON_RUNTIMES,
+  readArtifact,
+  setEnabledPythonRuntimesForTests,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
 import { APP, makeFacts, moveHarness } from "../testing";
 import { run } from "./__fixtures__/assert";
 
-vi.mock("../../../plan-schema/src/python-runtime-gate", () => ({
-  ENABLED_PYTHON_RUNTIMES: [
-    "gunicorn",
-    "gunicorn-uvicorn",
-    "uvicorn",
-    "granian",
-    "hypercorn",
-    "daphne",
-  ],
-}));
+setEnabledPythonRuntimesForTests(PYTHON_RUNTIMES);
 
 describe.skipIf(!findExecutable("git"))("runRetarget: a Python runtime (084)", () => {
   it("keeps the Python runtime and tuning design recorded", async () => {

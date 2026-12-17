@@ -1,9 +1,10 @@
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { exists } from "@opscrew/core";
 import {
   type DockerAssetOptions,
   filesFolder,
   imageDigest,
+  type PythonServedApp,
   type RenderedFile,
   renderDockerAssets,
   sqliteFolder,
@@ -120,6 +121,57 @@ export async function renderDockerFiles(
     }
   }
   return renderDockerAssets(facts, { ...options, resolveImageDigest: (ref) => digests.get(ref) });
+}
+
+/**
+ * The Dockerfile OpsCrew writes for a build with a Python runtime (`app.build.pythonRuntime`),
+ * rendered as adapt renders it but without looking a digest up, so with no network: design
+ * refuses with it what the renderer refuses, and compares a Dockerfile in the repository with it.
+ * `app` is the plan's app, or what design has of it before the plan is made; `pythonApp` is the
+ * app the server runs (`servedPythonApp`).
+ * @throws OpsCrewError `INVALID_INPUT` as the renderer does: no entrypoint, one that is no
+ * importable `module:callable`, a Django entrypoint outside `manage.py`'s folder, or an interface
+ * or framework the runtime can't serve.
+ */
+export function pythonRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  app: NonNullable<DockerAssetOptions["app"]>,
+  port: number,
+  pythonApp: PythonServedApp | undefined,
+): string {
+  const rendered = renderDockerAssets(facts, {
+    appPort: port,
+    healthPath: "/",
+    app,
+    dockerfile: true,
+    resolveImageDigest: () => undefined,
+    ...(pythonApp === undefined ? {} : { pythonApp }),
+  });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * {@link pythonRuntimeDockerfileOf} for a plan whose image OpsCrew's Dockerfile builds with a
+ * Python runtime, from the repository at `root`; undefined for any other plan.
+ */
+export async function plannedPythonDockerfile(
+  root: string,
+  facts: ProjectFacts,
+  plan: DeployPlan,
+): Promise<string | undefined> {
+  const build = plan.app.build;
+  if (build?.builder !== "generated-dockerfile" || build.pythonRuntime === undefined) {
+    return undefined;
+  }
+  const web = requireWebProcess(plan, "the Dockerfile template");
+  return pythonRuntimeDockerfileOf(
+    facts,
+    plan.app,
+    web.port,
+    await pythonServedApp(root, facts, build),
+  );
 }
 
 /** The first of `names` in the app's folder or the repository root (nearest first). */

@@ -5,9 +5,10 @@
  * makes before it writes anything (a runtime the app's framework or builder can't use, an interface
  * the runtime or the app doesn't have, a setting the runtime has no use for); the settings left out
  * for the user's own Dockerfile, with the plan diff; the proposals, each with the plan diff its
- * `--set` would make; the notes on the plan (the workers' memory, Hypercorn's one worker); and the
- * entrypoint the Dockerfile's renderer starts the server with. Detection never switches a runtime
- * by itself: a plan without `pythonRuntime` stays as it was.
+ * `--set` would make; the notes on the plan (the workers' memory, Hypercorn's one worker); the
+ * entrypoint the Dockerfile's renderer starts the server with; and the warning for a Dockerfile in
+ * the repository that was written for other settings. Detection never switches a runtime by
+ * itself: a plan without `pythonRuntime` stays as it was.
  */
 import { join, posix } from "node:path";
 import { listText, OpsCrewError, orText, readTextIfExists } from "@opscrew/core";
@@ -18,7 +19,13 @@ import {
   type PythonRuntimeSignals,
   type PythonServer,
 } from "@opscrew/detect";
-import { type PythonServedApp, pythonSizing } from "@opscrew/iac-templates";
+import {
+  PYTHON_RUNTIME_NAMES,
+  type PythonServedApp,
+  pythonMatrixFramework,
+  pythonSizing,
+  quotedOr,
+} from "@opscrew/iac-templates";
 import {
   type AppBuild,
   AppBuildSchema,
@@ -71,40 +78,51 @@ export interface PythonSetFlags {
 
 const PLAN_FILE = "opscrew/plan.yaml";
 
-/** `"a"`, `"a" or "b"`, `"a", "b" or "c"`. */
-const either = (values: readonly string[]) => orText(values.map((value) => `"${value}"`));
-
 /** A value in a plan diff line. */
 const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
 
+/** Each Python field by its name in lower case. */
+const FIELD_BY_LOWER_NAME = new Map(PYTHON_FIELDS.map((field) => [field.toLowerCase(), field]));
+
 /**
  * Splits `opscrew design --set` flags into the Python settings of `build.python<…>=<value>` flags
- * ({@link PYTHON_SET_FIELDS}; a value of digits is a number) and the rest. A later flag for the
- * same field wins.
- * @throws OpsCrewError `INVALID_INPUT` for a `build.python*` flag that names another field, has no
- * value, or gives a value the plan's schema refuses (a runtime this release doesn't take among
- * them).
+ * ({@link PYTHON_SET_FIELDS}; `app.build.python<…>`, the field's place in the plan, is read the
+ * same; a value of digits is a number) and the rest. A later flag for the same field wins.
+ * @throws OpsCrewError `INVALID_INPUT` for a flag that names a Python field in another form
+ * (`pythonRuntime=…`, `build.PythonRuntime=…`), which would otherwise be passed on and change
+ * nothing, for a `build.python*` flag that names another field or has no value, and for a value
+ * the plan's schema refuses (a runtime this release doesn't take among them).
  */
 export function pythonSetFlags(flags: readonly string[] | undefined): PythonSetFlags {
   const settings: Record<string, unknown> = {};
   const rest: string[] = [];
+  const takes = `${listText(PYTHON_SET_FIELDS.map((f) => `build.${f}`))}, as --set build.<setting>=<value>`;
   for (const flag of flags ?? []) {
-    if (!flag.startsWith("build.python")) {
+    const at = flag.indexOf("=");
+    const name = at < 0 ? flag : flag.slice(0, at);
+    const written = /^(?:app\.)?build\.(python\w*)$/.exec(name)?.[1];
+    const meant = FIELD_BY_LOWER_NAME.get(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
+    if (written === undefined && meant === undefined) {
       rest.push(flag);
       continue;
     }
-    const at = flag.indexOf("=");
-    const field = flag.slice("build.".length, at < 0 ? undefined : at);
-    const raw = at < 0 ? "" : flag.slice(at + 1).trim();
+    const field = written ?? "";
     if (!SET_FIELDS.has(field)) {
+      const settable = meant !== undefined && SET_FIELDS.has(meant);
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `--set ${flag} names no Python setting opscrew design takes.`,
+        written === undefined && settable
+          ? `--set ${flag} is not how opscrew design takes a Python setting.`
+          : `--set ${flag} names no Python setting opscrew design takes.`,
         {
-          hint: `Use ${listText(PYTHON_SET_FIELDS.map((f) => `build.${f}`))}, as --set build.<setting>=<value>; set the app's other Python settings in opscrew/declared.yaml (app.build).`,
+          hint:
+            written === undefined && settable
+              ? `Write it as --set build.${meant}=<value>.`
+              : `Use ${takes}; set the app's other Python settings in opscrew/declared.yaml (app.build).`,
         },
       );
     }
+    const raw = at < 0 ? "" : flag.slice(at + 1).trim();
     if (raw === "") {
       throw new OpsCrewError("INVALID_INPUT", `--set build.${field} has no value.`, {
         hint: `Give it one, as --set build.${field}=<value>.`,
@@ -128,10 +146,6 @@ export function pythonSetFlags(flags: readonly string[] | undefined): PythonSetF
   return { settings: settings as PythonSettings, rest };
 }
 
-/** A framework detection names an entrypoint with, as {@link PYTHON_RUNTIME_MATRIX} names it. */
-const matrixFramework = (name: string): PythonFramework =>
-  name === "django" || name === "fastapi" || name === "flask" ? name : "python";
-
 /**
  * The app's framework as the runtimes know it: the one of the entrypoint detection found, which the
  * server would run, else the first of Django, FastAPI and Flask among the app's frameworks, else
@@ -142,7 +156,7 @@ export function pythonFrameworkOf(
   signals: Pick<PythonRuntimeSignals, "asgi" | "wsgi">,
 ): PythonFramework {
   const entrypoint = signals.asgi ?? signals.wsgi;
-  if (entrypoint !== undefined) return matrixFramework(entrypoint.framework);
+  if (entrypoint !== undefined) return pythonMatrixFramework(entrypoint.framework);
   for (const name of ["django", "fastapi", "flask"] as const) {
     if (facts.frameworks.some((f) => f.name === name)) return name;
   }
@@ -154,15 +168,6 @@ const FRAMEWORK_TITLES: Readonly<Record<PythonFramework, string>> = {
   fastapi: "a FastAPI app",
   flask: "a Flask app",
   python: "a Python app on another framework",
-};
-
-const RUNTIME_NAMES: Readonly<Record<PythonRuntime, string>> = {
-  gunicorn: "Gunicorn",
-  "gunicorn-uvicorn": "Gunicorn with Uvicorn's workers",
-  uvicorn: "Uvicorn",
-  granian: "Granian",
-  hypercorn: "Hypercorn",
-  daphne: "Daphne",
 };
 
 /** The server Railpack starts for each framework; it has none of its own for another one. */
@@ -196,9 +201,8 @@ export interface PythonBuildInput {
   signals: PythonRuntimeSignals;
   /** The servers the app's image installs with its dependencies ({@link installedPythonServers}). */
   installed: readonly PythonServer[];
-  /** The builder `chooseBuilder` chose, and whether the user chose it. */
+  /** The builder `chooseBuilder` chose. */
   builder: ImageBuilder;
-  chosen: "auto" | "user";
   /** The plan being replaced's build: its Python fields are the user's edits of plan.yaml. */
   recorded?: AppBuild;
   /** The Python fields `opscrew/declared.yaml` sets, and its path. */
@@ -207,6 +211,13 @@ export interface PythonBuildInput {
   set?: PythonSettings;
   /** `opscrew design` with the app's flag, for the proposals' commands. */
   command: string;
+  /**
+   * Renders the Dockerfile OpsCrew writes for these settings, and throws the renderer's own
+   * `INVALID_INPUT` when it can't (an entrypoint that is no importable module, a Django entrypoint
+   * outside `manage.py`'s folder), so design refuses what adapt would. Design gives it; left out,
+   * only this module's own rules are checked.
+   */
+  render?: (settings: PythonSettings) => void;
 }
 
 /** {@link designPythonBuild}'s result. */
@@ -215,6 +226,8 @@ export interface PythonBuildDesign {
   settings: PythonSettings;
   /** Plain lines for design's output: what changed, what was left out, and the proposal. */
   lines: string[];
+  /** What the user should look at: a kept `pythonInterface` detection no longer agrees with. */
+  warnings: string[];
 }
 
 const AGAIN = "then run opscrew design again";
@@ -227,7 +240,8 @@ const AGAIN = "then run opscrew design again";
  * use (`PYTHON_RUNTIME_MATRIX`), one the image's builder can't run (on Railpack, any but the server
  * Railpack starts for the framework), a tuning setting without a runtime, on another builder than
  * OpsCrew's Dockerfile, or that the runtime has no use for (workers with Daphne), an interface the
- * runtime doesn't serve, and an app without the ASGI or WSGI application the runtime needs.
+ * runtime doesn't serve, an app without the ASGI or WSGI application the runtime needs, and what
+ * `input.render` refuses.
  */
 export function designPythonBuild(input: PythonBuildInput): PythonBuildDesign {
   const { signals, builder } = input;
@@ -263,6 +277,7 @@ export function designPythonBuild(input: PythonBuildInput): PythonBuildDesign {
     if (value !== undefined) Object.assign(settings, { [field]: value });
   }
   const lines: string[] = [];
+  const warnings: string[] = [];
   const refuse = (message: string, hint: string): never => {
     throw new OpsCrewError("INVALID_INPUT", message, { hint });
   };
@@ -306,7 +321,7 @@ export function designPythonBuild(input: PythonBuildInput): PythonBuildDesign {
     );
     if (input.recorded !== undefined) lines.push(...changeLines(input.recorded, settings));
     if (proposal !== undefined) lines.push(...proposalLines(input, proposal, framework));
-    return { settings, lines };
+    return { settings, lines, warnings };
   }
 
   const row = PYTHON_RUNTIME_MATRIX[runtime];
@@ -315,7 +330,7 @@ export function designPythonBuild(input: PythonBuildInput): PythonBuildDesign {
   if (!frameworks.includes(framework)) {
     refuse(
       `${where("pythonRuntime")} is "${runtime}", which serves only ${listText(frameworks.map((f) => FRAMEWORK_TITLES[f]))}, and this is ${FRAMEWORK_TITLES[framework]}.`,
-      `Set it to ${either(runtimesFor(framework))}, or remove it, ${AGAIN}.`,
+      `Set it to ${quotedOr(runtimesFor(framework))}, or remove it, ${AGAIN}.`,
     );
   }
 
@@ -327,14 +342,36 @@ export function designPythonBuild(input: PythonBuildInput): PythonBuildDesign {
     );
     dropOrRefuse(
       (["pythonMaxRequests"] as const).filter((f) => set(f) && !row.maxRequests),
-      () => `is not for ${named}: ${RUNTIME_NAMES[runtime]} has no maximum of requests per worker.`,
+      () =>
+        `is not for ${named}: ${PYTHON_RUNTIME_NAMES[runtime]} has no maximum of requests per worker.`,
       `Remove it, ${AGAIN}.`,
     );
     // An interface only plan.yaml has was filled for the runtime before.
-    if (planOnly("pythonInterface") && input.recorded?.pythonRuntime !== runtime) {
-      delete settings.pythonInterface;
+    const kept = planOnly("pythonInterface") && input.recorded?.pythonRuntime === runtime;
+    if (planOnly("pythonInterface") && !kept) delete settings.pythonInterface;
+    const served = servedInterface(runtime, settings, signals, where);
+    if (kept) {
+      // Design filled it, or the user wrote it there: it stays, and design says when the app's
+      // code now asks for the other one (Channels added to a Django app served over WSGI).
+      const now = servedInterfaceOrNone(runtime, signals, where);
+      if (now !== undefined && now !== served) {
+        warnings.push(
+          `${where("pythonInterface")} is "${served}", and OpsCrew now reads this app as served over ${now.toUpperCase()}${signals.channels && now === "asgi" ? " (it uses Django Channels, whose websockets need ASGI)" : ""}. The plan keeps "${served}". To serve it over ${now.toUpperCase()}, remove the line app.build.pythonInterface from ${PLAN_FILE}, then run \`${input.command}\` again; to keep "${served}" without this warning, set app.build.pythonInterface in opscrew/declared.yaml.`,
+        );
+      }
     }
-    settings.pythonInterface = servedInterface(runtime, settings, signals, where);
+    settings.pythonInterface = served;
+    // What the renderer refuses, design refuses, in the renderer's words: adapt would not write
+    // this Dockerfile.
+    try {
+      input.render?.(settings);
+    } catch (error) {
+      if (!(error instanceof OpsCrewError)) throw error;
+      refuse(
+        `OpsCrew can't write its Dockerfile for ${named}. ${error.message}`,
+        `Change that in the app's code, or build the image with your own Dockerfile (app.build.builder own-dockerfile), ${AGAIN}.`,
+      );
+    }
   } else if (builder !== "own-dockerfile") {
     const builders: readonly ImageBuilder[] = row.builders;
     const dockerfile = "Set app.build.builder to generated-dockerfile";
@@ -349,7 +386,7 @@ export function designPythonBuild(input: PythonBuildInput): PythonBuildDesign {
     const starts = RAILPACK_RUNTIME[framework];
     if (starts !== runtime) {
       refuse(
-        `${builds} and starts ${starts === undefined ? "the app its own way" : `${RUNTIME_NAMES[starts]} for ${FRAMEWORK_TITLES[framework]}`}, not ${named}.`,
+        `${builds} and starts ${starts === undefined ? "the app its own way" : `${PYTHON_RUNTIME_NAMES[starts]} for ${FRAMEWORK_TITLES[framework]}`}, not ${named}.`,
         `${dockerfile}, so OpsCrew writes the Dockerfile for it, or ${starts === undefined ? "remove pythonRuntime" : `set pythonRuntime to "${starts}" or remove it`}, ${AGAIN}.`,
       );
     }
@@ -361,7 +398,21 @@ export function designPythonBuild(input: PythonBuildInput): PythonBuildDesign {
   }
 
   if (input.recorded !== undefined) lines.push(...changeLines(input.recorded, settings));
-  return { settings, lines };
+  return { settings, lines, warnings };
+}
+
+/** The interface the Dockerfile would serve the app over with no `pythonInterface` set, if any. */
+function servedInterfaceOrNone(
+  runtime: PythonRuntime,
+  signals: PythonRuntimeSignals,
+  where: (field: PythonBuildField) => string,
+): PythonInterface | undefined {
+  try {
+    return servedInterface(runtime, {}, signals, where);
+  } catch (error) {
+    if (error instanceof OpsCrewError) return undefined;
+    throw error;
+  }
 }
 
 /** The app's entrypoints, each with the interface it is served over. */
@@ -394,8 +445,8 @@ function servedInterface(
     const mine = `${where("pythonInterface")} is "${chosen}"`;
     if (!serves.includes(chosen)) {
       refuse(
-        `${mine}, and ${named} serves only ${either(serves)}.`,
-        `Set pythonInterface to ${either(serves)} or remove it, or choose another pythonRuntime, ${AGAIN}.`,
+        `${mine}, and ${named} serves only ${quotedOr(serves)}.`,
+        `Set pythonInterface to ${quotedOr(serves)} or remove it, or choose another pythonRuntime, ${AGAIN}.`,
       );
     }
     if (chosen === "rsgi") {
@@ -424,13 +475,13 @@ function servedInterface(
       `Check that \`opscrew analyze\` reads the app's own folder, or build the image with your own Dockerfile (app.build.builder own-dockerfile), ${AGAIN}.`,
     );
   }
-  const fits = runtimesFor(matrixFramework(only.entrypoint.framework), (candidate) =>
+  const fits = runtimesFor(pythonMatrixFramework(only.entrypoint.framework), (candidate) =>
     (PYTHON_RUNTIME_MATRIX[candidate].interfaces as readonly PythonInterface[]).includes(only.kind),
   );
   const other = only.kind === "asgi" ? "WSGI" : "ASGI";
   return refuse(
     `${named} serves only ${other} apps, and OpsCrew found only ${only.kind === "asgi" ? "an ASGI" : "a WSGI"} application in this app (${only.entrypoint.target} in ${only.entrypoint.file}).`,
-    `Choose a runtime that serves it: ${either(fits)}; or add the app's ${other} application${only.entrypoint.framework === "django" ? ` (Django's ${other.toLowerCase()}.py)` : ""}, ${AGAIN}.`,
+    `Choose a runtime that serves it: ${quotedOr(fits)}; or add the app's ${other} application${only.entrypoint.framework === "django" ? ` (Django's ${other.toLowerCase()}.py)` : ""}, ${AGAIN}.`,
   );
 }
 
@@ -498,9 +549,9 @@ function proposedRuntime(input: PythonBuildInput): Proposal | undefined {
         signals,
         installed: input.installed,
         builder: input.builder,
-        chosen: input.chosen,
         set: { pythonRuntime: candidate.runtime },
         command: input.command,
+        ...(input.render === undefined ? {} : { render: input.render }),
       });
       return { ...candidate, settings };
     } catch (error) {
@@ -517,7 +568,7 @@ function proposalLines(
   framework: PythonFramework,
 ): string[] {
   const { runtime } = proposal;
-  const name = RUNTIME_NAMES[runtime];
+  const name = PYTHON_RUNTIME_NAMES[runtime];
   const image = "in the image it writes for that server, as a non-root user under tini";
   const why = proposal.installed
     ? `The app ${runtime === "daphne" ? "uses Django Channels and " : ""}installs ${name}: OpsCrew can run it ${image}`
@@ -566,7 +617,7 @@ export function pythonPlanNotes(
     const choose =
       more.length === 0
         ? ""
-        : ` For more workers, choose ${orText(more.map((r) => RUNTIME_NAMES[r]))}: ${orText(more.map((r) => `\`${command} --set build.pythonRuntime=${r}\``))}.`;
+        : ` For more workers, choose ${orText(more.map((r) => PYTHON_RUNTIME_NAMES[r]))}: ${orText(more.map((r) => `\`${command} --set build.pythonRuntime=${r}\``))}.`;
     const loses =
       "with more, the Hypercorn release OpsCrew pins loses the requests in flight when the app stops";
     const notApplied = [
@@ -600,35 +651,101 @@ export function pythonPlanNotes(
 /** The renderer's note in the Dockerfile it writes for a Python runtime, which names the runtime. */
 const DOCKERFILE_RUNTIME = /\(pythonRuntime "([\w-]+)" in /;
 
+/** What a Dockerfile OpsCrew wrote for a Python runtime holds of the plan's Python settings. */
+interface BakedPython {
+  runtime?: string;
+  /** The worker sizer's budget (`ENV OPSCREW_PYTHON_…`). */
+  env: Record<string, string>;
+  /** The server's command in the entrypoint, word by word. */
+  command: string[];
+}
+
+/** The Python settings written into the Dockerfile `text`. */
+function bakedPython(text: string): BakedPython {
+  const env: Record<string, string> = {};
+  let command: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("ENV ")) {
+      for (const pair of line.matchAll(/\b(OPSCREW_PYTHON_\w+)=(\S+)/g)) {
+        env[pair[1] as string] = pair[2] as string;
+      }
+    } else if (line.startsWith("exec ") && line !== 'exec "$@"') {
+      command = line
+        .slice("exec ".length)
+        .split(" ")
+        .map((word) => word.replace(/^(["'])(.*)\1$/, "$2"));
+    }
+  }
+  const runtime = DOCKERFILE_RUNTIME.exec(text)?.[1];
+  return { ...(runtime === undefined ? {} : { runtime }), env, command };
+}
+
+/** The value of the first of `flags` (`--name=value`) in `command`. */
+const flagOf = (command: readonly string[], ...flags: string[]) =>
+  command.find((word) => flags.some((flag) => word.startsWith(`${flag}=`)))?.replace(/^[^=]*=/, "");
+
+/** The application a command starts and the folder it starts it from. */
+const startedIn = (command: readonly string[]) =>
+  [flagOf(command, "--chdir", "--app-dir", "--working-dir"), command.at(-1)]
+    .filter((part) => part !== undefined)
+    .join(" ");
+
 /**
- * A warning when the Dockerfile the plan builds (`app.dockerfile`) exists and was not written for
- * the plan's Python settings: it serves another runtime than the plan's (or one the plan no longer
- * has), or the settings changed from `recorded`'s, the plan being replaced's. The Dockerfile
- * holds the server's command and its workers' budget, and adapt leaves a Dockerfile that exists as
- * it is, so the user deletes it for adapt to write it again. Undefined for the user's own
- * Dockerfile or another builder, and for a Dockerfile written for these settings.
+ * A warning when the Dockerfile in the repository at `path` (`existing`, its text) was not written
+ * for the plan's Python settings, naming each setting that differs: it compares what that
+ * Dockerfile holds (the runtime its note names, the worker sizer's budget, the server's interface,
+ * maximum of requests and application) with the Dockerfile OpsCrew would write for the plan now
+ * (`planned`; undefined for a plan without a Python runtime). Adapt leaves a Dockerfile that
+ * exists as it is, so the warning stays, on every design, until the user deletes the file for
+ * adapt to write it again. Undefined when they agree.
  */
-export async function pythonDockerfileWarning(
-  root: string,
-  plan: Pick<DeployPlan, "app">,
-  recorded: AppBuild | undefined,
+export function pythonDockerfileWarning(
+  path: string,
+  existing: string,
+  planned: string | undefined,
   command: string,
-): Promise<string | undefined> {
-  const build = plan.app.build;
-  if (build?.builder !== "generated-dockerfile") return undefined;
-  const path = plan.app.dockerfile;
-  const text = await readTextIfExists(join(root, ...path.split("/")));
-  if (text === undefined) return undefined;
-  const written = DOCKERFILE_RUNTIME.exec(text)?.[1];
-  const runtime = build.pythonRuntime;
-  const changed =
-    recorded !== undefined && PYTHON_FIELDS.some((field) => recorded[field] !== build[field]);
-  if (written === runtime && !changed) return undefined;
-  const now =
-    runtime === undefined
-      ? "the plan sets no pythonRuntime now"
-      : `the plan's Python settings now (pythonRuntime "${runtime}")`;
-  return `${path} was written for ${written === undefined ? "the app's server before" : `pythonRuntime "${written}"`}, not for ${now}, and \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete ${path}, then run \`opscrew analyze\`, \`${command}\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
+): string | undefined {
+  const has = bakedPython(existing);
+  const wants = planned === undefined ? undefined : bakedPython(planned);
+  const differs: string[] = [];
+  const differ = (setting: string, written: string | undefined, plan: string | undefined) => {
+    if (written === plan) return;
+    differs.push(
+      `${setting} (${written ?? "not set"} in the Dockerfile, ${plan ?? "not set"} in the plan)`,
+    );
+  };
+  differ("app.build.pythonRuntime", has.runtime, wants?.runtime);
+  if (differs.length === 0 && wants !== undefined) {
+    // The same runtime: its tuning, and the application it starts.
+    differ(
+      "app.build.pythonWorkers",
+      has.env.OPSCREW_PYTHON_FIXED_WORKERS,
+      wants.env.OPSCREW_PYTHON_FIXED_WORKERS,
+    );
+    differ(
+      "app.build.pythonWorkerMemoryMb",
+      has.env.OPSCREW_PYTHON_PER_WORKER_MB,
+      wants.env.OPSCREW_PYTHON_PER_WORKER_MB,
+    );
+    const maximum = ["--max-requests", "--limit-max-requests"];
+    differ(
+      "app.build.pythonMaxRequests",
+      flagOf(has.command, ...maximum),
+      flagOf(wants.command, ...maximum),
+    );
+    const before = differs.length;
+    differ(
+      "app.build.pythonInterface",
+      flagOf(has.command, "--interface"),
+      flagOf(wants.command, "--interface"),
+    );
+    // Only Granian names the interface; for the others it shows in the application they start.
+    if (differs.length === before) {
+      differ("the application the server starts", startedIn(has.command), startedIn(wants.command));
+    }
+  }
+  if (differs.length === 0) return undefined;
+  return `${path} was written for other Python settings than the plan's: ${listText(differs)}. \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete ${path}, then run \`opscrew analyze\`, \`${command}\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
 }
 
 /** The most `-r` includes, one inside the other, {@link installedPythonServers} follows. */
@@ -640,6 +757,9 @@ const INCLUDE = /^(?:-r|--requirement)(?:\s+|=|(?=\S))(\S+)/;
 /** A requirement's name and extras (`uvicorn[standard]>=0.30`). */
 const REQUIREMENT = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?/;
 
+/** A requirements file the image copies from the app's folder (`COPY requirements*.txt ./`). */
+const COPIED = /^requirements[^/]*\.txt$/;
+
 /** The extras that install a server, and the worker package that requires Uvicorn, as detection reads them. */
 const SERVER_EVIDENCE: Readonly<Record<PythonServer, readonly string[]>> = {
   daphne: ["daphne", "channels[daphne]"],
@@ -650,13 +770,17 @@ const SERVER_EVIDENCE: Readonly<Record<PythonServer, readonly string[]>> = {
 };
 
 /**
- * The requirements `pip install -r <file>` installs: the file's own and those of the files it
- * includes with `-r`, each read once, inside the repository, at most {@link MAX_INCLUDE_DEPTH}
- * includes deep. Each is its normalized name, and `name[extra]` for each extra. A `-c` constraints
- * file installs nothing.
+ * The requirements `pip install -r <file>` installs in the image: those of `file`, a
+ * `requirements*.txt` in the app's folder `dir`, and of the files it includes with `-r` that the
+ * image copies too (other `requirements*.txt` files of that folder), each read once, at most
+ * {@link MAX_INCLUDE_DEPTH} includes deep. Each is its normalized name, and `name[extra]` for each
+ * extra; one with an environment marker (`; python_version >= "3.9"`) counts. A `-c` constraints
+ * file installs nothing, and neither does an include that can't be read (a missing file, a
+ * folder).
  */
 async function requirementsOf(
   root: string,
+  dir: string,
   file: string,
   depth = 0,
   seen = new Set<string>(),
@@ -664,15 +788,17 @@ async function requirementsOf(
   const found = new Set<string>();
   if (seen.has(file)) return found;
   seen.add(file);
-  const text = await readTextIfExists(join(root, ...file.split("/")));
+  const text = await readTextIfExists(join(root, ...under(dir, file).split("/"))).catch(
+    () => undefined,
+  );
   for (const raw of (text ?? "").split(/\r?\n/)) {
     const line = raw.replace(/(^|\s)#.*$/, "").trim();
     const include = INCLUDE.exec(line)?.[1];
     if (include !== undefined) {
-      const path = posix.normalize(posix.join(posix.dirname(file), include.replace(/\\/g, "/")));
-      const inside = !posix.isAbsolute(path) && path !== ".." && !path.startsWith("../");
-      if (inside && depth < MAX_INCLUDE_DEPTH) {
-        for (const name of await requirementsOf(root, path, depth + 1, seen)) found.add(name);
+      // pip reads an include from the folder of the file that names it: here, the app's.
+      const name = posix.normalize(include.replace(/\\/g, "/"));
+      if (COPIED.test(name) && depth < MAX_INCLUDE_DEPTH) {
+        for (const each of await requirementsOf(root, dir, name, depth + 1, seen)) found.add(each);
       }
       continue;
     }
@@ -691,8 +817,8 @@ async function requirementsOf(
  * The servers among detection's (`signals.servers`) that the image OpsCrew writes installs with
  * the app's dependencies. For a pip project the image runs `pip install -r requirements.txt` in
  * the app's folder, so a server listed only in another requirements file, which detection reads
- * too, is not installed: only those `requirements.txt` lists, itself or through its `-r` includes,
- * are. Poetry, uv and Pipenv install the project's own dependencies, which are detection's.
+ * too, is not installed: only those `requirements.txt` lists, itself or through the `-r` includes
+ * the image copies, are. Poetry, uv and Pipenv install the project's own dependencies, which are detection's.
  */
 export async function installedPythonServers(
   root: string,
@@ -700,28 +826,37 @@ export async function installedPythonServers(
   signals: Pick<PythonRuntimeSignals, "servers">,
 ): Promise<PythonServer[]> {
   if (["poetry", "uv", "pipenv"].includes(facts.packageManager)) return [...signals.servers];
-  const installed = await requirementsOf(root, under(appDirOf(facts), "requirements.txt"));
+  const installed = await requirementsOf(root, appDirOf(facts), "requirements.txt");
   return signals.servers.filter((server) =>
     SERVER_EVIDENCE[server].some((requirement) => installed.has(requirement)),
   );
 }
 
+/** The folders of the repository at `root` that hold a `manage.py`, for {@link servedPythonApp}. */
+export async function managePyFolders(root: string): Promise<string[]> {
+  const { files } = await listProjectFiles(root);
+  return files
+    .filter((file) => posix.basename(file) === "manage.py")
+    .map((file) => posix.dirname(file));
+}
+
 /**
  * The app the Dockerfile for the build's Python runtime starts the server with
- * (`renderDockerAssets`' `pythonApp`), from detection in the repository at `root`: the entrypoint
- * of the interface the server calls the app over, and for Django the folder of `manage.py`. A
- * Django project has both entrypoints: the one of `pythonInterface`, which design fills, else as
- * the renderer chooses, ASGI where the runtime serves it. Undefined without a runtime or an
- * entrypoint, which the renderer refuses in plain words.
+ * (`renderDockerAssets`' `pythonApp`), from detection's `signals`: the entrypoint of the interface
+ * the server calls the app over, and for Django the folder of `manage.py` (the nearest of
+ * `managePy`, {@link managePyFolders}, above the entrypoint). A Django project has both
+ * entrypoints: the one of `pythonInterface`, which design fills, else as the renderer chooses,
+ * ASGI where the runtime serves it. Undefined without a runtime or an entrypoint, which the
+ * renderer refuses in plain words.
  */
-export async function pythonServedApp(
-  root: string,
+export function servedPythonApp(
   facts: ProjectFacts,
+  signals: Pick<PythonRuntimeSignals, "asgi" | "wsgi">,
+  managePy: readonly string[],
   build: Pick<AppBuild, "pythonRuntime" | "pythonInterface"> | undefined,
-): Promise<PythonServedApp | undefined> {
+): PythonServedApp | undefined {
   const runtime = build?.pythonRuntime;
   if (runtime === undefined) return undefined;
-  const signals = await detectPythonRuntime(root, facts.appDir);
   const serves: readonly PythonInterface[] = PYTHON_RUNTIME_MATRIX[runtime].interfaces;
   const kind = build?.pythonInterface ?? (serves.includes("asgi") ? "asgi" : "wsgi");
   const django = (signals.asgi ?? signals.wsgi)?.framework === "django";
@@ -736,10 +871,7 @@ export async function pythonServedApp(
   if (!django) return app;
   // manage.py's folder, relative to the app's: the nearest one above the entrypoint.
   const dir = appDirOf(facts);
-  const { files } = await listProjectFiles(root);
-  const folders = files
-    .filter((file) => posix.basename(file) === "manage.py")
-    .map((file) => posix.dirname(file))
+  const folders = managePy
     .filter(
       (folder) =>
         (folder === "." || entrypoint.file.startsWith(`${folder}/`)) &&
@@ -748,4 +880,15 @@ export async function pythonServedApp(
     .sort((a, b) => b.length - a.length);
   const folder = folders[0] === undefined ? "." : posix.relative(dir, folders[0]) || ".";
   return folder === "." ? app : { ...app, managePyFolder: folder };
+}
+
+/** {@link servedPythonApp} for the repository at `root`, as detection reads it now. */
+export async function pythonServedApp(
+  root: string,
+  facts: ProjectFacts,
+  build: Pick<AppBuild, "pythonRuntime" | "pythonInterface"> | undefined,
+): Promise<PythonServedApp | undefined> {
+  if (build?.pythonRuntime === undefined) return undefined;
+  const signals = await detectPythonRuntime(root, facts.appDir);
+  return servedPythonApp(facts, signals, await managePyFolders(root), build);
 }

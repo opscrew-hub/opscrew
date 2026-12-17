@@ -3,8 +3,15 @@
 // Every runtime is let through the release gate; python-runtime-gate.test.ts runs with today's.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { type Architecture, type ProjectFacts, writeArtifact } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import {
+  type Architecture,
+  type ProjectFacts,
+  PYTHON_RUNTIMES,
+  setEnabledPythonRuntimesForTests,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { plannedPythonDockerfile } from "../adapt/build-files";
 import {
   createTestPhaseDeps,
   euCatalog,
@@ -14,16 +21,7 @@ import {
 } from "../testing";
 import { runDesign } from "./run";
 
-vi.mock("../../../plan-schema/src/python-runtime-gate", () => ({
-  ENABLED_PYTHON_RUNTIMES: [
-    "gunicorn",
-    "gunicorn-uvicorn",
-    "uvicorn",
-    "granian",
-    "hypercorn",
-    "daphne",
-  ],
-}));
+setEnabledPythonRuntimesForTests(PYTHON_RUNTIMES);
 
 /** A repository of `files`, analyzed as `facts`. */
 async function setup(facts: ProjectFacts, files: Record<string, string>): Promise<TestPhaseDeps> {
@@ -194,7 +192,68 @@ describe("design: Python runtimes (084)", () => {
       setFlags: ["build.pythonRuntime=granian"],
     });
     expect(result.warnings.join("\n")).toContain(
-      "Dockerfile was written for the app's server before, not for the plan's Python settings now (pythonRuntime \"granian\"), and `opscrew adapt` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete Dockerfile, then run `opscrew analyze`, `opscrew design` and `opscrew adapt`: adapt writes the Dockerfile for the plan.",
+      "Dockerfile was written for other Python settings than the plan's: app.build.pythonRuntime (not set in the Dockerfile, granian in the plan). `opscrew adapt` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete Dockerfile, then run `opscrew analyze`, `opscrew design` and `opscrew adapt`: adapt writes the Dockerfile for the plan.",
+    );
+  });
+
+  it("names the tuning setting the Dockerfile lacks, on the run that changes it and on every run after", async () => {
+    const deps = await setup(fastapi(), FASTAPI_FILES);
+    const first = await runDesign(deps, {
+      catalog: euCatalog(),
+      setFlags: ["build.pythonRuntime=granian"],
+    });
+    // The Dockerfile adapt writes for that plan.
+    const written = await plannedPythonDockerfile(deps.paths.root, fastapi(), first.plan);
+    await writeFile(join(deps.paths.root, "Dockerfile"), written ?? "");
+    const same = await runDesign(deps, { catalog: euCatalog() });
+    expect(same.warnings.join("\n")).not.toContain("was written for other Python settings");
+
+    const stale =
+      "Dockerfile was written for other Python settings than the plan's: app.build.pythonWorkers (not set in the Dockerfile, 3 in the plan). `opscrew adapt` leaves a Dockerfile that exists as it is";
+    const changed = await runDesign(deps, {
+      catalog: euCatalog(),
+      setFlags: ["build.pythonWorkers=3"],
+    });
+    expect(changed.warnings.join("\n")).toContain(stale);
+    // The plan now holds the setting and nothing changes, and the Dockerfile is still the old one.
+    const after = await runDesign(deps, { catalog: euCatalog() });
+    expect(after.plan.app.build?.pythonWorkers).toBe(3);
+    expect(after.warnings.join("\n")).toContain(stale);
+  });
+
+  it("refuses an entrypoint OpsCrew's Dockerfile can't start, and proposes no runtime for it", async () => {
+    // A folder Python can't import: the renderer refuses "my-api.main:app".
+    const deps = await setup(fastapi(), {
+      "requirements.txt": "fastapi==0.115.0\ngranian==2.8.5\n",
+      "my-api/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+    });
+    await runDesign(deps, { catalog: euCatalog() });
+    expect(deps.reporter.text()).not.toContain("build.pythonRuntime=");
+    const before = await readFile(deps.paths.files.plan, "utf8");
+    await expect(
+      runDesign(deps, { catalog: euCatalog(), setFlags: ["build.pythonRuntime=granian"] }),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message:
+        'OpsCrew can\'t write its Dockerfile for pythonRuntime "granian" (--set build.pythonRuntime). The app\'s entrypoint "my-api.main:app" is not a Python module and callable (module:callable).',
+      hint: "Change that in the app's code, or build the image with your own Dockerfile (app.build.builder own-dockerfile), then run opscrew design again.",
+    });
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+  });
+
+  it("warns when plan.yaml keeps an interface the app's code no longer asks for", async () => {
+    const deps = await setup(django(), djangoFiles(SETTINGS));
+    const first = await runDesign(deps, {
+      catalog: euCatalog(),
+      setFlags: ["build.pythonRuntime=granian"],
+    });
+    expect(first.plan.app.build?.pythonInterface).toBe("wsgi");
+    // Django Channels is added: its websockets need ASGI.
+    await writeFile(join(deps.paths.root, "requirements.txt"), "django==5.2\nchannels==4.2\n");
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.app.build?.pythonInterface).toBe("wsgi");
+    expect(result.warnings.join("\n")).toContain(
+      'app.build.pythonInterface in opscrew/plan.yaml is "wsgi", and OpsCrew now reads this app as served over ASGI (it uses Django Channels, whose websockets need ASGI). The plan keeps "wsgi". To serve it over ASGI, remove the line app.build.pythonInterface from opscrew/plan.yaml, then run `opscrew design` again',
     );
   });
 

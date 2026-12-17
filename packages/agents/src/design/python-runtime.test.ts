@@ -4,29 +4,30 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { OpsCrewError } from "@opscrew/core";
 import type { PythonRuntimeSignals } from "@opscrew/detect";
-import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
-import { describe, expect, it, vi } from "vitest";
+import {
+  type AppBuild,
+  type DeployPlan,
+  type ProjectFacts,
+  PYTHON_RUNTIMES,
+  setEnabledPythonRuntimesForTests,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { pythonRuntimeDockerfileOf } from "../adapt/build-files";
 import { makeFacts } from "../testing";
 import {
   designPythonBuild,
   installedPythonServers,
   type PythonBuildInput,
+  type PythonSettings,
+  pythonDockerfileWarning,
   pythonPlanNotes,
   pythonServedApp,
   pythonSetFlags,
 } from "./python-runtime";
 
-vi.mock("../../../plan-schema/src/python-runtime-gate", () => ({
-  ENABLED_PYTHON_RUNTIMES: [
-    "gunicorn",
-    "gunicorn-uvicorn",
-    "uvicorn",
-    "granian",
-    "hypercorn",
-    "daphne",
-  ],
-}));
+setEnabledPythonRuntimesForTests(PYTHON_RUNTIMES);
 
 const python = (o: Partial<ProjectFacts> = {}) =>
   makeFacts({ name: "api", languages: ["python"], packageManager: "pip", port: 8000, ...o });
@@ -71,7 +72,6 @@ function input(o: Partial<PythonBuildInput> = {}): PythonBuildInput {
     signals: FASTAPI_SIGNALS,
     installed: [],
     builder: "generated-dockerfile",
-    chosen: "auto",
     command: COMMAND,
     ...o,
   };
@@ -115,6 +115,38 @@ describe("pythonSetFlags", () => {
       pythonWorkers: "auto",
     });
     expect(pythonSetFlags(undefined)).toEqual({ settings: {}, rest: [] });
+  });
+
+  it("reads app.build.<setting>, the setting's place in the plan, the same", () => {
+    expect(
+      pythonSetFlags(["app.build.pythonRuntime=granian", "app.build.pythonWorkers=auto"]),
+    ).toEqual({ settings: { pythonRuntime: "granian", pythonWorkers: "auto" }, rest: [] });
+  });
+
+  it("refuses a Python setting written another way, which would otherwise change nothing", () => {
+    const another = (flag: string, field: string) =>
+      `--set ${flag} is not how opscrew design takes a Python setting. | Write it as --set build.${field}=<value>.`;
+    expect(refusal(() => pythonSetFlags(["pythonRuntime=granian"]))).toBe(
+      another("pythonRuntime=granian", "pythonRuntime"),
+    );
+    expect(refusal(() => pythonSetFlags(["build.PythonRuntime=granian"]))).toBe(
+      another("build.PythonRuntime=granian", "pythonRuntime"),
+    );
+    expect(refusal(() => pythonSetFlags(["app.pythonWorkers=2"]))).toBe(
+      another("app.pythonWorkers=2", "pythonWorkers"),
+    );
+    expect(refusal(() => pythonSetFlags(["pythonworkers"]))).toBe(
+      another("pythonworkers", "pythonWorkers"),
+    );
+    // A Python setting --set never takes, written another way.
+    expect(refusal(() => pythonSetFlags(["app.build.PythonInterface=asgi"]))).toBe(
+      "--set app.build.PythonInterface=asgi names no Python setting opscrew design takes. | Use build.pythonRuntime and build.pythonWorkers, as --set build.<setting>=<value>; set the app's other Python settings in opscrew/declared.yaml (app.build).",
+    );
+    // Another feature's flag passes on.
+    expect(pythonSetFlags(["build.phpRuntime=frankenphp", "runtime=python"]).rest).toEqual([
+      "build.phpRuntime=frankenphp",
+      "runtime=python",
+    ]);
   });
 
   it("lets a later flag for the same setting win", () => {
@@ -214,6 +246,87 @@ describe("designPythonBuild: the runtime and its settings", () => {
       "  app.build.pythonRuntime: gunicorn → uvicorn",
       "  app.build.pythonInterface: wsgi → asgi",
     ]);
+  });
+
+  it("warns when plan.yaml keeps an interface that detection no longer chooses", () => {
+    // Design filled wsgi for this Django app; Channels was added since.
+    const kept = recorded({ pythonRuntime: "granian", pythonInterface: "wsgi" });
+    const design = designPythonBuild(
+      input({ facts: DJANGO, signals: CHANNELS_SIGNALS, recorded: kept }),
+    );
+    expect(design.settings).toEqual({ pythonRuntime: "granian", pythonInterface: "wsgi" });
+    expect(design.lines).toEqual([]);
+    expect(design.warnings).toEqual([
+      'app.build.pythonInterface in opscrew/plan.yaml is "wsgi", and OpsCrew now reads this app as served over ASGI (it uses Django Channels, whose websockets need ASGI). The plan keeps "wsgi". To serve it over ASGI, remove the line app.build.pythonInterface from opscrew/plan.yaml, then run `opscrew design` again; to keep "wsgi" without this warning, set app.build.pythonInterface in opscrew/declared.yaml.',
+    ]);
+    // The other way, without Channels.
+    expect(
+      designPythonBuild(
+        input({
+          facts: DJANGO,
+          signals: DJANGO_SIGNALS,
+          recorded: recorded({ pythonRuntime: "granian", pythonInterface: "asgi" }),
+        }),
+      ).warnings,
+    ).toEqual([
+      'app.build.pythonInterface in opscrew/plan.yaml is "asgi", and OpsCrew now reads this app as served over WSGI. The plan keeps "asgi". To serve it over WSGI, remove the line app.build.pythonInterface from opscrew/plan.yaml, then run `opscrew design` again; to keep "asgi" without this warning, set app.build.pythonInterface in opscrew/declared.yaml.',
+    ]);
+    // The user's own choice in declared.yaml, and an interface detection still chooses, say nothing.
+    expect(
+      designPythonBuild(
+        input({
+          facts: DJANGO,
+          signals: CHANNELS_SIGNALS,
+          recorded: kept,
+          declared: { settings: { pythonInterface: "wsgi" }, file: "opscrew/declared.yaml" },
+        }),
+      ).warnings,
+    ).toEqual([]);
+    expect(
+      designPythonBuild(input({ facts: DJANGO, signals: DJANGO_SIGNALS, recorded: kept })).warnings,
+    ).toEqual([]);
+  });
+
+  it("refuses what the renderer refuses, in the renderer's own words", () => {
+    const seen: PythonSettings[] = [];
+    designPythonBuild(
+      input({ set: { pythonRuntime: "granian" }, render: (settings) => seen.push(settings) }),
+    );
+    // The renderer gets the settings the plan would hold.
+    expect(seen).toEqual([{ pythonRuntime: "granian", pythonInterface: "asgi" }]);
+    expect(
+      refusal(() =>
+        designPythonBuild(
+          input({
+            set: { pythonRuntime: "granian" },
+            render: () => {
+              throw new OpsCrewError("INVALID_INPUT", "The renderer refuses it.", {
+                hint: "Do this instead.",
+              });
+            },
+          }),
+        ),
+      ),
+    ).toBe(
+      "OpsCrew can't write its Dockerfile for pythonRuntime \"granian\" (--set build.pythonRuntime). The renderer refuses it. | Change that in the app's code, or build the image with your own Dockerfile (app.build.builder own-dockerfile), then run opscrew design again.",
+    );
+    // Another builder's image is not rendered.
+    let rendered = 0;
+    designPythonBuild(
+      input({
+        builder: "railpack",
+        set: { pythonRuntime: "uvicorn" },
+        render: () => rendered++,
+      }),
+    );
+    designPythonBuild(
+      input({
+        builder: "own-dockerfile",
+        set: { pythonRuntime: "uvicorn" },
+        render: () => rendered++,
+      }),
+    );
+    expect(rendered).toBe(0);
   });
 
   it("refuses a runtime the app's framework can't use (PYTHON_RUNTIME_MATRIX)", () => {
@@ -351,7 +464,7 @@ describe("designPythonBuild: the runtime and its settings", () => {
 
 describe("designPythonBuild: the builder", () => {
   it("takes on Railpack only the server Railpack starts for the framework", () => {
-    const railpack = { builder: "railpack", chosen: "user" } as const;
+    const railpack = { builder: "railpack" } as const;
     expect(
       designPythonBuild(input({ ...railpack, set: { pythonRuntime: "uvicorn" } })).settings,
     ).toEqual({ pythonRuntime: "uvicorn" });
@@ -399,9 +512,7 @@ describe("designPythonBuild: the builder", () => {
   it("refuses every runtime on Buildpacks", () => {
     expect(
       refusal(() =>
-        designPythonBuild(
-          input({ builder: "buildpacks", chosen: "user", set: { pythonRuntime: "uvicorn" } }),
-        ),
+        designPythonBuild(input({ builder: "buildpacks", set: { pythonRuntime: "uvicorn" } })),
       ),
     ).toContain(
       'pythonRuntime "uvicorn" (--set build.pythonRuntime) runs only in an image built by Railpack or from a Dockerfile, and Buildpacks builds this app\'s image (app.build.builder).',
@@ -511,9 +622,20 @@ describe("designPythonBuild: proposals", () => {
       }).lines,
     ).toEqual([]);
     expect(proposed({ builder: "own-dockerfile", installed: ["granian"] }).lines).toEqual([]);
-    expect(proposed({ builder: "railpack", chosen: "user", installed: ["granian"] }).lines).toEqual(
-      [],
+    expect(proposed({ builder: "railpack", installed: ["granian"] }).lines).toEqual([]);
+  });
+
+  it("proposes no runtime whose Dockerfile the renderer refuses", () => {
+    const render = (settings: PythonSettings) => {
+      if (settings.pythonRuntime === "uvicorn") {
+        throw new OpsCrewError("INVALID_INPUT", "The renderer refuses it.");
+      }
+    };
+    // Uvicorn first for an app that installs both: the next one the renderer takes is proposed.
+    expect(proposed({ installed: ["uvicorn", "hypercorn"], render }).lines).toContain(
+      "  + app.build.pythonRuntime: hypercorn",
     );
+    expect(proposed({ render }).lines).toEqual([]);
   });
 });
 
@@ -598,6 +720,84 @@ describe("pythonPlanNotes", () => {
   });
 });
 
+describe("pythonDockerfileWarning", () => {
+  const MAIN = { target: "main:app", framework: "fastapi" } as const;
+  /** The Dockerfile OpsCrew writes for a FastAPI app's build. */
+  const written = (build: Partial<AppBuild>) =>
+    pythonRuntimeDockerfileOf(FASTAPI, { build: recorded(build) }, 8000, MAIN);
+  const GRANIAN = { pythonRuntime: "granian", pythonInterface: "asgi" } as const;
+  const UVICORN = { pythonRuntime: "uvicorn", pythonInterface: "asgi" } as const;
+  const warning = (existing: string, planned: string | undefined) =>
+    pythonDockerfileWarning("Dockerfile", existing, planned, COMMAND);
+  const text = (differs: string) =>
+    `Dockerfile was written for other Python settings than the plan's: ${differs}. \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete Dockerfile, then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
+
+  it("says nothing for the Dockerfile the plan gives, whatever the plan was before", () => {
+    expect(warning(written(GRANIAN), written(GRANIAN))).toBeUndefined();
+    const tuned = { ...UVICORN, pythonWorkers: 4, pythonMaxRequests: 500 };
+    expect(warning(written(tuned), written(tuned))).toBeUndefined();
+    // A Dockerfile for no runtime, and a plan with none.
+    expect(warning("FROM python:3.14-slim\nCMD uvicorn main:app\n", undefined)).toBeUndefined();
+  });
+
+  it("names the runtime when the Dockerfile serves another one, or the plan has none", () => {
+    expect(warning(written(GRANIAN), written(UVICORN))).toBe(
+      text("app.build.pythonRuntime (granian in the Dockerfile, uvicorn in the plan)"),
+    );
+    expect(warning(written(GRANIAN), undefined)).toBe(
+      text("app.build.pythonRuntime (granian in the Dockerfile, not set in the plan)"),
+    );
+    // A Dockerfile written before the plan had a runtime.
+    expect(warning("FROM python:3.14-slim\nCMD uvicorn main:app\n", written(GRANIAN))).toBe(
+      text("app.build.pythonRuntime (not set in the Dockerfile, granian in the plan)"),
+    );
+  });
+
+  it("names each tuning setting the Dockerfile holds another value of", () => {
+    expect(warning(written(UVICORN), written({ ...UVICORN, pythonWorkers: 4 }))).toBe(
+      text("app.build.pythonWorkers (not set in the Dockerfile, 4 in the plan)"),
+    );
+    expect(
+      warning(
+        written({ ...UVICORN, pythonWorkers: 4, pythonWorkerMemoryMb: 128 }),
+        written({ ...UVICORN, pythonWorkers: 2, pythonMaxRequests: 500 }),
+      ),
+    ).toBe(
+      text(
+        "app.build.pythonWorkers (4 in the Dockerfile, 2 in the plan), app.build.pythonWorkerMemoryMb (128 in the Dockerfile, 80 in the plan) and app.build.pythonMaxRequests (not set in the Dockerfile, 500 in the plan)",
+      ),
+    );
+  });
+
+  it("names the interface, or the application the server starts", () => {
+    const django = (build: Partial<AppBuild>, target: string) =>
+      pythonRuntimeDockerfileOf(DJANGO, { build: recorded(build) }, 8000, {
+        target,
+        framework: "django",
+      });
+    expect(
+      warning(
+        django({ pythonRuntime: "granian", pythonInterface: "wsgi" }, "config.wsgi:application"),
+        django({ pythonRuntime: "granian", pythonInterface: "asgi" }, "config.asgi:application"),
+      ),
+    ).toBe(text("app.build.pythonInterface (wsgi in the Dockerfile, asgi in the plan)"));
+    // The entrypoint moved: the Dockerfile starts a module the app no longer has.
+    expect(
+      warning(
+        written(UVICORN),
+        pythonRuntimeDockerfileOf(FASTAPI, { build: recorded(UVICORN) }, 8000, {
+          target: "api.main:app",
+          framework: "fastapi",
+        }),
+      ),
+    ).toBe(
+      text(
+        "the application the server starts (main:app in the Dockerfile, api.main:app in the plan)",
+      ),
+    );
+  });
+});
+
 async function repo(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-python-runtime-"));
   for (const [path, content] of Object.entries(files)) {
@@ -624,29 +824,86 @@ describe("installedPythonServers", () => {
     ]);
   });
 
-  it("follows -r includes inside the repository, and never a -c constraints file", async () => {
+  it("follows the -r includes the image copies, and never a -c constraints file", async () => {
+    // The image copies requirements*.txt from the app's folder, then installs requirements.txt.
     const root = await repo({
-      "requirements.txt": "-r requirements/base.txt\n--requirement=requirements/web.txt\n",
-      "requirements/base.txt": "fastapi[standard]>=0.115\n-c constraints.txt\n",
-      "requirements/web.txt": "Granian>=2.8.5\n-r base.txt\n",
-      "requirements/constraints.txt": "hypercorn==0.18.0\n",
+      "requirements.txt": "-r requirements-base.txt\n--requirement=requirements-web.txt\n",
+      "requirements-base.txt": "fastapi[standard]>=0.115\n-c constraints.txt\n",
+      "requirements-web.txt": "Granian>=2.8.5\n-r ./requirements-base.txt\n",
+      "constraints.txt": "hypercorn==0.18.0\n",
     });
     expect(
       await installedPythonServers(root, FASTAPI, detected(["granian", "hypercorn", "uvicorn"])),
     ).toEqual(["granian", "uvicorn"]);
   });
 
-  it("stops at an include cycle, a file outside the repository and five levels of includes", async () => {
-    const chain: Record<string, string> = { "requirements.txt": "-r r1.txt\n" };
-    for (let level = 1; level <= 6; level++) {
-      chain[`r${level}.txt`] = level === 6 ? "granian\n" : `-r r${level + 1}.txt\n`;
-    }
-    expect(await installedPythonServers(await repo(chain), FASTAPI, detected(["granian"]))).toEqual(
-      [],
-    );
+  it("counts no include the image doesn't copy, though the file is in the repository", async () => {
     const root = await repo({
-      "app/requirements.txt": "-r ../../outside.txt\n-r loop.txt\n",
-      "app/loop.txt": "-r requirements.txt\ndaphne\nchannels[daphne]\n",
+      "app/requirements.txt":
+        "-r requirements/web.txt\n-r base.txt\n-r ../requirements-shared.txt\nfastapi\n",
+      // In a folder, by another name, and outside the app's folder: none is in the image.
+      "app/requirements/web.txt": "granian\n",
+      "app/base.txt": "hypercorn\n",
+      "requirements-shared.txt": "uvicorn\n",
+    });
+    expect(
+      await installedPythonServers(
+        root,
+        python({ appDir: "app" }),
+        detected(["granian", "hypercorn", "uvicorn"]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("never reads an include outside the repository, though the file is there", async () => {
+    const home = await repo({
+      "repo/requirements.txt": "-r ../requirements-outside.txt\nfastapi\n",
+      "requirements-outside.txt": "granian\n",
+    });
+    expect(
+      await installedPythonServers(join(home, "repo"), FASTAPI, detected(["granian"])),
+    ).toEqual([]);
+  });
+
+  it("installs nothing from an include that is a folder or is missing, and does not fail", async () => {
+    const root = await repo({
+      "requirements.txt": "-r requirements-extra.txt\n-r requirements-none.txt\nuvicorn\n",
+      "requirements-extra.txt/web.txt": "granian\n",
+    });
+    expect(await installedPythonServers(root, FASTAPI, detected(["granian", "uvicorn"]))).toEqual([
+      "uvicorn",
+    ]);
+    // requirements.txt itself a folder: the image's build fails, not design.
+    const folder = await repo({ "requirements.txt/base.txt": "uvicorn\n" });
+    expect(await installedPythonServers(folder, FASTAPI, detected(["uvicorn"]))).toEqual([]);
+  });
+
+  it("counts a requirement with an environment marker as installed", async () => {
+    const root = await repo({
+      "requirements.txt":
+        'uvicorn[standard]==0.34.0 ; python_version >= "3.9"\ngranian; sys_platform == "linux"\n',
+    });
+    expect(await installedPythonServers(root, FASTAPI, detected(["granian", "uvicorn"]))).toEqual([
+      "granian",
+      "uvicorn",
+    ]);
+  });
+
+  it("stops at an include cycle and at five levels of includes", async () => {
+    const chain: Record<string, string> = { "requirements.txt": "-r requirements-1.txt\n" };
+    for (let level = 1; level <= 6; level++) {
+      chain[`requirements-${level}.txt`] =
+        level === 6
+          ? "granian\n"
+          : `-r requirements-${level + 1}.txt\n${level === 5 ? "hypercorn\n" : ""}`;
+    }
+    // The fifth include is read, the sixth is not.
+    expect(
+      await installedPythonServers(await repo(chain), FASTAPI, detected(["granian", "hypercorn"])),
+    ).toEqual(["hypercorn"]);
+    const root = await repo({
+      "app/requirements.txt": "-r requirements-loop.txt\n",
+      "app/requirements-loop.txt": "-r requirements.txt\ndaphne\nchannels[daphne]\n",
     });
     expect(
       await installedPythonServers(

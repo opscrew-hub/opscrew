@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { HomeNetwork, HostFacts, SwapDeviceFact } from "@opscrew/connector-ssh-host";
 import type { ComputeCatalog, VpsProviderId } from "@opscrew/contracts";
 import {
@@ -8,6 +9,7 @@ import {
   lowerFirst,
   OpsCrewError,
   plural,
+  readTextIfExists,
   toPosixRelative,
 } from "@opscrew/core";
 import {
@@ -68,6 +70,7 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
+import { plannedPythonDockerfile, pythonRuntimeDockerfileOf } from "../adapt/build-files";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
@@ -155,6 +158,7 @@ import { vercelAdditions } from "./additions";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
 import {
+  appBuildOf,
   type BuilderChoice,
   chooseBuilder,
   phpExtensionsLine,
@@ -245,10 +249,12 @@ import { checkPythonApp } from "./python-checks";
 import {
   designPythonBuild,
   installedPythonServers,
+  managePyFolders,
   pythonDockerfileWarning,
   pythonPlanNotes,
   pythonSetFlags,
   pythonSettingsOf,
+  servedPythonApp,
 } from "./python-runtime";
 import { releaseCommandNote } from "./release";
 import { resolveRuntime } from "./runtime-version";
@@ -1775,15 +1781,26 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     }
     if (choice.runtime.language === "python") {
       // Feature 084: the Python runtime and its tuning, from --set, declared.yaml and plan.yaml.
-      pythonSignals = await detectPythonRuntime(paths.root, facts.appDir);
+      const detected = await detectPythonRuntime(paths.root, facts.appDir);
+      pythonSignals = detected;
       const declaredPython = pythonSettingsOf(inputs.declared?.app?.build);
       const recorded = (basis?.plan ?? previous)?.app.build;
+      const managePy = await managePyFolders(paths.root);
       const python = designPythonBuild({
         facts,
-        signals: pythonSignals,
-        installed: await installedPythonServers(paths.root, facts, pythonSignals),
+        signals: detected,
+        installed: await installedPythonServers(paths.root, facts, detected),
         builder: choice.builder,
-        chosen: choice.chosen,
+        // The renderer's own refusals, before anything is written: adapt runs the same renderer.
+        render: (settings) => {
+          const pythonBuild = appBuildOf({ ...choice, python: settings }, facts);
+          pythonRuntimeDockerfileOf(
+            facts,
+            { build: pythonBuild },
+            facts.port ?? 8000,
+            servedPythonApp(facts, detected, managePy, pythonBuild),
+          );
+        },
         ...(recorded === undefined ? {} : { recorded }),
         ...(Object.keys(declaredPython).length === 0
           ? {}
@@ -1797,6 +1814,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         command: designCommand,
       });
       for (const line of python.lines) reporter.info(say(line));
+      for (const warning of python.warnings) warn(warning);
       build = { ...choice, python: python.settings };
     }
   }
@@ -2111,13 +2129,22 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const notes = pythonPlanNotes(plan, facts, pythonSignals, designCommand);
     for (const line of notes.lines) reporter.info(say(line));
     for (const warning of notes.warnings) warn(warning);
-    const stale = await pythonDockerfileWarning(
-      paths.root,
-      plan,
-      (basis?.plan ?? previous)?.app.build,
-      designCommand,
-    );
-    if (stale !== undefined) warn(stale);
+    if (plan.app.build?.builder === "generated-dockerfile") {
+      // A Dockerfile in the repository that was written for other Python settings: adapt leaves
+      // it as it is, so design says which setting differs, on every run, until it is deleted.
+      const dockerfile = plan.app.dockerfile;
+      const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
+      const stale =
+        existing === undefined
+          ? undefined
+          : pythonDockerfileWarning(
+              dockerfile,
+              existing,
+              await plannedPythonDockerfile(paths.root, facts, plan),
+              designCommand,
+            );
+      if (stale !== undefined) warn(stale);
+    }
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);
