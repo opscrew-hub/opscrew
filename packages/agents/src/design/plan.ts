@@ -369,7 +369,9 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       // user.
       source: GENERATED_SECRETS.test(variable.name)
         ? "generated"
-        : addressVariable(variable.name) && variable.name !== "DEFAULT_URI"
+        : addressVariable(variable.name) &&
+            variable.name !== "DEFAULT_URI" &&
+            variable.name !== "WP_HOME"
           ? "derived"
           : "user",
       // A code default for a secret is a development placeholder: production needs a value.
@@ -392,6 +394,11 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     for (const [name, secret] of WORDPRESS_DATABASE) {
       env.set(name, { name, secret, source: "user" });
     }
+    // The site's address, from the deployment like APP_URL: OpsCrew's wp-config.php and
+    // Bedrock's settings read it, and the image sets WP_SITEURL from it.
+    env.set("WP_HOME", derived("WP_HOME", false));
+    // OpsCrew's PHP-FPM image sets WP_SITEURL from WP_HOME (Bedrock's `/wp`); Railpack's doesn't.
+    if (input.build?.php?.phpRuntime === "php-fpm") env.delete("WP_SITEURL");
   }
   // A plain PHP app that reads Laravel's names for them gets the same production values.
   if (facts.webRoot !== undefined) {

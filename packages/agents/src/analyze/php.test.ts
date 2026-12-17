@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PHP_RUNTIME_IMAGES } from "@opscrew/iac-templates";
 import { afterEach, describe, expect, it } from "vitest";
-import { createTestPhaseDeps } from "../testing";
+import { createTestPhaseDeps, makeFacts } from "../testing";
 import { frameworkName } from "./names";
-import { PINNED_PHP_MINORS } from "./php";
+import { PINNED_PHP_MINORS, withWordPressFacts } from "./php";
 import { runAnalyze } from "./run";
 
 let root: string | undefined;
@@ -86,6 +86,52 @@ describe("analyze: WordPress sites", () => {
     expect(facts.webRoot).toBe("public");
     expect(facts.port).toBe(8080);
     expect(facts.appKind).toBe("fullstack");
+  });
+
+  it("keeps each layout's uploads folder and plans a MySQL database for it", async () => {
+    const classic = (await analyzed(CLASSIC)).facts;
+    expect(classic.files).toEqual({ dir: "wp-content/uploads" });
+    expect(classic.services).toEqual([{ kind: "mysql", evidence: ["framework:wordpress"] }]);
+    await rm(root as string, { recursive: true, force: true });
+    const composer = (
+      await analyzed({
+        "composer.json": JSON.stringify({
+          require: { php: "^8.4", "roots/wordpress": "^6.8" },
+          extra: { "wordpress-install-dir": "public/wordpress" },
+        }),
+        "public/wp-config.php": "<?php\n",
+      })
+    ).facts;
+    expect(composer.files).toEqual({ dir: "public/wordpress/wp-content/uploads" });
+  });
+
+  it("keeps the MySQL or MariaDB detection found, and replaces PostgreSQL, which WordPress can't use", () => {
+    const site = { wordpress: { layout: "bedrock" as const } };
+    const base = makeFacts({ languages: ["php"] });
+    const maria = withWordPressFacts(
+      { ...base, services: [{ kind: "mariadb", evidence: ["env:DB_CONNECTION=mariadb"] }] },
+      site,
+    );
+    expect(maria.services.map((s) => s.kind)).toEqual(["mariadb"]);
+    expect(maria.files).toEqual({ dir: "web/app/uploads" });
+    const postgres = withWordPressFacts(
+      {
+        ...base,
+        services: [
+          { kind: "postgres", evidence: ["env:DB_CONNECTION=pgsql"], variable: "DATABASE_URL" },
+          { kind: "redis", evidence: ["dependency:predis/predis"] },
+        ],
+      },
+      site,
+    );
+    expect(postgres.services).toEqual([
+      { kind: "redis", evidence: ["dependency:predis/predis"] },
+      { kind: "mysql", evidence: ["framework:wordpress"] },
+    ]);
+    // A folder the app already keeps stays.
+    expect(withWordPressFacts({ ...base, files: { dir: "data" } }, site).files).toEqual({
+      dir: "data",
+    });
   });
 
   it("leaves a PHP app that is no WordPress site as detection found it", async () => {

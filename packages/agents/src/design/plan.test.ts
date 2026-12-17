@@ -13,6 +13,7 @@ import {
   serviceOf,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { phpRuntimeSignals, withWordPressFacts } from "../analyze/php";
 import { assembleAppEnv, parseDotenv, urlService } from "../shared";
 import {
   autoBuild,
@@ -1202,16 +1203,25 @@ describe("Symfony and WordPress: their keys and the database login on the first 
       ...(services === undefined ? {} : { services }),
     };
   }
-  async function planOf(facts: ProjectFacts) {
+  async function planOf(facts: ProjectFacts, runtime?: "php-fpm") {
     const requirements = makeRequirements({ dnsProvider: "other", domain: "blog.example.com" });
     const [option] = await buildDesignOptions({ facts, requirements, catalog: euCatalog() });
     if (!option) throw new Error("no option");
+    const build = autoBuild(facts);
     return optionToPlan(option, {
       facts,
       requirements,
       now: NOW,
       codeChanges: [],
-      build: autoBuild(facts),
+      build:
+        runtime === undefined
+          ? build
+          : {
+              ...build,
+              builder: "generated-dockerfile",
+              probe: "php",
+              php: { phpRuntime: runtime, phpVersion: "8.4" },
+            },
     });
   }
   const byName = (plan: Awaited<ReturnType<typeof planOf>>) =>
@@ -1243,13 +1253,55 @@ describe("Symfony and WordPress: their keys and the database login on the first 
       // An example that names neither still gets DEFAULT_URI, which the router reads at boot.
       [],
     ]) {
-      const plan = await planOf(await phpFacts("symfony", envVars));
+      const plan = await planOf(await phpFacts("symfony", envVars), "php-fpm");
       const env = byName(plan);
       expect(env.APP_ENV).toBeUndefined();
       expect(env.DEFAULT_URI).toEqual(derived("DEFAULT_URI"));
       const assembled = await assembleAppEnv({ plan, dotenvText: "APP_ENV=dev\n" });
       expect(assembled.values.app.DEFAULT_URI).toBe("https://blog.example.com");
       expect(assembled.values.app).not.toHaveProperty("APP_ENV");
+    }
+  });
+
+  it("plans WordPress's WP_HOME from the domain, and leaves WP_SITEURL to the PHP-FPM image", async () => {
+    const envVars = [variable("WP_HOME"), variable("WP_SITEURL")];
+    const fpm = await planOf(await phpFacts("wordpress", envVars), "php-fpm");
+    expect(byName(fpm).WP_HOME).toEqual(derived("WP_HOME"));
+    expect(byName(fpm).WP_SITEURL).toBeUndefined();
+    const assembled = await assembleAppEnv({ plan: fpm, dotenvText: "" });
+    expect(assembled.values.app.WP_HOME).toBe("https://blog.example.com");
+    // Railpack's image doesn't set WP_SITEURL: the user gives it.
+    const railpack = byName(await planOf(await phpFacts("wordpress", envVars)));
+    expect(railpack.WP_HOME).toEqual(derived("WP_HOME"));
+    expect(railpack.WP_SITEURL).toEqual({ name: "WP_SITEURL", secret: false, source: "user" });
+    // Another app's WP_HOME is the user's.
+    const laravel = byName(await planOf(await phpFacts("laravel", [variable("WP_HOME")])));
+    expect(laravel.WP_HOME).toEqual({ name: "WP_HOME", secret: false, source: "user" });
+  });
+
+  it("gives a classic WordPress site without composer.json the keys, salts and MySQL login (T8304f)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-plan-wp-classic-"));
+    try {
+      const files = {
+        "index.php": "<?php\nrequire __DIR__ . '/wp-blog-header.php';\n",
+        "wp-settings.php": "<?php\n",
+        "wp-config-sample.php": "<?php\ndefine( 'DB_NAME', 'database_name_here' );\n",
+      };
+      for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
+      const detected = await detectProject(root);
+      expect(detected.frameworks).toEqual([]);
+      const facts = withWordPressFacts(detected, await phpRuntimeSignals(root, "."));
+      const plan = await planOf(facts, "php-fpm");
+      expect(plan.services.filter((s) => s.enabled).map((s) => s.kind)).toEqual(["mysql"]);
+      expect(plan.storage?.files?.dir).toBe("wp-content/uploads");
+      const env = byName(plan);
+      for (const name of SALTS) expect(env[name]).toEqual(generated(name));
+      for (const name of ["DB_HOST", "DB_NAME", "DB_USER"])
+        expect(env[name]).toEqual(derived(name));
+      expect(env.DB_PASSWORD).toEqual(derived("DB_PASSWORD", true));
+      expect(env.WP_HOME).toEqual(derived("WP_HOME"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

@@ -4,7 +4,7 @@
  * WordPress site it reports turned into the facts its PHP-FPM image serves it with.
  */
 import { detectPhpRuntime, type PhpRuntimeSignals } from "@opscrew/detect";
-import { PHP_RUNTIME_IMAGES } from "@opscrew/iac-templates";
+import { PHP_RUNTIME_IMAGES, phpWordPressImage } from "@opscrew/iac-templates";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 
 /** The PHP minors OpsCrew has pinned images for (T8303a), oldest first. */
@@ -27,11 +27,28 @@ const WORDPRESS_WEB_ROOTS: Readonly<
 /** The port OpsCrew's PHP images serve on (and Railpack's, for a plain PHP app). */
 const PHP_PORT = 8080;
 
+/** Detection's evidence for the MySQL database OpsCrew plans for a WordPress site. */
+const WORDPRESS_DATABASE_EVIDENCE = "framework:wordpress";
+
+/**
+ * The uploads folder of a WordPress site, as its PHP-FPM image has it (`phpWordPressImage`);
+ * undefined for a Composer site whose folders OpsCrew can't serve (the image's render says why).
+ */
+function uploadsOf(site: NonNullable<PhpRuntimeSignals["wordpress"]>): string | undefined {
+  try {
+    return phpWordPressImage(site).uploads;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * `facts` for a WordPress site detection reports (`signals.wordpress`), which it may not name as a
  * framework (a classic site with its files committed, with or without a composer.json): the
- * `wordpress` framework, app kind `fullstack`, port 8080 unless detection found one, and the
- * folder its layout serves as the web root. `facts` itself for any other app.
+ * `wordpress` framework, app kind `fullstack`, port 8080 unless detection found one, the folder its
+ * layout serves as the web root, its uploads folder as the folder the app keeps (unless detection
+ * found one), and a MySQL database unless detection found MySQL or MariaDB: WordPress runs on
+ * nothing else, so a PostgreSQL detection found is replaced. `facts` itself for any other app.
  */
 export function withWordPressFacts(
   facts: ProjectFacts,
@@ -39,6 +56,8 @@ export function withWordPressFacts(
 ): ProjectFacts {
   const site = signals.wordpress;
   if (site === undefined) return facts;
+  const uploads = facts.files === undefined ? uploadsOf(site) : undefined;
+  const mysql = facts.services.some((s) => s.kind === "mysql" || s.kind === "mariadb");
   return {
     ...facts,
     frameworks: facts.frameworks.some((f) => f.name === "wordpress")
@@ -47,5 +66,12 @@ export function withWordPressFacts(
     appKind: "fullstack",
     port: facts.port ?? PHP_PORT,
     webRoot: WORDPRESS_WEB_ROOTS[site.layout],
+    ...(uploads === undefined ? {} : { files: { dir: uploads } }),
+    services: mysql
+      ? facts.services
+      : [
+          ...facts.services.filter((s) => s.kind !== "postgres"),
+          { kind: "mysql", evidence: [WORDPRESS_DATABASE_EVIDENCE] },
+        ],
   };
 }

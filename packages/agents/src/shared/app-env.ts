@@ -144,11 +144,17 @@ export { type HostListKind, hostListKind } from "@opscrew/plan-schema";
 
 /**
  * True for a variable that holds the app's own address, which `design` plans as `derived` and
- * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338), and
- * Symfony's `DEFAULT_URI` (083), which `design` plans for Symfony apps only. They hold no secret.
+ * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338),
+ * Symfony's `DEFAULT_URI` and WordPress's `WP_HOME` (083), which `design` plans for those apps
+ * only. They hold no secret.
  */
 export function addressVariable(name: string): boolean {
-  return hostListKind(name) !== undefined || name === "APP_URL" || name === "DEFAULT_URI";
+  return (
+    hostListKind(name) !== undefined ||
+    name === "APP_URL" ||
+    name === "DEFAULT_URI" ||
+    name === "WP_HOME"
+  );
 }
 
 /**
@@ -607,7 +613,7 @@ export function localhostUrl(hostname: string, httpsPort: number): string {
 }
 
 /**
- * `APP_URL`'s value, and Symfony's `DEFAULT_URI`'s: the domain over HTTPS, else on this computer
+ * `APP_URL`'s value, and Symfony's `DEFAULT_URI`'s and WordPress's `WP_HOME`'s: the domain over HTTPS, else on this computer
  * its address there ({@link localhostUrl}, `serverHost` being its hostname), else the server's
  * address; undefined with none.
  */
