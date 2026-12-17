@@ -33,3 +33,14 @@
   server, cloud and Portainer Compose is a later decision for both runtimes together.
 - **Gunicorn sync workers keep the 30 s `--timeout`** (Gunicorn's default and the existing
   generated Django image's); the drain is handled by `--graceful-timeout`.
+- **Hypercorn runs one worker (T8405, 2026-12-17):** in 0.18.0, a stop with more than one worker
+  terminates busy workers once the first idle one exits (upstream issue pgjones/hypercorn#386,
+  fix proposed in PR #387), so requests in flight are lost. With one worker it drains. OpsCrew
+  runs Hypercorn with one worker until a pinned release fixes it; the plan says so when the sizer
+  or `pythonWorkers` would give more, and proposes Granian or Uvicorn for more workers.
+- **Hypercorn serves WSGI** (its CHANGELOG, 0.14.0; `wrap_app` in 0.18.0): its matrix row takes
+  both interfaces and Flask.
+- **Daphne doesn't drain on stop (T8405):** on SIGTERM Twisted cancels every request in flight,
+  and Daphne 4.2.3 has no setting for it. At a deploy kamal-proxy drains the old container before
+  it stops, so rollouts don't lose requests; a plain stop or restart does. The guide says so, and
+  design proposes Daphne only for Channels apps.
