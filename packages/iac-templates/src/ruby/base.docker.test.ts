@@ -90,7 +90,7 @@ function build(): string {
   });
   const dockerfile = rubyRuntimeDockerfile(FACTS, {
     build: { rubyRuntime: "puma" },
-    app: { framework: "ruby", bootsnap: false, assetPipelines: [] },
+    app: { framework: "ruby", bootsnap: false, assetPipelines: [], activeStorage: false },
     web: { title: "a stand-in for the server", command: ["ruby", "web.rb"] },
     port: 3000,
     planFile: "opscrew/plan.yaml",

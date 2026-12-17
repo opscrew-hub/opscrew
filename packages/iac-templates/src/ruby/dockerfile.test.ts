@@ -47,11 +47,22 @@ const RAILS_8: RubyBuiltApp = {
   framework: "rails",
   bootsnap: true,
   assetPipelines: ["importmap", "propshaft"],
+  activeStorage: false,
 };
 /** A Rails API app: no asset pipeline, no Bootsnap. */
-const RAILS_API: RubyBuiltApp = { framework: "rails", bootsnap: false, assetPipelines: [] };
+const RAILS_API: RubyBuiltApp = {
+  framework: "rails",
+  bootsnap: false,
+  assetPipelines: [],
+  activeStorage: false,
+};
 /** A Sinatra or other Rack app. */
-const RACK: RubyBuiltApp = { framework: "ruby", bootsnap: false, assetPipelines: [] };
+const RACK: RubyBuiltApp = {
+  framework: "ruby",
+  bootsnap: false,
+  assetPipelines: [],
+  activeStorage: false,
+};
 
 /** A web command like the Puma renderer's (T8504). */
 const PUMA_WEB = {
@@ -158,10 +169,10 @@ describe("rubyRuntimeDockerfile: the stages", () => {
       "RUN useradd --create-home --uid 10001 app",
       "COPY --from=build /usr/local/bundle /usr/local/bundle",
       "COPY --from=build /app /app",
-      "RUN mkdir -p tmp/cache tmp/pids tmp/sockets && chown -R 10001:10001 tmp",
+      "RUN rm -rf tmp/pids && mkdir -p tmp/cache tmp/sockets && ln -s /tmp tmp/pids && chown -R 10001:10001 tmp",
       "COPY --from=opscrew-tini /tini /usr/local/bin/tini",
       `COPY --chmod=755 <<'OPSCREW_EOF' ${RUBY_ENTRYPOINT_PATH}`,
-      "ENV PORT=3000 LD_PRELOAD=/usr/local/lib/libjemalloc.so.2 RUBY_YJIT_ENABLE=1 RAILS_LOG_TO_STDOUT=1 RAILS_SERVE_STATIC_FILES=1 BOOTSNAP_READONLY=1 RAILS_MAX_THREADS=3",
+      "ENV PORT=3000 BUNDLE_USER_HOME=/tmp/.bundle LD_PRELOAD=/usr/local/lib/libjemalloc.so.2 RUBY_YJIT_ENABLE=1 RAILS_LOG_TO_STDOUT=1 RAILS_SERVE_STATIC_FILES=1 BOOTSNAP_READONLY=1 RAILS_MAX_THREADS=3",
       "USER 10001:10001",
       "EXPOSE 3000",
       "STOPSIGNAL SIGTERM",
@@ -348,6 +359,72 @@ describe("rubyRuntimeDockerfile: the app's build", () => {
     );
   });
 
+  it("adds libvips to the image for a Rails app with Active Storage only", () => {
+    const vips = stages(render({ app: { ...RAILS_8, activeStorage: true } }));
+    expect(vips.runtime).toContain(
+      "install -y --no-install-recommends libjemalloc2 libvips42t64 && ln",
+    );
+    expect(vips.build).not.toContain("libvips");
+    expect(render()).not.toContain("libvips");
+    // Detection reports Active Storage only for Rails; a Rack app gets no libvips either way.
+    expect(render({ app: { ...RACK, activeStorage: true } })).not.toContain("libvips");
+    const noMalloc = stages(
+      render({ app: { ...RAILS_8, activeStorage: true }, build: { rubyJemalloc: false } }),
+    );
+    expect(instructions(noMalloc.runtime)[1]).toBe(
+      "RUN apt-get update && apt-get install -y --no-install-recommends libvips42t64 && rm -rf /var/lib/apt/lists/*",
+    );
+  });
+
+  it("keeps Bundler's home in /tmp, which the app's user can write on a read-only root", () => {
+    for (const app of [RAILS_8, RACK]) {
+      const env = instructions(stages(render({ app })).runtime).find((line) =>
+        line.startsWith("ENV "),
+      );
+      expect(env).toContain(" BUNDLE_USER_HOME=/tmp/.bundle ");
+    }
+    // Only in the image: the build's bundle install runs as root with its own home.
+    expect(stages(render()).base).not.toContain("BUNDLE_USER_HOME");
+  });
+
+  it("points Rails' tmp/pids at /tmp, so the pid file is written on a read-only root", () => {
+    const steps = instructions(stages(render()).runtime);
+    const step = steps.find((line) => line.includes("tmp/pids")) as string;
+    // The repository's own tmp/pids goes first, so the link replaces it.
+    expect(step.indexOf("rm -rf tmp/pids")).toBeLessThan(step.indexOf("ln -s /tmp tmp/pids"));
+    expect(step).toMatch(/chown -R 10001:10001 tmp$/);
+    expect(render({ app: RACK })).not.toContain("ln -s /tmp");
+  });
+
+  it("adds the web server's settings, files and gem checks", () => {
+    const web = {
+      ...PUMA_WEB,
+      env: { SERVER_SETTING: "1" },
+      files: [{ path: "/usr/local/lib/opscrew-ruby/server.rb", content: "puts 1\n" }],
+      gems: [{ name: "puma", minimum: "6.5.0", why: "a flag" }],
+    };
+    const dockerfile = render({ web });
+    expect(dockerfile).toMatch(/^ENV PORT=3000 .* SERVER_SETTING=1$/m);
+    expect(dockerfile).toContain(
+      "\nCOPY --chmod=644 <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/server.rb\nputs 1\nOPSCREW_EOF\n",
+    );
+    const build = instructions(stages(dockerfile).build);
+    const check = build.findIndex((line) => line.includes('Gem.loaded_specs["puma"]'));
+    expect(build[check - 1]).toMatch(/^RUN bundle install /);
+    expect(build[check]).toContain('Gem::Version.new("6.5.0")');
+  });
+
+  it("refuses a web server's file or gem the Dockerfile can't hold as it is", () => {
+    const files = [{ path: "/x.rb", content: "a\nOPSCREW_EOF\nb\n" }];
+    expect(() => render({ web: { ...PUMA_WEB, files } })).toThrow(/heredoc can't hold/);
+    const path = [{ path: "/usr/local/lib/x y.rb", content: "a\n" }];
+    expect(() => render({ web: { ...PUMA_WEB, files: path } })).toThrow(/can't have the path/);
+    const quoted = [{ name: "puma", minimum: "6.5.0", why: "the app's 'flag'" }];
+    expect(() => render({ web: { ...PUMA_WEB, gems: quoted } })).toThrow(/reason can't hold/);
+    const name = [{ name: "puma'; rm -rf /", minimum: "6.5.0", why: "a flag" }];
+    expect(() => render({ web: { ...PUMA_WEB, gems: name } })).toThrow(/name or release/);
+  });
+
   it("copies the files a Gemfile reads its Ruby version from with it, before the gems install", () => {
     // `ruby file: ".ruby-version"` (or ".tool-versions") in the Gemfile reads that file when
     // Bundler parses it, here before the app's files are copied. Each is optional, like the lock.
@@ -371,7 +448,7 @@ describe("rubyRuntimeDockerfile: the app's build", () => {
   it("makes the folders a volume keeps the app's user's, also when the repository has them", () => {
     const { runtime } = stages(render({ kept: { files: "/app/storage", sqlite: "/app/db/data" } }));
     expect(runtime).toContain(
-      "\nRUN mkdir -p tmp/cache tmp/pids tmp/sockets /app/db/data /app/storage && chown -R 10001:10001 tmp /app/db/data /app/storage\n",
+      "\nRUN rm -rf tmp/pids && mkdir -p tmp/cache tmp/sockets /app/db/data /app/storage && ln -s /tmp tmp/pids && chown -R 10001:10001 tmp /app/db/data /app/storage\n",
     );
     expect(runtime).toContain("\nUSER 10001:10001\n");
     expect(runtime).toContain("\nWORKDIR /app/storage\n");
@@ -458,7 +535,7 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails, cssbundling-rails an
 
   it("adds no Node to a Rack app on Vite Ruby, whose assets the image doesn't build", () => {
     // Only a Rails app's assets:precompile runs Vite's build; Node would only ship node_modules.
-    const app: RubyBuiltApp = { framework: "ruby", bootsnap: false, assetPipelines: ["vite"] };
+    const app: RubyBuiltApp = { ...RACK, assetPipelines: ["vite"] };
     const dockerfile = render({ app }, YARN);
     expect(dockerfile).not.toMatch(/node/i);
     expect(dockerfile).not.toMatch(/\b(npm|yarn|pnpm)\b/);

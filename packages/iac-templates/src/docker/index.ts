@@ -1,7 +1,13 @@
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isClientExposedEnvName, type ProjectFacts } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isClientExposedEnvName,
+  type ProjectFacts,
+  type RubyRuntime,
+} from "@opscrew/plan-schema";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
+import { type RubyBuiltApp, rubyDockerfile } from "../ruby/dockerfile";
 import type { RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
 import { nodeImage, nodeMajor, pythonImage, pythonMinor, type ResolveImageDigest } from "./images";
@@ -11,6 +17,7 @@ import {
   detectStack,
   djangoDockerfile,
   fastapiDockerfile,
+  type KeptFolders,
   nextStandaloneDockerfile,
   nodeServerDockerfile,
   pythonGenericDockerfile,
@@ -77,11 +84,61 @@ export interface DockerAssetOptions {
    * entrypoint and, for Django, the folder of `manage.py`. Required when the plan sets one.
    */
   pythonApp?: PythonServedApp;
+  /**
+   * What detection found in a Ruby app's Gemfile for its runtime's image (`detectRubyRuntime`,
+   * feature 085): the framework, Bootsnap, the asset pipelines and Active Storage. Required when
+   * the plan sets `app.build.rubyRuntime`.
+   */
+  rubyApp?: RubyBuiltApp;
 }
 
 /** Port the container listens on for a stack. */
 export function containerPort(stack: DockerStack, appPort: number): number {
   return stack === "static-spa" ? 8080 : appPort;
+}
+
+/** The Dockerfile of a plan that sets `app.build.rubyRuntime` (feature 085). */
+function rubyRuntimeImage(
+  facts: ProjectFacts,
+  rubyRuntime: RubyRuntime,
+  options: DockerAssetOptions,
+): string {
+  if (!facts.languages.includes("ruby")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `rubyRuntime "${rubyRuntime}" is only for a Ruby app, and OpsCrew reads this one as ${facts.languages.join(", ") || "another language"}.`,
+      { hint: "Remove rubyRuntime from app.build, or check that the app is detected as Ruby." },
+    );
+  }
+  if (options.rubyApp === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `OpsCrew can't write the Dockerfile for rubyRuntime "${rubyRuntime}" without what detection found in the app's Gemfile.lock.`,
+      { hint: "Run `opscrew design` again, so detection reads the app's Gemfile.lock." },
+    );
+  }
+  return rubyDockerfile(facts, {
+    build: { ...options.app?.build, rubyRuntime },
+    app: options.rubyApp,
+    port: options.appPort,
+    planFile: planFilePath({ app: { key: options.app?.key } }, "prod"),
+    ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
+    kept: keptFolders(options),
+    ...(options.resolveImageDigest === undefined
+      ? {}
+      : { resolveImageDigest: options.resolveImageDigest }),
+  });
+}
+
+/** The folders of the image a volume keeps, from `options`. */
+function keptFolders(options: DockerAssetOptions): KeptFolders {
+  return {
+    sqlite: options.sqliteFolder,
+    files: options.filesFolder,
+    ...(options.volumeFolders === undefined || options.volumeFolders.length === 0
+      ? {}
+      : { volumes: options.volumeFolders }),
+  };
 }
 
 function dockerfile(
@@ -96,13 +153,7 @@ function dockerfile(
   const python = () => pythonImage(pythonMinor(facts, build), resolve);
   const release = options.app ? options.app.releaseCommand : facts.build.releaseCommand;
   const cron = options.supercronic;
-  const kept = {
-    sqlite: options.sqliteFolder,
-    files: options.filesFolder,
-    ...(options.volumeFolders === undefined || options.volumeFolders.length === 0
-      ? {}
-      : { volumes: options.volumeFolders }),
-  };
+  const kept = keptFolders(options);
   const args = (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
   // The app's Dockerfile serves all its environments: its notes name the app's prod plan.
   const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");
@@ -214,14 +265,44 @@ const PHP_DOCKERIGNORE = [
 ];
 
 /**
- * `.dockerignore` for an app with `facts`. The PHP block goes only into the build context of
- * OpsCrew's own Dockerfile (`dockerfile` true; the PHP runtimes' renderers, T8305 to T8308), whose
- * build installs `vendor/` itself: Railpack, Buildpacks and the user's own Dockerfile keep the
- * file they had.
+ * A Ruby app's local files, also kept out of OpsCrew's own Ruby image (feature 085), in the app's
+ * folder: Bundler's local settings (which may hold a private gem server's login) and gems, which
+ * the build installs itself; logs, caches, pid files, and Active Storage's local files and SQLite
+ * databases; assets compiled on the developer's computer, which the build compiles itself (the
+ * `.keep` that holds `app/assets/builds` stays); and Kamal's files. As Rails' own `.dockerignore`.
+ */
+const RUBY_DOCKERIGNORE = [
+  ".bundle",
+  "vendor/bundle",
+  "log/*",
+  "tmp/*",
+  "storage/*",
+  "public/assets",
+  "app/assets/builds/*",
+  "!app/assets/builds/.keep",
+  ".kamal",
+];
+
+/** {@link RUBY_DOCKERIGNORE} for an app in folder `dir` of the build context. */
+function rubyDockerignore(dir: string): string[] {
+  const at = (path: string) => (dir === "." ? path : `${dir}/${path}`);
+  return [
+    "# Ruby: the image's build installs the gems and compiles the assets itself.",
+    ...RUBY_DOCKERIGNORE.map((path) => (path.startsWith("!") ? `!${at(path.slice(1))}` : at(path))),
+  ];
+}
+
+/**
+ * `.dockerignore` for an app with `facts`. The PHP and Ruby blocks go only into the build context
+ * of OpsCrew's own Dockerfile (`dockerfile` true; the PHP runtimes' renderers, T8305 to T8308, and
+ * the Ruby runtimes'), whose build installs `vendor/` or the gems itself: Railpack, Buildpacks and
+ * the user's own Dockerfile keep the file they had.
  */
 export function dockerignore(facts: ProjectFacts, dockerfile: boolean): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
-  return [...DOCKERIGNORE, ...php, ""].join("\n");
+  const ruby =
+    dockerfile && facts.languages.includes("ruby") ? rubyDockerignore(appDirectory(facts)) : [];
+  return [...DOCKERIGNORE, ...php, ...ruby, ""].join("\n");
 }
 
 /**
@@ -282,6 +363,17 @@ export function renderDockerAssets(
     { path: ".env.example", content: envExample(facts), kind: "docker" },
   ];
   if (options.dockerfile === false) return context;
+  const dir = appDirectory(facts);
+  const path = dir === "." ? "Dockerfile" : `${dir}/Dockerfile`;
+  // A Ruby runtime's image first: a Rack app has no stack, and a Rails app with a front end reads
+  // as a Node.js one.
+  const rubyRuntime = options.app?.build?.rubyRuntime;
+  if (rubyRuntime !== undefined) {
+    return [
+      { path, content: rubyRuntimeImage(facts, rubyRuntime, options), kind: "docker" },
+      ...context,
+    ];
+  }
   const stack = detectStack(facts);
   if (stack === undefined) {
     throw new OpsCrewError(
@@ -291,10 +383,9 @@ export function renderDockerAssets(
     );
   }
   const port = containerPort(stack, options.appPort);
-  const dir = appDirectory(facts);
   return [
     {
-      path: dir === "." ? "Dockerfile" : `${dir}/Dockerfile`,
+      path,
       content: dockerfile(stack, facts, port, options),
       kind: "docker",
     },

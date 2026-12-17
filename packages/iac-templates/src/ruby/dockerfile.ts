@@ -17,11 +17,17 @@
  *   never in an `ENV` or `ARG`, so neither reaches the image: no real secret (`SECRET_KEY_BASE`,
  *   `RAILS_MASTER_KEY`, `config/master.key`) reaches the build, and `.dockerignore` keeps `*.key`
  *   out of it.
- * - the image: `base` with jemalloc (`libjemalloc2`, preloaded from one path on amd64 and arm64)
- *   and the database's client library, no compiler; the gems and the app from `build`, the app's
- *   files root's; Rails' `tmp/` and the folders a volume keeps the app user's; the pinned tini as
+ * - the image: `base` with jemalloc (`libjemalloc2`, preloaded from one path on amd64 and arm64),
+ *   the database's client library and, for a Rails app with Active Storage, libvips (its image
+ *   variants), no compiler; the gems and the app from `build`, the app's files root's; Rails'
+ *   `tmp/` and the folders a volume keeps the app user's, with `tmp/pids` pointing at `/tmp`, so a
+ *   pid file is written also where the image's files are read-only; Bundler's home in `/tmp`
+ *   (`BUNDLE_USER_HOME`), not the app user's home, which may be read-only too; the pinned tini as
  *   PID 1 and the shared entrypoint ({@link rubyEntrypointSh}), which sizes `WEB_CONCURRENCY` and
- *   starts the web server, or runs a worker's command as it is; YJIT on; uid 10001.
+ *   starts the web server, or runs a worker's command as it is; the web server's own files and
+ *   settings ({@link RubyWebServer}); YJIT on; uid 10001.
+ *
+ * {@link rubyDockerfile} renders it for the plan's runtime, with the runtime's web server.
  */
 import { listText, OpsCrewError, orText } from "@opscrew/core";
 import {
@@ -56,6 +62,7 @@ import {
   RUBY_RUNTIME_USER,
   rubyEntrypointSh,
 } from "./entrypoint";
+import { type PumaRuntime, pumaWebServer } from "./puma";
 import { type RubySizingFields, rubySizerEnv } from "./sizer";
 
 /**
@@ -73,6 +80,20 @@ export interface RubyBuiltApp {
    * `jsbundling`, `cssbundling`, `tailwindcss`, `dartsass`.
    */
   assetPipelines: readonly string[];
+  /**
+   * Whether the Rails app uses Active Storage (`config/storage.yml`): the image then has libvips,
+   * which its image variants need.
+   */
+  activeStorage: boolean;
+}
+
+/** A gem the web server's command runs, which the build checks the app's bundle has. */
+export interface RubyGemRequirement {
+  name: string;
+  /** The oldest release that works, as `x.y.z`. */
+  minimum: string;
+  /** What the oldest release brings, for the build's message: plain words, no quotes. */
+  why: string;
 }
 
 /** The web server a runtime's renderer gives the image. */
@@ -81,6 +102,12 @@ export interface RubyWebServer {
   title: string;
   /** Its command, word by word, as {@link rubyEntrypointSh} takes it. */
   command: readonly string[];
+  /** Settings it reads, set in the image's environment after OpsCrew's others. */
+  env?: Readonly<Record<string, string>>;
+  /** Files it loads, written into the image root's and readable by all, after the entrypoint. */
+  files?: ReadonlyArray<{ path: string; content: string }>;
+  /** The gems it runs: the build stops, saying what to change, when the bundle lacks one. */
+  gems?: readonly RubyGemRequirement[];
 }
 
 /** The `app.build` fields the image reads. */
@@ -115,6 +142,19 @@ export const RUBY_DEFAULT_THREADS = 3;
 
 /** Where a Rails app's Bootsnap cache is compiled at build time and read when it runs. */
 const BOOTSNAP_CACHE = "/app/.bootsnap";
+
+/**
+ * Bundler's home in the image (`BUNDLE_USER_HOME`), in `/tmp`: Bundler warns on every
+ * `bundle exec` when the user's home can't be written, as it can't where the image's files are
+ * read-only.
+ */
+export const RUBY_BUNDLE_USER_HOME = "/tmp/.bundle";
+
+/**
+ * Debian trixie's libvips, which Active Storage's image variants load (ruby-vips opens
+ * `libvips.so.42`); trixie names it after its 64-bit time ABI.
+ */
+export const RUBY_LIBVIPS_PACKAGE = "libvips42t64";
 
 /** Where the image preloads jemalloc from, on every architecture. */
 const JEMALLOC = "/usr/local/lib/libjemalloc.so.2";
@@ -200,14 +240,14 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
   const db = databasePackages(facts);
   const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
   const kept = options.kept ?? {};
-  const writable = [
-    ...(rails ? ["tmp/cache", "tmp/pids", "tmp/sockets"] : []),
-    ...keptFolders(kept),
+  const runtimePackages = [
+    ...(jemalloc ? ["libjemalloc2"] : []),
+    ...db.runtime,
+    ...(rails && app.activeStorage ? [RUBY_LIBVIPS_PACKAGE] : []),
   ];
-  const owned = [...(rails ? ["tmp"] : []), ...keptFolders(kept)];
-  const runtimePackages = [...(jemalloc ? ["libjemalloc2"] : []), ...db.runtime];
   const env: Record<string, string> = {
     PORT: String(port),
+    BUNDLE_USER_HOME: RUBY_BUNDLE_USER_HOME,
     ...(jemalloc ? { LD_PRELOAD: JEMALLOC } : {}),
     ...(build.rubyYjit === false ? {} : { RUBY_YJIT_ENABLE: "1" }),
     ...(rails ? { RAILS_LOG_TO_STDOUT: "1", RAILS_SERVE_STATIC_FILES: "1" } : {}),
@@ -216,6 +256,7 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
       ? { RAILS_MAX_THREADS: String(build.rubyThreads ?? RUBY_DEFAULT_THREADS) }
       : {}),
     ...rubySizerEnv(build),
+    ...web.env,
   };
   const entrypoint = rubyEntrypointSh({ runtime, webCommand: web.command });
   return [
@@ -260,6 +301,7 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     ),
     // biome-ignore lint/suspicious/noTemplateCurlyInString: shell syntax, not a JavaScript template.
     'RUN bundle install && rm -rf ~/.bundle "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git',
+    ...(web.gems ?? []).map((gem) => gemCheck(runtime, gem)),
     ...(bootsnap
       ? [
           "# Bootsnap's cache of the gems and the app, which the app reads read-only (one job: QEMU's",
@@ -312,15 +354,18 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     `# ${rails ? "Rails' tmp/ and " : ""}its volumes.`,
     "COPY --from=build /usr/local/bundle /usr/local/bundle",
     "COPY --from=build /app /app",
-    ...(writable.length === 0
-      ? []
-      : [`RUN mkdir -p ${writable.join(" ")} && chown -R ${RUBY_RUNTIME_USER} ${owned.join(" ")}`]),
+    ...writableFolders(rails, keptFolders(kept)),
     `COPY --from=${TINI_STAGE} /tini /usr/local/bin/tini`,
     "# OpsCrew's entrypoint: it sizes the workers (WEB_CONCURRENCY), then starts the server; with a",
     "# command (a worker, cron, the release command) it runs that instead.",
     `COPY --chmod=755 <<'${HEREDOC}' ${RUBY_ENTRYPOINT_PATH}`,
     ...heredocBody(entrypoint),
     HEREDOC,
+    ...(web.files ?? []).flatMap((file) => [
+      `COPY --chmod=644 <<'${HEREDOC}' ${plainFilePath(file.path)}`,
+      ...heredocBody(file.content),
+      HEREDOC,
+    ]),
     envLine(env),
     ...runAs(RUBY_RUNTIME_USER, kept, planFile),
     `EXPOSE ${port}`,
@@ -328,6 +373,63 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     `ENTRYPOINT [${RUBY_IMAGE_ENTRYPOINT.map((word) => JSON.stringify(word)).join(", ")}]`,
     "",
   ].join("\n");
+}
+
+/** What {@link rubyDockerfile} renders: the image's options without the web server it picks. */
+export type RubyDockerfileOptions = Omit<RubyImageOptions, "web">;
+
+/**
+ * The Dockerfile of the image for the plan's Ruby runtime (`options.build.rubyRuntime`), with that
+ * runtime's web server: Puma, or Puma behind Thruster ({@link pumaWebServer}).
+ * @throws OpsCrewError `INVALID_INPUT` for Falcon, whose image OpsCrew doesn't write yet, and as
+ * {@link rubyRuntimeDockerfile} and {@link pumaWebServer} do.
+ */
+export function rubyDockerfile(facts: ProjectFacts, options: RubyDockerfileOptions): string {
+  const runtime = options.build.rubyRuntime;
+  if (!isPuma(runtime)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `OpsCrew can't write the image for rubyRuntime "${runtime}" yet.`,
+      {
+        hint: 'Set rubyRuntime to "puma" in app.build, or build the image with your own Dockerfile.',
+      },
+    );
+  }
+  return rubyRuntimeDockerfile(facts, { ...options, web: pumaWebServer(runtime, options.port) });
+}
+
+function isPuma(runtime: RubyRuntime): runtime is PumaRuntime {
+  return runtime === "puma" || runtime === "puma-thruster";
+}
+
+/** An absolute path a `COPY` line holds as it is. */
+function plainFilePath(path: string): string {
+  if (!/^\/[A-Za-z0-9_./-]+$/.test(path) || path.includes("..")) {
+    throw new Error(`A file OpsCrew writes into the image can't have the path: ${path}`);
+  }
+  return path;
+}
+
+/** A gem's name or release that goes in the build's check as it is. */
+const PLAIN_GEM = /^[A-Za-z0-9_.-]+$/;
+
+/** Words the build's message can hold inside the check's shell and Ruby quotes. */
+const PLAIN_WORDS = /^[A-Za-z0-9 _.,:;+=/*-]+$/;
+
+/**
+ * The build stage's check that the app's bundle has `gem` at `gem.minimum` or later, run right
+ * after the gems install: it stops the build with what to change in the Gemfile, before anything
+ * else is built.
+ */
+function gemCheck(runtime: RubyRuntime, gem: RubyGemRequirement): string {
+  for (const word of [gem.name, gem.minimum]) {
+    if (!PLAIN_GEM.test(word)) throw new Error(`A gem's name or release can't hold: ${word}`);
+  }
+  if (!PLAIN_WORDS.test(gem.why)) throw new Error(`A gem's reason can't hold: ${gem.why}`);
+  const { name, minimum, why } = gem;
+  const missing = `OpsCrew: rubyRuntime \\"${runtime}\\" runs the ${name} gem, which the app does not install; add gem \\"${name}\\" to the Gemfile, then run bundle lock.`;
+  const old = `OpsCrew: ${name} #{spec.version} is installed, and OpsCrew needs ${minimum} or later for ${why}; require ${name} >= ${minimum} in the Gemfile, then run bundle update ${name}.`;
+  return `RUN bundle exec ruby -e 'spec = Gem.loaded_specs["${name}"]; abort "${missing}" if spec.nil?; abort "${old}" if spec.version < Gem::Version.new("${minimum}")'`;
 }
 
 /** Refuses a framework `runtime`'s {@link RUBY_RUNTIME_MATRIX} row leaves out. */
@@ -374,6 +476,26 @@ function databasePackages(facts: ProjectFacts): { build: string[]; runtime: stri
   };
 }
 
+/**
+ * The image's step that makes the folders the app's user writes: Rails' `tmp/` (with `tmp/pids`
+ * pointing at `/tmp`, so the server's pid file is written also where the image's files are
+ * read-only) and the folders volumes keep. None for a Rack app without volumes.
+ */
+function writableFolders(rails: boolean, kept: readonly string[]): string[] {
+  if (!rails && kept.length === 0) return [];
+  const made = [...(rails ? ["tmp/cache", "tmp/sockets"] : []), ...kept].join(" ");
+  const owned = [...(rails ? ["tmp"] : []), ...kept].join(" ");
+  const steps = rails
+    ? ["rm -rf tmp/pids", `mkdir -p ${made}`, "ln -s /tmp tmp/pids"]
+    : [`mkdir -p ${made}`];
+  return [
+    ...(rails
+      ? ["# tmp/pids is /tmp: the server's pid file is written also on a read-only root."]
+      : []),
+    `RUN ${[...steps, `chown -R ${RUBY_RUNTIME_USER} ${owned}`].join(" && ")}`,
+  ];
+}
+
 /** The folders a volume keeps (SQLite's, the kept folder, the named volumes), sorted. */
 function keptFolders(kept: KeptFolders): string[] {
   return [kept.sqlite, kept.files, ...(kept.volumes ?? []).map((volume) => volume.folder)]
@@ -391,14 +513,16 @@ function aptInstall(packages: readonly string[], after: readonly string[] = []):
 }
 
 /**
- * `content`'s lines for the heredoc, which can't hold its end marker, nor a line a reader of the
- * Dockerfile would take for a `FROM`.
+ * `content`'s lines for a heredoc (the entrypoint, a web server's file), which can't hold its end
+ * marker, nor a line a reader of the Dockerfile would take for a `FROM`.
  */
 function heredocBody(content: string): string[] {
   const lines = content.trimEnd().split("\n");
   for (const line of lines) {
     if (line === HEREDOC || /^\s*from\s/i.test(line)) {
-      throw new Error(`OpsCrew's entrypoint has a line a Dockerfile heredoc can't hold: ${line}`);
+      throw new Error(
+        `A file OpsCrew writes into the image has a line a Dockerfile heredoc can't hold: ${line}`,
+      );
     }
   }
   return lines;
