@@ -1,0 +1,47 @@
+{
+    "bindAddress": "",
+    "bindPort": 2001,
+    "publicAddress": "",
+    "publicPort": 2001,
+    "a2s": {
+        "address": "",
+        "port": 17777
+    },
+    "rcon": {
+        "address": "",
+        "port": 19999,
+        "password": "{{FAKE:generic-password:rcon}}",
+        "permission": "monitor",
+        "blacklist": [],
+        "whitelist": []
+    },
+    "game": {
+        "name": "OpsCrew fixture server",
+        "password": "{{FAKE:generic-password:game}}",
+        "passwordAdmin": "{{FAKE:generic-password:admin}}",
+        "admins" : [],
+        "scenarioId": "Missions/Example.conf",
+        "maxPlayers": 64,
+        "visible": true,
+        "crossPlatform": true,
+        "supportedPlatforms": [
+            "PLATFORM_PC",
+            "PLATFORM_XBL"
+        ],
+        "gameProperties": {
+            "serverMaxViewDistance": 2500,
+            "serverMinGrassDistance": 50,
+            "networkViewDistance": 1000,
+            "disableThirdPerson": false,
+            "fastValidation": true,
+            "battlEye": true,
+            "VONDisableUI": false,
+            "VONDisableDirectSpeechUI": false,
+            "missionHeader": {}
+        },
+        "mods": []
+    },
+    "operating": {
+        "lobbyPlayerSynchronise": true
+    }
+}
