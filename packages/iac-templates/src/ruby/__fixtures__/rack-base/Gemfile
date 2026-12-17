@@ -1,0 +1,6 @@
+source "https://rubygems.org"
+
+# rack is plain Ruby; msgpack builds a C extension in the build stage, which the image loads
+# without a compiler.
+gem "msgpack"
+gem "rack"
