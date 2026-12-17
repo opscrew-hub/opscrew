@@ -723,3 +723,137 @@ describe("checkPythonRuntimeConfig: a Procfile", () => {
     expect(check({ files: [procfile(web, "docs/Procfile.md")] })).toEqual([]);
   });
 });
+
+describe("checkPythonRuntimeConfig: a Dockerfile by another name", () => {
+  const named = (path: string, final: string[], extra: string[] = []): PythonRuntimeFile => ({
+    ...dockerfile(final, extra),
+    path,
+    kind: "dockerfile",
+  });
+
+  it("reads the file the caller says is a Dockerfile, and names its own path", () => {
+    for (const path of ["docker/prod", "Dockerfile-prod", "build/image.txt"]) {
+      const findings = check({
+        files: [named(path, ['CMD ["uvicorn", "main:app", "--reload"]'], ["ENV DEBUG=1"])],
+      });
+      expect(rules(findings), path).toEqual([
+        "high python-runtime/debug",
+        "high python-runtime/reload",
+      ]);
+      expect(findings.map((f) => f.file)).toEqual([path, path]);
+      expect(findings[0]).toMatchObject({ line: 6 });
+      expect(findings[1]?.description).toContain(`${path} runs Uvicorn with --reload.`);
+      expect(JSON.stringify(findings)).not.toContain(".dockerfile");
+    }
+  });
+
+  it("reads only its final stage and the script it writes, as for any Dockerfile", () => {
+    expect(check({ files: [named("docker/prod", [GUNICORN])] })).toEqual([]);
+    const findings = check({
+      files: [
+        named("docker/prod", [
+          "COPY --chmod=755 <<'EOF' /usr/local/bin/entrypoint",
+          "#!/bin/sh",
+          "exec daphne --proxy-headers config.asgi:application",
+          "EOF",
+          'ENTRYPOINT ["/usr/local/bin/entrypoint"]',
+        ]),
+      ],
+    });
+    expect(rules(findings)).toEqual(["medium python-runtime/daphne-proxy-headers"]);
+    expect(findings[0]).toMatchObject({ file: "docker/prod", line: 11 });
+  });
+
+  it("does not read a file by that name as a Dockerfile unless the caller says so", () => {
+    const { kind: _kind, ...plain } = named("docker/prod", [
+      'CMD ["uvicorn", "main:app", "--reload"]',
+    ]);
+    expect(check({ files: [plain] })).toEqual([]);
+  });
+});
+
+describe("checkPythonRuntimeConfig: what Railpack starts", () => {
+  const procfile = (lines: string[], path = "Procfile"): PythonRuntimeFile => ({
+    path,
+    content: [...lines, ""].join("\n"),
+  });
+  const railpack = (config: unknown, path = "railpack.json"): PythonRuntimeFile => ({
+    path,
+    content: `${JSON.stringify(config, null, 2)}\n`,
+  });
+  const RELOAD = "uvicorn main:app --reload";
+
+  it("reads the worker line when the Procfile has no web command, as Railpack starts it", () => {
+    const findings = check({
+      files: [procfile(["release: python manage.py migrate", "web:", `worker: ${RELOAD}`])],
+    });
+    expect(rules(findings)).toEqual(["high python-runtime/reload"]);
+    expect(findings[0]).toMatchObject({ file: "Procfile", line: 3 });
+    expect(findings[0]?.description).toContain("Procfile's worker command runs Uvicorn");
+    // With a web command, Railpack starts that one.
+    expect(check({ files: [procfile([`worker: ${RELOAD}`, "web: uvicorn main:app"])] })).toEqual(
+      [],
+    );
+  });
+
+  it("reads every other line when the Procfile has neither, since Railpack starts one of them", () => {
+    const findings = check({
+      files: [procfile(["api: flask --app app run", `asgi: ${RELOAD}`])],
+    });
+    expect(rules(findings)).toEqual([
+      "high python-runtime/dev-server",
+      "high python-runtime/reload",
+    ]);
+    expect(findings.map((f) => f.line)).toEqual([1, 2]);
+    expect(findings[0]?.description).toContain("Procfile's api command starts Flask's");
+  });
+
+  it("reads a command the Procfile gives in quotes, as YAML does", () => {
+    expect(rules(check({ files: [procfile([`web: "${RELOAD}"`])] }))).toEqual([
+      "high python-runtime/reload",
+    ]);
+    expect(rules(check({ files: [procfile([`web: '${RELOAD}'`])] }))).toEqual([
+      "high python-runtime/reload",
+    ]);
+  });
+
+  it("reads railpack.json's deploy.startCommand, which wins over the Procfile", () => {
+    const findings = check({
+      files: [
+        procfile(["web: flask --app app run"]),
+        railpack({ $schema: "https://schema.railpack.com", deploy: { startCommand: RELOAD } }),
+      ],
+    });
+    expect(rules(findings)).toEqual(["high python-runtime/reload"]);
+    expect(findings[0]).toMatchObject({
+      file: "railpack.json",
+      line: 4,
+      remediation: "Remove --reload from railpack.json's deploy.startCommand.",
+    });
+    expect(findings[0]?.description).toContain(
+      "railpack.json's deploy.startCommand runs Uvicorn with --reload.",
+    );
+  });
+
+  it("reads the Procfile when railpack.json sets no start command or is not JSON", () => {
+    const web = procfile([`web: ${RELOAD}`]);
+    for (const config of [{}, { deploy: {} }, { deploy: { startCommand: "" } }]) {
+      expect(rules(check({ files: [web, railpack(config)] }))).toEqual([
+        "high python-runtime/reload",
+      ]);
+    }
+    const broken: PythonRuntimeFile = { path: "railpack.json", content: "{ not json" };
+    expect(check({ files: [web, broken] }).map((f) => f.file)).toEqual(["Procfile"]);
+    expect(check({ files: [railpack({ deploy: { startCommand: "uvicorn main:app" } })] })).toEqual(
+      [],
+    );
+  });
+
+  it("reads only a file named railpack.json", () => {
+    const config = { deploy: { startCommand: RELOAD } };
+    expect(check({ files: [railpack(config, "config/railpack.dev.json")] })).toEqual([]);
+    expect(rules(check({ files: [railpack(config, "api/railpack.json")] }))).toEqual([
+      "high python-runtime/reload",
+    ]);
+  });
+});
