@@ -168,6 +168,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.createOidcProvider === true ? { createOidcProvider: true } : {}),
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
+      ...(input.wordpress === true ? { wordpress: true } : {}),
     });
   },
   renderWorkflow: (input) =>
