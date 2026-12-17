@@ -392,26 +392,84 @@ function procfileCommands(file: PythonRuntimeFile): PlacedCommand[] {
 }
 
 /**
- * The start command of the file named `railpack.json` (`deploy.startCommand`), on the line that
- * sets it. Railpack starts it instead of the Procfile's and its own (v0.42.0,
- * `core/generate/context.go`). A file that is not JSON sets none: Railpack's build fails on it.
+ * JSON as Railpack reads it (v0.42.0 runs each JSON file through hujson, `internal/utils`
+ * `StandardizeJSON`: `//` and `/* *\/` comments and a comma before a closing bracket are allowed),
+ * as plain JSON of the same lines: comments and those commas become blanks, strings stay as they
+ * are.
  */
-function railpackCommands(file: PythonRuntimeFile): PlacedCommand[] {
-  if (basename(file.path) !== "railpack.json") return [];
+function standardJson(text: string): string {
+  let plain = "";
+  let at = 0;
+  while (at < text.length) {
+    const two = text.slice(at, at + 2);
+    let end = at + 1;
+    if (text[at] === '"') {
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      end += 1;
+      plain += text.slice(at, end);
+    } else if (two === "//") {
+      const newline = text.indexOf("\n", at);
+      end = newline < 0 ? text.length : newline;
+      plain += " ".repeat(end - at);
+    } else if (two === "/*" && text.includes("*/", at + 2)) {
+      end = text.indexOf("*/", at + 2) + 2;
+      plain += text.slice(at, end).replace(/[^\n]/g, " ");
+    } else {
+      plain += text[at];
+    }
+    at = end;
+  }
+  // No comment is left, so a quote now only opens or closes a string.
+  return plain.replace(/"(?:[^"\\]|\\.)*"?|[^"]+/g, (part) =>
+    part.startsWith('"') ? part : part.replace(/,(?=\s*[}\]])/g, " "),
+  );
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * What the file named `railpack.json` says Railpack starts: the start command
+ * (`deploy.startCommand`), on the line that sets it, which Railpack runs instead of the Procfile's
+ * and its own (v0.42.0, `core/generate/context.go`). A file OpsCrew can't read (not JSON as
+ * {@link standardJson} takes it, or with a `deploy` or a start command of another kind) gives a
+ * high finding instead: the command it may set can't be checked.
+ */
+function railpackStart(file: PythonRuntimeFile): { commands: PlacedCommand[]; hits: Hit[] } {
+  if (basename(file.path) !== "railpack.json") return { commands: [], hits: [] };
+  const unreadable = (why: string) => ({
+    commands: [],
+    hits: [
+      {
+        rule: "railpack-config",
+        severity: "high" as const,
+        title: "railpack.json can't be read",
+        description: `OpsCrew can't read ${file.path}: ${why}. Railpack takes the app's start command from this file (deploy.startCommand), so OpsCrew can't check that command.`,
+        remediation: `Fix ${file.path} so that it is valid JSON, or remove it.`,
+        file: file.path,
+        line: 1,
+        match: "railpack.json unreadable",
+      },
+    ],
+  });
   let config: unknown;
   try {
-    config = JSON.parse(file.content);
+    config = JSON.parse(standardJson(file.content));
   } catch {
-    return [];
+    return unreadable("it is not valid JSON (comments and trailing commas are allowed)");
   }
-  const deploy = (config as { deploy?: unknown } | null)?.deploy;
-  const command = (deploy as { startCommand?: unknown } | null | undefined)?.startCommand;
-  if (typeof command !== "string" || command.trim() === "") return [];
+  if (config === null) return { commands: [], hits: [] };
+  if (!isObject(config)) return unreadable("it is not a JSON object");
+  const deploy = config.deploy ?? {};
+  if (!isObject(deploy)) return unreadable("its deploy is not an object");
+  const command = deploy.startCommand ?? "";
+  if (typeof command !== "string") return unreadable("its deploy.startCommand is not text");
+  if (command.trim() === "") return { commands: [], hits: [] };
   const at = splitLines(file.content).findIndex((text) => /"startCommand"\s*:/.test(text));
-  return commandsOf({ file: file.path, line: at + 1 || 1 }, shellWords(command)).map((found) => ({
-    ...found,
-    place: `${file.path}'s deploy.startCommand`,
-  }));
+  const commands = commandsOf({ file: file.path, line: at + 1 || 1 }, shellWords(command)).map(
+    (found) => ({ ...found, place: `${file.path}'s deploy.startCommand` }),
+  );
+  return { commands, hits: [] };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -695,6 +753,8 @@ function gunicornConfHits(file: PythonRuntimeFile): Hit[] {
  *   (`manage.py runserver`, `flask run`, `fastapi dev`);
  * - `python-runtime/debug` (high): `DEBUG`, `DJANGO_DEBUG` or `FLASK_DEBUG` on in the app's
  *   environment, or `flask --debug`;
+ * - `python-runtime/railpack-config` (high): a `railpack.json` that can't be read, so the start
+ *   command it may set can't be checked;
  * - `python-runtime/django-secret-key` (high): Django's `SECRET_KEY` written in the settings or
  *   given a fallback value, so the app starts without the real one;
  * - `python-runtime/django-random-secret-key` (medium): a `SECRET_KEY` made at random when the
@@ -732,9 +792,10 @@ export function checkPythonRuntimeConfig(input: PythonRuntimeConfigInput): Findi
     return { path: known, content: dockerfile.content };
   });
   const model = startModel(files, input.env);
-  const hits: Hit[] = [];
   // What Railpack starts: railpack.json's command, else the Procfile's.
-  const railpack = input.files.flatMap(railpackCommands);
+  const railpacks = input.files.map(railpackStart);
+  const hits: Hit[] = railpacks.flatMap((read) => read.hits);
+  const railpack = railpacks.flatMap((read) => read.commands);
   const placed = railpack.length > 0 ? railpack : input.files.flatMap(procfileCommands);
   const commands: (Command & { place?: string })[] = [
     ...model.commands.map((command) => ({ ...command, file: own(command.file) })),

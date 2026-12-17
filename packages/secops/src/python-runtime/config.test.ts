@@ -835,18 +835,75 @@ describe("checkPythonRuntimeConfig: what Railpack starts", () => {
     );
   });
 
-  it("reads the Procfile when railpack.json sets no start command or is not JSON", () => {
+  it("reads the Procfile when railpack.json sets no start command", () => {
     const web = procfile([`web: ${RELOAD}`]);
-    for (const config of [{}, { deploy: {} }, { deploy: { startCommand: "" } }]) {
+    for (const config of [{}, { deploy: {} }, { deploy: { startCommand: "" } }, null]) {
       expect(rules(check({ files: [web, railpack(config)] }))).toEqual([
         "high python-runtime/reload",
       ]);
     }
-    const broken: PythonRuntimeFile = { path: "railpack.json", content: "{ not json" };
-    expect(check({ files: [web, broken] }).map((f) => f.file)).toEqual(["Procfile"]);
     expect(check({ files: [railpack({ deploy: { startCommand: "uvicorn main:app" } })] })).toEqual(
       [],
     );
+  });
+
+  it("reads a railpack.json with comments and trailing commas, as Railpack does", () => {
+    // Railpack v0.42.0 reads the file as hujson (internal/utils StandardizeJSON).
+    const content = [
+      "{",
+      '  // What Railpack builds, with a "quote".',
+      '  "$schema": "https://schema.railpack.com", /* a block',
+      "     over two lines */",
+      '  "deploy": {',
+      `    "startCommand": "${RELOAD}", // not for production`,
+      "  },",
+      "}",
+      "",
+    ].join("\n");
+    const findings = check({
+      files: [procfile(["web: uvicorn main:app"]), { path: "railpack.json", content }],
+    });
+    expect(rules(findings)).toEqual(["high python-runtime/reload"]);
+    expect(findings[0]).toMatchObject({ file: "railpack.json", line: 6 });
+    // Comment marks and a comma before a bracket inside a string are the command's own text.
+    const inString: PythonRuntimeFile = {
+      path: "railpack.json",
+      content:
+        '{ "deploy": { "startCommand": "echo /* ,] */ && uvicorn main:app --root-path //api --reload" } }',
+    };
+    expect(rules(check({ files: [inString] }))).toEqual(["high python-runtime/reload"]);
+  });
+
+  it("refuses a railpack.json it can't read, since it can't check the start command", () => {
+    const unreadable = (content: string): PythonRuntimeFile => ({ path: "railpack.json", content });
+    const cases: [string, string][] = [
+      ["{ not json", "it is not valid JSON (comments and trailing commas are allowed)"],
+      ['{ "deploy": { "startCommand": "uvicorn main:app" }', "it is not valid JSON"],
+      ['{ "deploy": {} } /* never closed', "it is not valid JSON"],
+      ["[]", "it is not a JSON object"],
+      ['{ "deploy": "uvicorn main:app" }', "its deploy is not an object"],
+      ['{ "deploy": { "startCommand": ["uvicorn"] } }', "its deploy.startCommand is not text"],
+    ];
+    for (const [content, why] of cases) {
+      const findings = check({ files: [unreadable(content)] });
+      expect(rules(findings), content).toEqual(["high python-runtime/railpack-config"]);
+      expect(findings[0]).toMatchObject({
+        file: "railpack.json",
+        line: 1,
+        title: "railpack.json can't be read",
+        remediation: "Fix railpack.json so that it is valid JSON, or remove it.",
+      });
+      expect(findings[0]?.description).toContain(`OpsCrew can't read railpack.json: ${why}`);
+      expect(findings[0]?.description).toContain(
+        "Railpack takes the app's start command from this file (deploy.startCommand), so OpsCrew can't check that command.",
+      );
+    }
+    // The Procfile's command is still checked.
+    const both = check({ files: [procfile([`web: ${RELOAD}`]), unreadable("{ not json")] });
+    expect(rules(both).sort()).toEqual([
+      "high python-runtime/railpack-config",
+      "high python-runtime/reload",
+    ]);
   });
 
   it("reads only a file named railpack.json", () => {
