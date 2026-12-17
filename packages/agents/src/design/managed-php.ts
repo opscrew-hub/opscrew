@@ -419,6 +419,7 @@ export async function managedPhpBuild(
 ): Promise<{ build: AppBuild; lines: string[]; warnings: string[] }> {
   const { facts } = input;
   const declared = phpSettingsOf(input.declared);
+  // chooseBuilder ignores the architecture today; the image's own comes from targetArch() at adapt.
   const choice = chooseBuilder(facts, undefined, "amd64");
   if ("refused" in choice) {
     throw new OpsCrewError("INVALID_INPUT", choice.refused, {
