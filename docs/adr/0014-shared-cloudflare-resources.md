@@ -44,3 +44,11 @@ deletes single rules, and that rules carry a stable `ref` the client chooses.
 - **Concurrency:** Cloudflare has no locking, so two applies at the same moment in one zone are
   caught by the re-check, not prevented.
 - **Constitution 1.5.0:** Principle I names the Cloudflare shared-resources adapter.
+
+## Addendum: a second probe rule for WordPress sites (feature 083, T8313, 2026-12-17)
+
+- **The second rule:** a zone with WordPress sites holds a second rule in the custom-rules phase, `opscrew-block-probes-wordpress`. It lists those sites' hostnames and leaves `/wp-admin` and `/wp-login.php` open; the common rule `opscrew-block-probes` stays as it was for every other app.
+  - **Its cost:** one more custom-rule slot in the zone.
+- **Moving between the rules:** a site moves between the two rules in one plan, approved by hash like any other.
+  - **The order:** in every phase, rules the plan deletes are planned and applied before rules it adds, so the move fits on a full zone.
+  - **No hostname in both:** a hostname the other probe rule lists, and the app's record doesn't own there, stops the plan with `hostname-claimed`.
