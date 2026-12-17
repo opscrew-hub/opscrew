@@ -485,16 +485,6 @@ export function managedStopGraceSeconds(plan: DeployPlan): number | undefined {
 }
 
 /**
- * The architecture a managed cloud builds the image for, when the plan's own reading
- * (`targetArch`) doesn't know it: ECS Fargate runs arm64 unless `compute.architecture` is
- * x86_64, as `@opscrew/provider-aws` builds and runs it. Undefined for any other target.
- */
-export function managedImageArch(target: DeployPlan["target"]): "amd64" | "arm64" | undefined {
-  if (target.provider !== "aws" || target.compute !== "ecs-fargate") return undefined;
-  return target.components.compute?.config.architecture === "x86_64" ? "amd64" : "arm64";
-}
-
-/**
  * The app's plain, non-secret environment variables on a managed cloud, for the renderers'
  * `appEnv` (T8311): a PHP runtime's sizer and Octane settings (`phpRuntimeEnvironment`, as on a
  * server), and each derived variable OpsCrew fills: Symfony's `APP_ENV` (`prod`) and

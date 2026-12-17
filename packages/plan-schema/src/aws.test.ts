@@ -162,9 +162,38 @@ describe("the CPU architecture of an AWS target (#87)", () => {
     expect(targetArch(target("ec2-compose", { architecture: "arm64" }))).toBe("arm64");
   });
 
-  it("leaves every other AWS compute as it was", () => {
-    expect(targetArch(target("ecs-fargate", { architecture: "arm64" }))).toBe("amd64");
+  it("builds an ecs-ec2 cluster's image for its instance type, or its set architecture (#409)", () => {
+    expect(targetArch(target("ecs-ec2", {}))).toBe("arm64");
+    expect(targetArch(target("ecs-ec2", { instanceType: "t4g.medium" }))).toBe("arm64");
+    expect(targetArch(target("ecs-ec2", { instanceType: "t3.medium" }))).toBe("amd64");
+    expect(targetArch(target("ecs-ec2", { architecture: "x86_64" }))).toBe("amd64");
+    expect(targetArch(target("ecs-ec2", { architecture: "arm64" }))).toBe("arm64");
+  });
+
+  it.each(["ecs-fargate", "lambda-web", "lambda-event"])(
+    "builds a %s image for its set architecture, else arm64 (#409)",
+    (compute) => {
+      expect(targetArch(target(compute, {}))).toBe("arm64");
+      expect(targetArch(target(compute, { architecture: "arm64" }))).toBe("arm64");
+      expect(targetArch(target(compute, { architecture: "x86_64" }))).toBe("amd64");
+      // An instance type is no setting of theirs, so it decides nothing.
+      expect(targetArch(target(compute, { instanceType: "t3.small" }))).toBe("arm64");
+    },
+  );
+
+  it("builds a lightsail-containers image for amd64, the only architecture it runs (#409)", () => {
     expect(targetArch(target("lightsail-containers", {}))).toBe("amd64");
+    expect(targetArch(target("lightsail-containers", { power: "nano", scale: 1 }))).toBe("amd64");
+    expect(targetArch(target("lightsail-containers", { architecture: "x86_64" }))).toBe("amd64");
+  });
+
+  it("reads an AWS target without a compute component as its compute's default (#409)", () => {
+    const bare = (compute: string) =>
+      AwsTargetSchema.parse(baseAwsTarget({ compute, components: {} }));
+    expect(targetArch(bare("ecs-fargate"))).toBe("arm64");
+    expect(targetArch(bare("ecs-ec2"))).toBe("arm64");
+    expect(targetArch(bare("ec2-compose"))).toBe("arm64");
+    expect(targetArch(bare("lightsail-containers"))).toBe("amd64");
   });
 });
 

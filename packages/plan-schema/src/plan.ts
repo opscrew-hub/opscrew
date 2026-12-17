@@ -848,22 +848,32 @@ export function isCloudTarget<T extends { provider: string }>(
 }
 
 /**
- * The CPU architecture the app runs on, and its image is built for: the target's `arch`; on an
- * ec2-compose host, which OpsCrew's server deploy builds for (#87), its `compute.architecture`, or
- * else its instance type's (Graviton types and the default t4g are arm64); else `amd64` (design
- * offers x86 server types only).
+ * The CPU architecture the app runs on, and its image is built for: the target's `arch`; on AWS,
+ * its compute's (below); else `amd64` (design offers x86 server types only).
+ *
+ * An AWS compute's architecture mirrors `awsComputeArchitecture` in `@opscrew/provider-aws`,
+ * which runs the compute and builds its image for it (#87, #409); a test there compares the two,
+ * since this package can't import a provider's:
+ * - Lightsail Containers: `amd64`, all it runs.
+ * - EC2 (`ec2-compose`, `ecs-ec2`): `compute.architecture`, or else the instance type's (Graviton
+ *   types and the default t4g are arm64).
+ * - Fargate and Lambda: `compute.architecture`, or else `arm64`, the default the design prices.
+ *
+ * It refuses nothing: a `compute.architecture` the compute doesn't run is the provider's to
+ * refuse, before anything is built.
  */
 export function targetArch(target: z.output<typeof DeployTargetSchema>): "amd64" | "arm64" {
-  if (target.provider === "aws" && target.compute === "ec2-compose") {
-    const config = target.components.compute?.config ?? {};
-    if (config.architecture === "x86_64") return "amd64";
-    if (config.architecture === "arm64") return "arm64";
-    return typeof config.instanceType === "string" &&
-      !isAwsGravitonInstanceType(config.instanceType)
-      ? "amd64"
-      : "arm64";
-  }
-  return "arch" in target ? target.arch : "amd64";
+  if (target.provider !== "aws") return "arch" in target ? target.arch : "amd64";
+  if (target.compute === "lightsail-containers") return "amd64";
+  const config = target.components.compute?.config ?? {};
+  if (config.architecture === "x86_64") return "amd64";
+  if (config.architecture === "arm64") return "arm64";
+  const onEc2 = target.compute === "ec2-compose" || target.compute === "ecs-ec2";
+  return onEc2 &&
+    typeof config.instanceType === "string" &&
+    !isAwsGravitonInstanceType(config.instanceType)
+    ? "amd64"
+    : "arm64";
 }
 
 /** A runner machine's name, unique in the project (`environment.runnerHost.name`). */
