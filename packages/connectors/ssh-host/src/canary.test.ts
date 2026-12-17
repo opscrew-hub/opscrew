@@ -268,6 +268,26 @@ describe("canary rollout host plans & JSON parsing (058)", () => {
     expect(step?.params.drainSeconds).toBe(900);
   });
 
+  it("gives promote and abort a timeout longer than their drain, a minute more (083)", () => {
+    const timeout = (action: "promote" | "abort", drainSeconds: number) => {
+      const step = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action,
+        drainSeconds,
+        ...(action === "promote" ? { image: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}` } : {}),
+      }).steps[0];
+      if (step === undefined) throw new Error("no step");
+      return canaryRolloutStepScripts(step).timeoutMs;
+    };
+    // The short drains keep their own timeouts.
+    expect(timeout("promote", 30)).toBe(3 * 60_000);
+    expect(timeout("abort", 30)).toBe(2 * 60_000);
+    // A PHP app's long request timeout drains longer than either.
+    expect(timeout("promote", 3600)).toBe(3600_000 + 60_000);
+    expect(timeout("abort", 900)).toBe(900_000 + 60_000);
+  });
+
   it("parses kamal-proxy list --json with zod and fails plainly on bad output", () => {
     const parsed = parseKamalProxyList(
       JSON.stringify({

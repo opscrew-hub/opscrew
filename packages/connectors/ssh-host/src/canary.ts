@@ -277,6 +277,8 @@ export function canaryRolloutStepScripts(step: HostStep): StepScripts {
     DRAIN_SECONDS: p.drainSeconds,
     APP_DIR: `/srv/apps/${p.app}`,
   };
+  /** Promote and abort run `rollout remove`, which drains for `drainSeconds`: a minute more. */
+  const drained = (ms: number) => Math.max(ms, p.drainSeconds * 1000 + MINUTE);
 
   if (p.action === "set") {
     return {
@@ -375,7 +377,7 @@ fi`,
       ),
       asDeploy: true,
       doing: `clearing canary rollout split for ${p.app} on server ${p.server} before deploying promoted release`,
-      timeoutMs: 3 * MINUTE,
+      timeoutMs: drained(3 * MINUTE),
     };
   }
 
@@ -432,7 +434,7 @@ fi`,
     ),
     asDeploy: true,
     doing: `aborting canary rollout for ${p.app} on server ${p.server}`,
-    timeoutMs: 2 * MINUTE,
+    timeoutMs: drained(2 * MINUTE),
   };
 }
 
