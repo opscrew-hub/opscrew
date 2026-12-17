@@ -571,6 +571,6 @@ export function planPhpFieldsNotUsed(
     .filter((field) => JSON.stringify(before[field]) !== JSON.stringify(now[field]))
     .map(
       (field) =>
-        `app.build.${field} edited in opscrew/plan.yaml isn't used on ${cloudTitle}; set it in opscrew/declared.yaml${settable.includes(field) ? ` or with --set build.${field}=<value>` : ""}.`,
+        `app.build.${field} from the earlier opscrew/plan.yaml (a hand edit or an earlier --set) isn't kept on ${cloudTitle}; set it in opscrew/declared.yaml${settable.includes(field) ? ` or with --set build.${field}=<value>` : ""}.`,
     );
 }

@@ -490,7 +490,7 @@ describe("an earlier managed plan on the next design (T8311 review)", () => {
     const res = await runGcpDesign(deps, base);
     expect(res.plan.app.build).not.toHaveProperty("phpWorkers");
     expect(res.lines).toContain(
-      "app.build.phpWorkers edited in opscrew/plan.yaml isn't used on Google Cloud; set it in opscrew/declared.yaml or with --set build.phpWorkers=<value>.",
+      "app.build.phpWorkers from the earlier opscrew/plan.yaml (a hand edit or an earlier --set) isn't kept on Google Cloud; set it in opscrew/declared.yaml or with --set build.phpWorkers=<value>.",
     );
   });
 

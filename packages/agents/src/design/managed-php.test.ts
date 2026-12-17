@@ -510,11 +510,11 @@ describe("PHP fields edited in plan.yaml on a managed cloud (T8311 review L1)", 
         { phpRuntime: "php-fpm", phpVersion: "8.4" },
       ),
     ).toEqual([
-      "app.build.phpWorkers edited in opscrew/plan.yaml isn't used on AWS; set it in opscrew/declared.yaml or with --set build.phpWorkers=<value>.",
+      "app.build.phpWorkers from the earlier opscrew/plan.yaml (a hand edit or an earlier --set) isn't kept on AWS; set it in opscrew/declared.yaml or with --set build.phpWorkers=<value>.",
     ]);
     // Without a PHP build now, each of the earlier plan's PHP fields; the same build, nothing.
     expect(planPhpFieldsNotUsed("Azure", { phpRuntime: "php-fpm" }, undefined)).toEqual([
-      "app.build.phpRuntime edited in opscrew/plan.yaml isn't used on Azure; set it in opscrew/declared.yaml or with --set build.phpRuntime=<value>.",
+      "app.build.phpRuntime from the earlier opscrew/plan.yaml (a hand edit or an earlier --set) isn't kept on Azure; set it in opscrew/declared.yaml or with --set build.phpRuntime=<value>.",
     ]);
     expect(planPhpFieldsNotUsed("AWS", { phpWorkers: 2 }, { phpWorkers: 2 })).toEqual([]);
     expect(planPhpFieldsNotUsed("AWS", undefined, { phpWorkers: 2 })).toEqual([]);
