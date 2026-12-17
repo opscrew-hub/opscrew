@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { IMAGES, PECL_EXTENSIONS, peclTarballUrl } from "../pins";
-import { PHP_IMAGE_EXTENSIONS, phpExtensionLines, phpExtensionProblem } from "./extensions";
+import { IMAGES, PECL_EXTENSIONS, PHP_IMAGE_EXTENSIONS, peclTarballUrl } from "../pins";
+import { phpExtensionLines, phpExtensionProblem } from "./extensions";
 
 describe("phpExtensionLines", () => {
   it("builds the extensions from the image's PHP source with the pinned installer, then removes it", () => {

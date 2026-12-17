@@ -10,6 +10,7 @@ import {
   IMAGES,
   PECL_EXTENSIONS,
   type PeclExtensionPin,
+  PHP_IMAGE_EXTENSIONS,
   PHP_SOURCE_EXTENSIONS,
   type PhpMinor,
   peclTarballUrl,
@@ -20,60 +21,6 @@ const INSTALLER = "/usr/local/bin/install-php-extensions";
 const PECL_DIR = "/tmp/opscrew-pecl";
 const SOURCE: ReadonlySet<string> = new Set(PHP_SOURCE_EXTENSIONS);
 const PECL: Readonly<Record<string, PeclExtensionPin>> = PECL_EXTENSIONS;
-
-/** The modules every pinned official PHP image loads, by their `php -m` names in lower case. */
-const IMAGE_MODULES = [
-  "core",
-  "ctype",
-  "curl",
-  "date",
-  "dom",
-  "fileinfo",
-  "filter",
-  "hash",
-  "iconv",
-  "json",
-  "libxml",
-  "mbstring",
-  "mysqlnd",
-  "opcache",
-  "openssl",
-  "pcre",
-  "pdo",
-  "pdo_sqlite",
-  "phar",
-  "posix",
-  "random",
-  "readline",
-  "reflection",
-  "session",
-  "simplexml",
-  "sodium",
-  "spl",
-  "sqlite3",
-  "standard",
-  "tokenizer",
-  "xml",
-  "xmlreader",
-  "xmlwriter",
-  "zlib",
-];
-
-/**
- * The modules the pinned PHP images of each PHP minor already load: on Alpine both
- * `php:<minor>-fpm-alpine` (`PHP_RUNTIME_IMAGES[minor].fpmAlpine`, the php-fpm runtime's) and
- * `php:<minor>-cli-alpine` (`.cliAlpine`, the swoole runtime's), and on Debian FrankenPHP's
- * (`.frankenphp`, the frankenphp-octane runtime's), as `php -m` lists them in lower case
- * (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. The php-fpm, swoole
- * and frankenphp-octane smoke tests check each list against their pinned images, so a pin that
- * drops a module fails them.
- */
-export const PHP_IMAGE_EXTENSIONS: Readonly<Record<PhpMinor, ReadonlySet<string>>> = {
-  "8.2": new Set(IMAGE_MODULES),
-  "8.3": new Set(IMAGE_MODULES),
-  "8.4": new Set(IMAGE_MODULES),
-  "8.5": new Set([...IMAGE_MODULES, "lexbor", "uri"]),
-};
 
 /**
  * Why OpsCrew can't build the PHP extension `name` (as `install-php-extensions` names it) into an

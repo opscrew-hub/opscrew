@@ -31,8 +31,7 @@ import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { dockerignore } from "../docker";
-import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
-import { PHP_IMAGE_EXTENSIONS } from "./extensions";
+import { IMAGES, PHP_IMAGE_EXTENSIONS, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
 import { type PhpSwooleExtension, type PhpSwooleOptions, renderPhpSwooleImage } from "./swoole";
 
 const SKIP =
