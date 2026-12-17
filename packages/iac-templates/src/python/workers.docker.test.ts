@@ -1,10 +1,9 @@
 /**
  * Feature 084's Python images on Docker: a Django app in a `src/` layout on Gunicorn, a Flask app
  * factory on Gunicorn, and a FastAPI app on Gunicorn with Uvicorn's workers and on Uvicorn's own
- * workers (T8404); a FastAPI app and a Flask app factory on Granian, a FastAPI app, the Flask app
- * factory and the Django app in a `src/` layout on Hypercorn, and a Django Channels app in a `src/`
- * layout on Daphne
- * (T8405) (`__fixtures__/`), each built from the Dockerfile
+ * workers (T8404); a FastAPI app, a Flask app factory and the Django app in a `src/` layout on
+ * Granian and on Hypercorn, and a Django Channels app in a `src/` layout on Daphne (T8405)
+ * (`__fixtures__/`), each built from the Dockerfile
  * and `.dockerignore` {@link renderDockerAssets} writes and started as OpsCrew starts an app's
  * container (uid 10001, every capability dropped, no-new-privileges, `/tmp` a 0700 tmpfs of uid
  * 10001, a memory and CPU limit, the drain in the environment), and also, only here, with a
@@ -185,6 +184,17 @@ const CASES: Record<string, Case> = {
     processes: 2,
     scheme: "http",
     kept: "/app/media",
+  },
+  "Django in a src/ layout on Granian over ASGI": {
+    fixture: "django-src",
+    runtime: "granian",
+    app: { target: "src.config.asgi:application", framework: "django", managePyFolder: "src" },
+    // min(2 CPUs x 1, (1024 - 64) / 64)
+    workers: 2,
+    worker: "multiprocessing-fork",
+    processes: 2,
+    scheme: "http",
+    env: { DJANGO_SECRET_KEY: randomBytes(24).toString("hex") },
   },
   // Hypercorn runs one worker, unsized, until a release fixes pgjones/hypercorn#386.
   "FastAPI on Hypercorn's one worker, whatever pythonWorkers says": {
