@@ -3209,6 +3209,13 @@ const DeployPlanFieldsSchema = z.strictObject({
         })
         .optional(),
       wafCustomRules: z.boolean().default(true),
+      /**
+       * Leaves a WordPress site's `/xmlrpc.php` open in the probe rule the edge in front of it has
+       * (`wafCustomRules`), which blocks it otherwise: Jetpack and the WordPress mobile apps call
+       * it (083, T8315). Read only for a WordPress site; the rule's other paths stay blocked.
+       * Absent: blocked.
+       */
+      wordpressXmlrpc: z.boolean().optional(),
       imageScan: z.boolean().default(true),
       /** Opt-in HTTP Basic Auth rendered on OpsCrew's reverse proxy (055). */
       basicAuth: BasicAuthSchema.optional(),
@@ -4494,6 +4501,9 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
       httpAllowedFrom:
         plan.security.httpAllowedFrom ?? (plan.dns.proxied ? ("edge" as const) : ("any" as const)),
       wafCustomRules: plan.security.wafCustomRules,
+      ...(plan.security.wordpressXmlrpc === undefined
+        ? {}
+        : { wordpressXmlrpc: plan.security.wordpressXmlrpc }),
       imageScan: plan.security.imageScan,
       ...(plan.security.basicAuth === undefined ? {} : { basicAuth: plan.security.basicAuth }),
       ...(plan.security.cloudflareAccess === undefined
