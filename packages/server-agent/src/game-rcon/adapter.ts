@@ -1,0 +1,64 @@
+/**
+ * One interface for every RCON protocol (feature 091, plan.md D2). A dialect builds the steps from
+ * validated values; an adapter runs them over one login and never sends a command twice. No
+ * imports but types: this is bundled into the agents' fragment.
+ */
+import type { RconResult } from "./receipt";
+
+/** The bounds of one session (spec FR-9132). */
+export const RCON_LIMITS = {
+  /** How long the login, and then each command, may wait for its answer. */
+  commandTimeoutMs: 5_000,
+  /** The most answer text one command may get, in bytes. */
+  maxAnswerBytes: 8_192,
+  /** The most commands in one session: the reads that resolve a player, then the one that acts. */
+  maxSteps: 4,
+  /** `bercon`: the most parts a split answer may have. */
+  maxAnswerParts: 16,
+  /** `bercon`: how long server messages may answer a step after its acknowledgement. */
+  messageWindowMs: 2_000,
+} as const;
+
+/** A step's verdict on its answer: go on to the next step, or stop the session with a code. */
+export type RconCheck = { readonly stop: false } | { readonly stop: true; readonly code: string };
+
+/** One command in a session. */
+export interface RconStep {
+  /** The console line, built by a dialect from validated values. */
+  readonly command: string;
+  /** `bercon`: whether a server message in the window answers this step (else it is ignored). */
+  match?(message: string): boolean;
+  /**
+   * Called with this step's answer (`acknowledged` or `answered`) when another step follows. A stop
+   * ends the session: the steps after this one never run and get `none` with the stop's code.
+   */
+  check?(result: RconResult): RconCheck;
+}
+
+/** What one session needs besides its steps. */
+export interface RconRunOptions {
+  /** The RCON password, read fresh for each session. Never in a result or an error. */
+  readonly password: string;
+}
+
+/** An RCON protocol. */
+export interface RconAdapter {
+  readonly protocol: "source" | "bercon";
+  readonly version: number;
+  /**
+   * One session on a new socket: log in, then for each step send its command once and collect its
+   * answer; a step's `check` may stop the session before the next. Then log out and close. Never
+   * resends a command and never rejects for what the game or the network does. Resolves with one
+   * result per step: a step that never ran gets `none` with the code that ended the session.
+   */
+  runSession(steps: readonly RconStep[], options: RconRunOptions): Promise<RconResult[]>;
+}
+
+/** Refuses a session outside the bounds before anything is sent: one to four steps. */
+export function checkSteps(steps: readonly RconStep[]): void {
+  if (steps.length < 1 || steps.length > RCON_LIMITS.maxSteps) {
+    throw new Error(
+      `An RCON session takes one to ${RCON_LIMITS.maxSteps} commands, and this one has ${steps.length}, so nothing was sent.`,
+    );
+  }
+}
