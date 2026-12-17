@@ -60,7 +60,7 @@ From the roadmap and the issue (recorded here so implementers read them from the
 - **#369's rule stands where the code still can't do it.** The refusal goes only where the deploy
   now handles the layout. What it doesn't handle (moves, retarget) is refused before any change.
 
-Decided in this draft, for the lead to confirm (spec "Open questions for the lead"):
+Confirmed by the lead on 2026-12-17 (spec "Open questions for the lead", each as recommended):
 
 - **D4, the game's login:** `app.env` on the game host whenever the plan has a service (Q1).
 - **The record:** a note in ADR 0043 (Q2).

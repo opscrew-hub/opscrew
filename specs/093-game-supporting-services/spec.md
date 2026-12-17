@@ -305,7 +305,7 @@ A game is deployed with PostgreSQL on its own host. The owner sets `server: data
    layout), and two servers the founder already has (the own-server layout). The steps go in the
    pull request for the founder to run (T9308).
 
-## Open questions for the lead
+## Questions for the lead (answered 2026-12-17: each as recommended)
 
 1. **The game's login (D4).** Write `app.env` on the game host whenever the plan has a service,
    wherever it runs? Recommendation: yes. It is where the app's login lives for every app OpsCrew
