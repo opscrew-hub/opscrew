@@ -43,12 +43,17 @@ const WORDPRESS_OPEN_PATHS: readonly string[] = ["/wp-admin", "/wp-login.php"];
 
 /**
  * The path parts CloudFront answers 403 to in front of the app: {@link CLOUDFRONT_PROBE_PATHS},
- * without {@link WORDPRESS_OPEN_PATHS} for a WordPress site.
+ * without {@link WORDPRESS_OPEN_PATHS} for a WordPress site, nor `/xmlrpc.php` for one that leaves
+ * it open (`wordpressXmlrpc`, T8315); none with the plan's `security.wafCustomRules` off.
  */
-function cloudFrontProbePaths(wordpress: boolean): readonly string[] {
-  return wordpress
-    ? CLOUDFRONT_PROBE_PATHS.filter((path) => !WORDPRESS_OPEN_PATHS.includes(path))
-    : CLOUDFRONT_PROBE_PATHS;
+function cloudFrontProbePaths(
+  ctx: Pick<RenderAwsHclContext, "wordpress" | "wordpressXmlrpc" | "wafCustomRules">,
+): readonly string[] {
+  if (ctx.wafCustomRules === false) return [];
+  if (ctx.wordpress !== true) return CLOUDFRONT_PROBE_PATHS;
+  const open =
+    ctx.wordpressXmlrpc === true ? [...WORDPRESS_OPEN_PATHS, "/xmlrpc.php"] : WORDPRESS_OPEN_PATHS;
+  return CLOUDFRONT_PROBE_PATHS.filter((path) => !open.includes(path));
 }
 
 /** The CloudFront Function (viewer request, `cloudfront-js-2.0`) that blocks the probe `paths`. */
@@ -313,7 +318,15 @@ ${internetGateway}`;
 export function renderCloudFrontTf(ctx: RenderAwsHclContext): string | undefined {
   if (!awsCloudFrontInFront(ctx.target)) return undefined;
   const isEc2 = ctx.target.compute === "ec2-compose";
-  const probePaths = cloudFrontProbePaths(ctx.wordpress === true);
+  const probePaths = cloudFrontProbePaths(ctx);
+  // Behind a load balancer the Function only blocks probes; on ec2-compose it also carries the
+  // origin's header, so it stays when `security.wafCustomRules` is off (T8315).
+  const hasFunction = isEc2 || probePaths.length > 0;
+  const functionComment = !isEc2
+    ? "OpsCrew: 403 for common probes of secrets and admin panels"
+    : probePaths.length > 0
+      ? "OpsCrew: 403 for common probes and injects origin-verification header from KVS"
+      : "OpsCrew: injects origin-verification header from KVS (probe paths not blocked: security.wafCustomRules is off)";
   const name = cloudFrontDomain(ctx);
   const domain = hclString(name);
   const route53 = inRoute53(ctx);
@@ -403,7 +416,9 @@ resource "aws_lb_listener_certificate" "www" {
 `
     : ""
 }
-locals {
+${
+  hasFunction
+    ? `locals {
   # CloudFront Function names are limited to 64 characters.
   cloudfront_function_name = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-probes"
 }
@@ -411,7 +426,7 @@ locals {
 resource "aws_cloudfront_function" "block_probes" {
   name    = local.cloudfront_function_name
   runtime = "cloudfront-js-2.0"
-  comment = "${isEc2 ? "OpsCrew: 403 for common probes and injects origin-verification header from KVS" : "OpsCrew: 403 for common probes of secrets and admin panels"}"
+  comment = "${functionComment}"
   publish = true
 ${isEc2 ? "  key_value_store_associations = [aws_cloudfront_key_value_store.origin_verify.arn]\n" : ""}  code    = <<-EOT
 ${(isEc2 ? ec2FunctionCode(probePaths) : probeFunctionCode(probePaths))
@@ -421,7 +436,9 @@ ${(isEc2 ? ec2FunctionCode(probePaths) : probeFunctionCode(probePaths))
   .join("\n")}
   EOT
 }
-${
+`
+    : ""
+}${
   isEc2
     ? ""
     : `
@@ -476,12 +493,16 @@ ${
     cache_policy_id = "${CACHING_DISABLED}"
     # ${isEc2 ? "Managed-AllViewerAndCloudFrontHeaders-2022-06: forwards Host (for origin TLS SNI/cert validation against the app domain rather than aws_eip.app.public_dns), CloudFront-Viewer-Address, cookies, and query strings." : "Managed-AllViewer: headers (Host included), cookies and query strings reach the app."}
     origin_request_policy_id = "${isEc2 ? ALL_VIEWER_AND_CLOUDFRONT_HEADERS : ALL_VIEWER}"
-
+${
+  hasFunction
+    ? `
     function_association {
       event_type   = "viewer-request"
       function_arn = aws_cloudfront_function.block_probes.arn
     }
-  }
+`
+    : ""
+}  }
 
   restrictions {
     geo_restriction {

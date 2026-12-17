@@ -47,6 +47,8 @@ function render(
     validated?: readonly string[];
     compute?: AwsComputeKind;
     wordpress?: boolean;
+    wordpressXmlrpc?: boolean;
+    wafCustomRules?: boolean;
   } = {},
 ) {
   const overridden = applyAwsOverrides(design(options.compute ?? "ecs-fargate"), sets).target;
@@ -76,6 +78,8 @@ function render(
     containerPort: 3000,
     sshAllowedCidrs: ["0.0.0.0/0"],
     ...(options.wordpress === undefined ? {} : { wordpress: options.wordpress }),
+    ...(options.wordpressXmlrpc === undefined ? {} : { wordpressXmlrpc: options.wordpressXmlrpc }),
+    ...(options.wafCustomRules === undefined ? {} : { wafCustomRules: options.wafCustomRules }),
   });
   const file = (name: string) => files.find((f) => f.path === `./${name}`)?.content ?? "";
   return { target, files, file };
@@ -595,6 +599,97 @@ describe("the CloudFront Function of a WordPress site leaves its sign-in open", 
       }).find((f) => f.path === "./cloudfront.tf")?.content ?? "";
     expect(functionOf(rendered(true)).blocked).not.toContain("/wp-login.php");
     expect(functionOf(rendered(false)).blocked).toContain("/wp-login.php");
+  });
+});
+
+// T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php; `security.wafCustomRules: false`
+// turns the probe rule off, as on the other edges.
+describe("the CloudFront Function follows the plan's probe settings", () => {
+  const setsOf = (compute: AwsComputeKind) =>
+    compute === "ecs-fargate"
+      ? ["pins.cloudFront=true", "edge.httpsListener=true"]
+      : ["pins.cloudFront=true"];
+  const validated = ["shop.example.com"];
+  const functionOf = (cloudfront: string) => {
+    const code = /code {4}= <<-EOT\n([\s\S]*?)\n {2}EOT/.exec(cloudfront)?.[1] ?? "";
+    const blocked = JSON.parse(/var BLOCKED = (\[.*\]);/.exec(code)?.[1] ?? "null") as string[];
+    return { code, blocked };
+  };
+  type Options = NonNullable<Parameters<typeof render>[1]>;
+  const cloudfront = (compute: AwsComputeKind, options: Options = {}) =>
+    render(setsOf(compute), { validated, compute, ...options }).file("cloudfront.tf");
+
+  for (const compute of ["ecs-fargate", "ec2-compose"] as const) {
+    it(`leaves a WordPress site's xmlrpc.php open with the setting, and only it (${compute})`, () => {
+      const site = cloudfront(compute, { wordpress: true });
+      const open = cloudfront(compute, { wordpress: true, wordpressXmlrpc: true });
+      expect(functionOf(site).blocked).toEqual(["/.env", "/.git/", "/xmlrpc.php", "/phpmyadmin"]);
+      expect(functionOf(open).blocked).toEqual(["/.env", "/.git/", "/phpmyadmin"]);
+      // Only the list of paths differs.
+      expect(open.replace(/var BLOCKED = .*;/, "")).toBe(site.replace(/var BLOCKED = .*;/, ""));
+    });
+
+    it(`renders every plan without the settings as before (${compute})`, () => {
+      const before = cloudfront(compute);
+      expect(cloudfront(compute, { wafCustomRules: true, wordpressXmlrpc: false })).toBe(before);
+      // The setting is a WordPress site's: any other app's rule still blocks xmlrpc.php.
+      expect(cloudfront(compute, { wordpressXmlrpc: true })).toBe(before);
+      const site = cloudfront(compute, { wordpress: true });
+      expect(cloudfront(compute, { wordpress: true, wafCustomRules: true })).toBe(site);
+      expect(cloudfront(compute, { wordpress: true, wordpressXmlrpc: false })).toBe(site);
+    });
+  }
+
+  it("lets xmlrpc.php through at any depth, and still answers 403 to the rest", () => {
+    const { code } = functionOf(
+      cloudfront("ecs-fargate", { wordpress: true, wordpressXmlrpc: true }),
+    );
+    const handler = new Function(`${code}\nreturn handler;`)() as (event: {
+      request: { uri: string };
+    }) => { statusCode?: number; uri?: string };
+    for (const uri of ["/xmlrpc.php", "/wp/xmlrpc.php", "/wp-login.php", "/wp-admin/"]) {
+      expect(handler({ request: { uri } })).toEqual({ uri });
+    }
+    for (const uri of ["/.env", "/.git/config", "/phpmyadmin/"]) {
+      expect(handler({ request: { uri } }).statusCode).toBe(403);
+    }
+  });
+
+  it("has no Function behind a load balancer with security.wafCustomRules off", () => {
+    const before = cloudfront("ecs-fargate");
+    const off = cloudfront("ecs-fargate", { wafCustomRules: false });
+    expect(before).toContain('resource "aws_cloudfront_function" "block_probes"');
+    expect(before).toContain("function_association {");
+    expect(off).not.toContain("aws_cloudfront_function");
+    expect(off).not.toContain("function_association");
+    expect(off).not.toContain("cloudfront_function_name");
+    // Nothing else changes: the distribution, its certificates and its origin.
+    const without = before
+      .replace(/locals \{\n {2}# CloudFront Function names[\s\S]*?\n {2}EOT\n\}\n/, "")
+      .replace(/\n {4}function_association \{[\s\S]*?\n {4}\}\n/, "");
+    expect(off).toBe(without);
+    // A WordPress site's too.
+    expect(cloudfront("ecs-fargate", { wafCustomRules: false, wordpress: true })).toBe(off);
+  });
+
+  it("keeps the Function on ec2-compose with the rule off, for the origin's header, and blocks no path", () => {
+    const before = cloudfront("ec2-compose");
+    const off = cloudfront("ec2-compose", { wafCustomRules: false });
+    expect(functionOf(off).blocked).toEqual([]);
+    expect(off).toContain(
+      "key_value_store_associations = [aws_cloudfront_key_value_store.origin_verify.arn]",
+    );
+    expect(off).toContain('event.request.headers["x-opscrew-origin-verify"]');
+    expect(off).toContain("function_association {");
+    expect(off).toContain(
+      'comment = "OpsCrew: injects origin-verification header from KVS (probe paths not blocked: security.wafCustomRules is off)"',
+    );
+    // Only the paths and the Function's comment differ.
+    const same = (text: string) =>
+      text
+        .replace(/var BLOCKED = .*;/, "")
+        .replace(/comment = "OpsCrew: [^"]*header from KVS[^"]*"/, "");
+    expect(same(off)).toBe(same(before));
   });
 });
 
