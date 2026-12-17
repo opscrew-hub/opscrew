@@ -336,14 +336,14 @@ describe("the Ruby version", () => {
     });
     expect(
       await versionOf({
-        "Gemfile.lock": lines("RUBY VERSION", "   ruby 3.1.4p0 (jruby 9.4.5.0)"),
+        "Gemfile.lock": lines("RUBY VERSION", "   ruby 3.4.2p0 (jruby 10.0.2.0)"),
       }),
-    ).toEqual({ version: "3.1.4 (jruby 9.4.5.0)", from: "Gemfile.lock", file: "Gemfile.lock" });
+    ).toEqual({ version: "3.4.2 (jruby 10.0.2.0)", from: "Gemfile.lock", file: "Gemfile.lock" });
     expect(
       await versionOf({
-        Gemfile: lines("ruby '3.3.0', engine: 'jruby', engine_version: '9.4.5.0'", 'gem "puma"'),
+        Gemfile: lines("ruby '3.3.0', engine: 'jruby', engine_version: '10.0.2.0'", 'gem "puma"'),
       }),
-    ).toEqual({ version: "3.3.0 (jruby 9.4.5.0)", from: "Gemfile", file: "Gemfile" });
+    ).toEqual({ version: "3.3.0 (jruby 10.0.2.0)", from: "Gemfile", file: "Gemfile" });
     expect(
       await versionOf({ Gemfile: lines('ruby "3.3.0", :engine => "truffleruby"', 'gem "puma"') }),
     ).toEqual({ version: "3.3.0 (truffleruby)", from: "Gemfile", file: "Gemfile" });
