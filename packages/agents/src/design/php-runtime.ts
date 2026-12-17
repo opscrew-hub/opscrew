@@ -226,8 +226,13 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
       where: (f: PhpBuildField) => `app.build.${f} in ${PLAN_FILE}`,
     },
   ];
-  const where = (field: PhpBuildField) =>
-    sources.find((s) => s.settings[field] !== undefined)?.where(field) ?? `app.build.${field}`;
+  const sourceOf = (field: PhpBuildField) => sources.find((s) => s.settings[field] !== undefined);
+  const where = (field: PhpBuildField) => sourceOf(field)?.where(field) ?? `app.build.${field}`;
+  /**
+   * True when only plan.yaml gives `field`: an earlier design wrote it (`phpVersion`) or the user
+   * kept it there, and it goes with the runtime that needed it, shown in the plan diff.
+   */
+  const planOnly = (field: PhpBuildField) => sourceOf(field) === sources[sources.length - 1];
   const settings: PhpSettings = {};
   for (const field of PHP_FIELDS) {
     const value = sources.find((s) => s.settings[field] !== undefined)?.settings[field];
@@ -256,41 +261,52 @@ export function designPhpBuild(input: PhpBuildInput): PhpBuildDesign {
   }
 
   const sized = runtime !== undefined && runtime !== "frankenphp";
-  const tuning = PHP_FIELDS.filter((f) => f !== "phpRuntime" && settings[f] !== undefined);
+  let tuning = PHP_FIELDS.filter((f) => f !== "phpRuntime" && settings[f] !== undefined);
+  /** Leaves `fields` out of the plan; the plan diff shows those plan.yaml had. */
+  const drop = (fields: readonly PhpBuildField[]) => {
+    for (const f of fields) delete settings[f];
+    tuning = tuning.filter((f) => !fields.includes(f));
+  };
   let builder = input.builder;
   let reason: string | undefined;
   if (builder === "own-dockerfile") {
     // Constitution I: OpsCrew never rewrites the user's Dockerfile, so what only its own
-    // Dockerfile or entrypoint applies is left out of the plan, with the diff.
+    // Dockerfile or entrypoint applies is left out of the plan, with the diff; those the user
+    // gave now are listed with where.
     const stripped = tuning.filter((f) => PHP_BUILD_FIELD_KINDS[f] !== "runtime");
-    if (stripped.length > 0) {
+    const given = stripped.filter((f) => !planOnly(f));
+    if (given.length > 0) {
       lines.push(
         `Your own Dockerfile builds the image, and OpsCrew never rewrites it or its entrypoint, so these settings are left out of ${PLAN_FILE}; make the change in your Dockerfile instead:`,
-        ...stripped.map((f) => `  - app.build.${f}: ${shown(settings[f])} (${where(f)})`),
+        ...given.map((f) => `  - app.build.${f}: ${shown(settings[f])} (${where(f)})`),
       );
-      for (const f of stripped) delete settings[f];
     }
-  } else if (sized || tuning.length > 0) {
-    if (!sized) {
-      const names = listText(tuning.map(where));
+    drop(stripped);
+  } else {
+    // Standard FrankenPHP (Railpack): what plan.yaml kept for another runtime goes with it.
+    if (!sized) drop(tuning.filter(planOnly));
+    if (sized || tuning.length > 0) {
+      if (!sized) {
+        const names = listText(tuning.map(where));
+        refuse(
+          `${names} ${tuning.length === 1 ? "is" : "are"} only for a PHP runtime OpsCrew writes the Dockerfile for, and this app's runtime is standard FrankenPHP (${runtime === undefined ? "app.build.phpRuntime left out" : where("phpRuntime")}), which Railpack builds.`,
+          `Choose one, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework)}\`, or remove ${tuning.length === 1 ? "it" : "them"}.`,
+        );
+      }
+      if (input.chosen === "user" && builder !== "generated-dockerfile") {
+        refuse(
+          `You chose builder ${builder} (app.build.builder), but phpRuntime "${runtime}" (${where("phpRuntime")}) runs only in the Dockerfile OpsCrew writes for it.`,
+          `Set app.build.builder to generated-dockerfile, or remove phpRuntime, then run opscrew design again.`,
+        );
+      }
+      builder = "generated-dockerfile";
+      reason = `phpRuntime "${runtime}" (${where("phpRuntime")}) runs in the Dockerfile OpsCrew writes for it: ${RUNTIME_TITLES[runtime as PhpRuntime]}, as a non-root user.`;
+    } else if (builder === "generated-dockerfile") {
       refuse(
-        `${names} ${tuning.length === 1 ? "is" : "are"} only for a PHP runtime OpsCrew writes the Dockerfile for, and this app's runtime is standard FrankenPHP${runtime === undefined ? " (app.build.phpRuntime left out)" : ""}, which Railpack builds.`,
-        `Choose one, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework)}\`, or remove ${tuning.length === 1 ? "it" : "them"}.`,
+        `OpsCrew's Dockerfile for a PHP app serves one of its PHP runtimes, and app.build.phpRuntime ${runtime === undefined ? "is left out" : `(${where("phpRuntime")}) is standard FrankenPHP, which Railpack builds`}.`,
+        `Set ${runtime === undefined ? "one" : "another"}, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework)}\`, or set app.build.builder to railpack.`,
       );
     }
-    if (input.chosen === "user" && builder !== "generated-dockerfile") {
-      refuse(
-        `You chose builder ${builder} (app.build.builder), but phpRuntime "${runtime}" (${where("phpRuntime")}) runs only in the Dockerfile OpsCrew writes for it.`,
-        `Set app.build.builder to generated-dockerfile, or remove phpRuntime, then run opscrew design again.`,
-      );
-    }
-    builder = "generated-dockerfile";
-    reason = `phpRuntime "${runtime}" (${where("phpRuntime")}) runs in the Dockerfile OpsCrew writes for it: ${RUNTIME_TITLES[runtime as PhpRuntime]}, as a non-root user.`;
-  } else if (builder === "generated-dockerfile") {
-    refuse(
-      `OpsCrew's Dockerfile for a PHP app serves one of its PHP runtimes, and app.build.phpRuntime is left out.`,
-      `Set one, such as \`${input.command} --set build.phpRuntime=${proposedRuntime(framework)}\`, or set app.build.builder to railpack.`,
-    );
   }
 
   if (builder === "generated-dockerfile") {

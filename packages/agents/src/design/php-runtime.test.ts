@@ -205,6 +205,65 @@ describe("designPhpBuild", () => {
       "--set build.phpWorkers is only for a PHP runtime OpsCrew writes the Dockerfile for, and this app's runtime is standard FrankenPHP (app.build.phpRuntime left out), which Railpack builds. Choose one, such as `opscrew design --set build.phpRuntime=frankenphp-octane`, or remove it.",
     );
     expect(designPhpBuild(input({ set: { phpRuntime: "frankenphp" } })).builder).toBe("railpack");
+    // Explicit standard FrankenPHP is named as such.
+    expect(
+      refusal(() =>
+        designPhpBuild(
+          input({
+            set: { phpRuntime: "frankenphp" },
+            declared: { settings: { phpWorkers: 4 }, file: "opscrew/declared.yaml" },
+          }),
+        ),
+      ),
+    ).toContain(
+      "app.build.phpWorkers in opscrew/declared.yaml is only for a PHP runtime OpsCrew writes the Dockerfile for, and this app's runtime is standard FrankenPHP (--set build.phpRuntime), which Railpack builds.",
+    );
+  });
+
+  it("drops the PHP settings only plan.yaml keeps when the runtime goes back to standard FrankenPHP", () => {
+    const fpm = recorded({
+      builder: "generated-dockerfile",
+      phpRuntime: "php-fpm",
+      phpVersion: "8.4",
+      phpWorkers: 2,
+    });
+    for (const o of [
+      { set: { phpRuntime: "frankenphp" as const }, recorded: fpm },
+      // phpRuntime removed from plan.yaml by hand.
+      { recorded: { ...fpm, phpRuntime: undefined } },
+    ]) {
+      const result = designPhpBuild(input(o));
+      expect(result.builder).toBe("railpack");
+      expect(result.settings).toEqual(o.set ?? {});
+      expect(result.lines.slice(0, 2)).toEqual([
+        "The PHP build changes in opscrew/plan.yaml:",
+        "  app.build.builder: generated-dockerfile → railpack",
+      ]);
+      expect(result.lines).toContain("  - app.build.phpVersion: 8.4");
+      expect(result.lines).toContain("  - app.build.phpWorkers: 2");
+    }
+    // What --set or declared.yaml gives is still refused.
+    expect(
+      refusal(() =>
+        designPhpBuild(input({ set: { phpRuntime: "frankenphp", phpWorkers: 3 }, recorded: fpm })),
+      ),
+    ).toContain("--set build.phpWorkers is only for a PHP runtime OpsCrew writes the Dockerfile for");
+  });
+
+  it("names standard FrankenPHP when the user chose OpsCrew's Dockerfile with it", () => {
+    expect(
+      refusal(() =>
+        designPhpBuild(
+          input({
+            builder: "generated-dockerfile",
+            chosen: "user",
+            set: { phpRuntime: "frankenphp" },
+          }),
+        ),
+      ),
+    ).toBe(
+      "OpsCrew's Dockerfile for a PHP app serves one of its PHP runtimes, and app.build.phpRuntime (--set build.phpRuntime) is standard FrankenPHP, which Railpack builds. Set another, such as `opscrew design --set build.phpRuntime=frankenphp-octane`, or set app.build.builder to railpack.",
+    );
   });
 
   it("refuses a runtime on a builder the user chose other than OpsCrew's Dockerfile", () => {

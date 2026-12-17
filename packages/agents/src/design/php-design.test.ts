@@ -86,6 +86,31 @@ describe("design: PHP runtimes (083)", () => {
     );
   });
 
+  it("goes back to standard FrankenPHP on Railpack, dropping the PHP settings plan.yaml kept", async () => {
+    const deps = await setup(laravel(), { "composer.json": COMPOSER });
+    await runDesign(deps, {
+      catalog: euCatalog(),
+      setFlags: ["build.phpRuntime=php-fpm", "build.phpWorkers=2"],
+    });
+    const back = await runDesign(deps, {
+      catalog: euCatalog(),
+      setFlags: ["build.phpRuntime=frankenphp"],
+    });
+    expect(back.plan.app.build?.builder).toBe("railpack");
+    expect(back.plan.app.build?.phpRuntime).toBe("frankenphp");
+    expect(back.plan.app.build).not.toHaveProperty("phpVersion");
+    expect(back.plan.app.build).not.toHaveProperty("phpWorkers");
+    expect(deps.reporter.text()).toContain(
+      [
+        "info: The PHP build changes in opscrew/plan.yaml:",
+        "info:   app.build.builder: generated-dockerfile → railpack",
+        "info:   app.build.phpRuntime: php-fpm → frankenphp",
+        "info:   - app.build.phpVersion: 8.4",
+        "info:   - app.build.phpWorkers: 2",
+      ].join("\n"),
+    );
+  });
+
   it("proposes Octane on FrankenPHP with its plan diff, and changes nothing by itself", async () => {
     const deps = await setup(laravel(), {
       "composer.json": COMPOSER,
