@@ -10,14 +10,14 @@
  *   refused; other continued lines are kept byte for byte.
  * - Written values escape `\`, a leading space and every non-ASCII character (as `\uXXXX`), so
  *   Java's ISO-8859-1 reader and a UTF-8 reader read them the same.
- * - UTF-8 only, at most 1 MiB, no NUL and no lone CR. A BOM, the file's line ending and its final
- *   newline (or the lack of one) are kept.
+ * - Lines, values and writing come from `./lines`, as in the other line adapters: UTF-8 only, at
+ *   most 1 MiB, no NUL and no lone CR; a BOM, the file's line ending and its final newline (or the
+ *   lack of one) are kept; a value reads as its field's type, or as `invalid`. The edit core
+ *   checks the field's limits.
  */
 
 import {
   type ConfigRefusal,
-  decodeConfigText,
-  encodeConfigText,
   type FieldRead,
   type FieldValue,
   type GameConfigAdapter,
@@ -25,53 +25,15 @@ import {
   isConfigRefusal,
   type ParsedConfig,
 } from "./adapter";
+import {
+  type Line,
+  type LineFile,
+  rewriteLines,
+  scanLines,
+  textFromValue,
+  valueFromText,
+} from "./lines";
 import { parseGameConfigPointer } from "./pointer";
-
-// ---------------------------------------------------------------------------------------------
-// Line splitting for this adapter until T8904's shared scanner (`./lines`) lands: physical lines
-// with their endings, refusing a NUL and a lone CR. `decodeConfigText` handles UTF-8, the BOM and
-// the 1 MiB limit.
-// ---------------------------------------------------------------------------------------------
-
-/** One physical line: its text without the line ending, and the ending it had. */
-interface NaturalLine {
-  text: string;
-  eol: "" | "\n" | "\r\n";
-}
-
-interface ScannedText {
-  bom: boolean;
-  lines: NaturalLine[];
-}
-
-/** Decodes and splits a line-oriented config file, refusing what no line adapter accepts. */
-function scanLines(bytes: Uint8Array): ScannedText | ConfigRefusal {
-  const decoded = decodeConfigText(bytes);
-  if (isConfigRefusal(decoded)) return decoded;
-  const { text, bom } = decoded;
-  const lines: NaturalLine[] = [];
-  let start = 0;
-  while (start < text.length) {
-    const newline = text.indexOf("\n", start);
-    const end = newline === -1 ? text.length : newline;
-    let body = text.slice(start, end);
-    let eol: NaturalLine["eol"] = newline === -1 ? "" : "\n";
-    if (eol === "\n" && body.endsWith("\r")) {
-      body = body.slice(0, -1);
-      eol = "\r\n";
-    }
-    const line = lines.length + 1;
-    if (body.includes("\r") || body.includes("\u0000"))
-      return { code: "unsupported-content", line };
-    lines.push({ text: body, eol });
-    start = end + 1;
-  }
-  return { bom, lines };
-}
-
-// ---------------------------------------------------------------------------------------------
-// End of the line splitting.
-// ---------------------------------------------------------------------------------------------
 
 /** One `key` + value logical line of the file. */
 interface PropertiesEntry {
@@ -79,7 +41,7 @@ interface PropertiesEntry {
   value: string;
   /** 1-based number of its first physical line. */
   line: number;
-  /** Index of its first physical line in {@link PropertiesDoc.lines}. */
+  /** Index of its first physical line in the file's lines. */
   index: number;
   /** Whether it spans more than one physical line. */
   continued: boolean;
@@ -92,8 +54,7 @@ interface PropertiesEntry {
 /** A parsed `.properties` file: its physical lines, kept as they were, and its entries. */
 export interface PropertiesDoc extends ParsedConfig {
   readonly format: "properties";
-  readonly bom: boolean;
-  readonly lines: readonly NaturalLine[];
+  readonly file: LineFile;
   readonly entries: readonly PropertiesEntry[];
 }
 
@@ -178,19 +139,19 @@ function splitEntry(content: string): { rawKey: string; valueStart: number; sepa
 }
 
 function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
-  const scanned = scanLines(bytes);
-  if (isConfigRefusal(scanned)) return scanned;
-  const { lines } = scanned;
+  const file = scanLines(bytes);
+  if (isConfigRefusal(file)) return file;
+  const { lines } = file;
   const entries: PropertiesEntry[] = [];
   for (let index = 0; index < lines.length; index++) {
-    const first = (lines[index] as NaturalLine).text;
+    const first = (lines[index] as Line).text;
     const lead = skipWhitespace(first, 0);
     if (lead === first.length || first[lead] === "#" || first[lead] === "!") continue;
     const start = index;
     let content = first.slice(lead);
     while (continues(content) && index + 1 < lines.length) {
       index++;
-      const next = (lines[index] as NaturalLine).text;
+      const next = (lines[index] as Line).text;
       content = content.slice(0, -1) + next.slice(skipWhitespace(next, 0));
     }
     if (continues(content)) content = content.slice(0, -1);
@@ -210,72 +171,7 @@ function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
       separated,
     });
   }
-  return { format: "properties", bom: scanned.bom, lines, entries };
-}
-
-const INTEGER_TEXT = /^[-+]?\d+$/;
-const NUMBER_TEXT = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
-const BOOLEAN_TEXT: readonly [string, string] = ["true", "false"];
-
-const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
-
-/** Whether a value fits its field's type and limits. */
-function fitsField(field: GameConfigField, value: FieldValue): boolean {
-  switch (field.type) {
-    case "string":
-      return (
-        typeof value === "string" &&
-        utf8Bytes(value) <= field.maxLength &&
-        (field.enum === undefined || field.enum.includes(value))
-      );
-    case "integer":
-      return (
-        typeof value === "number" &&
-        Number.isSafeInteger(value) &&
-        value >= field.min &&
-        value <= field.max
-      );
-    case "number":
-      return (
-        typeof value === "number" &&
-        Number.isFinite(value) &&
-        value >= field.min &&
-        value <= field.max
-      );
-    case "boolean":
-      return typeof value === "boolean";
-  }
-}
-
-/** A stored text as the field's value, or `undefined` when it doesn't fit the field. */
-function fromText(field: GameConfigField, text: string): FieldValue | undefined {
-  let value: FieldValue | undefined;
-  switch (field.type) {
-    case "string":
-      value = text;
-      break;
-    case "integer":
-      value = INTEGER_TEXT.test(text) ? Number(text) : undefined;
-      break;
-    case "number":
-      value = NUMBER_TEXT.test(text) ? Number(text) : undefined;
-      break;
-    case "boolean": {
-      const [on, off] = field.text ?? BOOLEAN_TEXT;
-      value = text === on ? true : text === off ? false : undefined;
-      break;
-    }
-  }
-  return value !== undefined && fitsField(field, value) ? value : undefined;
-}
-
-/** A value as the text Java reads back to it. */
-function toText(field: GameConfigField, value: FieldValue): string {
-  if (field.type === "boolean") {
-    const [on, off] = field.text ?? BOOLEAN_TEXT;
-    return value ? on : off;
-  }
-  return String(value);
+  return { format: "properties", file, entries };
 }
 
 /** Whether a text holds a control character, which no single-line value may hold. */
@@ -315,10 +211,10 @@ function readProperties(doc: PropertiesDoc, fields: readonly GameConfigField[]):
     const matches = doc.entries.filter((entry) => entry.key === key);
     if (matches.length === 0) return { pointer: field.pointer, state: "missing" };
     if (matches.length > 1) return { pointer: field.pointer, state: "ambiguous" };
-    const value = fromText(field, (matches[0] as PropertiesEntry).value);
-    return value === undefined
-      ? { pointer: field.pointer, state: "invalid" }
-      : { pointer: field.pointer, state: "set", value };
+    return {
+      pointer: field.pointer,
+      ...valueFromText(field, (matches[0] as PropertiesEntry).value),
+    };
   });
 }
 
@@ -327,7 +223,7 @@ function patchProperties(
   set: ReadonlyMap<string, FieldValue>,
   fields: readonly GameConfigField[],
 ): Uint8Array | ConfigRefusal {
-  const texts = doc.lines.map((line) => line.text);
+  const replace = new Map<number, string>();
   const added: string[] = [];
   const expected = new Map<string, string>();
   for (const [pointer, value] of set) {
@@ -336,9 +232,8 @@ function patchProperties(
     if (field.access === "read") return { code: "read-only" };
     const key = keyOf(pointer);
     if (key === undefined) return { code: "bad-request" };
-    if (!fitsField(field, value)) return { code: "invalid-value" };
-    const text = toText(field, value);
-    if (hasControl(text)) return { code: "invalid-value" };
+    const text = textFromValue(field, value);
+    if (text === undefined || hasControl(text)) return { code: "invalid-value" };
     const escaped = escapeValue(text);
     const matches = doc.entries.filter((entry) => entry.key === key);
     const entry = matches[0];
@@ -348,27 +243,13 @@ function patchProperties(
       added.push(`${key}=${escaped}`);
     } else {
       if (entry.continued) return { code: "unsupported-content", line: entry.line };
-      const old = texts[entry.index] as string;
-      const head = old.slice(0, entry.valueStart);
-      texts[entry.index] = entry.separated ? head + escaped : `${head}=${escaped}`;
+      const head = (doc.file.lines[entry.index] as Line).text.slice(0, entry.valueStart);
+      replace.set(entry.index, entry.separated ? head + escaped : `${head}=${escaped}`);
     }
     expected.set(key, text);
   }
 
-  const eol = doc.lines.find((line) => line.eol !== "")?.eol ?? "\n";
-  const last = doc.lines[doc.lines.length - 1];
-  const finalNewline = last !== undefined && last.eol !== "";
-  let out = "";
-  doc.lines.forEach((line, index) => {
-    out += (texts[index] as string) + line.eol;
-  });
-  for (const line of added) {
-    if (finalNewline || doc.lines.length === 0) out += line + eol;
-    else out += eol + line;
-  }
-  if (doc.lines.length === 0 && added.length > 0) out = out.slice(0, -eol.length);
-
-  const bytes = encodeConfigText({ text: out, bom: doc.bom });
+  const bytes = rewriteLines(doc.file, replace, new Map([[doc.file.lines.length, added]]));
   return selfCheck(doc, bytes, expected) ? bytes : { code: "unsupported-content" };
 }
 

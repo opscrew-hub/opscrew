@@ -96,24 +96,33 @@ describe("propertiesAdapter", () => {
       expect(serialized).not.toContain(RCON_PASSWORD);
     });
 
-    it("gives invalid for a wrong type or a value outside the limits, with no value", () => {
-      const doc = parse("a=yes\nb=12x\nc=500\nd=toolongvalue\ne=hard\nf=9007199254740993\n");
+    it("gives invalid for a wrong type or an unsafe integer, with no value", () => {
+      const doc = parse("a=yes\nb=12x\nf=9007199254740993\ng=+5\nh=+1.5\n");
+      const num = { pointer: "/h", type: "number", min: 0, max: 9, access: "read-write" } as Field;
       expect(
-        propertiesAdapter.read(doc, [
-          bool("/a"),
-          int("/b"),
-          int("/c", 0, 100),
-          str("/d", 4),
-          str("/e", 16, { enum: ["easy"] }),
-          int("/f", -1, 1),
-        ]),
+        propertiesAdapter.read(doc, [bool("/a"), int("/b"), int("/f", -1, 1), int("/g"), num]),
       ).toEqual([
         { pointer: "/a", state: "invalid" },
         { pointer: "/b", state: "invalid" },
-        { pointer: "/c", state: "invalid" },
-        { pointer: "/d", state: "invalid" },
-        { pointer: "/e", state: "invalid" },
         { pointer: "/f", state: "invalid" },
+        // A leading + reads as invalid, as in every line adapter.
+        { pointer: "/g", state: "invalid" },
+        { pointer: "/h", state: "invalid" },
+      ]);
+    });
+
+    it("leaves a field's limits to the edit core, reading values outside them as set", () => {
+      const doc = parse("c=500\nd=toolongvalue\ne=hard\n");
+      expect(
+        propertiesAdapter.read(doc, [
+          int("/c", 0, 100),
+          str("/d", 4),
+          str("/e", 16, { enum: ["easy"] }),
+        ]),
+      ).toEqual([
+        { pointer: "/c", state: "set", value: 500 },
+        { pointer: "/d", state: "set", value: "toolongvalue" },
+        { pointer: "/e", state: "set", value: "hard" },
       ]);
     });
 
@@ -289,8 +298,6 @@ describe("propertiesAdapter", () => {
       for (const [pointer, value] of [
         ["/motd", "line\nbreak"],
         ["/motd", "tab\there"],
-        ["/motd", "much too long"],
-        ["/port", 11],
         ["/port", 1.5],
         ["/port", "5"],
         ["/pvp", "true"],
@@ -299,6 +306,17 @@ describe("propertiesAdapter", () => {
           code: "invalid-value",
         });
       }
+    });
+
+    it("leaves a field's limits to the edit core when writing", () => {
+      const fields = [str("/motd", 8), int("/port", 1, 10)];
+      expect(patched("motd=x\nport=1\n", { "/motd": "much too long", "/port": 11 }, fields)).toBe(
+        "motd=much too long\nport=11\n",
+      );
+    });
+
+    it("adds a key to an empty file with a final newline, as the other line adapters do", () => {
+      expect(patched("", { "/motd": "Hi" }, [str("/motd")])).toBe("motd=Hi\n");
     });
 
     it("refuses a pointer that isn't granted, and a read-only field", () => {
