@@ -152,6 +152,7 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
     ...minimumVersions(runtime, build).map(versionCheck),
     "# The app's files stay root's: the app's user reads them and writes only to /tmp and its volumes.",
     copy("COPY", [dir], "."),
+    ...keptFolders(options.kept ?? {}),
     ...(django
       ? [
           "# Collects static files at build time when the settings set STATIC_ROOT (skipped otherwise).",
@@ -225,6 +226,25 @@ const SERVER_TITLE: Record<PythonWorkerServer, string> = {
   uvicorn: "Uvicorn with its own workers",
 };
 
+/**
+ * Makes the folders a volume keeps (`kept`) and gives them, with what the repository holds there,
+ * to the app's user: Docker seeds a new volume from the folder, owner included, and the app's files
+ * around them stay root's.
+ */
+function keptFolders(kept: KeptFolders): string[] {
+  const folders = [
+    kept.sqlite,
+    kept.files,
+    ...(kept.volumes ?? []).map((volume) => volume.folder),
+  ].filter((folder): folder is string => folder !== undefined);
+  if (folders.length === 0) return [];
+  const list = folders.join(" ");
+  return [
+    "# The folders a volume keeps are the app's user's, also when the repository already has them.",
+    `RUN mkdir -p ${list} && chown -R ${PYTHON_RUNTIME_USER} ${list}`,
+  ];
+}
+
 /** The packages each server needs, which the image adds when the app's dependencies lack them. */
 const SERVER_PACKAGES: Record<PythonWorkerServer, ("gunicorn" | "uvicorn" | "uvicorn_worker")[]> = {
   gunicorn: ["gunicorn"],
@@ -243,11 +263,16 @@ interface MinimumVersion {
 
 /**
  * The releases {@link pythonWebCommand}'s flags need: network ranges in `--forwarded-allow-ips`
- * (Gunicorn 23.0, Uvicorn 0.31.0) and Uvicorn's `--limit-max-requests-jitter` (0.41.0).
+ * (Gunicorn 23.0, Uvicorn 0.31.0; Uvicorn's worker for Gunicorn hands Gunicorn's ranges to
+ * Uvicorn's proxy headers) and Uvicorn's `--limit-max-requests-jitter` (0.41.0).
  */
 function minimumVersions(runtime: PythonWorkerServer, build: PythonImageBuild): MinimumVersion[] {
   const ranges = "trusting forwarded headers from network ranges";
-  if (runtime !== "uvicorn") return [{ name: "gunicorn", major: 23, minor: 0, why: ranges }];
+  const gunicorn = { name: "gunicorn", major: 23, minor: 0, why: ranges };
+  if (runtime === "gunicorn") return [gunicorn];
+  if (runtime === "gunicorn-uvicorn") {
+    return [gunicorn, { name: "uvicorn", major: 0, minor: 31, why: ranges }];
+  }
   return (build.pythonMaxRequests ?? 0) > 0
     ? [{ name: "uvicorn", major: 0, minor: 41, why: `${ranges} and jitter on pythonMaxRequests` }]
     : [{ name: "uvicorn", major: 0, minor: 31, why: ranges }];

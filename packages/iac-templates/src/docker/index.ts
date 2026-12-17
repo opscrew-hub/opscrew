@@ -107,7 +107,14 @@ function dockerfile(
   // The app's Dockerfile serves all its environments: its notes name the app's prod plan.
   const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");
   const pythonRuntime = build?.pythonRuntime;
-  if (pythonRuntime !== undefined && stack.startsWith("python-")) {
+  if (pythonRuntime !== undefined && !stack.startsWith("python-")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `pythonRuntime "${pythonRuntime}" is only for a Python app, and OpsCrew reads this one as ${stack}.`,
+      { hint: "Remove pythonRuntime from app.build, or check that the app is detected as Python." },
+    );
+  }
+  if (pythonRuntime !== undefined) {
     if (options.pythonApp === undefined) {
       throw new OpsCrewError(
         "INVALID_INPUT",

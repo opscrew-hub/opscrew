@@ -225,6 +225,11 @@ describe("the Gunicorn image with Uvicorn's workers (pythonRuntime gunicorn-uvic
     expect(dockerfile).toMatch(/m\.version\('gunicorn'\).*>= \(23, 0\)/);
   });
 
+  it("fails the build below Uvicorn 0.31, whose proxy headers take Gunicorn's network ranges", () => {
+    expect(dockerfile).toMatch(/m\.version\('uvicorn'\).*>= \(0, 31\)/);
+    expect(dockerfile).toContain("require uvicorn>=0.31 in the app dependencies");
+  });
+
   it("sets the ASGI budget", () => {
     expect(dockerfile).toContain(
       "ENV OPSCREW_PYTHON_CPU_MULTIPLIER=1 OPSCREW_PYTHON_RESERVE_MB=96 OPSCREW_PYTHON_PER_WORKER_MB=80\n",
@@ -385,5 +390,42 @@ describe("renderDockerAssets with a Python runtime", () => {
         app: { build: build("uvicorn") },
       }),
     ).toThrow(/without the app's entrypoint/);
+  });
+
+  it("refuses pythonRuntime on an app that isn't a Python stack", () => {
+    const node: ProjectFacts = { ...FASTAPI, languages: ["javascript"], frameworks: [] };
+    expect(() =>
+      renderDockerAssets(
+        { ...node, build: { startCommand: "node server.js" } },
+        {
+          appPort: 3000,
+          healthPath: "/",
+          app: { build: build("uvicorn") },
+          pythonApp: FASTAPI_APP,
+        },
+      ),
+    ).toThrow(/pythonRuntime "uvicorn" is only for a Python app/);
+  });
+});
+
+describe("the folders a volume keeps", () => {
+  it("are made and given to uid 10001 after the app's root-owned files, so a folder in the repository is the app's", () => {
+    const dockerfile = render(FLASK, { pythonRuntime: "gunicorn" }, FLASK_FACTORY, {
+      kept: {
+        sqlite: "/app/data",
+        files: "/app/media",
+        volumes: [{ name: "uploads", folder: "/srv/uploads" }],
+      },
+    });
+    const lines = dockerfile.split("\n");
+    const chown =
+      "RUN mkdir -p /app/data /app/media /srv/uploads && chown -R 10001:10001 /app/data /app/media /srv/uploads";
+    expect(lines).toContain(chown);
+    expect(lines.indexOf(chown)).toBeGreaterThan(lines.indexOf("COPY . ."));
+    expect(lines.indexOf(chown)).toBeLessThan(lines.indexOf("USER 10001:10001"));
+  });
+
+  it("adds nothing without one", () => {
+    expect(render(FLASK, { pythonRuntime: "gunicorn" }, FLASK_FACTORY)).not.toContain("chown");
   });
 });

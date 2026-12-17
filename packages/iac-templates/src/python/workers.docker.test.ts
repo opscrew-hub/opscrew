@@ -3,9 +3,12 @@
  * `src/` layout on Gunicorn, a Flask app factory on Gunicorn, and a FastAPI app on Gunicorn with
  * Uvicorn's workers and on Uvicorn's own workers (`__fixtures__/`), each built from the Dockerfile
  * and `.dockerignore` {@link renderDockerAssets} writes and started as OpsCrew starts an app's
- * container: uid 10001, every capability dropped, no-new-privileges, a read-only file system with
- * `/tmp` a 0700 tmpfs of uid 10001, a memory and CPU limit, the drain in the environment and no
- * network. Requests come from inside the container (Python's `urllib` over loopback), standing in
+ * container (uid 10001, every capability dropped, no-new-privileges, `/tmp` a 0700 tmpfs of uid
+ * 10001, a memory and CPU limit, the drain in the environment), and also, only here, with a
+ * read-only file system and no network: production Compose doesn't make the root read-only
+ * (feature 084's plan), and the test shows the image needs nothing writable but `/tmp` and its
+ * volumes. The Flask case keeps `media/`, a folder the repository already has, on a new volume
+ * (`storage.files`), which the app's user must be able to write to. Requests come from inside the container (Python's `urllib` over loopback), standing in
  * for kamal-proxy.
  *
  * Each case checks the server answers 200 as uid 10001 under tini, starts the sized workers,
@@ -61,7 +64,8 @@ const pythonBase = IMAGES.python.ref;
 const hadPythonBase = SKIP === undefined && hasImage(pythonBase);
 
 afterAll(() => {
-  for (const name of containers) docker(["rm", "-f", name], { timeoutMs: 120_000 });
+  // `-v` removes the anonymous volumes the kept folder gets.
+  for (const name of containers) docker(["rm", "-f", "-v", name], { timeoutMs: 120_000 });
   for (const tag of images) docker(["image", "rm", "-f", tag], { timeoutMs: 120_000 });
   if (SKIP === undefined && !hadPythonBase && hasImage(pythonBase)) {
     docker(["image", "rm", pythonBase], { timeoutMs: 120_000 });
@@ -99,6 +103,8 @@ interface Case {
   worker: string;
   /** Environment the app needs. */
   env?: Record<string, string>;
+  /** A folder of the image a new volume keeps (`storage.files`), which the app writes to. */
+  kept?: string;
 }
 
 const CASES: Record<string, Case> = {
@@ -117,6 +123,7 @@ const CASES: Record<string, Case> = {
     app: { target: "app:create_app()", framework: "flask" },
     workers: 4,
     worker: "gunicorn",
+    kept: "/app/media",
   },
   "FastAPI on Gunicorn with Uvicorn's workers": {
     fixture: "fastapi",
@@ -156,6 +163,7 @@ function build(c: Case): string {
     healthPath: "/health",
     app: { build: appBuild },
     pythonApp: c.app,
+    ...(c.kept === undefined ? {} : { filesFolder: c.kept }),
   });
   for (const file of files) writeFileSync(join(ctx, file.path), file.content);
   const tag = `opscrew-python-smoke-${randomBytes(4).toString("hex")}:test`;
@@ -169,11 +177,15 @@ function runFlags(env: Record<string, string>): string[] {
   return [...HARDENED, ...Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`])];
 }
 
-/** Starts `tag` hardened with `env`, and waits until `/health` answers 200 from inside. */
-async function start(tag: string, env: Record<string, string>): Promise<string> {
+/**
+ * Starts `tag` hardened with `env`, with a new volume on `kept` (Docker seeds it from the image's
+ * folder), and waits until `/health` answers 200 from inside.
+ */
+async function start(tag: string, env: Record<string, string>, kept?: string): Promise<string> {
   const name = `opscrew-python-smoke-${randomBytes(4).toString("hex")}`;
   containers.push(name);
-  docker(["run", "-d", "--name", name, ...runFlags(env), tag]);
+  const volume = kept === undefined ? [] : ["--mount", `type=volume,target=${kept}`];
+  docker(["run", "-d", "--name", name, ...runFlags(env), ...volume, tag]);
   const until = Date.now() + 120_000;
   for (;;) {
     try {
@@ -273,7 +285,7 @@ describe.skipIf(SKIP !== undefined)("the Python worker images", () => {
     );
 
     it("serves 200 hardened, with the sized workers, and trusts the proxy's forwarded headers", async () => {
-      const name = await start(tag, env);
+      const name = await start(tag, env, c.kept);
       expect(get(name, "/health")).toBe("200 ok");
       expect(docker(["exec", name, "cat", "/proc/1/cmdline"])).toContain("/usr/local/bin/tini");
       // Every process in the container, the server's included, runs as uid 10001.
@@ -286,7 +298,14 @@ describe.skipIf(SKIP !== undefined)("the Python worker images", () => {
       expect(processes(name, c.worker)).toBe(c.workers + extra);
       const whoami = JSON.parse(get(name, "/whoami").slice("200 ".length)) as { scheme: string };
       expect(whoami.scheme).toBe("https");
-      // Nothing outside /tmp is writable.
+      if (c.kept !== undefined) {
+        // The folder the repository already had is the app's user's on its new volume.
+        docker(["exec", name, "sh", "-c", `echo upload > ${c.kept}/upload.txt`]);
+        expect(docker(["exec", name, "cat", `${c.kept}/upload.txt`])).toBe("upload");
+        expect(docker(["exec", name, "ls", c.kept])).toContain("README.txt");
+        expect(docker(["exec", name, "stat", "-c", "%u:%g", c.kept])).toBe("10001:10001");
+      }
+      // Nothing outside /tmp and the volumes is writable.
       expect(() => docker(["exec", name, "touch", "/app/x"])).toThrow(/Read-only file system/);
       const request = inFlight(name, `/slow?s=${SLOW_SECONDS}`);
       await new Promise((resolve) => setTimeout(resolve, 2000));

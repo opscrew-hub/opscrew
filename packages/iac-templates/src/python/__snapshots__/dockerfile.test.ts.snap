@@ -28,6 +28,8 @@ RUN python -c "import gunicorn" 2>/dev/null || pip install gunicorn==<pin:PYPI_P
 RUN python -c "import importlib.metadata as m, re, sys; v = m.version('gunicorn'); sys.exit(0 if tuple(int(p) for p in re.findall('[0-9]+', v)[:2]) >= (23, 0) else 'OpsCrew: gunicorn ' + v + ' is installed, and OpsCrew needs 23.0 or later for trusting forwarded headers from network ranges; require gunicorn>=23.0 in the app dependencies.')"
 # The app's files stay root's: the app's user reads them and writes only to /tmp and its volumes.
 COPY . .
+# The folders a volume keeps are the app's user's, also when the repository already has them.
+RUN mkdir -p /app/media && chown -R 10001:10001 /app/media
 # Collects static files at build time when the settings set STATIC_ROOT (skipped otherwise).
 # The key below is a throwaway value for this step only; the real SECRET_KEY is set when the
 # container runs.
@@ -199,6 +201,7 @@ RUN pip install -r requirements.txt
 RUN python -c "import gunicorn" 2>/dev/null || pip install gunicorn==<pin:PYPI_PACKAGES.gunicorn>
 RUN python -c "import uvicorn_worker" 2>/dev/null || pip install uvicorn_worker==<pin:PYPI_PACKAGES.uvicorn_worker>
 RUN python -c "import importlib.metadata as m, re, sys; v = m.version('gunicorn'); sys.exit(0 if tuple(int(p) for p in re.findall('[0-9]+', v)[:2]) >= (23, 0) else 'OpsCrew: gunicorn ' + v + ' is installed, and OpsCrew needs 23.0 or later for trusting forwarded headers from network ranges; require gunicorn>=23.0 in the app dependencies.')"
+RUN python -c "import importlib.metadata as m, re, sys; v = m.version('uvicorn'); sys.exit(0 if tuple(int(p) for p in re.findall('[0-9]+', v)[:2]) >= (0, 31) else 'OpsCrew: uvicorn ' + v + ' is installed, and OpsCrew needs 0.31 or later for trusting forwarded headers from network ranges; require uvicorn>=0.31 in the app dependencies.')"
 # The app's files stay root's: the app's user reads them and writes only to /tmp and its volumes.
 COPY . .
 COPY --from=opscrew-tini /tini /usr/local/bin/tini
