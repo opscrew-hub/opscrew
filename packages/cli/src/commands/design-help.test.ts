@@ -17,15 +17,23 @@ describe("opscrew design --set's help", () => {
     restore = undefined;
   });
 
-  it("names every Python build setting design takes, with a runtime this release takes", () => {
-    restore = setEnabledPythonRuntimesForTests(["uvicorn", "granian"]);
+  it("names every Python build setting design takes, with a runtime of this release", () => {
     expect(PYTHON_SET_FIELDS).toEqual(["pythonRuntime", "pythonWorkers"]);
+    const help = setHelp();
+    expect(help).toContain(
+      "a Python app's build (build.<setting>=<value>, for build.pythonRuntime, build.pythonWorkers; e.g. build.pythonRuntime=gunicorn)",
+    );
+    expect(help).not.toContain("takes none yet");
+  });
+
+  it("takes its example from the release gate's first runtime", () => {
+    restore = setEnabledPythonRuntimesForTests(["uvicorn", "granian"]);
     expect(setHelp()).toContain(
       "a Python app's build (build.<setting>=<value>, for build.pythonRuntime, build.pythonWorkers; e.g. build.pythonRuntime=uvicorn)",
     );
   });
 
-  it("gives no example design would refuse while the release takes no Python runtime", () => {
+  it("gives no example design would refuse when a release takes no Python runtime", () => {
     restore = setEnabledPythonRuntimesForTests([]);
     const help = setHelp();
     expect(help).toContain(

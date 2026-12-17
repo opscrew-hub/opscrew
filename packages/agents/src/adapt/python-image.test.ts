@@ -1,6 +1,6 @@
 // Feature 084 (T8407): adapt gives the Dockerfile's renderer the entrypoint of the interface the
 // plan's Python runtime calls the app over, and stops when the renderer refuses it. Every runtime
-// is let through the release gate, which takes none yet.
+// is let through the release gate, whatever the release's own gate holds.
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

@@ -2,6 +2,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PYTHON_RUNTIMES, PythonRuntimeSchema } from "./python-runtime";
 import { ENABLED_PYTHON_RUNTIMES, setEnabledPythonRuntimesForTests } from "./python-runtime-gate";
 
+describe("the Python release gate", () => {
+  it("is every runtime, in PYTHON_RUNTIMES' order, each of which the schema takes", () => {
+    expect(ENABLED_PYTHON_RUNTIMES).toEqual([...PYTHON_RUNTIMES]);
+    for (const runtime of PYTHON_RUNTIMES) {
+      expect(PythonRuntimeSchema.safeParse(runtime).success, runtime).toBe(true);
+    }
+  });
+});
+
 describe("the Python release gate's test seam", () => {
   let restore: (() => void) | undefined;
   afterEach(() => {
@@ -11,7 +20,7 @@ describe("the Python release gate's test seam", () => {
 
   it("lets a test enable runtimes, which the schema then takes, and puts the gate back", () => {
     const before = [...ENABLED_PYTHON_RUNTIMES];
-    expect(PythonRuntimeSchema.safeParse("granian").success).toBe(before.includes("granian"));
+    expect(PythonRuntimeSchema.safeParse("daphne").success).toBe(true);
     restore = setEnabledPythonRuntimesForTests(["uvicorn", "granian"]);
     expect(ENABLED_PYTHON_RUNTIMES).toEqual(["uvicorn", "granian"]);
     expect(PythonRuntimeSchema.safeParse("granian").success).toBe(true);
@@ -21,7 +30,7 @@ describe("the Python release gate's test seam", () => {
     restore();
     restore = undefined;
     expect(ENABLED_PYTHON_RUNTIMES).toEqual(before);
-    expect(PythonRuntimeSchema.safeParse("granian").success).toBe(before.includes("granian"));
+    expect(PythonRuntimeSchema.safeParse("daphne").success).toBe(true);
   });
 
   it("takes every runtime, and none", () => {

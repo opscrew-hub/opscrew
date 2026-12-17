@@ -5,16 +5,9 @@ goes with the app's framework, as [How OpsCrew builds your app's image](builders
 This page is about choosing the server yourself: you name it in the plan, and OpsCrew writes a
 Dockerfile for it, sizes its workers to the container and lets its requests finish on a deploy.
 
-**Not available in this release.** OpsCrew takes a runtime only once its tests have passed on
-amd64 and arm64, and none has yet. Until then `npx opscrew design` proposes no runtime and refuses
-`--set build.pythonRuntime=uvicorn` with:
-
-```text
---set build.pythonRuntime=uvicorn: build.pythonRuntime can't be set yet: no Python runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove pythonRuntime, and the app builds as it does today.
-```
-
-A plan without `pythonRuntime` is built and served exactly as before. The rest of this page
-describes how the runtimes work once a release takes them.
+Every runtime on this page is available: OpsCrew takes a runtime only once its tests have passed
+on amd64 and arm64, and all six have. A plan without `pythonRuntime` is built and served exactly
+as before, until you choose a runtime yourself.
 
 ## The runtimes
 

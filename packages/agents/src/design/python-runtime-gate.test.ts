@@ -1,6 +1,7 @@
-// Feature 084 (T8407) with the release gate as it is: no Python runtime has passed its smoke tests
-// on amd64 and arm64 yet (`ENABLED_PYTHON_RUNTIMES` is empty), so design takes and proposes none.
-// When the first runtime is enabled, this file's expectations change with the gate.
+// Feature 084 (T8407) with the release gate as it is: every Python runtime passed its smoke tests on
+// amd64 and arm64 (`ENABLED_PYTHON_RUNTIMES` is all of `PYTHON_RUNTIMES`), so design takes each
+// and proposes one, without ever switching the plan to it. The last tests empty the gate, to keep
+// what design does for a release that takes none.
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { listProjectFiles } from "@opscrew/detect";
@@ -8,6 +9,7 @@ import {
   type Architecture,
   ENABLED_PYTHON_RUNTIMES,
   PYTHON_RUNTIMES,
+  readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema/testing";
@@ -56,43 +58,110 @@ async function fastapiApp(): Promise<TestPhaseDeps> {
   return deps;
 }
 
-describe("design: Python runtimes behind the release gate (084)", () => {
-  it("has no runtime enabled yet", () => {
-    expect(ENABLED_PYTHON_RUNTIMES).toEqual([]);
+const PROPOSAL = [
+  "info: The app installs Granian: OpsCrew can run it in the image it writes for that server, as a non-root user under tini, with its workers sized from the container's CPUs and memory and the requests in flight finished before it stops. To do so, run `opscrew design --set build.pythonRuntime=granian` (add `--set build.pythonWorkers=<n>` for a fixed number of workers); opscrew/plan.yaml would change:",
+  "info:   + app.build.pythonRuntime: granian",
+  "info:   + app.build.pythonInterface: asgi",
+].join("\n");
+
+describe("design: Python runtimes through the release gate (084)", () => {
+  it("has every runtime enabled", () => {
+    expect(ENABLED_PYTHON_RUNTIMES).toEqual([...PYTHON_RUNTIMES]);
   });
 
-  it("refuses --set build.pythonRuntime with the schema's reason", () => {
-    expect(() => pythonSetFlags(["build.pythonRuntime=granian"])).toThrow(
-      "--set build.pythonRuntime=granian: build.pythonRuntime can't be set yet: no Python runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove pythonRuntime, and the app builds as it does today.",
+  it("takes --set build.pythonRuntime for every runtime", () => {
+    expect(pythonSetFlags(["build.pythonRuntime=uvicorn"])).toEqual({
+      settings: { pythonRuntime: "uvicorn" },
+      rest: [],
+    });
+    for (const runtime of PYTHON_RUNTIMES) {
+      expect(pythonSetFlags([`build.pythonRuntime=${runtime}`]).settings).toEqual({
+        pythonRuntime: runtime,
+      });
+    }
+  });
+
+  it("refuses a --set build.pythonRuntime that is no runtime, naming them all", () => {
+    expect(() => pythonSetFlags(["build.pythonRuntime=waitress"])).toThrow(
+      '--set build.pythonRuntime=waitress: build.pythonRuntime must be one of "gunicorn", "gunicorn-uvicorn", "uvicorn", "granian", "hypercorn", "daphne".',
     );
   });
 
-  it("proposes no runtime, and designs a Python app as before", async () => {
+  it("proposes a runtime with its plan diff, and never switches the plan by itself", async () => {
     const deps = await fastapiApp();
-    const result = await runDesign(deps, { catalog: euCatalog() });
-    expect(result.plan.app.build).toMatchObject({ builder: "generated-dockerfile" });
-    expect(result.plan.app.build).not.toHaveProperty("pythonRuntime");
-    expect(deps.reporter.text()).not.toContain("pythonRuntime");
-    await expect(
-      runDesign(deps, { catalog: euCatalog(), setFlags: ["build.pythonRuntime=granian"] }),
-    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.app.build).toMatchObject({ builder: "generated-dockerfile" });
+    expect(first.plan.app.build).not.toHaveProperty("pythonRuntime");
+    expect(first.plan.app.build).not.toHaveProperty("pythonInterface");
+    expect(deps.reporter.text()).toContain(PROPOSAL);
+    // An app designed before the gate opened: its next design proposes again, and no more.
+    const again = await runDesign(deps, { catalog: euCatalog() });
+    expect(again.plan.app.build).toEqual(first.plan.app.build);
+    const written = await readArtifact("plan", deps.paths.files.plan);
+    expect(Object.keys(written.app.build ?? {}).filter((key) => key.startsWith("python"))).toEqual(
+      [],
+    );
+    expect(deps.reporter.text().split(PROPOSAL)).toHaveLength(3);
   });
 
-  it("does not walk the repository for a Python step no runtime can reach", async () => {
-    const walks = async () => {
+  it("takes --set build.pythonRuntime=uvicorn into the plan", async () => {
+    const deps = await fastapiApp();
+    const result = await runDesign(deps, {
+      catalog: euCatalog(),
+      setFlags: ["build.pythonRuntime=uvicorn"],
+    });
+    expect(result.plan.app.build).toMatchObject({
+      builder: "generated-dockerfile",
+      pythonRuntime: "uvicorn",
+      pythonInterface: "asgi",
+    });
+    expect((await readArtifact("plan", deps.paths.files.plan)).app.build?.pythonRuntime).toBe(
+      "uvicorn",
+    );
+  });
+
+  it("walks the repository once for the Dockerfile of the runtime it proposes", async () => {
+    expect(await walks()).toBe((await gated(walks)) + 1);
+  });
+});
+
+/** How often one design of the FastAPI app reads the repository's file list. */
+async function walks(): Promise<number> {
+  const deps = await fastapiApp();
+  vi.mocked(listProjectFiles).mockClear();
+  await runDesign(deps, { catalog: euCatalog() });
+  return vi.mocked(listProjectFiles).mock.calls.length;
+}
+
+/** `run` with no runtime in the release gate, which is put back afterwards. */
+async function gated<T>(run: () => T | Promise<T>): Promise<T> {
+  const restore = setEnabledPythonRuntimesForTests([]);
+  try {
+    return await run();
+  } finally {
+    restore();
+  }
+}
+
+describe("design: a release gate with no Python runtime in it (084)", () => {
+  it("refuses --set build.pythonRuntime with the schema's reason", async () => {
+    await gated(() => {
+      expect(() => pythonSetFlags(["build.pythonRuntime=granian"])).toThrow(
+        "--set build.pythonRuntime=granian: build.pythonRuntime can't be set yet: no Python runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove pythonRuntime, and the app builds as it does today.",
+      );
+    });
+  });
+
+  it("proposes no runtime, and designs a Python app as before", async () => {
+    await gated(async () => {
       const deps = await fastapiApp();
-      vi.mocked(listProjectFiles).mockClear();
-      await runDesign(deps, { catalog: euCatalog() });
-      return vi.mocked(listProjectFiles).mock.calls.length;
-    };
-    // With the gate empty design proposes no runtime, so nothing reads the file list.
-    const gated = await walks();
-    // With a runtime to propose, the proposal renders its Dockerfile, which reads the list once.
-    const restore = setEnabledPythonRuntimesForTests(PYTHON_RUNTIMES);
-    try {
-      expect(await walks()).toBe(gated + 1);
-    } finally {
-      restore();
-    }
+      const result = await runDesign(deps, { catalog: euCatalog() });
+      expect(result.plan.app.build).toMatchObject({ builder: "generated-dockerfile" });
+      expect(result.plan.app.build).not.toHaveProperty("pythonRuntime");
+      expect(deps.reporter.text()).not.toContain("pythonRuntime");
+      await expect(
+        runDesign(deps, { catalog: euCatalog(), setFlags: ["build.pythonRuntime=granian"] }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    });
   });
 });

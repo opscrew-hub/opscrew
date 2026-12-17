@@ -1,12 +1,21 @@
 /**
  * Feature 084's release gate: the Python runtimes this release takes in `app.build.pythonRuntime`.
  * A runtime joins it once its smoke tests pass on native amd64 and arm64 runners; enabling one is
- * only a change to this list. None has passed yet, so every `pythonRuntime` is refused and a
- * Python app builds as it did before feature 084.
+ * only a change to this list. Every runtime passed on both architectures (2026-12-17), so all of
+ * `PYTHON_RUNTIMES` are in it. A plan without `pythonRuntime` still builds as it did before
+ * feature 084.
  */
 import type { PythonRuntime } from "./python-runtime";
 
-const enabled: PythonRuntime[] = [];
+// Written out, not read from `PYTHON_RUNTIMES`: python-runtime.ts imports this file.
+const enabled: PythonRuntime[] = [
+  "gunicorn",
+  "gunicorn-uvicorn",
+  "uvicorn",
+  "granian",
+  "hypercorn",
+  "daphne",
+];
 
 /** The `PYTHON_RUNTIMES` this release takes, in that list's order. */
 export const ENABLED_PYTHON_RUNTIMES: readonly PythonRuntime[] = enabled;

@@ -1,7 +1,7 @@
 // Feature 084's Python runtime build fields and the release gate on `pythonRuntime` (T8402). The
 // matrix's rules, with every runtime let through the gate, are in python-runtime-matrix.test.ts.
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
   AppBuildSchema,
@@ -13,6 +13,7 @@ import {
   serializeArtifact,
 } from "./index";
 import { PYTHON_BUILD_FIELDS } from "./python-runtime";
+import { setEnabledPythonRuntimesForTests } from "./python-runtime-gate";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
 const fixtureText = () => readFile(new URL("plan.yaml", FIXTURES), "utf8");
@@ -31,11 +32,10 @@ function issuesOf(result: { success: boolean; error?: z.ZodError }) {
   return result.error?.issues.map((i) => ({ path: i.path.join("."), message: i.message })) ?? [];
 }
 
-const NONE_ENABLED =
-  "can't be set yet: no Python runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove pythonRuntime, and the app builds as it does today";
+const ALL = '"gunicorn", "gunicorn-uvicorn", "uvicorn", "granian", "hypercorn", "daphne"';
 
 describe("ENABLED_PYTHON_RUNTIMES", () => {
-  it("names the six runtimes OpsCrew knows, and lets none through yet", () => {
+  it("names the six runtimes OpsCrew knows, and lets every one through, in that order", () => {
     expect(PYTHON_RUNTIMES).toEqual([
       "gunicorn",
       "gunicorn-uvicorn",
@@ -44,11 +44,87 @@ describe("ENABLED_PYTHON_RUNTIMES", () => {
       "hypercorn",
       "daphne",
     ]);
-    expect(ENABLED_PYTHON_RUNTIMES).toEqual([]);
+    expect(ENABLED_PYTHON_RUNTIMES).toEqual([...PYTHON_RUNTIMES]);
+  });
+
+  it("takes every runtime in the plan's build, and names them all for another value", async () => {
+    const plan = await validPlan();
+    const withRuntime = (pythonRuntime: string) =>
+      DeployPlanSchema.safeParse({
+        ...plan,
+        app: { ...plan.app, build: { ...build, pythonRuntime } },
+      });
+    for (const pythonRuntime of PYTHON_RUNTIMES) {
+      const result = withRuntime(pythonRuntime);
+      expect(result.error?.issues, pythonRuntime).toBeUndefined();
+      expect(result.data?.app.build?.pythonRuntime).toBe(pythonRuntime);
+    }
+    expect(issuesOf(withRuntime("waitress"))).toEqual([
+      { path: "app.build.pythonRuntime", message: `must be one of ${ALL}` },
+    ]);
+  });
+
+  it("takes every runtime in opscrew/declared.yaml too", () => {
+    for (const pythonRuntime of PYTHON_RUNTIMES) {
+      const parsed = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        app: { build: { pythonRuntime } },
+      });
+      expect(parsed.app?.build?.pythonRuntime).toBe(pythonRuntime);
+    }
+  });
+
+  it("takes Daphne without the workers and maximum requests it has no use for", () => {
+    expect(AppBuildSchema.safeParse({ ...build, pythonRuntime: "daphne" }).success).toBe(true);
+    for (const field of ["pythonWorkers", "pythonWorkerMemoryMb", "pythonMaxRequests"]) {
+      const issues = issuesOf(
+        AppBuildSchema.safeParse({ ...build, pythonRuntime: "daphne", [field]: 64 }),
+      );
+      expect(
+        issues.map((i) => i.path),
+        field,
+      ).toEqual([field]);
+    }
+  });
+
+  it("refuses the other fields in a plan that names no runtime", () => {
+    const [issue, ...rest] = issuesOf(AppBuildSchema.safeParse({ ...build, pythonWorkers: 2 }));
+    expect(rest).toEqual([]);
+    expect(issue).toEqual({
+      path: "pythonWorkers",
+      message:
+        "needs app.build.pythonRuntime, the server that runs the app; set it, or remove this field",
+    });
+  });
+
+  it("publishes every runtime in the JSON schemas", async () => {
+    for (const file of ["plan.schema.json", "declared.schema.json"]) {
+      const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
+      const fields = text.replace(/\s+/g, "").split('"pythonRuntime":{').slice(1);
+      expect(fields.length, file).toBeGreaterThan(0);
+      for (const field of fields) {
+        expect(field.slice(0, field.indexOf("}")), file).toContain(
+          `"enum":[${ALL.replaceAll(" ", "")}]`,
+        );
+      }
+      expect(text, file).toContain('"enum": ["wsgi", "asgi", "rsgi"]');
+      expect(text, file).toContain('"const": "auto"');
+    }
+  });
+});
+
+describe("a release gate with no runtime in it", () => {
+  const NONE_ENABLED =
+    "can't be set yet: no Python runtime is available in this release (none has passed its smoke tests on amd64 and arm64); remove pythonRuntime, and the app builds as it does today";
+  let restore: (() => void) | undefined;
+  afterEach(() => {
+    restore?.();
+    restore = undefined;
   });
 
   it("refuses every runtime in the plan's build, saying none is in this release", async () => {
     const plan = await validPlan();
+    restore = setEnabledPythonRuntimesForTests([]);
     for (const pythonRuntime of [...PYTHON_RUNTIMES, "waitress"]) {
       const result = DeployPlanSchema.safeParse({
         ...plan,
@@ -61,6 +137,7 @@ describe("ENABLED_PYTHON_RUNTIMES", () => {
   });
 
   it("refuses every runtime in opscrew/declared.yaml too", () => {
+    restore = setEnabledPythonRuntimesForTests([]);
     for (const pythonRuntime of PYTHON_RUNTIMES) {
       const result = DeclaredAppSchema.safeParse({
         schemaVersion: 1,
@@ -73,6 +150,7 @@ describe("ENABLED_PYTHON_RUNTIMES", () => {
   });
 
   it("refuses the other fields in the plan too, which need a runtime", () => {
+    restore = setEnabledPythonRuntimesForTests([]);
     const [issue, ...rest] = issuesOf(AppBuildSchema.safeParse({ ...build, pythonWorkers: 2 }));
     expect(rest).toEqual([]);
     expect(issue).toEqual({
@@ -80,16 +158,6 @@ describe("ENABLED_PYTHON_RUNTIMES", () => {
       message:
         "needs app.build.pythonRuntime, which no runtime can be in this release yet; remove this field, and the app builds as it does today",
     });
-  });
-
-  it("publishes no runtime in the JSON schemas", async () => {
-    for (const file of ["plan.schema.json", "declared.schema.json"]) {
-      const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
-      expect(text, file).toMatch(/"pythonRuntime": \{[^}]*"enum": \[\]/);
-      expect(text, file).not.toContain('"granian"');
-      expect(text, file).toContain('"enum": ["wsgi", "asgi", "rsgi"]');
-      expect(text, file).toContain('"const": "auto"');
-    }
   });
 });
 

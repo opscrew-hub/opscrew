@@ -1,6 +1,7 @@
 // Feature 084 (T8407): `opscrew design` for a Python app with a Python runtime: --set build.python*,
 // the settings kept from plan.yaml, the proposal, the notes and the check of the app's own files.
-// Every runtime is let through the release gate; python-runtime-gate.test.ts runs with today's.
+// Every runtime is let through the release gate; python-runtime-gate.test.ts runs with the
+// release's own.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {

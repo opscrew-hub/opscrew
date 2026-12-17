@@ -1,6 +1,6 @@
 // Feature 084 (T8407): the Python runtime in design. Every runtime is let through the release gate
-// here, so the rules are checked as they run once a runtime is enabled; python-runtime-gate.test.ts
-// checks today's empty gate.
+// here, whatever the release's own gate holds; python-runtime-gate.test.ts checks that one, and an
+// empty one.
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
