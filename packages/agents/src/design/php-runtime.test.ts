@@ -551,6 +551,11 @@ describe("behindProbeRule", () => {
     expect(behindProbeRule(portainerPlan({ web: { mode: "caddy" } }))).toBe(false);
   });
 
+  it("is false for Cloudflare with DNS-only records: requests go straight to the server (round 2, A)", () => {
+    const plan = cloudflare();
+    expect(behindProbeRule({ ...plan, dns: { ...plan.dns, proxied: false } })).toBe(false);
+  });
+
   it("is false for Bunny.net or Gcore that only holds the DNS (dns.proxied false)", () => {
     for (const id of ["bunny", "gcore"]) {
       expect(behindProbeRule(edge(id, false)), id).toBe(false);
