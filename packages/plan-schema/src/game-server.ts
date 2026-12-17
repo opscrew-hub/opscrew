@@ -250,8 +250,10 @@ export const GAME_QUERY_PROTOCOLS = ["a2s"] as const;
 const GAME_QUERY_PROTOCOL_LIST = GAME_QUERY_PROTOCOLS.join(", ");
 
 export const GameQueryProtocolSchema = z.enum(GAME_QUERY_PROTOCOLS, {
-  error: () =>
-    `must be one of: ${GAME_QUERY_PROTOCOL_LIST}, the query protocols OpsCrew speaks; for a game that answers none of them, remove query`,
+  error: (issue) =>
+    issue.input === undefined
+      ? `is required: ${GAME_QUERY_PROTOCOL_LIST}, the query protocol OpsCrew speaks; for a game that answers none, remove query`
+      : `must be one of: ${GAME_QUERY_PROTOCOL_LIST}, the query protocols OpsCrew speaks; for a game that answers none of them, remove query`,
 });
 export type GameQueryProtocol = z.output<typeof GameQueryProtocolSchema>;
 

@@ -1242,14 +1242,14 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       // same optional query, and nothing else changes.
       expect(queries).toHaveLength(2);
       expect(queries[1]).toEqual(queries[0]);
-      expect(queries[0]).toMatchObject({
+      expect(queries[0]).toEqual({
         type: "object",
-        additionalProperties: false,
-        required: ["protocol", "port"],
         properties: {
-          protocol: { enum: [...GAME_QUERY_PROTOCOLS] },
+          protocol: { type: "string", enum: [...GAME_QUERY_PROTOCOLS] },
           port: { type: "integer", minimum: 1, maximum: 65535 },
         },
+        required: ["protocol", "port"],
+        additionalProperties: false,
       });
     });
   });
@@ -1983,7 +1983,7 @@ describe("gameServer.agent.query: player counts from the game's query port (feat
 
     it("refuses a missing protocol", () => {
       expect(issuesOf(agent({ query: { port: 17777 } }))).toEqual([
-        expect.stringMatching(/^query\.protocol: .*\ba2s\b/),
+        expect.stringMatching(/^query\.protocol: is required.*\ba2s\b/),
       ]);
     });
 
