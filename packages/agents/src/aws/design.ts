@@ -8,6 +8,7 @@
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
 import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
@@ -32,7 +33,7 @@ import {
   managedSymfonyEnv,
   planPhpFieldsNotUsed,
 } from "../design/managed-php";
-import { phpSetFlags } from "../design/php-runtime";
+import { phpSetFlags, wordpressProbeNote } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -359,6 +360,12 @@ export async function runAwsDesign(
   });
   lines.push(...php.lines);
   warnings.push(...php.warnings);
+  // A WordPress site behind CloudFront's probe rule (T8313).
+  const probes = wordpressProbeNote(
+    facts,
+    finalTarget.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE,
+  );
+  if (probes !== undefined) lines.push(probes);
   // The PHP runtime's build, as the server path designs it, so adapt writes the same image (T8311).
   const phpBuild =
     php.timeout === undefined

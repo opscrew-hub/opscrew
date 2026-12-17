@@ -36,6 +36,7 @@ import {
   removeManagedDns,
   writtenRecords,
 } from "../shared/managed-dns-removal";
+import { isWordPressSite } from "../shared/wordpress-site";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -263,6 +264,7 @@ export async function runAwsDrift(
       : {}),
     ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
+    ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
   });
 
   const driftedFiles: string[] = [];

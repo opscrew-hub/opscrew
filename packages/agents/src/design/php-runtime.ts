@@ -697,6 +697,19 @@ export function phpPlanNotes(
   return { lines, warnings };
 }
 
+/**
+ * Design's note for a WordPress site behind an edge's probe rule (T8313): the paths the rule still
+ * blocks, and the two it leaves open there, which it blocks for every other app. Undefined for any
+ * other app, and without the rule in front of it (`behindProbeRule` false).
+ */
+export function wordpressProbeNote(
+  facts: Pick<ProjectFacts, "frameworks">,
+  behindProbeRule: boolean,
+): string | undefined {
+  if (!behindProbeRule || !facts.frameworks.some((f) => f.name === "wordpress")) return undefined;
+  return "The edge in front of this WordPress site blocks probes for /.env, /.git, /xmlrpc.php and /phpmyadmin, and leaves /wp-admin and /wp-login.php open so you can sign in.";
+}
+
 type CronJob = DeployPlan["processes"]["cron"][number];
 
 /**

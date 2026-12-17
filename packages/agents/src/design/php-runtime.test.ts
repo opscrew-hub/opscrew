@@ -14,6 +14,7 @@ import {
   phpSetFlags,
   readPhpSiteTexts,
   WP_CRON_LINE,
+  wordpressProbeNote,
 } from "./php-runtime";
 
 const signals = (o: Partial<PhpRuntimeSignals> = {}): PhpRuntimeSignals => ({
@@ -497,6 +498,20 @@ function phpPlan(build: Partial<AppBuild>, o: Partial<DeployPlan> = {}): DeployP
     },
   };
 }
+
+// T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+describe("wordpressProbeNote", () => {
+  it("says which probe paths stay blocked and which are open, for a WordPress site behind the rule", () => {
+    const note = wordpressProbeNote(facts("wordpress"), true);
+    expect(note).toContain("/.env, /.git, /xmlrpc.php and /phpmyadmin");
+    expect(note).toContain("leaves /wp-admin and /wp-login.php open so you can sign in");
+  });
+
+  it("says nothing for any other app, or without the rule", () => {
+    expect(wordpressProbeNote(facts("laravel"), true)).toBeUndefined();
+    expect(wordpressProbeNote(facts("wordpress"), false)).toBeUndefined();
+  });
+});
 
 describe("phpPlanNotes", () => {
   it("notes the workers' worst case against the container's memory with the figures, calmly", () => {
