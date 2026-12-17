@@ -183,4 +183,33 @@ describe("the game-query JSON Schema", () => {
     expect(schema.$schema).toBe("https://json-schema.org/draft/2020-12/schema");
     expect(JSON.stringify(schema)).toContain('"unsupported"');
   });
+
+  it("refuses a map with a control or hidden character, as the zod schema does", () => {
+    const schema = gameQueryJsonSchema() as { oneOf?: unknown[]; anyOf?: unknown[] };
+    const branches = schema.oneOf ?? schema.anyOf ?? [];
+    const patterns = branches
+      .map((branch) => (branch as { properties?: { map?: { pattern?: string } } }).properties)
+      .map((properties) => properties?.map?.pattern)
+      .filter((pattern): pattern is string => typeof pattern === "string");
+    expect(patterns).toHaveLength(1);
+    // JSON Schema validators read patterns as Unicode regular expressions.
+    const pattern = new RegExp(patterns[0] as string, "u");
+    expect(pattern.test("Fixture Scenario Alpha")).toBe(true);
+    expect(pattern.test("Fixture Ŝcenario ü")).toBe(true);
+    for (const code of [0x07, 0x7f, 0x85, 0x200b, 0x2028, 0x202e, 0x2066, 0xfeff]) {
+      const map = `fixture${String.fromCharCode(code)}map`;
+      expect(pattern.test(map)).toBe(false);
+      expect(GameQuerySampleSchema.safeParse({ ...OK_SAMPLE, map }).success).toBe(false);
+    }
+  });
 });
+
+const OK_SAMPLE = {
+  v: 1,
+  protocol: "a2s",
+  state: "ok",
+  sampledAt: "2026-12-17T10:00:00.000Z",
+  players: 0,
+  maxPlayers: 64,
+  bots: 0,
+} as const;

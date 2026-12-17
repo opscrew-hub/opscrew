@@ -4,7 +4,7 @@
  * contract for readers, and every output of the codec and the exchange is tested against it.
  */
 import * as z from "zod/mini";
-import { hasControlCharacter, MAP_MAX_LENGTH } from "./a2s";
+import { MAP_MAX_LENGTH, MAP_PATTERN } from "./a2s";
 
 const count = z.number().check(z.int(), z.gte(0), z.lte(255));
 
@@ -23,10 +23,8 @@ const OkSampleSchema = z.object({
   maxPlayers: count,
   bots: count,
   map: z.optional(
-    z.string().check(
-      z.maxLength(MAP_MAX_LENGTH),
-      z.refine((map) => !hasControlCharacter(map), "The map holds a control character."),
-    ),
+    // A regex, not a refine, so the generated JSON Schema carries it as `pattern`.
+    z.string().check(z.maxLength(MAP_MAX_LENGTH), z.regex(MAP_PATTERN)),
   ),
 });
 
