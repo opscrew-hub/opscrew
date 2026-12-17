@@ -13,8 +13,10 @@ import {
 import {
   detectPhpNeeds,
   detectProjectDetails,
+  detectPythonRuntime,
   detectSite,
   normalizeAppDir,
+  type PythonRuntimeSignals,
   type SiteDetection,
 } from "@opscrew/detect";
 import {
@@ -239,6 +241,15 @@ import {
   previewsLine,
   requirePreviewsFit,
 } from "./previews";
+import { checkPythonApp } from "./python-checks";
+import {
+  designPythonBuild,
+  installedPythonServers,
+  pythonDockerfileWarning,
+  pythonPlanNotes,
+  pythonSetFlags,
+  pythonSettingsOf,
+} from "./python-runtime";
 import { releaseCommandNote } from "./release";
 import { resolveRuntime } from "./runtime-version";
 import { withLoadBalancerCost } from "./scaling";
@@ -277,7 +288,11 @@ export interface RunDesignOptions extends PlacementOptions {
   choose?: (options: readonly DesignOption[]) => Promise<string>;
   /** Option id chosen up front (`opscrew design --option <id>`). */
   optionId?: string;
-  /** Repeatable `--set <component>.<field>=<value>` overrides for managed-cloud targets (e.g. AWS). */
+  /**
+   * Repeatable `--set <component>.<field>=<value>`: overrides for managed-cloud targets (e.g. AWS),
+   * and on the other targets a Python app's runtime and workers (`build.pythonRuntime`,
+   * `build.pythonWorkers`, feature 084).
+   */
   setFlags?: readonly string[];
   /**
    * Explicit `--encrypt-data` (`true`) or `--no-encrypt-data` (`false`) override for this
@@ -1526,6 +1541,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       lines: gcpRes.lines,
     };
   }
+  // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
+  const pythonSet = pythonSetFlags(options.setFlags).settings;
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1722,6 +1739,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // chosen for them.
   const { serverless, hosting } = preview;
   let build: BuilderChoice | undefined;
+  /** Detection's Python runtime signals, read for a Python app's build. */
+  let pythonSignals: PythonRuntimeSignals | undefined;
+  const designCommand = `opscrew design${await appFlag(paths.root, paths.app)}`;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1753,6 +1773,40 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       const phpExtensions = railpackPhpExtensions(needs);
       if (phpExtensions.length > 0) build = { ...choice, phpExtensions };
     }
+    if (choice.runtime.language === "python") {
+      // Feature 084: the Python runtime and its tuning, from --set, declared.yaml and plan.yaml.
+      pythonSignals = await detectPythonRuntime(paths.root, facts.appDir);
+      const declaredPython = pythonSettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const python = designPythonBuild({
+        facts,
+        signals: pythonSignals,
+        installed: await installedPythonServers(paths.root, facts, pythonSignals),
+        builder: choice.builder,
+        chosen: choice.chosen,
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredPython).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredPython,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: pythonSet,
+        command: designCommand,
+      });
+      for (const line of python.lines) reporter.info(say(line));
+      build = { ...choice, python: python.settings };
+    }
+  }
+  if (Object.keys(pythonSet).length > 0 && pythonSignals === undefined) {
+    const fields = Object.keys(pythonSet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for a Python app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
   }
 
   const [signals, scan] = await Promise.all([
@@ -2038,6 +2092,32 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
+  }
+  if (pythonSignals !== undefined) {
+    // Feature 084: OpsCrew's check of the app's own Python settings, which a high finding stops.
+    const checked = await checkPythonApp(deps, facts, plan);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan pythonRuntime "${plan.app.build?.pythonRuntime}" for this app: its check of the app's Python settings found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Make ${checked.refused.length === 1 ? "that change" : "those changes"} in the app's code, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+    const notes = pythonPlanNotes(plan, facts, pythonSignals, designCommand);
+    for (const line of notes.lines) reporter.info(say(line));
+    for (const warning of notes.warnings) warn(warning);
+    const stale = await pythonDockerfileWarning(
+      paths.root,
+      plan,
+      (basis?.plan ?? previous)?.app.build,
+      designCommand,
+    );
+    if (stale !== undefined) warn(stale);
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);

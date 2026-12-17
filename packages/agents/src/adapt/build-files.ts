@@ -20,6 +20,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
+import { pythonServedApp } from "../design/python-runtime";
 
 /**
  * The note on the plan's Dockerfile change when another builder builds the image, or undefined
@@ -52,22 +53,39 @@ export const BASELINE_MET =
  * `Dockerfile` (with `options.dockerfile`), `.dockerignore` and `.env.example` for the plan's app
  * (`renderDockerAssets`). A runtime image OpsCrew has no pin for (a declared non-default version)
  * is pinned by the digest its registry reports through `deps.fetch`; offline, or when the lookup
- * fails, it keeps its tag only, and `options.warn` says so. Throws `INVALID_INPUT` when the
- * Dockerfile is wanted and OpsCrew has no template for the stack.
+ * fails, it keeps its tag only, and `options.warn` says so. For a plan with a Python runtime
+ * (084), the Dockerfile starts the server with the entrypoint detection finds in the repository at
+ * `options.root`, the one of the plan's interface (`pythonServedApp`). Throws `INVALID_INPUT` when
+ * the Dockerfile is wanted and OpsCrew has no template for the stack, or no entrypoint for the
+ * plan's Python runtime.
  */
 export async function renderDockerFiles(
   deps: Pick<PhaseDeps, "fetch">,
   facts: ProjectFacts,
   plan: DeployPlan,
-  { dockerfile, warn }: { dockerfile: boolean; warn: (text: string) => void },
+  {
+    dockerfile,
+    warn,
+    root,
+  }: {
+    dockerfile: boolean;
+    warn: (text: string) => void;
+    /** The repository, which a Python runtime's Dockerfile reads the app's entrypoint from. */
+    root?: string;
+  },
 ): Promise<RenderedFile[]> {
   const supercronic = supercronicArch(plan);
   const web = requireWebProcess(plan, "the Dockerfile template");
+  const pythonApp =
+    dockerfile && root !== undefined
+      ? await pythonServedApp(root, facts, plan.app.build)
+      : undefined;
   const options: DockerAssetOptions = {
     appPort: web.port,
     healthPath: web.healthPath,
     app: plan.app,
     dockerfile,
+    ...(pythonApp === undefined ? {} : { pythonApp }),
     // The cron service runs supercronic from the app's image.
     ...(supercronic === undefined ? {} : { supercronic }),
     // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's

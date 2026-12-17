@@ -399,6 +399,7 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       rendered = await renderDockerFiles(deps, facts, plan, {
         dockerfile: noDockerfile === undefined,
         warn,
+        root: paths.root,
       });
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
