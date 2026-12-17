@@ -42,6 +42,12 @@ export const RUBY_THRUSTER_TARGET_PORT = 3001;
  */
 export const PUMA_WORKER_STOP_EXTRA_SECONDS = 5;
 
+/**
+ * Thruster's response cache: 16 MiB, not its default 64 MiB. The worker sizer's memory budget
+ * leaves it out, so it stays small.
+ */
+export const RUBY_THRUSTER_CACHE_BYTES = 16 * 1024 * 1024;
+
 /** The address Puma takes: every address, or loopback only behind Thruster. */
 export type PumaHost = "0.0.0.0" | "127.0.0.1";
 
@@ -133,12 +139,14 @@ export function pumaWebServer(runtime: PumaRuntime, port: number): RubyWebServer
     title: "Puma behind Thruster",
     command: ["bundle", "exec", "thrust", ...PUMA],
     // Thruster's prefixed names win over the unprefixed ones an app may use for itself. It reads
-    // and writes a request for as long as kamal-proxy waits for one (its defaults are 30 seconds).
+    // and writes a request for as long as kamal-proxy waits for one (its defaults are 30 seconds),
+    // and caches less than its default.
     env: {
       THRUSTER_HTTP_PORT: String(port),
       THRUSTER_TARGET_PORT: String(RUBY_THRUSTER_TARGET_PORT),
       THRUSTER_HTTP_READ_TIMEOUT: String(TARGET_TIMEOUT_SECONDS),
       THRUSTER_HTTP_WRITE_TIMEOUT: String(TARGET_TIMEOUT_SECONDS),
+      THRUSTER_CACHE_SIZE: String(RUBY_THRUSTER_CACHE_BYTES),
     },
     files: [
       { path: PUMA_PLUGIN_PATH, content: pumaPlugin("127.0.0.1", RUBY_THRUSTER_TARGET_PORT) },

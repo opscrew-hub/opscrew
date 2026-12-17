@@ -14,6 +14,7 @@ import {
   PUMA_WORKER_STOP_EXTRA_SECONDS,
   pumaPlugin,
   pumaWebServer,
+  RUBY_THRUSTER_CACHE_BYTES,
   RUBY_THRUSTER_TARGET_PORT,
 } from "./puma";
 
@@ -90,14 +91,17 @@ describe("pumaWebServer", () => {
       { path: PUMA_PLUGIN_PATH, content: pumaPlugin("127.0.0.1", RUBY_THRUSTER_TARGET_PORT) },
     ]);
     // Thruster's own names, which win over an app's HTTP_PORT or TARGET_PORT. It reads and
-    // writes a request for as long as kamal-proxy waits for one, not its own 30 seconds.
+    // writes a request for as long as kamal-proxy waits for one, not its own 30 seconds, and keeps
+    // a 16 MiB cache, not its 64 MiB.
     expect(web.env).toEqual({
       THRUSTER_HTTP_PORT: "3000",
       THRUSTER_TARGET_PORT: String(RUBY_THRUSTER_TARGET_PORT),
       THRUSTER_HTTP_READ_TIMEOUT: String(TARGET_TIMEOUT_SECONDS),
       THRUSTER_HTTP_WRITE_TIMEOUT: String(TARGET_TIMEOUT_SECONDS),
+      THRUSTER_CACHE_SIZE: "16777216",
     });
     expect(TARGET_TIMEOUT_SECONDS).toBe(300);
+    expect(RUBY_THRUSTER_CACHE_BYTES).toBe(16 * 1024 * 1024);
     expect(web.gems?.map((gem) => gem.name)).toEqual(["puma", "thruster"]);
   });
 
@@ -207,13 +211,13 @@ describe("rubyDockerfile on Puma", () => {
     expect(lines[lines.indexOf(check[0] as string) - 1]).toMatch(/^RUN bundle install /);
   });
 
-  it("checks Thruster too behind it, and sets its ports and timeouts", () => {
+  it("checks Thruster too behind it, and sets its ports, timeouts and cache", () => {
     const dockerfile = render("puma-thruster");
     expect(dockerfile).toContain('Gem.loaded_specs["thruster"]');
     expect(dockerfile).toContain('Gem::Version.new("0.1.7")');
     expect(dockerfile).toMatch(
       new RegExp(
-        ` THRUSTER_HTTP_PORT=3000 THRUSTER_TARGET_PORT=${RUBY_THRUSTER_TARGET_PORT} THRUSTER_HTTP_READ_TIMEOUT=300 THRUSTER_HTTP_WRITE_TIMEOUT=300\n`,
+        ` THRUSTER_HTTP_PORT=3000 THRUSTER_TARGET_PORT=${RUBY_THRUSTER_TARGET_PORT} THRUSTER_HTTP_READ_TIMEOUT=300 THRUSTER_HTTP_WRITE_TIMEOUT=300 THRUSTER_CACHE_SIZE=16777216\n`,
       ),
     );
     expect(dockerfile).toContain(
