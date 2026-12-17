@@ -3,6 +3,7 @@ import {
   designInspectsServer,
   inspectOwnServerForDesign,
   type OwnServerDesignInput,
+  PHP_SET_FIELDS,
   readEnvironmentRequirements,
   runDesign,
 } from "@opscrew/agents";
@@ -44,7 +45,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--option <id>", "Choose this option without asking (ids are listed by the command)")
     .option(
       "--set <override>",
-      "Override a managed-cloud component setting (e.g. compute.service=ec2-compose); repeatable",
+      `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm) or a managed-cloud component (e.g. compute.service=ec2-compose)`,
       (value: string, previous: string[]) => [...previous, value],
       [] as string[],
     )

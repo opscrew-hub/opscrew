@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WORDPRESS_ENTRYPOINT } from "@opscrew/connector-ssh-host";
 import { CronJobSchema, type PhpFramework, type ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor, TOOLS, toolDownloadUrl } from "../pins";
@@ -159,6 +160,8 @@ describe("renderPhpFpmImage", () => {
     ]);
     expect(final.some((line) => line.startsWith("CMD"))).toBe(false);
     expect(final).toContain("WORKDIR /app");
+    // The ssh-host adapter runs WordPress's installer through the same entrypoint (T8312).
+    expect(WORDPRESS_ENTRYPOINT).toBe(PHP_FPM_FILES.entrypoint);
     expect(final).toContain('    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"');
   });
 
