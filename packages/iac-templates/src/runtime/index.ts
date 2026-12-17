@@ -47,9 +47,10 @@ import {
   openlitespeedSite,
 } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
-import { phpTmpfs, stopGraceSecondsOf } from "../php/server";
+import { phpTmpfs } from "../php/server";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
+import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonTmpfs } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
 import { runtimeDir } from "../runtime-dir";
 import { STORAGE_EDGE_NETWORK } from "../storage/compose";
@@ -323,6 +324,7 @@ export function renderCompose(
   const envMap = {
     ...(web !== undefined ? { PORT: String(web.port) } : {}),
     ...imageEnvironment(plan),
+    ...pythonRuntimeEnvironment(plan),
     ...gameAgentAppEnvironment(plan),
   };
   const environment = (files: readonly string[] = []) => ({
@@ -346,8 +348,9 @@ export function renderCompose(
     ...appVolumes(plan, gameAgentAppVolumes(plan)),
     ...(healthcheck === undefined ? {} : { healthcheck }),
     ...phpTmpfs(plan),
+    ...pythonTmpfs(plan),
     // Docker waits this long after SIGTERM: the drain, plus time to finish shutting down.
-    stop_grace_period: `${stopGraceSecondsOf(plan)}s`,
+    stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
     ...gameAgentAppNetworks(plan),
@@ -511,8 +514,8 @@ export function renderServerCompose(
   const web = webProcessOf(plan);
   const envMap =
     web !== undefined
-      ? { PORT: String(web.port), ...imageEnvironment(plan) }
-      : imageEnvironment(plan);
+      ? { PORT: String(web.port), ...imageEnvironment(plan), ...pythonRuntimeEnvironment(plan) }
+      : { ...imageEnvironment(plan), ...pythonRuntimeEnvironment(plan) };
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
@@ -527,7 +530,8 @@ export function renderServerCompose(
       ...environment(),
       ...(healthcheck === undefined ? {} : { healthcheck }),
       ...phpTmpfs(plan),
-      stop_grace_period: `${stopGraceSecondsOf(plan)}s`,
+      ...pythonTmpfs(plan),
+      stop_grace_period: `${appStopGraceSeconds(plan)}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),
       ...appCapAdd(plan),

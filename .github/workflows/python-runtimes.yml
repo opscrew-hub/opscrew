@@ -1,0 +1,75 @@
+# The Python runtimes' smoke tests (feature 084, T8404 and T8405) on native amd64 and arm64
+# runners, as for the PHP runtimes (`php-runtimes.yml`): no QEMU, so each leg proves its own
+# architecture.
+#
+# Which tests run: every Vitest file under `packages/iac-templates/src/python/`. The smoke tests
+# that build and start real images are named `*.docker.test.ts` there and skip unless
+# OPSCREW_DOCKER_TESTS=1, which this job sets.
+#
+# Release gate: a runtime goes into ENABLED_PYTHON_RUNTIMES only once both legs are green
+# (feature 084, T8405's Accept).
+name: Python runtimes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/iac-templates/src/python/**
+      - packages/plan-schema/src/python-runtime*.ts
+      - packages/iac-templates/src/pins.ts
+      - packages/iac-templates/src/docker/**
+      - .github/workflows/python-runtimes.yml
+  pull_request:
+    # Drafts run nothing: a pull request is tested once it is marked ready, then on each push.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - packages/iac-templates/src/python/**
+      - packages/plan-schema/src/python-runtime*.ts
+      - packages/iac-templates/src/pins.ts
+      - packages/iac-templates/src/docker/**
+      - .github/workflows/python-runtimes.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-runtimes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Python runtime smoke tests (${{ matrix.arch }})
+    if: ${{ !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The runner's architecture
+        run: |
+          set -euo pipefail
+          docker info --format '{{.ServerVersion}} {{.OSType}}/{{.Architecture}}'
+          case "$(uname -m)/${{ matrix.arch }}" in
+            x86_64/amd64 | aarch64/arm64) ;;
+            *) echo "::error::Expected a native ${{ matrix.arch }} runner, got $(uname -m)"; exit 1 ;;
+          esac
+      - name: The Python runtime smoke tests
+        env:
+          OPSCREW_DOCKER_TESTS: "1"
+        run: pnpm --filter @opscrew/iac-templates exec vitest run --passWithNoTests src/python/

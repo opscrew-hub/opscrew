@@ -493,11 +493,15 @@ describe("pins.ts", () => {
 
   it("pins the Python packages and package managers the Dockerfiles install by exact version", () => {
     expect(Object.keys(PYPI_PACKAGES).sort()).toEqual([
+      "daphne",
+      "granian",
       "gunicorn",
+      "hypercorn",
       "pipenv",
       "poetry",
       "uv",
       "uvicorn",
+      "uvicorn_worker",
     ]);
     expect(Object.keys(PACKAGE_MANAGERS).sort()).toEqual(["bun", "pnpm", "yarn"]);
     for (const [name, version] of Object.entries({ ...PYPI_PACKAGES, ...PACKAGE_MANAGERS })) {
