@@ -407,6 +407,18 @@ export const TOOLS = {
       arm64: "6b8dc4333c53a5a57c9e5834e3a48f92605d7154014cd07269ff3327db5d37f4",
     },
   },
+  /**
+   * tini, PID 1 of the PHP runtimes' containers (the static release assets `tini-static-amd64` and
+   * `tini-static-arm64`). Each has a `.sha256sum` file beside it, which the pin script checks the
+   * download against.
+   */
+  tini: {
+    version: "0.19.0",
+    sha256: {
+      amd64: "c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee",
+      arm64: "eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9",
+    },
+  },
   /** The cosign release `sigstore/cosign-installer` installs; the installer verifies it. */
   cosign: {
     version: "v3.1.3",
@@ -507,7 +519,8 @@ export type ReleasedTool = Exclude<
 /**
  * Where each tool with a checksum releases: the GitHub repository, its tag and archive per
  * architecture. cosign has none: `sigstore/cosign-installer` verifies the binary it installs.
- * `sha1InReleaseNotes` marks a release whose notes give only a SHA-1 per asset.
+ * `sha1InReleaseNotes` marks a release whose notes give only a SHA-1 per asset, `sha256SumFile` one
+ * with a `<asset>.sha256sum` file beside each asset and no digest on GitHub.
  */
 export const TOOL_RELEASES: Record<
   ReleasedTool,
@@ -516,6 +529,7 @@ export const TOOL_RELEASES: Record<
     tag: (version: string) => string;
     asset: Record<PinArch, (version: string) => string>;
     sha1InReleaseNotes?: true;
+    sha256SumFile?: true;
   }
 > = {
   pack: {
@@ -549,6 +563,12 @@ export const TOOL_RELEASES: Record<
       amd64: (v) => `age-v${v}-linux-amd64.tar.gz`,
       arm64: (v) => `age-v${v}-linux-arm64.tar.gz`,
     },
+  },
+  tini: {
+    repo: "krallin/tini",
+    tag: (v) => `v${v}`,
+    asset: { amd64: () => "tini-static-amd64", arm64: () => "tini-static-arm64" },
+    sha256SumFile: true,
   },
 };
 
@@ -651,7 +671,9 @@ export const ACTIONS = {
 /**
  * Python packages the generated Dockerfiles install with pip, by version on PyPI: the installers
  * Poetry, uv and Pipenv, and the servers gunicorn (Django) and uvicorn (FastAPI), which are added
- * only when the app's dependencies do not install them.
+ * only when the app's dependencies do not install them, as is `uvicorn_worker` (PyPI's
+ * `uvicorn-worker`), Uvicorn's worker class for Gunicorn, which the `gunicorn-uvicorn` runtime (084)
+ * runs: Uvicorn 0.54's own `uvicorn.workers` is deprecated in its favour.
  */
 export const PYPI_PACKAGES = {
   gunicorn: "26.2.0",
@@ -659,6 +681,7 @@ export const PYPI_PACKAGES = {
   poetry: "2.5.1",
   uv: "0.13.5",
   uvicorn: "0.54.0",
+  uvicorn_worker: "0.4.0",
 } as const satisfies Record<string, string>;
 
 /**

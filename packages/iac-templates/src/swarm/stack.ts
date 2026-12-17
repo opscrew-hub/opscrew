@@ -54,6 +54,7 @@ import {
   portainerStackName,
 } from "../portainer-target/stack";
 import { previousValueVariables } from "../previous-values";
+import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonRuntimeOf } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
@@ -692,6 +693,7 @@ export function renderSwarmStack(
     ...Object.fromEntries(swarmAppEnvKeys(plan).map((name) => [name, `\${${name}}`])),
     ...Object.fromEntries(previousValueVariables(plan).map((name) => [name, null])),
     ...imageEnvironment(plan),
+    ...pythonRuntimeEnvironment(plan),
   };
 
   const backing = renderServices(plan, {
@@ -712,6 +714,12 @@ export function renderSwarmStack(
     ...(appWeb === undefined
       ? {}
       : { healthcheck: swarmAppHealthcheck(appWeb.port, appWeb.healthPath) }),
+    // A Python runtime drains its requests on SIGTERM; Swarm's own 10 s would cut them. No private
+    // /tmp (`pythonTmpfs`) here: `docker stack deploy` ignores a service's `tmpfs:` and gives a
+    // tmpfs volume only a size, never the mode, uid and gid the entrypoint wants, so it warns.
+    ...(pythonRuntimeOf(plan) === undefined
+      ? {}
+      : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
   };
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,

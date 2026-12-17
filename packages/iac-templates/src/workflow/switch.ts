@@ -53,6 +53,7 @@ import {
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
+import { pythonKamalProxyFlags } from "../python/server";
 import {
   cryptVolumeDevice,
   FILES_VOLUME,
@@ -1581,7 +1582,7 @@ function switchLines(
     ];
   }
   const deployArgs = (target: string) =>
-    `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
+    `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s${pythonKamalProxyFlags(plan)}`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
     `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,
@@ -2034,7 +2035,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     "    _old_first=\"$(printf '%s' \"$old\" | awk '{print $1}')\"",
     '    _old_name="$(docker inspect --format \'{{.Name}}\' "$_old_first" 2> /dev/null || true)"',
     '    if [ -n "$_old_name" ]; then',
-    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} --health-check-path ${shellQuote(healthPath(plan, "the deploy switch"))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${plan.deploy.drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`)} > /dev/null 2>&1 || true`,
+    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} --health-check-path ${shellQuote(healthPath(plan, "the deploy switch"))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${plan.deploy.drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s${pythonKamalProxyFlags(plan)}`)} > /dev/null 2>&1 || true`,
     "    fi",
     "  else",
     `    ${kamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
@@ -3594,7 +3595,7 @@ export function switchCopyApp(
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
   const deployArgs = (target: string) =>
-    `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
+    `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s${pythonKamalProxyFlags(plan)}`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
     `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,

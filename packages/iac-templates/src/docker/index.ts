@@ -1,6 +1,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isClientExposedEnvName, type ProjectFacts } from "@opscrew/plan-schema";
 import type { PinArch } from "../pins";
+import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
 import type { RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
 import { nodeImage, nodeMajor, pythonImage, pythonMinor, type ResolveImageDigest } from "./images";
@@ -71,6 +72,11 @@ export interface DockerAssetOptions {
    * user so Docker initializes each new volume with that owner.
    */
   volumeFolders?: ReadonlyArray<{ name: string; folder: string }>;
+  /**
+   * The app a Python runtime's server runs (`app.build.pythonRuntime`, feature 084): detection's
+   * entrypoint and, for Django, the folder of `manage.py`. Required when the plan sets one.
+   */
+  pythonApp?: PythonServedApp;
 }
 
 /** Port the container listens on for a stack. */
@@ -100,6 +106,25 @@ function dockerfile(
   const args = (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
   // The app's Dockerfile serves all its environments: its notes name the app's prod plan.
   const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");
+  const pythonRuntime = build?.pythonRuntime;
+  if (pythonRuntime !== undefined && stack.startsWith("python-")) {
+    if (options.pythonApp === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `OpsCrew can't write the Dockerfile for pythonRuntime "${pythonRuntime}" without the app's entrypoint (module:callable).`,
+        { hint: "Run `opscrew design` again, so detection finds the app's entrypoint." },
+      );
+    }
+    return pythonRuntimeDockerfile(facts, {
+      build: { ...build, pythonRuntime },
+      app: options.pythonApp,
+      port,
+      base: python(),
+      planFile,
+      ...(cron === undefined ? {} : { cron }),
+      kept,
+    });
+  }
   switch (stack) {
     case "next-standalone":
       return nextStandaloneDockerfile(facts, planFile, port, node(), release, cron, kept, args);

@@ -6,6 +6,7 @@ import {
   buildpackTomlUrl,
   buildpackVersion,
   checkedAssetSha256,
+  checksumsFileSha256,
   dependencyVersions,
   formatActionPin,
   latestReleaseUrl,
@@ -212,6 +213,8 @@ describe("pins.ts", () => {
     expect(Object.keys(TOOLS.age.sha256).sort()).toEqual(["amd64", "arm64"]);
     expect(TOOLS.railpack.version).toBe("0.42.0");
     expect(TOOLS.supercronic.version).toBe("0.2.50");
+    expect(TOOLS.tini.version).toBe("0.19.0");
+    expect(Object.keys(TOOLS.tini.sha256).sort()).toEqual(["amd64", "arm64"]);
     expect(TOOLS.cosign).not.toHaveProperty("sha256");
     for (const [tool, pin] of Object.entries(TOOLS)) {
       if (!("sha256" in pin) || typeof pin.sha256 === "string") continue;
@@ -367,6 +370,7 @@ describe("pins.ts", () => {
       "poetry",
       "uv",
       "uvicorn",
+      "uvicorn_worker",
     ]);
     expect(Object.keys(PACKAGE_MANAGERS).sort()).toEqual(["bun", "pnpm", "yarn"]);
     for (const [name, version] of Object.entries({ ...PYPI_PACKAGES, ...PACKAGE_MANAGERS })) {
@@ -506,7 +510,13 @@ describe("the pin script's helpers", () => {
       "pack",
       "railpack",
       "supercronic",
+      "tini",
     ]);
+    expect(toolDownloadUrl("tini", "arm64")).toBe(
+      "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-arm64",
+    );
+    expect(TOOL_RELEASES.tini.sha256SumFile).toBe(true);
+    expect(TOOL_RELEASES.pack.sha256SumFile).toBeUndefined();
     expect(toolDownloadUrl("supercronic", "arm64")).toBe(
       `https://github.com/aptible/supercronic/releases/download/v${TOOLS.supercronic.version}/supercronic-linux-arm64`,
     );
@@ -691,6 +701,15 @@ describe("the pin script's helpers", () => {
     ]);
     expect(latestReleaseVersion("npm", { name: "wrangler", version: "4.152.0" })).toBe("4.152.0");
     expect(() => setToolVersion(source, "hugo", "1.0.0")).toThrow(/hugo version/);
+  });
+
+  it("reads one file's SHA-256 from a checksums file, as tini publishes one beside each asset", () => {
+    const sha = "a".repeat(64);
+    expect(checksumsFileSha256(`${sha}  tini-static-arm64\n`, "tini-static-arm64")).toBe(sha);
+    expect(checksumsFileSha256(`${sha} *tini-static-arm64\r\n`, "tini-static-arm64")).toBe(sha);
+    expect(() => checksumsFileSha256(`${sha}  tini-static-arm64\n`, "tini-static-arm")).toThrow(
+      /lists no tini-static-arm\./,
+    );
   });
 
   it("reads the version and SHA-256 from Lynis's downloads page", () => {

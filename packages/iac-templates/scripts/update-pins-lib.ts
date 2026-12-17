@@ -103,16 +103,22 @@ export function verifiedSha256(bytes: Uint8Array, published: string, name: strin
  */
 export function checkedAssetSha256(release: unknown, checksums: string, name: string): string {
   const sha256 = assetSha256(release, name);
+  const listed = checksumsFileSha256(checksums, name);
+  if (listed !== sha256) {
+    throw new Error(
+      `GitHub's SHA-256 of ${name} (${sha256}) differs from the checksums file's (${listed}).`,
+    );
+  }
+  return sha256;
+}
+
+/** The SHA-256 a checksums file (`<sha256>  <name>` lines: sops's, Hugo's, tini's) gives for `name`. */
+export function checksumsFileSha256(checksums: string, name: string): string {
   const line = new RegExp(`^([0-9a-f]{64}) [ *]?${escapeRegExp(name)}$`, "m").exec(
     checksums.replaceAll("\r\n", "\n"),
   );
   if (!line) throw new Error(`The checksums file lists no ${name}.`);
-  if (line[1] !== sha256) {
-    throw new Error(
-      `GitHub's SHA-256 of ${name} (${sha256}) differs from the checksums file's (${line[1]}).`,
-    );
-  }
-  return sha256;
+  return line[1] as string;
 }
 
 /** The version and SHA-256 CISOfy's Lynis downloads page publishes. */

@@ -101,6 +101,7 @@ const {
   buildpackTomlUrl,
   buildpackVersion,
   checkedAssetSha256,
+  checksumsFileSha256,
   dependencyVersions,
   formatActionPin,
   latestReleaseUrl,
@@ -185,9 +186,15 @@ async function updatePins(source) {
     const release = await github(`/repos/${where.repo}/releases/tags/${where.tag(tool.version)}`);
     for (const arch of ["amd64", "arm64"]) {
       const asset = where.asset[arch](tool.version);
+      const url = toolDownloadUrl(key, arch);
       const sha256 = where.sha1InReleaseNotes
-        ? await downloadedSha256(toolDownloadUrl(key, arch), releaseNotesSha1(release.body, asset))
-        : assetSha256(release, asset);
+        ? await downloadedSha256(url, releaseNotesSha1(release.body, asset))
+        : where.sha256SumFile
+          ? await downloadedSha256(
+              url,
+              checksumsFileSha256(await fetchText(`${url}.sha256sum`), asset),
+            )
+          : assetSha256(release, asset);
       if (sha256 === tool.sha256[arch]) continue;
       source = setToolChecksum(source, key, arch, sha256);
       changes.push(`TOOLS.${key}.sha256.${arch}: ${sha256}`);
