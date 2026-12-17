@@ -44,6 +44,7 @@ import {
   type DeployProvider,
   type DeployTarget,
   type DesignOption,
+  ENABLED_PYTHON_RUNTIMES,
   EnvironmentSchema,
   environmentsOf,
   gameServerAgentOf,
@@ -1791,8 +1792,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       pythonSignals = detected;
       const declaredPython = pythonSettingsOf(inputs.declared?.app?.build);
       const recorded = (basis?.plan ?? previous)?.app.build;
-      // Only OpsCrew's own Dockerfile is rendered, and only its render reads the file list.
-      const files = choice.builder === "generated-dockerfile" ? await pythonFiles() : [];
+      // Only OpsCrew's own Dockerfile is rendered, only its render reads the file list, and it
+      // renders only for a runtime: one that is set, or one the release gate lets design propose.
+      const renders =
+        choice.builder === "generated-dockerfile" &&
+        (ENABLED_PYTHON_RUNTIMES.length > 0 ||
+          (pythonSet.pythonRuntime ?? declaredPython.pythonRuntime ?? recorded?.pythonRuntime) !==
+            undefined);
+      const files = renders ? await pythonFiles() : [];
       const python = designPythonBuild({
         facts,
         signals: detected,
