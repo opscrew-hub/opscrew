@@ -13,7 +13,11 @@ export type RubyAssetPipeline = "importmap" | "propshaft" | "sprockets" | "vite"
 
 /** The Ruby version an app declares, and where. */
 export interface RubyVersionSignal {
-  /** As written, without `.ruby-version`'s `ruby-` prefix or Gemfile.lock's patch level (`p108`). */
+  /**
+   * As written, without `.ruby-version`'s `ruby-` prefix or Gemfile.lock's patch level (`p108`).
+   * Another engine than CRuby follows in brackets, as Gemfile.lock writes it: `3.1.4 (jruby
+   * 9.4.5.0)`, from the lockfile or the Gemfile's `engine:` and `engine_version:`.
+   */
   version: string;
   /** `3.3` when `version` is an exact CRuby version (`3.3` or `3.3.6`); absent for a constraint or another Ruby. */
   minor?: string;
@@ -133,12 +137,29 @@ async function rubyVersion(
     if (written !== undefined) return signal(written.replace(/^ruby-/, ""), ".ruby-version", file);
   }
   if (lockRuby !== undefined) {
-    return signal(lockRuby.replace(/p\d+$/, ""), "Gemfile.lock", joinRel(folder, "Gemfile.lock"));
+    // `3.3.6p108`, or `3.1.4p0 (jruby 9.4.5.0)` for another engine, whose suffix stays.
+    const version = lockRuby.replace(/^(\S+?)p\d+(?=\s|$)/, "$1");
+    return signal(version, "Gemfile.lock", joinRel(folder, "Gemfile.lock"));
   }
   const gemfile = joinRel(folder, "Gemfile");
-  const written = /^[ \t]*ruby[ \t]+["']([^"']+)["']/m.exec((await read(gemfile)) ?? "")?.[1];
-  return written === undefined ? undefined : signal(written.trim(), "Gemfile", gemfile);
+  const line = GEMFILE_RUBY.exec((await read(gemfile)) ?? "");
+  if (line?.[1] === undefined) return undefined;
+  const options = line[2] ?? "";
+  const engine = ENGINE.exec(options)?.[1];
+  const engineVersion = ENGINE_VERSION.exec(options)?.[1];
+  const version =
+    engine === undefined || engine === "ruby"
+      ? line[1].trim()
+      : `${line[1].trim()} (${engine}${engineVersion === undefined ? "" : ` ${engineVersion}`})`;
+  return signal(version, "Gemfile", gemfile);
 }
+
+/** The Gemfile's `ruby "3.3.6"` or `ruby("3.3.6")` line: its version and the options after it. */
+const GEMFILE_RUBY = /^[ \t]*ruby[ \t(]+["']([^"']+)["']([^\r\n]*)/m;
+/** A `ruby` line's `engine: "jruby"` (or `:engine => "jruby"`) option. */
+const ENGINE = /(?:\bengine:|:engine[ \t]*=>)[ \t]*["']([\w.-]+)["']/;
+/** A `ruby` line's `engine_version: "9.4.5.0"` option. */
+const ENGINE_VERSION = /(?:\bengine_version:|:engine_version[ \t]*=>)[ \t]*["']([^"']+)["']/;
 
 function signal(version: string, from: RubyVersionSignal["from"], file: string): RubyVersionSignal {
   const minor = EXACT_VERSION.exec(version)?.[1];
@@ -169,7 +190,7 @@ function parseLockfile(text: string): { specs: Map<string, LockedGem>; ruby?: st
       continue;
     }
     if (section === "RUBY VERSION") {
-      ruby ??= /^\s+ruby\s+(\S+)/.exec(line)?.[1];
+      ruby ??= /^\s+ruby\s+(\S.*)$/.exec(line)?.[1]?.trimEnd();
       continue;
     }
     if (line === "  specs:") {

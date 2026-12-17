@@ -233,6 +233,39 @@ describe("the Ruby version", () => {
       from: ".ruby-version",
       file: ".ruby-version",
     });
+    expect(
+      await versionOf({
+        "Gemfile.lock": lines("RUBY VERSION", "   ruby 3.1.4p0 (jruby 9.4.5.0)"),
+      }),
+    ).toEqual({ version: "3.1.4 (jruby 9.4.5.0)", from: "Gemfile.lock", file: "Gemfile.lock" });
+    expect(
+      await versionOf({
+        Gemfile: lines("ruby '3.3.0', engine: 'jruby', engine_version: '9.4.5.0'", 'gem "puma"'),
+      }),
+    ).toEqual({ version: "3.3.0 (jruby 9.4.5.0)", from: "Gemfile", file: "Gemfile" });
+    expect(
+      await versionOf({ Gemfile: lines('ruby "3.3.0", :engine => "truffleruby"', 'gem "puma"') }),
+    ).toEqual({ version: "3.3.0 (truffleruby)", from: "Gemfile", file: "Gemfile" });
+  });
+
+  it("gives the minor of a Gemfile ruby line naming CRuby's own engine", async () => {
+    expect(
+      await versionOf({
+        Gemfile: lines('ruby "3.3.0", engine: "ruby", engine_version: "3.3.0"', 'gem "puma"'),
+      }),
+    ).toEqual({ version: "3.3.0", minor: "3.3", from: "Gemfile", file: "Gemfile" });
+  });
+
+  it("reads the Gemfile's ruby(...) form, and never takes ruby file: for a version", async () => {
+    expect(await versionOf({ Gemfile: lines('ruby("3.3.1")', 'gem "puma"') })).toEqual({
+      version: "3.3.1",
+      minor: "3.3",
+      from: "Gemfile",
+      file: "Gemfile",
+    });
+    expect(
+      await versionOf({ Gemfile: lines('ruby file: ".ruby-version"', 'gem "puma"') }),
+    ).toBeUndefined();
   });
 
   it("is absent when nothing names one", async () => {
