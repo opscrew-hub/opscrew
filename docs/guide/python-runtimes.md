@@ -251,7 +251,8 @@ anything. It reads only what the deployed image runs:
 - **With Railpack:** the command Railpack starts. That is `deploy.startCommand` in the
   `railpack.json` of the build context when it sets one. Otherwise it is the `web:` line of the
   app's `Procfile`, else its `worker:` line, else its other lines. `railpack.json` is read as
-  Railpack reads it, so comments and trailing commas are fine.
+  Railpack reads it: comments and trailing commas are fine, and a key counts in any letter case
+  (`StartCommand`).
 - **Debug mode:** the rules of `npx opscrew scan` for Django's `DEBUG = True` and Flask's debug
   mode (see [Security](security.md)), on the Python files in the app's folder, without test code.
   A finding that [`opscrew/scan.yaml`](security.md#what-the-scan-leaves-out) ignores for
