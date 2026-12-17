@@ -76,8 +76,12 @@ const DEFAULT_INFO: InfoFields = {
   environment: 0x6c,
   visibility: 0,
   vac: 0,
-  version: "1.0",
+  version: "fixture-version-quill",
 };
+
+/** The keywords and version of {@link sourceWithExtras}, which the parser must skip. */
+export const EXTRAS_KEYWORDS = "fixturekeywordzx,fixturetagzy";
+export const EXTRAS_VERSION = "fixture-version-brindle";
 
 /** An info reply: `FF FF FF FF 49` and the fields, each defaulted. */
 export function info(fields: Partial<InfoFields> = {}): Uint8Array {
@@ -131,7 +135,14 @@ export function info(fields: Partial<InfoFields> = {}): Uint8Array {
 }
 
 /** The texts the parser must never return (searched for in every output). */
-export const HIDDEN_TEXTS = [DEFAULT_INFO.name, DEFAULT_INFO.folder, DEFAULT_INFO.game] as const;
+export const HIDDEN_TEXTS = [
+  DEFAULT_INFO.name,
+  DEFAULT_INFO.folder,
+  DEFAULT_INFO.game,
+  DEFAULT_INFO.version,
+  EXTRAS_VERSION,
+  EXTRAS_KEYWORDS,
+] as const;
 
 /** Arma Reforger's shape: 0 of 64 players and a scenario. */
 export const reforger = info();
@@ -144,8 +155,8 @@ export const sourceWithExtras = info({
   bots: 2,
   map: "fixture_dust",
   vac: 1,
-  version: "2.1",
-  extra: { port: 27016, steamId: 4242, keywords: "fixture,tags" },
+  version: EXTRAS_VERSION,
+  extra: { port: 27016, steamId: 4242, keywords: EXTRAS_KEYWORDS },
 });
 
 /** The Ship (app id 2400), with its three extra bytes before the version. */

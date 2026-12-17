@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  EXTRAS_VERSION,
   full,
   HIDDEN_TEXTS,
   info,
@@ -135,7 +136,7 @@ describe("parseA2sReply", () => {
     });
   });
 
-  it("never returns the server's name, folder or game", () => {
+  it("never returns the server's name, folder, game, version or keywords", () => {
     for (const bytes of Object.values(VALID_REPLIES)) {
       const text = JSON.stringify(parseA2sReply(bytes));
       for (const hidden of HIDDEN_TEXTS) expect(text).not.toContain(hidden);
@@ -188,7 +189,7 @@ describe("parseA2sReply", () => {
 
 /** The length of `sourceWithExtras` up to its version's NUL, inclusive. */
 function versionEnd(bytes: Uint8Array): number {
-  const version = new TextEncoder().encode("2.1\0");
+  const version = new TextEncoder().encode(`${EXTRAS_VERSION}\0`);
   for (let i = 0; i + version.length <= bytes.length; i++) {
     if (version.every((b, j) => bytes[i + j] === b)) return i + version.length;
   }
