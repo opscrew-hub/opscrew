@@ -88,7 +88,7 @@ import type { ProvisionServices } from "./types";
  * it is: the origin TLS values (`./origin-tls`), the private network's keys, the device logins'
  * passwords, the self-hosted monitoring's values, and a rotation's (feature 025): the generation of
  * each value (the two-computer guard's) and the values of earlier generations (an unfinished
- * rotation's values are in a file of their own).
+ * rotation's values are in a file of their own), and a WordPress site's first admin (083, T8312).
  */
 const KEPT_VALUES = [
   "originTls",
@@ -103,6 +103,7 @@ const KEPT_VALUES = [
   "postgresDataGenerations",
   "generations",
   "history",
+  "wordpressAdmin",
 ] as const;
 
 /** The self-hosted monitoring's values this computer keeps for an environment. */

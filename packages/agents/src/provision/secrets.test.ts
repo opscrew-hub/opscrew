@@ -928,6 +928,16 @@ describe("the self-hosted monitoring's values", () => {
     expect(generated.originTlsNext).toEqual(originTlsNext);
   });
 
+  it("keeps a WordPress site's admin password through provision's rewrite (T8312)", async () => {
+    const deps = await createTestPhaseDeps();
+    const wordpressAdmin = { user: "ana", password: fakeSecret("generic-password") };
+    await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+    await writeFile(generatedValuesFile(deps), `${JSON.stringify({ wordpressAdmin })}\n`);
+    await buildAppEnvironment(deps, testPlan({ userSecret: false }), {});
+    const generated = JSON.parse(await readFile(generatedValuesFile(deps), "utf8"));
+    expect(generated.wordpressAdmin).toEqual(wordpressAdmin);
+  });
+
   it("generates each password once, keeps it through provision's rewrite and registers it with the redactor", async () => {
     const deps = await createTestPhaseDeps();
     await recordGeneratedEntries(deps, "grants", { "laptop/db": fakeSecret("generic-password") });
