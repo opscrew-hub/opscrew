@@ -142,7 +142,7 @@
 - **CloudFront:** the setting drops `/xmlrpc.php` from a WordPress site's function. `wafCustomRules: false` now turns CloudFront's probe rule off too:
   - behind a load balancer, no function at all, and the estimate counts no Function calls;
   - on `ec2-compose`, the function stays, since it also sets the origin header, with nothing blocked.
-- **Contracts** (the lead approved them, as their owner): three optional fields.
+- **Contracts** (the lead approved them, as their owner): five optional fields.
   - `EdgeRootInput.wordpressXmlrpc?`;
   - the managed `renderHcl` input's `wordpressXmlrpc?` and `wafCustomRules?` (absent means true).
   - `wafCustomRules?` on the managed `designTarget` and `applyOverrides` inputs too (absent means true), so the AWS provider prices CloudFront without Function calls when the rule is off.
