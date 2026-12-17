@@ -566,6 +566,11 @@ export async function readPhpSiteTexts(
   return texts;
 }
 
+/** True when a WordPress settings file reads `DISABLE_WP_CRON` from the environment, or sets it true. */
+export function readsWpCron(text: string): boolean {
+  return READS_WP_CRON.test(text);
+}
+
 /** A WordPress setting that reads `DISABLE_WP_CRON` from the environment, or sets it true. */
 const READS_WP_CRON =
   /(?:getenv|env|Env::get)\s*\(\s*['"]DISABLE_WP_CRON['"]|\$_(?:ENV|SERVER)\s*\[\s*['"]DISABLE_WP_CRON['"]|define\s*\(\s*['"]DISABLE_WP_CRON['"]\s*,\s*true\b/;
@@ -625,7 +630,7 @@ export function phpPlanNotes(
     runtime === "php-fpm" &&
     framework === "wordpress" &&
     config !== undefined &&
-    !READS_WP_CRON.test(config.text)
+    !readsWpCron(config.text)
   ) {
     warnings.push(
       `The site's ${config.path} doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides the wp-cron job OpsCrew schedules every 5 minutes (WordPress's lock keeps the two from overlapping). To run it on the schedule only, add ${wpCronLine(config.layout)} to ${config.path}; \`opscrew adapt\` proposes it.`,
