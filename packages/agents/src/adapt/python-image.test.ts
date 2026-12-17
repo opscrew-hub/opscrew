@@ -11,10 +11,11 @@ import {
   type ProjectFacts,
   PYTHON_RUNTIMES,
   readArtifact,
-  setEnabledPythonRuntimesForTests,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
+import type { CodeChange } from "../design/code-changes";
 import { makeFacts, ScriptedApprovalHandler } from "../testing";
 import { createTestRepo, FakeGitHub, GIT, git, makePlan, nextChanges } from "./__fixtures__/repo";
 import { renderDockerFiles } from "./build-files";
@@ -135,12 +136,12 @@ describe.skipIf(GIT === undefined)("runAdapt: a Python runtime's Dockerfile (084
   } as const;
 
   /** A committed FastAPI app of `files`, planned with Granian, its Dockerfile still to write. */
-  async function setup(files: Record<string, string>) {
+  async function setup(files: Record<string, string>, kind: CodeChange["kind"] = "dockerfile") {
     const handler = new ScriptedApprovalHandler(() => true);
     const runtime = new FakeAgentRuntime({
       phases: { adapt: async () => ({ costUsd: 0, model: "none", output: { changes: [] } }) },
     });
-    const changes = nextChanges().filter((change) => change.kind === "dockerfile");
+    const changes = nextChanges().filter((change) => change.kind === kind);
     const repo = await createTestRepo({
       facts: FASTAPI,
       changes,
@@ -171,6 +172,22 @@ describe.skipIf(GIT === undefined)("runAdapt: a Python runtime's Dockerfile (084
     expect(repo.handler.requests).toHaveLength(0);
     expect(await git(repo.env, repo.root, "branch", "--show-current")).toBe("main");
     expect(await git(repo.env, repo.root, "status", "--porcelain", "--", "Dockerfile")).toBe("");
+  });
+
+  it("stops as early when only another file OpsCrew writes itself is pending", async () => {
+    // The Dockerfile is rendered with the .dockerignore, so its refusal must come first too.
+    const repo = await setup(
+      { "my-api/main.py": "from fastapi import FastAPI\napp = FastAPI()\n" },
+      "dockerignore",
+    );
+    await expect(runAdapt(repo.deps, { github: new FakeGitHub() })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/"my-api\.main:app" .* OpsCrew did not touch anything\.$/),
+    });
+    expect(repo.runtime.requests).toHaveLength(0);
+    expect(await git(repo.env, repo.root, "branch", "--show-current")).toBe("main");
+    expect(await git(repo.env, repo.root, "branch", "--list")).toBe("* main");
+    expect(await git(repo.env, repo.root, "status", "--porcelain", "--", ".dockerignore")).toBe("");
   });
 
   it("writes the runtime's Dockerfile itself for an app the renderer takes", async () => {
