@@ -247,6 +247,7 @@ export async function runAzureDesign(
     cloud: "azure",
     compute: finalTarget.compute,
     build: { ...rawDeclared?.app?.build, ...phpSet },
+    set: phpSet,
     facts,
     file: declaredPath,
     ...(requirements.domain === undefined ? {} : { domain: requirements.domain }),

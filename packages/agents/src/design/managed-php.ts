@@ -115,8 +115,43 @@ export interface ManagedPhpInput {
   readonly build: Partial<Record<PhpBuildField, unknown>> | undefined;
   readonly facts: Pick<ProjectFacts, "frameworks"> &
     Partial<Pick<ProjectFacts, "files" | "sqlite" | "objectStorage" | "statelessIssues">>;
-  /** The declared fragment's path, named in the refusals. */
+  /** The declared fragment's path, where the notes say to set a PHP setting for good. */
   readonly file: string;
+  /** The PHP settings of `opscrew design --set build.*`, which `build` includes, named as such. */
+  readonly set?: Partial<Record<PhpBuildField, unknown>>;
+}
+
+/** Where `field` was set, in a sentence: `--set build.<field>`, else `app.build.<field> in <file>`. */
+const whereOf =
+  (input: ManagedPhpInput) =>
+  (field: PhpBuildField): string =>
+    input.set?.[field] !== undefined
+      ? `--set build.${field}`
+      : `app.build.${field} in ${input.file}`;
+
+/** `fields` in a sentence: those --set gives, then the declared file's, named once. */
+function fieldsText(input: ManagedPhpInput, fields: readonly PhpBuildField[]): string {
+  const set = fields.filter((f) => input.set?.[f] !== undefined).map((f) => `--set build.${f}`);
+  const declared = fields.filter((f) => input.set?.[f] === undefined).map((f) => `app.build.${f}`);
+  const parts = [
+    ...set,
+    ...(declared.length === 0 ? [] : [`${listText(declared)} in ${input.file}`]),
+  ];
+  return set.length > 0 && declared.length > 1 ? parts.join(", and ") : listText(parts);
+}
+
+/** PHP-FPM's supervisor's kill margin: it kills what still runs 2 seconds before the grace ends. */
+const SUPERVISOR_MARGIN_SECONDS = 2;
+
+/**
+ * The longest OpsCrew's default lets a request run on `row`: its request timeout, else its stop
+ * grace, less PHP-FPM's supervisor's margin for PHP-FPM.
+ */
+function defaultBound(row: ManagedPhpCapability, build: ManagedPhpInput["build"]): number {
+  if (row.requestTimeoutSeconds !== undefined) return row.requestTimeoutSeconds;
+  return build?.phpRuntime === "php-fpm"
+    ? row.stopGraceSeconds - SUPERVISOR_MARGIN_SECONDS
+    : row.stopGraceSeconds;
 }
 
 /** The longest a PHP request may run on a managed compute. */
@@ -130,7 +165,8 @@ export interface ManagedPhpRequestTimeout {
 /**
  * Checks a PHP runtime's build against the managed compute it would run on and returns the longest
  * a request may run there: `phpRequestTimeoutSeconds`, or 60 seconds bounded by the compute (its
- * request timeout when it has one in {@link MANAGED_PHP_TARGETS}, else its stop grace). Undefined
+ * request timeout when it has one in {@link MANAGED_PHP_TARGETS}, else its stop grace, less
+ * PHP-FPM's supervisor's 2-second margin for PHP-FPM). Undefined
  * when the build sets no PHP field, or only `phpRuntime: "frankenphp"` (the same as leaving it
  * out).
  * @throws OpsCrewError `PHASE_PRECONDITION` (nothing written) when the compute has no row in
@@ -146,14 +182,14 @@ export function requireManagedPhpTarget(
   const row: ManagedPhpCapability | undefined = (
     MANAGED_PHP_TARGETS[input.cloud] as Partial<Record<string, ManagedPhpCapability>>
   )[input.compute];
-  const names = listText(fields.map((field) => `app.build.${field}`));
-  const setting = `${names} in ${input.file}`;
+  const where = whereOf(input);
+  const setting = fieldsText(input, fields);
   if (row === undefined) {
     const only = Object.values(MANAGED_PHP_TARGETS[input.cloud])[0] as ManagedPhpCapability;
     throw refuse(
       `${input.compute} on ${cloud}`,
       `OpsCrew applies PHP runtime settings (${setting}) on ${cloud} only on ${only.title}`,
-      `Move the app to ${only.title} (--set ${only.setFlag}), remove ${names} from ${input.file}, or ${CHOOSE_SERVER}, then run \`opscrew design\` again.`,
+      `Move the app to ${only.title} (--set ${only.setFlag}), remove ${setting}, or ${CHOOSE_SERVER}, then run \`opscrew design\` again.`,
     );
   }
   const lost =
@@ -184,19 +220,17 @@ export function requireManagedPhpTarget(
         : `${row.title} ends a request after ${bound} seconds, the service's request timeout`;
     throw refuse(
       `${row.title} on ${cloud}`,
-      `app.build.phpRequestTimeoutSeconds in ${input.file} is ${timeout} seconds, but ${limit}`,
-      `Set app.build.phpRequestTimeoutSeconds to ${bound} or less in ${input.file}, or ${CHOOSE_SERVER}, then run \`opscrew design\` again.`,
+      `${where("phpRequestTimeoutSeconds")} is ${timeout} seconds, but ${limit}`,
+      `Lower ${where("phpRequestTimeoutSeconds")} to ${bound} or less, or ${CHOOSE_SERVER}, then run \`opscrew design\` again.`,
     );
   }
   if (typeof timeout === "number") return { timeoutSeconds: timeout, lowered: false };
+  const most = defaultBound(row, input.build);
   return {
-    timeoutSeconds: Math.min(DEFAULT_REQUEST_TIMEOUT_SECONDS, bound),
-    lowered: bound < DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    timeoutSeconds: Math.min(DEFAULT_REQUEST_TIMEOUT_SECONDS, most),
+    lowered: most < DEFAULT_REQUEST_TIMEOUT_SECONDS,
   };
 }
-
-/** PHP-FPM's supervisor's kill margin: it kills what still runs 2 seconds before the grace ends. */
-const SUPERVISOR_MARGIN_SECONDS = 2;
 
 /** What {@link managedPhpNotes} reads: {@link ManagedPhpInput} and the design's domain. */
 export interface ManagedPhpNotesInput extends ManagedPhpInput {
@@ -207,8 +241,8 @@ export interface ManagedPhpNotesInput extends ManagedPhpInput {
 /**
  * A managed design's PHP checks (T8309): {@link requireManagedPhpTarget}, then design's notes on
  * them: the request timeout the compute lowered the 60-second default to, with the figures; for
- * PHP-FPM a stop grace shorter than the request timeout plus its supervisor's 2-second margin
- * (a request in flight is then cut off when the app is replaced); and for Symfony without a domain,
+ * PHP-FPM a stop grace shorter than the user's request timeout plus its supervisor's 2-second
+ * margin (a request in flight is then cut off when the app is replaced); and for Symfony without a domain,
  * that `DEFAULT_URI` waits for the service's URL.
  * @throws OpsCrewError as {@link requireManagedPhpTarget} does.
  */
@@ -223,14 +257,19 @@ export function managedPhpNotes(input: ManagedPhpNotesInput): {
     MANAGED_PHP_TARGETS[input.cloud] as Partial<Record<string, ManagedPhpCapability>>
   )[input.compute];
   if (timeout !== undefined && row !== undefined) {
+    const where = whereOf(input);
     const bound = row.requestTimeoutSeconds ?? row.stopGraceSeconds;
     if (timeout.lowered) {
+      const fpm =
+        defaultBound(row, input.build) < bound
+          ? `, and PHP-FPM's supervisor stops its workers ${SUPERVISOR_MARGIN_SECONDS} seconds before that`
+          : "";
       const why =
         row.requestTimeoutSeconds === undefined
-          ? `${row.title} gives a stopping container at most ${bound} seconds to finish its requests`
+          ? `${row.title} gives a stopping container at most ${bound} seconds to finish its requests${fpm}`
           : `${row.title} ends a request after ${bound} seconds, the service's request timeout`;
       lines.push(
-        `PHP requests may run at most ${timeout.timeoutSeconds} seconds here, not the 60-second default: ${why}. To choose another limit, set app.build.phpRequestTimeoutSeconds in ${input.file} (${bound} or less).`,
+        `PHP requests may run at most ${timeout.timeoutSeconds} seconds here, not the 60-second default: ${why}. To choose another limit, set app.build.phpRequestTimeoutSeconds in ${input.file}, or --set build.phpRequestTimeoutSeconds=<seconds> (${timeout.timeoutSeconds} or less).`,
       );
     }
     const wanted = timeout.timeoutSeconds + SUPERVISOR_MARGIN_SECONDS;
@@ -241,7 +280,7 @@ export function managedPhpNotes(input: ManagedPhpNotesInput): {
     ) {
       const most = row.stopGraceSeconds - SUPERVISOR_MARGIN_SECONDS;
       warnings.push(
-        `${row.title} stops a container at most ${row.stopGraceSeconds} seconds after SIGTERM, less than the ${wanted} seconds PHP-FPM's supervisor needs (the ${timeout.timeoutSeconds}-second request timeout and its ${SUPERVISOR_MARGIN_SECONDS}-second margin): a request still running ${most} seconds after the app is replaced or scaled in is cut off. To avoid it, set app.build.phpRequestTimeoutSeconds to ${most} in ${input.file}.`,
+        `${row.title} stops a container at most ${row.stopGraceSeconds} seconds after SIGTERM, less than the ${wanted} seconds PHP-FPM's supervisor needs (the ${timeout.timeoutSeconds}-second request timeout of ${where("phpRequestTimeoutSeconds")} and its ${SUPERVISOR_MARGIN_SECONDS}-second margin): a request still running ${most} seconds after the app is replaced or scaled in is cut off. To avoid it, lower ${where("phpRequestTimeoutSeconds")} to ${most}.`,
       );
     }
   }

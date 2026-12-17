@@ -244,6 +244,8 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
       }),
     );
     expect(error.message).toContain("ECS Fargate gives a stopping container at most 30 seconds");
+    // The value came from --set, not the declared file (T8309 review L3).
+    expect(error.message).toContain("--set build.phpRequestTimeoutSeconds is 300 seconds");
     expect(await planWritten(refused)).toBe(false);
 
     const lowered = await makeDeps();
@@ -256,10 +258,9 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
     });
     expect(res.target.compute).toBe("ecs-fargate");
     expect(res.lines).toContain(
-      "PHP requests may run at most 30 seconds here, not the 60-second default: ECS Fargate gives a stopping container at most 30 seconds to finish its requests. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml (30 or less).",
+      "PHP requests may run at most 28 seconds here, not the 60-second default: ECS Fargate gives a stopping container at most 30 seconds to finish its requests, and PHP-FPM's supervisor stops its workers 2 seconds before that. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml, or --set build.phpRequestTimeoutSeconds=<seconds> (28 or less).",
     );
-    expect(res.warnings.join("\n")).toContain(
-      "ECS Fargate stops a container at most 30 seconds after SIGTERM, less than the 32 seconds PHP-FPM's supervisor needs",
-    );
+    // OpsCrew's own default fits the stop grace: no warning about it (T8309 review L2).
+    expect(res.warnings.join("\n")).not.toContain("PHP-FPM's supervisor needs");
   });
 });

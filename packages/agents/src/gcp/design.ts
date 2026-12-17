@@ -236,6 +236,7 @@ export async function runGcpDesign(
     cloud: "gcp",
     compute: finalTarget.compute,
     build: { ...rawDeclared?.app?.build, ...phpSet },
+    set: phpSet,
     facts,
     file: declaredPath,
     ...(requirements.domain === undefined ? {} : { domain: requirements.domain }),
