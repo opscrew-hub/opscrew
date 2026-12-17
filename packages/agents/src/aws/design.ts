@@ -25,6 +25,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
+import { requireManagedPhpTarget } from "../design/managed-php";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -338,6 +339,13 @@ export async function runAwsDesign(
       },
     );
   }
+  requireManagedPhpTarget({
+    cloud: "aws",
+    compute: finalTarget.compute,
+    build: rawDeclared?.app?.build,
+    facts,
+    file: declaredPath,
+  });
   warnings.push(...designed.warnings);
 
   const envName = deps.paths.environment;

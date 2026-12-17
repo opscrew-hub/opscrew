@@ -16,7 +16,7 @@ export function imageVersion(ref: string): string {
 }
 
 /** A unique name for one run's container, so a run that times out can be removed. */
-export function containerName(tool: DeepTool): string {
+export function containerName(tool: string): string {
   return `opscrew-${tool}-${randomBytes(6).toString("hex")}`;
 }
 
@@ -35,7 +35,7 @@ export function json(result: CommandResult): unknown {
  */
 export async function runLocalContainer(
   docker: LocalDocker,
-  tool: DeepTool,
+  tool: string,
   args: readonly string[],
   timeoutMs: number,
 ): Promise<CommandResult> {

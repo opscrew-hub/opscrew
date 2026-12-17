@@ -5,6 +5,7 @@ import {
   GAME_RCON_PASSWORD_MIN_LENGTH,
   GAME_SERVER_ACTIONS,
   gamePathsOverlap,
+  gameServerBuildMarkerPathIssue,
   gameServerDataDirIssue,
   gameServerPathIssue,
   gameServerWritableConfigPathIssue,
@@ -356,7 +357,7 @@ export function evaluateGameServerPolicies(
     if (typeof updateLimits.buildMarkerPath !== "string") {
       pathViolations.push("updateLimits.buildMarkerPath is not a string");
     } else {
-      const markerIssue = gameServerPathIssue(updateLimits.buildMarkerPath);
+      const markerIssue = gameServerBuildMarkerPathIssue(updateLimits.buildMarkerPath);
       if (markerIssue !== undefined) {
         pathViolations.push(
           `updateLimits.buildMarkerPath "${updateLimits.buildMarkerPath}" (${markerIssue})`,

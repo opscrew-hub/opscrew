@@ -167,7 +167,7 @@ function packageManagerInstall(pm: "pnpm" | "yarn"): string {
 }
 
 /** Shell snippet installing JS dependencies with the detected package manager. */
-function jsInstall(facts: ProjectFacts): string {
+export function jsInstall(facts: ProjectFacts): string {
   switch (facts.packageManager) {
     case "pnpm":
       return `${packageManagerInstall("pnpm")} && if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install; fi`;

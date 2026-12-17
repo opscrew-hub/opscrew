@@ -219,9 +219,10 @@ const RAILPACK_WRITABLE: Partial<Record<RuntimeLanguage, readonly string[]>> = {
  * PHP's seal line: FrankenPHP's binary carries the file capability `cap_net_bind_service`, which
  * Compose's `cap_drop: ALL` with no-new-privileges cannot grant, so starting it fails ("Operation
  * not permitted"). The app listens on its own port (8080 by default), not a low one, so the seal
- * copies the binary over itself, which drops the capability.
+ * copies the binary over itself, which drops the capability. The `frankenphp-octane` image
+ * (`php/frankenphp-octane.ts`) seals its binary with it too; the package's root doesn't export it.
  */
-const FRANKENPHP_SEAL =
+export const FRANKENPHP_SEAL =
   'RUN bin="$(command -v frankenphp)" && cp "$bin" "$bin.new" && mv "$bin.new" "$bin"';
 
 /**

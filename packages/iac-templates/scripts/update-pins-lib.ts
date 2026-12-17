@@ -121,6 +121,72 @@ export function checksumsFileSha256(checksums: string, name: string): string {
   return line[1] as string;
 }
 
+/** The major and minor of a PHP version, `[8, 3]` for `8.3.0`, `8.3.99` or `8.3.0-dev`. */
+function phpMinor(version: string): number[] {
+  return (/^(\d+)\.(\d+)/.exec(version) ?? []).slice(1).map(Number);
+}
+
+/** Whether PHP minor `a` comes before `b`. */
+function minorBefore(a: number[], b: number[]): boolean {
+  return (a[0] ?? 0) < (b[0] ?? 0) || (a[0] === b[0] && (a[1] ?? 0) < (b[1] ?? 0));
+}
+
+/**
+ * The `minors` a PECL release's `package.xml` allows: within the `<min>` and optional `<max>` of
+ * the PHP it requires.
+ */
+export function peclPhpMinors(packageXml: string, minors: readonly string[]): string[] {
+  const required = /<required>([\s\S]*?)<\/required>/.exec(packageXml)?.[1] ?? "";
+  const php = /<php>([\s\S]*?)<\/php>/.exec(required)?.[1];
+  const min = php && /<min>([^<]+)<\/min>/.exec(php)?.[1];
+  if (!php || !min) throw new Error("The package.xml requires no PHP version.");
+  const max = /<max>([^<]+)<\/max>/.exec(php)?.[1];
+  return minors.filter((minor) => {
+    const m = phpMinor(minor);
+    return !minorBefore(m, phpMinor(min)) && (max === undefined || !minorBefore(phpMinor(max), m));
+  });
+}
+
+/**
+ * The PHP minors the extension installer's `data/supported-extensions` (`<name> <minor> …` lines)
+ * lists for `extension`.
+ */
+export function installerPhpMinors(supported: string, extension: string): string[] {
+  for (const line of supported.split(/\r?\n/)) {
+    const [name, ...minors] = line.trim().split(/\s+/);
+    if (name === extension) return minors;
+  }
+  return [];
+}
+
+/**
+ * The checksum to pin for a PECL tarball that hashes to `computed`: it fills an empty `pinned`
+ * (written when the version changes) and refuses any other difference, since PECL publishes no
+ * checksum to tell a new upload of the same release from a tampered one.
+ */
+export function nextPeclChecksum(
+  name: string,
+  version: string,
+  pinned: string,
+  computed: string,
+): string {
+  if (pinned !== "" && pinned !== computed) {
+    throw new Error(
+      `${name} ${version}'s tarball hashes to ${computed}, not the pinned ${pinned}: PECL publishes no checksum, so find out why it changed before you pin it (set sha256 to "" to take it).`,
+    );
+  }
+  return computed;
+}
+
+/** Sets `PECL_EXTENSIONS[name].sha256` in the source of pins.ts. */
+export function setPeclChecksum(source: string, name: string, sha256: string): string {
+  const pattern = new RegExp(`(\\n {2}${escapeRegExp(name)}: \\{[^}]*?\\bsha256: )"[0-9a-f]*"`);
+  return inTable(source, "PECL_EXTENSIONS", (table) => {
+    if (!pattern.test(table)) throw new Error(`pins.ts has no ${name} in PECL_EXTENSIONS.`);
+    return table.replace(pattern, `$1"${sha256}"`);
+  });
+}
+
 /** The version and SHA-256 CISOfy's Lynis downloads page publishes. */
 export function lynisPublished(html: string): { version: string; sha256: string } {
   const text = html.replace(/<[^>]*>/g, " ");

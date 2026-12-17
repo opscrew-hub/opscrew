@@ -13,10 +13,8 @@
  * (SC-8401).
  */
 import type { DeployPlan, PythonRuntime } from "@opscrew/plan-schema";
+import { stopGraceSecondsOf } from "../php/server";
 import { PYTHON_TMPFS, pythonEntrypointEnv, pythonStopGraceSeconds } from "./entrypoint";
-
-/** The seconds Docker's stop grace adds to the drain of an app without a Python runtime. */
-const STOP_BUFFER_SECONDS = 5;
 
 /** The plan's Python runtime (`app.build.pythonRuntime`); undefined for any other app. */
 export function pythonRuntimeOf(plan: DeployPlan): PythonRuntime | undefined {
@@ -48,13 +46,13 @@ export function pythonTmpfs(plan: DeployPlan): { tmpfs?: string[] } {
 
 /**
  * How long Docker waits after SIGTERM before it kills the app: the drain plus
- * `PYTHON_STOP_BUFFER_SECONDS` on a Python runtime, plus 5 seconds for any other app.
+ * `PYTHON_STOP_BUFFER_SECONDS` on a Python runtime, else feature 083's `stopGraceSecondsOf`
+ * (a PHP runtime's, or the drain plus 5 seconds for any other app).
  */
 export function appStopGraceSeconds(plan: DeployPlan): number {
-  const drain = plan.deploy.drainSeconds;
   return pythonRuntimeOf(plan) === undefined
-    ? drain + STOP_BUFFER_SECONDS
-    : pythonStopGraceSeconds(drain);
+    ? stopGraceSecondsOf(plan)
+    : pythonStopGraceSeconds(plan.deploy.drainSeconds);
 }
 
 /**

@@ -686,6 +686,9 @@ importers:
       '@opscrew/providers':
         specifier: workspace:*
         version: link:../providers/registry
+      '@opscrew/secops':
+        specifier: workspace:*
+        version: link:../secops
       '@opscrew/server-agent':
         specifier: workspace:*
         version: link:../server-agent

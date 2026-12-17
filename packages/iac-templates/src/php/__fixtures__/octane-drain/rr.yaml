@@ -1,0 +1,30 @@
+# T8303b drain-gate spike: the .rr.yaml both RoadRunner modes read. `octane:start` overrides
+# most of it with its own `-o` flags; `rr serve` reads it as it is, so it carries everything those
+# flags set, and the environment Octane gives the worker (APP_BASE_PATH, LARAVEL_OCTANE).
+version: "3"
+
+rpc:
+  listen: tcp://127.0.0.1:6001
+
+server:
+  command: "php /app/vendor/bin/roadrunner-worker"
+  env:
+    - APP_BASE_PATH: /app
+    - LARAVEL_OCTANE: "1"
+
+http:
+  address: 0.0.0.0:8080
+  middleware: ["static"]
+  static:
+    dir: /app/public
+  pool:
+    num_workers: 2
+    max_jobs: 500
+    supervisor:
+      exec_ttl: 30s
+
+logs:
+  mode: production
+  level: warn
+  output: stdout
+  encoding: json

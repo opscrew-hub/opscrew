@@ -708,6 +708,168 @@ describe("the game-server agent's config-edit", () => {
     });
   });
 
+  it.each([
+    ["a command substitution", "$(x)"],
+    ["a variable", "$HOME"],
+    ["a backtick", "a`b"],
+    ["a newline", "a\nb"],
+    ["a carriage return", "a\rb"],
+    ["a control character", "a\tb"],
+    ["a line separator", "a\u2028b"],
+    ["a paragraph separator", "a\u2029b"],
+    ["a backslash at the end", "a\\"],
+    ["a semicolon", "x; sv_cheats 1"],
+    ["more than 1024 characters", "x".repeat(1025)],
+    ["NaN", Number.NaN],
+    ["Infinity", Number.POSITIVE_INFINITY],
+    ["a boolean", true],
+    ["null", null],
+    ["an object", { a: 1 }],
+  ])("refuses a value with %s and writes nothing", async (_label, value) => {
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, {
+      ...edit("cfg-4", {}),
+      updates: { "max-players": "20", motd: value },
+    });
+
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain('Config value for "motd"');
+    expect(reply.error).toContain("without control characters, $, ` or ;");
+    expect(read(file)).toBe(original);
+    expect(readdirSync(at("game-data/serverfiles"))).toEqual(["server.properties"]);
+    expect(audit().at(-1)).toMatchObject({ requestId: "cfg-4", outcome: "refused" });
+  });
+
+  it("still sets plain values and finite numbers, MOTD punctuation included", async () => {
+    const agent = await loadAgent();
+    const motd = "Welcome! Ready? Rules: no griefing, be kind - see /rules (v2.1)_ok";
+    let n = 0;
+    for (const [value, written] of [
+      ["My Server 2", "My Server 2"],
+      ["100", "100"],
+      ["true", "true"],
+      [motd, motd],
+      ["x".repeat(1024), "x".repeat(1024)],
+      ["\u00a7cHello", "\u00a7cHello"],
+      ["Bob's World", "Bob's World"],
+      ["Tom & Jerry", "Tom & Jerry"],
+      ['a|b<c>d"e', 'a|b<c>d"e'],
+      ["C:\\games\\x", "C:\\games\\x"],
+      [100, "100"],
+      [2.5, "2.5"],
+      [-3, "-3"],
+    ] as const) {
+      const id = `cfg-ok-${n++}`;
+      expect(
+        await agent.handleAction(CONFIG, { ...edit(id, {}), updates: { motd: value } }),
+      ).toEqual({ ok: true, requestId: id });
+      expect(read(file)).toBe(`# A server\nmotd=${written}\npvp=true\n`);
+    }
+  });
+
+  it("refuses an edit with no keys or more than 50, and writes nothing", async () => {
+    const keys = Array.from({ length: 51 }, (_, i) => `k${i}`);
+    const agent = await loadAgent();
+    const empty = await agent.handleAction(CONFIG, edit("cfg-11", {}));
+    expect(empty.ok).toBe(false);
+    expect(empty.error).toContain("1 to 50 keys");
+    const many = await agent.handleAction(
+      {
+        ...CONFIG,
+        writableConfigs: [{ path: "serverfiles/server.properties", allowedKeys: keys }],
+      },
+      edit("cfg-12", Object.fromEntries(keys.map((key) => [key, "1"]))),
+    );
+    expect(many.ok).toBe(false);
+    expect(many.error).toContain("1 to 50 keys");
+    expect(read(file)).toBe(original);
+  });
+
+  it("refuses to edit a file with a line continued by a backslash", async () => {
+    const continued = "motd=A long \\\n  server name\npvp=true\n";
+    writeFileSync(at(file), continued);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, edit("cfg-13", { "max-players": "20" }));
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("continued");
+    expect(read(file)).toBe(continued);
+  });
+
+  it("refuses a file over 1 MiB before reading it, leaving it as it is", async () => {
+    const big = `motd=${"x".repeat(1024 * 1024)}\n`;
+    writeFileSync(at(file), big);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, edit("cfg-16", { motd: "New" }));
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("1 MiB");
+    expect(read(file)).toBe(big);
+  });
+
+  it("refuses a file that isn't valid UTF-8, leaving it as it is", async () => {
+    const latin1 = Buffer.from("motd=Caf\xe9\npvp=true\n", "latin1");
+    writeFileSync(at(file), latin1);
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, edit("cfg-17", { motd: "New" }));
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("UTF-8");
+    expect(readFileSync(at(file)).equals(latin1)).toBe(true);
+  });
+
+  it("refuses a granted file that doesn't exist yet, creating nothing", async () => {
+    rmSync(at(file));
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONFIG, edit("cfg-14", { motd: "New" }));
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("doesn't exist");
+    expect(readdirSync(at("game-data/serverfiles"))).toEqual([]);
+  });
+
+  it("still edits a game's config inside a dot-folder", async () => {
+    const relPath = ".klei/DoNotStarveTogether/Cluster_1/cluster.ini";
+    mkdirSync(at("game-data/.klei/DoNotStarveTogether/Cluster_1"), { recursive: true });
+    writeFileSync(at(`game-data/${relPath}`), "cluster_name=old\n");
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(
+      { ...CONFIG, writableConfigs: [{ path: relPath, allowedKeys: ["cluster_name"] }] },
+      {
+        requestId: "cfg-15",
+        action: "config-edit",
+        path: relPath,
+        updates: { cluster_name: "Bob's World" },
+      },
+    );
+    expect(reply).toEqual({ ok: true, requestId: "cfg-15" });
+    expect(read(`game-data/${relPath}`)).toBe("cluster_name=Bob's World\n");
+  });
+
+  it.each([
+    "config-lgsm/x/common.cfg",
+    "lgsm/config-lgsm/x/x.cfg",
+    "secrets-common.cfg",
+    ".tmux.conf",
+    ".config/tmux/tmux.conf",
+    ".config/systemd/user/game.conf",
+    ".config/pip/pip.conf",
+    ".pip/pip.conf",
+    ".gnupg/gpg.conf",
+  ])(
+    "refuses an edit of LinuxGSM's own config file %j even when the bounds grant it",
+    async (relPath) => {
+      const folder = relPath.split("/").slice(0, -1).join("/");
+      if (folder) mkdirSync(at(`game-data/${folder}`), { recursive: true });
+      writeFileSync(at(`game-data/${relPath}`), "motd=old\n");
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(
+        { ...CONFIG, writableConfigs: [{ path: relPath, allowedKeys: ["motd"] }] },
+        { requestId: "cfg-10", action: "config-edit", path: relPath, updates: { motd: "new" } },
+      );
+
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("LinuxGSM");
+      expect(read(`game-data/${relPath}`)).toBe("motd=old\n");
+    },
+  );
+
   it("leaves a file of another user as it is, since the agent's copy would change its owner", async () => {
     const agent = await loadAgent();
     // The game's own user owns the file: the edit's first fstat, the file's, reports its ids.
@@ -731,6 +893,28 @@ describe("the game-server agent's config-edit", () => {
 });
 
 describe("the game-server agent's game-update", () => {
+  it.each([
+    "config-lgsm/x/common.cfg",
+    "lgsm/config-lgsm/x/x.cfg",
+    "secrets-common.cfg",
+    ".tmux.conf",
+    ".config/tmux/tmux.conf",
+  ])(
+    "refuses an update whose build marker is LinuxGSM's own file %j, before stopping the game",
+    async (marker) => {
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(
+        { ...BOUNDS, updateLimits: { ...BOUNDS.updateLimits, buildMarkerPath: marker } },
+        { requestId: "req-0100", action: "game-update" },
+      );
+      expect(reply.ok).toBe(false);
+      expect(reply.error).toContain("LinuxGSM");
+      expect(docker.filter((call) => call.startsWith("POST"))).toEqual([]);
+      expect(readdirSync(at("game-backups"))).toEqual([]);
+      expect(request()).toBeUndefined();
+    },
+  );
+
   it("asks the game for its own update with the request's id, after the backup and before the start", async () => {
     writeFileSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`), "an-earlier-id\n");
     writeFileSync(at("game-data/.last-update"), "an-earlier-id");

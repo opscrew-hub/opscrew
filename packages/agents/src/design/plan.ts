@@ -268,6 +268,14 @@ const GENERATED_SECRETS =
  */
 const PLAIN_PHP_FIXED = ["APP_ENV", "APP_DEBUG"] as const;
 
+/** The names WordPress's database login goes by (`wp-config.php`), and whether each is a secret. */
+const WORDPRESS_DATABASE: readonly (readonly [string, boolean])[] = [
+  ["DB_HOST", false],
+  ["DB_NAME", false],
+  ["DB_USER", false],
+  ["DB_PASSWORD", true],
+];
+
 /**
  * The variables whose value in the app's example is the evidence that picked a service
  * (`env:DB_CONNECTION=pgsql`, `env:QUEUE_CONNECTION=redis`), when `owner`'s services give them
@@ -318,10 +326,13 @@ export function withServerThreads(
  * answered. The image's builder comes from `input.build` (Buildpacks and Railpack build an app in a
  * subfolder from that folder), and the deploy strategy from the option's server and SQLite
  * (`deployStrategyFor`). The variables the services and the object storage fill come from the
- * catalog ({@link serviceAppVariables}), and `CRON_SECRET` is generated for route jobs. Host lists
- * and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG`, and the values of the app's example
- * that chose a service ({@link choosingSettings}) are derived; a plain PHP app built by Railpack
- * gets its web root (`app.build.webRoot`). Every documented default is filled by `DeployPlanSchema`.
+ * catalog ({@link serviceAppVariables}), a WordPress app off a hosting account always gets its
+ * database login's names ({@link WORDPRESS_DATABASE}), and `CRON_SECRET` is generated for route
+ * jobs. Host lists and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG` (a Symfony app gets
+ * no `APP_ENV`, its image's `prod`, and a derived `DEFAULT_URI`), and the values of
+ * the app's example that chose a service ({@link choosingSettings}) are derived; a plain PHP app
+ * built by Railpack gets its web root (`app.build.webRoot`). Every documented default is filled by
+ * `DeployPlanSchema`.
  * @throws ZodError when the result is not a valid plan (a bug, never user input).
  */
 export function optionToPlan(option: DesignOption, input: OptionToPlanInput): DeployPlan {
@@ -358,14 +369,15 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       // user.
       source: GENERATED_SECRETS.test(variable.name)
         ? "generated"
-        : addressVariable(variable.name)
+        : addressVariable(variable.name) && variable.name !== "DEFAULT_URI"
           ? "derived"
           : "user",
       // A code default for a secret is a development placeholder: production needs a value.
       ...(variable.hasDefault === true && !variable.secretLikely ? { optional: true } : {}),
     });
   }
-  // Rails and Laravel start in development unless told otherwise, and need a key to sign with.
+  // Frameworks that start in development get their production settings, and every framework in
+  // FRAMEWORK_ENV the keys it signs with.
   for (const framework of facts.frameworks) {
     const defaults = FRAMEWORK_ENV[framework.name];
     for (const name of Object.keys(defaults?.fixed ?? {})) env.set(name, derived(name, false));
@@ -373,9 +385,24 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       env.set(name, { name, secret: true, source: "generated" });
     }
   }
+  // OpsCrew's wp-config.php reads WordPress's database login from these (083): the SQL database
+  // OpsCrew runs fills them (serviceAppVariables, below), else the user gives them. On a hosting
+  // account WordPress keeps its own wp-config.php, whose names the account's database fills.
+  if (input.hosting === undefined && facts.frameworks.some((f) => f.name === "wordpress")) {
+    for (const [name, secret] of WORDPRESS_DATABASE) {
+      env.set(name, { name, secret, source: "user" });
+    }
+  }
   // A plain PHP app that reads Laravel's names for them gets the same production values.
   if (facts.webRoot !== undefined) {
     for (const name of PLAIN_PHP_FIXED) if (env.has(name)) env.set(name, derived(name, false));
+  }
+  // Symfony (083) reads APP_ENV=prod from the .env.local.php its image's build compiles
+  // (`composer dump-env prod`), which a container value, Laravel's `production` above, would
+  // override; and its router reads DEFAULT_URI at boot: the app's address.
+  if (facts.frameworks.some((f) => f.name === "symfony")) {
+    env.delete("APP_ENV");
+    env.set("DEFAULT_URI", derived("DEFAULT_URI", false));
   }
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.

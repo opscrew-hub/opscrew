@@ -347,6 +347,87 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
   });
 
   it.each([
+    ["config-lgsm/x/common.cfg", "shell scripts"],
+    ["lgsm/config-lgsm/x/x.cfg", "shell scripts"],
+    ["LGSM/server.cfg", "shell scripts"],
+    ["serverfiles/Config-LGSM/x/x.cfg", "shell scripts"],
+    ["secrets-common.cfg", "hold secrets"],
+    ["config-lgsm/x/Secrets-x.cfg", "shell scripts"],
+    ["serverfiles/SECRETS-armarserver.cfg", "hold secrets"],
+    [".tmux.conf", "not as a game config"],
+    ["serverfiles/.profile.cfg", "not as a game config"],
+    [".config/tmux/tmux.conf", "not as a game config"],
+    [".config/TMUX/tmux.conf", "not as a game config"],
+    [".config/environment.d/game.conf", "not as a game config"],
+    [".config/systemd/user/game.conf", "not as a game config"],
+    [".config/pip/pip.conf", "not as a game config"],
+    [".PIP/pip.conf", "not as a game config"],
+    [".gnupg/gpg.conf", "not as a game config"],
+    ["home/gnupg/gpg.conf", "not as a game config"],
+  ])("keeps LinuxGSM's own config file %j out of writableConfigs", (badPath, why) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      enabled: true,
+      allowedActions: ["config-edit"],
+      writableConfigs: [{ path: badPath, allowedKeys: ["motd"] }],
+    });
+    expect(parsed.success, badPath).toBe(false);
+    const message = parsed.error?.issues[0]?.message ?? "";
+    expect(message).toContain(why);
+    expect(message).toContain("remove");
+  });
+
+  it.each([
+    ["config-lgsm/x/common.cfg", "shell scripts"],
+    ["lgsm/config-lgsm/x/x.cfg", "shell scripts"],
+    ["LGSM/version.txt", "shell scripts"],
+    ["secrets-common.cfg", "hold secrets"],
+    ["serverfiles/Secrets-x.cfg", "hold secrets"],
+    [".tmux.conf", "not as a game config"],
+    [".config/tmux/tmux.conf", "not as a game config"],
+    ["Systemd/version.txt", "not as a game config"],
+  ])("keeps LinuxGSM's own file %j out of buildMarkerPath", (badPath, why) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      ...VALID_FULL_AGENT,
+      updateLimits: { ...VALID_FULL_AGENT.updateLimits, buildMarkerPath: badPath },
+    });
+    expect(parsed.success, badPath).toBe(false);
+    expect(parsed.error?.issues[0]?.path).toEqual(["updateLimits", "buildMarkerPath"]);
+    const message = parsed.error?.issues[0]?.message ?? "";
+    expect(message).toContain(why);
+    expect(message).toContain("choose another marker file");
+  });
+
+  it.each([
+    "version.txt",
+    "steamapps/appmanifest_294420.acf",
+    "lgsm-version.txt",
+    ".klei/DoNotStarveTogether/version.txt",
+  ])("still accepts the game's own build marker %j", (goodPath) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      ...VALID_FULL_AGENT,
+      updateLimits: { ...VALID_FULL_AGENT.updateLimits, buildMarkerPath: goodPath },
+    });
+    expect(parsed.success, goodPath).toBe(true);
+  });
+
+  it.each([
+    "serverfiles/server.cfg",
+    "lgsm-notes.txt",
+    "config/lgsmish/server.cfg",
+    "secretsauce.cfg",
+    ".klei/DoNotStarveTogether/Cluster_1/cluster.ini",
+    ".config/unity3d/Company/Game/prefs.txt",
+    "tmux-notes.txt",
+  ])("still grants the game's own config file %j", (goodPath) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      enabled: true,
+      allowedActions: ["config-edit"],
+      writableConfigs: [{ path: goodPath, allowedKeys: ["motd"] }],
+    });
+    expect(parsed.success, goodPath).toBe(true);
+  });
+
+  it.each([
     "PASSWORD",
     "PASS",
     "PW",

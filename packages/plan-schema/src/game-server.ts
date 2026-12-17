@@ -296,6 +296,31 @@ export const ALLOWED_GAME_CONFIG_EXTENSIONS = [
   ".txt",
 ] as const;
 
+/**
+ * LinuxGSM's own config folders (case-insensitive). LinuxGSM reads the files inside them as shell
+ * scripts, so a key=value line written there would run as a command.
+ */
+const LINUXGSM_CONFIG_SEGMENTS = new Set(["lgsm", "config-lgsm"]);
+
+/**
+ * Folders whose files the system reads as commands or settings (case-insensitive): tmux's config
+ * folder, systemd's user units and login environment, pip's and GnuPG's settings (`pip` or `.pip`,
+ * `gnupg` or `.gnupg`). In a LinuxGSM image the data folder is the
+ * game user's home, so `.config/<name>/` there is read by the system, not by the game.
+ */
+const SYSTEM_CONFIG_SEGMENTS = new Set([
+  "tmux",
+  "environment.d",
+  "systemd",
+  "pip",
+  ".pip",
+  "gnupg",
+  ".gnupg",
+]);
+
+/** LinuxGSM's secrets file prefix (`secrets-common.cfg`, `secrets-<instance>.cfg`), case-insensitive. */
+const LINUXGSM_SECRETS_PREFIX = "secrets-";
+
 /** Exact filenames forbidden regardless of directory (case-insensitive). */
 const FORBIDDEN_BASENAMES = new Set([
   ".env",
@@ -491,13 +516,54 @@ export function gameServerDataDirIssue(rawPath: string): string | undefined {
 }
 
 /**
- * Validates a writable config file path: must satisfy {@link gameServerPathIssue} AND end in a
- * supported `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured
- * formats like `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).
+ * Why `rawPath` is a file LinuxGSM or the system reads rather than a game config (in an `lgsm`,
+ * `config-lgsm`, `tmux`, `environment.d`, `systemd`, `pip` or `gnupg` folder, a `secrets-*` file, or a file whose
+ * name starts with `.`), or `undefined` when it is not. Dot-folders such as `.klei/` stay allowed.
+ * The caller adds what to do instead.
+ */
+function notGameFileIssue(rawPath: string): string | undefined {
+  const segments = rawPath.toLowerCase().split("/");
+  const base = segments[segments.length - 1] ?? "";
+  const lgsm = segments.find((segment) => LINUXGSM_CONFIG_SEGMENTS.has(segment));
+  if (lgsm !== undefined) {
+    return `must not be inside LinuxGSM's own \`${lgsm}\` folder, because LinuxGSM reads those files as shell scripts`;
+  }
+  const system = segments.slice(0, -1).find((segment) => SYSTEM_CONFIG_SEGMENTS.has(segment));
+  if (system !== undefined) {
+    return `must not be inside a \`${system}\` folder, because the system reads those files as commands or settings, not as a game config`;
+  }
+  if (base.startsWith(".")) {
+    return `must not be \`${base}\`, because the system reads a file whose name starts with \`.\` in the game user's home folder as commands or settings, not as a game config`;
+  }
+  if (base.startsWith(LINUXGSM_SECRETS_PREFIX)) {
+    return "must not be a LinuxGSM `secrets-*` file, because those files hold secrets";
+  }
+  return undefined;
+}
+
+/**
+ * Validates `updateLimits.buildMarkerPath`: must satisfy {@link gameServerPathIssue} and not be a
+ * file LinuxGSM or the system reads (see `notGameFileIssue`), whose first line the agent would read.
+ */
+export function gameServerBuildMarkerPathIssue(rawPath: string): string | undefined {
+  const baseIssue = gameServerPathIssue(rawPath);
+  if (baseIssue !== undefined) return baseIssue;
+  const own = notGameFileIssue(rawPath);
+  return own === undefined ? undefined : `${own}; choose another marker file`;
+}
+
+/**
+ * Validates a writable config file path: must satisfy {@link gameServerPathIssue}, not be a file
+ * LinuxGSM or the system reads (`lgsm`/`config-lgsm`/`tmux`/`environment.d`/`systemd`/`pip`/`gnupg` folders,
+ * `secrets-*` files, files whose name starts with `.`), AND end in a supported
+ * `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured formats like
+ * `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).
  */
 export function gameServerWritableConfigPathIssue(rawPath: string): string | undefined {
   const baseIssue = gameServerPathIssue(rawPath);
   if (baseIssue !== undefined) return baseIssue;
+  const own = notGameFileIssue(rawPath);
+  if (own !== undefined) return `${own}; remove this writableConfigs entry`;
   const lower = rawPath.toLowerCase();
   if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
     return `must use a supported key=value config extension (${ALLOWED_GAME_CONFIG_EXTENSIONS.join(", ")}) so config-edit never corrupts structured files like JSON or YAML`;
@@ -511,6 +577,17 @@ export const GameServerRelativePathSchema = z
   .min(1, "must be a non-empty relative path under the game data root")
   .superRefine((value, ctx) => {
     const issue = gameServerPathIssue(value);
+    if (issue !== undefined) {
+      ctx.addIssue({ code: "custom", message: issue });
+    }
+  });
+
+/** Safe relative build marker path, never one of LinuxGSM's own files. */
+export const GameServerBuildMarkerPathSchema = z
+  .string()
+  .min(1, "must be a non-empty relative path under the game data root")
+  .superRefine((value, ctx) => {
+    const issue = gameServerBuildMarkerPathIssue(value);
     if (issue !== undefined) {
       ctx.addIssue({ code: "custom", message: issue });
     }
@@ -582,7 +659,7 @@ export const GameServerUpdateLimitsSchema = z.strictObject({
    * Optional relative path inside `/game-data` holding the game's build/version marker (for
    * example `version.txt` or a Steam appmanifest) read before and after updates for the audit log.
    */
-  buildMarkerPath: GameServerRelativePathSchema.optional(),
+  buildMarkerPath: GameServerBuildMarkerPathSchema.optional(),
 });
 export type GameServerUpdateLimits = z.output<typeof GameServerUpdateLimitsSchema>;
 
