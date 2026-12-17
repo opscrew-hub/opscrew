@@ -191,6 +191,38 @@ describe("design: PHP runtimes (083)", () => {
     );
   });
 
+  // T8313: the probe rule of the edge in front of a WordPress site leaves its sign-in open.
+  it("says which probe paths stay blocked for a WordPress site behind Cloudflare, and nothing without an edge", async () => {
+    const facts = makeFacts({
+      name: "blog",
+      languages: ["php"],
+      packageManager: "none",
+      frameworks: [{ name: "wordpress", path: "." }],
+      appKind: "fullstack",
+      port: 8080,
+      webRoot: ".",
+      files: { dir: "wp-content/uploads" },
+      services: [{ kind: "mysql", evidence: ["framework:wordpress"] }],
+    });
+    const files = { "index.php": "<?php\n", "wp-settings.php": "<?php\n" };
+    const note =
+      "The edge in front of this WordPress site blocks probes for /.env, /.git, /xmlrpc.php and /phpmyadmin, and leaves /wp-admin and /wp-login.php open so you can sign in.";
+
+    const plain = await setup(facts, files);
+    await runDesign(plain, { catalog: euCatalog() });
+    expect(plain.reporter.text()).not.toContain("/wp-login.php open");
+
+    const proxied = await setup(facts, files);
+    await writeArtifact(
+      "requirements",
+      proxied.paths.files.requirements,
+      makeRequirements({ dnsProvider: "cloudflare", domain: "blog.example.com" }),
+    );
+    const result = await runDesign(proxied, { catalog: euCatalog() });
+    expect(result.plan.security.wafCustomRules).toBe(true);
+    expect(proxied.reporter.text()).toContain(note);
+  });
+
   it("refuses PostgreSQL for a WordPress site analyzed before OpsCrew planned MySQL for it", async () => {
     const facts = makeFacts({
       name: "blog",

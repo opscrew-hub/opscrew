@@ -166,6 +166,12 @@ export interface RenderAwsHclContext {
   /** The web container's stop grace (`ecsWebStopTimeout`); absent: ECS's default. */
   readonly stopGraceSeconds?: number;
   /**
+   * The app is a WordPress site (the contract's `wordpress`): CloudFront's probe Function leaves
+   * `/wp-admin` and `/wp-login.php` open, so its owner can sign in. Absent or false: it blocks
+   * every probe path.
+   */
+  readonly wordpress?: boolean;
+  /**
    * The app's newest image in its ECR repository (`repository@sha256:…`). `lambda-web` plans its
    * function, the function URL and `app_endpoint` only once it is set: Lambda takes an image only
    * from that repository, which is empty until the first deploy pushes to it (#87).

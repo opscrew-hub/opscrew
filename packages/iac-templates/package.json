@@ -24,6 +24,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@opscrew/connector-ssh-host": "workspace:*",
     "@opscrew/iac-engine": "workspace:*"
   }
 }

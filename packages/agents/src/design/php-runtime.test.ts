@@ -6,14 +6,16 @@ import { dirname, join } from "node:path";
 import type { PhpRuntimeSignals } from "@opscrew/detect";
 import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeFacts, testPlan } from "../testing";
+import { makeFacts, portainerPlan, testPlan } from "../testing";
 import {
+  behindProbeRule,
   designPhpBuild,
   type PhpBuildInput,
   phpPlanNotes,
   phpSetFlags,
   readPhpSiteTexts,
   WP_CRON_LINE,
+  wordpressProbeNote,
 } from "./php-runtime";
 
 const signals = (o: Partial<PhpRuntimeSignals> = {}): PhpRuntimeSignals => ({
@@ -497,6 +499,69 @@ function phpPlan(build: Partial<AppBuild>, o: Partial<DeployPlan> = {}): DeployP
     },
   };
 }
+
+// T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+describe("wordpressProbeNote", () => {
+  it("says which probe paths stay blocked and which are open, for a WordPress site behind the rule", () => {
+    const note = wordpressProbeNote(facts("wordpress"), true);
+    expect(note).toContain("/.env, /.git, /xmlrpc.php and /phpmyadmin");
+    expect(note).toContain("leaves /wp-admin and /wp-login.php open so you can sign in");
+  });
+
+  it("says nothing for any other app, or without the rule", () => {
+    expect(wordpressProbeNote(facts("laravel"), true)).toBeUndefined();
+    expect(wordpressProbeNote(facts("wordpress"), false)).toBeUndefined();
+  });
+});
+
+// T8313 review round 1: the note only where a probe rule is in front of the site.
+describe("behindProbeRule", () => {
+  const cloudflare = () => testPlan({ domain: "blog.example.com" });
+  const edge = (id: string, proxied: boolean): DeployPlan => {
+    const plan = cloudflare();
+    return { ...plan, dns: { ...plan.dns, provider: id, proxied } } as DeployPlan;
+  };
+
+  it("is true behind Cloudflare's rule and behind a proxying Bunny.net, Gcore or Fastly", () => {
+    expect(behindProbeRule(cloudflare())).toBe(true);
+    for (const id of ["bunny", "gcore", "fastly"]) {
+      expect(behindProbeRule(edge(id, true)), id).toBe(true);
+    }
+    // Portainer serving the app through its Cloudflare tunnel.
+    expect(behindProbeRule(portainerPlan({ web: { mode: "tunnel" } }))).toBe(true);
+  });
+
+  it("is false without a domain, and with the probe rule turned off", () => {
+    expect(behindProbeRule(testPlan())).toBe(false);
+    const off = cloudflare();
+    expect(behindProbeRule({ ...off, security: { ...off.security, wafCustomRules: false } })).toBe(
+      false,
+    );
+    const edgeOff = edge("bunny", true);
+    expect(
+      behindProbeRule({
+        ...edgeOff,
+        security: { ...edgeOff.security, wafCustomRules: false },
+      }),
+    ).toBe(false);
+  });
+
+  it("is false on the user's Portainer without the tunnel: OpsCrew puts no rule in front of it", () => {
+    expect(behindProbeRule(portainerPlan({ web: { mode: "proxy", port: 8080 } }))).toBe(false);
+    expect(behindProbeRule(portainerPlan({ web: { mode: "caddy" } }))).toBe(false);
+  });
+
+  it("is false for Cloudflare with DNS-only records: requests go straight to the server (round 2, A)", () => {
+    const plan = cloudflare();
+    expect(behindProbeRule({ ...plan, dns: { ...plan.dns, proxied: false } })).toBe(false);
+  });
+
+  it("is false for Bunny.net or Gcore that only holds the DNS (dns.proxied false)", () => {
+    for (const id of ["bunny", "gcore"]) {
+      expect(behindProbeRule(edge(id, false)), id).toBe(false);
+    }
+  });
+});
 
 describe("phpPlanNotes", () => {
   it("notes the workers' worst case against the container's memory with the figures, calmly", () => {

@@ -115,6 +115,7 @@ export {
   type ParseArtifactOptions,
   parseArtifact,
   readArtifact,
+  readArtifactFields,
   readOptionalArtifact,
   serializeArtifact,
   setCurrentOpscrewVersion,
