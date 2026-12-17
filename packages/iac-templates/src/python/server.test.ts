@@ -120,6 +120,10 @@ describe("a Portainer stack", () => {
     const app = parse(renderPortainerStack(plan, CTX).content).services.app;
     expect(app.tmpfs).toEqual(["/tmp:mode=0700,uid=10001,gid=10001"]);
     expect(app.environment).toMatchObject({ OPSCREW_PYTHON_DRAIN_SECONDS: "30" });
+    // The sizer's plan step: the plan's memory, for a container without a memory limit.
+    expect(app.environment).toMatchObject({
+      OPSCREW_PYTHON_FALLBACK_MEMORY_MB: String(plan.app.memoryMb),
+    });
     expect(app.stop_grace_period).toBe("40s");
   });
 
@@ -141,8 +145,12 @@ describe("a Swarm stack", () => {
     ).services.app;
 
   it("gives the app the drain and a stop grace, but no tmpfs, which Swarm can't give a mode", () => {
-    const app = swarm(onRuntime(portainerTestPlan(), "gunicorn"));
+    const plan = onRuntime(portainerTestPlan(), "gunicorn");
+    const app = swarm(plan);
     expect(app.environment).toMatchObject({ OPSCREW_PYTHON_DRAIN_SECONDS: "30" });
+    expect(app.environment).toMatchObject({
+      OPSCREW_PYTHON_FALLBACK_MEMORY_MB: String(plan.app.memoryMb),
+    });
     expect(app.stop_grace_period).toBe("40s");
     expect(app).not.toHaveProperty("tmpfs");
   });
