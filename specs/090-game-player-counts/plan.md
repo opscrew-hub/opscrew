@@ -272,9 +272,10 @@ the wording (T9001):
 No constitution change: `status` is already in the bullet's list of actions, and the list of bounds
 there says "including", so the query's port is one more named bound.
 
-## Lead decisions (to confirm)
+## Lead decisions (2026-12-17)
 
-Each question has a recommendation. The lead confirms or changes it here before wave 2 starts.
+The lead confirmed every recommendation below as written (2026-12-17). The ADR 0043 amendment
+above waits for the founder (F1).
 
 - **Q1, the channel.** The brief said results flow through "the existing read-only server agent".
   This plan uses the game-server action agent's `status` instead. OpsCrew's read-only agent (ADR
