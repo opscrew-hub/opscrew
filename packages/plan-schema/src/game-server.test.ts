@@ -17,9 +17,12 @@ import {
   GAME_APP_TMUX_ROOT,
   GAME_CONFIG_FORMATS,
   GAME_CONFIG_LIMITS,
+  GAME_QUERY_PROTOCOLS,
   GAME_SERVER_ACTIONS,
   GAME_SERVER_CONSOLES,
+  GameQueryProtocolSchema,
   GameServerAgentSchema,
+  GameServerQuerySchema,
   gameConfigPointerIssue,
   gamePathsOverlap,
   gameServerAgentOf,
@@ -1185,12 +1188,21 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
 
     it("changes the generated schemas only by the typed entry beside the legacy one", () => {
       const typedBranches: unknown[] = [];
-      /** The schema with each `writableConfigs` union put back to its legacy branch. */
+      const queries: unknown[] = [];
+      /**
+       * The schema with each `writableConfigs` union put back to its legacy branch, and each
+       * agent's optional `query` (feature 090) left out.
+       */
       const legacyOnly = (node: unknown): unknown => {
         if (Array.isArray(node)) return node.map(legacyOnly);
         if (typeof node !== "object" || node === null) return node;
         const out: Record<string, unknown> = {};
+        const agentProperties = "allowedActions" in node && "query" in node;
         for (const [key, value] of Object.entries(node)) {
+          if (agentProperties && key === "query") {
+            queries.push(value);
+            continue;
+          }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
           if (key === "writableConfigs" && items?.anyOf !== undefined) {
             expect(items.anyOf).toHaveLength(2);
@@ -1224,6 +1236,19 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           format: { enum: [...GAME_CONFIG_FORMATS] },
           requireStopped: { type: "boolean" },
           fields: { minItems: 1, maxItems: 50, items: { oneOf: expect.any(Array) } },
+        },
+      });
+      // Feature 090: the plan's gameServer.agent and the declared app's game.agent each gain the
+      // same optional query, and nothing else changes.
+      expect(queries).toHaveLength(2);
+      expect(queries[1]).toEqual(queries[0]);
+      expect(queries[0]).toMatchObject({
+        type: "object",
+        additionalProperties: false,
+        required: ["protocol", "port"],
+        properties: {
+          protocol: { enum: [...GAME_QUERY_PROTOCOLS] },
+          port: { type: "integer", minimum: 1, maximum: 65535 },
         },
       });
     });
@@ -1876,6 +1901,133 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       expect(items).toMatchObject({
         properties: { pointer: { type: "string", maxLength: 256, pattern: expect.any(String) } },
       });
+    });
+  });
+});
+
+describe("gameServer.agent.query: player counts from the game's query port (feature 090)", () => {
+  const query = { protocol: "a2s", port: 17777 };
+  const agent = (extra: Record<string, unknown> = {}) => ({
+    enabled: true,
+    console: "linuxgsm",
+    allowedActions: ["status", "start", "stop", "restart"],
+    query,
+    ...extra,
+  });
+
+  /** Every issue of parsing `value` as an agent, as `path: message`. */
+  const issuesOf = (value: unknown) =>
+    (GameServerAgentSchema.safeParse(value).error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+
+  it("lists a2s alone, with no default", () => {
+    expect(GAME_QUERY_PROTOCOLS).toEqual(["a2s"]);
+    expect(GameQueryProtocolSchema.parse("a2s")).toBe("a2s");
+    const { query: _query, ...without } = agent();
+    expect(GameServerAgentSchema.parse(without)).not.toHaveProperty("query");
+  });
+
+  it("parses with runtime: linuxgsm and with Docker, unchanged", async () => {
+    const base = await basePlan();
+    const native = DeployPlanSchema.parse({
+      ...base,
+      deploy: recreateDeploy(base),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: agent(),
+      },
+    });
+    expect(native.gameServer?.agent?.query).toEqual(query);
+    const docker = DeployPlanSchema.parse({
+      ...base,
+      deploy: recreateDeploy(base),
+      gameServer: { agent: agent({ console: "attach" }) },
+    });
+    expect(docker.gameServer?.agent?.query).toEqual(query);
+    expect(
+      DeployPlanSchema.parse({
+        ...base,
+        deploy: recreateDeploy(base),
+        gameServer: { runtime: "docker", agent: agent({ console: undefined }) },
+      }).gameServer?.agent?.query,
+    ).toEqual(query);
+    expect(GameServerQuerySchema.parse({ port: 27016, protocol: "a2s" })).toEqual({
+      protocol: "a2s",
+      port: 27016,
+    });
+  });
+
+  it("carries a declared native game.agent's query", () => {
+    const declared = DeclaredAppSchema.parse({
+      schemaVersion: 1,
+      game: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        console: "linuxgsm",
+        agent: { enabled: true, allowedActions: ["status"], query },
+      },
+    });
+    expect(declared.game?.agent).toMatchObject({ query });
+  });
+
+  describe("refusals, each naming the field and what to do", () => {
+    for (const protocol of ["minecraft", "A2S", ""]) {
+      it(`refuses the protocol ${JSON.stringify(protocol)}, naming the supported list`, () => {
+        expect(issuesOf(agent({ query: { protocol, port: 17777 } }))).toEqual([
+          expect.stringMatching(/^query\.protocol: .*\ba2s\b.*remove query/),
+        ]);
+      });
+    }
+
+    it("refuses a missing protocol", () => {
+      expect(issuesOf(agent({ query: { port: 17777 } }))).toEqual([
+        expect.stringMatching(/^query\.protocol: .*\ba2s\b/),
+      ]);
+    });
+
+    it("refuses a missing port", () => {
+      expect(issuesOf(agent({ query: { protocol: "a2s" } }))).toEqual([
+        expect.stringMatching(/^query\.port: is required.*1 to 65535/),
+      ]);
+    });
+
+    for (const port of [0, 65536]) {
+      it(`refuses port ${port}`, () => {
+        expect(issuesOf(agent({ query: { protocol: "a2s", port } }))).toEqual([
+          expect.stringMatching(
+            /^query\.port: must be 1 to 65535: the port the game answers queries on/,
+          ),
+        ]);
+      });
+    }
+
+    for (const port of [17777.5, "17777"]) {
+      it(`refuses the port ${JSON.stringify(port)}, which isn't an integer`, () => {
+        expect(issuesOf(agent({ query: { protocol: "a2s", port } }))).toEqual([
+          expect.stringMatching(/^query\.port: .*whole number from 1 to 65535/),
+        ]);
+      });
+    }
+
+    it("refuses an extra key, since the object is strict", () => {
+      expect(issuesOf(agent({ query: { ...query, host: "127.0.0.1" } }))).toEqual([
+        expect.stringMatching(/^query: takes only protocol and port; remove host/),
+      ]);
+    });
+
+    it("refuses a query that isn't an object", () => {
+      expect(issuesOf(agent({ query: "a2s:17777" }))).toEqual([
+        expect.stringMatching(/^query: must be \{ protocol: a2s, port: .* \}/),
+      ]);
+    });
+
+    it("refuses query without status in allowedActions, saying to add status", () => {
+      expect(issuesOf(agent({ allowedActions: ["start", "stop"] }))).toEqual([
+        expect.stringMatching(/^query: .*add status to allowedActions/),
+      ]);
+      expect(issuesOf(agent({ allowedActions: ["status"] }))).toEqual([]);
     });
   });
 });

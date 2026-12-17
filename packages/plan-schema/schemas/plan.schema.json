@@ -5120,6 +5120,22 @@
                 ]
               }
             },
+            "query": {
+              "type": "object",
+              "properties": {
+                "protocol": {
+                  "type": "string",
+                  "enum": ["a2s"]
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": ["protocol", "port"],
+              "additionalProperties": false
+            },
             "updateLimits": {
               "type": "object",
               "properties": {

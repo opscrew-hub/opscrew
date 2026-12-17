@@ -241,6 +241,62 @@ export function checkGameRcon(
 }
 
 /**
+ * The query protocols the game-server agent speaks to read player counts (feature 090, ADR 0043
+ * 2026-12-17 amendment): `a2s` is Valve's A2S_INFO, which Arma Reforger and Source games answer.
+ * An agent that meets a protocol it doesn't speak sends nothing.
+ */
+export const GAME_QUERY_PROTOCOLS = ["a2s"] as const;
+
+const GAME_QUERY_PROTOCOL_LIST = GAME_QUERY_PROTOCOLS.join(", ");
+
+export const GameQueryProtocolSchema = z.enum(GAME_QUERY_PROTOCOLS, {
+  error: () =>
+    `must be one of: ${GAME_QUERY_PROTOCOL_LIST}, the query protocols OpsCrew speaks; for a game that answers none of them, remove query`,
+});
+export type GameQueryProtocol = z.output<typeof GameQueryProtocolSchema>;
+
+const GAME_QUERY_PORT_RANGE =
+  "must be 1 to 65535: the port the game answers queries on (inside its container in Docker, on the server natively), such as 17777 for Arma Reforger";
+
+/**
+ * How the agent reads the game's player counts, capacity and map while answering `status`
+ * (`gameServer.agent.query`, feature 090). Read through the bounds manifest by both agents (the
+ * native one on the loopback address, the Docker one over the `game-query` network); the plan's
+ * hash binds it. It has no defaults: the owner approves the protocol and the port with the plan.
+ */
+export const GameServerQuerySchema = z.strictObject(
+  {
+    /** The query protocol the game answers, one of {@link GAME_QUERY_PROTOCOLS}. */
+    protocol: GameQueryProtocolSchema,
+    /**
+     * The UDP port the game answers queries on: inside its container in Docker, on the server
+     * natively. Not a public port; OpsCrew opens nothing for it.
+     */
+    port: z
+      .int({
+        error: (issue) =>
+          issue.input === undefined
+            ? "is required: the port the game answers queries on, 1 to 65535, such as 17777 for Arma Reforger"
+            : "must be a whole number from 1 to 65535: the port the game answers queries on, such as 17777",
+      })
+      .min(1, GAME_QUERY_PORT_RANGE)
+      .max(65535, GAME_QUERY_PORT_RANGE),
+  },
+  {
+    error: (issue) => {
+      if (issue.code === "unrecognized_keys") {
+        return `takes only protocol and port; remove ${issue.keys.join(", ")}`;
+      }
+      if (issue.code === "invalid_type") {
+        return "must be { protocol: a2s, port: <the game's query port> }, or left out";
+      }
+      return undefined;
+    },
+  },
+);
+export type GameServerQuery = z.output<typeof GameServerQuerySchema>;
+
+/**
  * The folder holding the game's tmux folder in a LinuxGSM image (`/tmp/tmux-<uid>`, for the
  * game's user: the deploy user with `console: linuxgsm`, whose UID only the server knows), which
  * the console relay shares; `appDataPath` must stay apart from it.
@@ -1274,6 +1330,12 @@ export const GameServerAgentSchema = z
      * manifest.
      */
     writableConfigs: z.array(GameServerWritableConfigSchema).optional(),
+    /**
+     * The game's query protocol and port, for player counts, capacity and map in `status`
+     * (feature 090; needs `status` in `allowedActions`). Read by both agents through the bounds
+     * manifest, which carries it only when set; design never adds it.
+     */
+    query: GameServerQuerySchema.optional(),
     /** Update safety bounds (required when `game-update` is allowed). */
     updateLimits: GameServerUpdateLimitsSchema.optional(),
     /** World backup bounds (required when `world-backup` or `game-update` is allowed). */
@@ -1297,6 +1359,14 @@ export const GameServerAgentSchema = z
         code: "custom",
         path: ["appDataPath"],
         message: `must be apart from ${GAME_APP_TMUX_ROOT}, which holds the game's tmux folder (${GAME_APP_TMUX_ROOT}/tmux-<the deploy user's UID>) the console relay shares with console: linuxgsm; choose a folder such as /data`,
+      });
+    }
+    if (agent.query !== undefined && !actions.has("status")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["query"],
+        message:
+          "is read only while the agent answers status; add status to allowedActions, or remove query",
       });
     }
     if (actions.has("config-edit")) {
