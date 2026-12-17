@@ -446,6 +446,11 @@ function keyTokens(key: string): string[] {
     .map((token) => token.toUpperCase());
 }
 
+/** The words {@link isSecretGameConfigKey} reads, exported so the server agent's copy is tested against them. */
+export const SECRET_GAME_CONFIG_KEY_TOKENS: ReadonlySet<string> = SECRET_KEY_TOKENS;
+/** The substrings {@link isSecretGameConfigKey} reads, exported for the same parity test. */
+export const SECRET_GAME_CONFIG_KEY_SUBSTRINGS: readonly string[] = SECRET_KEY_SUBSTRINGS;
+
 /**
  * True when `key` has a secret-shaped name (ADR 0043 D6: `PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`,
  * `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`,

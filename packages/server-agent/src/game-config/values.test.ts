@@ -1,5 +1,9 @@
 import { fakeSecret } from "@opscrew/core/testing";
-import { isSecretGameConfigKey } from "@opscrew/plan-schema";
+import {
+  isSecretGameConfigKey,
+  SECRET_GAME_CONFIG_KEY_SUBSTRINGS,
+  SECRET_GAME_CONFIG_KEY_TOKENS,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { FieldRead, GameConfigField } from "./adapter";
 import {
@@ -70,6 +74,13 @@ describe("isSecretConfigName", () => {
     for (const name of ["ServerName", "Difficulty", "monkey", "MaxPlayers", "hostname", "motd"]) {
       expect(isSecretConfigName(name), name).toBe(false);
     }
+  });
+
+  it("holds exactly plan-schema's word lists", () => {
+    expect([...SECRET_KEY_TOKENS].sort()).toEqual([...SECRET_GAME_CONFIG_KEY_TOKENS].sort());
+    expect([...SECRET_KEY_SUBSTRINGS].sort()).toEqual(
+      [...SECRET_GAME_CONFIG_KEY_SUBSTRINGS].sort(),
+    );
   });
 
   it("agrees with @opscrew/plan-schema's isSecretGameConfigKey on its words and their variants", () => {
