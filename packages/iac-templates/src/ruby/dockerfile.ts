@@ -35,6 +35,7 @@ import { nodeDebianImage, nodeMajor, type ResolveImageDigest, tagOnlyNote } from
 import {
   appDirectory,
   copy,
+  envLine,
   jsInstall,
   type KeptFolders,
   runAs,
@@ -387,13 +388,6 @@ function aptInstall(packages: readonly string[], after: readonly string[] = []):
     ...after,
     "rm -rf /var/lib/apt/lists/*",
   ].join(" && ");
-}
-
-/** One `ENV` line setting `env` (values hold no space or quote). */
-function envLine(env: Record<string, string>): string {
-  return `ENV ${Object.entries(env)
-    .map(([name, value]) => `${name}=${value}`)
-    .join(" ")}`;
 }
 
 /**
