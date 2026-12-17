@@ -829,12 +829,13 @@ describe("renderPhpFpmImage for WordPress", () => {
     expect(() => CronJobSchema.parse(classic().wordpress?.cron)).not.toThrow();
   });
 
-  it("sets DISABLE_WP_CRON for Bedrock and the Composer site, whose settings read it from the environment", () => {
-    for (const image of [bedrock(), composer()]) {
+  it("sets DISABLE_WP_CRON for every layout, for settings that read it from the environment", () => {
+    // A classic site's own wp-config.php reads it with the line adapt proposes, so WP-Cron runs
+    // on page loads again if the site moves back to Railpack (T8309 review N3).
+    for (const image of [classic(), bedrock(), composer()]) {
       expect(image.env.DISABLE_WP_CRON).toBe("true");
       expect(finalStage(image.dockerfile)).toContain("ENV DISABLE_WP_CRON=true");
     }
-    expect(classic().env).not.toHaveProperty("DISABLE_WP_CRON");
   });
 
   it("gives Bedrock's and the Composer site's settings WP_SITEURL under WP_HOME, and the classic site none", () => {

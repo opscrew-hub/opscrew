@@ -198,7 +198,7 @@ describe("phpSettingsProposals", () => {
     );
     expect(lines).toEqual([
       "Proposed, not made: wp-config.php doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides OpsCrew's wp-cron job. Add this line before it loads wp-settings.php:",
-      "  + define('DISABLE_WP_CRON', true);",
+      "  + define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');",
     ]);
     expect(
       await phpSettingsProposals(

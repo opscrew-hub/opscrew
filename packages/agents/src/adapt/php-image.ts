@@ -25,7 +25,7 @@ import {
 import { type DeployPlan, type ProjectFacts, targetArch } from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appDirOf, under } from "../design/code-changes";
-import { phpFrameworkOf, readPhpSiteTexts, readsWpCron, wpCronLine } from "../design/php-runtime";
+import { phpFrameworkOf, readPhpSiteTexts, readsWpCron, WP_CRON_LINE } from "../design/php-runtime";
 
 /**
  * The networks nginx takes `X-Forwarded-For` from: Caddy and kamal-proxy reach the app over the
@@ -253,7 +253,7 @@ export async function phpSettingsProposals(
   ) {
     proposals.push(
       `Proposed, not made: ${config.path} doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides OpsCrew's wp-cron job. Add this line before it loads wp-settings.php:`,
-      `  + ${wpCronLine(config.layout)}`,
+      `  + ${WP_CRON_LINE}`,
     );
   }
   return proposals;

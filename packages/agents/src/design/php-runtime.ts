@@ -565,21 +565,15 @@ export interface PhpSiteTexts {
    * The WordPress settings that would read `DISABLE_WP_CRON`: the site's own `wp-config.php`,
    * Bedrock's `config/application.php`.
    */
-  wordpressConfig?: { path: string; text: string; layout: WordPressLayout };
+  wordpressConfig?: { path: string; text: string };
 }
-
-type WordPressLayout = NonNullable<PhpRuntimeSignals["wordpress"]>["layout"];
 
 /**
- * The line that keeps WP-Cron off page loads in a WordPress site's settings: a classic site's own
- * wp-config.php turns it off (OpsCrew's wp-cron job runs it), Bedrock's and the Composer layout's
- * read `DISABLE_WP_CRON`, which their PHP-FPM image sets.
+ * The line that keeps WP-Cron off page loads in a WordPress site's settings, where OpsCrew's
+ * wp-cron job runs it: it reads `DISABLE_WP_CRON`, which the PHP-FPM image sets for every layout,
+ * so the site runs WP-Cron on page loads again on an image that doesn't (Railpack's).
  */
-export function wpCronLine(layout: WordPressLayout): string {
-  return layout === "classic"
-    ? "define('DISABLE_WP_CRON', true);"
-    : "define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');";
-}
+export const WP_CRON_LINE = "define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');";
 
 /** Reads the files {@link phpPlanNotes} checks, those the app has. */
 export async function readPhpSiteTexts(
@@ -600,7 +594,7 @@ export async function readPhpSiteTexts(
         ? posix.join(posix.dirname(posix.dirname(site.wpConfig)), "config/application.php")
         : site.wpConfig;
     const text = await read(path);
-    if (text !== undefined) texts.wordpressConfig = { path, text, layout: site.layout };
+    if (text !== undefined) texts.wordpressConfig = { path, text };
   }
   return texts;
 }
@@ -672,7 +666,7 @@ export function phpPlanNotes(
     !readsWpCron(config.text)
   ) {
     warnings.push(
-      `The site's ${config.path} doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides the wp-cron job OpsCrew schedules every 5 minutes (WordPress's lock keeps the two from overlapping). To run it on the schedule only, add ${wpCronLine(config.layout)} to ${config.path}; \`opscrew adapt\` proposes it.`,
+      `The site's ${config.path} doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides the wp-cron job OpsCrew schedules every 5 minutes (WordPress's lock keeps the two from overlapping). To run it on the schedule only, add ${WP_CRON_LINE} to ${config.path}; \`opscrew adapt\` proposes it.`,
     );
   }
   return { lines, warnings };

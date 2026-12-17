@@ -13,7 +13,7 @@ import {
   phpPlanNotes,
   phpSetFlags,
   readPhpSiteTexts,
-  wpCronLine,
+  WP_CRON_LINE,
 } from "./php-runtime";
 
 const signals = (o: Partial<PhpRuntimeSignals> = {}): PhpRuntimeSignals => ({
@@ -497,11 +497,10 @@ describe("phpPlanNotes", () => {
       wordpressConfig: {
         path: "wp-config.php",
         text: "<?php define('DB_NAME', 'x');",
-        layout: "classic",
       },
     });
     expect(classic.warnings).toEqual([
-      "The site's wp-config.php doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides the wp-cron job OpsCrew schedules every 5 minutes (WordPress's lock keeps the two from overlapping). To run it on the schedule only, add define('DISABLE_WP_CRON', true); to wp-config.php; `opscrew adapt` proposes it.",
+      "The site's wp-config.php doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides the wp-cron job OpsCrew schedules every 5 minutes (WordPress's lock keeps the two from overlapping). To run it on the schedule only, add define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true'); to wp-config.php; `opscrew adapt` proposes it.",
     ]);
     for (const text of [
       "<?php Config::define('DISABLE_WP_CRON', env('DISABLE_WP_CRON') ?: false);",
@@ -510,13 +509,11 @@ describe("phpPlanNotes", () => {
     ]) {
       expect(
         phpPlanNotes(plan, facts("wordpress"), {
-          wordpressConfig: { path: "config/application.php", text, layout: "bedrock" },
+          wordpressConfig: { path: "config/application.php", text },
         }).warnings,
       ).toEqual([]);
     }
-    expect(wpCronLine("composer")).toBe(
-      "define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');",
-    );
+    expect(WP_CRON_LINE).toBe("define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');");
   });
 });
 
@@ -551,7 +548,6 @@ describe("readPhpSiteTexts", () => {
       wordpressConfig: {
         path: "site/config/application.php",
         text: "<?php // bedrock\n",
-        layout: "bedrock",
       },
     });
     expect(await readPhpSiteTexts(root, signals())).toEqual({});

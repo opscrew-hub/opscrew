@@ -166,8 +166,8 @@ export interface PhpWordPressImage {
   /**
    * The cron job that runs WP-Cron, WordPress's scheduled tasks (publishing scheduled posts,
    * its checks), every 5 minutes in a container of the image: OpsCrew's wp-config.php, and
-   * Bedrock's and the Composer layout's settings that read `DISABLE_WP_CRON` (WordPlate's), keep
-   * page loads from starting them.
+   * the settings that read `DISABLE_WP_CRON` (Bedrock's, WordPlate's, a classic site's with the
+   * line `opscrew adapt` proposes), keep page loads from starting them.
    */
   cron: { name: string; schedule: string; command: string };
 }
@@ -187,7 +187,12 @@ const WORDPRESS_LAYOUTS: Readonly<
     }
   >
 > = {
-  classic: { webRoot: ".", env: {}, folders: { core: ".", uploads: "wp-content/uploads" } },
+  classic: {
+    webRoot: ".",
+    // The line adapt proposes for the site's own wp-config.php reads it (else false).
+    env: { DISABLE_WP_CRON: "true" },
+    folders: { core: ".", uploads: "wp-content/uploads" },
+  },
   bedrock: {
     webRoot: "web",
     // Bedrock's config/application.php reads it from the environment (else false).
@@ -272,7 +277,7 @@ export interface PhpFpmImage {
   files: Readonly<Record<string, string>>;
   /**
    * The environment the container needs: the worker sizer's and the entrypoint's, and for
-   * Bedrock and the Composer layout `DISABLE_WP_CRON`.
+   * WordPress `DISABLE_WP_CRON`.
    */
   env: Readonly<Record<string, string>>;
   /** The check's `medium` findings, to show the user. */
