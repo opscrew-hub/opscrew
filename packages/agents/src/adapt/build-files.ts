@@ -22,6 +22,7 @@ import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
 import { type PythonSources, pythonServedApp } from "../design/python-runtime";
+import { renderPhpImage, rendersPhpImage } from "./php-image";
 
 /**
  * The note on the plan's Dockerfile change when another builder builds the image, or undefined
@@ -71,10 +72,13 @@ export async function renderDockerFiles(
   }: {
     dockerfile: boolean;
     warn: (text: string) => void;
-    /** The repository, which a Python runtime's Dockerfile reads the app's entrypoint from. */
+    /** The repository, which a PHP runtime's image reads (083) and a Python runtime's Dockerfile reads the app's entrypoint from (084). */
     root?: string;
   },
 ): Promise<RenderedFile[]> {
+  if (dockerfile && root !== undefined && rendersPhpImage(plan)) {
+    return renderPhpDockerFiles(deps, root, facts, plan, warn);
+  }
   const supercronic = supercronicArch(plan);
   const web = requireWebProcess(plan, "the Dockerfile template");
   const pythonApp =
@@ -108,6 +112,20 @@ export async function renderDockerFiles(
       return undefined;
     },
   });
+  const digests = await lookUpDigests(deps, unpinned, warn);
+  return renderDockerAssets(facts, { ...options, resolveImageDigest: (ref) => digests.get(ref) });
+}
+
+/**
+ * The digests of the images `render` names without a pin (a Node.js image for a front end's
+ * build), looked up through `deps.fetch`: offline, or when the lookup fails, an image keeps its tag
+ * only, and `warn` says so.
+ */
+async function lookUpDigests(
+  deps: Pick<PhaseDeps, "fetch">,
+  unpinned: ReadonlySet<string>,
+  warn: (text: string) => void,
+): Promise<Map<string, string>> {
   const digests = new Map<string, string>();
   for (const ref of unpinned) {
     const at = ref.lastIndexOf(":");
@@ -120,7 +138,37 @@ export async function renderDockerFiles(
       );
     }
   }
-  return renderDockerAssets(facts, { ...options, resolveImageDigest: (ref) => digests.get(ref) });
+  return digests;
+}
+
+/**
+ * The Dockerfile of the plan's PHP runtime (`renderPhpImage`), its `.dockerignore` and
+ * `.env.example`, with the digests of the images it has no pin for, and its check's warnings.
+ */
+async function renderPhpDockerFiles(
+  deps: Pick<PhaseDeps, "fetch">,
+  root: string,
+  facts: ProjectFacts,
+  plan: DeployPlan,
+  warn: (text: string) => void,
+): Promise<RenderedFile[]> {
+  const unpinned = new Set<string>();
+  await renderPhpImage(root, facts, plan, (ref) => {
+    unpinned.add(ref);
+    return undefined;
+  });
+  const digests = await lookUpDigests(deps, unpinned, warn);
+  const image = await renderPhpImage(root, facts, plan, (ref) => digests.get(ref));
+  if (image === undefined) return [];
+  for (const warning of image.warnings) warn(warning);
+  const web = requireWebProcess(plan, "the Dockerfile template");
+  const context = renderDockerAssets(facts, {
+    appPort: web.port,
+    healthPath: web.healthPath,
+    app: plan.app,
+    dockerfile: false,
+  }).filter((file) => !image.files.some((php) => php.path === file.path));
+  return [...image.files, ...context];
 }
 
 /**

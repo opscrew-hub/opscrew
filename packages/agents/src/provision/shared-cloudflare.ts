@@ -40,6 +40,7 @@ import {
   describeAdapterPlan,
   PlanRefusedError,
 } from "../shared";
+import { isWordPressSite } from "../shared/wordpress-site";
 import { type CloudflareSetup, cloudflareTokenMissing, portainerCloudflare } from "./credentials";
 import { approveLaterHint } from "./plan-apply";
 import type { ProvisionResult, ProvisionServices } from "./types";
@@ -61,6 +62,10 @@ export function zeroTrustAuthDomain(zone: string): string {
 export const RULES: Record<SharedRuleRef, { name: string; kind: string }> = {
   "opscrew-block-probes": {
     name: "Block probes for secrets and admin panels",
+    kind: "WAF custom rules",
+  },
+  "opscrew-block-probes-wordpress": {
+    name: "Block probes for secrets and admin panels on a WordPress site (/.env, /.git, /xmlrpc.php and /phpmyadmin stay blocked; /wp-admin and /wp-login.php stay open, so you can sign in)",
     kind: "WAF custom rules",
   },
   "opscrew-strict-tls": {
@@ -143,8 +148,11 @@ export function previewZoneNames(plan: DeployPlan): string[] {
  * Trust organization whenever the plan has Cloudflare Access (a tunnel's SSH, Portainer or Beszel
  * hostname, Portainer's webhook), and the one-time PIN login with Portainer or Beszel on a
  * subdomain. A site on Cloudflare's hosting has rules of its own ({@link siteRulesDesired}).
+ * A WordPress site (`wordpress`, {@link isWordPressSite}) is blocked by the WordPress sites' rule
+ * instead of the common one (T8313): that rule leaves `/wp-admin` and `/wp-login.php` open, so its
+ * owner can sign in, and a site the common rule already lists leaves it in the same plan.
  */
-export function sharedDesired(plan: DeployPlan, zone: string): SharedDesired {
+export function sharedDesired(plan: DeployPlan, zone: string, wordpress = false): SharedDesired {
   if (plan.target.provider === "cloudflare-workers") return siteRulesDesired(plan, zone);
   const domain = plan.dns.domain;
   const hosts =
@@ -162,7 +170,8 @@ export function sharedDesired(plan: DeployPlan, zone: string): SharedDesired {
   const access = usesTunnel(plan) || portainer?.webhook === true || appAccess;
   return {
     hostnames: {
-      "opscrew-block-probes": block ? hosts : [],
+      "opscrew-block-probes": block && !wordpress ? hosts : [],
+      ...(wordpress ? { "opscrew-block-probes-wordpress": block ? hosts : [] } : {}),
       "opscrew-strict-tls": tls ? hosts : [],
     },
     ...(access
@@ -388,7 +397,7 @@ export function describeCloudflarePlan(
     note: [
       ...advice,
       ...notes,
-      "OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Rules OpsCrew did not create stay exactly as they are, in the same order.",
+      "OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule. Rules OpsCrew did not create stay exactly as they are, in the same order.",
     ].join("\n"),
     hashLabel: "Cloudflare plan hash",
     hash: plan.hash,
@@ -549,7 +558,11 @@ export async function planSharedCloudflare(
         });
   let main: ZonePlan | undefined;
   if (cloudflare !== undefined) {
-    const desired = { ...sharedDesired(input.plan, cloudflare.zoneName), ...input.tls };
+    const wordpress = await isWordPressSite(deps.paths);
+    const desired = {
+      ...sharedDesired(input.plan, cloudflare.zoneName, wordpress),
+      ...input.tls,
+    };
     const mine = record?.zoneId === cloudflare.zoneId ? record : undefined;
     main = await zonePlan(deps, {
       client,

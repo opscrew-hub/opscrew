@@ -9,6 +9,7 @@ import {
   type RuntimeLanguage,
 } from "@opscrew/plan-schema";
 import { frameworkName } from "../analyze/names";
+import type { PhpSettings } from "./php-runtime";
 import type { PythonSettings } from "./python-runtime";
 import { offered, RUNTIME_NAMES, resolveRuntime } from "./runtime-version";
 
@@ -48,6 +49,11 @@ export interface BuilderChoice {
    * (`designPythonBuild`) resolved them; a move keeps the plan's.
    */
   python?: PythonSettings;
+  /**
+   * For a PHP app: its PHP runtime and tuning (`app.build.php*`), as design's PHP step
+   * (`designPhpBuild`) resolved them; a move keeps the plan's.
+   */
+  php?: PhpSettings;
 }
 
 /**
@@ -107,11 +113,16 @@ export function phpExtensionsLine(needs: PhpNeeds): string | undefined {
 export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild {
   const { builder, chosen, reason, runtime, probe, automatic, githubToken, phpExtensions } = choice;
   const railpackPhp = builder === "railpack" && runtime.language === "php";
+  // OpsCrew's Dockerfile builds the PHP minor its PHP step chose.
+  const phpVersion = builder === "generated-dockerfile" ? choice.php?.phpVersion : undefined;
   return {
     builder,
     chosen,
     reason,
-    runtime,
+    runtime:
+      runtime.language === "php" && phpVersion !== undefined
+        ? { language: "php", version: phpVersion }
+        : runtime,
     probe,
     automatic,
     ...(githubToken === undefined ? {} : { githubToken }),
@@ -127,6 +138,8 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
       : {}),
     // The Python runtime and its tuning, which the plan's hash covers.
     ...(runtime.language === "python" ? choice.python : {}),
+    // The PHP runtime and its tuning, which the plan's hash covers.
+    ...(runtime.language === "php" ? choice.php : {}),
   };
 }
 
@@ -204,6 +217,8 @@ function probeFor(
     case "own-dockerfile":
       return "none";
     case "generated-dockerfile":
+      // OpsCrew's PHP images have PHP's CLI.
+      if (language === "php") return "php";
       return stack === "static-spa" ? "wget" : language === "python" ? "python" : "node";
     case "buildpacks":
       return language === "ruby" ? "ruby" : "bash";
@@ -330,9 +345,11 @@ function userChoiceCheck(
   stack: DockerStack | undefined,
 ): UserCheck {
   const name = BUILDER_NAMES[builder];
+  // A PHP app's is the one of its PHP runtime (design's PHP step checks that one is set).
+  if (builder === "generated-dockerfile" && language === "php") return { warnings: [] };
   if (builder === "generated-dockerfile" && !(language === "node" || language === "python")) {
     return {
-      problem: `${name} exists only for Node.js and Python apps, and this app runs on ${RUNTIME_NAMES[language]}`,
+      problem: `${name} exists only for Node.js, Python and PHP apps, and this app runs on ${RUNTIME_NAMES[language]}`,
     };
   }
   if (builder === "generated-dockerfile" && isBun(facts, language)) {

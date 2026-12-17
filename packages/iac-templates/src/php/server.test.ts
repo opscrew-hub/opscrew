@@ -212,9 +212,29 @@ describe("the drain on a PHP runtime", () => {
   });
 });
 
+/** Octane's names in {@link phpRuntimeEnvironment}, without the worker sizer's. */
+const octaneNames = (env: Record<string, string>) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("OCTANE_")));
+
+/** The plan as a standalone RoadRunner app, or a Laravel one with Laravel's APP_KEY planned. */
+function roadRunnerPlan(laravel: boolean, source: "generated" | "user" = "generated"): DeployPlan {
+  // RoadRunner is behind the release gate, so the schema refuses it in a plan for now.
+  const plan = phpPlan("generated-dockerfile", FPM);
+  return {
+    ...plan,
+    app: {
+      ...plan.app,
+      build: { ...plan.app.build, phpRuntime: "roadrunner" } as unknown as NonNullable<
+        DeployPlan["app"]["build"]
+      >,
+      env: laravel ? [{ name: "APP_KEY", secret: true, source }] : [],
+    },
+  };
+}
+
 describe("Octane's environment", () => {
   it("names Octane's server and HTTPS on a domain", () => {
-    expect(phpRuntimeEnvironment(phpPlan("generated-dockerfile", OCTANE))).toEqual({
+    expect(octaneNames(phpRuntimeEnvironment(phpPlan("generated-dockerfile", OCTANE)))).toEqual({
       OCTANE_SERVER: "frankenphp",
       OCTANE_HTTPS: "true",
     });
@@ -222,13 +242,17 @@ describe("Octane's environment", () => {
 
   it("leaves OCTANE_HTTPS out without a domain, where the app is served over plain HTTP", () => {
     expect(
-      phpRuntimeEnvironment(phpPlan("generated-dockerfile", OCTANE, { domain: false })),
+      octaneNames(
+        phpRuntimeEnvironment(phpPlan("generated-dockerfile", OCTANE, { domain: false })),
+      ),
     ).toEqual({ OCTANE_SERVER: "frankenphp" });
   });
 
   it("names HTTPS on this computer, which serves the app at https://<app>.localhost", () => {
     expect(
-      phpRuntimeEnvironment(phpPlan("generated-dockerfile", OCTANE, { where: "localhost" })),
+      octaneNames(
+        phpRuntimeEnvironment(phpPlan("generated-dockerfile", OCTANE, { where: "localhost" })),
+      ),
     ).toEqual({
       OCTANE_SERVER: "frankenphp",
       OCTANE_HTTPS: "true",
@@ -236,8 +260,46 @@ describe("Octane's environment", () => {
   });
 
   it("is empty for PHP-FPM, which runs no Octane, and for standard FrankenPHP", () => {
-    expect(phpRuntimeEnvironment(phpPlan("generated-dockerfile", FPM))).toEqual({});
+    expect(octaneNames(phpRuntimeEnvironment(phpPlan("generated-dockerfile", FPM)))).toEqual({});
     expect(phpRuntimeEnvironment(phpPlan("railpack", { phpRuntime: "frankenphp" }))).toEqual({});
+  });
+
+  it("names Octane only for a Laravel app on RoadRunner, never for a standalone one", () => {
+    expect(octaneNames(phpRuntimeEnvironment(roadRunnerPlan(true)))).toEqual({
+      OCTANE_SERVER: "roadrunner",
+      OCTANE_HTTPS: "true",
+    });
+    expect(octaneNames(phpRuntimeEnvironment(roadRunnerPlan(false)))).toEqual({});
+    // A key the user gives is still Laravel's (T8309 review N4).
+    expect(octaneNames(phpRuntimeEnvironment(roadRunnerPlan(true, "user")))).toEqual({
+      OCTANE_SERVER: "roadrunner",
+      OCTANE_HTTPS: "true",
+    });
+  });
+});
+
+describe("the worker sizer's environment", () => {
+  it("gives every container of OpsCrew's image the sizer's settings, from the plan's fields", () => {
+    const env = phpRuntimeEnvironment(
+      phpPlan("generated-dockerfile", { ...FPM, phpWorkers: 6, phpMemoryLimitMb: 512 }),
+    );
+    expect(env).toEqual({
+      OPSCREW_PHP_CPU_MULTIPLIER: "4",
+      OPSCREW_PHP_RESERVE_MB: "224",
+      OPSCREW_PHP_PER_WORKER_MB: "80",
+      OPSCREW_PHP_MEMORY_LIMIT: "512M",
+      OPSCREW_PHP_FIXED_WORKERS: "6",
+    });
+    expect(
+      phpRuntimeEnvironment(phpPlan("generated-dockerfile", { ...OCTANE, phpWorkerMemoryMb: 128 })),
+    ).toMatchObject({ OPSCREW_PHP_PER_WORKER_MB: "128", OPSCREW_PHP_MEMORY_LIMIT: "256M" });
+  });
+
+  it("leaves the user's own Dockerfile, which runs no sizer of OpsCrew's, without them", () => {
+    expect(phpRuntimeEnvironment(phpPlan("own-dockerfile", OCTANE))).toEqual({
+      OCTANE_SERVER: "frankenphp",
+      OCTANE_HTTPS: "true",
+    });
   });
 });
 

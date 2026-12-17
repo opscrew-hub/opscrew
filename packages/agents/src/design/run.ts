@@ -19,6 +19,7 @@ import {
   detectSite,
   listProjectFiles,
   normalizeAppDir,
+  type PhpRuntimeSignals,
   type PythonRuntimeSignals,
   type SiteDetection,
 } from "@opscrew/detect";
@@ -73,6 +74,7 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { plannedPythonDockerfile, pythonRuntimeDockerfileOf } from "../adapt/build-files";
+import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
@@ -222,6 +224,17 @@ import {
   tunnelDomainMessage,
   tunnelNeedsCloudflareDomain,
 } from "./own";
+import {
+  behindProbeRule,
+  designPhpBuild,
+  phpPlanNotes,
+  phpSetFlags,
+  phpSettingsOf,
+  readPhpSiteTexts,
+  requireWordPressDatabase,
+  wordpressCronJob,
+  wordpressProbeNote,
+} from "./php-runtime";
 import { designPlacement, onAppServer, type PlacementOptions } from "./placement";
 import { hasPlacement, type PlacementEdits, readPlanWithEdits } from "./placement-edits";
 import { noWebCheckOf, optionToPlan, refuseNoWebTarget, requireNoWebCron } from "./plan";
@@ -1549,7 +1562,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     };
   }
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
-  const pythonSet = pythonSetFlags(options.setFlags).settings;
+  // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
+  const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1755,6 +1769,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     return walked;
   };
   const designCommand = `opscrew design${await appFlag(paths.root, paths.app)}`;
+  /** Detection's PHP runtime signals, read for a PHP app's build. */
+  let phpSignals: PhpRuntimeSignals | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1777,14 +1793,49 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     }
     for (const warning of choice.warnings) warn(warning);
     build = choice;
-    // Railpack installs only the extensions composer.json names, not its packages' (Horizon's
-    // pcntl), so Composer would refuse to install them.
-    if (choice.builder === "railpack" && choice.runtime.language === "php") {
+    if (choice.runtime.language === "php") {
       const needs = await detectPhpNeeds(paths.root, facts.appDir);
-      const line = phpExtensionsLine(needs);
-      if (line !== undefined) reporter.info(say(line));
-      const phpExtensions = railpackPhpExtensions(needs);
-      if (phpExtensions.length > 0) build = { ...choice, phpExtensions };
+      // Feature 083: the PHP runtime and its tuning, from --set, declared.yaml and plan.yaml,
+      // and the builder they need.
+      phpSignals = await phpRuntimeSignals(paths.root, facts.appDir);
+      const declaredPhp = phpSettingsOf(inputs.declared?.app?.build);
+      const php = designPhpBuild({
+        facts,
+        signals: phpSignals,
+        needs,
+        builder: choice.builder,
+        chosen: choice.chosen,
+        ...((basis?.plan ?? previous)?.app.build === undefined
+          ? {}
+          : { recorded: (basis?.plan ?? previous)?.app.build }),
+        ...(Object.keys(declaredPhp).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredPhp,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: phpSetFlags(afterPython).settings,
+        command: `opscrew design${await appFlag(paths.root, paths.app)}`,
+      });
+      for (const warning of php.warnings) warn(warning);
+      for (const line of php.lines) reporter.info(say(line));
+      build = {
+        ...choice,
+        builder: php.builder,
+        ...(php.reason === undefined ? {} : { reason: php.reason }),
+        ...(php.builder === "generated-dockerfile" ? { probe: "php" as const } : {}),
+        php: php.settings,
+      };
+      // Railpack installs only the extensions composer.json names, not its packages' (Horizon's
+      // pcntl), so Composer would refuse to install them.
+      if (php.builder === "railpack") {
+        const line = phpExtensionsLine(needs);
+        if (line !== undefined) reporter.info(say(line));
+        const phpExtensions = railpackPhpExtensions(needs);
+        if (phpExtensions.length > 0) build = { ...build, phpExtensions };
+      }
     }
     if (choice.runtime.language === "python") {
       // Feature 084: the Python runtime and its tuning, from --set, declared.yaml and plan.yaml.
@@ -1883,6 +1934,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     return preview.created === undefined ? plan : createdPlan(plan, preview.created);
   };
   let planned = components;
+  // WordPress on PHP-FPM runs WP-Cron from its cron job, not on page loads (083).
+  const wpCron = wordpressCronJob(build, facts, phpSignals);
+  if (wpCron !== undefined && !planned.processes.cron.some((job) => job.name === wpCron.name)) {
+    planned = {
+      ...planned,
+      processes: { ...planned.processes, cron: [...planned.processes.cron, wpCron] },
+    };
+  }
   let droppedAbsolute: { dropped: ("sqlite" | "files" | "volumes")[]; lines: string[] } = {
     dropped: [],
     lines: [],
@@ -2122,6 +2181,15 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const owner = volumeOwnerWarning(previous, plan);
     if (owner !== undefined) warn(owner);
   }
+  if (phpSignals !== undefined) {
+    requireWordPressDatabase(plan, facts);
+    const notes = phpPlanNotes(plan, facts, await readPhpSiteTexts(paths.root, phpSignals));
+    for (const line of notes.lines) reporter.info(say(line));
+    for (const warning of notes.warnings) warn(warning);
+  }
+  // A WordPress site behind Cloudflare's, Bunny.net's, Gcore's or Fastly's probe rule (T8313).
+  const probes = wordpressProbeNote(facts, behindProbeRule(plan));
+  if (probes !== undefined) reporter.info(say(probes));
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
   }

@@ -321,6 +321,74 @@ export function ecsWorkerStopTimeout(task: AwsEcsTaskSettings, worker: ManagedCl
     : seconds;
 }
 
+/**
+ * The seconds ECS gives the stopping web container to finish its requests (`stopTimeout`): the
+ * plan's stop grace, at most 120 on Fargate; undefined without one (ECS's default, 30).
+ */
+export function ecsWebStopTimeout(
+  task: AwsEcsTaskSettings,
+  stopGraceSeconds: number | undefined,
+): number | undefined {
+  if (stopGraceSeconds === undefined) return undefined;
+  if (!Number.isInteger(stopGraceSeconds) || stopGraceSeconds < 1) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `The app's stop grace is ${stopGraceSeconds} seconds, and it must be a whole number above 0. Run opscrew design again, which sets it.`,
+    );
+  }
+  return task.launchType === "FARGATE"
+    ? Math.min(stopGraceSeconds, FARGATE_MAX_STOP_TIMEOUT_SECONDS)
+    : stopGraceSeconds;
+}
+
+/** The computes whose containers take the app's plain environment variables. */
+const ENVIRONMENT_COMPUTES: readonly string[] = ["ecs-fargate", "ecs-ec2"];
+
+/** A name a shell and ECS take for an environment variable. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The app's plain environment variables (the contract's `appEnv`), checked: names a shell
+ * takes, none of the app's secrets (a secret never goes in as a plain value), single-line values,
+ * and only on ECS, whose containers take them. Sorted by name, so the task definition is stable.
+ */
+export function checkedEnvironment(
+  target: Pick<AwsTarget, "compute">,
+  environment: Readonly<Record<string, string>> | undefined,
+  secretNames: readonly string[] | undefined,
+): [name: string, value: string][] {
+  const entries = Object.entries(environment ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+  if (entries.length === 0) return [];
+  const names = entries.map(([name]) => name).join(", ");
+  if (!ENVIRONMENT_COMPUTES.includes(target.compute)) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `OpsCrew passes plain environment variables (${names}) to the app only on ECS, not on ${target.compute}. Move the app to ECS Fargate (--set compute.service=ecs-fargate) and run opscrew design again.`,
+    );
+  }
+  for (const [name, value] of entries) {
+    if (!ENV_NAME.test(name)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The environment variable name "${name}" can't name a variable: use letters, digits and underscores, not starting with a digit. Fix app.env in opscrew/plan.yaml and try again.`,
+      );
+    }
+    if (secretNames?.includes(name) === true) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `${name} is one of the app's secrets, so it can't also go in as a plain environment variable, where its value would be in the task definition. Run opscrew design again, which keeps secrets apart.`,
+      );
+    }
+    if (/[\r\n\0]/.test(value)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The value of ${name} must be a single line. Fix it in opscrew/plan.yaml and try again.`,
+      );
+    }
+  }
+  return entries;
+}
+
 /** A worker's name: an ECS service and task definition family suffix, and an HCL map key. */
 const WORKER_NAME = /^[a-z][a-z0-9-]{0,62}$/;
 
@@ -468,17 +536,22 @@ export function ecsAppContainer<T>(
   options: {
     readonly command?: readonly string[];
     readonly name?: string | T;
-    /** A worker's `ecsWorkerStopTimeout`; the web task keeps ECS's default. */
+    /** A worker's `ecsWorkerStopTimeout`, or the web task's `ecsWebStopTimeout`. */
     readonly stopTimeout?: number | T;
+    /** The app's plain environment variables, from `checkedEnvironment`. */
+    readonly environment?: readonly (readonly [name: string, value: string])[];
   } = {},
 ): { readonly [key: string]: EcsContainerValue<T> } {
-  const { command, name = "app", stopTimeout } = options;
+  const { command, name = "app", stopTimeout, environment = [] } = options;
   return {
     name,
     image: refs.image,
     essential: true,
     ...(command === undefined ? {} : { command }),
     ...(stopTimeout === undefined ? {} : { stopTimeout }),
+    ...(environment.length === 0
+      ? {}
+      : { environment: environment.map(([key, value]) => ({ name: key, value })) }),
     ...(task.port === undefined
       ? {}
       : { portMappings: [{ containerPort: task.port, protocol: "tcp" }] }),

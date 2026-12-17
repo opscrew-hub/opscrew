@@ -34,6 +34,12 @@ describe("opscrew design --set's help", () => {
     expect(help).not.toContain("build.pythonRuntime=");
   });
 
+  it("names the PHP build settings too, beside the Python ones (083 and 084)", () => {
+    const help = setHelp();
+    expect(help).toContain("a PHP app's build (build.<setting>=<value>, for build.phpRuntime,");
+    expect(help).toContain("e.g. build.phpRuntime=php-fpm), a Python app's build");
+  });
+
   it("still names the managed-cloud components, and that the flag repeats", () => {
     const help = setHelp();
     expect(help).toContain("a managed-cloud component (e.g. compute.service=ec2-compose)");

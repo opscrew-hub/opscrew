@@ -62,6 +62,7 @@ import {
 import { healthRouteEdit } from "./health";
 import { updateLockfile } from "./lockfile";
 import { isNextConfigPath, nextConfigEdit } from "./next-config";
+import { phpSettingsProposals } from "./php-image";
 import { CLOUDFLARE_PLAYBOOKS, playbookFor, serverlessStaticPlaybook } from "./playbooks";
 import {
   healthCheckWarning,
@@ -713,6 +714,9 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       }
     }
   }
+
+  // Feature 083: what the app's own PHP settings files need, proposed and never made.
+  for (const line of await phpSettingsProposals(paths.root, facts, plan)) reporter.info(say(line));
 
   // 4. Code-change agent for everything else.
   let aiRan = false;

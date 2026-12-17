@@ -103,3 +103,22 @@
   approval kind. The fixed script goes through the typed ssh-host adapter, takes the start lock,
   refuses a hold and a replaced container, and gets every value, the generated password included,
   as JSON on standard input. An installed site is reported and left alone.
+
+## Lead decisions (T8313, 2026-12-17)
+
+- **Two contract fields:** two optional, additive fields carry the WordPress fact to edges that have no other input for it:
+  - `EdgeRootInput.wordpress?: boolean` (ADR 0038's contract);
+  - `wordpress?: boolean` on the managed `renderHcl` input.
+  ADR 0038 gets a note on the new field when Wave 3 merges.
+- **No plan field:** `plan.yaml` gets no WordPress field. Agents read the fact from `opscrew/architecture.json` (`facts.frameworks`) when they plan and render, through `isWordPressSite(paths)`. That is the smaller change, and it keeps the plan schema unchanged.
+- **Cloudflare:** a second shared WAF rule, `opscrew-block-probes-wordpress`, covers a WordPress site's hostnames. The common rule stays byte-identical for every other app. A zone with WordPress sites uses one more custom-rule slot, and slot counting subtracts planned deletes.
+- **Docs that describe one probe rule:**
+  - T8310 updates the guide pages: Cloudflare, Bunny, Fastly, Gcore and AWS.
+  - The lead updates ADR 0014, ADR 0038, `docs/e2e*.md` and `specs/011-shared-cloudflare-zone/` in the Wave 3 branch before it merges.
+- **Bunny's module failing `tofu validate` with provider 0.20.3:** this was already on `main`, so it is tracked in #411, outside this feature.
+
+## Lead decisions (T8310, 2026-12-17)
+
+- **`xmlrpc.php` behind an edge:** it stays blocked for a WordPress site, as OpsCrew's probe rule has always blocked it for every app. T8306c's "it stays open by default" holds for the app itself: nginx doesn't deny it, so it is open without an edge. A per-app setting to open it behind the edge is T8315.
+- **Private Composer packages:** they are not supported yet. The guide says so, and T8314 builds it.
+- **The managed PHP matrix's `tmp` field** is removed, since nothing read it. OpsCrew mounts nothing at `/tmp` on a managed compute.

@@ -144,11 +144,17 @@ export { type HostListKind, hostListKind } from "@opscrew/plan-schema";
 
 /**
  * True for a variable that holds the app's own address, which `design` plans as `derived` and
- * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338), and
- * Symfony's `DEFAULT_URI` (083), which `design` plans for Symfony apps only. They hold no secret.
+ * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338),
+ * Symfony's `DEFAULT_URI` and WordPress's `WP_HOME` (083), which `design` plans for those apps
+ * only. They hold no secret.
  */
 export function addressVariable(name: string): boolean {
-  return hostListKind(name) !== undefined || name === "APP_URL" || name === "DEFAULT_URI";
+  return (
+    hostListKind(name) !== undefined ||
+    name === "APP_URL" ||
+    name === "DEFAULT_URI" ||
+    name === "WP_HOME"
+  );
 }
 
 /**
@@ -235,8 +241,21 @@ export function newGeneratedValue(name: string): string {
   return format === undefined ? randomPassword() : randomValue(format);
 }
 
-/** The fixed production value of a {@link FRAMEWORK_ENV} setting (`RAILS_ENV`), else undefined. */
-export function fixedProductionValue(name: string): string | undefined {
+/**
+ * The fixed production value of a {@link FRAMEWORK_ENV} setting (`RAILS_ENV`), else undefined. With
+ * `plan`, a Symfony plan's `APP_ENV` is `prod` instead of Laravel's `production` (083): design plans
+ * a derived `DEFAULT_URI` only for Symfony.
+ */
+export function fixedProductionValue(
+  name: string,
+  plan?: Pick<DeployPlan, "app">,
+): string | undefined {
+  if (
+    name === "APP_ENV" &&
+    plan?.app.env.some((v) => v.name === "DEFAULT_URI" && v.source === "derived") === true
+  ) {
+    return "prod";
+  }
   return FIXED_VALUES.get(name);
 }
 
@@ -607,7 +626,7 @@ export function localhostUrl(hostname: string, httpsPort: number): string {
 }
 
 /**
- * `APP_URL`'s value, and Symfony's `DEFAULT_URI`'s: the domain over HTTPS, else on this computer
+ * `APP_URL`'s value, and Symfony's `DEFAULT_URI`'s and WordPress's `WP_HOME`'s: the domain over HTTPS, else on this computer
  * its address there ({@link localhostUrl}, `serverHost` being its hostname), else the server's
  * address; undefined with none.
  */
@@ -874,7 +893,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
             service: aliased,
             secretRef: (name) => secret(aliased, name),
           });
-    const fixed = derived ? FIXED_VALUES.get(variable.name) : undefined;
+    const fixed = derived ? fixedProductionValue(variable.name, plan) : undefined;
     // The file of a non-interactive run holds production values; the local `.env` of an
     // interactive run holds development ones (`APP_ENV=local`), so it never overrides a default,
     // nor a preview's values file, whose generated values the preview server makes.

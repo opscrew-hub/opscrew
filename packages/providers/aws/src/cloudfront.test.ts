@@ -12,6 +12,7 @@ import {
 import { designAwsTarget } from "./design";
 import { renderAwsHcl } from "./hcl";
 import { CLOUDFRONT_PROBE_FUNCTION_CODE, CLOUDFRONT_PROBE_PATHS } from "./hcl/cloudfront";
+import { AWS_MANAGED_PROVIDER } from "./index";
 import { applyAwsOverrides } from "./overrides";
 import { AWS_CLOUDFRONT_TRAFFIC, cloudFrontMonthlyUsd } from "./pricing";
 
@@ -41,9 +42,14 @@ function design(
 
 function render(
   sets: readonly string[],
-  options: { www?: boolean; validated?: readonly string[] } = {},
+  options: {
+    www?: boolean;
+    validated?: readonly string[];
+    compute?: AwsComputeKind;
+    wordpress?: boolean;
+  } = {},
 ) {
-  const overridden = applyAwsOverrides(design("ecs-fargate"), sets).target;
+  const overridden = applyAwsOverrides(design(options.compute ?? "ecs-fargate"), sets).target;
   const edge = overridden.components.edge;
   // As provision records them: the names whose certificate an earlier run created and validated.
   const target =
@@ -69,6 +75,7 @@ function render(
     github: { owner: "acme", repo: "shop", environmentName: "prod" },
     containerPort: 3000,
     sshAllowedCidrs: ["0.0.0.0/0"],
+    ...(options.wordpress === undefined ? {} : { wordpress: options.wordpress }),
   });
   const file = (name: string) => files.find((f) => f.path === `./${name}`)?.content ?? "";
   return { target, files, file };
@@ -512,6 +519,82 @@ describe("the CloudFront Function blocks probes for secrets and admin panels", (
     expect(handler({ request: { uri: "/WP-ADMIN/" } }).statusCode).toBe(403);
     expect(handler({ request: { uri: "/environment" } })).toEqual({ uri: "/environment" });
     expect(handler({ request: { uri: "/" } })).toEqual({ uri: "/" });
+  });
+});
+
+// T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+describe("the CloudFront Function of a WordPress site leaves its sign-in open", () => {
+  // The distribution, and its Function, exist behind a load balancer once it serves HTTPS.
+  const setsOf = (compute: AwsComputeKind) =>
+    compute === "ecs-fargate"
+      ? ["pins.cloudFront=true", "edge.httpsListener=true"]
+      : ["pins.cloudFront=true"];
+  const sets = setsOf("ecs-fargate");
+  const validated = ["shop.example.com"];
+  /** The Function's code as `cloudfront.tf` carries it, and the paths it blocks. */
+  const functionOf = (cloudfront: string) => {
+    const code = /code {4}= <<-EOT\n([\s\S]*?)\n {2}EOT/.exec(cloudfront)?.[1] ?? "";
+    const blocked = JSON.parse(/var BLOCKED = (\[.*\]);/.exec(code)?.[1] ?? "null") as string[];
+    return { code, blocked };
+  };
+
+  for (const compute of ["ecs-fargate", "ec2-compose"] as const) {
+    it(`blocks the other probe paths and no longer /wp-admin or /wp-login.php (${compute})`, () => {
+      const site = render(setsOf(compute), { validated, compute, wordpress: true }).file(
+        "cloudfront.tf",
+      );
+      expect(functionOf(site).blocked).toEqual(["/.env", "/.git/", "/xmlrpc.php", "/phpmyadmin"]);
+    });
+
+    it(`leaves every other app's cloudfront.tf as it was (${compute})`, () => {
+      const cloudfront = (wordpress?: boolean) =>
+        render(setsOf(compute), {
+          validated,
+          compute,
+          ...(wordpress === undefined ? {} : { wordpress }),
+        }).file("cloudfront.tf");
+      const before = cloudfront();
+      expect(cloudfront(false)).toBe(before);
+      expect(functionOf(before).blocked).toEqual([...CLOUDFRONT_PROBE_PATHS]);
+      // Only the list of paths differs for a WordPress site.
+      const site = cloudfront(true);
+      expect(site.replace(/var BLOCKED = .*;/, "")).toBe(before.replace(/var BLOCKED = .*;/, ""));
+    });
+  }
+
+  it("lets a WordPress site's sign-in, admin and Bedrock paths through, and still answers 403 to the rest", () => {
+    const { code } = functionOf(render(sets, { validated, wordpress: true }).file("cloudfront.tf"));
+    const handler = new Function(`${code}\nreturn handler;`)() as (event: {
+      request: { uri: string };
+    }) => { statusCode?: number; uri?: string };
+    for (const uri of [
+      "/wp-login.php",
+      "/wp-admin/",
+      "/wp-admin/admin-ajax.php",
+      "/wp/wp-login.php",
+      "/wp/wp-admin/admin-ajax.php",
+    ]) {
+      expect(handler({ request: { uri } })).toEqual({ uri });
+    }
+    for (const uri of ["/xmlrpc.php", "/wp/xmlrpc.php", "/.env", "/.git/config", "/phpmyadmin/"]) {
+      expect(handler({ request: { uri } }).statusCode).toBe(403);
+    }
+  });
+
+  it("the provider's renderHcl passes the plan's WordPress flag through", () => {
+    const target = render(sets, { validated }).target;
+    const rendered = (wordpress: boolean) =>
+      AWS_MANAGED_PROVIDER.renderHcl?.({
+        appName: "shop",
+        environment: "prod",
+        target,
+        domain: "shop.example.com",
+        githubRepo: "acme/shop",
+        containerPort: 3000,
+        ...(wordpress ? { wordpress } : {}),
+      }).find((f) => f.path === "./cloudfront.tf")?.content ?? "";
+    expect(functionOf(rendered(true)).blocked).not.toContain("/wp-login.php");
+    expect(functionOf(rendered(false)).blocked).toContain("/wp-login.php");
   });
 });
 

@@ -26,6 +26,7 @@ import {
   requireWebProcess,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { managedRenderInputs } from "../design/managed-php";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -210,6 +211,7 @@ export async function runGcpDrift(
     branch: plan.cicd.branch,
     containerPort: requireWebProcess(plan, "the Google Cloud render").port,
     ...(secretNames.length > 0 ? { secretNames } : {}),
+    ...managedRenderInputs(plan),
   });
 
   const driftedFiles: string[] = [];

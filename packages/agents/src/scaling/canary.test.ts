@@ -370,6 +370,52 @@ describe("058 runCanary & canaryStatus (Wave A)", () => {
     expect(applied[0]?.steps[0]?.params).toMatchObject({ action: "abort", server: "app" });
   });
 
+  it("drains a PHP runtime's canary as long as its request timeout, as the workflow's cleanup does (083)", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "user",
+          reason: "PHP-FPM.",
+          runtime: { language: "php", version: "8.4" },
+          probe: "php",
+          phpRuntime: "php-fpm",
+          phpRequestTimeoutSeconds: 900,
+        },
+      },
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    const applied: HostPlan[] = [];
+    const aborted = await runCanary(deps, {
+      action: "abort",
+      services: {
+        github: new FakeCanaryGitHub(),
+        drift: cleanDrift,
+        remote: async (server: string): Promise<RemoteExec> => ({
+          host: server,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+        apply: async (_r: RemoteExec, hp: HostPlan): Promise<ApplyResult> => {
+          applied.push(hp);
+          return { applied: ["canary-rollout"], skipped: [] };
+        },
+        readStatus: async () => runningStatus(base.app.name),
+      },
+    });
+    expect(aborted.applied).toBe(true);
+    // drainSecondsOf(plan): the request timeout, above deploy.drainSeconds (30).
+    expect(applied[0]?.steps[0]?.params).toMatchObject({ action: "abort", drainSeconds: 900 });
+  });
+
   it("refuses canary start and canary promote while deploys are paused (OPSCREW_DEPLOY_PAUSED)", async () => {
     const deps = await createTestPhaseDeps({
       approvalHandler: new ScriptedApprovalHandler(() => true),

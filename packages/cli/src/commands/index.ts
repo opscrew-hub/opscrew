@@ -42,6 +42,7 @@ import * as unlock from "./unlock";
 import * as values from "./values";
 import * as verify from "./verify";
 import * as vpn from "./vpn";
+import * as wordpress from "./wordpress";
 import * as workflows from "./workflows";
 
 /** A command module: adds one subcommand to the program. */
@@ -76,6 +77,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   verify,
   drift,
   workflows,
+  wordpress,
   portainer,
   addon,
   vpn,

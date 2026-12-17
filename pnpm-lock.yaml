@@ -699,6 +699,9 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
     devDependencies:
+      '@opscrew/connector-ssh-host':
+        specifier: workspace:*
+        version: link:../connectors/ssh-host
       '@opscrew/iac-engine':
         specifier: workspace:*
         version: link:../iac-engine

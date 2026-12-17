@@ -166,6 +166,9 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.sshAllowedCidrs === undefined ? {} : { sshAllowedCidrs: input.sshAllowedCidrs }),
       ...(input.webAllowedCidrs === undefined ? {} : { webAllowedCidrs: input.webAllowedCidrs }),
       ...(input.createOidcProvider === true ? { createOidcProvider: true } : {}),
+      ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
+      ...(input.wordpress === true ? { wordpress: true } : {}),
     });
   },
   renderWorkflow: (input) =>
@@ -179,6 +182,8 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.workers === undefined ? {} : { workers: input.workers }),
+      ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
     }),
   describeAutoscale: ({ target, serviceName }) => {
     const parsedTarget = AwsTargetSchema.parse(target);
@@ -189,7 +194,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       allowScaleInRemoval: autoscale.allowScaleInRemoval,
     };
   },
-  workflowTemplate: { id: "aws-deploy", revision: 1 },
+  workflowTemplate: { id: "aws-deploy", revision: 2 },
 };
 
 export default AWS_MANAGED_PROVIDER;

@@ -65,6 +65,16 @@ export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
       type: "bool",
       description: "Add Gcore's free force_return 403 rule for common probes.",
     },
+    ...(input.wordpress === true
+      ? [
+          {
+            name: "gcore_wordpress",
+            type: "bool",
+            description:
+              "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open.",
+          },
+        ]
+      : []),
     ...(input.manageDns
       ? [
           {
@@ -84,6 +94,9 @@ export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
       : []),
     ["proxied", "var.gcore_proxied"],
     ["waf_custom_rules", "var.gcore_waf_custom_rules"],
+    ...(input.wordpress === true
+      ? ([["wordpress", "var.gcore_wordpress"]] as [string, string][])
+      : []),
     ["manage_dns", input.manageDns ? "true" : "false"],
     ...(input.manageDns
       ? ([
@@ -133,6 +146,7 @@ export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
       gcore_origin_group_name: gcoreOriginGroupName(input.appName, input.environmentName),
       gcore_proxied: input.proxied,
       gcore_waf_custom_rules: input.wafCustomRules,
+      ...(input.wordpress === true ? { gcore_wordpress: true } : {}),
       ...(input.manageDns
         ? {
             gcore_dns_zone: input.zone ?? input.domain,

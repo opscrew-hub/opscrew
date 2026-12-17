@@ -308,6 +308,27 @@ export interface ManagedCloudProviderDefinition {
      */
     readonly webAllowedCidrs?: readonly string[];
     /**
+     * The app's plain, non-secret environment variables (name to value), which the web container
+     * and each worker's get beside the secrets of `secretNames`: a PHP runtime's sizer and Octane
+     * settings, Symfony's `APP_ENV` and `DEFAULT_URI`. Never a secret: a name that `secretNames`
+     * also lists is refused. A compute that can't take them refuses a non-empty map. Absent or
+     * empty: none.
+     */
+    readonly appEnv?: Readonly<Record<string, string>>;
+    /**
+     * The seconds the web container gets to finish after SIGTERM before it is killed (ECS's
+     * `stopTimeout`, Container Apps' `terminationGracePeriodSeconds`). Ignored by a compute whose
+     * grace is fixed (Cloud Run). Absent: the platform's default.
+     */
+    readonly stopGraceSeconds?: number;
+    /**
+     * True when the app is a WordPress site (detection's `wordpress` framework): a probe rule the
+     * provider puts in front of the app leaves `/wp-admin` and `/wp-login.php` open, so its owner
+     * can sign in, and still blocks every other probe path, `/xmlrpc.php` included. Ignored by a
+     * provider without such a rule. Absent or false: the rule blocks them all.
+     */
+    readonly wordpress?: boolean;
+    /**
      * Create GitHub Actions' OIDC identity provider with the app's infrastructure, for an account
      * that has none yet. Absent or false: the deploy role uses the account's existing one.
      */
@@ -327,6 +348,13 @@ export interface ManagedCloudProviderDefinition {
     readonly secretNames?: readonly string[];
     /** The app's enabled workers, as `renderHcl`'s `workers`. */
     readonly workers?: readonly ManagedCloudWorker[];
+    /**
+     * The app's plain, non-secret environment variables, as `renderHcl`'s `appEnv`, for a
+     * deploy that registers the container's settings itself (ECS's task definition revision).
+     */
+    readonly appEnv?: Readonly<Record<string, string>>;
+    /** The web container's stop grace, as `renderHcl`'s `stopGraceSeconds`. */
+    readonly stopGraceSeconds?: number;
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
     readonly roleArnVar?: string;
     readonly clientIdVar?: string;

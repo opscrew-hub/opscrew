@@ -2,6 +2,8 @@
 
 ## Shared OpsCrew rule (in Cloudflare)
 
+Later, feature 083 (T8313) added a third `ref`, `opscrew-block-probes-wordpress`, in the custom-rules phase: the probe rule for WordPress sites, with `/wp-admin` and `/wp-login.php` left open. See ADR 0014's addendum.
+
 | Field | Value |
 |---|---|
 | `ref` | `opscrew-block-probes` (phase `http_request_firewall_custom`) or `opscrew-strict-tls` (phase `http_config_settings`) |

@@ -298,7 +298,7 @@ describe("managed-cloud provider workflow pins (feature 061 T6106)", () => {
       expect(parseMarker(writtenWf)).toEqual({
         generator: "0.2.14",
         template: "aws-deploy",
-        revision: 1,
+        revision: 2,
         digest: contentDigest(writtenWf),
       });
 
@@ -309,7 +309,7 @@ describe("managed-cloud provider workflow pins (feature 061 T6106)", () => {
           path: plan.cicd.workflowPath,
           digest: contentDigest(writtenWf),
           template: "aws-deploy",
-          revision: 1,
+          revision: 2,
         },
       ]);
       const commitAudit = deps.audit.entries.find((e) => e.kind === "git" && e.action === "commit");

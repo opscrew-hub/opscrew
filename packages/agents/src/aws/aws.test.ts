@@ -143,6 +143,14 @@ function sampleArchitecture(): Architecture {
   };
 }
 
+/** Writes the app's analysis with the frameworks `frameworks`. */
+async function analyzedAs(deps: PhaseDeps, frameworks: ProjectFacts["frameworks"]): Promise<void> {
+  await writeArtifact("architecture", deps.paths.files.architecture, {
+    ...sampleArchitecture(),
+    facts: { ...sampleFacts(), frameworks },
+  });
+}
+
 function sampleRequirements(): Requirements {
   return {
     schemaVersion: 1,
@@ -3302,6 +3310,8 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     planError?: Error;
     /** The validation records public DNS shows (none by default). */
     dns?: { name: string; value: string }[];
+    /** The analysis names the app a WordPress site. */
+    wordpress?: boolean;
   }) {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {
@@ -3309,6 +3319,7 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
       allowWorkspaceFallback: true,
       setFlags: options.setFlags,
     });
+    if (options.wordpress === true) await analyzedAs(deps, [{ name: "wordpress", path: "." }]);
     const plan = {
       ...designed.plan,
       dns: {
@@ -3521,6 +3532,71 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(recorded.provider === "aws" ? recorded.components.edge?.config.validatedNames : "").toBe(
       BOTH,
     );
+  });
+
+  // T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+  it("design says which probe paths stay blocked for a WordPress site behind CloudFront", async () => {
+    const note = "leaves /wp-admin and /wp-login.php open so you can sign in";
+    const design = async (frameworks: ProjectFacts["frameworks"], setFlags: string[]) => {
+      const { deps } = await createTestDeps();
+      await analyzedAs(deps, frameworks);
+      const designed = await runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+        setFlags,
+      });
+      return designed.lines.join("\n");
+    };
+    const wordpress = [{ name: "wordpress", path: "." }];
+    const site = await design(wordpress, CLOUDFRONT);
+    expect(site).toContain(note);
+    expect(site).toContain("/.env, /.git, /xmlrpc.php and /phpmyadmin");
+    // Not without CloudFront, and not for another app behind it.
+    expect(await design(wordpress, [])).not.toContain(note);
+    expect(await design(sampleFacts().frameworks, CLOUDFRONT)).not.toContain(note);
+  });
+
+  it("CloudFront leaves a WordPress site's sign-in open, in provision and in drift's render alike", async () => {
+    const live = {
+      setFlags: CLOUDFRONT,
+      created: [DOMAIN],
+      dns: [validation],
+    };
+    const blocked = (cloudfront: string) =>
+      JSON.parse(/var BLOCKED = (\[.*\]);/.exec(cloudfront)?.[1] ?? "null") as string[];
+    const other = await provision(live);
+    await other.result;
+    expect(blocked(await other.file("cloudfront.tf"))).toEqual([
+      "/.env",
+      "/.git/",
+      "/wp-admin",
+      "/wp-login.php",
+      "/xmlrpc.php",
+      "/phpmyadmin",
+    ]);
+
+    const { deps, connector, file, result } = await provision({ ...live, wordpress: true });
+    await result;
+    expect(blocked(await file("cloudfront.tf"))).toEqual([
+      "/.env",
+      "/.git/",
+      "/xmlrpc.php",
+      "/phpmyadmin",
+    ]);
+    const drifted = async () =>
+      (
+        await runAwsDrift(deps, {
+          plan: await readArtifact("plan", deps.paths.files.plan),
+          engine: fakeEngine(),
+          githubRepo: "acme/shop",
+          connector,
+          allowWorkspaceFallback: true,
+        })
+      ).driftedFiles.filter((f) => f.endsWith(".tf"));
+    expect(await drifted()).toEqual([]);
+    // An analysis that no longer names WordPress shows as drift of the file, like any change.
+    await analyzedAs(deps, []);
+    expect((await drifted()).map((f) => path.basename(f))).toEqual(["cloudfront.tf"]);
   });
 
   it("drift renders what provision applied, with www and CloudFront, so no file changed", async () => {

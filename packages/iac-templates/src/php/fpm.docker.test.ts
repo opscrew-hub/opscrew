@@ -24,13 +24,18 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  WORDPRESS_ADDRESS_CHECK,
+  WORDPRESS_COMMAND,
+  wordPressInput,
+} from "@opscrew/connector-ssh-host";
 import { NodeCommandRunner } from "@opscrew/core";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { dockerignore } from "../docker";
-import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
+import { IMAGES, PHP_IMAGE_EXTENSIONS, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
 import {
   BEDROCK_FACTS,
   BEDROCK_FIXTURE,
@@ -44,8 +49,13 @@ import {
   composerSite,
   composerStages,
 } from "./__fixtures__/wordpress";
-import { PHP_IMAGE_EXTENSIONS } from "./extensions";
-import { PHP_POST_MAX_MB, type PhpFpmOptions, phpFpmSymfonyStages, renderPhpFpmImage } from "./fpm";
+import {
+  PHP_FPM_FILES,
+  PHP_POST_MAX_MB,
+  type PhpFpmOptions,
+  phpFpmSymfonyStages,
+  renderPhpFpmImage,
+} from "./fpm";
 
 const SKIP =
   process.env.OPSCREW_DOCKER_TESTS === "1" ? undefined : "set OPSCREW_DOCKER_TESTS=1 to run it";
@@ -96,7 +106,8 @@ afterAll(() => {
   for (const tag of images) docker(["image", "rm", "-f", tag], { timeoutMs: 120_000 });
   for (const volume of volumes) docker(["volume", "rm", "-f", volume], { timeoutMs: 120_000 });
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
+  // Removing each site's containers, its database and the images takes longer than a hook's 10 s.
+}, 600_000);
 
 /**
  * Builds `options`' image from a copy of `app`, with the `extra` files (by their path in it) added
@@ -588,6 +599,38 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
   );
 
   it(
+    "installs classic WordPress whose own wp-config.php defines no WP_SITEURL at the site's address",
+    async () => {
+      const site = classicSite();
+      const options: PhpFpmOptions = {
+        framework: "wordpress",
+        build: { phpVersion: "8.4" },
+        arch: process.arch === "arm64" ? "arm64" : "amd64",
+        webRoot: ".",
+        extensions: [],
+        trustedProxies: TRUSTED,
+        stopGraceSeconds: 40,
+        appStages: classicStages,
+        wordpress: {
+          ...site,
+          wpConfig: "wp-config.php",
+          files: { ...site.files, "wp-config.php": OWN_WP_CONFIG },
+        },
+      };
+      await serveWordPress({
+        fixture: CLASSIC_FIXTURE,
+        options,
+        extra: { "wp-config.php": OWN_WP_CONFIG },
+        core: "",
+        env: { WP_HOME: `https://${WP_HOST}` },
+        denied: ["/wp-config.php"],
+        ownConfig: true,
+      });
+    },
+    THIRTY_MINUTES,
+  );
+
+  it(
     "serves Bedrock built by the shared Composer stage, hardened and with its uploads kept",
     async () => {
       const options: PhpFpmOptions = {
@@ -606,7 +649,8 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         options,
         extra: { ".dockerignore": dockerignore(BEDROCK_FACTS, true) },
         core: "/wp",
-        env: { WP_HOME: `https://${WP_HOST}`, WP_SITEURL: `https://${WP_HOST}/wp` },
+        // As production starts it: WP_HOME only; the entrypoint exports WP_SITEURL from it.
+        env: { WP_HOME: `https://${WP_HOST}` },
         denied: ["/wp-config.php", "/wp/readme.html", "/composer.json"],
       });
     },
@@ -632,7 +676,7 @@ describe.skipIf(SKIP !== undefined)("the php-fpm image on Docker", () => {
         options,
         extra: { ".dockerignore": dockerignore(COMPOSER_FACTS, true) },
         core: "/wordpress",
-        env: { WP_HOME: `https://${WP_HOST}`, WP_SITEURL: `https://${WP_HOST}/wordpress` },
+        env: { WP_HOME: `https://${WP_HOST}` },
         denied: ["/wp-config.php", "/wordpress/readme.html"],
       });
     },
@@ -666,7 +710,11 @@ const WORDPRESS_SECRETS = [
  * Starts the pinned MariaDB with no network and waits until it takes the login it returns, as
  * WordPress's `DB_*` settings (generated here), with the `--network` flag of its loopback.
  */
-async function database(): Promise<{ network: string; env: Record<string, string> }> {
+async function database(): Promise<{
+  name: string;
+  network: string;
+  env: Record<string, string>;
+}> {
   const name = `opscrew-php-fpm-db-${randomBytes(4).toString("hex")}`;
   containers.push(name);
   const env = {
@@ -700,7 +748,7 @@ async function database(): Promise<{ network: string; env: Record<string, string
   for (;;) {
     try {
       docker(["exec", "-e", `MYSQL_PWD=${env.DB_PASSWORD}`, name, ...query]);
-      return { network: `--network=container:${name}`, env };
+      return { name, network: `--network=container:${name}`, env };
     } catch {
       if (Date.now() > until) throw new Error(`MariaDB never took its login:\n${logs(name)}`);
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -720,29 +768,125 @@ interface WordPressSmoke {
   env: Record<string, string>;
   /** Paths nginx must refuse, besides WordPress's install pages. */
   denied: string[];
+  /** The site's own wp-config.php, which hardens nothing OpsCrew's does: its address only. */
+  ownConfig?: boolean;
 }
 
 /**
- * Installs WordPress from inside the container, as a script run there does it rather than its
- * install page, which nginx refuses: the site, its admin (with a generated password), and
- * permalinks by post name. Prints `installed <permalink structure>`.
+ * A classic site's own wp-config.php that sets neither WP_HOME nor WP_SITEURL: WordPress takes its
+ * address from what its installer recorded. It sets global variables of the names a site may well
+ * use, which OpsCrew's program, in the same global scope, must not read as its own.
  */
-const INSTALL = `
-$_SERVER['HTTP_HOST'] = getenv('OPSCREW_HOST');
-$_SERVER['HTTPS'] = 'on';
-define('WP_INSTALLING', true);
-require getenv('OPSCREW_WP_LOAD');
-require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-$result = wp_install('OpsCrew WordPress', 'opscrew', 'opscrew@example.com', false, '', getenv('OPSCREW_ADMIN_PASSWORD'));
-if (is_wp_error($result)) {
-  echo $result->get_error_message();
-  exit(1);
+const OWN_WP_CONFIG = `<?php
+foreach (
+  [
+    'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST',
+    'AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY',
+    'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT',
+  ] as $name
+) {
+  define($name, (string) getenv($name));
 }
+define('DB_CHARSET', 'utf8mb4');
+define('DB_COLLATE', '');
+define('DISALLOW_FILE_MODS', true);
+define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');
+$table_prefix = 'wp_';
+$home = 'x'; $host = 'y'; $in = 'z'; $guess = 'g'; $seen = 's'; $script = 'p'; $result = 'r';
+if (!defined('ABSPATH')) {
+  define('ABSPATH', __DIR__ . '/');
+}
+require_once ABSPATH . 'wp-settings.php';
+`;
+
+/** Permalinks by post name, set from inside the container after the install (a test's own step). */
+const PERMALINKS = `
+require getenv('OPSCREW_WP_LOAD');
 global $wp_rewrite;
 $wp_rewrite->set_permalink_structure('/%postname%/');
 $wp_rewrite->flush_rules(false);
-echo 'installed ', get_option('permalink_structure');
+echo get_option('permalink_structure');
 `;
+
+/**
+ * Runs the WordPress program of \`opscrew wordpress install\` (the ssh-host adapter's) in the
+ * container as the adapter does: through the image's entrypoint, its settings on standard input.
+ * \`php\` takes \`extra\` flags first. Returns its exit code, standard output and standard error.
+ */
+function wordPressProgram(
+  name: string,
+  input: string,
+  extra: string[] = [],
+): { status: number; stdout: string; stderr: string } {
+  const [entrypoint, php, ...rest] = WORDPRESS_COMMAND as string[];
+  const result = spawnSync(
+    "docker",
+    ["exec", "-i", name, entrypoint as string, php as string, ...extra, ...rest],
+    {
+      input,
+      encoding: "utf8",
+      env: { ...process.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" },
+      timeout: 300_000,
+    },
+  );
+  return { status: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
+}
+
+/**
+ * The program's address check on PHP in the container: `WP_HOME` (parsed, as the program has it),
+ * the address WordPress would record, WordPress's folder, and whether it may install.
+ */
+const ADDRESS_CASES: [string, string, string, boolean][] = [
+  ["https://shop.test", "https://shop.test", "", true],
+  ["https://shop.test", "https://Shop.TEST/wp", "/wp", true],
+  ["https://shop.test", "https://shop.test:443/wp/", "/wp", true],
+  ["https://shop.test:8443", "https://shop.test:8443/wp", "/wp", true],
+  ["http://shop.test", "http://shop.test:80", "", true],
+  // An own wp-config.php's WP_SITEURL at another port and scheme, or http:// for an https site.
+  ["https://shop.test", "http://shop.test:8081", "", false],
+  ["https://shop.test", "http://shop.test", "", false],
+  ["https://shop.test", "https://shop.test:8443", "", false],
+  ["https://shop.test:8443", "https://shop.test/wp", "/wp", false],
+  ["https://shop.test", "https://other.test", "", false],
+  ["https://shop.test", "https://shop.test/app", "/wp", false],
+  ["https://shop.test", "shop.test", "", false],
+  // Userinfo, a query or a fragment is no address WordPress should record.
+  ["https://shop.test", "https://user:pw@shop.test", "", false],
+  ["https://shop.test", "https://shop.test?x=1", "", false],
+  ["https://shop.test", "https://shop.test/#f", "", false],
+];
+
+function sameAddress(name: string): boolean[] {
+  const code = `${WORDPRESS_ADDRESS_CHECK}
+$cases = json_decode(stream_get_contents(STDIN), true);
+echo json_encode(array_map(function ($c) { return opscrew_same_address(parse_url($c[0]), $c[1], $c[2]); }, $cases));`;
+  const result = spawnSync("docker", ["exec", "-i", name, "php", "-r", code], {
+    input: JSON.stringify(ADDRESS_CASES),
+    encoding: "utf8",
+    env: { ...process.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" },
+    timeout: 60_000,
+  });
+  expect([result.status, result.stderr]).toEqual([0, ""]);
+  return JSON.parse(result.stdout) as boolean[];
+}
+
+/** One SQL query's output in the site's MariaDB (\`db\`), with WordPress's own login. */
+function sql(db: { name: string; env: Record<string, string> }, query: string): string {
+  return docker([
+    "exec",
+    "-e",
+    `MYSQL_PWD=${db.env.DB_PASSWORD}`,
+    db.name,
+    "mariadb",
+    "-h127.0.0.1",
+    `-u${db.env.DB_USER}`,
+    db.env.DB_NAME as string,
+    "-N",
+    "-B",
+    "-e",
+    query,
+  ]);
+}
 
 /**
  * Builds the site's image, checks its layers, starts it beside MariaDB with its uploads on a new
@@ -789,38 +933,106 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
     ]);
   }
 
-  const installed = docker([
+  // The adapter's program: a check on the fresh database, then the install, as the adapter runs it.
+  const target = {
+    app: "shop",
+    container: "a".repeat(64),
+    load: `${coreDir}wp-load.php`,
+    path: o.core,
+  };
+  const check = wordPressProgram(name, wordPressInput("check", target));
+  expect([check.status, check.stderr, check.stdout.trim()]).toEqual([
+    0,
+    "",
+    "opscrew-wordpress=not-installed",
+  ]);
+  const admin = { user: "opscrew", password: randomBytes(16).toString("hex") };
+  const params = {
+    ...target,
+    title: "OpsCrew WordPress",
+    user: admin.user,
+    email: "opscrew@example.com",
+    password: admin.password,
+  };
+  // PHP's mail() would write any message to a file: none may be written.
+  const mail = ["-d", "sendmail_path=cat > /tmp/opscrew-mail"];
+  const install = wordPressProgram(name, wordPressInput("install", params), mail);
+  expect([install.status, install.stderr, install.stdout.trim()]).toEqual([
+    0,
+    "",
+    "opscrew-wordpress=done",
+  ]);
+  expect(
+    docker(["exec", name, "sh", "-c", "test -e /tmp/opscrew-mail && echo sent || echo none"]),
+  ).toBe("none");
+  // The address WordPress recorded: the site's, with WordPress's folder.
+  expect(
+    sql(
+      db,
+      "SELECT option_value FROM wp_options WHERE option_name IN ('siteurl','home') ORDER BY option_name",
+    ),
+  ).toBe([`https://${WP_HOST}${o.core}`, `https://${WP_HOST}${o.core}`].join("\n"));
+  const hash = sql(db, `SELECT user_pass FROM wp_users WHERE user_login = '${admin.user}'`);
+  expect(hash).not.toBe("");
+
+  const permalinks = docker([
     "exec",
     "-e",
-    `OPSCREW_HOST=${WP_HOST}`,
-    "-e",
     `OPSCREW_WP_LOAD=${coreDir}wp-load.php`,
-    "-e",
-    `OPSCREW_ADMIN_PASSWORD=${randomBytes(16).toString("hex")}`,
     name,
+    PHP_FPM_FILES.entrypoint,
     "php",
     "-r",
-    INSTALL,
+    PERMALINKS,
   ]);
-  expect(installed).toBe("installed /%postname%/");
+  expect(permalinks).toBe("/%postname%/");
   expect(status("/", VISITOR)).toBe("200");
   expect(curl(name, "/", VISITOR)).toContain("OpsCrew WordPress");
   // A pretty permalink, through nginx's fallback to WordPress's index.php.
   expect(status("/hello-world/", VISITOR)).toBe("200");
   expect(curl(name, "/hello-world/", VISITOR)).toContain("OpsCrew WordPress");
 
-  expect(JSON.parse(curl(name, "/opscrew-check.php", VISITOR))).toEqual({
-    uid: 10001,
-    home: `https://${WP_HOST}`,
-    siteurl: `https://${WP_HOST}${o.core}`,
-    https: true,
-    force_ssl_admin: true,
-    file_mods: false,
-    cron_disabled: true,
-    from_env: Object.fromEntries(WORDPRESS_SECRETS.map((secret) => [secret, true])),
-    uploads: `/app/${uploads}`,
-    uploads_writable: true,
-  });
+  // The admin signs in with the password the program was given.
+  const login = curl(name, `${o.core}/wp-login.php`, [
+    "-i",
+    ...VISITOR,
+    "-H",
+    "Cookie: wordpress_test_cookie=WP%20Cookie%20check",
+    "--data-urlencode",
+    `log=${admin.user}`,
+    "--data-urlencode",
+    `pwd=${admin.password}`,
+    "--data-urlencode",
+    "testcookie=1",
+  ]);
+  expect(login.split("\n")[0]).toMatch(/^HTTP\/1\.1 302/);
+  expect(login).toMatch(/^Set-Cookie: wordpress_logged_in_/im);
+
+  // Again: WordPress calls it installed, and the admin's password is unchanged.
+  const again = wordPressProgram(
+    name,
+    wordPressInput("install", { ...params, password: randomBytes(16).toString("hex") }),
+  );
+  expect([again.status, again.stdout.trim()]).toEqual([0, "opscrew-wordpress=installed"]);
+  expect(sql(db, `SELECT user_pass FROM wp_users WHERE user_login = '${admin.user}'`)).toBe(hash);
+
+  if (o.ownConfig === true) {
+    const own = JSON.parse(curl(name, "/opscrew-check.php", VISITOR));
+    expect([own.home, own.siteurl]).toEqual([`https://${WP_HOST}`, `https://${WP_HOST}`]);
+  } else {
+    expect(JSON.parse(curl(name, "/opscrew-check.php", VISITOR))).toEqual({
+      uid: 10001,
+      home: `https://${WP_HOST}`,
+      siteurl: `https://${WP_HOST}${o.core}`,
+      https: true,
+      force_ssl_admin: true,
+      file_mods: false,
+      cron_disabled: true,
+      from_env: Object.fromEntries(WORDPRESS_SECRETS.map((secret) => [secret, true])),
+      uploads: `/app/${uploads}`,
+      uploads_writable: true,
+    });
+  }
 
   for (const path of [...o.denied, ...installPages]) {
     expect([path, status(path)]).toEqual([path, "403"]);
@@ -865,6 +1077,29 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
     ],
     { timeoutMs: 300_000 },
   );
+
+  // The check before wp_install: scheme, port, host in any letter case, and WordPress's folder.
+  expect(sameAddress(name)).toEqual(ADDRESS_CASES.map((c) => c[3]));
+
+  // With no database to reach (a container of the image whose loopback has none, as when MariaDB
+  // is stopped), the check stops with WordPress's own message on standard error.
+  const [, php, ...rest] = WORDPRESS_COMMAND as string[];
+  const down = spawnSync(
+    "docker",
+    ["run", "--rm", "-i", ...hardened(), ...envFlags(env), tag, php as string, ...rest],
+    {
+      input: wordPressInput("check", target),
+      encoding: "utf8",
+      env: { ...process.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" },
+      timeout: 300_000,
+    },
+  );
+  expect([down.status, down.stdout.trim()]).toEqual([84, ""]);
+  // WordPress's message as text, from its start, at most 300 characters, on its own last line.
+  const said = down.stderr.trim().split("\n").at(-1) as string;
+  expect(said).toMatch(/^Error establishing a database connection/);
+  expect(said.length).toBeLessThanOrEqual(300);
+  expect(said).not.toMatch(/&#?\w+;|</);
 
   expect(stop(name)).toBe(0);
   expect(logs(name)).not.toMatch(/did not stop|stopped by itself/);

@@ -56,6 +56,31 @@ describe("declaredForTarget (066 T6604)", () => {
     ]);
   });
 
+  it("keeps app.build's PHP fields on managed clouds and reports its other fields (083 T8311)", () => {
+    const declared: DeclaredApp = {
+      schemaVersion: 1,
+      app: {
+        build: {
+          builder: "railpack",
+          phpRuntime: "php-fpm",
+          phpRequestTimeoutSeconds: 25,
+        },
+      },
+    };
+    const result = declaredForTarget(declared, "managed-cloud", "Azure", "opscrew/declared.yaml");
+    expect(result.declared).toEqual({
+      schemaVersion: 1,
+      app: { build: { phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 25 } },
+    });
+    expect(result.notUsed).toEqual([
+      "app.build.builder from opscrew/declared.yaml is not used on Azure.",
+    ]);
+    // Elsewhere app.build goes whole, as before.
+    expect(
+      declaredForTarget(declared, "serverless", "Cloudflare", "opscrew/declared.yaml").notUsed,
+    ).toEqual(["app.build from opscrew/declared.yaml is not used on Cloudflare."]);
+  });
+
   it("returns undefined declared when managed cloud strips every declared field", () => {
     const onlyServices: DeclaredApp = { schemaVersion: 1, services: [{ kind: "postgres" }] };
     const result = declaredForTarget(

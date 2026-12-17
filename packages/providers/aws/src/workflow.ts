@@ -16,10 +16,12 @@ import { awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 import {
   type AwsEcsTaskSettings,
+  checkedEnvironment,
   checkedWorkers,
   type EcsContainerRefs,
   ecsAppContainer,
   ecsTaskSettings,
+  ecsWebStopTimeout,
   ecsWorkerCommand,
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
@@ -61,6 +63,10 @@ export interface RenderAwsWorkflowInput {
   readonly secretNames?: readonly string[];
   /** The app's enabled workers, as the HCL's `workers`. */
   readonly workers?: readonly ManagedCloudWorker[];
+  /** The app's plain environment variables, as the HCL's `appEnv`. */
+  readonly appEnv?: Readonly<Record<string, string>>;
+  /** The web container's stop grace, as the HCL's `stopGraceSeconds`. */
+  readonly stopGraceSeconds?: number;
 }
 
 /**
@@ -189,10 +195,24 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
     runtimePlatform: { cpuArchitecture: settings.cpuArchitecture, operatingSystemFamily: "LINUX" },
     containerDefinitions: [container],
   });
+  const appEnv = checkedEnvironment(target, input.appEnv, secrets.names);
+  for (const [name, value] of appEnv) {
+    // GitHub evaluates `${{ … }}` anywhere in a workflow, `env:` values included.
+    if (value.includes("${{")) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The value of ${name} holds "\${{", which GitHub Actions would evaluate as an expression. Change it in opscrew/plan.yaml and try again.`,
+      );
+    }
+  }
+  const stopTimeout = ecsWebStopTimeout(task, input.stopGraceSeconds);
   const taskDefinition = taskDefinitionOf(
     serviceName,
     task,
-    ecsAppContainer(task, refs, secrets.names),
+    ecsAppContainer(task, refs, secrets.names, {
+      ...(stopTimeout === undefined ? {} : { stopTimeout }),
+      environment: appEnv,
+    }),
   );
   const workers = checkedWorkers(input.workers);
   for (const worker of workers) {
@@ -216,6 +236,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
             command: ecsWorkerCommand(worker.command),
             name: worker.name,
             stopTimeout: ecsWorkerStopTimeout(task, worker),
+            environment: appEnv,
           }),
         ),
       ];
@@ -299,6 +320,8 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
       "ec2-compose has no AWS deploy workflow: OpsCrew's server deploy workflow deploys it over SSH, as on OpsCrew's servers (#87).",
     );
   }
+  // Refused on a compute that can't take them, as the HCL refuses them.
+  checkedEnvironment(target, input.appEnv, input.secretNames);
   // The image is built for the CPU the compute runs, on GitHub's standard (amd64) runner: an arm64
   // image through QEMU, since GitHub bills its arm64 runners for private repositories.
   const arm64 = awsComputeArchitecture(target) === "arm64";

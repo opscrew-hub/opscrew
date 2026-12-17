@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WORDPRESS_ENTRYPOINT } from "@opscrew/connector-ssh-host";
 import { CronJobSchema, type PhpFramework, type ProjectFacts } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor, TOOLS, toolDownloadUrl } from "../pins";
@@ -22,6 +23,8 @@ import {
   type PhpFpmOptions,
   phpFpmSupervisorSh,
   phpFpmSymfonyStages,
+  phpWordPressImage,
+  phpWordPressSiteUrlPath,
   renderPhpFpmImage,
 } from "./fpm";
 import { phpSizerEnv } from "./sizer";
@@ -114,6 +117,16 @@ describe("renderPhpFpmImage", () => {
     expect(finalStage(dockerfile)[0]).toBe(`FROM ${PHP_FPM_BASE_STAGE}`);
   });
 
+  it("makes Laravel's storage folders its user's in the final stage, as the shared stage's app lines do", () => {
+    const final = finalStage(render().dockerfile);
+    const storage = final.findIndex((line) => line.startsWith("RUN mkdir -p storage/app/public "));
+    expect(storage).toBeGreaterThan(final.indexOf("WORKDIR /app"));
+    expect(final[storage]).toContain("&& chown -R 10001:10001 storage");
+    for (const framework of ["php", "symfony"] as const) {
+      expect(render({ framework }).dockerfile).not.toContain("storage/app/public");
+    }
+  });
+
   it("removes the php image's own pool configs, docker.conf's listen = 9000 included", () => {
     const image = render();
     const final = finalStage(image.dockerfile);
@@ -147,6 +160,8 @@ describe("renderPhpFpmImage", () => {
     ]);
     expect(final.some((line) => line.startsWith("CMD"))).toBe(false);
     expect(final).toContain("WORKDIR /app");
+    // The ssh-host adapter runs WordPress's installer through the same entrypoint (T8312).
+    expect(WORDPRESS_ENTRYPOINT).toBe(PHP_FPM_FILES.entrypoint);
     expect(final).toContain('    && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"');
   });
 
@@ -782,7 +797,8 @@ describe("renderPhpFpmImage for WordPress", () => {
       expect(run).toBeLessThan(final.indexOf("USER 10001:10001"));
     }
     expect(render().wordpress).toBeUndefined();
-    expect(render().dockerfile).not.toContain("chown");
+    // Laravel's storage folders are chowned; a plain-PHP app has no folder of its own to make.
+    expect(render({ framework: "php" }).dockerfile).not.toContain("chown");
   });
 
   it("builds mysqli, WordPress's database driver, and gd and exif for its thumbnails, once each", () => {
@@ -816,20 +832,48 @@ describe("renderPhpFpmImage for WordPress", () => {
     expect(() => CronJobSchema.parse(classic().wordpress?.cron)).not.toThrow();
   });
 
-  it("sets DISABLE_WP_CRON for Bedrock and the Composer site, whose settings read it from the environment", () => {
-    for (const image of [bedrock(), composer()]) {
+  it("sets DISABLE_WP_CRON for every layout, for settings that read it from the environment", () => {
+    // A classic site's own wp-config.php reads it with the line adapt proposes, so WP-Cron runs
+    // on page loads again if the site moves back to Railpack (T8309 review N3).
+    for (const image of [classic(), bedrock(), composer()]) {
       expect(image.env.DISABLE_WP_CRON).toBe("true");
       expect(finalStage(image.dockerfile)).toContain("ENV DISABLE_WP_CRON=true");
     }
-    expect(classic().env).not.toHaveProperty("DISABLE_WP_CRON");
+  });
+
+  it("gives Bedrock's and the Composer site's settings WP_SITEURL under WP_HOME, and the classic site none", () => {
+    const entrypoint = (image: ReturnType<typeof render>) =>
+      image.files[PHP_FPM_FILES.entrypoint] ?? "";
+    expect(entrypoint(bedrock())).toContain(`export WP_SITEURL="\${WP_HOME%/}/wp"`);
+    expect(entrypoint(composer())).toContain(`export WP_SITEURL="\${WP_HOME%/}/wordpress"`);
+    expect(entrypoint(classic())).not.toContain("WP_SITEURL");
+    expect(phpWordPressSiteUrlPath({ layout: "classic" })).toBeUndefined();
+    expect(phpWordPressSiteUrlPath({ layout: "bedrock" })).toBe("/wp");
+    expect(phpWordPressSiteUrlPath(composerSite())).toBe("/wordpress");
+  });
+
+  it("plans the uploads folder and WP-Cron's job from the layout alone, as the image has them", () => {
+    for (const [image, site] of [
+      [classic(), classicSite()],
+      [bedrock(), bedrockSite()],
+      [composer(), composerSite()],
+    ] as const) {
+      expect(phpWordPressImage(site)).toEqual(image.wordpress);
+    }
+    expect(() =>
+      phpWordPressImage({ layout: "composer", core: "wp", uploads: "public/up" }),
+    ).toThrow(/must be a folder in public\//);
   });
 
   it("runs no Laravel step", () => {
-    for (const image of [classic(), bedrock(), composer()]) {
+    const siteUrlPaths = [undefined, "/wp", "/wordpress"];
+    for (const [i, image] of [classic(), bedrock(), composer()].entries()) {
+      const wordpressSiteUrlPath = siteUrlPaths[i];
       expect(image.files[PHP_FPM_FILES.entrypoint]).toBe(
         phpEntrypointSh({
           runtime: "php-fpm",
           framework: "wordpress",
+          ...(wordpressSiteUrlPath === undefined ? {} : { wordpressSiteUrlPath }),
           webCommand: [PHP_FPM_FILES.supervisor],
         }),
       );

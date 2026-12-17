@@ -3,6 +3,7 @@ import {
   designInspectsServer,
   inspectOwnServerForDesign,
   type OwnServerDesignInput,
+  PHP_SET_FIELDS,
   PYTHON_SET_FIELDS,
   readEnvironmentRequirements,
   runDesign,
@@ -39,7 +40,8 @@ function setHelp(): string {
     runtime === undefined
       ? `${fields}, once a Python runtime is available: this release takes none yet`
       : `${fields}; e.g. build.pythonRuntime=${runtime}`;
-  return `Override a setting; repeatable: a Python app's build (build.<setting>=<value>, for ${python}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
+  const php = `${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm`;
+  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
 }
 
 /**
