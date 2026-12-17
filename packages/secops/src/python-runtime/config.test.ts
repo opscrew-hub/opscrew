@@ -649,3 +649,77 @@ describe("checkPythonRuntimeConfig: a script the Dockerfile writes", () => {
     expect(check({ files: [withEntrypoint("uvicorn main:app --reload", "RUN")] })).toEqual([]);
   });
 });
+
+describe("checkPythonRuntimeConfig: a Procfile", () => {
+  const procfile = (lines: string[], path = "Procfile"): PythonRuntimeFile => ({
+    path,
+    content: [...lines, ""].join("\n"),
+  });
+
+  it("reads the web line as a start command, and names the Procfile and its line", () => {
+    const findings = check({
+      files: [procfile(["release: python manage.py migrate", "web: uvicorn main:app --reload"])],
+    });
+    expect(rules(findings)).toEqual(["high python-runtime/reload"]);
+    expect(findings[0]).toMatchObject({
+      file: "Procfile",
+      line: 2,
+      description:
+        "Procfile's web command runs Uvicorn with --reload. Reloading is a development setting: the server watches the app's files and restarts on a change, which costs CPU and drops the requests in flight, and Uvicorn runs one process with it whatever --workers says.",
+      remediation: "Remove --reload from Procfile's web command.",
+    });
+  });
+
+  it("reads the web line's development server, variables and shell script", () => {
+    const findings = check({
+      framework: "django",
+      files: [
+        procfile(
+          ["# The web process", "", "web:   DEBUG=1 python manage.py runserver 0.0.0.0:$PORT"],
+          "api/Procfile",
+        ),
+      ],
+    });
+    expect(rules(findings)).toEqual([
+      "high python-runtime/debug",
+      "high python-runtime/dev-server",
+    ]);
+    expect(findings.map((f) => [f.file, f.line])).toEqual([
+      ["api/Procfile", 3],
+      ["api/Procfile", 3],
+    ]);
+    expect(findings[0]?.description).toContain("api/Procfile's web command turns DEBUG on.");
+    expect(findings[1]?.description).toContain(
+      "api/Procfile's web command starts Django's development server (runserver).",
+    );
+    expect(
+      rules(
+        check({
+          files: [procfile([`web: sh -c 'gunicorn --forwarded-allow-ips="*" app:app'`])],
+        }),
+      ),
+    ).toEqual(["medium python-runtime/forwarded-allow-ips"]);
+  });
+
+  it("leaves the other process types, a comment and a hardened web line alone", () => {
+    expect(
+      check({
+        files: [
+          procfile([
+            "#web: uvicorn main:app --reload",
+            "dev: uvicorn main:app --reload",
+            "webhooks: flask --debug run",
+            "worker: DEBUG=1 celery -A app worker",
+            `web: gunicorn --forwarded-allow-ips=${PRIVATE} app:app`,
+          ]),
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it("reads only a file named Procfile", () => {
+    const web = ["web: uvicorn main:app --reload"];
+    expect(check({ files: [procfile(web, "Procfile.dev")] })).toEqual([]);
+    expect(check({ files: [procfile(web, "docs/Procfile.md")] })).toEqual([]);
+  });
+});

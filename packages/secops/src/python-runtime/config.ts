@@ -1,7 +1,8 @@
 /**
  * Feature 084's static check of a Python runtime's configuration (T8406): the commands a container
  * starts with (a Dockerfile's final stage, start scripts, the entrypoint script OpsCrew's image
- * holds), its environment, `gunicorn.conf.py` and, for Django, the settings. It looks for a
+ * holds, a Procfile's `web:` line), its environment, `gunicorn.conf.py` and, for Django, the
+ * settings. It looks for a
  * development server, a server that reloads on file changes, debug mode, forwarded headers trusted
  * from any address, and a Django `SECRET_KEY` the app would start without.
  *
@@ -43,7 +44,8 @@ export interface PythonRuntimeConfigInput {
   /**
    * The rendered files and the app's own files to check, told apart by name: Dockerfiles (their
    * final stage's `ENV`, `CMD`, `ENTRYPOINT` and `HEALTHCHECK`, and a script a `COPY <<EOF` writes,
-   * as OpsCrew's entrypoint is), `*.sh` scripts (all run when the container starts),
+   * as OpsCrew's entrypoint is), `*.sh` scripts (all run when the container starts), a `Procfile`
+   * (its `web:` line, the command a builder that reads it starts the web process with),
    * `gunicorn.conf.py`, which Gunicorn reads from the folder it starts in, and Django's settings
    * (`settings.py` or a `settings/` package, without its development and test modules). A check
    * whose files are left out does not run.
@@ -229,7 +231,10 @@ function devServer(server: Server, flags: readonly string[]): string | undefined
   return undefined;
 }
 
-/** The problems with one simple command; `from` names an environment variable that holds it. */
+/**
+ * The problems with one simple command; `from` names what holds it when that is not a file of
+ * commands: an environment variable, or a Procfile's web command.
+ */
 function commandHits(words: readonly string[], where: Where, from?: string): Hit[] {
   const run = serverOf(words);
   if (run === undefined) return [];
@@ -339,6 +344,29 @@ function heredocs(file: PythonRuntimeFile): { dockerfile: PythonRuntimeFile; scr
     }
   }
   return { dockerfile: { path: file.path, content: kept.join("\n") }, scripts };
+}
+
+/** A command the web process starts with, and what holds it, for the findings' text. */
+interface PlacedCommand extends Command {
+  place: string;
+}
+
+/**
+ * A Procfile's web commands: each `web:` line of the file named `Procfile`, on its line, as the
+ * builder that reads the Procfile starts the web process. Its other process types (`release:`,
+ * `worker:`) are not the web server's.
+ */
+function procfileCommands(file: PythonRuntimeFile): PlacedCommand[] {
+  if (basename(file.path) !== "Procfile") return [];
+  const place = `${file.path}'s web command`;
+  return splitLines(file.content).flatMap((text, index) => {
+    const command = /^web:(.*)$/.exec(text)?.[1];
+    if (command === undefined) return [];
+    return commandsOf({ file: file.path, line: index + 1 }, shellWords(command)).map((found) => ({
+      ...found,
+      place,
+    }));
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -634,7 +662,8 @@ function gunicornConfHits(file: PythonRuntimeFile): Hit[] {
  *   header other than `X-Forwarded-Proto`, the one OpsCrew's proxies set.
  *
  * The variables are read from the container's environment and from the start commands that set
- * them (`DEBUG=1 gunicorn …`, `export`, `env`). A finding names files, settings and variables, and the
+ * them (`DEBUG=1 gunicorn …`, `export`, `env`). A finding from a Procfile names the Procfile and the
+ * line of its `web:` command. A finding names files, settings and variables, and the
  * header `SECURE_PROXY_SSL_HEADER` names when it is a plain `HTTP_…` name; it holds no other text
  * from a file, so never a secret's value.
  */
@@ -652,11 +681,13 @@ export function checkPythonRuntimeConfig(input: PythonRuntimeConfigInput): Findi
   });
   const model = startModel(files, input.env);
   const hits: Hit[] = [];
-  for (const { words, file, line } of [...model.commands, ...scripts]) {
+  const procfiles = input.files.flatMap(procfileCommands);
+  const commands: (Command & { place?: string })[] = [...model.commands, ...scripts, ...procfiles];
+  for (const { words, file, line, place } of commands) {
     for (const command of simpleCommands(words)) {
-      hits.push(...commandHits(command, { file, line }));
+      hits.push(...commandHits(command, { file, line }, place));
       for (const [name, value] of assignedIn(command)) {
-        hits.push(...variableHits(name, value, { file, line }, file, input.framework));
+        hits.push(...variableHits(name, value, { file, line }, place ?? file, input.framework));
       }
     }
   }

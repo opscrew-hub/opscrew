@@ -167,7 +167,7 @@ describe("checkPythonApp", () => {
       plan({ builder: "railpack", chosen: "user", pythonRuntime: "uvicorn" }),
     );
     expect(railpack.refused).toEqual([
-      "The server restarts when the app's files change (Procfile:2): Procfile's web command runs Uvicorn with --reload. Reloading is a development setting: the server watches the app's files and restarts on a change, which costs CPU and drops the requests in flight, and Uvicorn runs one process with it whatever --workers says. Remove --reload from the start command.",
+      "The server restarts when the app's files change (Procfile:2): Procfile's web command runs Uvicorn with --reload. Reloading is a development setting: the server watches the app's files and restarts on a change, which costs CPU and drops the requests in flight, and Uvicorn runs one process with it whatever --workers says. Remove --reload from Procfile's web command.",
     ]);
     // OpsCrew's own image starts the server itself, never the Procfile's command.
     expect(await check(files, FASTAPI, plan({ pythonRuntime: "uvicorn" }))).toEqual({
