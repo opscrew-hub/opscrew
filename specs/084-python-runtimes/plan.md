@@ -22,3 +22,14 @@
 3. **Wave 3 — SecOps, Agents Wiring & Docs (`@opscrew/secops`, `@opscrew/agents`, `docs/guide/`):**
    - Static SecOps checks (`--reload`, `DEBUG=True`, proxy header trust, Django `SECRET_KEY`).
    - `design` plan-diff proposals, `--set` flags, and `docs/guide/python-runtimes.md`.
+
+## Lead decisions
+
+- **Read-only root file system (T8404 review, 2026-12-17):** production Compose does not set
+  `read_only: true` for the Python runtimes in this feature, matching 083's PHP runtimes. The code
+  stays root-owned, `/tmp` is a 0700 tmpfs owned by uid 10001, and the smoke tests run the image
+  with `--read-only` to prove it works that way. A read-only root in production would break apps
+  that write caches to `$HOME`, and Swarm can't mount a tmpfs with a mode. Turning it on across
+  server, cloud and Portainer Compose is a later decision for both runtimes together.
+- **Gunicorn sync workers keep the 30 s `--timeout`** (Gunicorn's default and the existing
+  generated Django image's); the drain is handled by `--graceful-timeout`.
