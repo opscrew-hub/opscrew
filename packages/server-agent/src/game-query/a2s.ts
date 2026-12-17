@@ -27,7 +27,7 @@ export type A2sReply =
       readonly players: number;
       readonly maxPlayers: number;
       readonly bots: number;
-      /** Only when it is UTF-8, has no control character and is at most 128 characters. */
+      /** Only when it is UTF-8, has no control or hidden character and is at most 128 characters. */
       readonly map?: string;
     }
   | { readonly type: "malformed" };
@@ -108,7 +108,7 @@ function hasExtraData(bytes: Uint8Array, flagAt: number): boolean {
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** The map's text, or undefined when it isn't UTF-8, holds a control character or is too long. */
+/** The map's text, or undefined when it isn't UTF-8, holds a refused character or is too long. */
 function readMap(bytes: Uint8Array): string | undefined {
   let map: string;
   try {
@@ -119,11 +119,29 @@ function readMap(bytes: Uint8Array): string | undefined {
   return map.length > MAP_MAX_LENGTH || hasControlCharacter(map) ? undefined : map;
 }
 
-/** True when the text holds a C0 control, DEL or a C1 control. */
+/**
+ * The characters a map may not hold, as a regular expression class's ranges in `\u` escapes (so
+ * the source holds no invisible character): C0 controls, DEL and C1 controls; zero-width
+ * characters and the byte order mark (U+200B to U+200F, U+FEFF); the line and paragraph
+ * separators (U+2028, U+2029); and the bidi embeddings, overrides and isolates (U+202A to U+202E,
+ * U+2066 to U+2069), which can make a map read as something else.
+ */
+const MAP_REFUSED = [
+  "\\u0000-\\u001f",
+  "\\u007f-\\u009f",
+  "\\u200b-\\u200f",
+  "\\u2028\\u2029",
+  "\\u202a-\\u202e",
+  "\\u2066-\\u2069",
+  "\\ufeff",
+].join("");
+
+/** A whole map without a refused character: the schema's `pattern` for `map`. */
+export const MAP_PATTERN = new RegExp(`^[^${MAP_REFUSED}]*$`);
+
+const REFUSED_CHARACTER = new RegExp(`[${MAP_REFUSED}]`);
+
+/** True when the text holds a control character or a hidden one (see {@link MAP_PATTERN}). */
 export function hasControlCharacter(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
-  }
-  return false;
+  return REFUSED_CHARACTER.test(text);
 }

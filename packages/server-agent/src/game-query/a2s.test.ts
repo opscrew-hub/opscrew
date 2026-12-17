@@ -6,9 +6,12 @@ import {
   info,
   MALFORMED,
   mapAtLimit,
+  mapBidi,
   mapControl,
+  mapLineSeparator,
   mapNotUtf8,
   mapTooLong,
+  mapZeroWidth,
   overfull,
   randomDatagrams,
   reforger,
@@ -16,7 +19,13 @@ import {
   sourceWithExtras,
   VALID_REPLIES,
 } from "./__fixtures__/a2s";
-import { A2S_MAX_DATAGRAM_BYTES, type A2sReply, a2sInfoRequest, parseA2sReply } from "./a2s";
+import {
+  A2S_MAX_DATAGRAM_BYTES,
+  type A2sReply,
+  a2sInfoRequest,
+  hasControlCharacter,
+  parseA2sReply,
+} from "./a2s";
 import { GameQuerySampleSchema } from "./schema";
 
 const PAYLOAD = [...new TextEncoder().encode("Source Engine Query"), 0];
@@ -124,10 +133,46 @@ describe("parseA2sReply", () => {
     ["mapNotUtf8", mapNotUtf8],
     ["a DEL", info({ map: "fixture\x7f" })],
     ["a C1 control", info({ map: "fixture\u0085" })],
+    ["mapBidi", mapBidi],
+    ["mapZeroWidth", mapZeroWidth],
+    ["mapLineSeparator", mapLineSeparator],
+    ["a byte order mark", info({ map: "\ufefffixture" })],
+    ["a bidi isolate", info({ map: "fixture\u2066map" })],
   ])("leaves the map out and keeps the counts: %s", (_, bytes) => {
     const reply = parseA2sReply(bytes);
     expect(reply).toEqual({ type: "info", players: 0, maxPlayers: 64, bots: 0 });
     expect(reply).not.toHaveProperty("map");
+  });
+
+  it.each([
+    ["U+0000", 0x0000],
+    ["U+001F", 0x001f],
+    ["U+007F", 0x007f],
+    ["U+009F", 0x009f],
+    ["U+200B", 0x200b],
+    ["U+200F", 0x200f],
+    ["U+2028", 0x2028],
+    ["U+2029", 0x2029],
+    ["U+202A", 0x202a],
+    ["U+202E", 0x202e],
+    ["U+2066", 0x2066],
+    ["U+2069", 0x2069],
+    ["U+FEFF", 0xfeff],
+  ])("counts %s as a hidden or control character", (_, code) => {
+    expect(hasControlCharacter(`a${String.fromCharCode(code)}b`)).toBe(true);
+  });
+
+  it.each([
+    ["U+00A0", 0x00a0],
+    ["U+200A", 0x200a],
+    ["U+2010", 0x2010],
+    ["U+2027", 0x2027],
+    ["U+202F", 0x202f],
+    ["U+2065", 0x2065],
+    ["U+206A", 0x206a],
+    ["U+FEFE", 0xfefe],
+  ])("allows %s, next to the refused ranges", (_, code) => {
+    expect(hasControlCharacter(`a${String.fromCharCode(code)}b`)).toBe(false);
   });
 
   it("keeps a UTF-8 map with characters beyond ASCII", () => {

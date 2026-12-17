@@ -184,6 +184,15 @@ export const mapTooLong = info({ map: "m".repeat(129) });
 /** A map holding a control character. */
 export const mapControl = info({ map: "fixture\x07map" });
 
+/** A map holding a right-to-left override (U+202E), which can make text read backwards. */
+export const mapBidi = info({ map: "fixture\u202emap" });
+
+/** A map holding a zero-width space (U+200B). */
+export const mapZeroWidth = info({ map: "fixture\u200bmap" });
+
+/** A map holding a line separator (U+2028). */
+export const mapLineSeparator = info({ map: "fixture\u2028map" });
+
 /** A map that isn't UTF-8: a lone continuation byte. */
 export const mapNotUtf8 = info({ map: new Uint8Array([0x66, 0x80, 0x67]) });
 
@@ -197,6 +206,9 @@ export const VALID_REPLIES = {
   mapAtLimit,
   mapTooLong,
   mapControl,
+  mapBidi,
+  mapZeroWidth,
+  mapLineSeparator,
   mapNotUtf8,
   challenge: challenge([0x0a, 0x0b, 0x0c, 0x0d]),
 } as const;

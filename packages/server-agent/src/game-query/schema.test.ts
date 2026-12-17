@@ -44,6 +44,11 @@ describe("GameQuerySampleSchema", () => {
     ["a fractional count", { maxPlayers: 6.5 }],
     ["a map of 129 characters", { map: "m".repeat(129) }],
     ["a map with a control character", { map: "fixture\x07" }],
+    ["a map with a right-to-left override", { map: "fixture\u202e" }],
+    ["a map with a bidi isolate", { map: "fixture\u2069" }],
+    ["a map with a zero-width space", { map: "fixture\u200b" }],
+    ["a map with a byte order mark", { map: "\ufefffixture" }],
+    ["a map with a paragraph separator", { map: "fixture\u2029" }],
   ])("refuses %s", (_, extra) => {
     expect(accepts({ ...ok, ...extra })).toBe(false);
   });
