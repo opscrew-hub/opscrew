@@ -52,6 +52,30 @@ describe("@opscrew/edge-provider-bunny", () => {
     expect(main).not.toContain("X-OpsCrew-Origin-Token");
   });
 
+  // BunnyWay/bunnynet requires `value` on every bunnynet_dns_record; a PullZone record takes the
+  // Pull Zone's name there, next to pullzone_id (#411).
+  it("gives both PullZone DNS records the value and pullzone_id the provider requires", () => {
+    const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
+    for (const name of ["pullzone", "www_pullzone"]) {
+      const block = main.match(
+        new RegExp(`resource "bunnynet_dns_record" "${name}" \\{\\n([\\s\\S]*?)\\n\\}\\n`),
+      )?.[1];
+      expect(block, name).toBeDefined();
+      expect(block).toMatch(/^\s+type\s+= "PullZone"$/m);
+      expect(block).toMatch(/^\s+value\s+= bunnynet_pullzone\.this\[0\]\.name$/m);
+      expect(block).toMatch(/^\s+pullzone_id\s+= bunnynet_pullzone\.this\[0\]\.id$/m);
+    }
+  });
+
+  it("gives every bunnynet_dns_record a value", () => {
+    const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
+    const blocks = main.split(/^resource "bunnynet_dns_record" /m).slice(1);
+    expect(blocks).toHaveLength(8);
+    for (const block of blocks) {
+      expect(block.slice(0, block.indexOf("\n}\n"))).toMatch(/^\s+value\s+= /m);
+    }
+  });
+
   it("falls back to ipv6Expr for origin_host via coalesce() so IPv6-only servers work", () => {
     const root = renderBunnyRoot({
       appName: "shop",
