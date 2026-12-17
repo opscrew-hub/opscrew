@@ -51,6 +51,7 @@ import { runPhase } from "../shared/phase-status";
 import {
   BASELINE_MET,
   noDockerfileNote,
+  plannedPythonDockerfile,
   renderDockerFiles,
   runtimeVersionFile,
 } from "./build-files";
@@ -361,6 +362,34 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     );
   }
 
+  // A Python runtime's Dockerfile is OpsCrew's own to write (feature 084): the server's command,
+  // its user and its workers' sizing are the renderer's, never the Code-change agent's. What the
+  // renderer refuses stops here, before the branch is made.
+  const pythonRuntime =
+    builder === "generated-dockerfile" ? plan.app.build?.pythonRuntime : undefined;
+  /** The plain error for a Python runtime's Dockerfile the renderer refuses with `error`. */
+  const noPythonDockerfile = (error: { message: string }, untouched: boolean) =>
+    new OpsCrewError(
+      "PHASE_PRECONDITION",
+      say(
+        `opscrew/plan.yaml sets pythonRuntime "${pythonRuntime}", and OpsCrew can't write its Dockerfile for this app: ${error.message}${untouched ? " OpsCrew did not touch anything." : ""}`,
+      ),
+      {
+        hint: "Run `opscrew design` again: it says what to change in the app's code. Or build the image with your own Dockerfile (app.build.builder own-dockerfile).",
+      },
+    );
+  if (
+    pythonRuntime !== undefined &&
+    plan.codeChanges.some((change) => change.kind === "dockerfile" && change.status === "pending")
+  ) {
+    try {
+      await plannedPythonDockerfile(paths.root, facts, plan);
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      throw noPythonDockerfile(error, true);
+    }
+  }
+
   const baseBranch = original === "HEAD" ? await git.defaultBranch() : original;
   const { branch, originChecked } = await pickBranch(git, key, originCheck);
   await git.createBranch(branch);
@@ -403,6 +432,9 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       });
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
+      // Never the agent's to write for a Python runtime; the check above makes this unreachable
+      // unless the repository changed in between.
+      if (pythonRuntime !== undefined) throw noPythonDockerfile(error, false);
       warn(`${error.message} The Dockerfile change is left to the Code-change agent or to you.`);
     }
   }

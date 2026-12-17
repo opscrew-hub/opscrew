@@ -1,14 +1,26 @@
 // Feature 084 (T8407): adapt gives the Dockerfile's renderer the entrypoint of the interface the
-// plan's Python runtime calls the app over. The plan schema takes no Python runtime yet, so the
-// tests set `pythonRuntime` on a parsed plan.
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+// plan's Python runtime calls the app over, and stops when the renderer refuses it. Every runtime
+// is let through the release gate, which takes none yet.
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { FakeAgentRuntime } from "@opscrew/core/testing";
+import {
+  type AppBuild,
+  type DeployPlan,
+  type ProjectFacts,
+  PYTHON_RUNTIMES,
+  readArtifact,
+  setEnabledPythonRuntimesForTests,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { makeFacts } from "../testing";
-import { makePlan } from "./__fixtures__/repo";
+import { makeFacts, ScriptedApprovalHandler } from "../testing";
+import { createTestRepo, FakeGitHub, GIT, git, makePlan, nextChanges } from "./__fixtures__/repo";
 import { renderDockerFiles } from "./build-files";
+import { runAdapt } from "./run";
+
+setEnabledPythonRuntimesForTests(PYTHON_RUNTIMES);
 
 async function repo(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-python-image-"));
@@ -107,5 +119,66 @@ describe("renderDockerFiles: a Python runtime's Dockerfile (084)", () => {
       code: "INVALID_INPUT",
       message: expect.stringContaining("without the app's entrypoint (module:callable)"),
     });
+  });
+});
+
+describe.skipIf(GIT === undefined)("runAdapt: a Python runtime's Dockerfile (084)", () => {
+  const FASTAPI = python({ frameworks: [{ name: "fastapi", path: "." }], envVars: [] });
+  const GRANIAN = {
+    builder: "generated-dockerfile",
+    chosen: "auto",
+    reason: "OpsCrew has a Dockerfile for FastAPI.",
+    runtime: { language: "python", version: "3.14" },
+    probe: "python",
+    pythonRuntime: "granian",
+    pythonInterface: "asgi",
+  } as const;
+
+  /** A committed FastAPI app of `files`, planned with Granian, its Dockerfile still to write. */
+  async function setup(files: Record<string, string>) {
+    const handler = new ScriptedApprovalHandler(() => true);
+    const runtime = new FakeAgentRuntime({
+      phases: { adapt: async () => ({ costUsd: 0, model: "none", output: { changes: [] } }) },
+    });
+    const changes = nextChanges().filter((change) => change.kind === "dockerfile");
+    const repo = await createTestRepo({
+      facts: FASTAPI,
+      changes,
+      files: { "requirements.txt": "fastapi\n", ...files },
+      depsOptions: { approvalHandler: handler, runtime },
+    });
+    const before = await readArtifact("plan", repo.deps.paths.files.plan);
+    await writeArtifact("plan", repo.deps.paths.files.plan, {
+      ...before,
+      app: { ...before.app, port: 8000, healthPath: "/", env: [], build: GRANIAN },
+    });
+    return { ...repo, handler, runtime };
+  }
+
+  it("stops before it touches anything when OpsCrew can't write the runtime's Dockerfile", async () => {
+    // A folder Python can't import: the renderer refuses "my-api.main:app".
+    const repo = await setup({
+      "my-api/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+    });
+    await expect(runAdapt(repo.deps, { github: new FakeGitHub() })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        'opscrew/plan.yaml sets pythonRuntime "granian", and OpsCrew can\'t write its Dockerfile for this app: The app\'s entrypoint "my-api.main:app" is not a Python module and callable (module:callable). OpsCrew did not touch anything.',
+      hint: "Run `opscrew design` again: it says what to change in the app's code. Or build the image with your own Dockerfile (app.build.builder own-dockerfile).",
+    });
+    // Nothing is left to the Code-change agent, and no branch is made.
+    expect(repo.runtime.requests).toHaveLength(0);
+    expect(repo.handler.requests).toHaveLength(0);
+    expect(await git(repo.env, repo.root, "branch", "--show-current")).toBe("main");
+    expect(await git(repo.env, repo.root, "status", "--porcelain", "--", "Dockerfile")).toBe("");
+  });
+
+  it("writes the runtime's Dockerfile itself for an app the renderer takes", async () => {
+    const repo = await setup({ "main.py": "from fastapi import FastAPI\napp = FastAPI()\n" });
+    await runAdapt(repo.deps, { github: new FakeGitHub(), push: false });
+    const dockerfile = await readFile(join(repo.root, "Dockerfile"), "utf8");
+    expect(dockerfile).toContain('(pythonRuntime "granian" in opscrew/plan.yaml)');
+    expect(dockerfile).toMatch(/granian .*--interface=asgi .* main:app/);
+    expect(repo.runtime.requests).toHaveLength(0);
   });
 });
