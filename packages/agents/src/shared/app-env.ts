@@ -241,8 +241,21 @@ export function newGeneratedValue(name: string): string {
   return format === undefined ? randomPassword() : randomValue(format);
 }
 
-/** The fixed production value of a {@link FRAMEWORK_ENV} setting (`RAILS_ENV`), else undefined. */
-export function fixedProductionValue(name: string): string | undefined {
+/**
+ * The fixed production value of a {@link FRAMEWORK_ENV} setting (`RAILS_ENV`), else undefined. With
+ * `plan`, a Symfony plan's `APP_ENV` is `prod` instead of Laravel's `production` (083): design plans
+ * a derived `DEFAULT_URI` only for Symfony.
+ */
+export function fixedProductionValue(
+  name: string,
+  plan?: Pick<DeployPlan, "app">,
+): string | undefined {
+  if (
+    name === "APP_ENV" &&
+    plan?.app.env.some((v) => v.name === "DEFAULT_URI" && v.source === "derived") === true
+  ) {
+    return "prod";
+  }
   return FIXED_VALUES.get(name);
 }
 
@@ -880,7 +893,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
             service: aliased,
             secretRef: (name) => secret(aliased, name),
           });
-    const fixed = derived ? FIXED_VALUES.get(variable.name) : undefined;
+    const fixed = derived ? fixedProductionValue(variable.name, plan) : undefined;
     // The file of a non-interactive run holds production values; the local `.env` of an
     // interactive run holds development ones (`APP_ENV=local`), so it never overrides a default,
     // nor a preview's values file, whose generated values the preview server makes.

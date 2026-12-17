@@ -1243,7 +1243,7 @@ describe("Symfony and WordPress: their keys and the database login on the first 
     expect(serializeArtifact("plan", plan)).not.toContain(secret);
   });
 
-  it("leaves Symfony's APP_ENV to its image's .env.local.php (prod) and plans DEFAULT_URI from the domain", async () => {
+  it("plans Symfony's APP_ENV=prod on every builder, and DEFAULT_URI from the domain", async () => {
     for (const envVars of [
       [
         variable("APP_ENV"),
@@ -1253,14 +1253,23 @@ describe("Symfony and WordPress: their keys and the database login on the first 
       // An example that names neither still gets DEFAULT_URI, which the router reads at boot.
       [],
     ]) {
-      const plan = await planOf(await phpFacts("symfony", envVars), "php-fpm");
-      const env = byName(plan);
-      expect(env.APP_ENV).toBeUndefined();
-      expect(env.DEFAULT_URI).toEqual(derived("DEFAULT_URI"));
-      const assembled = await assembleAppEnv({ plan, dotenvText: "APP_ENV=dev\n" });
-      expect(assembled.values.app.DEFAULT_URI).toBe("https://blog.example.com");
-      expect(assembled.values.app).not.toHaveProperty("APP_ENV");
+      // Railpack's image has no .env.local.php: Symfony's Dotenv would read the committed
+      // .env's APP_ENV=dev. PHP-FPM's entrypoint takes prod, its compiled environment.
+      for (const runtime of [undefined, "php-fpm"] as const) {
+        const plan = await planOf(await phpFacts("symfony", envVars), runtime);
+        const env = byName(plan);
+        expect(env.APP_ENV).toEqual(derived("APP_ENV"));
+        expect(env.DEFAULT_URI).toEqual(derived("DEFAULT_URI"));
+        const assembled = await assembleAppEnv({ plan, dotenvText: "" });
+        expect(assembled.values.app.DEFAULT_URI).toBe("https://blog.example.com");
+        expect(assembled.values.app.APP_ENV).toBe("prod");
+      }
     }
+    // Laravel keeps its production.
+    const laravel = await planOf(await phpFacts("laravel", [variable("APP_ENV")]));
+    expect((await assembleAppEnv({ plan: laravel, dotenvText: "" })).values.app.APP_ENV).toBe(
+      "production",
+    );
   });
 
   it("plans WordPress's WP_HOME from the domain, and leaves WP_SITEURL to the PHP-FPM image", async () => {

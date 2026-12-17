@@ -328,8 +328,8 @@ export function withServerThreads(
  * (`deployStrategyFor`). The variables the services and the object storage fill come from the
  * catalog ({@link serviceAppVariables}), a WordPress app off a hosting account always gets its
  * database login's names ({@link WORDPRESS_DATABASE}), and `CRON_SECRET` is generated for route
- * jobs. Host lists and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG` (a Symfony app gets
- * no `APP_ENV`, its image's `prod`, and a derived `DEFAULT_URI`), and the values of
+ * jobs. Host lists and `APP_URL`, a plain PHP app's `APP_ENV` and `APP_DEBUG` (a Symfony app's
+ * `APP_ENV`, `prod`, and `DEFAULT_URI`), and the values of
  * the app's example that chose a service ({@link choosingSettings}) are derived; a plain PHP app
  * built by Railpack gets its web root (`app.build.webRoot`). Every documented default is filled by
  * `DeployPlanSchema`.
@@ -404,11 +404,12 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   if (facts.webRoot !== undefined) {
     for (const name of PLAIN_PHP_FIXED) if (env.has(name)) env.set(name, derived(name, false));
   }
-  // Symfony (083) reads APP_ENV=prod from the .env.local.php its image's build compiles
-  // (`composer dump-env prod`), which a container value, Laravel's `production` above, would
-  // override; and its router reads DEFAULT_URI at boot: the app's address.
+  // Symfony (083) runs with APP_ENV=prod on every builder (`assembleAppEnv` gives a plan with a
+  // derived DEFAULT_URI Symfony's `prod`, not Laravel's `production`): Railpack's image has no
+  // .env.local.php, so Dotenv would read the committed .env's `dev`; PHP-FPM's image compiled
+  // `prod` and takes it. Its router reads DEFAULT_URI at boot: the app's address.
   if (facts.frameworks.some((f) => f.name === "symfony")) {
-    env.delete("APP_ENV");
+    env.set("APP_ENV", derived("APP_ENV", false));
     env.set("DEFAULT_URI", derived("DEFAULT_URI", false));
   }
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
