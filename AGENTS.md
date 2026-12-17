@@ -67,7 +67,8 @@ before changing anything; it overrides this file.
   deterministic MCP server (`opscrew mcp`).
 - `packages/server-agent` — OpsCrew's read-only agent on a server, which streams logs and status to
   the dashboard (ADR 0036), plus the signed-link verifier (`src/verifier`) for `sftp-links` storage
-  servers (feature 076); iac-templates ships each as a generated script.
+  servers (feature 076) and the game config editor (`src/game-config`, feature 089) that the game
+  agents embed; iac-templates ships each as a generated script.
 - `plugin/` — the Claude Code and Codex plugin: one copy of the skills, Claude's manifest and
   `.mcp.json`, Codex's `.codex-plugin/plugin.json`; `.claude-plugin/` and `.agents/plugins/` hold
   their marketplaces.

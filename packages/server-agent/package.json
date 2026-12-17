@@ -2,7 +2,7 @@
   "name": "@opscrew/server-agent",
   "version": "0.1.0",
   "private": true,
-  "description": "OpsCrew's read-only agent on the server: live logs and status for the dashboard.",
+  "description": "OpsCrew's read-only agent on the server (live logs and status for the dashboard), the signed-link verifier, and the game config editor that the game agents embed.",
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
@@ -16,9 +16,11 @@
   },
   "dependencies": {
     "@opscrew/core": "workspace:*",
+    "jsonc-parser": "3.3.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@opscrew/plan-schema": "workspace:*",
     "esbuild": "^0.28.2"
   }
 }
