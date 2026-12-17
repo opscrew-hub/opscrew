@@ -40,7 +40,8 @@ deletes single rules, and that rules carry a stable `ref` the client chooses.
 - **Provision** gains one more approval before the IaC plan. Both hashes are printed for
   `--approve`. Destroy removes this app's hostnames under its typed confirmation.
 - **Rule slots:** a Free zone fits any number of OpsCrew apps in two rule slots, limited only by
-  the 4,096-character expression, roughly 60 to 100 hostnames.
+  the 4,096-character expression, roughly 60 to 100 hostnames. (Later addenda add a probe rule
+  for WordPress sites and one for WordPress sites with `xmlrpc.php` open, up to four slots.)
 - **Concurrency:** Cloudflare has no locking, so two applies at the same moment in one zone are
   caught by the re-check, not prevented.
 - **Constitution 1.5.0:** Principle I names the Cloudflare shared-resources adapter.

@@ -84,7 +84,7 @@ all four providers in view so the contract is never shaped by one.
 ## Addendum: a WordPress site's probe rule (feature 083, T8313, 2026-12-17)
 
 - **Why:** the probe rule's paths include `/wp-admin` and `/wp-login.php`, so behind it a WordPress site could not sign in.
-- **The new input:** `EdgeRootInput` gains the optional `wordpress?: boolean`, as does the managed `renderHcl` input. When it is true, an edge's module drops those two paths from its rule and still blocks `/.env`, `/.git`, `/xmlrpc.php` (at any depth, for Bedrock's `/wp/xmlrpc.php`) and `/phpmyadmin`.
+- **The new input:** `EdgeRootInput` gains the optional `wordpress?: boolean`, as does the managed `renderHcl` input. When it is true, an edge's module drops those two paths from its rule and still blocks `/.env`, `/.git`, `/xmlrpc.php` (at any depth, for Bedrock's `/wp/xmlrpc.php`) and `/phpmyadmin`. (T8315's addendum below lets a site leave `xmlrpc.php` open.)
 - **Unchanged for other apps:** the field is absent for every other app, so their rendered output is unchanged.
 - **Where the fact comes from:** the analysis (`opscrew/architecture.json`, `facts.frameworks`), not the plan.
 
