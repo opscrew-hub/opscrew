@@ -58,8 +58,8 @@ exports[`adapt on Cloudflare's hosting (the SSR adapters) > replaces sveltekit-s
  		"svelte": "5.57.2",
  		"svelte-check": "4.7.6",
  		"typescript": "6.0.3",
--		"vite": "8.3.4"
-+		"vite": "8.3.4",
+-		"vite": "8.3.7"
++		"vite": "8.3.7",
 +		"wrangler": "<wrangler pin>"
  	},
  	"imports": {
