@@ -1,7 +1,11 @@
 /**
  * Feature 085's Puma images on Docker (T8504): a Rails 8 app on Puma's workers and on Puma behind
  * Thruster, a Rails 7 app with Rails 7.1's `config/puma.rb` in Puma's single mode, and a Rack app
- * on Puma's workers on Ruby 4.0 (`__fixtures__/`), each built from the Dockerfile and
+ * on Puma's workers on Ruby 4.0 (`__fixtures__/`), all on Puma 7.2 or 8.2; and three on the Pumas
+ * that drop the first option the command line sets when they give a plugin its settings (6.5 to
+ * 8.1, `__fixtures__/gems/`): the Rails 7 app on Puma 6.5.0, the oldest the image takes, the Rails
+ * 8 app behind Thruster on Puma 8.1.4, and the Rack app, which has no `config/puma.rb`, on Puma
+ * 7.2.4. Each is built from the Dockerfile and
  * `.dockerignore` {@link renderDockerAssets} writes and started as OpsCrew starts an app's
  * container (uid 10001, every capability dropped, no-new-privileges, `/tmp` a 0700 tmpfs of uid
  * 10001, a memory and CPU limit, the drain and the plan's memory in the environment), and also,
@@ -10,12 +14,17 @@
  * `/tmp`, Puma's pid file and Bundler's home included. Requests come from inside the container
  * (Ruby's `net/http` over loopback), standing in for kamal-proxy.
  *
+ * The containers get a `PORT` other than the app's port, which the apps' `config/puma.rb` binds
+ * (Thruster sets it to its own target port for Puma), so a server that lost the address OpsCrew's
+ * plugin gives it doesn't answer on the app's port, or listens on another address.
+ *
  * Each case checks the server answers 200 as uid 10001 under tini, passes the probe Compose's
  * health check runs, runs the sized workers (Puma's cluster, or its single mode for one worker),
  * sees the scheme kamal-proxy forwards (`X-Forwarded-Proto`, through Thruster too), finishes a
  * request in flight when the container stops and exits 0 within Docker's stop grace, runs a
- * command (the release command) as it is, and refuses to start without the drain. The Rack case
- * also runs the build's Puma check against a Puma too old and a gem the app lacks.
+ * command (the release command) as it is, and refuses to start without the drain or on threads
+ * that are not a count. The Rack case on Ruby 4.0 also runs the build's Puma check against a Puma
+ * too old and a gem the app lacks.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
  * pinned Ruby images, tini and the fixtures' gems from rubygems.org.
@@ -43,6 +52,8 @@ if (SKIP !== undefined) console.warn(`Skipping the Puma images' smoke tests: ${S
 
 const THIRTY_MINUTES = 1_800_000;
 const PORT = 3000;
+/** The `PORT` the containers get, unlike Compose, which passes the app's port (module comment). */
+const OTHER_PORT = 4000;
 const DRAIN_SECONDS = 20;
 const STOP_GRACE_SECONDS = DRAIN_SECONDS + RUBY_STOP_BUFFER_SECONDS;
 /** A request still running when the container stops, well within the drain. */
@@ -67,6 +78,7 @@ const dirs: string[] = [];
 const bases = (["3.3", "3.4", "4.0"] as const).map((minor) => RUBY_RUNTIME_IMAGES[minor].ref);
 const hadBases = new Set(SKIP === undefined ? bases.filter((ref) => hasImage(ref)) : bases);
 
+// Removing seven cases' containers and images takes longer than a hook's default 10 seconds.
 afterAll(() => {
   for (const name of containers) docker(["rm", "-f", "-v", name], { timeoutMs: 120_000 });
   for (const tag of images) docker(["image", "rm", "-f", tag], { timeoutMs: 120_000 });
@@ -74,7 +86,7 @@ afterAll(() => {
     if (!hadBases.has(ref) && hasImage(ref)) docker(["image", "rm", ref], { timeoutMs: 120_000 });
   }
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
+}, 600_000);
 
 const RAILS_8: RubyBuiltApp = {
   framework: "rails",
@@ -97,6 +109,10 @@ const RACK: RubyBuiltApp = {
 
 interface Case {
   fixture: string;
+  /** The Gemfile and Gemfile.lock in `__fixtures__/gems/<gems>` that replace the fixture's. */
+  gems?: string;
+  /** Runs the build's gem check against a Puma too old and a gem the app lacks. */
+  checksGems?: true;
   runtime: Extract<RubyRuntime, "puma" | "puma-thruster">;
   rubyVersion: RubyMinor;
   app: RubyBuiltApp;
@@ -142,6 +158,35 @@ const CASES: Record<string, Case> = {
     fixture: "rack-puma",
     runtime: "puma",
     rubyVersion: "4.0",
+    app: RACK,
+    workers: 2,
+    clusterWorkers: 2,
+    checksGems: true,
+  },
+  "Rails 7 on Puma 6.5.0, the oldest the image takes, with its workers": {
+    fixture: "rails-7",
+    gems: "rails-7-puma-6.5",
+    runtime: "puma",
+    rubyVersion: "3.3",
+    app: RAILS_7,
+    workers: 2,
+    clusterWorkers: 2,
+    pidFile: "/app/tmp/pids/server.pid",
+  },
+  "Rails 8 on Puma 8.1.4 behind Thruster": {
+    fixture: "rails-8",
+    gems: "rails-8-puma-8.1",
+    runtime: "puma-thruster",
+    rubyVersion: "3.4",
+    app: { ...RAILS_8, activeStorage: false },
+    workers: 2,
+    clusterWorkers: 2,
+  },
+  "A Rack app without a config/puma.rb on Puma 7.2.4": {
+    fixture: "rack-puma",
+    gems: "rack-puma-7.2",
+    runtime: "puma",
+    rubyVersion: "3.4",
     app: RACK,
     workers: 2,
     clusterWorkers: 2,
@@ -193,6 +238,12 @@ function build(c: Case): { tag: string; dockerfile: string } {
   cpSync(fileURLToPath(new URL(`./__fixtures__/${c.fixture}`, import.meta.url)), ctx, {
     recursive: true,
   });
+  if (c.gems !== undefined) {
+    for (const file of ["Gemfile", "Gemfile.lock"]) {
+      const gems = new URL(`./__fixtures__/gems/${c.gems}/${file}`, import.meta.url);
+      cpSync(fileURLToPath(gems), join(ctx, file));
+    }
+  }
   const files = renderDockerAssets(facts(c), {
     appPort: PORT,
     healthPath: "/up",
@@ -300,7 +351,10 @@ function stop(name: string): { exitCode: number; seconds: number } {
   return { exitCode: Number(docker(["inspect", "-f", "{{.State.ExitCode}}", name])), seconds };
 }
 
-/** The probe Compose's health check runs in the app's container, from a plan on this runtime. */
+/**
+ * The probe Compose's health check runs in the app's container, from a plan on this runtime. It
+ * reads the app's port from `PORT`, which Compose sets to it.
+ */
 function healthProbe(c: Case): string[] {
   const plan = withBuild(testPlan(), "generated-dockerfile", {
     language: "ruby",
@@ -318,6 +372,7 @@ describe.skipIf(SKIP !== undefined)("the Puma images", () => {
     let tag = "";
     let dockerfile = "";
     const env: Record<string, string> = {
+      PORT: String(OTHER_PORT),
       OPSCREW_RUBY_DRAIN_SECONDS: String(DRAIN_SECONDS),
       OPSCREW_RUBY_FALLBACK_MEMORY_MB: "1024",
       ...(c.app.framework === "rails" ? { SECRET_KEY_BASE: randomBytes(32).toString("hex") } : {}),
@@ -346,8 +401,8 @@ describe.skipIf(SKIP !== undefined)("the Puma images", () => {
     it("serves 200 hardened, sized, with the scheme kamal-proxy forwards, and drains a stop", async () => {
       const name = await start(tag, env);
       expect(get(name, "/up")).toMatch(/^200 /);
-      // Compose's health check passes.
-      docker(["exec", name, ...healthProbe(c)]);
+      // Compose's health check passes, with the PORT Compose sets.
+      docker(["exec", "-e", `PORT=${PORT}`, name, ...healthProbe(c)]);
       expect(docker(["exec", name, "cat", "/proc/1/cmdline"])).toContain("/usr/local/bin/tini");
       // Every process in the container, the server's included, runs as uid 10001.
       const uids = docker(["exec", name, "sh", "-c", "grep -h '^Uid:' /proc/[0-9]*/status"]);
@@ -362,9 +417,9 @@ describe.skipIf(SKIP !== undefined)("the Puma images", () => {
       expect(log).not.toMatch(/cluster mode with 1 worker/i);
       // Bundler's home is in /tmp: no warning about the read-only one.
       expect(log).not.toContain("is not writable");
-      // Puma binds only the address OpsCrew gives it, whatever the app's config/puma.rb says:
-      // behind Thruster, loopback, with Thruster on the app's port.
-      const bind = c.runtime === "puma-thruster" ? "127.0.0.1:3001" : "0.0.0.0:3000";
+      // Puma binds only the address OpsCrew gives it, not PORT, which the app's config/puma.rb
+      // reads: behind Thruster, loopback, with Thruster on the app's port.
+      const bind = c.runtime === "puma-thruster" ? "127.0.0.1:3001" : `0.0.0.0:${PORT}`;
       expect(log.match(/Listening on \S+/g)).toEqual([`Listening on http://${bind}`]);
       if (c.runtime === "puma-thruster") expect(processes(name, "thrust")).toBe(1);
       const whoami = JSON.parse(get(name, "/whoami").slice("200 ".length)) as { scheme: string };
@@ -412,16 +467,27 @@ describe.skipIf(SKIP !== undefined)("the Puma images", () => {
       );
     });
 
-    it("refuses to start the server without the drain OpsCrew renders", () => {
-      const result = spawnSync("docker", ["run", "--rm", ...runFlags({}), tag], {
-        encoding: "utf8",
-        env: { ...process.env, MSYS_NO_PATHCONV: "1" },
-      });
+    it("refuses to start the server without the drain OpsCrew renders, or on threads that aren't a count", () => {
+      const run = (env: Record<string, string>) =>
+        spawnSync("docker", ["run", "--rm", ...runFlags(env), tag], {
+          encoding: "utf8",
+          env: { ...process.env, MSYS_NO_PATHCONV: "1" },
+        });
+      const result = run({});
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("OPSCREW_RUBY_DRAIN_SECONDS must be a whole number");
+      // OpsCrew's Puma plugin stops Puma, behind Thruster too.
+      const threads = run({
+        OPSCREW_RUBY_DRAIN_SECONDS: String(DRAIN_SECONDS),
+        RAILS_MAX_THREADS: "many",
+      });
+      expect(threads.status).not.toBe(0);
+      expect(threads.stderr).toContain(
+        'opscrew: RAILS_MAX_THREADS must be a whole number of at least 1, not "many"',
+      );
     });
 
-    it.runIf(c.fixture === "rack-puma")(
+    it.runIf(c.checksGems === true)(
       "stops the build on a Puma older than the plugin needs, or a server the app lacks",
       () => {
         const line = dockerfile

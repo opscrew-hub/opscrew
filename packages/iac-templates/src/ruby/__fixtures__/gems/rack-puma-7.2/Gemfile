@@ -1,0 +1,7 @@
+source "https://rubygems.org"
+
+# The Rack fixture (../../rack-puma), without a config/puma.rb, on Puma 7.2.4, which drops the
+# first option the command line sets when it gives a plugin its settings: this shows Puma binds
+# OpsCrew's port, not its own default.
+gem "puma", "7.2.4"
+gem "rack"
