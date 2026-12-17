@@ -1,5 +1,5 @@
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
-import type { AwsComputeKind, UserScale } from "@opscrew/plan-schema";
+import { type AwsComputeKind, AwsTargetSchema, type UserScale } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   buildAwsV4AStringToSign,
@@ -18,7 +18,12 @@ import { AWS_CLOUDFRONT_TRAFFIC, cloudFrontMonthlyUsd } from "./pricing";
 
 function design(
   compute: AwsComputeKind,
-  options: { users?: UserScale; appKind?: "fullstack" | "worker"; region?: string } = {},
+  options: {
+    users?: UserScale;
+    appKind?: "fullstack" | "worker";
+    region?: string;
+    wafCustomRules?: boolean;
+  } = {},
 ) {
   return designAwsTarget({
     facts: {
@@ -37,6 +42,7 @@ function design(
     preset: "balanced",
     computeOverride: compute,
     ...(options.region === undefined ? {} : { pins: { region: options.region } }),
+    ...(options.wafCustomRules === undefined ? {} : { wafCustomRules: options.wafCustomRules }),
   }).target;
 }
 
@@ -96,6 +102,96 @@ describe("CloudFront's price (research R8.6)", () => {
     expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "us-east-1")).toBe(439.8);
     // Europe's request rate: 9,000 * $0.012.
     expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "eu-central-1")).toBe(457.8);
+  });
+
+  // T8315: with security.wafCustomRules off, a distribution behind a load balancer has no Function.
+  it("leaves the Function calls out when the distribution has no Function", () => {
+    expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["1k-10k"], "us-east-1", false)).toBe(0);
+    // 4,000 GB * $0.085 + 9,000 * $0.01, without the 98 * $0.10.
+    expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "us-east-1", false)).toBe(430);
+    expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "us-east-1", true)).toBe(439.8);
+  });
+});
+
+describe("CloudFront's estimate follows security.wafCustomRules (T8315)", () => {
+  const users = "10k-100k" as const;
+  const pinned = (compute: AwsComputeKind, wafCustomRules?: boolean) =>
+    applyAwsOverrides(
+      design(compute, { users, ...(wafCustomRules === undefined ? {} : { wafCustomRules }) }),
+      ["pins.cloudFront=true"],
+      wafCustomRules === undefined ? {} : { wafCustomRules },
+    ).target.components.edge;
+
+  it("stops counting Function calls behind a load balancer with the rule off, and says so", () => {
+    const before = pinned("ecs-fargate");
+    const off = pinned("ecs-fargate", false);
+    expect(before?.monthlyCostUsd).toBe(439.8);
+    expect(off?.monthlyCostUsd).toBe(430);
+    expect(before?.why).toContain("a CloudFront Function blocks common probe paths (no AWS WAF)");
+    expect(before?.why).toContain("$0.10 per million Function calls");
+    expect(off?.why).not.toContain("Function");
+    expect(off?.why).toContain(
+      "no probe path is blocked there (security.wafCustomRules is off), and nothing is cached by default",
+    );
+    expect(off?.why).toContain(
+      "at $0.085/GB and $0.0100 per 10,000 HTTPS requests, after the free 1 TB and 10 million requests",
+    );
+    // On, written or not: the estimate and its words as before.
+    expect(pinned("ecs-fargate", true)).toEqual(before);
+  });
+
+  it("prices the offer the same way while CloudFront is off", () => {
+    const offer = (wafCustomRules?: boolean) =>
+      design("ecs-fargate", {
+        users,
+        ...(wafCustomRules === undefined ? {} : { wafCustomRules }),
+      }).components.edge?.alternatives.find((a) => a.service === "cloudfront-acm");
+    expect(offer()?.monthlyCostUsd).toBe(439.8);
+    expect(offer(false)?.monthlyCostUsd).toBe(430);
+    expect(offer(false)?.whyNot).not.toContain("Function");
+    expect(offer(true)).toEqual(offer());
+  });
+
+  it("keeps counting them on ec2-compose, whose Function stays for the origin's header", () => {
+    const before = pinned("ec2-compose");
+    expect(before?.service).toBe("cloudfront-acm");
+    expect(pinned("ec2-compose", false)).toEqual(before);
+  });
+
+  it("the provider's designTarget and applyOverrides take the plan's setting", () => {
+    const input = {
+      facts: { appKind: "fullstack", languages: ["python"], services: [], cronJobs: [] },
+      requirements: {
+        region: "us-east",
+        expectedMonthlyUsers: users,
+        uptime: "standard",
+        dataCriticality: "important",
+        budgetMonthly: { amount: 200, currency: "USD" },
+      },
+      preset: "balanced" as const,
+    };
+    const edgeOf = (target: unknown) => AwsTargetSchema.parse(target).components.edge;
+    const designed = (wafCustomRules?: boolean) =>
+      AWS_MANAGED_PROVIDER.designTarget?.({
+        ...input,
+        ...(wafCustomRules === undefined ? {} : { wafCustomRules }),
+      });
+    const offer = (target: unknown) =>
+      edgeOf(target)?.alternatives.find((a) => a.service === "cloudfront-acm")?.monthlyCostUsd;
+    expect(offer(designed()?.target)).toBe(439.8);
+    expect(offer(designed(false)?.target)).toBe(430);
+
+    const overridden = (wafCustomRules?: boolean) =>
+      AWS_MANAGED_PROVIDER.applyOverrides?.({
+        target: designed(wafCustomRules)?.target,
+        setFlags: ["pins.cloudFront=true"],
+        ...(wafCustomRules === undefined ? {} : { wafCustomRules }),
+      });
+    expect(edgeOf(overridden()?.target)?.monthlyCostUsd).toBe(439.8);
+    expect(edgeOf(overridden(false)?.target)?.monthlyCostUsd).toBe(430);
+    expect(
+      (overridden()?.afterMonthlyUsd ?? 0) - (overridden(false)?.afterMonthlyUsd ?? 0),
+    ).toBeCloseTo(9.8, 2);
   });
 });
 
@@ -690,6 +786,33 @@ describe("the CloudFront Function follows the plan's probe settings", () => {
         .replace(/var BLOCKED = .*;/, "")
         .replace(/comment = "OpsCrew: [^"]*header from KVS[^"]*"/, "");
     expect(same(off)).toBe(same(before));
+  });
+
+  it("the provider's renderHcl passes the plan's two probe settings through", () => {
+    const target = render(setsOf("ecs-fargate"), { validated }).target;
+    const rendered = (probes: { wordpressXmlrpc?: boolean; wafCustomRules?: boolean }) =>
+      AWS_MANAGED_PROVIDER.renderHcl?.({
+        appName: "shop",
+        environment: "prod",
+        target,
+        domain: "shop.example.com",
+        githubRepo: "acme/shop",
+        containerPort: 3000,
+        wordpress: true,
+        ...probes,
+      }).find((f) => f.path === "./cloudfront.tf")?.content ?? "";
+    const before = rendered({});
+    expect(functionOf(before).blocked).toEqual(["/.env", "/.git/", "/xmlrpc.php", "/phpmyadmin"]);
+    expect(rendered({ wordpressXmlrpc: false, wafCustomRules: true })).toBe(before);
+    expect(functionOf(rendered({ wordpressXmlrpc: true })).blocked).toEqual([
+      "/.env",
+      "/.git/",
+      "/phpmyadmin",
+    ]);
+    const off = rendered({ wafCustomRules: false });
+    expect(off).toContain('resource "aws_cloudfront_distribution" "app"');
+    expect(off).not.toContain("aws_cloudfront_function");
+    expect(off).not.toContain("function_association");
   });
 });
 
