@@ -18,9 +18,10 @@ import {
   readArtifact,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
-import { managedPhpNotes } from "../design/managed-php";
+import { managedPhpBuild, managedPhpNotes, managedSymfonyEnv } from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -243,6 +244,21 @@ export async function runGcpDesign(
   });
   lines.push(...php.lines);
   warnings.push(...php.warnings);
+  // The PHP runtime's build, as the server path designs it, so adapt writes the same image (T8311).
+  const phpBuild =
+    php.timeout === undefined
+      ? undefined
+      : await managedPhpBuild({
+          root: deps.paths.root,
+          facts,
+          declared: rawDeclared?.app?.build,
+          file: declaredPath,
+          set: phpSet,
+          timeout: php.timeout,
+          command: `opscrew design${await appFlag(deps.paths.root, deps.paths.app)}`,
+        });
+  lines.push(...(phpBuild?.lines ?? []));
+  warnings.push(...(phpBuild?.warnings ?? []));
 
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
@@ -274,7 +290,14 @@ export async function runGcpDesign(
       name: appName,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
-      env: [],
+      env: managedSymfonyEnv({
+        cloud: "gcp",
+        compute: finalTarget.compute,
+        facts,
+        domain: requirements.domain,
+        env: [],
+      }),
+      ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     target: finalTarget,
     processes: { workers: [], cron: [] },

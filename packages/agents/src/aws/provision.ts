@@ -49,6 +49,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
@@ -922,6 +923,7 @@ export async function runAwsProvision(
         }
       : {}),
     ...(createOidcProvider ? { createOidcProvider: true } : {}),
+    ...managedRenderInputs(plan),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 
@@ -937,6 +939,7 @@ export async function runAwsProvision(
         healthPath: web.healthPath,
         secretNames: awsSecretNames(plan),
         workers: awsWorkers(plan),
+        ...managedRenderInputs(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
       });
 

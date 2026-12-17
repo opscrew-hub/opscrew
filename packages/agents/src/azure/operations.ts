@@ -27,6 +27,7 @@ import {
   requireWebProcess,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { managedRenderInputs } from "../design/managed-php";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import { appRecord } from "../shared/managed-dns";
@@ -219,6 +220,8 @@ export async function runAzureDrift(
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
     containerPort: requireWebProcess(plan, "the Azure render").port,
+    secretNames: plan.app.env.filter((v) => v.secret).map((v) => v.name),
+    ...managedRenderInputs(plan),
   });
 
   const driftedFiles: string[] = [];

@@ -36,9 +36,10 @@ function refusal(run: () => unknown): OpsCrewError {
 
 describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => {
   it("records ECS Fargate, Cloud Run and Container Apps with their stop grace and storage", () => {
+    // Fargate's at most 120, which the web task's stopTimeout gets (T8311).
     expect(MANAGED_PHP_TARGETS.aws["ecs-fargate"]).toMatchObject({
       tmp: "ephemeral bind mount",
-      stopGraceSeconds: 30,
+      stopGraceSeconds: 120,
       fileShare: "Amazon EFS",
     });
     expect(MANAGED_PHP_TARGETS.gcp["cloud-run"]).toMatchObject({
@@ -189,39 +190,43 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
           facts,
           file: FILE,
         }),
-        // PHP-FPM's supervisor's 2 seconds below the 30-second stop grace.
-      ).toEqual({ timeoutSeconds: 28, lowered: true });
+        // The 60-second default fits Fargate's 120-second stop grace.
+      ).toEqual({ timeoutSeconds: 60, lowered: false });
     }
   });
 
   it("refuses a phpRequestTimeoutSeconds longer than ECS's or Container Apps' stop grace", () => {
     const cases = [
-      ["aws", "ecs-fargate", "ECS Fargate"],
-      ["azure", "container-apps", "Container Apps"],
+      ["aws", "ecs-fargate", "ECS Fargate", 120],
+      ["azure", "container-apps", "Container Apps", 30],
     ] as const;
-    for (const [cloud, compute, title] of cases) {
+    for (const [cloud, compute, title, bound] of cases) {
       const error = refusal(() =>
         requireManagedPhpTarget({
           cloud,
           compute,
-          build: { phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 31 },
+          build: { phpRuntime: "php-fpm", phpRequestTimeoutSeconds: bound + 1 },
           facts: laravel({ objectStorage: S3 }),
           file: FILE,
         }),
       );
       expect(error.code).toBe("PHASE_PRECONDITION");
-      expect(error.message).toContain(`app.build.phpRequestTimeoutSeconds in ${FILE} is 31`);
-      expect(error.message).toContain(`${title} gives a stopping container at most 30 seconds`);
-      expect(error.hint).toContain("30 or less");
+      expect(error.message).toContain(
+        `app.build.phpRequestTimeoutSeconds in ${FILE} is ${bound + 1}`,
+      );
+      expect(error.message).toContain(
+        `${title} gives a stopping container at most ${bound} seconds`,
+      );
+      expect(error.hint).toContain(`${bound} or less`);
       expect(
         requireManagedPhpTarget({
           cloud,
           compute,
-          build: { phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 30 },
+          build: { phpRuntime: "php-fpm", phpRequestTimeoutSeconds: bound },
           facts: laravel({ objectStorage: S3 }),
           file: FILE,
         }),
-      ).toEqual({ timeoutSeconds: 30, lowered: false });
+      ).toEqual({ timeoutSeconds: bound, lowered: false });
     }
   });
 
@@ -251,24 +256,20 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
         facts: laravel({ objectStorage: S3 }),
         file: FILE,
       });
-    expect(timeout("aws", "ecs-fargate")).toEqual({ timeoutSeconds: 30, lowered: true });
+    expect(timeout("aws", "ecs-fargate")).toEqual({ timeoutSeconds: 60, lowered: false });
     expect(timeout("gcp", "cloud-run")).toEqual({ timeoutSeconds: 60, lowered: false });
     expect(timeout("azure", "container-apps")).toEqual({ timeoutSeconds: 30, lowered: true });
     // PHP-FPM's supervisor stops its workers 2 seconds before the stop grace ends.
-    for (const [cloud, compute] of [
-      ["aws", "ecs-fargate"],
-      ["azure", "container-apps"],
-    ] as const) {
-      expect(
-        requireManagedPhpTarget({
-          cloud,
-          compute,
-          build: { phpRuntime: "php-fpm" },
-          facts: laravel({ objectStorage: S3 }),
-          file: FILE,
-        }),
-      ).toEqual({ timeoutSeconds: 28, lowered: true });
-    }
+    const fpm = (cloud: "aws" | "azure", compute: string) =>
+      requireManagedPhpTarget({
+        cloud,
+        compute,
+        build: { phpRuntime: "php-fpm" },
+        facts: laravel({ objectStorage: S3 }),
+        file: FILE,
+      });
+    expect(fpm("azure", "container-apps")).toEqual({ timeoutSeconds: 28, lowered: true });
+    expect(fpm("aws", "ecs-fargate")).toEqual({ timeoutSeconds: 60, lowered: false });
   });
 
   it("names --set for a value given with it, not the declared file (T8309 review L3)", () => {
@@ -284,7 +285,7 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
     );
     expect(error.message).toContain("--set build.phpRequestTimeoutSeconds is 300 seconds");
     expect(error.message).not.toContain(FILE);
-    expect(error.hint).toContain("Lower --set build.phpRequestTimeoutSeconds to 30 or less");
+    expect(error.hint).toContain("Lower --set build.phpRequestTimeoutSeconds to 120 or less");
   });
 
   it("checks any PHP setting, not only phpRuntime", () => {
@@ -324,15 +325,25 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
   it("says, with the figures, when the compute lowered the 60-second request timeout", () => {
     expect(
       managedPhpNotes({
-        cloud: "aws",
-        compute: "ecs-fargate",
+        cloud: "azure",
+        compute: "container-apps",
         build: { phpRuntime: "frankenphp-octane" },
         facts: S3_LARAVEL,
         file: FILE,
       }).lines,
     ).toEqual([
-      "PHP requests may run at most 30 seconds here, not the 60-second default: ECS Fargate gives a stopping container at most 30 seconds to finish its requests. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml, or --set build.phpRequestTimeoutSeconds=<seconds> (30 or less).",
+      "PHP requests may run at most 30 seconds here, not the 60-second default: Container Apps gives a stopping container at most 30 seconds to finish its requests. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml, or --set build.phpRequestTimeoutSeconds=<seconds> (30 or less).",
     ]);
+    // ECS Fargate's 120-second stop grace (the web task's stopTimeout) lowers nothing.
+    expect(
+      managedPhpNotes({
+        cloud: "aws",
+        compute: "ecs-fargate",
+        build: { phpRuntime: "php-fpm" },
+        facts: S3_LARAVEL,
+        file: FILE,
+      }),
+    ).toMatchObject({ lines: [], warnings: [] });
     // Cloud Run's 300-second request timeout lowers nothing.
     expect(
       managedPhpNotes({
@@ -342,7 +353,7 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
         facts: S3_LARAVEL,
         file: FILE,
       }),
-    ).toEqual({ lines: [], warnings: [] });
+    ).toMatchObject({ lines: [], warnings: [] });
   });
 
   it("lowers PHP-FPM's default below the stop grace, and warns only of the user's own longer timeout", () => {
@@ -355,7 +366,8 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
         facts: S3_LARAVEL,
         file: FILE,
       }),
-    ).toEqual({
+    ).toMatchObject({
+      timeout: { timeoutSeconds: 28, lowered: true },
       lines: [
         "PHP requests may run at most 28 seconds here, not the 60-second default: Container Apps gives a stopping container at most 30 seconds to finish its requests, and PHP-FPM's supervisor stops its workers 2 seconds before that. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml, or --set build.phpRequestTimeoutSeconds=<seconds> (28 or less).",
       ],
@@ -388,7 +400,7 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
     }
   });
 
-  it("warns that Symfony's DEFAULT_URI waits for the service's URL without a domain", () => {
+  it("says plainly that the user supplies Symfony's DEFAULT_URI without a domain", () => {
     const symfony = { frameworks: [{ name: "symfony", path: "." }] };
     const input = {
       cloud: "gcp",
@@ -398,7 +410,13 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
       file: FILE,
     } as const;
     expect(managedPhpNotes(input).warnings).toEqual([
-      "Symfony's router reads DEFAULT_URI, the app's address, and without a domain OpsCrew can't fill it on Cloud Run: the service's URL is known only once it runs. After the first deploy, set DEFAULT_URI to that URL in the app's production values, or give the app a domain in `opscrew interview`.",
+      "You supply DEFAULT_URI, the app's address Symfony's router reads: OpsCrew fills it only from a domain, and on Cloud Run the service's URL is known only once it runs. Give the app a domain in `opscrew interview` and run `opscrew design` again, and OpsCrew fills DEFAULT_URI and APP_ENV=prod. Or, after the first deploy, give DEFAULT_URI that URL as one of the app's secrets: set secret: true on DEFAULT_URI in app.env of opscrew/plan.yaml, set DEFAULT_URI to the URL in the environment you run `npx opscrew provision` from, and run it again.",
+    ]);
+    // Azure takes no value from you for the app, so a domain is the way there.
+    expect(
+      managedPhpNotes({ ...input, cloud: "azure", compute: "container-apps" }).warnings,
+    ).toEqual([
+      "You supply DEFAULT_URI, the app's address Symfony's router reads: OpsCrew fills it only from a domain, and on Container Apps the service's URL is known only once it runs. Give the app a domain in `opscrew interview` and run `opscrew design` again, and OpsCrew fills DEFAULT_URI and APP_ENV=prod. OpsCrew passes no value of yours to an app on Azure, so the domain is the way to set it there.",
     ]);
     expect(managedPhpNotes({ ...input, domain: "shop.example.com" }).warnings).toEqual([]);
   });
