@@ -8,7 +8,7 @@ import { PHP_RUNTIME_IMAGES } from "@opscrew/iac-templates";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTestPhaseDeps, makeFacts } from "../testing";
 import { frameworkName } from "./names";
-import { PINNED_PHP_MINORS, withWordPressFacts } from "./php";
+import { PINNED_PHP_MINORS, withWordPressFacts, wordPressDatabaseRisk } from "./php";
 import { runAnalyze } from "./run";
 
 let root: string | undefined;
@@ -128,10 +128,50 @@ describe("analyze: WordPress sites", () => {
       { kind: "redis", evidence: ["dependency:predis/predis"] },
       { kind: "mysql", evidence: ["framework:wordpress"] },
     ]);
+    // Said in plain English (T8309 review L4).
+    expect(
+      wordPressDatabaseRisk(
+        { ...base, services: [{ kind: "postgres", evidence: ["env:DB_CONNECTION=pgsql"] }] },
+        site,
+      ),
+    ).toBe(
+      "WordPress runs only on MySQL or MariaDB, so OpsCrew plans MySQL instead of the PostgreSQL it found (env:DB_CONNECTION=pgsql).",
+    );
+    expect(wordPressDatabaseRisk({ ...base, services: [] }, site)).toBeUndefined();
+    expect(
+      wordPressDatabaseRisk(
+        {
+          ...base,
+          services: [
+            { kind: "postgres", evidence: ["env:DB_CONNECTION=pgsql"] },
+            { kind: "mariadb", evidence: ["env:DB_CONNECTION=mariadb"] },
+          ],
+        },
+        site,
+      ),
+    ).toBeUndefined();
+    expect(
+      wordPressDatabaseRisk(
+        { ...base, services: [{ kind: "postgres", evidence: ["env:DB_CONNECTION=pgsql"] }] },
+        {},
+      ),
+    ).toBeUndefined();
     // A folder the app already keeps stays.
     expect(withWordPressFacts({ ...base, files: { dir: "data" } }, site).files).toEqual({
       dir: "data",
     });
+  });
+
+  it("says in analyze's risks why a WordPress site gets MySQL instead of PostgreSQL", async () => {
+    const { facts, risks } = await analyzed({
+      ...CLASSIC,
+      ".env.example": "DATABASE_URL=postgres://app@localhost:5432/app\n",
+    });
+    expect(facts.services.map((s) => s.kind)).toContain("mysql");
+    expect(facts.services.map((s) => s.kind)).not.toContain("postgres");
+    expect(risks.join("\n")).toContain(
+      "WordPress runs only on MySQL or MariaDB, so OpsCrew plans MySQL instead of the PostgreSQL it found",
+    );
   });
 
   it("leaves a PHP app that is no WordPress site as detection found it", async () => {

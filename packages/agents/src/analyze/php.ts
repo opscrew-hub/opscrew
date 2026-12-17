@@ -75,3 +75,18 @@ export function withWordPressFacts(
         ],
   };
 }
+
+/**
+ * Why a WordPress site's plan has MySQL where detection found PostgreSQL ({@link withWordPressFacts}
+ * replaces it), as a risk for analyze's report; undefined when nothing was replaced.
+ */
+export function wordPressDatabaseRisk(
+  facts: Pick<ProjectFacts, "services">,
+  signals: Pick<PhpRuntimeSignals, "wordpress">,
+): string | undefined {
+  if (signals.wordpress === undefined) return undefined;
+  if (facts.services.some((s) => s.kind === "mysql" || s.kind === "mariadb")) return undefined;
+  const postgres = facts.services.find((s) => s.kind === "postgres");
+  if (postgres === undefined) return undefined;
+  return `WordPress runs only on MySQL or MariaDB, so OpsCrew plans MySQL instead of the PostgreSQL it found (${postgres.evidence.join(", ")}).`;
+}

@@ -26,7 +26,7 @@ import { readDeclared } from "../declared";
 import { runPhase } from "../shared/phase-status";
 import { appDetectOptions } from "./detect-options";
 import { renderArchitectureMarkdown } from "./markdown";
-import { phpRuntimeSignals, withWordPressFacts } from "./php";
+import { phpRuntimeSignals, withWordPressFacts, wordPressDatabaseRisk } from "./php";
 import { ANALYST_SYSTEM_PROMPT, buildAnalystPrompt } from "./prompts";
 import { APP_KIND_LABELS, summarizeFacts } from "./summary";
 
@@ -177,14 +177,18 @@ export async function runAnalyze(
     }
     // A WordPress site detection names only through its PHP runtime signals (a classic site with
     // its files committed) is served by OpsCrew's PHP-FPM image (083).
-    const detected = detection.facts.languages.includes("php")
-      ? withWordPressFacts(
-          detection.facts,
-          await phpRuntimeSignals(paths.root, detection.facts.appDir),
-        )
-      : detection.facts;
+    const php = detection.facts.languages.includes("php")
+      ? await phpRuntimeSignals(paths.root, detection.facts.appDir)
+      : undefined;
+    const detected = php === undefined ? detection.facts : withWordPressFacts(detection.facts, php);
     const summarizeOptions = { appCandidates: detection.appCandidates };
-    const deterministic = summarizeFacts(detected, summarizeOptions);
+    const summarized = summarizeFacts(detected, summarizeOptions);
+    // A WordPress site's PostgreSQL replaced with MySQL is said with the risks.
+    const replaced = php === undefined ? undefined : wordPressDatabaseRisk(detection.facts, php);
+    const deterministic =
+      replaced === undefined
+        ? summarized
+        : { ...summarized, risks: [...summarized.risks, replaced] };
     let architecture: Architecture = {
       schemaVersion: 1,
       generatedAt: deps.clock.now().toISOString(),
