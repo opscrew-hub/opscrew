@@ -3,6 +3,7 @@ import {
   designInspectsServer,
   inspectOwnServerForDesign,
   type OwnServerDesignInput,
+  PYTHON_SET_FIELDS,
   readEnvironmentRequirements,
   runDesign,
 } from "@opscrew/agents";
@@ -44,7 +45,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--option <id>", "Choose this option without asking (ids are listed by the command)")
     .option(
       "--set <override>",
-      "Override a managed-cloud component setting (e.g. compute.service=ec2-compose); repeatable",
+      `Override a setting; repeatable: a Python app's build (build.<setting>=<value>, for ${PYTHON_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.pythonRuntime=uvicorn) or a managed-cloud component (e.g. compute.service=ec2-compose)`,
       (value: string, previous: string[]) => [...previous, value],
       [] as string[],
     )
