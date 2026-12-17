@@ -317,7 +317,8 @@ function imageTagProblem(image: string): "latest" | "untagged" | "tag-only" | un
 
 const DEV_SETTINGS = /(?:^|[._-])(?:dev|develop|development|local|test|tests|testing)(?:[._-]|$)/i;
 
-function isDjangoSettings(file: string, text: string): boolean {
+/** True for a Django settings module that is not a development or test one. */
+export function isDjangoSettings(file: string, text: string): boolean {
   if (!file.endsWith(".py")) return false;
   const name = basename(file);
   if (DEV_SETTINGS.test(name.replace(/\.py$/, ""))) return false;
