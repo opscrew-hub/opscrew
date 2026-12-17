@@ -216,8 +216,8 @@ describe("the drain on a PHP runtime", () => {
 const octaneNames = (env: Record<string, string>) =>
   Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("OCTANE_")));
 
-/** The plan as a standalone RoadRunner app, or a Laravel one with Laravel's generated APP_KEY. */
-function roadRunnerPlan(laravel: boolean): DeployPlan {
+/** The plan as a standalone RoadRunner app, or a Laravel one with Laravel's APP_KEY planned. */
+function roadRunnerPlan(laravel: boolean, source: "generated" | "user" = "generated"): DeployPlan {
   // RoadRunner is behind the release gate, so the schema refuses it in a plan for now.
   const plan = phpPlan("generated-dockerfile", FPM);
   return {
@@ -227,7 +227,7 @@ function roadRunnerPlan(laravel: boolean): DeployPlan {
       build: { ...plan.app.build, phpRuntime: "roadrunner" } as unknown as NonNullable<
         DeployPlan["app"]["build"]
       >,
-      env: laravel ? [{ name: "APP_KEY", secret: true, source: "generated" }] : [],
+      env: laravel ? [{ name: "APP_KEY", secret: true, source }] : [],
     },
   };
 }
@@ -270,6 +270,11 @@ describe("Octane's environment", () => {
       OCTANE_HTTPS: "true",
     });
     expect(octaneNames(phpRuntimeEnvironment(roadRunnerPlan(false)))).toEqual({});
+    // A key the user gives is still Laravel's (T8309 review N4).
+    expect(octaneNames(phpRuntimeEnvironment(roadRunnerPlan(true, "user")))).toEqual({
+      OCTANE_SERVER: "roadrunner",
+      OCTANE_HTTPS: "true",
+    });
   });
 });
 

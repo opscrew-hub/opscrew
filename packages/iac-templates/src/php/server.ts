@@ -93,11 +93,11 @@ const OCTANE_SERVERS: Partial<Record<SizedPhpRuntime, string>> = {
 
 /**
  * Whether the plan's app is a Laravel app: the plan names no framework, and design plans Laravel's
- * `APP_KEY` as a generated value, which no other framework gets. Only RoadRunner serves Laravel
- * and other PHP alike; the other Octane runtimes serve Laravel alone.
+ * `APP_KEY`, generated or the user's own. Only RoadRunner serves Laravel and other PHP alike; the
+ * other Octane runtimes serve Laravel alone.
  */
 function laravelApp(plan: DeployPlan): boolean {
-  return plan.app.env.some((v) => v.name === "APP_KEY" && v.source === "generated");
+  return plan.app.env.some((v) => v.name === "APP_KEY");
 }
 
 /**
