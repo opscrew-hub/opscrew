@@ -90,10 +90,10 @@ describe("the gems an app installs in production", () => {
         "  remote: https://rubygems.org/",
         "  specs:",
         "    puma (5.6.9)",
-        "    rails (6.1.7.10)",
-        "      railties (= 6.1.7.10)",
+        "    rails (6.1.7)",
+        "      railties (= 6.1.7)",
         "      sprockets-rails (>= 2.0.0)",
-        "    railties (6.1.7.10)",
+        "    railties (6.1.7)",
         "    sprockets (4.2.1)",
         "      rack (>= 2.2.4, < 4)",
         "    sprockets-rails (3.5.2)",
@@ -329,8 +329,8 @@ describe("the Ruby version", () => {
       from: "Gemfile",
       file: "Gemfile",
     });
-    expect(await versionOf({ ".ruby-version": "jruby-9.4.9.0\n" })).toEqual({
-      version: "jruby-9.4.9.0",
+    expect(await versionOf({ ".ruby-version": "jruby-10.0.2.0\n" })).toEqual({
+      version: "jruby-10.0.2.0",
       from: ".ruby-version",
       file: ".ruby-version",
     });
