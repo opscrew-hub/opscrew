@@ -501,7 +501,7 @@ the lead's. plan.md "The ADR 0043 amendment" gives the proposed wording.
 No constitution change is proposed. No standing approval changes: the agent's bounds are installed
 again by the cutover's hash-approved plan, as any change of a bound is.
 
-## Open questions for the lead
+## Questions for the lead (answered 2026-12-18: each as recommended)
 
 1. **The issue.** #371 is titled `[core] …`. Retitle it `[092] …` and label it `feature/092`?
    Recommendation: yes.

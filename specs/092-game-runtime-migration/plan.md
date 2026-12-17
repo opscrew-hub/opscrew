@@ -89,7 +89,7 @@ repository:
 - **Order and release.** The founder set the game-server order on 2026-12-15 and put 089 to 093 in
   0.2.18 on 2026-12-17. The roadmap numbers this feature 092.
 
-Decided in this draft, for the lead to confirm (spec "Open questions for the lead"):
+Confirmed by the lead on 2026-12-18 (spec "Open questions for the lead", each as recommended; the founder approved the command name `game migrate` and the ADR 0043 amendment on 2026-12-18):
 
 - **The command and its flags** (spec FR-9280), with the direction taken from the plan.
 - **Same server only.** A move to another server is `opscrew retarget` first.
@@ -384,7 +384,7 @@ and after, and allows only that line to differ.
 - **Who can exceed the bounds** is as ADR 0043 D7 says, for each runtime. During the move, root
   holds a full copy of the game's files. The guide says so.
 
-## The ADR 0043 amendment (proposed; needs the founder)
+## The ADR 0043 amendment (approved by the founder on 2026-12-18)
 
 The bare-metal amendment (2026-12-14, #346) says: "Preserve existing installations and refuse
 in-place conversion from a Docker deployment. There is no automatic container removal or game data
@@ -397,7 +397,7 @@ lead posts it on the feature's issue for the founder (T9201) and appends it as c
 > no automatic container removal or game data migration. An owner who changes a game's runtime
 > starts an empty world, or copies the old one by hand as root.
 >
-> **Decision (the founder, <date>).**
+> **Decision (the founder, 2026-12-18).**
 > - **Provision is unchanged.** It still refuses an in-place conversion from Docker, and still never
 >   moves game data. A fresh install is as before.
 > - **An explicit migration.** `opscrew game migrate` may move one app's game between Docker with a
@@ -434,7 +434,7 @@ lead posts it on the feature's issue for the founder (T9201) and appends it as c
 >   - the actions and their bounds;
 >   - no new sudo rule;
 >   - nothing runs inside the game's processes;
->   - a native game still needs a server of its own.
+>   - where a native game may share a server is set by the other amendments (feature 094, #424).
 >
 > **What this widens (D7's disclosure).**
 > - During a move, root reads the game's files and keeps a copy of them, credentials included, in
