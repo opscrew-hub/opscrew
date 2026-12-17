@@ -780,11 +780,21 @@ describe("the CloudFront Function follows the plan's probe settings", () => {
     expect(off).toContain(
       'comment = "OpsCrew: injects origin-verification header from KVS (probe paths not blocked: security.wafCustomRules is off)"',
     );
-    // Only the paths and the Function's comment differ.
+    // The HCL comment above the Function follows the paths too (review N1): nothing answers 403.
+    const answers403 =
+      "# Answers 403 to common probes for secrets and admin panels before they reach the app (no AWS WAF).";
+    const headerOnly =
+      "# Adds the origin's verification header to each request; blocks no probe path (security.wafCustomRules is off).";
+    expect(before).toContain(`${answers403}\nresource "aws_cloudfront_function" "block_probes" {`);
+    expect(off).toContain(`${headerOnly}\nresource "aws_cloudfront_function" "block_probes" {`);
+    expect(off).not.toContain("# Answers 403");
+    expect(cloudfront("ecs-fargate")).toContain(answers403);
+    // Only the paths and the Function's two comments differ.
     const same = (text: string) =>
       text
         .replace(/var BLOCKED = .*;/, "")
-        .replace(/comment = "OpsCrew: [^"]*header from KVS[^"]*"/, "");
+        .replace(/comment = "OpsCrew: [^"]*header from KVS[^"]*"/, "")
+        .replace(/\n# [^\n]*\n(?=resource "aws_cloudfront_function" "block_probes")/, "\n");
     expect(same(off)).toBe(same(before));
   });
 

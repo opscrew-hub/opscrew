@@ -403,6 +403,17 @@ describe("a WordPress site's xmlrpc.php left open behind Cloudflare's probe rule
     );
   });
 
+  // T8315 review N2: with WAF rules off the site is in no probe rule, so the plan names none.
+  it("says nothing of a third probe rule for a WordPress site with the setting and WAF rules off", async () => {
+    const s = await hetzner();
+    await analyzed(s, true);
+    const noWaf = { ...open, security: { ...open.security, wafCustomRules: false } };
+    const main = (await planned(s, noWaf))?.main;
+    expect(rules(main?.plan).map((rule) => rule.ref)).toEqual([TLS]);
+    expect(main?.details).not.toContain("xmlrpc.php");
+    expect(main?.details).not.toContain("third probe rule");
+  });
+
   it("plans a WordPress site without the setting, and another app with it, as before", async () => {
     const wordpress = await hetzner();
     await analyzed(wordpress, true);

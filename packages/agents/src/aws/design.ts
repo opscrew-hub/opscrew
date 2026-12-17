@@ -45,6 +45,12 @@ const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
 const WEB_ONLY_COMPUTES: readonly string[] = ["lambda-web", "lambda-event", "lightsail-containers"];
 
 /**
+ * `dns.proxied` of every AWS plan: the domain's records are DNS only, since the cloud serves the
+ * certificate and checks them itself.
+ */
+const AWS_DNS_PROXIED = false;
+
+/**
  * The plan's enabled workers as the plugin prices them: their copies, and each copy's memory as
  * `compute.workerMemoryMb` takes it (one number when every copy has it, else `768,256`).
  */
@@ -197,10 +203,17 @@ export async function runAwsDesign(
   const declaredPath = toPosixRelative(deps.paths.root, deps.paths.files.declared);
   // A re-design keeps the user's app.env (see `keptAppEnv`).
   const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
-  // An AWS plan's `security` block is the user's, kept whole on a re-design (T8315): CloudFront's
+  // An AWS plan's `security` block is the user's, kept on a re-design (T8315): CloudFront's
   // probe rule and its price follow `wafCustomRules` and `wordpressXmlrpc`, an ec2-compose host's
-  // SSH rule `sshAllowedCidrs`.
-  const keptSecurity = previous?.target.provider === "aws" ? previous.security : undefined;
+  // SSH rule `sshAllowedCidrs`. Only `httpAllowedFrom` is re-derived when the earlier plan's
+  // `dns.proxied` is not the one written below, as `keepPlanSettings` does for the other targets:
+  // an allow-list for the proxy's addresses never outlives the proxy.
+  const keptSecurity = ((): Partial<DeployPlan["security"]> | undefined => {
+    if (previous?.target.provider !== "aws") return undefined;
+    if (previous.dns.proxied === AWS_DNS_PROXIED) return previous.security;
+    const { httpAllowedFrom: _rederived, ...rest } = previous.security;
+    return rest;
+  })();
   const probeRuleOff = keptSecurity?.wafCustomRules === false ? { wafCustomRules: false } : {};
   if (noWebCheckOf({ declared: rawDeclared, previous, facts: rawFacts }) !== undefined) {
     throw refuseNoWebTarget(
@@ -460,8 +473,7 @@ export async function runAwsDesign(
     dns: {
       provider: dnsProvider,
       ...(domain !== undefined && domain.length > 0 ? { domain } : {}),
-      // The domain's records are DNS only: the cloud serves the certificate and checks them itself.
-      proxied: false,
+      proxied: AWS_DNS_PROXIED,
     },
     cicd: {
       provider: "github-actions",

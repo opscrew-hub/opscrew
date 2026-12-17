@@ -313,7 +313,10 @@ since HTTP-01 and TLS-ALPN-01 reach CloudFront instead of the host.
   `security.wafCustomRules: false` in `opscrew/plan.yaml` turns the blocking off: behind a load
   balancer the distribution then has no function, and on `ec2-compose` the function stays, since
   it also carries the origin's header, and blocks no path. `npx opscrew design` keeps both
-  settings.
+  settings. After you edit either by hand, run `npx opscrew design` again before
+  `npx opscrew provision`, so what the plan says about CloudFront and its estimate follow the
+  setting. Behind a load balancer, the plan that turns the blocking off deletes the function, so
+  OpsCrew asks for a destructive approval there (`allowDestroy` with your app's name typed).
 - **Nothing is cached.** The distribution uses AWS's `CachingDisabled` and `AllViewer` policies, so
   your app sees every request with its `Host`, cookies and query string, and no visitor is ever
   served another visitor's page.
