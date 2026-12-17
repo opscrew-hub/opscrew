@@ -1,5 +1,5 @@
 import { PYTHON_SET_FIELDS } from "@opscrew/agents";
-import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema";
+import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { createProgram } from "../program";
 import { createTestContext } from "../test-context";

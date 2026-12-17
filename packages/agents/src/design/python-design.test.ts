@@ -7,9 +7,9 @@ import {
   type Architecture,
   type ProjectFacts,
   PYTHON_RUNTIMES,
-  setEnabledPythonRuntimesForTests,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { plannedPythonDockerfile } from "../adapt/build-files";
 import {

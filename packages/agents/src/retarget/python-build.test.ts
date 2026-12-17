@@ -3,12 +3,8 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import {
-  PYTHON_RUNTIMES,
-  readArtifact,
-  setEnabledPythonRuntimesForTests,
-  writeArtifact,
-} from "@opscrew/plan-schema";
+import { PYTHON_RUNTIMES, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { APP, makeFacts, moveHarness } from "../testing";
 import { run } from "./__fixtures__/assert";
