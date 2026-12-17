@@ -208,7 +208,7 @@ function stackText(facts: ProjectFacts, stack: DockerStack): string {
 }
 
 /** How the health check probes an image from `builder` (see `AppBuild.probe`). */
-function probeFor(
+export function probeFor(
   builder: ImageBuilder,
   language: RuntimeLanguage,
   stack: DockerStack | undefined,
@@ -217,8 +217,10 @@ function probeFor(
     case "own-dockerfile":
       return "none";
     case "generated-dockerfile":
-      // OpsCrew's PHP images have PHP's CLI.
+      // OpsCrew's PHP images have PHP's CLI, and its Ruby images Ruby (feature 085), also for a
+      // Rails app with a front end, which detection reads as a Node.js stack too.
       if (language === "php") return "php";
+      if (language === "ruby") return "ruby";
       return stack === "static-spa" ? "wget" : language === "python" ? "python" : "node";
     case "buildpacks":
       return language === "ruby" ? "ruby" : "bash";
