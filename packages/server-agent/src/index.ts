@@ -3,6 +3,7 @@
  * to the dashboard (ADR 0036).
  */
 export { AGENT_SCRIPT } from "./generated/bundle";
+export { GAME_CONFIG_SCRIPT } from "./generated/game-config";
 export { VERIFIER_SCRIPT } from "./generated/verifier";
 export { AGENT_VERSION } from "./generated/version";
 export {
