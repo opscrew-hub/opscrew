@@ -1,8 +1,10 @@
 /**
- * Feature 084's hardened images for the Python servers with worker processes (T8404): Gunicorn
- * with its WSGI workers (`gunicorn`), Gunicorn with Uvicorn's ASGI workers (`gunicorn-uvicorn`,
- * the `uvicorn-worker` package's `uvicorn_worker.UvicornWorker`, which Uvicorn 0.54's deprecated
- * `uvicorn.workers` points to) and Uvicorn's own workers (`uvicorn`).
+ * Feature 084's hardened images for the Python servers: Gunicorn with its WSGI workers
+ * (`gunicorn`), Gunicorn with Uvicorn's ASGI workers (`gunicorn-uvicorn`, the `uvicorn-worker`
+ * package's `uvicorn_worker.UvicornWorker`, which Uvicorn 0.54's deprecated `uvicorn.workers`
+ * points to) and Uvicorn's own workers (`uvicorn`) (T8404); Granian over ASGI, WSGI or RSGI
+ * (`granian`), Hypercorn (`hypercorn`) and Daphne, Django Channels' one-process server (`daphne`)
+ * (T8405).
  *
  * The image is the generated Python image (the app's dependencies, supercronic for cron, Django's
  * static files), with the app's files root's, the pinned tini as PID 1 without `-g` and T8403's
@@ -11,20 +13,32 @@
  * - its workers, `${OPSCREW_PYTHON_WORKERS}`, from the sizer, whose budget the image sets
  *   ({@link pythonSizerEnv});
  * - the drain, `${OPSCREW_PYTHON_DRAIN_SECONDS}`, which the Compose file sets, as the graceful
- *   shutdown (`--graceful-timeout`, `--timeout-graceful-shutdown`);
+ *   shutdown (`--graceful-timeout`, `--timeout-graceful-shutdown`, Granian's
+ *   `--workers-kill-timeout`); Daphne has no such setting: on SIGTERM it cancels the requests in
+ *   flight, and Hypercorn 0.18.0 with more than one worker terminates the busy workers once an
+ *   idle one has stopped (pgjones/hypercorn#386), so there only kamal-proxy's drain in front of
+ *   the server lets them finish;
  * - Gunicorn's heartbeat files in the `/tmp` tmpfs (`--worker-tmp-dir`), never on the image's
  *   overlay;
  * - forwarded headers trusted from private and loopback networks only, never `*`
  *   (`--forwarded-allow-ips`, network ranges need Gunicorn 23 and Uvicorn 0.31, which the build
- *   checks);
- * - `pythonMaxRequests` with a tenth of it as jitter, so workers aren't replaced all at once;
+ *   checks); Granian and Hypercorn have no setting for it and Daphne's `--proxy-headers` trusts
+ *   any address, so those three trust none and pass the headers on to the app, whose framework
+ *   decides (Django's `SECURE_PROXY_SSL_HEADER`);
+ * - `pythonMaxRequests` with a tenth of it as jitter, so workers aren't replaced all at once
+ *   (Gunicorn, Uvicorn, Hypercorn; Granian and Daphne have no such setting);
  * - for Django with `manage.py` in a subfolder, the server runs from there (`--chdir`, Uvicorn's
- *   `--app-dir`), with the module name the settings use.
+ *   `--app-dir`, Granian's `--working-dir`, `env --chdir` for Hypercorn and Daphne, which add
+ *   the folder they start in to Python's path), with the module name the settings use;
+ * - Granian's `--interface` from `pythonInterface`, else the framework's (FastAPI and other ASGI
+ *   frameworks ASGI, Flask WSGI, Django ASGI), and an app factory as `--factory`.
  */
 import { OpsCrewError } from "@opscrew/core";
 import {
   type ProjectFacts,
   PYTHON_RUNTIME_MATRIX,
+  PYTHON_RUNTIMES,
+  type PythonFramework,
   type PythonInterface,
   type PythonRuntime,
 } from "@opscrew/plan-schema";
@@ -52,17 +66,10 @@ import {
 } from "./entrypoint";
 import { type PythonSizingFields, pythonSizerEnv } from "./sizer";
 
-/** The Python runtimes this module renders. */
-export type PythonWorkerServer = Extract<
-  PythonRuntime,
-  "gunicorn" | "gunicorn-uvicorn" | "uvicorn"
->;
-
-const WORKER_SERVERS: readonly PythonRuntime[] = ["gunicorn", "gunicorn-uvicorn", "uvicorn"];
-
 /**
- * The app the server runs: detection's entrypoint (`detectPythonRuntime`'s `wsgi` for `gunicorn`,
- * its `asgi` for the others) and, for Django, the folder of `manage.py`.
+ * The app the server runs: detection's entrypoint (`detectPythonRuntime`'s `wsgi` for `gunicorn`
+ * and for `granian` with `pythonInterface` `wsgi`, its `asgi` for the others) and, for Django, the
+ * folder of `manage.py`.
  */
 export interface PythonServedApp {
   /** `module:callable`, the module relative to the app's folder (`src.config.wsgi:application`). */
@@ -79,7 +86,15 @@ export interface PythonServedApp {
 /** The `app.build` fields the image reads. */
 export interface PythonImageBuild extends PythonSizingFields {
   pythonRuntime: PythonRuntime;
+  pythonInterface?: PythonInterface;
   pythonMaxRequests?: number;
+}
+
+/** What the server runs: `target` from the app's folder `folder`, over `interface`. */
+export interface PythonServedTarget {
+  target: string;
+  folder: string;
+  interface: PythonInterface;
 }
 
 /** What {@link pythonRuntimeDockerfile} renders the image of. */
@@ -108,27 +123,34 @@ const HEREDOC = "OPSCREW_EOF";
 /**
  * The Dockerfile of the image for the plan's Python runtime (module comment), from the app's
  * facts and `options`.
- * @throws OpsCrewError `INVALID_INPUT` for a runtime this module doesn't render, a framework the
- * runtime can't serve, an entrypoint that isn't `module:callable`, or a Django entrypoint outside
- * `manage.py`'s folder.
+ * @throws OpsCrewError `INVALID_INPUT` for a framework or interface the runtime can't serve
+ * (`PYTHON_RUNTIME_MATRIX`), a `pythonInterface` the framework doesn't speak, an entrypoint that
+ * isn't `module:callable`, or a Django entrypoint outside `manage.py`'s folder.
  */
 export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImageOptions): string {
   const { build, app, port, planFile } = options;
-  const runtime = workerServer(build.pythonRuntime);
-  checkFramework(runtime, app.framework);
-  const served = servedTarget(app);
+  const runtime = build.pythonRuntime;
+  const served = servedTarget(app, servedInterface(runtime, build, app.framework));
   const dir = appDirectory(facts);
   const django = app.framework === "django";
   const webCommand = pythonWebCommand(runtime, build, served, port);
   const entrypoint = pythonEntrypointSh({ runtime, webCommand });
-  const env = Object.entries(pythonSizerEnv(runtime, build))
-    .map(([name, value]) => `${name}=${value}`)
-    .join(" ");
+  const sizer =
+    runtime === "daphne"
+      ? ["# Daphne runs one process: there are no workers to size."]
+      : [
+          "# The worker sizer's budget for this server (pythonWorkers, pythonWorkerMemoryMb).",
+          `ENV ${Object.entries(pythonSizerEnv(runtime, build))
+            .map(([name, value]) => `${name}=${value}`)
+            .join(" ")}`,
+        ];
   const inFolder = served.folder === "." ? "" : `cd ${served.folder} && `;
   return [
     header(stackOf(app.framework), options.base),
     `# The server: ${SERVER_TITLE[runtime]} (pythonRuntime "${runtime}" in ${planFile}), as uid 10001`,
-    "# under tini, with the workers sized from the container's CPU and memory when it starts.",
+    runtime === "daphne"
+      ? "# under tini."
+      : "# under tini, with the workers sized from the container's CPU and memory when it starts.",
     ...(dir === "."
       ? []
       : [`# Built from the repository root; only ${dir} is copied into the image.`]),
@@ -162,13 +184,12 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
         ]
       : []),
     `COPY --from=${TINI_STAGE} /tini /usr/local/bin/tini`,
-    `# OpsCrew's entrypoint: it sizes the workers, then starts the server; with a command (a worker,`,
+    `# OpsCrew's entrypoint: it ${runtime === "daphne" ? "checks the drain and /tmp" : "sizes the workers"}, then starts the server; with a command (a worker,`,
     "# cron, the release command) it runs that instead.",
     `COPY --chmod=755 <<'${HEREDOC}' ${PYTHON_ENTRYPOINT_PATH}`,
     ...heredocBody(entrypoint),
     HEREDOC,
-    "# The worker sizer's budget for this server (pythonWorkers, pythonWorkerMemoryMb).",
-    `ENV ${env}`,
+    ...sizer,
     ...runAs(PYTHON_RUNTIME_USER, options.kept ?? {}, planFile),
     `EXPOSE ${port}`,
     "STOPSIGNAL SIGTERM",
@@ -182,23 +203,53 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
  * `folder` of the app's (module comment).
  */
 export function pythonWebCommand(
-  runtime: PythonWorkerServer,
+  runtime: PythonRuntime,
   build: Pick<PythonImageBuild, "pythonMaxRequests">,
-  served: { target: string; folder: string },
+  served: PythonServedTarget,
   port: number,
 ): string[] {
   const max = build.pythonMaxRequests ?? 0;
   const jitter = Math.max(1, Math.floor(max / 10));
   const workers = `--workers=\${OPSCREW_PYTHON_WORKERS}`;
+  const drain = `\${OPSCREW_PYTHON_DRAIN_SECONDS}`;
   const trusted = `--forwarded-allow-ips=${UVICORN_FORWARDED_ALLOW_IPS}`;
   const at = served.folder === "." ? undefined : `/app/${served.folder}`;
+  // Hypercorn and Daphne add the folder they start in to Python's path, and have no flag for it.
+  const inFolder = at === undefined ? [] : ["env", `--chdir=${at}`];
+  if (runtime === "granian") {
+    const factory = served.target.endsWith("()");
+    return [
+      "granian",
+      "--host=0.0.0.0",
+      `--port=${port}`,
+      `--interface=${served.interface}`,
+      workers,
+      `--workers-kill-timeout=${drain}`,
+      ...(at === undefined ? [] : [`--working-dir=${at}`]),
+      ...(factory ? ["--factory", served.target.slice(0, -2)] : [served.target]),
+    ];
+  }
+  if (runtime === "hypercorn") {
+    return [
+      ...inFolder,
+      "hypercorn",
+      `--bind=0.0.0.0:${port}`,
+      workers,
+      `--graceful-timeout=${drain}`,
+      ...(max > 0 ? [`--max-requests=${max}`, `--max-requests-jitter=${jitter}`] : []),
+      served.target,
+    ];
+  }
+  if (runtime === "daphne") {
+    return [...inFolder, "daphne", "--bind=0.0.0.0", `--port=${port}`, served.target];
+  }
   if (runtime === "uvicorn") {
     return [
       "uvicorn",
       "--host=0.0.0.0",
       `--port=${port}`,
       workers,
-      `--timeout-graceful-shutdown=\${OPSCREW_PYTHON_DRAIN_SECONDS}`,
+      `--timeout-graceful-shutdown=${drain}`,
       "--proxy-headers",
       trusted,
       ...(max > 0 ? [`--limit-max-requests=${max}`, `--limit-max-requests-jitter=${jitter}`] : []),
@@ -212,7 +263,7 @@ export function pythonWebCommand(
     workers,
     ...(runtime === "gunicorn-uvicorn" ? ["--worker-class=uvicorn_worker.UvicornWorker"] : []),
     "--worker-tmp-dir=/tmp",
-    `--graceful-timeout=\${OPSCREW_PYTHON_DRAIN_SECONDS}`,
+    `--graceful-timeout=${drain}`,
     trusted,
     ...(max > 0 ? [`--max-requests=${max}`, `--max-requests-jitter=${jitter}`] : []),
     ...(at === undefined ? [] : [`--chdir=${at}`]),
@@ -220,10 +271,23 @@ export function pythonWebCommand(
   ];
 }
 
-const SERVER_TITLE: Record<PythonWorkerServer, string> = {
+const SERVER_TITLE: Record<PythonRuntime, string> = {
   gunicorn: "Gunicorn with its WSGI workers",
   "gunicorn-uvicorn": "Gunicorn with Uvicorn's ASGI workers (uvicorn-worker)",
   uvicorn: "Uvicorn with its own workers",
+  granian: "Granian with its workers",
+  hypercorn: "Hypercorn with its workers",
+  daphne: "Daphne, Django Channels' server, in one process",
+};
+
+/** The server's name in an error. */
+const SERVER_NAME: Record<PythonRuntime, string> = {
+  gunicorn: "Gunicorn",
+  "gunicorn-uvicorn": "Gunicorn with Uvicorn's workers",
+  uvicorn: "Uvicorn",
+  granian: "Granian",
+  hypercorn: "Hypercorn",
+  daphne: "Daphne",
 };
 
 /**
@@ -246,10 +310,13 @@ function keptFolders(kept: KeptFolders): string[] {
 }
 
 /** The packages each server needs, which the image adds when the app's dependencies lack them. */
-const SERVER_PACKAGES: Record<PythonWorkerServer, ("gunicorn" | "uvicorn" | "uvicorn_worker")[]> = {
+const SERVER_PACKAGES: Record<PythonRuntime, Parameters<typeof pythonServer>[0][]> = {
   gunicorn: ["gunicorn"],
   "gunicorn-uvicorn": ["gunicorn", "uvicorn_worker"],
   uvicorn: ["uvicorn"],
+  granian: ["granian"],
+  hypercorn: ["hypercorn"],
+  daphne: ["daphne"],
 };
 
 /** A package's lowest release OpsCrew's flags need, and why. */
@@ -258,41 +325,51 @@ interface MinimumVersion {
   name: string;
   major: number;
   minor: number;
+  /** Compared only when set. */
+  patch?: number;
   why: string;
 }
 
 /**
  * The releases {@link pythonWebCommand}'s flags need: network ranges in `--forwarded-allow-ips`
  * (Gunicorn 23.0, Uvicorn 0.31.0; Uvicorn's worker for Gunicorn hands Gunicorn's ranges to
- * Uvicorn's proxy headers) and Uvicorn's `--limit-max-requests-jitter` (0.41.0).
+ * Uvicorn's proxy headers), Uvicorn's `--limit-max-requests-jitter` (0.41.0), Granian's
+ * `--workers-kill-timeout` as 2.8.5 keeps it (fixed in 2.7.6 and 2.8.5), Hypercorn's own WSGI
+ * serving and its closing of idle connections on a graceful stop (0.14) and `--max-requests`
+ * (0.16), and Daphne's fixes for CVE-2026-44545 and CVE-2026-44546 (4.2.2).
  */
-function minimumVersions(runtime: PythonWorkerServer, build: PythonImageBuild): MinimumVersion[] {
+function minimumVersions(runtime: PythonRuntime, build: PythonImageBuild): MinimumVersion[] {
   const ranges = "trusting forwarded headers from network ranges";
   const gunicorn = { name: "gunicorn", major: 23, minor: 0, why: ranges };
+  const limited = (build.pythonMaxRequests ?? 0) > 0;
   if (runtime === "gunicorn") return [gunicorn];
   if (runtime === "gunicorn-uvicorn") {
     return [gunicorn, { name: "uvicorn", major: 0, minor: 31, why: ranges }];
   }
-  return (build.pythonMaxRequests ?? 0) > 0
+  if (runtime === "granian") {
+    const why = "killing a worker only after the drain (--workers-kill-timeout)";
+    return [{ name: "granian", major: 2, minor: 8, patch: 5, why }];
+  }
+  if (runtime === "hypercorn") {
+    return limited
+      ? [{ name: "hypercorn", major: 0, minor: 16, why: "pythonMaxRequests (--max-requests)" }]
+      : [{ name: "hypercorn", major: 0, minor: 14, why: "closing idle connections on a stop" }];
+  }
+  if (runtime === "daphne") {
+    const why = "the fixes for CVE-2026-44545 and CVE-2026-44546";
+    return [{ name: "daphne", major: 4, minor: 2, patch: 2, why }];
+  }
+  return limited
     ? [{ name: "uvicorn", major: 0, minor: 41, why: `${ranges} and jitter on pythonMaxRequests` }]
     : [{ name: "uvicorn", major: 0, minor: 31, why: ranges }];
 }
 
 /** A `RUN` that fails the build, with what to do, when the installed `min.name` is older. */
 function versionCheck(min: MinimumVersion): string {
-  const at = `${min.major}.${min.minor}`;
+  const parts = [min.major, min.minor, ...(min.patch === undefined ? [] : [min.patch])];
+  const at = parts.join(".");
   const message = `'OpsCrew: ${min.name} ' + v + ' is installed, and OpsCrew needs ${at} or later for ${min.why}; require ${min.name}>=${at} in the app dependencies.'`;
-  return `RUN python -c "import importlib.metadata as m, re, sys; v = m.version('${min.name}'); sys.exit(0 if tuple(int(p) for p in re.findall('[0-9]+', v)[:2]) >= (${min.major}, ${min.minor}) else ${message})"`;
-}
-
-/** `runtime` when this module renders it. */
-function workerServer(runtime: PythonRuntime): PythonWorkerServer {
-  if (WORKER_SERVERS.includes(runtime)) return runtime as PythonWorkerServer;
-  throw new OpsCrewError(
-    "INVALID_INPUT",
-    `OpsCrew can't write a Dockerfile for pythonRuntime "${runtime}" yet.`,
-    { hint: 'Choose "gunicorn", "gunicorn-uvicorn" or "uvicorn", or remove pythonRuntime.' },
-  );
+  return `RUN python -c "import importlib.metadata as m, re, sys; v = m.version('${min.name}'); sys.exit(0 if tuple(int(p) for p in re.findall('[0-9]+', v)[:${parts.length}]) >= (${parts.join(", ")}) else ${message})"`;
 }
 
 /** The interface each framework detection names is served over; Django has both. */
@@ -304,21 +381,83 @@ const FRAMEWORK_INTERFACE: Readonly<Record<string, PythonInterface>> = {
   flask: "wsgi",
 };
 
-/** Refuses a framework served over an interface `runtime` doesn't serve (`PYTHON_RUNTIME_MATRIX`). */
-function checkFramework(runtime: PythonWorkerServer, framework: string): void {
-  const needs = FRAMEWORK_INTERFACE[framework];
-  const serves: readonly PythonInterface[] = PYTHON_RUNTIME_MATRIX[runtime].interfaces;
-  if (needs === undefined || serves.includes(needs)) return;
-  throw new OpsCrewError(
-    "INVALID_INPUT",
-    `pythonRuntime "${runtime}" can't serve this ${framework} app: ${runtime === "gunicorn" ? "Gunicorn's own workers serve only WSGI apps" : "it serves only ASGI apps"}.`,
-    {
-      hint:
-        runtime === "gunicorn"
-          ? 'Set pythonRuntime to "gunicorn-uvicorn" or "uvicorn".'
-          : 'Set pythonRuntime to "gunicorn".',
-    },
-  );
+/** The framework's column in `PYTHON_RUNTIME_MATRIX`. */
+function matrixFramework(framework: string): PythonFramework {
+  return framework === "django" || framework === "fastapi" || framework === "flask"
+    ? framework
+    : "python";
+}
+
+const FRAMEWORK_TITLE: Record<PythonFramework, string> = {
+  django: "Django",
+  fastapi: "FastAPI",
+  flask: "Flask",
+  python: "other Python",
+};
+
+const upper = (iface: PythonInterface) => iface.toUpperCase();
+
+/** `"a"`, `"a" or "b"`, `"a", "b" or "c"`. */
+function either(values: readonly string[]): string {
+  const quoted = values.map((value) => `"${value}"`);
+  return quoted.length === 1
+    ? (quoted[0] as string)
+    : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`;
+}
+
+/** The runtimes `PYTHON_RUNTIME_MATRIX` lets serve `framework` over `iface`, for a hint. */
+function runtimesFor(framework: PythonFramework, iface: PythonInterface): string {
+  const runtimes = PYTHON_RUNTIMES.filter((runtime) => {
+    const row = PYTHON_RUNTIME_MATRIX[runtime];
+    const interfaces: readonly PythonInterface[] = row.interfaces;
+    const frameworks: readonly PythonFramework[] = row.frameworks;
+    return interfaces.includes(iface) && frameworks.includes(framework);
+  });
+  return `Set pythonRuntime to ${either(runtimes)}.`;
+}
+
+/**
+ * The interface the server calls the app over: `pythonInterface`, else the one the framework
+ * speaks, else ASGI where the runtime serves it (Django, a plain callable), else the runtime's
+ * own. Refuses an interface the framework doesn't speak, one the runtime doesn't serve, or a
+ * framework the runtime doesn't serve (`PYTHON_RUNTIME_MATRIX`).
+ */
+function servedInterface(
+  runtime: PythonRuntime,
+  build: Pick<PythonImageBuild, "pythonInterface">,
+  framework: string,
+): PythonInterface {
+  const row = PYTHON_RUNTIME_MATRIX[runtime];
+  const serves: readonly PythonInterface[] = row.interfaces;
+  const speaks = FRAMEWORK_INTERFACE[framework];
+  const kind = matrixFramework(framework);
+  const chosen =
+    build.pythonInterface ??
+    speaks ??
+    (serves.includes("asgi") ? "asgi" : (serves[0] as PythonInterface));
+  if (speaks !== undefined && chosen !== speaks) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `pythonInterface "${chosen}" can't serve this ${framework} app: this ${framework} app is ${speaks === "asgi" ? "an" : "a"} ${upper(speaks)} app, not ${upper(chosen)}; set pythonInterface to "${speaks}", or remove it.`,
+      { hint: `Set app.build.pythonInterface to "${speaks}".` },
+    );
+  }
+  if (!serves.includes(chosen)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `pythonRuntime "${runtime}" can't serve this ${framework} app over ${upper(chosen)}: ${runtime === "gunicorn" ? "Gunicorn's own workers serve only WSGI apps" : `it serves only ${serves.map(upper).join(" and ")} apps`}.`,
+      { hint: runtimesFor(kind, chosen) },
+    );
+  }
+  const frameworks: readonly PythonFramework[] = row.frameworks;
+  if (!frameworks.includes(kind)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `pythonRuntime "${runtime}" can't serve this ${framework} app: ${SERVER_NAME[runtime]} serves only ${frameworks.map((f) => FRAMEWORK_TITLE[f]).join(", ")} apps.`,
+      { hint: runtimesFor(kind, chosen) },
+    );
+  }
+  return chosen;
 }
 
 /** An importable `module:callable`, or a factory `module:callable()` (Flask's `create_app()`). */
@@ -333,7 +472,7 @@ const FOLDER =
  * subfolder, that folder, and the target without it (`src.config.wsgi:application` from `src` is
  * `config.wsgi:application`).
  */
-function servedTarget(app: PythonServedApp): { target: string; folder: string } {
+function servedTarget(app: PythonServedApp, iface: PythonInterface): PythonServedTarget {
   if (!TARGET.test(app.target)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -342,7 +481,7 @@ function servedTarget(app: PythonServedApp): { target: string; folder: string } 
     );
   }
   const folder = app.framework === "django" ? (app.managePyFolder ?? ".") : ".";
-  if (folder === ".") return { target: app.target, folder };
+  if (folder === ".") return { target: app.target, folder, interface: iface };
   const prefix = `${folder.split("/").join(".")}.`;
   if (!FOLDER.test(folder) || !app.target.startsWith(prefix)) {
     throw new OpsCrewError(
@@ -351,7 +490,7 @@ function servedTarget(app: PythonServedApp): { target: string; folder: string } 
       { hint: "Name the WSGI or ASGI application in your settings as manage.py imports it." },
     );
   }
-  return { target: app.target.slice(prefix.length), folder };
+  return { target: app.target.slice(prefix.length), folder, interface: iface };
 }
 
 /** The generated Python stack a framework's notes name. */
