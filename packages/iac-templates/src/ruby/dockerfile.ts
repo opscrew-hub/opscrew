@@ -1,0 +1,376 @@
+/**
+ * Feature 085's shared Ruby image (T8503): the multi-stage Dockerfile every Ruby runtime's image
+ * is, given the runtime's web server ({@link RubyWebServer}; Puma and Puma behind Thruster are
+ * T8504's, Falcon T8505's).
+ *
+ * - `base`: the pinned `ruby:<minor>-slim-trixie` ({@link RUBY_RUNTIME_IMAGES}) with the settings
+ *   the build and the app share: production, and Bundler installing from `Gemfile.lock` without
+ *   the development and test groups.
+ * - `build`: compilers and the headers of the app's native gems (and of its database's client
+ *   library), only here; the gems; for a Rails app with Bootsnap its cache, compiled into
+ *   `/app/.bootsnap`, which the app reads read-only (`BOOTSNAP_READONLY`: the app's files are
+ *   root's); for jsbundling-rails and cssbundling-rails the pinned Node.js and the front end's
+ *   packages; and for a Rails app with an asset pipeline the assets, compiled with Rails' throwaway
+ *   `SECRET_KEY_BASE_DUMMY` for that step only: no real secret (`SECRET_KEY_BASE`,
+ *   `RAILS_MASTER_KEY`, `config/master.key`) reaches the build, and `.dockerignore` keeps `*.key`
+ *   out of it.
+ * - the image: `base` with jemalloc (`libjemalloc2`, preloaded from one path on amd64 and arm64)
+ *   and the database's client library, no compiler; the gems and the app from `build`, the app's
+ *   files root's; Rails' `tmp/` and the folders a volume keeps the app user's; the pinned tini as
+ *   PID 1 and the shared entrypoint ({@link rubyEntrypointSh}), which sizes `WEB_CONCURRENCY` and
+ *   starts the web server, or runs a worker's command as it is; YJIT on; uid 10001.
+ */
+import { listText, OpsCrewError, orText } from "@opscrew/core";
+import {
+  type ProjectFacts,
+  RUBY_RUNTIME_MATRIX,
+  RUBY_VERSIONS,
+  type RubyFramework,
+  type RubyRuntime,
+} from "@opscrew/plan-schema";
+import { nodeDebianImage, nodeMajor, type ResolveImageDigest, tagOnlyNote } from "../docker/images";
+import {
+  appDirectory,
+  copy,
+  jsInstall,
+  type KeptFolders,
+  runAs,
+  supercronic,
+} from "../docker/stacks";
+import {
+  IMAGES,
+  type PinArch,
+  RUBY_RUNTIME_IMAGES,
+  RUNTIME_DEFAULTS,
+  type RubyMinor,
+  TOOLS,
+  toolDownloadUrl,
+} from "../pins";
+import {
+  RUBY_ENTRYPOINT_PATH,
+  RUBY_IMAGE_ENTRYPOINT,
+  RUBY_RUNTIME_USER,
+  rubyEntrypointSh,
+} from "./entrypoint";
+import { type RubySizingFields, rubySizerEnv } from "./sizer";
+
+/**
+ * What decides how the image builds the app: detection's `detectRubyRuntime` signals, passed as
+ * they are (the same shape, copied since iac-templates does not depend on detect).
+ */
+export interface RubyBuiltApp {
+  /** `rails`, or `ruby` for another Rack app. */
+  framework: RubyFramework;
+  /** Whether the app installs Bootsnap in production. */
+  bootsnap: boolean;
+  /**
+   * The asset pipelines and the gems that feed them the app installs in production
+   * (`detectRubyRuntime().assetPipelines`): `propshaft`, `sprockets`, `importmap`, `vite`,
+   * `jsbundling`, `cssbundling`, `tailwindcss`, `dartsass`.
+   */
+  assetPipelines: readonly string[];
+}
+
+/** The web server a runtime's renderer gives the image. */
+export interface RubyWebServer {
+  /** For the Dockerfile's notes, such as "Puma with its workers". */
+  title: string;
+  /** Its command, word by word, as {@link rubyEntrypointSh} takes it. */
+  command: readonly string[];
+}
+
+/** The `app.build` fields the image reads. */
+export interface RubyImageBuild extends RubySizingFields {
+  rubyRuntime: RubyRuntime;
+  rubyVersion?: RubyMinor;
+  rubyThreads?: number;
+  rubyYjit?: boolean;
+  rubyJemalloc?: boolean;
+  /** The plan's runtime (`app.build.runtime`): its Ruby version when `rubyVersion` is left out. */
+  runtime?: { language: string; version?: string | undefined };
+}
+
+/** What {@link rubyRuntimeDockerfile} renders the image of. */
+export interface RubyImageOptions {
+  build: RubyImageBuild;
+  app: RubyBuiltApp;
+  web: RubyWebServer;
+  /** The port the server listens on. */
+  port: number;
+  /** The app's plan, which the Dockerfile's notes name. */
+  planFile: string;
+  /** The image's architecture when the plan has a cron job, for supercronic. */
+  cron?: PinArch;
+  kept?: KeptFolders;
+  /** Finds the digest of a Node.js image OpsCrew has no pin for, as for the other Dockerfiles. */
+  resolveImageDigest?: ResolveImageDigest;
+}
+
+/** Puma's threads per worker (`RAILS_MAX_THREADS`) when `rubyThreads` is left out: Rails' own default since 7.2. */
+export const RUBY_DEFAULT_THREADS = 3;
+
+/** Where a Rails app's Bootsnap cache is compiled at build time and read when it runs. */
+const BOOTSNAP_CACHE = "/app/.bootsnap";
+
+/** Where the image preloads jemalloc from, on every architecture. */
+const JEMALLOC = "/usr/local/lib/libjemalloc.so.2";
+
+/** The stage that holds the pinned tini for the build's architecture (`TARGETARCH`). */
+const TINI_STAGE = "opscrew-tini";
+
+/** The heredoc end marker of the entrypoint's `COPY`. */
+const HEREDOC = "OPSCREW_EOF";
+
+/** The asset gems whose build runs Node.js and a package manager. */
+const NODE_PIPELINES = ["jsbundling", "cssbundling"];
+
+/**
+ * The Ruby minor the image is built with: `rubyVersion`, else the plan's Ruby runtime version (the
+ * one the app declares), else OpsCrew's default.
+ * @throws OpsCrewError `INVALID_INPUT` for a minor OpsCrew has no pinned image for.
+ */
+export function rubyMinor(build: Pick<RubyImageBuild, "rubyVersion" | "runtime">): RubyMinor {
+  const planned =
+    build.runtime?.language === "ruby"
+      ? /^(\d+\.\d+)/.exec(build.runtime.version ?? "")?.[1]
+      : undefined;
+  const minor = build.rubyVersion ?? planned ?? RUNTIME_DEFAULTS.ruby;
+  if (!(RUBY_VERSIONS as readonly string[]).includes(minor)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `OpsCrew builds Ruby images for Ruby ${listText(RUBY_VERSIONS)}, and this app runs Ruby ${minor}.`,
+      {
+        hint: `Move the app to one of those (its .ruby-version and the Gemfile's ruby line), then set app.build.rubyVersion to it, such as "${RUNTIME_DEFAULTS.ruby}".`,
+      },
+    );
+  }
+  return minor as RubyMinor;
+}
+
+/**
+ * The Dockerfile of the image for the plan's Ruby runtime (module comment), from the app's facts
+ * (its folder, its database services, its package manager and Node.js version) and `options`.
+ * @throws OpsCrewError `INVALID_INPUT` for a framework the runtime doesn't serve
+ * (`RUBY_RUNTIME_MATRIX`), a Ruby version OpsCrew has no image for ({@link rubyMinor}), or a
+ * jsbundling-rails or cssbundling-rails front end built with another package manager than npm,
+ * pnpm or Yarn.
+ */
+export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOptions): string {
+  const { build, app, web, port, planFile } = options;
+  const runtime = build.rubyRuntime;
+  checkFramework(runtime, app.framework);
+  const minor = rubyMinor(build);
+  const dir = appDirectory(facts);
+  const rails = app.framework === "rails";
+  const bootsnap = rails && app.bootsnap;
+  const assets = rails && app.assetPipelines.length > 0;
+  const node = app.assetPipelines.some((p) => NODE_PIPELINES.includes(p))
+    ? nodeDebianImage(nodeMajor(facts, undefined), options.resolveImageDigest)
+    : undefined;
+  if (node !== undefined) checkPackageManager(facts);
+  const jemalloc = build.rubyJemalloc !== false;
+  const db = databasePackages(facts);
+  const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
+  const kept = options.kept ?? {};
+  const writable = [
+    ...(rails ? ["tmp/cache", "tmp/pids", "tmp/sockets"] : []),
+    ...keptFolders(kept),
+  ];
+  const owned = [...(rails ? ["tmp"] : []), ...keptFolders(kept)];
+  const runtimePackages = [...(jemalloc ? ["libjemalloc2"] : []), ...db.runtime];
+  const env: Record<string, string> = {
+    PORT: String(port),
+    ...(jemalloc ? { LD_PRELOAD: JEMALLOC } : {}),
+    ...(build.rubyYjit === false ? {} : { RUBY_YJIT_ENABLE: "1" }),
+    ...(rails ? { RAILS_LOG_TO_STDOUT: "1", RAILS_SERVE_STATIC_FILES: "1" } : {}),
+    ...(bootsnap ? { BOOTSNAP_READONLY: "1" } : {}),
+    ...(RUBY_RUNTIME_MATRIX[runtime].threads
+      ? { RAILS_MAX_THREADS: String(build.rubyThreads ?? RUBY_DEFAULT_THREADS) }
+      : {}),
+    ...rubySizerEnv(build),
+  };
+  const entrypoint = rubyEntrypointSh({ runtime, webCommand: web.command });
+  return [
+    `# syntax=${IMAGES.dockerfileSyntax.ref}`,
+    `# Generated by OpsCrew (ruby-${rails ? "rails" : "rack"}). You own this file: edit it freely; OpsCrew only creates it`,
+    "# when it is missing.",
+    ...(node === undefined ? [] : tagOnlyNote(node, "COPY --from= lines")),
+    `# The server: ${web.title} (rubyRuntime "${runtime}" in ${planFile}), as uid 10001 under`,
+    "# tini, with the workers sized from the container's CPU and memory when it starts.",
+    ...(dir === "."
+      ? []
+      : [`# Built from the repository root; only ${dir} is copied into the image.`]),
+    "",
+    "# tini, PID 1, pinned by SHA-256 for each architecture; the build downloads only its own.",
+    ...(["amd64", "arm64"] as const).flatMap((arch) => [
+      `FROM scratch AS ${TINI_STAGE}-${arch}`,
+      `ADD --checksum=sha256:${TOOLS.tini.sha256[arch]} --chmod=755 ${toolDownloadUrl("tini", arch)} /tini`,
+    ]),
+    `FROM ${TINI_STAGE}-\${TARGETARCH} AS ${TINI_STAGE}`,
+    "",
+    `# Ruby ${minor} on Debian, with the settings the build and the app share: the gems install from`,
+    "# Gemfile.lock, without the development and test groups.",
+    `FROM ${RUBY_RUNTIME_IMAGES[minor].ref} AS base`,
+    "WORKDIR /app",
+    envLine({
+      RAILS_ENV: "production",
+      RACK_ENV: "production",
+      BUNDLE_DEPLOYMENT: "1",
+      BUNDLE_PATH: "/usr/local/bundle",
+      BUNDLE_WITHOUT: "development:test",
+      ...(bootsnap ? { BOOTSNAP_CACHE_DIR: BOOTSNAP_CACHE } : {}),
+    }),
+    "",
+    "# The build: compilers and the headers the app's native gems build against stay in this stage.",
+    "FROM base AS build",
+    aptInstall(["build-essential", "git", "pkg-config", "libyaml-dev", ...db.build]),
+    copy("COPY", [from("Gemfile"), from("Gemfile.lock*")], "./"),
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell syntax, not a JavaScript template.
+    'RUN bundle install && rm -rf ~/.bundle "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git',
+    ...(bootsnap
+      ? [
+          "# Bootsnap's cache of the gems and the app, which the app reads read-only (one job: QEMU's",
+          "# arm64 builds hang on more, rails/bootsnap#495).",
+          "RUN bundle exec bootsnap precompile -j 1 --gemfile",
+        ]
+      : []),
+    ...(node === undefined
+      ? []
+      : [
+          "# Node.js and npm for jsbundling-rails and cssbundling-rails, in this stage only.",
+          `COPY --from=${node.ref} /usr/local/bin/node /usr/local/bin/node`,
+          `COPY --from=${node.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,
+          "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
+        ]),
+    copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
+    ...(bootsnap ? ["RUN bundle exec bootsnap precompile -j 1 app/ lib/"] : []),
+    ...(node === undefined
+      ? []
+      : ["# The front end's packages, which the asset build bundles.", `RUN ${jsInstall(facts)}`]),
+    ...(assets
+      ? [
+          "# The assets, compiled with Rails' throwaway SECRET_KEY_BASE_DUMMY for this step only: the app's",
+          "# secrets are set only when the container runs.",
+          `RUN SECRET_KEY_BASE_DUMMY=1 bundle exec rails assets:precompile && rm -rf tmp/cache${node === undefined ? "" : " node_modules"}`,
+        ]
+      : []),
+    "",
+    `# The image: Ruby and the app's gems and files, no compiler${jemalloc ? ", jemalloc as Ruby's allocator" : ""}.`,
+    "FROM base",
+    ...supercronic(options.cron, planFile),
+    ...(runtimePackages.length === 0
+      ? []
+      : [
+          aptInstall(
+            runtimePackages,
+            jemalloc
+              ? [
+                  `ln -s "/usr/lib/$(uname -m)-linux-gnu/libjemalloc.so.2" ${JEMALLOC}`,
+                  `test -e ${JEMALLOC}`,
+                ]
+              : [],
+          ),
+        ]),
+    `RUN useradd --create-home --uid 10001 app`,
+    "# The gems and the app's files stay root's: the app's user reads them and writes only to /tmp,",
+    `# ${rails ? "Rails' tmp/ and " : ""}its volumes.`,
+    "COPY --from=build /usr/local/bundle /usr/local/bundle",
+    "COPY --from=build /app /app",
+    ...(writable.length === 0
+      ? []
+      : [`RUN mkdir -p ${writable.join(" ")} && chown -R ${RUBY_RUNTIME_USER} ${owned.join(" ")}`]),
+    `COPY --from=${TINI_STAGE} /tini /usr/local/bin/tini`,
+    "# OpsCrew's entrypoint: it sizes the workers (WEB_CONCURRENCY), then starts the server; with a",
+    "# command (a worker, cron, the release command) it runs that instead.",
+    `COPY --chmod=755 <<'${HEREDOC}' ${RUBY_ENTRYPOINT_PATH}`,
+    ...heredocBody(entrypoint),
+    HEREDOC,
+    envLine(env),
+    ...runAs(RUBY_RUNTIME_USER, kept, planFile),
+    `EXPOSE ${port}`,
+    "STOPSIGNAL SIGTERM",
+    `ENTRYPOINT [${RUBY_IMAGE_ENTRYPOINT.map((word) => JSON.stringify(word)).join(", ")}]`,
+    "",
+  ].join("\n");
+}
+
+/** Refuses a framework `runtime`'s {@link RUBY_RUNTIME_MATRIX} row leaves out. */
+function checkFramework(runtime: RubyRuntime, framework: RubyFramework): void {
+  const frameworks: readonly RubyFramework[] = RUBY_RUNTIME_MATRIX[runtime].frameworks;
+  if (frameworks.includes(framework)) return;
+  const others = (Object.keys(RUBY_RUNTIME_MATRIX) as RubyRuntime[]).filter((other) => {
+    const served: readonly RubyFramework[] = RUBY_RUNTIME_MATRIX[other].frameworks;
+    return served.includes(framework);
+  });
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `rubyRuntime "${runtime}" can't serve this app: it serves only ${orText(frameworks.map((f) => (f === "rails" ? "Rails" : "Rack")))} apps.`,
+    { hint: `Set rubyRuntime to ${orText(others.map((other) => `"${other}"`))}.` },
+  );
+}
+
+/** Refuses a front end the build has no package manager for: it has Node.js and npm only. */
+function checkPackageManager(facts: ProjectFacts): void {
+  const pm = facts.packageManager;
+  if (pm === "npm" || pm === "pnpm" || pm === "yarn") return;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `OpsCrew's Ruby images build jsbundling-rails and cssbundling-rails front ends with npm, pnpm or Yarn, and this app uses ${pm}.`,
+    {
+      hint: "Build the front end with npm, pnpm or Yarn (set packageManager in package.json), or build the image with your own Dockerfile.",
+    },
+  );
+}
+
+/**
+ * The Debian packages of the app's database client for its gems: the headers `pg` and `mysql2`
+ * build against, in the build stage, and the library they load, in the image.
+ */
+function databasePackages(facts: ProjectFacts): { build: string[]; runtime: string[] } {
+  const kinds = new Set(facts.services.map((service) => service.kind));
+  const mysql = kinds.has("mysql") || kinds.has("mariadb");
+  return {
+    build: [
+      ...(kinds.has("postgres") ? ["libpq-dev"] : []),
+      ...(mysql ? ["default-libmysqlclient-dev"] : []),
+    ],
+    runtime: [...(kinds.has("postgres") ? ["libpq5"] : []), ...(mysql ? ["libmariadb3"] : [])],
+  };
+}
+
+/** The folders a volume keeps (SQLite's, the kept folder, the named volumes), sorted. */
+function keptFolders(kept: KeptFolders): string[] {
+  return [kept.sqlite, kept.files, ...(kept.volumes ?? []).map((volume) => volume.folder)]
+    .filter((folder): folder is string => folder !== undefined)
+    .sort();
+}
+
+/** One `RUN` installing `packages` with apt, then `after`, leaving no package lists behind. */
+function aptInstall(packages: readonly string[], after: readonly string[] = []): string {
+  return [
+    `RUN apt-get update && apt-get install -y --no-install-recommends ${packages.join(" ")}`,
+    ...after,
+    "rm -rf /var/lib/apt/lists/*",
+  ].join(" && ");
+}
+
+/** One `ENV` line setting `env` (values hold no space or quote). */
+function envLine(env: Record<string, string>): string {
+  return `ENV ${Object.entries(env)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(" ")}`;
+}
+
+/**
+ * `content`'s lines for the heredoc, which can't hold its end marker, nor a line a reader of the
+ * Dockerfile would take for a `FROM`.
+ */
+function heredocBody(content: string): string[] {
+  const lines = content.trimEnd().split("\n");
+  for (const line of lines) {
+    if (line === HEREDOC || /^\s*from\s/i.test(line)) {
+      throw new Error(`OpsCrew's entrypoint has a line a Dockerfile heredoc can't hold: ${line}`);
+    }
+  }
+  return lines;
+}
