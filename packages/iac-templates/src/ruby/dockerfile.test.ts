@@ -422,39 +422,12 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails, cssbundling-rails an
         "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
       ]);
       expect(steps).toContain(`RUN ${jsInstall(YARN)}`);
-      expect(at(jsInstall(YARN))).toBeGreaterThan(at("/usr/local/bin/npx"));
-      expect(at(jsInstall(YARN))).toBeLessThan(at("COPY . ./"));
-      expect(at("assets:precompile")).toBeGreaterThan(at("COPY . ./"));
+      expect(at(jsInstall(YARN))).toBeGreaterThan(at("COPY . ./"));
+      expect(at(jsInstall(YARN))).toBeLessThan(at("assets:precompile"));
       expect(steps.at(-1)).toBe(`${ASSETS} node_modules`);
       expect(runtime).not.toContain("node");
     },
   );
-
-  it("installs the packages from the front end's manifest, lockfile and settings before the app's files", () => {
-    // A change to the app's code then reuses the installed packages; the assets still build after it.
-    const app = { ...RAILS_8, assetPipelines: ["jsbundling", "propshaft"] };
-    const PACKAGES =
-      "COPY package.json package-lock.json* yarn.lock* pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc* .yarnrc* ./";
-    const NPM = facts({ languages: ["javascript", "ruby"], packageManager: "npm" });
-    const PNPM = facts({ languages: ["javascript", "ruby"], packageManager: "pnpm" });
-    const cases: [ProjectFacts, string[]][] = [
-      [NPM, [PACKAGES, `RUN ${jsInstall(NPM)}`]],
-      [PNPM, [PACKAGES, `RUN ${jsInstall(PNPM)}`]],
-      // Yarn 2 and later also read .yarn/ (its releases and plugins that .yarnrc.yml names).
-      [YARN, [PACKAGES, 'COPY [".yar[n]", "./.yarn/"]', `RUN ${jsInstall(YARN)}`]],
-    ];
-    for (const [f, expected] of cases) {
-      const steps = instructions(stages(render({ app }, f)).build);
-      const at = steps.indexOf(PACKAGES);
-      expect(steps.slice(at, at + expected.length + 1)).toEqual([...expected, "COPY . ./"]);
-      expect(steps.at(-1)).toBe(`${ASSETS} node_modules`);
-    }
-    const shop = render({ app }, facts({ ...YARN, appDir: "apps/shop" }));
-    expect(shop).toContain(
-      "\nCOPY apps/shop/package.json apps/shop/package-lock.json* apps/shop/yarn.lock* apps/shop/pnpm-lock.yaml* apps/shop/pnpm-workspace.yaml* apps/shop/.npmrc* apps/shop/.yarnrc* ./\n",
-    );
-    expect(shop).toContain('\nCOPY ["apps/shop/.yar[n]", "./.yarn/"]\n');
-  });
 
   it("adds no Node to a Rack app on Vite Ruby, whose assets the image doesn't build", () => {
     // Only a Rails app's assets:precompile runs Vite's build; Node would only ship node_modules.

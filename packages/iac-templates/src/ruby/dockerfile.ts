@@ -10,13 +10,12 @@
  *   library), only here; the gems; for a Rails app with Bootsnap its cache, compiled into
  *   `/app/.bootsnap`, which the app reads read-only (`BOOTSNAP_READONLY`: the app's files are
  *   root's); for a Rails app on jsbundling-rails, cssbundling-rails or Vite Ruby the pinned
- *   Node.js and the front end's packages, installed before the app's files; and for a Rails app
- *   with an asset pipeline the assets, compiled with
- *   throwaway keys set inline on that RUN line only (Rails 7.1+'s `SECRET_KEY_BASE_DUMMY`, and
- *   {@link ASSETS_PLACEHOLDER_KEY} as `SECRET_KEY_BASE` for older Rails, which ignores the dummy),
- *   never in an `ENV` or `ARG`, so neither reaches the image: no real secret (`SECRET_KEY_BASE`,
- *   `RAILS_MASTER_KEY`, `config/master.key`) reaches the build, and `.dockerignore` keeps `*.key`
- *   out of it.
+ *   Node.js and the front end's packages; and for a Rails app with an asset pipeline the assets,
+ *   compiled with throwaway keys set inline on that RUN line only (Rails 7.1+'s
+ *   `SECRET_KEY_BASE_DUMMY`, and {@link ASSETS_PLACEHOLDER_KEY} as `SECRET_KEY_BASE` for older
+ *   Rails, which ignores the dummy), never in an `ENV` or `ARG`, so neither reaches the image: no
+ *   real secret (`SECRET_KEY_BASE`, `RAILS_MASTER_KEY`, `config/master.key`) reaches the build,
+ *   and `.dockerignore` keeps `*.key` out of it.
  * - the image: `base` with jemalloc (`libjemalloc2`, preloaded from one path on amd64 and arm64)
  *   and the database's client library, no compiler; the gems and the app from `build`, the app's
  *   files root's; Rails' `tmp/` and the folders a volume keeps the app user's; the pinned tini as
@@ -127,21 +126,6 @@ const HEREDOC = "OPSCREW_EOF";
 
 /** The asset gems whose build runs Node.js and a package manager: the bundling gems, Vite Ruby. */
 const NODE_PIPELINES = ["jsbundling", "cssbundling", "vite"];
-
-/**
- * What the front end's install reads, copied before the app's files: its manifest, the lockfile of
- * each package manager and their settings, all but the manifest optional. Yarn 2 and later also
- * read `.yarn/` (the release and plugins `.yarnrc.yml` names), copied on its own line.
- */
-const FRONT_END_FILES = [
-  "package.json",
-  "package-lock.json*",
-  "yarn.lock*",
-  "pnpm-lock.yaml*",
-  "pnpm-workspace.yaml*",
-  ".npmrc*",
-  ".yarnrc*",
-];
 
 /**
  * The `SECRET_KEY_BASE` of the asset step, for Rails before 7.1, which ignores
@@ -274,14 +258,12 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
           `COPY --from=${node.ref} /usr/local/bin/node /usr/local/bin/node`,
           `COPY --from=${node.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,
           "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
-          "# The front end's packages, which the asset build bundles, installed from its manifest, lockfile",
-          "# and package manager settings before the app's files: a code change doesn't install them again.",
-          copy("COPY", FRONT_END_FILES.map(from), "./"),
-          ...(facts.packageManager === "yarn" ? [copy("COPY", [from(".yar[n]")], "./.yarn/")] : []),
-          `RUN ${jsInstall(facts)}`,
         ]),
     copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
     ...(bootsnap ? ["RUN bundle exec bootsnap precompile -j 1 app/ lib/"] : []),
+    ...(node === undefined
+      ? []
+      : ["# The front end's packages, which the asset build bundles.", `RUN ${jsInstall(facts)}`]),
     ...(assets
       ? [
           "# The assets, compiled with throwaway keys set on this line only: SECRET_KEY_BASE_DUMMY for",
