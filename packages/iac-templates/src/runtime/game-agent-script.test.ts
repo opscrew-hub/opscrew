@@ -870,6 +870,23 @@ describe("the game-server agent's config-edit", () => {
     },
   );
 
+  it("grants no key through a typed entry until the typed agent lands (feature 089)", async () => {
+    const agent = await loadAgent();
+    const typed = {
+      path: "serverfiles/server.properties",
+      format: "properties",
+      fields: [{ pointer: "/motd", access: "read-write", type: "string", maxLength: 64 }],
+    };
+    const reply = await agent.handleAction(
+      { ...CONFIG, writableConfigs: [typed] },
+      edit("cfg-11", { motd: "New" }),
+    );
+
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("Config key not allowlisted: motd");
+    expect(read(file)).toBe(original);
+  });
+
   it("leaves a file of another user as it is, since the agent's copy would change its owner", async () => {
     const agent = await loadAgent();
     // The game's own user owns the file: the edit's first fstat, the file's, reports its ids.

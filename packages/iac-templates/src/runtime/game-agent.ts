@@ -266,8 +266,9 @@ export function checkGameServerAgent(plan: DeployPlan): void {
     }
     if (
       agent.allowedActions.includes("config-edit") &&
-      agent.writableConfigs?.some((cfg) =>
-        cfg.allowedKeys.some((key) => !NATIVE_CONFIG_KEY.test(key)),
+      agent.writableConfigs?.some(
+        (cfg) =>
+          "allowedKeys" in cfg && cfg.allowedKeys.some((key) => !NATIVE_CONFIG_KEY.test(key)),
       )
     ) {
       throw new OpsCrewError("INVALID_INPUT", "A native game config key cannot be safely edited.", {
@@ -428,10 +429,11 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
     auditLogPath: gameAgentAuditLogPath(plan),
     redactionSource: native ? "agent-token" : "container-env-and-agent-token",
     allowedActions: [...agent.allowedActions],
-    writableConfigs: (agent.writableConfigs ?? []).map((entry) => ({
-      path: entry.path,
-      allowedKeys: [...entry.allowedKeys],
-    })),
+    // A typed entry passes through unchanged: until the typed agents (feature 089) it grants no
+    // key, as the Docker agent finds no allowedKeys and the native agent refuses such bounds.
+    writableConfigs: (agent.writableConfigs ?? []).map((entry) =>
+      "allowedKeys" in entry ? { path: entry.path, allowedKeys: [...entry.allowedKeys] } : entry,
+    ),
     ...(agent.updateLimits !== undefined ? { updateLimits: { ...agent.updateLimits } } : {}),
     ...(agent.backupLimits !== undefined ? { backupLimits: { ...agent.backupLimits } } : {}),
     // Only when set (attach is the default), so the bounds of earlier plans keep their hash.

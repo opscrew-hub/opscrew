@@ -17,7 +17,7 @@ import { sha256Hex } from "@opscrew/core";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { noWebProcessPlan } from "../__fixtures__/plans";
-import { renderGameAgentBounds } from "./game-agent";
+import { checkGameServerAgent, renderGameAgentBounds } from "./game-agent";
 import { renderNativeGameAgentScript } from "./native-game-agent-script";
 
 const dir = mkdtempSync(join(tmpdir(), "opscrew-native-agent-"));
@@ -219,6 +219,38 @@ describe("native LinuxGSM action agent (#381)", () => {
       );
     }
   });
+  it("refuses bounds with a typed entry until the typed agent lands (feature 089)", () => {
+    const { env } = folders();
+    const plan = DeployPlanSchema.parse({
+      ...noWebProcessPlan({ provider: "own" }),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: {
+          enabled: true,
+          console: "linuxgsm",
+          ...dataBounds,
+          writableConfigs: [
+            {
+              path: "server.json",
+              format: "json",
+              fields: [{ pointer: "/game/maxPlayers", type: "integer", min: 1, max: 64 }],
+            },
+          ],
+        },
+      },
+    });
+    expect(() => checkGameServerAgent(plan)).not.toThrow();
+    const bounds = JSON.parse(renderGameAgentBounds(plan)?.content ?? "");
+    expect(() =>
+      runData(env, bounds, "--data", {
+        action: "config-edit",
+        path: "server.json",
+        updates: { maxPlayers: "10" },
+      }),
+    ).toThrow("Invalid game data or action bounds.");
+  });
+
   it("refuses bounds granting LinuxGSM's own config files", () => {
     const { env } = folders();
     for (const path of [
