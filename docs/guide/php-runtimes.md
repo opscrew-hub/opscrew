@@ -90,12 +90,62 @@ the plan, and design lists the ones you gave: make those changes in your Dockerf
   optimized autoloader, and runs the app's `post-autoload-dump` scripts with no database, cache
   store or session to reach. An app with a `build` script in `package.json` gets its front end
   built with npm, pnpm or Yarn; a front end that uses another package manager is refused.
-- **Private Composer packages are not supported yet.** The Dockerfile's `composer install` step
-  reads a build secret named `COMPOSER_AUTH`, but no OpsCrew command supplies one, so a package
-  from a registry that needs a login fails to install. Until then, build with your own
-  Dockerfile.
+- **Private Composer packages.** The build's `composer install` step reads Composer's credentials
+  from a build secret named `COMPOSER_AUTH`, when the plan has one; see
+  [Private Composer packages](#private-composer-packages).
 - **A check before the image is used.** OpsCrew checks the files it renders. A serious finding
   refuses the image with the reason; a lesser one is shown as a warning by `npx opscrew adapt`.
+
+### Private Composer packages
+
+An app that installs a package from a registry that needs a login (Private Packagist, a private
+GitHub or GitLab repository, a paid package's own registry) gives the build Composer's own
+`COMPOSER_AUTH` variable. Add it to `app.env` in `opscrew/plan.yaml`, marked as a secret the build
+reads:
+
+```yaml
+app:
+  env:
+    - name: COMPOSER_AUTH
+      secret: true
+      source: user
+      buildSecret: true
+```
+
+Then give it its value, which OpsCrew asks for without showing it. `npx opscrew provision` asks
+too when the value is missing.
+
+```bash
+npx opscrew values set COMPOSER_AUTH
+```
+
+- **The value** is what Composer reads from `COMPOSER_AUTH`: the content of an `auth.json`, as
+  one line of JSON. For a registry with a user name and a password:
+  `{"http-basic":{"repo.example.com":{"username":"<user>","password":"<password>"}}}`. Type or
+  paste it into `values set` only, never into a chat, an issue or a file in the repository.
+- **Where it goes.** Only to the build, as a BuildKit secret mount; in OpsCrew's Dockerfile only
+  the `composer install` step mounts it. It is never a build argument, and it is not in the
+  image's layers, configuration or provenance, in a log, or in the running app's environment.
+- **Where it is kept.** In the deploy pipeline's secret with the build's secret values (on GitHub,
+  the Actions secret `OPSCREW_BUILD_SECRETS`) and with the values OpsCrew keeps on this computer.
+  The plan holds the name only.
+- **Standard FrankenPHP** gets it too: the deploy workflow passes it to Railpack as a build
+  secret, and Railpack's `composer install` step reads build secrets whose names start with
+  `COMPOSER`.
+- **Your own Dockerfile** gets it the same way. Mount it in the step that installs the packages:
+  `RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install …`.
+- **Where OpsCrew refuses the mark.** On a managed cloud (AWS, Azure, Google Cloud), whose
+  workflow builds the image without build secrets; on a hosting account, which builds no image;
+  and with Buildpacks (`app.build.builder: buildpacks`), which has no secret mounts. The message
+  says so, and nothing is built without the credentials.
+- **One value shape GitHub can't pass.** GitHub Actions reads the build's secrets as CSV, so a
+  JSON array of three or more strings in the value (Composer's `custom-headers` with three headers,
+  say) loses some of its quotes there, and `composer install` stops with a JSON error. Use
+  `http-basic`, `bearer` or `github-oauth`, or at most two custom headers. GitLab, Azure Pipelines,
+  Bitbucket and a build on this computer pass the value as it is.
+
+A later `npx opscrew design` keeps the mark. The build secrets in general are described under
+[Values the build needs](builders.md#a-secret-the-build-reads).
 
 ## Settings
 
@@ -384,18 +434,31 @@ that blocks paths bots probe for. For every other app that rule also blocks `/wp
   `/wp` too, and `/wp/xmlrpc.php` is blocked like `/xmlrpc.php`.
 
 `npx opscrew design` says so when the rule is in front of the site. A WordPress site deployed
-with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. On Cloudflare,
-Bunny.net, Fastly and Gcore the rule is on while `security.wafCustomRules` is `true` in
-`opscrew/plan.yaml`, which is the default. With CloudFront it is always on.
+with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. On each of these
+edges the rule is on while `security.wafCustomRules` is `true` in `opscrew/plan.yaml`, which is
+the default; `false` turns the whole rule off.
 
 ### `xmlrpc.php`
 
 nginx serves `xmlrpc.php`, because Jetpack and WordPress's mobile apps use it.
 
 - **Behind an edge with the probe rule,** `/xmlrpc.php` is blocked before it reaches your server,
-  so Jetpack and the mobile apps can't use it either. OpsCrew has no setting that opens this one
-  path: `security.wafCustomRules: false` turns the whole probe rule off, and behind CloudFront
-  nothing turns it off.
+  so Jetpack and the mobile apps can't use it either. To open it for them, set this in
+  `opscrew/plan.yaml`, then run `npx opscrew provision`:
+
+  ```yaml
+  security:
+    wordpressXmlrpc: true
+  ```
+
+  The edge's rule then leaves `/xmlrpc.php` open for this site (on Bedrock `/wp/xmlrpc.php` too)
+  and still blocks `/.env`, `/.git` and `/phpmyadmin`. The setting is off by default and
+  `npx opscrew design` keeps it. Leave it off unless you use Jetpack, the mobile apps or another
+  XML-RPC client: the path is blocked because bots probe it.
+  - **Only a WordPress site has it.** For any other app the setting changes nothing, and design
+    says so.
+  - **On Cloudflare** the site's hostnames move to a third probe rule, so the zone uses
+    [one more WAF custom rule](cloudflare.md#the-rules-opscrew-keeps-in-your-zone).
 - **Without one,** `xmlrpc.php` is reachable, and OpsCrew has no setting that closes it. Put the
   site behind one of the edges above to close it.
 

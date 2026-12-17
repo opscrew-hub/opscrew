@@ -84,7 +84,7 @@ validation rules as `opscrew/plan.yaml`.
 | `app.memoryMb` | Memory limit of the web process, in MB. |
 | `app.maxBodyMb` | Largest request body the reverse proxy accepts, in MB. |
 | `app.capAdd` | Linux capabilities added back to the app's container after `cap_drop: [ALL]`, for an image that starts as root and drops to its own user (gosu, s6-overlay, LinuxGSM). Only the [companions'](companions.md) allowlist: `CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `NET_BIND_SERVICE`, `FOWNER`, `FSETID`, `KILL`, each once; never `SYS_ADMIN`, `NET_ADMIN` or `ALL`. `no-new-privileges` stays. Design copies it into `plan.yaml`, where it is shown and approved with the plan; a value set by hand in `plan.yaml` stays while `declared.yaml` sets none. |
-| `app.env[]` | Variables the app reads: `name` (required), plus optional `secret`, `optional` and `buildArg`. Names only. **Never put secret values here.** |
+| `app.env[]` | Variables the app reads: `name` (required), plus optional `secret`, `optional`, `buildArg` and `buildSecret` (a secret [the build reads](builders.md#a-secret-the-build-reads), only with `secret: true`). Names only. **Never put secret values here.** |
 | `app.build.builder` | Image builder: `generated-dockerfile`, `own-dockerfile`, `buildpacks` or `railpack`. Treated as your own choice (`chosen: user`) and checked against what that builder supports. |
 | `app.build.runtime` | Runtime `{ language, version }` handed to the builder. |
 | `app.build.probe` | Tool inside the image used to probe `healthPath`: `node`, `python`, `ruby`, `php`, `wget`, `bash` or `none`. |

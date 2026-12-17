@@ -234,6 +234,7 @@ import {
   requireWordPressDatabase,
   wordpressCronJob,
   wordpressProbeNote,
+  wordpressXmlrpcIgnored,
 } from "./php-runtime";
 import { designPlacement, onAppServer, type PlacementOptions } from "./placement";
 import { hasPlacement, type PlacementEdits, readPlanWithEdits } from "./placement-edits";
@@ -2190,8 +2191,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     for (const warning of notes.warnings) warn(warning);
   }
   // A WordPress site behind Cloudflare's, Bunny.net's, Gcore's or Fastly's probe rule (T8313).
-  const probes = wordpressProbeNote(facts, behindProbeRule(plan));
+  const probes = wordpressProbeNote(
+    facts,
+    behindProbeRule(plan),
+    plan.security.wordpressXmlrpc === true,
+  );
   if (probes !== undefined) reporter.info(say(probes));
+  const xmlrpcIgnored = wordpressXmlrpcIgnored(plan.security, facts);
+  if (xmlrpcIgnored !== undefined) warn(xmlrpcIgnored);
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
   }

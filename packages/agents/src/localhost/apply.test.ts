@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { runProvision } from "../provision";
@@ -42,6 +43,41 @@ describe("applyLocal's build on this computer", () => {
     expect(build).not.toContain("--secret");
     const appEnv = await readFile(join(appFolder(deps.paths, plan), "app.env"), "utf8");
     expect(appEnv).not.toContain("PLUGINS");
+  });
+
+  it("passes a variable marked as a build secret as a BuildKit secret read from the script's environment, never with --build-arg", async () => {
+    const computer = new FakeComputer();
+    const base = localPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "COMPOSER_AUTH", secret: true, source: "user", buildSecret: true },
+        ],
+      },
+    });
+    const token = fakeSecret("github-token", "composer");
+    const auth = JSON.stringify({ "github-oauth": { "github.com": token } });
+    const { deps, root } = await localProject(plan, computer);
+    await writeFile(join(root, "Dockerfile"), "FROM php:8.4-fpm-alpine\n");
+    await writeFile(join(root, "production.env"), `COMPOSER_AUTH='${auth}'\n`);
+    deps.env.OPSCREW_APP_ENV_FILE = "production.env";
+    await runProvision(deps, { services: { localhost: computer.services() } });
+    const build = computer.scripts.find((s) => s.script.includes("docker build"))?.script ?? "";
+    const command = build.split("\n").find((line) => line.includes("docker build")) ?? "";
+    expect(command).toContain("--secret 'id=COMPOSER_AUTH,env=COMPOSER_AUTH'");
+    expect(command).not.toContain("--build-arg");
+    // The value is only in the script's own environment, which reaches the shell on its stdin.
+    expect(command).not.toContain(token);
+    expect(build.split("\n").filter((line) => line.includes(token))).toEqual([
+      `export COMPOSER_AUTH='${auth}'`,
+    ]);
+    const appEnv = await readFile(join(appFolder(deps.paths, plan), "app.env"), "utf8");
+    expect(appEnv).not.toContain("COMPOSER_AUTH");
+    expect(appEnv).not.toContain(token);
+    expect(deps.reporter.text()).not.toContain(token);
   });
 });
 

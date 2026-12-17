@@ -71,6 +71,8 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       },
     );
   }
+  // Only a WordPress site's rule has the variant that leaves xmlrpc.php open (T8315).
+  const xmlrpc = input.wordpress === true && input.wordpressXmlrpc === true;
   const variables: EdgeVariableSpec[] = [
     ...(input.hasDomainVar
       ? []
@@ -100,6 +102,16 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
             type: "bool",
             description:
               "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open.",
+          },
+        ]
+      : []),
+    ...(xmlrpc
+      ? [
+          {
+            name: "bunny_wordpress_xmlrpc",
+            type: "bool",
+            description:
+              "The WordPress site's /xmlrpc.php stays open in the probe rule too, for Jetpack and the WordPress mobile apps.",
           },
         ]
       : []),
@@ -145,6 +157,7 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
     ...(input.wordpress === true
       ? ([["wordpress", "var.bunny_wordpress"]] as [string, string][])
       : []),
+    ...(xmlrpc ? ([["wordpress_xmlrpc", "var.bunny_wordpress_xmlrpc"]] as [string, string][]) : []),
     ["manage_dns", input.manageDns ? "true" : "false"],
     ...(input.manageDns
       ? ([
@@ -195,6 +208,7 @@ export function renderBunnyRoot(input: EdgeRootInput): EdgeRootContribution {
       bunny_proxied: input.proxied,
       bunny_waf_custom_rules: input.wafCustomRules,
       ...(input.wordpress === true ? { bunny_wordpress: true } : {}),
+      ...(xmlrpc ? { bunny_wordpress_xmlrpc: true } : {}),
       ...(input.manageDns
         ? {
             bunny_dns_zone_id: input.dnsZoneId,

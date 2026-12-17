@@ -621,6 +621,25 @@ describe("when gameServer.agent is enabled", () => {
   });
 });
 
+describe("typed writableConfigs before the typed agents (feature 089)", () => {
+  const typed = {
+    path: "server.json",
+    format: "json",
+    fields: [
+      { pointer: "/game/maxPlayers", access: "read-write", type: "integer", min: 1, max: 64 },
+    ],
+  };
+
+  it("passes a typed entry into the bounds unchanged, with no allowedKeys, and keeps legacy ones", () => {
+    const legacy = { path: "server.properties", allowedKeys: ["motd"] };
+    const bounds = buildGameAgentBounds(
+      gamePlan({ ...FULL_GAME_AGENT, writableConfigs: [typed, legacy] }),
+    );
+    expect(bounds?.writableConfigs).toEqual([typed, legacy]);
+    expect(bounds?.writableConfigs[0]).not.toHaveProperty("allowedKeys");
+  });
+});
+
 describe("console: linuxgsm, the console relay", () => {
   const LINUXGSM_AGENT = {
     enabled: true,

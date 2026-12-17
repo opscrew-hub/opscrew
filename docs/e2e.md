@@ -26,7 +26,8 @@ each cloud provider whose token is set (Hetzner Cloud, DigitalOcean, or both, on
    before the infrastructure plan), which creates a real server (or Droplet). With a Cloudflare
    domain, the app's hostnames must then be in both of OpsCrew's shared rules, found by their
    `ref` (`opscrew-block-probes` and `opscrew-strict-tls`; a WordPress site's hostnames go in
-   `opscrew-block-probes-wordpress` instead of `opscrew-block-probes`).
+   `opscrew-block-probes-wordpress` instead of `opscrew-block-probes`, or
+   `opscrew-block-probes-wordpress-xmlrpc` when its plan sets `security.wordpressXmlrpc`).
 5. It merges the deployment pull request and waits for the `opscrew-deploy.yml` workflow to succeed.
 6. It runs `verify`, checks that the app answers 200 on the health path from `opscrew/plan.yaml`,
    then runs `secure` and `drift` (which must report no differences).
@@ -471,7 +472,8 @@ and the per-hostname settings cost nothing on the Free plan.
      whole rule as Cloudflare returns it, apart from the `version` and `last_updated` it changes on
      its own) and in the same order;
    - OpsCrew's rules, found by their `ref` (`opscrew-block-probes` and `opscrew-strict-tls`, plus
-     `opscrew-block-probes-wordpress` once a WordPress site is in the zone),
+     `opscrew-block-probes-wordpress` once a WordPress site is in the zone, and
+     `opscrew-block-probes-wordpress-xmlrpc` once one sets `security.wordpressXmlrpc`),
      list exactly what they listed before the run plus the hostnames of this run's apps that are
      not destroyed: in DNS-only and proxy mode an app is in both rules, through the tunnel only in
      the probe block. A rule that listed nothing before the run must be gone once no app of the

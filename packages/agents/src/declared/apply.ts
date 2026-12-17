@@ -258,11 +258,11 @@ export function withDeclaredComponents<T extends DeclaredParts>(
 const byName = (a: Variable, b: Variable) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 /**
- * The plan's variables with the declared ones merged in by name: `optional` and `buildArg` as
- * declared, and secret when the plan or the fragment says so (for a variable the plan lacks,
- * detection or a name that looks secret count as the plan), so a declaration never unmarks a
- * secret. A new one is the user's; `PORT` is left out, as design leaves it: it comes from
- * `app.port`.
+ * The plan's variables with the declared ones merged in by name: `optional`, `buildArg` and
+ * `buildSecret` as declared, and secret when the plan or the fragment says so (for a variable the
+ * plan lacks, detection or a name that looks secret count as the plan), so a declaration never
+ * unmarks a secret. A new one is the user's; `PORT` is left out, as design leaves it: it comes
+ * from `app.port`.
  */
 function envWith(
   env: readonly Variable[],
@@ -279,14 +279,16 @@ function envWith(
     const secret =
       (was?.secret ?? found?.secretLikely ?? isSecretLikely(own.name)) || own.secret === true;
     const base: Variable = was ?? { name: own.name, secret, source: "user" };
-    const { optional: _optional, buildArg: _buildArg, ...rest } = base;
+    const { optional: _optional, buildArg: _buildArg, buildSecret: _buildSecret, ...rest } = base;
     const optional = own.optional ?? was?.optional ?? (found?.hasDefault === true && !secret);
     const buildArg = own.buildArg ?? was?.buildArg;
+    const buildSecret = own.buildSecret ?? was?.buildSecret;
     vars.set(own.name, {
       ...rest,
       secret,
       ...(optional === true ? { optional } : {}),
       ...(buildArg === true ? { buildArg } : {}),
+      ...(buildSecret === true ? { buildSecret } : {}),
     });
     added ||= was === undefined;
   }

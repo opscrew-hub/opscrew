@@ -51,6 +51,8 @@ export interface DesignAwsInput {
    * them. Only detected workers (`facts.workers`) add a queue cache.
    */
   readonly runsWorkers?: boolean;
+  /** The plan's `security.wafCustomRules`, for CloudFront's price ({@link awsEdgeDecision}). */
+  readonly wafCustomRules?: boolean;
 }
 
 export interface DesignAwsResult {
@@ -376,7 +378,10 @@ function selectDatabase(
  * CloudFront is listed as an alternative, with its price, in front of an ECS app's load balancer,
  * which turns internal behind CloudFront's VPC origin (research R8.8); the pin on any other compute
  * is refused, on ec2-compose until a later release. `traffic` is what CloudFront is priced for,
- * kept in the config so a later `--set` prices it the same way.
+ * kept in the config so a later `--set` prices it the same way. With the plan's
+ * `security.wafCustomRules` off (`wafCustomRules` false), the distribution behind a load balancer
+ * has no Function, so its calls are neither priced nor named; on `ec2-compose` the Function stays
+ * for the origin's header (T8315).
  */
 export function awsEdgeDecision(input: {
   readonly compute: AwsComputeKind;
@@ -384,6 +389,7 @@ export function awsEdgeDecision(input: {
   readonly region: string;
   readonly pins: AwsPins;
   readonly traffic: AwsCloudFrontTraffic;
+  readonly wafCustomRules?: boolean;
 }): AwsComponentDecision {
   const { pins, region, traffic } = input;
   const keepCloudflareDns = pins.keepCloudflareDns ?? true;
@@ -415,9 +421,16 @@ export function awsEdgeDecision(input: {
   if (origin === undefined) {
     return { service: dnsService, why: dnsWhy, alternatives: [], monthlyCostUsd: dnsUsd, config };
   }
-  const cloudFrontUsd = roundUsd(cloudFrontMonthlyUsd(traffic, region) + dnsUsd);
+  const hasFunction = input.wafCustomRules !== false || input.compute === "ec2-compose";
+  const cloudFrontUsd = roundUsd(cloudFrontMonthlyUsd(traffic, region, hasFunction) + dnsUsd);
   const requestRate = region.startsWith("eu-") ? "0.0120" : "0.0100";
-  const priced = `priced for ${traffic.monthlyRequests.toLocaleString("en-US")} requests and ${traffic.monthlyGbOut.toLocaleString("en-US")} GB a month at $0.085/GB, $${requestRate} per 10,000 HTTPS requests and $0.10 per million Function calls, after the free 1 TB, 10 million requests and 2 million Function calls`;
+  const rates = hasFunction
+    ? `at $0.085/GB, $${requestRate} per 10,000 HTTPS requests and $0.10 per million Function calls, after the free 1 TB, 10 million requests and 2 million Function calls`
+    : `at $0.085/GB and $${requestRate} per 10,000 HTTPS requests, after the free 1 TB and 10 million requests`;
+  const priced = `priced for ${traffic.monthlyRequests.toLocaleString("en-US")} requests and ${traffic.monthlyGbOut.toLocaleString("en-US")} GB a month ${rates}`;
+  const probes = hasFunction
+    ? "a CloudFront Function blocks common probe paths (no AWS WAF)"
+    : "no probe path is blocked there (security.wafCustomRules is off)";
   if (pins.cloudFront === true) {
     const originDetail =
       origin === "EC2 host"
@@ -425,7 +438,7 @@ export function awsEdgeDecision(input: {
         : "which becomes internal, in private subnets, and is reached only through CloudFront's VPC origin";
     return {
       service: AWS_CLOUDFRONT_EDGE_SERVICE,
-      why: `Amazon CloudFront in front of the app's ${origin}, ${originDetail}; a CloudFront Function blocks common probe paths (no AWS WAF), and nothing is cached by default; ${priced}. ${dnsWhy}`,
+      why: `Amazon CloudFront in front of the app's ${origin}, ${originDetail}; ${probes}, and nothing is cached by default; ${priced}. ${dnsWhy}`,
       alternatives: [
         {
           service: dnsService,
@@ -614,6 +627,7 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     region,
     pins,
     traffic: AWS_CLOUDFRONT_TRAFFIC[input.requirements.expectedMonthlyUsers],
+    ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
   });
 
   const target = AwsTargetSchema.parse({

@@ -53,6 +53,7 @@ import {
   awsWorkers,
   OIDC_PROVIDER_ADDRESS,
   oidcProviderInState,
+  probeRenderInputs,
   proxyRanges,
   webAllowedCidrs,
 } from "./provision";
@@ -265,6 +266,7 @@ export async function runAwsDrift(
     ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
     ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
+    ...probeRenderInputs(plan),
   });
 
   const driftedFiles: string[] = [];

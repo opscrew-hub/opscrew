@@ -202,6 +202,101 @@ describe("changeAppValues on a server", () => {
     expect(w.github.secrets.has("OPSCREW_BUILD_SECRETS")).toBe(false);
   });
 
+  it("stores a variable marked as a build secret in the build's secrets only, without saying its value", async () => {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "COMPOSER_AUTH", secret: true, source: "user", buildSecret: true },
+        ],
+      },
+    });
+    const auth = JSON.stringify({ "github-oauth": { "github.com": NEW_KEY } });
+    const w = await world(plan);
+    await w.change({ set: { COMPOSER_AUTH: auth } });
+    expect(w.github.secrets.get("OPSCREW_BUILD_SECRETS")).toBe(
+      buildLinesText({ COMPOSER_AUTH: auth }),
+    );
+    expect(w.github.secrets.has("OPSCREW_BUILD_ENV")).toBe(false);
+    expect(w.github.secrets.has("OPSCREW_APP_ENV")).toBe(false);
+    expect(said(w.deps)).not.toContain(NEW_KEY);
+    expect(said(w.deps)).not.toContain(auth);
+  });
+
+  describe("a variable whose build mark changed since its value was stored", () => {
+    const OLD = JSON.stringify({ "github-oauth": { "github.com": KEY } });
+    const NEW = JSON.stringify({ "github-oauth": { "github.com": NEW_KEY } });
+    const planWith = (variable: object) => {
+      const base = testPlan({ deployed: true });
+      return DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, env: [...base.app.env, variable] },
+      });
+    };
+
+    it("marked as a build secret since: the new value goes to the build, and the old one leaves the app's values", async () => {
+      const plan = planWith({
+        name: "COMPOSER_AUTH",
+        secret: true,
+        source: "user",
+        buildSecret: true,
+      });
+      // Stored before the mark: among the app's values, which the running app gets.
+      const w = await world(plan, {
+        record: { app: { ...RECORDED.app, COMPOSER_AUTH: OLD }, build: {} },
+      });
+      await w.change({ set: { COMPOSER_AUTH: NEW } });
+      expect(w.github.secrets.get("OPSCREW_BUILD_SECRETS")).toBe(
+        buildLinesText({ COMPOSER_AUTH: NEW }),
+      );
+      // The app's env file is stored again, without the variable.
+      const appEnv = w.github.secrets.get("OPSCREW_APP_ENV");
+      expect(appEnv).toBe(appEnvText(RECORDED.app));
+      expect(appEnv).not.toContain("COMPOSER_AUTH");
+      expect(await readAppValues(w.deps)).toEqual({
+        app: RECORDED.app,
+        build: { COMPOSER_AUTH: NEW },
+      });
+    });
+
+    it("no longer marked: the new value goes to the app, and the old one leaves the build's secrets", async () => {
+      const plan = planWith({ name: "COMPOSER_AUTH", secret: true, source: "user" });
+      // Stored while it was marked: among the build's values.
+      const w = await world(plan, {
+        record: { app: RECORDED.app, build: { COMPOSER_AUTH: OLD } },
+      });
+      await w.change({ set: { COMPOSER_AUTH: NEW } });
+      expect(valueIn(w.github.secrets.get("OPSCREW_APP_ENV"), "COMPOSER_AUTH")).toBe(NEW);
+      // The build's secrets are stored again, without the variable.
+      const buildSecrets = w.github.secrets.get("OPSCREW_BUILD_SECRETS");
+      expect(buildSecrets).toBe(buildLinesText({}));
+      expect(buildSecrets).not.toContain("COMPOSER_AUTH");
+      expect(await readAppValues(w.deps)).toEqual({
+        app: { ...RECORDED.app, COMPOSER_AUTH: NEW },
+        build: {},
+      });
+    });
+
+    it("removed with unset: its value leaves both sides, wherever it was stored", async () => {
+      const plan = planWith({
+        name: "COMPOSER_AUTH",
+        secret: true,
+        source: "user",
+        buildSecret: true,
+      });
+      const w = await world(plan, {
+        record: { app: { ...RECORDED.app, COMPOSER_AUTH: OLD }, build: { COMPOSER_AUTH: OLD } },
+      });
+      await w.change({ unset: ["COMPOSER_AUTH"] });
+      expect(w.github.secrets.get("OPSCREW_APP_ENV")).toBe(appEnvText(RECORDED.app));
+      expect(w.github.secrets.get("OPSCREW_BUILD_SECRETS")).toBe(buildLinesText({}));
+      expect(await readAppValues(w.deps)).toEqual({ app: RECORDED.app, build: {} });
+    });
+  });
+
   it("puts a named environment's values in its GitHub environment", async () => {
     const base = testPlan({ deployed: true });
     const plan = DeployPlanSchema.parse({

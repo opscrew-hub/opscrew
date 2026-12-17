@@ -664,6 +664,40 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
   });
 
+  it("keeps a declared app's typed writableConfigs unchanged in the plan (FR-8942)", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    const typed = {
+      path: "serverfiles/armarserver_config.json",
+      format: "json",
+      fields: [
+        { pointer: "/game/name", access: "read-write", type: "string", maxLength: 64 },
+        { pointer: "/game/maxPlayers", access: "read-write", type: "integer", min: 1, max: 128 },
+        { pointer: "/game/visible", access: "read-write", type: "boolean" },
+        { pointer: "/bindPort", access: "read", type: "integer", min: 1, max: 65535 },
+      ],
+      requireStopped: true,
+    };
+    const legacy = { path: "serverfiles/server.cfg", allowedKeys: ["maxplayers"] };
+    await writeDeclared(
+      deps.paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm: { serverScript: armarserver }",
+        "  agent:",
+        "    enabled: true",
+        "    allowedActions: [status, config-edit]",
+        `    writableConfigs: ${JSON.stringify([typed, legacy])}`,
+        "",
+      ].join("\n"),
+    );
+    const { plan } = await runDesign(deps, { catalog: euCatalog() });
+    expect(plan.gameServer?.agent?.writableConfigs).toEqual([typed, legacy]);
+    const saved = await readArtifact("plan", deps.paths.files.plan);
+    expect(saved.gameServer?.agent?.writableConfigs).toEqual([typed, legacy]);
+  });
+
   it("refuses game.runtime: linuxgsm in opscrew/declared.yaml on a serverless target", async () => {
     const { deps } = await setupFixture(
       "static-vite",

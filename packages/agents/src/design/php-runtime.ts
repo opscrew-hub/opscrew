@@ -722,15 +722,34 @@ export function behindProbeRule(plan: DeployPlan): boolean {
 
 /**
  * Design's note for a WordPress site behind an edge's probe rule (T8313): the paths the rule still
- * blocks, and the two it leaves open there, which it blocks for every other app. Undefined for any
- * other app, and without the rule in front of it (`behindProbeRule` false).
+ * blocks, and the two it leaves open there, which it blocks for every other app. `/xmlrpc.php` is
+ * among the blocked ones, with the setting that opens it, unless the plan has it
+ * (`xmlrpc`, `security.wordpressXmlrpc`, T8315). Undefined for any other app, and without the rule
+ * in front of it (`behindProbeRule` false).
  */
 export function wordpressProbeNote(
   facts: Pick<ProjectFacts, "frameworks">,
   behindProbeRule: boolean,
+  xmlrpc = false,
 ): string | undefined {
   if (!behindProbeRule || !facts.frameworks.some((f) => f.name === "wordpress")) return undefined;
-  return "The edge in front of this WordPress site blocks probes for /.env, /.git, /xmlrpc.php and /phpmyadmin, and leaves /wp-admin and /wp-login.php open so you can sign in.";
+  return xmlrpc
+    ? `The edge in front of this WordPress site blocks probes for /.env, /.git and /phpmyadmin, and leaves /wp-admin and /wp-login.php open so you can sign in, and /xmlrpc.php for Jetpack and the WordPress mobile apps (security.wordpressXmlrpc in ${PLAN_FILE}).`
+    : `The edge in front of this WordPress site blocks probes for /.env, /.git, /xmlrpc.php and /phpmyadmin, and leaves /wp-admin and /wp-login.php open so you can sign in. Jetpack and the WordPress mobile apps call /xmlrpc.php: to open it for them, set security.wordpressXmlrpc: true in ${PLAN_FILE}, then run opscrew provision.`;
+}
+
+/**
+ * Design's warning for `security.wordpressXmlrpc` on an app that isn't a WordPress site (T8315):
+ * only a WordPress site's probe rule has the variant that leaves `/xmlrpc.php` open, so the
+ * setting changes nothing there. Undefined for a WordPress site, and without the setting.
+ */
+export function wordpressXmlrpcIgnored(
+  security: Pick<DeployPlan["security"], "wordpressXmlrpc">,
+  facts: Pick<ProjectFacts, "frameworks">,
+): string | undefined {
+  if (security.wordpressXmlrpc !== true) return undefined;
+  if (facts.frameworks.some((f) => f.name === "wordpress")) return undefined;
+  return `security.wordpressXmlrpc is set in ${PLAN_FILE}, but this app isn't a WordPress site, so it changes nothing: an edge's probe rule in front of it still blocks /xmlrpc.php. Remove the setting.`;
 }
 
 type CronJob = DeployPlan["processes"]["cron"][number];

@@ -265,7 +265,7 @@ npx opscrew values list --env staging                             # names, secre
   variables after your approval, and refuses secrets, undeclared names, or secret-shaped values so
   secrets stay in `npx opscrew values set` in your terminal.
 - **What changes:** only the GitHub secret that carries the environment's values
-  (`OPSCREW_<ENV>_APP_ENV`, or the build values for a `NEXT_PUBLIC_`, `VITE_` or `buildArg` value),
+  (`OPSCREW_<ENV>_APP_ENV`, or the build values for a `NEXT_PUBLIC_`, `VITE_`, `buildArg` or `buildSecret` value),
   the values OpsCrew keeps on this computer and the recovery copy. No infrastructure, Cloudflare,
   DNS or server plan runs. OpsCrew lists the secrets and the names before it stores them, as
   provision does; `--yes` approves that in scripts.

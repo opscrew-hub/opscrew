@@ -172,6 +172,18 @@ export interface RenderAwsHclContext {
    */
   readonly wordpress?: boolean;
   /**
+   * A WordPress site's `/xmlrpc.php` stays open in CloudFront's probe Function too (the plan's
+   * `security.wordpressXmlrpc`, for Jetpack and the WordPress mobile apps). Read only with
+   * `wordpress`. Absent or false: blocked.
+   */
+  readonly wordpressXmlrpc?: boolean;
+  /**
+   * The plan's `security.wafCustomRules`. False: CloudFront blocks no probe path (behind a load
+   * balancer it then has no Function; on `ec2-compose` the Function stays, for the origin's
+   * header). Absent or true: it blocks them.
+   */
+  readonly wafCustomRules?: boolean;
+  /**
    * The app's newest image in its ECR repository (`repository@sha256:…`). `lambda-web` plans its
    * function, the function URL and `app_endpoint` only once it is set: Lambda takes an image only
    * from that repository, which is empty until the first deploy pushes to it (#87).

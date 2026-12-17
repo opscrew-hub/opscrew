@@ -433,8 +433,8 @@ export function fillPortainerStack(template: string, image: string): string {
 /**
  * The app's variables in its stack: the conventional ones of each service OpsCrew runs (the
  * catalog's, such as `DATABASE_URL` and `REDIS_URL`) and every variable of `app.env`, except
- * `PORT` (fixed) and the build values (`isBuildValue`: the frontend's and those marked `buildArg`;
- * they go to the image build, as on other targets). Sorted by code point.
+ * `PORT` (fixed) and the build values (`isBuildValue`: the frontend's and those marked `buildArg`
+ * or `buildSecret`; they go to the image build, as on other targets). Sorted by code point.
  */
 function appEnvKeys(plan: DeployPlan): string[] {
   const names = new Set<string>();

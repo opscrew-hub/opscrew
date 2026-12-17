@@ -82,7 +82,9 @@ Like Cloudflare, Fastly gives OpsCrew both layers of origin protection:
   `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`, and `/phpmyadmin`. For a
   [WordPress site](php-runtimes.md#the-edges-probe-rule) the condition leaves `/wp-admin` and
   `/wp-login.php` open, so its owner can sign in, and blocks the other four, `xmlrpc.php` in any
-  folder.
+  folder. With
+  [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
+  `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
 
 ## What stays Cloudflare-only
 
