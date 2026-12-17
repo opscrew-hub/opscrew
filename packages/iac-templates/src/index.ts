@@ -104,7 +104,12 @@ export * from "./previews";
 export { PREVIOUS_VALUES, previousValueVariables } from "./previous-values";
 export * from "./prices";
 export { cloudTarget, portainerTarget, wrongTarget } from "./providers";
-export type { PythonServedApp } from "./python/dockerfile";
+export {
+  PYTHON_RUNTIME_NAMES,
+  type PythonServedApp,
+  pythonMatrixFramework,
+  quotedOr,
+} from "./python/dockerfile";
 export {
   type PythonLimits,
   type PythonSizing,
