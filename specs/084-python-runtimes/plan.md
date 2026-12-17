@@ -44,3 +44,12 @@
   and Daphne 4.2.3 has no setting for it. At a deploy kamal-proxy drains the old container before
   it stops, so rollouts don't lose requests; a plain stop or restart does. The guide says so, and
   design proposes Daphne only for Channels apps.
+
+## Lead decisions (T8407, 2026-12-17)
+
+- **When design checks:** design runs the Python SecOps checks only when the plan sets `pythonRuntime`. Plans without one design as before.
+- **The Procfile:** design should hand `checkPythonRuntimeConfig` the Procfile's `web:` line as itself, not as a made-up `.sh` file. T8407 may make that small change in `packages/secops/src/python-runtime/`.
+- **A stale Dockerfile:** an existing Dockerfile has the server command and the sizer's budget baked in. Design only warns about it (delete it, then analyze, design and adapt again). A path that rewrites it is outside 084.
+- **Managed clouds:** `build.python*` is outside 084's scope there, and the guide says so.
+- **The CLI's help text:** T8407 may add `build.python*` to the CLI's `--set` help, as T8312 did for `build.php*`.
+- **083 and 084's `--set` readers:** 083's `phpSetFlags` refuses any unknown `build.*` flag, while 084's `pythonSetFlags` reads only `build.python*` and passes the rest on. Whichever wave merges second chains the two in `design/run.ts`, with a test that each wave's flags reach its own reader.
