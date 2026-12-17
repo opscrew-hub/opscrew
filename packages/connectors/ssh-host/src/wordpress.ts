@@ -10,9 +10,13 @@
  *
  * The PHP program is fixed text. Every setting, the password among them, reaches it as JSON on
  * standard input (the RemoteExec's `input`, through `docker exec -i`), never on a command line.
- * It loads WordPress with `WP_INSTALLING` (as WP-CLI's `core install` does), so a site that isn't
- * installed yet doesn't redirect to `install.php`, and replaces the pluggable
- * `wp_new_blog_notification` with one that sends nothing, so no email is attempted.
+ * It runs through the image's entrypoint, so WordPress gets the web server's environment
+ * (`WP_SITEURL` among it), and as a request for WordPress's `wp-admin/install.php` would, so
+ * WordPress guesses its address with its folder; it refuses to install when that guess isn't
+ * `WP_HOME`'s host with WordPress's folder. It loads WordPress with `WP_INSTALLING` (as WP-CLI's
+ * `core install` does), so a site that isn't installed yet doesn't redirect to `install.php`,
+ * turns `wp_die` (an unreachable database) into a message on standard error, and replaces the
+ * pluggable `wp_new_blog_notification` with one that sends nothing, so no email is attempted.
  */
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
@@ -24,20 +28,28 @@ import { AppNameSchema } from "./types";
 /** The longest a run of the installer may take. */
 const RUN_TIMEOUT_MS = 180_000;
 
-/** Where the app's container keeps `wp-load.php`: `/app`, then WordPress's own folder. */
-const LoadPathSchema = z
-  .string()
-  .regex(/^\/app(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*\/wp-load\.php$/, {
-    message: "must be wp-load.php in a folder under /app",
-  })
-  .refine((path) => !path.split("/").includes(".."), { message: "must not go up a folder" });
+/**
+ * The image's entrypoint (`PHP_FPM_FILES.entrypoint` of `@opscrew/iac-templates`), which the
+ * program runs through, as WP-Cron's job does: it exports what the web server's PHP gets, such as
+ * WordPress's `WP_SITEURL` from `WP_HOME`, then runs the command it is given.
+ */
+export const WORDPRESS_ENTRYPOINT = "/usr/local/bin/opscrew-entrypoint.sh";
 
-/** What {@link readWordPressInstall} needs: the app, its running container and `wp-load.php`. */
+/** Where the app's container keeps `wp-load.php`: `/app`, then WordPress's own folder. */
+const LoadPathSchema = z.string().regex(/^\/app(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*\/wp-load\.php$/, {
+  message: "must be wp-load.php in a folder under /app",
+});
+
+/** What {@link readWordPressInstall} needs: the app, its running container and WordPress's place. */
 export const WordPressTargetSchema = z.object({
   app: AppNameSchema,
   /** The full id of the app's running `app` container, as `docker inspect` gives it. */
   container: z.string().regex(/^[a-f0-9]{64}$/, { message: "must be a full container id" }),
   load: LoadPathSchema,
+  /** WordPress's folder under the site's address: `""`, Bedrock's `/wp`, `/wordpress`. */
+  path: z.string().regex(/^(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/, {
+    message: "must be a path such as /wp, or empty",
+  }),
 });
 export type WordPressTarget = z.infer<typeof WordPressTargetSchema>;
 
@@ -45,40 +57,103 @@ export type WordPressTarget = z.infer<typeof WordPressTargetSchema>;
 export const WordPressInstallParamsSchema = WordPressTargetSchema.extend({
   title: z
     .string()
-    .min(1)
-    .max(100)
+    .min(1, { message: "must not be empty" })
+    .max(100, { message: "must be at most 100 characters" })
     .regex(/^[^\p{Cc}]+$/u, { message: "must be one line of text" }),
   /** WordPress's strict user names: letters, digits, `.`, `_`, `-` and `@`. */
   user: z
     .string()
     .regex(/^[A-Za-z0-9._@-]{1,60}$/, { message: "must be 1 to 60 letters, digits, . _ - or @" }),
-  email: z.email().max(100),
+  email: z
+    .email({ message: "must be an email address, such as ana@example.com" })
+    .max(100, { message: "must be at most 100 characters" }),
   password: z
     .string()
     .regex(/^[A-Za-z0-9]{16,128}$/, { message: "must be 16 to 128 letters and digits" }),
 });
 export type WordPressInstallParams = z.infer<typeof WordPressInstallParamsSchema>;
 
-/** The PHP program, fixed: it reads its settings as JSON on standard input. */
-const INSTALLER = [
+/**
+ * The PHP program, fixed: it reads its settings as JSON on standard input. It exits 2 without
+ * settings, 3 when WordPress made no admin, 4 when WordPress stopped (`wp_die`, such as an
+ * unreachable database; the message on standard error), 5 when `WP_HOME` is no http(s) address or
+ * WordPress would record another address than `WP_HOME`'s host with WordPress's folder. Its last
+ * line on standard output is `opscrew-wordpress=<state>`, after a line break.
+ */
+const PROGRAM = [
   "$in = json_decode(stream_get_contents(STDIN), true);",
   "if (!is_array($in)) { fwrite(STDERR, 'OpsCrew sent no settings.' . PHP_EOL); exit(2); }",
-  "$home = (string) getenv('WP_HOME');",
-  "$host = parse_url($home, PHP_URL_HOST);",
-  "if (is_string($host)) { $_SERVER['HTTP_HOST'] = $host; $_SERVER['SERVER_NAME'] = $host; }",
-  "if (parse_url($home, PHP_URL_SCHEME) === 'https') { $_SERVER['HTTPS'] = 'on'; }",
+  "$home = parse_url(rtrim((string) getenv('WP_HOME'), '/'));",
+  "if (!is_array($home) || !isset($home['host']) || !in_array($home['scheme'] ?? '', ['http', 'https'], true)) {",
+  "  fwrite(STDERR, 'WP_HOME, the site\\'s address, is not an http or https address in the app\\'s container.' . PHP_EOL); exit(5);",
+  "}",
+  "$host = $home['host'] . (isset($home['port']) ? ':' . $home['port'] : '');",
+  "$_SERVER['HTTP_HOST'] = $host;",
+  "$_SERVER['SERVER_NAME'] = $home['host'];",
+  "if ($home['scheme'] === 'https') { $_SERVER['HTTPS'] = 'on'; }",
+  "// As WordPress's install page would be requested, so its guess of the address has the folder.",
+  "$script = $in['path'] . '/wp-admin/install.php';",
+  "$_SERVER['REQUEST_URI'] = $script;",
+  "$_SERVER['PHP_SELF'] = $script;",
+  "$_SERVER['SCRIPT_NAME'] = $script;",
+  "$_SERVER['SCRIPT_FILENAME'] = dirname($in['load']) . '/wp-admin/install.php';",
+  "function opscrew_wp_die($message) {",
+  "  if (is_object($message) && method_exists($message, 'get_error_message')) { $message = $message->get_error_message(); }",
+  "  fwrite(STDERR, trim(preg_replace('/\\s+/', ' ', strip_tags((string) $message))) . PHP_EOL);",
+  "  exit(4);",
+  "}",
+  "$GLOBALS['wp_filter']['wp_die_handler'][10][] = ['function' => function () { return 'opscrew_wp_die'; }, 'accepted_args' => 1];",
   "define('WP_INSTALLING', true);",
   "function wp_new_blog_notification() {}",
   "require $in['load'];",
   "require_once ABSPATH . 'wp-admin/includes/upgrade.php';",
-  "if (is_blog_installed()) { echo 'opscrew-wordpress=installed', PHP_EOL; exit(0); }",
-  "if ($in['mode'] !== 'install') { echo 'opscrew-wordpress=not-installed', PHP_EOL; exit(0); }",
+  "if (is_blog_installed()) { echo PHP_EOL, 'opscrew-wordpress=installed', PHP_EOL; exit(0); }",
+  "if ($in['mode'] !== 'install') { echo PHP_EOL, 'opscrew-wordpress=not-installed', PHP_EOL; exit(0); }",
+  "$guess = wp_guess_url();",
+  "$seen = parse_url($guess);",
+  "if (!is_array($seen) || !in_array($seen['scheme'] ?? '', ['http', 'https'], true) || ($seen['host'] ?? '') !== $home['host'] || rtrim($seen['path'] ?? '', '/') !== $in['path']) {",
+  "  fwrite(STDERR, 'WordPress would record its address as \"' . $guess . '\", not ' . $home['scheme'] . '://' . $host . $in['path'] . '.' . PHP_EOL); exit(5);",
+  "}",
   "$result = wp_install($in['title'], $in['user'], $in['email'], true, '', wp_slash($in['password']));",
   "if (!is_array($result) || empty($result['user_id'])) { fwrite(STDERR, 'WordPress made no admin user.' . PHP_EOL); exit(3); }",
-  "echo 'opscrew-wordpress=done', PHP_EOL;",
+  "echo PHP_EOL, 'opscrew-wordpress=done', PHP_EOL;",
 ].join("\n");
 
+/**
+ * The command the adapter runs in the app's container (after `docker exec -i <container>`): the
+ * image's entrypoint, then PHP's command line with the fixed program. Exported for the image's
+ * Docker test, which runs the same program.
+ */
+export const WORDPRESS_COMMAND: readonly string[] = [
+  WORDPRESS_ENTRYPOINT,
+  "php",
+  "-d",
+  "display_errors=stderr",
+  "-d",
+  "log_errors=0",
+  "-d",
+  "zend.exception_ignore_args=1",
+  "-r",
+  PROGRAM,
+];
+
 type Mode = "check" | "install";
+
+/**
+ * The program's standard input for `mode`: the mode, WordPress's place and, to install, the
+ * site's title and its admin with the password. Exported for the image's Docker test.
+ */
+export function wordPressInput(mode: "check", target: WordPressTarget): string;
+export function wordPressInput(mode: "install", params: WordPressInstallParams): string;
+export function wordPressInput(
+  mode: Mode,
+  target: WordPressTarget | WordPressInstallParams,
+): string {
+  const { load, path } = target;
+  if (mode === "check") return JSON.stringify({ mode, load, path });
+  const { title, user, email, password } = target as WordPressInstallParams;
+  return JSON.stringify({ mode, load, path, title, user, email, password });
+}
 
 function invalid(error: z.ZodError): OpsCrewError {
   const issue = error.issues[0];
@@ -90,8 +165,8 @@ function invalid(error: z.ZodError): OpsCrewError {
 
 /**
  * The fixed script of `mode`: `install` takes the app's `.start.lock` and refuses a held app;
- * both run the PHP program only in `target.container`, and only while it is the app's running
- * `app` container.
+ * both run {@link WORDPRESS_COMMAND} only in `target.container`, and only while it is the app's
+ * running `app` container.
  * @throws OpsCrewError `INVALID_INPUT` for a target the schema refuses.
  */
 export function renderWordPressScript(
@@ -124,7 +199,7 @@ export function renderWordPressScript(
     '  *" $CONTAINER "*) ;;',
     "  *) exit 77 ;;",
     "esac",
-    `docker exec -i "$CONTAINER" php -d display_errors=stderr -d log_errors=0 -r ${shellQuote(INSTALLER)}`,
+    `docker exec -i "$CONTAINER" ${WORDPRESS_COMMAND.map(shellQuote).join(" ")}`,
     "",
   ].join("\n");
 }
@@ -139,11 +214,13 @@ async function run(
   docker: RemoteExec,
   mode: Mode,
   target: WordPressTarget | WordPressInstallParams,
-  input: Record<string, string>,
 ): Promise<string> {
   const script = renderWordPressScript(mode, target);
   const result = await docker.run(script, {
-    input: JSON.stringify(input),
+    input:
+      mode === "check"
+        ? wordPressInput("check", target)
+        : wordPressInput("install", target as WordPressInstallParams),
     timeoutMs: RUN_TIMEOUT_MS,
   });
   if (result.timedOut) {
@@ -173,6 +250,22 @@ async function run(
         "PLAN_HASH_MISMATCH",
         "The app's container changed since the plan was made (a deploy, a start, a stop or a restart), so WordPress was not installed.",
         { hint: "Run the command again to make a new plan." },
+      );
+    case 4:
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `WordPress stopped in the app's container, so it was not installed.${said(result.stderr)}`,
+        {
+          hint: "Check that the app's database is running and takes the app's login (`opscrew status`, `opscrew logs`), then run the command again.",
+        },
+      );
+    case 5:
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `WordPress would not record the site's own address, so it was not installed.${said(result.stderr)}`,
+        {
+          hint: "Check WP_HOME in the app's values (`opscrew values list`), and that the site's own settings don't set another WP_SITEURL, then deploy and run the command again.",
+        },
       );
     case 126:
     case 127:
@@ -213,7 +306,7 @@ export async function readWordPressInstall(
   docker: RemoteExec,
   target: WordPressTarget,
 ): Promise<"installed" | "not-installed"> {
-  const state = await run(docker, "check", target, { mode: "check", load: target.load });
+  const state = await run(docker, "check", target);
   if (state !== "installed" && state !== "not-installed") {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -234,15 +327,7 @@ export async function installWordPress(
   docker: RemoteExec,
   params: WordPressInstallParams,
 ): Promise<"done" | "installed"> {
-  const { load, title, user, email, password } = params;
-  const state = await run(docker, "install", params, {
-    mode: "install",
-    load,
-    title,
-    user,
-    email,
-    password,
-  });
+  const state = await run(docker, "install", params);
   if (state !== "done" && state !== "installed") {
     throw new OpsCrewError(
       "COMMAND_FAILED",

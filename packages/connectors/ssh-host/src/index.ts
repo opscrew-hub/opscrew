@@ -729,8 +729,11 @@ export {
   installWordPress,
   readWordPressInstall,
   renderWordPressScript,
+  WORDPRESS_COMMAND,
+  WORDPRESS_ENTRYPOINT,
   type WordPressInstallParams,
   WordPressInstallParamsSchema,
   type WordPressTarget,
   WordPressTargetSchema,
+  wordPressInput,
 } from "./wordpress";

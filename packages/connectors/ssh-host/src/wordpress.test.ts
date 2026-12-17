@@ -17,6 +17,7 @@ function params(password: string): WordPressInstallParams {
     app: "shop",
     container: CONTAINER,
     load: "/app/web/wp/wp-load.php",
+    path: "/wp",
     title: "Ana's shop",
     user: "ana",
     email: "ana@example.com",
@@ -51,12 +52,18 @@ describe("renderWordPressScript", () => {
     expect(script).toContain("exec 7> .start.lock; flock -n 7 || exit 75");
     expect(script).toContain("if [ -f .snapshots/.held ]; then exit 76; fi");
     expect(script).toContain("label=com.docker.compose.service=app");
-    expect(script).toContain(`docker exec -i "$CONTAINER" php`);
+    expect(script).toContain(
+      `docker exec -i "$CONTAINER" '/usr/local/bin/opscrew-entrypoint.sh' 'php' '-d' 'display_errors=stderr' '-d' 'log_errors=0' '-d' 'zend.exception_ignore_args=1' '-r'`,
+    );
+    // WordPress guesses its address as its install page's request would give it, and stops on
+    // another one; wp_die goes to standard error.
+    expect(script).toContain("wp-admin/install.php");
+    expect(script).toContain("wp_guess_url()");
+    expect(script).toContain("wp_die_handler");
     expect(script).toContain(`CONTAINER='${CONTAINER}'`);
     // The installer itself: WordPress's own wp_install, never install.php over the web.
     expect(script).toContain("WP_INSTALLING");
     expect(script).toContain("wp_install(");
-    expect(script).not.toContain("install.php");
     // Every setting reaches PHP on standard input, the password above all.
     for (const value of [password, "ana@example.com", "Ana", "/app/web/wp"]) {
       expect(script).not.toContain(value);
@@ -76,6 +83,8 @@ describe("renderWordPressScript", () => {
       { container: "abc" },
       { load: "/app/../etc/wp-load.php" },
       { load: "/app/web/wp/index.php" },
+      { path: "wp" },
+      { path: "/wp/../x" },
       { user: "ana smith" },
       { email: "not-an-email" },
       { title: "" },
@@ -96,7 +105,7 @@ describe("readWordPressInstall", () => {
     const { password: _, ...target } = params(fakeSecret("hcloud-token"));
     expect(await readWordPressInstall(docker, target)).toBe("not-installed");
     const input = JSON.parse(calls[0]?.options?.input ?? "{}");
-    expect(input).toEqual({ mode: "check", load: "/app/web/wp/wp-load.php" });
+    expect(input).toEqual({ mode: "check", load: "/app/web/wp/wp-load.php", path: "/wp" });
     expect(calls[0]?.command).toContain("wordpress.check");
   });
 
@@ -117,6 +126,7 @@ describe("installWordPress", () => {
     expect(JSON.parse(call?.options?.input ?? "{}")).toEqual({
       mode: "install",
       load: "/app/web/wp/wp-load.php",
+      path: "/wp",
       title: "Ana's shop",
       user: "ana",
       email: "ana@example.com",
@@ -143,13 +153,46 @@ describe("installWordPress", () => {
     }
   });
 
-  it("gives the end of the installer's own error when it fails", async () => {
+  it("gives WordPress's own message when it stops, such as on an unreachable database", async () => {
     const { docker } = fakeDocker({
-      exitCode: 255,
-      stderr: "PHP Warning: x\nError establishing a database connection\n",
+      exitCode: 4,
+      stdout: "",
+      stderr: "Error establishing a database connection\n",
     });
     await expect(installWordPress(docker, params(fakeSecret("hcloud-token")))).rejects.toThrow(
-      /Error establishing a database connection/,
+      /WordPress stopped.*Error establishing a database connection/,
+    );
+  });
+
+  it("refuses an address WordPress would record other than the site's", async () => {
+    const { docker } = fakeDocker({
+      exitCode: 5,
+      stderr: 'WordPress would record its address as "https://x/app", not https://x/wp.\n',
+    });
+    const error = await installWordPress(docker, params(fakeSecret("hcloud-token"))).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect((error as Error).message).toContain("https://x/app");
+  });
+
+  it("finds its answer after any stray output, and says plainly when there is none", async () => {
+    const stray = fakeDocker({ stdout: "Notice: x\nopscrew-wordpress=done\n" });
+    expect(await installWordPress(stray.docker, params(fakeSecret("hcloud-token")))).toBe("done");
+    const none = fakeDocker({ stdout: "<html>…</html>" });
+    await expect(installWordPress(none.docker, params(fakeSecret("hcloud-token")))).rejects.toThrow(
+      /without saying how it went/,
+    );
+    const odd = fakeDocker({ stdout: "opscrew-wordpress=maybe\n" });
+    await expect(installWordPress(odd.docker, params(fakeSecret("hcloud-token")))).rejects.toThrow(
+      /unknown answer/,
+    );
+  });
+
+  it("says when the installer took too long", async () => {
+    const { docker } = fakeDocker({ exitCode: 124, timedOut: true });
+    await expect(installWordPress(docker, params(fakeSecret("hcloud-token")))).rejects.toThrow(
+      /did not finish within 3 minutes/,
     );
   });
 });
