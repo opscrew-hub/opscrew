@@ -20,8 +20,17 @@ import {
 } from "@opscrew/detect";
 import type { PhpFramework, PhpRuntime } from "@opscrew/plan-schema";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseDocument, visit } from "yaml";
-import { envPairs, type Instruction, parseDockerfile, shellWords } from "../rules/config";
+import { envPairs } from "../rules/config";
 import { createFinding, sortFindings } from "../scan/finding";
+import {
+  type Command,
+  type EnvValue,
+  flagValue,
+  type StartModel,
+  startModel,
+  type Where,
+  whereOf,
+} from "../scan/start-commands";
 import { basename, isTestFile, lineLocator, splitLines } from "../scan/text";
 
 /** A file the checks read: its path relative to the app's folder, and its text. */
@@ -99,30 +108,6 @@ function toFinding(hit: Hit): Finding {
   });
 }
 
-/** Where a value or command came from. */
-interface Where {
-  file?: string;
-  line?: number;
-}
-
-interface EnvValue extends Where {
-  value: string;
-}
-
-/** Where an environment variable was set: a Dockerfile's `ENV` line, else nowhere in a file. */
-const whereOf = ({ file, line }: EnvValue): Where => ({
-  ...(file !== undefined ? { file } : {}),
-  ...(line !== undefined ? { line } : {}),
-});
-
-/** A command the container runs when it starts. */
-interface Command extends Where {
-  file: string;
-  line: number;
-  text: string;
-  words: string[];
-}
-
 // ---------------------------------------------------------------------------------------------
 // Addresses
 
@@ -180,182 +165,6 @@ const isRoadRunnerConfig = (path: string) => /^\.?rr(?:\.[\w-]+)?\.ya?ml$/i.test
 const isCaddyfile = (path: string) => /^caddyfile(?:\..+)?$|\.caddyfile$/i.test(basename(path));
 const isFpmConfig = (path: string) =>
   /(?:^|\/)php-fpm\.d\/[^/]+\.conf$|(?:^|\/)(?:php-fpm|www|zz-docker)\.conf$/.test(path);
-const isDockerfile = (path: string) =>
-  /^(?:dockerfile|containerfile)(?:\..+)?$|\.dockerfile$/i.test(basename(path));
-const isScript = (path: string) => /\.sh$/i.test(path);
-
-interface Stage {
-  alias?: string;
-  image: string;
-  instructions: Instruction[];
-}
-
-function stagesOf(text: string): Stage[] {
-  const stages: Stage[] = [];
-  for (const instruction of parseDockerfile(text)) {
-    if (instruction.keyword === "FROM") {
-      const words = shellWords(instruction.args).filter((word) => !word.startsWith("--"));
-      const alias = words[1]?.toLowerCase() === "as" ? words[2]?.toLowerCase() : undefined;
-      stages.push({
-        image: (words[0] ?? "").toLowerCase(),
-        instructions: [],
-        ...(alias ? { alias } : {}),
-      });
-    } else {
-      stages.at(-1)?.instructions.push(instruction);
-    }
-  }
-  return stages;
-}
-
-/** The final stage and the stages it builds on (by alias), the first ancestor first. */
-function finalChain(stages: Stage[]): Stage[] {
-  const chain: Stage[] = [];
-  for (let stage = stages.at(-1); stage !== undefined; ) {
-    chain.unshift(stage);
-    const image = stage.image;
-    stage = stages.slice(0, stages.indexOf(stage)).findLast((s) => s.alias === image);
-  }
-  return chain;
-}
-
-/** Shell lines with `\` continuations joined, comment lines left out, each with its first line. */
-function scriptLines(text: string): { text: string; line: number }[] {
-  const out: { text: string; line: number }[] = [];
-  let current: { text: string; line: number } | undefined;
-  for (const [index, raw] of splitLines(text).entries()) {
-    if (current === undefined && /^\s*#/.test(raw)) continue;
-    const continues = /\\\s*$/.test(raw);
-    const part = continues ? raw.replace(/\\\s*$/, "") : raw;
-    current = current
-      ? { ...current, text: `${current.text} ${part.trim()}` }
-      : { text: part.trim(), line: index + 1 };
-    if (!continues) {
-      if (current.text !== "") out.push(current);
-      current = undefined;
-    }
-  }
-  if (current && current.text !== "") out.push(current);
-  return out;
-}
-
-/** An instruction's command words: exec form (`["a", "b"]`) as written, else split as a shell does. */
-function commandWords(args: string): string[] {
-  const text = args.trim();
-  if (text.startsWith("[")) {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (Array.isArray(parsed)) return parsed.map(String);
-    } catch {
-      // Not exec form after all: Docker runs it with a shell.
-    }
-  }
-  return shellWords(text);
-}
-
-const SHELLS = new Set(["sh", "bash", "ash", "dash", "zsh"]);
-
-/** Shell options that take the next word as their argument (`-o pipefail`, `--rcfile <file>`). */
-const SHELL_OPTION_WITH_ARGUMENT = /^(?:[-+][oO]|--rcfile|--init-file)$/;
-
-/**
- * Where the `-c` script of the shell at `shell` in `words` is, or undefined when it runs none. A
- * short-option group's `o` and `O` each take the next word (`-co pipefail '…'`), and a `--` or a
- * lone `-` after the `-c` group ends the options.
- */
-function shellScript(words: readonly string[], shell: number): number | undefined {
-  for (let i = shell + 1; i < words.length; i++) {
-    const word = words[i] as string;
-    if (SHELL_OPTION_WITH_ARGUMENT.test(word)) {
-      i++;
-      continue;
-    }
-    if (word === "--" || word === "-" || !/^(?:[-+][a-zA-Z]+|--[a-z-]+)$/.test(word))
-      return undefined;
-    if (word.startsWith("--")) continue;
-    const args = word.match(/[oO]/g)?.length ?? 0;
-    if (!word.startsWith("-") || !word.includes("c")) {
-      i += args;
-      continue;
-    }
-    let at = i + 1 + args;
-    if (words[at] === "--" || words[at] === "-") at++;
-    return at < words.length ? at : undefined;
-  }
-  return undefined;
-}
-
-/**
- * `words` as commands: a shell's `-c` script (`sh -c '…'`, `bash -o pipefail -ec -- "…"`) and
- * `eval`'s joined arguments are commands of their own, checked the same way, down to any shell or
- * `eval` they run in turn; the outer command keeps the rest.
- */
-function commandsOf(where: { file: string; line: number }, words: string[]): Command[] {
-  const whole = { ...where, words, text: words.join(" ") };
-  const at = words.findIndex((word) => word === "eval" || SHELLS.has(basename(word)));
-  if (at === -1) return [whole];
-  if (words[at] === "eval") {
-    const rest = words.slice(0, at + 1);
-    return [
-      { ...where, words: rest, text: rest.join(" ") },
-      ...commandsOf(where, shellWords(words.slice(at + 1).join(" "))),
-    ];
-  }
-  const script = shellScript(words, at);
-  if (script === undefined) return [whole];
-  const rest = [...words.slice(0, script), ...words.slice(script + 1)];
-  return [
-    { ...where, words: rest, text: rest.join(" ") },
-    ...commandsOf(where, shellWords(words[script] as string)),
-  ];
-}
-
-interface Model {
-  env: Map<string, EnvValue>;
-  commands: Command[];
-  dockerfiles: { path: string; stages: Stage[] }[];
-}
-
-function modelOf(input: PhpRuntimeConfigInput): Model {
-  const env = new Map<string, EnvValue>();
-  const commands: Command[] = [];
-  const dockerfiles: Model["dockerfiles"] = [];
-  const add = (file: string, line: number, words: string[]) =>
-    commands.push(...commandsOf({ file, line }, words));
-  for (const { path, content } of input.files) {
-    if (isDockerfile(path)) {
-      const stages = stagesOf(content);
-      dockerfiles.push({ path, stages });
-      for (const { instructions } of finalChain(stages)) {
-        for (const { keyword, args, line } of instructions) {
-          if (keyword === "ENV") {
-            for (const [name, value] of envPairs(keyword, args)) {
-              env.set(name, { value: value ?? "", file: path, line });
-            }
-          } else if (keyword === "CMD" || keyword === "ENTRYPOINT") {
-            add(path, line, commandWords(args));
-          } else if (keyword === "HEALTHCHECK") {
-            const command = /(?:^|\s)CMD\s+(.*)$/i.exec(args)?.[1];
-            if (command !== undefined) add(path, line, commandWords(command));
-          }
-        }
-      }
-    } else if (isScript(path)) {
-      for (const { text, line } of scriptLines(content)) add(path, line, shellWords(text));
-    }
-  }
-  for (const [name, value] of Object.entries(input.env ?? {})) env.set(name, { value });
-  return { env, commands, dockerfiles };
-}
-
-/** The value of `--name value` or `--name=value` among `words`. */
-function flagValue(words: readonly string[], name: string): string | undefined {
-  for (const [index, word] of words.entries()) {
-    if (word === name) return words[index + 1];
-    if (word.startsWith(`${name}=`)) return word.slice(name.length + 1);
-  }
-  return undefined;
-}
 
 // ---------------------------------------------------------------------------------------------
 // RoadRunner
@@ -892,7 +701,7 @@ function caddyfileHits(file: PhpRuntimeFile, env: ReadonlyMap<string, EnvValue>)
 }
 
 /** `octane:start` for FrankenPHP, whose own Caddyfile turns the admin API on. */
-function octaneAdminHits(model: Model, runtime: PhpRuntime): Hit[] {
+function octaneAdminHits(model: StartModel, runtime: PhpRuntime): Hit[] {
   return model.commands
     .filter((command) => octaneCommand(command, model.env, runtime)?.server === "frankenphp")
     .map((command) =>
@@ -1017,7 +826,7 @@ const DEBUG_SETTINGS = ["APP_DEBUG", "WP_DEBUG_DISPLAY"];
  * or a pool's `env[NAME]` line (on unless Laravel reads it as false), or any of WordPress's settings
  * files (`wp-config.php`, Bedrock's `config/application.php`).
  */
-function debugSetting(model: Model, files: readonly PhpRuntimeFile[]): string | undefined {
+function debugSetting(model: StartModel, files: readonly PhpRuntimeFile[]): string | undefined {
   for (const name of DEBUG_SETTINGS) {
     if (isOn(model.env.get(name)?.value)) return name;
   }
@@ -1040,7 +849,7 @@ function debugSetting(model: Model, files: readonly PhpRuntimeFile[]): string | 
 // ---------------------------------------------------------------------------------------------
 // Secrets and HTTPS
 
-function composerAuthHits(model: Model): Hit[] {
+function composerAuthHits(model: StartModel): Hit[] {
   const hits: Hit[] = [];
   for (const { path, stages } of model.dockerfiles) {
     for (const { instructions } of stages) {
@@ -1065,7 +874,7 @@ function composerAuthHits(model: Model): Hit[] {
   return hits;
 }
 
-function octaneHttpsHits(model: Model, input: PhpRuntimeConfigInput): Hit[] {
+function octaneHttpsHits(model: StartModel, input: PhpRuntimeConfigInput): Hit[] {
   if (!input.https || input.framework !== "laravel" || !OCTANE_RUNTIMES.has(input.runtime)) {
     return [];
   }
@@ -1195,7 +1004,7 @@ function wordpressHits(files: readonly PhpRuntimeFile[]): Hit[] {
  * are never put into a finding.
  */
 export function checkPhpRuntimeConfig(input: PhpRuntimeConfigInput): Finding[] {
-  const model = modelOf(input);
+  const model = startModel(input.files, input.env);
   const hits: Hit[] = [];
   const { files, runtime, framework } = input;
   for (const file of files) {
