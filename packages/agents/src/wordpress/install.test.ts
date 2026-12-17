@@ -385,6 +385,34 @@ describe("installWordPress", () => {
     expect(!installed.installed && installed.summary).toContain("may not have finished");
   });
 
+  it("says the install may have finished only when it may have: a timeout or an unknown failure", async () => {
+    const w = await world({});
+    const fail = (server: Parameters<typeof fakeServer>[0]) =>
+      installWordPress(w.deps, {
+        user: "ana",
+        email: "ana@example.com",
+        services: { remote: fakeServer(server).remote, github: w.services.github },
+      }).then(
+        () => new OpsCrewError("COMMAND_FAILED", "it installed"),
+        (e: unknown) => e as OpsCrewError,
+      );
+    const ANYWAY = "If the install finished anyway";
+    for (const exit of [5, 75, 76, 77, 126, 127]) {
+      const error = await fail({ installed: false, installExit: exit });
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect(error.message).toMatch(/not installed|no PHP command line/);
+      expect(error.hint ?? "").not.toContain(ANYWAY);
+    }
+    for (const server of [
+      { installed: false, installTimedOut: true },
+      { installed: false, installExit: 1, installStderr: "PHP Fatal error: x\n" },
+    ]) {
+      const error = await fail(server);
+      expect(error.hint).toContain(`${ANYWAY}, the admin is ana`);
+      expect(error.hint).toContain(generatedValuesFile(w.deps));
+    }
+  });
+
   it("says plainly when the installer gives an unknown answer", async () => {
     const w = await world({});
     await expect(

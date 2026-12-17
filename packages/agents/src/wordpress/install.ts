@@ -20,6 +20,7 @@ import {
   readWordPressInstall,
   type WordPressInstallParams,
   WordPressInstallParamsSchema,
+  WordPressOutcomeUnknownError,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, errorText, OpsCrewError, sha256Hex } from "@opscrew/core";
@@ -384,17 +385,20 @@ export async function installWordPress(
     state = await installOnServer(docker, params);
   } catch (error) {
     await audit("install wordpress", "approved", "; failed");
-    // A timeout or a dropped connection stops ssh, not PHP: the install may still finish.
-    const anyway = `If the install finished anyway, the admin is ${user}, with the password kept as wordpressAdmin in ${generatedValuesFile(deps)}.`;
-    const hint =
-      error instanceof OpsCrewError && error.hint !== undefined
-        ? `${error.hint} ${anyway}`
-        : anyway;
+    // A timeout or a dropped connection stops ssh, not PHP: the install may still finish. The
+    // failures that stop before the installer runs say so, and need no such line.
+    const unsure =
+      error instanceof WordPressOutcomeUnknownError || !(error instanceof OpsCrewError);
+    const anyway = unsure
+      ? `If the install finished anyway, the admin is ${user}, with the password kept as wordpressAdmin in ${generatedValuesFile(deps)}.`
+      : undefined;
+    const own = error instanceof OpsCrewError ? error.hint : undefined;
+    const hint = [own, anyway].filter((part) => part !== undefined).join(" ") || undefined;
     const message = error instanceof OpsCrewError ? error.message : errorText(error);
     throw new OpsCrewError(
       error instanceof OpsCrewError ? error.code : "COMMAND_FAILED",
       deps.redactor.redact(message),
-      { hint },
+      hint === undefined ? undefined : { hint },
     );
   }
   if (state === "installed") {
