@@ -1,0 +1,9 @@
+{
+  "game": {
+    "maxPlayers": 16
+  },
+  "motd": "Welcome",
+  "game": {
+    "maxPlayers": 32
+  }
+}

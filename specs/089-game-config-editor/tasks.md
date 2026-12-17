@@ -156,7 +156,7 @@ them, and later tasks reuse them.
 
 ## Wave 2: the adapters and the edit core (`packages/server-agent`)
 
-- [ ] T8903 [P] The interface, pointers and the JSON adapter
+- [x] T8903 [P] The interface, pointers and the JSON adapter
   - **Owns:** `packages/server-agent/src/game-config/{adapter,pointer,json}.ts` and their tests; the
     `json/` and shared fixtures.
   - **Reads:** D1, D3; research.md R3 (JSON), R4.
@@ -183,7 +183,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T8904 [P] The line scanner, INI and key=value
+- [x] T8904 [P] The line scanner, INI and key=value
   - **Owns:** `game-config/{lines,ini,keyvalue}.ts` and their tests; the `ini/` and `keyvalue/`
     fixtures.
   - **Reads:** research.md R3 (INI, key=value); `GAME_CONFIG_PATCH` and `editConfig` for today's
@@ -210,7 +210,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T8905 [P] The properties adapter
+- [x] T8905 [P] The properties adapter
   - **Owns:** `game-config/properties.ts` and its tests; the `properties/` fixtures.
   - **Reads:** research.md R3 (properties).
   - **Accept:**
@@ -224,7 +224,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
-- [ ] T8906 The edit core: values, revisions, writes, recovery, rollback
+- [x] T8906 The edit core: values, revisions, writes, recovery, rollback
   - **Owns:** `game-config/{values,edit}.ts` and their tests, with an in-memory file-system port and
     a real temp-folder port; `ini/aggregate.ini`.
   - **Reads:** D2, D4, D7; research.md R5, R6, R7, R10; `writeAtomic` and `editConfig` today.
@@ -293,7 +293,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** xhigh.
 
-- [ ] T8907 The generated fragment
+- [x] T8907 The generated fragment
   - **Owns:** `game-config/main.ts`; `scripts/gen-bundle.ts` (a third output);
     `src/generated/game-config.ts`; `src/game-config-bundle.test.ts`; the exports in `src/index.ts`.
   - **Reads:** `scripts/gen-bundle.ts`, `src/bundle.test.ts`.
@@ -322,6 +322,16 @@ them, and later tasks reuse them.
     - `runtime/__fixtures__/game-agent-0.2.17.mjs`, today's rendered script, for the older-agent
       test.
   - **Reads:** D4, D5, D6, D7, D8; spec FR-8920 to FR-8933, FR-8940; research.md R6, R7.
+  - Accept also (from the #417 review, 2026-12-17):
+    - the host passes `handle` only the request's keys (`requestId`, `action`, `op`, `file`,
+      `revision`, `set`), never the raw message, so an envelope field doesn't make it `bad-request`;
+    - the host defines `require` with `createRequire(import.meta.url)` before embedding
+      `GAME_CONFIG_SCRIPT`, and catches anything `handle` throws, with a plain error reply and an
+      audit entry;
+    - the bounds manifest carries each typed entry's `access` spelled out (plan-schema's parsed
+      output), since the edit core reads a missing `access` as read-only.
+    - (from the #417 re-review) a test asserts the `NOT_GAME_FILE` regex in iac-templates' game
+      agent equals the one in server-agent's `edit.ts`.
   - **Depends:** T8902, T8907.
   - **Accept:**
     - **byte identity:** without a typed entry, every existing game fixture plan renders as the
@@ -373,6 +383,14 @@ them, and later tasks reuse them.
       its tests;
     - a committed copy of today's rendered native script, for the older-agent test.
   - **Reads:** D4, D6, D7, D8; spec FR-8920 to FR-8932, FR-8934; research.md R5, R6, R7.
+  - Accept also (from the #417 review, 2026-12-17):
+    - the host passes `handle` only the request's keys (`requestId`, `action`, `op`, `file`,
+      `revision`, `set`), never the raw message, so an envelope field doesn't make it `bad-request`;
+    - the host defines `require` with `createRequire(import.meta.url)` before embedding
+      `GAME_CONFIG_SCRIPT`, and catches anything `handle` throws, with a plain error reply and an
+      audit entry;
+    - the bounds manifest carries each typed entry's `access` spelled out (plan-schema's parsed
+      output), since the edit core reads a missing `access` as read-only.
   - **Depends:** T8902, T8907.
   - **Accept:**
     - (from the T8902 review, 2026-12-17) `packages/connectors/ssh-host/src/native-game-agent.ts`'s `boundsSchema` accepts typed entries; until then a native plan with one fails at the host step, closed, and the connector turns the zod error into a plain message;

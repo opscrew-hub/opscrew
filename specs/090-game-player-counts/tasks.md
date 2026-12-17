@@ -219,6 +219,10 @@ internals.
     - `TEMPLATE_REVISIONS` and `markers/__snapshots__/revisions.txt`, only if a marked template
       changes.
   - **Reads:** D3, D5, D6, D7; spec FR-9005, FR-9020 to FR-9026, FR-9030, FR-9031.
+  - Accept also (from the #422 review, 2026-12-17): the agent creates the query inside a try, so a
+    bounds file with a bad `query` never crashes the agent or fails `status`: the reply then carries
+    `query: { v: 1, state: "unsupported", … }` and the audit records it; the agent copies the shared
+    sample into its reply and never changes it in place.
   - **Depends:** T9002, T9005, and feature 089's pull request merged (Q4).
   - **Accept:**
     - **byte identity:** without `query`, every existing game fixture plan renders as feature 089's
@@ -261,6 +265,10 @@ internals.
     - in `packages/connectors/ssh-host/src/native-game-agent.ts`, `query` in `boundsSchema` only,
       with its tests.
   - **Reads:** D3, D5, D6, D7; spec FR-9005, FR-9020 to FR-9025, FR-9027.
+  - Accept also (from the #422 review, 2026-12-17): the agent creates the query inside a try, so a
+    bounds file with a bad `query` never crashes the agent or fails `status`: the reply then carries
+    `query: { v: 1, state: "unsupported", … }` and the audit records it; the agent copies the shared
+    sample into its reply and never changes it in place.
   - **Depends:** T9002, T9005, and feature 089's pull request merged (Q4).
   - **Accept:**
     - **byte identity:** without `query`, the native script, the data helper, the host step,
