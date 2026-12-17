@@ -90,12 +90,61 @@ the plan, and design lists the ones you gave: make those changes in your Dockerf
   optimized autoloader, and runs the app's `post-autoload-dump` scripts with no database, cache
   store or session to reach. An app with a `build` script in `package.json` gets its front end
   built with npm, pnpm or Yarn; a front end that uses another package manager is refused.
-- **Private Composer packages are not supported yet.** The Dockerfile's `composer install` step
-  reads a build secret named `COMPOSER_AUTH`, but no OpsCrew command supplies one, so a package
-  from a registry that needs a login fails to install. Until then, build with your own
-  Dockerfile.
+- **Private Composer packages.** The build's `composer install` step reads Composer's credentials
+  from a build secret named `COMPOSER_AUTH`, when the plan has one; see
+  [Private Composer packages](#private-composer-packages).
 - **A check before the image is used.** OpsCrew checks the files it renders. A serious finding
   refuses the image with the reason; a lesser one is shown as a warning by `npx opscrew adapt`.
+
+### Private Composer packages
+
+An app that installs a package from a registry that needs a login (Private Packagist, a private
+GitHub or GitLab repository, a paid package's own registry) gives the build Composer's own
+`COMPOSER_AUTH` variable. Add it to `app.env` in `opscrew/plan.yaml`, marked as a secret the build
+reads:
+
+```yaml
+app:
+  env:
+    - name: COMPOSER_AUTH
+      secret: true
+      source: user
+      buildSecret: true
+```
+
+Then give it its value, which OpsCrew asks for without showing it. `npx opscrew provision` asks
+too when the value is missing.
+
+```bash
+npx opscrew values set COMPOSER_AUTH
+```
+
+- **The value** is what Composer reads from `COMPOSER_AUTH`: the content of an `auth.json`, as
+  one line of JSON. For a registry with a user name and a password:
+  `{"http-basic":{"repo.example.com":{"username":"<user>","password":"<password>"}}}`. Type or
+  paste it into `values set` only, never into a chat, an issue or a file in the repository.
+- **Where it goes.** Only to the build, as a BuildKit secret mount; in OpsCrew's Dockerfile only
+  the `composer install` step mounts it. It is never a build argument, and it is not in the
+  image's layers, configuration or provenance, in a log, or in the running app's environment.
+- **Where it is kept.** In the deploy pipeline's secret with the build's secret values (on GitHub,
+  the Actions secret `OPSCREW_BUILD_SECRETS`) and with the values OpsCrew keeps on this computer.
+  The plan holds the name only.
+- **Standard FrankenPHP** gets it too: the deploy workflow passes it to Railpack as a build
+  secret, and Railpack's `composer install` step reads build secrets whose names start with
+  `COMPOSER`.
+- **Your own Dockerfile** gets it the same way. Mount it in the step that installs the packages:
+  `RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install …`.
+- **Where OpsCrew refuses the mark.** On a managed cloud (AWS, Azure, Google Cloud), whose
+  workflow builds the image without build secrets, and on a hosting account, which builds no
+  image. The message says so, and nothing is built without the credentials.
+- **One value shape GitHub can't pass.** GitHub Actions reads the build's secrets as CSV, so a
+  JSON array of three or more strings in the value (Composer's `custom-headers` with three headers,
+  say) loses some of its quotes there, and `composer install` stops with a JSON error. Use
+  `http-basic`, `bearer` or `github-oauth`, or at most two custom headers. GitLab, Azure Pipelines,
+  Bitbucket and a build on this computer pass the value as it is.
+
+A later `npx opscrew design` keeps the mark. The build secrets in general are described under
+[Values the build needs](builders.md#a-secret-the-build-reads).
 
 ## Settings
 

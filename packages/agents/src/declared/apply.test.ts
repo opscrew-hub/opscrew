@@ -267,6 +267,61 @@ describe("applyDeclared", () => {
       );
       expect(error.hint).toContain(`Change it in ${FILE}`);
     });
+
+    it("marks a declared secret as a build secret, and keeps the plan's mark when the fragment has none", () => {
+      const base = designed();
+      // A PHP app OpsCrew writes the Dockerfile for: its build stage mounts COMPOSER_AUTH.
+      const php = DeployPlanSchema.parse({
+        ...base,
+        app: {
+          ...base.app,
+          build: {
+            builder: "generated-dockerfile",
+            chosen: "auto",
+            reason: "A Laravel app on PHP-FPM.",
+            runtime: { language: "php", version: "8.4" },
+            probe: "php",
+            phpRuntime: "php-fpm",
+          },
+        },
+      });
+      const composerAuth = {
+        name: "COMPOSER_AUTH",
+        secret: true,
+        source: "user",
+        buildSecret: true,
+      };
+      const first = apply(
+        { app: { env: [{ name: "COMPOSER_AUTH", secret: true, buildSecret: true }] } },
+        php,
+      );
+      expect(named(first.plan, "COMPOSER_AUTH")).toEqual(composerAuth);
+      expect(first.lines).toEqual([]);
+      const again = apply(
+        { app: { env: [{ name: "COMPOSER_AUTH", optional: true }] } },
+        first.plan,
+      );
+      expect(named(again.plan, "COMPOSER_AUTH")).toEqual({ ...composerAuth, optional: true });
+      const off = apply(
+        { app: { env: [{ name: "COMPOSER_AUTH", buildSecret: false }] } },
+        first.plan,
+      );
+      expect(named(off.plan, "COMPOSER_AUTH")).toEqual({
+        name: "COMPOSER_AUTH",
+        secret: true,
+        source: "user",
+      });
+    });
+
+    it("refuses a build secret where no build mounts it, naming the file", () => {
+      // OpsCrew's Dockerfile for a Node.js app has no step that reads a build secret.
+      const error = errorOf(() => env([{ name: "STRIPE_SECRET_KEY", buildSecret: true }]));
+      expect(error.message).toContain(`${FILE} declares what the plan cannot take:`);
+      expect(error.message).toContain(
+        "is refused with OpsCrew's Dockerfile: no step of it reads a build secret named STRIPE_SECRET_KEY",
+      );
+      expect(error.hint).toContain(`Change it in ${FILE}`);
+    });
   });
 
   describe("the builder", () => {

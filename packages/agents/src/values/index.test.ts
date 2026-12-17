@@ -202,6 +202,30 @@ describe("changeAppValues on a server", () => {
     expect(w.github.secrets.has("OPSCREW_BUILD_SECRETS")).toBe(false);
   });
 
+  it("stores a variable marked as a build secret in the build's secrets only, without saying its value", async () => {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "COMPOSER_AUTH", secret: true, source: "user", buildSecret: true },
+        ],
+      },
+    });
+    const auth = JSON.stringify({ "github-oauth": { "github.com": NEW_KEY } });
+    const w = await world(plan);
+    await w.change({ set: { COMPOSER_AUTH: auth } });
+    expect(w.github.secrets.get("OPSCREW_BUILD_SECRETS")).toBe(
+      buildLinesText({ COMPOSER_AUTH: auth }),
+    );
+    expect(w.github.secrets.has("OPSCREW_BUILD_ENV")).toBe(false);
+    expect(w.github.secrets.has("OPSCREW_APP_ENV")).toBe(false);
+    expect(said(w.deps)).not.toContain(NEW_KEY);
+    expect(said(w.deps)).not.toContain(auth);
+  });
+
   it("puts a named environment's values in its GitHub environment", async () => {
     const base = testPlan({ deployed: true });
     const plan = DeployPlanSchema.parse({

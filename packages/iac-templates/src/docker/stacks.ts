@@ -36,10 +36,19 @@ export type DockerStack =
 
 /**
  * True when a variable of the plan's `app.env` goes to the image's build, not to the running app:
- * a client-exposed name, or one marked `buildArg: true`.
+ * a client-exposed name, or one marked `buildArg: true` or `buildSecret: true`. A secret one
+ * reaches the build only as a BuildKit secret, never as a build argument.
  */
-export function isBuildValue(variable: { name: string; buildArg?: boolean | undefined }): boolean {
-  return isClientExposedEnvName(variable.name) || variable.buildArg === true;
+export function isBuildValue(variable: {
+  name: string;
+  buildArg?: boolean | undefined;
+  buildSecret?: boolean | undefined;
+}): boolean {
+  return (
+    isClientExposedEnvName(variable.name) ||
+    variable.buildArg === true ||
+    variable.buildSecret === true
+  );
 }
 
 const NODE_SERVER_FRAMEWORKS = ["express", "fastify", "@nestjs/core", "nestjs", "hono", "koa"];
