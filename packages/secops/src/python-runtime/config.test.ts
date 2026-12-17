@@ -103,7 +103,7 @@ describe("checkPythonRuntimeConfig: --reload", () => {
     ["gunicorn in a shell", "CMD gunicorn --reload config.wsgi:application"],
     ["granian", 'CMD ["sh", "-c", "exec granian --interface asgi --reload main:app"]'],
     ["hypercorn", 'ENTRYPOINT ["/venv/bin/hypercorn", "--reload", "main:app"]'],
-    ["flask", 'CMD ["flask", "run", "--reload"]'],
+    ["fastapi run", 'CMD ["fastapi", "run", "main.py", "--reload"]'],
   ])("refuses %s --reload", (_name, line) => {
     const findings = check({ files: [dockerfile([line])] });
     expect(rules(findings)).toEqual(["high python-runtime/reload"]);
@@ -143,6 +143,13 @@ describe("checkPythonRuntimeConfig: --reload", () => {
     expect(findings[0]).toMatchObject({ file: "gunicorn.conf.py", line: 2 });
   });
 
+  it("says what Uvicorn does with --workers only for Uvicorn (N4)", () => {
+    const text = (line: string) => check({ files: [dockerfile([line])] })[0]?.description ?? "";
+    expect(text('CMD ["uvicorn", "main:app", "--reload"]')).toContain("--workers");
+    expect(text('CMD ["gunicorn", "--reload", "app:app"]')).not.toMatch(/Uvicorn|--workers/);
+    expect(text('CMD ["granian", "--reload", "main:app"]')).not.toMatch(/Uvicorn|--workers/);
+  });
+
   it("leaves other commands and other reload flags alone", () => {
     expect(
       check({
@@ -152,6 +159,91 @@ describe("checkPythonRuntimeConfig: --reload", () => {
             'CMD ["gunicorn", "--reload-engine=poll", "config.wsgi:application"]',
           ]),
           { path: "gunicorn.conf.py", content: "# reload = True\nreload = False\n" },
+        ],
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("checkPythonRuntimeConfig: shell lines", () => {
+  const script = (...lines: string[]) => ({
+    path: "start.sh",
+    content: ["#!/bin/sh", ...lines, ""].join("\n"),
+  });
+
+  it.each([
+    "uvicorn main:app --reload; echo done",
+    'if [ "$X" = 1 ]; then exec uvicorn main:app --reload; fi',
+    "pip install gunicorn && gunicorn --reload app:app",
+    "python manage.py migrate&& gunicorn --reload app:app",
+    "gunicorn --reload app:app || exit 1",
+    "gunicorn --reload app:app | tee /tmp/log",
+    "gunicorn --reload app:app &",
+  ])("finds --reload in: %s (L2)", (line) => {
+    const findings = check({ files: [script(line)] });
+    expect(rules(findings)).toEqual(["high python-runtime/reload"]);
+    expect(findings[0]).toMatchObject({ file: "start.sh", line: 2 });
+  });
+
+  it("leaves a comment after a command, and another command's flags, alone (L2)", () => {
+    expect(
+      check({
+        files: [
+          script(
+            "exec gunicorn app:app  # never --reload here",
+            "gunicorn app:app; rsync --reload x y",
+            "pip install gunicorn; other --reload",
+          ),
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it("doesn't take a flag's value for the server (N1)", () => {
+    const findings = check({
+      files: [script("exec env --chdir=/app/flask daphne --proxy-headers config.asgi:application")],
+    });
+    expect(rules(findings)).toEqual(["medium python-runtime/daphne-proxy-headers"]);
+    expect(check({ files: [script("exec env --chdir=/srv/uvicorn tool --reload")] })).toEqual([]);
+  });
+});
+
+describe("checkPythonRuntimeConfig: development servers", () => {
+  it.each([
+    ["Django's", 'CMD ["python", "manage.py", "runserver", "0.0.0.0:8000"]'],
+    ["Django's", "CMD cd src && python ./manage.py runserver 0.0.0.0:8000"],
+    ["Django's", 'CMD ["django-admin", "runserver"]'],
+    ["Flask's", 'CMD ["flask", "run", "--host=0.0.0.0"]'],
+    ["Flask's", 'CMD ["flask", "--app", "shop", "run", "--reload"]'],
+    ["Flask's", 'CMD ["python", "-m", "flask", "run"]'],
+    ["FastAPI's", 'CMD ["fastapi", "dev", "main.py"]'],
+  ])("refuses %s development server: %s", (whose, line) => {
+    const findings = check({ files: [dockerfile([line])] });
+    expect(rules(findings)).toEqual(["high python-runtime/dev-server"]);
+    expect(findings[0]).toMatchObject({
+      file: "Dockerfile",
+      line: 9,
+      title: "The app is served by a development server",
+    });
+    expect(findings[0]?.description).toContain(`${whose} development server`);
+    expect(findings[0]?.remediation).toContain("pythonRuntime");
+  });
+
+  it("leaves the frameworks' other commands alone", () => {
+    expect(
+      check({
+        files: [
+          {
+            path: "release.sh",
+            content: [
+              "python manage.py migrate --noinput",
+              "python manage.py collectstatic",
+              "flask db upgrade",
+              "fastapi run main.py",
+              "pip install flask fastapi",
+              "",
+            ].join("\n"),
+          },
         ],
       }),
     ).toEqual([]);
@@ -186,15 +278,69 @@ describe("checkPythonRuntimeConfig: debug", () => {
     expect(check({ files: [], env: { DEBUG: value, DJANGO_DEBUG: value } })).toEqual([]);
   });
 
-  it("refuses flask --debug", () => {
+  it("refuses flask --debug, besides the development server it runs", () => {
     for (const line of [
       'CMD ["flask", "--debug", "run"]',
       "CMD flask run --debug --host 0.0.0.0",
     ]) {
       const findings = check({ framework: "flask", files: [dockerfile([line])] });
-      expect(rules(findings), line).toEqual(["high python-runtime/debug"]);
+      expect(rules(findings), line).toEqual([
+        "high python-runtime/debug",
+        "high python-runtime/dev-server",
+      ]);
       expect(findings[0]).toMatchObject({ file: "Dockerfile", line: 9 });
     }
+  });
+
+  it("reads FLASK_DEBUG as Flask does: only empty, 0, false and no are off (L1)", () => {
+    for (const value of ["off", "f", "n", "none", "null", "1", "true"]) {
+      expect(rules(check({ files: [], env: { FLASK_DEBUG: value } })), value).toEqual([
+        "high python-runtime/debug",
+      ]);
+    }
+    for (const value of ["", "0", "false", "False", "NO"]) {
+      expect(check({ files: [], env: { FLASK_DEBUG: value } }), value).toEqual([]);
+    }
+    // DEBUG and DJANGO_DEBUG keep the wide list.
+    expect(check({ files: [], env: { DEBUG: "off", DJANGO_DEBUG: "none" } })).toEqual([]);
+  });
+
+  it("describes the framework the variable belongs to (N4)", () => {
+    const text = (framework: PythonRuntimeConfigInput["framework"], name: string) =>
+      check({ framework, files: [], env: { [name]: "1" } })[0]?.description ?? "";
+    expect(text("python", "DJANGO_DEBUG")).toMatch(/Django/);
+    expect(text("python", "DJANGO_DEBUG")).not.toMatch(/Flask/);
+    expect(text("python", "FLASK_DEBUG")).toMatch(/Flask/);
+    expect(text("python", "FLASK_DEBUG")).not.toMatch(/Django/);
+    expect(text("django", "DEBUG")).toMatch(/Django/);
+    expect(text("django", "DEBUG")).not.toMatch(/Flask/);
+    expect(text("flask", "DEBUG")).toMatch(/Flask/);
+    expect(text("fastapi", "DEBUG")).not.toMatch(/Django|Flask/);
+  });
+
+  it("reads variables a start command sets (L6)", () => {
+    const script = (line: string) => ({ path: "start.sh", content: `#!/bin/sh\n${line}\n` });
+    for (const file of [
+      dockerfile(['CMD ["sh", "-c", "DEBUG=True gunicorn app:app"]']),
+      script("export DEBUG=True"),
+      script("export PORT=8000 DEBUG=True"),
+      script("exec env DEBUG=True gunicorn app:app"),
+      script("env -u FOO DEBUG=True gunicorn app:app"),
+      script("migrate && DEBUG=True gunicorn app:app"),
+    ]) {
+      const findings = check({ files: [file] });
+      expect(rules(findings), file.content).toEqual(["high python-runtime/debug"]);
+      expect(findings[0]?.file).toBe(file.path);
+      expect(findings[0]?.description).toContain(`${file.path} turns DEBUG on`);
+    }
+    expect(
+      rules(
+        check({ files: [script("FORWARDED_ALLOW_IPS='*' UVICORN_RELOAD=1 uvicorn main:app")] }),
+      ),
+    ).toEqual(["high python-runtime/reload", "medium python-runtime/forwarded-allow-ips"]);
+    expect(
+      check({ files: [script("export DEBUG=false"), script("gunicorn app:app DEBUG=True")] }),
+    ).toEqual([]);
   });
 });
 
@@ -231,6 +377,28 @@ describe("checkPythonRuntimeConfig: proxy trust", () => {
     const inConf = check({ files: [conf] });
     expect(rules(inConf)).toEqual(["medium python-runtime/forwarded-allow-ips"]);
     expect(inConf[0]).toMatchObject({ file: "deploy/gunicorn.conf.py", line: 2 });
+  });
+
+  it("warns on UVICORN_FORWARDED_ALLOW_IPS=* (L8)", () => {
+    const findings = check({ files: [], env: { UVICORN_FORWARDED_ALLOW_IPS: "*" } });
+    expect(rules(findings)).toEqual(["medium python-runtime/forwarded-allow-ips"]);
+    expect(findings[0]?.description).toContain("UVICORN_FORWARDED_ALLOW_IPS");
+    expect(check({ files: [], env: { UVICORN_FORWARDED_ALLOW_IPS: PRIVATE } })).toEqual([]);
+  });
+
+  it("gives the remedy in the form of its source (N4)", () => {
+    const remedy = (input: Parameters<typeof check>[0]) => check(input)[0]?.remediation ?? "";
+    expect(
+      remedy({ files: [dockerfile(['CMD ["gunicorn", "--forwarded-allow-ips=*", "app:app"]'])] }),
+    ).toContain(`--forwarded-allow-ips=${PRIVATE}`);
+    const inEnv = remedy({ files: [], env: { FORWARDED_ALLOW_IPS: "*" } });
+    expect(inEnv).toContain(`FORWARDED_ALLOW_IPS=${PRIVATE}`);
+    expect(inEnv).not.toContain("--forwarded-allow-ips");
+    const inConf = remedy({
+      files: [{ path: "gunicorn.conf.py", content: 'forwarded_allow_ips = "*"\n' }],
+    });
+    expect(inConf).toContain(`forwarded_allow_ips = "${PRIVATE}"`);
+    expect(inConf).not.toContain("--forwarded-allow-ips");
   });
 
   it("passes an address of the user's own proxy and a value read from a variable", () => {
@@ -322,6 +490,56 @@ describe("checkPythonRuntimeConfig: Django's SECRET_KEY", () => {
       title: "Django's SECRET_KEY has a fallback value",
     });
     expect(JSON.stringify(findings)).not.toContain(key);
+  });
+
+  it.each([
+    ['(\n    "%s"\n)'],
+    ['"abc" + "%s"'],
+    ['"abc" "%s"'],
+    ['"""%s"""'],
+    ["'''%s'''"],
+    ['"abc" \\\n    "%s"'],
+    ['("abc" +\n    r"%s")'],
+  ])("refuses a key written as %s (L5)", (template) => {
+    const findings = check({
+      framework: "django",
+      files: [settings([`SECRET_KEY = ${template.replace("%s", key)}`, "DEBUG = False"])],
+    });
+    expect(rules(findings)).toEqual(["high python-runtime/django-secret-key"]);
+    expect(findings[0]).toMatchObject({
+      line: 3,
+      title: "Django's SECRET_KEY is written in the settings",
+    });
+    expect(JSON.stringify(findings)).not.toContain(key);
+  });
+
+  it("passes a get() that reads no environment, and an f-string that does (L4, N2)", () => {
+    for (const line of [
+      'SECRET_KEY = config.get("django", "secret_key")',
+      'SECRET_KEY = parser.get("django", "secret_key")',
+      'SECRET_KEY = str("a", "b")',
+      "SECRET_KEY = f\"{os.environ['DJANGO_SECRET_KEY']}\"",
+      'SECRET_KEY = ""',
+    ]) {
+      expect(check({ framework: "django", files: [settings([line])] }), line).toEqual([]);
+    }
+    // An f-string with nothing read into it is a written key.
+    expect(
+      rules(check({ framework: "django", files: [settings([`SECRET_KEY = f"${key}"`])] })),
+    ).toEqual(["high python-runtime/django-secret-key"]);
+  });
+
+  it.each([
+    'os.environ.get("DJANGO_SECRET_KEY", get_random_secret_key())',
+    'os.environ.get("DJANGO_SECRET_KEY") or get_random_secret_key()',
+    'env("SECRET_KEY", default=utils.get_random_secret_key())',
+    "get_random_secret_key()",
+  ])("warns on a random key: %s (L7)", (value) => {
+    const findings = check({ framework: "django", files: [settings([`SECRET_KEY = ${value}`])] });
+    expect(rules(findings)).toEqual(["medium python-runtime/django-random-secret-key"]);
+    expect(findings[0]).toMatchObject({ file: "config/settings.py", line: 3, category: "config" });
+    expect(findings[0]?.description).toMatch(/sessions and signed links/);
+    expect(findings[0]?.remediation).toMatch(/Remove the random fallback/);
   });
 
   it("reads a settings package, but not its development or test settings", () => {
