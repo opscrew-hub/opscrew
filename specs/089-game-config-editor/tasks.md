@@ -330,6 +330,8 @@ them, and later tasks reuse them.
       audit entry;
     - the bounds manifest carries each typed entry's `access` spelled out (plan-schema's parsed
       output), since the edit core reads a missing `access` as read-only.
+    - (from the #417 re-review) a test asserts the `NOT_GAME_FILE` regex in iac-templates' game
+      agent equals the one in server-agent's `edit.ts`.
   - **Depends:** T8902, T8907.
   - **Accept:**
     - **byte identity:** without a typed entry, every existing game fixture plan renders as the
