@@ -7,7 +7,7 @@
 import { a2sInfoRequest, parseA2sReply } from "./a2s";
 import type { GameQuerySample } from "./schema";
 
-/** The whole exchange's deadline, the challenge round included (plan.md D5). */
+/** The whole exchange's deadline, the challenge round included: fixed, not an option (plan.md D5). */
 export const A2S_DEADLINE_MS = 1500;
 
 /** The part of Node's `dgram.Socket` the exchange uses. */
@@ -29,8 +29,6 @@ export interface QueryA2sOptions {
   readonly port: number;
   /** The clock, in milliseconds since the epoch. */
   readonly now: () => number;
-  /** Defaults to {@link A2S_DEADLINE_MS}. */
-  readonly deadlineMs?: number;
 }
 
 type Outcome =
@@ -79,7 +77,7 @@ export function queryA2s(options: QueryA2sOptions): Promise<GameQuerySample> {
       }
     };
 
-    const timer = setTimeout(unavailable, options.deadlineMs ?? A2S_DEADLINE_MS);
+    const timer = setTimeout(unavailable, A2S_DEADLINE_MS);
     try {
       socket = createSocket("udp4");
       // Listeners stay after the end, so a late error can't crash the agent.
