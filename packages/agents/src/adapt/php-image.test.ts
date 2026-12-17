@@ -89,6 +89,29 @@ describe("renderPhpImage", () => {
     expect(image.files[1]?.content).toContain("vendor");
   });
 
+  it("builds a Symfony app with its own stages and detection's AssetMapper", async () => {
+    const dir = await repo({
+      "composer.json": JSON.stringify({
+        require: {
+          php: "~8.4.0",
+          "symfony/framework-bundle": "^7.3",
+          "symfony/asset-mapper": "^7.3",
+        },
+      }),
+      "importmap.php": "<?php\nreturn [];\n",
+      "public/index.php": "<?php\n",
+    });
+    const image = await renderPhpImage(
+      dir,
+      facts("symfony", { webRoot: "public" }),
+      phpPlan({ phpRuntime: "php-fpm" }),
+    );
+    const dockerfile = image?.files[0]?.content ?? "";
+    expect(dockerfile).toContain("RUN composer dump-env prod --empty");
+    expect(dockerfile).toContain("RUN php bin/console importmap:install --no-interaction");
+    expect(dockerfile).toContain("asset-map:compile");
+  });
+
   it("copies a classic WordPress site without composer.json as it is, with OpsCrew's wp-config.php", async () => {
     const dir = await repo({ "index.php": "<?php\n", "wp-settings.php": "<?php\n" });
     const image = await renderPhpImage(
