@@ -140,7 +140,7 @@ describe("rubyRuntimeDockerfile: the stages", () => {
     expect(instructions(build)).toEqual([
       "FROM base AS build",
       "RUN apt-get update && apt-get install -y --no-install-recommends build-essential git pkg-config libyaml-dev && rm -rf /var/lib/apt/lists/*",
-      "COPY Gemfile Gemfile.lock* ./",
+      "COPY Gemfile Gemfile.lock* .ruby-version* .tool-versions* ./",
       'RUN bundle install && rm -rf ~/.bundle "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git',
       "RUN bundle exec bootsnap precompile -j 1 --gemfile",
       "COPY . ./",
@@ -348,9 +348,22 @@ describe("rubyRuntimeDockerfile: the app's build", () => {
     );
   });
 
+  it("copies the files a Gemfile reads its Ruby version from with it, before the gems install", () => {
+    // `ruby file: ".ruby-version"` (or ".tool-versions") in the Gemfile reads that file when
+    // Bundler parses it, here before the app's files are copied. Each is optional, like the lock.
+    for (const app of [RAILS_8, RACK]) {
+      const steps = instructions(stages(render({ app })).build);
+      const at = steps.indexOf("COPY Gemfile Gemfile.lock* .ruby-version* .tool-versions* ./");
+      expect(at).toBeGreaterThan(0);
+      expect(steps[at + 1]).toMatch(/^RUN bundle install /);
+    }
+  });
+
   it("builds an app in a subfolder from the repository root, copying only its folder", () => {
     const dockerfile = render({}, facts({ appDir: "apps/shop" }));
-    expect(dockerfile).toContain("\nCOPY apps/shop/Gemfile apps/shop/Gemfile.lock* ./\n");
+    expect(dockerfile).toContain(
+      "\nCOPY apps/shop/Gemfile apps/shop/Gemfile.lock* apps/shop/.ruby-version* apps/shop/.tool-versions* ./\n",
+    );
     expect(dockerfile).toContain("\nCOPY apps/shop/ ./\n");
     expect(dockerfile).toContain("# Built from the repository root; only apps/shop is copied");
   });
@@ -409,12 +422,48 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails, cssbundling-rails an
         "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
       ]);
       expect(steps).toContain(`RUN ${jsInstall(YARN)}`);
-      expect(at(jsInstall(YARN))).toBeGreaterThan(at("COPY . ./"));
-      expect(at(jsInstall(YARN))).toBeLessThan(at("assets:precompile"));
+      expect(at(jsInstall(YARN))).toBeGreaterThan(at("/usr/local/bin/npx"));
+      expect(at(jsInstall(YARN))).toBeLessThan(at("COPY . ./"));
+      expect(at("assets:precompile")).toBeGreaterThan(at("COPY . ./"));
       expect(steps.at(-1)).toBe(`${ASSETS} node_modules`);
       expect(runtime).not.toContain("node");
     },
   );
+
+  it("installs the packages from the front end's manifest, lockfile and settings before the app's files", () => {
+    // A change to the app's code then reuses the installed packages; the assets still build after it.
+    const app = { ...RAILS_8, assetPipelines: ["jsbundling", "propshaft"] };
+    const PACKAGES =
+      "COPY package.json package-lock.json* yarn.lock* pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc* .yarnrc* ./";
+    const NPM = facts({ languages: ["javascript", "ruby"], packageManager: "npm" });
+    const PNPM = facts({ languages: ["javascript", "ruby"], packageManager: "pnpm" });
+    const cases: [ProjectFacts, string[]][] = [
+      [NPM, [PACKAGES, `RUN ${jsInstall(NPM)}`]],
+      [PNPM, [PACKAGES, `RUN ${jsInstall(PNPM)}`]],
+      // Yarn 2 and later also read .yarn/ (its releases and plugins that .yarnrc.yml names).
+      [YARN, [PACKAGES, 'COPY [".yar[n]", "./.yarn/"]', `RUN ${jsInstall(YARN)}`]],
+    ];
+    for (const [f, expected] of cases) {
+      const steps = instructions(stages(render({ app }, f)).build);
+      const at = steps.indexOf(PACKAGES);
+      expect(steps.slice(at, at + expected.length + 1)).toEqual([...expected, "COPY . ./"]);
+      expect(steps.at(-1)).toBe(`${ASSETS} node_modules`);
+    }
+    const shop = render({ app }, facts({ ...YARN, appDir: "apps/shop" }));
+    expect(shop).toContain(
+      "\nCOPY apps/shop/package.json apps/shop/package-lock.json* apps/shop/yarn.lock* apps/shop/pnpm-lock.yaml* apps/shop/pnpm-workspace.yaml* apps/shop/.npmrc* apps/shop/.yarnrc* ./\n",
+    );
+    expect(shop).toContain('\nCOPY ["apps/shop/.yar[n]", "./.yarn/"]\n');
+  });
+
+  it("adds no Node to a Rack app on Vite Ruby, whose assets the image doesn't build", () => {
+    // Only a Rails app's assets:precompile runs Vite's build; Node would only ship node_modules.
+    const app: RubyBuiltApp = { framework: "ruby", bootsnap: false, assetPipelines: ["vite"] };
+    const dockerfile = render({ app }, YARN);
+    expect(dockerfile).not.toMatch(/node/i);
+    expect(dockerfile).not.toMatch(/\b(npm|yarn|pnpm)\b/);
+    expect(dockerfile).not.toContain("package.json");
+  });
 
   it("adds no Node for Propshaft, importmap, tailwindcss-rails or dartsass-rails", () => {
     const app = {

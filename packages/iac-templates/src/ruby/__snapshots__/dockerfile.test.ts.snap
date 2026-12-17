@@ -23,7 +23,8 @@ ENV RAILS_ENV=production RACK_ENV=production BUNDLE_DEPLOYMENT=1 BUNDLE_PATH=/us
 # The build: compilers and the headers the app's native gems build against stay in this stage.
 FROM base AS build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential git pkg-config libyaml-dev && rm -rf /var/lib/apt/lists/*
-COPY Gemfile Gemfile.lock* ./
+# The Gemfile, its lock and the files its \`ruby file:\` line may read the version from.
+COPY Gemfile Gemfile.lock* .ruby-version* .tool-versions* ./
 RUN bundle install && rm -rf ~/.bundle "\${BUNDLE_PATH}"/ruby/*/cache "\${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git
 # Bootsnap's cache of the gems and the app, which the app reads read-only (one job: QEMU's
 # arm64 builds hang on more, rails/bootsnap#495).

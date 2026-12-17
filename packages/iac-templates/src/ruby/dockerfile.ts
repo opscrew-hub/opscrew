@@ -9,8 +9,9 @@
  * - `build`: compilers and the headers of the app's native gems (and of its database's client
  *   library), only here; the gems; for a Rails app with Bootsnap its cache, compiled into
  *   `/app/.bootsnap`, which the app reads read-only (`BOOTSNAP_READONLY`: the app's files are
- *   root's); for jsbundling-rails, cssbundling-rails and Vite Ruby the pinned Node.js and the
- *   front end's packages; and for a Rails app with an asset pipeline the assets, compiled with
+ *   root's); for a Rails app on jsbundling-rails, cssbundling-rails or Vite Ruby the pinned
+ *   Node.js and the front end's packages, installed before the app's files; and for a Rails app
+ *   with an asset pipeline the assets, compiled with
  *   throwaway keys set inline on that RUN line only (Rails 7.1+'s `SECRET_KEY_BASE_DUMMY`, and
  *   {@link ASSETS_PLACEHOLDER_KEY} as `SECRET_KEY_BASE` for older Rails, which ignores the dummy),
  *   never in an `ENV` or `ARG`, so neither reaches the image: no real secret (`SECRET_KEY_BASE`,
@@ -127,6 +128,21 @@ const HEREDOC = "OPSCREW_EOF";
 const NODE_PIPELINES = ["jsbundling", "cssbundling", "vite"];
 
 /**
+ * What the front end's install reads, copied before the app's files: its manifest, the lockfile of
+ * each package manager and their settings, all but the manifest optional. Yarn 2 and later also
+ * read `.yarn/` (the release and plugins `.yarnrc.yml` names), copied on its own line.
+ */
+const FRONT_END_FILES = [
+  "package.json",
+  "package-lock.json*",
+  "yarn.lock*",
+  "pnpm-lock.yaml*",
+  "pnpm-workspace.yaml*",
+  ".npmrc*",
+  ".yarnrc*",
+];
+
+/**
  * The `SECRET_KEY_BASE` of the asset step, for Rails before 7.1, which ignores
  * `SECRET_KEY_BASE_DUMMY` and won't boot without a key: fixed, public and plainly not a secret
  * (OpsCrew's secret scan takes it for the placeholder it is), set on that RUN line only.
@@ -173,9 +189,11 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
   const rails = app.framework === "rails";
   const bootsnap = rails && app.bootsnap;
   const assets = rails && app.assetPipelines.length > 0;
-  const node = app.assetPipelines.some((p) => NODE_PIPELINES.includes(p))
-    ? nodeDebianImage(nodeMajor(facts, undefined), options.resolveImageDigest)
-    : undefined;
+  // Node only for an asset step that runs it: a Rack app's front end isn't built here.
+  const node =
+    assets && app.assetPipelines.some((p) => NODE_PIPELINES.includes(p))
+      ? nodeDebianImage(nodeMajor(facts, undefined), options.resolveImageDigest)
+      : undefined;
   if (node !== undefined) checkPackageManager(facts);
   const jemalloc = build.rubyJemalloc !== false;
   const db = databasePackages(facts);
@@ -233,7 +251,12 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     "# The build: compilers and the headers the app's native gems build against stay in this stage.",
     "FROM base AS build",
     aptInstall(["build-essential", "git", "pkg-config", "libyaml-dev", ...db.build]),
-    copy("COPY", [from("Gemfile"), from("Gemfile.lock*")], "./"),
+    "# The Gemfile, its lock and the files its `ruby file:` line may read the version from.",
+    copy(
+      "COPY",
+      [from("Gemfile"), from("Gemfile.lock*"), from(".ruby-version*"), from(".tool-versions*")],
+      "./",
+    ),
     // biome-ignore lint/suspicious/noTemplateCurlyInString: shell syntax, not a JavaScript template.
     'RUN bundle install && rm -rf ~/.bundle "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git',
     ...(bootsnap
@@ -250,12 +273,14 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
           `COPY --from=${node.ref} /usr/local/bin/node /usr/local/bin/node`,
           `COPY --from=${node.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,
           "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
+          "# The front end's packages, which the asset build bundles, installed from its manifest, lockfile",
+          "# and package manager settings before the app's files: a code change doesn't install them again.",
+          copy("COPY", FRONT_END_FILES.map(from), "./"),
+          ...(facts.packageManager === "yarn" ? [copy("COPY", [from(".yar[n]")], "./.yarn/")] : []),
+          `RUN ${jsInstall(facts)}`,
         ]),
     copy("COPY", [dir === "." ? "." : `${dir}/`], "./"),
     ...(bootsnap ? ["RUN bundle exec bootsnap precompile -j 1 app/ lib/"] : []),
-    ...(node === undefined
-      ? []
-      : ["# The front end's packages, which the asset build bundles.", `RUN ${jsInstall(facts)}`]),
     ...(assets
       ? [
           "# The assets, compiled with throwaway keys set on this line only: SECRET_KEY_BASE_DUMMY for",
