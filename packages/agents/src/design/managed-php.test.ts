@@ -44,12 +44,10 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
   it("records ECS Fargate, Cloud Run and Container Apps with their stop grace and storage", () => {
     // Fargate's at most 120, which the web task's stopTimeout gets (T8311).
     expect(MANAGED_PHP_TARGETS.aws["ecs-fargate"]).toMatchObject({
-      tmp: "ephemeral bind mount",
       stopGraceSeconds: 120,
       fileShare: "Amazon EFS",
     });
     expect(MANAGED_PHP_TARGETS.gcp["cloud-run"]).toMatchObject({
-      tmp: "in-memory filesystem",
       stopGraceSeconds: 10,
       requestTimeoutSeconds: 300,
     });
@@ -57,7 +55,6 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
     expect(MANAGED_PHP_TARGETS.aws["ecs-fargate"]).not.toHaveProperty("requestTimeoutSeconds");
     expect(MANAGED_PHP_TARGETS.azure["container-apps"]).not.toHaveProperty("requestTimeoutSeconds");
     expect(MANAGED_PHP_TARGETS.azure["container-apps"]).toMatchObject({
-      tmp: "EmptyDir volume",
       stopGraceSeconds: 30,
       fileShare: "Azure Files",
     });

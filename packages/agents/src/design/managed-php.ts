@@ -1,7 +1,6 @@
 /**
  * Feature 083's capability matrix for PHP runtimes on managed clouds (T8304g): which managed
- * compute runs a PHP runtime OpsCrew configures, what backs its writable `/tmp`, how long it lets a
- * container drain after SIGTERM, how long it lets a request run, and where it keeps files. Design
+ * compute runs a PHP runtime OpsCrew configures, how long it lets a container drain after SIGTERM, how long it lets a request run, and where it keeps files. Design
  * refuses, before it writes anything, a PHP runtime on a compute without a row (fail closed), an
  * app whose data or files the compute would lose, and a `phpRequestTimeoutSeconds` longer than the
  * compute lets a request run.
@@ -34,8 +33,6 @@ import {
 export interface ManagedPhpCapability {
   /** The compute's name in a sentence. */
   readonly title: string;
-  /** What backs the writable `/tmp` the runtimes write their caches and sockets to. */
-  readonly tmp: "ephemeral bind mount" | "in-memory filesystem" | "EmptyDir volume";
   /** The longest the compute lets a container run after SIGTERM before it kills it. */
   readonly stopGraceSeconds: number;
   /**
@@ -77,7 +74,6 @@ export const MANAGED_PHP_TARGETS = {
   aws: {
     "ecs-fargate": {
       title: "ECS Fargate",
-      tmp: "ephemeral bind mount",
       stopGraceSeconds: 120,
       fileShare: "Amazon EFS",
       setFlag: "compute.service=ecs-fargate",
@@ -86,7 +82,6 @@ export const MANAGED_PHP_TARGETS = {
   gcp: {
     "cloud-run": {
       title: "Cloud Run",
-      tmp: "in-memory filesystem",
       stopGraceSeconds: 10,
       requestTimeoutSeconds: 300,
       setFlag: "compute=cloud-run",
@@ -95,7 +90,6 @@ export const MANAGED_PHP_TARGETS = {
   azure: {
     "container-apps": {
       title: "Container Apps",
-      tmp: "EmptyDir volume",
       stopGraceSeconds: 30,
       fileShare: "Azure Files",
       setFlag: "compute=container-apps",
