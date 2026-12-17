@@ -204,15 +204,33 @@ export function checkGameRuntime(
 export const GAME_RCON_PASSWORD_MIN_LENGTH = 24;
 
 /**
+ * The RCON protocols the game-server agent speaks (feature 091, spec FR-9101): `source` is Valve's
+ * Source RCON over TCP, the agent's client today. Read by the plan's schema; the agents get the
+ * plan's choice through the bounds manifest.
+ */
+export const GAME_RCON_PROTOCOLS = ["source"] as const;
+
+export const GameRconProtocolSchema = z.enum(GAME_RCON_PROTOCOLS, {
+  error: `must be one of: ${GAME_RCON_PROTOCOLS.join(", ")}, the RCON protocols OpsCrew speaks; leave it out for source`,
+});
+export type GameRconProtocol = z.output<typeof GameRconProtocolSchema>;
+
+/**
  * RCON's settings with `console: rcon`: the TCP port the game listens on for RCON inside its
- * container, and the app variable holding its password, which design adds to `app.env` as a
- * generated secret.
+ * container, the app variable holding its password, which design adds to `app.env` as a generated
+ * secret, and optionally the protocol.
  */
 export const GameServerRconSchema = z.strictObject({
   /** The TCP port of RCON in the game's container, reached only on the agent's private network. */
   port: PortSchema,
   /** The app variable the game reads RCON's password from, such as `RCON_PASSWORD`. */
   passwordVar: EnvVarNameSchema,
+  /**
+   * The protocol RCON speaks, one of {@link GAME_RCON_PROTOCOLS} (spec FR-9101). Left out, it is
+   * `source`, today's behaviour, and nothing writes a default. Read by the game agents through
+   * the bounds manifest once feature 091's agents land; until then the renderer refuses it.
+   */
+  protocol: GameRconProtocolSchema.optional(),
 });
 export type GameServerRcon = z.output<typeof GameServerRconSchema>;
 
@@ -1291,6 +1309,308 @@ export const GameServerBackupLimitsSchema = z.strictObject({
 });
 export type GameServerBackupLimits = z.output<typeof GameServerBackupLimitsSchema>;
 
+/**
+ * The controls' limits (spec FR-9140, FR-9142). Read by the plan's schema; the agents get the
+ * checked controls in the bounds manifest.
+ */
+export const GAME_CONTROL_LIMITS = {
+  /** Controls per plan. */
+  controls: 32,
+  /** A control's highest version. */
+  version: 999,
+  /** A `string` parameter's largest `maxLength`, in characters. */
+  stringLength: 128,
+  /** Values per `enum` parameter. */
+  enumValues: 32,
+  /** Characters per `enum` value. */
+  enumValueLength: 64,
+} as const;
+
+/** A control's id: two parts joined by a dot, such as `players.kick` (spec FR-9140). */
+export const GAME_CONTROL_ID_RE = /^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9-]{1,31}$/;
+
+/** A control parameter's name, such as `durationSeconds` (spec FR-9142). */
+export const GAME_CONTROL_PARAM_NAME_RE = /^[a-z][a-zA-Z0-9]{0,31}$/;
+
+/** A safe integer limit of an integer parameter. */
+const controlIntegerLimit = () =>
+  z.int({
+    error: requiredLimit(
+      "is required for an integer parameter: set a safe integer",
+      "must be a safe integer, between -9007199254740991 and 9007199254740991",
+    ),
+  });
+
+/**
+ * Why `pattern` can't bound a `string` parameter, or `undefined` when it can: it must start with
+ * `^`, end with an unescaped `$`, and compile as a JavaScript regular expression with the `u` flag.
+ */
+function controlPatternIssue(pattern: string): string | undefined {
+  const escapes = /(\\*)\$$/.exec(pattern)?.[1];
+  if (!pattern.startsWith("^") || escapes === undefined || escapes.length % 2 === 1) {
+    return "must start with ^ and end with $, so it bounds the whole value, such as ^[A-Za-z0-9 ]+$";
+  }
+  try {
+    new RegExp(pattern, "u");
+  } catch {
+    return "is not a valid regular expression (JavaScript, with the u flag); fix it, such as ^[a-z0-9-]+$";
+  }
+  return undefined;
+}
+
+/**
+ * A control's typed parameter (spec FR-9142): `string` with an anchored `pattern` and a
+ * `maxLength` of 1 to 128, `integer` with safe `min` and `max`, `boolean`, or `enum` with 1 to 32
+ * `values`. Read by the agents' argument checks (feature 091, T9108), which refuse a value outside
+ * it; values never reach a shell, and a console line only as an integer or a checked id.
+ */
+export const GameControlParamSchema = z.discriminatedUnion(
+  "type",
+  [
+    z.strictObject({
+      type: z.literal("string"),
+      /**
+       * The pattern every value must match whole: starts with `^`, ends with `$`, and compiles as a
+       * JavaScript regular expression with the `u` flag, the way the agents compile it.
+       */
+      pattern: z
+        .string({
+          error: requiredLimit(
+            "is required for a string parameter: an anchored pattern such as ^[a-z0-9-]+$",
+            "must be a regular expression, such as ^[a-z0-9-]+$",
+          ),
+        })
+        .superRefine((pattern, ctx) => {
+          const issue = controlPatternIssue(pattern);
+          if (issue !== undefined) ctx.addIssue({ code: "custom", message: issue });
+        }),
+      /** The longest value, in characters (1 to 128). Read by the agents' argument checks. */
+      maxLength: z
+        .int({
+          error: requiredLimit(
+            "is required for a string parameter: set it from 1 to 128 characters",
+            "must be a whole number of characters from 1 to 128",
+          ),
+        })
+        .min(1, "must be a whole number of characters from 1 to 128")
+        .max(
+          GAME_CONTROL_LIMITS.stringLength,
+          "must be a whole number of characters from 1 to 128; lower it",
+        ),
+    }),
+    z
+      .strictObject({
+        type: z.literal("integer"),
+        /** The lowest value, a safe integer. Read by the agents' argument checks, like `max`. */
+        min: controlIntegerLimit(),
+        /** The highest value, a safe integer. Read by the agents' argument checks. */
+        max: controlIntegerLimit(),
+      })
+      .refine((param) => param.min <= param.max, MIN_ABOVE_MAX),
+    z.strictObject({ type: z.literal("boolean") }),
+    z.strictObject({
+      type: z.literal("enum"),
+      /** The only values: 1 to 32 different ones, each 1 to 64 characters. Read by the agents. */
+      values: z
+        .array(GameConfigEnumValueSchema, {
+          error: (issue) =>
+            issue.input === undefined
+              ? "is required for an enum parameter: list 1 to 32 values"
+              : undefined,
+        })
+        .min(1, "must list at least one value")
+        .max(GAME_CONTROL_LIMITS.enumValues, "may list at most 32 values; list fewer")
+        .refine((values) => new Set(values).size === values.length, {
+          message: "must not repeat a value; list each value once",
+        }),
+    }),
+  ],
+  {
+    error: (issue) =>
+      issue.code === "invalid_union" ? "must be string, integer, boolean or enum" : undefined,
+  },
+);
+export type GameControlParam = z.output<typeof GameControlParamSchema>;
+
+/**
+ * A handler built into the agent (spec FR-9141): the action it runs, which `allowedActions` must
+ * also grant (absent for `test.ping`), and the parameters it takes with its widest limits, which a
+ * control may only narrow (`"any"`: any names, as `test.ping` takes).
+ */
+export interface GameControlHandler {
+  readonly action?: GameServerAction;
+  readonly params: Readonly<Record<string, GameControlParam>> | "any";
+}
+
+/**
+ * The closed list of handlers a control may name (spec FR-9141; ADR 0043, Amendment A): the bounded
+ * actions, each also needing its action in `allowedActions`, and `test.ping`, which touches nothing
+ * and echoes its validated arguments. `console-command` and `config-edit` are never handlers. Read
+ * by the plan's schema here and by the agents' dispatch (feature 091, T9108), whose own table must
+ * match it.
+ */
+export const GAME_CONTROL_HANDLERS = {
+  start: { action: "start", params: {} },
+  stop: { action: "stop", params: {} },
+  restart: { action: "restart", params: {} },
+  status: { action: "status", params: {} },
+  "console-stream": {
+    action: "console-stream",
+    params: { tail: { type: "integer", min: 1, max: 500 } },
+  },
+  "world-backup": { action: "world-backup", params: {} },
+  "game-update": { action: "game-update", params: {} },
+  "test.ping": { params: "any" },
+} as const satisfies Readonly<Record<string, GameControlHandler>>;
+
+export type GameControlHandlerId = keyof typeof GAME_CONTROL_HANDLERS;
+
+/** The handlers' ids, in {@link GAME_CONTROL_HANDLERS}' order. */
+export const GAME_CONTROL_HANDLER_IDS = Object.keys(GAME_CONTROL_HANDLERS) as [
+  GameControlHandlerId,
+  ...GameControlHandlerId[],
+];
+
+const GAME_CONTROL_HANDLER_LIST = GAME_CONTROL_HANDLER_IDS.join(", ");
+
+/** The actions no control may name as its handler (spec FR-9141). */
+const NEVER_HANDLERS = new Set<unknown>(["console-command", "config-edit"]);
+
+/**
+ * One control (spec FR-9140): a stable id at a version, run by a built-in handler, with optional
+ * prerequisites and typed parameters. Read by the agents' dispatch through the bounds manifest,
+ * which refuses another id or version; the plan's hash binds it.
+ */
+export const GameControlSchema = z
+  .strictObject({
+    /** The stable id, such as `gamesrv.restart-now`; unique in the plan. Read by the agents. */
+    id: z
+      .string({ error: "is required: a namespaced id such as players.kick" })
+      .regex(
+        GAME_CONTROL_ID_RE,
+        "must be a namespaced id such as players.kick or gamesrv.restart-now: two parts of 2 to 32 lowercase letters, digits or -, each starting with a letter, joined by one dot",
+      ),
+    /**
+     * The control's version, 1 to 999; a new version needs a new plan. Read by the agents, which
+     * refuse a request for another version.
+     */
+    version: z
+      .int({
+        error:
+          "must be a whole number from 1 to 999; raise it when the control's parameters change",
+      })
+      .min(1, "must be a whole number from 1 to 999; start at 1")
+      .max(GAME_CONTROL_LIMITS.version, "must be a whole number from 1 to 999"),
+    /** The built-in handler that runs it, one of {@link GAME_CONTROL_HANDLERS}. Read by the agents. */
+    handler: z.enum(GAME_CONTROL_HANDLER_IDS, {
+      error: (issue) => {
+        if (NEVER_HANDLERS.has(issue.input)) {
+          return `${String(issue.input)} is never a control's handler: a control never opens the console or edits config files freely (ADR 0043, Amendment A); grant it in allowedActions instead, or pick one of: ${GAME_CONTROL_HANDLER_LIST}`;
+        }
+        return issue.input === undefined
+          ? `is required: one of ${GAME_CONTROL_HANDLER_LIST}`
+          : `must be one of: ${GAME_CONTROL_HANDLER_LIST}, the handlers built into the agent; a template can't supply its own`;
+      },
+    }),
+    /**
+     * What the plan must have for this control: its runtime and the agent's console. Read by the
+     * plan's schema, which refuses a control whose prerequisites the plan doesn't meet.
+     */
+    requires: z
+      .strictObject({
+        runtime: GameServerRuntimeSchema.optional(),
+        console: GameServerConsoleSchema.optional(),
+      })
+      .optional(),
+    /**
+     * The typed parameters, by name; their names never look like a secret. An action handler takes
+     * only its own, with limits within its own; `test.ping` takes any. Read by the agents' argument
+     * checks, which refuse unknown, missing or invalid arguments.
+     */
+    params: z
+      .record(
+        z
+          .string()
+          .regex(
+            GAME_CONTROL_PARAM_NAME_RE,
+            "must be a name such as durationSeconds: a lowercase letter, then up to 31 letters and digits",
+          )
+          .refine(
+            (name) => !isSecretGameConfigKey(name),
+            "looks like a secret or credential, and a control never takes one; rename the parameter",
+          ),
+        GameControlParamSchema,
+        {
+          error: (issue) =>
+            issue.code === "invalid_key"
+              ? issue.issues.map((inner) => inner.message).join("; ")
+              : undefined,
+        },
+      )
+      .optional(),
+  })
+  .superRefine((control, ctx) => {
+    const handler: GameControlHandler = GAME_CONTROL_HANDLERS[control.handler];
+    if (control.params === undefined || handler.params === "any") return;
+    const takes = Object.keys(handler.params);
+    for (const [name, param] of Object.entries(control.params)) {
+      const own = handler.params[name];
+      let message: string | undefined;
+      if (own === undefined) {
+        message =
+          takes.length === 0
+            ? `${control.handler} takes no parameters; remove ${name}`
+            : `${control.handler} takes only ${takes.join(", ")}; remove ${name}`;
+      } else if (param.type !== own.type) {
+        message = `must be ${own.type === "integer" || own.type === "enum" ? "an" : "a"} ${own.type}, as ${control.handler}'s ${name} is`;
+      } else if (own.type === "integer" && param.type === "integer") {
+        if (param.min < own.min || param.max > own.max) {
+          message = `must stay within ${own.min} to ${own.max}, ${control.handler}'s own limits for ${name}; narrow min and max`;
+        }
+      } else if (JSON.stringify(param) !== JSON.stringify(own)) {
+        message = `must be ${control.handler}'s own ${name}, ${JSON.stringify(own)}; remove it, or copy it as it is`;
+      }
+      if (message !== undefined) {
+        ctx.addIssue({ code: "custom", path: ["params", name], message });
+      }
+    }
+  });
+export type GameControl = z.output<typeof GameControlSchema>;
+
+/**
+ * Checks each control's `requires` against the game server's runtime and the agent's console (spec
+ * FR-9140), for the plan's `gameServer` and the declared app's `game`; a value it doesn't know is
+ * not checked. Paths start at `agent.controls`.
+ */
+export function checkGameControlRequires(
+  game: {
+    readonly runtime: GameServerRuntime;
+    readonly console: GameServerConsole | undefined;
+    readonly controls: readonly GameControl[] | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+): void {
+  for (const [index, control] of (game.controls ?? []).entries()) {
+    const path = ["agent", "controls", index, "requires"];
+    const runtime = control.requires?.runtime;
+    if (runtime !== undefined && runtime !== game.runtime) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path, "runtime"],
+        message: `is ${runtime}, but the game server runs with runtime ${game.runtime}; set requires.runtime to ${game.runtime}, or remove this control`,
+      });
+    }
+    const wanted = control.requires?.console;
+    if (wanted !== undefined && game.console !== undefined && wanted !== game.console) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path, "console"],
+        message: `is ${wanted}, but the agent's console is ${game.console}; set requires.console to ${game.console}, or remove this control`,
+      });
+    }
+  }
+}
+
 /** Bounded game-server action agent configuration (`plan.gameServer.agent`, ADR 0043). */
 export const GameServerAgentSchema = z
   .strictObject({
@@ -1343,6 +1663,29 @@ export const GameServerAgentSchema = z
      * manifest, which carries it only when set; design never adds it.
      */
     query: GameServerQuerySchema.optional(),
+    /**
+     * The typed controls the agent may run (feature 091, spec FR-9140; ADR 0043, Amendment A): at
+     * most 32, unique by id, each running a handler whose action `allowedActions` grants. The list
+     * is the grant; `control` is no action. Read by both agents through the bounds manifest once
+     * feature 091's agents land; until then the renderer refuses it.
+     */
+    controls: z
+      .array(GameControlSchema)
+      .max(GAME_CONTROL_LIMITS.controls, "may list at most 32 controls; drop some")
+      .superRefine((controls, ctx) => {
+        const seen = new Set<string>();
+        for (const [index, control] of controls.entries()) {
+          if (seen.has(control.id)) {
+            ctx.addIssue({
+              code: "custom",
+              path: [index, "id"],
+              message: `repeats ${control.id} of an earlier control; give each control its own id, or drop one`,
+            });
+          }
+          seen.add(control.id);
+        }
+      })
+      .optional(),
     /** Update safety bounds (required when `game-update` is allowed). */
     updateLimits: GameServerUpdateLimitsSchema.optional(),
     /** World backup bounds (required when `world-backup` or `game-update` is allowed). */
@@ -1367,6 +1710,16 @@ export const GameServerAgentSchema = z
         path: ["appDataPath"],
         message: `must be apart from ${GAME_APP_TMUX_ROOT}, which holds the game's tmux folder (${GAME_APP_TMUX_ROOT}/tmux-<the deploy user's UID>) the console relay shares with console: linuxgsm; choose a folder such as /data`,
       });
+    }
+    for (const [index, control] of (agent.controls ?? []).entries()) {
+      const handler: GameControlHandler = GAME_CONTROL_HANDLERS[control.handler];
+      if (handler.action !== undefined && !actions.has(handler.action)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["controls", index, "handler"],
+          message: `runs the ${handler.action} action, which allowedActions doesn't grant, and a control never widens the plan's actions; add ${handler.action} to allowedActions, or remove this control`,
+        });
+      }
     }
     if (agent.query !== undefined && !actions.has("status")) {
       ctx.addIssue({
@@ -1499,6 +1852,16 @@ export const GameServerSchema = z
         runtime: gameServer.runtime,
         linuxgsm: gameServer.linuxgsm,
         console: gameServer.agent?.console,
+      },
+      ctx,
+    );
+    const runtime = gameServer.runtime ?? "docker";
+    checkGameControlRequires(
+      {
+        runtime,
+        // In Docker, an agent without console attaches; natively it must name linuxgsm.
+        console: gameServer.agent?.console ?? (runtime === "docker" ? "attach" : undefined),
+        controls: gameServer.agent?.controls,
       },
       ctx,
     );

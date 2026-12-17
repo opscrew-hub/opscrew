@@ -17,12 +17,20 @@ import {
   GAME_APP_TMUX_ROOT,
   GAME_CONFIG_FORMATS,
   GAME_CONFIG_LIMITS,
+  GAME_CONTROL_HANDLER_IDS,
+  GAME_CONTROL_HANDLERS,
+  GAME_CONTROL_ID_RE,
+  GAME_CONTROL_LIMITS,
+  GAME_CONTROL_PARAM_NAME_RE,
   GAME_QUERY_PROTOCOLS,
+  GAME_RCON_PROTOCOLS,
   GAME_SERVER_ACTIONS,
   GAME_SERVER_CONSOLES,
+  GameControlSchema,
   GameQueryProtocolSchema,
   GameServerAgentSchema,
   GameServerQuerySchema,
+  GameServerRconSchema,
   gameConfigPointerIssue,
   gamePathsOverlap,
   gameServerAgentOf,
@@ -1189,18 +1197,30 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     it("changes the generated schemas only by the typed entry beside the legacy one", () => {
       const typedBranches: unknown[] = [];
       const queries: unknown[] = [];
+      const controls: unknown[] = [];
+      const protocols: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, and each
-       * agent's optional `query` (feature 090) left out.
+       * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
+       * `protocol` (feature 091) left out.
        */
       const legacyOnly = (node: unknown): unknown => {
         if (Array.isArray(node)) return node.map(legacyOnly);
         if (typeof node !== "object" || node === null) return node;
         const out: Record<string, unknown> = {};
         const agentProperties = "allowedActions" in node && "query" in node;
+        const rconProperties = "passwordVar" in node && "protocol" in node;
         for (const [key, value] of Object.entries(node)) {
           if (agentProperties && key === "query") {
             queries.push(value);
+            continue;
+          }
+          if (agentProperties && key === "controls") {
+            controls.push(value);
+            continue;
+          }
+          if (rconProperties && key === "protocol") {
+            protocols.push(value);
             continue;
           }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;
@@ -1251,6 +1271,43 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         required: ["protocol", "port"],
         additionalProperties: false,
       });
+      // Feature 091: the plan's gameServer.agent and the declared app's game.agent each gain the
+      // same optional controls, and the plan's and the declared app's rcon (both of the plan's
+      // gameServer.agent.rcon, the declared game.agent.rcon and game.rcon) the same optional
+      // protocol.
+      expect(controls).toHaveLength(2);
+      expect(controls[1]).toEqual(controls[0]);
+      expect(controls[0]).toMatchObject({
+        type: "array",
+        maxItems: 32,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["id", "version", "handler"],
+          properties: {
+            id: { type: "string", pattern: GAME_CONTROL_ID_RE.source },
+            version: { type: "integer", minimum: 1, maximum: 999 },
+            handler: { enum: [...GAME_CONTROL_HANDLER_IDS] },
+            requires: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                runtime: { enum: ["docker", "linuxgsm"] },
+                console: { enum: [...GAME_SERVER_CONSOLES] },
+              },
+            },
+            params: {
+              type: "object",
+              propertyNames: { type: "string", pattern: GAME_CONTROL_PARAM_NAME_RE.source },
+              additionalProperties: { oneOf: expect.any(Array) },
+            },
+          },
+        },
+      });
+      expect(protocols).toHaveLength(3);
+      for (const protocol of protocols) {
+        expect(protocol).toEqual({ type: "string", enum: [...GAME_RCON_PROTOCOLS] });
+      }
     });
   });
 
@@ -2028,6 +2085,497 @@ describe("gameServer.agent.query: player counts from the game's query port (feat
         expect.stringMatching(/^query: .*add status to allowedActions/),
       ]);
       expect(issuesOf(agent({ allowedActions: ["status"] }))).toEqual([]);
+    });
+  });
+});
+
+describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Amendment A)", () => {
+  /** The example controls of plan.md D1 that run action handlers, and test.ping. */
+  const CONTROLS = [
+    { id: "gamesrv.restart-now", version: 1, handler: "restart" },
+    { id: "gamesrv.status", version: 3, handler: "status" },
+    {
+      id: "gamesrv.console-tail",
+      version: 1,
+      handler: "console-stream",
+      params: { tail: { type: "integer", min: 10, max: 200 } },
+    },
+    {
+      id: "test.ping",
+      version: 1,
+      handler: "test.ping",
+      params: {
+        note: { type: "string", pattern: "^[a-z ]+$", maxLength: 64 },
+        count: { type: "integer", min: 0, max: 10 },
+        loud: { type: "boolean" },
+        mood: { type: "enum", values: ["calm", "busy"] },
+      },
+    },
+  ];
+
+  const agent = (extra: Record<string, unknown> = {}) => ({
+    enabled: true,
+    allowedActions: ["status", "restart", "console-stream"],
+    controls: CONTROLS,
+    ...extra,
+  });
+
+  /** A control with `extra` over `test.ping`'s. */
+  const control = (extra: Record<string, unknown> = {}) => ({
+    id: "test.ping",
+    version: 1,
+    handler: "test.ping",
+    ...extra,
+  });
+
+  /** Every issue of parsing `value` as an agent, as `path: message`. */
+  const issuesOf = (value: unknown) =>
+    (GameServerAgentSchema.safeParse(value).error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+
+  /** Every issue of one control `params` entry named `name`. */
+  const paramIssues = (param: unknown, name = "count") =>
+    issuesOf(agent({ controls: [control({ params: { [name]: param } })] }));
+
+  /** Every issue of parsing `gameServer` in a plan, as `path: message`. */
+  const planIssues = async (gameServer: unknown) => {
+    const base = await basePlan();
+    return (
+      DeployPlanSchema.safeParse({ ...base, deploy: recreateDeploy(base), gameServer }).error
+        ?.issues ?? []
+    ).map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+  };
+
+  /** Every issue of parsing a declared app's `game`, as `path: message`. */
+  const declaredIssues = (game: unknown) =>
+    (DeclaredAppSchema.safeParse({ schemaVersion: 1, game }).error?.issues ?? []).map(
+      (issue) => `${issue.path.join(".")}: ${issue.message}`,
+    );
+
+  const NATIVE = { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } };
+
+  describe("rcon.protocol", () => {
+    const rcon = { port: 25575, passwordVar: "RCON_PASSWORD" };
+
+    it("lists source alone, parses it, and writes no default when it is absent", () => {
+      expect(GAME_RCON_PROTOCOLS).toEqual(["source"]);
+      expect(GameServerRconSchema.parse({ ...rcon, protocol: "source" })).toEqual({
+        ...rcon,
+        protocol: "source",
+      });
+      expect(GameServerRconSchema.parse(rcon)).not.toHaveProperty("protocol");
+      const parsed = GameServerAgentSchema.parse(
+        agent({ console: "rcon", rcon: { ...rcon, protocol: "source" } }),
+      );
+      expect(parsed.rcon).toEqual({ ...rcon, protocol: "source" });
+      expect(GameServerAgentSchema.parse(agent({ console: "rcon", rcon })).rcon).toEqual(rcon);
+    });
+
+    it("carries the declared app's game.rcon protocol", () => {
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: { runtime: "docker", console: "rcon", rcon: { ...rcon, protocol: "source" } },
+      });
+      expect(declared.game?.rcon).toEqual({ ...rcon, protocol: "source" });
+    });
+
+    for (const protocol of ["bercon", "SOURCE", ""]) {
+      it(`refuses the protocol ${JSON.stringify(protocol)}, naming the supported list`, () => {
+        expect(issuesOf(agent({ console: "rcon", rcon: { ...rcon, protocol } }))).toEqual([
+          expect.stringMatching(/^rcon\.protocol: must be one of: source\b.*leave it out/),
+        ]);
+      });
+    }
+  });
+
+  describe("parsing", () => {
+    it("parses the controls of plan.md D1 that run action handlers, and test.ping, as written", () => {
+      expect(GameServerAgentSchema.parse(agent()).controls).toEqual(CONTROLS);
+      const { controls: _controls, ...without } = agent();
+      expect(GameServerAgentSchema.parse(without)).not.toHaveProperty("controls");
+    });
+
+    it("parses controls in a Docker plan and a native one, with requires that match", async () => {
+      const base = await basePlan();
+      const docker = DeployPlanSchema.parse({
+        ...base,
+        deploy: recreateDeploy(base),
+        gameServer: {
+          agent: agent({
+            controls: [
+              ...CONTROLS,
+              control({ id: "test.docker", requires: { runtime: "docker", console: "attach" } }),
+            ],
+          }),
+        },
+      });
+      expect(docker.gameServer?.agent?.controls).toHaveLength(5);
+      const native = DeployPlanSchema.parse({
+        ...base,
+        deploy: recreateDeploy(base),
+        gameServer: {
+          ...NATIVE,
+          agent: agent({
+            console: "linuxgsm",
+            controls: [
+              ...CONTROLS,
+              control({
+                id: "test.native",
+                requires: { runtime: "linuxgsm", console: "linuxgsm" },
+              }),
+            ],
+          }),
+        },
+      });
+      expect(native.gameServer?.agent?.controls?.[4]).toEqual(
+        control({ id: "test.native", requires: { runtime: "linuxgsm", console: "linuxgsm" } }),
+      );
+    });
+
+    it("carries a declared native game.agent's controls", () => {
+      const controls = [
+        ...CONTROLS,
+        control({ id: "test.native", requires: { runtime: "linuxgsm", console: "linuxgsm" } }),
+      ];
+      const declared = DeclaredAppSchema.parse({
+        schemaVersion: 1,
+        game: { ...NATIVE, console: "linuxgsm", agent: agent({ controls }) },
+      });
+      expect(declared.game?.agent).toMatchObject({ controls });
+    });
+
+    it("lists the action handlers and test.ping, never console-command or config-edit", () => {
+      expect(GAME_CONTROL_HANDLER_IDS).toEqual([
+        "start",
+        "stop",
+        "restart",
+        "status",
+        "console-stream",
+        "world-backup",
+        "game-update",
+        "test.ping",
+      ]);
+      expect(GAME_CONTROL_HANDLER_IDS).not.toContain("console-command");
+      expect(GAME_CONTROL_HANDLER_IDS).not.toContain("config-edit");
+      expect(GAME_CONTROL_HANDLERS["console-stream"]).toEqual({
+        action: "console-stream",
+        params: { tail: { type: "integer", min: 1, max: 500 } },
+      });
+      expect(GAME_CONTROL_HANDLERS["test.ping"]).toEqual({ params: "any" });
+      expect(GAME_CONTROL_HANDLERS.restart).toEqual({ action: "restart", params: {} });
+      expect(GAME_CONTROL_LIMITS).toMatchObject({ controls: 32, version: 999 });
+    });
+
+    it("takes console-stream's tail at its own limits, or without params", () => {
+      for (const params of [{ tail: { type: "integer", min: 1, max: 500 } }, undefined]) {
+        expect(
+          GameControlSchema.safeParse(control({ handler: "console-stream", params })).success,
+        ).toBe(true);
+      }
+    });
+  });
+
+  describe("refusals, each naming the field and what to do", () => {
+    it("refuses more than 32 controls", () => {
+      const many = Array.from({ length: 33 }, (_, index) => control({ id: `test.ping-${index}` }));
+      expect(issuesOf(agent({ controls: many }))).toEqual([
+        expect.stringMatching(/^controls: may list at most 32 controls; .*drop/),
+      ]);
+      expect(issuesOf(agent({ controls: many.slice(0, 32) }))).toEqual([]);
+    });
+
+    it("refuses two controls with the same id", () => {
+      expect(issuesOf(agent({ controls: [control(), control({ version: 2 })] }))).toEqual([
+        expect.stringMatching(
+          /^controls\.1\.id: repeats test\.ping .*give each control its own id/,
+        ),
+      ]);
+    });
+
+    for (const id of [
+      "ping",
+      "Test.ping",
+      "t.ping",
+      "test.ping.more",
+      "test.-ping",
+      "test_x.ping",
+    ]) {
+      it(`refuses the id ${JSON.stringify(id)}`, () => {
+        expect(issuesOf(agent({ controls: [control({ id })] }))).toEqual([
+          expect.stringMatching(/^controls\.0\.id: must be a namespaced id such as players\.kick/),
+        ]);
+      });
+    }
+
+    for (const version of [0, 1000, 1.5]) {
+      it(`refuses the version ${version}`, () => {
+        expect(issuesOf(agent({ controls: [control({ version })] }))).toEqual([
+          expect.stringMatching(/^controls\.0\.version: must be a whole number from 1 to 999/),
+        ]);
+      });
+    }
+
+    it("refuses an unknown handler, naming the built-in ones", () => {
+      expect(issuesOf(agent({ controls: [control({ handler: "shell" })] }))).toEqual([
+        expect.stringMatching(
+          /^controls\.0\.handler: must be one of: start, .*test\.ping, the handlers built into the agent/,
+        ),
+      ]);
+    });
+
+    for (const handler of ["console-command", "config-edit"]) {
+      it(`refuses ${handler} as a handler`, () => {
+        expect(
+          issuesOf(
+            agent({
+              allowedActions: ["status", "console-command", "config-edit"],
+              writableConfigs: [{ path: "server.properties", allowedKeys: ["motd"] }],
+              controls: [control({ handler })],
+            }),
+          ),
+        ).toEqual([
+          expect.stringMatching(
+            new RegExp(
+              `^controls\\.0\\.handler: ${handler} is never a control's handler.*grant it in allowedActions instead`,
+            ),
+          ),
+        ]);
+      });
+    }
+
+    it("refuses an action handler whose action allowedActions doesn't grant", () => {
+      expect(
+        issuesOf(agent({ controls: [control({ id: "gamesrv.stop", handler: "stop" })] })),
+      ).toEqual([
+        expect.stringMatching(
+          /^controls\.0\.handler: runs the stop action, which allowedActions doesn't grant.*add stop to allowedActions, or remove this control/,
+        ),
+      ]);
+    });
+
+    it("refuses requires.runtime that doesn't match the plan's runtime", async () => {
+      expect(
+        await planIssues({
+          agent: agent({ controls: [control({ requires: { runtime: "linuxgsm" } })] }),
+        }),
+      ).toEqual([
+        expect.stringMatching(
+          /^gameServer\.agent\.controls\.0\.requires\.runtime: is linuxgsm, but the game server runs with runtime docker; .*remove/,
+        ),
+      ]);
+      expect(
+        declaredIssues({
+          ...NATIVE,
+          console: "linuxgsm",
+          agent: agent({ controls: [control({ requires: { runtime: "docker" } })] }),
+        }),
+      ).toEqual([
+        expect.stringMatching(
+          /^game\.agent\.controls\.0\.requires\.runtime: is docker, but the game server runs with runtime linuxgsm/,
+        ),
+      ]);
+    });
+
+    it("refuses requires.console that doesn't match the plan's console", async () => {
+      expect(
+        await planIssues({
+          agent: agent({ controls: [control({ requires: { console: "rcon" } })] }),
+        }),
+      ).toEqual([
+        expect.stringMatching(
+          /^gameServer\.agent\.controls\.0\.requires\.console: is rcon, but the agent's console is attach; .*remove/,
+        ),
+      ]);
+      expect(
+        declaredIssues({
+          ...NATIVE,
+          agent: agent({ controls: [control({ requires: { console: "attach" } })] }),
+        }),
+      ).toEqual([
+        expect.stringMatching(
+          /^game\.agent\.controls\.0\.requires\.console: is attach, but the agent's console is linuxgsm/,
+        ),
+      ]);
+    });
+
+    for (const name of ["Count", "1count", "count-x", "count_x", `c${"x".repeat(32)}`]) {
+      it(`refuses the parameter name ${JSON.stringify(name)}`, () => {
+        expect(paramIssues({ type: "boolean" }, name)).toEqual([
+          expect.stringMatching(
+            new RegExp(`^controls\\.0\\.params\\.${name}: must be a name such as durationSeconds`),
+          ),
+        ]);
+      });
+    }
+
+    for (const name of ["adminPassword", "apiKey", "rconPw", "sessionId"]) {
+      it(`refuses the secret-shaped parameter name ${name}`, () => {
+        expect(paramIssues({ type: "boolean" }, name)).toEqual([
+          expect.stringMatching(
+            new RegExp(`^controls\\.0\\.params\\.${name}: looks like a secret or credential`),
+          ),
+        ]);
+      });
+    }
+
+    it("refuses a string without pattern", () => {
+      expect(paramIssues({ type: "string", maxLength: 16 })).toEqual([
+        expect.stringMatching(/^controls\.0\.params\.count\.pattern: is required for a string/),
+      ]);
+    });
+
+    it("refuses a string without maxLength", () => {
+      expect(paramIssues({ type: "string", pattern: "^[a-z]+$" })).toEqual([
+        expect.stringMatching(
+          /^controls\.0\.params\.count\.maxLength: is required for a string .*1 to 128/,
+        ),
+      ]);
+    });
+
+    for (const pattern of ["[a-z]+$", "^[a-z]+", "^[a-z]+\\$", "a"]) {
+      it(`refuses the unanchored pattern ${JSON.stringify(pattern)}`, () => {
+        expect(paramIssues({ type: "string", pattern, maxLength: 16 })).toEqual([
+          expect.stringMatching(
+            /^controls\.0\.params\.count\.pattern: must start with \^ and end with \$/,
+          ),
+        ]);
+      });
+    }
+
+    it("refuses a pattern that isn't a valid regular expression", () => {
+      expect(paramIssues({ type: "string", pattern: "^[a-z+$", maxLength: 16 })).toEqual([
+        expect.stringMatching(/^controls\.0\.params\.count\.pattern: is not a valid regular/),
+      ]);
+    });
+
+    for (const maxLength of [0, 129]) {
+      it(`refuses maxLength ${maxLength}`, () => {
+        expect(paramIssues({ type: "string", pattern: "^[a-z]+$", maxLength })).toEqual([
+          expect.stringMatching(/^controls\.0\.params\.count\.maxLength: .*1 to 128/),
+        ]);
+      });
+    }
+
+    it("refuses min above max", () => {
+      expect(paramIssues({ type: "integer", min: 5, max: 4 })).toEqual([
+        expect.stringMatching(/^controls\.0\.params\.count\.min: must not be above max; swap/),
+      ]);
+    });
+
+    for (const limit of [2 ** 60, 1.5]) {
+      it(`refuses the integer limit ${limit}`, () => {
+        expect(paramIssues({ type: "integer", min: 0, max: limit })).toEqual([
+          expect.stringMatching(/^controls\.0\.params\.count\.max: must be a safe integer/),
+        ]);
+      });
+    }
+
+    it("refuses an integer without its limits", () => {
+      expect(paramIssues({ type: "integer", min: 0 })).toEqual([
+        expect.stringMatching(/^controls\.0\.params\.count\.max: is required for an integer/),
+      ]);
+    });
+
+    it("refuses an enum over 32 values", () => {
+      const values = Array.from({ length: 33 }, (_, index) => `v${index}`);
+      expect(paramIssues({ type: "enum", values })).toEqual([
+        expect.stringMatching(/^controls\.0\.params\.count\.values: may list at most 32 values/),
+      ]);
+      expect(paramIssues({ type: "enum", values: values.slice(0, 32) })).toEqual([]);
+    });
+
+    it("refuses an enum value over 64 characters", () => {
+      expect(paramIssues({ type: "enum", values: ["a", "x".repeat(65)] })).toEqual([
+        expect.stringMatching(/^controls\.0\.params\.count\.values\.1: must be 1 to 64 characters/),
+      ]);
+    });
+
+    it("refuses an unknown parameter type", () => {
+      expect(paramIssues({ type: "number", min: 0, max: 1 })).toEqual([
+        expect.stringMatching(
+          /^controls\.0\.params\.count\.type: must be string, integer, boolean or enum$/,
+        ),
+      ]);
+    });
+
+    it("refuses a parameter an action handler doesn't take", () => {
+      expect(
+        issuesOf(
+          agent({
+            controls: [control({ handler: "restart", params: { tail: { type: "boolean" } } })],
+          }),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^controls\.0\.params\.tail: restart takes no parameters; remove tail/,
+        ),
+      ]);
+      expect(
+        issuesOf(
+          agent({
+            controls: [
+              control({
+                handler: "console-stream",
+                params: { lines: { type: "integer", min: 1, max: 5 } },
+              }),
+            ],
+          }),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^controls\.0\.params\.lines: console-stream takes only tail; remove lines/,
+        ),
+      ]);
+    });
+
+    for (const [min, max] of [
+      [0, 100],
+      [1, 501],
+    ]) {
+      it(`refuses console-stream's tail from ${min} to ${max}, wider than 1 to 500`, () => {
+        expect(
+          issuesOf(
+            agent({
+              controls: [
+                control({
+                  handler: "console-stream",
+                  params: { tail: { type: "integer", min, max } },
+                }),
+              ],
+            }),
+          ),
+        ).toEqual([
+          expect.stringMatching(
+            /^controls\.0\.params\.tail: must stay within 1 to 500, console-stream's own limits for tail; narrow min and max/,
+          ),
+        ]);
+      });
+    }
+
+    it("refuses console-stream's tail of another type", () => {
+      expect(
+        issuesOf(
+          agent({
+            controls: [
+              control({ handler: "console-stream", params: { tail: { type: "boolean" } } }),
+            ],
+          }),
+        ),
+      ).toEqual([
+        expect.stringMatching(
+          /^controls\.0\.params\.tail: must be an integer, as console-stream's tail is/,
+        ),
+      ]);
+    });
+
+    it("refuses an extra key on a control and on requires", () => {
+      expect(issuesOf(agent({ controls: [control({ command: "say hi" })] }))).toEqual([
+        expect.stringMatching(/^controls\.0: .*command/),
+      ]);
+      expect(issuesOf(agent({ controls: [control({ requires: { dialect: "x" } })] }))).toEqual([
+        expect.stringMatching(/^controls\.0\.requires: .*dialect/),
+      ]);
     });
   });
 });
