@@ -102,6 +102,10 @@ export const GeneratedValuesSchema = z.object({
   basicAuth: z.string().min(1).optional(),
   /** The app's storage server's values; damaged ones read as none (writing them stops). */
   storage: StorageValuesSchema.optional().catch(undefined),
+  /** A WordPress site's first admin, made by `opscrew wordpress install` (083, T8312). */
+  wordpressAdmin: z
+    .strictObject({ user: z.string().min(1), password: z.string().min(1) })
+    .optional(),
 });
 
 /**
@@ -181,6 +185,9 @@ export async function registerAppSecrets(
     deps.redactor.addLiteral(generated.basicAuth, "basic-auth");
   }
   if (generated.storage !== undefined) registerStorageValues(deps.redactor, generated.storage);
+  if (generated.wordpressAdmin !== undefined) {
+    deps.redactor.addLiteral(generated.wordpressAdmin.password, "wordpress-admin-password");
+  }
 }
 
 /** Registers the storage server's signing secret and SFTP private key with the redactor. */
