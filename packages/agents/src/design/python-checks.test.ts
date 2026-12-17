@@ -2,6 +2,7 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { detectPythonRuntime } from "@opscrew/detect";
 import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, makeFacts } from "../testing";
@@ -165,6 +166,34 @@ describe("checkPythonApp", () => {
       expect(railpack.refused[0]).not.toContain("never runs this block");
     });
 
+    it("warns for the guard and the call on one line", async () => {
+      const found = await check(
+        {
+          "app.py":
+            'from flask import Flask\napp = Flask(__name__)\nif __name__ == "__main__": app.run(debug=True)\n',
+        },
+        FLASK,
+        plan({ pythonRuntime: "gunicorn" }),
+      );
+      expect(found.refused).toEqual([]);
+      expect(found.warnings).toHaveLength(1);
+      expect(found.warnings[0]).toContain("Flask debug mode is on (app.py:3)");
+      expect(found.warnings[0]).toContain("OpsCrew's image never runs this block");
+    });
+
+    it("still refuses the guard written the other way round, which it does not read", async () => {
+      const found = await check(
+        {
+          "app.py":
+            'from flask import Flask\napp = Flask(__name__)\nif "__main__" == __name__:\n    app.run(debug=True)\n',
+        },
+        FLASK,
+        plan({ pythonRuntime: "gunicorn" }),
+      );
+      expect(found.warnings).toEqual([]);
+      expect(found.refused).toHaveLength(1);
+    });
+
     it("refuses debug mode outside the guard, and in a block that only looks like it", async () => {
       const nested = await check(
         {
@@ -245,6 +274,39 @@ describe("checkPythonApp", () => {
     expect(found.warnings[0]).toContain(
       "Django takes the request's scheme from a header any client can send (config/prod.py:5)",
     );
+  });
+
+  it("reads the files named settings first, and warns when the app has more Python files than it reads", async () => {
+    const FALLBACK =
+      'import os\nINSTALLED_APPS = []\nSECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "not-for-production")\n';
+    const root = await repo({
+      "config/settings_production.py": FALLBACK,
+      // A settings module by another name, which only its text shows.
+      "zz/conf.py": FALLBACK,
+    });
+    const deps = await createTestPhaseDeps({ root });
+    const signals = await detectPythonRuntime(root, ".");
+    const modules = (count: number) => Array.from({ length: count }, (_, at) => `pkg/m${at}.py`);
+    // The file list design has, not another walk: the files of pkg/ are only in the list.
+    const within = await checkPythonApp(deps, DJANGO, plan({ pythonRuntime: "gunicorn" }), {
+      signals,
+      files: [...modules(10), "zz/conf.py", "config/settings_production.py"],
+    });
+    expect(within.warnings).toEqual([]);
+    expect(within.refused.map((line) => line.slice(0, line.indexOf(")") + 1))).toEqual([
+      "Django's SECRET_KEY has a fallback value (config/settings_production.py:3)",
+      "Django's SECRET_KEY has a fallback value (zz/conf.py:3)",
+    ]);
+    // 5,002 Python files: the one named settings is read first, zz/conf.py is past the 5,000th.
+    const cut = await checkPythonApp(deps, DJANGO, plan({ pythonRuntime: "gunicorn" }), {
+      signals,
+      files: [...modules(5000), "zz/conf.py", "config/settings_production.py"],
+    });
+    expect(cut.refused).toHaveLength(1);
+    expect(cut.refused[0]).toContain("(config/settings_production.py:3)");
+    expect(cut.warnings).toEqual([
+      "This app has 5,002 Python files, and OpsCrew's check of Django's settings read 5,000 of them, those with `settings` in their path first. A settings module with another name among the 2 it did not read was not checked.",
+    ]);
   });
 
   it("checks the user's own Dockerfile and the start script it runs, not the other ones", async () => {
@@ -332,6 +394,39 @@ describe("checkPythonApp", () => {
         expect(found.refused, dockerfile).toHaveLength(1);
         expect(found.refused[0]).toContain(reload("docker/prod/start.sh"));
       }
+    });
+
+    it("is found when it is copied into a folder named without a slash at its end", async () => {
+      // A second start.sh, so the script is not found by its name alone.
+      const files = { "docker/prod/start.sh": RELOAD, "docker/dev/start.sh": PLAIN };
+      for (const dockerfile of [
+        // "." is the working folder.
+        'FROM python:3.14-slim\nWORKDIR /app\nCOPY docker/prod/start.sh .\nCMD ["./start.sh"]\n',
+        // /app is the working folder, so the script goes into it.
+        'FROM python:3.14-slim\nWORKDIR /app\nCOPY docker/prod/start.sh /app\nCMD ["/app/start.sh"]\n',
+        // ".." is the folder above the working folder.
+        'FROM python:3.14-slim\nWORKDIR /app/bin\nCOPY docker/prod/start.sh ..\nCMD ["/app/start.sh"]\n',
+        // A folder an earlier WORKDIR made.
+        'FROM python:3.14-slim\nWORKDIR /srv/bin\nWORKDIR /app\nCOPY docker/prod/start.sh /srv/bin\nCMD ["/srv/bin/start.sh"]\n',
+        // A folder an earlier COPY made.
+        'FROM python:3.14-slim\nCOPY docker/dev /opt/run\nCOPY docker/prod/start.sh /opt/run\nCMD ["/opt/run/start.sh"]\n',
+      ]) {
+        const found = await check({ ...files, Dockerfile: dockerfile }, FASTAPI, own());
+        expect(found.refused, dockerfile).toHaveLength(1);
+        expect(found.refused[0]).toContain(reload("docker/prod/start.sh"));
+      }
+      // A destination that is no folder is the script's own path in the image.
+      expect(
+        await check(
+          {
+            ...files,
+            Dockerfile:
+              'FROM python:3.14-slim\nWORKDIR /app\nCOPY docker/dev/start.sh /opt/run.sh\nCMD ["/opt/run.sh"]\n',
+          },
+          FASTAPI,
+          own(),
+        ),
+      ).toEqual(none);
     });
 
     it("is read from the build context, by its path as written when nothing copies it", async () => {

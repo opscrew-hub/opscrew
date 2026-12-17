@@ -690,29 +690,48 @@ const startedIn = (command: readonly string[]) =>
     .filter((part) => part !== undefined)
     .join(" ");
 
+/** The Dockerfile OpsCrew would write for a plan with a Python runtime, and that plan's settings. */
+export interface PlannedPythonDockerfile {
+  dockerfile: string;
+  /** The Python fields the plan's `app.build` sets. */
+  settings: PythonSettings;
+}
+
 /**
  * A warning when the Dockerfile in the repository at `path` (`existing`, its text) was not written
  * for the plan's Python settings, naming each setting that differs: it compares what that
  * Dockerfile holds (the runtime its note names, the worker sizer's budget, the server's interface,
  * maximum of requests and application) with the Dockerfile OpsCrew would write for the plan now
- * (`planned`; undefined for a plan without a Python runtime). Adapt leaves a Dockerfile that
- * exists as it is, so the warning stays, on every design, until the user deletes the file for
- * adapt to write it again. Undefined when they agree.
+ * (`planned`; undefined for a plan without a Python runtime). The plan's side of a tuning setting
+ * is the plan's own value: one the plan leaves out is "not set", with the runtime's own value when
+ * the Dockerfile holds one. Adapt leaves a Dockerfile that exists as it is, so the warning stays,
+ * on every design, until the user deletes the file for adapt to write it again. Undefined when
+ * they agree.
  */
 export function pythonDockerfileWarning(
   path: string,
   existing: string,
-  planned: string | undefined,
+  planned: PlannedPythonDockerfile | undefined,
   command: string,
 ): string | undefined {
   const has = bakedPython(existing);
-  const wants = planned === undefined ? undefined : bakedPython(planned);
+  const wants = planned === undefined ? undefined : bakedPython(planned.dockerfile);
   const differs: string[] = [];
-  const differ = (setting: string, written: string | undefined, plan: string | undefined) => {
-    if (written === plan) return;
-    differs.push(
-      `${setting} (${written ?? "not set"} in the Dockerfile, ${plan ?? "not set"} in the plan)`,
-    );
+  /** Notes `setting` when the two Dockerfiles differ in it; `plan` is the plan's own value. */
+  const differ = (
+    setting: string,
+    written: string | undefined,
+    wanted: string | undefined,
+    plan: string = `${wanted ?? "not set"} in the plan`,
+  ) => {
+    if (written === wanted) return;
+    differs.push(`${setting} (${written ?? "not set"} in the Dockerfile, ${plan})`);
+  };
+  /** The plan's side of a tuning field: its value, else that it is not set, with the default. */
+  const inPlan = (field: PythonBuildField, own?: string) => {
+    const value = planned?.settings[field];
+    if (value !== undefined) return `${shown(value)} in the plan`;
+    return `not set in the plan${own === undefined ? "" : ` (the runtime's own, ${own})`}`;
   };
   differ("app.build.pythonRuntime", has.runtime, wants?.runtime);
   if (differs.length === 0 && wants !== undefined) {
@@ -721,17 +740,20 @@ export function pythonDockerfileWarning(
       "app.build.pythonWorkers",
       has.env.OPSCREW_PYTHON_FIXED_WORKERS,
       wants.env.OPSCREW_PYTHON_FIXED_WORKERS,
+      inPlan("pythonWorkers"),
     );
     differ(
       "app.build.pythonWorkerMemoryMb",
       has.env.OPSCREW_PYTHON_PER_WORKER_MB,
       wants.env.OPSCREW_PYTHON_PER_WORKER_MB,
+      inPlan("pythonWorkerMemoryMb", wants.env.OPSCREW_PYTHON_PER_WORKER_MB),
     );
     const maximum = ["--max-requests", "--limit-max-requests"];
     differ(
       "app.build.pythonMaxRequests",
       flagOf(has.command, ...maximum),
       flagOf(wants.command, ...maximum),
+      inPlan("pythonMaxRequests"),
     );
     const before = differs.length;
     differ(
@@ -832,9 +854,18 @@ export async function installedPythonServers(
   );
 }
 
-/** The folders of the repository at `root` that hold a `manage.py`, for {@link servedPythonApp}. */
-export async function managePyFolders(root: string): Promise<string[]> {
-  const { files } = await listProjectFiles(root);
+/**
+ * What design has already read of the repository for the Python steps, so each of them takes it
+ * instead of detecting and walking again: detection's signals and the project's file list
+ * (`listProjectFiles`).
+ */
+export interface PythonSources {
+  signals: PythonRuntimeSignals;
+  files: readonly string[];
+}
+
+/** The folders that hold a `manage.py` among the project's `files`, for {@link servedPythonApp}. */
+function managePyFolders(files: readonly string[]): string[] {
   return files
     .filter((file) => posix.basename(file) === "manage.py")
     .map((file) => posix.dirname(file));
@@ -843,8 +874,8 @@ export async function managePyFolders(root: string): Promise<string[]> {
 /**
  * The app the Dockerfile for the build's Python runtime starts the server with
  * (`renderDockerAssets`' `pythonApp`), from detection's `signals`: the entrypoint of the interface
- * the server calls the app over, and for Django the folder of `manage.py` (the nearest of
- * `managePy`, {@link managePyFolders}, above the entrypoint). A Django project has both
+ * the server calls the app over, and for Django the folder of `manage.py` (the nearest one among
+ * the project's `files` above the entrypoint). A Django project has both
  * entrypoints: the one of `pythonInterface`, which design fills, else as the renderer chooses,
  * ASGI where the runtime serves it. Undefined without a runtime or an entrypoint, which the
  * renderer refuses in plain words.
@@ -852,7 +883,7 @@ export async function managePyFolders(root: string): Promise<string[]> {
 export function servedPythonApp(
   facts: ProjectFacts,
   signals: Pick<PythonRuntimeSignals, "asgi" | "wsgi">,
-  managePy: readonly string[],
+  files: readonly string[],
   build: Pick<AppBuild, "pythonRuntime" | "pythonInterface"> | undefined,
 ): PythonServedApp | undefined {
   const runtime = build?.pythonRuntime;
@@ -871,7 +902,7 @@ export function servedPythonApp(
   if (!django) return app;
   // manage.py's folder, relative to the app's: the nearest one above the entrypoint.
   const dir = appDirOf(facts);
-  const folders = managePy
+  const folders = managePyFolders(files)
     .filter(
       (folder) =>
         (folder === "." || entrypoint.file.startsWith(`${folder}/`)) &&
@@ -882,13 +913,18 @@ export function servedPythonApp(
   return folder === "." ? app : { ...app, managePyFolder: folder };
 }
 
-/** {@link servedPythonApp} for the repository at `root`, as detection reads it now. */
+/**
+ * {@link servedPythonApp} for the repository at `root`: from `known`, what the caller has already
+ * read of it, else as detection and a walk of the repository read it now.
+ */
 export async function pythonServedApp(
   root: string,
   facts: ProjectFacts,
   build: Pick<AppBuild, "pythonRuntime" | "pythonInterface"> | undefined,
+  known: Partial<PythonSources> = {},
 ): Promise<PythonServedApp | undefined> {
   if (build?.pythonRuntime === undefined) return undefined;
-  const signals = await detectPythonRuntime(root, facts.appDir);
-  return servedPythonApp(facts, signals, await managePyFolders(root), build);
+  const signals = known.signals ?? (await detectPythonRuntime(root, facts.appDir));
+  const files = known.files ?? (await listProjectFiles(root)).files;
+  return servedPythonApp(facts, signals, files, build);
 }

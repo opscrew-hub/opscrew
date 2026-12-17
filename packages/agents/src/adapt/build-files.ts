@@ -21,7 +21,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
-import { pythonServedApp } from "../design/python-runtime";
+import { type PythonSources, pythonServedApp } from "../design/python-runtime";
 
 /**
  * The note on the plan's Dockerfile change when another builder builds the image, or undefined
@@ -154,12 +154,14 @@ export function pythonRuntimeDockerfileOf(
 
 /**
  * {@link pythonRuntimeDockerfileOf} for a plan whose image OpsCrew's Dockerfile builds with a
- * Python runtime, from the repository at `root`; undefined for any other plan.
+ * Python runtime, from the repository at `root` (or from `known`, what the caller has already
+ * read of it); undefined for any other plan.
  */
 export async function plannedPythonDockerfile(
   root: string,
   facts: ProjectFacts,
   plan: DeployPlan,
+  known: Partial<PythonSources> = {},
 ): Promise<string | undefined> {
   const build = plan.app.build;
   if (build?.builder !== "generated-dockerfile" || build.pythonRuntime === undefined) {
@@ -170,7 +172,7 @@ export async function plannedPythonDockerfile(
     facts,
     plan.app,
     web.port,
-    await pythonServedApp(root, facts, build),
+    await pythonServedApp(root, facts, build, known),
   );
 }
 

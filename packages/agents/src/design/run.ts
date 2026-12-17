@@ -17,6 +17,7 @@ import {
   detectProjectDetails,
   detectPythonRuntime,
   detectSite,
+  listProjectFiles,
   normalizeAppDir,
   type PythonRuntimeSignals,
   type SiteDetection,
@@ -249,7 +250,6 @@ import { checkPythonApp } from "./python-checks";
 import {
   designPythonBuild,
   installedPythonServers,
-  managePyFolders,
   pythonDockerfileWarning,
   pythonPlanNotes,
   pythonSetFlags,
@@ -1747,6 +1747,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   let build: BuilderChoice | undefined;
   /** Detection's Python runtime signals, read for a Python app's build. */
   let pythonSignals: PythonRuntimeSignals | undefined;
+  /** The repository's files, walked once for the Python steps that read them (feature 084). */
+  let walked: Promise<readonly string[]> | undefined;
+  const pythonFiles = () => {
+    walked ??= listProjectFiles(paths.root).then((list) => list.files);
+    return walked;
+  };
   const designCommand = `opscrew design${await appFlag(paths.root, paths.app)}`;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
@@ -1785,7 +1791,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       pythonSignals = detected;
       const declaredPython = pythonSettingsOf(inputs.declared?.app?.build);
       const recorded = (basis?.plan ?? previous)?.app.build;
-      const managePy = await managePyFolders(paths.root);
+      // Only OpsCrew's own Dockerfile is rendered, and only its render reads the file list.
+      const files = choice.builder === "generated-dockerfile" ? await pythonFiles() : [];
       const python = designPythonBuild({
         facts,
         signals: detected,
@@ -1798,7 +1805,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
             facts,
             { build: pythonBuild },
             facts.port ?? 8000,
-            servedPythonApp(facts, detected, managePy, pythonBuild),
+            servedPythonApp(facts, detected, files, pythonBuild),
           );
         },
         ...(recorded === undefined ? {} : { recorded }),
@@ -2113,7 +2120,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   if (pythonSignals !== undefined) {
     // Feature 084: OpsCrew's check of the app's own Python settings, which a high finding stops.
-    const checked = await checkPythonApp(deps, facts, plan);
+    // It and the Dockerfile's comparison take what this run has already read of the repository.
+    const known =
+      plan.app.build?.pythonRuntime === undefined
+        ? { signals: pythonSignals }
+        : { signals: pythonSignals, files: await pythonFiles() };
+    const checked = await checkPythonApp(deps, facts, plan, known);
     if (checked.refused.length > 0) {
       throw new OpsCrewError(
         "INVALID_INPUT",
@@ -2134,16 +2146,18 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       // it as it is, so design says which setting differs, on every run, until it is deleted.
       const dockerfile = plan.app.dockerfile;
       const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
-      const stale =
-        existing === undefined
-          ? undefined
-          : pythonDockerfileWarning(
-              dockerfile,
-              existing,
-              await plannedPythonDockerfile(paths.root, facts, plan),
-              designCommand,
-            );
-      if (stale !== undefined) warn(stale);
+      if (existing !== undefined) {
+        const planned = await plannedPythonDockerfile(paths.root, facts, plan, known);
+        const stale = pythonDockerfileWarning(
+          dockerfile,
+          existing,
+          planned === undefined
+            ? undefined
+            : { dockerfile: planned, settings: pythonSettingsOf(plan.app.build) },
+          designCommand,
+        );
+        if (stale !== undefined) warn(stale);
+      }
     }
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).

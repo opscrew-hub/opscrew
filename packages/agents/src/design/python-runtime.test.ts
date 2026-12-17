@@ -11,8 +11,8 @@ import {
   type DeployPlan,
   type ProjectFacts,
   PYTHON_RUNTIMES,
-  setEnabledPythonRuntimesForTests,
 } from "@opscrew/plan-schema";
+import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema/testing";
 import { describe, expect, it } from "vitest";
 import { pythonRuntimeDockerfileOf } from "../adapt/build-files";
 import { makeFacts } from "../testing";
@@ -723,73 +723,107 @@ describe("pythonPlanNotes", () => {
 describe("pythonDockerfileWarning", () => {
   const MAIN = { target: "main:app", framework: "fastapi" } as const;
   /** The Dockerfile OpsCrew writes for a FastAPI app's build. */
-  const written = (build: Partial<AppBuild>) =>
+  const written = (build: PythonSettings) =>
     pythonRuntimeDockerfileOf(FASTAPI, { build: recorded(build) }, 8000, MAIN);
+  /** That Dockerfile with the plan's Python settings, as design compares it. */
+  const planned = (settings: PythonSettings) => ({ dockerfile: written(settings), settings });
   const GRANIAN = { pythonRuntime: "granian", pythonInterface: "asgi" } as const;
   const UVICORN = { pythonRuntime: "uvicorn", pythonInterface: "asgi" } as const;
-  const warning = (existing: string, planned: string | undefined) =>
-    pythonDockerfileWarning("Dockerfile", existing, planned, COMMAND);
+  const warning = (existing: string, plan: ReturnType<typeof planned> | undefined) =>
+    pythonDockerfileWarning("Dockerfile", existing, plan, COMMAND);
   const text = (differs: string) =>
     `Dockerfile was written for other Python settings than the plan's: ${differs}. \`opscrew adapt\` leaves a Dockerfile that exists as it is, so the image would not run as the plan says. Delete Dockerfile, then run \`opscrew analyze\`, \`opscrew design\` and \`opscrew adapt\`: adapt writes the Dockerfile for the plan.`;
 
   it("says nothing for the Dockerfile the plan gives, whatever the plan was before", () => {
-    expect(warning(written(GRANIAN), written(GRANIAN))).toBeUndefined();
+    expect(warning(written(GRANIAN), planned(GRANIAN))).toBeUndefined();
     const tuned = { ...UVICORN, pythonWorkers: 4, pythonMaxRequests: 500 };
-    expect(warning(written(tuned), written(tuned))).toBeUndefined();
+    expect(warning(written(tuned), planned(tuned))).toBeUndefined();
+    // Workers sized at start, said or left out, are the same Dockerfile.
+    expect(
+      warning(written(UVICORN), planned({ ...UVICORN, pythonWorkers: "auto" })),
+    ).toBeUndefined();
     // A Dockerfile for no runtime, and a plan with none.
     expect(warning("FROM python:3.14-slim\nCMD uvicorn main:app\n", undefined)).toBeUndefined();
   });
 
   it("names the runtime when the Dockerfile serves another one, or the plan has none", () => {
-    expect(warning(written(GRANIAN), written(UVICORN))).toBe(
+    expect(warning(written(GRANIAN), planned(UVICORN))).toBe(
       text("app.build.pythonRuntime (granian in the Dockerfile, uvicorn in the plan)"),
     );
     expect(warning(written(GRANIAN), undefined)).toBe(
       text("app.build.pythonRuntime (granian in the Dockerfile, not set in the plan)"),
     );
     // A Dockerfile written before the plan had a runtime.
-    expect(warning("FROM python:3.14-slim\nCMD uvicorn main:app\n", written(GRANIAN))).toBe(
+    expect(warning("FROM python:3.14-slim\nCMD uvicorn main:app\n", planned(GRANIAN))).toBe(
       text("app.build.pythonRuntime (not set in the Dockerfile, granian in the plan)"),
     );
   });
 
   it("names each tuning setting the Dockerfile holds another value of", () => {
-    expect(warning(written(UVICORN), written({ ...UVICORN, pythonWorkers: 4 }))).toBe(
+    expect(warning(written(UVICORN), planned({ ...UVICORN, pythonWorkers: 4 }))).toBe(
       text("app.build.pythonWorkers (not set in the Dockerfile, 4 in the plan)"),
     );
     expect(
       warning(
         written({ ...UVICORN, pythonWorkers: 4, pythonWorkerMemoryMb: 128 }),
-        written({ ...UVICORN, pythonWorkers: 2, pythonMaxRequests: 500 }),
+        planned({ ...UVICORN, pythonWorkers: 2, pythonMaxRequests: 500 }),
       ),
     ).toBe(
       text(
-        "app.build.pythonWorkers (4 in the Dockerfile, 2 in the plan), app.build.pythonWorkerMemoryMb (128 in the Dockerfile, 80 in the plan) and app.build.pythonMaxRequests (not set in the Dockerfile, 500 in the plan)",
+        "app.build.pythonWorkers (4 in the Dockerfile, 2 in the plan), app.build.pythonWorkerMemoryMb (128 in the Dockerfile, not set in the plan (the runtime's own, 80)) and app.build.pythonMaxRequests (not set in the Dockerfile, 500 in the plan)",
       ),
     );
   });
 
-  it("names the interface, or the application the server starts", () => {
-    const django = (build: Partial<AppBuild>, target: string) =>
-      pythonRuntimeDockerfileOf(DJANGO, { build: recorded(build) }, 8000, {
-        target,
-        framework: "django",
-      });
+  it("shows the plan's own value, never a runtime's default as the plan's", () => {
+    // The plan sets no memory per worker: 80 is Uvicorn's own, not the plan's.
+    expect(warning(written({ ...UVICORN, pythonWorkerMemoryMb: 128 }), planned(UVICORN))).toBe(
+      text(
+        "app.build.pythonWorkerMemoryMb (128 in the Dockerfile, not set in the plan (the runtime's own, 80))",
+      ),
+    );
+    expect(warning(written(UVICORN), planned({ ...UVICORN, pythonWorkerMemoryMb: 128 }))).toBe(
+      text("app.build.pythonWorkerMemoryMb (80 in the Dockerfile, 128 in the plan)"),
+    );
+    // "auto" is the plan's word for workers sized at start.
     expect(
       warning(
-        django({ pythonRuntime: "granian", pythonInterface: "wsgi" }, "config.wsgi:application"),
+        written({ ...UVICORN, pythonWorkers: 4 }),
+        planned({ ...UVICORN, pythonWorkers: "auto" }),
+      ),
+    ).toBe(text("app.build.pythonWorkers (4 in the Dockerfile, auto in the plan)"));
+    expect(
+      warning(
+        written({ ...UVICORN, pythonMaxRequests: 500 }),
+        planned({ ...UVICORN, pythonMaxRequests: 0 }),
+      ),
+    ).toBe(text("app.build.pythonMaxRequests (500 in the Dockerfile, 0 in the plan)"));
+  });
+
+  it("names the interface, or the application the server starts", () => {
+    const django = (settings: PythonSettings, target: string) => ({
+      dockerfile: pythonRuntimeDockerfileOf(DJANGO, { build: recorded(settings) }, 8000, {
+        target,
+        framework: "django",
+      }),
+      settings,
+    });
+    expect(
+      warning(
+        django({ pythonRuntime: "granian", pythonInterface: "wsgi" }, "config.wsgi:application")
+          .dockerfile,
         django({ pythonRuntime: "granian", pythonInterface: "asgi" }, "config.asgi:application"),
       ),
     ).toBe(text("app.build.pythonInterface (wsgi in the Dockerfile, asgi in the plan)"));
     // The entrypoint moved: the Dockerfile starts a module the app no longer has.
     expect(
-      warning(
-        written(UVICORN),
-        pythonRuntimeDockerfileOf(FASTAPI, { build: recorded(UVICORN) }, 8000, {
+      warning(written(UVICORN), {
+        dockerfile: pythonRuntimeDockerfileOf(FASTAPI, { build: recorded(UVICORN) }, 8000, {
           target: "api.main:app",
           framework: "fastapi",
         }),
-      ),
+        settings: UVICORN,
+      }),
     ).toBe(
       text(
         "the application the server starts (main:app in the Dockerfile, api.main:app in the plan)",
