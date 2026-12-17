@@ -6,8 +6,11 @@ import { fileURLToPath } from "node:url";
 import {
   type AppBuild,
   type ProjectFacts,
+  PYTHON_INTERFACES,
   PYTHON_RUNTIME_MATRIX,
   PYTHON_RUNTIMES,
+  type PythonFramework,
+  type PythonInterface,
 } from "@opscrew/plan-schema";
 import { checkPythonRuntimeConfig } from "@opscrew/secops";
 import { describe, expect, it, vi } from "vitest";
@@ -631,67 +634,108 @@ function fixtureFiles(name: string): { path: string; content: string }[] {
 }
 
 describe("OpsCrew's Python runtime check (T8406)", () => {
-  const FIXTURES: readonly {
-    name: string;
-    framework: "django" | "fastapi" | "flask";
+  interface CheckedApp {
+    framework: PythonFramework;
     facts: ProjectFacts;
     wsgi?: PythonServedApp;
     asgi?: PythonServedApp;
-  }[] = [
-    {
-      name: "django-src",
+    rsgi?: PythonServedApp;
+  }
+
+  /** How each fixture app under `__fixtures__` is served; a new fixture needs its entry here. */
+  const SERVED: Readonly<Record<string, CheckedApp>> = {
+    "django-src": {
       framework: "django",
       facts: DJANGO,
       wsgi: DJANGO_SRC_WSGI,
       asgi: DJANGO_SRC_ASGI,
     },
-    { name: "django-channels", framework: "django", facts: DJANGO, asgi: DJANGO_SRC_ASGI },
-    {
-      name: "fastapi",
+    "django-channels": { framework: "django", facts: DJANGO, asgi: DJANGO_SRC_ASGI },
+    fastapi: {
       framework: "fastapi",
       facts: FASTAPI,
       asgi: { target: "main:app", framework: "fastapi" },
     },
-    { name: "flask", framework: "flask", facts: FLASK, wsgi: FLASK_FACTORY },
-  ];
+    flask: { framework: "flask", facts: FLASK, wsgi: FLASK_FACTORY },
+  };
 
-  /** Every runtime that serves a fixture app, over each interface the app has. */
-  const CASES = FIXTURES.flatMap((fixture) =>
-    PYTHON_RUNTIMES.flatMap((runtime) => {
-      const row = PYTHON_RUNTIME_MATRIX[runtime];
-      const frameworks: readonly string[] = row.frameworks;
-      if (!frameworks.includes(fixture.framework)) return [];
-      const interfaces: readonly string[] = row.interfaces;
-      return (["wsgi", "asgi"] as const).flatMap((pythonInterface) => {
-        const app: PythonServedApp | undefined = fixture[pythonInterface];
-        if (app === undefined || !interfaces.includes(pythonInterface)) return [];
-        return [{ fixture, runtime, pythonInterface, app }];
-      });
-    }),
+  const FIXTURE_NAMES = readdirSync(new URL("./__fixtures__/", import.meta.url), {
+    withFileTypes: true,
+  })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+
+  /** No fixture is an RSGI app, which only Granian serves: a plain one, with no files to read. */
+  const RSGI_APP: CheckedApp = {
+    framework: "python",
+    facts: facts(),
+    rsgi: { target: "app:rsgi", framework: "python" },
+  };
+
+  /** Every runtime that serves an app, over each interface the app has. */
+  const CASES = [
+    ...FIXTURE_NAMES.map((name) => ({ name, fixture: true, served: SERVED[name] })),
+    { name: "plain RSGI", fixture: false, served: RSGI_APP },
+  ].flatMap(({ name, fixture, served }) =>
+    served === undefined
+      ? []
+      : PYTHON_RUNTIMES.flatMap((runtime) => {
+          const row = PYTHON_RUNTIME_MATRIX[runtime];
+          const frameworks: readonly PythonFramework[] = row.frameworks;
+          if (!frameworks.includes(served.framework)) return [];
+          const interfaces: readonly PythonInterface[] = row.interfaces;
+          return PYTHON_INTERFACES.flatMap((pythonInterface) => {
+            const app = served[pythonInterface];
+            if (app === undefined || !interfaces.includes(pythonInterface)) return [];
+            return [
+              {
+                name,
+                fixture,
+                framework: served.framework,
+                facts: served.facts,
+                runtime,
+                pythonInterface,
+                app,
+              },
+            ];
+          });
+        }),
   );
 
-  it("covers every runtime, and every fixture app", () => {
+  it("covers every fixture app, every runtime and every interface", () => {
+    expect(FIXTURE_NAMES).toEqual(Object.keys(SERVED).sort());
+    expect(new Set(CASES.filter((c) => c.fixture).map((c) => c.name))).toEqual(
+      new Set(FIXTURE_NAMES),
+    );
     expect(new Set(CASES.map((c) => c.runtime))).toEqual(new Set(PYTHON_RUNTIMES));
-    expect(new Set(CASES.map((c) => c.fixture.name)).size).toBe(FIXTURES.length);
+    expect(new Set(CASES.map((c) => c.pythonInterface))).toEqual(new Set(PYTHON_INTERFACES));
+    expect(CASES.filter((c) => c.pythonInterface === "rsgi").map((c) => c.runtime)).toEqual([
+      "granian",
+    ]);
   });
 
-  it.each(CASES.map((c) => [c.fixture.name, c.runtime, c.pythonInterface, c] as const))(
-    "passes the %s fixture on %s over %s: the image, its entrypoint and the app's files",
+  it.each(CASES.map((c) => [c.name, c.runtime, c.pythonInterface, c] as const))(
+    "passes the %s app on %s over %s: the image, its entrypoint and the app's files",
     (_n, runtime, pythonInterface, c) => {
       vi.mocked(checkPythonRuntimeConfig).mockClear();
       const build = {
         pythonRuntime: runtime,
         ...(runtime === "granian" ? { pythonInterface } : {}),
       };
-      const dockerfile = render(c.fixture.facts, build, c.app);
+      const dockerfile = render(c.facts, build, c.app);
       // The renderer checked the image it wrote, entrypoint included.
       expect(vi.mocked(checkPythonRuntimeConfig).mock.calls).toEqual([
-        [{ framework: c.fixture.framework, files: [{ path: "Dockerfile", content: dockerfile }] }],
+        [{ framework: c.framework, files: [{ path: "Dockerfile", content: dockerfile }] }],
       ]);
       expect(execLine(dockerfile)).toMatch(/^exec /);
-      const files = [{ path: "Dockerfile", content: dockerfile }, ...fixtureFiles(c.fixture.name)];
-      expect(files.length).toBeGreaterThan(1);
-      expect(checkPythonRuntimeConfig({ framework: c.fixture.framework, files })).toEqual([]);
+      if (runtime === "granian") {
+        expect(execLine(dockerfile)).toContain(` --interface=${pythonInterface} `);
+      }
+      const app = c.fixture ? fixtureFiles(c.name) : [];
+      expect(app.length > 0).toBe(c.fixture);
+      const files = [{ path: "Dockerfile", content: dockerfile }, ...app];
+      expect(checkPythonRuntimeConfig({ framework: c.framework, files })).toEqual([]);
     },
   );
 
@@ -736,7 +780,7 @@ describe("OpsCrew's Python runtime check (T8406)", () => {
       },
     ]);
     expect(() => render(FASTAPI, { pythonRuntime: "uvicorn" }, FASTAPI_APP)).toThrow(
-      /OpsCrew refused the Uvicorn image it rendered[\s\S]*A finding \(Dockerfile:3\): What is wrong\. What to do\./,
+      /OpsCrew refused the Uvicorn image it rendered[\s\S]*This is a fault in OpsCrew, not in your app: please report it as a bug \(opscrew bug-report\)\.[\s\S]*A finding \(Dockerfile:3\): What is wrong\. What to do\./,
     );
   });
 });

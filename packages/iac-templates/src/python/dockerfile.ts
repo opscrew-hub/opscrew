@@ -213,7 +213,7 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
   if (findings.length > 0) {
     throw new Error(
       [
-        `OpsCrew refused the ${SERVER_NAME[runtime]} image it rendered for this app: OpsCrew's Python runtime check found`,
+        `OpsCrew refused the ${SERVER_NAME[runtime]} image it rendered for this app. This is a fault in OpsCrew, not in your app: please report it as a bug (opscrew bug-report). OpsCrew's Python runtime check found`,
         ...findings.map(
           (f) =>
             `- ${f.title}${f.file === undefined ? "" : ` (${f.file}${f.line === undefined ? "" : `:${f.line}`})`}: ${f.description} ${f.remediation}`,
