@@ -120,7 +120,7 @@
 ## Lead decisions (T8310, 2026-12-17)
 
 - **`xmlrpc.php` behind an edge:** it stays blocked for a WordPress site, as OpsCrew's probe rule has always blocked it for every app. T8306c's "it stays open by default" holds for the app itself: nginx doesn't deny it, so it is open without an edge. A per-app setting to open it behind the edge is T8315.
-- **Private Composer packages:** they are not supported yet. The guide says so, and T8314 builds it.
+- **Private Composer packages:** they were not supported when T8310 merged; T8314 adds them (see its decisions below).
 - **The managed PHP matrix's `tmp` field** is removed, since nothing read it. OpsCrew mounts nothing at `/tmp` on a managed compute.
 
 ## Lead decisions (T8314, 2026-12-17)
