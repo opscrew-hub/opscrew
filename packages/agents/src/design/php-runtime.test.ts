@@ -87,11 +87,20 @@ describe("phpSetFlags", () => {
     expect(refusal(() => phpSetFlags(["build.phpRuntime=swoole"]))).toContain(
       '"swoole" is not available in this release yet',
     );
-    expect(refusal(() => phpSetFlags(["build.phpWorkers=0"]))).toContain(
-      "--set build.phpWorkers=0: build.phpWorkers",
+    expect(refusal(() => phpSetFlags(["build.phpWorkers=0"]))).toBe(
+      "--set build.phpWorkers=0: build.phpWorkers takes a whole number from 1 to 256. Change the value of --set build.phpWorkers, then run opscrew design again.",
     );
-    expect(refusal(() => phpSetFlags(["build.phpMaxRequests=many"]))).toContain(
-      "--set build.phpMaxRequests=many",
+    expect(refusal(() => phpSetFlags(["build.phpMaxRequests=many"]))).toBe(
+      "--set build.phpMaxRequests=many: build.phpMaxRequests takes a whole number from 1 to 1000000. Change the value of --set build.phpMaxRequests, then run opscrew design again.",
+    );
+    expect(refusal(() => phpSetFlags(["build.phpMemoryLimitMb=1.5"]))).toContain(
+      "build.phpMemoryLimitMb takes a whole number from 32 to 16384.",
+    );
+    expect(refusal(() => phpSetFlags(["build.phpSwooleExtension=ext"]))).toContain(
+      '--set build.phpSwooleExtension=ext: build.phpSwooleExtension takes "swoole" or "openswoole".',
+    );
+    expect(refusal(() => phpSetFlags(["build.phpRuntime=apache"]))).toContain(
+      '--set build.phpRuntime=apache: build.phpRuntime takes "frankenphp", "frankenphp-octane" or "php-fpm".',
     );
   });
 });
@@ -247,7 +256,9 @@ describe("designPhpBuild", () => {
       refusal(() =>
         designPhpBuild(input({ set: { phpRuntime: "frankenphp", phpWorkers: 3 }, recorded: fpm })),
       ),
-    ).toContain("--set build.phpWorkers is only for a PHP runtime OpsCrew writes the Dockerfile for");
+    ).toContain(
+      "--set build.phpWorkers is only for a PHP runtime OpsCrew writes the Dockerfile for",
+    );
   });
 
   it("names standard FrankenPHP when the user chose OpsCrew's Dockerfile with it", () => {

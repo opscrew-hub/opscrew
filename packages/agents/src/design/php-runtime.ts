@@ -31,6 +31,7 @@ import {
   type ImageBuilder,
   PHP_BUILD_FIELD_KINDS,
   PHP_RUNTIME_MATRIX,
+  PHP_RUNTIMES,
   type PhpBuildField,
   type PhpFramework,
   type PhpRuntime,
@@ -109,11 +110,14 @@ export function phpSetFlags(flags: readonly string[] | undefined): PhpSetFlags {
     const value = /^\d+$/.test(raw) ? Number(raw) : raw;
     const parsed = AppBuildSchema.shape[field as PhpBuildField].safeParse(value);
     if (!parsed.success) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `--set ${flag}: build.${field} ${parsed.error.issues[0]?.message ?? "is not valid"}.`,
-        { hint: `Change the value of --set build.${field}, then run opscrew design again.` },
-      );
+      // A gated runtime keeps the schema's reason; any other value gets what the field takes.
+      const gated = field === "phpRuntime" && (PHP_RUNTIMES as readonly unknown[]).includes(value);
+      const why = gated
+        ? (parsed.error.issues[0]?.message ?? "is not available in this release yet")
+        : `takes ${SET_VALUES[field as (typeof PHP_SET_FIELDS)[number]]}`;
+      throw new OpsCrewError("INVALID_INPUT", `--set ${flag}: build.${field} ${why}.`, {
+        hint: `Change the value of --set build.${field}, then run opscrew design again.`,
+      });
     }
     settings[field] = parsed.data;
   }
@@ -194,6 +198,25 @@ const either = (values: readonly string[]) =>
 
 /** A value in a plan diff line. */
 const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
+
+type NumberSetField = Exclude<(typeof PHP_SET_FIELDS)[number], "phpRuntime" | "phpSwooleExtension">;
+
+/** A whole-number field's bounds in the plan's schema, in a sentence. */
+const range = (field: NumberSetField) => {
+  const number = AppBuildSchema.shape[field].unwrap();
+  return `a whole number from ${number.minValue} to ${number.maxValue}`;
+};
+
+/** What each `--set build.*` field takes, in a sentence, from the plan's schema. */
+const SET_VALUES: Readonly<Record<(typeof PHP_SET_FIELDS)[number], string>> = {
+  phpRuntime: either(ENABLED_PHP_RUNTIMES),
+  phpSwooleExtension: either(AppBuildSchema.shape.phpSwooleExtension.unwrap().options),
+  phpWorkers: range("phpWorkers"),
+  phpTaskWorkers: range("phpTaskWorkers"),
+  phpMaxRequests: range("phpMaxRequests"),
+  phpMemoryLimitMb: range("phpMemoryLimitMb"),
+  phpRequestTimeoutSeconds: range("phpRequestTimeoutSeconds"),
+};
 
 /**
  * The PHP runtime of a PHP app's build ({@link PhpBuildDesign}): its settings, the builder they
