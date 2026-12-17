@@ -1,5 +1,6 @@
 import { PYTHON_SET_FIELDS } from "@opscrew/agents";
-import { describe, expect, it } from "vitest";
+import { setEnabledPythonRuntimesForTests } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
 import { createProgram } from "../program";
 import { createTestContext } from "../test-context";
 
@@ -10,12 +11,27 @@ function setHelp(): string | undefined {
 }
 
 describe("opscrew design --set's help", () => {
-  it("names every Python build setting design takes, with an example", () => {
-    const help = setHelp();
+  let restore: (() => void) | undefined;
+  afterEach(() => {
+    restore?.();
+    restore = undefined;
+  });
+
+  it("names every Python build setting design takes, with a runtime this release takes", () => {
+    restore = setEnabledPythonRuntimesForTests(["uvicorn", "granian"]);
     expect(PYTHON_SET_FIELDS).toEqual(["pythonRuntime", "pythonWorkers"]);
-    expect(help).toContain(
+    expect(setHelp()).toContain(
       "a Python app's build (build.<setting>=<value>, for build.pythonRuntime, build.pythonWorkers; e.g. build.pythonRuntime=uvicorn)",
     );
+  });
+
+  it("gives no example design would refuse while the release takes no Python runtime", () => {
+    restore = setEnabledPythonRuntimesForTests([]);
+    const help = setHelp();
+    expect(help).toContain(
+      "a Python app's build (build.<setting>=<value>, for build.pythonRuntime, build.pythonWorkers, once a Python runtime is available: this release takes none yet)",
+    );
+    expect(help).not.toContain("build.pythonRuntime=");
   });
 
   it("still names the managed-cloud components, and that the flag repeats", () => {
