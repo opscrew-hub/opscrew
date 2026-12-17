@@ -419,6 +419,7 @@ export async function managedPhpBuild(
 ): Promise<{ build: AppBuild; lines: string[]; warnings: string[] }> {
   const { facts } = input;
   const declared = phpSettingsOf(input.declared);
+  // chooseBuilder ignores the architecture today; the image's own comes from targetArch() at adapt.
   const choice = chooseBuilder(facts, undefined, "amd64");
   if ("refused" in choice) {
     throw new OpsCrewError("INVALID_INPUT", choice.refused, {
@@ -482,16 +483,6 @@ function rowOf(target: DeployPlan["target"]): ManagedPhpCapability | undefined {
 export function managedStopGraceSeconds(plan: DeployPlan): number | undefined {
   if (phpRuntimeOf(plan) === undefined) return undefined;
   return rowOf(plan.target)?.stopGraceSeconds;
-}
-
-/**
- * The architecture a managed cloud builds the image for, when the plan's own reading
- * (`targetArch`) doesn't know it: ECS Fargate runs arm64 unless `compute.architecture` is
- * x86_64, as `@opscrew/provider-aws` builds and runs it. Undefined for any other target.
- */
-export function managedImageArch(target: DeployPlan["target"]): "amd64" | "arm64" | undefined {
-  if (target.provider !== "aws" || target.compute !== "ecs-fargate") return undefined;
-  return target.components.compute?.config.architecture === "x86_64" ? "amd64" : "arm64";
 }
 
 /**
