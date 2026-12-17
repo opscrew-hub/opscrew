@@ -109,28 +109,36 @@ function sourcePattern(source: string): RegExp {
  * The repository files of the `*.sh` scripts the Dockerfile's `ENTRYPOINT` and `CMD` run. A script
  * is named by its path in the image, so each is found through the `COPY` (or `ADD`) that puts a
  * file of the build context `context` there (into a folder when the destination ends in `/`, is
- * `.` or `..`, or is a folder an earlier `WORKDIR` or `COPY` made), else by its path as written,
- * in the context. One that
- * is found neither way is the one file of that name among `files`; when several share the name,
- * none of them is read, so a script the image never runs can't refuse the plan.
+ * `.` or `..`, or is a folder an earlier `WORKDIR` or `COPY` made, at any level above its
+ * files), else by its path as written, in the context. A file of the script's name copied to the
+ * folder the script runs from went into a folder of the base image, which the Dockerfile alone
+ * doesn't show as one. One that is found in none of these ways is the one file of that name
+ * among `files`; when several share the name, none of them is read, so a script the image never
+ * runs can't refuse the plan.
  */
 function startScripts(dockerfile: string, files: readonly string[], context: string): string[] {
   const inContext = (path: string) => posix.normalize(posix.join(context, path));
   const has = (path: string) => files.includes(path);
   let workdir = "/";
-  /** The image's paths known to be folders: each `WORKDIR`, and where a `COPY` put files. */
+  /**
+   * The image's paths known to be folders: each `WORKDIR`, where a `COPY` put files, and every
+   * folder above those.
+   */
   const folders = new Set(["/"]);
+  const isFolder = (path: string) => {
+    for (let at = path; at !== "/"; at = posix.dirname(at)) folders.add(at);
+  };
   /** Each file a `COPY` puts in the image, by its path there; a later `COPY` wins. */
   const copied = new Map<string, string>();
   const put = (path: string, from: string) => {
     copied.set(path, from);
-    folders.add(posix.dirname(path));
+    isFolder(posix.dirname(path));
   };
   const run = new Set<string>();
   for (const { keyword, words } of lastStage(dockerfile)) {
     if (keyword === "WORKDIR" && words[0] !== undefined) {
       workdir = posix.resolve(workdir, words[0]);
-      folders.add(workdir);
+      isFolder(workdir);
     } else if (keyword === "COPY" || keyword === "ADD") {
       // A file of another stage or image is not the repository's.
       if (words.some((word) => word.startsWith("--from="))) continue;
@@ -156,7 +164,7 @@ function startScripts(dockerfile: string, files: readonly string[], context: str
           }
         }
       }
-      if (folder) folders.add(target);
+      if (folder) isFolder(target);
     } else if (keyword === "ENTRYPOINT" || keyword === "CMD") {
       for (const script of words.join(" ").matchAll(/[\w./-]+\.sh\b/g)) {
         run.add(`${workdir}\n${script[0]}`);
@@ -170,9 +178,18 @@ function startScripts(dockerfile: string, files: readonly string[], context: str
     const named = files.filter(
       (file) => file.endsWith(".sh") && posix.basename(file) === posix.basename(script),
     );
+    const path = posix.resolve(from, script);
+    // Copied to the script's folder as if to a file: that folder is the base image's.
+    const beside = copied.get(posix.dirname(path));
     const file =
-      copied.get(posix.resolve(from, script)) ??
-      (has(written) ? written : named.length === 1 ? named[0] : undefined);
+      copied.get(path) ??
+      (beside !== undefined && posix.basename(beside) === posix.basename(path)
+        ? beside
+        : has(written)
+          ? written
+          : named.length === 1
+            ? named[0]
+            : undefined);
     if (file !== undefined) found.add(file);
   }
   return [...found];

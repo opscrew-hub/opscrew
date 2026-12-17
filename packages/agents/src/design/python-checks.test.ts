@@ -415,6 +415,44 @@ describe("checkPythonApp", () => {
         expect(found.refused, dockerfile).toHaveLength(1);
         expect(found.refused[0]).toContain(reload("docker/prod/start.sh"));
       }
+      // A folder of the base image: the Dockerfile alone doesn't say it is one.
+      const base = await check(
+        {
+          ...files,
+          Dockerfile:
+            'FROM python:3.14-slim\nCOPY docker/prod/start.sh /usr/local/bin\nENTRYPOINT ["/usr/local/bin/start.sh"]\n',
+        },
+        FASTAPI,
+        own(),
+      );
+      expect(base.refused).toHaveLength(1);
+      expect(base.refused[0]).toContain(reload("docker/prod/start.sh"));
+      // A folder an earlier COPY of a whole folder made, some levels above its files.
+      const above = await check(
+        {
+          ...files,
+          Dockerfile:
+            'FROM python:3.14-slim\nCOPY docker /opt\nCOPY docker/prod/start.sh /opt\nCMD ["/opt/start.sh"]\n',
+        },
+        FASTAPI,
+        own(),
+      );
+      expect(above.refused).toHaveLength(1);
+      expect(above.refused[0]).toContain(reload("docker/prod/start.sh"));
+      // A file copied to a path of its own is not a folder that holds a script of another name.
+      expect(
+        await check(
+          {
+            "docker/prod/run.sh": RELOAD,
+            "docker/prod/start.sh": PLAIN,
+            "docker/dev/start.sh": PLAIN,
+            Dockerfile:
+              'FROM python:3.14-slim\nCOPY docker/prod/run.sh /opt/bin\nCMD ["/opt/bin/start.sh"]\n',
+          },
+          FASTAPI,
+          own(),
+        ),
+      ).toEqual(none);
       // A destination that is no folder is the script's own path in the image.
       expect(
         await check(
