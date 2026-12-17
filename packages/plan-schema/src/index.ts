@@ -196,10 +196,7 @@ export {
   type PythonRuntime,
   PythonRuntimeSchema,
 } from "./python-runtime";
-export {
-  ENABLED_PYTHON_RUNTIMES,
-  setEnabledPythonRuntimesForTests,
-} from "./python-runtime-gate";
+export { ENABLED_PYTHON_RUNTIMES } from "./python-runtime-gate";
 export * from "./requirements";
 export * from "./scan-config";
 export {

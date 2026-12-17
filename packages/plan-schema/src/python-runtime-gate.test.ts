@@ -34,3 +34,12 @@ describe("the Python release gate's test seam", () => {
     expect(PythonRuntimeSchema.safeParse("gunicorn").success).toBe(false);
   });
 });
+
+describe("where the seam is exported", () => {
+  it("is on the testing subpath, never on the package root", async () => {
+    expect(await import("./index")).not.toHaveProperty("setEnabledPythonRuntimesForTests");
+    expect((await import("./testing")).setEnabledPythonRuntimesForTests).toBe(
+      setEnabledPythonRuntimesForTests,
+    );
+  });
+});
