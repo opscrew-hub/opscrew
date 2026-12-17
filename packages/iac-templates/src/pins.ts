@@ -697,9 +697,9 @@ export const TOOLS = {
     },
   },
   /**
-   * tini, PID 1 of the PHP runtimes' containers (the static release assets `tini-static-amd64` and
-   * `tini-static-arm64`). Each has a `.sha256sum` file beside it, which the pin script checks the
-   * download against.
+   * tini, PID 1 of the PHP and Python runtimes' containers (the static release assets
+   * `tini-static-amd64` and `tini-static-arm64`). Each has a `.sha256sum` file beside it, which
+   * the pin script checks the download against.
    */
   tini: {
     version: "0.19.0",
@@ -960,14 +960,21 @@ export const ACTIONS = {
 /**
  * Python packages the generated Dockerfiles install with pip, by version on PyPI: the installers
  * Poetry, uv and Pipenv, and the servers gunicorn (Django) and uvicorn (FastAPI), which are added
- * only when the app's dependencies do not install them.
+ * only when the app's dependencies do not install them, as are `uvicorn_worker` (PyPI's
+ * `uvicorn-worker`), Uvicorn's worker class for Gunicorn, which the `gunicorn-uvicorn` runtime (084)
+ * runs: Uvicorn 0.54's own `uvicorn.workers` is deprecated in its favour, and the servers of
+ * feature 084's `granian`, `hypercorn` and `daphne` runtimes.
  */
 export const PYPI_PACKAGES = {
+  daphne: "4.2.3",
+  granian: "2.8.10",
   gunicorn: "26.2.0",
+  hypercorn: "0.18.0",
   pipenv: "2026.10.2",
   poetry: "2.5.1",
   uv: "0.13.5",
   uvicorn: "0.54.0",
+  uvicorn_worker: "0.4.0",
 } as const satisfies Record<string, string>;
 
 /**

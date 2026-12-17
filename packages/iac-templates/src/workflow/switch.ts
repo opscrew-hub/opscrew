@@ -60,6 +60,7 @@ import {
   phpRequestTimeoutSeconds,
   phpRuntimeOf,
 } from "../php/server";
+import { pythonKamalProxyFlags } from "../python/server";
 import {
   cryptVolumeDevice,
   FILES_VOLUME,
@@ -874,12 +875,13 @@ function deployTimeoutSeconds(plan: DeployPlan): number {
 /**
  * `kamal-proxy deploy`'s flags after its target and hosts: the app's health route (`what` names
  * the step for a plan without one), the timeouts, and a PHP runtime's own flags
- * ({@link phpKamalProxyFlags}). The drain is {@link drainSecondsOf}; a PHP runtime's request
- * timeout raises {@link TARGET_TIMEOUT_SECONDS} when it is longer.
+ * ({@link phpKamalProxyFlags}) or a Python runtime's ({@link pythonKamalProxyFlags}). The drain
+ * is {@link drainSecondsOf}; a PHP runtime's request timeout raises {@link TARGET_TIMEOUT_SECONDS}
+ * when it is longer.
  */
 function deployOptions(plan: DeployPlan, what?: string): string {
   const target = Math.max(TARGET_TIMEOUT_SECONDS, phpRequestTimeoutSeconds(plan) ?? 0);
-  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}`;
+  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}`;
 }
 
 const BUILDER_LABEL: Record<ImageBuilder, string> = {
