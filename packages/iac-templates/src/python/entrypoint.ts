@@ -8,7 +8,8 @@
  * plan.md`). Without arguments, the image's default, the entrypoint starts the web server: it
  * checks the drain seconds (`OPSCREW_PYTHON_DRAIN_SECONDS`, which the web command passes to the
  * server's graceful-shutdown setting) and `/tmp`, sizes the workers ({@link pythonSizerSh}'s
- * `opscrew_python_size`, except on Daphne, which runs one process) and `exec`s the web command.
+ * `opscrew_python_size`, except on Daphne and Hypercorn, which run one process) and `exec`s the
+ * web command.
  * With arguments, the command a Celery or RQ worker, a cron runner or the release command runs, it
  * `exec`s that command as it is, without the web server's steps. The renderers set the image's
  * `ENTRYPOINT` and no `CMD`: an `ENTRYPOINT` clears the base image's `CMD`, so the web service,
@@ -143,7 +144,9 @@ export function pythonEntrypointSh(
     `  *) printf '%s\\n' "opscrew: warning: ${tmp} is open to other users; OpsCrew's Compose file mounts it in memory with mode 0700 for uid 10001." >&2 ;;`,
     "esac",
   ];
-  if (runtime !== "daphne") lines.push("", pythonSizerSh(roots.cgroup), "opscrew_python_size");
+  if (runtime !== "daphne" && runtime !== "hypercorn") {
+    lines.push("", pythonSizerSh(roots.cgroup), "opscrew_python_size");
+  }
   for (const name of new Set(webCommand.flatMap(variablesOf))) {
     lines.push(
       `: "\${${name}:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"`,

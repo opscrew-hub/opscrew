@@ -11,13 +11,13 @@
  * entrypoint ({@link pythonEntrypointSh}), which sizes the workers and `exec`s the server, as uid
  * 10001. The server's flags:
  * - its workers, `${OPSCREW_PYTHON_WORKERS}`, from the sizer, whose budget the image sets
- *   ({@link pythonSizerEnv});
+ *   ({@link pythonSizerEnv}); Daphne runs one process, and Hypercorn one worker until a release
+ *   fixes pgjones/hypercorn#386 (with more, its main process terminates the busy workers on
+ *   SIGTERM, losing the requests in flight);
  * - the drain, `${OPSCREW_PYTHON_DRAIN_SECONDS}`, which the Compose file sets, as the graceful
  *   shutdown (`--graceful-timeout`, `--timeout-graceful-shutdown`, Granian's
  *   `--workers-kill-timeout`); Daphne has no such setting: on SIGTERM it cancels the requests in
- *   flight, and Hypercorn 0.18.0 with more than one worker terminates the busy workers once an
- *   idle one has stopped (pgjones/hypercorn#386), so there only kamal-proxy's drain in front of
- *   the server lets them finish;
+ *   flight, so only kamal-proxy's drain in front of it lets them finish;
  * - Gunicorn's heartbeat files in the `/tmp` tmpfs (`--worker-tmp-dir`), never on the image's
  *   overlay;
  * - forwarded headers trusted from private and loopback networks only, never `*`
@@ -138,17 +138,22 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
   const sizer =
     runtime === "daphne"
       ? ["# Daphne runs one process: there are no workers to size."]
-      : [
-          "# The worker sizer's budget for this server (pythonWorkers, pythonWorkerMemoryMb).",
-          `ENV ${Object.entries(pythonSizerEnv(runtime, build))
-            .map(([name, value]) => `${name}=${value}`)
-            .join(" ")}`,
-        ];
+      : runtime === "hypercorn"
+        ? [
+            "# Hypercorn runs one worker: pgjones/hypercorn#386 loses the requests in flight on a stop",
+            "# with more.",
+          ]
+        : [
+            "# The worker sizer's budget for this server (pythonWorkers, pythonWorkerMemoryMb).",
+            `ENV ${Object.entries(pythonSizerEnv(runtime, build))
+              .map(([name, value]) => `${name}=${value}`)
+              .join(" ")}`,
+          ];
   const inFolder = served.folder === "." ? "" : `cd ${served.folder} && `;
   return [
     header(stackOf(app.framework), options.base),
     `# The server: ${SERVER_TITLE[runtime]} (pythonRuntime "${runtime}" in ${planFile}), as uid 10001`,
-    runtime === "daphne"
+    runtime === "daphne" || runtime === "hypercorn"
       ? "# under tini."
       : "# under tini, with the workers sized from the container's CPU and memory when it starts.",
     ...(dir === "."
@@ -184,7 +189,7 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
         ]
       : []),
     `COPY --from=${TINI_STAGE} /tini /usr/local/bin/tini`,
-    `# OpsCrew's entrypoint: it ${runtime === "daphne" ? "checks the drain and /tmp" : "sizes the workers"}, then starts the server; with a command (a worker,`,
+    `# OpsCrew's entrypoint: it ${runtime === "daphne" || runtime === "hypercorn" ? "checks the drain and /tmp" : "sizes the workers"}, then starts the server; with a command (a worker,`,
     "# cron, the release command) it runs that instead.",
     `COPY --chmod=755 <<'${HEREDOC}' ${PYTHON_ENTRYPOINT_PATH}`,
     ...heredocBody(entrypoint),
@@ -234,7 +239,9 @@ export function pythonWebCommand(
       ...inFolder,
       "hypercorn",
       `--bind=0.0.0.0:${port}`,
-      workers,
+      // One worker until a pinned release fixes pgjones/hypercorn#386: with more, Hypercorn's
+      // main process terminates the busy workers on SIGTERM.
+      "--workers=1",
       `--graceful-timeout=${drain}`,
       ...(max > 0 ? [`--max-requests=${max}`, `--max-requests-jitter=${jitter}`] : []),
       served.target,

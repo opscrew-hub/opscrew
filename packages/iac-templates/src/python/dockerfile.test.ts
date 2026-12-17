@@ -338,11 +338,32 @@ describe("the Granian image (pythonRuntime granian)", () => {
 describe("the Hypercorn image (pythonRuntime hypercorn)", () => {
   const dockerfile = render(FASTAPI, { pythonRuntime: "hypercorn" }, FASTAPI_APP);
 
-  it("runs Hypercorn's sized workers with the drain as its graceful timeout", () => {
+  it("runs one Hypercorn worker with the drain as its graceful timeout", () => {
     expect(execLine(dockerfile)).toBe(
-      `exec hypercorn --bind=0.0.0.0:8000 "--workers=\${OPSCREW_PYTHON_WORKERS}" "--graceful-timeout=\${OPSCREW_PYTHON_DRAIN_SECONDS}" app.main:api`,
+      `exec hypercorn --bind=0.0.0.0:8000 --workers=1 "--graceful-timeout=\${OPSCREW_PYTHON_DRAIN_SECONDS}" app.main:api`,
     );
     expect(dockerfile).not.toMatch(/forwarded|proxy-headers/);
+  });
+
+  it("always runs one worker, whatever pythonWorkers says, and sizes none (pgjones/hypercorn#386)", () => {
+    for (const pythonWorkers of [undefined, "auto", 4] as const) {
+      const fixed = render(
+        FASTAPI,
+        pythonWorkers === undefined
+          ? { pythonRuntime: "hypercorn" }
+          : { pythonRuntime: "hypercorn", pythonWorkers },
+        FASTAPI_APP,
+      );
+      expect(execLine(fixed)).toContain(" --workers=1 ");
+      expect(fixed).not.toContain("OPSCREW_PYTHON_WORKERS");
+      expect(fixed).not.toContain("opscrew_python_size");
+      expect(fixed).toContain("# Hypercorn runs one worker: pgjones/hypercorn#386");
+    }
+  });
+
+  it("serves Flask's app factory over WSGI", () => {
+    const flask = render(FLASK, { pythonRuntime: "hypercorn" }, FLASK_FACTORY);
+    expect(execLine(flask)).toMatch(/ 'app:create_app\(\)'$/);
   });
 
   it("replaces a worker after pythonMaxRequests, with a tenth as jitter, and needs 0.16 for it", () => {
@@ -450,15 +471,6 @@ describe("what the renderer refuses", () => {
     expect(() =>
       render(DJANGO, { pythonRuntime: "daphne", pythonInterface: "wsgi" }, DJANGO_SRC_WSGI),
     ).toThrow(/pythonRuntime "daphne" can't serve this django app over WSGI: it serves only ASGI/);
-  });
-
-  it("follows PYTHON_RUNTIME_MATRIX for Hypercorn's interfaces", () => {
-    const flask = () => render(FLASK, { pythonRuntime: "hypercorn" }, FLASK_FACTORY);
-    if (PYTHON_RUNTIME_MATRIX.hypercorn.interfaces.includes("wsgi" as never)) {
-      expect(flask).not.toThrow();
-    } else {
-      expect(flask).toThrow(/it serves only ASGI apps/);
-    }
   });
 
   it("refuses an ASGI framework on Gunicorn's WSGI workers", () => {
