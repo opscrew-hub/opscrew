@@ -54,6 +54,20 @@ export function rubyEntrypointEnv(drainSeconds: number): Record<string, string> 
   return { OPSCREW_RUBY_DRAIN_SECONDS: String(drainSeconds) };
 }
 
+/**
+ * The seconds Docker's stop grace gives a Ruby server beyond the drain: after the requests in
+ * flight, Puma's workers exit, then its master and Thruster.
+ */
+export const RUBY_STOP_BUFFER_SECONDS = 10;
+
+/**
+ * How long Docker waits after SIGTERM before it kills the app (`stop_grace_period`): the drain
+ * plus {@link RUBY_STOP_BUFFER_SECONDS}, so the server's graceful shutdown ends first.
+ */
+export function rubyStopGraceSeconds(drainSeconds: number): number {
+  return drainSeconds + RUBY_STOP_BUFFER_SECONDS;
+}
+
 /** What {@link rubyEntrypointSh} starts. */
 export interface RubyEntrypointOptions {
   runtime: RubyRuntime;

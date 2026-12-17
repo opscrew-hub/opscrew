@@ -15,6 +15,8 @@
  */
 import type { DeployPlan, PythonRuntime } from "@opscrew/plan-schema";
 import { stopGraceSecondsOf } from "../php/server";
+import { rubyStopGraceSeconds } from "../ruby/entrypoint";
+import { rubyRuntimeOf } from "../ruby/server";
 import { PYTHON_TMPFS, pythonEntrypointEnv, pythonStopGraceSeconds } from "./entrypoint";
 
 /** The plan's Python runtime (`app.build.pythonRuntime`); undefined for any other app. */
@@ -55,13 +57,16 @@ export function pythonTmpfs(plan: DeployPlan): { tmpfs?: string[] } {
 
 /**
  * How long Docker waits after SIGTERM before it kills the app: the drain plus
- * `PYTHON_STOP_BUFFER_SECONDS` on a Python runtime, else feature 083's `stopGraceSecondsOf`
- * (a PHP runtime's, or the drain plus 5 seconds for any other app).
+ * `PYTHON_STOP_BUFFER_SECONDS` on a Python runtime, or `RUBY_STOP_BUFFER_SECONDS` on a Ruby one
+ * (feature 085), else feature 083's `stopGraceSecondsOf` (a PHP runtime's, or the drain plus 5
+ * seconds for any other app).
  */
 export function appStopGraceSeconds(plan: DeployPlan): number {
-  return pythonRuntimeOf(plan) === undefined
-    ? stopGraceSecondsOf(plan)
-    : pythonStopGraceSeconds(plan.deploy.drainSeconds);
+  if (pythonRuntimeOf(plan) !== undefined) {
+    return pythonStopGraceSeconds(plan.deploy.drainSeconds);
+  }
+  if (rubyRuntimeOf(plan) !== undefined) return rubyStopGraceSeconds(plan.deploy.drainSeconds);
+  return stopGraceSecondsOf(plan);
 }
 
 /**
