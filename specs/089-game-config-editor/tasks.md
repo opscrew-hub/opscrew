@@ -322,6 +322,14 @@ them, and later tasks reuse them.
     - `runtime/__fixtures__/game-agent-0.2.17.mjs`, today's rendered script, for the older-agent
       test.
   - **Reads:** D4, D5, D6, D7, D8; spec FR-8920 to FR-8933, FR-8940; research.md R6, R7.
+  - Accept also (from the #417 review, 2026-12-17):
+    - the host passes `handle` only the request's keys (`requestId`, `action`, `op`, `file`,
+      `revision`, `set`), never the raw message, so an envelope field doesn't make it `bad-request`;
+    - the host defines `require` with `createRequire(import.meta.url)` before embedding
+      `GAME_CONFIG_SCRIPT`, and catches anything `handle` throws, with a plain error reply and an
+      audit entry;
+    - the bounds manifest carries each typed entry's `access` spelled out (plan-schema's parsed
+      output), since the edit core reads a missing `access` as read-only.
   - **Depends:** T8902, T8907.
   - **Accept:**
     - **byte identity:** without a typed entry, every existing game fixture plan renders as the
@@ -373,6 +381,14 @@ them, and later tasks reuse them.
       its tests;
     - a committed copy of today's rendered native script, for the older-agent test.
   - **Reads:** D4, D6, D7, D8; spec FR-8920 to FR-8932, FR-8934; research.md R5, R6, R7.
+  - Accept also (from the #417 review, 2026-12-17):
+    - the host passes `handle` only the request's keys (`requestId`, `action`, `op`, `file`,
+      `revision`, `set`), never the raw message, so an envelope field doesn't make it `bad-request`;
+    - the host defines `require` with `createRequire(import.meta.url)` before embedding
+      `GAME_CONFIG_SCRIPT`, and catches anything `handle` throws, with a plain error reply and an
+      audit entry;
+    - the bounds manifest carries each typed entry's `access` spelled out (plan-schema's parsed
+      output), since the edit core reads a missing `access` as read-only.
   - **Depends:** T8902, T8907.
   - **Accept:**
     - (from the T8902 review, 2026-12-17) `packages/connectors/ssh-host/src/native-game-agent.ts`'s `boundsSchema` accepts typed entries; until then a native plan with one fails at the host step, closed, and the connector turns the zod error into a plain message;
