@@ -25,6 +25,10 @@ this order:
 The same project always gets the same builder, and running design again with nothing changed
 changes nothing.
 
+A Python app can also be served by a server you choose (Gunicorn, Uvicorn, Granian, Hypercorn or
+Daphne), in an image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and
+never switches by itself: see [Python runtimes](python-runtimes.md).
+
 ## The comparison behind the order
 
 OpsCrew built its example apps with every builder that applies to them and compared the results.
