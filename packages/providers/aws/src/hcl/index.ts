@@ -1453,6 +1453,8 @@ ${cpuPolicy}${albPolicy}`;
 }
 
 function renderComputeTf(ctx: RenderAwsHclContext): string {
+  // Refused on a compute that can't take them; the ECS containers get them.
+  const environment = checkedEnvironment(ctx.target, ctx.appEnv, ctx.secretNames);
   const { compute } = ctx.target;
   const cfg = ctx.target.components.compute?.config ?? {};
   const useNat = awsBehindNat(ctx.target);
@@ -1705,7 +1707,6 @@ ${secretsPolicy}${ctx.appImage === undefined ? lambdaWaitsForImage : lambdaFunct
     const web = task.port !== undefined;
     const port = task.port ?? 0;
     const secrets = contextSecrets(ctx);
-    const environment = checkedEnvironment(ctx.target, ctx.appEnv, secrets.names);
     const workers = checkedWorkers(ctx.workers);
     // The plan's worker copies at their own sizes, which design checked as compute.workerTasks.
     checkEcsEc2Fit(
@@ -2120,8 +2121,6 @@ ${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */
 export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile[] {
   const workers = checkedWorkers(ctx.workers);
-  // Refused on a compute that can't take them, before anything renders.
-  checkedEnvironment(ctx.target, ctx.appEnv, ctx.secretNames);
   const { compute } = ctx.target;
   if (workers.length > 0 && (compute === "lambda-web" || compute === "lightsail-containers")) {
     throw new AwsProviderError(
