@@ -2,9 +2,8 @@
  * Feature 084's static check of a Python runtime's configuration (T8406): the commands a container
  * starts with (a Dockerfile's final stage, start scripts, the entrypoint script OpsCrew's image
  * holds), its environment, `gunicorn.conf.py` and, for Django, the settings. It looks for a
- * development server, a server
- * that reloads on file changes, debug mode, forwarded headers trusted from any address, and a
- * Django `SECRET_KEY` the app would start without.
+ * development server, a server that reloads on file changes, debug mode, forwarded headers trusted
+ * from any address, and a Django `SECRET_KEY` the app would start without.
  *
  * A `high` finding fails closed; a `medium` one is a warning to show the user. OpsCrew's own images
  * pass: Gunicorn and Uvicorn trust forwarded headers only from private and loopback ranges, and
