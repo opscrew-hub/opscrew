@@ -96,7 +96,7 @@ function build(): string {
     planFile: "opscrew/plan.yaml",
   });
   writeFileSync(join(ctx, "Dockerfile"), dockerfile);
-  writeFileSync(join(ctx, ".dockerignore"), dockerignore(FACTS, true));
+  writeFileSync(join(ctx, ".dockerignore"), dockerignore(FACTS, true, "puma"));
   const tag = `opscrew-ruby-smoke-${randomBytes(4).toString("hex")}:test`;
   images.push(tag);
   docker(["build", "--quiet", "-t", tag, ctx], { timeoutMs: THIRTY_MINUTES });

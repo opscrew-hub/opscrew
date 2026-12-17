@@ -320,9 +320,34 @@ describe("renderDockerAssets with a Ruby runtime", () => {
   });
 
   it("leaves .dockerignore as it was for another builder", () => {
-    const ruby = dockerignore(facts(), false);
+    const ruby = dockerignore(facts(), false, "puma");
     expect(ruby).toBe(dockerignore(facts({ languages: ["javascript"] }), false));
     expect(ruby).not.toContain("vendor/bundle");
+  });
+
+  it("adds the Ruby block only with a Ruby runtime, not for another app with a Gemfile", () => {
+    // Detection reads a Gemfile beside a Laravel or Django app as Ruby too: their storage/ and
+    // log/ folders stay in the build.
+    const laravel = facts({
+      languages: ["php", "ruby"],
+      frameworks: [{ name: "laravel", path: "." }],
+    });
+    const django = facts({
+      languages: ["python", "ruby"],
+      frameworks: [{ name: "django", path: "." }],
+    });
+    for (const app of [laravel, django]) {
+      const ignore = dockerignore(app, true);
+      const without = { ...app, languages: app.languages.filter((name) => name !== "ruby") };
+      expect(ignore).toBe(dockerignore(without, true));
+      expect(ignore.split("\n")).not.toContain("storage/*");
+      expect(ignore.split("\n")).not.toContain("log/*");
+    }
+    // Nor a Ruby app without a Ruby runtime (SC-8501).
+    expect(dockerignore(facts(), true)).toBe(dockerignore(facts({ languages: [] }), true));
+    expect(dockerignore(facts(), true, "puma")).toContain(
+      "\n# Ruby: the image's build installs the gems and compiles the assets itself.\n",
+    );
   });
 
   it("needs what detection found in the app's Gemfile.lock", () => {

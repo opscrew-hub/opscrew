@@ -296,12 +296,17 @@ function rubyDockerignore(dir: string): string[] {
  * `.dockerignore` for an app with `facts`. The PHP and Ruby blocks go only into the build context
  * of OpsCrew's own Dockerfile (`dockerfile` true; the PHP runtimes' renderers, T8305 to T8308, and
  * the Ruby runtimes'), whose build installs `vendor/` or the gems itself: Railpack, Buildpacks and
- * the user's own Dockerfile keep the file they had.
+ * the user's own Dockerfile keep the file they had. The Ruby block goes only with a Ruby runtime
+ * (`rubyRuntime`, the plan's `app.build.rubyRuntime`): a Laravel or Django app with a `Gemfile`
+ * keeps its `storage/` and `log/` folders in the build.
  */
-export function dockerignore(facts: ProjectFacts, dockerfile: boolean): string {
+export function dockerignore(
+  facts: ProjectFacts,
+  dockerfile: boolean,
+  rubyRuntime?: RubyRuntime,
+): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
-  const ruby =
-    dockerfile && facts.languages.includes("ruby") ? rubyDockerignore(appDirectory(facts)) : [];
+  const ruby = dockerfile && rubyRuntime !== undefined ? rubyDockerignore(appDirectory(facts)) : [];
   return [...DOCKERIGNORE, ...php, ...ruby, ""].join("\n");
 }
 
@@ -357,7 +362,7 @@ export function renderDockerAssets(
   const context: RenderedFile[] = [
     {
       path: ".dockerignore",
-      content: dockerignore(facts, options.dockerfile !== false),
+      content: dockerignore(facts, options.dockerfile !== false, options.app?.build?.rubyRuntime),
       kind: "docker",
     },
     { path: ".env.example", content: envExample(facts), kind: "docker" },
