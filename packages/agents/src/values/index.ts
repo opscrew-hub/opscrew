@@ -245,10 +245,11 @@ export async function checkValueChange(
 type SecretChange = SecretPlace & { value?: string };
 
 /**
- * The record with the change applied: each value where the plan puts it now (the build's or the
- * app's) and nowhere else. A variable marked `buildArg` or `buildSecret` since its value was
- * stored, or no longer marked, leaves the side that held it, so {@link serverSecrets} stores that
- * side's secret again without it: a build secret never stays in the running app's values.
+ * The record with the change applied: each changed value where the plan puts it now (the build's
+ * or the app's) and nowhere else. A changed variable marked `buildArg` or `buildSecret` since its
+ * value was stored, or no longer marked, leaves the side that held it, so {@link serverSecrets}
+ * stores that side's secret again without it. Names the change doesn't touch stay where they are
+ * until they are set again or the environment is provisioned.
  */
 function changedRecord(
   plan: DeployPlan,
