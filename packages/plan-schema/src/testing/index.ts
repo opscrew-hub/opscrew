@@ -3,3 +3,4 @@
  * import this from production code.
  */
 export { setEnabledPythonRuntimesForTests } from "../python-runtime-gate";
+export { setEnabledRubyRuntimesForTests } from "../ruby-runtime-gate";

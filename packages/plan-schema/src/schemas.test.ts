@@ -2021,6 +2021,12 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       pythonWorkers?: number | "auto";
       pythonWorkerMemoryMb?: number;
       pythonMaxRequests?: number;
+      rubyRuntime?: "puma" | "puma-thruster" | "falcon";
+      rubyVersion?: "3.2" | "3.3" | "3.4";
+      rubyWorkers?: number | "auto";
+      rubyThreads?: number;
+      rubyYjit?: boolean;
+      rubyJemalloc?: boolean;
     }>();
     for (const probe of ["node", "python", "ruby", "php", "wget", "bash", "none"]) {
       expect(DeployPlanSchema.parse(withBuild(plan, { ...build, probe })).app.build?.probe).toBe(

@@ -39,6 +39,7 @@ import { PHP_BUILD_FIELDS, phpBuildIssues } from "./php-runtime";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
 import { PYTHON_BUILD_FIELDS, pythonBuildIssues } from "./python-runtime";
+import { RUBY_BUILD_FIELDS, rubyBuildIssues } from "./ruby-runtime";
 import {
   checkServiceEntryVariables,
   checkServiceVariablesUnique,
@@ -177,6 +178,15 @@ const DeclaredBuildSchema = z
       pythonWorkerMemoryMb: "The memory, in MB, the worker sizing budgets per worker.",
       pythonMaxRequests: "Requests a worker serves before it is replaced; 0 or left out, never.",
     }),
+    ...declaredFields(RUBY_BUILD_FIELDS, {
+      rubyRuntime: "The server that runs the Ruby app; left out, the app builds as it did before.",
+      rubyVersion: "The Ruby minor version of the image, 3.2 to 3.4.",
+      rubyWorkers:
+        'Worker processes, 1 to 32; "auto" or left out, sized from the container\'s CPU and memory.',
+      rubyThreads: 'Puma\'s threads per worker, 1 to 16. Never with "falcon".',
+      rubyYjit: "false turns YJIT off; left out, it is on with Ruby 3.3 and later.",
+      rubyJemalloc: "false keeps Ruby's own memory allocator instead of jemalloc.",
+    }),
   })
   .superRefine((build, ctx) => {
     // Design fills in what is left out; a rule on a field not declared waits for the plan.
@@ -184,6 +194,9 @@ const DeclaredBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of pythonBuildIssues(build, "declared")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of rubyBuildIssues(build, "declared")) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
