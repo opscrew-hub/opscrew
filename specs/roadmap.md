@@ -103,7 +103,9 @@ Docker Swarm in Portainer.
     Feature numbers (lead, 2026-12-17): `089` the config editor, `090` player counts (#385),
     `091` RCON with individually approved controls (#383 and #391), `092` moving a game server
     between Docker and native LinuxGSM (#371), `093` supporting services on separate servers for
-    native LinuxGSM games (#370). Every one ships in 0.2.18 (the founder, 2026-12-17).
+    native LinuxGSM games (#370), `094` several native LinuxGSM game servers on one machine (the
+    founder, 2026-12-17, relayed by the dashboard's lead). Every one ships in 0.2.18 (the founder,
+    2026-12-17).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
