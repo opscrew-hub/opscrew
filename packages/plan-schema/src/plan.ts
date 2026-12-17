@@ -1421,12 +1421,16 @@ function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 const COMPOSER_AUTH_BUILD_SECRET = "COMPOSER_AUTH";
 
 /**
- * A variable marked `buildSecret: true` only where the image's build can mount it, so it is never
- * dropped without a word: never with a serverless target or a hosting account (no image is built),
- * nor a managed cloud (its workflow builds the image without build secrets); never with
- * Buildpacks (no secret mounts); and with OpsCrew's own Dockerfile only as a PHP app's
- * {@link COMPOSER_AUTH_BUILD_SECRET}, the one secret it mounts. The user's own Dockerfile and
- * Railpack get every build secret.
+ * A variable marked `buildSecret: true` only where the image's build can mount it: never with a
+ * serverless target or a hosting account (no image is built), nor a managed cloud (its workflow
+ * builds the image without build secrets); never with Buildpacks (no secret mounts); and with
+ * OpsCrew's own Dockerfile only as a PHP app's {@link COMPOSER_AUTH_BUILD_SECRET}, the one secret
+ * it mounts for the mark (a client-exposed secret is mounted there by its name, without it). The
+ * user's own Dockerfile and Railpack get every build secret.
+ *
+ * Not checked here: a mark on a variable a planned service fills (`DATABASE_URL`). The catalog
+ * that names those variables is not this package's, and the app keeps getting such a value from
+ * its service, so that mark does nothing.
  */
 function checkBuildSecrets(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider } = plan.target;
@@ -1444,7 +1448,7 @@ function checkBuildSecrets(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
             ? `is refused with Buildpacks: Buildpacks has no secret mounts, so ${name} would never reach the build; set app.build.builder to "railpack" or "own-dockerfile", or ${remove}`
             : build?.builder === "generated-dockerfile" &&
                 !(build.runtime.language === "php" && name === COMPOSER_AUTH_BUILD_SECRET)
-              ? `is refused with OpsCrew's Dockerfile: no step of it reads a build secret named ${name} (only a PHP app's reads one, ${COMPOSER_AUTH_BUILD_SECRET}, for Composer); build the image with your own Dockerfile, which can mount it, or ${remove}`
+              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET}, which its Composer step mounts; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
               : undefined;
     if (message === undefined) return;
     ctx.addIssue({ code: "custom", path: ["app", "env", index, "buildSecret"], message });

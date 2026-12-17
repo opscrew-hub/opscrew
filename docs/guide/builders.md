@@ -438,7 +438,7 @@ the running app's environment. A later `npx opscrew design` keeps the mark.
   `RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install`. OpsCrew's own
   Dockerfile mounts one such secret: a PHP app's `COMPOSER_AUTH`, for
   [private Composer packages](php-runtimes.md#private-composer-packages). OpsCrew refuses the mark
-  on any other variable there, since no step would read it.
+  on any other variable there.
 - **Railpack** gets it as a build secret. Its `composer install` step reads the ones whose names
   start with `COMPOSER`.
 - **Buildpacks** has no secret mounts, so OpsCrew refuses the mark there.

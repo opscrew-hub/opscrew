@@ -16,6 +16,8 @@ const basePlan = () => readArtifact("plan", PLAN_FIXTURE);
 
 const COMPOSER_AUTH = { name: "COMPOSER_AUTH", secret: true, source: "user", buildSecret: true };
 const NPM_TOKEN = { name: "NPM_TOKEN", secret: true, source: "user", buildSecret: true };
+const MANAGED_CLOUD =
+  "is refused with a managed cloud target: its workflow builds the image without build secrets, so COMPOSER_AUTH would never reach the build; remove buildSecret from COMPOSER_AUTH, or choose a server target";
 
 /** The issues of `plan` as `path: message` pairs. */
 function issuesOf(plan: unknown): { path: string; message: string }[] {
@@ -98,14 +100,23 @@ describe("app.env[].buildSecret", () => {
       {
         path: "app.env.0.buildSecret",
         message:
-          "is refused with OpsCrew's Dockerfile: no step of it reads a build secret named NPM_TOKEN (only a PHP app's reads one, COMPOSER_AUTH, for Composer); build the image with your own Dockerfile, which can mount it, or remove buildSecret from NPM_TOKEN",
+          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH, which its Composer step mounts; build the image with your own Dockerfile, which can mount NPM_TOKEN, or remove buildSecret from NPM_TOKEN",
+      },
+    ]);
+    // A client-exposed secret is mounted there without the mark, so the words name no missing step.
+    const exposed = { ...NPM_TOKEN, name: "NEXT_PUBLIC_MAPS_KEY" };
+    expect(issuesOf(plan(buildFor("generated-dockerfile", "node"), exposed))).toEqual([
+      {
+        path: "app.env.0.buildSecret",
+        message:
+          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH, which its Composer step mounts; build the image with your own Dockerfile, which can mount NEXT_PUBLIC_MAPS_KEY, or remove buildSecret from NEXT_PUBLIC_MAPS_KEY",
       },
     ]);
     expect(issuesOf(plan(buildFor("generated-dockerfile", "node"), COMPOSER_AUTH))).toEqual([
       {
         path: "app.env.0.buildSecret",
         message:
-          "is refused with OpsCrew's Dockerfile: no step of it reads a build secret named COMPOSER_AUTH (only a PHP app's reads one, COMPOSER_AUTH, for Composer); build the image with your own Dockerfile, which can mount it, or remove buildSecret from COMPOSER_AUTH",
+          "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH, which its Composer step mounts; build the image with your own Dockerfile, which can mount COMPOSER_AUTH, or remove buildSecret from COMPOSER_AUTH",
       },
     ]);
   });
@@ -125,7 +136,7 @@ describe("app.env[].buildSecret", () => {
     ]);
   });
 
-  it("is refused where no build can read it: serverless, hosting and managed clouds", async () => {
+  it("is refused where no build can read it: Cloudflare hosting, GitHub Pages, a hosting account and each managed cloud", async () => {
     const base = await basePlan();
     const { build: _build, ...app } = base.app;
     const targets = [
@@ -153,6 +164,22 @@ describe("app.env[].buildSecret", () => {
           "is refused with Cloudflare hosting: a build secret goes to the build of the app's image, and Cloudflare hosting builds no image; remove buildSecret from COMPOSER_AUTH",
       },
       {
+        label: "github-pages",
+        plan: {
+          ...base,
+          services: [],
+          dns: { ...base.dns, proxied: false },
+          security: { ...base.security, wafCustomRules: false },
+          target: {
+            provider: "github-pages",
+            mode: "pages-workflow",
+            site: { tool: "hugo", command: "hugo --minify", outputDir: "public" },
+          },
+        },
+        message:
+          "is refused with GitHub Pages: a build secret goes to the build of the app's image, and GitHub Pages builds no image; remove buildSecret from COMPOSER_AUTH",
+      },
+      {
         label: "hosting",
         plan: {
           ...base,
@@ -169,6 +196,68 @@ describe("app.env[].buildSecret", () => {
         },
         message:
           "is refused with a hosting account: a build secret goes to the build of the app's image, and a hosting account builds no image; remove buildSecret from COMPOSER_AUTH",
+      },
+      {
+        label: "aws",
+        plan: {
+          ...base,
+          services: [],
+          target: {
+            provider: "aws",
+            mode: "aws-managed",
+            region: "us-east-1",
+            preset: "lean",
+            compute: "lightsail-containers",
+            components: {
+              compute: {
+                service: "lightsail-containers",
+                why: "A flat-rate HTTPS container.",
+                alternatives: [],
+                monthlyCostUsd: 7,
+                config: { power: "nano", scale: 1 },
+              },
+              network: {
+                service: "vpc-public-strict-sg",
+                why: "No NAT gateway.",
+                alternatives: [],
+                monthlyCostUsd: 0,
+                config: { natGateway: false },
+              },
+            },
+          },
+        },
+        message: MANAGED_CLOUD,
+      },
+      {
+        label: "azure",
+        plan: {
+          ...base,
+          services: [],
+          target: {
+            provider: "azure",
+            mode: "azure-managed",
+            region: "westeurope",
+            preset: "lean",
+            compute: "container-apps",
+            components: {
+              compute: {
+                service: "container-apps",
+                why: "The consumption plan with built-in HTTPS ingress.",
+                alternatives: [],
+                monthlyCostUsd: 8,
+                config: { minReplicas: 0, maxReplicas: 3 },
+              },
+              network: {
+                service: "vnet-private-delegation",
+                why: "No NAT gateway.",
+                alternatives: [],
+                monthlyCostUsd: 0,
+                config: { natGateway: false },
+              },
+            },
+          },
+        },
+        message: MANAGED_CLOUD,
       },
       {
         label: "gcp",
@@ -199,8 +288,7 @@ describe("app.env[].buildSecret", () => {
             },
           },
         },
-        message:
-          "is refused with a managed cloud target: its workflow builds the image without build secrets, so COMPOSER_AUTH would never reach the build; remove buildSecret from COMPOSER_AUTH, or choose a server target",
+        message: MANAGED_CLOUD,
       },
     ];
     for (const { label, plan, message } of targets) {

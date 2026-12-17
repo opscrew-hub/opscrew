@@ -244,7 +244,12 @@ export async function checkValueChange(
 /** One secret this change sets (with its value) or deletes. */
 type SecretChange = SecretPlace & { value?: string };
 
-/** The record with the change applied: each value where the plan puts it (the build's or the app's). */
+/**
+ * The record with the change applied: each value where the plan puts it now (the build's or the
+ * app's) and nowhere else. A variable marked `buildArg` or `buildSecret` since its value was
+ * stored, or no longer marked, leaves the side that held it, so {@link serverSecrets} stores that
+ * side's secret again without it: a build secret never stays in the running app's values.
+ */
 function changedRecord(
   plan: DeployPlan,
   record: RecordedValues,
@@ -252,7 +257,7 @@ function changedRecord(
   unset: readonly string[],
 ): RecordedValues {
   const next = { app: { ...record.app }, build: { ...record.build } };
-  for (const name of unset) {
+  for (const name of [...unset, ...Object.keys(set)]) {
     delete next.app[name];
     delete next.build[name];
   }

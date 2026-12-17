@@ -135,8 +135,9 @@ npx opscrew values set COMPOSER_AUTH
 - **Your own Dockerfile** gets it the same way. Mount it in the step that installs the packages:
   `RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install …`.
 - **Where OpsCrew refuses the mark.** On a managed cloud (AWS, Azure, Google Cloud), whose
-  workflow builds the image without build secrets, and on a hosting account, which builds no
-  image. The message says so, and nothing is built without the credentials.
+  workflow builds the image without build secrets; on a hosting account, which builds no image;
+  and with Buildpacks (`app.build.builder: buildpacks`), which has no secret mounts. The message
+  says so, and nothing is built without the credentials.
 - **One value shape GitHub can't pass.** GitHub Actions reads the build's secrets as CSV, so a
   JSON array of three or more strings in the value (Composer's `custom-headers` with three headers,
   say) loses some of its quotes there, and `composer install` stops with a JSON error. Use

@@ -696,6 +696,19 @@ describe("swarmStackEnvKeys", () => {
     expect(swarmStackEnvKeys(stack.content)).toContain("APP_KEY");
   });
 
+  it("leaves a variable marked as a build secret to the image build: the stack never names it", () => {
+    const plan = swarmPlan({
+      env: [
+        { name: "COMPOSER_AUTH", secret: true, source: "user", buildSecret: true },
+        { name: "LOG_LEVEL", secret: false, source: "user" },
+      ],
+    });
+    const { stack } = render(plan);
+    expect(stack.content).not.toContain("COMPOSER_AUTH");
+    expect(swarmStackEnvKeys(stack.content)).not.toContain("COMPOSER_AUTH");
+    expect(swarmStackEnvKeys(stack.content)).toContain("LOG_LEVEL");
+  });
+
   it("skips `$$` escapes and reads defaults and bare references", () => {
     expect(swarmStackEnvKeys("a: $$HOME ${A} ${B:-x} $C $${D}")).toEqual(["A", "B", "C"]);
   });
