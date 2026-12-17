@@ -15,7 +15,7 @@ function ctx(wordpress?: boolean) {
     github: { owner: "acme", repo: "shop" },
     deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey test@opscrew",
     edge: { dnsZoneId: 42 },
-    edgeRanges: ["23.235.32.0/20"],
+    edgeRanges: ["198.51.100.0/24"],
     ...(wordpress === undefined ? {} : { wordpress }),
   };
 }
