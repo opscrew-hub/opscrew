@@ -4,10 +4,11 @@ import {
   inspectOwnServerForDesign,
   type OwnServerDesignInput,
   PHP_SET_FIELDS,
+  PYTHON_SET_FIELDS,
   readEnvironmentRequirements,
   runDesign,
 } from "@opscrew/agents";
-import type { Money, Requirements } from "@opscrew/plan-schema";
+import { ENABLED_PYTHON_RUNTIMES, type Money, type Requirements } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
@@ -29,6 +30,21 @@ interface DesignFlags {
 }
 
 /**
+ * `--set`'s help. Its Python example names a runtime this release takes, and while the release
+ * takes none (the Python release gate is empty) it says so instead of an example design refuses.
+ */
+function setHelp(): string {
+  const fields = PYTHON_SET_FIELDS.map((field) => `build.${field}`).join(", ");
+  const [runtime] = ENABLED_PYTHON_RUNTIMES;
+  const python =
+    runtime === undefined
+      ? `${fields}, once a Python runtime is available: this release takes none yet`
+      : `${fields}; e.g. build.pythonRuntime=${runtime}`;
+  const php = `${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm`;
+  return `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${php}), a Python app's build (build.<setting>=<value>, for ${python}) or a managed-cloud component (e.g. compute.service=ec2-compose)`;
+}
+
+/**
  * `opscrew design`: prices 2–3 options on the provider chosen in the interview (live when its API
  * token is set, otherwise its dated static price table), lets the user pick one in the terminal (or takes `--option <id>`, or the
  * recommendation when no terminal is available) and writes `opscrew/plan.yaml` (FR-107). For a
@@ -45,7 +61,7 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--option <id>", "Choose this option without asking (ids are listed by the command)")
     .option(
       "--set <override>",
-      `Override a setting; repeatable: a PHP app's build (build.<setting>=<value>, for ${PHP_SET_FIELDS.map((field) => `build.${field}`).join(", ")}; e.g. build.phpRuntime=php-fpm) or a managed-cloud component (e.g. compute.service=ec2-compose)`,
+      setHelp(),
       (value: string, previous: string[]) => [...previous, value],
       [] as string[],
     )

@@ -10,6 +10,7 @@ import {
 } from "@opscrew/plan-schema";
 import { frameworkName } from "../analyze/names";
 import type { PhpSettings } from "./php-runtime";
+import type { PythonSettings } from "./python-runtime";
 import { offered, RUNTIME_NAMES, resolveRuntime } from "./runtime-version";
 
 /** A CPU architecture an image is built for. */
@@ -43,6 +44,11 @@ export interface BuilderChoice {
    * ({@link railpackPhpExtensions}), which design reads from the repository and a move keeps.
    */
   phpExtensions?: string[];
+  /**
+   * For a Python app: its Python runtime and tuning (`app.build.python*`), as design's Python step
+   * (`designPythonBuild`) resolved them; a move keeps the plan's.
+   */
+  python?: PythonSettings;
   /**
    * For a PHP app: its PHP runtime and tuning (`app.build.php*`), as design's PHP step
    * (`designPhpBuild`) resolved them; a move keeps the plan's.
@@ -101,8 +107,8 @@ export function phpExtensionsLine(needs: PhpNeeds): string | undefined {
 /**
  * The plan's `app.build` for `choice`, as design records it and a move keeps it: the choice (with
  * the GitHub token plan.yaml gives the user's own Dockerfile), the working directory of the user's
- * own image, and for a PHP app built by Railpack the folder a plain one serves, from detection,
- * and the extensions its Composer packages require.
+ * own image, for a PHP app built by Railpack the folder a plain one serves, from detection, and
+ * the extensions its Composer packages require, and for a Python app its Python runtime and tuning.
  */
 export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild {
   const { builder, chosen, reason, runtime, probe, automatic, githubToken, phpExtensions } = choice;
@@ -130,6 +136,8 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
     ...(railpackPhp && phpExtensions !== undefined && phpExtensions.length > 0
       ? { phpExtensions }
       : {}),
+    // The Python runtime and its tuning, which the plan's hash covers.
+    ...(runtime.language === "python" ? choice.python : {}),
     // The PHP runtime and its tuning, which the plan's hash covers.
     ...(runtime.language === "php" ? choice.php : {}),
   };

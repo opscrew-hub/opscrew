@@ -32,6 +32,7 @@ import type { PhaseDeps } from "../context";
 import { buildDesignOptions } from "../design";
 import { appBuildOf, chooseBuilder } from "../design/builder";
 import { buildOwnServerOption, sharedAccessWarning } from "../design/own";
+import { pythonSettingsOf } from "../design/python-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
@@ -351,10 +352,17 @@ async function builderFor(
     );
   }
   for (const warning of choice.warnings) deps.reporter.warn(deps.redactor.redact(warning));
-  // As design records it: a plain PHP app's web root, the PHP extensions design found and the
-  // own image's working directory stay.
+  // As design records it: a plain PHP app's web root, the PHP extensions design found, the own
+  // image's working directory and a Python app's runtime and tuning (084) stay.
   const phpExtensions = plan.app.build?.phpExtensions;
-  return appBuildOf(phpExtensions === undefined ? choice : { ...choice, phpExtensions }, facts);
+  return appBuildOf(
+    {
+      ...choice,
+      ...(phpExtensions === undefined ? {} : { phpExtensions }),
+      python: pythonSettingsOf(plan.app.build),
+    },
+    facts,
+  );
 }
 
 /**

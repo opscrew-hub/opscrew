@@ -16,6 +16,7 @@ export {
   portainerHasData,
   portainerNotes,
 } from "./portainer";
+export { PYTHON_SET_FIELDS } from "./python-runtime";
 export {
   type DesignPreview,
   type DesignResult,

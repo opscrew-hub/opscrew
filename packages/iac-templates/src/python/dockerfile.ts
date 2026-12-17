@@ -33,7 +33,7 @@
  * - Granian's `--interface` from `pythonInterface`, else the framework's (FastAPI and other ASGI
  *   frameworks ASGI, Flask WSGI, Django ASGI), and an app factory as `--factory`.
  */
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, orText } from "@opscrew/core";
 import {
   type ProjectFacts,
   PYTHON_RUNTIME_MATRIX,
@@ -42,6 +42,7 @@ import {
   type PythonInterface,
   type PythonRuntime,
 } from "@opscrew/plan-schema";
+import { checkPythonRuntimeConfig } from "@opscrew/secops";
 import type { BaseImage } from "../docker/images";
 import {
   appDirectory,
@@ -123,6 +124,9 @@ const HEREDOC = "OPSCREW_EOF";
 /**
  * The Dockerfile of the image for the plan's Python runtime (module comment), from the app's
  * facts and `options`.
+ * The image it writes passes OpsCrew's Python runtime check (`checkPythonRuntimeConfig`, T8406),
+ * entrypoint included.
+ * @throws Error when that check finds anything in the image, which is a fault of the renderer.
  * @throws OpsCrewError `INVALID_INPUT` for a framework or interface the runtime can't serve
  * (`PYTHON_RUNTIME_MATRIX`), a `pythonInterface` the framework doesn't speak, an entrypoint that
  * isn't `module:callable`, or a Django entrypoint outside `manage.py`'s folder.
@@ -150,7 +154,7 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
               .join(" ")}`,
           ];
   const inFolder = served.folder === "." ? "" : `cd ${served.folder} && `;
-  return [
+  const dockerfile = [
     header(stackOf(app.framework), options.base),
     `# The server: ${SERVER_TITLE[runtime]} (pythonRuntime "${runtime}" in ${planFile}), as uid 10001`,
     runtime === "daphne" || runtime === "hypercorn"
@@ -201,6 +205,23 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
     `ENTRYPOINT [${PYTHON_IMAGE_ENTRYPOINT.map((word) => JSON.stringify(word)).join(", ")}]`,
     "",
   ].join("\n");
+  // The image is OpsCrew's alone, so a warning in it is as much a fault of the renderer as an error.
+  const findings = checkPythonRuntimeConfig({
+    framework: pythonMatrixFramework(app.framework),
+    files: [{ path: "Dockerfile", content: dockerfile }],
+  });
+  if (findings.length > 0) {
+    throw new Error(
+      [
+        `OpsCrew refused the ${PYTHON_RUNTIME_NAMES[runtime]} image it rendered for this app. This is a fault in OpsCrew, not in your app: please report it as a bug (opscrew bug-report). OpsCrew's Python runtime check found`,
+        ...findings.map(
+          (f) =>
+            `- ${f.title}${f.file === undefined ? "" : ` (${f.file}${f.line === undefined ? "" : `:${f.line}`})`}: ${f.description} ${f.remediation}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  return dockerfile;
 }
 
 /**
@@ -289,8 +310,8 @@ const SERVER_TITLE: Record<PythonRuntime, string> = {
   daphne: "Daphne, Django Channels' server, in one process",
 };
 
-/** The server's name in an error. */
-const SERVER_NAME: Record<PythonRuntime, string> = {
+/** Each Python runtime's name in a sentence, for errors and for design's notes. */
+export const PYTHON_RUNTIME_NAMES: Readonly<Record<PythonRuntime, string>> = {
   gunicorn: "Gunicorn",
   "gunicorn-uvicorn": "Gunicorn with Uvicorn's workers",
   uvicorn: "Uvicorn",
@@ -390,8 +411,8 @@ const FRAMEWORK_INTERFACE: Readonly<Record<string, PythonInterface>> = {
   flask: "wsgi",
 };
 
-/** The framework's column in `PYTHON_RUNTIME_MATRIX`. */
-function matrixFramework(framework: string): PythonFramework {
+/** The column of `PYTHON_RUNTIME_MATRIX` for a framework as detection names it. */
+export function pythonMatrixFramework(framework: string): PythonFramework {
   return framework === "django" || framework === "fastapi" || framework === "flask"
     ? framework
     : "python";
@@ -406,12 +427,9 @@ const FRAMEWORK_TITLE: Record<PythonFramework, string> = {
 
 const upper = (iface: PythonInterface) => iface.toUpperCase();
 
-/** `"a"`, `"a" or "b"`, `"a", "b" or "c"`. */
-function either(values: readonly string[]): string {
-  const quoted = values.map((value) => `"${value}"`);
-  return quoted.length === 1
-    ? (quoted[0] as string)
-    : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`;
+/** Values to choose from, each in quotes: `"a"`, `"a" or "b"`, `"a", "b" or "c"`. */
+export function quotedOr(values: readonly string[]): string {
+  return orText(values.map((value) => `"${value}"`));
 }
 
 /** The runtimes `PYTHON_RUNTIME_MATRIX` lets serve `framework` over `iface`, for a hint. */
@@ -422,7 +440,7 @@ function runtimesFor(framework: PythonFramework, iface: PythonInterface): string
     const frameworks: readonly PythonFramework[] = row.frameworks;
     return interfaces.includes(iface) && frameworks.includes(framework);
   });
-  return `Set pythonRuntime to ${either(runtimes)}.`;
+  return `Set pythonRuntime to ${quotedOr(runtimes)}.`;
 }
 
 /**
@@ -439,7 +457,7 @@ function servedInterface(
   const row = PYTHON_RUNTIME_MATRIX[runtime];
   const serves: readonly PythonInterface[] = row.interfaces;
   const speaks = FRAMEWORK_INTERFACE[framework];
-  const kind = matrixFramework(framework);
+  const kind = pythonMatrixFramework(framework);
   const chosen =
     build.pythonInterface ??
     speaks ??
@@ -462,7 +480,7 @@ function servedInterface(
   if (!frameworks.includes(kind)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `pythonRuntime "${runtime}" can't serve this ${framework} app: ${SERVER_NAME[runtime]} serves only ${frameworks.map((f) => FRAMEWORK_TITLE[f]).join(", ")} apps.`,
+      `pythonRuntime "${runtime}" can't serve this ${framework} app: ${PYTHON_RUNTIME_NAMES[runtime]} serves only ${frameworks.map((f) => FRAMEWORK_TITLE[f]).join(", ")} apps.`,
       { hint: runtimesFor(kind, chosen) },
     );
   }

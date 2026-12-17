@@ -362,6 +362,40 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     );
   }
 
+  // A Python runtime's Dockerfile is OpsCrew's own to write (feature 084): the server's command,
+  // its user and its workers' sizing are the renderer's, never the Code-change agent's. So for
+  // such a plan the files OpsCrew writes itself are rendered here, before the branch is made,
+  // whenever one of them is pending (the Dockerfile is rendered with each), and what the renderer
+  // refuses stops adapt with nothing touched.
+  const pythonRuntime =
+    builder === "generated-dockerfile" ? plan.app.build?.pythonRuntime : undefined;
+  let pythonRendered: RenderedFile[] | undefined;
+  if (
+    pythonRuntime !== undefined &&
+    plan.codeChanges.some(
+      (change) => change.status === "pending" && DETERMINISTIC[change.kind] !== undefined,
+    )
+  ) {
+    try {
+      pythonRendered = await renderDockerFiles(deps, facts, plan, {
+        dockerfile: true,
+        warn,
+        root: paths.root,
+      });
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        say(
+          `opscrew/plan.yaml sets pythonRuntime "${pythonRuntime}", and OpsCrew can't write its Dockerfile for this app: ${error.message} OpsCrew did not touch anything.`,
+        ),
+        {
+          hint: "Run `opscrew design` again: it says what to change in the app's code. Or build the image with your own Dockerfile (app.build.builder own-dockerfile).",
+        },
+      );
+    }
+  }
+
   const baseBranch = original === "HEAD" ? await git.defaultBranch() : original;
   const { branch, originChecked } = await pickBranch(git, key, originCheck);
   await git.createBranch(branch);
@@ -394,8 +428,10 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
       templated.push(change);
     }
   }
-  let rendered: RenderedFile[] = [];
-  if (templated.length > 0) {
+  // A Python runtime's files were rendered before the branch was made, so nothing here can
+  // leave its Dockerfile to the Code-change agent.
+  let rendered: RenderedFile[] = pythonRendered ?? [];
+  if (templated.length > 0 && pythonRendered === undefined) {
     try {
       rendered = await renderDockerFiles(deps, facts, plan, {
         dockerfile: noDockerfile === undefined,
