@@ -46,14 +46,26 @@ type Located =
 
 const UNSUPPORTED: ConfigRefusal = { code: "unsupported-content" };
 
-/** Parses text as strict JSON: no comments, no trailing commas, nothing after the value. */
+/** True for the error a recursion too deep for the stack throws. */
+const isStackOverflow = (error: unknown): boolean => error instanceof RangeError;
+
+/**
+ * Parses text as strict JSON: no comments, no trailing commas, nothing after the value. Nesting
+ * too deep for the parser's recursion is refused on line 1.
+ */
 function parseStrict(text: string): Node | ConfigRefusal {
   const errors: ParseError[] = [];
-  const root = parseTree(text, errors, {
-    disallowComments: true,
-    allowTrailingComma: false,
-    allowEmptyContent: false,
-  });
+  let root: Node | undefined;
+  try {
+    root = parseTree(text, errors, {
+      disallowComments: true,
+      allowTrailingComma: false,
+      allowEmptyContent: false,
+    });
+  } catch (error) {
+    if (isStackOverflow(error)) return { code: "unsupported-content", line: 1 };
+    throw error;
+  }
   const first = errors[0];
   if (first !== undefined) return { code: "unsupported-content", line: lineAt(text, first.offset) };
   return root ?? { code: "unsupported-content", line: 1 };
@@ -290,8 +302,13 @@ export function createJsonAdapter(steps: JsonAdapterSteps = {}): GameConfigAdapt
         if (read.state !== "set" || read.value !== set.get(field.pointer)) return UNSUPPORTED;
       }
       const patched = new Set(set.keys());
-      if (!unchangedExcept({ text: doc.text, node: doc.root }, { text, node: root }, [], patched)) {
-        return UNSUPPORTED;
+      try {
+        const before = { text: doc.text, node: doc.root };
+        if (!unchangedExcept(before, { text, node: root }, [], patched)) return UNSUPPORTED;
+      } catch (error) {
+        // Nesting the parser took but the comparison's own recursion can't.
+        if (isStackOverflow(error)) return UNSUPPORTED;
+        throw error;
       }
       return encodeConfigText(after);
     },

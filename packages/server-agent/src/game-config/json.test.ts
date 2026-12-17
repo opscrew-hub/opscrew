@@ -128,6 +128,33 @@ describe("the JSON adapter", () => {
       expect(jsonAdapter.parse(encode(text))).toEqual({ code: "unsupported-content", line });
     });
 
+    it("refuses nesting too deep for the parser as unsupported-content, line 1", () => {
+      for (const text of [
+        `${"[".repeat(200_000)}${"]".repeat(200_000)}`,
+        `${'{"a":'.repeat(100_000)}1${"}".repeat(100_000)}`,
+      ]) {
+        expect(jsonAdapter.parse(encode(text))).toEqual({ code: "unsupported-content", line: 1 });
+      }
+    });
+
+    it("refuses, never throws, a patch of a file nested as deep as the parser takes", () => {
+      const nested = (depth: number) =>
+        encode(`{"x": 1, "d": ${"[".repeat(depth)}${"]".repeat(depth)}}`);
+      // The deepest the parser took in this search; the stack's limit varies from run to run.
+      let doc = parsed(nested(1));
+      let low = 1;
+      let high = 200_000;
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        const result = jsonAdapter.parse(nested(middle));
+        if (isConfigRefusal(result)) high = middle - 1;
+        else [low, doc] = [middle, result];
+      }
+      const field = int("/x");
+      const out = jsonAdapter.patch(doc, new Map([["/x", 2]]), [field]);
+      expect(out instanceof Uint8Array || out.code === "unsupported-content").toBe(true);
+    });
+
     it("refuses bytes that aren't UTF-8 and a file over 1 MiB", () => {
       expect(jsonAdapter.parse(Uint8Array.of(0x7b, 0xff, 0x7d))).toEqual({
         code: "unsupported-content",
