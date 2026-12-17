@@ -361,8 +361,10 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     `COPY --chmod=755 <<'${HEREDOC}' ${RUBY_ENTRYPOINT_PATH}`,
     ...heredocBody(entrypoint),
     HEREDOC,
+    // COPY's own modes (0644, folders 0755): --chmod would give the folders it makes the file's
+    // mode, without the x bit the app's user needs to reach the file.
     ...(web.files ?? []).flatMap((file) => [
-      `COPY --chmod=644 <<'${HEREDOC}' ${plainFilePath(file.path)}`,
+      `COPY <<'${HEREDOC}' ${plainFilePath(file.path)}`,
       ...heredocBody(file.content),
       HEREDOC,
     ]),

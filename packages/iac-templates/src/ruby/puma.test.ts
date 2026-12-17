@@ -153,7 +153,7 @@ describe("rubyDockerfile on Puma", () => {
   it("puts the plugin in the image, root's and readable, after the entrypoint", () => {
     const dockerfile = render("puma");
     expect(dockerfile).toContain(
-      `\nCOPY --chmod=644 <<'OPSCREW_EOF' ${PUMA_PLUGIN_PATH}\n${PUMA_PLUGIN}OPSCREW_EOF\n`,
+      `\nCOPY <<'OPSCREW_EOF' ${PUMA_PLUGIN_PATH}\n${PUMA_PLUGIN}OPSCREW_EOF\n`,
     );
     expect(dockerfile.indexOf(PUMA_PLUGIN_PATH)).toBeGreaterThan(
       dockerfile.indexOf("/usr/local/bin/opscrew-ruby-entrypoint\n#!/bin/sh"),

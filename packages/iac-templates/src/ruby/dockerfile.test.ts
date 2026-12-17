@@ -406,7 +406,7 @@ describe("rubyRuntimeDockerfile: the app's build", () => {
     const dockerfile = render({ web });
     expect(dockerfile).toMatch(/^ENV PORT=3000 .* SERVER_SETTING=1$/m);
     expect(dockerfile).toContain(
-      "\nCOPY --chmod=644 <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/server.rb\nputs 1\nOPSCREW_EOF\n",
+      "\nCOPY <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/server.rb\nputs 1\nOPSCREW_EOF\n",
     );
     const build = instructions(stages(dockerfile).build);
     const check = build.findIndex((line) => line.includes('Gem.loaded_specs["puma"]'));

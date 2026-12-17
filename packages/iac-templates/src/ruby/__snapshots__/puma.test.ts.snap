@@ -175,7 +175,7 @@ opscrew_ruby_size
 : "\${RAILS_MAX_THREADS:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"
 exec bundle exec puma --include=/usr/local/lib/opscrew-ruby --plugin=opscrew --bind=tcp://0.0.0.0:3000 "--threads=\${RAILS_MAX_THREADS}:\${RAILS_MAX_THREADS}"
 OPSCREW_EOF
-COPY --chmod=644 <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/puma/plugin/opscrew.rb
+COPY <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/puma/plugin/opscrew.rb
 # OpsCrew's Puma plugin (feature 085): the settings Puma has no command-line flag for, from the
 # environment OpsCrew's entrypoint checks. Loaded with --plugin, so they win over config/puma.rb.
 require "puma/plugin"
@@ -378,7 +378,7 @@ opscrew_ruby_size
 : "\${RAILS_MAX_THREADS:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"
 exec bundle exec thrust puma --include=/usr/local/lib/opscrew-ruby --plugin=opscrew --bind=tcp://127.0.0.1:3001 "--threads=\${RAILS_MAX_THREADS}:\${RAILS_MAX_THREADS}"
 OPSCREW_EOF
-COPY --chmod=644 <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/puma/plugin/opscrew.rb
+COPY <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/puma/plugin/opscrew.rb
 # OpsCrew's Puma plugin (feature 085): the settings Puma has no command-line flag for, from the
 # environment OpsCrew's entrypoint checks. Loaded with --plugin, so they win over config/puma.rb.
 require "puma/plugin"
