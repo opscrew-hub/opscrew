@@ -743,6 +743,63 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect((await readArtifact("plan", deps.paths.files.plan)).gameServer?.runtime).toBe("docker");
   });
 
+  it("carries a declared native game.agent's query into the plan unchanged (FR-9004)", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    await writeDeclared(
+      deps.paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "game:",
+        "  runtime: linuxgsm",
+        "  linuxgsm: { serverScript: armarserver }",
+        "  agent:",
+        "    enabled: true",
+        "    allowedActions: [status, start, stop, restart]",
+        "    query: { protocol: a2s, port: 17777 }",
+        "",
+      ].join("\n"),
+    );
+    const { plan } = await runDesign(deps, { catalog: euCatalog() });
+    expect(plan.gameServer?.agent?.query).toEqual({ protocol: "a2s", port: 17777 });
+    const saved = await readArtifact("plan", deps.paths.files.plan);
+    expect(saved.gameServer?.agent?.query).toEqual({ protocol: "a2s", port: 17777 });
+  });
+
+  it("keeps the plan's query under a declared Docker game.console, and adds none of its own (FR-9004)", async () => {
+    const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.gameServer).toBeUndefined();
+    const docker = ["schemaVersion: 1", "game:", "  runtime: docker", "  console: attach", ""];
+    await writeDeclared(deps.paths.files.declared, docker.join("\n"));
+    const query = { protocol: "a2s" as const, port: 27016 };
+    const agent = {
+      enabled: true,
+      dataDir: "data",
+      appDataPath: "/game-data",
+      console: "attach" as const,
+      allowedActions: ["status" as const],
+    };
+    const planWith = (
+      base: typeof first.plan,
+      gameAgent: typeof agent & { query?: typeof query },
+    ) =>
+      writeArtifact("plan", deps.paths.files.plan, {
+        ...base,
+        deploy: { ...base.deploy, strategy: "recreate" },
+        gameServer: { runtime: "docker", agent: gameAgent },
+      });
+    // Without a query in the plan, design adds none.
+    await planWith(first.plan, agent);
+    const without = await runDesign(deps, { catalog: euCatalog() });
+    expect(without.plan.gameServer?.agent).toEqual(agent);
+    await planWith(without.plan, { ...agent, query });
+    const kept = await runDesign(deps, { catalog: euCatalog() });
+    expect(kept.plan.gameServer?.agent).toMatchObject({ console: "attach", query });
+    expect((await readArtifact("plan", deps.paths.files.plan)).gameServer?.agent?.query).toEqual(
+      query,
+    );
+  });
+
   it("forces recreate on re-design to linuxgsm and drops linuxgsm when switching back to docker", async () => {
     const { deps } = await setupFixture("express-api", makeRequirements({ provider: "hetzner" }));
     const first = await runDesign(deps, { catalog: euCatalog() });
