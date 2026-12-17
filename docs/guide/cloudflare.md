@@ -13,6 +13,12 @@ number of apps:
 - **"OpsCrew: block probes for secrets and admin panels"**, in **Security → WAF → Custom rules**.
   Cloudflare blocks requests for paths that bots probe for: `/.env`, `/.git`, `/wp-admin`,
   `/wp-login.php`, `/xmlrpc.php` and `/phpmyadmin`. They never reach your server.
+- **"OpsCrew: block probes for secrets and admin panels (WordPress sign-in left open)"**, in the
+  same place, only once the zone has a WordPress site. Its ref is
+  `opscrew-block-probes-wordpress`. It lists the hostnames of OpsCrew's
+  [WordPress sites](php-runtimes.md#the-edges-probe-rule) and blocks `/.env`, `/.git`,
+  `/xmlrpc.php` and `/phpmyadmin`, leaving `/wp-admin` and `/wp-login.php` open so the site's
+  owner can sign in. A hostname is in one of the two probe rules, never both.
 - **"OpsCrew: verify the origin certificate (Full (strict) TLS)"**, in **Rules → Configuration
   Rules**. Cloudflare checks your server's certificate when it connects to it. Apps served through
   a [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/), and apps in your own [Portainer](https://www.portainer.io/), do not need it.
@@ -26,7 +32,7 @@ number of apps:
 Each rule lists the hostnames of every OpsCrew app in the zone. Each app adds only its own
 hostnames, remembers them in `.opscrew/cloudflare.json` on your computer, and later removes only
 those. So the zone uses one rule slot for each of OpsCrew's rules, whether it has one OpsCrew app or
-twenty.
+twenty. A zone with WordPress sites uses one more WAF custom-rule slot, for the second probe rule.
 
 **Your own rules are never touched.** OpsCrew does not change, reorder or delete any rule it did not
 create. It adds its rule after the rules already in the zone, and it creates a zone's rules of a
