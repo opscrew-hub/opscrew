@@ -16,6 +16,7 @@
  * older than the plugin and those headers need ({@link RubyWebServer}'s `gems`).
  */
 import { OpsCrewError } from "@opscrew/core";
+import { TARGET_TIMEOUT_SECONDS } from "../workflow/kamal-proxy";
 import type { RubyWebServer } from "./dockerfile";
 
 /** The runtimes this module serves. */
@@ -131,10 +132,13 @@ export function pumaWebServer(runtime: PumaRuntime, port: number): RubyWebServer
   return {
     title: "Puma behind Thruster",
     command: ["bundle", "exec", "thrust", ...PUMA],
-    // Thruster's prefixed names win over the unprefixed ones an app may use for itself.
+    // Thruster's prefixed names win over the unprefixed ones an app may use for itself. It reads
+    // and writes a request for as long as kamal-proxy waits for one (its defaults are 30 seconds).
     env: {
       THRUSTER_HTTP_PORT: String(port),
       THRUSTER_TARGET_PORT: String(RUBY_THRUSTER_TARGET_PORT),
+      THRUSTER_HTTP_READ_TIMEOUT: String(TARGET_TIMEOUT_SECONDS),
+      THRUSTER_HTTP_WRITE_TIMEOUT: String(TARGET_TIMEOUT_SECONDS),
     },
     files: [
       { path: PUMA_PLUGIN_PATH, content: pumaPlugin("127.0.0.1", RUBY_THRUSTER_TARGET_PORT) },

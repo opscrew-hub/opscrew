@@ -88,6 +88,7 @@ import {
 } from "./agent";
 import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
+import { TARGET_TIMEOUT_SECONDS } from "./kamal-proxy";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
 import { portRepair, storageVolumeCheck } from "./servers";
 import {
@@ -857,12 +858,6 @@ function failedLogs(plan: DeployPlan, service?: string): string {
 
 /** How long kamal-proxy waits for the new copy to pass its health check. */
 const DEPLOY_TIMEOUT_SECONDS = 60;
-
-/**
- * How long kamal-proxy waits for the app to answer one request. Its default of 30 seconds would cut
- * long requests and uploads, which Caddy alone never did.
- */
-const TARGET_TIMEOUT_SECONDS = 300;
 
 /**
  * How long kamal-proxy waits for the plan's new copy to pass its health check: on a PHP runtime
