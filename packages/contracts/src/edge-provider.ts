@@ -93,6 +93,13 @@ export interface EdgeRootInput {
    * root contribution is what it was before this field existed.
    */
   wordpress?: boolean;
+  /**
+   * True when a WordPress site's `/xmlrpc.php` stays open behind the probe rule as well (the
+   * plan's `security.wordpressXmlrpc`, for Jetpack and the WordPress mobile apps). Read only with
+   * `wordpress`. Absent or false: the rule blocks it, and the root contribution is what it was
+   * before this field existed.
+   */
+  wordpressXmlrpc?: boolean;
   ipv4Expr: string;
   ipv6Expr: string;
   hasDomainVar: boolean;
