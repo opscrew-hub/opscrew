@@ -558,7 +558,7 @@ function proposals(
     throw error;
   }
   const cron =
-    framework === "wordpress"
+    framework === "wordpress" && runtime === "php-fpm"
       ? wordpressCronJob(
           { builder: "generated-dockerfile", php: { phpRuntime: runtime } },
           input.facts,
