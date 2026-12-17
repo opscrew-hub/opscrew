@@ -9,7 +9,7 @@
  * - `build`: compilers and the headers of the app's native gems (and of its database's client
  *   library), only here; the gems; for a Rails app with Bootsnap its cache, compiled into
  *   `/app/.bootsnap`, which the app reads read-only (`BOOTSNAP_READONLY`: the app's files are
- *   root's); for jsbundling-rails and cssbundling-rails the pinned Node.js and the
+ *   root's); for jsbundling-rails, cssbundling-rails and Vite Ruby the pinned Node.js and the
  *   front end's packages; and for a Rails app with an asset pipeline the assets, compiled with
  *   throwaway keys set inline on that RUN line only (Rails 7.1+'s `SECRET_KEY_BASE_DUMMY`, and
  *   {@link ASSETS_PLACEHOLDER_KEY} as `SECRET_KEY_BASE` for older Rails, which ignores the dummy),
@@ -123,8 +123,8 @@ const TINI_STAGE = "opscrew-tini";
 /** The heredoc end marker of the entrypoint's `COPY`. */
 const HEREDOC = "OPSCREW_EOF";
 
-/** The asset gems whose build runs Node.js and a package manager. */
-const NODE_PIPELINES = ["jsbundling", "cssbundling"];
+/** The asset gems whose build runs Node.js and a package manager: the bundling gems, Vite Ruby. */
+const NODE_PIPELINES = ["jsbundling", "cssbundling", "vite"];
 
 /**
  * The `SECRET_KEY_BASE` of the asset step, for Rails before 7.1, which ignores
@@ -246,7 +246,7 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
     ...(node === undefined
       ? []
       : [
-          "# Node.js and npm for jsbundling-rails and cssbundling-rails, in this stage only.",
+          "# Node.js and npm for jsbundling-rails, cssbundling-rails and Vite Ruby, in this stage only.",
           `COPY --from=${node.ref} /usr/local/bin/node /usr/local/bin/node`,
           `COPY --from=${node.ref} /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm`,
           "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx",
@@ -325,7 +325,7 @@ function checkPackageManager(facts: ProjectFacts): void {
   if (pm === "npm" || pm === "pnpm" || pm === "yarn") return;
   throw new OpsCrewError(
     "INVALID_INPUT",
-    `OpsCrew's Ruby images build jsbundling-rails and cssbundling-rails front ends with npm, pnpm or Yarn, and this app uses ${pm}.`,
+    `OpsCrew's Ruby images build jsbundling-rails, cssbundling-rails and Vite Ruby front ends with npm, pnpm or Yarn, and this app uses ${pm}.`,
     {
       hint: "Build the front end with npm, pnpm or Yarn (set packageManager in package.json), or build the image with your own Dockerfile.",
     },

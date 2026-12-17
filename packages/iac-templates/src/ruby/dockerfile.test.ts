@@ -387,13 +387,15 @@ describe("rubyRuntimeDockerfile: the app's build", () => {
   });
 });
 
-describe("rubyRuntimeDockerfile: Node for jsbundling-rails and cssbundling-rails", () => {
+describe("rubyRuntimeDockerfile: Node for jsbundling-rails, cssbundling-rails and Vite Ruby", () => {
   const YARN = facts({ languages: ["javascript", "ruby"], packageManager: "yarn" });
   const node = nodeDebianImage("24");
 
   it.each([
     ["jsbundling-rails", ["jsbundling", "propshaft"]],
     ["cssbundling-rails", ["cssbundling", "propshaft"]],
+    // vite_rails alone: assets:precompile runs Vite's build, with no Sprockets or Propshaft.
+    ["Vite Ruby", ["vite"]],
   ])(
     "copies the pinned Node.js into the build stage and installs the packages before the assets (%s)",
     (_name, assetPipelines) => {
@@ -422,7 +424,7 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails and cssbundling-rails
     expect(render({ app }, YARN)).not.toMatch(/node/i);
   });
 
-  it.each([["jsbundling", "propshaft"]])(
+  it.each([["jsbundling", "propshaft"], ["vite"]])(
     "refuses a front end built with Bun, which the image has no Node for (%s)",
     (...assetPipelines) => {
       const app = { ...RAILS_8, assetPipelines };
@@ -431,7 +433,7 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails and cssbundling-rails
         expect.objectContaining({
           code: "INVALID_INPUT",
           message:
-            "OpsCrew's Ruby images build jsbundling-rails and cssbundling-rails front ends with npm, pnpm or Yarn, and this app uses bun.",
+            "OpsCrew's Ruby images build jsbundling-rails, cssbundling-rails and Vite Ruby front ends with npm, pnpm or Yarn, and this app uses bun.",
           hint: "Build the front end with npm, pnpm or Yarn (set packageManager in package.json), or build the image with your own Dockerfile.",
         }),
       );
