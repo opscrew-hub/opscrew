@@ -1,7 +1,9 @@
 /**
- * The `gunicorn`, `gunicorn-uvicorn` and `uvicorn` images on Docker (T8404): a Django app in a
- * `src/` layout on Gunicorn, a Flask app factory on Gunicorn, and a FastAPI app on Gunicorn with
- * Uvicorn's workers and on Uvicorn's own workers (`__fixtures__/`), each built from the Dockerfile
+ * Feature 084's Python images on Docker: a Django app in a `src/` layout on Gunicorn, a Flask app
+ * factory on Gunicorn, and a FastAPI app on Gunicorn with Uvicorn's workers and on Uvicorn's own
+ * workers (T8404); a FastAPI app and a Flask app factory on Granian, a FastAPI app and the Django
+ * app in a `src/` layout on Hypercorn, and a Django Channels app in a `src/` layout on Daphne
+ * (T8405) (`__fixtures__/`), each built from the Dockerfile
  * and `.dockerignore` {@link renderDockerAssets} writes and started as OpsCrew starts an app's
  * container (uid 10001, every capability dropped, no-new-privileges, `/tmp` a 0700 tmpfs of uid
  * 10001, a memory and CPU limit, the drain in the environment), and also, only here, with a
@@ -12,9 +14,11 @@
  * the container (Python's `urllib` over loopback), standing in for kamal-proxy.
  *
  * Each case checks the server answers 200 as uid 10001 under tini, starts the sized workers,
- * trusts `X-Forwarded-Proto` from the proxy's loopback, finishes a request in flight when the
- * container stops and exits 0 within Docker's stop grace, and runs a command (a worker, the release
- * command) as it is.
+ * trusts `X-Forwarded-Proto` from the proxy's loopback (Gunicorn, Uvicorn) or no forwarded header
+ * at all (Granian, Hypercorn, Daphne), finishes a request in flight when the container stops
+ * (but Daphne, which cancels it, and Hypercorn with more than one worker, whose main process
+ * terminates the busy ones: pgjones/hypercorn#386) and exits 0 within Docker's stop grace, and
+ * runs a command (a worker, the release command) as it is.
  *
  * Runs only with `OPSCREW_DOCKER_TESTS=1` and a Docker that can build: the build downloads the
  * pinned Python image, tini and the apps' packages from PyPI.
@@ -97,10 +101,18 @@ interface Case {
   fixture: string;
   runtime: PythonRuntime;
   app: PythonServedApp;
-  /** The worker count the sizer gives the container (`--cpus=2`, `--memory=1g`). */
-  workers: number;
-  /** A `grep` pattern for the command line of each worker process. */
+  /** The worker count the sizer gives the container (`--cpus=2`, `--memory=1g`); none on Daphne. */
+  workers?: number;
+  /** A `grep` pattern for the command line of each of the server's processes. */
   worker: string;
+  /** How many processes match `worker`. */
+  processes: number;
+  /** The scheme the app sees for a request kamal-proxy forwards from HTTPS. */
+  scheme: "https" | "http";
+  /** A fixed worker count (`pythonWorkers`). */
+  pythonWorkers?: number;
+  /** False when the server cancels a request in flight on SIGTERM instead of finishing it. */
+  drains?: false;
   /** Environment the app needs. */
   env?: Record<string, string>;
   /** A folder of the image a new volume keeps (`storage.files`), which the app writes to. */
@@ -115,6 +127,9 @@ const CASES: Record<string, Case> = {
     // min(2 CPUs x 2, (1024 - 96) / 64)
     workers: 4,
     worker: "gunicorn",
+    // Gunicorn's arbiter is one more process with its name.
+    processes: 5,
+    scheme: "https",
     env: { DJANGO_SECRET_KEY: randomBytes(24).toString("hex") },
   },
   "Flask's app factory on Gunicorn": {
@@ -123,6 +138,8 @@ const CASES: Record<string, Case> = {
     app: { target: "app:create_app()", framework: "flask" },
     workers: 4,
     worker: "gunicorn",
+    processes: 5,
+    scheme: "https",
     kept: "/app/media",
   },
   "FastAPI on Gunicorn with Uvicorn's workers": {
@@ -132,6 +149,8 @@ const CASES: Record<string, Case> = {
     // min(2 CPUs x 1, (1024 - 96) / 80)
     workers: 2,
     worker: "gunicorn",
+    processes: 3,
+    scheme: "https",
   },
   "FastAPI on Uvicorn's workers": {
     fixture: "fastapi",
@@ -139,6 +158,73 @@ const CASES: Record<string, Case> = {
     app: { target: "main:app", framework: "fastapi" },
     workers: 2,
     worker: "multiprocessing-fork",
+    processes: 2,
+    scheme: "https",
+  },
+  "FastAPI on Granian over ASGI": {
+    fixture: "fastapi",
+    runtime: "granian",
+    app: { target: "main:app", framework: "fastapi" },
+    // min(2 CPUs x 1, (1024 - 64) / 64)
+    workers: 2,
+    // Granian's workers are multiprocessing's spawned processes.
+    worker: "multiprocessing-fork",
+    processes: 2,
+    scheme: "http",
+  },
+  "Flask's app factory on Granian over WSGI": {
+    fixture: "flask",
+    runtime: "granian",
+    app: { target: "app:create_app()", framework: "flask" },
+    workers: 2,
+    worker: "multiprocessing-fork",
+    processes: 2,
+    scheme: "http",
+    kept: "/app/media",
+  },
+  "FastAPI on Hypercorn": {
+    fixture: "fastapi",
+    runtime: "hypercorn",
+    app: { target: "main:app", framework: "fastapi" },
+    // min(2 CPUs x 1, (1024 - 96) / 80)
+    workers: 2,
+    worker: "multiprocessing-fork",
+    processes: 2,
+    scheme: "http",
+    // Hypercorn 0.18.0's main process terminates the busy workers once the first idle one has
+    // exited (pgjones/hypercorn#386, open), so with 2 workers a request in flight is lost.
+    drains: false,
+  },
+  "FastAPI on Hypercorn with one worker": {
+    fixture: "fastapi",
+    runtime: "hypercorn",
+    app: { target: "main:app", framework: "fastapi" },
+    pythonWorkers: 1,
+    workers: 1,
+    worker: "multiprocessing-fork",
+    processes: 1,
+    scheme: "http",
+  },
+  "Django in a src/ layout on Hypercorn over ASGI": {
+    fixture: "django-src",
+    runtime: "hypercorn",
+    app: { target: "src.config.asgi:application", framework: "django", managePyFolder: "src" },
+    workers: 2,
+    worker: "multiprocessing-fork",
+    processes: 2,
+    scheme: "http",
+    drains: false,
+    env: { DJANGO_SECRET_KEY: randomBytes(24).toString("hex") },
+  },
+  "Django Channels in a src/ layout on Daphne": {
+    fixture: "django-channels",
+    runtime: "daphne",
+    app: { target: "src.config.asgi:application", framework: "django", managePyFolder: "src" },
+    worker: "daphne",
+    processes: 1,
+    scheme: "http",
+    drains: false,
+    env: { DJANGO_SECRET_KEY: randomBytes(24).toString("hex") },
   },
 };
 
@@ -160,6 +246,7 @@ function build(c: Case): string {
     runtime: { language: "python", version: "3.14" },
     probe: "python",
     pythonRuntime: c.runtime,
+    ...(c.pythonWorkers === undefined ? {} : { pythonWorkers: c.pythonWorkers }),
   } as AppBuild;
   const files = renderDockerAssets(facts(c.app.framework), {
     appPort: PORT,
@@ -298,12 +385,15 @@ describe.skipIf(SKIP !== undefined)("the Python worker images", () => {
       const uids = docker(["exec", name, "sh", "-c", "grep -h '^Uid:' /proc/[0-9]*/status"]);
       for (const line of uids.split("\n"))
         expect(line).toMatch(/^Uid:\s+10001\s+10001\s+10001\s+10001$/);
-      expect(logs(name)).toContain(`opscrew: Python workers: ${c.workers}, sized by`);
-      // Gunicorn's arbiter is one more process with its name.
-      const extra = c.worker === "gunicorn" ? 1 : 0;
-      expect(processes(name, c.worker)).toBe(c.workers + extra);
+      if (c.workers === undefined) {
+        expect(logs(name)).not.toContain("opscrew: Python workers:");
+      } else {
+        const why = c.pythonWorkers === undefined ? "sized by" : "set by pythonWorkers";
+        expect(logs(name)).toContain(`opscrew: Python workers: ${c.workers}, ${why}`);
+      }
+      expect(processes(name, c.worker)).toBe(c.processes);
       const whoami = JSON.parse(get(name, "/whoami").slice("200 ".length)) as { scheme: string };
-      expect(whoami.scheme).toBe("https");
+      expect(whoami.scheme).toBe(c.scheme);
       if (c.kept !== undefined) {
         // The folder the repository already had is the app's user's on its new volume.
         docker(["exec", name, "sh", "-c", `echo upload > ${c.kept}/upload.txt`]);
@@ -316,7 +406,13 @@ describe.skipIf(SKIP !== undefined)("the Python worker images", () => {
       const request = inFlight(name, `/slow?s=${SLOW_SECONDS}`);
       await new Promise((resolve) => setTimeout(resolve, 2000));
       const stopped = stop(name);
-      expect(await request).toBe("200 done");
+      if (c.drains === false) {
+        // Daphne has no graceful shutdown, and Hypercorn's is lost with several workers:
+        // kamal-proxy's drain is what lets a request finish.
+        expect(await request).not.toBe("200 done");
+      } else {
+        expect(await request).toBe("200 done");
+      }
       expect(stopped.exitCode, logs(name)).toBe(0);
       expect(stopped.seconds).toBeLessThan(STOP_GRACE_SECONDS);
     }, 300_000);
