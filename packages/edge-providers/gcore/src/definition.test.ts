@@ -91,7 +91,9 @@ describe("@opscrew/edge-provider-gcore", () => {
     it("leaves /wp-admin and /wp-login.php open in the module, and still blocks the rest", () => {
       const main = GCORE_EDGE_MODULE_FILES["main.tf"] ?? "";
       const [, wordpress, others] =
-        /rule\s+= var\.wordpress \? "([^\n]*)" : "([^\n]*)"\n/.exec(main) ?? [];
+        /rule\s+= var\.wordpress && var\.wordpress_xmlrpc \? "[^\n]*" : var\.wordpress \? "([^\n]*)" : "([^\n]*)"\n/.exec(
+          main,
+        ) ?? [];
       expect(wordpress).toBe(String.raw`^/(\\.env|\\.git/|(.*/)?xmlrpc\\.php|phpmyadmin)`);
       // Every other app's rule, as it was.
       expect(others).toBe(
@@ -104,7 +106,10 @@ describe("@opscrew/edge-provider-gcore", () => {
 
     it("blocks xmlrpc.php at any depth for a WordPress site (Bedrock's /wp/xmlrpc.php), and leaves its sign-in open there too", () => {
       const main = GCORE_EDGE_MODULE_FILES["main.tf"] ?? "";
-      const [, wordpress] = /rule\s+= var\.wordpress \? "([^\n]*)" : "([^\n]*)"\n/.exec(main) ?? [];
+      const [, wordpress] =
+        /rule\s+= var\.wordpress && var\.wordpress_xmlrpc \? "[^\n]*" : var\.wordpress \? "([^\n]*)" : "([^\n]*)"\n/.exec(
+          main,
+        ) ?? [];
       // The HCL string's escapes undone: the pattern as the edge gets it.
       const pattern = new RegExp((wordpress ?? "").replace(/\\(["\\])/g, "$1"));
       // Gcore asks for a pattern that starts with "^/"; Fastly's keeps the same shape.
@@ -130,6 +135,39 @@ describe("@opscrew/edge-provider-gcore", () => {
       ]) {
         expect(pattern.test(open), open).toBe(false);
       }
+    });
+
+    // T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php.
+    it("leaves xmlrpc.php open too with wordpress_xmlrpc, off by default, and nothing else", () => {
+      const main = GCORE_EDGE_MODULE_FILES["main.tf"] ?? "";
+      const [, open] =
+        /rule\s+= var\.wordpress && var\.wordpress_xmlrpc \? "([^\n]*)" : var\.wordpress \? "/.exec(
+          main,
+        ) ?? [];
+      expect(open).toBe(String.raw`^/(\\.env|\\.git/|phpmyadmin)`);
+      // The HCL string's escapes undone: the pattern as the edge gets it.
+      const pattern = new RegExp((open ?? "").replace(/\\(["\\])/g, "$1"));
+      expect(pattern.source.startsWith("^\\/")).toBe(true);
+      for (const blocked of [
+        "/.env",
+        "/.env.production",
+        "/.git/config",
+        "/phpmyadmin/index.php",
+      ]) {
+        expect(pattern.test(blocked), blocked).toBe(true);
+      }
+      for (const path of [
+        "/",
+        "/xmlrpc.php",
+        "/wp/xmlrpc.php",
+        "/wp-login.php",
+        "/wp-admin/admin-ajax.php",
+      ]) {
+        expect(pattern.test(path), path).toBe(false);
+      }
+      expect(GCORE_EDGE_MODULE_FILES["variables.tf"]).toMatch(
+        /variable "wordpress_xmlrpc" \{[^}]*type\s+= bool[^}]*default\s+= false/,
+      );
     });
 
     it("is asked for by the root only for a WordPress site", () => {

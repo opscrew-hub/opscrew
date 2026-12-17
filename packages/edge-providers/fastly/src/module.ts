@@ -55,6 +55,12 @@ variable "wordpress" {
   type        = bool
   default     = false
 }
+
+variable "wordpress_xmlrpc" {
+  description = "The WordPress site's /xmlrpc.php stays open in the probe rule too, for Jetpack and the WordPress mobile apps. Read only with wordpress."
+  type        = bool
+  default     = false
+}
 `;
 
 const MAIN_TF = `locals {
@@ -100,13 +106,14 @@ resource "fastly_service_vcl" "this" {
 
   # Included free on every Fastly tier: blocks common secret and admin-panel probes at the edge.
   # A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
-  # Its xmlrpc.php stays blocked at any depth (Bedrock serves WordPress from /wp).
+  # Its xmlrpc.php stays blocked at any depth (Bedrock serves WordPress from /wp), and is open
+  # only with wordpress_xmlrpc (Jetpack, the WordPress mobile apps).
   dynamic "condition" {
     for_each = var.waf_custom_rules ? [1] : []
     content {
       name      = "OpsCrew block common probes"
       type      = "REQUEST"
-      statement = var.wordpress ? "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|(.*/)?xmlrpc\\\\.php|phpmyadmin)\\"" : "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)\\""
+      statement = var.wordpress && var.wordpress_xmlrpc ? "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|phpmyadmin)\\"" : var.wordpress ? "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|(.*/)?xmlrpc\\\\.php|phpmyadmin)\\"" : "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)\\""
     }
   }
 
