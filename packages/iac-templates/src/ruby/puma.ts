@@ -33,6 +33,14 @@ export const PUMA_PLUGIN_PATH = `${PUMA_PLUGIN_ROOT}/puma/plugin/opscrew.rb`;
  */
 export const RUBY_THRUSTER_TARGET_PORT = 3001;
 
+/**
+ * How much longer than the drain Puma's master gives a worker to stop
+ * (`worker_shutdown_timeout`), so the worker's own forced shutdown (`force_shutdown_after`, the
+ * drain) runs before the master kills it. Shorter than the stop grace's buffer
+ * (`RUBY_STOP_BUFFER_SECONDS`), so the master stops before Docker kills the container.
+ */
+export const PUMA_WORKER_STOP_EXTRA_SECONDS = 5;
+
 /** The address Puma takes: every address, or loopback only behind Thruster. */
 export type PumaHost = "0.0.0.0" | "127.0.0.1";
 
@@ -60,10 +68,11 @@ Puma::Plugin.create do
     # The sizer's workers; one runs in single mode, without a master process to manage it.
     workers = opscrew_count("WEB_CONCURRENCY")
     dsl.workers(workers > 1 ? workers : 0)
-    # The drain: how long a worker, and each request, gets to finish after SIGTERM.
+    # The drain: how long each request gets to finish after SIGTERM. A worker gets
+    # ${PUMA_WORKER_STOP_EXTRA_SECONDS} seconds more, so its own forced shutdown runs before the master kills it.
     drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")
-    dsl.worker_shutdown_timeout(drain)
     dsl.force_shutdown_after(drain)
+    dsl.worker_shutdown_timeout(drain + ${PUMA_WORKER_STOP_EXTRA_SECONDS})
     # Exit 0 once the requests in flight have finished, not with SIGTERM's status.
     dsl.raise_exception_on_sigterm(false)
   end

@@ -6,10 +6,11 @@ import { describe, expect, it } from "vitest";
 import { dockerignore, renderDockerAssets } from "../docker";
 import { IMAGES } from "../pins";
 import { type RubyBuiltApp, rubyDockerfile } from "./dockerfile";
-import { rubyEntrypointSh } from "./entrypoint";
+import { RUBY_STOP_BUFFER_SECONDS, rubyEntrypointSh } from "./entrypoint";
 import {
   PUMA_PLUGIN_PATH,
   PUMA_PLUGIN_ROOT,
+  PUMA_WORKER_STOP_EXTRA_SECONDS,
   pumaPlugin,
   pumaWebServer,
   RUBY_THRUSTER_TARGET_PORT,
@@ -140,11 +141,14 @@ describe("OpsCrew's Puma plugin", () => {
     expect(plugin).toContain("dsl.workers(workers > 1 ? workers : 0)");
   });
 
-  it("gives a worker and a request the drain to finish, then exits 0", () => {
+  it("gives a request the drain to finish and a worker 5 seconds more, then exits 0", () => {
     expect(plugin).toContain('drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")');
-    expect(plugin).toContain("dsl.worker_shutdown_timeout(drain)");
     expect(plugin).toContain("dsl.force_shutdown_after(drain)");
+    expect(plugin).toContain("dsl.worker_shutdown_timeout(drain + 5)");
     expect(plugin).toContain("dsl.raise_exception_on_sigterm(false)");
+    // The master stops its workers before Docker's stop grace ends.
+    expect(PUMA_WORKER_STOP_EXTRA_SECONDS).toBe(5);
+    expect(PUMA_WORKER_STOP_EXTRA_SECONDS).toBeLessThan(RUBY_STOP_BUFFER_SECONDS);
   });
 
   it("stops Puma with a plain message on a count that isn't a whole number of at least 1", () => {

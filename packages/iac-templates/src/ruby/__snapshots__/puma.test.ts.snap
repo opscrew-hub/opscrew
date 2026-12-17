@@ -191,10 +191,11 @@ Puma::Plugin.create do
     # The sizer's workers; one runs in single mode, without a master process to manage it.
     workers = opscrew_count("WEB_CONCURRENCY")
     dsl.workers(workers > 1 ? workers : 0)
-    # The drain: how long a worker, and each request, gets to finish after SIGTERM.
+    # The drain: how long each request gets to finish after SIGTERM. A worker gets
+    # 5 seconds more, so its own forced shutdown runs before the master kills it.
     drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")
-    dsl.worker_shutdown_timeout(drain)
     dsl.force_shutdown_after(drain)
+    dsl.worker_shutdown_timeout(drain + 5)
     # Exit 0 once the requests in flight have finished, not with SIGTERM's status.
     dsl.raise_exception_on_sigterm(false)
   end
@@ -409,10 +410,11 @@ Puma::Plugin.create do
     # The sizer's workers; one runs in single mode, without a master process to manage it.
     workers = opscrew_count("WEB_CONCURRENCY")
     dsl.workers(workers > 1 ? workers : 0)
-    # The drain: how long a worker, and each request, gets to finish after SIGTERM.
+    # The drain: how long each request gets to finish after SIGTERM. A worker gets
+    # 5 seconds more, so its own forced shutdown runs before the master kills it.
     drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")
-    dsl.worker_shutdown_timeout(drain)
     dsl.force_shutdown_after(drain)
+    dsl.worker_shutdown_timeout(drain + 5)
     # Exit 0 once the requests in flight have finished, not with SIGTERM's status.
     dsl.raise_exception_on_sigterm(false)
   end
