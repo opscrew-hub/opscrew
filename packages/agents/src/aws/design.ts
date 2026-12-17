@@ -25,7 +25,8 @@ import {
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
-import { requireManagedPhpTarget } from "../design/managed-php";
+import { managedPhpNotes } from "../design/managed-php";
+import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -314,10 +315,12 @@ export async function runAwsDesign(
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
-  if (options.setFlags !== undefined && options.setFlags.length > 0) {
+  // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
+  const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
+  if (cloudFlags.length > 0) {
     const overridden = plugin.applyOverrides({
       target: finalTarget,
-      setFlags: options.setFlags,
+      setFlags: cloudFlags,
     });
     finalTarget = AwsTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
@@ -339,13 +342,16 @@ export async function runAwsDesign(
       },
     );
   }
-  requireManagedPhpTarget({
+  const php = managedPhpNotes({
     cloud: "aws",
     compute: finalTarget.compute,
-    build: rawDeclared?.app?.build,
+    build: { ...rawDeclared?.app?.build, ...phpSet },
     facts,
     file: declaredPath,
+    ...(requirements.domain === undefined ? {} : { domain: requirements.domain }),
   });
+  lines.push(...php.lines);
+  warnings.push(...php.warnings);
   warnings.push(...designed.warnings);
 
   const envName = deps.paths.environment;

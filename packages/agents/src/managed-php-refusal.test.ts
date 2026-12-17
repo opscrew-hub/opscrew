@@ -231,4 +231,35 @@ describe("managed-cloud design refuses a PHP runtime its compute can't run (T830
     expect(res.target.compute).toBe("ecs-fargate");
     expect(await planWritten(accepted)).toBe(true);
   });
+
+  it("takes --set build.php* beside the cloud's own flags, and says when the default was lowered (T8309)", async () => {
+    const refused = await makeDeps();
+    const error = await refusalOf(
+      runAwsDesign(refused, {
+        optionId: "aws-balanced",
+        setFlags: ["build.phpRuntime=php-fpm", "build.phpRequestTimeoutSeconds=300"],
+        facts: laravelFacts({ s3: true }),
+        requirements: requirements("aws"),
+        allowWorkspaceFallback: true,
+      }),
+    );
+    expect(error.message).toContain("ECS Fargate gives a stopping container at most 30 seconds");
+    expect(await planWritten(refused)).toBe(false);
+
+    const lowered = await makeDeps();
+    const res = await runAwsDesign(lowered, {
+      optionId: "aws-balanced",
+      setFlags: ["build.phpRuntime=php-fpm", "compute.service=ecs-fargate"],
+      facts: laravelFacts({ s3: true }),
+      requirements: requirements("aws"),
+      allowWorkspaceFallback: true,
+    });
+    expect(res.target.compute).toBe("ecs-fargate");
+    expect(res.lines).toContain(
+      "PHP requests may run at most 30 seconds here, not the 60-second default: ECS Fargate gives a stopping container at most 30 seconds to finish its requests. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml (30 or less).",
+    );
+    expect(res.warnings.join("\n")).toContain(
+      "ECS Fargate stops a container at most 30 seconds after SIGTERM, less than the 32 seconds PHP-FPM's supervisor needs",
+    );
+  });
 });

@@ -195,6 +195,69 @@ export function requireManagedPhpTarget(
   };
 }
 
+/** PHP-FPM's supervisor's kill margin: it kills what still runs 2 seconds before the grace ends. */
+const SUPERVISOR_MARGIN_SECONDS = 2;
+
+/** What {@link managedPhpNotes} reads: {@link ManagedPhpInput} and the design's domain. */
+export interface ManagedPhpNotesInput extends ManagedPhpInput {
+  /** The domain the interview answered, when there is one. */
+  readonly domain?: string;
+}
+
+/**
+ * A managed design's PHP checks (T8309): {@link requireManagedPhpTarget}, then design's notes on
+ * them: the request timeout the compute lowered the 60-second default to, with the figures; for
+ * PHP-FPM a stop grace shorter than the request timeout plus its supervisor's 2-second margin
+ * (a request in flight is then cut off when the app is replaced); and for Symfony without a domain,
+ * that `DEFAULT_URI` waits for the service's URL.
+ * @throws OpsCrewError as {@link requireManagedPhpTarget} does.
+ */
+export function managedPhpNotes(input: ManagedPhpNotesInput): {
+  lines: string[];
+  warnings: string[];
+} {
+  const lines: string[] = [];
+  const warnings: string[] = [];
+  const timeout = requireManagedPhpTarget(input);
+  const row: ManagedPhpCapability | undefined = (
+    MANAGED_PHP_TARGETS[input.cloud] as Partial<Record<string, ManagedPhpCapability>>
+  )[input.compute];
+  if (timeout !== undefined && row !== undefined) {
+    const bound = row.requestTimeoutSeconds ?? row.stopGraceSeconds;
+    if (timeout.lowered) {
+      const why =
+        row.requestTimeoutSeconds === undefined
+          ? `${row.title} gives a stopping container at most ${bound} seconds to finish its requests`
+          : `${row.title} ends a request after ${bound} seconds, the service's request timeout`;
+      lines.push(
+        `PHP requests may run at most ${timeout.timeoutSeconds} seconds here, not the 60-second default: ${why}. To choose another limit, set app.build.phpRequestTimeoutSeconds in ${input.file} (${bound} or less).`,
+      );
+    }
+    const wanted = timeout.timeoutSeconds + SUPERVISOR_MARGIN_SECONDS;
+    if (
+      input.build?.phpRuntime === "php-fpm" &&
+      row.requestTimeoutSeconds === undefined &&
+      wanted > row.stopGraceSeconds
+    ) {
+      const most = row.stopGraceSeconds - SUPERVISOR_MARGIN_SECONDS;
+      warnings.push(
+        `${row.title} stops a container at most ${row.stopGraceSeconds} seconds after SIGTERM, less than the ${wanted} seconds PHP-FPM's supervisor needs (the ${timeout.timeoutSeconds}-second request timeout and its ${SUPERVISOR_MARGIN_SECONDS}-second margin): a request still running ${most} seconds after the app is replaced or scaled in is cut off. To avoid it, set app.build.phpRequestTimeoutSeconds to ${most} in ${input.file}.`,
+      );
+    }
+  }
+  const domain = input.domain?.trim();
+  if (
+    input.facts.frameworks.some((framework) => framework.name === "symfony") &&
+    (domain === undefined || domain === "")
+  ) {
+    const title = row?.title ?? CLOUD_TITLES[input.cloud];
+    warnings.push(
+      `Symfony's router reads DEFAULT_URI, the app's address, and without a domain OpsCrew can't fill it on ${title}: the service's URL is known only once it runs. After the first deploy, set DEFAULT_URI to that URL in the app's production values, or give the app a domain in \`opscrew interview\`.`,
+    );
+  }
+  return { lines, warnings };
+}
+
 /** The PHP fields `build` sets, in {@link PHP_BUILD_FIELD_KINDS}'s order. */
 function phpFieldsOf(build: ManagedPhpInput["build"]): PhpBuildField[] {
   if (build === undefined) return [];

@@ -1,7 +1,12 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
+import { detectProject } from "@opscrew/detect";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { MANAGED_PHP_TARGETS, requireManagedPhpTarget } from "./managed-php";
+import { phpRuntimeSignals, withWordPressFacts } from "../analyze/php";
+import { MANAGED_PHP_TARGETS, managedPhpNotes, requireManagedPhpTarget } from "./managed-php";
 
 const FILE = "opscrew/declared.yaml";
 
@@ -263,5 +268,99 @@ describe("the managed-cloud capability matrix for PHP runtimes (T8304g)", () => 
     expect(error.message).toContain(
       `app.build.phpWorkers and app.build.phpMemoryLimitMb in ${FILE}`,
     );
+  });
+});
+
+describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
+  const S3_LARAVEL = laravel({ objectStorage: S3 });
+
+  it("says, with the figures, when the compute lowered the 60-second request timeout", () => {
+    expect(
+      managedPhpNotes({
+        cloud: "aws",
+        compute: "ecs-fargate",
+        build: { phpRuntime: "frankenphp-octane" },
+        facts: S3_LARAVEL,
+        file: FILE,
+      }).lines,
+    ).toEqual([
+      "PHP requests may run at most 30 seconds here, not the 60-second default: ECS Fargate gives a stopping container at most 30 seconds to finish its requests. To choose another limit, set app.build.phpRequestTimeoutSeconds in opscrew/declared.yaml (30 or less).",
+    ]);
+    // Cloud Run's 300-second request timeout lowers nothing.
+    expect(
+      managedPhpNotes({
+        cloud: "gcp",
+        compute: "cloud-run",
+        build: { phpRuntime: "php-fpm" },
+        facts: S3_LARAVEL,
+        file: FILE,
+      }),
+    ).toEqual({ lines: [], warnings: [] });
+  });
+
+  it("warns when the compute's stop grace caps PHP-FPM's below the request timeout and its margin", () => {
+    const { warnings } = managedPhpNotes({
+      cloud: "azure",
+      compute: "container-apps",
+      build: { phpRuntime: "php-fpm" },
+      facts: S3_LARAVEL,
+      file: FILE,
+    });
+    expect(warnings).toEqual([
+      "Container Apps stops a container at most 30 seconds after SIGTERM, less than the 32 seconds PHP-FPM's supervisor needs (the 30-second request timeout and its 2-second margin): a request still running 28 seconds after the app is replaced or scaled in is cut off. To avoid it, set app.build.phpRequestTimeoutSeconds to 28 in opscrew/declared.yaml.",
+    ]);
+    for (const build of [
+      { phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 28 },
+      { phpRuntime: "frankenphp-octane" },
+    ]) {
+      expect(
+        managedPhpNotes({
+          cloud: "azure",
+          compute: "container-apps",
+          build,
+          facts: S3_LARAVEL,
+          file: FILE,
+        }).warnings,
+      ).toEqual([]);
+    }
+  });
+
+  it("warns that Symfony's DEFAULT_URI waits for the service's URL without a domain", () => {
+    const symfony = { frameworks: [{ name: "symfony", path: "." }] };
+    const input = {
+      cloud: "gcp",
+      compute: "cloud-run",
+      build: undefined,
+      facts: symfony,
+      file: FILE,
+    } as const;
+    expect(managedPhpNotes(input).warnings).toEqual([
+      "Symfony's router reads DEFAULT_URI, the app's address, and without a domain OpsCrew can't fill it on Cloud Run: the service's URL is known only once it runs. After the first deploy, set DEFAULT_URI to that URL in the app's production values, or give the app a domain in `opscrew interview`.",
+    ]);
+    expect(managedPhpNotes({ ...input, domain: "shop.example.com" }).warnings).toEqual([]);
+  });
+
+  it("refuses a classic WordPress site's uploads once analyze names it WordPress (T8304g review)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-managed-wp-"));
+    try {
+      await writeFile(join(root, "wp-settings.php"), "<?php\n");
+      await writeFile(join(root, "index.php"), "<?php\n");
+      const detected = await detectProject(root);
+      const facts = withWordPressFacts(detected, await phpRuntimeSignals(root, "."));
+      const error = refusal(() =>
+        managedPhpNotes({
+          cloud: "azure",
+          compute: "container-apps",
+          build: { phpRuntime: "php-fpm" },
+          facts,
+          file: FILE,
+        }),
+      );
+      expect(error.message).toBe(
+        "Container Apps on Azure is not offered for this app: the app keeps files in wp-content/uploads/, and Container Apps keeps them only on Azure Files, which OpsCrew doesn't mount yet. Nothing was written.",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

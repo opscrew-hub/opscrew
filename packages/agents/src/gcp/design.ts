@@ -20,7 +20,8 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
-import { requireManagedPhpTarget } from "../design/managed-php";
+import { managedPhpNotes } from "../design/managed-php";
+import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -216,10 +217,12 @@ export async function runGcpDesign(
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
-  if (options.setFlags !== undefined && options.setFlags.length > 0) {
+  // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
+  const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
+  if (cloudFlags.length > 0) {
     const overridden = plugin.applyOverrides({
       target: finalTarget,
-      setFlags: options.setFlags,
+      setFlags: cloudFlags,
     });
     finalTarget = GcpTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
@@ -229,13 +232,16 @@ export async function runGcpDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
-  requireManagedPhpTarget({
+  const php = managedPhpNotes({
     cloud: "gcp",
     compute: finalTarget.compute,
-    build: rawDeclared?.app?.build,
+    build: { ...rawDeclared?.app?.build, ...phpSet },
     facts,
     file: declaredPath,
+    ...(requirements.domain === undefined ? {} : { domain: requirements.domain }),
   });
+  lines.push(...php.lines);
+  warnings.push(...php.warnings);
 
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
