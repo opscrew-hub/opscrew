@@ -429,11 +429,23 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
+ * The keys of `object` that Go's `encoding/json` reads as the field `name`, with their values, in
+ * the file's order: a key matches in any letter case (Unicode's simple case folding, which the
+ * `iu` flags apply too), and of several keys for one field, each is read over the one before.
+ */
+function fieldsOf(object: Record<string, unknown>, name: string): [string, unknown][] {
+  const field = new RegExp(`^${name}$`, "iu");
+  return Object.entries(object).filter(([key]) => field.test(key));
+}
+
+/**
  * What the file named `railpack.json` says Railpack starts: the start command
  * (`deploy.startCommand`), on the line that sets it, which Railpack runs instead of the Procfile's
- * and its own (v0.42.0, `core/generate/context.go`). A file OpsCrew can't read (not JSON as
- * {@link standardJson} takes it, or with a `deploy` or a start command of another kind) gives a
- * high finding instead: the command it may set can't be checked.
+ * and its own (v0.42.0, `core/generate/context.go`). Railpack reads the file with Go's
+ * `encoding/json` (`core/app/app.go`), so both keys count in any letter case
+ * ({@link fieldsOf}). A file OpsCrew can't read (not JSON as {@link standardJson} takes it, or
+ * with a `deploy` or a start command of another kind) gives a high finding instead: the command
+ * it may set can't be checked.
  */
 function railpackStart(file: PythonRuntimeFile): { commands: PlacedCommand[]; hits: Hit[] } {
   if (basename(file.path) !== "railpack.json") return { commands: [], hits: [] };
@@ -452,20 +464,33 @@ function railpackStart(file: PythonRuntimeFile): { commands: PlacedCommand[]; hi
       },
     ],
   });
+  const standard = standardJson(file.content);
   let config: unknown;
   try {
-    config = JSON.parse(standardJson(file.content));
+    config = JSON.parse(standard);
   } catch {
     return unreadable("it is not valid JSON (comments and trailing commas are allowed)");
   }
   if (config === null) return { commands: [], hits: [] };
   if (!isObject(config)) return unreadable("it is not a JSON object");
-  const deploy = config.deploy ?? {};
-  if (!isObject(deploy)) return unreadable("its deploy is not an object");
-  const command = deploy.startCommand ?? "";
-  if (typeof command !== "string") return unreadable("its deploy.startCommand is not text");
+  let command = "";
+  let key = "startCommand";
+  for (const [, deploy] of fieldsOf(config, "deploy")) {
+    // A null leaves what an earlier key set.
+    if (deploy === null) continue;
+    if (!isObject(deploy)) return unreadable("its deploy is not an object");
+    for (const [name, value] of fieldsOf(deploy, "startCommand")) {
+      if (value === null) continue;
+      if (typeof value !== "string") return unreadable("its deploy.startCommand is not text");
+      command = value;
+      key = name;
+    }
+  }
   if (command.trim() === "") return { commands: [], hits: [] };
-  const at = splitLines(file.content).findIndex((text) => /"startCommand"\s*:/.test(text));
+  // The line of the key that set it (letters only, as matched), in the text without its comments,
+  // which keeps the lines.
+  const written = new RegExp(`"${key}"\\s*:`);
+  const at = splitLines(standard).findLastIndex((text) => written.test(text));
   const commands = commandsOf({ file: file.path, line: at + 1 || 1 }, shellWords(command)).map(
     (found) => ({ ...found, place: `${file.path}'s deploy.startCommand` }),
   );

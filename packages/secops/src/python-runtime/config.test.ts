@@ -874,6 +874,46 @@ describe("checkPythonRuntimeConfig: what Railpack starts", () => {
     expect(rules(check({ files: [inString] }))).toEqual(["high python-runtime/reload"]);
   });
 
+  it("names the line of the start command, not of one a comment holds", () => {
+    const content = [
+      "{",
+      '  "deploy": {',
+      '    // "startCommand": "uvicorn main:app",',
+      '    /* "startCommand": "gunicorn main:app", */',
+      `    "startCommand": "${RELOAD}",`,
+      "  },",
+      "}",
+      "",
+    ].join("\n");
+    const findings = check({ files: [{ path: "railpack.json", content }] });
+    expect(rules(findings)).toEqual(["high python-runtime/reload"]);
+    expect(findings[0]).toMatchObject({ file: "railpack.json", line: 5 });
+  });
+
+  it("reads deploy and startCommand in any letter case, as Go's encoding/json does", () => {
+    // Railpack v0.42.0 unmarshals with encoding/json (core/app/app.go), which matches a key to
+    // a field whatever its letter case; of several keys for one field, the last one wins.
+    for (const config of [
+      { Deploy: { StartCommand: RELOAD } },
+      { DEPLOY: { startcommand: RELOAD } },
+      // Go folds the long s to "s", as it folds the Kelvin sign to "k".
+      { deploy: { "\u017ftartCommand": RELOAD } },
+      { deploy: { startCommand: "uvicorn main:app", STARTCOMMAND: RELOAD } },
+      { deploy: { startCommand: "uvicorn main:app" }, Deploy: { startCommand: RELOAD } },
+    ]) {
+      const findings = check({ files: [railpack(config)] });
+      expect(rules(findings), JSON.stringify(config)).toEqual(["high python-runtime/reload"]);
+    }
+    const last = railpack({ deploy: { STARTCOMMAND: RELOAD, startCommand: "uvicorn main:app" } });
+    expect(check({ files: [last] })).toEqual([]);
+    // The line is the winning key's.
+    const lines = railpack({ deploy: { startCommand: "uvicorn main:app", StartCommand: RELOAD } });
+    expect(check({ files: [lines] })[0]).toMatchObject({ line: 4 });
+    // A key of another kind is as unreadable in another case.
+    const wrong = check({ files: [railpack({ Deploy: "uvicorn main:app" })] });
+    expect(rules(wrong)).toEqual(["high python-runtime/railpack-config"]);
+  });
+
   it("refuses a railpack.json it can't read, since it can't check the start command", () => {
     const unreadable = (content: string): PythonRuntimeFile => ({ path: "railpack.json", content });
     const cases: [string, string][] = [
