@@ -398,9 +398,10 @@ export function describeCloudflarePlan(
   }
   // After the findings and before the note: advice, each with its next step.
   const advice = plan.advice.flatMap((item) => [`  Advice: ${item.message}`, `      ${item.hint}`]);
-  // Only a WordPress site with `security.wordpressXmlrpc` names the third probe rule (T8315).
+  // Only a WordPress site that is in the third probe rule names it (T8315): with
+  // `security.wafCustomRules` off the key holds no hostname, and the site is in no probe rule.
   const xmlrpc =
-    "opscrew-block-probes-wordpress-xmlrpc" in desired.hostnames
+    (desired.hostnames["opscrew-block-probes-wordpress-xmlrpc"] ?? []).length > 0
       ? " This site leaves /xmlrpc.php open too (security.wordpressXmlrpc), through a third probe rule for such sites, which uses one more."
       : "";
   return describeAdapterPlan({
