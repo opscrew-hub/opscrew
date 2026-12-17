@@ -307,7 +307,7 @@
             "pythonRuntime": {
               "description": "The server that runs the Python app; left out, the one OpsCrew starts for its framework.",
               "type": "string",
-              "enum": []
+              "enum": ["gunicorn", "gunicorn-uvicorn", "uvicorn", "granian", "hypercorn", "daphne"]
             },
             "pythonInterface": {
               "description": "How the server calls the app: \"wsgi\", \"asgi\", or \"rsgi\" with \"granian\".",

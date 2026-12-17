@@ -1,6 +1,6 @@
-// The Compose files and kamal-proxy deploys of an app on a Python runtime (T8404). The plan schema
-// takes no Python runtime yet (ENABLED_PYTHON_RUNTIMES is empty until the smoke tests pass on
-// amd64 and arm64), so the tests set `pythonRuntime` on a parsed plan.
+// The Compose files and kamal-proxy deploys of an app on a Python runtime (T8404). The tests set
+// `pythonRuntime` on a parsed plan, so they don't depend on the release gate
+// (ENABLED_PYTHON_RUNTIMES).
 import type { AppBuild, DeployPlan, PythonRuntime } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";

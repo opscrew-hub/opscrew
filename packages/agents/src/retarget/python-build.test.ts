@@ -1,5 +1,5 @@
 // Feature 084 (T8407): a move keeps the plan's Python runtime and its tuning. Every runtime is let
-// through the release gate, which takes none yet.
+// through the release gate, whatever the release's own gate holds.
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";

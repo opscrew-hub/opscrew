@@ -1,6 +1,6 @@
 // Feature 084's `pythonRuntime × builder × framework` matrix, the own-dockerfile field table and
 // the plan-hash binding of the Python build fields (T8402), with every runtime let through the
-// release gate, so the rules are checked as they will run once a runtime is enabled. The gate
+// release gate, so the rules are checked whatever the release's own gate holds. The gate
 // itself is tested in python-runtime.test.ts.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";

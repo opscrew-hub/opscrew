@@ -1845,6 +1845,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       const recorded = (basis?.plan ?? previous)?.app.build;
       // Only OpsCrew's own Dockerfile is rendered, only its render reads the file list, and it
       // renders only for a runtime: one that is set, or one the release gate lets design propose.
+      // The release's gate holds every runtime, so the second half matters only for a gate a test
+      // empties (setEnabledPythonRuntimesForTests).
       const renders =
         choice.builder === "generated-dockerfile" &&
         (ENABLED_PYTHON_RUNTIMES.length > 0 ||
