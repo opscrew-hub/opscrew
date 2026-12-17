@@ -3658,6 +3658,62 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect((await readArtifact("plan", deps.paths.files.plan)).security).toEqual(written);
   });
 
+  // T8315 review L1: an AWS plan's records are DNS only, so an allow-list for the proxy's
+  // addresses must not outlive a hand-set `dns.proxied: true` (as `keepPlanSettings` does it).
+  describe("a re-design of an AWS plan whose dns.proxied was set by hand", () => {
+    const ec2 = { optionId: "aws-lean", setFlags: ["compute.service=ec2-compose"] } as const;
+    const edited = async (deps: PhaseDeps) => {
+      const first = await runAwsDesign(deps, { ...ec2, allowWorkspaceFallback: true });
+      expect(first.plan.dns.proxied).toBe(false);
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        dns: { ...first.plan.dns, proxied: true },
+        security: {
+          ...first.plan.security,
+          httpAllowedFrom: "edge",
+          sshAllowedCidrs: ["203.0.113.7/32"],
+        },
+      });
+      const written = await readArtifact("plan", deps.paths.files.plan);
+      expect(written.dns.proxied).toBe(true);
+      expect(written.security.httpAllowedFrom).toBe("edge");
+      return written;
+    };
+
+    it.each([
+      ["ec2-compose", { ...ec2 }],
+      ["ecs-fargate", { optionId: "aws-balanced" }],
+    ] as const)(
+      "drops security.httpAllowedFrom and keeps the rest (%s)",
+      async (compute, options) => {
+        const { deps } = await createTestDeps();
+        const written = await edited(deps);
+        const again = await runAwsDesign(deps, { ...options, allowWorkspaceFallback: true });
+        expect(again.target.compute).toBe(compute);
+        expect(again.plan.dns.proxied).toBe(false);
+        // Re-derived for DNS-only records, not the earlier plan's "edge".
+        expect(again.plan.security.httpAllowedFrom).toBe("any");
+        const { httpAllowedFrom: _was, ...rest } = written.security;
+        const { httpAllowedFrom: _now, ...kept } = again.plan.security;
+        expect(kept).toEqual(rest);
+        expect((await readArtifact("plan", deps.paths.files.plan)).security).toEqual(
+          again.plan.security,
+        );
+      },
+    );
+
+    it("keeps security.httpAllowedFrom while dns.proxied is what design writes", async () => {
+      const { deps } = await createTestDeps();
+      const first = await runAwsDesign(deps, { ...ec2, allowWorkspaceFallback: true });
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        security: { ...first.plan.security, httpAllowedFrom: "edge" },
+      });
+      const again = await runAwsDesign(deps, { ...ec2, allowWorkspaceFallback: true });
+      expect(again.plan.security.httpAllowedFrom).toBe("edge");
+    });
+  });
+
   it("CloudFront leaves a WordPress site's sign-in open, in provision and in drift's render alike", async () => {
     const live = {
       setFlags: CLOUDFRONT,
