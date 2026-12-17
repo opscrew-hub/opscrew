@@ -850,6 +850,10 @@ const ADDRESS_CASES: [string, string, string, boolean][] = [
   ["https://shop.test", "https://other.test", "", false],
   ["https://shop.test", "https://shop.test/app", "/wp", false],
   ["https://shop.test", "shop.test", "", false],
+  // Userinfo, a query or a fragment is no address WordPress should record.
+  ["https://shop.test", "https://user:pw@shop.test", "", false],
+  ["https://shop.test", "https://shop.test?x=1", "", false],
+  ["https://shop.test", "https://shop.test/#f", "", false],
 ];
 
 function sameAddress(name: string): boolean[] {
@@ -1090,7 +1094,7 @@ async function serveWordPress(o: WordPressSmoke): Promise<void> {
       timeout: 300_000,
     },
   );
-  expect([down.status, down.stdout.trim()]).toEqual([4, ""]);
+  expect([down.status, down.stdout.trim()]).toEqual([84, ""]);
   // WordPress's message as text, from its start, at most 300 characters, on its own last line.
   const said = down.stderr.trim().split("\n").at(-1) as string;
   expect(said).toMatch(/^Error establishing a database connection/);

@@ -15,6 +15,7 @@ import {
 
 /** The PHP program, the command's last word. */
 const PROGRAM = WORDPRESS_COMMAND[WORDPRESS_COMMAND.length - 1] as string;
+const program = () => PROGRAM;
 
 const CONTAINER = "a".repeat(64);
 
@@ -195,7 +196,7 @@ describe("installWordPress", () => {
 
   it("gives WordPress's own message when it stops, such as on an unreachable database", async () => {
     const { docker } = fakeDocker({
-      exitCode: 4,
+      exitCode: 84,
       stdout: "",
       stderr: "Error establishing a database connection\n",
     });
@@ -207,7 +208,7 @@ describe("installWordPress", () => {
   it("keeps the start of WordPress's message, its one line, after PHP's warnings", async () => {
     const message = `Error establishing a database connection. ${"x".repeat(520)} END`;
     const { docker } = fakeDocker({
-      exitCode: 4,
+      exitCode: 84,
       stderr: `PHP Deprecated: a plugin's warning\nPHP Warning: another\n${message}\n`,
     });
     const error = (await installWordPress(docker, params(fakeSecret("hcloud-token"))).catch(
@@ -232,7 +233,7 @@ describe("installWordPress", () => {
       ).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(WordPressOutcomeUnknownError);
     }
-    for (const exitCode of [2, 3, 4, 5, 75, 76, 77, 126, 127]) {
+    for (const exitCode of [82, 83, 84, 85, 75, 76, 77, 126, 127]) {
       const error = await installWordPress(
         fakeDocker({ exitCode }).docker,
         params(fakeSecret("hcloud-token")),
@@ -242,9 +243,50 @@ describe("installWordPress", () => {
     }
   });
 
+  it("uses its own exit codes, never the shell's: a failed cd's 2 is an unknown failure, with its words", async () => {
+    const program = WORDPRESS_COMMAND[WORDPRESS_COMMAND.length - 1] as string;
+    const codes = [...program.matchAll(/exit\((\d+)\)/g)].map((m) => Number(m[1]));
+    expect([...new Set(codes)].sort()).toEqual([0, 82, 83, 84, 85]);
+    const error = await installWordPress(
+      fakeDocker({ exitCode: 2, stderr: "sh: 9: cd: can't cd to /srv/apps/shop\n" }).docker,
+      params(fakeSecret("hcloud-token")),
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WordPressOutcomeUnknownError);
+    expect((error as Error).message).toContain("(exit 2)");
+    expect((error as Error).message).toContain("can't cd to /srv/apps/shop");
+  });
+
+  it("says a site left without an admin needs its database emptied or restored first", async () => {
+    const error = (await installWordPress(
+      fakeDocker({ exitCode: 83, stderr: "WordPress made no admin user.\n" }).docker,
+      params(fakeSecret("hcloud-token")),
+    ).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.message).toContain("made no admin user");
+    expect(error.hint).toMatch(/empty the app's database or restore it from a snapshot/);
+    expect(error.hint).not.toMatch(/^Check .*run the command again\.$/);
+    // wp_create_user's WP_Error, which wp_install returns unchecked, is no admin either.
+    expect(program()).toContain(
+      "!is_numeric($opscrew_wpi_result['user_id'] ?? null) || (int) $opscrew_wpi_result['user_id'] < 1",
+    );
+  });
+
+  it("gives PHP's fatal error itself, not its stack trace's tail", async () => {
+    const fatal =
+      "PHP Fatal error:  Uncaught Error: Call to undefined function shop_boot() in /app/wp-config.php:3";
+    const error = (await installWordPress(
+      fakeDocker({
+        exitCode: 255,
+        stderr: `PHP Warning: a plugin\n${fatal}\nStack trace:\n#0 /app/wp-load.php(50): require_once()\n#1 Command line code(30): require('/app/wp-load.php')\n#2 {main}\n  thrown in /app/wp-config.php on line 3\n`,
+      }).docker,
+      params(fakeSecret("hcloud-token")),
+    ).catch((e: unknown) => e)) as Error;
+    expect(error.message).toContain(`It said: ${fatal}`);
+    expect(error.message).not.toContain("{main}");
+  });
+
   it("refuses an address WordPress would record other than the site's", async () => {
     const { docker } = fakeDocker({
-      exitCode: 5,
+      exitCode: 85,
       stderr: 'WordPress would record its address as "https://x/app", not https://x/wp.\n',
     });
     const error = await installWordPress(docker, params(fakeSecret("hcloud-token"))).catch(

@@ -260,7 +260,7 @@ describe("installWordPress", () => {
     const password = fakeSecret("hcloud-token");
     const failing = fakeServer({
       installed: false,
-      installExit: 4,
+      installExit: 84,
       installStderr: `Error establishing a database connection ${password}\n`,
     });
     const error = await installWordPress(w.deps, {
@@ -397,7 +397,7 @@ describe("installWordPress", () => {
         (e: unknown) => e as OpsCrewError,
       );
     const ANYWAY = "If the install finished anyway";
-    for (const exit of [5, 75, 76, 77, 126, 127]) {
+    for (const exit of [85, 75, 76, 77, 126, 127]) {
       const error = await fail({ installed: false, installExit: exit });
       expect(error).toBeInstanceOf(OpsCrewError);
       expect(error.message).toMatch(/not installed|no PHP command line/);
@@ -474,7 +474,7 @@ describe("installWordPress", () => {
       user: "ana",
       email: "ana@example.com",
       services: {
-        remote: fakeServer({ installed: false, installExit: 4, installStderr: `bad ${secret}\n` })
+        remote: fakeServer({ installed: false, installExit: 84, installStderr: `bad ${secret}\n` })
           .remote,
         github: w.services.github,
       },

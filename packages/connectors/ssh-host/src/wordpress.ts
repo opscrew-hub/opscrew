@@ -77,12 +77,14 @@ export type WordPressInstallParams = z.infer<typeof WordPressInstallParamsSchema
  * PHP's `opscrew_same_address($home, $guess, $path)`: whether `$guess`, the address WordPress
  * would record (`wp_guess_url()`), is `$home` (`WP_HOME`, parsed, scheme in lower case) with
  * WordPress's folder `$path`: the same scheme, the same port (the scheme's own when none is
- * given), the same host in any letter case, and the folder. Exported for the image's Docker test.
+ * given), the same host in any letter case, and the folder, with no user, password, query or
+ * fragment. Exported for the image's Docker test.
  */
 export const WORDPRESS_ADDRESS_CHECK = [
   "function opscrew_same_address($home, $guess, $path) {",
   "  $seen = parse_url($guess);",
   "  if (!is_array($seen) || !isset($seen['scheme'], $seen['host'])) { return false; }",
+  "  if (isset($seen['user']) || isset($seen['pass']) || isset($seen['query']) || isset($seen['fragment'])) { return false; }",
   "  $scheme = strtolower($seen['scheme']);",
   "  $port = isset($seen['port']) ? (int) $seen['port'] : ($scheme === 'https' ? 443 : 80);",
   "  $home_port = isset($home['port']) ? (int) $home['port'] : ($home['scheme'] === 'https' ? 443 : 80);",
@@ -93,9 +95,10 @@ export const WORDPRESS_ADDRESS_CHECK = [
 ].join("\n");
 
 /**
- * The PHP program, fixed: it reads its settings as JSON on standard input. It exits 2 without
- * settings, 3 when WordPress made no admin, 4 when WordPress stopped (`wp_die`, such as an
- * unreachable database; the message's first 300 characters, as text, on standard error), 5 when
+ * The PHP program, fixed: it reads its settings as JSON on standard input. Its own exit codes are
+ * 82 to 85, which neither the shell (2 for a failed `cd`) nor PHP (255 for a fatal error) use: 82
+ * without settings, 83 when WordPress made no admin, 84 when WordPress stopped (`wp_die`, such as an
+ * unreachable database; the message's first 300 characters, as text, on standard error), 85 when
  * `WP_HOME` is no http(s) address or WordPress would record another address than `WP_HOME` with
  * WordPress's folder ({@link WORDPRESS_ADDRESS_CHECK}). Its last line on standard output is
  * `opscrew-wordpress=<state>`, after a line break. Its variables start with `opscrew_wpi_`, since it
@@ -103,11 +106,11 @@ export const WORDPRESS_ADDRESS_CHECK = [
  */
 const PROGRAM = [
   "$opscrew_wpi_in = json_decode(stream_get_contents(STDIN), true);",
-  "if (!is_array($opscrew_wpi_in)) { fwrite(STDERR, 'OpsCrew sent no settings.' . PHP_EOL); exit(2); }",
+  "if (!is_array($opscrew_wpi_in)) { fwrite(STDERR, 'OpsCrew sent no settings.' . PHP_EOL); exit(82); }",
   "$opscrew_wpi_home = parse_url(rtrim((string) getenv('WP_HOME'), '/'));",
   "if (is_array($opscrew_wpi_home) && isset($opscrew_wpi_home['scheme'])) { $opscrew_wpi_home['scheme'] = strtolower($opscrew_wpi_home['scheme']); }",
   "if (!is_array($opscrew_wpi_home) || !isset($opscrew_wpi_home['host']) || !in_array($opscrew_wpi_home['scheme'] ?? '', ['http', 'https'], true)) {",
-  "  fwrite(STDERR, 'WP_HOME, the site\\'s address, is not an http or https address in the app\\'s container.' . PHP_EOL); exit(5);",
+  "  fwrite(STDERR, 'WP_HOME, the site\\'s address, is not an http or https address in the app\\'s container.' . PHP_EOL); exit(85);",
   "}",
   "$opscrew_wpi_host = $opscrew_wpi_home['host'] . (isset($opscrew_wpi_home['port']) ? ':' . $opscrew_wpi_home['port'] : '');",
   "$_SERVER['HTTP_HOST'] = $opscrew_wpi_host;",
@@ -123,7 +126,7 @@ const PROGRAM = [
   "  if (is_object($message) && method_exists($message, 'get_error_message')) { $message = $message->get_error_message(); }",
   "  $text = trim((string) preg_replace('/\\s+/', ' ', html_entity_decode(strip_tags((string) $message), ENT_QUOTES | ENT_HTML5, 'UTF-8')));",
   "  fwrite(STDERR, (preg_match('/^.{0,300}/us', $text, $first) === 1 ? $first[0] : substr($text, 0, 300)) . PHP_EOL);",
-  "  exit(4);",
+  "  exit(84);",
   "}",
   WORDPRESS_ADDRESS_CHECK,
   "$GLOBALS['wp_filter']['wp_die_handler'][10][] = ['function' => function () { return 'opscrew_wp_die'; }, 'accepted_args' => 1];",
@@ -135,10 +138,10 @@ const PROGRAM = [
   "if ($opscrew_wpi_in['mode'] !== 'install') { echo PHP_EOL, 'opscrew-wordpress=not-installed', PHP_EOL; exit(0); }",
   "$opscrew_wpi_guess = wp_guess_url();",
   "if (!opscrew_same_address($opscrew_wpi_home, $opscrew_wpi_guess, $opscrew_wpi_in['path'])) {",
-  "  fwrite(STDERR, 'WordPress would record its address as \"' . $opscrew_wpi_guess . '\", not ' . $opscrew_wpi_home['scheme'] . '://' . $opscrew_wpi_host . $opscrew_wpi_in['path'] . '.' . PHP_EOL); exit(5);",
+  "  fwrite(STDERR, 'WordPress would record its address as \"' . $opscrew_wpi_guess . '\", not ' . $opscrew_wpi_home['scheme'] . '://' . $opscrew_wpi_host . $opscrew_wpi_in['path'] . '.' . PHP_EOL); exit(85);",
   "}",
   "$opscrew_wpi_result = wp_install($opscrew_wpi_in['title'], $opscrew_wpi_in['user'], $opscrew_wpi_in['email'], true, '', wp_slash($opscrew_wpi_in['password']));",
-  "if (!is_array($opscrew_wpi_result) || empty($opscrew_wpi_result['user_id'])) { fwrite(STDERR, 'WordPress made no admin user.' . PHP_EOL); exit(3); }",
+  "if (!is_array($opscrew_wpi_result) || !is_numeric($opscrew_wpi_result['user_id'] ?? null) || (int) $opscrew_wpi_result['user_id'] < 1) { fwrite(STDERR, 'WordPress made no admin user.' . PHP_EOL); exit(83); }",
   "echo PHP_EOL, 'opscrew-wordpress=done', PHP_EOL;",
 ].join("\n");
 
@@ -228,11 +231,15 @@ export function renderWordPressScript(
 }
 
 /**
- * The first 300 characters of the installer's last `lines` lines of error output, for the message
- * (the caller redacts it): WordPress's own message is one line ({@link PROGRAM}'s `wp_die`).
+ * The first 300 characters of the installer's last `lines` lines of error output, or of PHP's
+ * fatal error when there is one, for the message (the caller redacts it): WordPress's own message
+ * is one line ({@link PROGRAM}'s `wp_die`).
  */
 function said(stderr: string, lines = 3): string {
-  const tail = stderr.trim().split("\n").slice(-lines).join(" ").trim().slice(0, 300);
+  const all = stderr.trim().split("\n");
+  // PHP's fatal error, rather than the tail of its stack trace.
+  const fatal = all.findLast((line) => /(?:^|\s)(?:PHP )?Fatal error:/.test(line));
+  const tail = (fatal ?? all.slice(-lines).join(" ")).trim().slice(0, 300);
   return tail === "" ? "" : ` It said: ${tail}`;
 }
 
@@ -283,21 +290,21 @@ async function run(
         "The app's container changed since the plan was made (a deploy, a start, a stop or a restart), so WordPress was not installed.",
         { hint: "Run the command again to make a new plan." },
       );
-    case 2:
+    case 82:
       throw new OpsCrewError(
         "COMMAND_FAILED",
         "OpsCrew's settings did not reach WordPress's installer, so WordPress was not installed.",
         { hint: "Run the command again; if it fails the same way, report it to OpsCrew." },
       );
-    case 3:
+    case 83:
       throw new OpsCrewError(
         "COMMAND_FAILED",
-        `WordPress's installer made no admin user.${said(result.stderr)}`,
+        `WordPress's installer made no admin user, though it may have written the site's tables.${said(result.stderr)}`,
         {
-          hint: "Check the app's logs (`opscrew logs`) and that the app's database takes writes, then run the command again.",
+          hint: "WordPress now calls the site installed, so running the command again changes nothing: empty the app's database or restore it from a snapshot taken before (`opscrew snapshots`), check the app's logs (`opscrew logs`), then run the command again.",
         },
       );
-    case 4:
+    case 84:
       throw new OpsCrewError(
         "COMMAND_FAILED",
         `WordPress stopped in the app's container, so it was not installed.${said(result.stderr, 1)}`,
@@ -305,7 +312,7 @@ async function run(
           hint: "Check that the app's database is running and takes the app's login (`opscrew status`, `opscrew logs`), then run the command again.",
         },
       );
-    case 5:
+    case 85:
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `WordPress would not record the site's own address, so it was not installed.${said(result.stderr)}`,
