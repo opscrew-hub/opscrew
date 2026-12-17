@@ -239,7 +239,9 @@ anything. It reads only what the deployed image runs:
   (`settings.py`, `settings/production.py`, `settings_production.py`) or sets
   `INSTALLED_APPS`. A file is left out when its name marks it as a development or test module
   (`dev`, `develop`, `development`, `local`, `test`, `tests` or `testing`, as in
-  `settings_dev.py` or `settings/local.py`), and so is test code.
+  `settings_dev.py` or `settings/local.py`), and so is test code. To find them OpsCrew reads up
+  to 5,000 of the app's Python files, those with `settings` in their path first, and warns when
+  the app has more.
 - **Gunicorn's configuration:** the `gunicorn.conf.py` in the app's folder, for `gunicorn` and
   `gunicorn-uvicorn`.
 - **With your own Dockerfile:** the file `app.dockerfile` names, whatever it is called, and the
@@ -248,7 +250,8 @@ anything. It reads only what the deployed image runs:
   file of that name in the repository is read; when several files share the name, none is.
 - **With Railpack:** the command Railpack starts. That is `deploy.startCommand` in the
   `railpack.json` of the build context when it sets one. Otherwise it is the `web:` line of the
-  app's `Procfile`, else its `worker:` line, else its other lines.
+  app's `Procfile`, else its `worker:` line, else its other lines. `railpack.json` is read as
+  Railpack reads it, so comments and trailing commas are fine.
 - **Debug mode:** the rules of `npx opscrew scan` for Django's `DEBUG = True` and Flask's debug
   mode (see [Security](security.md)), on the Python files in the app's folder, without test code.
   A finding that [`opscrew/scan.yaml`](security.md#what-the-scan-leaves-out) ignores for
@@ -262,16 +265,20 @@ and the change to make. These are serious:
 - the server restarts when the app's files change (`--reload`);
 - the app is served by a development server (`manage.py runserver`, `flask run`);
 - Flask's or Django's debug mode is on in production;
-- Django's `SECRET_KEY` is written in the settings, or has a fallback value there.
+- Django's `SECRET_KEY` is written in the settings, or has a fallback value there;
+- OpsCrew can't read `railpack.json` (it is not valid JSON, or its `deploy.startCommand` is not
+  text), so it can't check the command Railpack starts. Fix the file or remove it.
 
 **A lesser finding is shown as a warning** and the plan is written:
 
 - the server trusts forwarded headers from any address;
 - Django's `SECRET_KEY` falls back to a random key;
 - Django takes the request's scheme from a header any client can send;
-- Flask's `app.run(debug=True)` is under `if __name__ == "__main__":` and OpsCrew writes the
-  Dockerfile. Its server imports the app and never runs that block. With your own Dockerfile or
-  Railpack, which may run the file itself, the same line refuses the plan.
+- Flask's `app.run(debug=True)` is under `if __name__ == "__main__":`, indented below it or on
+  the same line, and OpsCrew writes the Dockerfile. Its server imports the app and never runs
+  that block. With your own Dockerfile or Railpack, which may run the file itself, the same line
+  refuses the plan. So does the guard written the other way round
+  (`if "__main__" == __name__:`), which OpsCrew does not read as one.
 
 Design knows the names of the app's environment variables, never their values, so a value you set
 later, such as `DEBUG=1`, is not part of this check.
@@ -287,6 +294,9 @@ starts. When one differs it warns and names it, with both values:
 ```text
 Dockerfile was written for other Python settings than the plan's: app.build.pythonWorkers (not set in the Dockerfile, 3 in the plan).
 ```
+
+A setting the plan leaves out shows as `not set in the plan`, with the runtime's own value when
+the Dockerfile holds one: `not set in the plan (the runtime's own, 80)`.
 
 The warning comes back on every design until the Dockerfile matches the plan. To make it match:
 
