@@ -58,6 +58,14 @@ type SharedPhase = (typeof SHARED_RULES)[SharedRuleRef]["phase"];
 const REFS = Object.keys(SHARED_RULES) as SharedRuleRef[];
 /** The phases of OpsCrew's rules, each once, in the order of {@link SHARED_RULES}. */
 const PHASES = [...new Set(REFS.map((ref) => SHARED_RULES[ref].phase))];
+/**
+ * The two probe rules. A hostname is in one of them, never both: the common one would go on
+ * blocking a WordPress site's sign-in (T8313).
+ */
+const PROBE_RULES: readonly SharedRuleRef[] = [
+  "opscrew-block-probes",
+  "opscrew-block-probes-wordpress",
+];
 /** The phase of the redirect rules, read only for a site hosted on Cloudflare. */
 const REDIRECT_PHASE = SHARED_RULES["opscrew-www-redirect"].phase;
 
@@ -758,15 +766,15 @@ export function planShared(
     const entrypoint = facts.entrypoints[phase];
     const planned: RuleChange[] = [];
     let blocked = false;
-    for (const ref of refs) {
-      const rule = planRule(
-        ref,
-        entrypoint,
-        hostnames[ref],
-        record?.hostnames[ref] ?? [],
-        facts.zonePlan,
-        planned,
-      );
+    const mine = (ref: SharedRuleRef) => record?.hostnames[ref] ?? [];
+    // A rule the plan deletes goes first: its slot is then free for a rule the plan adds (a site
+    // moving between the two probe rules), in the count and in the apply's order.
+    const deleted = refs.filter((ref) => deletesRule(ref, entrypoint, hostnames[ref], mine(ref)));
+    for (const ref of [...deleted, ...refs.filter((other) => !deleted.includes(other))]) {
+      const claimed = claimedInOtherProbeRule(ref, entrypoint, hostnames[ref], record);
+      const rule = claimed
+        ? { finding: claimed }
+        : planRule(ref, entrypoint, hostnames[ref], mine(ref), facts.zonePlan, planned);
       if ("finding" in rule) {
         findings.push(rule.finding);
         blocked = true;
@@ -1040,6 +1048,45 @@ function planRule(
 }
 
 /**
+ * True when the plan deletes the ref's rule: the app wants no hostname in it and holds every one
+ * it lists.
+ */
+function deletesRule(
+  ref: SharedRuleRef,
+  entrypoint: EntrypointRuleset | undefined,
+  hostnames: readonly string[],
+  mine: readonly string[],
+): boolean {
+  const rule = ownRule(ref, entrypoint);
+  const current = (rule && hostnamesOf(ref, rule)) ?? [];
+  return hostnames.length === 0 && current.length > 0 && current.every((h) => mine.includes(h));
+}
+
+/**
+ * The finding for the hostnames the app wants in one probe rule while the other one lists them and
+ * the app's record does not hold them there: another app's, or this app's from an earlier
+ * provision whose record is gone. Adding them would leave them in both rules, and the common one
+ * would go on blocking a WordPress site's sign-in. With the record, the plan takes them out of the
+ * other rule itself.
+ */
+function claimedInOtherProbeRule(
+  ref: SharedRuleRef,
+  entrypoint: EntrypointRuleset | undefined,
+  hostnames: readonly string[],
+  record: SharedRecord | undefined,
+): SharedFinding | undefined {
+  if (!PROBE_RULES.includes(ref)) return undefined;
+  for (const other of PROBE_RULES.filter((probe) => probe !== ref)) {
+    const rule = ownRule(other, entrypoint);
+    const listed = (rule && hostnamesOf(other, rule)) ?? [];
+    const mine = record?.hostnames[other] ?? [];
+    const claimed = hostnames.filter((h) => listed.includes(h) && !mine.includes(h));
+    if (claimed.length > 0) return hostnameClaimed(other, claimed);
+  }
+  return undefined;
+}
+
+/**
  * The deletion of the phase's ruleset once the plan leaves no rule in it: when the plan deletes
  * the last rules there, OpsCrew's, or when the app's record says it created the ruleset, which
  * holds no rule (a destroy whose delete of the entrypoint was not answered left it empty).
@@ -1210,7 +1257,11 @@ function noRuleSlot(ref: SharedRuleRef, count: number, plan: PlanLimits): Shared
   return {
     code: "no-rule-slot",
     message: `The zone's ${label} already hold ${plural(count, "rule")}, the most Cloudflare's ${plan.name} plan allows (${plan.limits[ref].toLocaleString("en-US")}), so OpsCrew cannot add its rule "${description}".`,
-    hint: `Delete or merge one of the zone's ${label} in the Cloudflare dashboard${upgrade}, then run the command again. OpsCrew needs one rule there for all its apps in the zone.`,
+    hint: `Delete or merge one of the zone's ${label} in the Cloudflare dashboard${upgrade}, then run the command again. ${
+      PROBE_RULES.includes(ref)
+        ? "OpsCrew needs one rule there for all its apps in the zone, and one more when a WordPress site is among them."
+        : "OpsCrew needs one rule there for all its apps in the zone."
+    }`,
   };
 }
 

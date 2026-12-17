@@ -751,6 +751,68 @@ describe("the probe rule of WordPress sites (T8313)", () => {
     expect(zone.userRulesText(WAF)).toBe(users);
   });
 
+  it("moves a site that stops being WordPress back to the common rule, the WordPress rule deleted first", async () => {
+    const zone = new FakeZone();
+    const blog = await deploy(zone, { hostnames: { [WORDPRESS]: BLOG } });
+
+    const back = await deploy(zone, { hostnames: { [BLOCK]: BLOG } }, blog.result.record);
+    expect(back.plan.findings).toEqual([]);
+    // The delete frees the slot the add takes, so it is counted and applied before it.
+    expect(kinds(back.plan)).toEqual(["delete-rule", "add-rule"]);
+    expect(back.result.record.hostnames).toEqual({ [BLOCK]: BLOG });
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({ expression: blockExpression(BLOG) });
+  });
+
+  it("moves the only site back also where the plan's rule slots are all used", async () => {
+    const zone = new FakeZone();
+    zone.plan = "free";
+    for (let i = 0; i < 4; i++) {
+      zone.seedRule(WAF, {
+        description: `user ${i}`,
+        expression: `(http.host eq "u${i}.example.com")`,
+        action: "block",
+      });
+    }
+    const users = zone.userRulesText(WAF);
+    const blog = await deploy(zone, { hostnames: { [WORDPRESS]: BLOG } });
+
+    const back = await deploy(zone, { hostnames: { [BLOCK]: BLOG } }, blog.result.record);
+    expect(back.plan.findings).toEqual([]);
+    expect(kinds(back.plan)).toEqual(["delete-rule", "add-rule"]);
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({ expression: blockExpression(BLOG) });
+    expect(zone.userRulesText(WAF)).toBe(users);
+  });
+
+  it("stops when the other probe rule lists the hostname for an app whose record does not hold it there", async () => {
+    // A WordPress site provisioned before, planned again without its record: in both rules the
+    // common one would go on blocking its sign-in.
+    const zone = new FakeZone();
+    await deploy(zone, { hostnames: { [BLOCK]: [...A, ...BLOG] } });
+    const plan = await planFor(zone, { hostnames: { [WORDPRESS]: BLOG } });
+    expect(plan.changes).toEqual([]);
+    expect(plan.findings).toMatchObject([
+      {
+        code: "hostname-claimed",
+        message: expect.stringContaining("blog.example.com"),
+      },
+    ]);
+    expect(plan.findings[0]?.message).toContain(
+      "OpsCrew: block probes for secrets and admin panels",
+    );
+    expect(plan.findings[0]?.message).not.toContain("WordPress sign-in left open");
+
+    // The other way round: the WordPress sites' rule lists it, the common rule is wanted.
+    const other = new FakeZone();
+    await deploy(other, { hostnames: { [WORDPRESS]: BLOG } });
+    const common = await planFor(other, { hostnames: { [BLOCK]: BLOG } });
+    expect(common.changes).toEqual([]);
+    expect(common.findings).toMatchObject([
+      { code: "hostname-claimed", message: expect.stringContaining(DESCRIPTION) },
+    ]);
+  });
+
   it("finds a WordPress rule changed outside OpsCrew and does not overwrite it", async () => {
     const zone = new FakeZone();
     const { result } = await deploy(zone, { hostnames: { [WORDPRESS]: BLOG } });
@@ -1166,6 +1228,20 @@ describe("findings", () => {
           "configuration rules already hold 10 rules, the most Cloudflare's Free plan allows (10)",
         ),
       },
+    ]);
+  });
+
+  it("says in the hint how many rules OpsCrew needs: one more in the WAF where a WordPress site is", async () => {
+    const more = "and one more when a WordPress site is among them.";
+    const common = await planFor(fullZone("free", 5, 10), { hostnames: both(A) });
+    expect(common.findings[0]?.hint).toContain(more);
+    expect(common.findings[1]?.hint).toContain(
+      "OpsCrew needs one rule there for all its apps in the zone.",
+    );
+    expect(common.findings[1]?.hint).not.toContain("WordPress");
+    const blog = await planFor(fullZone("free", 5, 0), { hostnames: { [WORDPRESS]: A } });
+    expect(blog.findings).toMatchObject([
+      { code: "no-rule-slot", hint: expect.stringContaining(more) },
     ]);
   });
 
