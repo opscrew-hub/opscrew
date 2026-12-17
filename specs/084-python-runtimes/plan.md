@@ -53,3 +53,10 @@
 - **Managed clouds:** `build.python*` is outside 084's scope there, and the guide says so.
 - **The CLI's help text:** T8407 may add `build.python*` to the CLI's `--set` help, as T8312 did for `build.php*`.
 - **083 and 084's `--set` readers:** 083's `phpSetFlags` refuses any unknown `build.*` flag, while 084's `pythonSetFlags` reads only `build.python*` and passes the rest on. Whichever wave merges second chains the two in `design/run.ts`, with a test that each wave's flags reach its own reader.
+- **Flask's debug in code** (the T8407 review, finding 4):
+  - `app.run(debug=True)` under an `if __name__ == "__main__":` guard warns (medium) with OpsCrew's Dockerfile, since no runtime runs that block. Outside such a guard it refuses.
+  - Design honours `opscrew/scan.yaml`'s ignores for `config/flask-debug` and `config/django-debug`.
+- **RSGI:** `pythonInterface: rsgi` is refused with OpsCrew's Dockerfile, because detection finds no RSGI application. The renderer's RSGI path stays for a later detection of one.
+- **The sizer's plan step:** the Dockerfile renders `OPSCREW_PYTHON_FALLBACK_*` from the plan's resources, so a container with no CPU limit is sized from the server's CPUs, not the default 2. This is the spec's chain: cgroup, then the plan, then 2 CPUs and 512 MiB. It was found in the T8407 review and is fixed in T8407, which may touch `packages/iac-templates/src/python/` for it.
+- **Requirement includes:** an include counts only when the image copies its file (`requirements*.txt` in the app's folder). A requirement with an environment marker counts as installed.
+- **A test seam:** `@opscrew/plan-schema` may export a test-only way to set the Python release gate, so tests don't mock its internal path.
