@@ -72,7 +72,9 @@ export function createGameQuery(options: GameQueryOptions): GameQuery {
         if (age >= 0 && age < GAME_QUERY_REUSE_MS) return Promise.resolve(kept.sample);
       }
       const startedIn = run;
-      inFlight = queryA2s({ createSocket, host, port, now }).then((sample) => {
+      inFlight = queryA2s({ createSocket, host, port, now }).then((result) => {
+        // Frozen: every caller in the window gets this one object.
+        const sample = Object.freeze(result);
         inFlight = undefined;
         kept = startedIn === run ? { sample, endedAt: now() } : undefined;
         return sample;

@@ -108,6 +108,18 @@ describe("createGameQuery", () => {
     expect(sockets).toHaveLength(2);
   });
 
+  it("freezes the sample it shares, so no caller can change it for the others", async () => {
+    const { gameQuery } = setup();
+    const first = await gameQuery.sample(true);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(() => {
+      (first as { players?: number }).players = 99;
+    }).toThrow(TypeError);
+    const again = await gameQuery.sample(true);
+    expect(again).toBe(first);
+    expect(again).toMatchObject({ players: 0 });
+  });
+
   it("runs a new query 10 seconds after the last one ended", async () => {
     const { gameQuery, sockets } = setup();
     await gameQuery.sample(true);
