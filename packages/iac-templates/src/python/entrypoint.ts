@@ -8,12 +8,11 @@
  * plan.md`). Without arguments, the image's default, the entrypoint starts the web server: it
  * checks the drain seconds (`OPSCREW_PYTHON_DRAIN_SECONDS`, which the web command passes to the
  * server's graceful-shutdown setting) and `/tmp`, sizes the workers ({@link pythonSizerSh}'s
- * `opscrew_python_size`, except on Daphne and Hypercorn, which run one process) and `exec`s the
- * web command.
- * With arguments, the command a Celery or RQ worker, a cron runner or the release command runs, it
- * `exec`s that command as it is, without the web server's steps. The renderers set the image's
- * `ENTRYPOINT` and no `CMD`: an `ENTRYPOINT` clears the base image's `CMD`, so the web service,
- * which sets no command, starts it without arguments.
+ * `opscrew_python_size`, except on Daphne, which runs one process, and Hypercorn, which runs one
+ * worker) and `exec`s the web command. With arguments, the command a Celery or RQ worker, a cron
+ * runner or the release command runs, it `exec`s that command as it is, without the web server's
+ * steps. The renderers set the image's `ENTRYPOINT` and no `CMD`: an `ENTRYPOINT` clears the base
+ * image's `CMD`, so the web service, which sets no command, starts it without arguments.
  */
 import type { PythonRuntime } from "@opscrew/plan-schema";
 import { pythonSizerSh } from "./sizer";

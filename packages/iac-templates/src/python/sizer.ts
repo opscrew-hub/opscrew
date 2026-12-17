@@ -7,12 +7,16 @@
  * {@link pythonSizerEnv}'s environment and the entrypoint runs {@link pythonSizerSh}'s
  * `opscrew_python_size`, which reads the limits from the cgroup when the container starts, logs the
  * count and exports it as `OPSCREW_PYTHON_WORKERS`; {@link pythonSizing} works the same count out
- * from the plan's limits for `design`. Daphne runs one process, so it is not sized.
+ * from the plan's limits for `design`. Daphne runs one process and Hypercorn one worker (until a
+ * release fixes pgjones/hypercorn#386), so neither is sized.
  */
 import type { PythonRuntime } from "@opscrew/plan-schema";
 
-/** The runtimes the sizer serves: every Python runtime but Daphne, which runs one process. */
-export type SizedPythonRuntime = Exclude<PythonRuntime, "daphne">;
+/**
+ * The runtimes the sizer serves: every Python runtime but Daphne, which runs one process, and
+ * Hypercorn, which runs one worker.
+ */
+export type SizedPythonRuntime = Exclude<PythonRuntime, "daphne" | "hypercorn">;
 
 /** A runtime's worker budget. */
 export interface PythonWorkerProfile {
@@ -30,7 +34,6 @@ export const PYTHON_WORKER_PROFILES: Readonly<Record<SizedPythonRuntime, PythonW
   "gunicorn-uvicorn": { cpuMultiplier: 1, reserveMb: 96, perWorkerMb: 80 },
   uvicorn: { cpuMultiplier: 1, reserveMb: 96, perWorkerMb: 80 },
   granian: { cpuMultiplier: 1, reserveMb: 64, perWorkerMb: 64 },
-  hypercorn: { cpuMultiplier: 1, reserveMb: 96, perWorkerMb: 80 },
 };
 
 /** A container's CPUs and memory, in MiB. */

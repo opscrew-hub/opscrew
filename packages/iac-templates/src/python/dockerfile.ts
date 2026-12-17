@@ -230,6 +230,8 @@ export function pythonWebCommand(
       `--interface=${served.interface}`,
       workers,
       `--workers-kill-timeout=${drain}`,
+      // Without it, Granian stops every worker and exits when one dies.
+      "--respawn-failed-workers",
       ...(at === undefined ? [] : [`--working-dir=${at}`]),
       ...(factory ? ["--factory", served.target.slice(0, -2)] : [served.target]),
     ];
@@ -283,7 +285,7 @@ const SERVER_TITLE: Record<PythonRuntime, string> = {
   "gunicorn-uvicorn": "Gunicorn with Uvicorn's ASGI workers (uvicorn-worker)",
   uvicorn: "Uvicorn with its own workers",
   granian: "Granian with its workers",
-  hypercorn: "Hypercorn with its workers",
+  hypercorn: "Hypercorn with one worker",
   daphne: "Daphne, Django Channels' server, in one process",
 };
 

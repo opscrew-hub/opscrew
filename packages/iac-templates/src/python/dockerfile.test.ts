@@ -284,8 +284,12 @@ describe("the Granian image (pythonRuntime granian)", () => {
 
   it("runs Granian's sized workers over the app's interface, killing a worker only after the drain", () => {
     expect(execLine(dockerfile)).toBe(
-      `exec granian --host=0.0.0.0 --port=8000 --interface=asgi "--workers=\${OPSCREW_PYTHON_WORKERS}" "--workers-kill-timeout=\${OPSCREW_PYTHON_DRAIN_SECONDS}" app.main:api`,
+      `exec granian --host=0.0.0.0 --port=8000 --interface=asgi "--workers=\${OPSCREW_PYTHON_WORKERS}" "--workers-kill-timeout=\${OPSCREW_PYTHON_DRAIN_SECONDS}" --respawn-failed-workers app.main:api`,
     );
+  });
+
+  it("respawns a worker that dies, instead of stopping every worker and exiting", () => {
+    expect(execLine(dockerfile)).toContain(" --respawn-failed-workers ");
   });
 
   it("trusts no forwarded header itself: Granian has no setting for it, so the app's framework decides", () => {
