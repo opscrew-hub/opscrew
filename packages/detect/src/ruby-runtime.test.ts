@@ -184,6 +184,107 @@ describe("the gems an app installs in production", () => {
   });
 });
 
+describe("a Gemfile and Gemfile.lock in the shapes real apps have", () => {
+  it("reads GIT, PATH and GEM specs, skips CHECKSUMS, and follows platforms, git and group options", async () => {
+    const signals = await runtimeOf({
+      Gemfile: lines(
+        'source "https://rubygems.org"',
+        'ruby file: ".ruby-version" # Bundler reads it',
+        "",
+        'git "https://github.com/rails/rails.git", branch: "main" do',
+        '  gem "rails" # edge Rails',
+        "end",
+        "",
+        'gem "puma", ">= 5.0", group: :production # the web server',
+        'gem "propshaft"',
+        'gem "admin_engine", path: "engines/admin_engine"',
+        "",
+        "platforms :ruby do",
+        '  gem "thruster", require: false # HTTP/2 in front of Puma',
+        "end",
+        "",
+        'gem "falcon", group: [:development, :test] # trying it out',
+        "",
+        "group :development do",
+        '  gem "web-console"',
+        "end",
+      ),
+      "Gemfile.lock": lines(
+        "GIT",
+        "  remote: https://github.com/rails/rails.git",
+        `  revision: ${"a".repeat(40)}`,
+        "  branch: main",
+        "  specs:",
+        "    rails (8.1.0.alpha)",
+        "      railties (= 8.1.0.alpha)",
+        "    railties (8.1.0.alpha)",
+        "      thor (~> 1.0, >= 1.2.2)",
+        "",
+        "PATH",
+        "  remote: engines/admin_engine",
+        "  specs:",
+        "    admin_engine (0.1.0)",
+        "      importmap-rails (>= 2.0)",
+        "",
+        "GEM",
+        "  remote: https://rubygems.org/",
+        "  specs:",
+        "    bootsnap (1.18.4)",
+        "      msgpack (~> 1.2)",
+        "    falcon (0.51.1)",
+        "      async-http (~> 0.75)",
+        "    importmap-rails (2.1.0)",
+        "    propshaft (1.1.0)",
+        "    puma (6.6.0)",
+        "      nio4r (~> 2.0)",
+        "    thor (1.3.2)",
+        "    thruster (0.1.13)",
+        "    thruster (0.1.13-x86_64-linux)",
+        "    web-console (4.2.1)",
+        "      bootsnap (>= 1.0)",
+        "",
+        "PLATFORMS",
+        "  ruby",
+        "  x86_64-linux",
+        "",
+        "DEPENDENCIES",
+        "  admin_engine!",
+        "  falcon",
+        "  propshaft",
+        "  puma (>= 5.0)",
+        "  rails!",
+        "  thruster",
+        "  web-console",
+        "",
+        "CHECKSUMS",
+        "  admin_engine (0.1.0)",
+        `  bootsnap (1.18.4) sha256=${"b".repeat(64)}`,
+        `  falcon (0.51.1) sha256=${"c".repeat(64)}`,
+        `  puma (6.6.0) sha256=${"d".repeat(64)}`,
+        "",
+        "RUBY VERSION",
+        "   ruby 4.0.0p0",
+        "",
+        "BUNDLED WITH",
+        "   2.7.2",
+      ),
+      "config/storage.yml": "local:\n  service: Disk\n",
+    });
+    expect(signals).toEqual({
+      // thruster from the platforms block; falcon only in the [:development, :test] array group.
+      servers: ["puma", "thruster"],
+      // The GIT section's rails 8.1.0.alpha.
+      railsMajor: 8,
+      // Only web-console, a development gem, brings bootsnap; CHECKSUMS lists it but installs nothing.
+      bootsnap: false,
+      ruby: { version: "4.0.0", minor: "4.0", from: "Gemfile.lock", file: "Gemfile.lock" },
+      // importmap only through the PATH gem admin_engine.
+      assetPipelines: ["importmap", "propshaft"],
+      activeStorage: true,
+    });
+  });
+});
+
 describe("the Ruby version", () => {
   const versionOf = async (files: Record<string, string>, appDir?: string) =>
     (await runtimeOf({ Gemfile: 'gem "puma"\n', ...files }, appDir)).ruby;
