@@ -199,6 +199,18 @@ export {
 } from "./python-runtime";
 export { ENABLED_PYTHON_RUNTIMES } from "./python-runtime-gate";
 export * from "./requirements";
+export {
+  RUBY_BUILD_FIELD_KINDS,
+  RUBY_RUNTIME_MATRIX,
+  RUBY_RUNTIMES,
+  RUBY_VERSIONS,
+  type RubyBuildField,
+  type RubyFramework,
+  type RubyRuntime,
+  RubyRuntimeSchema,
+  type RubyVersion,
+} from "./ruby-runtime";
+export { ENABLED_RUBY_RUNTIMES } from "./ruby-runtime-gate";
 export * from "./scan-config";
 export {
   publicServiceVariableNames,
