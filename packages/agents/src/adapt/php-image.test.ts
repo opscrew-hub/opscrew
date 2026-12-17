@@ -4,8 +4,20 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { IMAGES, PHP_RUNTIME_IMAGES, phpFpmSupervisorSh } from "@opscrew/iac-templates";
-import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import {
+  IMAGES,
+  PHP_RUNTIME_IMAGES,
+  phpFpmSupervisorSh,
+  TOOLS,
+  toolDownloadUrl,
+} from "@opscrew/iac-templates";
+import {
+  type AppBuild,
+  AwsTargetSchema,
+  AzureTargetSchema,
+  type DeployPlan,
+  type ProjectFacts,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeFacts, testPlan } from "../testing";
 import { renderDockerFiles } from "./build-files";
@@ -87,6 +99,54 @@ describe("renderPhpImage", () => {
     // Laravel's storage folders are its user's.
     expect(dockerfile).toContain("chown");
     expect(image.files[1]?.content).toContain("vendor");
+  });
+
+  it("times PHP-FPM's supervisor to a managed compute's stop grace and builds for its CPU (T8311)", async () => {
+    const dir = await repo({ "composer.json": LARAVEL_COMPOSER, "public/index.php": "<?php\n" });
+    const compute = (service: string, config: Record<string, unknown>) => ({
+      service,
+      why: "PHP",
+      alternatives: [],
+      monthlyCostUsd: 10,
+      config,
+    });
+    const fargate = (config: Record<string, unknown> = {}) =>
+      AwsTargetSchema.parse({
+        provider: "aws",
+        mode: "aws-managed",
+        region: "us-east-1",
+        preset: "balanced",
+        compute: "ecs-fargate",
+        components: { compute: compute("ecs-fargate", config) },
+      });
+    const containerApps = AzureTargetSchema.parse({
+      provider: "azure",
+      mode: "azure-managed",
+      region: "westeurope",
+      preset: "lean",
+      compute: "container-apps",
+      components: { compute: compute("container-apps", { minReplicas: 0, maxReplicas: 3 }) },
+    });
+    const dockerfileOn = async (target: DeployPlan["target"], timeout: number) => {
+      const plan = {
+        ...phpPlan({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: timeout }),
+        target,
+      };
+      const image = await renderPhpImage(dir, facts("laravel", { webRoot: "public" }), plan);
+      return image?.files[0]?.content ?? "";
+    };
+    // ECS Fargate kills the container 120 seconds after SIGTERM (the web task's stopTimeout), not
+    // the 70 a server would give a 60-second timeout; Container Apps 30.
+    const onFargate = await dockerfileOn(fargate(), 60);
+    expect(onFargate).toContain(phpFpmSupervisorSh(120).trimEnd());
+    expect(onFargate).not.toContain(phpFpmSupervisorSh(70).trimEnd());
+    expect(await dockerfileOn(containerApps, 28)).toContain(phpFpmSupervisorSh(30).trimEnd());
+    // Fargate runs arm64 unless compute.architecture says x86_64, as the AWS deploy builds it.
+    expect(onFargate).toContain(toolDownloadUrl("tini", "arm64"));
+    expect(onFargate).toContain(TOOLS.tini.sha256.arm64);
+    expect(await dockerfileOn(fargate({ architecture: "x86_64" }), 60)).toContain(
+      toolDownloadUrl("tini", "amd64"),
+    );
   });
 
   it("builds a Symfony app with its own stages and detection's AssetMapper", async () => {

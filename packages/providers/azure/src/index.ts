@@ -149,6 +149,9 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.domain === undefined ? {} : { domain: input.domain }),
       ...(input.dnsProvider === undefined ? {} : { dnsProvider: input.dnsProvider }),
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
+      ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
+      ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       github: {
         owner,
         repo,

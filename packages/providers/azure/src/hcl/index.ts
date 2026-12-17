@@ -19,6 +19,7 @@
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import {
+  AzureProviderError,
   azureAppResourceName,
   azureDbServerName,
   azureKeyVaultName,
@@ -34,6 +35,15 @@ export interface RenderAzureHclContext {
   readonly domain?: string;
   readonly dnsProvider?: string;
   readonly containerPort?: number;
+  /**
+   * The app's plain, non-secret environment variables (the contract's `appEnv`): Container Apps'
+   * container gets each; any other compute refuses them ({@link checkedAzureAppEnv}).
+   */
+  readonly appEnv?: Readonly<Record<string, string>>;
+  /** The app's secret variables' names, which `appEnv` may never hold. */
+  readonly secretNames?: readonly string[];
+  /** Container Apps' `termination_grace_period_seconds`; absent: the platform's default (30). */
+  readonly stopGraceSeconds?: number;
   readonly github: {
     readonly owner: string;
     readonly repo: string;
@@ -546,6 +556,22 @@ locals {
   const cpu = typeof computeCfg.cpu === "number" ? computeCfg.cpu : 0.5;
   const memoryGb = typeof computeCfg.memoryGb === "number" ? computeCfg.memoryGb : 1;
   const zoneRedundant = computeCfg.zoneRedundant === true;
+  const envBlocks = checkedAzureAppEnv(ctx)
+    .map(
+      ([envName, value]) => `
+      env {
+        name  = ${hclString(envName)}
+        value = ${hclString(value)}
+      }`,
+    )
+    .join("\n");
+  const grace = ctx.stopGraceSeconds;
+  if (grace !== undefined && (!Number.isInteger(grace) || grace < 0 || grace > 600)) {
+    throw new AzureProviderError(
+      "INVALID_INPUT",
+      `The app's stop grace is ${grace} seconds, and Container Apps takes a whole number from 0 to 600. Run opscrew design again, which sets it.`,
+    );
+  }
 
   return `resource "azurerm_container_app_environment" "app" {
   name                       = ${hclString(`cae-${name}`)}
@@ -576,12 +602,12 @@ resource "azurerm_container_app" "app" {
   template {
     min_replicas = ${minReplicas}
     max_replicas = ${maxReplicas}
-
+${grace === undefined ? "" : `    termination_grace_period_seconds = ${grace}\n`}
     container {
       name   = "app"
       image  = var.container_image
       cpu    = ${cpu}
-      memory = ${hclString(`${memoryGb}Gi`)}
+      memory = ${hclString(`${memoryGb}Gi`)}${envBlocks}
     }
   }
 
@@ -994,7 +1020,50 @@ output "log_analytics_workspace_id" {
 ${staticIpOutput}${asuidOutput}`;
 }
 
+/** A name a shell and Container Apps take for an environment variable. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The app's plain environment variables (the contract's `appEnv`), checked: names a shell takes,
+ * none of the app's secrets (a secret never goes in as a plain value), single-line values, and
+ * only on Container Apps, whose container takes them. Sorted by name, so the HCL is stable.
+ */
+export function checkedAzureAppEnv(
+  ctx: Pick<RenderAzureHclContext, "target" | "appEnv" | "secretNames">,
+): [name: string, value: string][] {
+  const entries = Object.entries(ctx.appEnv ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+  if (entries.length === 0) return [];
+  if (ctx.target.compute !== "container-apps") {
+    throw new AzureProviderError(
+      "INVALID_INPUT",
+      `OpsCrew passes plain environment variables (${entries.map(([n]) => n).join(", ")}) to the app only on Container Apps, not on ${ctx.target.compute}. Move the app to Container Apps (--set compute=container-apps) and run opscrew design again.`,
+    );
+  }
+  for (const [name, value] of entries) {
+    if (!ENV_NAME.test(name)) {
+      throw new AzureProviderError(
+        "INVALID_INPUT",
+        `The environment variable name "${name}" can't name a variable: use letters, digits and underscores, not starting with a digit. Fix app.env in opscrew/plan.yaml and try again.`,
+      );
+    }
+    if (ctx.secretNames?.includes(name) === true) {
+      throw new AzureProviderError(
+        "INVALID_INPUT",
+        `${name} is one of the app's secrets, so it can't also go in as a plain environment variable, where its value would be in the infrastructure files. Run opscrew design again, which keeps secrets apart.`,
+      );
+    }
+    if (/[\r\n\0]/.test(value)) {
+      throw new AzureProviderError(
+        "INVALID_INPUT",
+        `The value of ${name} must be a single line. Fix it in opscrew/plan.yaml and try again.`,
+      );
+    }
+  }
+  return entries;
+}
+
 export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedCloudRenderedFile[] {
+  checkedAzureAppEnv(ctx);
   const files: ManagedCloudRenderedFile[] = [
     { path: "versions.tf", content: renderVersionsTf(), kind: "iac" },
     { path: "variables.tf", content: renderVariablesTf(ctx), kind: "iac" },

@@ -25,6 +25,7 @@ import {
 import { type DeployPlan, type ProjectFacts, targetArch } from "@opscrew/plan-schema";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appDirOf, under } from "../design/code-changes";
+import { managedImageArch, managedStopGraceSeconds } from "../design/managed-php";
 import { phpFrameworkOf, readPhpSiteTexts, readsWpCron, WP_CRON_LINE } from "../design/php-runtime";
 
 /**
@@ -99,8 +100,12 @@ async function wordpressSite(
  * context's `.dockerignore` (its PHP block: the build installs `vendor/` itself). PHP-FPM gets
  * the app's build stages (Symfony's own, else the shared Composer stage, or the app as it is
  * without a composer.json), detection's WordPress site with its files, the private networks as
- * the proxies nginx trusts, and the plan's stop grace (`stopGraceSecondsOf`); Octane on
- * FrankenPHP its own. Undefined for any other build.
+ * the proxies nginx trusts, and the plan's stop grace: on a managed cloud its compute's
+ * (`managedStopGraceSeconds`: ECS Fargate's 120 seconds, Container Apps' 30, Cloud Run's 10), so
+ * PHP-FPM's supervisor finishes its ordered shutdown before the platform kills the container;
+ * else `stopGraceSecondsOf`. Octane on FrankenPHP its own. The image is built for the platform's
+ * architecture (`managedImageArch`: ECS Fargate's arm64, as the AWS deploy builds it), else the
+ * plan's. Undefined for any other build.
  * @throws OpsCrewError `INVALID_INPUT` with the renderer's plain message when the image can't be
  * rendered safely (a runtime this release doesn't build, an extension without a pin, a WordPress
  * layout it can't serve, the shared check's `high` findings).
@@ -118,7 +123,7 @@ export async function renderPhpImage(
   const signals = await phpRuntimeSignals(root, facts.appDir);
   const needs = await detectPhpNeeds(root, facts.appDir);
   const extensions = [...new Set(needs.extensions.map((name) => INSTALLER_NAMES[name] ?? name))];
-  const arch = targetArch(plan.target);
+  const arch = managedImageArch(plan.target) ?? targetArch(plan.target);
   const digest = resolveImageDigest === undefined ? {} : { resolveImageDigest };
   try {
     if (build.runtime === "frankenphp-octane") {
@@ -169,7 +174,7 @@ export async function renderPhpImage(
       webRoot: facts.webRoot ?? "public",
       extensions,
       trustedProxies: { caddy: PROXY_NETWORKS, kamalProxy: PROXY_NETWORKS },
-      stopGraceSeconds: stopGraceSecondsOf(plan),
+      stopGraceSeconds: managedStopGraceSeconds(plan) ?? stopGraceSecondsOf(plan),
       appStages,
       ...(site === undefined ? {} : { wordpress: site }),
     });

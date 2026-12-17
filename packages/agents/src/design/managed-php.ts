@@ -7,14 +7,28 @@
  * compute lets a request run.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
+import { detectPhpNeeds } from "@opscrew/detect";
+import { phpRuntimeEnvironment, phpRuntimeOf } from "@opscrew/iac-templates";
 import {
+  type AppBuild,
   type AwsComputeKind,
   type AzureComputeKind,
+  type DeployPlan,
   type GcpComputeKind,
   PHP_BUILD_FIELD_KINDS,
   type PhpBuildField,
   type ProjectFacts,
 } from "@opscrew/plan-schema";
+import { phpRuntimeSignals } from "../analyze/php";
+import { fixedProductionValue } from "../shared/app-env";
+import { appBuildOf, chooseBuilder } from "./builder";
+import {
+  designPhpBuild,
+  PHP_SET_FIELDS,
+  type PhpSettings,
+  phpFrameworkOf,
+  phpSettingsOf,
+} from "./php-runtime";
 
 /** What one managed compute gives a PHP runtime. */
 export interface ManagedPhpCapability {
@@ -40,9 +54,9 @@ export interface ManagedPhpCapability {
  * Sources (checked 2026-12-16):
  * - ECS Fargate: `stopTimeout` defaults to 30 seconds and is at most 120 ("Amazon ECS task
  *   definition parameters for Fargate", docs.aws.amazon.com/AmazonECS/latest/developerguide/
- *   task_definition_parameters.html). The row uses 30, the default the web task gets today
- *   (`@opscrew/provider-aws` sets `stopTimeout` only on workers); it rises to 120 once the web
- *   task's `stopTimeout` is set from the bounded request timeout. A bind mount lives as long as
+ *   task_definition_parameters.html). The row uses 120: a PHP runtime's web task gets it as its
+ *   `stopTimeout` ({@link managedStopGraceSeconds}, which `@opscrew/provider-aws` renders, T8311).
+ *   A bind mount lives as long as
  *   the task's containers and is removed when the task stops ("Use bind mounts with Amazon ECS",
  *   bind-mounts.html); Amazon EFS volumes keep files (same page, "Storage options").
  * - Cloud Run: on shutdown "requests already being processed are given time to complete", then
@@ -64,7 +78,7 @@ export const MANAGED_PHP_TARGETS = {
     "ecs-fargate": {
       title: "ECS Fargate",
       tmp: "ephemeral bind mount",
-      stopGraceSeconds: 30,
+      stopGraceSeconds: 120,
       fileShare: "Amazon EFS",
       setFlag: "compute.service=ecs-fargate",
     },
@@ -243,12 +257,14 @@ export interface ManagedPhpNotesInput extends ManagedPhpInput {
  * them: the request timeout the compute lowered the 60-second default to, with the figures; for
  * PHP-FPM a stop grace shorter than the user's request timeout plus its supervisor's 2-second
  * margin (a request in flight is then cut off when the app is replaced); and for Symfony without a domain,
- * that `DEFAULT_URI` waits for the service's URL.
+ * that the user supplies `DEFAULT_URI`.
  * @throws OpsCrewError as {@link requireManagedPhpTarget} does.
  */
 export function managedPhpNotes(input: ManagedPhpNotesInput): {
   lines: string[];
   warnings: string[];
+  /** {@link requireManagedPhpTarget}'s result: undefined when the build sets no PHP field. */
+  timeout?: ManagedPhpRequestTimeout;
 } {
   const lines: string[] = [];
   const warnings: string[] = [];
@@ -290,11 +306,16 @@ export function managedPhpNotes(input: ManagedPhpNotesInput): {
     (domain === undefined || domain === "")
   ) {
     const title = row?.title ?? CLOUD_TITLES[input.cloud];
+    // On AWS and Google Cloud a value reaches the app only as a secret; on Azure none does.
+    const yours =
+      input.cloud === "azure"
+        ? "OpsCrew passes no value of yours to an app on Azure, so the domain is the way to set it there."
+        : "Or, after the first deploy, give DEFAULT_URI that URL as one of the app's secrets: set secret: true on DEFAULT_URI in app.env of opscrew/plan.yaml, set DEFAULT_URI to the URL in the environment you run `npx opscrew provision` from, and run it again.";
     warnings.push(
-      `Symfony's router reads DEFAULT_URI, the app's address, and without a domain OpsCrew can't fill it on ${title}: the service's URL is known only once it runs. After the first deploy, set DEFAULT_URI to that URL in the app's production values, or give the app a domain in \`opscrew interview\`.`,
+      `You supply DEFAULT_URI, the app's address Symfony's router reads: OpsCrew fills it only from a domain, and on ${title} the service's URL is known only once it runs. Give the app a domain in \`opscrew interview\` and run \`opscrew design\` again, and OpsCrew fills DEFAULT_URI and APP_ENV=prod. ${yours}`,
     );
   }
-  return { lines, warnings };
+  return { lines, warnings, ...(timeout === undefined ? {} : { timeout }) };
 }
 
 /** The PHP fields `build` sets, in {@link PHP_BUILD_FIELD_KINDS}'s order. */
@@ -328,4 +349,228 @@ function refuse(target: string, reason: string, hint: string): OpsCrewError {
     `${target} is not offered for this app: ${reason}. Nothing was written.`,
     { hint },
   );
+}
+
+/**
+ * The managed computes whose containers take the app's plain environment variables (the
+ * renderers' `appEnv`): those of {@link MANAGED_PHP_TARGETS}, and ECS on EC2. Design derives
+ * Symfony's `DEFAULT_URI` and `APP_ENV` only there.
+ */
+export const MANAGED_ENV_COMPUTES: Readonly<Record<ManagedPhpCloud, readonly string[]>> = {
+  aws: ["ecs-fargate", "ecs-ec2"],
+  gcp: ["cloud-run"],
+  azure: ["container-apps"],
+};
+
+/**
+ * The plan's variables `env` with Symfony's `APP_ENV` and `DEFAULT_URI` as a managed design plans
+ * them (T8311): derived from the domain, on a compute of {@link MANAGED_ENV_COMPUTES}, so
+ * {@link managedAppEnv} gives `prod` and `https://<domain>`, as the server path does. The domain
+ * gives the value, so it replaces the user's own entry of either (a secret `DEFAULT_URI` set
+ * before there was a domain), and `APP_ENV` is never Laravel's `production`. For another app,
+ * without a domain, or on another compute, an earlier plan's derived entries go (the compute
+ * can't take them, or nothing fills them) and the user's own stay: then the note of
+ * {@link managedPhpNotes} says the user supplies `DEFAULT_URI`.
+ */
+export function managedSymfonyEnv(input: {
+  readonly cloud: ManagedPhpCloud;
+  readonly compute: string;
+  readonly facts: Pick<ProjectFacts, "frameworks">;
+  readonly domain: string | undefined;
+  readonly env: DeployPlan["app"]["env"];
+}): DeployPlan["app"]["env"] {
+  const names = ["APP_ENV", "DEFAULT_URI"];
+  const applies =
+    phpFrameworkOf(input.facts) === "symfony" &&
+    input.domain !== undefined &&
+    input.domain.trim() !== "" &&
+    MANAGED_ENV_COMPUTES[input.cloud].includes(input.compute);
+  if (!applies) {
+    return input.env.filter((v) => !(names.includes(v.name) && v.source === "derived"));
+  }
+  return [
+    ...input.env.filter((v) => !names.includes(v.name)),
+    ...names.map((name) => ({ name, secret: false, source: "derived" as const })),
+  ];
+}
+
+/** What {@link managedPhpBuild} reads. */
+export interface ManagedPhpBuildInput {
+  /** The repository's root, which detection's PHP signals read. */
+  readonly root: string;
+  readonly facts: ProjectFacts;
+  /** The app's build as `opscrew/declared.yaml` declares it, whose PHP fields design reads. */
+  readonly declared: Partial<Record<PhpBuildField, unknown>> | undefined;
+  /** The declared fragment's path. */
+  readonly file: string;
+  /** The PHP fields of `opscrew design --set build.*`. */
+  readonly set: PhpSettings;
+  /** {@link requireManagedPhpTarget}'s bound, which the plan records. */
+  readonly timeout: ManagedPhpRequestTimeout;
+  /** `opscrew design`, for the proposals' commands. */
+  readonly command: string;
+}
+
+/**
+ * The plan's `app.build` for a PHP runtime on a managed cloud (T8311), as the server path designs
+ * it (`chooseBuilder`, then `designPhpBuild`), so `adapt` writes the same Dockerfile and the cloud
+ * builds the same image: with the request timeout {@link requireManagedPhpTarget} bounded, which
+ * OpsCrew's Dockerfile applies. The managed design reads no earlier plan.yaml's build: the
+ * settings come from `--set` and `opscrew/declared.yaml`, which the compute's checks read too.
+ * @throws OpsCrewError `INVALID_INPUT` for an app that isn't PHP, a builder `chooseBuilder`
+ * refuses, and every refusal of `designPhpBuild`.
+ */
+export async function managedPhpBuild(
+  input: ManagedPhpBuildInput,
+): Promise<{ build: AppBuild; lines: string[]; warnings: string[] }> {
+  const { facts } = input;
+  const declared = phpSettingsOf(input.declared);
+  const choice = chooseBuilder(facts, undefined, "amd64");
+  if ("refused" in choice) {
+    throw new OpsCrewError("INVALID_INPUT", choice.refused, {
+      hint: "Then run `opscrew design` again.",
+    });
+  }
+  if (choice.runtime.language !== "php") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `PHP runtime settings (app.build.php*) are only for a PHP app, and analyze found ${choice.runtime.language}.`,
+      {
+        hint: "Remove them from opscrew/declared.yaml and --set, then run `opscrew design` again.",
+      },
+    );
+  }
+  const php = designPhpBuild({
+    facts,
+    signals: await phpRuntimeSignals(input.root, facts.appDir),
+    needs: await detectPhpNeeds(input.root, facts.appDir),
+    builder: choice.builder,
+    chosen: choice.chosen,
+    ...(Object.keys(declared).length === 0
+      ? {}
+      : { declared: { settings: declared, file: input.file } }),
+    set: input.set,
+    command: input.command,
+  });
+  const generated = php.builder === "generated-dockerfile";
+  const settings: PhpSettings = generated
+    ? { ...php.settings, phpRequestTimeoutSeconds: input.timeout.timeoutSeconds }
+    : php.settings;
+  const build = appBuildOf(
+    {
+      ...choice,
+      builder: php.builder,
+      ...(php.reason === undefined ? {} : { reason: php.reason }),
+      ...(generated ? { probe: "php" as const } : {}),
+      php: settings,
+    },
+    facts,
+  );
+  return { build, lines: php.lines, warnings: [...choice.warnings, ...php.warnings] };
+}
+
+/** The row of {@link MANAGED_PHP_TARGETS} of a managed plan's compute, if any. */
+function rowOf(target: DeployPlan["target"]): ManagedPhpCapability | undefined {
+  if (target.provider !== "aws" && target.provider !== "gcp" && target.provider !== "azure") {
+    return undefined;
+  }
+  return (MANAGED_PHP_TARGETS[target.provider] as Partial<Record<string, ManagedPhpCapability>>)[
+    target.compute
+  ];
+}
+
+/**
+ * The stop grace of a PHP runtime's web container on a managed cloud (T8311): its compute's in
+ * {@link MANAGED_PHP_TARGETS} (ECS Fargate's 120 seconds, which the web task's `stopTimeout`
+ * gets; Container Apps' 30; Cloud Run's fixed 10). PHP-FPM's supervisor times its ordered
+ * shutdown to it. Undefined for any other plan, which keeps the platform's default.
+ */
+export function managedStopGraceSeconds(plan: DeployPlan): number | undefined {
+  if (phpRuntimeOf(plan) === undefined) return undefined;
+  return rowOf(plan.target)?.stopGraceSeconds;
+}
+
+/**
+ * The architecture a managed cloud builds the image for, when the plan's own reading
+ * (`targetArch`) doesn't know it: ECS Fargate runs arm64 unless `compute.architecture` is
+ * x86_64, as `@opscrew/provider-aws` builds and runs it. Undefined for any other target.
+ */
+export function managedImageArch(target: DeployPlan["target"]): "amd64" | "arm64" | undefined {
+  if (target.provider !== "aws" || target.compute !== "ecs-fargate") return undefined;
+  return target.components.compute?.config.architecture === "x86_64" ? "amd64" : "arm64";
+}
+
+/**
+ * The app's plain, non-secret environment variables on a managed cloud, for the renderers'
+ * `appEnv` (T8311): a PHP runtime's sizer and Octane settings (`phpRuntimeEnvironment`, as on a
+ * server), and each derived variable OpsCrew fills: Symfony's `APP_ENV` (`prod`) and
+ * `DEFAULT_URI` (`https://<domain>`). A derived variable the user marked secret is left out (it
+ * goes in as a secret).
+ * @throws OpsCrewError `INVALID_INPUT` when one of them is a planned secret's name: a secret never
+ * goes in as a plain value.
+ */
+export function managedAppEnv(plan: DeployPlan): Record<string, string> {
+  const env: Record<string, string> = { ...phpRuntimeEnvironment(plan) };
+  for (const variable of plan.app.env) {
+    if (variable.source !== "derived" || variable.secret) continue;
+    const value =
+      variable.name === "DEFAULT_URI"
+        ? plan.dns.domain === undefined
+          ? undefined
+          : `https://${plan.dns.domain}`
+        : fixedProductionValue(variable.name, plan);
+    if (value !== undefined) env[variable.name] = value;
+  }
+  const secret = plan.app.env.filter((v) => v.secret && Object.hasOwn(env, v.name));
+  if (secret.length > 0) {
+    const names = listText(secret.map((v) => v.name));
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${names} ${secret.length === 1 ? "is" : "are"} marked secret in app.env of opscrew/plan.yaml, and OpsCrew sets ${secret.length === 1 ? "it" : "them"} as a plain value the cloud shows in the app's settings, so nothing was rendered.`,
+      {
+        hint: `Remove secret: true from ${names} in app.env of opscrew/plan.yaml (OpsCrew sets ${secret.length === 1 ? "it" : "them"}, never you), then run the command again.`,
+      },
+    );
+  }
+  return env;
+}
+
+/**
+ * What a managed plan gives its renderers beside the rest (T8311): the app's plain environment
+ * ({@link managedAppEnv}) as `appEnv` when there is any, and a PHP runtime's stop grace
+ * ({@link managedStopGraceSeconds}). Empty for any other plan, so its files stay as they were.
+ * @throws OpsCrewError as {@link managedAppEnv} does.
+ */
+export function managedRenderInputs(plan: DeployPlan): {
+  appEnv?: Record<string, string>;
+  stopGraceSeconds?: number;
+} {
+  const appEnv = managedAppEnv(plan);
+  const stopGraceSeconds = managedStopGraceSeconds(plan);
+  return {
+    ...(Object.keys(appEnv).length === 0 ? {} : { appEnv }),
+    ...(stopGraceSeconds === undefined ? {} : { stopGraceSeconds }),
+  };
+}
+
+/**
+ * One note per PHP field of an earlier plan.yaml's `app.build` (`recorded`, the same cloud's)
+ * that the new build doesn't keep (T8311 review L1): a managed design reads its PHP settings only
+ * from `opscrew/declared.yaml` and `--set`, so a hand edit of plan.yaml would otherwise go
+ * unsaid. Empty without an earlier build.
+ */
+export function planPhpFieldsNotUsed(
+  cloudTitle: string,
+  recorded: Partial<Record<PhpBuildField, unknown>> | undefined,
+  build: Partial<Record<PhpBuildField, unknown>> | undefined,
+): string[] {
+  const before = phpSettingsOf(recorded) as Record<string, unknown>;
+  const now = phpSettingsOf(build) as Record<string, unknown>;
+  const settable: readonly string[] = PHP_SET_FIELDS;
+  return Object.keys(before)
+    .filter((field) => JSON.stringify(before[field]) !== JSON.stringify(now[field]))
+    .map(
+      (field) =>
+        `app.build.${field} from the earlier opscrew/plan.yaml (a hand edit or an earlier --set) isn't kept on ${cloudTitle}; set it in opscrew/declared.yaml${settable.includes(field) ? ` or with --set build.${field}=<value>` : ""}.`,
+    );
 }

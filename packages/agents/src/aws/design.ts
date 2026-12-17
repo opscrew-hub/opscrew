@@ -22,10 +22,16 @@ import {
   readArtifact,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
-import { managedPhpNotes } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  managedSymfonyEnv,
+  planPhpFieldsNotUsed,
+} from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -353,6 +359,21 @@ export async function runAwsDesign(
   });
   lines.push(...php.lines);
   warnings.push(...php.warnings);
+  // The PHP runtime's build, as the server path designs it, so adapt writes the same image (T8311).
+  const phpBuild =
+    php.timeout === undefined
+      ? undefined
+      : await managedPhpBuild({
+          root: deps.paths.root,
+          facts,
+          declared: rawDeclared?.app?.build,
+          file: declaredPath,
+          set: phpSet,
+          timeout: php.timeout,
+          command: `opscrew design${await appFlag(deps.paths.root, deps.paths.app)}`,
+        });
+  lines.push(...(phpBuild?.lines ?? []));
+  warnings.push(...(phpBuild?.warnings ?? []));
   warnings.push(...designed.warnings);
 
   const envName = deps.paths.environment;
@@ -399,7 +420,14 @@ export async function runAwsDesign(
       name: appName,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
-      env: keptAppEnv(awsAppEnv(rawFacts), previous, architecture?.generatedAt),
+      env: managedSymfonyEnv({
+        cloud: "aws",
+        compute: finalTarget.compute,
+        facts,
+        domain: requirements.domain,
+        env: keptAppEnv(awsAppEnv(rawFacts), previous, architecture?.generatedAt),
+      }),
+      ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     target: finalTarget,
     processes: { workers: designed.workers, cron: [] },
@@ -434,7 +462,12 @@ export async function runAwsDesign(
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const plan = applied.plan;
-  for (const line of [...applied.lines, ...notUsed]) {
+  // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
+  const planNotUsed =
+    previous?.target.provider === "aws"
+      ? planPhpFieldsNotUsed("AWS", previous.app.build, plan.app.build)
+      : [];
+  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);
