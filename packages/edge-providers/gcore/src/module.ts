@@ -186,11 +186,12 @@ resource "gcore_cdn_resource" "this" {
 
 # Included on Gcore CDN Free tier (1 TB/month): blocks common secret and admin-panel probes at the edge.
 # A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
+# Its xmlrpc.php stays blocked at any depth (Bedrock serves WordPress from /wp).
 resource "gcore_cdn_rule" "block_probes" {
   count       = var.proxied && var.waf_custom_rules ? 1 : 0
   resource_id = gcore_cdn_resource.this[0].id
   name        = "OpsCrew block common probes"
-  rule        = var.wordpress ? "^/(\\\\.env|\\\\.git/|xmlrpc\\\\.php|phpmyadmin)" : "^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)"
+  rule        = var.wordpress ? "^/(\\\\.env|\\\\.git/|(.*/)?xmlrpc\\\\.php|phpmyadmin)" : "^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)"
   rule_type   = 0
   weight      = 0
   active      = true
