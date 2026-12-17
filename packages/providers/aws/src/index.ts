@@ -105,6 +105,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.preset === undefined ? {} : { preset: input.preset }),
       ...(input.pins === undefined ? {} : { pins: input.pins as Record<string, unknown> }),
       ...(input.runsWorkers === undefined ? {} : { runsWorkers: input.runsWorkers }),
+      ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
     });
     return {
       target: res.target,
@@ -120,10 +121,14 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ),
     };
   },
-  applyOverrides: ({ target, setFlags }) => {
+  applyOverrides: ({ target, setFlags, wafCustomRules }) => {
     const parsedTarget = AwsTargetSchema.parse(target);
     const entries = setFlags.map(parseAwsSetFlag);
-    const result = applyAwsOverrides(parsedTarget, setFlags);
+    const result = applyAwsOverrides(
+      parsedTarget,
+      setFlags,
+      wafCustomRules === false ? { wafCustomRules: false } : {},
+    );
     return {
       target: result.target,
       beforeMonthlyUsd: result.beforeMonthlyUsd,
@@ -169,6 +174,8 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.appEnv === undefined ? {} : { appEnv: input.appEnv }),
       ...(input.stopGraceSeconds === undefined ? {} : { stopGraceSeconds: input.stopGraceSeconds }),
       ...(input.wordpress === true ? { wordpress: true } : {}),
+      ...(input.wordpressXmlrpc === true ? { wordpressXmlrpc: true } : {}),
+      ...(input.wafCustomRules === false ? { wafCustomRules: false } : {}),
     });
   },
   renderWorkflow: (input) =>

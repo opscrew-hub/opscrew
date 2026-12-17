@@ -223,6 +223,61 @@ describe("design: PHP runtimes (083)", () => {
     expect(proxied.reporter.text()).toContain(note);
   });
 
+  // T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php.
+  it("keeps security.wordpressXmlrpc across a re-design and says xmlrpc.php is open; warns for another app", async () => {
+    const facts = makeFacts({
+      name: "blog",
+      languages: ["php"],
+      packageManager: "none",
+      frameworks: [{ name: "wordpress", path: "." }],
+      appKind: "fullstack",
+      port: 8080,
+      webRoot: ".",
+      files: { dir: "wp-content/uploads" },
+      services: [{ kind: "mysql", evidence: ["framework:wordpress"] }],
+    });
+    const behindCloudflare = async (deps: TestPhaseDeps) =>
+      writeArtifact(
+        "requirements",
+        deps.paths.files.requirements,
+        makeRequirements({ dnsProvider: "cloudflare", domain: "blog.example.com" }),
+      );
+    const site = await setup(facts, { "index.php": "<?php\n", "wp-settings.php": "<?php\n" });
+    await behindCloudflare(site);
+    const first = await runDesign(site, { catalog: euCatalog() });
+    // Off by default: the plan has no such line, and the note names the setting.
+    expect(first.plan.security).not.toHaveProperty("wordpressXmlrpc");
+    expect(await readFile(site.paths.files.plan, "utf8")).not.toContain("wordpressXmlrpc");
+    expect(site.reporter.text()).toContain("set security.wordpressXmlrpc: true");
+
+    await writeArtifact("plan", site.paths.files.plan, {
+      ...first.plan,
+      security: { ...first.plan.security, wordpressXmlrpc: true },
+    });
+    const again = await runDesign(site, { catalog: euCatalog() });
+    expect(again.plan.security.wordpressXmlrpc).toBe(true);
+    expect(await readFile(site.paths.files.plan, "utf8")).toContain("wordpressXmlrpc: true");
+    expect(site.reporter.text()).toContain(
+      "and /xmlrpc.php for Jetpack and the WordPress mobile apps (security.wordpressXmlrpc in opscrew/plan.yaml).",
+    );
+    expect(again.warnings.join("\n")).not.toContain("wordpressXmlrpc");
+
+    // Another app with the setting: kept as written, and design says it changes nothing.
+    const other = await setup(laravel(), { "composer.json": COMPOSER });
+    await behindCloudflare(other);
+    const plain = await runDesign(other, { catalog: euCatalog() });
+    expect(plain.warnings.join("\n")).not.toContain("wordpressXmlrpc");
+    await writeArtifact("plan", other.paths.files.plan, {
+      ...plain.plan,
+      security: { ...plain.plan.security, wordpressXmlrpc: true },
+    });
+    const warned = await runDesign(other, { catalog: euCatalog() });
+    expect(warned.plan.security.wordpressXmlrpc).toBe(true);
+    expect(warned.warnings.join("\n")).toContain(
+      "security.wordpressXmlrpc is set in opscrew/plan.yaml, but this app isn't a WordPress site, so it changes nothing",
+    );
+  });
+
   it("refuses PostgreSQL for a WordPress site analyzed before OpsCrew planned MySQL for it", async () => {
     const facts = makeFacts({
       name: "blog",

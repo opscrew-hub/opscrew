@@ -16,6 +16,7 @@ import {
   readPhpSiteTexts,
   WP_CRON_LINE,
   wordpressProbeNote,
+  wordpressXmlrpcIgnored,
 } from "./php-runtime";
 
 const signals = (o: Partial<PhpRuntimeSignals> = {}): PhpRuntimeSignals => ({
@@ -511,6 +512,42 @@ describe("wordpressProbeNote", () => {
   it("says nothing for any other app, or without the rule", () => {
     expect(wordpressProbeNote(facts("laravel"), true)).toBeUndefined();
     expect(wordpressProbeNote(facts("wordpress"), false)).toBeUndefined();
+    expect(wordpressProbeNote(facts("laravel"), true, true)).toBeUndefined();
+    expect(wordpressProbeNote(facts("wordpress"), false, true)).toBeUndefined();
+  });
+
+  // T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php.
+  it("names the setting that opens xmlrpc.php, and says when it is open", () => {
+    const blocked = wordpressProbeNote(facts("wordpress"), true);
+    expect(blocked).toBe(wordpressProbeNote(facts("wordpress"), true, false));
+    expect(blocked).toContain(
+      "Jetpack and the WordPress mobile apps call /xmlrpc.php: to open it for them, set security.wordpressXmlrpc: true in opscrew/plan.yaml, then run opscrew provision.",
+    );
+    expect(wordpressProbeNote(facts("wordpress"), true, true)).toBe(
+      "The edge in front of this WordPress site blocks probes for /.env, /.git and /phpmyadmin, and leaves /wp-admin and /wp-login.php open so you can sign in, and /xmlrpc.php for Jetpack and the WordPress mobile apps (security.wordpressXmlrpc in opscrew/plan.yaml).",
+    );
+  });
+});
+
+describe("wordpressXmlrpcIgnored", () => {
+  const plan = (wordpressXmlrpc?: boolean): DeployPlan => {
+    const base = testPlan({ domain: "blog.example.com" });
+    return wordpressXmlrpc === undefined
+      ? base
+      : { ...base, security: { ...base.security, wordpressXmlrpc } };
+  };
+
+  it("says the setting changes nothing for an app that isn't a WordPress site", () => {
+    expect(wordpressXmlrpcIgnored(plan(true).security, facts("laravel"))).toBe(
+      "security.wordpressXmlrpc is set in opscrew/plan.yaml, but this app isn't a WordPress site, so it changes nothing: an edge's probe rule in front of it still blocks /xmlrpc.php. Remove the setting.",
+    );
+    expect(wordpressXmlrpcIgnored(plan(true).security, facts())).toBeDefined();
+  });
+
+  it("says nothing for a WordPress site, or without the setting", () => {
+    expect(wordpressXmlrpcIgnored(plan(true).security, facts("wordpress"))).toBeUndefined();
+    expect(wordpressXmlrpcIgnored(plan(false).security, facts("laravel"))).toBeUndefined();
+    expect(wordpressXmlrpcIgnored(plan().security, facts("laravel"))).toBeUndefined();
   });
 });
 

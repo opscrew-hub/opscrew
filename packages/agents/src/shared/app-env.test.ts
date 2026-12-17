@@ -411,6 +411,47 @@ describe("connection settings under the app's own names (FR-814)", () => {
     ).rejects.toThrow("PLUGINS must be a single line.");
   });
 
+  it("gives a variable marked as a build secret to the build's secrets only, never the build arguments or the app", async () => {
+    const token = fakeSecret("github-token", "composer");
+    const auth = JSON.stringify({
+      "http-basic": { "repo.example.com": { username: "token", password: token } },
+    });
+    const env: Env = [
+      { name: "COMPOSER_AUTH", secret: true, source: "user", buildSecret: true },
+      { name: "NEXT_PUBLIC_SITE", secret: false, source: "user" },
+      { name: "STRIPE_SECRET_KEY", secret: true, source: "user" },
+    ];
+    const result = await assembleAppEnv({
+      plan: plan(env),
+      ask: async (question) => ({
+        value:
+          question.name === "COMPOSER_AUTH"
+            ? auth
+            : question.name === "NEXT_PUBLIC_SITE"
+              ? "https://shop.example.com"
+              : "x",
+      }),
+      password: () => "db-password-0123456789",
+    });
+    expect(result.buildSecrets).toBe(`COMPOSER_AUTH=${auth}\n`);
+    expect(result.buildEnv).toBe("NEXT_PUBLIC_SITE=https://shop.example.com\n");
+    expect(result.buildEnv).not.toContain(token);
+    expect(result.appEnv).not.toContain("COMPOSER_AUTH");
+    expect(result.appEnv).not.toContain(token);
+    expect(result.values.build).toEqual({
+      COMPOSER_AUTH: auth,
+      NEXT_PUBLIC_SITE: "https://shop.example.com",
+    });
+    expect(result.values.app).not.toHaveProperty("COMPOSER_AUTH");
+    // It is one line of the build's secrets: an auth.json pasted over several lines is refused.
+    await expect(
+      assembleAppEnv({
+        plan: plan(env.slice(0, 1)),
+        ask: async () => ({ value: JSON.stringify(JSON.parse(auth), null, 2) }),
+      }),
+    ).rejects.toThrow("COMPOSER_AUTH must be a single line.");
+  });
+
   it("takes the user's value for an alias whose service OpsCrew does not run", async () => {
     const env: Env = [{ name: "CELERY_BROKER_URL", secret: false, source: "derived" }];
     const result = await assembleAppEnv({

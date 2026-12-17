@@ -1,5 +1,5 @@
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
-import type { AwsComputeKind, UserScale } from "@opscrew/plan-schema";
+import { type AwsComputeKind, AwsTargetSchema, type UserScale } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   buildAwsV4AStringToSign,
@@ -18,7 +18,12 @@ import { AWS_CLOUDFRONT_TRAFFIC, cloudFrontMonthlyUsd } from "./pricing";
 
 function design(
   compute: AwsComputeKind,
-  options: { users?: UserScale; appKind?: "fullstack" | "worker"; region?: string } = {},
+  options: {
+    users?: UserScale;
+    appKind?: "fullstack" | "worker";
+    region?: string;
+    wafCustomRules?: boolean;
+  } = {},
 ) {
   return designAwsTarget({
     facts: {
@@ -37,6 +42,7 @@ function design(
     preset: "balanced",
     computeOverride: compute,
     ...(options.region === undefined ? {} : { pins: { region: options.region } }),
+    ...(options.wafCustomRules === undefined ? {} : { wafCustomRules: options.wafCustomRules }),
   }).target;
 }
 
@@ -47,6 +53,8 @@ function render(
     validated?: readonly string[];
     compute?: AwsComputeKind;
     wordpress?: boolean;
+    wordpressXmlrpc?: boolean;
+    wafCustomRules?: boolean;
   } = {},
 ) {
   const overridden = applyAwsOverrides(design(options.compute ?? "ecs-fargate"), sets).target;
@@ -76,6 +84,8 @@ function render(
     containerPort: 3000,
     sshAllowedCidrs: ["0.0.0.0/0"],
     ...(options.wordpress === undefined ? {} : { wordpress: options.wordpress }),
+    ...(options.wordpressXmlrpc === undefined ? {} : { wordpressXmlrpc: options.wordpressXmlrpc }),
+    ...(options.wafCustomRules === undefined ? {} : { wafCustomRules: options.wafCustomRules }),
   });
   const file = (name: string) => files.find((f) => f.path === `./${name}`)?.content ?? "";
   return { target, files, file };
@@ -92,6 +102,96 @@ describe("CloudFront's price (research R8.6)", () => {
     expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "us-east-1")).toBe(439.8);
     // Europe's request rate: 9,000 * $0.012.
     expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "eu-central-1")).toBe(457.8);
+  });
+
+  // T8315: with security.wafCustomRules off, a distribution behind a load balancer has no Function.
+  it("leaves the Function calls out when the distribution has no Function", () => {
+    expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["1k-10k"], "us-east-1", false)).toBe(0);
+    // 4,000 GB * $0.085 + 9,000 * $0.01, without the 98 * $0.10.
+    expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "us-east-1", false)).toBe(430);
+    expect(cloudFrontMonthlyUsd(AWS_CLOUDFRONT_TRAFFIC["10k-100k"], "us-east-1", true)).toBe(439.8);
+  });
+});
+
+describe("CloudFront's estimate follows security.wafCustomRules (T8315)", () => {
+  const users = "10k-100k" as const;
+  const pinned = (compute: AwsComputeKind, wafCustomRules?: boolean) =>
+    applyAwsOverrides(
+      design(compute, { users, ...(wafCustomRules === undefined ? {} : { wafCustomRules }) }),
+      ["pins.cloudFront=true"],
+      wafCustomRules === undefined ? {} : { wafCustomRules },
+    ).target.components.edge;
+
+  it("stops counting Function calls behind a load balancer with the rule off, and says so", () => {
+    const before = pinned("ecs-fargate");
+    const off = pinned("ecs-fargate", false);
+    expect(before?.monthlyCostUsd).toBe(439.8);
+    expect(off?.monthlyCostUsd).toBe(430);
+    expect(before?.why).toContain("a CloudFront Function blocks common probe paths (no AWS WAF)");
+    expect(before?.why).toContain("$0.10 per million Function calls");
+    expect(off?.why).not.toContain("Function");
+    expect(off?.why).toContain(
+      "no probe path is blocked there (security.wafCustomRules is off), and nothing is cached by default",
+    );
+    expect(off?.why).toContain(
+      "at $0.085/GB and $0.0100 per 10,000 HTTPS requests, after the free 1 TB and 10 million requests",
+    );
+    // On, written or not: the estimate and its words as before.
+    expect(pinned("ecs-fargate", true)).toEqual(before);
+  });
+
+  it("prices the offer the same way while CloudFront is off", () => {
+    const offer = (wafCustomRules?: boolean) =>
+      design("ecs-fargate", {
+        users,
+        ...(wafCustomRules === undefined ? {} : { wafCustomRules }),
+      }).components.edge?.alternatives.find((a) => a.service === "cloudfront-acm");
+    expect(offer()?.monthlyCostUsd).toBe(439.8);
+    expect(offer(false)?.monthlyCostUsd).toBe(430);
+    expect(offer(false)?.whyNot).not.toContain("Function");
+    expect(offer(true)).toEqual(offer());
+  });
+
+  it("keeps counting them on ec2-compose, whose Function stays for the origin's header", () => {
+    const before = pinned("ec2-compose");
+    expect(before?.service).toBe("cloudfront-acm");
+    expect(pinned("ec2-compose", false)).toEqual(before);
+  });
+
+  it("the provider's designTarget and applyOverrides take the plan's setting", () => {
+    const input = {
+      facts: { appKind: "fullstack", languages: ["python"], services: [], cronJobs: [] },
+      requirements: {
+        region: "us-east",
+        expectedMonthlyUsers: users,
+        uptime: "standard",
+        dataCriticality: "important",
+        budgetMonthly: { amount: 200, currency: "USD" },
+      },
+      preset: "balanced" as const,
+    };
+    const edgeOf = (target: unknown) => AwsTargetSchema.parse(target).components.edge;
+    const designed = (wafCustomRules?: boolean) =>
+      AWS_MANAGED_PROVIDER.designTarget?.({
+        ...input,
+        ...(wafCustomRules === undefined ? {} : { wafCustomRules }),
+      });
+    const offer = (target: unknown) =>
+      edgeOf(target)?.alternatives.find((a) => a.service === "cloudfront-acm")?.monthlyCostUsd;
+    expect(offer(designed()?.target)).toBe(439.8);
+    expect(offer(designed(false)?.target)).toBe(430);
+
+    const overridden = (wafCustomRules?: boolean) =>
+      AWS_MANAGED_PROVIDER.applyOverrides?.({
+        target: designed(wafCustomRules)?.target,
+        setFlags: ["pins.cloudFront=true"],
+        ...(wafCustomRules === undefined ? {} : { wafCustomRules }),
+      });
+    expect(edgeOf(overridden()?.target)?.monthlyCostUsd).toBe(439.8);
+    expect(edgeOf(overridden(false)?.target)?.monthlyCostUsd).toBe(430);
+    expect(
+      (overridden()?.afterMonthlyUsd ?? 0) - (overridden(false)?.afterMonthlyUsd ?? 0),
+    ).toBeCloseTo(9.8, 2);
   });
 });
 
@@ -595,6 +695,134 @@ describe("the CloudFront Function of a WordPress site leaves its sign-in open", 
       }).find((f) => f.path === "./cloudfront.tf")?.content ?? "";
     expect(functionOf(rendered(true)).blocked).not.toContain("/wp-login.php");
     expect(functionOf(rendered(false)).blocked).toContain("/wp-login.php");
+  });
+});
+
+// T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php; `security.wafCustomRules: false`
+// turns the probe rule off, as on the other edges.
+describe("the CloudFront Function follows the plan's probe settings", () => {
+  const setsOf = (compute: AwsComputeKind) =>
+    compute === "ecs-fargate"
+      ? ["pins.cloudFront=true", "edge.httpsListener=true"]
+      : ["pins.cloudFront=true"];
+  const validated = ["shop.example.com"];
+  const functionOf = (cloudfront: string) => {
+    const code = /code {4}= <<-EOT\n([\s\S]*?)\n {2}EOT/.exec(cloudfront)?.[1] ?? "";
+    const blocked = JSON.parse(/var BLOCKED = (\[.*\]);/.exec(code)?.[1] ?? "null") as string[];
+    return { code, blocked };
+  };
+  type Options = NonNullable<Parameters<typeof render>[1]>;
+  const cloudfront = (compute: AwsComputeKind, options: Options = {}) =>
+    render(setsOf(compute), { validated, compute, ...options }).file("cloudfront.tf");
+
+  for (const compute of ["ecs-fargate", "ec2-compose"] as const) {
+    it(`leaves a WordPress site's xmlrpc.php open with the setting, and only it (${compute})`, () => {
+      const site = cloudfront(compute, { wordpress: true });
+      const open = cloudfront(compute, { wordpress: true, wordpressXmlrpc: true });
+      expect(functionOf(site).blocked).toEqual(["/.env", "/.git/", "/xmlrpc.php", "/phpmyadmin"]);
+      expect(functionOf(open).blocked).toEqual(["/.env", "/.git/", "/phpmyadmin"]);
+      // Only the list of paths differs.
+      expect(open.replace(/var BLOCKED = .*;/, "")).toBe(site.replace(/var BLOCKED = .*;/, ""));
+    });
+
+    it(`renders every plan without the settings as before (${compute})`, () => {
+      const before = cloudfront(compute);
+      expect(cloudfront(compute, { wafCustomRules: true, wordpressXmlrpc: false })).toBe(before);
+      // The setting is a WordPress site's: any other app's rule still blocks xmlrpc.php.
+      expect(cloudfront(compute, { wordpressXmlrpc: true })).toBe(before);
+      const site = cloudfront(compute, { wordpress: true });
+      expect(cloudfront(compute, { wordpress: true, wafCustomRules: true })).toBe(site);
+      expect(cloudfront(compute, { wordpress: true, wordpressXmlrpc: false })).toBe(site);
+    });
+  }
+
+  it("lets xmlrpc.php through at any depth, and still answers 403 to the rest", () => {
+    const { code } = functionOf(
+      cloudfront("ecs-fargate", { wordpress: true, wordpressXmlrpc: true }),
+    );
+    const handler = new Function(`${code}\nreturn handler;`)() as (event: {
+      request: { uri: string };
+    }) => { statusCode?: number; uri?: string };
+    for (const uri of ["/xmlrpc.php", "/wp/xmlrpc.php", "/wp-login.php", "/wp-admin/"]) {
+      expect(handler({ request: { uri } })).toEqual({ uri });
+    }
+    for (const uri of ["/.env", "/.git/config", "/phpmyadmin/"]) {
+      expect(handler({ request: { uri } }).statusCode).toBe(403);
+    }
+  });
+
+  it("has no Function behind a load balancer with security.wafCustomRules off", () => {
+    const before = cloudfront("ecs-fargate");
+    const off = cloudfront("ecs-fargate", { wafCustomRules: false });
+    expect(before).toContain('resource "aws_cloudfront_function" "block_probes"');
+    expect(before).toContain("function_association {");
+    expect(off).not.toContain("aws_cloudfront_function");
+    expect(off).not.toContain("function_association");
+    expect(off).not.toContain("cloudfront_function_name");
+    // Nothing else changes: the distribution, its certificates and its origin.
+    const without = before
+      .replace(/locals \{\n {2}# CloudFront Function names[\s\S]*?\n {2}EOT\n\}\n/, "")
+      .replace(/\n {4}function_association \{[\s\S]*?\n {4}\}\n/, "");
+    expect(off).toBe(without);
+    // A WordPress site's too.
+    expect(cloudfront("ecs-fargate", { wafCustomRules: false, wordpress: true })).toBe(off);
+  });
+
+  it("keeps the Function on ec2-compose with the rule off, for the origin's header, and blocks no path", () => {
+    const before = cloudfront("ec2-compose");
+    const off = cloudfront("ec2-compose", { wafCustomRules: false });
+    expect(functionOf(off).blocked).toEqual([]);
+    expect(off).toContain(
+      "key_value_store_associations = [aws_cloudfront_key_value_store.origin_verify.arn]",
+    );
+    expect(off).toContain('event.request.headers["x-opscrew-origin-verify"]');
+    expect(off).toContain("function_association {");
+    expect(off).toContain(
+      'comment = "OpsCrew: injects origin-verification header from KVS (probe paths not blocked: security.wafCustomRules is off)"',
+    );
+    // The HCL comment above the Function follows the paths too (review N1): nothing answers 403.
+    const answers403 =
+      "# Answers 403 to common probes for secrets and admin panels before they reach the app (no AWS WAF).";
+    const headerOnly =
+      "# Adds the origin's verification header to each request; blocks no probe path (security.wafCustomRules is off).";
+    expect(before).toContain(`${answers403}\nresource "aws_cloudfront_function" "block_probes" {`);
+    expect(off).toContain(`${headerOnly}\nresource "aws_cloudfront_function" "block_probes" {`);
+    expect(off).not.toContain("# Answers 403");
+    expect(cloudfront("ecs-fargate")).toContain(answers403);
+    // Only the paths and the Function's two comments differ.
+    const same = (text: string) =>
+      text
+        .replace(/var BLOCKED = .*;/, "")
+        .replace(/comment = "OpsCrew: [^"]*header from KVS[^"]*"/, "")
+        .replace(/\n# [^\n]*\n(?=resource "aws_cloudfront_function" "block_probes")/, "\n");
+    expect(same(off)).toBe(same(before));
+  });
+
+  it("the provider's renderHcl passes the plan's two probe settings through", () => {
+    const target = render(setsOf("ecs-fargate"), { validated }).target;
+    const rendered = (probes: { wordpressXmlrpc?: boolean; wafCustomRules?: boolean }) =>
+      AWS_MANAGED_PROVIDER.renderHcl?.({
+        appName: "shop",
+        environment: "prod",
+        target,
+        domain: "shop.example.com",
+        githubRepo: "acme/shop",
+        containerPort: 3000,
+        wordpress: true,
+        ...probes,
+      }).find((f) => f.path === "./cloudfront.tf")?.content ?? "";
+    const before = rendered({});
+    expect(functionOf(before).blocked).toEqual(["/.env", "/.git/", "/xmlrpc.php", "/phpmyadmin"]);
+    expect(rendered({ wordpressXmlrpc: false, wafCustomRules: true })).toBe(before);
+    expect(functionOf(rendered({ wordpressXmlrpc: true })).blocked).toEqual([
+      "/.env",
+      "/.git/",
+      "/phpmyadmin",
+    ]);
+    const off = rendered({ wafCustomRules: false });
+    expect(off).toContain('resource "aws_cloudfront_distribution" "app"');
+    expect(off).not.toContain("aws_cloudfront_function");
+    expect(off).not.toContain("function_association");
   });
 });
 

@@ -101,7 +101,9 @@ with the recorded token pair so live traffic is never dropped.
   `BlockRequest` Edge Rule on the Pull Zone blocking `/.env`, `/.git/`, `/wp-admin`,
   `/wp-login.php`, `/xmlrpc.php`, and `/phpmyadmin` at the edge. For a
   [WordPress site](php-runtimes.md#the-edges-probe-rule) the rule leaves `/wp-admin` and
-  `/wp-login.php` open, so its owner can sign in, and blocks the other four.
+  `/wp-login.php` open, so its owner can sign in, and blocks the other four. With
+  [`security.wordpressXmlrpc: true`](php-runtimes.md#xmlrpcphp) it leaves that site's
+  `xmlrpc.php` open as well, for Jetpack and the WordPress mobile apps.
 
 ## What stays Cloudflare-only
 

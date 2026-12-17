@@ -343,6 +343,9 @@
               },
               "buildArg": {
                 "type": "boolean"
+              },
+              "buildSecret": {
+                "type": "boolean"
               }
             },
             "required": ["name", "secret", "source"],
@@ -4151,6 +4154,9 @@
         },
         "wafCustomRules": {
           "default": true,
+          "type": "boolean"
+        },
+        "wordpressXmlrpc": {
           "type": "boolean"
         },
         "imageScan": {

@@ -408,5 +408,41 @@ mark.
 - **Railpack** gets it as a build environment variable, through its build plan.
 
 A secret cannot be a build argument: OpsCrew refuses a plan with both `secret: true` and
-`buildArg: true` on a variable. A secret value the build needs reaches it only as a secret mount.
+`buildArg: true` on a variable. A secret value the build needs reaches it only as a secret mount
+(see [A secret the build reads](#a-secret-the-build-reads)).
 A value OpsCrew generates (`source: generated`) cannot be one either.
+
+### A secret the build reads
+
+A secret your build needs, such as the login of a private package registry, is marked with
+`buildSecret: true` in `opscrew/plan.yaml`, on a variable that is `secret: true`:
+
+```yaml
+app:
+  env:
+    - name: COMPOSER_AUTH
+      secret: true
+      source: user
+      buildSecret: true
+```
+
+It takes the path of the prefixed variables that are marked secret. `npx opscrew provision` asks
+for its value, and `npx opscrew values set COMPOSER_AUTH` changes it later. Its value must be one
+line. It reaches the build only as a BuildKit secret mount named like the variable: it is never a
+build argument, and it is not in the image's layers, configuration or provenance, in a log, or in
+the running app's environment. A later `npx opscrew design` keeps the mark.
+
+- **A Dockerfile** gets it as a secret mount, in the deploy workflow (also for a Portainer you
+  already run, whose image the workflow builds), in a GitLab, Azure or Bitbucket pipeline, and on
+  your own computer. Your own Dockerfile mounts it in the step that needs it, for example
+  `RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install`. OpsCrew's own
+  Dockerfile mounts one such secret: a PHP app's `COMPOSER_AUTH`, for
+  [private Composer packages](php-runtimes.md#private-composer-packages). OpsCrew refuses the mark
+  on any other variable there.
+- **Railpack** gets it as a build secret. Its `composer install` step reads the ones whose names
+  start with `COMPOSER`.
+- **Buildpacks** has no secret mounts, so OpsCrew refuses the mark there.
+
+OpsCrew also refuses the mark where no build could read it: on a managed cloud (AWS, Azure, Google
+Cloud), whose workflow builds the image without build secrets, on a hosting account, on
+Cloudflare's hosting and on GitHub Pages.

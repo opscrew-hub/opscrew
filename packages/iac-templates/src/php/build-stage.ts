@@ -5,7 +5,8 @@
  * The `build` stage starts from the renderer's own stage with PHP and the app's extensions, copies
  * the pinned Composer, and installs the app's packages with `--no-dev --no-scripts` from
  * `composer.json` and its lock. Private registries' credentials reach that one step only, as the
- * BuildKit secret `COMPOSER_AUTH` (the plan's secret build value of that name), never as an `ARG`,
+ * BuildKit secret `COMPOSER_AUTH` (the plan's variable of that name marked `buildSecret: true`,
+ * which every pipeline that builds the image passes from its secret store), never as an `ARG`,
  * an `ENV` or an `auth.json` in the image (Constitution IV). Once the secret is gone it copies the
  * app, dumps the optimized autoloader, which runs the app's `post-autoload-dump` scripts
  * (Laravel's `package:discover`, Filament's and Livewire's asset publishing) under a safe build

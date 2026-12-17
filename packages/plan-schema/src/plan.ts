@@ -1425,6 +1425,47 @@ function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 }
 
 /**
+ * The build secret OpsCrew's own Dockerfile mounts: Composer's credentials for private packages,
+ * which a PHP app's build stage gives its `composer install` step and nothing else.
+ */
+const COMPOSER_AUTH_BUILD_SECRET = "COMPOSER_AUTH";
+
+/**
+ * A variable marked `buildSecret: true` only where the image's build can mount it: never with a
+ * serverless target or a hosting account (no image is built), nor a managed cloud (its workflow
+ * builds the image without build secrets); never with Buildpacks (no secret mounts); and with
+ * OpsCrew's own Dockerfile only as a PHP app's {@link COMPOSER_AUTH_BUILD_SECRET}, the one secret
+ * it mounts for the mark (a client-exposed secret is mounted there by its name, without it). The
+ * user's own Dockerfile and Railpack get every build secret.
+ *
+ * Not checked here: a mark on a variable a planned service fills (`DATABASE_URL`). The catalog
+ * that names those variables is not this package's, and the app keeps getting such a value from
+ * its service, so that mark does nothing.
+ */
+function checkBuildSecrets(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const { provider } = plan.target;
+  const build = plan.app.build;
+  plan.app.env.forEach((variable, index) => {
+    if (variable.buildSecret !== true) return;
+    const { name } = variable;
+    const remove = `remove buildSecret from ${name}`;
+    const message =
+      isServerlessProvider(provider) || isHostingProvider(provider)
+        ? `is refused with ${targetName(provider)}: a build secret goes to the build of the app's image, and ${targetName(provider)} builds no image; ${remove}`
+        : isManagedCloudProvider(provider)
+          ? `is refused with a managed cloud target: its workflow builds the image without build secrets, so ${name} would never reach the build; ${remove}, or choose a server target`
+          : build?.builder === "buildpacks"
+            ? `is refused with Buildpacks: Buildpacks has no secret mounts, so ${name} would never reach the build; set app.build.builder to "railpack" or "own-dockerfile", or ${remove}`
+            : build?.builder === "generated-dockerfile" &&
+                !(build.runtime.language === "php" && name === COMPOSER_AUTH_BUILD_SECRET)
+              ? `is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's ${COMPOSER_AUTH_BUILD_SECRET}, which its Composer step mounts; build the image with your own Dockerfile, which can mount ${name}, or ${remove}`
+              : undefined;
+    if (message === undefined) return;
+    ctx.addIssue({ code: "custom", path: ["app", "env", index, "buildSecret"], message });
+  });
+}
+
+/**
  * Rules for the bounded game-server action agent (`plan.gameServer.agent`, ADR 0043, issue #162):
  * runs only on a cloud server OpsCrew creates or a Linux server the user already owns (never on
  * serverless, shared hosting, managed clouds, Portainer, localhost, or preview environments).
@@ -2901,6 +2942,14 @@ export const AppVariableSchema = z
      * false.
      */
     buildArg: z.boolean().optional(),
+    /**
+     * True when the image's build reads it as a BuildKit secret of its name, as a PHP app's
+     * Composer credentials (`COMPOSER_AUTH`): it reaches the build only as that secret mount,
+     * never as a build argument, an image layer or a log, and the running app does not get it.
+     * Only with `secret: true`, and only where a build can mount it ({@link checkBuildSecrets}).
+     * Absent means false.
+     */
+    buildSecret: z.boolean().optional(),
   })
   .superRefine((variable, ctx) => {
     if (DATA_ENCRYPTION_RESERVED_ENV_VARS.has(variable.name)) {
@@ -2908,6 +2957,13 @@ export const AppVariableSchema = z
         code: "custom",
         path: ["name"],
         message: `"${variable.name}" is OpsCrew's own encryption key name and cannot be declared as an app variable; choose another variable name`,
+      });
+    }
+    if (variable.buildSecret === true && !variable.secret) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["buildSecret"],
+        message: `${variable.name} is not secret, so it cannot be a build secret: a build secret is for a value that must stay out of the image. Set secret: true on it, or use buildArg for a value anyone may read.`,
       });
     }
     if (variable.buildArg !== true) return;
@@ -3209,6 +3265,13 @@ const DeployPlanFieldsSchema = z.strictObject({
         })
         .optional(),
       wafCustomRules: z.boolean().default(true),
+      /**
+       * Leaves a WordPress site's `/xmlrpc.php` open in the probe rule the edge in front of it has
+       * (`wafCustomRules`), which blocks it otherwise: Jetpack and the WordPress mobile apps call
+       * it (083, T8315). Read only for a WordPress site; the rule's other paths stay blocked.
+       * Absent: blocked.
+       */
+      wordpressXmlrpc: z.boolean().optional(),
       imageScan: z.boolean().default(true),
       /** Opt-in HTTP Basic Auth rendered on OpsCrew's reverse proxy (055). */
       basicAuth: BasicAuthSchema.optional(),
@@ -3516,6 +3579,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHeadscale(plan, ctx);
   checkGameServer(plan, ctx);
   checkAppCapAdd(plan, ctx);
+  checkBuildSecrets(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);
@@ -4494,6 +4558,9 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
       httpAllowedFrom:
         plan.security.httpAllowedFrom ?? (plan.dns.proxied ? ("edge" as const) : ("any" as const)),
       wafCustomRules: plan.security.wafCustomRules,
+      ...(plan.security.wordpressXmlrpc === undefined
+        ? {}
+        : { wordpressXmlrpc: plan.security.wordpressXmlrpc }),
       imageScan: plan.security.imageScan,
       ...(plan.security.basicAuth === undefined ? {} : { basicAuth: plan.security.basicAuth }),
       ...(plan.security.cloudflareAccess === undefined

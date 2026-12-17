@@ -43,6 +43,8 @@ function formatOutput(name: string, expr: string): string[] {
 
 /** Renders Gcore's root Terraform module block, variables, outputs, and tfvars. */
 export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
+  // Only a WordPress site's rule has the variant that leaves xmlrpc.php open (T8315).
+  const xmlrpc = input.wordpress === true && input.wordpressXmlrpc === true;
   const variables: EdgeVariableSpec[] = [
     ...(input.hasDomainVar
       ? []
@@ -75,6 +77,16 @@ export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
           },
         ]
       : []),
+    ...(xmlrpc
+      ? [
+          {
+            name: "gcore_wordpress_xmlrpc",
+            type: "bool",
+            description:
+              "The WordPress site's /xmlrpc.php stays open in the probe rule too, for Jetpack and the WordPress mobile apps.",
+          },
+        ]
+      : []),
     ...(input.manageDns
       ? [
           {
@@ -97,6 +109,7 @@ export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
     ...(input.wordpress === true
       ? ([["wordpress", "var.gcore_wordpress"]] as [string, string][])
       : []),
+    ...(xmlrpc ? ([["wordpress_xmlrpc", "var.gcore_wordpress_xmlrpc"]] as [string, string][]) : []),
     ["manage_dns", input.manageDns ? "true" : "false"],
     ...(input.manageDns
       ? ([
@@ -147,6 +160,7 @@ export function renderGcoreRoot(input: EdgeRootInput): EdgeRootContribution {
       gcore_proxied: input.proxied,
       gcore_waf_custom_rules: input.wafCustomRules,
       ...(input.wordpress === true ? { gcore_wordpress: true } : {}),
+      ...(xmlrpc ? { gcore_wordpress_xmlrpc: true } : {}),
       ...(input.manageDns
         ? {
             gcore_dns_zone: input.zone ?? input.domain,
