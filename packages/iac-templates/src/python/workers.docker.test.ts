@@ -8,8 +8,8 @@
  * read-only file system and no network: production Compose doesn't make the root read-only
  * (feature 084's plan), and the test shows the image needs nothing writable but `/tmp` and its
  * volumes. The Flask case keeps `media/`, a folder the repository already has, on a new volume
- * (`storage.files`), which the app's user must be able to write to. Requests come from inside the container (Python's `urllib` over loopback), standing in
- * for kamal-proxy.
+ * (`storage.files`), which the app's user must be able to write to. Requests come from inside
+ * the container (Python's `urllib` over loopback), standing in for kamal-proxy.
  *
  * Each case checks the server answers 200 as uid 10001 under tini, starts the sized workers,
  * trusts `X-Forwarded-Proto` from the proxy's loopback, finishes a request in flight when the
@@ -142,7 +142,10 @@ const CASES: Record<string, Case> = {
   },
 };
 
-/** Builds `c`'s image from a copy of its fixture, as `renderDockerAssets` writes it, and returns its tag. */
+/**
+ * Builds `c`'s image from a copy of its fixture, as `renderDockerAssets` writes it, and returns
+ * its tag.
+ */
 function build(c: Case): string {
   const dir = mkdtempSync(join(tmpdir(), "opscrew-python-image-"));
   dirs.push(dir);
@@ -200,7 +203,10 @@ async function start(tag: string, env: Record<string, string>, kept?: string): P
   }
 }
 
-/** A Python one-liner that GETs `argv[1]` over loopback as kamal-proxy would, and prints `<status> <body>`. */
+/**
+ * A Python one-liner that GETs `argv[1]` over loopback as kamal-proxy would, and prints
+ * `<status> <body>`.
+ */
 const GET = [
   "import sys, urllib.request as u",
   `r = u.urlopen(u.Request('http://127.0.0.1:${PORT}' + sys.argv[1], headers={'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '203.0.113.9'}), timeout=120)`,
