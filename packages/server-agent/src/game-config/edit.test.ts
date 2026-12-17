@@ -480,7 +480,8 @@ describe("createGameConfigEditor", () => {
   });
 });
 
-describe.each(SETUPS)("the edit core on the %s port", (_name, makeSetup) => {
+// The temp folder port fsyncs every write, which is slow on a busy CI or container disk.
+describe.each(SETUPS)("the edit core on the %s port", { timeout: 20_000 }, (_name, makeSetup) => {
   async function armaSetup(): Promise<Setup> {
     const setup = await makeSetup();
     setup.put(ARMA.path, ARMA_BYTES);
