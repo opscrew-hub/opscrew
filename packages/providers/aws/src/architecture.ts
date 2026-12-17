@@ -37,6 +37,9 @@ export const FIXED_ARCHITECTURE_COMPUTES: readonly string[] = [
  *
  * A `compute.architecture` that isn't arm64 or x86_64, or that differs from what an EC2 or
  * Lightsail compute runs, is refused in plain words.
+ *
+ * `targetArch()` in `@opscrew/plan-schema` mirrors this without refusing anything; a change here
+ * changes it too (`architecture.test.ts` compares them).
  */
 export function awsComputeArchitecture(target: AwsComputeShape): AwsCpuArchitecture {
   const cfg = target.components.compute?.config ?? {};

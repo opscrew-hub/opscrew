@@ -1,3 +1,4 @@
+import { AwsComputeKindSchema, AwsTargetSchema, targetArch } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   applyAwsOverrides,
@@ -223,5 +224,104 @@ describe("034 AWS image architecture matches the compute's design, HCL and build
       `compute.instanceType=${instanceType}`,
     ]);
     expect(awsComputeArchitecture(t)).toBe(arch);
+  });
+});
+
+/**
+ * The plan's own reading of the architecture (`targetArch` in `@opscrew/plan-schema`, which can't
+ * import this package) mirrors {@link awsComputeArchitecture}: every image built from the plan
+ * (the PHP and Python runtimes' tini, supercronic) is for the CPU the compute runs (#409). Each
+ * row is a compute and its `compute` config, as `plan.yaml` holds them.
+ */
+describe("targetArch() gives the architecture awsComputeArchitecture() runs (#409)", () => {
+  const COMPUTES = [
+    "ec2-compose",
+    "lightsail-containers",
+    "ecs-fargate",
+    "ecs-ec2",
+    "lambda-web",
+    "lambda-event",
+  ] as const;
+  const CONFIGS: readonly Record<string, unknown>[] = [
+    {},
+    { architecture: "arm64" },
+    { architecture: "x86_64" },
+    { instanceType: "t4g.small" },
+    { instanceType: "t3.small" },
+    { instanceType: "m7gd.large" },
+    { instanceType: "c6in.large" },
+    { instanceType: "t4g.small", architecture: "arm64" },
+    { instanceType: "t3.small", architecture: "x86_64" },
+    { instanceType: "t4g.small", architecture: "x86_64" },
+    { instanceType: "t3.small", architecture: "arm64" },
+    { power: "nano", scale: 1 },
+    { cpu: 512, memory: 1024 },
+  ];
+
+  /** An AWS target of `plan.yaml` with `compute` and its compute `config`. */
+  const planTarget = (compute: string, config?: Record<string, unknown>) =>
+    AwsTargetSchema.parse({
+      provider: "aws",
+      mode: "aws-managed",
+      region: "us-east-1",
+      preset: "lean",
+      compute,
+      components:
+        config === undefined
+          ? {}
+          : { compute: { service: compute, config, monthlyCostUsd: 12, why: "fixture" } },
+    });
+
+  /** What this package runs and builds for `target`, in the plan's names; undefined when it refuses the config. */
+  const runs = (target: ReturnType<typeof planTarget>): "amd64" | "arm64" | undefined => {
+    try {
+      return awsComputeArchitecture(target) === "arm64" ? "arm64" : "amd64";
+    } catch {
+      return undefined;
+    }
+  };
+
+  const ROWS = COMPUTES.flatMap((compute) =>
+    [undefined, ...CONFIGS].map((config) => ({
+      compute,
+      config,
+      name: `${compute} ${config === undefined ? "without a compute component" : JSON.stringify(config)}`,
+    })),
+  );
+
+  it.each(ROWS)("$name", ({ compute, config }) => {
+    const target = planTarget(compute, config);
+    const expected = runs(target);
+    // A config this package refuses never reaches a build, so the plan's reading of it is free.
+    if (expected === undefined) return;
+    expect(targetArch(target)).toBe(expected);
+  });
+
+  it("covers every AWS compute, and both architectures for each that runs both", () => {
+    const seen = new Map<string, Set<string>>();
+    for (const { compute, config } of ROWS) {
+      const arch = runs(planTarget(compute, config));
+      if (arch !== undefined) seen.set(compute, (seen.get(compute) ?? new Set()).add(arch));
+    }
+    expect(
+      Object.fromEntries([...seen].map(([compute, archs]) => [compute, [...archs].sort()])),
+    ).toEqual({
+      "ec2-compose": ["amd64", "arm64"],
+      "lightsail-containers": ["amd64"],
+      "ecs-fargate": ["amd64", "arm64"],
+      "ecs-ec2": ["amd64", "arm64"],
+      "lambda-web": ["arm64"],
+      "lambda-event": ["amd64", "arm64"],
+    });
+    expect([...seen.keys()].sort()).toEqual([...AwsComputeKindSchema.options].sort());
+  });
+
+  it("the designed targets agree too", () => {
+    for (const v of VARIANTS) {
+      const t = v.target();
+      expect(targetArch(AwsTargetSchema.parse(t)), v.name).toBe(
+        v.arch === "arm64" ? "arm64" : "amd64",
+      );
+    }
   });
 });

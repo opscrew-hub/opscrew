@@ -120,7 +120,7 @@
 ## Lead decisions (T8310, 2026-12-17)
 
 - **`xmlrpc.php` behind an edge:** it stays blocked for a WordPress site, as OpsCrew's probe rule has always blocked it for every app. T8306c's "it stays open by default" holds for the app itself: nginx doesn't deny it, so it is open without an edge. A per-app setting to open it behind the edge is T8315.
-- **Private Composer packages:** they are not supported yet. The guide says so, and T8314 builds it.
+- **Private Composer packages:** they were not supported when T8310 merged; T8314 adds them (see its decisions below).
 - **The managed PHP matrix's `tmp` field** is removed, since nothing read it. OpsCrew mounts nothing at `/tmp` on a managed compute.
 
 ## Lead decisions (T8314, 2026-12-17)
@@ -133,3 +133,17 @@
   - on a hosting account, Cloudflare hosting and GitHub Pages, where no image is built.
 - **Design and the mark:** `chooseBuilder` doesn't read the mark. If design picks Buildpacks for such an app, the plan refusal names the cause and the user sets the builder.
 - **GitHub's CSV parsing:** `docker/build-push-action` reads `secrets:` as CSV, so a JSON array of three or more strings in a value loses quotes, and the build then fails loudly. This applies to every secret build value. The guide documents it and names the shapes that pass. Rendering `secret-files:` instead is left until a user needs such a value.
+
+## Lead decisions (T8315, 2026-12-17)
+
+- **The setting:** `security.wordpressXmlrpc`, an optional boolean next to `security.wafCustomRules`, off when absent. Design has no `--set` path for security settings, so it is set in `plan.yaml`. On an app that isn't WordPress, design warns that it changes nothing.
+- **Cloudflare:** a third shared WAF rule, `opscrew-block-probes-wordpress-xmlrpc`, which blocks the same probe paths without `xmlrpc.php`. A hostname is in exactly one of the three probe rules, and moves between them in one hash-approved plan, deleting first. A zone with such a site uses one more custom-rule slot, three of Free's five. This was chosen over one rule with a two-part expression, which would have meant reworking the rule template and its hostname parsing.
+- **Bunny, Fastly, Gcore:** each module gets a `wordpress_xmlrpc` variable, false by default, and a rule variant that drops only `xmlrpc.php`. The vendored module files change for every plan on those edges; the applied rule is identical while the variable is false.
+- **CloudFront:** the setting drops `/xmlrpc.php` from a WordPress site's function. `wafCustomRules: false` now turns CloudFront's probe rule off too:
+  - behind a load balancer, no function at all, and the estimate counts no Function calls;
+  - on `ec2-compose`, the function stays, since it also sets the origin header, with nothing blocked.
+- **Contracts** (the lead approved them, as their owner): three optional fields.
+  - `EdgeRootInput.wordpressXmlrpc?`;
+  - the managed `renderHcl` input's `wordpressXmlrpc?` and `wafCustomRules?` (absent means true).
+  - `wafCustomRules?` on the managed `designTarget` and `applyOverrides` inputs too (absent means true), so the AWS provider prices CloudFront without Function calls when the rule is off.
+- **The AWS design and `security`:** a re-design keeps the previous AWS plan's `security` settings rather than rebuilding them from defaults (fixed in T8315, test first).

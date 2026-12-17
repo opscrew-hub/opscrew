@@ -230,3 +230,8 @@ handling, which loses `--task-workers=0` (below).
 T8305, T8307 and T8308, check the drain there), a `--max-requests` recycle during a drain, a
 Caddyfile `grace_period`, `admin off` (checked in Caddy's source only, above), RoadRunner's
 `http.pool.destroy_timeout`, and OpenSwoole with a request in flight near `max_wait_time`.
+
+## T8314 build secrets: outside facts (2026-12-17)
+
+- **Railpack v0.42.0** (`core/providers/php/php.go`): the Composer install step calls `composer.UseSecretsWithPrefixes([]string{"COMPOSER", "PHP"})`, so a build secret named `COMPOSER_AUTH` reaches `composer install` in a Railpack (standard FrankenPHP) build.
+- **`docker/build-push-action` v7.4.0:** it reads its `secrets` input with `getInputList('secrets', {ignoreComma: true, trimWhitespace: false})`, a CSV parse with `relaxQuotes` and no comment character. In a JSON value, an array of three or more quoted strings loses the quotes of its middle strings. Composer's `http-basic`, `bearer` and `github-oauth` shapes pass intact. GitLab, Azure Pipelines, Bitbucket and local builds pass the value through a file or the environment, so they are not affected.
