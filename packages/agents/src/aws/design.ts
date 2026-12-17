@@ -26,7 +26,12 @@ import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
-import { managedPhpBuild, managedPhpNotes, managedSymfonyEnv } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  managedSymfonyEnv,
+  planPhpFieldsNotUsed,
+} from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -457,7 +462,12 @@ export async function runAwsDesign(
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const plan = applied.plan;
-  for (const line of [...applied.lines, ...notUsed]) {
+  // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
+  const planNotUsed =
+    previous?.target.provider === "aws"
+      ? planPhpFieldsNotUsed("AWS", previous.app.build, plan.app.build)
+      : [];
+  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

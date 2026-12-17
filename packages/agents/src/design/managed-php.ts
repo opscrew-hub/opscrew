@@ -22,7 +22,13 @@ import {
 import { phpRuntimeSignals } from "../analyze/php";
 import { fixedProductionValue } from "../shared/app-env";
 import { appBuildOf, chooseBuilder } from "./builder";
-import { designPhpBuild, type PhpSettings, phpFrameworkOf, phpSettingsOf } from "./php-runtime";
+import {
+  designPhpBuild,
+  PHP_SET_FIELDS,
+  type PhpSettings,
+  phpFrameworkOf,
+  phpSettingsOf,
+} from "./php-runtime";
 
 /** What one managed compute gives a PHP runtime. */
 export interface ManagedPhpCapability {
@@ -359,9 +365,12 @@ export const MANAGED_ENV_COMPUTES: Readonly<Record<ManagedPhpCloud, readonly str
 /**
  * The plan's variables `env` with Symfony's `APP_ENV` and `DEFAULT_URI` as a managed design plans
  * them (T8311): derived from the domain, on a compute of {@link MANAGED_ENV_COMPUTES}, so
- * {@link managedAppEnv} gives `prod` and `https://<domain>`, as the server path does. One the
- * user marked secret stays theirs. `env` as it is for another app, without a domain, or on
- * another compute: then the note of {@link managedPhpNotes} says the user supplies it.
+ * {@link managedAppEnv} gives `prod` and `https://<domain>`, as the server path does. The domain
+ * gives the value, so it replaces the user's own entry of either (a secret `DEFAULT_URI` set
+ * before there was a domain), and `APP_ENV` is never Laravel's `production`. For another app,
+ * without a domain, or on another compute, an earlier plan's derived entries go (the compute
+ * can't take them, or nothing fills them) and the user's own stay: then the note of
+ * {@link managedPhpNotes} says the user supplies `DEFAULT_URI`.
  */
 export function managedSymfonyEnv(input: {
   readonly cloud: ManagedPhpCloud;
@@ -370,15 +379,18 @@ export function managedSymfonyEnv(input: {
   readonly domain: string | undefined;
   readonly env: DeployPlan["app"]["env"];
 }): DeployPlan["app"]["env"] {
-  const { env } = input;
-  if (phpFrameworkOf(input.facts) !== "symfony") return env;
-  if (input.domain === undefined || input.domain.trim() === "") return env;
-  if (!MANAGED_ENV_COMPUTES[input.cloud].includes(input.compute)) return env;
-  const secret = new Set(env.filter((v) => v.secret).map((v) => v.name));
-  const derived = ["APP_ENV", "DEFAULT_URI"].filter((name) => !secret.has(name));
+  const names = ["APP_ENV", "DEFAULT_URI"];
+  const applies =
+    phpFrameworkOf(input.facts) === "symfony" &&
+    input.domain !== undefined &&
+    input.domain.trim() !== "" &&
+    MANAGED_ENV_COMPUTES[input.cloud].includes(input.compute);
+  if (!applies) {
+    return input.env.filter((v) => !(names.includes(v.name) && v.source === "derived"));
+  }
   return [
-    ...env.filter((v) => !derived.includes(v.name)),
-    ...derived.map((name) => ({ name, secret: false, source: "derived" as const })),
+    ...input.env.filter((v) => !names.includes(v.name)),
+    ...names.map((name) => ({ name, secret: false, source: "derived" as const })),
   ];
 }
 
@@ -539,4 +551,26 @@ export function managedRenderInputs(plan: DeployPlan): {
     ...(Object.keys(appEnv).length === 0 ? {} : { appEnv }),
     ...(stopGraceSeconds === undefined ? {} : { stopGraceSeconds }),
   };
+}
+
+/**
+ * One note per PHP field of an earlier plan.yaml's `app.build` (`recorded`, the same cloud's)
+ * that the new build doesn't keep (T8311 review L1): a managed design reads its PHP settings only
+ * from `opscrew/declared.yaml` and `--set`, so a hand edit of plan.yaml would otherwise go
+ * unsaid. Empty without an earlier build.
+ */
+export function planPhpFieldsNotUsed(
+  cloudTitle: string,
+  recorded: Partial<Record<PhpBuildField, unknown>> | undefined,
+  build: Partial<Record<PhpBuildField, unknown>> | undefined,
+): string[] {
+  const before = phpSettingsOf(recorded) as Record<string, unknown>;
+  const now = phpSettingsOf(build) as Record<string, unknown>;
+  const settable: readonly string[] = PHP_SET_FIELDS;
+  return Object.keys(before)
+    .filter((field) => JSON.stringify(before[field]) !== JSON.stringify(now[field]))
+    .map(
+      (field) =>
+        `app.build.${field} edited in opscrew/plan.yaml isn't used on ${cloudTitle}; set it in opscrew/declared.yaml${settable.includes(field) ? ` or with --set build.${field}=<value>` : ""}.`,
+    );
 }

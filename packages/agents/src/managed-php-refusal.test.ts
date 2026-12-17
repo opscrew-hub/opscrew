@@ -14,7 +14,14 @@ import {
   Redactor,
   resolveProjectPaths,
 } from "@opscrew/core";
-import type { DeclaredApp, DeployPlan, ProjectFacts, Requirements } from "@opscrew/plan-schema";
+import {
+  type DeclaredApp,
+  type DeployPlan,
+  type ProjectFacts,
+  type Requirements,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runAwsDesign } from "./aws";
 import { loadAwsPlugin } from "./aws/loader";
@@ -411,5 +418,93 @@ describe("managed-cloud design carries the PHP build into the plan and the rende
     expect(res.plan.app.env.filter((v) => v.source === "derived")).toEqual([]);
     expect(managedRenderInputs(res.plan)).toEqual({});
     expect(res.warnings.join("\n")).toContain("You supply DEFAULT_URI");
+  });
+});
+
+describe("an earlier managed plan on the next design (T8311 review)", () => {
+  /** plan.yaml as the user leaves it: `edit` of the one design wrote. */
+  async function editPlan(deps: PhaseDeps, edit: (plan: DeployPlan) => DeployPlan) {
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, edit(plan));
+  }
+  const secretUri = (plan: DeployPlan): DeployPlan => ({
+    ...plan,
+    app: {
+      ...plan.app,
+      env: [...plan.app.env, { name: "DEFAULT_URI", secret: true, source: "user" }],
+    },
+  });
+
+  it("B1: a secret DEFAULT_URI from before the domain gives way to it, and APP_ENV is prod", async () => {
+    const deps = await makeDeps();
+    const base = { optionId: "aws-balanced", facts: symfonyFacts(), allowWorkspaceFallback: true };
+    await runAwsDesign(deps, { ...base, requirements: requirements("aws") });
+    await editPlan(deps, secretUri);
+    const res = await runAwsDesign(deps, {
+      ...base,
+      requirements: requirements("aws", "shop.example.com"),
+    });
+    expect(res.plan.app.env.filter((v) => v.name === "DEFAULT_URI")).toEqual([
+      { name: "DEFAULT_URI", secret: false, source: "derived" },
+    ]);
+    expect(managedAppEnv(res.plan)).toEqual({
+      APP_ENV: "prod",
+      DEFAULT_URI: "https://shop.example.com",
+    });
+  });
+
+  it("B2: moving off ECS drops the derived variables, so provision renders none", async () => {
+    const deps = await makeDeps();
+    const base = {
+      optionId: "aws-balanced",
+      facts: symfonyFacts(),
+      requirements: requirements("aws", "shop.example.com"),
+      allowWorkspaceFallback: true,
+    };
+    const onFargate = await runAwsDesign(deps, base);
+    expect(managedRenderInputs(onFargate.plan).appEnv).toMatchObject({ APP_ENV: "prod" });
+    for (const service of ["ec2-compose", "lightsail-containers"]) {
+      const moved = await runAwsDesign(deps, {
+        ...base,
+        setFlags: [`compute.service=${service}`],
+      });
+      expect(moved.target.compute).toBe(service);
+      expect(managedRenderInputs(moved.plan)).toEqual({});
+    }
+  });
+
+  it("L1: says which PHP fields edited in plan.yaml aren't used", async () => {
+    const deps = await makeDeps();
+    const base = {
+      optionId: "gcp-balanced",
+      facts: laravelFacts({ s3: true }),
+      requirements: requirements("gcp"),
+      setFlags: ["build.phpRuntime=php-fpm"],
+      allowWorkspaceFallback: true,
+    };
+    await runGcpDesign(deps, base);
+    await editPlan(deps, (plan) => ({
+      ...plan,
+      app: { ...plan.app, build: plan.app.build && { ...plan.app.build, phpWorkers: 6 } },
+    }));
+    const res = await runGcpDesign(deps, base);
+    expect(res.plan.app.build).not.toHaveProperty("phpWorkers");
+    expect(res.lines).toContain(
+      "app.build.phpWorkers edited in opscrew/plan.yaml isn't used on Google Cloud; set it in opscrew/declared.yaml or with --set build.phpWorkers=<value>.",
+    );
+  });
+
+  it("L2: Google Cloud keeps the variables the user added to its earlier plan", async () => {
+    const deps = await makeDeps();
+    const base = {
+      optionId: "gcp-balanced",
+      facts: symfonyFacts(),
+      requirements: requirements("gcp"),
+      allowWorkspaceFallback: true,
+    };
+    await runGcpDesign(deps, base);
+    await editPlan(deps, secretUri);
+    const res = await runGcpDesign(deps, base);
+    expect(res.plan.app.env).toEqual([{ name: "DEFAULT_URI", secret: true, source: "user" }]);
   });
 });

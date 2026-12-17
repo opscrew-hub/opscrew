@@ -21,7 +21,12 @@ import {
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
-import { managedPhpBuild, managedPhpNotes, managedSymfonyEnv } from "../design/managed-php";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  managedSymfonyEnv,
+  planPhpFieldsNotUsed,
+} from "../design/managed-php";
 import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
@@ -295,7 +300,8 @@ export async function runGcpDesign(
         compute: finalTarget.compute,
         facts,
         domain: requirements.domain,
-        env: [],
+        // The variables the user added to an earlier Google Cloud plan stay (T8311 review L2).
+        env: previous?.target.provider === "gcp" ? previous.app.env : [],
       }),
       ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
@@ -332,7 +338,12 @@ export async function runGcpDesign(
 
   const applied = applyDeclared(basePlan, declared, rawFacts);
   const plan = applied.plan;
-  for (const line of [...applied.lines, ...notUsed]) {
+  // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
+  const planNotUsed =
+    previous?.target.provider === "gcp"
+      ? planPhpFieldsNotUsed("Google Cloud", previous.app.build, plan.app.build)
+      : [];
+  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

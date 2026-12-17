@@ -6,7 +6,13 @@ import { detectProject } from "@opscrew/detect";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { phpRuntimeSignals, withWordPressFacts } from "../analyze/php";
-import { MANAGED_PHP_TARGETS, managedPhpNotes, requireManagedPhpTarget } from "./managed-php";
+import {
+  MANAGED_PHP_TARGETS,
+  managedPhpNotes,
+  managedSymfonyEnv,
+  planPhpFieldsNotUsed,
+  requireManagedPhpTarget,
+} from "./managed-php";
 
 const FILE = "opscrew/declared.yaml";
 
@@ -443,5 +449,74 @@ describe("design's notes on a PHP runtime on a managed cloud (T8309)", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Symfony's APP_ENV and DEFAULT_URI on a managed cloud (T8311 review)", () => {
+  const symfony = { frameworks: [{ name: "symfony", path: "." }] };
+  const derived = (name: string) => ({ name, secret: false, source: "derived" as const });
+
+  it("with a domain derives both, replacing the user's secret DEFAULT_URI (B1)", () => {
+    const env = managedSymfonyEnv({
+      cloud: "aws",
+      compute: "ecs-fargate",
+      facts: symfony,
+      domain: "shop.example.com",
+      env: [
+        { name: "DEFAULT_URI", secret: true, source: "user" },
+        { name: "MAILER_DSN", secret: true, source: "user" },
+      ],
+    });
+    expect(env).toEqual([
+      { name: "MAILER_DSN", secret: true, source: "user" },
+      derived("APP_ENV"),
+      derived("DEFAULT_URI"),
+    ]);
+  });
+
+  it("drops the derived ones off an env compute, without a domain, or for another app (B2)", () => {
+    const earlier = [derived("APP_ENV"), derived("DEFAULT_URI"), derived("OTHER")];
+    const kept = [derived("OTHER")];
+    const cases: [string, typeof symfony | { frameworks: [] }, string | undefined][] = [
+      ["ec2-compose", symfony, "shop.example.com"],
+      ["ecs-fargate", symfony, undefined],
+      ["ecs-fargate", { frameworks: [] }, "shop.example.com"],
+    ];
+    for (const [compute, facts, domain] of cases) {
+      expect(managedSymfonyEnv({ cloud: "aws", compute, facts, domain, env: earlier })).toEqual(
+        kept,
+      );
+    }
+    // The user's own entries stay.
+    const own = [{ name: "DEFAULT_URI", secret: true, source: "user" as const }];
+    expect(
+      managedSymfonyEnv({
+        cloud: "gcp",
+        compute: "cloud-run",
+        facts: symfony,
+        domain: undefined,
+        env: own,
+      }),
+    ).toEqual(own);
+  });
+});
+
+describe("PHP fields edited in plan.yaml on a managed cloud (T8311 review L1)", () => {
+  it("names each field the new build doesn't keep, with where to set it instead", () => {
+    expect(
+      planPhpFieldsNotUsed(
+        "AWS",
+        { phpRuntime: "php-fpm", phpWorkers: 4, phpVersion: "8.4" },
+        { phpRuntime: "php-fpm", phpVersion: "8.4" },
+      ),
+    ).toEqual([
+      "app.build.phpWorkers edited in opscrew/plan.yaml isn't used on AWS; set it in opscrew/declared.yaml or with --set build.phpWorkers=<value>.",
+    ]);
+    // Without a PHP build now, each of the earlier plan's PHP fields; the same build, nothing.
+    expect(planPhpFieldsNotUsed("Azure", { phpRuntime: "php-fpm" }, undefined)).toEqual([
+      "app.build.phpRuntime edited in opscrew/plan.yaml isn't used on Azure; set it in opscrew/declared.yaml or with --set build.phpRuntime=<value>.",
+    ]);
+    expect(planPhpFieldsNotUsed("AWS", { phpWorkers: 2 }, { phpWorkers: 2 })).toEqual([]);
+    expect(planPhpFieldsNotUsed("AWS", undefined, { phpWorkers: 2 })).toEqual([]);
   });
 });
