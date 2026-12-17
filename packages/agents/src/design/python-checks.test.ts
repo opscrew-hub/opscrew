@@ -117,19 +117,133 @@ describe("checkPythonApp", () => {
     });
   });
 
-  it("refuses Flask's debug mode in the app's code", async () => {
+  it("refuses Flask's debug mode in the code the server imports", async () => {
     const found = await check(
       {
-        "app.py":
-          'from flask import Flask\napp = Flask(__name__)\nif __name__ == "__main__":\n    app.run(debug=True)\n',
+        "app.py": "from flask import Flask\napp = Flask(__name__)\napp.debug = True\n",
         "tests/test_app.py": "from flask import Flask\napp = Flask(__name__)\napp.debug = True\n",
       },
       FLASK,
       plan({ pythonRuntime: "gunicorn" }),
     );
+    expect(found.warnings).toEqual([]);
     expect(found.refused).toHaveLength(1);
     expect(found.refused[0]).toContain(
-      "Flask debug mode is on (app.py:4): Flask runs in debug mode.",
+      "Flask debug mode is on (app.py:3): Flask runs in debug mode.",
+    );
+  });
+
+  describe('Flask\'s app.run(debug=True) under if __name__ == "__main__":', () => {
+    const GUARDED = {
+      "app.py":
+        'from flask import Flask\napp = Flask(__name__)\n\n@app.route("/")\ndef home():\n    return "ok"\n\nif __name__ == "__main__":\n    # Local runs only.\n    app.run(\n        debug=True,\n    )\n',
+    };
+
+    it("warns with OpsCrew's Dockerfile, whose server never runs that block", async () => {
+      const found = await check(GUARDED, FLASK, plan({ pythonRuntime: "gunicorn" }));
+      expect(found.refused).toEqual([]);
+      expect(found.warnings).toHaveLength(1);
+      expect(found.warnings[0]).toMatch(
+        /^Flask debug mode is on \(app\.py:1[01]\): Flask runs in debug mode\. .* OpsCrew's image never runs this block, which is under `if __name__ == "__main__":`; running the file by hand does\.$/,
+      );
+    });
+
+    it("refuses with the user's own Dockerfile or another builder, which may run the file itself", async () => {
+      const own = await check(
+        { ...GUARDED, Dockerfile: 'FROM python:3.14-slim\nCOPY . .\nCMD ["python", "app.py"]\n' },
+        FLASK,
+        plan({ builder: "own-dockerfile", pythonRuntime: "gunicorn" }),
+      );
+      expect(own.refused.join("\n")).toContain("Flask debug mode is on (app.py:1");
+      const railpack = await check(
+        GUARDED,
+        FLASK,
+        plan({ builder: "railpack", pythonRuntime: "gunicorn" }),
+      );
+      expect(railpack.warnings).toEqual([]);
+      expect(railpack.refused).toHaveLength(1);
+      expect(railpack.refused[0]).not.toContain("never runs this block");
+    });
+
+    it("refuses debug mode outside the guard, and in a block that only looks like it", async () => {
+      const nested = await check(
+        {
+          "app.py":
+            'from flask import Flask\napp = Flask(__name__)\n\ndef main():\n    if __name__ == "__main__":\n        pass\n    app.run(debug=True)\n\nif __name__ == "__main__":\n    main()\n',
+        },
+        FLASK,
+        plan({ pythonRuntime: "gunicorn" }),
+      );
+      expect(nested.warnings).toEqual([]);
+      expect(nested.refused).toHaveLength(1);
+      expect(nested.refused[0]).toContain("Flask debug mode is on (app.py:7)");
+      const after = await check(
+        {
+          "app.py":
+            'from flask import Flask\napp = Flask(__name__)\nif __name__ == "__main__":\n    print("local")\napp.run(debug=True)\n',
+        },
+        FLASK,
+        plan({ pythonRuntime: "gunicorn" }),
+      );
+      expect(after.refused).toHaveLength(1);
+      expect(after.refused[0]).toContain("Flask debug mode is on (app.py:5)");
+    });
+  });
+
+  it("leaves out the debug findings opscrew/scan.yaml ignores, as `opscrew scan` does", async () => {
+    const ignore = (path: string, rule: string) =>
+      `ignore:\n  - paths: ["${path}"]\n    rules: ["${rule}"]\n    reason: The environment turns debug off in production.\n`;
+    const flask = {
+      "app.py": "from flask import Flask\napp = Flask(__name__)\napp.debug = True\n",
+    };
+    const none = { refused: [], warnings: [] };
+    expect(
+      await check(
+        { ...flask, "opscrew/scan.yaml": ignore("app.py", "config/flask-debug") },
+        FLASK,
+        plan({ pythonRuntime: "gunicorn" }),
+      ),
+    ).toEqual(none);
+    const django = { "config/settings.py": `${SAFE_SETTINGS}DEBUG = True\n` };
+    expect(
+      await check(
+        { ...django, "opscrew/scan.yaml": ignore("config/", "config/django-debug") },
+        DJANGO,
+        plan({ pythonRuntime: "gunicorn" }),
+      ),
+    ).toEqual(none);
+    // An ignore of another rule, or of another path, hides nothing.
+    const other = await check(
+      { ...django, "opscrew/scan.yaml": ignore("config/", "config/flask-debug") },
+      DJANGO,
+      plan({ pythonRuntime: "gunicorn" }),
+    );
+    expect(other.refused).toHaveLength(1);
+    expect(other.refused[0]).toContain("Django DEBUG is on (config/settings.py:5)");
+  });
+
+  it("lets the check choose Django's settings among the app's Python files", async () => {
+    const found = await check(
+      {
+        "config/settings_production.py":
+          'import os\nINSTALLED_APPS = []\nSECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "not-for-production")\n',
+        // No "settings" in its name: its INSTALLED_APPS makes it a settings module.
+        "config/prod.py": `${SAFE_SETTINGS}SECURE_PROXY_SSL_HEADER = ("HTTP_X_SCHEME", "https")\n`,
+        // Development settings, tests and other code are no settings production runs.
+        "config/settings_dev.py": 'INSTALLED_APPS = []\nSECRET_KEY = "written-for-development"\n',
+        "tests/settings.py": 'INSTALLED_APPS = []\nSECRET_KEY = "written-for-tests"\n',
+        "shop/keys.py": 'SECRET_KEY = "not-django-settings"\n',
+      },
+      DJANGO,
+      plan({ pythonRuntime: "gunicorn" }),
+    );
+    expect(found.refused).toHaveLength(1);
+    expect(found.refused[0]).toContain(
+      "Django's SECRET_KEY has a fallback value (config/settings_production.py:3)",
+    );
+    expect(found.warnings).toHaveLength(1);
+    expect(found.warnings[0]).toContain(
+      "Django takes the request's scheme from a header any client can send (config/prod.py:5)",
     );
   });
 
@@ -145,7 +259,7 @@ describe("checkPythonApp", () => {
         Procfile: "web: fastapi dev main.py\n",
       },
       FASTAPI,
-      plan({ builder: "own-dockerfile", chosen: "auto", pythonRuntime: "uvicorn" }),
+      plan({ builder: "own-dockerfile", pythonRuntime: "uvicorn" }),
     );
     expect(found.warnings).toEqual([]);
     expect(found.refused).toHaveLength(2);
@@ -157,6 +271,142 @@ describe("checkPythonApp", () => {
     );
   });
 
+  it("checks the user's Dockerfile whatever its name, and names it as it is", async () => {
+    for (const name of ["Dockerfile-prod", "docker/prod", "deploy/image.txt"]) {
+      const found = await check(
+        {
+          [name]: 'FROM python:3.14-slim\nENV DEBUG=1\nCMD ["uvicorn", "main:app", "--reload"]\n',
+        },
+        FASTAPI,
+        plan({ builder: "own-dockerfile", pythonRuntime: "uvicorn" }, { dockerfile: name }),
+      );
+      expect(found.warnings, name).toEqual([]);
+      expect(found.refused, name).toHaveLength(2);
+      expect(found.refused[0]).toContain(`DEBUG is on in production (${name}:2)`);
+      expect(found.refused[1]).toContain(
+        `The server restarts when the app's files change (${name}:3): ${name} runs Uvicorn with --reload.`,
+      );
+      expect(found.refused.join("\n")).not.toContain(`${name}.dockerfile`);
+    }
+  });
+
+  describe("the start script of the user's Dockerfile", () => {
+    const own = (app: Partial<DeployPlan["app"]> = {}) =>
+      plan({ builder: "own-dockerfile", pythonRuntime: "uvicorn" }, app);
+    const RELOAD = "#!/bin/sh\nexec uvicorn main:app --host 0.0.0.0 --reload\n";
+    const PLAIN = "#!/bin/sh\nexec uvicorn main:app --host 0.0.0.0\n";
+    const none = { refused: [], warnings: [] };
+    const reload = (script: string) =>
+      `The server restarts when the app's files change (${script}:2): ${script} runs Uvicorn with --reload.`;
+
+    it("is the one the Dockerfile copies, not another of the same name", async () => {
+      const dockerfile =
+        'FROM python:3.14-slim\nWORKDIR /srv\nCOPY --chmod=755 docker/prod/start.sh /usr/local/bin/start.sh\nCOPY . .\nENTRYPOINT ["/usr/local/bin/start.sh"]\n';
+      expect(
+        await check(
+          { Dockerfile: dockerfile, "docker/prod/start.sh": PLAIN, "docker/dev/start.sh": RELOAD },
+          FASTAPI,
+          own(),
+        ),
+      ).toEqual(none);
+      const found = await check(
+        { Dockerfile: dockerfile, "docker/prod/start.sh": RELOAD, "docker/dev/start.sh": PLAIN },
+        FASTAPI,
+        own(),
+      );
+      expect(found.refused).toHaveLength(1);
+      expect(found.refused[0]).toContain(reload("docker/prod/start.sh"));
+    });
+
+    it("is found through COPY . ., a copied folder and WORKDIR", async () => {
+      const files = { "docker/prod/start.sh": RELOAD, "docker/dev/start.sh": PLAIN };
+      for (const dockerfile of [
+        'FROM python:3.14-slim\nWORKDIR /app\nCOPY . .\nCMD ["./docker/prod/start.sh"]\n',
+        'FROM python:3.14-slim\nWORKDIR /app\nCOPY . /app/\nCMD ["sh", "/app/docker/prod/start.sh"]\n',
+        "FROM python:3.14-slim\nCOPY docker/prod /opt/run\nWORKDIR /opt\nCMD exec run/start.sh\n",
+        "FROM python:3.14-slim\nCOPY docker/prod/*.sh /opt/\nENTRYPOINT /opt/start.sh\n",
+        // An earlier stage's files are not the image's.
+        'FROM python:3.14-slim AS dev\nCOPY docker/dev/start.sh /start.sh\nFROM python:3.14-slim\nCOPY docker/prod/start.sh /start.sh\nCMD ["/start.sh"]\n',
+      ]) {
+        const found = await check({ ...files, Dockerfile: dockerfile }, FASTAPI, own());
+        expect(found.refused, dockerfile).toHaveLength(1);
+        expect(found.refused[0]).toContain(reload("docker/prod/start.sh"));
+      }
+    });
+
+    it("is read from the build context, by its path as written when nothing copies it", async () => {
+      const found = await check(
+        {
+          "services/api/Dockerfile":
+            'FROM python:3.14-slim\nCOPY start.sh /start.sh\nCMD ["/start.sh"]\n',
+          "services/api/start.sh": RELOAD,
+          "start.sh": PLAIN,
+        },
+        FASTAPI,
+        own({ dockerfile: "services/api/Dockerfile", buildContext: "services/api" }),
+      );
+      expect(found.refused).toHaveLength(1);
+      expect(found.refused[0]).toContain(reload("services/api/start.sh"));
+      // The files come from another stage: the path the Dockerfile writes, in the context.
+      const written = await check(
+        {
+          Dockerfile:
+            'FROM python:3.14-slim\nCOPY --from=build /src /\nCMD ["/docker/prod/start.sh"]\n',
+          "docker/prod/start.sh": RELOAD,
+          "docker/dev/start.sh": PLAIN,
+        },
+        FASTAPI,
+        own(),
+      );
+      expect(written.refused).toHaveLength(1);
+      expect(written.refused[0]).toContain(reload("docker/prod/start.sh"));
+    });
+
+    it("is the one file of its name when nothing else finds it, and none when several share the name", async () => {
+      const dockerfile =
+        'FROM python:3.14-slim\nCOPY --from=build /out /srv\nCMD ["/srv/bin/start.sh"]\n';
+      const one = await check(
+        { Dockerfile: dockerfile, "docker/start.sh": RELOAD, "docker/dev.sh": RELOAD },
+        FASTAPI,
+        own(),
+      );
+      expect(one.refused).toHaveLength(1);
+      expect(one.refused[0]).toContain(reload("docker/start.sh"));
+      // Which of the two the image runs is not known: neither refuses the plan.
+      expect(
+        await check(
+          { Dockerfile: dockerfile, "docker/dev/start.sh": RELOAD, "docker/prod/start.sh": PLAIN },
+          FASTAPI,
+          own(),
+        ),
+      ).toEqual(none);
+    });
+  });
+
+  it("checks railpack.json's start command, which Railpack runs before the Procfile's", async () => {
+    const files = {
+      "railpack.json":
+        '{\n  "deploy": {\n    "startCommand": "uvicorn main:app --reload"\n  }\n}\n',
+      Procfile: "web: uvicorn main:app\n",
+    };
+    const railpack = await check(
+      files,
+      FASTAPI,
+      plan({ builder: "railpack", pythonRuntime: "uvicorn" }),
+    );
+    expect(railpack.refused).toHaveLength(1);
+    expect(railpack.refused[0]).toContain(
+      "The server restarts when the app's files change (railpack.json:3): railpack.json's deploy.startCommand runs Uvicorn with --reload.",
+    );
+    // Buildpacks reads no railpack.json, and OpsCrew's own image neither file.
+    for (const builder of ["buildpacks", "generated-dockerfile"] as const) {
+      expect(await check(files, FASTAPI, plan({ builder, pythonRuntime: "uvicorn" }))).toEqual({
+        refused: [],
+        warnings: [],
+      });
+    }
+  });
+
   it("checks the Procfile's web command for an image Railpack builds", async () => {
     const files = {
       Procfile: "release: python manage.py migrate\nweb: uvicorn main:app --reload\n",
@@ -164,7 +414,7 @@ describe("checkPythonApp", () => {
     const railpack = await check(
       files,
       FASTAPI,
-      plan({ builder: "railpack", chosen: "user", pythonRuntime: "uvicorn" }),
+      plan({ builder: "railpack", pythonRuntime: "uvicorn" }),
     );
     expect(railpack.refused).toEqual([
       "The server restarts when the app's files change (Procfile:2): Procfile's web command runs Uvicorn with --reload. Reloading is a development setting: the server watches the app's files and restarts on a change, which costs CPU and drops the requests in flight, and Uvicorn runs one process with it whatever --workers says. Remove --reload from Procfile's web command.",

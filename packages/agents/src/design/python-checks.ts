@@ -6,22 +6,25 @@
  * OpsCrew writes itself.
  *
  * Only what the deployed image runs is read:
- * - Django's settings in the app's folder (the check leaves out development and test modules);
+ * - for Django, the app's Python files in its folder, of which the check reads the settings
+ *   modules (`settings.py`, a `settings/` package, `settings_production.py`, any file that sets
+ *   `INSTALLED_APPS`), without the development and test ones;
  * - the `gunicorn.conf.py` in the app's folder, which Gunicorn reads from the folder it starts in,
  *   for the two Gunicorn runtimes;
- * - for the user's own Dockerfile: that Dockerfile (`app.dockerfile`) and the `*.sh` scripts its
- *   `ENTRYPOINT` and `CMD` name, never another Dockerfile or script of the repository;
- * - for an image Railpack or Buildpacks builds: the app's Procfile, whose `web:` command the
- *   builder starts (the check reads that line only);
+ * - for the user's own Dockerfile: that Dockerfile (`app.dockerfile`, whatever its name) and the
+ *   `*.sh` scripts its `ENTRYPOINT` and `CMD` run, found through its `COPY` lines or by their path
+ *   in the build context, never another Dockerfile or script of the repository;
+ * - for an image Railpack builds: `railpack.json` in the build context and the app's Procfile,
+ *   of which the check reads the command Railpack starts; for Buildpacks, the Procfile;
  * - the values design knows of the plan's environment (the fixed production settings; the plan
- *   holds the names of the others, never their values).
+ *   holds the names of the others, never their values);
+ * - for the debug rules, the app's Python files in its folder, without tests and without what
+ *   `opscrew/scan.yaml` ignores.
  */
-import { readFile } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
 import type { Finding } from "@opscrew/contracts";
 import { readTextIfExists } from "@opscrew/core";
 import {
-  DJANGO_SETTINGS,
   detectPythonRuntime,
   isAppCodeFile,
   isInDir,
@@ -33,6 +36,7 @@ import {
   checkPythonRuntimeConfig,
   defaultScanners,
   type PythonRuntimeFile,
+  runScan,
   SEVERITY_RANK,
 } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -56,34 +60,147 @@ const DEBUG_RULES: Readonly<Record<string, string>> = {
   django: "config/django-debug",
   flask: "config/flask-debug",
 };
+const FLASK_DEBUG = "config/flask-debug";
 
-/** The `*.sh` scripts among `files` that the Dockerfile's `ENTRYPOINT` and `CMD` name. */
-function startScripts(dockerfile: string, files: readonly string[]): string[] {
-  const names = new Set<string>();
-  for (const instruction of dockerfile
-    .replace(/\\\r?\n/g, " ")
-    .matchAll(/^[ \t]*(?:ENTRYPOINT|CMD)\b(.*)$/gim)) {
-    for (const script of (instruction[1] ?? "").matchAll(/[\w./-]+\.sh\b/g)) {
-      names.add(posix.basename(script[0]));
+/** A Dockerfile instruction of the last stage: its keyword in upper case, and its words. */
+interface Instruction {
+  keyword: string;
+  words: string[];
+}
+
+/** An instruction's words: exec form (`["a", "b"]`) as written, else split at blanks. */
+function wordsOf(args: string): string[] {
+  const text = args.trim();
+  if (text.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (Array.isArray(parsed)) return parsed.map(String);
+    } catch {
+      // Not exec form after all.
     }
   }
-  return files.filter((file) => file.endsWith(".sh") && names.has(posix.basename(file)));
+  return text.split(/\s+/).map((word) => word.replace(/^(["'])(.*)\1$/, "$2"));
+}
+
+/** The instructions of the Dockerfile's last stage, with `\` continuations joined. */
+function lastStage(dockerfile: string): Instruction[] {
+  let stage: Instruction[] = [];
+  for (const line of dockerfile.replace(/\\[ \t]*\r?\n/g, " ").split(/\r?\n/)) {
+    const instruction = /^\s*([A-Za-z]+)\s+(.*)$/.exec(line);
+    if (!instruction) continue;
+    const keyword = (instruction[1] as string).toUpperCase();
+    if (keyword === "FROM") stage = [];
+    else stage.push({ keyword, words: wordsOf(instruction[2] as string) });
+  }
+  return stage;
+}
+
+/** A `COPY` source pattern (`docker/*.sh`) as a test of a repository path. */
+function sourcePattern(source: string): RegExp {
+  const escaped = source.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped.replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`);
+}
+
+/**
+ * The repository files of the `*.sh` scripts the Dockerfile's `ENTRYPOINT` and `CMD` run. A script
+ * is named by its path in the image, so each is found through the `COPY` (or `ADD`) that puts a
+ * file of the build context `context` there, else by its path as written, in the context. One that
+ * is found neither way is the one file of that name among `files`; when several share the name,
+ * none of them is read, so a script the image never runs can't refuse the plan.
+ */
+function startScripts(dockerfile: string, files: readonly string[], context: string): string[] {
+  const inContext = (path: string) => posix.normalize(posix.join(context, path));
+  const has = (path: string) => files.includes(path);
+  let workdir = "/";
+  /** Each file a `COPY` puts in the image, by its path there; a later `COPY` wins. */
+  const copied = new Map<string, string>();
+  const run = new Set<string>();
+  for (const { keyword, words } of lastStage(dockerfile)) {
+    if (keyword === "WORKDIR" && words[0] !== undefined) {
+      workdir = posix.resolve(workdir, words[0]);
+    } else if (keyword === "COPY" || keyword === "ADD") {
+      // A file of another stage or image is not the repository's.
+      if (words.some((word) => word.startsWith("--from="))) continue;
+      const paths = words.filter((word) => !word.startsWith("--"));
+      const to = paths.pop();
+      if (to === undefined) continue;
+      const target = posix.resolve(workdir, to);
+      for (const source of paths) {
+        const from = inContext(source);
+        if (has(from)) {
+          const folder = to.endsWith("/") || paths.length > 1;
+          copied.set(folder ? posix.join(target, posix.basename(from)) : target, from);
+          continue;
+        }
+        // A folder, with what is under it, or a pattern, whose files go into the target.
+        const pattern = /[*?]/.test(source) ? sourcePattern(from) : undefined;
+        for (const file of files) {
+          if (pattern?.test(file)) copied.set(posix.join(target, posix.basename(file)), file);
+          else if (pattern === undefined && (from === "." || file.startsWith(`${from}/`))) {
+            copied.set(posix.join(target, from === "." ? file : file.slice(from.length + 1)), file);
+          }
+        }
+      }
+    } else if (keyword === "ENTRYPOINT" || keyword === "CMD") {
+      for (const script of words.join(" ").matchAll(/[\w./-]+\.sh\b/g)) {
+        run.add(`${workdir}\n${script[0]}`);
+      }
+    }
+  }
+  const found = new Set<string>();
+  for (const entry of run) {
+    const [from, script] = entry.split("\n") as [string, string];
+    const written = inContext(script.replace(/^\/+/, ""));
+    const named = files.filter(
+      (file) => file.endsWith(".sh") && posix.basename(file) === posix.basename(script),
+    );
+    const file =
+      copied.get(posix.resolve(from, script)) ??
+      (has(written) ? written : named.length === 1 ? named[0] : undefined);
+    if (file !== undefined) found.add(file);
+  }
+  return [...found];
+}
+
+/**
+ * True when line `line` of the Python file `content` is in the block of a top-level
+ * `if __name__ == "__main__":`, which runs only when the file itself is run, never when a server
+ * imports it.
+ */
+function underMainGuard(content: string, line: number): boolean {
+  const lines = content.split(/\r?\n/);
+  const indentOf = (text: string) => text.length - text.trimStart().length;
+  let indent = indentOf(lines[line - 1] ?? "");
+  for (let at = line - 2; at >= 0 && indent > 0; at--) {
+    const text = lines[at] as string;
+    if (text.trim() === "" || text.trimStart().startsWith("#")) continue;
+    if (indentOf(text) >= indent) continue;
+    indent = indentOf(text);
+    if (indent === 0) return /^if\s+__name__\s*==\s*["']__main__["']\s*:/.test(text);
+  }
+  return false;
 }
 
 /** A finding as one line: its title, where it is, what is wrong and what to do. */
-function lineOf(finding: Finding): string {
+function lineOf(finding: Finding, note = ""): string {
   const { file, line } = finding;
   const place = file === undefined ? "" : ` (${file}${line === undefined ? "" : `:${line}`})`;
-  return `${finding.title}${place}: ${finding.description} ${finding.remediation}`;
+  return `${finding.title}${place}: ${finding.description} ${finding.remediation}${note}`;
 }
 
 /**
  * Checks the app's own Python runtime settings for a plan that sets `app.build.pythonRuntime`
  * (module comment); a plan without one is not checked, so it designs as it did. Reads the
  * repository at `deps.paths.root`, nothing else.
+ *
+ * Flask's `debug=True` in the block of `if __name__ == "__main__":` is a warning with the
+ * Dockerfile OpsCrew writes, whose server imports the app and never runs that block; anywhere
+ * else, and with the user's own Dockerfile or another builder, which may run the file itself, it
+ * refuses the plan.
+ * @throws ArtifactError when `opscrew/scan.yaml` is invalid, as `opscrew scan` does.
  */
 export async function checkPythonApp(
-  deps: Pick<PhaseDeps, "paths" | "fetch" | "runner">,
+  deps: Pick<PhaseDeps, "paths" | "fetch" | "runner" | "version">,
   facts: ProjectFacts,
   plan: Pick<DeployPlan, "app">,
 ): Promise<PythonAppCheck> {
@@ -92,63 +209,112 @@ export async function checkPythonApp(
   if (build === undefined || runtime === undefined) return { refused: [], warnings: [] };
   const root = deps.paths.root;
   const dir = appDirOf(facts);
-  const read = (file: string) => readTextIfExists(join(root, ...file.split("/")));
-  const inApp = (await listProjectFiles(root)).files.filter((file) => isInDir(dir, file));
-  const code = inApp
-    .filter((file) => file.endsWith(".py") && isAppCodeFile(file))
+  const contents = new Map<string, string | undefined>();
+  const read = async (file: string) => {
+    if (!contents.has(file)) {
+      contents.set(
+        file,
+        await readTextIfExists(posix.join(root.replaceAll("\\", "/"), file)).catch(() => undefined),
+      );
+    }
+    return contents.get(file);
+  };
+  const all = (await listProjectFiles(root)).files;
+  const code = all
+    .filter((file) => isInDir(dir, file) && file.endsWith(".py") && isAppCodeFile(file))
     .slice(0, MAX_SOURCE_FILES);
   const framework = pythonFrameworkOf(facts, await detectPythonRuntime(root, facts.appDir));
 
-  const paths: string[] = [];
-  if (framework === "django") paths.push(...code.filter((file) => DJANGO_SETTINGS.test(file)));
+  const files: PythonRuntimeFile[] = [];
+  const add = async (path: string, kind?: "dockerfile") => {
+    const content = await read(path);
+    if (content === undefined || files.some((file) => file.path === path)) return;
+    files.push(kind === undefined ? { path, content } : { path, content, kind });
+  };
+  // Django's settings: the check chooses them among the app's Python files. A gunicorn.conf.py
+  // is Gunicorn's only in the folder it starts in.
+  if (framework === "django") {
+    for (const file of code) {
+      if (posix.basename(file) !== "gunicorn.conf.py") await add(file);
+    }
+  }
   if (runtime === "gunicorn" || runtime === "gunicorn-uvicorn") {
-    paths.push(under(dir, "gunicorn.conf.py"));
+    await add(under(dir, "gunicorn.conf.py"));
   }
   if (build.builder === "own-dockerfile") {
     const dockerfile = await read(plan.app.dockerfile);
     if (dockerfile !== undefined) {
-      paths.push(plan.app.dockerfile, ...startScripts(dockerfile, inApp));
+      await add(plan.app.dockerfile, "dockerfile");
+      const context = plan.app.buildContext ?? ".";
+      for (const script of startScripts(dockerfile, all, context)) await add(script);
     }
   } else if (build.builder !== "generated-dockerfile") {
-    // The builder starts the Procfile's web command; OpsCrew's own image never does.
-    paths.push(under(dir, "Procfile"));
-  }
-  const files: PythonRuntimeFile[] = [];
-  for (const path of new Set(paths)) {
-    const content = await read(path);
-    if (content !== undefined) files.push({ path, content });
+    // The builder starts the Procfile's command, and Railpack its railpack.json's before that;
+    // OpsCrew's own image starts neither.
+    if (build.builder === "railpack") {
+      await add(posix.normalize(posix.join(plan.app.buildContext ?? ".", "railpack.json")));
+    }
+    await add(under(dir, "Procfile"));
   }
   const env: Record<string, string> = {};
   for (const variable of plan.app.env) {
     const fixed = variable.source === "derived" ? fixedProductionValue(variable.name) : undefined;
     if (fixed !== undefined) env[variable.name] = fixed;
   }
-  const findings = checkPythonRuntimeConfig({ framework, files, env });
+  const found: { finding: Finding; note?: string }[] = checkPythonRuntimeConfig({
+    framework,
+    files,
+    env,
+  }).map((finding) => ({ finding }));
 
-  // `opscrew scan`'s debug rule for the framework, on the code the app runs.
+  // `opscrew scan`'s debug rule for the framework, on the code the app runs, as the scan reports
+  // it: without tests and without what opscrew/scan.yaml ignores.
   const rule = DEBUG_RULES[framework];
   const scanner = defaultScanners({ includeExternal: false }).find((s) => s.id === CONFIG_SCANNER);
   if (rule !== undefined && scanner !== undefined) {
-    const scanned = await scanner.scan({
-      rootDir: root,
-      files: code,
-      readFile: (file) => readFile(join(root, ...file.split("/")), "utf8"),
+    const report = await runScan(root, {
       offline: true,
       fetch: deps.fetch,
       runner: deps.runner,
+      version: deps.version,
+      scanners: [scanner],
     });
-    findings.push(...scanned.filter((finding) => finding.ruleId === rule));
+    const failed = report.scanners.find((status) => status.status === "failed");
+    if (failed !== undefined) {
+      throw new Error(
+        `OpsCrew's check of the app's code for debug mode did not finish: ${failed.reason ?? "unknown error"}`,
+      );
+    }
+    for (const finding of report.findings) {
+      if (finding.ruleId !== rule || finding.file === undefined || !code.includes(finding.file)) {
+        continue;
+      }
+      const guarded =
+        rule === FLASK_DEBUG &&
+        build.builder === "generated-dockerfile" &&
+        finding.line !== undefined &&
+        underMainGuard((await read(finding.file)) ?? "", finding.line);
+      found.push(
+        guarded
+          ? {
+              finding: { ...finding, severity: "medium" },
+              note: ' OpsCrew\'s image never runs this block, which is under `if __name__ == "__main__":`; running the file by hand does.',
+            }
+          : { finding },
+      );
+    }
   }
 
   // The worst first, then by file (in code-point order) and line.
   const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  findings.sort(
-    (a, b) =>
+  found.sort(
+    ({ finding: a }, { finding: b }) =>
       SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] ||
       byText(a.file ?? "", b.file ?? "") ||
       (a.line ?? 0) - (b.line ?? 0),
   );
-  const lines = (keep: (finding: Finding) => boolean) => findings.filter(keep).map(lineOf);
+  const lines = (keep: (finding: Finding) => boolean) =>
+    found.filter(({ finding }) => keep(finding)).map(({ finding, note }) => lineOf(finding, note));
   return {
     refused: lines((f) => SEVERITY_RANK[f.severity] >= SEVERITY_RANK.high),
     warnings: lines((f) => f.severity === "medium"),
