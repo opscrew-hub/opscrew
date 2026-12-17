@@ -137,6 +137,11 @@ npx opscrew values set COMPOSER_AUTH
 - **Where OpsCrew refuses the mark.** On a managed cloud (AWS, Azure, Google Cloud), whose
   workflow builds the image without build secrets, and on a hosting account, which builds no
   image. The message says so, and nothing is built without the credentials.
+- **One value shape GitHub can't pass.** GitHub Actions reads the build's secrets as CSV, so a
+  JSON array of three or more strings in the value (Composer's `custom-headers` with three headers,
+  say) loses some of its quotes there, and `composer install` stops with a JSON error. Use
+  `http-basic`, `bearer` or `github-oauth`, or at most two custom headers. GitLab, Azure Pipelines,
+  Bitbucket and a build on this computer pass the value as it is.
 
 A later `npx opscrew design` keeps the mark. The build secrets in general are described under
 [Values the build needs](builders.md#a-secret-the-build-reads).
