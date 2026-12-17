@@ -143,6 +143,14 @@ function sampleArchitecture(): Architecture {
   };
 }
 
+/** Writes the app's analysis with the frameworks `frameworks`. */
+async function analyzedAs(deps: PhaseDeps, frameworks: ProjectFacts["frameworks"]): Promise<void> {
+  await writeArtifact("architecture", deps.paths.files.architecture, {
+    ...sampleArchitecture(),
+    facts: { ...sampleFacts(), frameworks },
+  });
+}
+
 function sampleRequirements(): Requirements {
   return {
     schemaVersion: 1,
@@ -3302,6 +3310,10 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     planError?: Error;
     /** The validation records public DNS shows (none by default). */
     dns?: { name: string; value: string }[];
+    /** The analysis names the app a WordPress site. */
+    wordpress?: boolean;
+    /** The user's edits of plan.yaml's `security`. */
+    security?: Partial<DeployPlan["security"]>;
   }) {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {
@@ -3309,6 +3321,7 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
       allowWorkspaceFallback: true,
       setFlags: options.setFlags,
     });
+    if (options.wordpress === true) await analyzedAs(deps, [{ name: "wordpress", path: "." }]);
     const plan = {
       ...designed.plan,
       dns: {
@@ -3316,6 +3329,7 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
         www: options.www === true,
         ...(options.dnsProvider === undefined ? {} : { provider: options.dnsProvider }),
       },
+      security: { ...designed.plan.security, ...options.security },
     };
     await writeArtifact("plan", deps.paths.files.plan, plan);
     const infra = path.join(deps.paths.root, plan.infra.dir);
@@ -3521,6 +3535,282 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(recorded.provider === "aws" ? recorded.components.edge?.config.validatedNames : "").toBe(
       BOTH,
     );
+  });
+
+  // T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+  it("design says which probe paths stay blocked for a WordPress site behind CloudFront", async () => {
+    const note = "leaves /wp-admin and /wp-login.php open so you can sign in";
+    const design = async (frameworks: ProjectFacts["frameworks"], setFlags: string[]) => {
+      const { deps } = await createTestDeps();
+      await analyzedAs(deps, frameworks);
+      const designed = await runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+        setFlags,
+      });
+      return designed.lines.join("\n");
+    };
+    const wordpress = [{ name: "wordpress", path: "." }];
+    const site = await design(wordpress, CLOUDFRONT);
+    expect(site).toContain(note);
+    expect(site).toContain("/.env, /.git, /xmlrpc.php and /phpmyadmin");
+    // Not without CloudFront, and not for another app behind it.
+    expect(await design(wordpress, [])).not.toContain(note);
+    expect(await design(sampleFacts().frameworks, CLOUDFRONT)).not.toContain(note);
+  });
+
+  // T8315: CloudFront follows security.wafCustomRules and security.wordpressXmlrpc, which are the
+  // user's in plan.yaml.
+  it("design keeps the probe rule's two settings on a re-design, and its note follows them", async () => {
+    const { deps } = await createTestDeps();
+    await analyzedAs(deps, [{ name: "wordpress", path: "." }]);
+    const design = () =>
+      runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+        setFlags: CLOUDFRONT,
+      });
+    const first = await design();
+    expect(first.plan.security.wafCustomRules).toBe(true);
+    expect(first.plan.security).not.toHaveProperty("wordpressXmlrpc");
+    expect(first.lines.join("\n")).toContain("set security.wordpressXmlrpc: true");
+
+    const edited = (security: Partial<DeployPlan["security"]>) =>
+      writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        security: { ...first.plan.security, ...security },
+      });
+    await edited({ wordpressXmlrpc: true });
+    const open = await design();
+    expect(open.plan.security).toMatchObject({ wafCustomRules: true, wordpressXmlrpc: true });
+    expect(open.lines.join("\n")).toContain(
+      "and /xmlrpc.php for Jetpack and the WordPress mobile apps",
+    );
+
+    await edited({ wafCustomRules: false });
+    const off = await design();
+    expect(off.plan.security.wafCustomRules).toBe(false);
+    expect(off.plan.security).not.toHaveProperty("wordpressXmlrpc");
+    // No rule in front of the site: nothing to say about its paths.
+    expect(off.lines.join("\n")).not.toContain("/wp-login.php open");
+  });
+
+  it("design's estimate stops counting CloudFront's Function calls with security.wafCustomRules off", async () => {
+    const { deps } = await createTestDeps();
+    // Enough traffic to pass the Function calls' free tier.
+    const requirements = await readArtifact("requirements", deps.paths.files.requirements);
+    await writeArtifact("requirements", deps.paths.files.requirements, {
+      ...requirements,
+      expectedMonthlyUsers: "10k-100k",
+    });
+    const design = () =>
+      runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+        setFlags: CLOUDFRONT,
+      });
+    const edgeOf = (plan: DeployPlan) =>
+      plan.target.provider === "aws" ? plan.target.components.edge : undefined;
+    const line = (plan: DeployPlan) =>
+      plan.cost.breakdown.find((item) => item.item.startsWith("edge:"))?.monthly.amount;
+
+    const first = await design();
+    expect(first.plan.target.provider === "aws" ? first.plan.target.compute : "").toBe(
+      "ecs-fargate",
+    );
+    const counted = edgeOf(first.plan)?.monthlyCostUsd ?? 0;
+    expect(edgeOf(first.plan)?.why).toContain("$0.10 per million Function calls");
+    expect(line(first.plan)).toBe(counted);
+
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      security: { ...first.plan.security, wafCustomRules: false },
+    });
+    const off = await design();
+    // 98 million calls past the free 2 million, at $0.10 a million.
+    expect(counted - (edgeOf(off.plan)?.monthlyCostUsd ?? 0)).toBeCloseTo(9.8, 2);
+    expect(edgeOf(off.plan)?.why).not.toContain("Function");
+    expect(line(off.plan)).toBe(edgeOf(off.plan)?.monthlyCostUsd);
+    expect(first.plan.cost.monthly.amount - off.plan.cost.monthly.amount).toBeCloseTo(9.8, 2);
+    // The offers are priced the same way, so the plan's cost is the chosen option's.
+    expect(off.chosen.cost.monthly.amount).toBe(off.plan.cost.monthly.amount);
+  });
+
+  // T8315: found while making CloudFront follow security.wafCustomRules.
+  it("design keeps the whole security block of an AWS plan on a re-design, not only the probe settings", async () => {
+    const { deps } = await createTestDeps();
+    const design = () =>
+      runAwsDesign(deps, { optionId: "aws-balanced", allowWorkspaceFallback: true });
+    const first = await design();
+    expect(first.plan.security.sshAllowedCidrs).toEqual(["0.0.0.0/0", "::/0"]);
+    const security = {
+      ...first.plan.security,
+      sshAllowedCidrs: ["203.0.113.7/32"],
+      imageScan: false,
+      httpAllowedFrom: "any" as const,
+    };
+    await writeArtifact("plan", deps.paths.files.plan, { ...first.plan, security });
+    const written = (await readArtifact("plan", deps.paths.files.plan)).security;
+    expect(written.sshAllowedCidrs).toEqual(["203.0.113.7/32"]);
+
+    const again = await design();
+    expect(again.plan.security).toEqual(written);
+    expect((await readArtifact("plan", deps.paths.files.plan)).security).toEqual(written);
+  });
+
+  // T8315 review L1: an AWS plan's records are DNS only, so an allow-list for the proxy's
+  // addresses must not outlive a hand-set `dns.proxied: true` (as `keepPlanSettings` does it).
+  describe("a re-design of an AWS plan whose dns.proxied was set by hand", () => {
+    const ec2 = { optionId: "aws-lean", setFlags: ["compute.service=ec2-compose"] } as const;
+    const edited = async (deps: PhaseDeps) => {
+      const first = await runAwsDesign(deps, { ...ec2, allowWorkspaceFallback: true });
+      expect(first.plan.dns.proxied).toBe(false);
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        dns: { ...first.plan.dns, proxied: true },
+        security: {
+          ...first.plan.security,
+          httpAllowedFrom: "edge",
+          sshAllowedCidrs: ["203.0.113.7/32"],
+        },
+      });
+      const written = await readArtifact("plan", deps.paths.files.plan);
+      expect(written.dns.proxied).toBe(true);
+      expect(written.security.httpAllowedFrom).toBe("edge");
+      return written;
+    };
+
+    it.each([
+      ["ec2-compose", { ...ec2 }],
+      ["ecs-fargate", { optionId: "aws-balanced" }],
+    ] as const)(
+      "drops security.httpAllowedFrom and keeps the rest (%s)",
+      async (compute, options) => {
+        const { deps } = await createTestDeps();
+        const written = await edited(deps);
+        const again = await runAwsDesign(deps, { ...options, allowWorkspaceFallback: true });
+        expect(again.target.compute).toBe(compute);
+        expect(again.plan.dns.proxied).toBe(false);
+        // Re-derived for DNS-only records, not the earlier plan's "edge".
+        expect(again.plan.security.httpAllowedFrom).toBe("any");
+        const { httpAllowedFrom: _was, ...rest } = written.security;
+        const { httpAllowedFrom: _now, ...kept } = again.plan.security;
+        expect(kept).toEqual(rest);
+        expect((await readArtifact("plan", deps.paths.files.plan)).security).toEqual(
+          again.plan.security,
+        );
+      },
+    );
+
+    it("keeps security.httpAllowedFrom while dns.proxied is what design writes", async () => {
+      const { deps } = await createTestDeps();
+      const first = await runAwsDesign(deps, { ...ec2, allowWorkspaceFallback: true });
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        security: { ...first.plan.security, httpAllowedFrom: "edge" },
+      });
+      const again = await runAwsDesign(deps, { ...ec2, allowWorkspaceFallback: true });
+      expect(again.plan.security.httpAllowedFrom).toBe("edge");
+    });
+  });
+
+  it("CloudFront leaves a WordPress site's sign-in open, in provision and in drift's render alike", async () => {
+    const live = {
+      setFlags: CLOUDFRONT,
+      created: [DOMAIN],
+      dns: [validation],
+    };
+    const blocked = (cloudfront: string) =>
+      JSON.parse(/var BLOCKED = (\[.*\]);/.exec(cloudfront)?.[1] ?? "null") as string[];
+    const other = await provision(live);
+    await other.result;
+    expect(blocked(await other.file("cloudfront.tf"))).toEqual([
+      "/.env",
+      "/.git/",
+      "/wp-admin",
+      "/wp-login.php",
+      "/xmlrpc.php",
+      "/phpmyadmin",
+    ]);
+
+    const { deps, connector, file, result } = await provision({ ...live, wordpress: true });
+    await result;
+    expect(blocked(await file("cloudfront.tf"))).toEqual([
+      "/.env",
+      "/.git/",
+      "/xmlrpc.php",
+      "/phpmyadmin",
+    ]);
+    const drifted = async () =>
+      (
+        await runAwsDrift(deps, {
+          plan: await readArtifact("plan", deps.paths.files.plan),
+          engine: fakeEngine(),
+          githubRepo: "acme/shop",
+          connector,
+          allowWorkspaceFallback: true,
+        })
+      ).driftedFiles.filter((f) => f.endsWith(".tf"));
+    expect(await drifted()).toEqual([]);
+    // An analysis that no longer names WordPress shows as drift of the file, like any change.
+    await analyzedAs(deps, []);
+    expect((await drifted()).map((f) => path.basename(f))).toEqual(["cloudfront.tf"]);
+  });
+
+  // T8315: the plan's two probe settings reach CloudFront's Function through the real render.
+  it("CloudFront follows security.wordpressXmlrpc and security.wafCustomRules, in provision and in drift's render alike", async () => {
+    const live = { setFlags: CLOUDFRONT, created: [DOMAIN], dns: [validation] };
+    const blocked = (cloudfront: string) =>
+      JSON.parse(/var BLOCKED = (\[.*\]);/.exec(cloudfront)?.[1] ?? "null") as string[];
+    const driftedOf = async (run: Awaited<ReturnType<typeof provision>>) =>
+      (
+        await runAwsDrift(run.deps, {
+          plan: await readArtifact("plan", run.deps.paths.files.plan),
+          engine: fakeEngine(),
+          githubRepo: "acme/shop",
+          connector: run.connector,
+          allowWorkspaceFallback: true,
+        })
+      ).driftedFiles
+        .filter((f) => f.endsWith(".tf"))
+        .map((f) => path.basename(f));
+    const edit = async (run: Awaited<ReturnType<typeof provision>>, security: object) => {
+      const plan = await readArtifact("plan", run.deps.paths.files.plan);
+      await writeArtifact("plan", run.deps.paths.files.plan, {
+        ...plan,
+        security: { ...plan.security, ...security },
+      });
+    };
+
+    // A WordPress site with the setting: xmlrpc.php leaves the list, and only it.
+    const open = await provision({
+      ...live,
+      wordpress: true,
+      security: { wordpressXmlrpc: true },
+    });
+    await open.result;
+    expect(blocked(await open.file("cloudfront.tf"))).toEqual(["/.env", "/.git/", "/phpmyadmin"]);
+    expect(await driftedOf(open)).toEqual([]);
+    // Turned off in plan.yaml: drift's render blocks it again, so the file shows as changed.
+    await edit(open, { wordpressXmlrpc: false });
+    expect(await driftedOf(open)).toEqual(["cloudfront.tf"]);
+
+    // Any other app with the setting: every path stays blocked.
+    const other = await provision({ ...live, security: { wordpressXmlrpc: true } });
+    await other.result;
+    expect(blocked(await other.file("cloudfront.tf"))).toContain("/xmlrpc.php");
+    expect(blocked(await other.file("cloudfront.tf"))).toHaveLength(6);
+
+    // security.wafCustomRules off: behind the load balancer CloudFront has no Function.
+    const off = await provision({ ...live, wordpress: true, security: { wafCustomRules: false } });
+    await off.result;
+    const cloudfront = await off.file("cloudfront.tf");
+    expect(cloudfront).toContain('resource "aws_cloudfront_distribution" "app"');
+    expect(cloudfront).not.toContain("aws_cloudfront_function");
+    expect(cloudfront).not.toContain("function_association");
+    expect(await driftedOf(off)).toEqual([]);
+    await edit(off, { wafCustomRules: true });
+    expect(await driftedOf(off)).toEqual(["cloudfront.tf"]);
   });
 
   it("drift renders what provision applied, with www and CloudFront, so no file changed", async () => {

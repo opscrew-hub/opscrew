@@ -53,6 +53,12 @@ export {
   type TcpConnect,
 } from "./hardening";
 export {
+  checkPhpRuntimeConfig,
+  type PhpRuntimeConfigInput,
+  type PhpRuntimeFile,
+  scanPhpImage,
+} from "./php-runtime";
+export {
   blockingPolicyFailures,
   type DataEncryptionPolicyInput,
   type EvaluatePlanPoliciesOptions,
@@ -79,6 +85,11 @@ export {
   runGixy,
   scanProxyAdditions,
 } from "./proxy-rules";
+export {
+  checkPythonRuntimeConfig,
+  type PythonRuntimeConfigInput,
+  type PythonRuntimeFile,
+} from "./python-runtime";
 export {
   findingLocation,
   formatCounts,

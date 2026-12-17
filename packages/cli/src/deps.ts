@@ -35,6 +35,7 @@ import {
   type SshKeyGitHub,
   type UnlockServices,
   type VpnServices,
+  type WordPressServices,
 } from "@opscrew/agents";
 import type {
   AgentRuntime,
@@ -168,6 +169,8 @@ export interface CliServices {
    * of this process); returns what unsubscribes it.
    */
   onStop?: (stop: () => void) => () => void;
+  /** The app's server's shell, the deploy check and the admin's password for `wordpress install`. */
+  wordpress?: WordPressServices;
   /** Ends the process after `logs --follow` (default: once stdout and stderr have flushed). */
   endProcess?: () => void;
   /** Standard input for `values set` (default: the process's). */

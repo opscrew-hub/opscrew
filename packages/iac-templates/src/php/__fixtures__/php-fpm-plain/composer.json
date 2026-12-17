@@ -1,0 +1,10 @@
+{
+  "name": "opscrew/php-fpm-plain",
+  "description": "A plain PHP app for the php-fpm runtime's smoke test (feature 083).",
+  "type": "project",
+  "require": {
+    "php": ">=8.2",
+    "ext-pdo_mysql": "*",
+    "ext-redis": "*"
+  }
+}

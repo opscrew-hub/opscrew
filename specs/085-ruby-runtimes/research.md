@@ -18,3 +18,17 @@
 - **Bootsnap & read-only rootfs:** Precompile Bootsnap cache at build time (`bundle exec bootsnap precompile --gemfile app/ lib/`) and point `BOOTSNAP_CACHE_DIR=/tmp/bootsnap` (or writable `tmp/`) so `read_only: true` never fails.
 - **Asset precompilation & secrets (Constitution IV):** Run `SECRET_KEY_BASE_DUMMY=1 bundle exec rails assets:precompile` at build time (never baking real `SECRET_KEY_BASE` or `RAILS_MASTER_KEY`); fail fast at boot if `SECRET_KEY_BASE` (or `RAILS_MASTER_KEY`) is missing (provisioned via OpsCrew's secret store).
 - **Non-root & read-only rootfs:** `uid 10001:10001`, `cap_drop: ALL`, `no-new-privileges`, `/tmp` tmpfs `mode=0700,uid=10001,gid=10001`, pre-created `10001:10001` `tmp/` and `storage/` (Active Storage) volumes, `RAILS_LOG_TO_STDOUT=1`, `RAILS_SERVE_STATIC_FILES=1` (when not using Thruster/CDN).
+
+## Ruby branches (checked 2026-12-17)
+
+Source: ruby-lang.org/en/downloads/branches/ and the official `ruby` image on Docker Hub.
+
+| Branch | Status | Released | End of life |
+| --- | --- | --- | --- |
+| 3.2 | end of life | 2022-12-25 | 2026-04-01 |
+| 3.3 | legacy maintenance | 2023-12-25 | 2027-03-31 (expected) |
+| 3.4 | normal maintenance | 2024-12-25 | not announced |
+| 4.0 | normal maintenance | 2025-12-25 | not announced |
+| 4.1 | preview | — | — |
+
+The official image has `-slim-trixie` and `-slim-bookworm` tags for 3.3, 3.4 and 4.0, and lists amd64 and arm64v8 among its architectures; T8503 verifies each pinned digest's architectures.

@@ -1,0 +1,4 @@
+{
+  "name": "opscrew/php-fpm-plain-public",
+  "description": "Stands in for Composer's file in a web root: nginx must never serve it."
+}

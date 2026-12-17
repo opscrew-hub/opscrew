@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   applyShared,
@@ -39,6 +39,7 @@ import {
   readyRemote,
   ScriptedApprovalHandler,
   testPlan,
+  writeArchitecture,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import { originTlsApply, planOriginTls, readOriginTlsValues } from "./origin-tls";
@@ -57,6 +58,8 @@ import type { ProvisionServices } from "./types";
 const WAF = "http_request_firewall_custom";
 const CONFIG = "http_config_settings";
 const BLOCK = "opscrew-block-probes";
+const WORDPRESS = "opscrew-block-probes-wordpress";
+const XMLRPC = "opscrew-block-probes-wordpress-xmlrpc";
 const TLS = "opscrew-strict-tls";
 const OPEN_PULL = { number: 7, url: "https://github.com/acme/shop/pull/7" };
 
@@ -192,6 +195,262 @@ describe("sharedDesired: which shared rules get the app's hostnames, as the IaC 
     ],
   ] as const)("%s", (_, plan, desired) => {
     expect(sharedDesired(plan, "example.com")).toEqual(desired);
+  });
+});
+
+// T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+describe("a WordPress site's hostnames go into the probe rule that leaves its sign-in open", () => {
+  const hosts = ["shop.example.com"];
+  const zoneOf = { zoneId: FAKE_ZONE_ID, zoneName: "example.com", accountId: FAKE_ACCOUNT_ID };
+  /** The analysis of the project's app, with or without the WordPress framework. */
+  const analyzed = async (s: Hetzner, wordpress: boolean) => {
+    await writeArchitecture(s.deps.paths.files.architecture, "shop");
+    const file = s.deps.paths.files.architecture;
+    const architecture = await readArtifact("architecture", file);
+    await writeArtifact("architecture", file, {
+      ...architecture,
+      facts: {
+        ...architecture.facts,
+        frameworks: wordpress ? [{ name: "wordpress", path: "." }] : [],
+      },
+    });
+  };
+  const planned = (s: Hetzner, plan = testPlan({ domain: "shop.example.com" })) =>
+    planSharedCloudflare(s.deps, {
+      services: s.services,
+      plan,
+      cloudflare: zoneOf,
+      command: "opscrew provision",
+    });
+  const rules = (plan: SharedPlan | undefined) =>
+    (plan?.changes ?? []).flatMap((change) => ("rule" in change ? [change.rule] : []));
+
+  it("sharedDesired names the WordPress sites' rule instead of the common one", () => {
+    const plan = testPlan({ domain: "shop.example.com" });
+    expect(sharedDesired(plan, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: hosts, [TLS]: hosts },
+    });
+    // Without WAF rules a WordPress site is in neither.
+    const noWaf = { ...plan, security: { ...plan.security, wafCustomRules: false } };
+    expect(sharedDesired(noWaf, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: [], [TLS]: hosts },
+    });
+    // Every other app's, as it was.
+    expect(sharedDesired(plan, "example.com", false)).toEqual(sharedDesired(plan, "example.com"));
+    expect(sharedDesired(plan, "example.com")).toEqual({ hostnames: both(hosts) });
+  });
+
+  it("plans the rule without /wp-admin and /wp-login.php, and the plan says which paths stay blocked", async () => {
+    const s = await hetzner();
+    await analyzed(s, true);
+    const main = (await planned(s))?.main;
+    const [waf] = rules(main?.plan).filter((rule) => rule.ref === WORDPRESS);
+    expect(waf?.expression).toContain('(http.host in {"shop.example.com"}) and (');
+    expect(waf?.expression).toContain('"/xmlrpc.php"');
+    expect(waf?.expression).not.toContain("wp-admin");
+    expect(waf?.expression).not.toContain("wp-login.php");
+    expect(rules(main?.plan).map((rule) => rule.ref)).not.toContain(BLOCK);
+    expect(main?.details).toContain(
+      "Block probes for secrets and admin panels on a WordPress site (/.env, /.git, /xmlrpc.php and /phpmyadmin stay blocked; /wp-admin and /wp-login.php stay open, so you can sign in): add shop.example.com",
+    );
+    // The plan's closing note no longer says OpsCrew keeps a single rule of each kind.
+    expect(main?.details).toContain(
+      "OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule.",
+    );
+  });
+
+  it("plans every other app's rule as before, with or without an analysis", async () => {
+    const without = await hetzner();
+    const expected = (await planned(without))?.main;
+    expect(rules(expected?.plan).map((rule) => rule.ref)).toEqual([BLOCK, TLS]);
+
+    const other = await hetzner();
+    await analyzed(other, false);
+    const main = (await planned(other))?.main;
+    expect(main?.plan.changes).toEqual(expected?.plan.changes);
+    expect(main?.plan.hash).toBe(expected?.plan.hash);
+    expect(main?.details).toBe(expected?.details);
+  });
+
+  it("moves a site provisioned before to the WordPress sites' rule through the same approved plan", async () => {
+    const s = await hetzner();
+    const plan = testPlan({ domain: "shop.example.com" });
+    // Provisioned before OpsCrew knew the site from other apps: in the common rule.
+    const before = await planned(s, plan);
+    await applySharedCloudflare(s.deps, before as NonNullable<typeof before>, {
+      app: plan.app.name,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    expect((await record(s)).hostnames).toEqual(both(hosts));
+
+    await analyzed(s, true);
+    const next = await planned(s, plan);
+    expect(next?.main?.plan.changes.map((c) => c.kind)).toEqual(["delete-rule", "add-rule"]);
+    const asked = s.handler.requests.length;
+    await applySharedCloudflare(s.deps, next as NonNullable<typeof next>, {
+      app: plan.app.name,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    // One more approval, of this plan's hash: no path of its own.
+    const approvals = s.handler.requests.slice(asked);
+    expect(approvals.map((r) => r.kind)).toEqual(["cloudflare-apply"]);
+    expect(approvals[0]?.planHash).toBe(next?.main?.plan.hash);
+    expect((await record(s)).hostnames).toEqual({ [WORDPRESS]: hosts, [TLS]: hosts });
+    expect(s.zone.opscrewRule(WAF, BLOCK)).toBeUndefined();
+    expect(s.zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({ action: "block", enabled: true });
+  });
+
+  it("stops when the site is in the common rule and its record is gone, rather than list it in both rules", async () => {
+    const s = await hetzner();
+    const plan = testPlan({ domain: "shop.example.com" });
+    const before = await planned(s, plan);
+    await applySharedCloudflare(s.deps, before as NonNullable<typeof before>, {
+      app: plan.app.name,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    await rm(s.deps.paths.files.cloudflareRecord);
+
+    await analyzed(s, true);
+    // The common probe rule would go on blocking the sign-in: the plan stops on it.
+    await expect(planned(s, plan)).rejects.toMatchObject({
+      message: expect.stringContaining(
+        'shop.example.com is already in OpsCrew\'s shared rule "OpsCrew: block probes for secrets and admin panels" in this zone, but this app did not add it',
+      ),
+    });
+    expect(s.zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+  });
+});
+
+// T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php (`security.wordpressXmlrpc`).
+describe("a WordPress site's xmlrpc.php left open behind Cloudflare's probe rule", () => {
+  const hosts = ["shop.example.com"];
+  const zoneOf = { zoneId: FAKE_ZONE_ID, zoneName: "example.com", accountId: FAKE_ACCOUNT_ID };
+  const base = testPlan({ domain: "shop.example.com" });
+  const open = { ...base, security: { ...base.security, wordpressXmlrpc: true } };
+  const analyzed = async (s: Hetzner, wordpress: boolean) => {
+    await writeArchitecture(s.deps.paths.files.architecture, "shop");
+    const file = s.deps.paths.files.architecture;
+    const architecture = await readArtifact("architecture", file);
+    await writeArtifact("architecture", file, {
+      ...architecture,
+      facts: {
+        ...architecture.facts,
+        frameworks: wordpress ? [{ name: "wordpress", path: "." }] : [],
+      },
+    });
+  };
+  const planned = (s: Hetzner, plan: typeof base) =>
+    planSharedCloudflare(s.deps, {
+      services: s.services,
+      plan,
+      cloudflare: zoneOf,
+      command: "opscrew provision",
+    });
+  const apply = async (s: Hetzner, plan: typeof base) => {
+    const next = await planned(s, plan);
+    await applySharedCloudflare(s.deps, next as NonNullable<typeof next>, {
+      app: plan.app.name,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    return next;
+  };
+  const rules = (plan: SharedPlan | undefined) =>
+    (plan?.changes ?? []).flatMap((change) => ("rule" in change ? [change.rule] : []));
+
+  it("sharedDesired names the rule without xmlrpc.php for a WordPress site with the setting, and only for it", () => {
+    expect(sharedDesired(open, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: [], [XMLRPC]: hosts, [TLS]: hosts },
+    });
+    // Without WAF rules the site is in none of the three.
+    const noWaf = { ...open, security: { ...open.security, wafCustomRules: false } };
+    expect(sharedDesired(noWaf, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: [], [XMLRPC]: [], [TLS]: hosts },
+    });
+    // Off, written or not: the WordPress sites' rule, as before the setting existed.
+    const off = { ...base, security: { ...base.security, wordpressXmlrpc: false } };
+    expect(sharedDesired(off, "example.com", true)).toEqual(
+      sharedDesired(base, "example.com", true),
+    );
+    expect(sharedDesired(base, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: hosts, [TLS]: hosts },
+    });
+    // Another app with the setting: the common rule, as without it.
+    expect(sharedDesired(open, "example.com")).toEqual({ hostnames: both(hosts) });
+  });
+
+  it("plans the rule without xmlrpc.php, every other path still blocked, and the plan says so", async () => {
+    const s = await hetzner();
+    await analyzed(s, true);
+    const main = (await planned(s, open))?.main;
+    const [waf] = rules(main?.plan).filter((rule) => rule.ref === XMLRPC);
+    expect(waf?.expression).toBe(
+      '(http.host in {"shop.example.com"}) and (http.request.uri.path contains "/.env" or starts_with(http.request.uri.path, "/.git") or http.request.uri.path contains "/phpmyadmin")',
+    );
+    expect(rules(main?.plan).map((rule) => rule.ref)).toEqual([XMLRPC, TLS]);
+    expect(main?.details).toContain(
+      "Block probes for secrets and admin panels on a WordPress site with xmlrpc.php left open (/.env, /.git and /phpmyadmin stay blocked; /wp-admin, /wp-login.php and /xmlrpc.php stay open, for Jetpack and the WordPress mobile apps): add shop.example.com",
+    );
+    expect(main?.details).toContain(
+      "Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule. This site leaves /xmlrpc.php open too (security.wordpressXmlrpc), through a third probe rule for such sites, which uses one more. Rules OpsCrew did not create stay exactly as they are, in the same order.",
+    );
+  });
+
+  // T8315 review N2: with WAF rules off the site is in no probe rule, so the plan names none.
+  it("says nothing of a third probe rule for a WordPress site with the setting and WAF rules off", async () => {
+    const s = await hetzner();
+    await analyzed(s, true);
+    const noWaf = { ...open, security: { ...open.security, wafCustomRules: false } };
+    const main = (await planned(s, noWaf))?.main;
+    expect(rules(main?.plan).map((rule) => rule.ref)).toEqual([TLS]);
+    expect(main?.details).not.toContain("xmlrpc.php");
+    expect(main?.details).not.toContain("third probe rule");
+  });
+
+  it("plans a WordPress site without the setting, and another app with it, as before", async () => {
+    const wordpress = await hetzner();
+    await analyzed(wordpress, true);
+    const expected = (await planned(wordpress, base))?.main;
+    expect(rules(expected?.plan).map((rule) => rule.ref)).toEqual([WORDPRESS, TLS]);
+    expect(expected?.details).not.toContain("xmlrpc.php open");
+
+    const other = await hetzner();
+    await analyzed(other, false);
+    const common = (await planned(other, base))?.main;
+    const set = (await planned(other, open))?.main;
+    expect(set?.plan.changes).toEqual(common?.plan.changes);
+    expect(set?.plan.hash).toBe(common?.plan.hash);
+    expect(set?.details).toBe(common?.details);
+  });
+
+  it("moves a site that turns the setting on, and back when it is turned off, each through one approved plan", async () => {
+    const s = await hetzner();
+    await analyzed(s, true);
+    await apply(s, base);
+    expect((await record(s)).hostnames).toEqual({ [WORDPRESS]: hosts, [TLS]: hosts });
+
+    const asked = s.handler.requests.length;
+    const next = await apply(s, open);
+    expect(next?.main?.plan.changes.map((c) => c.kind)).toEqual(["delete-rule", "add-rule"]);
+    const approvals = s.handler.requests.slice(asked);
+    expect(approvals.map((r) => r.kind)).toEqual(["cloudflare-apply"]);
+    expect(approvals[0]?.planHash).toBe(next?.main?.plan.hash);
+    expect((await record(s)).hostnames).toEqual({ [XMLRPC]: hosts, [TLS]: hosts });
+    expect(s.zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+    expect(s.zone.opscrewRule(WAF, XMLRPC)).toMatchObject({ action: "block", enabled: true });
+
+    const back = await apply(s, base);
+    expect(back?.main?.plan.changes.map((c) => c.kind)).toEqual(["delete-rule", "add-rule"]);
+    expect((await record(s)).hostnames).toEqual({ [WORDPRESS]: hosts, [TLS]: hosts });
+    expect(s.zone.opscrewRule(WAF, XMLRPC)).toBeUndefined();
+    expect(s.zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({ action: "block", enabled: true });
   });
 });
 

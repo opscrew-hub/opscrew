@@ -86,6 +86,20 @@ export interface EdgeRootInput {
   proxied: boolean;
   manageDns: boolean;
   wafCustomRules: boolean;
+  /**
+   * True when the app is a WordPress site (detection's `wordpress` framework): the probe rule
+   * leaves `/wp-admin` and `/wp-login.php` open, so its owner can sign in, and still blocks every
+   * other probe path, `/xmlrpc.php` included. Absent or false: the rule blocks them all, and the
+   * root contribution is what it was before this field existed.
+   */
+  wordpress?: boolean;
+  /**
+   * True when a WordPress site's `/xmlrpc.php` stays open behind the probe rule as well (the
+   * plan's `security.wordpressXmlrpc`, for Jetpack and the WordPress mobile apps). Read only with
+   * `wordpress`. Absent or false: the rule blocks it, and the root contribution is what it was
+   * before this field existed.
+   */
+  wordpressXmlrpc?: boolean;
   ipv4Expr: string;
   ipv6Expr: string;
   hasDomainVar: boolean;

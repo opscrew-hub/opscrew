@@ -13,6 +13,7 @@ import {
   serviceOf,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { phpRuntimeSignals, withWordPressFacts } from "../analyze/php";
 import { assembleAppEnv, parseDotenv, urlService } from "../shared";
 import {
   autoBuild,
@@ -1164,6 +1165,223 @@ describe("detect's php-plain and laravel-sail fixtures: facts → plan → produ
       DB_USERNAME: "app_runtime",
       QUEUE_CONNECTION: "redis",
       SESSION_DRIVER: "redis",
+    });
+  });
+});
+
+describe("Symfony and WordPress: their keys and the database login on the first deploy (083)", () => {
+  const SALTS = [
+    "AUTH_KEY",
+    "AUTH_SALT",
+    "LOGGED_IN_KEY",
+    "LOGGED_IN_SALT",
+    "NONCE_KEY",
+    "NONCE_SALT",
+    "SECURE_AUTH_KEY",
+    "SECURE_AUTH_SALT",
+  ];
+  const ROOT = fileURLToPath(new URL("../../../../examples/php-plain-mysql/", import.meta.url));
+  type EnvVar = ProjectFacts["envVars"][number];
+  const variable = (name: string, extra: Partial<EnvVar> = {}): EnvVar => ({
+    name,
+    files: [".env.example"],
+    clientExposed: false,
+    secretLikely: false,
+    ...extra,
+  });
+  /** The PHP example with MySQL, as detection would see it under `framework`. */
+  async function phpFacts(
+    framework: string,
+    envVars: EnvVar[],
+    services?: ProjectFacts["services"],
+  ) {
+    const facts = await detectProject(ROOT);
+    return {
+      ...facts,
+      frameworks: [{ name: framework, path: "." }],
+      envVars,
+      ...(services === undefined ? {} : { services }),
+    };
+  }
+  async function planOf(facts: ProjectFacts, runtime?: "php-fpm") {
+    const requirements = makeRequirements({ dnsProvider: "other", domain: "blog.example.com" });
+    const [option] = await buildDesignOptions({ facts, requirements, catalog: euCatalog() });
+    if (!option) throw new Error("no option");
+    const build = autoBuild(facts);
+    return optionToPlan(option, {
+      facts,
+      requirements,
+      now: NOW,
+      codeChanges: [],
+      build:
+        runtime === undefined
+          ? build
+          : {
+              ...build,
+              builder: "generated-dockerfile",
+              probe: "php",
+              php: { phpRuntime: runtime, phpVersion: "8.4" },
+            },
+    });
+  }
+  const byName = (plan: Awaited<ReturnType<typeof planOf>>) =>
+    Object.fromEntries(plan.app.env.map((v) => [v.name, v]));
+  const generated = (name: string) => ({ name, secret: true, source: "generated" });
+  const derived = (name: string, secret = false) => ({ name, secret, source: "derived" });
+
+  it("plans Symfony's APP_SECRET as generated, and generates it once", async () => {
+    const plan = await planOf(
+      await phpFacts("symfony", [variable("APP_SECRET", { secretLikely: true })]),
+    );
+    expect(byName(plan).APP_SECRET).toEqual(generated("APP_SECRET"));
+    const first = await assembleAppEnv({ plan, dotenvText: "" });
+    const secret = first.values.app.APP_SECRET as string;
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.generated.env).toMatchObject({ APP_SECRET: secret });
+    const again = await assembleAppEnv({ plan, dotenvText: "", previous: first.generated });
+    expect(again.values.app.APP_SECRET).toBe(secret);
+    expect(serializeArtifact("plan", plan)).not.toContain(secret);
+  });
+
+  it("plans Symfony's APP_ENV=prod on every builder, and DEFAULT_URI from the domain", async () => {
+    for (const envVars of [
+      [
+        variable("APP_ENV"),
+        variable("APP_SECRET", { secretLikely: true }),
+        variable("DEFAULT_URI"),
+      ],
+      // An example that names neither still gets DEFAULT_URI, which the router reads at boot.
+      [],
+    ]) {
+      // Railpack's image has no .env.local.php: Symfony's Dotenv would read the committed
+      // .env's APP_ENV=dev. PHP-FPM's entrypoint takes prod, its compiled environment.
+      for (const runtime of [undefined, "php-fpm"] as const) {
+        const plan = await planOf(await phpFacts("symfony", envVars), runtime);
+        const env = byName(plan);
+        expect(env.APP_ENV).toEqual(derived("APP_ENV"));
+        expect(env.DEFAULT_URI).toEqual(derived("DEFAULT_URI"));
+        const assembled = await assembleAppEnv({ plan, dotenvText: "" });
+        expect(assembled.values.app.DEFAULT_URI).toBe("https://blog.example.com");
+        expect(assembled.values.app.APP_ENV).toBe("prod");
+      }
+    }
+    // Laravel keeps its production.
+    const laravel = await planOf(await phpFacts("laravel", [variable("APP_ENV")]));
+    expect((await assembleAppEnv({ plan: laravel, dotenvText: "" })).values.app.APP_ENV).toBe(
+      "production",
+    );
+  });
+
+  it("plans WordPress's WP_HOME from the domain, and leaves WP_SITEURL to the PHP-FPM image", async () => {
+    const envVars = [variable("WP_HOME"), variable("WP_SITEURL")];
+    const fpm = await planOf(await phpFacts("wordpress", envVars), "php-fpm");
+    expect(byName(fpm).WP_HOME).toEqual(derived("WP_HOME"));
+    expect(byName(fpm).WP_SITEURL).toBeUndefined();
+    const assembled = await assembleAppEnv({ plan: fpm, dotenvText: "" });
+    expect(assembled.values.app.WP_HOME).toBe("https://blog.example.com");
+    // Railpack's image doesn't set WP_SITEURL: the user gives it.
+    const railpack = byName(await planOf(await phpFacts("wordpress", envVars)));
+    expect(railpack.WP_HOME).toEqual(derived("WP_HOME"));
+    expect(railpack.WP_SITEURL).toEqual({ name: "WP_SITEURL", secret: false, source: "user" });
+    // Another app's WP_HOME is the user's.
+    const laravel = byName(await planOf(await phpFacts("laravel", [variable("WP_HOME")])));
+    expect(laravel.WP_HOME).toEqual({ name: "WP_HOME", secret: false, source: "user" });
+  });
+
+  it("gives a classic WordPress site without composer.json the keys, salts and MySQL login (T8304f)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-plan-wp-classic-"));
+    try {
+      const files = {
+        "index.php": "<?php\nrequire __DIR__ . '/wp-blog-header.php';\n",
+        "wp-settings.php": "<?php\n",
+        "wp-config-sample.php": "<?php\ndefine( 'DB_NAME', 'database_name_here' );\n",
+      };
+      for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
+      const detected = await detectProject(root);
+      expect(detected.frameworks).toEqual([]);
+      const facts = withWordPressFacts(detected, await phpRuntimeSignals(root, "."));
+      const plan = await planOf(facts, "php-fpm");
+      expect(plan.services.filter((s) => s.enabled).map((s) => s.kind)).toEqual(["mysql"]);
+      expect(plan.storage?.files?.dir).toBe("wp-content/uploads");
+      const env = byName(plan);
+      for (const name of SALTS) expect(env[name]).toEqual(generated(name));
+      for (const name of ["DB_HOST", "DB_NAME", "DB_USER"])
+        expect(env[name]).toEqual(derived(name));
+      expect(env.DB_PASSWORD).toEqual(derived("DB_PASSWORD", true));
+      expect(env.WP_HOME).toEqual(derived("WP_HOME"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps Laravel's and plain PHP's APP_ENV, and a DEFAULT_URI they read the user's", async () => {
+    for (const framework of ["laravel", "php"]) {
+      const facts = await phpFacts(framework, [variable("APP_ENV"), variable("DEFAULT_URI")]);
+      const env = byName(await planOf(facts));
+      expect(env.APP_ENV).toEqual(derived("APP_ENV"));
+      expect(env.DEFAULT_URI).toEqual({ name: "DEFAULT_URI", secret: false, source: "user" });
+    }
+  });
+
+  it("plans WordPress's 8 keys and salts as generated, and its database login from MySQL", async () => {
+    // Bedrock's example names the login but leaves DB_HOST commented out.
+    const plan = await planOf(
+      await phpFacts("wordpress", [
+        variable("AUTH_KEY", { secretLikely: true }),
+        variable("DB_NAME"),
+        variable("DB_PASSWORD", { secretLikely: true }),
+        variable("DB_USER"),
+      ]),
+    );
+    expect(plan.services.filter((s) => s.enabled).map((s) => s.kind)).toEqual(["mysql"]);
+    const env = byName(plan);
+    for (const name of SALTS) expect(env[name]).toEqual(generated(name));
+    expect(env.DB_HOST).toEqual(derived("DB_HOST"));
+    expect(env.DB_NAME).toEqual(derived("DB_NAME"));
+    expect(env.DB_USER).toEqual(derived("DB_USER"));
+    expect(env.DB_PASSWORD).toEqual(derived("DB_PASSWORD", true));
+
+    const asked: string[] = [];
+    const first = await assembleAppEnv({
+      plan,
+      ask: async (question) => {
+        asked.push(question.name);
+        return { skip: true };
+      },
+    });
+    // Nothing of the keys or the database's login is asked.
+    expect(asked.filter((name) => SALTS.includes(name) || name.startsWith("DB_"))).toEqual([]);
+    const password = first.values.services.mysql?.password as string;
+    expect(password).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.values.app).toMatchObject({
+      DB_HOST: "mysql",
+      DB_NAME: "app",
+      DB_USER: "app",
+      DB_PASSWORD: password,
+    });
+    const salts = SALTS.map((name) => first.values.app[name] as string);
+    for (const salt of salts) expect(salt).toMatch(/^[0-9a-f]{64}$/);
+    expect(new Set(salts).size).toBe(SALTS.length);
+    expect(first.generated.env).toEqual(Object.fromEntries(SALTS.map((n, i) => [n, salts[i]])));
+    expect(first.generated.services?.mysql?.password).toBe(password);
+    // Kept on the next deploy, and never in the plan.
+    const again = await assembleAppEnv({ plan, dotenvText: "", previous: first.generated });
+    expect(again.values.app).toEqual(first.values.app);
+    const text = serializeArtifact("plan", plan);
+    for (const value of [password, ...salts]) expect(text).not.toContain(value);
+  });
+
+  it("asks for WordPress's database login when OpsCrew runs no database for it", async () => {
+    const plan = await planOf(await phpFacts("wordpress", [], []));
+    expect(plan.services.filter((s) => s.enabled)).toEqual([]);
+    const env = byName(plan);
+    expect(env.DB_HOST).toEqual({ name: "DB_HOST", secret: false, source: "user" });
+    expect(env.DB_NAME).toEqual({ name: "DB_NAME", secret: false, source: "user" });
+    expect(env.DB_USER).toEqual({ name: "DB_USER", secret: false, source: "user" });
+    expect(env.DB_PASSWORD).toEqual({ name: "DB_PASSWORD", secret: true, source: "user" });
+    await expect(assembleAppEnv({ plan, dotenvText: "" })).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: "Production values are missing for: DB_HOST, DB_NAME, DB_PASSWORD, DB_USER.",
     });
   });
 });

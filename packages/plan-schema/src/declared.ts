@@ -124,6 +124,12 @@ const DeclaredVariableSchema = z
       .boolean()
       .optional()
       .describe("True when the image's build reads it; never with secret: true."),
+    buildSecret: z
+      .boolean()
+      .optional()
+      .describe(
+        "True when the image's build reads it as a BuildKit secret of its name (a PHP app's COMPOSER_AUTH); only with secret: true.",
+      ),
     ...byDesign("source"),
   })
   .superRefine((variable, ctx) =>

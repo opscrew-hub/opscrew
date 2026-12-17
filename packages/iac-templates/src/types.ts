@@ -66,6 +66,14 @@ export interface RenderContext {
     dnsZoneName?: string;
   };
   /**
+   * True when the app is a WordPress site (detection's `wordpress` framework, which the plan does
+   * not carry): the probe rule of a Bunny.net, Gcore or Fastly edge in front of it then leaves
+   * `/wp-admin` and `/wp-login.php` open, so its owner can sign in, and still blocks every other
+   * probe path (`/xmlrpc.php` too, unless the plan's `security.wordpressXmlrpc` leaves it open,
+   * T8315). Absent or false: the rule blocks them all.
+   */
+  wordpress?: boolean;
+  /**
    * Cloudflare's IP ranges (IPv4, then IPv6, from Cloudflare's API). When Cloudflare's proxy
    * serves the app's hostnames, a cloud firewall opens ports 80/443 only to them, and requests from
    * them carry the visitor's address in `CF-Connecting-IP`, which the server's proxy then uses as

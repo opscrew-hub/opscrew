@@ -1,9 +1,10 @@
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { exists } from "@opscrew/core";
 import {
   type DockerAssetOptions,
   filesFolder,
   imageDigest,
+  type PythonServedApp,
   type RenderedFile,
   renderDockerAssets,
   sqliteFolder,
@@ -20,6 +21,8 @@ import {
 import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
+import { type PythonSources, pythonServedApp } from "../design/python-runtime";
+import { renderPhpImage, rendersPhpImage } from "./php-image";
 
 /**
  * The note on the plan's Dockerfile change when another builder builds the image, or undefined
@@ -52,22 +55,42 @@ export const BASELINE_MET =
  * `Dockerfile` (with `options.dockerfile`), `.dockerignore` and `.env.example` for the plan's app
  * (`renderDockerAssets`). A runtime image OpsCrew has no pin for (a declared non-default version)
  * is pinned by the digest its registry reports through `deps.fetch`; offline, or when the lookup
- * fails, it keeps its tag only, and `options.warn` says so. Throws `INVALID_INPUT` when the
- * Dockerfile is wanted and OpsCrew has no template for the stack.
+ * fails, it keeps its tag only, and `options.warn` says so. For a plan with a Python runtime
+ * (084), the Dockerfile starts the server with the entrypoint detection finds in the repository at
+ * `options.root`, the one of the plan's interface (`pythonServedApp`). Throws `INVALID_INPUT` when
+ * the Dockerfile is wanted and OpsCrew has no template for the stack, or no entrypoint for the
+ * plan's Python runtime.
  */
 export async function renderDockerFiles(
   deps: Pick<PhaseDeps, "fetch">,
   facts: ProjectFacts,
   plan: DeployPlan,
-  { dockerfile, warn }: { dockerfile: boolean; warn: (text: string) => void },
+  {
+    dockerfile,
+    warn,
+    root,
+  }: {
+    dockerfile: boolean;
+    warn: (text: string) => void;
+    /** The repository, which a PHP runtime's image reads (083) and a Python runtime's Dockerfile reads the app's entrypoint from (084). */
+    root?: string;
+  },
 ): Promise<RenderedFile[]> {
+  if (dockerfile && root !== undefined && rendersPhpImage(plan)) {
+    return renderPhpDockerFiles(deps, root, facts, plan, warn);
+  }
   const supercronic = supercronicArch(plan);
   const web = requireWebProcess(plan, "the Dockerfile template");
+  const pythonApp =
+    dockerfile && root !== undefined
+      ? await pythonServedApp(root, facts, plan.app.build)
+      : undefined;
   const options: DockerAssetOptions = {
     appPort: web.port,
     healthPath: web.healthPath,
     app: plan.app,
     dockerfile,
+    ...(pythonApp === undefined ? {} : { pythonApp }),
     // The cron service runs supercronic from the app's image.
     ...(supercronic === undefined ? {} : { supercronic }),
     // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
@@ -89,6 +112,20 @@ export async function renderDockerFiles(
       return undefined;
     },
   });
+  const digests = await lookUpDigests(deps, unpinned, warn);
+  return renderDockerAssets(facts, { ...options, resolveImageDigest: (ref) => digests.get(ref) });
+}
+
+/**
+ * The digests of the images `render` names without a pin (a Node.js image for a front end's
+ * build), looked up through `deps.fetch`: offline, or when the lookup fails, an image keeps its tag
+ * only, and `warn` says so.
+ */
+async function lookUpDigests(
+  deps: Pick<PhaseDeps, "fetch">,
+  unpinned: ReadonlySet<string>,
+  warn: (text: string) => void,
+): Promise<Map<string, string>> {
   const digests = new Map<string, string>();
   for (const ref of unpinned) {
     const at = ref.lastIndexOf(":");
@@ -101,7 +138,90 @@ export async function renderDockerFiles(
       );
     }
   }
-  return renderDockerAssets(facts, { ...options, resolveImageDigest: (ref) => digests.get(ref) });
+  return digests;
+}
+
+/**
+ * The Dockerfile of the plan's PHP runtime (`renderPhpImage`), its `.dockerignore` and
+ * `.env.example`, with the digests of the images it has no pin for, and its check's warnings.
+ */
+async function renderPhpDockerFiles(
+  deps: Pick<PhaseDeps, "fetch">,
+  root: string,
+  facts: ProjectFacts,
+  plan: DeployPlan,
+  warn: (text: string) => void,
+): Promise<RenderedFile[]> {
+  const unpinned = new Set<string>();
+  await renderPhpImage(root, facts, plan, (ref) => {
+    unpinned.add(ref);
+    return undefined;
+  });
+  const digests = await lookUpDigests(deps, unpinned, warn);
+  const image = await renderPhpImage(root, facts, plan, (ref) => digests.get(ref));
+  if (image === undefined) return [];
+  for (const warning of image.warnings) warn(warning);
+  const web = requireWebProcess(plan, "the Dockerfile template");
+  const context = renderDockerAssets(facts, {
+    appPort: web.port,
+    healthPath: web.healthPath,
+    app: plan.app,
+    dockerfile: false,
+  }).filter((file) => !image.files.some((php) => php.path === file.path));
+  return [...image.files, ...context];
+}
+
+/**
+ * The Dockerfile OpsCrew writes for a build with a Python runtime (`app.build.pythonRuntime`),
+ * rendered as adapt renders it but without looking a digest up, so with no network: design
+ * refuses with it what the renderer refuses, and compares a Dockerfile in the repository with it.
+ * `app` is the plan's app, or what design has of it before the plan is made; `pythonApp` is the
+ * app the server runs (`servedPythonApp`).
+ * @throws OpsCrewError `INVALID_INPUT` as the renderer does: no entrypoint, one that is no
+ * importable `module:callable`, a Django entrypoint outside `manage.py`'s folder, or an interface
+ * or framework the runtime can't serve.
+ */
+export function pythonRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  app: NonNullable<DockerAssetOptions["app"]>,
+  port: number,
+  pythonApp: PythonServedApp | undefined,
+): string {
+  const rendered = renderDockerAssets(facts, {
+    appPort: port,
+    healthPath: "/",
+    app,
+    dockerfile: true,
+    resolveImageDigest: () => undefined,
+    ...(pythonApp === undefined ? {} : { pythonApp }),
+  });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * {@link pythonRuntimeDockerfileOf} for a plan whose image OpsCrew's Dockerfile builds with a
+ * Python runtime, from the repository at `root` (or from `known`, what the caller has already
+ * read of it); undefined for any other plan.
+ */
+export async function plannedPythonDockerfile(
+  root: string,
+  facts: ProjectFacts,
+  plan: DeployPlan,
+  known: Partial<PythonSources> = {},
+): Promise<string | undefined> {
+  const build = plan.app.build;
+  if (build?.builder !== "generated-dockerfile" || build.pythonRuntime === undefined) {
+    return undefined;
+  }
+  const web = requireWebProcess(plan, "the Dockerfile template");
+  return pythonRuntimeDockerfileOf(
+    facts,
+    plan.app,
+    web.port,
+    await pythonServedApp(root, facts, build, known),
+  );
 }
 
 /** The first of `names` in the app's folder or the repository root (nearest first). */

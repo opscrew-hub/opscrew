@@ -1,7 +1,8 @@
 /**
  * Every version OpsCrew pins: images by the digest of their multi-arch index, tools by version and
  * SHA-256 (sops, for the user's machine, the GitHub Actions runner per platform, and Hugo), Wrangler
- * by its npm version, GitHub Actions by commit, the Python
+ * by its npm version, GitHub Actions by commit, the PECL extensions the PHP runtimes compile by
+ * release and tarball SHA-256, the Python
  * packages and package managers the generated Dockerfiles install by version, the runtime defaults
  * and what the pinned Buildpacks builder offers. `scripts/update-pins.mjs` refreshes the digests, checksums and commits (change a tag or
  * version here first) and moves the packages and Wrangler to their newest releases; with
@@ -9,7 +10,7 @@
  * `pnpm --filter @opscrew/iac-templates exec tsx scripts/update-pins.mjs [--offers]`.
  */
 import type { LocalPlatform, LocalToolPin } from "@opscrew/core";
-import type { RuntimeLanguage } from "@opscrew/plan-schema";
+import type { AppBuild, RuntimeLanguage } from "@opscrew/plan-schema";
 
 /** A CPU architecture OpsCrew builds images for. */
 export type PinArch = "amd64" | "arm64";
@@ -41,6 +42,13 @@ export const IMAGES = {
   /** Base of the generated Node Dockerfiles. */
   nodeAlpine: {
     ref: "node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53",
+  },
+  /**
+   * The glibc Node.js whose `node` and npm the PHP runtimes' assets stage copies onto a Debian PHP
+   * image (083; read from Docker Hub 2026-12-16, the index lists linux/amd64 and linux/arm64).
+   */
+  nodeDebian: {
+    ref: "node:24-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7",
   },
   /** Base of the generated Python Dockerfiles. */
   python: {
@@ -297,11 +305,292 @@ export const IMAGES = {
   php85Cli: {
     ref: "php:8.5-cli@sha256:50956f094e90a716d43bea28087d447555ad80510e386ab8c9c10d8c70d781a9",
   },
-  /** Composer's release, whose `/usr/bin/composer` the hosting build runs in the PHP CLI image. */
+  /**
+   * Composer's release, whose `/usr/bin/composer` the hosting build runs in the PHP CLI image and
+   * the PHP runtimes' build stage copies (083).
+   */
   composer: {
     ref: "composer:2.11.2@sha256:5bcb28b8d0edc4091125f8218f9d088f998bdfc843f8fbb9a4beb4dcd8625684",
   },
+  // The 083 PHP runtimes (read from Docker Hub 2026-12-16, each index lists linux/amd64 and
+  // linux/arm64), by PHP minor in PHP_RUNTIME_IMAGES. FrankenPHP runs on Debian because upstream
+  // documents worker-mode problems on musl. Each tag follows a PHP minor line, so update-pins moves
+  // it to the newest PHP patch with its digest; FrankenPHP's own release is changed here.
+  frankenphp82: {
+    ref: "dunglas/frankenphp:1.14.1-php8.2-trixie@sha256:077a043321f8d083a1027fbca9909d3bf69af08cb7fcda0045b847a1ea93e559",
+  },
+  frankenphp83: {
+    ref: "dunglas/frankenphp:1.14.1-php8.3-trixie@sha256:f5a50462eada6cc57776563d04dc18f1b5cfa991aa1f6335e74a2f2bd225c576",
+  },
+  frankenphp84: {
+    ref: "dunglas/frankenphp:1.14.1-php8.4-trixie@sha256:055ee96d7d3dc72e7017bdb0e538bb8f979420e166343528b11af6c53183dd2f",
+  },
+  frankenphp85: {
+    ref: "dunglas/frankenphp:1.14.1-php8.5-trixie@sha256:94e4b93b374810913d093166f516a04622bb93129808e6fa7ebbe1f20a2e6a7b",
+  },
+  php82CliAlpine: {
+    ref: "php:8.2-cli-alpine@sha256:afacdd1c804cc2897b15ce76f4f5072f823c9cd77deffc4269ae98880297d6d9",
+  },
+  php83CliAlpine: {
+    ref: "php:8.3-cli-alpine@sha256:6f7860f4683a217432b6aa674fd2bc9fbb2bdd74b26e3a0fd4609697fcf37287",
+  },
+  php84CliAlpine: {
+    ref: "php:8.4-cli-alpine@sha256:dd23a8c78d751a4cfca589f6909e2ce16fca8af7c37d287686a69d1d4bbd50c2",
+  },
+  php85CliAlpine: {
+    ref: "php:8.5-cli-alpine@sha256:c54fcd638019740b617a4cd28eb489d98bb09ee0f29c125e36a83391a9505a7a",
+  },
+  php82CliDebian: {
+    ref: "php:8.2-cli-trixie@sha256:82eed64c00d19d2903de7f2ee86d37a9e960d4870947dc16c2f555594f472cbd",
+  },
+  php83CliDebian: {
+    ref: "php:8.3-cli-trixie@sha256:a59cecda6bd7ba9b117d3f1047963fdd6e04f8a87012401831ef3caf44324f9a",
+  },
+  php84CliDebian: {
+    ref: "php:8.4-cli-trixie@sha256:150f2510d8d74a01a9dffa2fcaf1ec59050b9b8d6cf5c29ffa32b668f4fa0f01",
+  },
+  php85CliDebian: {
+    ref: "php:8.5-cli-trixie@sha256:e33c9c494e41d56e18c4e9609b98dbdeac68682916cd7d2917582492a6e15618",
+  },
+  php82FpmAlpine: {
+    ref: "php:8.2-fpm-alpine@sha256:5fc2ea7715c2806e0de114895ecb03ba49090288040fa31aefcf9ec947f9c69c",
+  },
+  php83FpmAlpine: {
+    ref: "php:8.3-fpm-alpine@sha256:c8f8593595e14091f783372428a28841ec77a4604378ebcaaae5c0471af5fe7a",
+  },
+  php84FpmAlpine: {
+    ref: "php:8.4-fpm-alpine@sha256:79111088ee21accdd4e28b7875cfeebc8d944e9c2a79857d1332fb0adc2d3856",
+  },
+  php85FpmAlpine: {
+    ref: "php:8.5-fpm-alpine@sha256:c83323270caaa4ecd6c7289aea40e111bef912f2066a209a52b27bc405555035",
+  },
+  /**
+   * RoadRunner, whose static `rr` the roadrunner runtime copies onto `PATH` (read from GHCR
+   * 2026-12-16). It stays on the v2025 calendar line: Octane before 2.23 refuses any `rr` below
+   * 2023.3.0 and offers to download another, and RoadRunner 3.x is below it by number.
+   */
+  roadrunner: {
+    ref: "ghcr.io/roadrunner-server/roadrunner:2025.1.15@sha256:18378c1313a71ce1c3cfc493c99e75c189ef5fb2eaf85290b8a99080fcb0f64f",
+  },
+  /**
+   * `install-php-extensions`, which the PHP runtimes' images copy to build the extensions an app
+   * requires: {@link PHP_SOURCE_EXTENSIONS} and {@link PECL_EXTENSIONS} (read from Docker Hub
+   * 2026-12-16).
+   */
+  phpExtensionInstaller: {
+    ref: "mlocati/php-extension-installer:2.13.4@sha256:584fcc217b94a10187367552f6571cd8680ee4bf22bd752f1087a7d55e35e7de",
+  },
 } as const satisfies Record<string, ImagePin>;
+
+/** A PHP minor OpsCrew builds images with (`app.build.phpVersion`). */
+export type PhpMinor = NonNullable<AppBuild["phpVersion"]>;
+
+/** The base images of the 083 PHP runtimes for one PHP minor, each an {@link IMAGES} entry. */
+export interface PhpRuntimeImages {
+  /** FrankenPHP on Debian (`frankenphp-octane`). */
+  frankenphp: ImagePin;
+  cliAlpine: ImagePin;
+  cliDebian: ImagePin;
+  /** PHP-FPM on Alpine (`php-fpm`). */
+  fpmAlpine: ImagePin;
+}
+
+/** The base images of the PHP runtimes, for every PHP minor a plan takes. */
+export const PHP_RUNTIME_IMAGES: Readonly<Record<PhpMinor, PhpRuntimeImages>> = {
+  "8.2": {
+    frankenphp: IMAGES.frankenphp82,
+    cliAlpine: IMAGES.php82CliAlpine,
+    cliDebian: IMAGES.php82CliDebian,
+    fpmAlpine: IMAGES.php82FpmAlpine,
+  },
+  "8.3": {
+    frankenphp: IMAGES.frankenphp83,
+    cliAlpine: IMAGES.php83CliAlpine,
+    cliDebian: IMAGES.php83CliDebian,
+    fpmAlpine: IMAGES.php83FpmAlpine,
+  },
+  "8.4": {
+    frankenphp: IMAGES.frankenphp84,
+    cliAlpine: IMAGES.php84CliAlpine,
+    cliDebian: IMAGES.php84CliDebian,
+    fpmAlpine: IMAGES.php84FpmAlpine,
+  },
+  "8.5": {
+    frankenphp: IMAGES.frankenphp85,
+    cliAlpine: IMAGES.php85CliAlpine,
+    cliDebian: IMAGES.php85CliDebian,
+    fpmAlpine: IMAGES.php85FpmAlpine,
+  },
+};
+
+/** The modules every pinned official PHP image loads, by their `php -m` names in lower case. */
+const PHP_IMAGE_MODULES = [
+  "core",
+  "ctype",
+  "curl",
+  "date",
+  "dom",
+  "fileinfo",
+  "filter",
+  "hash",
+  "iconv",
+  "json",
+  "libxml",
+  "mbstring",
+  "mysqlnd",
+  "opcache",
+  "openssl",
+  "pcre",
+  "pdo",
+  "pdo_sqlite",
+  "phar",
+  "posix",
+  "random",
+  "readline",
+  "reflection",
+  "session",
+  "simplexml",
+  "sodium",
+  "spl",
+  "sqlite3",
+  "standard",
+  "tokenizer",
+  "xml",
+  "xmlreader",
+  "xmlwriter",
+  "zlib",
+];
+
+/**
+ * The modules the pinned PHP images of each PHP minor already load: on Alpine both
+ * `php:<minor>-fpm-alpine` (`PHP_RUNTIME_IMAGES[minor].fpmAlpine`, the php-fpm runtime's) and
+ * `php:<minor>-cli-alpine` (`.cliAlpine`, the swoole runtime's), and on Debian FrankenPHP's
+ * (`.frankenphp`, the frankenphp-octane runtime's), as `php -m` lists them in lower case
+ * (`Zend OPcache` as `opcache`), read from each pinned digest on 2026-12-16. The php-fpm, swoole
+ * and frankenphp-octane smoke tests check each list against their pinned images, so a pin that
+ * drops a module fails them.
+ */
+export const PHP_IMAGE_EXTENSIONS: Readonly<Record<PhpMinor, ReadonlySet<string>>> = {
+  "8.2": new Set(PHP_IMAGE_MODULES),
+  "8.3": new Set(PHP_IMAGE_MODULES),
+  "8.4": new Set(PHP_IMAGE_MODULES),
+  "8.5": new Set([...PHP_IMAGE_MODULES, "lexbor", "uri"]),
+};
+
+/**
+ * The extensions `install-php-extensions` builds from the PHP source of the pinned image: their
+ * version is that image's PHP release, so they carry none of their own.
+ */
+export const PHP_SOURCE_EXTENSIONS = [
+  "bcmath",
+  "bz2",
+  "calendar",
+  "exif",
+  "ffi",
+  "gd",
+  "gettext",
+  "gmp",
+  "intl",
+  "ldap",
+  "mysqli",
+  "opcache",
+  "pcntl",
+  "pdo_mysql",
+  "pdo_pgsql",
+  "pgsql",
+  "shmop",
+  "soap",
+  "sockets",
+  "sysvmsg",
+  "sysvsem",
+  "sysvshm",
+  "tidy",
+  "xsl",
+  "zip",
+] as const;
+
+/**
+ * A PECL extension the PHP runtimes compile: its release, the SHA-256 of its tarball
+ * ({@link peclTarballUrl}), the PHP minors it builds on, and the `configure` flags it is built
+ * with. A PHP minor it leaves out is refused for it.
+ */
+export interface PeclExtensionPin {
+  version: string;
+  sha256: string;
+  php: readonly PhpMinor[];
+  configure?: readonly string[];
+}
+
+// The PECL extensions (2026-12-16): each one's newest release on pecl.php.net (igbinary's
+// 3.2.17RC1, which PECL marks stable, is its first with PHP 8.5). PECL publishes no checksum, so
+// each SHA-256 is of the tarball downloaded from pecl.php.net that day. update-pins hashes it
+// again and refuses a tarball that no longer matches; to change a version, set its sha256 to ""
+// and update-pins fills it. The PHP minors are those both the release's package.xml and the pinned installer's
+// `data/supported-extensions` allow: OpenSwoole 26 requires PHP 8.3 or later.
+export const PECL_EXTENSIONS = {
+  amqp: {
+    version: "2.3.0",
+    sha256: "05120c822763743d5f2d527d9a57e6d570f00004f21872afc052d098ed0b621a",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  apcu: {
+    version: "5.1.28",
+    sha256: "ca9c1820810a168786f8048a4c3f8c9e3fd941407ad1553259fb2e30b5f057bf",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  igbinary: {
+    version: "3.2.17RC1",
+    sha256: "91da821443db125282a6aea039f24588dd28ff5d71e8187f6ecc41165bceafbc",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  imagick: {
+    version: "3.8.1",
+    sha256: "3a3587c0a524c17d0dad9673a160b90cd776e836838474e173b549ed864352ee",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  memcached: {
+    version: "3.4.0",
+    sha256: "c163434eb0da97c8f45c7ad41d979d381f8b81c49402b1b90b063987fb37972e",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  mongodb: {
+    version: "2.5.10",
+    sha256: "59a303f897de8cd865f0704ae35cc07ea7dec5b7f59cc674e0e4a2ca79cc4e12",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  msgpack: {
+    version: "3.0.1",
+    sha256: "e30be355ab79aaea4568692fbd6073fd7c7f50ea8d3cf12edce40fc0c921d868",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  /**
+   * Built with its native curl hook, so curl calls yield to other coroutines, and with OpenSSL,
+   * without which its TLS streams fail under the coroutine hooks.
+   */
+  openswoole: {
+    version: "26.11.1",
+    sha256: "0b3b05abfa1b57cc45fc303ec88c9eb33f5a4a90a7f7f125f960e009880d5f60",
+    php: ["8.3", "8.4", "8.5"],
+    configure: ["--enable-hook-curl", "--enable-openssl"],
+  },
+  redis: {
+    version: "6.3.0",
+    sha256: "0d5141f634bd1db6c1ddcda053d25ecf2c4fc1c395430d534fd3f8d51dd7f0b5",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+  },
+  /** Built with its native curl hook, so curl calls yield to other coroutines. */
+  swoole: {
+    version: "6.3.1",
+    sha256: "f0eec2603bb1a4225e3077f2e19eed70fc9b1ab11f595946553214ec917f4411",
+    php: ["8.2", "8.3", "8.4", "8.5"],
+    configure: ["--enable-swoole-curl"],
+  },
+} as const satisfies Record<string, PeclExtensionPin>;
+
+/** The pecl.php.net tarball of a PECL extension's release. */
+export function peclTarballUrl(name: string, version: string): string {
+  return `https://pecl.php.net/get/${name}-${version}.tgz`;
+}
 
 /** A platform the GitHub Actions runner is released for, as its release assets name it. */
 export type RunnerPlatform = "linux-x64" | "linux-arm64" | "win-x64" | "osx-x64" | "osx-arm64";
@@ -407,6 +696,18 @@ export const TOOLS = {
       arm64: "6b8dc4333c53a5a57c9e5834e3a48f92605d7154014cd07269ff3327db5d37f4",
     },
   },
+  /**
+   * tini, PID 1 of the PHP and Python runtimes' containers (the static release assets
+   * `tini-static-amd64` and `tini-static-arm64`). Each has a `.sha256sum` file beside it, which
+   * the pin script checks the download against.
+   */
+  tini: {
+    version: "0.19.0",
+    sha256: {
+      amd64: "c5b0666b4cb676901f90dfcb37106783c5fe2077b04590973b885950611b30ee",
+      arm64: "eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9",
+    },
+  },
   /** The cosign release `sigstore/cosign-installer` installs; the installer verifies it. */
   cosign: {
     version: "v3.1.3",
@@ -507,7 +808,8 @@ export type ReleasedTool = Exclude<
 /**
  * Where each tool with a checksum releases: the GitHub repository, its tag and archive per
  * architecture. cosign has none: `sigstore/cosign-installer` verifies the binary it installs.
- * `sha1InReleaseNotes` marks a release whose notes give only a SHA-1 per asset.
+ * `sha1InReleaseNotes` marks a release whose notes give only a SHA-1 per asset, `sha256SumFile` one
+ * with a `<asset>.sha256sum` file beside each asset and no digest on GitHub.
  */
 export const TOOL_RELEASES: Record<
   ReleasedTool,
@@ -516,6 +818,7 @@ export const TOOL_RELEASES: Record<
     tag: (version: string) => string;
     asset: Record<PinArch, (version: string) => string>;
     sha1InReleaseNotes?: true;
+    sha256SumFile?: true;
   }
 > = {
   pack: {
@@ -549,6 +852,12 @@ export const TOOL_RELEASES: Record<
       amd64: (v) => `age-v${v}-linux-amd64.tar.gz`,
       arm64: (v) => `age-v${v}-linux-arm64.tar.gz`,
     },
+  },
+  tini: {
+    repo: "krallin/tini",
+    tag: (v) => `v${v}`,
+    asset: { amd64: () => "tini-static-amd64", arm64: () => "tini-static-arm64" },
+    sha256SumFile: true,
   },
 };
 
@@ -651,14 +960,21 @@ export const ACTIONS = {
 /**
  * Python packages the generated Dockerfiles install with pip, by version on PyPI: the installers
  * Poetry, uv and Pipenv, and the servers gunicorn (Django) and uvicorn (FastAPI), which are added
- * only when the app's dependencies do not install them.
+ * only when the app's dependencies do not install them, as are `uvicorn_worker` (PyPI's
+ * `uvicorn-worker`), Uvicorn's worker class for Gunicorn, which the `gunicorn-uvicorn` runtime (084)
+ * runs: Uvicorn 0.54's own `uvicorn.workers` is deprecated in its favour, and the servers of
+ * feature 084's `granian`, `hypercorn` and `daphne` runtimes.
  */
 export const PYPI_PACKAGES = {
+  daphne: "4.2.3",
+  granian: "2.8.10",
   gunicorn: "26.2.0",
+  hypercorn: "0.18.0",
   pipenv: "2026.10.2",
   poetry: "2.5.1",
   uv: "0.13.5",
   uvicorn: "0.54.0",
+  uvicorn_worker: "0.4.0",
 } as const satisfies Record<string, string>;
 
 /**

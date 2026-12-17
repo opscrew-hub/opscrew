@@ -92,3 +92,58 @@
   - **With `-g`:** tini would send SIGTERM to the whole process group. Swoole's manager and workers, and PHP-FPM's children, would then stop at once instead of draining, which defeats the measured drain.
   - **Without `-g`:** a SIGTERM during a boot step (an `artisan` cache command) ends `sh` with its default action. tini's only child then exits, so tini exits and the container stops. The boot step is killed with the container, and it writes only under `/tmp`.
 - **OpenSwoole built with OpenSSL (T8307 build):** OpenSwoole's PECL pin compiles with `--enable-openssl` as well as `--enable-hook-curl`. Without it, TLS streams fail under `HOOK_ALL` while curl's TLS works.
+
+## Lead decisions (T8312, 2026-12-17)
+
+- **`opscrew wordpress install` stays inside the safety model.** It runs WordPress's own
+  `wp_install()` through PHP CLI in the app's running container, on the existing single-use
+  `remote-exec` approval bound to a hash (the app, environment, container id and image, the
+  `wp-load.php` path, title, user and email), as `opscrew start`/`stop`/`restart` (feature 079)
+  do. Approval is interactive only, every run; it adds no standing approval and changes no
+  approval kind. The fixed script goes through the typed ssh-host adapter, takes the start lock,
+  refuses a hold and a replaced container, and gets every value, the generated password included,
+  as JSON on standard input. An installed site is reported and left alone.
+
+## Lead decisions (T8313, 2026-12-17)
+
+- **Two contract fields:** two optional, additive fields carry the WordPress fact to edges that have no other input for it:
+  - `EdgeRootInput.wordpress?: boolean` (ADR 0038's contract);
+  - `wordpress?: boolean` on the managed `renderHcl` input.
+  ADR 0038 gets a note on the new field when Wave 3 merges.
+- **No plan field:** `plan.yaml` gets no WordPress field. Agents read the fact from `opscrew/architecture.json` (`facts.frameworks`) when they plan and render, through `isWordPressSite(paths)`. That is the smaller change, and it keeps the plan schema unchanged.
+- **Cloudflare:** a second shared WAF rule, `opscrew-block-probes-wordpress`, covers a WordPress site's hostnames. The common rule stays byte-identical for every other app. A zone with WordPress sites uses one more custom-rule slot, and slot counting subtracts planned deletes.
+- **Docs that describe one probe rule:**
+  - T8310 updates the guide pages: Cloudflare, Bunny, Fastly, Gcore and AWS.
+  - The lead updates ADR 0014, ADR 0038, `docs/e2e*.md` and `specs/011-shared-cloudflare-zone/` in the Wave 3 branch before it merges.
+- **Bunny's module failing `tofu validate` with provider 0.20.3:** this was already on `main`, so it is tracked in #411, outside this feature.
+
+## Lead decisions (T8310, 2026-12-17)
+
+- **`xmlrpc.php` behind an edge:** it stays blocked for a WordPress site, as OpsCrew's probe rule has always blocked it for every app. T8306c's "it stays open by default" holds for the app itself: nginx doesn't deny it, so it is open without an edge. A per-app setting to open it behind the edge is T8315.
+- **Private Composer packages:** they were not supported when T8310 merged; T8314 adds them (see its decisions below).
+- **The managed PHP matrix's `tmp` field** is removed, since nothing read it. OpsCrew mounts nothing at `/tmp` on a managed compute.
+
+## Lead decisions (T8314, 2026-12-17)
+
+- **The mark:** `buildSecret: true` on an `app.env` entry, accepted only with `secret: true`. It sends the value through the build secrets that already exist (`OPSCREW_BUILD_SECRETS`), so it reaches every image build as a BuildKit secret, never a build argument or the app's environment. A field on `app.build` would have meant changing every per-variable `isBuildValue` caller.
+- **Generic, not Composer only:** an own Dockerfile or Railpack takes any secret name with the mark. OpsCrew's own Dockerfile takes only a PHP app's `COMPOSER_AUTH`, the one secret it mounts.
+- **Refused, not wired:**
+  - on the managed clouds, because their workflows pass no build values today;
+  - with Buildpacks, which have no secret mounts;
+  - on a hosting account, Cloudflare hosting and GitHub Pages, where no image is built.
+- **Design and the mark:** `chooseBuilder` doesn't read the mark. If design picks Buildpacks for such an app, the plan refusal names the cause and the user sets the builder.
+- **GitHub's CSV parsing:** `docker/build-push-action` reads `secrets:` as CSV, so a JSON array of three or more strings in a value loses quotes, and the build then fails loudly. This applies to every secret build value. The guide documents it and names the shapes that pass. Rendering `secret-files:` instead is left until a user needs such a value.
+
+## Lead decisions (T8315, 2026-12-17)
+
+- **The setting:** `security.wordpressXmlrpc`, an optional boolean next to `security.wafCustomRules`, off when absent. Design has no `--set` path for security settings, so it is set in `plan.yaml`. On an app that isn't WordPress, design warns that it changes nothing.
+- **Cloudflare:** a third shared WAF rule, `opscrew-block-probes-wordpress-xmlrpc`, which blocks the same probe paths without `xmlrpc.php`. A hostname is in exactly one of the three probe rules, and moves between them in one hash-approved plan, deleting first. A zone with such a site uses one more custom-rule slot, three of Free's five. This was chosen over one rule with a two-part expression, which would have meant reworking the rule template and its hostname parsing.
+- **Bunny, Fastly, Gcore:** each module gets a `wordpress_xmlrpc` variable, false by default, and a rule variant that drops only `xmlrpc.php`. The vendored module files change for every plan on those edges; the applied rule is identical while the variable is false.
+- **CloudFront:** the setting drops `/xmlrpc.php` from a WordPress site's function. `wafCustomRules: false` now turns CloudFront's probe rule off too:
+  - behind a load balancer, no function at all, and the estimate counts no Function calls;
+  - on `ec2-compose`, the function stays, since it also sets the origin header, with nothing blocked.
+- **Contracts** (the lead approved them, as their owner): five optional fields.
+  - `EdgeRootInput.wordpressXmlrpc?`;
+  - the managed `renderHcl` input's `wordpressXmlrpc?` and `wafCustomRules?` (absent means true).
+  - `wafCustomRules?` on the managed `designTarget` and `applyOverrides` inputs too (absent means true), so the AWS provider prices CloudFront without Function calls when the rule is off.
+- **The AWS design and `security`:** a re-design keeps the previous AWS plan's `security` settings rather than rebuilding them from defaults (fixed in T8315, test first).

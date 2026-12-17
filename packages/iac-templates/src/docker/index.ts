@@ -1,6 +1,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isClientExposedEnvName, type ProjectFacts } from "@opscrew/plan-schema";
 import type { PinArch } from "../pins";
+import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
 import type { RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
 import { nodeImage, nodeMajor, pythonImage, pythonMinor, type ResolveImageDigest } from "./images";
@@ -71,6 +72,11 @@ export interface DockerAssetOptions {
    * user so Docker initializes each new volume with that owner.
    */
   volumeFolders?: ReadonlyArray<{ name: string; folder: string }>;
+  /**
+   * The app a Python runtime's server runs (`app.build.pythonRuntime`, feature 084): detection's
+   * entrypoint and, for Django, the folder of `manage.py`. Required when the plan sets one.
+   */
+  pythonApp?: PythonServedApp;
 }
 
 /** Port the container listens on for a stack. */
@@ -100,6 +106,32 @@ function dockerfile(
   const args = (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
   // The app's Dockerfile serves all its environments: its notes name the app's prod plan.
   const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");
+  const pythonRuntime = build?.pythonRuntime;
+  if (pythonRuntime !== undefined && !stack.startsWith("python-")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `pythonRuntime "${pythonRuntime}" is only for a Python app, and OpsCrew reads this one as ${stack}.`,
+      { hint: "Remove pythonRuntime from app.build, or check that the app is detected as Python." },
+    );
+  }
+  if (pythonRuntime !== undefined) {
+    if (options.pythonApp === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `OpsCrew can't write the Dockerfile for pythonRuntime "${pythonRuntime}" without the app's entrypoint (module:callable).`,
+        { hint: "Run `opscrew design` again, so detection finds the app's entrypoint." },
+      );
+    }
+    return pythonRuntimeDockerfile(facts, {
+      build: { ...build, pythonRuntime },
+      app: options.pythonApp,
+      port,
+      base: python(),
+      planFile,
+      ...(cron === undefined ? {} : { cron }),
+      kept,
+    });
+  }
   switch (stack) {
     case "next-standalone":
       return nextStandaloneDockerfile(facts, planFile, port, node(), release, cron, kept, args);
@@ -164,8 +196,33 @@ const DOCKERIGNORE = [
   ".DS_Store",
   "Dockerfile",
   ".dockerignore",
-  "",
-].join("\n");
+];
+
+/**
+ * A PHP app's local build output, also kept out: the image's build installs `vendor/` without dev
+ * packages, Vite's dev-server marker `public/hot` would point the app at a dev server, and
+ * Laravel's caches in `bootstrap/cache/` are made from the build's own settings.
+ */
+const PHP_DOCKERIGNORE = [
+  "# PHP: the image's build makes these itself.",
+  "vendor",
+  "**/vendor",
+  "public/hot",
+  "**/public/hot",
+  "bootstrap/cache/*.php",
+  "**/bootstrap/cache/*.php",
+];
+
+/**
+ * `.dockerignore` for an app with `facts`. The PHP block goes only into the build context of
+ * OpsCrew's own Dockerfile (`dockerfile` true; the PHP runtimes' renderers, T8305 to T8308), whose
+ * build installs `vendor/` itself: Railpack, Buildpacks and the user's own Dockerfile keep the
+ * file they had.
+ */
+export function dockerignore(facts: ProjectFacts, dockerfile: boolean): string {
+  const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
+  return [...DOCKERIGNORE, ...php, ""].join("\n");
+}
 
 /**
  * Protective `.dockerignore` exclusion rules for updating an existing user-curated ignore file
@@ -217,7 +274,11 @@ export function renderDockerAssets(
   options: DockerAssetOptions,
 ): RenderedFile[] {
   const context: RenderedFile[] = [
-    { path: ".dockerignore", content: DOCKERIGNORE, kind: "docker" },
+    {
+      path: ".dockerignore",
+      content: dockerignore(facts, options.dockerfile !== false),
+      kind: "docker",
+    },
     { path: ".env.example", content: envExample(facts), kind: "docker" },
   ];
   if (options.dockerfile === false) return context;

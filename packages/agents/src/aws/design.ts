@@ -8,6 +8,7 @@
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
 import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
@@ -22,9 +23,17 @@ import {
   readArtifact,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  managedSymfonyEnv,
+  planPhpFieldsNotUsed,
+} from "../design/managed-php";
+import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -34,6 +43,12 @@ const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
 
 /** The AWS computes on which OpsCrew runs only the app's web process, never a worker (#87). */
 const WEB_ONLY_COMPUTES: readonly string[] = ["lambda-web", "lambda-event", "lightsail-containers"];
+
+/**
+ * `dns.proxied` of every AWS plan: the domain's records are DNS only, since the cloud serves the
+ * certificate and checks them itself.
+ */
+const AWS_DNS_PROXIED = false;
 
 /**
  * The plan's enabled workers as the plugin prices them: their copies, and each copy's memory as
@@ -188,6 +203,18 @@ export async function runAwsDesign(
   const declaredPath = toPosixRelative(deps.paths.root, deps.paths.files.declared);
   // A re-design keeps the user's app.env (see `keptAppEnv`).
   const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
+  // An AWS plan's `security` block is the user's, kept on a re-design (T8315): CloudFront's
+  // probe rule and its price follow `wafCustomRules` and `wordpressXmlrpc`, an ec2-compose host's
+  // SSH rule `sshAllowedCidrs`. Only `httpAllowedFrom` is re-derived when the earlier plan's
+  // `dns.proxied` is not the one written below, as `keepPlanSettings` does for the other targets:
+  // an allow-list for the proxy's addresses never outlives the proxy.
+  const keptSecurity = ((): Partial<DeployPlan["security"]> | undefined => {
+    if (previous?.target.provider !== "aws") return undefined;
+    if (previous.dns.proxied === AWS_DNS_PROXIED) return previous.security;
+    const { httpAllowedFrom: _rederived, ...rest } = previous.security;
+    return rest;
+  })();
+  const probeRuleOff = keptSecurity?.wafCustomRules === false ? { wafCustomRules: false } : {};
   if (noWebCheckOf({ declared: rawDeclared, previous, facts: rawFacts }) !== undefined) {
     throw refuseNoWebTarget(
       "AWS",
@@ -230,6 +257,7 @@ export async function runAwsDesign(
       requirements,
       preset,
       runsWorkers: running.length > 0,
+      ...probeRuleOff,
     });
     const { target, afterMonthlyUsd } = withWorkerTasks(
       plugin,
@@ -313,10 +341,13 @@ export async function runAwsDesign(
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
-  if (options.setFlags !== undefined && options.setFlags.length > 0) {
+  // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
+  const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
+  if (cloudFlags.length > 0) {
     const overridden = plugin.applyOverrides({
       target: finalTarget,
-      setFlags: options.setFlags,
+      setFlags: cloudFlags,
+      ...probeRuleOff,
     });
     finalTarget = AwsTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
@@ -338,6 +369,42 @@ export async function runAwsDesign(
       },
     );
   }
+  const php = managedPhpNotes({
+    cloud: "aws",
+    compute: finalTarget.compute,
+    build: { ...rawDeclared?.app?.build, ...phpSet },
+    set: phpSet,
+    facts,
+    file: declaredPath,
+    ...(requirements.domain === undefined ? {} : { domain: requirements.domain }),
+  });
+  lines.push(...php.lines);
+  warnings.push(...php.warnings);
+  // A WordPress site behind CloudFront's probe rule (T8313).
+  const probes = wordpressProbeNote(
+    facts,
+    finalTarget.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE &&
+      keptSecurity?.wafCustomRules !== false,
+    keptSecurity?.wordpressXmlrpc === true,
+  );
+  if (probes !== undefined) lines.push(probes);
+  const xmlrpcIgnored = wordpressXmlrpcIgnored(keptSecurity ?? {}, facts);
+  if (xmlrpcIgnored !== undefined) warnings.push(xmlrpcIgnored);
+  // The PHP runtime's build, as the server path designs it, so adapt writes the same image (T8311).
+  const phpBuild =
+    php.timeout === undefined
+      ? undefined
+      : await managedPhpBuild({
+          root: deps.paths.root,
+          facts,
+          declared: rawDeclared?.app?.build,
+          file: declaredPath,
+          set: phpSet,
+          timeout: php.timeout,
+          command: `opscrew design${await appFlag(deps.paths.root, deps.paths.app)}`,
+        });
+  lines.push(...(phpBuild?.lines ?? []));
+  warnings.push(...(phpBuild?.warnings ?? []));
   warnings.push(...designed.warnings);
 
   const envName = deps.paths.environment;
@@ -384,7 +451,14 @@ export async function runAwsDesign(
       name: appName,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
-      env: keptAppEnv(awsAppEnv(rawFacts), previous, architecture?.generatedAt),
+      env: managedSymfonyEnv({
+        cloud: "aws",
+        compute: finalTarget.compute,
+        facts,
+        domain: requirements.domain,
+        env: keptAppEnv(awsAppEnv(rawFacts), previous, architecture?.generatedAt),
+      }),
+      ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     target: finalTarget,
     processes: { workers: designed.workers, cron: [] },
@@ -399,8 +473,7 @@ export async function runAwsDesign(
     dns: {
       provider: dnsProvider,
       ...(domain !== undefined && domain.length > 0 ? { domain } : {}),
-      // The domain's records are DNS only: the cloud serves the certificate and checks them itself.
-      proxied: false,
+      proxied: AWS_DNS_PROXIED,
     },
     cicd: {
       provider: "github-actions",
@@ -415,11 +488,17 @@ export async function runAwsDesign(
     supplyChain: {
       sign: requirements.signImages ?? false,
     },
+    ...(keptSecurity === undefined ? {} : { security: keptSecurity }),
   });
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const plan = applied.plan;
-  for (const line of [...applied.lines, ...notUsed]) {
+  // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
+  const planNotUsed =
+    previous?.target.provider === "aws"
+      ? planPhpFieldsNotUsed("AWS", previous.app.build, plan.app.build)
+      : [];
+  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

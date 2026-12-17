@@ -80,6 +80,15 @@ export {
   RCLONE_PROVIDERS,
   rcloneSettings,
 } from "./offsite";
+export * from "./php/build-stage";
+export * from "./php/entrypoint";
+export * from "./php/extensions";
+export * from "./php/fpm";
+export * from "./php/frankenphp-octane";
+export * from "./php/roadrunner";
+export * from "./php/server";
+export * from "./php/sizer";
+export * from "./php/swoole";
 export * from "./pins";
 export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
@@ -95,6 +104,19 @@ export * from "./previews";
 export { PREVIOUS_VALUES, previousValueVariables } from "./previous-values";
 export * from "./prices";
 export { cloudTarget, portainerTarget, wrongTarget } from "./providers";
+export {
+  PYTHON_RUNTIME_NAMES,
+  type PythonServedApp,
+  pythonMatrixFramework,
+  quotedOr,
+} from "./python/dockerfile";
+export {
+  type PythonLimits,
+  type PythonSizing,
+  type PythonSizingFields,
+  pythonSizing,
+  type SizedPythonRuntime,
+} from "./python/sizer";
 export { imageDigest } from "./registry";
 export * from "./render";
 export * from "./runbook";

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { HomeNetwork, HostFacts, SwapDeviceFact } from "@opscrew/connector-ssh-host";
 import type { ComputeCatalog, VpsProviderId } from "@opscrew/contracts";
 import {
@@ -8,13 +9,18 @@ import {
   lowerFirst,
   OpsCrewError,
   plural,
+  readTextIfExists,
   toPosixRelative,
 } from "@opscrew/core";
 import {
   detectPhpNeeds,
   detectProjectDetails,
+  detectPythonRuntime,
   detectSite,
+  listProjectFiles,
   normalizeAppDir,
+  type PhpRuntimeSignals,
+  type PythonRuntimeSignals,
   type SiteDetection,
 } from "@opscrew/detect";
 import {
@@ -39,6 +45,7 @@ import {
   type DeployProvider,
   type DeployTarget,
   type DesignOption,
+  ENABLED_PYTHON_RUNTIMES,
   EnvironmentSchema,
   environmentsOf,
   gameServerAgentOf,
@@ -66,6 +73,8 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
+import { plannedPythonDockerfile, pythonRuntimeDockerfileOf } from "../adapt/build-files";
+import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
@@ -153,6 +162,7 @@ import { vercelAdditions } from "./additions";
 import { backgroundJobsWarning } from "./background-jobs";
 import { backupsOnOrderPage, orderPageBackupsText } from "./backups";
 import {
+  appBuildOf,
   type BuilderChoice,
   chooseBuilder,
   phpExtensionsLine,
@@ -214,6 +224,18 @@ import {
   tunnelDomainMessage,
   tunnelNeedsCloudflareDomain,
 } from "./own";
+import {
+  behindProbeRule,
+  designPhpBuild,
+  phpPlanNotes,
+  phpSetFlags,
+  phpSettingsOf,
+  readPhpSiteTexts,
+  requireWordPressDatabase,
+  wordpressCronJob,
+  wordpressProbeNote,
+  wordpressXmlrpcIgnored,
+} from "./php-runtime";
 import { designPlacement, onAppServer, type PlacementOptions } from "./placement";
 import { hasPlacement, type PlacementEdits, readPlanWithEdits } from "./placement-edits";
 import { noWebCheckOf, optionToPlan, refuseNoWebTarget, requireNoWebCron } from "./plan";
@@ -239,6 +261,16 @@ import {
   previewsLine,
   requirePreviewsFit,
 } from "./previews";
+import { checkPythonApp } from "./python-checks";
+import {
+  designPythonBuild,
+  installedPythonServers,
+  pythonDockerfileWarning,
+  pythonPlanNotes,
+  pythonSetFlags,
+  pythonSettingsOf,
+  servedPythonApp,
+} from "./python-runtime";
 import { releaseCommandNote } from "./release";
 import { resolveRuntime } from "./runtime-version";
 import { withLoadBalancerCost } from "./scaling";
@@ -277,7 +309,11 @@ export interface RunDesignOptions extends PlacementOptions {
   choose?: (options: readonly DesignOption[]) => Promise<string>;
   /** Option id chosen up front (`opscrew design --option <id>`). */
   optionId?: string;
-  /** Repeatable `--set <component>.<field>=<value>` overrides for managed-cloud targets (e.g. AWS). */
+  /**
+   * Repeatable `--set <component>.<field>=<value>`: overrides for managed-cloud targets (e.g. AWS),
+   * and on the other targets a Python app's runtime and workers (`build.pythonRuntime`,
+   * `build.pythonWorkers`, feature 084).
+   */
   setFlags?: readonly string[];
   /**
    * Explicit `--encrypt-data` (`true`) or `--no-encrypt-data` (`false`) override for this
@@ -1526,6 +1562,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       lines: gcpRes.lines,
     };
   }
+  // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
+  // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
+  const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1722,6 +1761,17 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // chosen for them.
   const { serverless, hosting } = preview;
   let build: BuilderChoice | undefined;
+  /** Detection's Python runtime signals, read for a Python app's build. */
+  let pythonSignals: PythonRuntimeSignals | undefined;
+  /** The repository's files, walked once for the Python steps that read them (feature 084). */
+  let walked: Promise<readonly string[]> | undefined;
+  const pythonFiles = () => {
+    walked ??= listProjectFiles(paths.root).then((list) => list.files);
+    return walked;
+  };
+  const designCommand = `opscrew design${await appFlag(paths.root, paths.app)}`;
+  /** Detection's PHP runtime signals, read for a PHP app's build. */
+  let phpSignals: PhpRuntimeSignals | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1744,15 +1794,105 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     }
     for (const warning of choice.warnings) warn(warning);
     build = choice;
-    // Railpack installs only the extensions composer.json names, not its packages' (Horizon's
-    // pcntl), so Composer would refuse to install them.
-    if (choice.builder === "railpack" && choice.runtime.language === "php") {
+    if (choice.runtime.language === "php") {
       const needs = await detectPhpNeeds(paths.root, facts.appDir);
-      const line = phpExtensionsLine(needs);
-      if (line !== undefined) reporter.info(say(line));
-      const phpExtensions = railpackPhpExtensions(needs);
-      if (phpExtensions.length > 0) build = { ...choice, phpExtensions };
+      // Feature 083: the PHP runtime and its tuning, from --set, declared.yaml and plan.yaml,
+      // and the builder they need.
+      phpSignals = await phpRuntimeSignals(paths.root, facts.appDir);
+      const declaredPhp = phpSettingsOf(inputs.declared?.app?.build);
+      const php = designPhpBuild({
+        facts,
+        signals: phpSignals,
+        needs,
+        builder: choice.builder,
+        chosen: choice.chosen,
+        ...((basis?.plan ?? previous)?.app.build === undefined
+          ? {}
+          : { recorded: (basis?.plan ?? previous)?.app.build }),
+        ...(Object.keys(declaredPhp).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredPhp,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: phpSetFlags(afterPython).settings,
+        command: `opscrew design${await appFlag(paths.root, paths.app)}`,
+      });
+      for (const warning of php.warnings) warn(warning);
+      for (const line of php.lines) reporter.info(say(line));
+      build = {
+        ...choice,
+        builder: php.builder,
+        ...(php.reason === undefined ? {} : { reason: php.reason }),
+        ...(php.builder === "generated-dockerfile" ? { probe: "php" as const } : {}),
+        php: php.settings,
+      };
+      // Railpack installs only the extensions composer.json names, not its packages' (Horizon's
+      // pcntl), so Composer would refuse to install them.
+      if (php.builder === "railpack") {
+        const line = phpExtensionsLine(needs);
+        if (line !== undefined) reporter.info(say(line));
+        const phpExtensions = railpackPhpExtensions(needs);
+        if (phpExtensions.length > 0) build = { ...build, phpExtensions };
+      }
     }
+    if (choice.runtime.language === "python") {
+      // Feature 084: the Python runtime and its tuning, from --set, declared.yaml and plan.yaml.
+      const detected = await detectPythonRuntime(paths.root, facts.appDir);
+      pythonSignals = detected;
+      const declaredPython = pythonSettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      // Only OpsCrew's own Dockerfile is rendered, only its render reads the file list, and it
+      // renders only for a runtime: one that is set, or one the release gate lets design propose.
+      // The release's gate holds every runtime, so the second half matters only for a gate a test
+      // empties (setEnabledPythonRuntimesForTests).
+      const renders =
+        choice.builder === "generated-dockerfile" &&
+        (ENABLED_PYTHON_RUNTIMES.length > 0 ||
+          (pythonSet.pythonRuntime ?? declaredPython.pythonRuntime ?? recorded?.pythonRuntime) !==
+            undefined);
+      const files = renders ? await pythonFiles() : [];
+      const python = designPythonBuild({
+        facts,
+        signals: detected,
+        installed: await installedPythonServers(paths.root, facts, detected),
+        builder: choice.builder,
+        // The renderer's own refusals, before anything is written: adapt runs the same renderer.
+        render: (settings) => {
+          const pythonBuild = appBuildOf({ ...choice, python: settings }, facts);
+          pythonRuntimeDockerfileOf(
+            facts,
+            { build: pythonBuild },
+            facts.port ?? 8000,
+            servedPythonApp(facts, detected, files, pythonBuild),
+          );
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredPython).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredPython,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: pythonSet,
+        command: designCommand,
+      });
+      for (const line of python.lines) reporter.info(say(line));
+      for (const warning of python.warnings) warn(warning);
+      build = { ...choice, python: python.settings };
+    }
+  }
+  if (Object.keys(pythonSet).length > 0 && pythonSignals === undefined) {
+    const fields = Object.keys(pythonSet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for a Python app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
   }
 
   const [signals, scan] = await Promise.all([
@@ -1797,6 +1937,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     return preview.created === undefined ? plan : createdPlan(plan, preview.created);
   };
   let planned = components;
+  // WordPress on PHP-FPM runs WP-Cron from its cron job, not on page loads (083).
+  const wpCron = wordpressCronJob(build, facts, phpSignals);
+  if (wpCron !== undefined && !planned.processes.cron.some((job) => job.name === wpCron.name)) {
+    planned = {
+      ...planned,
+      processes: { ...planned.processes, cron: [...planned.processes.cron, wpCron] },
+    };
+  }
   let droppedAbsolute: { dropped: ("sqlite" | "files" | "volumes")[]; lines: string[] } = {
     dropped: [],
     lines: [],
@@ -2036,8 +2184,65 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const owner = volumeOwnerWarning(previous, plan);
     if (owner !== undefined) warn(owner);
   }
+  if (phpSignals !== undefined) {
+    requireWordPressDatabase(plan, facts);
+    const notes = phpPlanNotes(plan, facts, await readPhpSiteTexts(paths.root, phpSignals));
+    for (const line of notes.lines) reporter.info(say(line));
+    for (const warning of notes.warnings) warn(warning);
+  }
+  // A WordPress site behind Cloudflare's, Bunny.net's, Gcore's or Fastly's probe rule (T8313).
+  const probes = wordpressProbeNote(
+    facts,
+    behindProbeRule(plan),
+    plan.security.wordpressXmlrpc === true,
+  );
+  if (probes !== undefined) reporter.info(say(probes));
+  const xmlrpcIgnored = wordpressXmlrpcIgnored(plan.security, facts);
+  if (xmlrpcIgnored !== undefined) warn(xmlrpcIgnored);
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
+  }
+  if (pythonSignals !== undefined) {
+    // Feature 084: OpsCrew's check of the app's own Python settings, which a high finding stops.
+    // It and the Dockerfile's comparison take what this run has already read of the repository.
+    const known =
+      plan.app.build?.pythonRuntime === undefined
+        ? { signals: pythonSignals }
+        : { signals: pythonSignals, files: await pythonFiles() };
+    const checked = await checkPythonApp(deps, facts, plan, known);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan pythonRuntime "${plan.app.build?.pythonRuntime}" for this app: its check of the app's Python settings found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Make ${checked.refused.length === 1 ? "that change" : "those changes"} in the app's code, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+    const notes = pythonPlanNotes(plan, facts, pythonSignals, designCommand);
+    for (const line of notes.lines) reporter.info(say(line));
+    for (const warning of notes.warnings) warn(warning);
+    if (plan.app.build?.builder === "generated-dockerfile") {
+      // A Dockerfile in the repository that was written for other Python settings: adapt leaves
+      // it as it is, so design says which setting differs, on every run, until it is deleted.
+      const dockerfile = plan.app.dockerfile;
+      const existing = await readTextIfExists(join(paths.root, ...dockerfile.split("/")));
+      if (existing !== undefined) {
+        const planned = await plannedPythonDockerfile(paths.root, facts, plan, known);
+        const stale = pythonDockerfileWarning(
+          dockerfile,
+          existing,
+          planned === undefined
+            ? undefined
+            : { dockerfile: planned, settings: pythonSettingsOf(plan.app.build) },
+          designCommand,
+        );
+        if (stale !== undefined) warn(stale);
+      }
+    }
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);

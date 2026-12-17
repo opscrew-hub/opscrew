@@ -49,6 +49,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { managedRenderInputs } from "../design/managed-php";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { ensureDeployKey, writePlanIfChanged } from "../shared";
@@ -63,6 +64,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { isWordPressSite } from "../shared/wordpress-site";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -112,6 +114,21 @@ export interface AwsAppSecretValue {
 /** The app's secret environment variables: the plan's `app.env` entries marked `secret`. */
 export function awsSecretNames(plan: DeployPlan): string[] {
   return plan.app.env.filter((variable) => variable.secret).map((variable) => variable.name);
+}
+
+/**
+ * The plan's two probe settings as the AWS render takes them (T8315): `security.wafCustomRules`
+ * off, and a WordPress site's `/xmlrpc.php` left open (`security.wordpressXmlrpc`). Empty for a
+ * plan with neither, so its files stay as they were.
+ */
+export function probeRenderInputs(plan: DeployPlan): {
+  wafCustomRules?: false;
+  wordpressXmlrpc?: true;
+} {
+  return {
+    ...(plan.security.wafCustomRules ? {} : { wafCustomRules: false as const }),
+    ...(plan.security.wordpressXmlrpc === true ? { wordpressXmlrpc: true as const } : {}),
+  };
 }
 
 /** The app's enabled workers (the plan's `processes.workers`), as the AWS renderers take them. */
@@ -922,6 +939,10 @@ export async function runAwsProvision(
         }
       : {}),
     ...(createOidcProvider ? { createOidcProvider: true } : {}),
+    ...managedRenderInputs(plan),
+    // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
+    ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
+    ...probeRenderInputs(plan),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 
@@ -937,6 +958,7 @@ export async function runAwsProvision(
         healthPath: web.healthPath,
         secretNames: awsSecretNames(plan),
         workers: awsWorkers(plan),
+        ...managedRenderInputs(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
       });
 

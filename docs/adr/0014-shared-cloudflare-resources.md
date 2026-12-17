@@ -40,7 +40,22 @@ deletes single rules, and that rules carry a stable `ref` the client chooses.
 - **Provision** gains one more approval before the IaC plan. Both hashes are printed for
   `--approve`. Destroy removes this app's hostnames under its typed confirmation.
 - **Rule slots:** a Free zone fits any number of OpsCrew apps in two rule slots, limited only by
-  the 4,096-character expression, roughly 60 to 100 hostnames.
+  the 4,096-character expression, roughly 60 to 100 hostnames. (Later addenda add a probe rule
+  for WordPress sites and one for WordPress sites with `xmlrpc.php` open, up to four slots.)
 - **Concurrency:** Cloudflare has no locking, so two applies at the same moment in one zone are
   caught by the re-check, not prevented.
 - **Constitution 1.5.0:** Principle I names the Cloudflare shared-resources adapter.
+
+## Addendum: a second probe rule for WordPress sites (feature 083, T8313, 2026-12-17)
+
+- **The second rule:** a zone with WordPress sites holds a second rule in the custom-rules phase, `opscrew-block-probes-wordpress`. It lists those sites' hostnames and leaves `/wp-admin` and `/wp-login.php` open; the common rule `opscrew-block-probes` stays as it was for every other app.
+  - **Its cost:** one more custom-rule slot in the zone.
+- **Moving between the rules:** a site moves between the two rules in one plan, approved by hash like any other.
+  - **The order:** in every phase, rules the plan deletes are planned and applied before rules it adds, so the move fits on a full zone.
+  - **No hostname in both:** a hostname the other probe rule lists, and the app's record doesn't own there, stops the plan with `hostname-claimed`.
+
+## Addendum: a third probe rule for WordPress sites with `xmlrpc.php` open (feature 083, T8315, 2026-12-17)
+
+- **The third rule:** `opscrew-block-probes-wordpress-xmlrpc`, in the custom-rules phase. It lists the hostnames of WordPress sites whose plan sets `security.wordpressXmlrpc: true`, and blocks `/.env`, `/.git` and `/phpmyadmin` only. Jetpack and the WordPress mobile apps reach `xmlrpc.php` through it.
+  - **Its cost:** one more custom-rule slot, so a zone can hold up to three of OpsCrew's probe rules (of Free's five custom rules).
+- **One rule per hostname:** a hostname is in exactly one of the three probe rules. It moves between them under the second addendum's rules: one hash-approved plan, with deletes before adds, and `hostname-claimed` when another rule lists it.

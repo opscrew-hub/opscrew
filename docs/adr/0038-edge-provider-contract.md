@@ -80,3 +80,17 @@ all four providers in view so the contract is never shaped by one.
 - Adding Bunny.net, Gcore, and Fastly becomes one package per provider, one line in the registry,
   plan-schema enum additions, and provider-specific docs, with conformance tests guarding every
   invariant at load time.
+
+## Addendum: a WordPress site's probe rule (feature 083, T8313, 2026-12-17)
+
+- **Why:** the probe rule's paths include `/wp-admin` and `/wp-login.php`, so behind it a WordPress site could not sign in.
+- **The new input:** `EdgeRootInput` gains the optional `wordpress?: boolean`, as does the managed `renderHcl` input. When it is true, an edge's module drops those two paths from its rule and still blocks `/.env`, `/.git`, `/xmlrpc.php` (at any depth, for Bedrock's `/wp/xmlrpc.php`) and `/phpmyadmin`. (T8315's addendum below lets a site leave `xmlrpc.php` open.)
+- **Unchanged for other apps:** the field is absent for every other app, so their rendered output is unchanged.
+- **Where the fact comes from:** the analysis (`opscrew/architecture.json`, `facts.frameworks`), not the plan.
+
+## Addendum: `xmlrpc.php` and the managed probe rule's switch (feature 083, T8315, 2026-12-17)
+
+- **`EdgeRootInput.wordpressXmlrpc?: boolean`:** read only with `wordpress`. When true, an edge's module also leaves `xmlrpc.php` open, at any depth, and still blocks `/.env`, `/.git` and `/phpmyadmin`. Absent or false, the root renders as before.
+- **The managed inputs:**
+  - `renderHcl` takes `wordpressXmlrpc?` and `wafCustomRules?`; `designTarget` and `applyOverrides` take `wafCustomRules?`. Absent means true.
+  - `wafCustomRules: false` turns CloudFront's probe function off like every other edge's rule. Behind a load balancer, the function and its association go and the estimate counts no Function calls; on `ec2-compose`, the function stays for the origin header and blocks nothing.

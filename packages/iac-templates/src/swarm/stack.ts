@@ -44,6 +44,7 @@ import {
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
 import { caddyMemoryMb } from "../edge";
+import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
@@ -54,6 +55,7 @@ import {
   portainerStackName,
 } from "../portainer-target/stack";
 import { previousValueVariables } from "../previous-values";
+import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonRuntimeOf } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
@@ -414,8 +416,16 @@ function toSwarmService(
   return out;
 }
 
-/** Default HTTP healthcheck for Swarm rolling updates (`order: start-first`) on a web app. */
-function swarmAppHealthcheck(port: number, healthPath: string): Record<string, unknown> {
+/**
+ * Default HTTP healthcheck for Swarm rolling updates (`order: start-first`) on a web app; a PHP
+ * runtime's boot warms its caches first, so its `start_period` is
+ * {@link PHP_DEPLOY_TIMEOUT_SECONDS}.
+ */
+function swarmAppHealthcheck(
+  port: number,
+  healthPath: string,
+  startPeriodSeconds = 30,
+): Record<string, unknown> {
   const target = `http://127.0.0.1:${port}${healthPath}`;
   return {
     test: [
@@ -425,7 +435,7 @@ function swarmAppHealthcheck(port: number, healthPath: string): Record<string, u
     interval: "15s",
     timeout: "5s",
     retries: 3,
-    start_period: "30s",
+    start_period: `${startPeriodSeconds}s`,
   };
 }
 
@@ -692,6 +702,7 @@ export function renderSwarmStack(
     ...Object.fromEntries(swarmAppEnvKeys(plan).map((name) => [name, `\${${name}}`])),
     ...Object.fromEntries(previousValueVariables(plan).map((name) => [name, null])),
     ...imageEnvironment(plan),
+    ...pythonRuntimeEnvironment(plan),
   };
 
   const backing = renderServices(plan, {
@@ -711,7 +722,20 @@ export function renderSwarmStack(
     logging: serviceLogging(),
     ...(appWeb === undefined
       ? {}
-      : { healthcheck: swarmAppHealthcheck(appWeb.port, appWeb.healthPath) }),
+      : {
+          healthcheck: swarmAppHealthcheck(
+            appWeb.port,
+            appWeb.healthPath,
+            phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS,
+          ),
+        }),
+    // A PHP or Python runtime drains its requests on SIGTERM; Swarm's own 10 s would cut them. No
+    // private /tmp (`phpTmpfs`, `pythonTmpfs`) here: `docker stack deploy` ignores a service's
+    // `tmpfs:` and gives a tmpfs volume only a size, never the mode, uid and gid the runtime's /tmp
+    // needs (docker/cli cli/compose/convert/service.go and volume.go); the Python entrypoint warns.
+    ...(phpRuntimeOf(plan) === undefined && pythonRuntimeOf(plan) === undefined
+      ? {}
+      : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
   };
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,

@@ -32,9 +32,16 @@ import {
   caddyMemoryMb,
 } from "../edge";
 import { offsiteVariables } from "../offsite";
+import { phpRuntimeOf, phpTmpfs } from "../php/server";
 import { IMAGES } from "../pins";
 import { previousValueVariables } from "../previous-values";
 import { portainerTarget } from "../providers";
+import {
+  appStopGraceSeconds,
+  pythonRuntimeEnvironment,
+  pythonRuntimeOf,
+  pythonTmpfs,
+} from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
@@ -425,8 +432,8 @@ export function fillPortainerStack(template: string, image: string): string {
 /**
  * The app's variables in its stack: the conventional ones of each service OpsCrew runs (the
  * catalog's, such as `DATABASE_URL` and `REDIS_URL`) and every variable of `app.env`, except
- * `PORT` (fixed) and the build values (`isBuildValue`: the frontend's and those marked `buildArg`;
- * they go to the image build, as on other targets). Sorted by code point.
+ * `PORT` (fixed) and the build values (`isBuildValue`: the frontend's and those marked `buildArg`
+ * or `buildSecret`; they go to the image build, as on other targets). Sorted by code point.
  */
 function appEnvKeys(plan: DeployPlan): string[] {
   const names = new Set<string>();
@@ -678,6 +685,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     // Env has none (no rotation kept an old value yet).
     ...Object.fromEntries(previousValueVariables(plan).map((name) => [name, null])),
     ...imageEnvironment(plan),
+    ...pythonRuntimeEnvironment(plan),
   });
   const backing = stackServices(plan);
   const snapshots = stackSnapshots(plan, backing, {
@@ -693,6 +701,12 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     restart: "unless-stopped",
     environment: environment(),
     ...appVolumes(plan),
+    ...phpTmpfs(plan),
+    ...pythonTmpfs(plan),
+    // A PHP or Python runtime drains its requests on SIGTERM; Docker's own 10 s would cut them.
+    ...(phpRuntimeOf(plan) === undefined && pythonRuntimeOf(plan) === undefined
+      ? {}
+      : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
     ...appCapAdd(plan),

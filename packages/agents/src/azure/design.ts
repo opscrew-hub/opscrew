@@ -22,8 +22,16 @@ import {
   readArtifact,
   workflowPathFor,
 } from "@opscrew/plan-schema";
+import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import {
+  managedPhpBuild,
+  managedPhpNotes,
+  managedSymfonyEnv,
+  planPhpFieldsNotUsed,
+} from "../design/managed-php";
+import { phpSetFlags } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -226,10 +234,12 @@ export async function runAzureDesign(
   const lines: string[] = [...baseDesign.notes];
   let appliedOverrides: readonly { component: string; field: string; value: string }[] = [];
 
-  if (options.setFlags !== undefined && options.setFlags.length > 0) {
+  // `--set build.php*` sets the app's PHP runtime (083); the rest are the cloud's own.
+  const { settings: phpSet, rest: cloudFlags } = phpSetFlags(options.setFlags);
+  if (cloudFlags.length > 0) {
     const overridden = plugin.applyOverrides({
       target: finalTarget,
-      setFlags: options.setFlags,
+      setFlags: cloudFlags,
     });
     finalTarget = AzureTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
@@ -239,6 +249,32 @@ export async function runAzureDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
   }
+  const php = managedPhpNotes({
+    cloud: "azure",
+    compute: finalTarget.compute,
+    build: { ...rawDeclared?.app?.build, ...phpSet },
+    set: phpSet,
+    facts,
+    file: declaredPath,
+    ...(requirements.domain === undefined ? {} : { domain: requirements.domain }),
+  });
+  lines.push(...php.lines);
+  warnings.push(...php.warnings);
+  // The PHP runtime's build, as the server path designs it, so adapt writes the same image (T8311).
+  const phpBuild =
+    php.timeout === undefined
+      ? undefined
+      : await managedPhpBuild({
+          root: deps.paths.root,
+          facts,
+          declared: rawDeclared?.app?.build,
+          file: declaredPath,
+          set: phpSet,
+          timeout: php.timeout,
+          command: `opscrew design${await appFlag(deps.paths.root, deps.paths.app)}`,
+        });
+  lines.push(...(phpBuild?.lines ?? []));
+  warnings.push(...(phpBuild?.warnings ?? []));
 
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
@@ -276,7 +312,14 @@ export async function runAzureDesign(
       name: appName,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
-      env: [],
+      env: managedSymfonyEnv({
+        cloud: "azure",
+        compute: finalTarget.compute,
+        facts,
+        domain: requirements.domain,
+        env: [],
+      }),
+      ...(phpBuild === undefined ? {} : { build: phpBuild.build }),
     },
     target: finalTarget,
     processes: { workers: [], cron: [] },
@@ -311,7 +354,12 @@ export async function runAzureDesign(
 
   const applied = applyDeclared(basePlan, declared, rawFacts);
   const plan = applied.plan;
-  for (const line of [...applied.lines, ...notUsed]) {
+  // PHP fields edited in plan.yaml, which a managed design doesn't read (T8311 review L1).
+  const planNotUsed =
+    previous?.target.provider === "azure"
+      ? planPhpFieldsNotUsed("Azure", previous.app.build, plan.app.build)
+      : [];
+  for (const line of [...applied.lines, ...notUsed, ...planNotUsed]) {
     const redacted = deps.redactor.redact(line);
     lines.push(redacted);
     deps.reporter.info(redacted);

@@ -25,6 +25,14 @@ this order:
 The same project always gets the same builder, and running design again with nothing changed
 changes nothing.
 
+A PHP app can also be served by Laravel Octane on FrankenPHP or by PHP-FPM behind nginx, in an
+image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and never switches by
+itself: see [PHP runtimes](php-runtimes.md).
+
+A Python app can also be served by a server you choose (Gunicorn, Uvicorn, Granian, Hypercorn or
+Daphne), in an image built from a Dockerfile OpsCrew writes for it. OpsCrew proposes that and
+never switches by itself: see [Python runtimes](python-runtimes.md).
+
 ## The comparison behind the order
 
 OpsCrew built its example apps with every builder that applies to them and compared the results.
@@ -223,19 +231,28 @@ Moving to a new major version is up to you, because your libraries may not suppo
 example `.nvmrc`), or `app.build.runtime.version` when it declares none, and run
 `npx opscrew design`. OpsCrew warns that libraries may break.
 
-## Production settings for Rails and Laravel
+## Production settings for Rails, Laravel, Symfony and WordPress
 
-Rails and Laravel start in development mode unless they are told otherwise. So
-`npx opscrew design` adds their production settings to `app.env` in `opscrew/plan.yaml`, and
-`npx opscrew provision` gives them to the app on the server:
+Rails and Laravel start in development mode unless they are told otherwise, and these frameworks
+need keys to sign with. So `npx opscrew design` adds their production settings and keys to
+`app.env` in `opscrew/plan.yaml`, and `npx opscrew provision` gives them to the app on the server:
 
 - Rails: `RAILS_ENV=production`, and a generated `SECRET_KEY_BASE`;
 - Laravel: `APP_ENV=production`, `APP_DEBUG=false`, `LOG_CHANNEL=stderr` (the logs go to the
-  container's output), and a generated `APP_KEY` in the format `php artisan key:generate` uses.
+  container's output), and a generated `APP_KEY` in the format `php artisan key:generate` uses;
+- Symfony: a generated `APP_SECRET`, and `DEFAULT_URI`, its address (as `APP_URL` below). Its
+  `APP_ENV=prod` comes from the image OpsCrew builds (its `.env.local.php`), so the plan sets no
+  `APP_ENV`;
+- WordPress: its 8 keys and salts generated (`AUTH_KEY`, `SECURE_AUTH_KEY`, `LOGGED_IN_KEY`,
+  `NONCE_KEY`, `AUTH_SALT`, `SECURE_AUTH_SALT`, `LOGGED_IN_SALT` and `NONCE_SALT`), plus
+  `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD`, filled from the MySQL OpsCrew runs for the
+  app. When OpsCrew runs no database for it, provision asks you for them.
 
 OpsCrew generates each key once, keeps it on your computer (in `~/.opscrew/projects/<project>/`)
 and reuses it on later runs, so sessions and encrypted data stay valid. It never prints, logs or
-commits the key.
+commits the key. `npx opscrew rotate app` makes new ones (see
+[Rotating credentials](credential-rotation.md)). Rotating WordPress's keys and salts or Symfony's
+`APP_SECRET` logs your users out.
 
 To use your own value instead, do one of these:
 
@@ -304,9 +321,10 @@ A PHP app without a framework, as made for shared hosting, has a `composer.json`
   service.
 - **The settings come from the environment.** When the app reads them, it gets
   `APP_ENV=production`, `APP_DEBUG=false`, `APP_URL` (its domain over HTTPS, else the server's
-  address) and its database's settings (see [Databases](databases.md#the-split-settings)). A
-  variable of `.env.example` that the code reads with a default, such as
-  `getenv('LOG_LEVEL') ?: 'info'`, is optional: left unset, the default applies.
+  address or, on this computer, its `https://<app>.localhost` address) and its database's
+  settings (see [Databases](databases.md#the-split-settings)). A variable of `.env.example` that
+  the code reads with a default, such as `getenv('LOG_LEVEL') ?: 'info'`, is optional: left unset,
+  the default applies.
 - **The folder the app keeps** is `storage/`: every deploy keeps its files (see
   [Components](components.md#the-apps-kept-folder)).
 - **`cron.php`** at the app's root or `bin/cron.php` runs every minute (see
@@ -390,5 +408,41 @@ mark.
 - **Railpack** gets it as a build environment variable, through its build plan.
 
 A secret cannot be a build argument: OpsCrew refuses a plan with both `secret: true` and
-`buildArg: true` on a variable. A secret value the build needs reaches it only as a secret mount.
+`buildArg: true` on a variable. A secret value the build needs reaches it only as a secret mount
+(see [A secret the build reads](#a-secret-the-build-reads)).
 A value OpsCrew generates (`source: generated`) cannot be one either.
+
+### A secret the build reads
+
+A secret your build needs, such as the login of a private package registry, is marked with
+`buildSecret: true` in `opscrew/plan.yaml`, on a variable that is `secret: true`:
+
+```yaml
+app:
+  env:
+    - name: COMPOSER_AUTH
+      secret: true
+      source: user
+      buildSecret: true
+```
+
+It takes the path of the prefixed variables that are marked secret. `npx opscrew provision` asks
+for its value, and `npx opscrew values set COMPOSER_AUTH` changes it later. Its value must be one
+line. It reaches the build only as a BuildKit secret mount named like the variable: it is never a
+build argument, and it is not in the image's layers, configuration or provenance, in a log, or in
+the running app's environment. A later `npx opscrew design` keeps the mark.
+
+- **A Dockerfile** gets it as a secret mount, in the deploy workflow (also for a Portainer you
+  already run, whose image the workflow builds), in a GitLab, Azure or Bitbucket pipeline, and on
+  your own computer. Your own Dockerfile mounts it in the step that needs it, for example
+  `RUN --mount=type=secret,id=COMPOSER_AUTH,env=COMPOSER_AUTH composer install`. OpsCrew's own
+  Dockerfile mounts one such secret: a PHP app's `COMPOSER_AUTH`, for
+  [private Composer packages](php-runtimes.md#private-composer-packages). OpsCrew refuses the mark
+  on any other variable there.
+- **Railpack** gets it as a build secret. Its `composer install` step reads the ones whose names
+  start with `COMPOSER`.
+- **Buildpacks** has no secret mounts, so OpsCrew refuses the mark there.
+
+OpsCrew also refuses the mark where no build could read it: on a managed cloud (AWS, Azure, Google
+Cloud), whose workflow builds the image without build secrets, on a hosting account, on
+Cloudflare's hosting and on GitHub Pages.

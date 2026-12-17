@@ -40,6 +40,7 @@ import {
   describeAdapterPlan,
   PlanRefusedError,
 } from "../shared";
+import { isWordPressSite } from "../shared/wordpress-site";
 import { type CloudflareSetup, cloudflareTokenMissing, portainerCloudflare } from "./credentials";
 import { approveLaterHint } from "./plan-apply";
 import type { ProvisionResult, ProvisionServices } from "./types";
@@ -61,6 +62,14 @@ export function zeroTrustAuthDomain(zone: string): string {
 export const RULES: Record<SharedRuleRef, { name: string; kind: string }> = {
   "opscrew-block-probes": {
     name: "Block probes for secrets and admin panels",
+    kind: "WAF custom rules",
+  },
+  "opscrew-block-probes-wordpress": {
+    name: "Block probes for secrets and admin panels on a WordPress site (/.env, /.git, /xmlrpc.php and /phpmyadmin stay blocked; /wp-admin and /wp-login.php stay open, so you can sign in)",
+    kind: "WAF custom rules",
+  },
+  "opscrew-block-probes-wordpress-xmlrpc": {
+    name: "Block probes for secrets and admin panels on a WordPress site with xmlrpc.php left open (/.env, /.git and /phpmyadmin stay blocked; /wp-admin, /wp-login.php and /xmlrpc.php stay open, for Jetpack and the WordPress mobile apps)",
     kind: "WAF custom rules",
   },
   "opscrew-strict-tls": {
@@ -143,8 +152,13 @@ export function previewZoneNames(plan: DeployPlan): string[] {
  * Trust organization whenever the plan has Cloudflare Access (a tunnel's SSH, Portainer or Beszel
  * hostname, Portainer's webhook), and the one-time PIN login with Portainer or Beszel on a
  * subdomain. A site on Cloudflare's hosting has rules of its own ({@link siteRulesDesired}).
+ * A WordPress site (`wordpress`, {@link isWordPressSite}) is blocked by the WordPress sites' rule
+ * instead of the common one (T8313): that rule leaves `/wp-admin` and `/wp-login.php` open, so its
+ * owner can sign in, and a site the common rule already lists leaves it in the same plan. With
+ * `security.wordpressXmlrpc`, a WordPress site is in a third rule instead, which leaves
+ * `/xmlrpc.php` open as well (T8315); the setting does nothing for any other app.
  */
-export function sharedDesired(plan: DeployPlan, zone: string): SharedDesired {
+export function sharedDesired(plan: DeployPlan, zone: string, wordpress = false): SharedDesired {
   if (plan.target.provider === "cloudflare-workers") return siteRulesDesired(plan, zone);
   const domain = plan.dns.domain;
   const hosts =
@@ -160,9 +174,12 @@ export function sharedDesired(plan: DeployPlan, zone: string): SharedDesired {
   const tls = !tunnelMode(plan) && portainer === undefined;
   const appAccess = plan.security.cloudflareAccess !== undefined;
   const access = usesTunnel(plan) || portainer?.webhook === true || appAccess;
+  const xmlrpc = wordpress && plan.security.wordpressXmlrpc === true;
   return {
     hostnames: {
-      "opscrew-block-probes": block ? hosts : [],
+      "opscrew-block-probes": block && !wordpress ? hosts : [],
+      ...(wordpress ? { "opscrew-block-probes-wordpress": block && !xmlrpc ? hosts : [] } : {}),
+      ...(xmlrpc ? { "opscrew-block-probes-wordpress-xmlrpc": block ? hosts : [] } : {}),
       "opscrew-strict-tls": tls ? hosts : [],
     },
     ...(access
@@ -381,6 +398,12 @@ export function describeCloudflarePlan(
   }
   // After the findings and before the note: advice, each with its next step.
   const advice = plan.advice.flatMap((item) => [`  Advice: ${item.message}`, `      ${item.hint}`]);
+  // Only a WordPress site that is in the third probe rule names it (T8315): with
+  // `security.wafCustomRules` off the key holds no hostname, and the site is in no probe rule.
+  const xmlrpc =
+    (desired.hostnames["opscrew-block-probes-wordpress-xmlrpc"] ?? []).length > 0
+      ? " This site leaves /xmlrpc.php open too (security.wordpressXmlrpc), through a third probe rule for such sites, which uses one more."
+      : "";
   return describeAdapterPlan({
     heading: `Cloudflare plan for ${zone}`,
     items,
@@ -388,7 +411,7 @@ export function describeCloudflarePlan(
     note: [
       ...advice,
       ...notes,
-      "OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Rules OpsCrew did not create stay exactly as they are, in the same order.",
+      `OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule.${xmlrpc} Rules OpsCrew did not create stay exactly as they are, in the same order.`,
     ].join("\n"),
     hashLabel: "Cloudflare plan hash",
     hash: plan.hash,
@@ -549,7 +572,11 @@ export async function planSharedCloudflare(
         });
   let main: ZonePlan | undefined;
   if (cloudflare !== undefined) {
-    const desired = { ...sharedDesired(input.plan, cloudflare.zoneName), ...input.tls };
+    const wordpress = await isWordPressSite(deps.paths);
+    const desired = {
+      ...sharedDesired(input.plan, cloudflare.zoneName, wordpress),
+      ...input.tls,
+    };
     const mine = record?.zoneId === cloudflare.zoneId ? record : undefined;
     main = await zonePlan(deps, {
       client,

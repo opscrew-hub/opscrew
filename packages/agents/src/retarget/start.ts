@@ -32,6 +32,7 @@ import type { PhaseDeps } from "../context";
 import { buildDesignOptions } from "../design";
 import { appBuildOf, chooseBuilder } from "../design/builder";
 import { buildOwnServerOption, sharedAccessWarning } from "../design/own";
+import { pythonSettingsOf } from "../design/python-runtime";
 import { withoutServerCost } from "../design/servers";
 import { ownServerFreeDiskGb } from "../design/sizing";
 import { deployStrategyFor, ROLLING_NOTE, snapshotSettings } from "../design/strategy";
@@ -314,6 +315,28 @@ async function builderFor(
   plan: DeployPlan,
   arch: "amd64" | "arm64",
 ): Promise<AppBuild> {
+  // OpsCrew's Dockerfile for a PHP runtime (083) keeps its runtime and settings: it is rendered
+  // for one architecture (it downloads tini's binary for it).
+  const recorded = plan.app.build;
+  if (recorded?.builder === "generated-dockerfile" && recorded.runtime.language === "php") {
+    const from = targetArch(plan.target);
+    if (from !== arch) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew's Dockerfile for the app's PHP runtime is rendered for ${from}, and the new side runs ${arch}. Nothing was changed.`,
+        {
+          hint: `Move the app to an ${from} server, or, before the move, remove app.build.phpRuntime and its php* settings from opscrew/plan.yaml, then run opscrew design and opscrew adapt.`,
+        },
+      );
+    }
+    if (!(await exists(join(deps.paths.root, plan.app.dockerfile)))) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "The new side's builder needs a Dockerfile this repository lacks: run `opscrew design` and `opscrew adapt` first. Nothing was changed.",
+      );
+    }
+    return recorded;
+  }
   const choice = chooseBuilder(facts, plan, arch);
   if ("refused" in choice) {
     throw new OpsCrewError("INVALID_INPUT", `${choice.refused} Nothing was changed.`, {
@@ -329,10 +352,17 @@ async function builderFor(
     );
   }
   for (const warning of choice.warnings) deps.reporter.warn(deps.redactor.redact(warning));
-  // As design records it: a plain PHP app's web root, the PHP extensions design found and the
-  // own image's working directory stay.
+  // As design records it: a plain PHP app's web root, the PHP extensions design found, the own
+  // image's working directory and a Python app's runtime and tuning (084) stay.
   const phpExtensions = plan.app.build?.phpExtensions;
-  return appBuildOf(phpExtensions === undefined ? choice : { ...choice, phpExtensions }, facts);
+  return appBuildOf(
+    {
+      ...choice,
+      ...(phpExtensions === undefined ? {} : { phpExtensions }),
+      python: pythonSettingsOf(plan.app.build),
+    },
+    facts,
+  );
 }
 
 /**

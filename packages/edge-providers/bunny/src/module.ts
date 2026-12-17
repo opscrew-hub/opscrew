@@ -49,6 +49,18 @@ variable "waf_custom_rules" {
   default     = true
 }
 
+variable "wordpress" {
+  description = "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open so its owner can sign in."
+  type        = bool
+  default     = false
+}
+
+variable "wordpress_xmlrpc" {
+  description = "The WordPress site's /xmlrpc.php stays open in the probe rule too, for Jetpack and the WordPress mobile apps. Read only with wordpress."
+  type        = bool
+  default     = false
+}
+
 variable "manage_dns" {
   description = "Manage DNS records in a Bunny DNS zone (true when dns.provider is bunny)."
   type        = bool
@@ -177,7 +189,13 @@ resource "bunnynet_pullzone_edgerule" "block_probes" {
     {
       type       = "Url"
       match_type = "MatchAny"
-      patterns = [
+      # A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
+      # Its xmlrpc.php is open only with wordpress_xmlrpc (Jetpack, the WordPress mobile apps).
+      patterns = var.wordpress ? concat(
+        ["*/.env*", "*/.git/*"],
+        var.wordpress_xmlrpc ? [] : ["*/xmlrpc.php*"],
+        ["*/phpmyadmin*"],
+        ) : [
         "*/.env*",
         "*/.git/*",
         "*/wp-admin*",
@@ -193,11 +211,14 @@ resource "bunnynet_pullzone_edgerule" "block_probes" {
 
 # Bunny DNS records (only when dns.provider is "bunny"): PullZone record flattens apex routing
 # natively when proxied; A/AAAA/CNAME records point directly at the server when DNS-only.
+# The provider requires value on every record: a PullZone record takes the Pull Zone name there,
+# next to pullzone_id.
 resource "bunnynet_dns_record" "pullzone" {
   count       = var.manage_dns && var.proxied ? 1 : 0
   zone        = var.dns_zone_id
   name        = var.record_name
   type        = "PullZone"
+  value       = bunnynet_pullzone.this[0].name
   pullzone_id = bunnynet_pullzone.this[0].id
   enabled     = true
 }
@@ -207,6 +228,7 @@ resource "bunnynet_dns_record" "www_pullzone" {
   zone        = var.dns_zone_id
   name        = var.www_record_name
   type        = "PullZone"
+  value       = bunnynet_pullzone.this[0].name
   pullzone_id = bunnynet_pullzone.this[0].id
   enabled     = true
 }

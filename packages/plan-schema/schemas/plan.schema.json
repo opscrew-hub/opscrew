@@ -343,6 +343,9 @@
               },
               "buildArg": {
                 "type": "boolean"
+              },
+              "buildSecret": {
+                "type": "boolean"
               }
             },
             "required": ["name", "secret", "source"],
@@ -461,7 +464,7 @@
             },
             "pythonRuntime": {
               "type": "string",
-              "enum": []
+              "enum": ["gunicorn", "gunicorn-uvicorn", "uvicorn", "granian", "hypercorn", "daphne"]
             },
             "pythonInterface": {
               "type": "string",
@@ -4153,6 +4156,9 @@
           "default": true,
           "type": "boolean"
         },
+        "wordpressXmlrpc": {
+          "type": "boolean"
+        },
         "imageScan": {
           "default": true,
           "type": "boolean"
@@ -6203,7 +6209,14 @@
                 },
                 "pythonRuntime": {
                   "type": "string",
-                  "enum": []
+                  "enum": [
+                    "gunicorn",
+                    "gunicorn-uvicorn",
+                    "uvicorn",
+                    "granian",
+                    "hypercorn",
+                    "daphne"
+                  ]
                 },
                 "pythonInterface": {
                   "type": "string",

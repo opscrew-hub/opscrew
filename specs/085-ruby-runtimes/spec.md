@@ -17,7 +17,7 @@ Give Ruby and Rails apps first-class, hardened multi-stage container runtime sup
   Active Storage / asset pipeline (`propshaft` / `sprockets` / `importmap` / `vite_ruby`).
 - **FR-8502 (Schema in `@opscrew/plan-schema`):** Add optional hash-bound fields on `app.build`:
   - `rubyRuntime?: "puma" | "puma-thruster" | "falcon"`
-  - `rubyVersion?: "3.2" | "3.3" | "3.4"` (gated on verified digests in `pins.ts`)
+  - `rubyVersion?: "3.3" | "3.4" | "4.0"` (gated on verified digests in `pins.ts`; 3.2 is end of life since 2026-04-01, see research.md)
   - `rubyWorkers?: number | "auto"` (`1..32` or `"auto"`)
   - `rubyThreads?: number` (`1..16`, Puma only; hard error on `falcon`)
   - `rubyYjit?: boolean` (default `true` on Ruby 3.3+)

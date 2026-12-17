@@ -222,6 +222,18 @@ describe("renderPortainerStack", () => {
     expect(portainerStackEnvKeys(plan).app).toEqual(["LOG_LEVEL"]);
   });
 
+  it("leaves a variable marked as a build secret to the image build: the stack never gets it", () => {
+    const plan = portainerTestPlan({
+      web: { mode: "tunnel" },
+      env: [
+        { name: "COMPOSER_AUTH", secret: true, source: "user", buildSecret: true },
+        { name: "LOG_LEVEL", secret: false, source: "user" },
+      ],
+    });
+    expect(renderPortainerStack(plan, ctx).content).not.toContain("COMPOSER_AUTH");
+    expect(portainerStackEnvKeys(plan).app).toEqual(["LOG_LEVEL"]);
+  });
+
   it("refuses app variables named like OpsCrew's own or Compose's settings", () => {
     for (const [names, prefix] of [
       [["OPSCREW_DB_PASSWORD"], "OPSCREW_"],
