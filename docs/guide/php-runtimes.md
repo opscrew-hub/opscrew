@@ -53,6 +53,17 @@ Design reads the PHP settings from three places, and the first that sets a field
 2. `app.build` in [`opscrew/declared.yaml`](declared-app.md);
 3. `app.build` in `opscrew/plan.yaml`, as an earlier design or your own edit left it.
 
+**To go back to standard FrankenPHP,** set the runtime to `frankenphp`, then run adapt and
+provision as above:
+
+```bash
+npx opscrew design --set build.phpRuntime=frankenphp
+```
+
+Design sets the builder back to Railpack and takes the other PHP settings out of
+`opscrew/plan.yaml`, listing each. It refuses while `opscrew/declared.yaml` still sets one of
+them: remove it there first.
+
 **With your own Dockerfile** (`builder: own-dockerfile`), OpsCrew never rewrites the Dockerfile
 or its entrypoint. `phpRuntime` is allowed there. Every other setting on this page is left out of
 the plan, and design lists the ones you gave: make those changes in your Dockerfile.
@@ -62,10 +73,12 @@ the plan, and design lists the ones you gave: make those changes in your Dockerf
 - **A non-root user.** The app runs as user 10001 on port 8080, under
   [tini](https://github.com/krallin/tini). The app's files in the image belong to root, so the
   app can't change its own code.
-- **Caches in `/tmp`.** On a server, `/tmp` is in memory and only the app's user can open it.
-  Laravel's config, route and event caches and its compiled views go to `/tmp/laravel/`, Symfony's
-  cache and logs to `/tmp/symfony/`. A Laravel app's `storage/` folders are made for the app's
-  user.
+- **Caches in `/tmp`.** Laravel's config, route and event caches and its compiled views go to
+  `/tmp/laravel/`, Symfony's cache and logs to `/tmp/symfony/`. On a server, OpsCrew mounts `/tmp`
+  in memory, open only to the app's user. On a managed cloud it mounts nothing there: `/tmp` is
+  the container's own writable filesystem, as the platform provides it. Either way each container
+  has its own `/tmp`, and it is empty again after a restart. A Laravel app's `storage/` folders
+  are made for the app's user.
 - **The PHP version** is 8.2, 8.3, 8.4 or 8.5. OpsCrew takes `config.platform.php` from
   `composer.json` when it is set, else the newest of those that `require.php` and `composer.lock`
   allow. Set `app.build.phpVersion` to choose another; design warns when it differs from what the
@@ -77,6 +90,10 @@ the plan, and design lists the ones you gave: make those changes in your Dockerf
   optimized autoloader, and runs the app's `post-autoload-dump` scripts with no database, cache
   store or session to reach. An app with a `build` script in `package.json` gets its front end
   built with npm, pnpm or Yarn; a front end that uses another package manager is refused.
+- **Private Composer packages are not supported yet.** The Dockerfile's `composer install` step
+  reads a build secret named `COMPOSER_AUTH`, but no OpsCrew command supplies one, so a package
+  from a registry that needs a login fails to install. Until then, build with your own
+  Dockerfile.
 - **A check before the image is used.** OpsCrew checks the files it renders. A serious finding
   refuses the image with the reason; a lesser one is shown as a warning by `npx opscrew adapt`.
 
@@ -304,26 +321,48 @@ your terminal instead, once the app is deployed and running:
 
 ```bash
 npx opscrew wordpress install --admin-user ana --admin-email ana@example.com
-npx opscrew wordpress install --admin-user ana --admin-email ana@example.com --title "Example"
 ```
 
-- It runs WordPress's own installer through PHP's command line in the app's running container.
-  Nothing goes through the browser.
-- **It runs on a server target only**, a server OpsCrew created or one of your own, and only for
-  an app built with OpsCrew's PHP-FPM image.
-- **It asks for your approval every time,** in an interactive terminal. The plan it shows names
-  the site, the admin and the exact container, and the approval works once. A script can't
-  approve it.
-- The admin gets a new random password. OpsCrew shows it once after the install and keeps it on
-  your computer, as `wordpressAdmin` in the generated values file
-  (`~/.opscrew/projects/<project>/generated_values.json` for prod). Never paste it where others
-  can read it.
-- A site that is already installed is reported and left as it is.
-- `--title` defaults to the app's name. `--env <name>` chooses another
-  [environment](environments.md).
+It runs WordPress's own installer through PHP's command line in the app's running container, and
+nothing goes through the browser. It writes WordPress's tables and the first admin into the app's
+database, and changes nothing else.
 
-It refuses, and changes nothing, when the app isn't running, a deploy is in progress, or the app
-has more than one running copy.
+| Flag | What it sets |
+|---|---|
+| `--admin-user <name>` | the first admin's user name: 1 to 60 letters, digits, `.`, `_`, `-` or `@` (required) |
+| `--admin-email <email>` | the first admin's email address (required) |
+| `--title <title>` | the site's title; the app's name when left out |
+| `--env <name>` | the [environment](environments.md), when the app has several |
+| `--app <key>` | the app, when the repository has [several](several-apps.md) |
+
+- **Where it runs.** Only on a server target, a server OpsCrew created or one of your own, and
+  only for an app built with OpsCrew's PHP-FPM image. On any other target, or with your own
+  image, it refuses.
+- **Your approval, every run.** It shows a plan that names the site, the admin and the exact
+  container, and asks you to approve it in an interactive terminal. The approval works once, for
+  that plan. A deploy, start, stop or restart in between changes the container, and the command
+  then asks you to run it again. A script can't approve it.
+- **The password.** The admin gets a new random password of 32 letters and digits. OpsCrew shows
+  it once, after the install, with the address to sign in at. It also keeps it on your computer,
+  as `wordpressAdmin` in OpsCrew's generated values file, which the command names. Never paste it
+  where others can read it.
+- **Running it again.** On a site WordPress already calls installed, the command says so before
+  it asks for anything, and changes nothing. It also says where the password it made is kept.
+
+It refuses, and changes nothing, when the app isn't running, when a deploy, a restore or a
+credential rotation is in progress, or when the app has more than one running copy.
+
+**When the install fails,** the message says what to check and when to run the command again.
+Two cases need more:
+
+- **`WordPress's installer made no admin user`.** WordPress may have written its tables and now
+  calls the site installed, so running the command again changes nothing. First empty the app's
+  database, or restore it from a [snapshot](snapshots.md) taken before the install. Then run the
+  command again.
+- **A run that timed out or lost its connection** may still have finished on the server. The
+  message says which admin and which kept password apply if it did. Run the command again with
+  the same `--admin-user`: it either reports the site as installed or installs it with that same
+  password.
 
 ### Signing in
 
@@ -333,19 +372,30 @@ has more than one running copy.
 
 The install command prints the address to sign in at.
 
-**When your domain is on Cloudflare,** OpsCrew's rule that
-[blocks probes for secrets and admin panels](cloudflare.md#the-rules-opscrew-keeps-in-your-zone)
-also matches `/wp-admin` and `/wp-login.php`, so Cloudflare blocks the sign-in before it reaches
-your server. The rule is on while `security.wafCustomRules` is `true` in `opscrew/plan.yaml`,
-which is the default. OpsCrew's other edge providers block the same paths.
+### The edge's probe rule
+
+When an edge is in front of the app ([Cloudflare](cloudflare.md), [Bunny.net](bunny.md),
+[Fastly](fastly.md), [Gcore](gcore.md) or [CloudFront on AWS](aws.md)), OpsCrew adds a rule there
+that blocks paths bots probe for. For every other app that rule also blocks `/wp-admin` and
+`/wp-login.php`. For an app OpsCrew's analysis found to be a WordPress site:
+
+- the edge blocks `/.env`, `/.git`, `/xmlrpc.php` and `/phpmyadmin`;
+- it leaves `/wp-admin` and `/wp-login.php` open, so you can sign in. On Bedrock that holds under
+  `/wp` too, and `/wp/xmlrpc.php` is blocked like `/xmlrpc.php`.
+
+`npx opscrew design` says so when the rule is in front of the site. A WordPress site deployed
+with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. The rule is on
+while `security.wafCustomRules` is `true` in `opscrew/plan.yaml`, which is the default.
 
 ### `xmlrpc.php`
 
-nginx serves `xmlrpc.php`, because Jetpack and WordPress's mobile apps use it. To close it:
+nginx serves `xmlrpc.php`, because Jetpack and WordPress's mobile apps use it.
 
-- the block rule above already matches `/xmlrpc.php` while it is on;
-- or add a rule of your own for that path in your Cloudflare zone. OpsCrew never changes a rule
-  it did not create.
+- **Behind an edge with the probe rule,** `/xmlrpc.php` is blocked before it reaches your server,
+  so Jetpack and the mobile apps can't use it either. OpsCrew has no setting that opens this one
+  path: `security.wafCustomRules: false` turns the whole probe rule off.
+- **Without one,** `xmlrpc.php` is reachable, and OpsCrew has no setting that closes it. Put the
+  site behind one of the edges above to close it.
 
 ## Swoole and RoadRunner
 
@@ -360,11 +410,11 @@ A Laravel app whose Octane is set to Swoole or RoadRunner is still deployed. Des
 Railpack serves it with FrankenPHP, without Octane, until then. `phpSwooleExtension` and
 `phpTaskWorkers` are only for `swoole`, so they are refused too.
 
-One thing to know before Swoole arrives. Octane on Swoole serves the files in `public/` from the
-same PHP workers that serve requests, so a page with many assets can keep every worker busy with
-files. Swoole can serve them itself when `swoole.options` in the app's `config/octane.php` sets
-`enable_static_handler` and `document_root`. OpsCrew sets neither, and the app's own
-`swoole.options` win over the options OpsCrew sets.
+One thing to know before Swoole arrives. Octane on Swoole sends the files in `public/` from the
+same PHP workers that serve requests, so each asset a page loads takes a worker while it is sent.
+Swoole sends a file itself, without a worker's PHP code, when `enable_static_handler` is on and
+`document_root` names the folder. OpsCrew's Swoole image sets neither. An app can set both under
+`swoole.options` in its `config/octane.php`, which win over the options OpsCrew sets.
 
 ## Managed clouds
 
@@ -460,5 +510,8 @@ Lines from OpsCrew's entrypoint start with `opscrew:`.
   [Laravel](#laravel).
 - **The WordPress admin offers no updates.** That is intended; see
   [The site can't change its own files](#the-site-cant-change-its-own-files).
-- **The WordPress sign-in is blocked on your domain.** See [Signing in](#signing-in).
+- **The WordPress sign-in is blocked on your domain.** Run `npx opscrew provision`, which gives a
+  WordPress site the edge rule that leaves the sign-in open; see
+  [The edge's probe rule](#the-edges-probe-rule).
+- **`npx opscrew wordpress install` failed.** See [Finishing the install](#finishing-the-install).
 - **Redirects from `.htaccess` don't happen.** nginx ignores the file.

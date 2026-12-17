@@ -305,7 +305,9 @@ since HTTP-01 and TLS-ALPN-01 reach CloudFront instead of the host.
   CloudFront off.
 - **Probes are blocked at the edge.** A CloudFront Function answers 403 to common probes for
   secrets and admin panels (`/.env`, `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`,
-  `/phpmyadmin`), with no AWS WAF.
+  `/phpmyadmin`), with no AWS WAF. For a
+  [WordPress site](php-runtimes.md#the-edges-probe-rule) the function leaves `/wp-admin` and
+  `/wp-login.php` open, so its owner can sign in, and blocks the other four.
 - **Nothing is cached.** The distribution uses AWS's `CachingDisabled` and `AllViewer` policies, so
   your app sees every request with its `Host`, cookies and query string, and no visitor is ever
   served another visitor's page.

@@ -104,6 +104,9 @@ pair.
 - **Free probe blocking:** When `security.wafCustomRules: true`, Terraform creates a
   `gcore_cdn_rule` using `force_return` (`code = 403`, `Forbidden`) blocking `/.env`, `/.git/`,
   `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`, and `/phpmyadmin` at the edge on the Free tier.
+  For a [WordPress site](php-runtimes.md#the-edges-probe-rule) the rule leaves `/wp-admin` and
+  `/wp-login.php` open, so its owner can sign in, and blocks the other four, `xmlrpc.php` in any
+  folder.
 
 ## What stays Cloudflare-only
 

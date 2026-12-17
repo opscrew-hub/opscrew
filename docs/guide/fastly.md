@@ -79,7 +79,10 @@ Like Cloudflare, Fastly gives OpsCrew both layers of origin protection:
   waits for validation to complete.
 - **Free VCL probe blocking:** When `security.wafCustomRules: true`, Terraform adds a VCL
   `condition` and `response_object` returning HTTP `403 Forbidden` at Fastly's edge for `/.env`,
-  `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`, and `/phpmyadmin`.
+  `/.git/`, `/wp-admin`, `/wp-login.php`, `/xmlrpc.php`, and `/phpmyadmin`. For a
+  [WordPress site](php-runtimes.md#the-edges-probe-rule) the condition leaves `/wp-admin` and
+  `/wp-login.php` open, so its owner can sign in, and blocks the other four, `xmlrpc.php` in any
+  folder.
 
 ## What stays Cloudflare-only
 
