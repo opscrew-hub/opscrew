@@ -36,7 +36,8 @@ export const PYTHON_RUNTIME_USER = "10001:10001";
 /**
  * The app's `/tmp` on a Python runtime from the Dockerfile OpsCrew writes: in memory, open only
  * to {@link PYTHON_RUNTIME_USER}, where Gunicorn keeps its workers' heartbeat files
- * (`--worker-tmp-dir /tmp`) on a read-only root.
+ * (`--worker-tmp-dir /tmp`), off the image's overlay. Production Compose doesn't make the root
+ * read-only (feature 084's plan); the smoke tests run the image read-only to show it needs no more.
  */
 export const PYTHON_TMPFS = "/tmp:mode=0700,uid=10001,gid=10001";
 

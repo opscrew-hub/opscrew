@@ -44,7 +44,7 @@ import {
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
 import { caddyMemoryMb } from "../edge";
-import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf, stopGraceSecondsOf } from "../php/server";
+import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
@@ -55,6 +55,7 @@ import {
   portainerStackName,
 } from "../portainer-target/stack";
 import { previousValueVariables } from "../previous-values";
+import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonRuntimeOf } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
@@ -701,6 +702,7 @@ export function renderSwarmStack(
     ...Object.fromEntries(swarmAppEnvKeys(plan).map((name) => [name, `\${${name}}`])),
     ...Object.fromEntries(previousValueVariables(plan).map((name) => [name, null])),
     ...imageEnvironment(plan),
+    ...pythonRuntimeEnvironment(plan),
   };
 
   const backing = renderServices(plan, {
@@ -727,13 +729,13 @@ export function renderSwarmStack(
             phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS,
           ),
         }),
-    // A PHP runtime drains its requests on SIGTERM; Swarm's own 10 s would cut them. No private
-    // /tmp (`phpTmpfs`) here: `docker stack deploy` ignores a service's `tmpfs:` and gives a tmpfs
-    // volume only a size, never the mode, uid and gid the runtime's /tmp needs
-    // (docker/cli cli/compose/convert/service.go and volume.go).
-    ...(phpRuntimeOf(plan) === undefined
+    // A PHP or Python runtime drains its requests on SIGTERM; Swarm's own 10 s would cut them. No
+    // private /tmp (`phpTmpfs`, `pythonTmpfs`) here: `docker stack deploy` ignores a service's
+    // `tmpfs:` and gives a tmpfs volume only a size, never the mode, uid and gid the runtime's /tmp
+    // needs (docker/cli cli/compose/convert/service.go and volume.go); the Python entrypoint warns.
+    ...(phpRuntimeOf(plan) === undefined && pythonRuntimeOf(plan) === undefined
       ? {}
-      : { stop_grace_period: `${stopGraceSecondsOf(plan)}s` }),
+      : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
   };
   services.app = toSwarmService(appBase, {
     fallbackMemoryMb: plan.app.memoryMb,

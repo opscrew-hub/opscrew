@@ -498,6 +498,7 @@ describe("pins.ts", () => {
       "poetry",
       "uv",
       "uvicorn",
+      "uvicorn_worker",
     ]);
     expect(Object.keys(PACKAGE_MANAGERS).sort()).toEqual(["bun", "pnpm", "yarn"]);
     for (const [name, version] of Object.entries({ ...PYPI_PACKAGES, ...PACKAGE_MANAGERS })) {
