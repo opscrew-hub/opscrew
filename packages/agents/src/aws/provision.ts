@@ -64,6 +64,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { isWordPressSite } from "../shared/wordpress-site";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -924,6 +925,8 @@ export async function runAwsProvision(
       : {}),
     ...(createOidcProvider ? { createOidcProvider: true } : {}),
     ...managedRenderInputs(plan),
+    // CloudFront's probe rule leaves a WordPress site's sign-in open (T8313).
+    ...((await isWordPressSite(deps.paths)) ? { wordpress: true } : {}),
   };
   const hclFiles = plugin.renderHcl(hclInput);
 
