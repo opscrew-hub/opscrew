@@ -30,7 +30,7 @@ import { localDocker, scanPhpImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { dockerignore } from "../docker";
-import { IMAGES, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
+import { IMAGES, PHP_IMAGE_EXTENSIONS, PHP_RUNTIME_IMAGES, type PhpMinor } from "../pins";
 import {
   BEDROCK_FACTS,
   BEDROCK_FIXTURE,
@@ -44,7 +44,6 @@ import {
   composerSite,
   composerStages,
 } from "./__fixtures__/wordpress";
-import { PHP_IMAGE_EXTENSIONS } from "./extensions";
 import { PHP_POST_MAX_MB, type PhpFpmOptions, phpFpmSymfonyStages, renderPhpFpmImage } from "./fpm";
 
 const SKIP =

@@ -273,7 +273,7 @@ describe("chooseBuilder rules", () => {
     });
     expect(chooseBuilder(NEW_LANGUAGES["rust-api"] as ProjectFacts, generated, "arm64")).toEqual({
       refused:
-        "opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but OpsCrew's generated Dockerfile exists only for Node.js and Python apps, and this app runs on Rust. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
+        "opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but OpsCrew's generated Dockerfile exists only for Node.js, Python and PHP apps, and this app runs on Rust. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
     });
     const buildpacks = planWith({
       builder: "buildpacks",
@@ -484,6 +484,22 @@ describe("appBuildOf", () => {
     expect(generated.workdir).toBeUndefined();
     expect(generated.webRoot).toBeUndefined();
     expect(appBuildOf(base, withWorkdir)).not.toHaveProperty("warnings");
+  });
+
+  it("lets a PHP app use OpsCrew's Dockerfile, probed with PHP, recording its PHP runtime (083)", () => {
+    const facts = NEW_LANGUAGES["laravel-app"] as ProjectFacts;
+    const declared = { builder: "generated-dockerfile" as const, file: "opscrew/declared.yaml" };
+    const chosen = choice(chooseBuilder(facts, undefined, "amd64", declared));
+    expect(chosen).toMatchObject({ builder: "generated-dockerfile", chosen: "user", probe: "php" });
+    const php = { phpRuntime: "php-fpm" as const, phpVersion: "8.3" as const, phpWorkers: 4 };
+    expect(appBuildOf({ ...chosen, php }, facts)).toMatchObject({
+      builder: "generated-dockerfile",
+      runtime: { language: "php", version: "8.3" },
+      ...php,
+    });
+    // Another language's build never takes PHP fields.
+    const node = choice(chooseBuilder(makeFacts(), undefined, "amd64"));
+    expect(appBuildOf({ ...node, php }, makeFacts())).not.toHaveProperty("phpRuntime");
   });
 
   it("keeps the PHP extensions design found for a PHP app built by Railpack only", async () => {

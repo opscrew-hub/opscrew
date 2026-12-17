@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { IMAGES, PECL_EXTENSIONS, peclTarballUrl } from "../pins";
-import { PHP_IMAGE_EXTENSIONS, phpExtensionLines } from "./extensions";
+import { IMAGES, PECL_EXTENSIONS, PHP_IMAGE_EXTENSIONS, peclTarballUrl } from "../pins";
+import { phpExtensionLines, phpExtensionProblem } from "./extensions";
 
 describe("phpExtensionLines", () => {
   it("builds the extensions from the image's PHP source with the pinned installer, then removes it", () => {
@@ -73,6 +73,29 @@ describe("phpExtensionLines", () => {
   it("leaves the extensions built with their own flags to their runtime", () => {
     expect(() => phpExtensionLines("8.4", ["swoole"])).toThrow(
       /swoole is built with its own configure flags, only in the "swoole" runtime's image/,
+    );
+  });
+});
+
+describe("phpExtensionProblem", () => {
+  it("has no problem with an extension the image loads, builds from source or has a pin for", () => {
+    for (const name of ["mbstring", "intl", "redis"]) {
+      expect(phpExtensionProblem("8.4", name)).toBeUndefined();
+    }
+  });
+
+  it("says why each other extension can't be built, as phpExtensionLines refuses it", () => {
+    for (const [minor, name] of [
+      ["8.4", "grpc"],
+      ["8.2", "openswoole"],
+      ["8.4", "swoole"],
+    ] as const) {
+      const problem = phpExtensionProblem(minor, name);
+      expect(problem).toBeDefined();
+      expect(() => phpExtensionLines(minor, [name])).toThrow(problem);
+    }
+    expect(phpExtensionProblem("8.2", "openswoole")).toBe(
+      "OpsCrew has no verified pin of openswoole for PHP 8.2 (only 8.3, 8.4, 8.5): set app.build.phpVersion to one of those, or remove openswoole.",
     );
   });
 });

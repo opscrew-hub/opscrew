@@ -332,6 +332,8 @@ ADD --checksum=sha256:<pin:TOOLS.tini.sha256.amd64> --chmod=755 https://github.c
 COPY --from=opscrew-files / /
 COPY --from=opscrew-app /app /app
 WORKDIR /app
+# The folders the app writes to under storage/, its user's: a volume there starts with them.
+RUN mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs && chown -R 10001:10001 storage
 ENV OPSCREW_PHP_MEMORY_LIMIT=256M
 ENV APP_CONFIG_CACHE=/tmp/laravel/config.php
 ENV APP_ROUTES_CACHE=/tmp/laravel/routes.php
@@ -526,6 +528,7 @@ WORKDIR /app
 # WordPress's uploads, the one folder it writes to, its user's: a volume there starts as theirs.
 RUN mkdir -p /app/wp-content/uploads && chown -R 10001:10001 /app/wp-content/uploads
 ENV OPSCREW_PHP_MEMORY_LIMIT=256M
+ENV DISABLE_WP_CRON=true
 USER 10001:10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM

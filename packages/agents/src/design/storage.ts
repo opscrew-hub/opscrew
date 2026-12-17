@@ -32,8 +32,8 @@ export type ObjectStorage = NonNullable<NonNullable<DeployPlan["storage"]>["obje
 type StorageProvider = ObjectStorage["provider"];
 
 /**
- * When a deployed plan on SQLite or with a kept folder changes `app.build.builder` so that its
- * image runs as another user: Docker gives the `sqlite` and `files` volumes their owner only when
+ * When a deployed plan on SQLite or with a kept folder changes `app.build.builder`, or on OpsCrew's
+ * Dockerfile `app.build.phpRuntime`, so that its image runs as another user: Docker gives the `sqlite` and `files` volumes their owner only when
  * it creates them, so they keep the old user's and the new image may not write to them. Says how
  * to give each volume both plans have the new owner: with the edge's pinned Caddy image, which
  * every server has and which has `chown`, on a server; with the same as a one-off container in
@@ -72,14 +72,21 @@ export function volumeOwnerWarning(previous: DeployPlan, plan: DeployPlan): stri
   if (!deployed || volumes.length === 0) return undefined;
   const oldOwner = sqliteVolumeOwner(previous);
   const owner = sqliteVolumeOwner(plan);
-  if (before === after || (owner !== undefined && owner === oldOwner)) return undefined;
+  // The owners decide: the same builder runs another user when the PHP runtime changes (083), and
+  // the user's own Dockerfile's user is known neither time, so only a change of builder says so.
+  if (owner === oldOwner && (owner !== undefined || before === after)) return undefined;
   const chownTo = owner ?? "<uid>:<gid>";
   const ownImage =
     owner === undefined
       ? ` Put in ${chownTo} the user your Dockerfile's image runs as (its USER), as numbers.`
       : "";
   const keep = volumes.length === 1 ? "keeps" : "keep";
-  const changed = `The app's image is now built with ${after} instead of ${before} (app.build.builder in opscrew/plan.yaml), but ${listText(volumes.map((v) => v.title))} ${keep} the owner Docker gave ${volumes.length === 1 ? "it" : "them"} when ${volumes.length === 1 ? "it was" : "they were"} made${oldOwner === undefined ? "" : ` (${oldOwner})`}, so the new version may not be able to write its ${listText(volumes.map((v) => v.data))}.`;
+  const runtime = plan.app.build?.phpRuntime ?? "frankenphp";
+  const why =
+    before === after
+      ? `The app's image now runs as ${owner} instead of ${oldOwner} (its PHP runtime is now ${runtime}, app.build.phpRuntime in opscrew/plan.yaml)`
+      : `The app's image is now built with ${after} instead of ${before} (app.build.builder in opscrew/plan.yaml)`;
+  const changed = `${why}, but ${listText(volumes.map((v) => v.title))} ${keep} the owner Docker gave ${volumes.length === 1 ? "it" : "them"} when ${volumes.length === 1 ? "it was" : "they were"} made${oldOwner === undefined ? "" : ` (${oldOwner})`}, so the new version may not be able to write its ${listText(volumes.map((v) => v.data))}.`;
   if (plan.target.provider === "portainer") {
     const names = volumes.map((v) => `${portainerStackName(plan)}_${v.name}`);
     const mounted =

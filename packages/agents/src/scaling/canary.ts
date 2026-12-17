@@ -24,7 +24,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { CANARY_INPUTS, ROLLBACK_INPUTS } from "@opscrew/iac-templates";
+import { CANARY_INPUTS, drainSecondsOf, ROLLBACK_INPUTS } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   canaryEnabled,
@@ -508,7 +508,8 @@ export async function runCanary(
           ? { image: promotedImage.image }
           : {}),
         port: requireWebProcess(plan, "the canary rollout").port,
-        drainSeconds: plan.deploy.drainSeconds,
+        // As long as the deploy workflow's canary cleanup: a PHP runtime drains its request timeout.
+        drainSeconds: drainSecondsOf(plan),
         ...(runAs !== undefined ? { runAs } : {}),
       });
       outcomes.push(

@@ -1,0 +1,235 @@
+// Feature 083 (T8309): adapt writes the Dockerfile of the plan's PHP runtime and proposes, without
+// making them, the changes the app's own PHP settings files need.
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { IMAGES, PHP_RUNTIME_IMAGES, phpFpmSupervisorSh } from "@opscrew/iac-templates";
+import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import { makeFacts, testPlan } from "../testing";
+import { renderDockerFiles } from "./build-files";
+import { phpSettingsProposals, renderPhpImage } from "./php-image";
+
+const BEDROCK = fileURLToPath(
+  new URL("../../../iac-templates/src/php/__fixtures__/wordpress-bedrock", import.meta.url),
+);
+
+let root: string | undefined;
+afterEach(async () => {
+  if (root !== undefined) await rm(root, { recursive: true, force: true });
+  root = undefined;
+});
+
+async function repo(files: Record<string, string>, from?: string): Promise<string> {
+  root = await mkdtemp(join(tmpdir(), "opscrew-adapt-php-"));
+  if (from !== undefined) await cp(from, root, { recursive: true });
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  return root;
+}
+
+const facts = (framework: string | undefined, o: Partial<ProjectFacts> = {}): ProjectFacts =>
+  makeFacts({
+    name: "app",
+    languages: ["php"],
+    packageManager: "none",
+    frameworks: framework === undefined ? [] : [{ name: framework, path: "." }],
+    appKind: "fullstack",
+    port: 8080,
+    ...o,
+  });
+
+function phpPlan(build: Partial<AppBuild>): DeployPlan {
+  const base = testPlan();
+  return {
+    ...base,
+    app: {
+      ...base.app,
+      build: {
+        builder: "generated-dockerfile",
+        chosen: "auto",
+        reason: "PHP.",
+        runtime: { language: "php", version: "8.4" },
+        probe: "php",
+        phpVersion: "8.4",
+        ...build,
+      } as AppBuild,
+    },
+  };
+}
+
+const LARAVEL_COMPOSER = JSON.stringify({
+  require: { php: "~8.4.0", "laravel/framework": "^12.0", "ext-intl": "*" },
+});
+
+describe("renderPhpImage", () => {
+  it("renders PHP-FPM for a Laravel app: its stages, extensions, trusted networks and stop grace", async () => {
+    const dir = await repo({ "composer.json": LARAVEL_COMPOSER, "public/index.php": "<?php\n" });
+    const plan = phpPlan({ phpRuntime: "php-fpm", phpRequestTimeoutSeconds: 90 });
+    const image = await renderPhpImage(dir, facts("laravel", { webRoot: "public" }), plan);
+    if (image === undefined) throw new Error("no image");
+    expect(image.files.map((f) => f.path)).toEqual(["Dockerfile", ".dockerignore"]);
+    const dockerfile = image.files[0]?.content ?? "";
+    expect(dockerfile).toContain(`FROM ${PHP_RUNTIME_IMAGES["8.4"].fpmAlpine.ref} AS opscrew-php`);
+    expect(dockerfile).toContain("install-php-extensions intl");
+    expect(dockerfile).toContain("composer install");
+    for (const cidr of ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]) {
+      expect(dockerfile).toContain(`set_real_ip_from ${cidr}; # Caddy`);
+      expect(dockerfile).toContain(`set_real_ip_from ${cidr}; # kamal-proxy`);
+    }
+    expect(dockerfile).not.toContain("set_real_ip_from 127.");
+    // The drain covers the 90-second request timeout, and the stop grace 10 seconds more.
+    expect(dockerfile).toContain(phpFpmSupervisorSh(100).trimEnd());
+    expect(dockerfile).not.toContain(phpFpmSupervisorSh(40).trimEnd());
+    // Laravel's storage folders are its user's.
+    expect(dockerfile).toContain("chown");
+    expect(image.files[1]?.content).toContain("vendor");
+  });
+
+  it("builds a Symfony app with its own stages and detection's AssetMapper", async () => {
+    const dir = await repo({
+      "composer.json": JSON.stringify({
+        require: {
+          php: "~8.4.0",
+          "symfony/framework-bundle": "^7.3",
+          "symfony/asset-mapper": "^7.3",
+        },
+      }),
+      "importmap.php": "<?php\nreturn [];\n",
+      "public/index.php": "<?php\n",
+    });
+    const image = await renderPhpImage(
+      dir,
+      facts("symfony", { webRoot: "public" }),
+      phpPlan({ phpRuntime: "php-fpm" }),
+    );
+    const dockerfile = image?.files[0]?.content ?? "";
+    expect(dockerfile).toContain("RUN composer dump-env prod --empty");
+    expect(dockerfile).toContain("RUN php bin/console importmap:install --no-interaction");
+    expect(dockerfile).toContain("asset-map:compile");
+  });
+
+  it("copies a classic WordPress site without composer.json as it is, with OpsCrew's wp-config.php", async () => {
+    const dir = await repo({ "index.php": "<?php\n", "wp-settings.php": "<?php\n" });
+    const image = await renderPhpImage(
+      dir,
+      facts("wordpress", { webRoot: "." }),
+      phpPlan({ phpRuntime: "php-fpm" }),
+    );
+    const dockerfile = image?.files[0]?.content ?? "";
+    expect(dockerfile).not.toContain("composer install");
+    expect(dockerfile).toContain("/app/wp-config.php");
+    expect(dockerfile).toContain("mkdir -p /app/wp-content/uploads");
+    expect(dockerfile).not.toContain("WP_SITEURL=");
+  });
+
+  it("passes Bedrock's settings files and gives its WordPress WP_SITEURL under WP_HOME", async () => {
+    const dir = await repo({}, BEDROCK);
+    const image = await renderPhpImage(
+      dir,
+      facts("wordpress", { webRoot: "web" }),
+      phpPlan({ phpRuntime: "php-fpm" }),
+    );
+    const dockerfile = image?.files[0]?.content ?? "";
+    expect(dockerfile).toContain("export WP_SITEURL=");
+    expect(dockerfile).toContain('/wp"');
+    expect(dockerfile).toContain("ENV DISABLE_WP_CRON=true");
+  });
+
+  it("renders Octane on FrankenPHP with its own .dockerignore", async () => {
+    const dir = await repo({
+      "composer.json": JSON.stringify({
+        require: { php: "~8.4.0", "laravel/framework": "^12.0", "laravel/octane": "^2.18" },
+      }),
+    });
+    const image = await renderPhpImage(
+      dir,
+      facts("laravel"),
+      phpPlan({ phpRuntime: "frankenphp-octane" }),
+    );
+    expect(image?.files[0]?.content).toContain(PHP_RUNTIME_IMAGES["8.4"].frankenphp.ref);
+    expect(image?.files[1]?.path).toBe(".dockerignore");
+  });
+
+  it("renders nothing for Railpack, and refuses an extension OpsCrew can't build", async () => {
+    const dir = await repo({
+      "composer.json": JSON.stringify({ require: { php: "~8.4.0", "ext-grpc": "*" } }),
+    });
+    const railpack = phpPlan({ builder: "railpack", phpVersion: undefined });
+    expect(await renderPhpImage(dir, facts(undefined), railpack)).toBeUndefined();
+    await expect(
+      renderPhpImage(
+        dir,
+        facts(undefined, { webRoot: "public" }),
+        phpPlan({ phpRuntime: "php-fpm" }),
+      ),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining('PHP extension "grpc"'),
+    });
+  });
+
+  it("is what adapt writes for OpsCrew's Dockerfile, with .env.example beside it", async () => {
+    const dir = await repo({ "composer.json": LARAVEL_COMPOSER });
+    const warnings: string[] = [];
+    const files = await renderDockerFiles(
+      { fetch: async () => new Response("", { status: 404 }) },
+      facts("laravel", { webRoot: "public" }),
+      phpPlan({ phpRuntime: "php-fpm" }),
+      { dockerfile: true, warn: (text) => warnings.push(text), root: dir },
+    );
+    expect(files.map((f) => f.path)).toEqual(["Dockerfile", ".dockerignore", ".env.example"]);
+    expect(files[0]?.content).toContain(IMAGES.phpExtensionInstaller.ref);
+  });
+});
+
+describe("phpSettingsProposals", () => {
+  it("proposes keeping WP-Cron off page loads in a classic site's own wp-config.php, changing nothing", async () => {
+    const wpConfig =
+      "<?php\ndefine('DB_NAME', getenv('DB_NAME'));\nrequire_once ABSPATH . 'wp-settings.php';\n";
+    const dir = await repo({ "wp-settings.php": "<?php\n", "wp-config.php": wpConfig });
+    const lines = await phpSettingsProposals(
+      dir,
+      facts("wordpress", { webRoot: "." }),
+      phpPlan({ phpRuntime: "php-fpm" }),
+    );
+    expect(lines).toEqual([
+      "Proposed, not made: wp-config.php doesn't read DISABLE_WP_CRON from the environment, so WP-Cron also runs on page loads, besides OpsCrew's wp-cron job. Add this line before it loads wp-settings.php:",
+      "  + define('DISABLE_WP_CRON', getenv('DISABLE_WP_CRON') === 'true');",
+    ]);
+    expect(
+      await phpSettingsProposals(
+        dir,
+        facts("wordpress", { webRoot: "." }),
+        phpPlan({ builder: "railpack", phpVersion: undefined }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("proposes Octane's state_file line, and Swoole options that would cut the drain, for Swoole only", async () => {
+    const dir = await repo({
+      "composer.json": JSON.stringify({ require: { "laravel/octane": "^2.0" } }),
+      "config/octane.php":
+        "<?php\nreturn ['server' => 'swoole', 'swoole' => ['options' => ['max_wait_time' => 3]]];\n",
+    });
+    const swoole = phpPlan({ phpRuntime: "swoole" } as unknown as AppBuild);
+    const lines = await phpSettingsProposals(dir, facts("laravel"), swoole);
+    expect(lines).toEqual([
+      "Proposed, not made: config/octane.php was published before Octane v2.18.0 and has no state_file, so OpsCrew's image doesn't start. Add this line to the array it returns (or publish it again with php artisan vendor:publish --tag=octane-config --force):",
+      "  + 'state_file' => env('OCTANE_STATE_FILE', storage_path('logs/octane-server-state.json')),",
+      "Proposed, not made: config/octane.php sets Swoole's max_wait_time, which win over the 60-second drain OpsCrew sets, so a deploy may cut requests in flight short. Remove it from swoole.options, or set:",
+      "  'max_wait_time' => 60,",
+      "  'reload_async' => false,",
+    ]);
+    expect(
+      await phpSettingsProposals(
+        dir,
+        facts("laravel"),
+        phpPlan({ phpRuntime: "frankenphp-octane" }),
+      ),
+    ).toEqual([]);
+  });
+});
