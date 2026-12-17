@@ -743,13 +743,14 @@ export interface AppEnvironment {
   appEnv: string;
   /**
    * Contents of `OPSCREW_BUILD_ENV`: the build values (`isBuildValue`: client-exposed, or marked
-   * `buildArg: true`) the plan does not mark secret, passed to the build as build arguments (baked
-   * into the image); the app does not get them.
+   * `buildArg: true` or `buildSecret: true`) the plan does not mark secret, passed to the build as
+   * build arguments (baked into the image); the app does not get them.
    */
   buildEnv: string;
   /**
-   * Contents of `OPSCREW_BUILD_SECRETS`: the client-exposed values the plan marks secret (the
-   * Dockerfile's rule), which reach the build only as BuildKit secret mounts.
+   * Contents of `OPSCREW_BUILD_SECRETS`: the build values the plan marks secret (client-exposed
+   * ones, the Dockerfile's rule, and those marked `buildSecret: true`, as a PHP app's
+   * `COMPOSER_AUTH`), which reach the build only as BuildKit secret mounts.
    */
   buildSecrets: string;
   /** Variable names set (never values), for display and audit. */
