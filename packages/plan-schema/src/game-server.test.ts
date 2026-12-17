@@ -1111,7 +1111,7 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
   describe("byte identity for plans without typed entries", () => {
     const fixtures = path.resolve(import.meta.dirname, "__fixtures__");
 
-    // Recorded before typed entries existed: values at 0f00430db, schemas at c611b1e79 (main).
+    // Recorded before typed entries existed: values at 0f00430db, schemas at a53d7ce1f (main).
     const BEFORE = {
       "plan.yaml": "840f365f6c73e5be81fb61baacbfec35e975bebfb6afb456049316dd85e5bcb0",
       "plan-no-web.yaml": "9bbfd275ca0d97932755b8df04561a81de0515c2bf38aadb1107515ab7caee0e",
@@ -1132,10 +1132,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "legacy plan": "c364173f1ac479f638a64a38bc0b52773171b8ae6268e5b425f88079c4716201",
       "legacy declared": "c9d05b3dca2b23f56949696be582431769dc9f92a2f5f4deef41fcd6deddae82",
       "schema app": "50defe16a399ff2e902248f47eb3bffcd4c9ed04d28fbc2c0c7d87b315df405c",
-      "schema declared": "1980cc380bebe30d84560d9da5db4579455a6079a8accdcd448c1536ad3c21cc",
+      "schema declared": "08b178aac0f69c6c3a67997698b9507891cc24a71364f1b51903270a8d74a0f1",
       "schema architecture": "296492006cd0e0849ec84fc1dae2fd5e801592b70717a47c34d1363ea69d92d7",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "27371b9376da5f9fc231b31de9c7f8b325d6ea32136b42ecc6b1a0a74380dabe",
+      "schema plan": "29f278726d9bd254c74374404f6f54cb14ccadd928c83ed95fd00c369dfe2b5c",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 
