@@ -66,7 +66,11 @@ export function createGameQuery(options: GameQueryOptions): GameQuery {
         return Promise.resolve(bare("stopped"));
       }
       if (inFlight) return inFlight;
-      if (kept && now() - kept.endedAt < GAME_QUERY_REUSE_MS) return Promise.resolve(kept.sample);
+      if (kept) {
+        // A clock stepped back gives a negative age: query again rather than trust the kept one.
+        const age = now() - kept.endedAt;
+        if (age >= 0 && age < GAME_QUERY_REUSE_MS) return Promise.resolve(kept.sample);
+      }
       const startedIn = run;
       inFlight = queryA2s({ createSocket, host, port, now }).then((sample) => {
         inFlight = undefined;

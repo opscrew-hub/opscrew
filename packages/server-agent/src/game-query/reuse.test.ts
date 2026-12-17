@@ -99,6 +99,15 @@ describe("createGameQuery", () => {
     expect(sockets).toHaveLength(1);
   });
 
+  it("runs a new query when the clock has stepped back since the last one ended", async () => {
+    const { gameQuery, sockets } = setup();
+    await gameQuery.sample(true);
+    vi.setSystemTime(START - 60_000);
+    const next = expectContract(await gameQuery.sample(true));
+    expect(next.sampledAt).toBe(iso(START - 60_000));
+    expect(sockets).toHaveLength(2);
+  });
+
   it("runs a new query 10 seconds after the last one ended", async () => {
     const { gameQuery, sockets } = setup();
     await gameQuery.sample(true);
