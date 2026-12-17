@@ -91,7 +91,19 @@ From the issues (recorded here so implementers read them from the repository):
 - **Order and release.** The founder set the game-server order on 2026-12-15 (`specs/roadmap.md`);
   the lead numbered 091 on 2026-12-17; the founder put 089 to 093 in 0.2.18 on 2026-12-17.
 
-Decided in this draft, for the lead to confirm or change (spec "Open questions for the lead"):
+The lead's answers to the spec's open questions (2026-12-17):
+
+- **The issue.** #383 becomes `[091] …`, labelled `feature/091`; #391 closes with a pointer to it.
+- **`bercon`.** The name stands unless T9110's transcripts show another framing; rename before
+  T9104 merges if they do.
+- **Manifest version 3** comes after 089's version 2, as D7 says.
+- **The audit of strings** stays by length, with no keyed hash: the audit holds no player data.
+- **If the founder confirms Amendment B late,** Amendment A's part ships alone, as "Order" says.
+- **T9110** is a live step for the founder, listed in the pull request.
+- **Docker Reforger images** copying `passwordVar` into their config is the catalog's
+  (templates#42).
+
+Decided in this draft and confirmed by the lead (2026-12-17):
 
 - **Names:** protocols `source` and `bercon`, dialect `arma-reforger`, handler ids as in spec
   FR-9141.
