@@ -1,0 +1,7 @@
+# Server settings
+maxplayers=8
+
+; Shown to players when they join
+motd=Welcome to the server
+worldname=World1
+difficulty = 1
