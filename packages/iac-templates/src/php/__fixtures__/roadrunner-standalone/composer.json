@@ -1,0 +1,14 @@
+{
+    "name": "opscrew/roadrunner-standalone-fixture",
+    "description": "A PHP app served by RoadRunner without Laravel: OpsCrew's RoadRunner smoke test (feature 083).",
+    "type": "project",
+    "license": "Apache-2.0",
+    "require": {
+        "php": ">=8.2",
+        "laminas/laminas-diactoros": "3.10.1",
+        "spiral/roadrunner-http": "4.2.3"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

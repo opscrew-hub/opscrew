@@ -1,0 +1,46 @@
+# T8303b drain-gate spike: the Caddyfile `frankenphp run` reads without `octane:start`. It is
+# Octane 2.28.0's stub (laravel/octane src/Commands/stubs/Caddyfile) with these changes
+# (variables named without their placeholder braces): the worker count is `num` with OpsCrew's
+# sizer count OPSCREW_PHP_WORKERS instead of CADDY_SERVER_WORKER_DIRECTIVE; dropped are the
+# CADDY_SERVER_WATCH_DIRECTIVES line, the CADDY_EXTRA_CONFIG line, the Mercure matcher
+# `@compressible not path /.well-known/mercure` (so `encode` has no matcher), the Mercure
+# placeholder line CADDY_SERVER_EXTRA_DIRECTIVES, and the stub's comments. The container sets the
+# other variables Octane would.
+{
+	{$CADDY_GLOBAL_OPTIONS}
+
+	admin {$CADDY_SERVER_ADMIN_HOST}:{$CADDY_SERVER_ADMIN_PORT}
+
+	frankenphp {
+		worker {
+			file "{$APP_PUBLIC_PATH}/frankenphp-worker.php"
+			num {$OPSCREW_PHP_WORKERS}
+		}
+	}
+}
+
+{$CADDY_SERVER_SERVER_NAME} {
+	log {
+		level {$CADDY_SERVER_LOG_LEVEL}
+
+		format filter {
+			wrap {$CADDY_SERVER_LOGGER}
+			fields {
+				request>uri query {
+					replace authorization REDACTED
+				}
+			}
+		}
+	}
+
+	route {
+		root * "{$APP_PUBLIC_PATH}"
+		encode zstd br gzip
+
+		php_server {
+			index frankenphp-worker.php
+			try_files {path} frankenphp-worker.php
+			resolve_root_symlink
+		}
+	}
+}

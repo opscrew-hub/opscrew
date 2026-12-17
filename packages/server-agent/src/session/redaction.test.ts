@@ -83,6 +83,23 @@ describe("EnvRedaction", () => {
     expect(redaction.redact("starting in production")).toBe("starting in [REDACTED:RAILS_ENV]");
   });
 
+  it("leaves Symfony's DEFAULT_URI alone, as APP_URL, but not a prefixed one", async () => {
+    const { root, env } = await envDir();
+    await writeFile(
+      join(env, "app.env"),
+      "DEFAULT_URI=https://symfony.example.org\nOTHER_DEFAULT_URI=https://other.example.org\n",
+    );
+    const redaction = new EnvRedaction(filesUnder(root), token);
+    await redaction.refresh();
+
+    expect(redaction.redact("router at https://symfony.example.org")).toBe(
+      "router at https://symfony.example.org",
+    );
+    expect(redaction.redact("other at https://other.example.org")).toBe(
+      "other at [REDACTED:OTHER_DEFAULT_URI]",
+    );
+  });
+
   it("masks the query of a kamal-proxy request line, also in a line cut short", async () => {
     const { root, env } = await envDir();
     await writeFile(join(env, "app.env"), "RAILS_ENV=production\n");

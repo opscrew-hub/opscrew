@@ -3,12 +3,14 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
 import {
+  addressVariable,
   appEnvText,
   assembleAppEnv,
   buildLinesText,
   dotenvLine,
   type EnvQuestion,
   hostListKind,
+  newGeneratedValue,
   parseDotenv,
   readDotenvLine,
   serviceFilledNames,
@@ -220,6 +222,71 @@ describe("assembleAppEnv: production defaults for Rails and Laravel", () => {
     });
     expect(result.values.app).toMatchObject({ APP_ENV: "production", APP_DEBUG: "false" });
     expect(result.values.app.APP_KEY).toMatch(/^base64:[A-Za-z0-9+/]{43}=$/);
+  });
+});
+
+describe("assembleAppEnv: Symfony's secret and WordPress's keys and salts (083)", () => {
+  const SALTS = [
+    "AUTH_KEY",
+    "SECURE_AUTH_KEY",
+    "LOGGED_IN_KEY",
+    "NONCE_KEY",
+    "AUTH_SALT",
+    "SECURE_AUTH_SALT",
+    "LOGGED_IN_SALT",
+    "NONCE_SALT",
+  ] as const;
+  const generated = (name: string) => ({ name, secret: true, source: "generated" as const });
+  const SYMFONY: Env = [generated("APP_SECRET")];
+  const WORDPRESS: Env = SALTS.map(generated);
+
+  it("generates Symfony's APP_SECRET as 32 random bytes in hex, and stores it", async () => {
+    const result = await assembleAppEnv({ plan: plan(SYMFONY), dotenvText: "" });
+    const secret = result.values.app.APP_SECRET;
+    expect(secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.generated.env).toEqual({ APP_SECRET: secret });
+    expect(parseDotenv(result.appEnv).get("APP_SECRET")).toBe(secret);
+    expect(result.names).toContain("APP_SECRET");
+    expect(result.names.join(" ")).not.toContain(secret as string);
+  });
+
+  it("generates WordPress's 8 keys and salts, each its own 64 characters, and stores them", async () => {
+    const result = await assembleAppEnv({ plan: plan(WORDPRESS), dotenvText: "" });
+    const values = SALTS.map((name) => result.values.app[name] as string);
+    for (const value of values) expect(value).toMatch(/^[0-9a-f]{64}$/);
+    expect(new Set(values).size).toBe(SALTS.length);
+    expect(result.generated.env).toEqual(
+      Object.fromEntries(SALTS.map((name, i) => [name, values[i]])),
+    );
+  });
+
+  it("keeps them between runs, and a run never asks for them", async () => {
+    const first = await assembleAppEnv({ plan: plan([...SYMFONY, ...WORDPRESS]), dotenvText: "" });
+    const again = await assembleAppEnv({
+      plan: plan([...SYMFONY, ...WORDPRESS]),
+      dotenvText: "",
+      previous: first.generated,
+      ask: async () => {
+        throw new Error("OpsCrew never asks for a generated value");
+      },
+    });
+    for (const name of ["APP_SECRET", ...SALTS]) {
+      expect(again.values.app[name]).toBe(first.values.app[name]);
+    }
+  });
+
+  it("lets a value from the production env file win, and keeps it out of the stored ones", async () => {
+    const own = fakeSecret("generic-password", "wordpress-auth-key");
+    const result = await assembleAppEnv({ plan: plan(WORDPRESS), dotenvText: `AUTH_KEY=${own}\n` });
+    expect(result.values.app.AUTH_KEY).toBe(own);
+    expect(result.generated.env?.AUTH_KEY).toBeUndefined();
+    expect(Object.keys(result.generated.env ?? {})).toHaveLength(SALTS.length - 1);
+  });
+
+  it("makes a rotated value in the same format", () => {
+    for (const name of ["APP_SECRET", ...SALTS]) {
+      expect(newGeneratedValue(name)).toMatch(/^[0-9a-f]{64}$/);
+    }
   });
 });
 
@@ -776,6 +843,54 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
     const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
     expect(later.values.app.APP_URL).toBeUndefined();
     expect(later.unresolved).toEqual(["APP_URL"]);
+  });
+
+  it("derives Symfony's DEFAULT_URI as APP_URL", async () => {
+    const env: Env = [derived("DEFAULT_URI")];
+    const domain = await assembleAppEnv({
+      plan: on(env, [], { provider: "none", domain: "shop.example.com", www: true }),
+      dotenvText: "DEFAULT_URI=http://localhost\n",
+      serverHost: ADDRESS,
+    });
+    expect(domain.values.app.DEFAULT_URI).toBe("https://shop.example.com");
+    const address = await assembleAppEnv({ plan: on(env, []), serverHost: ADDRESS });
+    expect(address.values.app.DEFAULT_URI).toBe(`http://${ADDRESS}`);
+    const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
+    expect(later.unresolved).toEqual(["DEFAULT_URI"]);
+    // It holds the app's address, no secret.
+    expect(addressVariable("DEFAULT_URI")).toBe(true);
+  });
+
+  it("derives APP_URL, DEFAULT_URI and origins on this computer as the app's HTTPS address there, with its port", async () => {
+    const env: Env = [
+      derived("ALLOWED_HOSTS"),
+      derived("APP_URL"),
+      derived("CSRF_TRUSTED_ORIGINS"),
+      derived("DEFAULT_URI"),
+    ];
+    for (const [https, port] of [
+      [443, ""],
+      [8443, ":8443"],
+    ] as const) {
+      const local = DeployPlanSchema.parse({
+        ...on(env, []),
+        target: {
+          provider: "localhost",
+          mode: "local-compose",
+          arch: "amd64",
+          ports: { https, http: https === 443 ? 80 : 8080 },
+          image: "local-build",
+          edge: "caddy",
+        },
+      });
+      const here = await assembleAppEnv({ plan: local, serverHost: "mysite.localhost" });
+      expect(here.values.app).toEqual({
+        ALLOWED_HOSTS: "mysite.localhost",
+        APP_URL: `https://mysite.localhost${port}`,
+        CSRF_TRUSTED_ORIGINS: `https://mysite.localhost${port}`,
+        DEFAULT_URI: `https://mysite.localhost${port}`,
+      });
+    }
   });
 
   it("gives a plain PHP app's APP_ENV and APP_DEBUG their production values", async () => {

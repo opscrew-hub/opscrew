@@ -5,13 +5,34 @@
  * still show which pin lands where. The values are read from pins.ts's exports at run time.
  */
 import type { SnapshotSerializer } from "vitest";
-import { ACTIONS, IMAGES, LOCAL_TOOLS, PACKAGE_MANAGERS, PYPI_PACKAGES, TOOLS } from "./pins";
+import {
+  ACTIONS,
+  IMAGES,
+  LOCAL_TOOLS,
+  PACKAGE_MANAGERS,
+  PECL_EXTENSIONS,
+  PYPI_PACKAGES,
+  TOOLS,
+} from "./pins";
 
 /** The tables of pins.ts whose values are pins (not the runtime defaults or Buildpacks offers). */
-const PIN_TABLES = { IMAGES, ACTIONS, TOOLS, LOCAL_TOOLS, PACKAGE_MANAGERS, PYPI_PACKAGES };
+const PIN_TABLES = {
+  IMAGES,
+  ACTIONS,
+  TOOLS,
+  LOCAL_TOOLS,
+  PACKAGE_MANAGERS,
+  PYPI_PACKAGES,
+  PECL_EXTENSIONS,
+};
 
-/** Keys of a pin that describe it rather than pin it (a local tool's name and env override). */
-const NOT_PINNED = new Set(["name", "envOverride"]);
+/**
+ * Keys of a pin that describe it rather than pin it: a local tool's name and env override, a PECL
+ * extension's PHP minors and configure flags. A PECL version stays as it is in its usual forms
+ * (`redis-6.3.0`, `swoole-6.3.1.tgz`), joined to its name, so a snapshot shows it; versions are
+ * changed by hand, unlike the checksums update-pins refreshes.
+ */
+const NOT_PINNED = new Set(["name", "envOverride", "php", "configure"]);
 
 /** Each pinned value with its placeholder, longest value first. */
 export function pinnedValues(): ReadonlyMap<string, string> {

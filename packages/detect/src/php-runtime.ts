@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { exists, isRecord, orText, readTextIfExists } from "@opscrew/core";
 import { normalizeAppDir } from "./app-dir";
-import { parseJson } from "./manifests";
+import { parseJson, parseYamlSafe } from "./manifests";
 import { joinRel } from "./paths";
 import { detectPhpNeeds } from "./php-needs";
 import { stripComments } from "./trusted-proxy";
@@ -51,13 +51,45 @@ export interface PhpRuntimeSignals {
     /** True when an `rr` binary sits in the app's folder. */
     binary: boolean;
   };
-  /** A WordPress site: classic (`wp-settings.php` or `wp-config*.php` at its root) or Bedrock. */
+  /**
+   * Symfony's AssetMapper, when composer.lock installs `symfony/asset-mapper` in production (or,
+   * with no composer.lock, composer.json requires it): the build compiles its assets
+   * (`asset-map:compile`).
+   */
+  assetMapper?: {
+    /** True when the app has `importmap.php`: the build installs its packages (`importmap:install`). */
+    importmap: boolean;
+    /**
+     * `symfonycasts/tailwind-bundle` (which needs AssetMapper), installed in production: the build
+     * runs `tailwind:build --minify`. From its `config/packages/symfonycasts_tailwind.yaml`:
+     * `binary_version`'s major (`v3.4.17` is 3; absent when it sets none or no version) and whether
+     * it names the app's own Tailwind executable (`binary`).
+     */
+    tailwind?: { major?: number; binary: boolean };
+  };
+  /**
+   * A WordPress site: classic (`wp-settings.php` or `wp-config*.php` at its root), Bedrock, or
+   * `composer`: WordPress installed by Composer into a folder under `public/`, which it serves
+   * with its `public/wp-config.php` (WordPlate and the like).
+   */
   wordpress?: {
-    layout: "classic" | "bedrock";
-    /** Its `wp-config.php` (`web/wp-config.php` in Bedrock). */
+    layout: "classic" | "bedrock" | "composer";
+    /** Its `wp-config.php` (`web/wp-config.php` in Bedrock, `public/wp-config.php` for `composer`). */
     wpConfig?: string;
     /** The `.htaccess` of the folder it serves, which nginx and FrankenPHP ignore. */
     htaccess?: string;
+    /**
+     * For `composer`: WordPress's own folder, composer.json's `extra.wordpress-install-dir` (such
+     * as `public/wp`), relative to the folder of the app's composer.json (the image's `/app`), not
+     * to the repository's.
+     */
+    core?: string;
+    /**
+     * For `composer`: its uploads folder, relative like `core`: `uploads` in the content folder
+     * `extra.installer-paths` puts its plugins and themes in (`public/wp-content`, WordPlate's
+     * `public`), else in WordPress's own `wp-content`.
+     */
+    uploads?: string;
   };
   phpVersion: PhpVersionChoice;
 }
@@ -262,6 +294,17 @@ function lockedVersions(lock: unknown): Map<string, string | undefined> {
   return versions;
 }
 
+/** The Tailwind bundle's `binary_version` major and `binary` from its parsed config file. */
+function tailwindConfig(config: unknown): { major?: number; binary: boolean } {
+  const settings = isRecord(config) ? config.symfonycasts_tailwind : undefined;
+  const version = isRecord(settings) ? settings.binary_version : undefined;
+  const major = typeof version === "string" ? /^v?(\d+)\./.exec(version.trim())?.[1] : undefined;
+  return {
+    ...(major === undefined ? {} : { major: Number(major) }),
+    binary: isRecord(settings) && typeof settings.binary === "string" && settings.binary !== "",
+  };
+}
+
 /** The server `.env.example` sets for Octane, else the default config/octane.php gives it. */
 function octaneServer(envExample: string | undefined, config: string | undefined) {
   const fromEnv = /^[ \t]*OCTANE_SERVER[ \t]*=[ \t]*["']?([\w-]+)["']?(?:[ \t]+#.*)?[ \t]*$/m.exec(
@@ -353,18 +396,29 @@ export async function detectPhpRuntime(
     .filter((name) => name.startsWith("spiral/roadrunner-"))
     .sort();
   if (await has(".rr.yaml")) signals.roadrunner.config = at(".rr.yaml");
+  // Installed in production: composer.lock's packages, else composer.json's require.
+  const installed = (name: string) => (lock === undefined ? require.has(name) : locked.has(name));
+  if (installed("symfony/asset-mapper")) {
+    signals.assetMapper = { importmap: await has("importmap.php") };
+    if (installed("symfonycasts/tailwind-bundle")) {
+      signals.assetMapper.tailwind = tailwindConfig(
+        parseYamlSafe(await read("config/packages/symfonycasts_tailwind.yaml")),
+      );
+    }
+  }
 
-  const wordpress = await wordpressLayout(has);
+  const wordpress = await wordpressLayout(has, composer);
   if (wordpress !== undefined) {
-    const webRoot = wordpress === "bedrock" ? "web/" : "";
+    const webRoot = WORDPRESS_WEB_ROOTS[wordpress.layout];
     const wpConfig = (await has(`${webRoot}wp-config.php`))
       ? at(`${webRoot}wp-config.php`)
       : undefined;
     const htaccess = (await has(`${webRoot}.htaccess`)) ? at(`${webRoot}.htaccess`) : undefined;
     signals.wordpress = {
-      layout: wordpress,
+      layout: wordpress.layout,
       ...(wpConfig === undefined ? {} : { wpConfig }),
       ...(htaccess === undefined ? {} : { htaccess }),
+      ...wordpress.folders,
     };
   }
   return signals;
@@ -375,16 +429,95 @@ async function isFile(path: string): Promise<boolean> {
   return (await stat(path).catch(() => undefined))?.isFile() === true;
 }
 
+type WordPressLayout = NonNullable<PhpRuntimeSignals["wordpress"]>["layout"];
+
+/** The folder each WordPress layout serves, relative to the app's, with its trailing slash. */
+const WORDPRESS_WEB_ROOTS: Readonly<Record<WordPressLayout, string>> = {
+  classic: "",
+  bedrock: "web/",
+  composer: "public/",
+};
+
 /**
- * Bedrock (`config/application.php` and `web/wp-config.php`), classic WordPress (`wp-settings.php`,
- * `wp-config.php` or `wp-config-sample.php` at the root), or neither.
+ * Bedrock (`config/application.php` and `web/wp-config.php`), WordPress installed by Composer
+ * under `public/` (`public/wp-config.php` and composer.json's install folder there, with its
+ * folders), classic WordPress (`wp-settings.php`, `wp-config.php` or `wp-config-sample.php` at the
+ * root), or neither.
  */
 async function wordpressLayout(
   has: (name: string) => Promise<boolean>,
-): Promise<"classic" | "bedrock" | undefined> {
-  if ((await has("config/application.php")) && (await has("web/wp-config.php"))) return "bedrock";
+  composer: unknown,
+): Promise<{ layout: WordPressLayout; folders?: { core: string; uploads: string } } | undefined> {
+  if ((await has("config/application.php")) && (await has("web/wp-config.php"))) {
+    return { layout: "bedrock" };
+  }
+  if (await has("public/wp-config.php")) {
+    const folders = composerWordPressFolders(composer);
+    if (folders !== undefined) return { layout: "composer", folders };
+  }
   for (const name of ["wp-settings.php", "wp-config.php", "wp-config-sample.php"]) {
-    if (await has(name)) return "classic";
+    if (await has(name)) return { layout: "classic" };
+  }
+  return undefined;
+}
+
+/**
+ * `path` (relative to the app's folder) as a folder in `public/`, or `public/` itself when
+ * `orPublic`: without a leading `./` or a trailing slash, each segment letters, digits, `.`, `-`
+ * and `_`, starting with neither `.` nor `-` (never `..`); else undefined.
+ */
+function publicFolder(path: string, orPublic = false): string | undefined {
+  const folder = path
+    .trim()
+    .replace(/^(?:\.\/)+/, "")
+    .replace(/\/+$/, "");
+  const pattern = orPublic ? PUBLIC_OR_IN_IT : IN_PUBLIC;
+  return pattern.test(folder) ? folder : undefined;
+}
+
+const IN_PUBLIC = /^public(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)+$/;
+const PUBLIC_OR_IN_IT = /^public(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
+
+/**
+ * WordPress's folder and its uploads folder, when composer.json's `extra.wordpress-install-dir`
+ * (a folder, or a folder per core package) puts WordPress in `public/` ({@link
+ * PhpRuntimeSignals}); else undefined: without the setting, Composer installs it in `wordpress/`.
+ */
+function composerWordPressFolders(
+  composer: unknown,
+): { core: string; uploads: string } | undefined {
+  const extra = isRecord(composer) && isRecord(composer.extra) ? composer.extra : {};
+  const setting = extra["wordpress-install-dir"];
+  const dirs = isRecord(setting) ? Object.values(setting) : [setting];
+  const core = dirs
+    .map((dir) => (typeof dir === "string" ? publicFolder(dir) : undefined))
+    .find((dir) => dir !== undefined);
+  if (core === undefined) return undefined;
+  const content = installerContentFolder(extra["installer-paths"]) ?? `${core}/wp-content`;
+  return { core, uploads: `${content}/uploads` };
+}
+
+/** Each kind of WordPress package composer/installers installs, by the folder of its kind. */
+const WORDPRESS_PACKAGE_FOLDERS = [
+  ["type:wordpress-plugin", "plugins"],
+  ["type:wordpress-theme", "themes"],
+  ["type:wordpress-muplugin", "mu-plugins"],
+] as const;
+
+/**
+ * The content folder `installer-paths` puts WordPress's plugins, themes or must-use plugins in
+ * (the folder holding `plugins/{$name}`, `themes/{$name}` or `mu-plugins/{$name}`), when it is
+ * `public/` or a folder in it.
+ */
+function installerContentFolder(paths: unknown): string | undefined {
+  if (!isRecord(paths)) return undefined;
+  for (const [kind, folder] of WORDPRESS_PACKAGE_FOLDERS) {
+    for (const [template, selectors] of Object.entries(paths)) {
+      if (!Array.isArray(selectors) || !selectors.includes(kind)) continue;
+      const content = new RegExp(`^(.+)/${folder}/\\{\\$name\\}/?$`).exec(template.trim())?.[1];
+      const found = content === undefined ? undefined : publicFolder(content, true);
+      if (found !== undefined) return found;
+    }
   }
   return undefined;
 }

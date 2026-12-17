@@ -17,6 +17,7 @@ on:
       - packages/iac-templates/src/php/**
       - packages/plan-schema/src/php-runtime.ts
       - packages/iac-templates/src/pins.ts
+      - examples/laravel-app/**
       - .github/workflows/php-runtimes.yml
   pull_request:
     # Drafts run nothing: a pull request is tested once it is marked ready, then on each push.
@@ -25,6 +26,7 @@ on:
       - packages/iac-templates/src/php/**
       - packages/plan-schema/src/php-runtime.ts
       - packages/iac-templates/src/pins.ts
+      - examples/laravel-app/**
       - .github/workflows/php-runtimes.yml
   workflow_dispatch:
 

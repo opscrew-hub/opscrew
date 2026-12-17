@@ -167,7 +167,7 @@ function packageManagerInstall(pm: "pnpm" | "yarn"): string {
 }
 
 /** Shell snippet installing JS dependencies with the detected package manager. */
-function jsInstall(facts: ProjectFacts): string {
+export function jsInstall(facts: ProjectFacts): string {
   switch (facts.packageManager) {
     case "pnpm":
       return `${packageManagerInstall("pnpm")} && if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; else pnpm install; fi`;
@@ -469,7 +469,7 @@ const PLAIN_PATH = /^[A-Za-z0-9._/@+-]+$/;
 const PLAIN_SOURCE = /^[A-Za-z0-9._/@+*-]+$/;
 
 /** A `COPY` instruction that switches to the JSON form when a path needs quoting. */
-function copy(prefix: string, sources: string[], destination: string): string {
+export function copy(prefix: string, sources: string[], destination: string): string {
   const paths = [...sources, destination];
   return paths.every((path) => PLAIN_SOURCE.test(path))
     ? `${prefix} ${paths.join(" ")}`
