@@ -817,6 +817,117 @@ describe.each(SETUPS)("the edit core on the %s port", (_name, makeSetup) => {
     });
   });
 
+  describe("entry paths", () => {
+    /** Paths that aren't a plain path inside the data folder. */
+    const NOT_PLAIN = [
+      "../outside/x.json",
+      "serverfiles/../../outside/x.json",
+      "/etc/x.json",
+      "C:/x.json",
+      "serverfiles\\x.json",
+      "serverfiles/x\u0000.json",
+      "serverfiles//x.json",
+      "serverfiles/",
+      "./x.json",
+      "serverfiles/./x.json",
+      "serverfiles/..",
+    ];
+    /** Paths a shell, tmux or the system reads, refused as the legacy rule refuses them. */
+    const NOT_GAME = [
+      "lgsm/config-default/config-lgsm/armarserver/_default.cfg",
+      "serverfiles/lgsm/x.cfg",
+      "config-lgsm/armarserver/common.cfg",
+      "LGSM/x.cfg",
+      "tmux/x.conf",
+      ".config/environment.d/x.conf",
+      "systemd/user/x.conf",
+      "pip/pip.conf",
+      ".pip/pip.conf",
+      "gnupg/x.conf",
+      ".gnupg/x.conf",
+      "secrets-armarserver.cfg",
+      "serverfiles/Secrets-x.json",
+      ".bashrc",
+      "serverfiles/.hidden.json",
+    ];
+
+    it.each([...NOT_PLAIN, ...NOT_GAME])(
+      "refuses an entry at %j as path-escape for every op, before touching a file",
+      async (path) => {
+        const setup = await armaSetup();
+        const entry: GameConfigEntry = { ...ARMA, path };
+        const { files, log } = hooked(setup.files);
+        const editor = editorFor(files, { entries: [entry] });
+        const revision = revisionOf(ARMA_BYTES);
+        for (const request of [
+          readRequest(path),
+          patchRequest(revision, ARMA_PATCH, path),
+          rollbackRequest(revision, path),
+        ]) {
+          const result = await editor.handle(request, STOPPED);
+          expect(code(result)).toBe("path-escape");
+          expect(result.audit).toMatchObject({ outcome: "refused", code: "path-escape" });
+        }
+        expect(log).toEqual([]);
+      },
+    );
+
+    it("says why a file a shell or the system reads is refused, and what to do", async () => {
+      const setup = await armaSetup();
+      const path = "lgsm/config-lgsm/armarserver/common.cfg";
+      const editor = editorFor(setup.files, { entries: [{ ...ARMA, path }] });
+      const result = await editor.handle(readRequest(path), STOPPED);
+      expect(result.reply).toMatchObject({ code: "path-escape" });
+      expect((result.reply as { error: string }).error).toMatch(/LinuxGSM or the system/);
+      expect((result.reply as { error: string }).error).toMatch(/writableConfigs/);
+    });
+
+    it.each([
+      "serverfiles/lgsm.json",
+      "serverfiles/mysecrets-x.json",
+      "serverfiles/x.json.d/y.json",
+      "serverfiles/a..b.json",
+    ])("lets a plain game file at %j through to the file system", async (path) => {
+      const setup = await armaSetup();
+      const editor = editorFor(setup.files, { entries: [{ ...ARMA, path }] });
+      expect(code(await editor.handle(readRequest(path), STOPPED))).toBe("missing-file");
+    });
+  });
+
+  describe("refusal messages", () => {
+    const errorOf = (result: GameConfigResult): string => (result.reply as { error: string }).error;
+
+    it("names a missing parent, section or array path in unsupported-content", async () => {
+      const setup = await armaSetup();
+      const entry: GameConfigEntry = { ...ARMA, fields: [int("/absent/maxPlayers", 1, 128)] };
+      const editor = editorFor(setup.files, { entries: [entry] });
+      const result = await editor.handle(
+        patchRequest(await currentRevision(editor), { "/absent/maxPlayers": 4 }),
+        STOPPED,
+      );
+      expect(code(result)).toBe("unsupported-content");
+      expect(errorOf(result)).toMatch(/parent/);
+      expect(errorOf(result)).toMatch(/section/);
+      expect(errorOf(result)).toMatch(/array/);
+    });
+
+    it("gives too-large a next step", async () => {
+      const setup = await makeSetup();
+      setup.put(ARMA.path, new Uint8Array(1024 * 1024 + 1).fill(0x20));
+      const result = await editorFor(setup.files).handle(readRequest(), STOPPED);
+      expect(code(result)).toBe("too-large");
+      expect(errorOf(result)).toMatch(/Make the file smaller by hand/);
+    });
+
+    it("gives no-recovery a next step", async () => {
+      const setup = await armaSetup();
+      const editor = editorFor(setup.files);
+      const result = await editor.handle(rollbackRequest(await currentRevision(editor)), STOPPED);
+      expect(code(result)).toBe("no-recovery");
+      expect(errorOf(result)).toMatch(/Read the file, then set the values you want with a patch/);
+    });
+  });
+
   describe("one change at a time", () => {
     it("refuses a stale revision and writes nothing", async () => {
       const setup = await armaSetup();
@@ -911,6 +1022,16 @@ describe.each(SETUPS)("the edit core on the %s port", (_name, makeSetup) => {
         "write-failed",
       ],
       [
+        "no write access to the file's folder",
+        () => fault("create", "data", TEMP, () => errno("EACCES")),
+        "owner-mismatch",
+      ],
+      [
+        "no permission to create in the recovery folder",
+        () => fault("create", "recovery", TEMP, () => errno("EPERM")),
+        "owner-mismatch",
+      ],
+      [
         "an owner mismatch",
         () => ({
           stat: (root, path, stat) =>
@@ -978,6 +1099,42 @@ describe.each(SETUPS)("the edit core on the %s port", (_name, makeSetup) => {
       expect(result.reply).toMatchObject({ code: "owner-mismatch" });
       expect((result.reply as { error: string }).error).toMatch(/belongs to uid \d+ and gid \d+/);
       expect((result.reply as { error: string }).error).toMatch(/uid 4242/);
+    });
+
+    it("names the folder it may not create in", async () => {
+      for (const [root, where] of [
+        ["data", "serverfiles"],
+        ["recovery", "the recovery folder"],
+      ] as const) {
+        const setup = await armaSetup();
+        const { files } = hooked(
+          setup.files,
+          fault("create", root, TEMP, () => errno("EACCES")),
+        );
+        const editor = editorFor(files);
+        const result = await editor.handle(
+          patchRequest(await currentRevision(editor), ARMA_PATCH),
+          STOPPED,
+        );
+        expect(result.reply).toMatchObject({ code: "owner-mismatch" });
+        const error = (result.reply as { error: string }).error;
+        expect(error).toContain(`may not create files in ${where}`);
+        expect(error).toMatch(/then try again/);
+      }
+    });
+
+    it("names the file's owner when it may not open it", async () => {
+      const setup = await armaSetup();
+      const { files } = hooked(
+        setup.files,
+        fault("open", "data", /^serverfiles\/armarserver_config\.json$/, () => errno("EACCES")),
+      );
+      const result = await editorFor(files).handle(readRequest(), STOPPED);
+      expect(result.reply).toMatchObject({ code: "owner-mismatch" });
+      const error = (result.reply as { error: string }).error;
+      expect(error).toMatch(
+        /serverfiles\/armarserver_config\.json belongs to uid \d+ and gid \d+, and the agent runs as uid \d+/,
+      );
     });
 
     it("syncs the folder after the rename, and the recovery folder after its renames", async () => {
@@ -1488,6 +1645,114 @@ describe("the temp-folder port", () => {
     expect(
       same(new Uint8Array(readFileSync(join(outside, "armarserver_config.json"))), ARMA_BYTES),
     ).toBe(true);
+  });
+
+  /** A data folder and a sibling `outside/x.json`, which nothing may read or write. */
+  async function escapeSetup() {
+    const dir = await tempDir("game-config-");
+    const data = join(dir, "data");
+    const outsideFile = join(dir, "outside", "x.json");
+    mkdirSync(join(data, "serverfiles"), { recursive: true });
+    mkdirSync(join(dir, "outside"));
+    writeFileSync(outsideFile, ARMA_BYTES);
+    writeFileSync(join(data, ...ARMA.path.split("/")), ARMA_BYTES);
+    const files = nodeConfigFiles({ dataRoot: data, recoveryRoot: join(dir, "recovery") });
+    const untouched = () =>
+      same(new Uint8Array(readFileSync(outsideFile)), ARMA_BYTES) &&
+      readdirSync(join(dir, "outside")).join() === "x.json";
+    return { dir, data, files, untouched };
+  }
+
+  it("refuses ../outside/x.json for read, patch and rollback, leaving it byte for byte", async () => {
+    const { files, untouched } = await escapeSetup();
+    const outside = "../outside/x.json";
+    const editor = editorFor(files, { entries: [{ ...ARMA, path: outside }] });
+    const revision = revisionOf(ARMA_BYTES);
+    for (const request of [
+      readRequest(outside),
+      patchRequest(revision, ARMA_PATCH, outside),
+      rollbackRequest(revision, outside),
+    ]) {
+      expect(code(await editor.handle(request, STOPPED))).toBe("path-escape");
+    }
+    expect(untouched()).toBe(true);
+  });
+
+  it("refuses ../outside/x.json in every port call, leaving it byte for byte", async () => {
+    const { files, untouched } = await escapeSetup();
+    const outside = "../outside/x.json";
+    const calls: [string, () => Promise<unknown>][] = [
+      ["open", () => files.open("data", outside)],
+      ["create", () => files.create("data", "../outside/y.json")],
+      ["lstat", () => files.lstat("data", outside)],
+      ["list", () => files.list("data", "../outside")],
+      ["rename from", () => files.rename("data", outside, "serverfiles/y.json")],
+      ["rename to", () => files.rename("data", ARMA.path, outside)],
+      ["remove", () => files.remove("data", outside)],
+      ["remove from recovery", () => files.remove("recovery", "../outside/x.json")],
+      ["syncFolder", () => files.syncFolder("data", "../outside")],
+    ];
+    for (const [name, call] of calls) {
+      await expect(call(), name).rejects.toMatchObject({ code: "path-escape" });
+    }
+    expect(untouched()).toBe(true);
+  });
+
+  it.each([
+    "",
+    "/etc/x.json",
+    "C:/x.json",
+    "serverfiles\\x.json",
+    "serverfiles/x\u0000.json",
+    "serverfiles//x.json",
+    "serverfiles/",
+    ".",
+    "..",
+    "./x.json",
+    "serverfiles/./x.json",
+    "serverfiles/../x.json",
+  ])("refuses the path %j as path-escape", async (path) => {
+    const { files } = await escapeSetup();
+    await expect(files.open("data", path)).rejects.toMatchObject({ code: "path-escape" });
+    await expect(files.lstat("data", path)).rejects.toMatchObject({ code: "path-escape" });
+    await expect(files.remove("data", path)).rejects.toMatchObject({ code: "path-escape" });
+    if (path !== "") {
+      await expect(files.list("data", path)).rejects.toMatchObject({ code: "path-escape" });
+    }
+  });
+
+  it("refuses a recovery folder that is a link in a rollback, leaving the file and the link's target", async () => {
+    const dir = await tempDir("game-config-");
+    const data = join(dir, "data");
+    const recovery = join(dir, "recovery");
+    const elsewhere = join(dir, "elsewhere");
+    mkdirSync(join(data, "serverfiles"), { recursive: true });
+    writeFileSync(join(data, ...ARMA.path.split("/")), ARMA_BYTES);
+    const files = nodeConfigFiles({ dataRoot: data, recoveryRoot: recovery });
+    const editor = editorFor(files);
+    const patched = ok(
+      await editor.handle(patchRequest(await currentRevision(editor), ARMA_PATCH), STOPPED),
+    );
+    // The recovery folder moves away, and a link to it takes its place.
+    renameSync(recovery, elsewhere);
+    symlinkSync(elsewhere, recovery, "junction");
+    const kept = readdirSync(elsewhere)
+      .sort()
+      .map((name) => [name, readFileSync(join(elsewhere, name)).toString("hex")]);
+    const result = await editor.handle(rollbackRequest(patched.revision as string), STOPPED);
+    expect(code(result)).toBe("path-escape");
+    expect(
+      same(new Uint8Array(readFileSync(join(data, ...ARMA.path.split("/")))), ARMA_PATCHED),
+    ).toBe(true);
+    expect(
+      readdirSync(elsewhere)
+        .sort()
+        .map((name) => [name, readFileSync(join(elsewhere, name)).toString("hex")]),
+    ).toEqual(kept);
+    await expect(files.list("recovery", "")).rejects.toMatchObject({ code: "path-escape" });
+    await expect(files.remove("recovery", kept[0]?.[0] as string)).rejects.toMatchObject({
+      code: "path-escape",
+    });
   });
 
   it.skipIf(WINDOWS)(

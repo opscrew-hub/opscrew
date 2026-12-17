@@ -19,7 +19,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix, sep, win32 } from "node:path";
 import {
   type FieldRead,
   type FieldValue,
@@ -118,6 +118,31 @@ export function configPathEscape(message: string): Error {
   return Object.assign(new Error(message), { code: "path-escape" });
 }
 
+/**
+ * True when `path` is a plain path inside its root: not empty or absolute, with no `\` or NUL,
+ * and no empty, `.` or `..` part between its `/`s.
+ */
+export function isPlainConfigPath(path: string): boolean {
+  return (
+    path !== "" &&
+    !posix.isAbsolute(path) &&
+    !win32.isAbsolute(path) &&
+    !path.includes("\\") &&
+    !path.includes("\0") &&
+    path.split("/").every((part) => part !== "" && part !== "." && part !== "..")
+  );
+}
+
+/**
+ * Files a shell, tmux or the system reads, never a game's config: the legacy rule
+ * (`NOT_GAME_FILE` in iac-templates' game agent), the same in both runtimes. LinuxGSM sources its
+ * `lgsm` and `config-lgsm` folders and keeps secrets in `secrets-*` files; in a LinuxGSM image the
+ * data folder is the game user's home, where dotfiles and the `tmux`, `environment.d`, `systemd`,
+ * `pip`/`.pip` and `gnupg`/`.gnupg` folders are read as commands or settings.
+ */
+const NOT_GAME_FILE =
+  /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg)\/|(?:^|\/)(?:secrets-|\.)[^/]*$/i;
+
 const errorCode = (error: unknown): unknown =>
   typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
 
@@ -158,10 +183,36 @@ export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFile
   };
   const platformChecks = options.platformChecks ?? process.platform === "linux";
 
+  /**
+   * The root's real path, refusing a recovery folder that is a link (the data root may sit
+   * behind one, as a mount point can).
+   */
+  async function rootPath(root: ConfigRoot): Promise<string> {
+    if (root === "recovery" && (await fsp.lstat(roots.recovery)).isSymbolicLink()) {
+      throw configPathEscape("The recovery folder must be a real folder, not a link.");
+    }
+    return fsp.realpath(roots[root]);
+  }
+
+  /**
+   * `path` joined to the root's real path, refusing a path that isn't plain
+   * ({@link isPlainConfigPath}) or whose join isn't the root or inside it. `""` is the root.
+   */
+  async function inside(root: ConfigRoot, path: string): Promise<string> {
+    if (path !== "" && !isPlainConfigPath(path)) {
+      throw configPathEscape(`${JSON.stringify(path)} isn't a plain path inside its folder.`);
+    }
+    const base = await rootPath(root);
+    const full = path === "" ? base : join(base, ...path.split("/"));
+    if (full !== base && !full.startsWith(base.endsWith(sep) ? base : base + sep)) {
+      throw configPathEscape(`${JSON.stringify(path)} leaves its folder.`);
+    }
+    return full;
+  }
+
   /** A folder's absolute path, refusing one that is, or passes through, a link. */
   async function realFolder(root: ConfigRoot, folder: string): Promise<string> {
-    const base = await fsp.realpath(roots[root]);
-    const full = folder === "" ? base : join(base, ...folder.split("/"));
+    const full = await inside(root, folder);
     if ((await fsp.realpath(full)) !== full) {
       throw configPathEscape(`A folder on the way to ${folder} is a link.`);
     }
@@ -170,7 +221,11 @@ export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFile
 
   /** An entry's absolute path, its folder checked by {@link realFolder}. */
   async function entry(root: ConfigRoot, path: string): Promise<string> {
-    return join(await realFolder(root, folderOf(path)), baseOf(path));
+    if (!isPlainConfigPath(path)) {
+      throw configPathEscape(`${JSON.stringify(path)} isn't a plain path inside its folder.`);
+    }
+    await realFolder(root, folderOf(path));
+    return inside(root, path);
   }
 
   async function verifyFd(fd: number, expected: string): Promise<void> {
@@ -235,9 +290,13 @@ export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFile
       await fsp.rename(await entry(root, from), await entry(root, to));
     },
     async remove(root, path) {
-      // No folder check: this only removes the agent's own temp files, even from a folder that was
-      // swapped for a link after they were made. `unlink` never follows a link in the file's place.
-      const full = join(await fsp.realpath(roots[root]), ...path.split("/"));
+      // No check of the folders on the way: this only removes the agent's own temp files, even from
+      // a folder that was swapped for a link after they were made. `unlink` never follows a link in
+      // the file's place.
+      if (!isPlainConfigPath(path)) {
+        throw configPathEscape(`${JSON.stringify(path)} isn't a plain path inside its folder.`);
+      }
+      const full = await inside(root, path);
       try {
         await fsp.unlink(full);
       } catch (error) {
@@ -245,8 +304,8 @@ export function nodeConfigFiles(options: NodeConfigFilesOptions): GameConfigFile
       }
     },
     async syncFolder(root, folder) {
-      if (!platformChecks) return;
       const full = await realFolder(root, folder);
+      if (!platformChecks) return;
       const handle = await fsp.open(full, constants.O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
       try {
         await verifyFd(handle.fd, full);
@@ -430,7 +489,7 @@ const MESSAGES: Record<RefusalCode, string> = {
   "unsupported-format":
     "The agent has no reader for this file's format. Apply the newest plan with an OpsCrew that supports it.",
   "unsupported-content":
-    "The file holds content its format's reader doesn't accept, such as a comment in JSON or a line that is neither a section, a comment nor key=value. Fix it by hand, then read the file again.",
+    "The file holds content its format's reader doesn't accept (such as a comment in JSON, or a line that is neither a section, a comment nor key=value), or a field to add has no place in it: its parent object or its section is missing, or an array is on its path. Fix the file by hand, then read it again.",
   ambiguous:
     "A granted field appears more than once in the file, or again with other letter case, so the agent can't tell which one the game reads. Remove the extra one by hand, then read the file again.",
   "not-granted":
@@ -453,7 +512,8 @@ const MESSAGES: Record<RefusalCode, string> = {
     "The file isn't a plain file with a single link (it is a link, a folder, a pipe, or has another hard link), so the agent leaves it alone. Make it a plain file, then try again.",
   "owner-mismatch":
     "The agent may not read or write this file as its owner. Make the file belong to the user the agent writes as, then try again.",
-  "too-large": "The file is over 1 MiB; the agent edits only small config files.",
+  "too-large":
+    "The file is over 1 MiB; the agent edits only small config files. Make the file smaller by hand, then try again.",
   "game-running":
     "The game rewrites this file while it runs, so the agent changes it only while the game is stopped. Stop the game, then try again.",
   busy: "Another change to the game's files is in progress. Try again when it ends.",
@@ -464,7 +524,7 @@ const MESSAGES: Record<RefusalCode, string> = {
   "write-failed":
     "The agent couldn't write the file (the disk may be full), so it is as it was. Free some space, then try again.",
   "no-recovery":
-    "There's no change of the agent's to undo: it keeps no recovery copy of this file, or the file changed since the agent wrote it.",
+    "There's no change of the agent's to undo: it keeps no recovery copy of this file, or the file changed since the agent wrote it. Read the file, then set the values you want with a patch.",
 };
 
 const AFTER_RENAME =
@@ -475,6 +535,21 @@ function refusalOf(error: unknown): Refused {
   if (error instanceof Refused) return error;
   if (errorCode(error) === "path-escape") return new Refused("path-escape");
   throw error;
+}
+
+/**
+ * Refuses an entry whose path isn't plain ({@link isPlainConfigPath}) or names a file a shell or
+ * the system reads ({@link NOT_GAME_FILE}), whatever the plan's schema already refused.
+ */
+function checkEntryPath(path: string): void {
+  if (!isPlainConfigPath(path)) throw new Refused("path-escape");
+  if (NOT_GAME_FILE.test(path)) {
+    throw new Refused(
+      "path-escape",
+      undefined,
+      `${path} is read by LinuxGSM or the system as commands, settings or secrets, not as a game config, so the agent never reads or edits it. Remove it from the plan's writableConfigs, then apply the plan.`,
+    );
+  }
 }
 
 /** Errors opening a file that mean it isn't one the agent edits. */
@@ -568,7 +643,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
       const code = errorCode(error);
       if (code === "ENOENT" || code === "ENOTDIR") throw new Refused(missing);
       if (typeof code === "string" && NOT_REGULAR.has(code)) throw new Refused("not-regular-file");
-      if (code === "EACCES" || code === "EPERM") throw new Refused("owner-mismatch");
+      if (code === "EACCES" || code === "EPERM") throw await unreadable(root, path);
       throw error;
     }
     return closing(handle, async (): Promise<OpenedFile> => {
@@ -582,6 +657,18 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     });
   }
 
+  /** The `owner-mismatch` refusal for a file the agent may not open, naming its owner. */
+  async function unreadable(root: ConfigRoot, path: string): Promise<Refused> {
+    const stat = await files.lstat(root, path).catch(() => undefined);
+    if (stat === undefined) return new Refused("owner-mismatch");
+    const name = root === "data" ? path : "A recovery file";
+    return new Refused(
+      "owner-mismatch",
+      undefined,
+      `${name} belongs to uid ${stat.uid} and gid ${stat.gid}, and the agent runs as uid ${files.uid}, so it may not open it. Make the file belong to the user the agent writes as, then try again.`,
+    );
+  }
+
   /** Writes a new file in full and syncs it; with `owner`, refuses a temp file of another owner. */
   async function writeNew(
     root: ConfigRoot,
@@ -590,7 +677,20 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
     mode: number,
     owner?: { file: string; stat: ConfigFileStat },
   ): Promise<void> {
-    const handle = await files.create(root, path);
+    let handle: ConfigFileHandle;
+    try {
+      handle = await files.create(root, path);
+    } catch (error) {
+      const code = errorCode(error);
+      if (code !== "EACCES" && code !== "EPERM") throw error;
+      const folder =
+        root === "recovery" ? "the recovery folder" : folderOf(path) || "the data folder";
+      throw new Refused(
+        "owner-mismatch",
+        undefined,
+        `The agent may not create files in ${folder}, where it writes a temp file before it replaces the file. Let the user the agent writes as write to that folder, then try again.`,
+      );
+    }
     await closing(handle, async () => {
       await handle.verify();
       if (owner !== undefined) {
@@ -896,6 +996,7 @@ export function createGameConfigEditor(options: GameConfigEditorOptions): GameCo
           throw new Refused("not-granted");
         }
         audit.file = entry.path;
+        checkEntryPath(entry.path);
         if (audit.pointers !== undefined) {
           audit.pointers = audit.pointers.filter((pointer) =>
             entry.fields.some((field) => field.pointer === pointer),
