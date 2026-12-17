@@ -96,7 +96,7 @@ describe("ENABLED_RUBY_RUNTIMES", () => {
       const text = await readFile(new URL(`../schemas/${file}`, import.meta.url), "utf8");
       expect(text, file).toMatch(/"rubyRuntime": \{[^}]*"enum": \[\]/);
       expect(text, file).not.toContain('"puma-thruster"');
-      expect(text, file).toContain('"enum": ["3.2", "3.3", "3.4"]');
+      expect(text, file).toContain('"enum": ["3.3", "3.4", "4.0"]');
       for (const field of Object.keys(RUBY_BUILD_FIELDS)) {
         expect(text, `${field} in ${file}`).toContain(`"${field}"`);
       }
@@ -124,13 +124,15 @@ describe("a plan without the Ruby fields (SC-8501)", () => {
 
 describe("Ruby runtime build fields", () => {
   it("names the Ruby minors OpsCrew builds images with", () => {
-    expect(RUBY_VERSIONS).toEqual(["3.2", "3.3", "3.4"]);
+    expect(RUBY_VERSIONS).toEqual(["3.3", "3.4", "4.0"]);
   });
 
   it("refuses values outside each field's range", () => {
     const bad: [string, unknown][] = [
       ["rubyVersion", "3.1"],
-      ["rubyVersion", "3.4.2"],
+      ["rubyVersion", "3.2"],
+      ["rubyVersion", "4.0.1"],
+      ["rubyVersion", "4.1"],
       ["rubyVersion", 3.3],
       ["rubyWorkers", 0],
       ["rubyWorkers", 33],
@@ -157,8 +159,8 @@ describe("Ruby runtime build fields", () => {
 
   it("accepts each field's bounds and auto workers", () => {
     const good: [keyof typeof RUBY_BUILD_FIELDS, unknown][] = [
-      ["rubyVersion", "3.2"],
-      ["rubyVersion", "3.4"],
+      ["rubyVersion", "3.3"],
+      ["rubyVersion", "4.0"],
       ["rubyWorkers", 1],
       ["rubyWorkers", 32],
       ["rubyWorkers", "auto"],

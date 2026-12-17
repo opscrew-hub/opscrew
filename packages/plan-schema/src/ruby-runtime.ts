@@ -18,7 +18,7 @@ export type RubyRuntime = (typeof RUBY_RUNTIMES)[number];
  * The Ruby minors OpsCrew builds images with. The renderer builds each from the `ruby:<minor>-slim`
  * image digest it pins.
  */
-export const RUBY_VERSIONS = ["3.2", "3.3", "3.4"] as const;
+export const RUBY_VERSIONS = ["3.3", "3.4", "4.0"] as const;
 export type RubyVersion = (typeof RUBY_VERSIONS)[number];
 
 const quoted = (values: readonly string[]) => values.map((v) => `"${v}"`).join(", ");

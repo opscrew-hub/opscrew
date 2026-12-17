@@ -308,7 +308,7 @@ describe("the declared build", () => {
 
   it("leaves rubyRuntime to design when the other fields are declared without it", () => {
     expect(declared({ rubyWorkers: "auto", rubyThreads: 3 }).success).toBe(true);
-    expect(declared({ rubyVersion: "3.4", rubyYjit: false }).success).toBe(true);
+    expect(declared({ rubyVersion: "4.0", rubyYjit: false }).success).toBe(true);
   });
 
   it("applies the rules once the fields they depend on are declared", () => {

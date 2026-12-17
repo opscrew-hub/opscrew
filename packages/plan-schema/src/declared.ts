@@ -180,7 +180,7 @@ const DeclaredBuildSchema = z
     }),
     ...declaredFields(RUBY_BUILD_FIELDS, {
       rubyRuntime: "The server that runs the Ruby app; left out, the app builds as it did before.",
-      rubyVersion: "The Ruby minor version of the image, 3.2 to 3.4.",
+      rubyVersion: "The Ruby minor version of the image, 3.3, 3.4 or 4.0.",
       rubyWorkers:
         'Worker processes, 1 to 32; "auto" or left out, sized from the container\'s CPU and memory.',
       rubyThreads: 'Puma\'s threads per worker, 1 to 16. Never with "falcon".',

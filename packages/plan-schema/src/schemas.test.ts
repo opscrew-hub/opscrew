@@ -2022,7 +2022,7 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       pythonWorkerMemoryMb?: number;
       pythonMaxRequests?: number;
       rubyRuntime?: "puma" | "puma-thruster" | "falcon";
-      rubyVersion?: "3.2" | "3.3" | "3.4";
+      rubyVersion?: "3.3" | "3.4" | "4.0";
       rubyWorkers?: number | "auto";
       rubyThreads?: number;
       rubyYjit?: boolean;
