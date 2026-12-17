@@ -109,7 +109,7 @@ All of these are optional fields of `app.build`. The first seven can be given as
 | `phpSwooleExtension` | Swoole's extension (only with `swoole`) | `swoole`, `openswoole` | |
 | `phpWorkers` | web workers (PHP-FPM's `pm.max_children`) | 1 to 256 | sized at start |
 | `phpTaskWorkers` | Octane's task workers (only with `swoole`) | 0 to 256 | 0 |
-| `phpMaxRequests` | requests a worker serves before it is replaced | 1 to 1,000,000 | the runtime's own |
+| `phpMaxRequests` | requests a worker serves before it is replaced | 1 to 1,000,000 | 500 with `frankenphp-octane`; never with `php-fpm` |
 | `phpMemoryLimitMb` | PHP's `memory_limit`, in MB | 32 to 16384 | 256 |
 | `phpRequestTimeoutSeconds` | the longest a request may run | 1 to 3600 | 60 |
 | `phpVersion` | the image's PHP version | `8.2`, `8.3`, `8.4`, `8.5` | from Composer's files |
@@ -384,8 +384,9 @@ that blocks paths bots probe for. For every other app that rule also blocks `/wp
   `/wp` too, and `/wp/xmlrpc.php` is blocked like `/xmlrpc.php`.
 
 `npx opscrew design` says so when the rule is in front of the site. A WordPress site deployed
-with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. The rule is on
-while `security.wafCustomRules` is `true` in `opscrew/plan.yaml`, which is the default.
+with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. On Cloudflare,
+Bunny.net, Fastly and Gcore the rule is on while `security.wafCustomRules` is `true` in
+`opscrew/plan.yaml`, which is the default. With CloudFront it is always on.
 
 ### `xmlrpc.php`
 
@@ -393,7 +394,8 @@ nginx serves `xmlrpc.php`, because Jetpack and WordPress's mobile apps use it.
 
 - **Behind an edge with the probe rule,** `/xmlrpc.php` is blocked before it reaches your server,
   so Jetpack and the mobile apps can't use it either. OpsCrew has no setting that opens this one
-  path: `security.wafCustomRules: false` turns the whole probe rule off.
+  path: `security.wafCustomRules: false` turns the whole probe rule off, and behind CloudFront
+  nothing turns it off.
 - **Without one,** `xmlrpc.php` is reachable, and OpsCrew has no setting that closes it. Put the
   site behind one of the edges above to close it.
 
