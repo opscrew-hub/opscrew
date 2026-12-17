@@ -492,6 +492,38 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 100000
+            },
+            "rubyRuntime": {
+              "type": "string",
+              "enum": []
+            },
+            "rubyVersion": {
+              "type": "string",
+              "enum": ["3.3", "3.4", "4.0"]
+            },
+            "rubyWorkers": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 32
+                },
+                {
+                  "type": "string",
+                  "const": "auto"
+                }
+              ]
+            },
+            "rubyThreads": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "rubyYjit": {
+              "type": "boolean"
+            },
+            "rubyJemalloc": {
+              "type": "boolean"
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -6244,6 +6276,38 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 100000
+                },
+                "rubyRuntime": {
+                  "type": "string",
+                  "enum": []
+                },
+                "rubyVersion": {
+                  "type": "string",
+                  "enum": ["3.3", "3.4", "4.0"]
+                },
+                "rubyWorkers": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 32
+                    },
+                    {
+                      "type": "string",
+                      "const": "auto"
+                    }
+                  ]
+                },
+                "rubyThreads": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 16
+                },
+                "rubyYjit": {
+                  "type": "boolean"
+                },
+                "rubyJemalloc": {
+                  "type": "boolean"
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],

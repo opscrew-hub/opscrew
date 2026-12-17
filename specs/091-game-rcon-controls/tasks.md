@@ -1,0 +1,451 @@
+# Tasks: 091 Game RCON protocols and individually approved game controls
+
+**Input:** [spec.md](spec.md), [plan.md](plan.md) ("D<n>" is the plan's decision n),
+[research.md](research.md) ("R<n>" its section n). **Issues:** #383, #391.
+
+**Numbering:** T9101-T9199. `[P]` marks a task that can run beside the others of its wave.
+
+**Rules for every task:**
+- **Test first.** Write the failing tests named in Accept, then the code.
+- **Offline.** No task reaches a cloud, GitHub, a game or a model. RCON is tested against fake
+  servers over injected transports, in process. The agent scripts are tested the way
+  `game-agent-script.test.ts` and `native-game-agent-script.test.ts` load them today: render into a
+  temp folder, import, call the handlers. Only T9116 uses Docker, and only with
+  `OPSCREW_DOCKER_TESTS=1`. T9110 is the founder's live step.
+- **No secret-shaped literal.** RCON passwords in tests are `fakeSecret("generic-password")` with
+  its hyphen removed (24 letters and digits); agent tokens are made the way today's agent tests
+  make them. Every test that replies, audits or logs checks that none of them appears.
+- **Synthetic transcripts only.** Fixtures copy the shape of T9110's recordings with made-up names,
+  ids and passwords. No real player, server or address goes in a fixture.
+- **Shared files.** Only T9103 and T9104 edit `packages/plan-schema`; both are the lead's. No task
+  edits `packages/contracts` or `packages/providers/registry`.
+- **Never edit:** `tasks.md`, `specs/**`, `docs/adr/**`, `AGENTS.md`, `CLAUDE.md`,
+  `.specify/memory/constitution.md`, root configuration, a `package.json`'s dependencies or the
+  lockfile.
+- **Byte identity (D7).** A plan without `rcon.protocol`, `rcon.dialect` or `controls` renders byte
+  for byte as before: the manifest, both agent scripts, Compose, the deploy steps, the host steps
+  and every hash. A task that changes a rendered output for new-mode plans bumps its revision in
+  `TEMPLATE_REVISIONS`, and says so.
+- **Never resend.** Every adapter and handler test counts the command packets the fake received.
+  More than one for a request fails the test.
+- **Temp files.** `OPSCREW_TEST_TMP=D:/opscrew-test-tmp`. At most two suites at once,
+  `--maxWorkers=2`.
+
+**Spec coverage:**
+- **Protocols and dialects in the plan:** FR-9101 to FR-9104: T9103 (source), T9104 (bercon,
+  dialect, native). Also T9114.
+- **Credentials:** FR-9110, FR-9181: T9113. FR-9111: T9111. FR-9112, FR-9113: T9112. FR-9114 to
+  FR-9116: T9111, T9112.
+- **Private reach:** FR-9120: T9111. FR-9121: T9112. FR-9122: T9114.
+- **Receipts:** FR-9130 to FR-9132: T9105, T9106. FR-9133: T9111.
+- **Controls:** FR-9140 to FR-9142: T9103, T9104, T9108. FR-9143 to FR-9146: T9108, T9111, T9112.
+- **Moderation:** FR-9150 to FR-9156: T9104, T9107. FR-9156 natively: T9112.
+- **Agents:** FR-9160 to FR-9163: T9109, T9111, T9112.
+- **SecOps:** FR-9170: T9114.
+- **Approval, design, guide:** FR-9180: T9111, T9113. FR-9182: T9113. FR-9183, FR-9184: T9115.
+- **Order:** FR-9190: T9101, T9102, and the order.
+- **Success criteria:**
+  - SC-9101: T9111, T9112;
+  - SC-9102, SC-9103: T9105, T9106, T9116;
+  - SC-9104: T9107, T9116;
+  - SC-9105: every task;
+  - SC-9106: T9112, T9116;
+  - SC-9107: T9111, T9112, T9114;
+  - SC-9108: T9116;
+  - SC-9109: T9111, T9112.
+
+## Fixtures
+
+Under `packages/server-agent/src/game-rcon/__fixtures__/`. T9105 to T9107 create them; later tasks
+reuse them.
+
+- **`source/`:** a login answered by an empty type 0 packet then the login's packet; a refused login
+  (id -1); an answer; an empty answer; a packet over 4 KiB; a packet without its two NULs; a
+  connection closed right after the command.
+- **`bercon/`:** a login accepted and refused; a command acknowledged with a body, without a body,
+  and with a three-part answer; one part missing; server messages before and after the
+  acknowledgement; a bad CRC; a wrong header; an acknowledgement for another sequence number; an
+  oversized datagram; no answer at all.
+- **`arma-reforger/`** (shapes from T9110): `#players` empty, with three players, with two players
+  of the same name, and with one id twice; `#ban list` pages 1 and 2; an unknown answer.
+- **Fake servers:** `fake-source.ts` and `fake-bercon.ts` over the injected transports. They record
+  every packet and can drop, delay, corrupt or split any of them.
+
+## Wave 1: the approvals and the shared schema
+
+- [ ] T9101 (lead) Record Amendment A: typed controls over the approved actions
+  - **Accept:**
+    - the lead appends plan.md's "Amendment A" to `docs/adr/0043-game-server-standing-approval.md`,
+      dated the day it lands, citing #391 and the lead's answer of 2026-12-16;
+    - one issue carries the feature: the lead retitles #383 or #391 `[091] …`, closes the other
+      with a pointer, and labels it `feature/091` (spec open question 1);
+    - D1 to D8 are confirmed or changed in plan.md, with the spec's open questions answered there;
+    - `AGENTS.md`'s `packages/server-agent` line names the RCON adapters and the controls: the lead
+      edits it in the feature's pull request, once they exist.
+  - **Depends:** nothing. No code of this feature merges to `main` before this lands.
+
+- [ ] T9102 (lead, needs the founder) Record Amendment B and the constitution change
+  - **Accept:**
+    - the lead posts spec "Needs the founder" with plan.md's "Amendment B" and "The constitution
+      change" on the feature's issue, labelled `needs-founder`, with the lead's recommendation;
+    - the founder confirms or changes the wording, item by item. The lead records each answer in
+      plan.md the same day;
+    - the lead appends Amendment B as confirmed, and changes the constitution's game-server bullet
+      with a MINOR version bump and Last Amended set to the day it lands;
+    - an item the founder declines leaves the feature: the lead removes its handlers, fields and
+      Accept lines from these tasks before T9104 starts;
+    - `needs-founder` comes off the issue.
+  - **Depends:** the founder. T9104, and every line of T9106, T9107, T9111 to T9116 that needs
+    `bercon`, a dialect, a moderation handler or native RCON, merge only after this.
+
+- [ ] T9103 (lead, shared: plan-schema) Controls, the `source` protocol field, handlers over actions
+  - **Owns:**
+    - in `packages/plan-schema`: `src/game-server.ts` (`controls`, `GameControlSchema`, the
+      parameter schemas, `GAME_CONTROL_HANDLERS` for the action handlers and `test.ping`,
+      `rcon.protocol` with `source` only), `src/declared.ts` (the same fields on `game.agent` and
+      `game.rcon`), their tests, the exports in `index.ts`, and `schemas/*.schema.json`
+      (generated);
+    - in `packages/iac-templates/src/runtime/game-agent.ts`, only a guard that refuses
+      `controls` and `rcon.protocol` in `checkGameServerAgent` with a plain message, so they fail
+      closed until T9111 and T9112 merge.
+  - **Reads:** D1, D4; spec FR-9101, FR-9140 to FR-9143; plan.md "Lead decisions".
+  - **Depends:** built beside T9101; merges after it, in its own pull request.
+  - **Accept:**
+    - every existing fixture plan and declared app parses to the same value. The generated schemas
+      change only by the new optional shapes (a test diff);
+    - `rcon.protocol: source` parses; an absent `protocol` parses to no field (no default
+      written);
+    - a plan with the example controls of plan.md D1 that use action handlers and `test.ping`
+      parses;
+    - **refused, one test each, each message naming the field and what to do:**
+      - more than 32 controls, or two with the same `id`;
+      - an `id` outside the pattern; a `version` of 0 or 1000;
+      - an unknown handler; `console-command` or `config-edit` as a handler;
+      - an action handler whose action isn't in `allowedActions`;
+      - `requires` that doesn't match the plan's runtime or console (T9104 adds `dialect`);
+      - a parameter name outside its pattern, or a secret-shaped one (`isSecretGameConfigKey`);
+      - a `string` without `pattern` or `maxLength`, a `pattern` not anchored with `^` and `$`,
+        or a `maxLength` over 128;
+      - `min > max`, an unsafe integer limit, an `enum` over 32 values or with a value over 64
+        characters;
+      - an action handler given a parameter it doesn't take, or limits wider than its own
+        (`console-stream`'s `tail` outside 1 to 500);
+    - every TSDoc says what reads the field.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema --filter=@opscrew/iac-templates`.
+  - **Effort:** high.
+
+- [ ] T9104 (lead, shared: plan-schema) `bercon`, the `arma-reforger` dialect, moderation handlers, native RCON
+  - **Owns:** in `packages/plan-schema`: `src/game-server.ts` (`bercon`, `rcon.dialect`,
+    `GAME_RCON_DIALECTS`, the moderation handlers in `GAME_CONTROL_HANDLERS` with their fixed
+    arguments and permissions, `checkGameRuntime` and `checkGameRcon` for D1's table),
+    `src/declared.ts`, their tests, the exports, and the generated schemas.
+  - **Reads:** D1, D5; spec FR-9101 to FR-9104, FR-9141, FR-9150 to FR-9156.
+  - **Depends:** T9102 and T9103. Its own pull request.
+  - **Accept:**
+    - each row of D1's table parses, for the plan and the declared app;
+    - **refused, one test each, with a message saying what to change:**
+      - `dialect: arma-reforger` with `protocol: source`;
+      - `rcon` natively without `dialect: arma-reforger`, or with another `serverScript`;
+      - `console: rcon` natively (today's message stays);
+      - `rcon` in Docker with neither `console: rcon` nor a dialect;
+      - a moderation handler without a dialect, or with one that lacks it;
+      - `requires.dialect` that doesn't match `rcon.dialect`;
+      - `players.ban`'s `durationSeconds` limits outside 60 to 31536000, or `min` of 0;
+    - `GAME_RCON_DIALECTS["arma-reforger"]` lists announce as unsupported, and every handler with
+      its permission (spec FR-9150);
+    - a helper `gameRconPermission(agent)` returns `monitor` when `players.list` is the only
+      moderation handler, `admin` otherwise, and `undefined` without a dialect;
+    - the existing `rcon` messages for plans without the new fields are unchanged.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`.
+  - **Effort:** high.
+
+## Wave 2: the adapters and the control core (`packages/server-agent`)
+
+- [ ] T9105 [P] The adapter interface, receipts, transports and the `source` adapter
+  - **Owns:** `packages/server-agent/src/game-rcon/{adapter,receipt,transport,source}.ts` and their
+    tests; `__fixtures__/source/` and `fake-source.ts`.
+  - **Reads:** D2; research.md R2, R3, R7; `rconPacket` and `rconCommand` in
+    `packages/iac-templates/src/runtime/game-agent-script.ts`.
+  - **Depends:** nothing.
+  - **Accept:**
+    - **the same protocol as today:** against the fake, a login, a command and its first answer give
+      the same bytes on the wire as `rconCommand` does (a captured comparison);
+    - **receipts, one test each:** no connection, a refused login, a login timeout and a malformed
+      login answer give `none`; a timeout or a close after the command packet gives `unknown`; an
+      empty answer gives `acknowledged`; a body gives `answered`;
+    - **never twice:** the fake counts one command packet in every case, and one login after a
+      refusal;
+    - **sessions:** a session's second step runs only when the first step's `check` continues; a
+      stop ends it with the step's code and sends nothing more;
+    - **bounds:** 5 seconds per command, at most 8 KiB of answer, at most four steps; an oversized
+      or truncated packet is `malformed` or `oversized`, never an answer;
+    - the password is never in a result, an error message or a thrown error's text.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Effort:** high.
+
+- [ ] T9106 [P] The `bercon` adapter (UDP)
+  - **Owns:** `game-rcon/{bercon,crc32}.ts` and their tests; `__fixtures__/bercon/` and
+    `fake-bercon.ts`.
+  - **Reads:** D2; research.md R4, R6, R7.
+  - **Depends:** T9105's interface (it may start on a copy). Merges after T9102.
+  - **Accept:**
+    - **CRC32:** matches known vectors, and every packet the adapter sends has a header the fake's
+      independent check accepts;
+    - **login:** accepted and refused; no answer gives `none` after at most three login datagrams;
+    - **one command datagram per step,** whatever is lost, delayed or corrupted (the fake's count);
+    - **answers:** a body in the acknowledgement is `answered`; split answers are joined in order,
+      at most 16 parts; a missing part at the deadline gives `acknowledged` with no answer text;
+    - **server messages:** each one is acknowledged with its sequence number, inside and after the
+      window; a matching message within 2 seconds of the acknowledgement is the answer only when
+      the step's `match` accepts it;
+    - **refused packets:** a bad CRC, a wrong header, another sequence number and an oversized
+      datagram are dropped, never read as the answer;
+    - **the end:** `@logout` after the last step, then the socket closes, on success and on error;
+    - **no answer after the command:** `unknown`, and nothing is sent again.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Effort:** xhigh.
+
+- [ ] T9107 [P] The `arma-reforger` dialect
+  - **Owns:** `game-rcon/dialects/arma-reforger.ts` and its tests; `__fixtures__/arma-reforger/`.
+  - **Reads:** D5; spec FR-9150 to FR-9155; research.md R4, R8; T9110's transcripts.
+  - **Depends:** T9105. It may start on the shapes of research.md R4; it merges after T9102 and
+    T9110, with its parsers matching the transcripts.
+  - **Accept:**
+    - **the lines:** each handler builds exactly the line of FR-9150 from validated values; a test
+      feeds names with spaces, quotes, `#`, `;` and newlines as `playerName` and checks none
+      reaches the line;
+    - **the parsers:** each roster and ban list fixture parses to its entries; an unknown answer
+      is `ambiguous`; at most 256 entries;
+    - **resolving, one test each, and the fake records no acting command:**
+      - the player is gone: `player-gone`;
+      - the id has another name: `player-changed`;
+      - the id twice: `ambiguous`;
+      - two players of the same name with different ids: the id given decides;
+      - an unban whose id is on no read page: `ban-gone`;
+    - **capabilities:** announce is unsupported, and asking for it gives `no-handler`;
+    - `identityId` matches the pattern T9110 settled; anything else is `invalid-args`.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Effort:** high.
+
+- [ ] T9108 [P] The control core
+  - **Owns:** `packages/server-agent/src/game-controls/{handlers,args,dispatch,audit}.ts` and their
+    tests.
+  - **Reads:** D4; spec FR-9140 to FR-9146; plan.md "Lead decisions".
+  - **Depends:** T9103's shapes (it may start on a copy).
+  - **Accept:**
+    - **the checks of D4, in order, one test each,** each refusal sending nothing: the rate limit,
+      `busy`, `not-granted`, `stale-version`, `no-handler`, `invalid-args` (an unknown key, a
+      missing one, a wrong type, out of limits, against the pattern, over `maxLength`), then the
+      RCON states (`restart-needed`, `rcon-refused`, `rcon-off`) and `game-stopped`;
+    - **action handlers** call the injected action port with the control's arguments, and the
+      reply adds `controlId` and `controlVersion`;
+    - **`test.ping`** echoes validated arguments and calls no port;
+    - **the handler table** equals plan-schema's `GAME_CONTROL_HANDLERS` (checked by T9111's parity
+      test; this task exports it);
+    - **the audit entry** holds the id, version, handler, outcome, code and receipt; values only
+      for integers, booleans, enums and `playerId`; lengths for strings, names and `identityId`s;
+      never an answer's text;
+    - **one at a time:** a second control while one runs is `busy`, at once.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Effort:** high.
+
+- [ ] T9109 The generated fragment
+  - **Owns:** `game-controls/main.ts`; `scripts/gen-bundle.ts` (one more output);
+    `src/generated/game-controls.ts`; `src/game-controls-bundle.test.ts`; the exports in
+    `src/index.ts`.
+  - **Reads:** `scripts/gen-bundle.ts`, `src/bundle.test.ts`, and 089's `game-config` output when it
+    has landed.
+  - **Depends:** T9105 to T9108 (T9106 and T9107 may be left out of a first build behind a flag the
+    entry reads, if T9102 is late; the lead decides).
+  - **Accept:**
+    - `GAME_CONTROLS_SCRIPT` is an IIFE that sets only `OpsCrewGameControls`;
+    - it is built for `node18`, imports only `node:net`, `node:dgram`, `node:crypto` and
+      `node:buffer`, and has no `eval`, `Function` or dynamic `import`;
+    - the test fails when the committed fragment is stale;
+    - run under Node in a test, the fragment passes a `players.kick` round trip against the fake
+      BERCon server and a command against the fake Source server.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Effort:** medium.
+
+- [ ] T9110 (lead, the founder's live step) Transcripts from a representative Arma Reforger server
+  - **Accept:**
+    - the lead posts the steps on the feature's issue: on the founder's existing Arma Reforger test
+      server, with RCON on loopback and one client connected, record the raw datagrams of a
+      login (right and wrong password), `#players`, `#ban list 1`, an unknown command and
+      `@logout`, with a small capture script the lead supplies, read-only (it sends no kick or
+      ban);
+    - the founder runs them; no recording, address or name goes in the repository;
+    - the lead writes from them what research.md R4 left open, in research.md: the framing (BERCon
+      or not), where answers come (acknowledgement or server messages), the `#players` and
+      `#ban list` shapes, and `identityId`'s pattern;
+    - the lead commits synthetic fixtures with those shapes (made-up names, ids and passwords) in
+      `packages/server-agent/src/game-rcon/__fixtures__/arma-reforger/`;
+    - if the framing differs from BERCon, the lead renames or changes the protocol in plan.md before
+      T9104 merges.
+  - **Depends:** the founder. Beside wave 2.
+
+## Wave 3: the agents on the server
+
+- [ ] T9111 Docker: the new mode, the manifest, `console-command` receipts, the approval note
+  - **Owns:**
+    - in `packages/iac-templates/src/`: `runtime/game-agent-script.ts` and `runtime/game-agent.ts`
+      (the manifest for both runtimes, `checkGameServerAgent`, `gameAgentApprovalNote`), with their
+      tests and snapshots; `TEMPLATE_REVISIONS` and `markers/__snapshots__/revisions.txt`;
+    - committed byte-identity snapshots of today's outputs for every game fixture plan, if 089
+      hasn't committed them already;
+    - the parity test between plan-schema's tables and the fragment's.
+  - **Reads:** D1, D2, D4, D7; spec FR-9111, FR-9120, FR-9133, FR-9144 to FR-9146, FR-9160,
+    FR-9161, FR-9180.
+  - **Depends:** T9103, T9109. Lines that need `bercon` or a dialect: T9104.
+  - **Accept:**
+    - **byte identity:** without the new fields, every existing game fixture plan renders as the
+      snapshots, byte for byte, with the same hashes (`game-agent.mjs`, the manifest, Compose, the
+      deploy steps); a legacy `console-command` over RCON replies and audits as today;
+    - **the manifest:** version 3 with the new fields; for a native plan it also carries the
+      derived `rcon.configFile` (`<serverScript>_config.json`) and `rcon.permission`
+      (`gameRconPermission`); version 1 and 2 plans are unchanged;
+    - **versions:** the new-mode script loads only version 3 and stays down on 1 or 2 with a plain
+      error saying to apply the newest plan, and the other way round (one test each);
+    - **`console-command`** in the new mode picks the adapter by `rcon.protocol` and replies with a
+      receipt (spec FR-9130); a `none` and an `unknown` reply each say what to do next;
+    - **controls** through `handleAction` on the fake servers: an action handler, `test.ping`,
+      `players.list` and `players.kick`, and each refusal of D4;
+    - **the password:** read from the inspect, added to the redaction set; a refused login sets
+      `rcon.state: "refused"`, and no further login happens until the container's `StartedAt`
+      changes;
+    - **the hello** carries `controls` and `rcon` in the new mode only;
+    - **UDP:** Compose is unchanged for `bercon`: the same `game-rcon` network, no `ports:` entry;
+    - **parity:** plan-schema's handler and dialect tables equal the fragment's;
+    - **the older agent:** 089's committed 0.2.17 `game-agent.mjs` given a `control` request and a
+      version 3 manifest acts on neither;
+    - **the approval note:** it lists each control, the protocol, dialect, port, where it is
+      reachable, the permission and the disclosure; it is unchanged without the new fields.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
+  - **Effort:** xhigh.
+
+- [ ] T9112 Native: controls, Arma Reforger's RCON on loopback, the sync, the credential
+  - **Owns:**
+    - `packages/iac-templates/src/runtime/native-game-agent-script.ts` and `native-game-data.ts`,
+      with their tests;
+    - in `packages/iac-templates/src/workflow/game-agent.ts`, `nativeGameAgentStep` only, with its
+      tests;
+    - in `packages/connectors/ssh-host/src/native-game-agent.ts`, the version 3 bounds checks only,
+      with its tests.
+  - **Reads:** D3, D4, D5, D7; spec FR-9112 to FR-9116, FR-9121, FR-9156, FR-9162, FR-9163; 089's
+    T8903 JSON adapter and T8909 helper mode.
+  - **Depends:** T9109, and T9111's manifest builder (it may start on a hand-written manifest).
+    RCON lines: T9104. Built on 089's T8903 and T8909.
+  - **Accept:**
+    - **byte identity:** without the new fields, the native script, the helper, the host step,
+      `scriptSha256`, the installation fingerprint and the host plan's hash are unchanged for every
+      existing fixture;
+    - **controls:** action handlers and `test.ping` run natively; changing handlers set the
+      `mutating` flag; reads don't;
+    - **the credential:** `nativeGameAgentStep` adds `OPSCREW_GAME_RCON_PASSWORD` to what it pipes
+      into `game-agent.env` only for a plan with `rcon`; a value outside `^[A-Za-z0-9]{24,128}$`
+      stops the step with a plain error; a test checks the rendered step never puts the value in
+      an argument or an `echo`;
+    - **the sync (`rcon-config`):**
+      - the agent sends it at start, with the password on standard input; a test records the
+        helper's argv and environment and finds no password;
+      - the helper reloads the bounds and refuses unless they name `arma-reforger`;
+      - on the synthetic `armar-server.json` (089's fixture), it sets the four fields of FR-9113
+        and every other byte stays;
+      - it takes no path, field or address from the request;
+      - with `rcon` gone from the bounds, it writes an empty password;
+      - the reply is `{ changed }`, never the file or the password;
+    - **`rcon.state`:** `restart-needed` when the sync changed the file after the game's
+      `ActiveEnterTimestamp` (read with an unprivileged `systemctl show`), then `ready` once the
+      game has started again; `refused` after a refused login, with no further login;
+    - **loopback:** the adapter connects only to the loopback address and the bounds' port;
+    - **no fallback:** an RCON control never goes through tmux, and `console-command` never through
+      RCON (a test of each);
+    - **no new sudo rule** in any rendered output (a snapshot), and no new open port;
+    - **the older agent:** 089's committed native script given a `control` request and a version 3
+      manifest acts on neither.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates --filter=@opscrew/connector-ssh-host`.
+  - **Effort:** xhigh.
+
+- [ ] T9113 [P] Design: the password, the declared fields, the summary, the console default
+  - **Owns:** `packages/agents/src/design/run.ts` and its tests (`rconPasswordVariable`,
+    `withRconPassword`, the merge of `declared.game`, the design summary's line).
+  - **Reads:** D3; spec FR-9104, FR-9110, FR-9180 to FR-9182.
+  - **Depends:** T9103. Lines for `bercon`, dialects and native RCON: T9104.
+  - **Accept:**
+    - **the password:** design generates `passwordVar` for every plan with `rcon` (native included,
+      and Docker with a dialect but another console); a template that declares it is refused, as
+      today;
+    - **declared fields:** `game.agent.controls`, `game.agent.rcon` and `game.rcon`'s new fields
+      reach the plan unchanged, and design adds no control;
+    - **the console default:** a re-design keeps an existing plan's console when the declared app
+      names none, and takes a declared console as today; design never picks RCON by itself (a test
+      of each);
+    - **the summary line:** a separate line lists each control, the protocol, dialect, port, where
+      it is reachable and the permission; it is absent without the new fields.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`.
+  - **Effort:** high.
+
+## Wave 4: SecOps, the guide, the containers
+
+- [ ] T9114 [P] SecOps rules
+  - **Owns:** `packages/secops/src/policies/game-server.ts` and its test.
+  - **Reads:** spec FR-9122, FR-9170.
+  - **Depends:** T9103; the `bercon` and dialect rules after T9104.
+  - **Accept:**
+    - one block per rule of FR-9170, each naming the field and what to change;
+    - the public-port check matches the RCON port's transport: UDP for `bercon`, TCP for `source`;
+    - the generated-secret check covers every plan with `rcon`, native included;
+    - a plan without the new fields gets the same findings as today (a snapshot).
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/secops`.
+  - **Effort:** medium.
+
+- [ ] T9115 [P] The guide, the compatibility matrix and the LinuxGSM check
+  - **Owns:** `docs/guide/game-server-agent.md`; `scripts/linuxgsm-rcon-audit.mjs`;
+    `scripts/__fixtures__/linuxgsm-rcon-audit/` (two small synthetic `info_game.sh` files).
+  - **Reads:** plan.md "Security model", D1 to D5; research.md R4, R5.
+  - **Depends:** T9111, T9112.
+  - **Accept:**
+    - **the matrix:** protocol families by runtime (supported, unverified, unsupported, with the
+      reason), the `arma-reforger` dialect's handlers and their game permissions, and announce as
+      unsupported;
+    - **a table of LinuxGSM's parsers** that read RCON settings (research.md R5), each with its
+      family or "unverified";
+    - **controls:** the plan's shape, versions, parameters, the request, every refusal code and what
+      to do;
+    - **receipts:** what each means, and that OpsCrew never sends a command twice;
+    - **credentials:** generation, delivery, rotation with `opscrew rotate`, `restart-needed`, and
+      removal (what stays in the game's config, and how to turn RCON off by hand);
+    - **the disclosure,** as Amendment B words it once confirmed;
+    - **the check:** `node scripts/linuxgsm-rcon-audit.mjs <info_game.sh> <guide>` lists the parsers
+      that read RCON settings and exits 1 when one is missing from the guide's table; it exits 0 on
+      the complete fixture and 1 on the fixture with an extra parser. The guide says to run it on
+      the pinned `info_game.sh` whenever `LINUXGSM_RELEASE` changes;
+    - `pnpm lint` passes.
+  - **Verify:** `pnpm lint && node scripts/linuxgsm-rcon-audit.mjs scripts/__fixtures__/linuxgsm-rcon-audit/complete.sh docs/guide/game-server-agent.md && ! node scripts/linuxgsm-rcon-audit.mjs scripts/__fixtures__/linuxgsm-rcon-audit/extra-parser.sh docs/guide/game-server-agent.md`.
+  - **Effort:** medium.
+
+- [ ] T9116 Both runtimes in containers (Docker-gated)
+  - **Owns:** `packages/iac-templates/src/runtime/game-rcon.docker.test.ts`; its synthetic RCON
+    server and runner scripts under `runtime/__fixtures__/`.
+  - **Reads:** `runtime/agent.docker.test.ts` and `runtime/crypt.docker.test.ts` for the pattern;
+    `pins.ts`; 089's `game-config.docker.test.ts`.
+  - **Depends:** T9111, T9112.
+  - **Accept:**
+    - **runs** only with `OPSCREW_DOCKER_TESTS=1`, and otherwise skips with a clear message;
+    - **the synthetic servers** run in `IMAGES.nodeAlpine` with no outside network: one BERCon
+      server speaking the transcripts' shapes, one Source server;
+    - **Docker:** the rendered new-mode `game-agent.mjs` runs as uid 1000 with a read-only root, on
+      an `internal: true` network with the BERCon server; it runs `players.list`, `players.kick`,
+      a refused login and a dropped acknowledgement (`unknown`); a second agent with a legacy plan
+      runs `console-command` against the Source server and replies as today;
+    - **native:** a digest-pinned `debian:bookworm-slim` container with `nodejs` and `sudo`, a
+      `deploy` and a `gamesrv-test` user, the root-owned helper and bounds; the rendered agent runs
+      the sync on a synthetic config, then the same controls over loopback;
+    - **checks on both:** the server's packet log shows one command per request; no fixture
+      password or token in any reply, audit line or log; the config's other bytes unchanged
+      natively;
+    - **cleanup:** each container, network and temp folder is removed after the test, pass or fail;
+    - **the result** goes in the feature's pull request, with a live run on the founder's
+      representative server listed there as steps for the founder.
+  - **Verify:** `OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/runtime/game-rcon.docker.test.ts --maxWorkers=2`.
+  - **Effort:** high.

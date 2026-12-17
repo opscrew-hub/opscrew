@@ -1,0 +1,52 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { RUBY_RUNTIMES, RubyRuntimeSchema } from "./ruby-runtime";
+import { ENABLED_RUBY_RUNTIMES, setEnabledRubyRuntimesForTests } from "./ruby-runtime-gate";
+
+describe("the Ruby release gate", () => {
+  it("lets no runtime through until its smoke tests pass on amd64 and arm64", () => {
+    expect(ENABLED_RUBY_RUNTIMES).toEqual([]);
+    for (const runtime of RUBY_RUNTIMES) {
+      expect(RubyRuntimeSchema.safeParse(runtime).success, runtime).toBe(false);
+    }
+  });
+});
+
+describe("the Ruby release gate's test seam", () => {
+  let restore: (() => void) | undefined;
+  afterEach(() => {
+    restore?.();
+    restore = undefined;
+  });
+
+  it("lets a test enable runtimes, which the schema then takes, and puts the gate back", () => {
+    restore = setEnabledRubyRuntimesForTests(["puma", "falcon"]);
+    expect(ENABLED_RUBY_RUNTIMES).toEqual(["puma", "falcon"]);
+    expect(RubyRuntimeSchema.safeParse("falcon").success).toBe(true);
+    expect(RubyRuntimeSchema.safeParse("puma-thruster").error?.issues[0]?.message).toBe(
+      '"puma-thruster" is not available in this release yet: its smoke tests have not passed on amd64 and arm64; choose one of "puma", "falcon"',
+    );
+    expect(RubyRuntimeSchema.safeParse("unicorn").error?.issues[0]?.message).toBe(
+      'must be one of "puma", "falcon"',
+    );
+    restore();
+    restore = undefined;
+    expect(ENABLED_RUBY_RUNTIMES).toEqual([]);
+    expect(RubyRuntimeSchema.safeParse("falcon").success).toBe(false);
+  });
+
+  it("takes every runtime", () => {
+    restore = setEnabledRubyRuntimesForTests(RUBY_RUNTIMES);
+    for (const runtime of RUBY_RUNTIMES) {
+      expect(RubyRuntimeSchema.safeParse(runtime).success, runtime).toBe(true);
+    }
+  });
+});
+
+describe("where the seam is exported", () => {
+  it("is on the testing subpath, never on the package root", async () => {
+    expect(await import("./index")).not.toHaveProperty("setEnabledRubyRuntimesForTests");
+    expect((await import("./testing")).setEnabledRubyRuntimesForTests).toBe(
+      setEnabledRubyRuntimesForTests,
+    );
+  });
+});

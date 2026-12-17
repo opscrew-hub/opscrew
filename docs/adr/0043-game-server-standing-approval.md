@@ -483,3 +483,108 @@ games keep their settings in JSON (Arma Reforger), INI sections (ARK) or Java pr
   what the game user can already change. The helper checks every request against the root-owned
   bounds.
 - The plan, the design summary and the guide say this plainly.
+
+## Amendment (2026-12-17, #385): player counts from the game's local query port
+
+**Context.** Owners want to see how many players are on, the capacity and the map. Most dedicated
+game servers answer a small read-only UDP query for server browsers. Arma Reforger answers
+Valve's A2S_INFO on its configured query port with its counts and scenario, with no password.
+
+**Decision.**
+- **The plan names the query.** `gameServer.agent.query: { protocol, port }`, with `protocol`
+  only `a2s` for now and a port the plan must give. It needs `status`. The bounds manifest
+  carries it only when set, and the plan's hash binds it. The catalog and the dashboard may
+  propose it; neither grants it.
+- **Part of `status`.** While answering `status` for a running game, the agent may send Valve's
+  A2S_INFO request to the game, and answer one challenge. It never sends A2S_PLAYER, A2S_RULES or
+  anything else. Nothing runs on a timer.
+- **Where.** Natively, the loopback address and the approved port, from the agent's own process:
+  no sudo rule, helper or unit change. In Docker, the game's service on the approved port, over a
+  new network, `game-query`, with no way out, that only the game and the agent join. The request
+  never names a host, a port or a protocol.
+- **Bounds on the target.** At most two datagrams per query, one query at a time, a result kept
+  10 seconds, 1.5 seconds for the whole exchange, at most 1400 bytes a datagram, and a fixed,
+  bounded parse. A protocol the agent doesn't speak sends nothing.
+- **What it returns.** Online players, capacity, bots, the map or scenario, the time and a state.
+  Never the server's name, its rules, player names or the raw reply. A failed query never changes
+  the rest of `status`. The audit entry records the state only.
+- **Unchanged.** The actions list, the proxy, the public ports, the firewall, and every plan
+  without a query, byte for byte, with the hashes of their host plans.
+
+**What this widens (D7's disclosure).**
+- **In Docker,** a tampered agent can reach any port of the game's container on `game-query`, not
+  only the query port. Docker can't limit a network to one port. This is the reach RCON's network
+  already gives for RCON plans.
+- **Natively,** nothing: the agent could already send network traffic.
+- The plan, the design summary and the guide say this plainly.
+
+The founder confirmed this amendment on 2026-12-17, for native and Docker runtimes alike.
+
+## Amendment (2026-12-17, #391): typed controls over the approved actions
+
+Decided by the core's lead (2026-12-16, #391). It changes no approval: every control runs an
+action the plan already grants, or nothing at all.
+
+- **The plan lists controls.** `gameServer.agent.controls` holds up to 32 entries, each a stable
+  namespaced id, a version, a handler and optional typed parameters. The bounds manifest carries
+  them and the plan's hash binds them. A new version or new parameters need a new plan.
+- **Handlers are built into the agent.** For this amendment they are `start`, `stop`, `restart`,
+  `status`, `console-stream`, `world-backup`, `game-update` (each also in `allowedActions`) and
+  `test.ping`, which reads and writes nothing. `console-command` and `config-edit` are never
+  handlers. A template supplies no code, command string or shell fragment.
+- **Parameters** are `string` (an anchored pattern and at most 128 characters), `integer`,
+  `boolean` or `enum`. Their names are checked against the redactor's secret-name rules when the
+  plan is made. Values never reach a shell or a console line by interpolation.
+- **The agent refuses** an id it wasn't granted, another version, a handler it doesn't have, and
+  invalid arguments. Controls share the per-action rate limit and run one at a time.
+- **Receipts.** A reply that used RCON says whether the command was not sent, may have run, was
+  acknowledged or was answered. Once a command has left, the agent never sends it again, through
+  RCON or another transport.
+- **The audit entry** names the control's id, version and outcome; argument values only for
+  integers, booleans and enums, strings by length.
+- **Older agents.** A manifest with controls has schema version 3, which older agents refuse.
+- **Unchanged.** The actions list; plans without controls, byte for byte, and their hashes; the
+  proxy; no new sudo rule.
+- **New handler kinds.** A handler that does something on the server the agent can't do today
+  changes this approval: it needs its own amendment, confirmed by the founder, before a plan can
+  name it.
+
+## Amendment (2026-12-17, #383 and #391): RCON protocols, Arma Reforger's RCON on bare metal, and player moderation
+
+**Context.** The agent spoke only Source RCON over TCP, in Docker. Arma Reforger's RCON runs over
+UDP, and the native agent had no RCON. Owners need to remove disruptive players without free-form
+console commands.
+
+**Decision (the founder, 2026-12-17).**
+- **Protocols by name.** `rcon.protocol` is `source` (TCP, the default) or `bercon` (UDP), and
+  `rcon.dialect` names the game's command set (`arma-reforger`). The agent picks its adapter only
+  from these; an incompatible combination fails closed. In Docker both protocols use the private
+  `game-rcon` network.
+- **Arma Reforger on bare metal.** With `dialect: arma-reforger` and the `armarserver` script, the
+  plan may name `rcon` with `runtime: "linuxgsm"`; the console stays `linuxgsm`. OpsCrew generates
+  the password. The deploy passes it to the agent on standard input. The data helper writes four
+  fields of the game's config as the game user: the loopback address, the approved port, the
+  password, and the permission (`monitor` when only the roster is granted, `admin` otherwise). The
+  agent never restarts the game for it. With RCON removed from the plan, the helper blanks the
+  password, which keeps RCON off.
+- **Moderation controls.** These handlers may be granted, each through its own control: reading
+  the roster, kicking, banning for a duration within the plan's limits, banning permanently,
+  reading the ban list, unbanning. Before a kick or a ban the agent reads the roster and needs
+  exactly one player with the given id and name; before an unban it needs the id on the ban list.
+  The console line holds only fixed words, integers and checked ids, never a name or free text.
+- **Audit.** Player ids as integers; names and identity ids by length.
+
+**What this widens (D7's disclosure).**
+- **A leaked token** can kick and ban within the granted controls and limits, and read players'
+  names and ids when the roster or the ban list is granted.
+- **Players' names and game ids** leave the server in replies to the dashboard. The agent keeps
+  none of them.
+- **Natively,** the RCON password is in the game's config and in the deploy user's
+  `game-agent.env`. Whoever holds it on the server reaches RCON at its permission, beyond the
+  grants: with `admin`, any kick, ban, restart or shutdown. Any local process can reach the
+  loopback port.
+- **In Docker,** UDP adds no reach: the agent already reached every port of the game's container
+  on that network.
+- The plan, the design summary and the guide say this plainly.
+
+The founder confirmed this amendment on 2026-12-17, with a permanent ban as its own grant and players' names and ids allowed in replies to the dashboard.

@@ -5,7 +5,8 @@
  * SQLite files, object storage, builder platform and Docker files, the seed command, the local
  * workspace packages the app's build uses, the site a server-less target publishes (`detectSite`),
  * what a PHP app needs from the PHP it runs on (`detectPhpNeeds`), what decides its PHP runtime
- * (`detectPhpRuntime`) and what decides a Python app's server (`detectPythonRuntime`).
+ * (`detectPhpRuntime`), what decides a Python app's server (`detectPythonRuntime`) and what decides a
+ * Ruby app's server and image (`detectRubyRuntime`).
  * All paths are repo-relative POSIX paths on every platform.
  */
 export { normalizeAppDir } from "./app-dir";
@@ -45,6 +46,13 @@ export {
   type PythonServer,
   type PythonWebFramework,
 } from "./python-runtime";
+export {
+  detectRubyRuntime,
+  type RubyAssetPipeline,
+  type RubyRuntimeSignals,
+  type RubyServer,
+  type RubyVersionSignal,
+} from "./ruby-runtime";
 export {
   type CloudflareAdapter,
   type CloudflareFramework,

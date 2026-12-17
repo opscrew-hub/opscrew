@@ -103,7 +103,7 @@ them, and later tasks reuse them.
   - **Depends:** nothing; the founder confirmed on 2026-12-16. Nothing of this feature merges to
     `main` before this lands. Waves 2 to 4 may build meanwhile.
 
-- [ ] T8902 (shared: plan-schema) Typed `writableConfigs` entries
+- [x] T8902 (shared: plan-schema) Typed `writableConfigs` entries
   - **Owns:**
     - in `packages/plan-schema`: `src/game-server.ts` (the entry union, the field schema, the
       pointer helpers, the extension-by-format check, the limits and the size budget, and
@@ -115,8 +115,8 @@ them, and later tasks reuse them.
       closed until T8908 and T8909 (lead, 2026-12-16).
   - **Reads:** D1, D2, D5; spec FR-8901 to FR-8909 and FR-8942; research.md R9.
   - **Depends:** built beside T8901; merges only after T8901 lands, in its own pull request.
-    It merges (#407) right after the 0.2.18 release is cut, so 0.2.18 doesn't carry a schema no
-    agent can serve; feature 089 ships in 0.2.19 (lead, 2026-12-17).
+    Merged (#407) on 2026-12-17. Feature 089 ships whole in 0.2.18, so no release carries a
+    schema no agent can serve (founder, 2026-12-17).
   - **Accept:**
     - every existing fixture plan and declared app parses to the same value. The generated schemas
       change only by the new optional shapes (a test diff);
@@ -180,7 +180,7 @@ them, and later tasks reuse them.
       - the BOM is kept;
     - **the self-check:** when it fails (forced through a test double), the result is a refusal,
       never output.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
 - [ ] T8904 [P] The line scanner, INI and key=value
@@ -207,7 +207,7 @@ them, and later tasks reuse them.
       - only blank, comment and `key=value` lines are accepted;
       - the final newline is kept, or kept missing;
     - **shared:** not UTF-8, NUL, a lone CR and more than 1 MiB are refused.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
 - [ ] T8905 [P] The properties adapter
@@ -221,7 +221,7 @@ them, and later tasks reuse them.
       escaped;
     - `/rcon.password` is never read: a test passes a grant list without it and checks the result;
     - the missing final newline stays missing.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
 - [ ] T8906 The edit core: values, revisions, writes, recovery, rollback
@@ -290,7 +290,7 @@ them, and later tasks reuse them.
         about 31 KiB;
       - with every value made only of `"` or `\`, it stays under 48 KiB;
       - the test asserts both bounds.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** xhigh.
 
 - [ ] T8907 The generated fragment
@@ -305,7 +305,7 @@ them, and later tasks reuse them.
     - the test fails when the committed fragment is stale;
     - the fragment, run under Node in a test, passes T8906's round trip on the Arma Reforger
       fixture.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
 ## Wave 3: the agents on the server

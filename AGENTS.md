@@ -127,7 +127,9 @@ checkout.
   For feature 058, Principle I also permits a bounded scaling recipe and a one-time crash-loop
   rollback per release. Use its limits when implementing either controller. For #162 (ADR 0043),
   Principle I also permits a bounded game-server action agent installed by a hash-approved plan
-  with target-enforced bounds, redacted auditing, and a pre-update world backup.
+  with target-enforced bounds, redacted auditing, and a pre-update world backup. Its approved
+  bounds also cover individually granted typed controls and, through the game's RCON, roster reads
+  and player moderation (feature 091, ADR 0043's 2026-12-17 amendments).
   For feature 081 (ADR 0044), Principle I also permits a scheduled unlock of an environment's
   encrypted data after a restart: through a forced-command SSH key and a script a hash-approved host
   plan installed, the scheduled check and the deploy may only open that app's own encrypted volume
