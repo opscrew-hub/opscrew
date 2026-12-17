@@ -21,7 +21,7 @@ function ctx(wordpress?: boolean) {
 }
 
 /** Bunny and Gcore host the DNS too; Fastly is the edge in front of Bunny's DNS. */
-function plan(edge: Edge) {
+function plan(edge: Edge, security: { wordpressXmlrpc?: boolean; wafCustomRules?: boolean } = {}) {
   return DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: "2026-12-17T00:00:00.000Z",
@@ -43,7 +43,7 @@ function plan(edge: Edge) {
       www: true,
     },
     cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
-    security: { httpAllowedFrom: "edge", wafCustomRules: true },
+    security: { httpAllowedFrom: "edge", wafCustomRules: true, ...security },
     services: [],
     externalServices: [],
     codeChanges: [],
@@ -88,6 +88,54 @@ describe.each<Edge>(["bunny", "gcore", "fastly"])("%s in front of a WordPress si
   });
 });
 
+// T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php (`security.wordpressXmlrpc`).
+describe.each<Edge>(["bunny", "gcore", "fastly"])(
+  "%s in front of a WordPress site that leaves xmlrpc.php open",
+  (edge) => {
+    const render = (wordpress: boolean | undefined, security: Parameters<typeof plan>[1] = {}) => {
+      const files = renderInfra(plan(edge, security), ctx(wordpress));
+      const text = (suffix: string) => files.find((f) => f.path.endsWith(suffix))?.content ?? "";
+      return { files, text };
+    };
+
+    it("asks the edge's module to leave xmlrpc.php open too, and changes nothing else", () => {
+      const site = render(true);
+      const open = render(true, { wordpressXmlrpc: true });
+      const block = moduleBlock(open.text("/main.tf"), "edge");
+      expect(block).toMatch(new RegExp(`\\n  wordpress\\s+= var\\.${edge}_wordpress\\n`));
+      expect(block).toMatch(
+        new RegExp(`\\n  wordpress_xmlrpc\\s+= var\\.${edge}_wordpress_xmlrpc\\n`),
+      );
+      expect(open.text("/variables.tf")).toContain(`variable "${edge}_wordpress_xmlrpc"`);
+      const tfvars = JSON.parse(open.text("/terraform.tfvars.json")) as Record<string, unknown>;
+      expect(tfvars[`${edge}_wordpress_xmlrpc`]).toBe(true);
+      expect(tfvars[`${edge}_wordpress`]).toBe(true);
+      expect(tfvars[`${edge}_waf_custom_rules`]).toBe(true);
+      // The module the root calls has the variable and the rule's variant without xmlrpc.php.
+      const module = open.files.filter((f) => f.path.includes(`/modules/${edge}-edge/`));
+      const moduleText = module.map((f) => f.content).join("\n");
+      expect(moduleText).toContain('variable "wordpress_xmlrpc"');
+      expect(moduleText).toContain("var.wordpress_xmlrpc ?");
+      // Only the root's three files differ from the same site without the setting.
+      const changed = open.files
+        .filter((f) => site.files.find((s) => s.path === f.path)?.content !== f.content)
+        .map((f) => f.path.slice(f.path.lastIndexOf("/") + 1));
+      expect(changed.sort()).toEqual(["main.tf", "terraform.tfvars.json", "variables.tf"]);
+      expect(open.files.map((f) => f.path)).toEqual(site.files.map((f) => f.path));
+    });
+
+    it("renders a WordPress site without the setting, and another app with it, as before", () => {
+      const site = render(true).files;
+      expect(render(true, { wordpressXmlrpc: false }).files).toEqual(site);
+      const other = render(undefined).files;
+      expect(render(undefined, { wordpressXmlrpc: true }).files).toEqual(other);
+      expect(render(false, { wordpressXmlrpc: true }).files).toEqual(other);
+      const root = other.filter((f) => !f.path.includes("/modules/"));
+      expect(root.map((f) => f.content).join("\n")).not.toContain("xmlrpc");
+    });
+  },
+);
+
 it("a DNS-only module in front of another edge gets no WordPress setting", () => {
   // Bunny hosts the DNS, Fastly is the edge: only Fastly has a probe rule.
   const files = renderInfra(plan("fastly"), ctx(true));
@@ -95,4 +143,10 @@ it("a DNS-only module in front of another edge gets no WordPress setting", () =>
   expect(moduleBlock(main, "dns")).not.toBe("");
   expect(moduleBlock(main, "dns")).not.toContain("wordpress");
   expect(main).not.toContain("bunny_wordpress");
+  // Nor the xmlrpc.php one (T8315).
+  const open = renderInfra(plan("fastly", { wordpressXmlrpc: true }), ctx(true));
+  const openMain = open.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+  expect(moduleBlock(openMain, "edge")).toContain("var.fastly_wordpress_xmlrpc");
+  expect(moduleBlock(openMain, "dns")).not.toContain("wordpress");
+  expect(openMain).not.toContain("bunny_wordpress");
 });

@@ -177,6 +177,30 @@ describe("@opscrew/edge-provider-gcore", () => {
       expect(site.tfvars.gcore_wordpress).toBe(true);
     });
 
+    // T8315: `security.wordpressXmlrpc`, through the contract's `wordpressXmlrpc`.
+    it("is asked to leave xmlrpc.php open only for a WordPress site with the setting", () => {
+      const site = renderGcoreRoot({ ...input, wordpress: true });
+      const open = renderGcoreRoot({ ...input, wordpress: true, wordpressXmlrpc: true });
+      const line = open.mainLines.find((l) => l.includes("wordpress_xmlrpc"));
+      expect(line?.replace(/\s+/g, " ")).toBe(" wordpress_xmlrpc = var.gcore_wordpress_xmlrpc");
+      expect(open.variables.find((v) => v.name === "gcore_wordpress_xmlrpc")?.type).toBe("bool");
+      expect(open.tfvars.gcore_wordpress_xmlrpc).toBe(true);
+      // Nothing else changes: the same root with that one line, variable and value more.
+      expect(open.mainLines.filter((l) => l !== line)).toEqual(site.mainLines);
+      expect(open.variables.filter((v) => v.name !== "gcore_wordpress_xmlrpc")).toEqual(
+        site.variables,
+      );
+      const { gcore_wordpress_xmlrpc: _, ...rest } = open.tfvars;
+      expect(rest).toEqual(site.tfvars);
+      expect(open.outputLines).toEqual(site.outputLines);
+
+      // Off or absent, and for any other app with it: the root as it was.
+      expect(renderGcoreRoot({ ...input, wordpress: true, wordpressXmlrpc: false })).toEqual(site);
+      const other = renderGcoreRoot(input);
+      expect(renderGcoreRoot({ ...input, wordpressXmlrpc: true })).toEqual(other);
+      expect(renderGcoreRoot({ ...input, wordpress: false, wordpressXmlrpc: true })).toEqual(other);
+    });
+
     it("leaves every other app's root as it was", () => {
       const before = renderGcoreRoot(input);
       expect(renderGcoreRoot({ ...input, wordpress: false })).toEqual(before);

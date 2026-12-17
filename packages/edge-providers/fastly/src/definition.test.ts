@@ -205,6 +205,32 @@ describe("@opscrew/edge-provider-fastly", () => {
       expect(site.tfvars.fastly_wordpress).toBe(true);
     });
 
+    // T8315: `security.wordpressXmlrpc`, through the contract's `wordpressXmlrpc`.
+    it("is asked to leave xmlrpc.php open only for a WordPress site with the setting", () => {
+      const site = renderFastlyRoot({ ...input, wordpress: true });
+      const open = renderFastlyRoot({ ...input, wordpress: true, wordpressXmlrpc: true });
+      const line = open.mainLines.find((l) => l.includes("wordpress_xmlrpc"));
+      expect(line?.replace(/\s+/g, " ")).toBe(" wordpress_xmlrpc = var.fastly_wordpress_xmlrpc");
+      expect(open.variables.find((v) => v.name === "fastly_wordpress_xmlrpc")?.type).toBe("bool");
+      expect(open.tfvars.fastly_wordpress_xmlrpc).toBe(true);
+      // Nothing else changes: the same root with that one line, variable and value more.
+      expect(open.mainLines.filter((l) => l !== line)).toEqual(site.mainLines);
+      expect(open.variables.filter((v) => v.name !== "fastly_wordpress_xmlrpc")).toEqual(
+        site.variables,
+      );
+      const { fastly_wordpress_xmlrpc: _, ...rest } = open.tfvars;
+      expect(rest).toEqual(site.tfvars);
+      expect(open.outputLines).toEqual(site.outputLines);
+
+      // Off or absent, and for any other app with it: the root as it was.
+      expect(renderFastlyRoot({ ...input, wordpress: true, wordpressXmlrpc: false })).toEqual(site);
+      const other = renderFastlyRoot(input);
+      expect(renderFastlyRoot({ ...input, wordpressXmlrpc: true })).toEqual(other);
+      expect(renderFastlyRoot({ ...input, wordpress: false, wordpressXmlrpc: true })).toEqual(
+        other,
+      );
+    });
+
     it("leaves every other app's root as it was", () => {
       const before = renderFastlyRoot(input);
       expect(renderFastlyRoot({ ...input, wordpress: false })).toEqual(before);

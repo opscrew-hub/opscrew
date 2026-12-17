@@ -43,6 +43,8 @@ function formatOutput(name: string, expr: string): string[] {
 
 /** Renders Fastly's root Terraform module block, variables, outputs, and tfvars. */
 export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
+  // Only a WordPress site's rule has the variant that leaves xmlrpc.php open (T8315).
+  const xmlrpc = input.wordpress === true && input.wordpressXmlrpc === true;
   const variables: EdgeVariableSpec[] = [
     ...(input.hasDomainVar
       ? []
@@ -70,6 +72,16 @@ export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
           },
         ]
       : []),
+    ...(xmlrpc
+      ? [
+          {
+            name: "fastly_wordpress_xmlrpc",
+            type: "bool",
+            description:
+              "The WordPress site's /xmlrpc.php stays open in the probe rule too, for Jetpack and the WordPress mobile apps.",
+          },
+        ]
+      : []),
   ];
   const args: [string, string][] = [
     ["service_name", "var.fastly_service_name"],
@@ -79,6 +91,9 @@ export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
     ["waf_custom_rules", "var.fastly_waf_custom_rules"],
     ...(input.wordpress === true
       ? ([["wordpress", "var.fastly_wordpress"]] as [string, string][])
+      : []),
+    ...(xmlrpc
+      ? ([["wordpress_xmlrpc", "var.fastly_wordpress_xmlrpc"]] as [string, string][])
       : []),
   ];
   const moduleName = input.moduleName ?? "edge";
@@ -119,6 +134,7 @@ export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
       fastly_service_name: fastlyServiceName(input.appName, input.environmentName),
       fastly_waf_custom_rules: input.wafCustomRules,
       ...(input.wordpress === true ? { fastly_wordpress: true } : {}),
+      ...(xmlrpc ? { fastly_wordpress_xmlrpc: true } : {}),
     },
   };
 }

@@ -160,6 +160,30 @@ describe("@opscrew/edge-provider-bunny", () => {
       expect(site.tfvars.bunny_wordpress).toBe(true);
     });
 
+    // T8315: `security.wordpressXmlrpc`, through the contract's `wordpressXmlrpc`.
+    it("is asked to leave xmlrpc.php open only for a WordPress site with the setting", () => {
+      const site = renderBunnyRoot({ ...input, wordpress: true });
+      const open = renderBunnyRoot({ ...input, wordpress: true, wordpressXmlrpc: true });
+      const line = open.mainLines.find((l) => l.includes("wordpress_xmlrpc"));
+      expect(line?.replace(/\s+/g, " ")).toBe(" wordpress_xmlrpc = var.bunny_wordpress_xmlrpc");
+      expect(open.variables.find((v) => v.name === "bunny_wordpress_xmlrpc")?.type).toBe("bool");
+      expect(open.tfvars.bunny_wordpress_xmlrpc).toBe(true);
+      // Nothing else changes: the same root with that one line, variable and value more.
+      expect(open.mainLines.filter((l) => l !== line)).toEqual(site.mainLines);
+      expect(open.variables.filter((v) => v.name !== "bunny_wordpress_xmlrpc")).toEqual(
+        site.variables,
+      );
+      const { bunny_wordpress_xmlrpc: _, ...rest } = open.tfvars;
+      expect(rest).toEqual(site.tfvars);
+      expect(open.outputLines).toEqual(site.outputLines);
+
+      // Off or absent, and for any other app with it: the root as it was.
+      expect(renderBunnyRoot({ ...input, wordpress: true, wordpressXmlrpc: false })).toEqual(site);
+      const other = renderBunnyRoot(input);
+      expect(renderBunnyRoot({ ...input, wordpressXmlrpc: true })).toEqual(other);
+      expect(renderBunnyRoot({ ...input, wordpress: false, wordpressXmlrpc: true })).toEqual(other);
+    });
+
     it("leaves every other app's root as it was", () => {
       const before = renderBunnyRoot(input);
       expect(renderBunnyRoot({ ...input, wordpress: false })).toEqual(before);
