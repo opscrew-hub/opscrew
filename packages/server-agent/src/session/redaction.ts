@@ -7,11 +7,11 @@ import { Redactor } from "@opscrew/core/redact";
 import { type AgentFiles, ENV_DIR } from "./io";
 
 /**
- * The app's own address: the host lists and `APP_URL`, which hold no secret and which the
- * deploy's masking file for Grafana Alloy leaves alone too. Masking them would hide the app's
- * domain in every line.
+ * The app's own address: the host lists, `APP_URL` and Symfony's `DEFAULT_URI`, which hold no
+ * secret and which the deploy's masking file for Grafana Alloy leaves alone too. Masking them
+ * would hide the app's domain in every line.
  */
-const ADDRESS_VARIABLE = /^(?:.+_)?(?:ALLOWED_HOSTS|CSRF_TRUSTED_ORIGINS)$|^APP_URL$/;
+const ADDRESS_VARIABLE = /^(?:.+_)?(?:ALLOWED_HOSTS|CSRF_TRUSTED_ORIGINS)$|^APP_URL$|^DEFAULT_URI$/;
 
 /**
  * Every value of the env files, not only those with a secret's name (`registerEnvSecrets`): the

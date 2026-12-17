@@ -144,18 +144,19 @@ export { type HostListKind, hostListKind } from "@opscrew/plan-schema";
 
 /**
  * True for a variable that holds the app's own address, which `design` plans as `derived` and
- * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338). They
- * hold no secret.
+ * {@link assembleAppEnv} fills from the deployment: the host lists and `APP_URL` (FR-1338), and
+ * Symfony's `DEFAULT_URI` (083), which `design` plans for Symfony apps only. They hold no secret.
  */
 export function addressVariable(name: string): boolean {
-  return hostListKind(name) !== undefined || name === "APP_URL";
+  return hostListKind(name) !== undefined || name === "APP_URL" || name === "DEFAULT_URI";
 }
 
 /**
- * Production settings for frameworks that otherwise start in development, by framework name
- * (`facts.frameworks`): `fixed` settings, which `design` plans as `derived`, and the keys the app
- * signs or encrypts with, which it plans as `generated`, each with its format. A value the user
- * sets in the production env file wins (see {@link assembleAppEnv}).
+ * What frameworks need in production, by framework name (`facts.frameworks`): production settings
+ * for those that otherwise start in development (`fixed`, which `design` plans as `derived`), keys
+ * the app signs or encrypts with (`generated`, which it plans as `generated`, each with its
+ * format), or both. A value the user sets in the production env file wins (see
+ * {@link assembleAppEnv}).
  */
 export const FRAMEWORK_ENV: Readonly<
   Record<
@@ -171,6 +172,22 @@ export const FRAMEWORK_ENV: Readonly<
     fixed: { APP_ENV: "production", APP_DEBUG: "false", LOG_CHANNEL: "stderr" },
     // `php artisan key:generate`'s format for the default cipher, AES-256-CBC.
     generated: { APP_KEY: "b64k32" },
+  },
+  // Symfony signs with APP_SECRET (its recipe writes random hex); feature 083.
+  symfony: { fixed: {}, generated: { APP_SECRET: "hex32" } },
+  // The 8 keys and salts OpsCrew's wp-config.php reads (WordPress's own are 64 characters long).
+  wordpress: {
+    fixed: {},
+    generated: {
+      AUTH_KEY: "hex32",
+      SECURE_AUTH_KEY: "hex32",
+      LOGGED_IN_KEY: "hex32",
+      NONCE_KEY: "hex32",
+      AUTH_SALT: "hex32",
+      SECURE_AUTH_SALT: "hex32",
+      LOGGED_IN_SALT: "hex32",
+      NONCE_SALT: "hex32",
+    },
   },
 };
 
@@ -581,17 +598,32 @@ export function serviceFilledNames(plan: DeployPlan): Set<string> {
   return names;
 }
 
-/** `APP_URL`'s value: the domain over HTTPS, else the server's address; undefined with neither. */
+/**
+ * The app's address on this computer (the localhost target): `https://<hostname>`, with the port
+ * when it is not 443.
+ */
+export function localhostUrl(hostname: string, httpsPort: number): string {
+  return `https://${hostname}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
+}
+
+/**
+ * `APP_URL`'s value, and Symfony's `DEFAULT_URI`'s: the domain over HTTPS, else on this computer
+ * its address there ({@link localhostUrl}, `serverHost` being its hostname), else the server's
+ * address; undefined with none.
+ */
 function appUrlValue(plan: DeployPlan, serverHost: string | undefined): string | undefined {
   if (plan.dns.domain !== undefined) return `https://${plan.dns.domain}`;
-  return serverHost === undefined || serverHost === "" ? undefined : `http://${serverHost}`;
+  if (serverHost === undefined || serverHost === "") return undefined;
+  return plan.target.provider === "localhost"
+    ? localhostUrl(serverHost, plan.target.ports.https)
+    : `http://${serverHost}`;
 }
 
 /**
  * The value of a host list: the hosts the plan serves (the domain, and `www.<domain>` when
  * planned), or without a domain the server's address. Comma-separated; origins use `https://` on
- * a domain and `http://` on the bare address (it has no certificate). Undefined when neither is
- * known.
+ * a domain, the app's HTTPS address on this computer ({@link localhostUrl}) and `http://` on the
+ * bare address (it has no certificate). Undefined when neither is known.
  */
 function hostListValue(
   kind: HostListKind,
@@ -603,7 +635,10 @@ function hostListValue(
     return (kind === "hosts" ? hosts : hosts.map((host) => `https://${host}`)).join(",");
   }
   if (serverHost === undefined || serverHost === "") return undefined;
-  return kind === "hosts" ? serverHost : `http://${serverHost}`;
+  if (kind === "hosts") return serverHost;
+  return plan.target.provider === "localhost"
+    ? localhostUrl(serverHost, plan.target.ports.https)
+    : `http://${serverHost}`;
 }
 
 export interface AssembleAppEnvOptions {
@@ -850,7 +885,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     let value: string | undefined;
     if (serviceUrl !== undefined) {
       value = serviceUrl;
-    } else if (hostList !== undefined || (derived && variable.name === "APP_URL")) {
+    } else if (hostList !== undefined || (derived && addressVariable(variable.name))) {
       value =
         hostList === undefined
           ? appUrlValue(plan, options.serverHost)

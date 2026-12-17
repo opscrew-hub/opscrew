@@ -1,0 +1,30 @@
+{
+  "name": "opscrew/wordpress-composer",
+  "description": "WordPress installed with Composer into public/wordpress, its content in public/, as WordPlate (vinkla/wordplate, MIT) lays it out: the php-fpm runtime's smoke test (feature 083).",
+  "type": "project",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.3",
+    "composer/installers": "^2.0",
+    "roots/wordpress": "7.2"
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "preferred-install": "dist",
+    "allow-plugins": {
+      "composer/installers": true,
+      "roots/wordpress-core-installer": true
+    },
+    "sort-packages": true
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true,
+  "extra": {
+    "installer-paths": {
+      "public/mu-plugins/{$name}": ["type:wordpress-muplugin"],
+      "public/plugins/{$name}": ["type:wordpress-plugin"],
+      "public/themes/{$name}": ["type:wordpress-theme"]
+    },
+    "wordpress-install-dir": "public/wordpress"
+  }
+}

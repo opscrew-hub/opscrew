@@ -51,7 +51,7 @@ function isCommentLine(line: string): boolean {
 // ---------------------------------------------------------------------------------------------
 // Dockerfile
 
-interface Instruction {
+export interface Instruction {
   keyword: string;
   args: string;
   /** 1-based line of the instruction keyword. */
@@ -59,7 +59,7 @@ interface Instruction {
 }
 
 /** Dockerfile instructions with `\` continuations joined and comments removed. */
-function parseDockerfile(text: string): Instruction[] {
+export function parseDockerfile(text: string): Instruction[] {
   const instructions: Instruction[] = [];
   let current: Instruction | undefined;
   for (const [index, raw] of splitLines(text).entries()) {
@@ -87,7 +87,7 @@ function parseDockerfile(text: string): Instruction[] {
 }
 
 /** Splits instruction arguments on whitespace, honouring quotes and backslash escapes. */
-function shellWords(args: string): string[] {
+export function shellWords(args: string): string[] {
   const words: string[] = [];
   let word = "";
   let quote: string | undefined;
@@ -118,7 +118,7 @@ function shellWords(args: string): string[] {
 }
 
 /** `[name, value]` pairs of an `ENV` or `ARG` instruction (`value` undefined for a bare `ARG`). */
-function envPairs(keyword: string, args: string): Array<[string, string | undefined]> {
+export function envPairs(keyword: string, args: string): Array<[string, string | undefined]> {
   const words = shellWords(args);
   const first = words[0];
   if (first === undefined) return [];

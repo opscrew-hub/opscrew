@@ -170,6 +170,29 @@ describe("design on a cPanel account", () => {
     expect(deps.reporter.text()).not.toContain(TOKEN);
   });
 
+  it("fills only the database settings the app reads for WordPress, as for any PHP app (083)", async () => {
+    const { deps } = await onCpanel(
+      "php-plain-mysql",
+      {},
+      { facts: { frameworks: [{ name: "wordpress", path: "." }] } },
+    );
+    const { plan } = await runDesign(deps);
+    // The names OpsCrew's own wp-config.php reads are a container's: the account's database
+    // fills the names the app's own code reads.
+    expect(plan.app.env.filter((v) => v.name.startsWith("DB_")).map((v) => v.name)).toEqual([
+      "DB_DATABASE",
+      "DB_HOST",
+      "DB_PASSWORD",
+      "DB_PORT",
+      "DB_USERNAME",
+    ]);
+    expect(plan.app.env.find((v) => v.name === "NONCE_SALT")).toEqual({
+      name: "NONCE_SALT",
+      secret: true,
+      source: "generated",
+    });
+  });
+
   it("runs Laravel's queue worker and its scheduler from cron every minute", async () => {
     const { deps } = await onCpanel(
       "laravel-app",

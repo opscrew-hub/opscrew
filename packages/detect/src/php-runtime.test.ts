@@ -141,6 +141,105 @@ describe("the PHP runtime signals of an app", () => {
     expect(signals.phpVersion).toEqual({ minor: "8.5", from: "constraint" });
   });
 
+  it("finds Symfony's AssetMapper only in composer.lock's production packages", async () => {
+    const composer = json({ require: { "symfony/framework-bundle": "7.4.*" } });
+    const locked = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": lock([{ name: "Symfony/Asset-Mapper", version: "v7.4.0" }]),
+    });
+    expect(locked.assetMapper).toEqual({ importmap: false });
+    const none = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": json({
+        packages: [{ name: "symfony/asset", version: "v7.4.0" }],
+        "packages-dev": [{ name: "symfony/asset-mapper", version: "v7.4.0" }],
+      }),
+      "importmap.php": "<?php\nreturn [];\n",
+    });
+    expect(none.assetMapper).toBeUndefined();
+    // Without composer.lock, composer.json's require (never require-dev) tells.
+    const unlocked = await runtimeOf({
+      "composer.json": json({
+        require: { "symfony/asset-mapper": "7.4.*" },
+        "require-dev": { "symfonycasts/tailwind-bundle": "^0.10" },
+      }),
+    });
+    expect(unlocked.assetMapper).toEqual({ importmap: false });
+    const devOnly = await runtimeOf({
+      "composer.json": json({ "require-dev": { "symfony/asset-mapper": "7.4.*" } }),
+    });
+    expect(devOnly.assetMapper).toBeUndefined();
+    // A lock that leaves it out wins over composer.json.
+    const stale = await runtimeOf({
+      "composer.json": json({ require: { "symfony/asset-mapper": "7.4.*" } }),
+      "composer.lock": lock([]),
+    });
+    expect(stale.assetMapper).toBeUndefined();
+  });
+
+  it("finds AssetMapper's importmap.php and the Tailwind bundle locked for production", async () => {
+    const composer = json({ require: { "symfony/framework-bundle": "7.4.*" } });
+    const both = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": lock([
+        { name: "symfony/asset-mapper", version: "v7.4.0" },
+        { name: "symfonycasts/tailwind-bundle", version: "v0.10.0" },
+      ]),
+      "importmap.php": "<?php\nreturn [];\n",
+    });
+    expect(both.assetMapper).toEqual({ importmap: true, tailwind: { binary: false } });
+    const devTailwind = await runtimeOf({
+      "composer.json": composer,
+      "composer.lock": json({
+        packages: [{ name: "symfony/asset-mapper", version: "v7.4.0" }],
+        "packages-dev": [{ name: "symfonycasts/tailwind-bundle", version: "v0.10.0" }],
+      }),
+    });
+    expect(devTailwind.assetMapper).toEqual({ importmap: false });
+    const inFolder = await runtimeOf(
+      {
+        "apps/shop/composer.json": composer,
+        "apps/shop/composer.lock": lock([{ name: "symfony/asset-mapper", version: "v7.4.0" }]),
+        "apps/shop/importmap.php": "<?php\nreturn [];\n",
+      },
+      "apps/shop",
+    );
+    expect(inFolder.assetMapper).toEqual({ importmap: true });
+    const unlockedTailwind = await runtimeOf({
+      "composer.json": json({
+        require: { "symfony/asset-mapper": "7.4.*", "symfonycasts/tailwind-bundle": "^0.10" },
+      }),
+    });
+    expect(unlockedTailwind.assetMapper).toEqual({ importmap: false, tailwind: { binary: false } });
+  });
+
+  it("reads the Tailwind bundle's binary_version major and whether it names its own binary", async () => {
+    const files = (config: string) => ({
+      "composer.json": json({ require: { "symfony/framework-bundle": "7.4.*" } }),
+      "composer.lock": lock([
+        { name: "symfony/asset-mapper", version: "v7.4.0" },
+        { name: "symfonycasts/tailwind-bundle", version: "v0.10.0" },
+      ]),
+      "config/packages/symfonycasts_tailwind.yaml": config,
+    });
+    const v3 = await runtimeOf(files("symfonycasts_tailwind:\n    binary_version: 'v3.4.17'\n"));
+    expect(v3.assetMapper?.tailwind).toEqual({ major: 3, binary: false });
+    const own = await runtimeOf(
+      files(
+        "symfonycasts_tailwind:\n    binary_version: v4.1.0\n    binary: node_modules/.bin/tailwindcss\n",
+      ),
+    );
+    expect(own.assetMapper?.tailwind).toEqual({ major: 4, binary: true });
+    for (const config of [
+      "symfonycasts_tailwind:\n    input_css: assets/styles/app.css\n",
+      "symfonycasts_tailwind:\n    binary_version: latest\n",
+      "symfonycasts_tailwind: [unclosed\n",
+    ]) {
+      const unknown = await runtimeOf(files(config));
+      expect(unknown.assetMapper?.tailwind, config).toEqual({ binary: false });
+    }
+  });
+
   it("tells classic WordPress from Bedrock, with wp-config.php and .htaccess", async () => {
     const classic = await runtimeOf({
       "wp-settings.php": "<?php\n",
@@ -168,6 +267,115 @@ describe("the PHP runtime signals of an app", () => {
       wpConfig: "web/wp-config.php",
       htaccess: "web/.htaccess",
     });
+  });
+
+  it("finds WordPress installed with Composer under public/, with its WordPress and uploads folders", async () => {
+    // WordPlate's: its content folder is public/ itself, where its plugins and themes go.
+    const wordplate = await runtimeOf({
+      "composer.json": json({
+        require: { php: "^8.4", "roots/wordpress": "^7.2" },
+        extra: {
+          "installer-paths": {
+            "public/mu-plugins/{$name}": ["type:wordpress-muplugin"],
+            "public/plugins/{$name}": ["type:wordpress-plugin"],
+            "public/themes/{$name}": ["type:wordpress-theme"],
+          },
+          "wordpress-install-dir": "public/wordpress",
+        },
+      }),
+      "public/wp-config.php": "<?php\n",
+      "public/index.php": "<?php\n",
+    });
+    expect(wordplate.wordpress).toEqual({
+      layout: "composer",
+      wpConfig: "public/wp-config.php",
+      core: "public/wordpress",
+      uploads: "public/uploads",
+    });
+
+    // public/wp beside public/wp-content, the folder an install-dir map names, and an .htaccess.
+    const wpContent = await runtimeOf(
+      {
+        "apps/blog/composer.json": json({
+          require: { "johnpbloch/wordpress": "^6.8" },
+          extra: {
+            "installer-paths": { "public/wp-content/plugins/{$name}/": ["type:wordpress-plugin"] },
+            "wordpress-install-dir": { "johnpbloch/wordpress-core": "./public/wp/" },
+          },
+        }),
+        "apps/blog/public/wp-config.php": "<?php\n",
+        "apps/blog/public/.htaccess": "RewriteEngine On\n",
+      },
+      "apps/blog",
+    );
+    expect(wpContent.wordpress).toEqual({
+      layout: "composer",
+      wpConfig: "apps/blog/public/wp-config.php",
+      htaccess: "apps/blog/public/.htaccess",
+      core: "public/wp",
+      uploads: "public/wp-content/uploads",
+    });
+
+    // No installer-paths: WordPress's own wp-content keeps the uploads.
+    const ownContent = await runtimeOf({
+      "composer.json": json({ extra: { "wordpress-install-dir": "public/wp" } }),
+      "public/wp-config.php": "<?php\n",
+    });
+    expect(ownContent.wordpress).toEqual({
+      layout: "composer",
+      wpConfig: "public/wp-config.php",
+      core: "public/wp",
+      uploads: "public/wp/wp-content/uploads",
+    });
+
+    // A content folder outside public/ couldn't be served: WordPress's own is taken instead.
+    const outside = await runtimeOf({
+      "composer.json": json({
+        extra: {
+          "installer-paths": { "wp-content/plugins/{$name}/": ["type:wordpress-plugin"] },
+          "wordpress-install-dir": "public/wp",
+        },
+      }),
+      "public/wp-config.php": "<?php\n",
+    });
+    expect(outside.wordpress?.uploads).toBe("public/wp/wp-content/uploads");
+  });
+
+  it("finds no Composer-installed WordPress without public/wp-config.php or an install folder under public/", async () => {
+    const extra = { "wordpress-install-dir": "public/wp" };
+    const noConfig = await runtimeOf({
+      "composer.json": json({ require: { "roots/wordpress": "^7.2" }, extra }),
+      "public/index.php": "<?php\n",
+    });
+    expect(noConfig.wordpress).toBeUndefined();
+
+    for (const dir of ["wordpress", "../public/wp", "public", "public/../wp", "public/w p"]) {
+      const signals = await runtimeOf({
+        "composer.json": json({ extra: { "wordpress-install-dir": dir } }),
+        "public/wp-config.php": "<?php\n",
+      });
+      expect([dir, signals.wordpress]).toEqual([dir, undefined]);
+    }
+    // A setting that names no folder, and a map whose folders aren't text.
+    for (const setting of [42, true, null, ["public/wp"], { "roots/wordpress-no-content": 7 }]) {
+      const signals = await runtimeOf({
+        "composer.json": json({ extra: { "wordpress-install-dir": setting } }),
+        "public/wp-config.php": "<?php\n",
+      });
+      expect([setting, signals.wordpress]).toEqual([setting, undefined]);
+    }
+    // A composer.json that isn't JSON: no layout, and no error.
+    const malformed = await runtimeOf({
+      "composer.json": '{ "extra": { "wordpress-install-dir": "public/wp" ',
+      "public/wp-config.php": "<?php\n",
+    });
+    expect(malformed.wordpress).toBeUndefined();
+    // Without the setting, Composer installs WordPress into wordpress/, outside public/.
+    const unset = await runtimeOf({
+      "composer.json": json({ require: { "roots/wordpress": "^7.2" } }),
+      "public/wp-config.php": "<?php\n",
+    });
+    expect(unset.wordpress).toBeUndefined();
   });
 });
 

@@ -164,8 +164,33 @@ const DOCKERIGNORE = [
   ".DS_Store",
   "Dockerfile",
   ".dockerignore",
-  "",
-].join("\n");
+];
+
+/**
+ * A PHP app's local build output, also kept out: the image's build installs `vendor/` without dev
+ * packages, Vite's dev-server marker `public/hot` would point the app at a dev server, and
+ * Laravel's caches in `bootstrap/cache/` are made from the build's own settings.
+ */
+const PHP_DOCKERIGNORE = [
+  "# PHP: the image's build makes these itself.",
+  "vendor",
+  "**/vendor",
+  "public/hot",
+  "**/public/hot",
+  "bootstrap/cache/*.php",
+  "**/bootstrap/cache/*.php",
+];
+
+/**
+ * `.dockerignore` for an app with `facts`. The PHP block goes only into the build context of
+ * OpsCrew's own Dockerfile (`dockerfile` true; the PHP runtimes' renderers, T8305 to T8308), whose
+ * build installs `vendor/` itself: Railpack, Buildpacks and the user's own Dockerfile keep the
+ * file they had.
+ */
+export function dockerignore(facts: ProjectFacts, dockerfile: boolean): string {
+  const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
+  return [...DOCKERIGNORE, ...php, ""].join("\n");
+}
 
 /**
  * Protective `.dockerignore` exclusion rules for updating an existing user-curated ignore file
@@ -217,7 +242,11 @@ export function renderDockerAssets(
   options: DockerAssetOptions,
 ): RenderedFile[] {
   const context: RenderedFile[] = [
-    { path: ".dockerignore", content: DOCKERIGNORE, kind: "docker" },
+    {
+      path: ".dockerignore",
+      content: dockerignore(facts, options.dockerfile !== false),
+      kind: "docker",
+    },
     { path: ".env.example", content: envExample(facts), kind: "docker" },
   ];
   if (options.dockerfile === false) return context;

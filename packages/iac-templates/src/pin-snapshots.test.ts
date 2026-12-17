@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { ACTIONS, IMAGES, PACKAGE_MANAGERS, TOOLS } from "./index";
+import { ACTIONS, IMAGES, PACKAGE_MANAGERS, PECL_EXTENSIONS, TOOLS } from "./index";
 import { pinnedValues, withPinPlaceholders } from "./pin-snapshots";
 
 const SRC = new URL("./", import.meta.url);
@@ -14,6 +14,10 @@ describe("the pin snapshot serializer", () => {
     expect(values.get(TOOLS.hugo.url)).toBe("<pin:TOOLS.hugo.url>");
     expect(values.get(PACKAGE_MANAGERS.pnpm)).toBe("<pin:PACKAGE_MANAGERS.pnpm>");
     expect(values.has("sops")).toBe(false);
+    expect(values.get(PECL_EXTENSIONS.swoole.sha256)).toBe("<pin:PECL_EXTENSIONS.swoole.sha256>");
+    // A PECL pin's PHP minors and configure flags describe it rather than pin it.
+    expect(values.has("8.3")).toBe(false);
+    expect(values.has("--enable-swoole-curl")).toBe(false);
   });
 
   it("replaces whole pinned values only", () => {
