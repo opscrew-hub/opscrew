@@ -327,6 +327,11 @@ export function renderCloudFrontTf(ctx: RenderAwsHclContext): string | undefined
     : probePaths.length > 0
       ? "OpsCrew: 403 for common probes and injects origin-verification header from KVS"
       : "OpsCrew: injects origin-verification header from KVS (probe paths not blocked: security.wafCustomRules is off)";
+  // The HCL comment above the Function follows the paths as well (T8315 review N1).
+  const functionNote =
+    probePaths.length > 0
+      ? "# Answers 403 to common probes for secrets and admin panels before they reach the app (no AWS WAF)."
+      : "# Adds the origin's verification header to each request; blocks no probe path (security.wafCustomRules is off).";
   const name = cloudFrontDomain(ctx);
   const domain = hclString(name);
   const route53 = inRoute53(ctx);
@@ -422,7 +427,7 @@ ${
   # CloudFront Function names are limited to 64 characters.
   cloudfront_function_name = "\${trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 56), "-")}-probes"
 }
-# Answers 403 to common probes for secrets and admin panels before they reach the app (no AWS WAF).
+${functionNote}
 resource "aws_cloudfront_function" "block_probes" {
   name    = local.cloudfront_function_name
   runtime = "cloudfront-js-2.0"
