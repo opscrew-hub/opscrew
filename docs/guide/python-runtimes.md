@@ -66,7 +66,8 @@ when the runtime can't serve the app; the message says which runtime can.
 Design reads the Python settings from three places, and the first that sets a field wins:
 
 1. `--set build.pythonRuntime=<value>` and `--set build.pythonWorkers=<value>` on
-   `npx opscrew design`;
+   `npx opscrew design` (`app.build.pythonRuntime=<value>`, the setting's place in the plan, is
+   read the same; a Python setting written any other way is refused, not skipped);
 2. `app.build` in [`opscrew/declared.yaml`](declared-app.md);
 3. `app.build` in `opscrew/plan.yaml`, as an earlier design or your own edit left it.
 
@@ -78,13 +79,22 @@ of the plan, and design lists the ones you gave: make those changes in your Dock
 
 ### Which servers count as installed
 
-For a project that installs with pip, OpsCrew's image runs `pip install -r requirements.txt` in
-the app's folder. So a server counts as installed only when `requirements.txt` lists it, itself
-or through a file it includes with `-r`. Design follows those includes inside the repository,
-each file once and up to 5 deep. A server listed only in another file, such as
-`requirements-dev.txt`, or only in a `-c` constraints file, is not installed, and design does not
-propose it as one the app installs. Poetry, uv and Pipenv projects use the project's own
-dependencies.
+For a project that installs with pip, OpsCrew's image copies the `requirements*.txt` files of the
+app's folder and runs `pip install -r requirements.txt` there. So a server counts as installed
+only when `requirements.txt` lists it, itself or through a file it includes with `-r` that the
+image copies too: another `requirements*.txt` in the app's folder, such as
+`requirements-web.txt`. Design follows those includes, each file once and up to 5 deep.
+
+These do not count, and design does not propose such a server as one the app installs:
+
+- a server listed only in a file `requirements.txt` does not include, such as
+  `requirements-dev.txt`;
+- one listed in an include the image does not copy: a file in a subfolder
+  (`requirements/web.txt`), outside the app's folder, or by another name (`base.txt`);
+- one listed only in a `-c` constraints file.
+
+A requirement with an environment marker, such as `uvicorn; python_version >= "3.9"`, counts.
+Poetry, uv and Pipenv projects use the project's own dependencies.
 
 When the app's dependencies don't install the server you choose, the image installs a release
 OpsCrew pins. Yours stays when it is there, and the build fails with a plain message when it is
@@ -122,7 +132,10 @@ or `opscrew/plan.yaml`.
 - **`pythonInterface`** matters for Django, which has both an ASGI and a WSGI application, on
   Granian and Hypercorn, which serve both. Design refuses an interface the runtime doesn't serve
   or the app has no application for. Granian's own interface, RSGI, is only for your own
-  Dockerfile: OpsCrew finds only ASGI and WSGI applications in an app's code.
+  Dockerfile: OpsCrew finds only ASGI and WSGI applications in an app's code. The interface design
+  recorded stays in the plan while the runtime does. When the app's code later asks for the other
+  one, as a Django app does once it uses Channels, design warns and names the line to remove from
+  `opscrew/plan.yaml`.
 - **`pythonWorkers` and `pythonWorkerMemoryMb`** are refused for Daphne, which runs one process.
 - **`pythonMaxRequests`** is for Gunicorn, Uvicorn and Hypercorn. A tenth of it is added at
   random to each worker's count, so the workers aren't all replaced at once. Design refuses it for
@@ -136,7 +149,7 @@ The plan's hash covers all of them.
 ## Workers and memory
 
 OpsCrew does not fix the number of workers in the image. When the container starts, its
-entrypoint reads the container's CPU and memory limits and works the count out:
+entrypoint works the count out from the CPUs and the memory the container has:
 
 ```text
 workers = the smaller of  CPUs (rounded up) × workers per CPU
@@ -152,15 +165,24 @@ The result is at least 1 and at most 64.
 | `uvicorn` | 1 | 96 MiB | 80 MiB |
 | `granian` | 1 | 64 MiB | 64 MiB |
 
-The reserve is for the server's main process and the system. Where the container has no limit of
-its own, the sizer uses 2 CPUs and 512 MiB. A Gunicorn app in a container with 2 CPUs and
-1024 MiB gets 4 workers: the CPUs allow 4, the memory 14.
+The reserve is for the server's main process and the system. The sizer takes each figure from the
+first place that gives one:
+
+- **CPUs:** the container's own CPU limit; else the CPUs of the server it runs on; else 2.
+  OpsCrew's Compose file sets no CPU limit, so an app on a server is sized from the server's CPUs.
+- **Memory:** the container's own memory limit, which OpsCrew's Compose file sets to
+  `app.memoryMb`; else `app.memoryMb` as the plan holds it; else 512 MiB.
+
+A Gunicorn app with 1024 MiB on a server with 4 CPUs gets 8 workers: the CPUs allow 8, the
+memory 14.
 
 The first lines of the app's log show the result and where each figure came from:
 
 ```text
-opscrew: Python workers: 4, sized by min(2 x 2, (1024 - 96) / 64); container: CPU 2 (cgroup v2), memory 1024 MiB (cgroup v2)
+opscrew: Python workers: 8, sized by min(4 x 2, (1024 - 96) / 64); container: CPU 4 (the server), memory 1024 MiB (cgroup v2)
 ```
+
+After you move the app to a server with more or fewer CPUs, the next start sizes the workers again.
 
 To change it:
 
@@ -213,12 +235,24 @@ requests in flight.
 For a plan that sets `pythonRuntime`, design checks the app's own settings before it writes
 anything. It reads only what the deployed image runs:
 
-- Django's settings in the app's folder, without development and test modules;
-- the `gunicorn.conf.py` in the app's folder, for `gunicorn` and `gunicorn-uvicorn`;
-- with your own Dockerfile: that Dockerfile and the `.sh` scripts its `ENTRYPOINT` and `CMD` name;
-- with Railpack: the `web:` line of the app's `Procfile`;
-- the debug rules of `npx opscrew scan` for Django and Flask, on the app's code (see
-  [Security](security.md)).
+- **Django's settings:** each Python file in the app's folder that has `settings` in its path
+  (`settings.py`, `settings/production.py`, `settings_production.py`) or sets
+  `INSTALLED_APPS`. A file is left out when its name marks it as a development or test module
+  (`dev`, `develop`, `development`, `local`, `test`, `tests` or `testing`, as in
+  `settings_dev.py` or `settings/local.py`), and so is test code.
+- **Gunicorn's configuration:** the `gunicorn.conf.py` in the app's folder, for `gunicorn` and
+  `gunicorn-uvicorn`.
+- **With your own Dockerfile:** the file `app.dockerfile` names, whatever it is called, and the
+  `.sh` scripts its `ENTRYPOINT` and `CMD` run. A script is found through the `COPY` line that
+  puts it in the image, else by its path in the build context. When neither finds it, the one
+  file of that name in the repository is read; when several files share the name, none is.
+- **With Railpack:** the command Railpack starts. That is `deploy.startCommand` in the
+  `railpack.json` of the build context when it sets one. Otherwise it is the `web:` line of the
+  app's `Procfile`, else its `worker:` line, else its other lines.
+- **Debug mode:** the rules of `npx opscrew scan` for Django's `DEBUG = True` and Flask's debug
+  mode (see [Security](security.md)), on the Python files in the app's folder, without test code.
+  A finding that [`opscrew/scan.yaml`](security.md#what-the-scan-leaves-out) ignores for
+  `config/django-debug` or `config/flask-debug` is left out here too.
 
 Another Dockerfile, script or settings file in the repository is not read.
 
@@ -230,9 +264,14 @@ and the change to make. These are serious:
 - Flask's or Django's debug mode is on in production;
 - Django's `SECRET_KEY` is written in the settings, or has a fallback value there.
 
-**A lesser finding is shown as a warning** and the plan is written: the server trusts forwarded
-headers from any address, Django's `SECRET_KEY` falls back to a random key, or Django takes the
-request's scheme from a header any client can send.
+**A lesser finding is shown as a warning** and the plan is written:
+
+- the server trusts forwarded headers from any address;
+- Django's `SECRET_KEY` falls back to a random key;
+- Django takes the request's scheme from a header any client can send;
+- Flask's `app.run(debug=True)` is under `if __name__ == "__main__":` and OpsCrew writes the
+  Dockerfile. Its server imports the app and never runs that block. With your own Dockerfile or
+  Railpack, which may run the file itself, the same line refuses the plan.
 
 Design knows the names of the app's environment variables, never their values, so a value you set
 later, such as `DEBUG=1`, is not part of this check.
@@ -240,8 +279,16 @@ later, such as `DEBUG=1`, is not part of this check.
 ## After you change a setting
 
 The server's command and its workers' budget are written into the Dockerfile, and
-`npx opscrew adapt` leaves a Dockerfile that exists as it is. When the plan's Python settings no
-longer match the Dockerfile in the repository, design warns. Then:
+`npx opscrew adapt` leaves a Dockerfile that exists as it is. So design compares the Dockerfile in
+the repository with the one it would write for the plan: the runtime, `pythonWorkers`,
+`pythonWorkerMemoryMb`, `pythonMaxRequests`, `pythonInterface` and the application the server
+starts. When one differs it warns and names it, with both values:
+
+```text
+Dockerfile was written for other Python settings than the plan's: app.build.pythonWorkers (not set in the Dockerfile, 3 in the plan).
+```
+
+The warning comes back on every design until the Dockerfile matches the plan. To make it match:
 
 1. delete the Dockerfile;
 2. run `npx opscrew analyze`, `npx opscrew design` and `npx opscrew adapt`, which writes the
@@ -257,6 +304,11 @@ longer match the Dockerfile in the repository, design warns. Then:
 - **"OpsCrew found no ASGI or WSGI application in the app's code."** OpsCrew's Dockerfile starts
   the server with a module and its callable, such as `main:app`. Check that `npx opscrew analyze`
   reads the app's own folder, or build with your own Dockerfile.
+- **"OpsCrew can't write its Dockerfile for `pythonRuntime` …. The app's entrypoint … is not a
+  Python module and callable."** The app's code is in a folder or file Python can't import by
+  name, such as `my-api/main.py`. Rename it (`my_api`), or build with your own Dockerfile.
+  `npx opscrew adapt` stops for the same reason, before it changes anything: it never leaves a
+  runtime's Dockerfile to the Code-change agent.
 - **"Railpack builds this app's image … and starts Gunicorn …, not `pythonRuntime` …."** Set
   `app.build.builder` to `generated-dockerfile`, so OpsCrew writes the Dockerfile for the runtime
   you chose, or remove `pythonRuntime`.
