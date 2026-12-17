@@ -42,10 +42,12 @@ import {
 
 /**
  * OpsCrew's shared rules by their fixed `ref`, and the phase each is in: one rule per phase, but
- * two in the redirect phase (the `www` redirect, then plain HTTP to HTTPS).
+ * two in the WAF phase (the probe block, then the WordPress sites' probe block, T8313) and two in
+ * the redirect phase (the `www` redirect, then plain HTTP to HTTPS).
  */
 export const SHARED_RULES = {
   "opscrew-block-probes": { phase: "http_request_firewall_custom" },
+  "opscrew-block-probes-wordpress": { phase: "http_request_firewall_custom" },
   "opscrew-strict-tls": { phase: "http_config_settings" },
   "opscrew-www-redirect": { phase: "http_request_dynamic_redirect" },
   "opscrew-https-redirect": { phase: "http_request_dynamic_redirect" },
@@ -62,15 +64,31 @@ const REDIRECT_PHASE = SHARED_RULES["opscrew-www-redirect"].phase;
 /** Cloudflare refuses longer rule expressions (research R3). */
 const MAX_EXPRESSION_LENGTH = 4096;
 
-/** The paths the block rule matches, as today's `cloudflare-waf` module wrote them. */
-const PROBE_PATHS = [
-  'http.request.uri.path contains "/.env"',
-  'starts_with(http.request.uri.path, "/.git")',
+/** A WordPress site's sign-in (`/wp-login.php`) and the folder it is run from (Bedrock's are under `/wp`). */
+const WORDPRESS_SIGN_IN = [
   'http.request.uri.path contains "/wp-admin"',
   'http.request.uri.path contains "/wp-login.php"',
+];
+
+/** What the block rule matches, in order, as today's `cloudflare-waf` module wrote it. */
+const PROBE_MATCHES = [
+  'http.request.uri.path contains "/.env"',
+  'starts_with(http.request.uri.path, "/.git")',
+  ...WORDPRESS_SIGN_IN,
   'http.request.uri.path contains "/xmlrpc.php"',
   'http.request.uri.path contains "/phpmyadmin"',
-].join(" or ");
+];
+
+/** The paths the block rule matches. */
+const PROBE_PATHS = PROBE_MATCHES.join(" or ");
+
+/**
+ * The paths the WordPress sites' block rule matches (T8313): {@link PROBE_PATHS} without
+ * {@link WORDPRESS_SIGN_IN}, so the site's owner can sign in. `/xmlrpc.php` stays blocked.
+ */
+const WORDPRESS_PROBE_PATHS = PROBE_MATCHES.filter(
+  (match) => !WORDPRESS_SIGN_IN.includes(match),
+).join(" or ");
 
 /**
  * Where the redirect rule sends a `www` hostname: the same URL over HTTPS without `www.` (spike
@@ -128,6 +146,14 @@ const TEMPLATES: Record<SharedRuleRef, RuleTemplate> = {
     permission: "Zone → Zone WAF → Edit",
     restore: `set it back to the action Block, turned on, with the expression (http.host in {…its quoted hostnames…}) and (${PROBE_PATHS})`,
   },
+  "opscrew-block-probes-wordpress": {
+    description: "OpsCrew: block probes for secrets and admin panels (WordPress sign-in left open)",
+    action: "block",
+    suffix: ` and (${WORDPRESS_PROBE_PATHS})`,
+    label: "WAF custom rules",
+    permission: "Zone → Zone WAF → Edit",
+    restore: `set it back to the action Block, turned on, with the expression (http.host in {…its quoted hostnames…}) and (${WORDPRESS_PROBE_PATHS})`,
+  },
   "opscrew-strict-tls": {
     description: "OpsCrew: verify the origin certificate (Full (strict) TLS)",
     action: "set_config",
@@ -180,6 +206,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
       name: "Free",
       limits: {
         "opscrew-block-probes": 5,
+        "opscrew-block-probes-wordpress": 5,
         "opscrew-strict-tls": 10,
         "opscrew-www-redirect": 10,
         "opscrew-https-redirect": 10,
@@ -192,6 +219,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
       name: "Pro",
       limits: {
         "opscrew-block-probes": 20,
+        "opscrew-block-probes-wordpress": 20,
         "opscrew-strict-tls": 25,
         "opscrew-www-redirect": 25,
         "opscrew-https-redirect": 25,
@@ -204,6 +232,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
       name: "Business",
       limits: {
         "opscrew-block-probes": 100,
+        "opscrew-block-probes-wordpress": 100,
         "opscrew-strict-tls": 50,
         "opscrew-www-redirect": 50,
         "opscrew-https-redirect": 50,
@@ -216,6 +245,7 @@ const RULE_LIMITS = new Map<string, PlanLimits>([
       name: "Enterprise",
       limits: {
         "opscrew-block-probes": 1000,
+        "opscrew-block-probes-wordpress": 1000,
         "opscrew-strict-tls": 300,
         "opscrew-www-redirect": 300,
         "opscrew-https-redirect": 300,
@@ -368,6 +398,7 @@ export const SharedRecordSchema: z.ZodType<SharedRecord> = z.strictObject({
   zoneId: z.string().regex(/^[0-9a-f]{32}$/),
   hostnames: z.strictObject({
     "opscrew-block-probes": Hostnames,
+    "opscrew-block-probes-wordpress": Hostnames,
     "opscrew-strict-tls": Hostnames,
     "opscrew-www-redirect": Hostnames,
     "opscrew-https-redirect": Hostnames,
@@ -995,7 +1026,9 @@ function planRule(
   const rulesetId = entrypoint.id;
   if (!rule) {
     const plan = zonePlan === undefined ? undefined : RULE_LIMITS.get(zonePlan);
-    const count = entrypoint.rules.length + planned.filter((c) => c.kind === "add-rule").length;
+    // The phase's rules once the changes planned so far are made (a rule deleted frees its slot).
+    const planCount = (kind: RuleChange["kind"]) => planned.filter((c) => c.kind === kind).length;
+    const count = entrypoint.rules.length + planCount("add-rule") - planCount("delete-rule");
     if (plan && count >= plan.limits[ref]) return { finding: noRuleSlot(ref, count, plan) };
     return { changes: [{ kind: "add-rule", phase, rulesetId, rule: body }] };
   }

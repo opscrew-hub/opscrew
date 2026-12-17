@@ -37,6 +37,7 @@ const WAF = "http_request_firewall_custom";
 const CONFIG = "http_config_settings";
 const REDIRECT = "http_request_dynamic_redirect";
 const BLOCK = "opscrew-block-probes";
+const WORDPRESS = "opscrew-block-probes-wordpress";
 const TLS = "opscrew-strict-tls";
 const WWW = "opscrew-www-redirect";
 const HTTPS = "opscrew-https-redirect";
@@ -44,6 +45,10 @@ const PATHS =
   'http.request.uri.path contains "/.env" or starts_with(http.request.uri.path, "/.git") or http.request.uri.path contains "/wp-admin" or http.request.uri.path contains "/wp-login.php" or http.request.uri.path contains "/xmlrpc.php" or http.request.uri.path contains "/phpmyadmin"';
 const hostSet = (hosts: string[]) => `(http.host in {${hosts.map((h) => `"${h}"`).join(" ")}})`;
 const blockExpression = (hosts: string[]) => `${hostSet(hosts)} and (${PATHS})`;
+/** The paths a WordPress site's rule matches: all but its sign-in's, `/wp-admin` and `/wp-login.php`. */
+const WORDPRESS_PATHS =
+  'http.request.uri.path contains "/.env" or starts_with(http.request.uri.path, "/.git") or http.request.uri.path contains "/xmlrpc.php" or http.request.uri.path contains "/phpmyadmin"';
+const wordpressExpression = (hosts: string[]) => `${hostSet(hosts)} and (${WORDPRESS_PATHS})`;
 
 const A = ["shop.example.com", "www.shop.example.com"];
 const B = ["api.example.com"];
@@ -97,9 +102,10 @@ async function rejection(promise: Promise<unknown>): Promise<OpsCrewError> {
 }
 
 describe("SHARED_RULES", () => {
-  it("names each rule by its fixed ref: one per phase, two in the redirect phase", () => {
+  it("names each rule by its fixed ref: one per phase, two in the WAF and the redirect phase", () => {
     expect(SHARED_RULES).toEqual({
       "opscrew-block-probes": { phase: WAF },
+      "opscrew-block-probes-wordpress": { phase: WAF },
       "opscrew-strict-tls": { phase: CONFIG },
       "opscrew-www-redirect": { phase: REDIRECT },
       "opscrew-https-redirect": { phase: REDIRECT },
@@ -593,6 +599,175 @@ describe("the HTTPS redirect rule (T2842)", () => {
       "docs.example.com",
       "example.com",
       "www.example.com",
+    ]);
+  });
+});
+
+// T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+describe("the probe rule of WordPress sites (T8313)", () => {
+  const BLOG = ["blog.example.com"];
+  const DESCRIPTION =
+    "OpsCrew: block probes for secrets and admin panels (WordPress sign-in left open)";
+
+  it("blocks the other probe paths for a WordPress site, xmlrpc.php too, and not its sign-in", async () => {
+    const zone = new FakeZone();
+    const plan = await planFor(zone, { hostnames: { [WORDPRESS]: BLOG, [TLS]: BLOG } });
+    expect(plan.findings).toEqual([]);
+    expect(plan.changes[0]).toEqual({
+      kind: "create-entrypoint",
+      phase: WAF,
+      rule: {
+        ref: WORDPRESS,
+        description: DESCRIPTION,
+        expression: wordpressExpression(BLOG),
+        action: "block",
+        enabled: true,
+      },
+    });
+    const expression = (plan.changes[0] as { rule: { expression: string } }).rule.expression;
+    expect(expression).toContain('"/xmlrpc.php"');
+    expect(expression).not.toContain("/wp-admin");
+    expect(expression).not.toContain("/wp-login.php");
+
+    const result = await applyShared(clientFor(zone), plan, { approvedHash: plan.hash });
+    expect(result.record.hostnames).toEqual({ [WORDPRESS]: BLOG, [TLS]: BLOG });
+    expect(SharedRecordSchema.parse(JSON.parse(JSON.stringify(result.record)))).toEqual(
+      result.record,
+    );
+    expect(zone.opscrewRule(WAF, BLOCK)).toBeUndefined();
+    const again = await planFor(
+      zone,
+      { hostnames: { [WORDPRESS]: BLOG, [TLS]: BLOG } },
+      result.record,
+    );
+    expect(again).toMatchObject({ changes: [], findings: [] });
+  });
+
+  it("leaves another app's rule in the zone byte-identical, beside the WordPress sites' own", async () => {
+    const zone = new FakeZone();
+    await deploy(zone, { hostnames: both(A) });
+    const before = JSON.stringify(zone.opscrewRule(WAF, BLOCK));
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({ expression: blockExpression(A) });
+
+    const blog = await deploy(zone, { hostnames: { [WORDPRESS]: BLOG } });
+    expect(blog.plan.changes).toEqual([
+      {
+        kind: "add-rule",
+        phase: WAF,
+        rulesetId: expect.any(String),
+        rule: expect.objectContaining({ ref: WORDPRESS, expression: wordpressExpression(BLOG) }),
+      },
+    ]);
+    expect(JSON.stringify(zone.opscrewRule(WAF, BLOCK))).toBe(before);
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({
+      expression: wordpressExpression(BLOG),
+      action: "block",
+      enabled: true,
+    });
+    // A move finds the zone's OpsCrew apps by both rules' hostnames.
+    const facts = await inspectShared(clientFor(zone), {
+      zoneId: ZONE_ID,
+      accountId: ACCOUNT_ID,
+      access: false,
+    });
+    expect(sharedRuleHostnames(facts)).toEqual([...A, ...BLOG].sort());
+
+    // A second WordPress site joins the first one's rule; the last one's destroy deletes it.
+    const second = await deploy(zone, { hostnames: { [WORDPRESS]: B } });
+    expect(kinds(second.plan)).toEqual(["update-hostnames"]);
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({
+      expression: wordpressExpression([...B, ...BLOG]),
+    });
+    await deploy(zone, { hostnames: {} }, second.result.record);
+    const last = await deploy(zone, { hostnames: {} }, blog.result.record);
+    expect(kinds(last.plan)).toEqual(["delete-rule"]);
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+    expect(JSON.stringify(zone.opscrewRule(WAF, BLOCK))).toBe(before);
+  });
+
+  it("moves a site provisioned before from the common rule to the WordPress sites', through one approved plan", async () => {
+    const zone = new FakeZone();
+    await deploy(zone, { hostnames: both(A) });
+    const earlier = await deploy(zone, { hostnames: both(BLOG) });
+    const ruleId = zone.opscrewRule(WAF, BLOCK)?.id;
+
+    const plan = await planFor(
+      zone,
+      { hostnames: { [WORDPRESS]: BLOG, [TLS]: BLOG } },
+      earlier.result.record,
+    );
+    expect(plan.findings).toEqual([]);
+    expect(plan.changes).toEqual([
+      {
+        kind: "update-hostnames",
+        phase: WAF,
+        ref: BLOCK,
+        rulesetId: expect.any(String),
+        ruleId,
+        add: [],
+        remove: BLOG,
+      },
+      {
+        kind: "add-rule",
+        phase: WAF,
+        rulesetId: expect.any(String),
+        rule: expect.objectContaining({ ref: WORDPRESS, expression: wordpressExpression(BLOG) }),
+      },
+    ]);
+    // Nothing changes before the plan's hash is approved.
+    const error = await rejection(
+      applyShared(clientFor(zone), plan, { approvedHash: "0".repeat(64) }),
+    );
+    expect(error.code).toBe("PLAN_HASH_MISMATCH");
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+
+    const result = await applyShared(clientFor(zone), plan, { approvedHash: plan.hash });
+    expect(result.record.hostnames).toEqual({ [WORDPRESS]: BLOG, [TLS]: BLOG });
+    expect(zone.opscrewRule(WAF, BLOCK)).toMatchObject({ expression: blockExpression(A) });
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({
+      expression: wordpressExpression(BLOG),
+    });
+  });
+
+  it("the only app's move replaces the common rule in its ruleset, also where the plan's rule slots are all used", async () => {
+    const zone = new FakeZone();
+    zone.plan = "free";
+    for (let i = 0; i < 4; i++) {
+      zone.seedRule(WAF, {
+        description: `user ${i}`,
+        expression: `(http.host eq "u${i}.example.com")`,
+        action: "block",
+      });
+    }
+    const users = zone.userRulesText(WAF);
+    const earlier = await deploy(zone, { hostnames: { [BLOCK]: BLOG } });
+
+    const moved = await deploy(zone, { hostnames: { [WORDPRESS]: BLOG } }, earlier.result.record);
+    expect(kinds(moved.plan)).toEqual(["delete-rule", "add-rule"]);
+    expect(zone.opscrewRule(WAF, BLOCK)).toBeUndefined();
+    expect(zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({
+      expression: wordpressExpression(BLOG),
+    });
+    expect(zone.userRulesText(WAF)).toBe(users);
+  });
+
+  it("finds a WordPress rule changed outside OpsCrew and does not overwrite it", async () => {
+    const zone = new FakeZone();
+    const { result } = await deploy(zone, { hostnames: { [WORDPRESS]: BLOG } });
+    const rule = zone.opscrewRule(WAF, WORDPRESS) as { expression: string };
+    rule.expression = blockExpression(BLOG);
+    const plan = await planFor(
+      zone,
+      { hostnames: { [WORDPRESS]: [...BLOG, ...B] } },
+      result.record,
+    );
+    expect(plan.changes).toEqual([]);
+    expect(plan.findings).toMatchObject([
+      {
+        code: "rule-changed",
+        message: expect.stringContaining(`OpsCrew's shared rule "${DESCRIPTION}"`),
+        hint: expect.stringContaining(`and (${WORDPRESS_PATHS})`),
+      },
     ]);
   });
 });
