@@ -22,6 +22,7 @@ import {
   phpSwooleRecreateWarning,
   phpWordPressImage,
   splitDatabase,
+  thirdPartyEdgeId,
 } from "@opscrew/iac-templates";
 import {
   type AppBuild,
@@ -37,6 +38,7 @@ import {
   type PhpRuntime,
   type ProjectFacts,
 } from "@opscrew/plan-schema";
+import { sharedDesired } from "../provision/shared-cloudflare";
 
 /** The PHP fields of `app.build` ({@link PHP_BUILD_FIELD_KINDS}), any of them set. */
 export type PhpSettings = Partial<Pick<AppBuild, PhpBuildField>>;
@@ -702,6 +704,20 @@ export function phpPlanNotes(
  * blocks, and the two it leaves open there, which it blocks for every other app. Undefined for any
  * other app, and without the rule in front of it (`behindProbeRule` false).
  */
+/**
+ * True when one of OpsCrew's probe rules is in front of the plan's app: Cloudflare's shared rule
+ * lists its hostnames ({@link sharedDesired}: not on the user's Portainer unless the app is served
+ * through its tunnel), or Bunny.net, Gcore or Fastly proxies it (`dns.proxied`; an edge that only
+ * holds the DNS has no rule). False with `security.wafCustomRules` off, and without a domain.
+ */
+export function behindProbeRule(plan: DeployPlan): boolean {
+  const domain = plan.dns.domain;
+  if (domain === undefined || !plan.security.wafCustomRules) return false;
+  if (thirdPartyEdgeId(plan) !== undefined && plan.dns.proxied) return true;
+  if (plan.dns.provider !== "cloudflare") return false;
+  return (sharedDesired(plan, domain).hostnames["opscrew-block-probes"] ?? []).length > 0;
+}
+
 export function wordpressProbeNote(
   facts: Pick<ProjectFacts, "frameworks">,
   behindProbeRule: boolean,

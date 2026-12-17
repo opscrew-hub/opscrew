@@ -397,7 +397,7 @@ export function describeCloudflarePlan(
     note: [
       ...advice,
       ...notes,
-      "OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Rules OpsCrew did not create stay exactly as they are, in the same order.",
+      "OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule. Rules OpsCrew did not create stay exactly as they are, in the same order.",
     ].join("\n"),
     hashLabel: "Cloudflare plan hash",
     hash: plan.hash,

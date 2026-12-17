@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, makeFacts, writeArchitecture } from "../testing";
@@ -35,6 +35,31 @@ describe("isWordPressSite (T8313)", () => {
     expect(await isWordPressSite(deps.paths)).toBe(false);
     await writeArchitecture(deps.paths.files.architecture, "shop");
     expect(await isWordPressSite(deps.paths)).toBe(false);
+  });
+
+  it("reads only the frameworks: an analysis invalid in another field does not stop it", async () => {
+    // Drift, retarget, a Cloudflare move, Portainer and serverless plans all ask this.
+    for (const [name, expected] of [
+      ["wordpress", true],
+      ["laravel", false],
+    ] as const) {
+      const deps = await analyzed([name]);
+      const file = deps.paths.files.architecture;
+      const analysis = JSON.parse(await readFile(file, "utf8"));
+      await writeFile(file, JSON.stringify({ ...analysis, summary: 42, risks: "none" }));
+      expect(await isWordPressSite(deps.paths)).toBe(expected);
+    }
+  });
+
+  it("stops on frameworks it cannot read", async () => {
+    const deps = await analyzed(["wordpress"]);
+    const file = deps.paths.files.architecture;
+    const analysis = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(
+      file,
+      JSON.stringify({ ...analysis, facts: { ...analysis.facts, frameworks: "wordpress" } }),
+    );
+    await expect(isWordPressSite(deps.paths)).rejects.toMatchObject({ code: "ARTIFACT_INVALID" });
   });
 
   it("stops on an analysis it cannot read, rather than guess", async () => {

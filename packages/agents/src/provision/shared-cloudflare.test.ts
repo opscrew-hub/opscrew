@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   applyShared,
@@ -252,6 +252,10 @@ describe("a WordPress site's hostnames go into the probe rule that leaves its si
     expect(main?.details).toContain(
       "Block probes for secrets and admin panels on a WordPress site (/.env, /.git, /xmlrpc.php and /phpmyadmin stay blocked; /wp-admin and /wp-login.php stay open, so you can sign in): add shop.example.com",
     );
+    // The plan's closing note no longer says OpsCrew keeps a single rule of each kind.
+    expect(main?.details).toContain(
+      "OpsCrew keeps one rule of its own per kind of rule in the zone, listing the hostnames of every OpsCrew app there, and changes only this app's hostnames in it. Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule.",
+    );
   });
 
   it("plans every other app's rule as before, with or without an analysis", async () => {
@@ -297,6 +301,28 @@ describe("a WordPress site's hostnames go into the probe rule that leaves its si
     expect((await record(s)).hostnames).toEqual({ [WORDPRESS]: hosts, [TLS]: hosts });
     expect(s.zone.opscrewRule(WAF, BLOCK)).toBeUndefined();
     expect(s.zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({ action: "block", enabled: true });
+  });
+
+  it("stops when the site is in the common rule and its record is gone, rather than list it in both rules", async () => {
+    const s = await hetzner();
+    const plan = testPlan({ domain: "shop.example.com" });
+    const before = await planned(s, plan);
+    await applySharedCloudflare(s.deps, before as NonNullable<typeof before>, {
+      app: plan.app.name,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    await rm(s.deps.paths.files.cloudflareRecord);
+
+    await analyzed(s, true);
+    // The common probe rule would go on blocking the sign-in: the plan stops on it.
+    await expect(planned(s, plan)).rejects.toMatchObject({
+      message: expect.stringContaining(
+        'shop.example.com is already in OpsCrew\'s shared rule "OpsCrew: block probes for secrets and admin panels" in this zone, but this app did not add it',
+      ),
+    });
+    expect(s.zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
   });
 });
 

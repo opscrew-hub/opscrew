@@ -27,7 +27,6 @@ import {
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
   serviceSpec,
-  thirdPartyEdgeId,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
 import {
@@ -218,6 +217,7 @@ import {
   tunnelNeedsCloudflareDomain,
 } from "./own";
 import {
+  behindProbeRule,
   designPhpBuild,
   phpPlanNotes,
   phpSetFlags,
@@ -2101,12 +2101,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     for (const warning of notes.warnings) warn(warning);
   }
   // A WordPress site behind Cloudflare's, Bunny.net's, Gcore's or Fastly's probe rule (T8313).
-  const probes = wordpressProbeNote(
-    facts,
-    plan.security.wafCustomRules &&
-      plan.dns.domain !== undefined &&
-      (plan.dns.provider === "cloudflare" || thirdPartyEdgeId(plan) !== undefined),
-  );
+  const probes = wordpressProbeNote(facts, behindProbeRule(plan));
   if (probes !== undefined) reporter.info(say(probes));
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
