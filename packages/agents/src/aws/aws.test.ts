@@ -3556,6 +3556,42 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
     expect(await design(sampleFacts().frameworks, CLOUDFRONT)).not.toContain(note);
   });
 
+  // T8315: CloudFront follows security.wafCustomRules and security.wordpressXmlrpc, which are the
+  // user's in plan.yaml.
+  it("design keeps the probe rule's two settings on a re-design, and its note follows them", async () => {
+    const { deps } = await createTestDeps();
+    await analyzedAs(deps, [{ name: "wordpress", path: "." }]);
+    const design = () =>
+      runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        allowWorkspaceFallback: true,
+        setFlags: CLOUDFRONT,
+      });
+    const first = await design();
+    expect(first.plan.security.wafCustomRules).toBe(true);
+    expect(first.plan.security).not.toHaveProperty("wordpressXmlrpc");
+    expect(first.lines.join("\n")).toContain("set security.wordpressXmlrpc: true");
+
+    const edited = (security: Partial<DeployPlan["security"]>) =>
+      writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        security: { ...first.plan.security, ...security },
+      });
+    await edited({ wordpressXmlrpc: true });
+    const open = await design();
+    expect(open.plan.security).toMatchObject({ wafCustomRules: true, wordpressXmlrpc: true });
+    expect(open.lines.join("\n")).toContain(
+      "and /xmlrpc.php for Jetpack and the WordPress mobile apps",
+    );
+
+    await edited({ wafCustomRules: false });
+    const off = await design();
+    expect(off.plan.security.wafCustomRules).toBe(false);
+    expect(off.plan.security).not.toHaveProperty("wordpressXmlrpc");
+    // No rule in front of the site: nothing to say about its paths.
+    expect(off.lines.join("\n")).not.toContain("/wp-login.php open");
+  });
+
   it("CloudFront leaves a WordPress site's sign-in open, in provision and in drift's render alike", async () => {
     const live = {
       setFlags: CLOUDFRONT,

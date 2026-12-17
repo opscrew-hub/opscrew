@@ -33,7 +33,7 @@ import {
   managedSymfonyEnv,
   planPhpFieldsNotUsed,
 } from "../design/managed-php";
-import { phpSetFlags, wordpressProbeNote } from "../design/php-runtime";
+import { phpSetFlags, wordpressProbeNote, wordpressXmlrpcIgnored } from "../design/php-runtime";
 import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -360,12 +360,26 @@ export async function runAwsDesign(
   });
   lines.push(...php.lines);
   warnings.push(...php.warnings);
+  // The probe rule's two settings are the user's, kept on a re-design of the same cloud (T8315).
+  const probeSettings =
+    previous?.target.provider === "aws"
+      ? {
+          wafCustomRules: previous.security.wafCustomRules,
+          ...(previous.security.wordpressXmlrpc === undefined
+            ? {}
+            : { wordpressXmlrpc: previous.security.wordpressXmlrpc }),
+        }
+      : undefined;
   // A WordPress site behind CloudFront's probe rule (T8313).
   const probes = wordpressProbeNote(
     facts,
-    finalTarget.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE,
+    finalTarget.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE &&
+      probeSettings?.wafCustomRules !== false,
+    probeSettings?.wordpressXmlrpc === true,
   );
   if (probes !== undefined) lines.push(probes);
+  const xmlrpcIgnored = wordpressXmlrpcIgnored(probeSettings ?? {}, facts);
+  if (xmlrpcIgnored !== undefined) warnings.push(xmlrpcIgnored);
   // The PHP runtime's build, as the server path designs it, so adapt writes the same image (T8311).
   const phpBuild =
     php.timeout === undefined
@@ -465,6 +479,7 @@ export async function runAwsDesign(
     supplyChain: {
       sign: requirements.signImages ?? false,
     },
+    ...(probeSettings === undefined ? {} : { security: probeSettings }),
   });
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
