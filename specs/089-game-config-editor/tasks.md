@@ -180,7 +180,7 @@ them, and later tasks reuse them.
       - the BOM is kept;
     - **the self-check:** when it fails (forced through a test double), the result is a refusal,
       never output.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
 - [ ] T8904 [P] The line scanner, INI and key=value
@@ -207,7 +207,7 @@ them, and later tasks reuse them.
       - only blank, comment and `key=value` lines are accepted;
       - the final newline is kept, or kept missing;
     - **shared:** not UTF-8, NUL, a lone CR and more than 1 MiB are refused.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
 - [ ] T8905 [P] The properties adapter
@@ -221,7 +221,7 @@ them, and later tasks reuse them.
       escaped;
     - `/rcon.password` is never read: a test passes a grant list without it and checks the result;
     - the missing final newline stays missing.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
 - [ ] T8906 The edit core: values, revisions, writes, recovery, rollback
@@ -290,7 +290,7 @@ them, and later tasks reuse them.
         about 31 KiB;
       - with every value made only of `"` or `\`, it stays under 48 KiB;
       - the test asserts both bounds.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** xhigh.
 
 - [ ] T8907 The generated fragment
@@ -305,7 +305,7 @@ them, and later tasks reuse them.
     - the test fails when the committed fragment is stale;
     - the fragment, run under Node in a test, passes T8906's round trip on the Arma Reforger
       fixture.
-  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent`, then `pnpm --filter @opscrew/server-agent exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
 ## Wave 3: the agents on the server
