@@ -29,8 +29,10 @@ export type CheckedRead =
 const MIN_SECRET_LENGTH = 8;
 
 // The same name rule as `@opscrew/plan-schema`'s `isSecretGameConfigKey` (ADR 0043 D6), which
-// this package can't import: it runs on servers, bundled with Node built-ins only.
-const SECRET_KEY_TOKENS = new Set([
+// this code can't import: it runs on servers, bundled with Node built-ins only. A test checks that
+// the two agree.
+/** Name parts that make a name secret-shaped. */
+export const SECRET_KEY_TOKENS: ReadonlySet<string> = new Set([
   "PASSWORD",
   "PASSWD",
   "PASS",
@@ -59,7 +61,8 @@ const SECRET_KEY_TOKENS = new Set([
   "CERT",
   "CERTIFICATE",
 ]);
-const SECRET_KEY_SUBSTRINGS = [
+/** Words that make a name secret-shaped wherever they appear in it. */
+export const SECRET_KEY_SUBSTRINGS = [
   "password",
   "passwd",
   "secret",
@@ -89,8 +92,11 @@ export function isSecretConfigName(name: string): boolean {
     .some((part) => SECRET_KEY_TOKENS.has(part) || part.endsWith("PASS") || part.endsWith("PW"));
 }
 
-/** A `name=` or `name:` assignment, the name optionally in quotes. */
-const ASSIGNMENT = /([A-Za-z0-9_.-]+)["']?\s*[:=]/g;
+/**
+ * A `name=` or `name:` assignment, the name optionally in quotes. The name starts where a run of
+ * name characters starts, so a long run is scanned once rather than once from each character.
+ */
+const ASSIGNMENT = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)["']?\s*[:=]/g;
 
 /**
  * True when `text` holds a secret-shaped `name=` or `name:` assignment (Palworld's

@@ -1,4 +1,5 @@
 import { fakeSecret } from "@opscrew/core/testing";
+import { isSecretGameConfigKey } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { FieldRead, GameConfigField } from "./adapter";
 import {
@@ -6,6 +7,8 @@ import {
   checkRead,
   isSecretConfigName,
   isSensitiveText,
+  SECRET_KEY_SUBSTRINGS,
+  SECRET_KEY_TOKENS,
   type ValueChecks,
 } from "./values";
 
@@ -68,6 +71,35 @@ describe("isSecretConfigName", () => {
       expect(isSecretConfigName(name), name).toBe(false);
     }
   });
+
+  it("agrees with @opscrew/plan-schema's isSecretGameConfigKey on its words and their variants", () => {
+    const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    // The lists here, the names plan-schema's rule names, words close to them, and ordinary names.
+    const words = [
+      ...SECRET_KEY_TOKENS,
+      ...SECRET_KEY_SUBSTRINGS,
+      ...["RCON_PASSWORD", "ADMIN_PASSWORD", "API_KEY", "ADMINPASS", "ServerPW", "rconpw"],
+      ...["PIN", "OTP", "HASH", "PASSPHRASE", "BEARER", "JWT", "SSH", "LICENSE", "SIGNATURE"],
+      ...["ServerName", "MaxPlayers", "Difficulty", "monkey", "keyboard", "passage", "compass"],
+      ...["Passive", "pawn", "Bypass", "hostname", "motd", "level-name", "Port", "Pwr", "Keys2"],
+    ];
+    const variants = words.flatMap((word) => [
+      word,
+      word.toLowerCase(),
+      word.toUpperCase(),
+      capital(word),
+      `Admin${capital(word)}`,
+      `admin_${word.toLowerCase()}`,
+      `server.${word.toLowerCase()}.value`,
+      `x${word.toLowerCase()}`,
+      `${word.toUpperCase()}S`,
+      `My${capital(word)}Name`,
+      `${word.toLowerCase()}-2`,
+    ]);
+    for (const name of variants) {
+      expect(isSecretConfigName(name), name).toBe(isSecretGameConfigKey(name));
+    }
+  });
 });
 
 describe("isSensitiveText", () => {
@@ -89,6 +121,17 @@ describe("isSensitiveText", () => {
 
   it("ignores known secrets shorter than 8 characters, as the redactors do", () => {
     expect(isSensitiveText("a short abc here", ["abc"])).toBe(false);
+  });
+
+  it("checks 1 MiB of name characters in well under a second", () => {
+    const run = "a".repeat(1024 * 1024);
+    for (const text of [run, `${run}=x`, `${run}Password=x`]) {
+      const start = performance.now();
+      isSensitiveText(text, []);
+      expect(performance.now() - start, text.slice(-12)).toBeLessThan(1000);
+    }
+    expect(isSensitiveText(`${run}Password=x`, [])).toBe(true);
+    expect(isSensitiveText(`${run}=x`, [])).toBe(false);
   });
 
   it("leaves ordinary text alone", () => {

@@ -20,6 +20,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "@opscrew/plan-schema": "workspace:*",
     "esbuild": "^0.28.2"
   }
 }
