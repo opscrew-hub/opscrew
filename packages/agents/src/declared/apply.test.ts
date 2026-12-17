@@ -318,7 +318,7 @@ describe("applyDeclared", () => {
       const error = errorOf(() => env([{ name: "STRIPE_SECRET_KEY", buildSecret: true }]));
       expect(error.message).toContain(`${FILE} declares what the plan cannot take:`);
       expect(error.message).toContain(
-        "is refused with OpsCrew's Dockerfile: no step of it reads a build secret named STRIPE_SECRET_KEY",
+        "is refused with OpsCrew's Dockerfile: it takes the mark only for a PHP app's COMPOSER_AUTH",
       );
       expect(error.hint).toContain(`Change it in ${FILE}`);
     });

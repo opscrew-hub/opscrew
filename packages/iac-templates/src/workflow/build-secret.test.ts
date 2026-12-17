@@ -175,69 +175,96 @@ describe("GitLab CI, Azure Pipelines and Bitbucket Pipelines: the build of a pla
     },
   );
 
+  /**
+   * Runs the rendered build script with a `docker` that records its arguments and what the
+   * secret's file holds during the build, then ends with `exit`; `left` is what the script left in
+   * its temp folder.
+   */
+  function runBuild(exit: number) {
+    const plan = on(platforms[0]?.[1] ?? {}, true);
+    const [script] = dockerBuildLines(plan, "registry.example.com/acme/shop:test");
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-build-secret-"));
+    const posix = (path: string) => path.replace(/\\/g, "/");
+    try {
+      const bin = join(dir, "bin");
+      const context = join(dir, "repo");
+      const temp = join(dir, "tmp");
+      for (const folder of [bin, context, temp]) mkdirSync(folder);
+      const argsLog = join(dir, "args.log");
+      const seen = join(dir, "seen.txt");
+      const where = join(dir, "where.txt");
+      writeFileSync(
+        join(bin, "docker"),
+        [
+          "#!/bin/sh",
+          `: > "${posix(argsLog)}"`,
+          'for arg in "$@"; do',
+          `  printf '%s\\n' "$arg" >> "${posix(argsLog)}"`,
+          '  case "$arg" in',
+          "    id=COMPOSER_AUTH,src=*)",
+          '      src="${arg#*src=}"',
+          `      cat "$src" > "${posix(seen)}"`,
+          `      case "$src" in "$PWD"/*) echo inside ;; *) echo outside ;; esac > "${posix(where)}"`,
+          "      ;;",
+          "  esac",
+          "done",
+          `exit ${exit}`,
+        ].join("\n"),
+        "utf8",
+      );
+      chmodSync(join(bin, "docker"), 0o755);
+      const run = spawnSync(SH_BIN as string, ["-c", script as string], {
+        cwd: context,
+        env: {
+          ...process.env,
+          PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`,
+          TMPDIR: posix(temp),
+          [deploySecretName(plan, DEPLOY_SECRETS.buildEnv)]: "",
+          [deploySecretName(plan, DEPLOY_SECRETS.buildSecrets)]: `COMPOSER_AUTH=${value}\n`,
+        },
+        encoding: "utf8",
+      });
+      return {
+        status: run.status,
+        output: `${run.stdout}${run.stderr}`,
+        seen: readFileSync(seen, "utf8"),
+        where: readFileSync(where, "utf8").trim(),
+        args: readFileSync(argsLog, "utf8").split("\n"),
+        left: readdirSync(temp),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
   it.skipIf(!SH_BIN)(
     "the build script hands docker the value in a file outside the build context, removed afterwards, and prints nothing of it",
     () => {
-      const sh = SH_BIN as string;
-      const plan = on(platforms[0]?.[1] ?? {}, true);
-      const [script] = dockerBuildLines(plan, "registry.example.com/acme/shop:test");
-      const dir = mkdtempSync(join(tmpdir(), "opscrew-build-secret-"));
-      const posix = (path: string) => path.replace(/\\/g, "/");
-      try {
-        const bin = join(dir, "bin");
-        const context = join(dir, "repo");
-        const temp = join(dir, "tmp");
-        for (const folder of [bin, context, temp]) mkdirSync(folder);
-        const argsLog = join(dir, "args.log");
-        const seen = join(dir, "seen.txt");
-        const where = join(dir, "where.txt");
-        // A docker that records its arguments and what the secret's file holds during the build.
-        writeFileSync(
-          join(bin, "docker"),
-          [
-            "#!/bin/sh",
-            `: > "${posix(argsLog)}"`,
-            'for arg in "$@"; do',
-            `  printf '%s\\n' "$arg" >> "${posix(argsLog)}"`,
-            '  case "$arg" in',
-            "    id=COMPOSER_AUTH,src=*)",
-            '      src="${arg#*src=}"',
-            `      cat "$src" > "${posix(seen)}"`,
-            `      case "$src" in "$PWD"/*) echo inside ;; *) echo outside ;; esac > "${posix(where)}"`,
-            "      ;;",
-            "  esac",
-            "done",
-          ].join("\n"),
-          "utf8",
-        );
-        chmodSync(join(bin, "docker"), 0o755);
-        const run = spawnSync(sh, ["-c", script as string], {
-          cwd: context,
-          env: {
-            ...process.env,
-            PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`,
-            TMPDIR: posix(temp),
-            [deploySecretName(plan, DEPLOY_SECRETS.buildEnv)]: "",
-            [deploySecretName(plan, DEPLOY_SECRETS.buildSecrets)]: `COMPOSER_AUTH=${value}\n`,
-          },
-          encoding: "utf8",
-        });
-        expect(run.status, run.stderr).toBe(0);
-        // The whole JSON, quotes and all, reached the build as the secret's file.
-        expect(readFileSync(seen, "utf8")).toBe(value);
-        const args = readFileSync(argsLog, "utf8").split("\n");
-        const mount = args.find((arg) => arg.startsWith("id=COMPOSER_AUTH,src="));
-        expect(mount).toBeDefined();
-        expect(args[args.indexOf(mount as string) - 1]).toBe("--secret");
-        expect(args).not.toContain("--build-arg");
-        expect(args.join("\n")).not.toContain(token);
-        expect(`${run.stdout}${run.stderr}`).not.toContain(token);
-        // The file was outside the build context, and its folder is gone once the script ends.
-        expect(readFileSync(where, "utf8").trim()).toBe("outside");
-        expect(readdirSync(temp)).toEqual([]);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      const build = runBuild(0);
+      expect(build.status, build.output).toBe(0);
+      // The whole JSON, quotes and all, reached the build as the secret's file.
+      expect(build.seen).toBe(value);
+      const mount = build.args.find((arg) => arg.startsWith("id=COMPOSER_AUTH,src="));
+      expect(mount).toBeDefined();
+      expect(build.args[build.args.indexOf(mount as string) - 1]).toBe("--secret");
+      expect(build.args).not.toContain("--build-arg");
+      expect(build.args.join("\n")).not.toContain(token);
+      expect(build.output).not.toContain(token);
+      // The file was outside the build context, and its folder is gone once the script ends.
+      expect(build.where).toBe("outside");
+      expect(build.left).toEqual([]);
+    },
+  );
+
+  it.skipIf(!SH_BIN)(
+    "a build that fails leaves no file of the value behind either, and prints nothing of it",
+    () => {
+      const build = runBuild(1);
+      expect(build.status).toBe(1);
+      // The build had the secret's file, and the script's exit removed its folder all the same.
+      expect(build.seen).toBe(value);
+      expect(build.left).toEqual([]);
+      expect(build.output).not.toContain(token);
     },
   );
 });
