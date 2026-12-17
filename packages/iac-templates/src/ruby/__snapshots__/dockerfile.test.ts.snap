@@ -30,9 +30,10 @@ RUN bundle install && rm -rf ~/.bundle "\${BUNDLE_PATH}"/ruby/*/cache "\${BUNDLE
 RUN bundle exec bootsnap precompile -j 1 --gemfile
 COPY . ./
 RUN bundle exec bootsnap precompile -j 1 app/ lib/
-# The assets, compiled with Rails' throwaway SECRET_KEY_BASE_DUMMY for this step only: the app's
-# secrets are set only when the container runs.
-RUN SECRET_KEY_BASE_DUMMY=1 bundle exec rails assets:precompile && rm -rf tmp/cache
+# The assets, compiled with throwaway keys set on this line only: SECRET_KEY_BASE_DUMMY for
+# Rails 7.1 and later (the key file it may write goes after), and a fixed placeholder
+# SECRET_KEY_BASE for older Rails. The app's secrets are set only when the container runs.
+RUN SECRET_KEY_BASE_DUMMY=1 SECRET_KEY_BASE=opscrew-assets-precompile-placeholder bundle exec rails assets:precompile && rm -rf tmp/cache tmp/local_secret.txt
 
 # The image: Ruby and the app's gems and files, no compiler, jemalloc as Ruby's allocator.
 FROM base

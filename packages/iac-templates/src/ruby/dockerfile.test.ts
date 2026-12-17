@@ -1,11 +1,13 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell variables in the rendered Dockerfile, not JavaScript.
 
+import { randomBytes } from "node:crypto";
 import {
   type ProjectFacts,
   RUBY_RUNTIME_MATRIX,
   RUBY_RUNTIMES,
   RUBY_VERSIONS,
 } from "@opscrew/plan-schema";
+import { createSecretsScanner, scanDockerfile } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { nodeDebianImage } from "../docker/images";
 import { jsInstall } from "../docker/stacks";
@@ -63,6 +65,12 @@ const PUMA_WEB = {
     "--threads=${RAILS_MAX_THREADS}:${RAILS_MAX_THREADS}",
   ],
 };
+
+/** The fixed, non-secret key the asset step gives Rails before 7.1, which ignores the dummy one. */
+const PLACEHOLDER_KEY = "opscrew-assets-precompile-placeholder";
+
+/** The asset step, with Rails' throwaway keys inline on its RUN line only. */
+const ASSETS = `RUN SECRET_KEY_BASE_DUMMY=1 SECRET_KEY_BASE=${PLACEHOLDER_KEY} bundle exec rails assets:precompile && rm -rf tmp/cache tmp/local_secret.txt`;
 
 function render(
   options: Partial<Omit<RubyImageOptions, "build">> & { build?: Partial<RubyImageBuild> } = {},
@@ -137,7 +145,7 @@ describe("rubyRuntimeDockerfile: the stages", () => {
       "RUN bundle exec bootsnap precompile -j 1 --gemfile",
       "COPY . ./",
       "RUN bundle exec bootsnap precompile -j 1 app/ lib/",
-      "RUN SECRET_KEY_BASE_DUMMY=1 bundle exec rails assets:precompile && rm -rf tmp/cache",
+      ASSETS,
     ]);
   });
 
@@ -235,16 +243,50 @@ describe("rubyRuntimeDockerfile: YJIT and jemalloc", () => {
 });
 
 describe("rubyRuntimeDockerfile: secrets", () => {
-  it("compiles the assets with SECRET_KEY_BASE_DUMMY for that step only, and never names a real secret", () => {
+  it("compiles the assets with Rails' throwaway keys on that RUN line only, and never names a real secret", () => {
     const dockerfile = render();
     const named = instructions(dockerfile).filter((line) => line.includes("SECRET_KEY_BASE"));
-    expect(named).toEqual([
-      "RUN SECRET_KEY_BASE_DUMMY=1 bundle exec rails assets:precompile && rm -rf tmp/cache",
-    ]);
+    expect(named).toEqual([ASSETS]);
     expect(dockerfile).not.toContain("RAILS_MASTER_KEY");
     expect(dockerfile).not.toContain("master.key");
     expect(dockerfile).not.toMatch(/^ARG /m);
     expect(dockerfile).not.toMatch(/--mount=type=secret/);
+  });
+
+  it("keeps the placeholder key out of the image's stage and of every ENV and ARG", () => {
+    for (const app of [RAILS_8, { ...RAILS_8, assetPipelines: ["sprockets"] }]) {
+      const dockerfile = render({ app });
+      const { build, runtime } = stages(dockerfile);
+      expect(instructions(build)).toContain(ASSETS);
+      expect(runtime).not.toContain("SECRET_KEY_BASE");
+      expect(runtime).not.toContain(PLACEHOLDER_KEY);
+      const declared = instructions(dockerfile).filter((line) => /^(ENV|ARG) /.test(line));
+      expect(declared.filter((line) => line.includes("SECRET_KEY_BASE"))).toEqual([]);
+      expect(declared.filter((line) => line.includes(PLACEHOLDER_KEY))).toEqual([]);
+    }
+  });
+
+  it("gives the asset step a placeholder key that OpsCrew's secret checks don't take for a real one", async () => {
+    const scan = (text: string) =>
+      createSecretsScanner().scan({
+        rootDir: "/repository",
+        files: ["Dockerfile"],
+        readFile: async () => text,
+        offline: true,
+        fetch: async () => {
+          throw new Error("The scan is offline.");
+        },
+        runner: { run: async () => ({ exitCode: 127, stdout: "", stderr: "not found" }) },
+      });
+    const dockerfile = render();
+    expect(await scan(dockerfile)).toEqual([]);
+    const dockerfileSecrets = scanDockerfile("Dockerfile", dockerfile).filter((f) =>
+      f.ruleId.includes("secret"),
+    );
+    expect(dockerfileSecrets).toEqual([]);
+    // The same line with a random key in its place is a finding: the check reads that line.
+    const random = dockerfile.replace(PLACEHOLDER_KEY, randomBytes(32).toString("hex"));
+    expect((await scan(random)).map((f) => f.ruleId)).toEqual(["secrets/generic-high-entropy"]);
   });
 });
 
@@ -349,10 +391,13 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails and cssbundling-rails
   const YARN = facts({ languages: ["javascript", "ruby"], packageManager: "yarn" });
   const node = nodeDebianImage("24");
 
-  it.each([["jsbundling"], ["cssbundling"]])(
+  it.each([
+    ["jsbundling-rails", ["jsbundling", "propshaft"]],
+    ["cssbundling-rails", ["cssbundling", "propshaft"]],
+  ])(
     "copies the pinned Node.js into the build stage and installs the packages before the assets (%s)",
-    (pipeline) => {
-      const app = { ...RAILS_8, assetPipelines: [pipeline, "propshaft"] };
+    (_name, assetPipelines) => {
+      const app = { ...RAILS_8, assetPipelines };
       const { build, runtime } = stages(render({ app }, YARN));
       const steps = instructions(build as string);
       const at = (needle: string) => steps.findIndex((line) => line.includes(needle));
@@ -364,9 +409,7 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails and cssbundling-rails
       expect(steps).toContain(`RUN ${jsInstall(YARN)}`);
       expect(at(jsInstall(YARN))).toBeGreaterThan(at("COPY . ./"));
       expect(at(jsInstall(YARN))).toBeLessThan(at("assets:precompile"));
-      expect(steps.at(-1)).toBe(
-        "RUN SECRET_KEY_BASE_DUMMY=1 bundle exec rails assets:precompile && rm -rf tmp/cache node_modules",
-      );
+      expect(steps.at(-1)).toBe(`${ASSETS} node_modules`);
       expect(runtime).not.toContain("node");
     },
   );
@@ -379,18 +422,21 @@ describe("rubyRuntimeDockerfile: Node for jsbundling-rails and cssbundling-rails
     expect(render({ app }, YARN)).not.toMatch(/node/i);
   });
 
-  it("refuses a front end built with Bun, which the image has no Node for", () => {
-    const app = { ...RAILS_8, assetPipelines: ["jsbundling", "propshaft"] };
-    const bun = facts({ languages: ["javascript", "ruby"], packageManager: "bun" });
-    expect(() => render({ app }, bun)).toThrow(
-      expect.objectContaining({
-        code: "INVALID_INPUT",
-        message:
-          "OpsCrew's Ruby images build jsbundling-rails and cssbundling-rails front ends with npm, pnpm or Yarn, and this app uses bun.",
-        hint: "Build the front end with npm, pnpm or Yarn (set packageManager in package.json), or build the image with your own Dockerfile.",
-      }),
-    );
-  });
+  it.each([["jsbundling", "propshaft"]])(
+    "refuses a front end built with Bun, which the image has no Node for (%s)",
+    (...assetPipelines) => {
+      const app = { ...RAILS_8, assetPipelines };
+      const bun = facts({ languages: ["javascript", "ruby"], packageManager: "bun" });
+      expect(() => render({ app }, bun)).toThrow(
+        expect.objectContaining({
+          code: "INVALID_INPUT",
+          message:
+            "OpsCrew's Ruby images build jsbundling-rails and cssbundling-rails front ends with npm, pnpm or Yarn, and this app uses bun.",
+          hint: "Build the front end with npm, pnpm or Yarn (set packageManager in package.json), or build the image with your own Dockerfile.",
+        }),
+      );
+    },
+  );
 
   it("names a Node.js image it found no digest for in the header", () => {
     const app = { ...RAILS_8, assetPipelines: ["jsbundling", "propshaft"] };

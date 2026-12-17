@@ -9,9 +9,11 @@
  * - `build`: compilers and the headers of the app's native gems (and of its database's client
  *   library), only here; the gems; for a Rails app with Bootsnap its cache, compiled into
  *   `/app/.bootsnap`, which the app reads read-only (`BOOTSNAP_READONLY`: the app's files are
- *   root's); for jsbundling-rails and cssbundling-rails the pinned Node.js and the front end's
- *   packages; and for a Rails app with an asset pipeline the assets, compiled with Rails' throwaway
- *   `SECRET_KEY_BASE_DUMMY` for that step only: no real secret (`SECRET_KEY_BASE`,
+ *   root's); for jsbundling-rails and cssbundling-rails the pinned Node.js and the
+ *   front end's packages; and for a Rails app with an asset pipeline the assets, compiled with
+ *   throwaway keys set inline on that RUN line only (Rails 7.1+'s `SECRET_KEY_BASE_DUMMY`, and
+ *   {@link ASSETS_PLACEHOLDER_KEY} as `SECRET_KEY_BASE` for older Rails, which ignores the dummy),
+ *   never in an `ENV` or `ARG`, so neither reaches the image: no real secret (`SECRET_KEY_BASE`,
  *   `RAILS_MASTER_KEY`, `config/master.key`) reaches the build, and `.dockerignore` keeps `*.key`
  *   out of it.
  * - the image: `base` with jemalloc (`libjemalloc2`, preloaded from one path on amd64 and arm64)
@@ -123,6 +125,13 @@ const HEREDOC = "OPSCREW_EOF";
 
 /** The asset gems whose build runs Node.js and a package manager. */
 const NODE_PIPELINES = ["jsbundling", "cssbundling"];
+
+/**
+ * The `SECRET_KEY_BASE` of the asset step, for Rails before 7.1, which ignores
+ * `SECRET_KEY_BASE_DUMMY` and won't boot without a key: fixed, public and plainly not a secret
+ * (OpsCrew's secret scan takes it for the placeholder it is), set on that RUN line only.
+ */
+const ASSETS_PLACEHOLDER_KEY = "opscrew-assets-precompile-placeholder";
 
 /**
  * The Ruby minor the image is built with: `rubyVersion`, else the plan's Ruby runtime version (the
@@ -249,9 +258,10 @@ export function rubyRuntimeDockerfile(facts: ProjectFacts, options: RubyImageOpt
       : ["# The front end's packages, which the asset build bundles.", `RUN ${jsInstall(facts)}`]),
     ...(assets
       ? [
-          "# The assets, compiled with Rails' throwaway SECRET_KEY_BASE_DUMMY for this step only: the app's",
-          "# secrets are set only when the container runs.",
-          `RUN SECRET_KEY_BASE_DUMMY=1 bundle exec rails assets:precompile && rm -rf tmp/cache${node === undefined ? "" : " node_modules"}`,
+          "# The assets, compiled with throwaway keys set on this line only: SECRET_KEY_BASE_DUMMY for",
+          "# Rails 7.1 and later (the key file it may write goes after), and a fixed placeholder",
+          "# SECRET_KEY_BASE for older Rails. The app's secrets are set only when the container runs.",
+          `RUN SECRET_KEY_BASE_DUMMY=1 SECRET_KEY_BASE=${ASSETS_PLACEHOLDER_KEY} bundle exec rails assets:precompile && rm -rf tmp/cache tmp/local_secret.txt${node === undefined ? "" : " node_modules"}`,
         ]
       : []),
     "",
