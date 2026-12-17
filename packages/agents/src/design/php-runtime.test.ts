@@ -419,6 +419,57 @@ describe("designPhpBuild", () => {
       "The app uses Laravel Octane with Swoole, which OpsCrew doesn't run in this release yet: Railpack serves it with FrankenPHP, without Octane, until then.",
     ]);
     expect(designPhpBuild(input({ facts: facts() })).lines).toEqual([]);
+    // WordPress's diff names its settings and cron job changes too.
+    const site = designPhpBuild(
+      input({
+        facts: {
+          ...facts("wordpress"),
+          envVars: [
+            {
+              name: "WP_SITEURL",
+              files: [".env.example"],
+              clientExposed: false,
+              secretLikely: false,
+            },
+          ],
+        },
+        signals: signals({ wordpress: { layout: "classic" } }),
+      }),
+    );
+    expect(site.lines.slice(1)).toEqual([
+      "  app.build.builder: railpack → generated-dockerfile",
+      "  + app.build.phpRuntime: php-fpm",
+      "  + app.build.phpVersion: 8.4",
+      "  - app.env: WP_SITEURL (the image sets it from WP_HOME)",
+      "  + processes.cron: wp-cron (*/5 * * * *: php wp-cron.php)",
+    ]);
+  });
+
+  it("proposes no runtime the --set would refuse", () => {
+    // An extension OpsCrew can't build.
+    expect(
+      designPhpBuild(input({ facts: facts("symfony"), needs: { extensions: ["grpc"] } })).lines,
+    ).toEqual([]);
+    // Symfony's Tailwind binary that PHP-FPM's Alpine image can't run.
+    expect(
+      designPhpBuild(
+        input({
+          facts: facts("symfony"),
+          signals: signals({
+            assetMapper: { importmap: true, tailwind: { major: 3, binary: false } },
+          }),
+        }),
+      ).lines,
+    ).toEqual([]);
+    // No PHP minor OpsCrew pins.
+    expect(
+      designPhpBuild(
+        input({
+          facts: facts("wordpress"),
+          signals: signals({ phpVersion: { refused: "No pinned PHP fits ^7.4." } }),
+        }),
+      ).lines,
+    ).toEqual([]);
     expect(
       designPhpBuild(input({ builder: "own-dockerfile", facts: facts("wordpress") })).lines,
     ).toEqual([]);

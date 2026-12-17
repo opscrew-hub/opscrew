@@ -546,14 +546,39 @@ function proposals(
       "OpsCrew can serve this Symfony app with PHP-FPM behind nginx, in an image that compiles its settings for production (.env.local.php) and warms its cache before it starts.";
   }
   if (runtime === undefined || why === undefined) return [];
-  const minor = "minor" in signals.phpVersion ? signals.phpVersion.minor : undefined;
+  // What the --set would refuse is no proposal: no PHP minor OpsCrew pins, an extension it can't
+  // build, Symfony's Tailwind binary on PHP-FPM's Alpine image.
+  if (!("minor" in signals.phpVersion)) return [];
+  const minor = signals.phpVersion.minor as PhpMinor;
+  try {
+    requireExtensions(minor, runtime, {}, input.needs, framework);
+    if (runtime === "php-fpm" && framework === "symfony") requireAlpineTailwind(signals);
+  } catch (error) {
+    if (error instanceof OpsCrewError) return [];
+    throw error;
+  }
+  const cron =
+    framework === "wordpress"
+      ? wordpressCronJob(
+          { builder: "generated-dockerfile", php: { phpRuntime: runtime } },
+          input.facts,
+          signals,
+        )
+      : undefined;
+  // OpsCrew's PHP-FPM image sets WP_SITEURL from WP_HOME (plan.ts drops it).
+  const siteUrl =
+    framework === "wordpress" && input.facts.envVars.some((v) => v.name === "WP_SITEURL");
   return [
     `${why} To do so, run \`${input.command} --set build.phpRuntime=${runtime}\`; ${PLAN_FILE} would change:`,
     ...(input.builder === "generated-dockerfile"
       ? []
       : [`  app.build.builder: ${input.builder} → generated-dockerfile`]),
     `  + app.build.phpRuntime: ${runtime}`,
-    ...(minor === undefined ? [] : [`  + app.build.phpVersion: ${minor}`]),
+    `  + app.build.phpVersion: ${minor}`,
+    ...(siteUrl ? ["  - app.env: WP_SITEURL (the image sets it from WP_HOME)"] : []),
+    ...(cron === undefined
+      ? []
+      : [`  + processes.cron: ${cron.name} (${cron.schedule}: ${cron.command})`]),
   ];
 }
 
