@@ -324,7 +324,7 @@ async function builderFor(
         "PHASE_PRECONDITION",
         `OpsCrew's Dockerfile for the app's PHP runtime is rendered for ${from}, and the new side runs ${arch}. Nothing was changed.`,
         {
-          hint: `Move the app to a ${from} server, or set app.build.phpRuntime aside (remove it and its settings from opscrew/plan.yaml, then run opscrew design and opscrew adapt) before the move.`,
+          hint: `Move the app to an ${from} server, or, before the move, remove app.build.phpRuntime and its php* settings from opscrew/plan.yaml, then run opscrew design and opscrew adapt.`,
         },
       );
     }
