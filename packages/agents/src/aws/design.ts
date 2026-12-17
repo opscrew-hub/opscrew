@@ -197,6 +197,11 @@ export async function runAwsDesign(
   const declaredPath = toPosixRelative(deps.paths.root, deps.paths.files.declared);
   // A re-design keeps the user's app.env (see `keptAppEnv`).
   const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
+  // An AWS plan's `security` block is the user's, kept whole on a re-design (T8315): CloudFront's
+  // probe rule and its price follow `wafCustomRules` and `wordpressXmlrpc`, an ec2-compose host's
+  // SSH rule `sshAllowedCidrs`.
+  const keptSecurity = previous?.target.provider === "aws" ? previous.security : undefined;
+  const probeRuleOff = keptSecurity?.wafCustomRules === false ? { wafCustomRules: false } : {};
   if (noWebCheckOf({ declared: rawDeclared, previous, facts: rawFacts }) !== undefined) {
     throw refuseNoWebTarget(
       "AWS",
@@ -239,6 +244,7 @@ export async function runAwsDesign(
       requirements,
       preset,
       runsWorkers: running.length > 0,
+      ...probeRuleOff,
     });
     const { target, afterMonthlyUsd } = withWorkerTasks(
       plugin,
@@ -328,6 +334,7 @@ export async function runAwsDesign(
     const overridden = plugin.applyOverrides({
       target: finalTarget,
       setFlags: cloudFlags,
+      ...probeRuleOff,
     });
     finalTarget = AwsTargetSchema.parse(overridden.target);
     appliedOverrides = overridden.applied;
@@ -360,25 +367,15 @@ export async function runAwsDesign(
   });
   lines.push(...php.lines);
   warnings.push(...php.warnings);
-  // The probe rule's two settings are the user's, kept on a re-design of the same cloud (T8315).
-  const probeSettings =
-    previous?.target.provider === "aws"
-      ? {
-          wafCustomRules: previous.security.wafCustomRules,
-          ...(previous.security.wordpressXmlrpc === undefined
-            ? {}
-            : { wordpressXmlrpc: previous.security.wordpressXmlrpc }),
-        }
-      : undefined;
   // A WordPress site behind CloudFront's probe rule (T8313).
   const probes = wordpressProbeNote(
     facts,
     finalTarget.components.edge?.service === AWS_CLOUDFRONT_EDGE_SERVICE &&
-      probeSettings?.wafCustomRules !== false,
-    probeSettings?.wordpressXmlrpc === true,
+      keptSecurity?.wafCustomRules !== false,
+    keptSecurity?.wordpressXmlrpc === true,
   );
   if (probes !== undefined) lines.push(probes);
-  const xmlrpcIgnored = wordpressXmlrpcIgnored(probeSettings ?? {}, facts);
+  const xmlrpcIgnored = wordpressXmlrpcIgnored(keptSecurity ?? {}, facts);
   if (xmlrpcIgnored !== undefined) warnings.push(xmlrpcIgnored);
   // The PHP runtime's build, as the server path designs it, so adapt writes the same image (T8311).
   const phpBuild =
@@ -479,7 +476,7 @@ export async function runAwsDesign(
     supplyChain: {
       sign: requirements.signImages ?? false,
     },
-    ...(probeSettings === undefined ? {} : { security: probeSettings }),
+    ...(keptSecurity === undefined ? {} : { security: keptSecurity }),
   });
 
   const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
