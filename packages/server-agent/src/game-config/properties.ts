@@ -14,103 +14,24 @@
  *   newline (or the lack of one) are kept.
  */
 
+import {
+  type ConfigRefusal,
+  decodeConfigText,
+  encodeConfigText,
+  type FieldRead,
+  type FieldValue,
+  type GameConfigAdapter,
+  type GameConfigField,
+  isConfigRefusal,
+  type ParsedConfig,
+} from "./adapter";
+import { parseGameConfigPointer } from "./pointer";
+
 // ---------------------------------------------------------------------------------------------
-// PRIVATE COPY (T8905): the adapter interface of `./adapter` (T8903) and the parts of the shared
-// line scanner of `./lines` (T8904) this file needs, built beside them. When the wave merges,
-// replace this block with imports from `./adapter`, `./pointer` and `./lines`.
+// Line splitting for this adapter until T8904's shared scanner (`./lines`) lands: physical lines
+// with their endings, refusing a NUL and a lone CR. `decodeConfigText` handles UTF-8, the BOM and
+// the 1 MiB limit.
 // ---------------------------------------------------------------------------------------------
-
-type GameConfigFormat = "json" | "ini" | "properties" | "keyvalue";
-
-type RefusalCode =
-  | "unsupported-format"
-  | "unsupported-content"
-  | "ambiguous"
-  | "not-granted"
-  | "read-only"
-  | "sensitive"
-  | "invalid-value"
-  | "stale-revision"
-  | "bad-request"
-  | "missing-file"
-  | "path-escape"
-  | "not-regular-file"
-  | "owner-mismatch"
-  | "too-large"
-  | "game-running"
-  | "busy"
-  | "changed-during-write"
-  | "changed-after-write"
-  | "write-failed"
-  | "no-recovery";
-
-/** Why an adapter refused, never with any of the file's content. */
-interface ConfigRefusal {
-  code: RefusalCode;
-  line?: number;
-}
-
-type FieldValue = string | number | boolean;
-
-type GameConfigAccess = "read" | "read-write";
-
-type GameConfigField =
-  | {
-      pointer: string;
-      access?: GameConfigAccess;
-      type: "string";
-      maxLength: number;
-      enum?: readonly string[];
-    }
-  | {
-      pointer: string;
-      access?: GameConfigAccess;
-      type: "integer" | "number";
-      min: number;
-      max: number;
-    }
-  | {
-      pointer: string;
-      access?: GameConfigAccess;
-      type: "boolean";
-      text?: readonly [string, string];
-    };
-
-type FieldState = "set" | "missing" | "invalid" | "ambiguous";
-
-interface FieldRead {
-  pointer: string;
-  state: FieldState;
-  value?: FieldValue;
-}
-
-interface ParsedConfig {
-  readonly format: GameConfigFormat;
-}
-
-interface GameConfigAdapter<Doc extends ParsedConfig> {
-  readonly id: GameConfigFormat;
-  readonly version: number;
-  parse(bytes: Uint8Array): Doc | ConfigRefusal;
-  read(doc: Doc, fields: readonly GameConfigField[]): FieldRead[];
-  patch(
-    doc: Doc,
-    set: ReadonlyMap<string, FieldValue>,
-    fields: readonly GameConfigField[],
-  ): Uint8Array | ConfigRefusal;
-}
-
-/** RFC 6901 tokens of a pointer, or `undefined` when it isn't one. */
-function pointerTokens(pointer: string): string[] | undefined {
-  if (!pointer.startsWith("/") || /~(?![01])/.test(pointer)) return undefined;
-  return pointer
-    .slice(1)
-    .split("/")
-    .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"));
-}
-
-const MAX_FILE_BYTES = 1024 * 1024;
-const BOM = "\ufeff";
 
 /** One physical line: its text without the line ending, and the ending it had. */
 interface NaturalLine {
@@ -125,15 +46,9 @@ interface ScannedText {
 
 /** Decodes and splits a line-oriented config file, refusing what no line adapter accepts. */
 function scanLines(bytes: Uint8Array): ScannedText | ConfigRefusal {
-  if (bytes.length > MAX_FILE_BYTES) return { code: "too-large" };
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return { code: "unsupported-content" };
-  }
-  const bom = text.startsWith(BOM);
-  if (bom) text = text.slice(1);
+  const decoded = decodeConfigText(bytes);
+  if (isConfigRefusal(decoded)) return decoded;
+  const { text, bom } = decoded;
   const lines: NaturalLine[] = [];
   let start = 0;
   while (start < text.length) {
@@ -155,7 +70,7 @@ function scanLines(bytes: Uint8Array): ScannedText | ConfigRefusal {
 }
 
 // ---------------------------------------------------------------------------------------------
-// End of the private copy.
+// End of the line splitting.
 // ---------------------------------------------------------------------------------------------
 
 /** One `key` + value logical line of the file. */
@@ -264,7 +179,7 @@ function splitEntry(content: string): { rawKey: string; valueStart: number; sepa
 
 function parseProperties(bytes: Uint8Array): PropertiesDoc | ConfigRefusal {
   const scanned = scanLines(bytes);
-  if ("code" in scanned) return scanned;
+  if (isConfigRefusal(scanned)) return scanned;
   const { lines } = scanned;
   const entries: PropertiesEntry[] = [];
   for (let index = 0; index < lines.length; index++) {
@@ -389,8 +304,8 @@ function escapeValue(text: string): string {
 const PLAIN_KEY = /^[^\s=:\\#!][^\s=:\\]*$/;
 
 function keyOf(pointer: string): string | undefined {
-  const tokens = pointerTokens(pointer);
-  return tokens?.length === 1 && tokens[0] !== "" ? tokens[0] : undefined;
+  const tokens = parseGameConfigPointer(pointer);
+  return tokens.length === 1 && tokens[0] !== "" ? tokens[0] : undefined;
 }
 
 function readProperties(doc: PropertiesDoc, fields: readonly GameConfigField[]): FieldRead[] {
@@ -443,7 +358,7 @@ function patchProperties(
   const eol = doc.lines.find((line) => line.eol !== "")?.eol ?? "\n";
   const last = doc.lines[doc.lines.length - 1];
   const finalNewline = last !== undefined && last.eol !== "";
-  let out = doc.bom ? BOM : "";
+  let out = "";
   doc.lines.forEach((line, index) => {
     out += (texts[index] as string) + line.eol;
   });
@@ -453,8 +368,8 @@ function patchProperties(
   }
   if (doc.lines.length === 0 && added.length > 0) out = out.slice(0, -eol.length);
 
-  const bytes = new TextEncoder().encode(out);
-  return selfCheck(doc, bytes, expected) ? bytes : { code: "write-failed" };
+  const bytes = encodeConfigText({ text: out, bom: doc.bom });
+  return selfCheck(doc, bytes, expected) ? bytes : { code: "unsupported-content" };
 }
 
 /**
@@ -463,7 +378,7 @@ function patchProperties(
  */
 function selfCheck(doc: PropertiesDoc, bytes: Uint8Array, expected: Map<string, string>): boolean {
   const again = parseProperties(bytes);
-  if ("code" in again) return false;
+  if (isConfigRefusal(again)) return false;
   const before = doc.entries.map((entry) => [entry.key, expected.get(entry.key) ?? entry.value]);
   for (const [key, text] of expected) {
     if (!doc.entries.some((entry) => entry.key === key)) before.push([key, text]);
