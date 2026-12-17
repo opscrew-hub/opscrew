@@ -116,3 +116,9 @@
   - T8310 updates the guide pages: Cloudflare, Bunny, Fastly, Gcore and AWS.
   - The lead updates ADR 0014, ADR 0038, `docs/e2e*.md` and `specs/011-shared-cloudflare-zone/` in the Wave 3 branch before it merges.
 - **Bunny's module failing `tofu validate` with provider 0.20.3:** this was already on `main`, so it is tracked in #411, outside this feature.
+
+## Lead decisions (T8310, 2026-12-17)
+
+- **`xmlrpc.php` behind an edge:** it stays blocked for a WordPress site, as OpsCrew's probe rule has always blocked it for every app. T8306c's "it stays open by default" holds for the app itself: nginx doesn't deny it, so it is open without an edge. A per-app setting to open it behind the edge is T8315.
+- **Private Composer packages:** they are not supported yet. The guide says so, and T8314 builds it.
+- **The managed PHP matrix's `tmp` field** is removed, since nothing read it. OpsCrew mounts nothing at `/tmp` on a managed compute.
