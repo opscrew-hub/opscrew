@@ -134,8 +134,8 @@ export const PYTHON_RUNTIME_MATRIX = {
   },
   hypercorn: {
     builders: DOCKERFILES,
-    interfaces: ["asgi"],
-    frameworks: ASGI_FRAMEWORKS,
+    interfaces: ["asgi", "wsgi"],
+    frameworks: ["django", "fastapi", "flask", "python"],
     workers: true,
     maxRequests: true,
   },

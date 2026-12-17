@@ -101,20 +101,24 @@ describe("PYTHON_RUNTIME_MATRIX", () => {
   it("names the interfaces each runtime serves", () => {
     expect(PYTHON_RUNTIME_MATRIX.gunicorn.interfaces).toEqual(["wsgi"]);
     expect(PYTHON_RUNTIME_MATRIX.granian.interfaces).toEqual(["asgi", "wsgi", "rsgi"]);
-    for (const runtime of ["gunicorn-uvicorn", "uvicorn", "hypercorn", "daphne"] as const) {
+    // Hypercorn serves WSGI apps itself since 0.14.0.
+    expect(PYTHON_RUNTIME_MATRIX.hypercorn.interfaces).toEqual(["asgi", "wsgi"]);
+    for (const runtime of ["gunicorn-uvicorn", "uvicorn", "daphne"] as const) {
       expect(PYTHON_RUNTIME_MATRIX[runtime].interfaces, runtime).toEqual(["asgi"]);
     }
   });
 
   it("names the frameworks each runtime serves, for design to check against detection", () => {
     expect(PYTHON_RUNTIME_MATRIX.gunicorn.frameworks).toEqual(["django", "flask", "python"]);
-    expect(PYTHON_RUNTIME_MATRIX.granian.frameworks).toEqual([
-      "django",
-      "fastapi",
-      "flask",
-      "python",
-    ]);
-    for (const runtime of ["gunicorn-uvicorn", "uvicorn", "hypercorn"] as const) {
+    for (const runtime of ["granian", "hypercorn"] as const) {
+      expect(PYTHON_RUNTIME_MATRIX[runtime].frameworks, runtime).toEqual([
+        "django",
+        "fastapi",
+        "flask",
+        "python",
+      ]);
+    }
+    for (const runtime of ["gunicorn-uvicorn", "uvicorn"] as const) {
       expect(PYTHON_RUNTIME_MATRIX[runtime].frameworks, runtime).toEqual([
         "django",
         "fastapi",
@@ -393,9 +397,7 @@ describe("the declared build", () => {
 
   it("applies the rules once the fields they depend on are declared", () => {
     expect(
-      issuesOf(declared({ pythonRuntime: "hypercorn", pythonInterface: "wsgi" })).map(
-        (i) => i.path,
-      ),
+      issuesOf(declared({ pythonRuntime: "uvicorn", pythonInterface: "wsgi" })).map((i) => i.path),
     ).toEqual(["app.build.pythonInterface"]);
     expect(
       issuesOf(declared({ builder: "railpack", pythonRuntime: "daphne" })).map((i) => i.path),

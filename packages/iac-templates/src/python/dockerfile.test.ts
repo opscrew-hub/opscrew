@@ -1,5 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell variables in the rendered Dockerfile, not JavaScript.
-import { type AppBuild, type ProjectFacts, PYTHON_RUNTIMES } from "@opscrew/plan-schema";
+import {
+  type AppBuild,
+  type ProjectFacts,
+  PYTHON_RUNTIME_MATRIX,
+  PYTHON_RUNTIMES,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { renderDockerAssets } from "../docker";
 import { pythonImage } from "../docker/images";
@@ -53,6 +58,8 @@ const DJANGO_SRC_ASGI: PythonServedApp = {
 const FASTAPI_APP: PythonServedApp = { target: "app.main:api", framework: "fastapi" };
 const FLASK_FACTORY: PythonServedApp = { target: "app:create_app()", framework: "flask" };
 
+const WSGI_AT_ROOT = { target: "a:b", folder: ".", interface: "wsgi" } as const;
+
 function render(
   f: ProjectFacts,
   build: PythonImageBuild,
@@ -71,9 +78,7 @@ function render(
 
 /** The web command the entrypoint in `dockerfile` execs, as its last line. */
 function execLine(dockerfile: string): string {
-  const line = dockerfile
-    .split("\n")
-    .find((l) => l.startsWith("exec gunicorn") || l.startsWith("exec uvicorn"));
+  const line = dockerfile.split("\n").find((l) => l.startsWith("exec "));
   if (line === undefined) throw new Error("no exec line");
   return line;
 }
@@ -136,7 +141,7 @@ describe("the Gunicorn image (pythonRuntime gunicorn)", () => {
       webCommand: pythonWebCommand(
         "gunicorn",
         {},
-        { target: "config.wsgi:application", folder: "src" },
+        { target: "config.wsgi:application", folder: "src", interface: "wsgi" },
         8000,
       ),
     });
@@ -181,14 +186,14 @@ describe("pythonMaxRequests", () => {
   });
 
   it("gives a small maximum a jitter of 1, and 0 or absent means never", () => {
-    expect(
-      pythonWebCommand("gunicorn", { pythonMaxRequests: 5 }, { target: "a:b", folder: "." }, 1),
-    ).toContain("--max-requests-jitter=1");
+    expect(pythonWebCommand("gunicorn", { pythonMaxRequests: 5 }, WSGI_AT_ROOT, 1)).toContain(
+      "--max-requests-jitter=1",
+    );
     for (const pythonMaxRequests of [0, undefined]) {
       const words = pythonWebCommand(
         "uvicorn",
         pythonMaxRequests === undefined ? {} : { pythonMaxRequests },
-        { target: "a:b", folder: "." },
+        { ...WSGI_AT_ROOT, interface: "asgi" },
         1,
       );
       expect(words.join(" ")).not.toMatch(/max-requests/);
@@ -274,30 +279,202 @@ describe("the Uvicorn image (pythonRuntime uvicorn)", () => {
   });
 });
 
+describe("the Granian image (pythonRuntime granian)", () => {
+  const dockerfile = render(FASTAPI, { pythonRuntime: "granian" }, FASTAPI_APP);
+
+  it("runs Granian's sized workers over the app's interface, killing a worker only after the drain", () => {
+    expect(execLine(dockerfile)).toBe(
+      `exec granian --host=0.0.0.0 --port=8000 --interface=asgi "--workers=\${OPSCREW_PYTHON_WORKERS}" "--workers-kill-timeout=\${OPSCREW_PYTHON_DRAIN_SECONDS}" --respawn-failed-workers app.main:api`,
+    );
+  });
+
+  it("respawns a worker that dies, instead of stopping every worker and exiting", () => {
+    expect(execLine(dockerfile)).toContain(" --respawn-failed-workers ");
+  });
+
+  it("trusts no forwarded header itself: Granian has no setting for it, so the app's framework decides", () => {
+    expect(dockerfile).not.toMatch(/forwarded|proxy-headers/);
+  });
+
+  it("adds the pinned Granian when the app lacks it, and fails the build below 2.8.5", () => {
+    expect(dockerfile).toContain(
+      `RUN python -c "import granian" 2>/dev/null || pip install granian==${PYPI_PACKAGES.granian}`,
+    );
+    expect(dockerfile).toMatch(/m\.version\('granian'\).*\[:3\]\) >= \(2, 8, 5\)/);
+    expect(dockerfile).toContain("require granian>=2.8.5 in the app dependencies");
+    expect(dockerfile).not.toMatch(/gunicorn|uvicorn/);
+  });
+
+  it("sets Granian's budget", () => {
+    expect(dockerfile).toContain(
+      "ENV OPSCREW_PYTHON_CPU_MULTIPLIER=1 OPSCREW_PYTHON_RESERVE_MB=64 OPSCREW_PYTHON_PER_WORKER_MB=64\n",
+    );
+  });
+
+  it("serves Flask's app factory over WSGI (--factory, without the parentheses)", () => {
+    const flask = render(FLASK, { pythonRuntime: "granian" }, FLASK_FACTORY);
+    expect(execLine(flask)).toMatch(/ --interface=wsgi .* --factory app:create_app$/);
+  });
+
+  it("runs Django from manage.py's folder (--working-dir), over ASGI unless the plan says WSGI", () => {
+    const asgi = render(DJANGO, { pythonRuntime: "granian" }, DJANGO_SRC_ASGI);
+    expect(execLine(asgi)).toMatch(
+      / --interface=asgi .* --working-dir=\/app\/src config\.asgi:application$/,
+    );
+    const wsgi = render(
+      DJANGO,
+      { pythonRuntime: "granian", pythonInterface: "wsgi" },
+      DJANGO_SRC_WSGI,
+    );
+    expect(execLine(wsgi)).toMatch(/ --interface=wsgi .* config\.wsgi:application$/);
+  });
+
+  it("serves a plain RSGI app when the plan says so", () => {
+    const rsgi = render(
+      FASTAPI,
+      { pythonRuntime: "granian", pythonInterface: "rsgi" },
+      { target: "app:rsgi", framework: "python" },
+    );
+    expect(execLine(rsgi)).toContain(" --interface=rsgi ");
+  });
+});
+
+describe("the Hypercorn image (pythonRuntime hypercorn)", () => {
+  const dockerfile = render(FASTAPI, { pythonRuntime: "hypercorn" }, FASTAPI_APP);
+
+  it("runs one Hypercorn worker with the drain as its graceful timeout", () => {
+    expect(execLine(dockerfile)).toBe(
+      `exec hypercorn --bind=0.0.0.0:8000 --workers=1 "--graceful-timeout=\${OPSCREW_PYTHON_DRAIN_SECONDS}" app.main:api`,
+    );
+    expect(dockerfile).not.toMatch(/forwarded|proxy-headers/);
+  });
+
+  it("always runs one worker, whatever pythonWorkers says, and sizes none (pgjones/hypercorn#386)", () => {
+    for (const pythonWorkers of [undefined, "auto", 4] as const) {
+      const fixed = render(
+        FASTAPI,
+        pythonWorkers === undefined
+          ? { pythonRuntime: "hypercorn" }
+          : { pythonRuntime: "hypercorn", pythonWorkers },
+        FASTAPI_APP,
+      );
+      expect(execLine(fixed)).toContain(" --workers=1 ");
+      expect(fixed).not.toContain("OPSCREW_PYTHON_WORKERS");
+      expect(fixed).not.toContain("opscrew_python_size");
+      expect(fixed).toContain("# Hypercorn runs one worker: pgjones/hypercorn#386");
+    }
+  });
+
+  it("serves Flask's app factory over WSGI", () => {
+    const flask = render(FLASK, { pythonRuntime: "hypercorn" }, FLASK_FACTORY);
+    expect(execLine(flask)).toMatch(/ 'app:create_app\(\)'$/);
+  });
+
+  it("replaces a worker after pythonMaxRequests, with a tenth as jitter, and needs 0.16 for it", () => {
+    const limited = render(
+      FASTAPI,
+      { pythonRuntime: "hypercorn", pythonMaxRequests: 1000 },
+      FASTAPI_APP,
+    );
+    expect(execLine(limited)).toContain(" --max-requests=1000 --max-requests-jitter=100 ");
+    expect(limited).toMatch(/m\.version\('hypercorn'\).*>= \(0, 16\)/);
+  });
+
+  it("adds the pinned Hypercorn when the app lacks it, and fails the build below 0.14", () => {
+    expect(dockerfile).toContain(
+      `RUN python -c "import hypercorn" 2>/dev/null || pip install hypercorn==${PYPI_PACKAGES.hypercorn}`,
+    );
+    expect(dockerfile).toMatch(/m\.version\('hypercorn'\).*>= \(0, 14\)/);
+  });
+
+  it("runs Django from manage.py's folder (env --chdir, Hypercorn has no setting for it)", () => {
+    const django = render(DJANGO, { pythonRuntime: "hypercorn" }, DJANGO_SRC_ASGI);
+    expect(execLine(django)).toMatch(
+      /^exec env --chdir=\/app\/src hypercorn .* config\.asgi:application$/,
+    );
+  });
+});
+
+describe("the Daphne image (pythonRuntime daphne)", () => {
+  const dockerfile = render(DJANGO, { pythonRuntime: "daphne" }, DJANGO_SRC_ASGI);
+
+  it("runs Daphne's one process from manage.py's folder, with no workers and no sizer budget", () => {
+    expect(execLine(dockerfile)).toBe(
+      "exec env --chdir=/app/src daphne --bind=0.0.0.0 --port=8000 config.asgi:application",
+    );
+    expect(dockerfile).not.toContain("OPSCREW_PYTHON_CPU_MULTIPLIER");
+    expect(dockerfile).not.toContain("opscrew_python_size");
+  });
+
+  it("trusts no forwarded header: Daphne's --proxy-headers would take them from any address", () => {
+    expect(dockerfile).not.toContain("--proxy-headers");
+  });
+
+  it("adds the pinned Daphne when the app lacks it, and fails the build below 4.2.2", () => {
+    expect(dockerfile).toContain(
+      `RUN python -c "import daphne" 2>/dev/null || pip install daphne==${PYPI_PACKAGES.daphne}`,
+    );
+    expect(dockerfile).toMatch(/m\.version\('daphne'\).*>= \(4, 2, 2\)/);
+  });
+
+  it("runs Django with manage.py at the app's root as it is", () => {
+    const root = render(
+      DJANGO,
+      { pythonRuntime: "daphne" },
+      { target: "config.asgi:application", framework: "django" },
+    );
+    expect(execLine(root)).toBe("exec daphne --bind=0.0.0.0 --port=8000 config.asgi:application");
+  });
+});
+
 describe("the images' snapshots", () => {
   it.each([
     ["gunicorn, Django in src/, cron and a kept folder", DJANGO, "gunicorn", DJANGO_SRC_WSGI],
     ["gunicorn-uvicorn, FastAPI", FASTAPI, "gunicorn-uvicorn", FASTAPI_APP],
     ["uvicorn, FastAPI", FASTAPI, "uvicorn", FASTAPI_APP],
+    ["granian, Flask's app factory over WSGI", FLASK, "granian", FLASK_FACTORY],
+    ["hypercorn, Django in src/ over ASGI", DJANGO, "hypercorn", DJANGO_SRC_ASGI],
+    ["daphne, Django Channels in src/", DJANGO, "daphne", DJANGO_SRC_ASGI],
   ] as const)("%s", (name, f, runtime, app) => {
     const extra: Partial<PythonImageOptions> = name.includes("cron")
       ? { cron: "amd64", kept: { files: "/app/media" } }
       : {};
-    expect(
-      render(f, { pythonRuntime: runtime, pythonMaxRequests: 1000 }, app, extra),
-    ).toMatchSnapshot();
+    const maxRequests = PYTHON_RUNTIME_MATRIX[runtime].maxRequests
+      ? { pythonMaxRequests: 1000 }
+      : {};
+    expect(render(f, { pythonRuntime: runtime, ...maxRequests }, app, extra)).toMatchSnapshot();
   });
 });
 
 describe("what the renderer refuses", () => {
-  it("refuses the runtimes T8405 renders", () => {
-    for (const runtime of PYTHON_RUNTIMES.filter(
-      (r) => !r.startsWith("gunicorn") && r !== "uvicorn",
-    )) {
-      expect(() => render(FASTAPI, { pythonRuntime: runtime }, FASTAPI_APP)).toThrow(
-        `OpsCrew can't write a Dockerfile for pythonRuntime "${runtime}" yet.`,
-      );
+  it("writes an image for every Python runtime", () => {
+    for (const runtime of PYTHON_RUNTIMES) {
+      const app =
+        runtime === "daphne"
+          ? DJANGO_SRC_ASGI
+          : runtime === "gunicorn"
+            ? FLASK_FACTORY
+            : FASTAPI_APP;
+      expect(() => render(FASTAPI, { pythonRuntime: runtime }, app), runtime).not.toThrow();
     }
+  });
+
+  it("refuses a framework other than Django on Daphne, Django Channels' server", () => {
+    expect(() => render(FASTAPI, { pythonRuntime: "daphne" }, FASTAPI_APP)).toThrow(
+      /pythonRuntime "daphne" can't serve this fastapi app: Daphne serves only Django apps/,
+    );
+  });
+
+  it("refuses an interface the framework doesn't speak or the runtime doesn't serve", () => {
+    expect(() =>
+      render(FASTAPI, { pythonRuntime: "granian", pythonInterface: "rsgi" }, FASTAPI_APP),
+    ).toThrow(/this fastapi app is an ASGI app, not RSGI; set pythonInterface to "asgi"/);
+    expect(() =>
+      render(FLASK, { pythonRuntime: "granian", pythonInterface: "asgi" }, FLASK_FACTORY),
+    ).toThrow(/this flask app is a WSGI app, not ASGI; set pythonInterface to "wsgi"/);
+    expect(() =>
+      render(DJANGO, { pythonRuntime: "daphne", pythonInterface: "wsgi" }, DJANGO_SRC_WSGI),
+    ).toThrow(/pythonRuntime "daphne" can't serve this django app over WSGI: it serves only ASGI/);
   });
 
   it("refuses an ASGI framework on Gunicorn's WSGI workers", () => {

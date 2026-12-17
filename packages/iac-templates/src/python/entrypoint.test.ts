@@ -77,11 +77,12 @@ describe("pythonEntrypointSh", () => {
     expect(passthrough).toBeLessThan(script.indexOf("opscrew_python_size"));
   });
 
-  it("sizes the workers for every runtime but Daphne", () => {
+  it("sizes the workers for every runtime but Daphne and Hypercorn, which run one process", () => {
     for (const runtime of PYTHON_RUNTIMES) {
       const script = pythonEntrypointSh({ runtime, webCommand: ["x"] });
-      expect(script.includes("\nopscrew_python_size\n"), runtime).toBe(runtime !== "daphne");
-      expect(script.includes("_opscrew_root='/sys/fs/cgroup'"), runtime).toBe(runtime !== "daphne");
+      const sized = runtime !== "daphne" && runtime !== "hypercorn";
+      expect(script.includes("\nopscrew_python_size\n"), runtime).toBe(sized);
+      expect(script.includes("_opscrew_root='/sys/fs/cgroup'"), runtime).toBe(sized);
     }
   });
 

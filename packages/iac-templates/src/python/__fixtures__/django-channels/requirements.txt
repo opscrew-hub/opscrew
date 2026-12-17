@@ -1,0 +1,2 @@
+Django==6.1.4
+channels==4.3.2

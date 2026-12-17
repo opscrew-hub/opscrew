@@ -22,7 +22,6 @@ const RUNTIMES: readonly SizedPythonRuntime[] = [
   "gunicorn-uvicorn",
   "uvicorn",
   "granian",
-  "hypercorn",
 ];
 
 describe("Python worker profiles", () => {
@@ -32,14 +31,14 @@ describe("Python worker profiles", () => {
       "gunicorn-uvicorn": { cpuMultiplier: 1, reserveMb: 96, perWorkerMb: 80 },
       uvicorn: { cpuMultiplier: 1, reserveMb: 96, perWorkerMb: 80 },
       granian: { cpuMultiplier: 1, reserveMb: 64, perWorkerMb: 64 },
-      hypercorn: { cpuMultiplier: 1, reserveMb: 96, perWorkerMb: 80 },
     });
   });
 
-  it("cover every runtime with worker processes, and not Daphne's single process", () => {
+  it("cover every runtime with sized workers, and not Daphne's one process or Hypercorn's one worker", () => {
     expect(Object.keys(PYTHON_WORKER_PROFILES).sort()).toEqual(
-      PYTHON_RUNTIMES.filter((runtime) => runtime !== "daphne").sort(),
+      PYTHON_RUNTIMES.filter((runtime) => runtime !== "daphne" && runtime !== "hypercorn").sort(),
     );
+    expect(PYTHON_WORKER_PROFILES).not.toHaveProperty("hypercorn");
   });
 });
 
@@ -55,8 +54,8 @@ describe("pythonWorkerCount", () => {
     ["gunicorn-uvicorn", { cpus: 2, memoryMb: 512 }, 2], // 2 by CPU, 5 by memory
     ["granian", { cpus: 4, memoryMb: 320 }, 4], // 4 by CPU, 4 by memory
     ["granian", { cpus: 8, memoryMb: 320 }, 4], // 8 by CPU, 4 by memory
-    ["hypercorn", { cpus: 2, memoryMb: 2048 }, 2], // 2 by CPU, 24 by memory
-    ["hypercorn", { cpus: 1, memoryMb: 64 }, 1], // memory below the reserve: never under 1
+    ["gunicorn-uvicorn", { cpus: 2, memoryMb: 2048 }, 2], // 2 by CPU, 24 by memory
+    ["uvicorn", { cpus: 1, memoryMb: 64 }, 1], // memory below the reserve: never under 1
     ["granian", { cpus: 1, memoryMb: 64 }, 1], // memory equal to the reserve
     ["uvicorn", { cpus: 64, memoryMb: 65536 }, 64], // 64 by CPU, 818 by memory: at the cap
     ["gunicorn", { cpus: 96, memoryMb: 131072 }, 64], // 192 by CPU, 2046 by memory: capped
@@ -101,7 +100,7 @@ describe("pythonSizing", () => {
   });
 
   it("warns when even one sized worker does not fit", () => {
-    expect(pythonSizing("hypercorn", {}, { cpus: 1, memoryMb: 128 }).warning).toBe(
+    expect(pythonSizing("uvicorn", {}, { cpus: 1, memoryMb: 128 }).warning).toBe(
       "1 Python worker at 80 MiB each, plus 96 MiB for the server, need 176 MiB, more than the 128 MiB the container has; lower pythonWorkers or pythonWorkerMemoryMb, or give the app more memory.",
     );
   });
@@ -234,7 +233,7 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
     ["v2 tight memory", "granian", V2("800000 100000", `${320 * MIB}`), { cpus: 8, memoryMb: 320 }],
     [
       "v2 period 50000",
-      "hypercorn",
+      "gunicorn-uvicorn",
       V2("75000 50000", `${4096 * MIB}`),
       { cpus: 2, memoryMb: 4096 },
     ],
@@ -306,7 +305,7 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
   });
 
   it("uses pythonWorkers as set, and logs that", () => {
-    const env = pythonSizerEnv("hypercorn", { pythonWorkers: 12 });
+    const env = pythonSizerEnv("uvicorn", { pythonWorkers: 12 });
     const { workers, log } = size(V2("100000 100000", `${8192 * MIB}`), env);
     expect(workers).toBe(12);
     expect(log).toEqual([
@@ -346,11 +345,11 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
   it("warns, as design does, when even one sized worker does not fit", () => {
     const { workers, log } = size(
       V2("100000 100000", `${128 * MIB}`),
-      pythonSizerEnv("hypercorn", {}),
+      pythonSizerEnv("uvicorn", {}),
     );
     expect(workers).toBe(1);
     expect(log[1]).toBe(
-      `opscrew: warning: ${pythonSizing("hypercorn", {}, { cpus: 1, memoryMb: 128 }).warning}`,
+      `opscrew: warning: ${pythonSizing("uvicorn", {}, { cpus: 1, memoryMb: 128 }).warning}`,
     );
   });
 

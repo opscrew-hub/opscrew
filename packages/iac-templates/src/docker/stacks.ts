@@ -795,7 +795,9 @@ function pipInstall(name: keyof typeof PYPI_PACKAGES): string {
 }
 
 /** Installs the server `name` (pinned) only when the app's dependencies lack it (theirs stays). */
-export function pythonServer(name: "gunicorn" | "uvicorn" | "uvicorn_worker"): string {
+export function pythonServer(
+  name: "gunicorn" | "uvicorn" | "uvicorn_worker" | "granian" | "hypercorn" | "daphne",
+): string {
   return `RUN python -c "import ${name}" 2>/dev/null || ${pipInstall(name)}`;
 }
 
