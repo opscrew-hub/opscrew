@@ -60,6 +60,16 @@ export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
       type: "bool",
       description: "Add Fastly's free VCL condition + 403 response_object for common probes.",
     },
+    ...(input.wordpress === true
+      ? [
+          {
+            name: "fastly_wordpress",
+            type: "bool",
+            description:
+              "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open.",
+          },
+        ]
+      : []),
   ];
   const args: [string, string][] = [
     ["service_name", "var.fastly_service_name"],
@@ -67,6 +77,9 @@ export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
     ["www", "var.www"],
     ["origin_host", `coalesce(${input.ipv4Expr}, ${input.ipv6Expr})`],
     ["waf_custom_rules", "var.fastly_waf_custom_rules"],
+    ...(input.wordpress === true
+      ? ([["wordpress", "var.fastly_wordpress"]] as [string, string][])
+      : []),
   ];
   const moduleName = input.moduleName ?? "edge";
   const validationLines = [
@@ -105,6 +118,7 @@ export function renderFastlyRoot(input: EdgeRootInput): EdgeRootContribution {
       ...(input.hasDomainVar ? {} : { domain: input.domain, www: input.www }),
       fastly_service_name: fastlyServiceName(input.appName, input.environmentName),
       fastly_waf_custom_rules: input.wafCustomRules,
+      ...(input.wordpress === true ? { fastly_wordpress: true } : {}),
     },
   };
 }

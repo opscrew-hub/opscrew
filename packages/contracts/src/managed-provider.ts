@@ -322,6 +322,13 @@ export interface ManagedCloudProviderDefinition {
      */
     readonly stopGraceSeconds?: number;
     /**
+     * True when the app is a WordPress site (detection's `wordpress` framework): a probe rule the
+     * provider puts in front of the app leaves `/wp-admin` and `/wp-login.php` open, so its owner
+     * can sign in, and still blocks every other probe path, `/xmlrpc.php` included. Ignored by a
+     * provider without such a rule. Absent or false: the rule blocks them all.
+     */
+    readonly wordpress?: boolean;
+    /**
      * Create GitHub Actions' OIDC identity provider with the app's infrastructure, for an account
      * that has none yet. Absent or false: the deploy role uses the account's existing one.
      */

@@ -49,6 +49,12 @@ variable "waf_custom_rules" {
   default     = true
 }
 
+variable "wordpress" {
+  description = "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open so its owner can sign in."
+  type        = bool
+  default     = false
+}
+
 variable "manage_dns" {
   description = "Manage DNS records in a Gcore DNS zone (true when dns.provider is gcore)."
   type        = bool
@@ -179,11 +185,12 @@ resource "gcore_cdn_resource" "this" {
 }
 
 # Included on Gcore CDN Free tier (1 TB/month): blocks common secret and admin-panel probes at the edge.
+# A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
 resource "gcore_cdn_rule" "block_probes" {
   count       = var.proxied && var.waf_custom_rules ? 1 : 0
   resource_id = gcore_cdn_resource.this[0].id
   name        = "OpsCrew block common probes"
-  rule        = "^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)"
+  rule        = var.wordpress ? "^/(\\\\.env|\\\\.git/|xmlrpc\\\\.php|phpmyadmin)" : "^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)"
   rule_type   = 0
   weight      = 0
   active      = true

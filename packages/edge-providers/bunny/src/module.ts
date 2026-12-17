@@ -49,6 +49,12 @@ variable "waf_custom_rules" {
   default     = true
 }
 
+variable "wordpress" {
+  description = "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open so its owner can sign in."
+  type        = bool
+  default     = false
+}
+
 variable "manage_dns" {
   description = "Manage DNS records in a Bunny DNS zone (true when dns.provider is bunny)."
   type        = bool
@@ -177,7 +183,13 @@ resource "bunnynet_pullzone_edgerule" "block_probes" {
     {
       type       = "Url"
       match_type = "MatchAny"
-      patterns = [
+      # A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
+      patterns = var.wordpress ? [
+        "*/.env*",
+        "*/.git/*",
+        "*/xmlrpc.php*",
+        "*/phpmyadmin*",
+        ] : [
         "*/.env*",
         "*/.git/*",
         "*/wp-admin*",

@@ -49,6 +49,12 @@ variable "waf_custom_rules" {
   type        = bool
   default     = true
 }
+
+variable "wordpress" {
+  description = "The app is a WordPress site: the probe rule leaves /wp-admin and /wp-login.php open so its owner can sign in."
+  type        = bool
+  default     = false
+}
 `;
 
 const MAIN_TF = `locals {
@@ -93,12 +99,13 @@ resource "fastly_service_vcl" "this" {
   }
 
   # Included free on every Fastly tier: blocks common secret and admin-panel probes at the edge.
+  # A WordPress site signs in at /wp-login.php and is run from /wp-admin: open for it alone.
   dynamic "condition" {
     for_each = var.waf_custom_rules ? [1] : []
     content {
       name      = "OpsCrew block common probes"
       type      = "REQUEST"
-      statement = "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)\\""
+      statement = var.wordpress ? "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|xmlrpc\\\\.php|phpmyadmin)\\"" : "req.url.path ~ \\"^/(\\\\.env|\\\\.git/|wp-admin|wp-login\\\\.php|xmlrpc\\\\.php|phpmyadmin)\\""
     }
   }
 

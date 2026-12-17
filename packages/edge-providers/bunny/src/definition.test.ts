@@ -70,4 +70,60 @@ describe("@opscrew/edge-provider-bunny", () => {
       "origin_host      = coalesce(module.server.ipv4_address, module.server.ipv6_address)",
     );
   });
+
+  // T8313: a WordPress site signs in at /wp-login.php and is run from /wp-admin.
+  describe("the probe rule of a WordPress site", () => {
+    const input = {
+      appName: "shop",
+      domain: "shop.example.com",
+      zone: "example.com",
+      www: false,
+      proxied: true,
+      manageDns: true,
+      dnsZoneId: 12345,
+      wafCustomRules: true,
+      ipv4Expr: "module.server.ipv4_address",
+      ipv6Expr: "module.server.ipv6_address",
+      hasDomainVar: false,
+    } as const;
+
+    it("leaves /wp-admin and /wp-login.php open in the module, and still blocks the rest", () => {
+      const main = BUNNY_EDGE_MODULE_FILES["main.tf"] ?? "";
+      const [, wordpress, others] =
+        /patterns = var\.wordpress \? \[([^\]]*)\] : \[([^\]]*)\]/.exec(main) ?? [];
+      const patterns = (list: string | undefined) =>
+        [...(list ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+      expect(patterns(wordpress)).toEqual([
+        "*/.env*",
+        "*/.git/*",
+        "*/xmlrpc.php*",
+        "*/phpmyadmin*",
+      ]);
+      // Every other app's rule, as it was.
+      expect(patterns(others)).toEqual([
+        "*/.env*",
+        "*/.git/*",
+        "*/wp-admin*",
+        "*/wp-login.php*",
+        "*/xmlrpc.php*",
+        "*/phpmyadmin*",
+      ]);
+      expect(BUNNY_EDGE_MODULE_FILES["variables.tf"]).toMatch(
+        /variable "wordpress" \{[^}]*type\s+= bool[^}]*default\s+= false/,
+      );
+    });
+
+    it("is asked for by the root only for a WordPress site", () => {
+      const site = renderBunnyRoot({ ...input, wordpress: true });
+      expect(site.mainLines).toContain("  wordpress        = var.bunny_wordpress");
+      expect(site.variables.map((v) => v.name)).toContain("bunny_wordpress");
+      expect(site.tfvars.bunny_wordpress).toBe(true);
+    });
+
+    it("leaves every other app's root as it was", () => {
+      const before = renderBunnyRoot(input);
+      expect(renderBunnyRoot({ ...input, wordpress: false })).toEqual(before);
+      expect(JSON.stringify(before)).not.toContain("wordpress");
+    });
+  });
 });
