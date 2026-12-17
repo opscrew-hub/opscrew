@@ -725,3 +725,12 @@ export {
 } from "./uptime-report";
 export { webFilterFileHashes, webFilterTable6Hash } from "./web-filter";
 export { readWireGuard, type WireGuardPeer } from "./wireguard";
+export {
+  installWordPress,
+  readWordPressInstall,
+  renderWordPressScript,
+  type WordPressInstallParams,
+  WordPressInstallParamsSchema,
+  type WordPressTarget,
+  WordPressTargetSchema,
+} from "./wordpress";
