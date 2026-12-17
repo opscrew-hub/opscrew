@@ -2,6 +2,7 @@
 import type { PhaseDeps } from "@opscrew/agents";
 import { fakeSecret } from "@opscrew/core/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { withServices } from "../deps";
 import { projectContext, run } from "../ui/__fixtures__/harness";
 import { type AgentCall, stagingProjects } from "../ui/__fixtures__/snapshots";
 
@@ -63,7 +64,8 @@ describe("opscrew wordpress install", () => {
   });
 
   it("shows the password once, unredacted, with where to sign in and where it is kept", async () => {
-    const ctx = await setup({ interactive: true });
+    const services = { password: () => "unused" };
+    const ctx = withServices(await setup({ interactive: true }), { wordpress: services });
     const password = fakeSecret("hcloud-token");
     fake.answer = async (deps) => {
       // The agent registers the password, so every other line masks it.
@@ -97,6 +99,7 @@ describe("opscrew wordpress install", () => {
       user: "ana",
       email: "ana@example.com",
       title: "Ana's shop",
+      services,
     });
     expect(ctx.output.split(password)).toHaveLength(2);
     expect(ctx.output).toContain(`  Password: ${password}`);

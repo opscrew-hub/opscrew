@@ -10,7 +10,7 @@ import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { snapshotWorld, stagingPlan } from "../snapshot/__fixtures__/world";
-import { makeFacts, SERVER_IPV4, testPlan } from "../testing";
+import { makeFacts, portainerPlan, SERVER_IPV4, testPlan } from "../testing";
 import { installWordPress, wordPressHash } from "./install";
 
 const APP_ID = "a".repeat(64);
@@ -35,8 +35,14 @@ interface FakeServer {
   installed: boolean;
   containers?: readonly { id: string; state: string }[];
   locked?: boolean;
+  held?: string;
   installExit?: number;
   installStderr?: string;
+  /** The install's own answer, instead of installing. */
+  installStdout?: string;
+  installTimedOut?: boolean;
+  /** Someone else installs WordPress between the check and the install. */
+  installedMeanwhile?: boolean;
 }
 
 function fakeServer(server: FakeServer) {
@@ -62,7 +68,7 @@ function fakeServer(server: FakeServer) {
             "===LOCK===",
             server.locked === true ? "held" : "free",
             "===HELD===",
-            "none",
+            server.held === undefined ? "none" : `held ${server.held}`,
             "===ACTIVE_COPIES===",
             "absent",
             "===POOL_COPIES===",
@@ -76,9 +82,14 @@ function fakeServer(server: FakeServer) {
         return result(`opscrew-wordpress=${server.installed ? "installed" : "not-installed"}\n`);
       }
       if (command.includes("wordpress.install")) {
+        if (server.installTimedOut === true) {
+          return { exitCode: 124, stdout: "", stderr: "", timedOut: true };
+        }
         if (server.installExit !== undefined) {
           return result("", server.installExit, server.installStderr ?? "");
         }
+        if (server.installStdout !== undefined) return result(server.installStdout);
+        if (server.installedMeanwhile === true) server.installed = true;
         const was = server.installed;
         server.installed = true;
         return result(`opscrew-wordpress=${was ? "installed" : "done"}\n`);
@@ -124,6 +135,47 @@ async function world(o: {
   return { ...w, plan, requests };
 }
 
+/** The classic site's install in the first test, as its hash covers it. */
+const HASHED = {
+  app: "",
+  environment: "staging",
+  container: { id: APP_ID, image: IMAGE },
+  load: "/app/wp-load.php",
+  path: "",
+  title: "Ana's shop",
+  user: "ana",
+  email: "ana@example.com",
+};
+
+/** The Composer fixture's files detection reads: WordPress in public/wordpress (WordPlate's). */
+const COMPOSER_FILES = {
+  "composer.json": JSON.stringify({
+    require: { "roots/wordpress": "7.2" },
+    extra: { "wordpress-install-dir": "public/wordpress" },
+  }),
+  "public/wp-config.php": "<?php\n",
+};
+
+describe("wordPressHash", () => {
+  it("changes with everything the install does", () => {
+    const base = wordPressHash(HASHED);
+    const changes: Partial<typeof HASHED>[] = [
+      { app: "other" },
+      { environment: "prod" },
+      { container: { id: "b".repeat(64), image: IMAGE } },
+      { container: { id: APP_ID, image: "sha256:2222" } },
+      { load: "/app/web/wp/wp-load.php" },
+      { path: "/wp" },
+      { title: "Another" },
+      { user: "bob" },
+      { email: "bob@example.com" },
+    ];
+    for (const change of changes) {
+      expect([change, wordPressHash({ ...HASHED, ...change })]).not.toEqual([change, base]);
+    }
+  });
+});
+
 describe("installWordPress", () => {
   it("installs a classic site once approved, with the password only on stdin, kept and handed back once", async () => {
     const w = await world({});
@@ -146,17 +198,7 @@ describe("installWordPress", () => {
     expect(req?.title).toBe(`Install WordPress for ${w.plan.app.name} in staging`);
     expect(req?.details).toContain("never through the browser");
     expect(req?.details).not.toContain(password);
-    expect(req?.planHash).toBe(
-      wordPressHash({
-        app: w.plan.app.name,
-        environment: "staging",
-        container: { id: APP_ID, image: IMAGE },
-        load: "/app/wp-load.php",
-        title: "Ana's shop",
-        user: "ana",
-        email: "ana@example.com",
-      }),
-    );
+    expect(req?.planHash).toBe(wordPressHash({ ...HASHED, app: w.plan.app.name }));
 
     // Only the server's own address, a read, the check and the install; the password only on stdin.
     const install = calls.find((c) => c.command.includes("wordpress.install"));
@@ -164,6 +206,7 @@ describe("installWordPress", () => {
     expect(JSON.parse(install?.input ?? "{}")).toMatchObject({
       mode: "install",
       load: "/app/wp-load.php",
+      path: "",
       password,
     });
     for (const call of calls.filter((c) => c !== install)) {
@@ -171,6 +214,7 @@ describe("installWordPress", () => {
     }
 
     // Kept with the generated values, never in the audit log, and masked in OpsCrew's text.
+    // Kept as finished once the install said done.
     const kept = JSON.parse(await readFile(generatedValuesFile(w.deps), "utf8"));
     expect(kept.wordpressAdmin).toEqual({ user: "ana", password });
     const audit = JSON.stringify(w.deps.audit.entries);
@@ -216,7 +260,7 @@ describe("installWordPress", () => {
     const password = fakeSecret("hcloud-token");
     const failing = fakeServer({
       installed: false,
-      installExit: 255,
+      installExit: 4,
       installStderr: `Error establishing a database connection ${password}\n`,
     });
     const error = await installWordPress(w.deps, {
@@ -256,7 +300,159 @@ describe("installWordPress", () => {
     expect(JSON.parse(check?.input ?? "{}")).toEqual({
       mode: "check",
       load: "/app/web/wp/wp-load.php",
+      path: "/wp",
     });
+  });
+
+  it("gives the Composer layout's folder and login path (WordPress in public/wordpress)", async () => {
+    const w = await world({ files: COMPOSER_FILES });
+    const { remote, calls } = fakeServer({ installed: false });
+    const result = await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: { remote, github: w.services.github },
+    });
+    expect(result.installed && result.loginPath).toBe("/wordpress/wp-login.php");
+    const install = calls.find((c) => c.command.includes("wordpress.install"));
+    expect(JSON.parse(install?.input ?? "{}")).toMatchObject({
+      load: "/app/public/wordpress/wp-load.php",
+      path: "/wordpress",
+    });
+  });
+
+  it("never reuses the password of a finished install, and names it when the site is installed", async () => {
+    const w = await world({});
+    const first = fakeSecret("hcloud-token", "first");
+    await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: {
+        remote: fakeServer({ installed: false }).remote,
+        github: w.services.github,
+        password: () => first,
+      },
+    });
+    // The site is installed now: the kept admin is named, without its password.
+    const again = await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: { remote: fakeServer({ installed: true }).remote, github: w.services.github },
+    });
+    expect(again.installed).toBe(false);
+    if (again.installed) throw new Error("installed");
+    expect(again.summary).toContain("the admin ana it made");
+    expect(again.summary).toContain(generatedValuesFile(w.deps));
+    expect(again.summary).not.toContain(first);
+
+    // A fresh database (the site made again): a new password, never the finished one.
+    const second = fakeSecret("hcloud-token", "second");
+    const fresh = await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: {
+        remote: fakeServer({ installed: false }).remote,
+        github: w.services.github,
+        password: () => second,
+      },
+    });
+    expect(fresh.installed && fresh.password).toBe(second);
+  });
+
+  it("names the admin and the file when the install timed out, since it may finish anyway", async () => {
+    const w = await world({});
+    const password = fakeSecret("hcloud-token");
+    const error = await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: {
+        remote: fakeServer({ installed: false, installTimedOut: true }).remote,
+        github: w.services.github,
+        password: () => password,
+      },
+    }).catch((e: unknown) => e);
+    expect((error as Error).message).toContain("did not finish within 3 minutes");
+    expect((error as OpsCrewError).hint).toContain("the admin is ana");
+    expect((error as OpsCrewError).hint).toContain(generatedValuesFile(w.deps));
+    expect(JSON.stringify(error)).not.toContain(password);
+    // Still pending: the next run reuses it, and an installed site names it as unfinished.
+    const kept = JSON.parse(await readFile(generatedValuesFile(w.deps), "utf8"));
+    expect(kept.wordpressAdmin).toEqual({ user: "ana", password, pending: true });
+    const installed = await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: { remote: fakeServer({ installed: true }).remote, github: w.services.github },
+    });
+    expect(!installed.installed && installed.summary).toContain("may not have finished");
+  });
+
+  it("says plainly when the installer gives an unknown answer", async () => {
+    const w = await world({});
+    await expect(
+      installWordPress(w.deps, {
+        user: "ana",
+        email: "ana@example.com",
+        services: {
+          remote: fakeServer({ installed: false, installStdout: "opscrew-wordpress=maybe\n" })
+            .remote,
+          github: w.services.github,
+        },
+      }),
+    ).rejects.toThrow(/unknown answer/);
+  });
+
+  it("reports a site installed in the meantime, removing only the password it made", async () => {
+    const w = await world({});
+    const result = await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: {
+        remote: fakeServer({ installed: false, installedMeanwhile: true }).remote,
+        github: w.services.github,
+      },
+    });
+    expect(!result.installed && result.summary).toContain("in the meantime");
+    const kept = JSON.parse(
+      (await readFile(generatedValuesFile(w.deps), "utf8").catch(() => "{}")) || "{}",
+    );
+    expect(kept.wordpressAdmin).toBeUndefined();
+
+    // A pending one from an earlier run stays: it may be the one that installed the site.
+    const earlier = { user: "ana", password: fakeSecret("hcloud-token"), pending: true as const };
+    await writeFile(
+      generatedValuesFile(w.deps),
+      `${JSON.stringify({ wordpressAdmin: earlier })}\n`,
+    );
+    await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: {
+        remote: fakeServer({ installed: false, installedMeanwhile: true }).remote,
+        github: w.services.github,
+      },
+    });
+    const still = JSON.parse(await readFile(generatedValuesFile(w.deps), "utf8"));
+    expect(still.wordpressAdmin).toEqual(earlier);
+  });
+
+  it("masks the app's own values in what the container prints", async () => {
+    const w = await world({});
+    const secret = fakeSecret("hcloud-token", "app");
+    await mkdir(dirname(generatedValuesFile(w.deps)), { recursive: true });
+    await writeFile(
+      generatedValuesFile(w.deps),
+      `${JSON.stringify({ env: { API_SECRET: secret } })}\n`,
+    );
+    const error = await installWordPress(w.deps, {
+      user: "ana",
+      email: "ana@example.com",
+      services: {
+        remote: fakeServer({ installed: false, installExit: 4, installStderr: `bad ${secret}\n` })
+          .remote,
+        github: w.services.github,
+      },
+    }).catch((e: unknown) => e);
+    expect((error as Error).message).toContain("bad");
+    expect((error as Error).message).not.toContain(secret);
   });
 
   it("refuses before reaching the server: another runtime, no WordPress, a bad admin", async () => {
@@ -269,6 +465,17 @@ describe("installWordPress", () => {
       [{ framework: "laravel" }, { user: "ana", email: "ana@example.com" }, /no WordPress site/],
       [{}, { user: "ana smith", email: "ana@example.com" }, /--admin-user/],
       [{}, { user: "ana", email: "nope" }, /--admin-email/],
+      [
+        {
+          plan: stagingPlan([], {
+            base: portainerPlan(),
+            fields: { app: { ...portainerPlan().app, build: PHP_FPM } },
+          }),
+        },
+        { user: "ana", email: "ana@example.com" },
+        /installs WordPress on a server/,
+      ],
+      [{}, { user: "ana", email: "ana@" }, /--admin-email must be an email address/],
     ];
     for (const [setup, admin, message] of cases) {
       const w = await world(setup);
@@ -283,6 +490,17 @@ describe("installWordPress", () => {
   it("refuses while a deploy holds the app, or when the app isn't running", async () => {
     for (const [server, message] of [
       [{ installed: false, locked: true }, /changing the app right now/],
+      [{ installed: false, held: "restore" }, /restore holds the app/],
+      [
+        {
+          installed: false,
+          containers: [
+            { id: APP_ID, state: "running" },
+            { id: "b".repeat(64), state: "running" },
+          ],
+        },
+        /2 running copies/,
+      ],
       [{ installed: false, containers: [{ id: APP_ID, state: "exited" }] }, /isn't running/],
     ] as const) {
       const w = await world({});

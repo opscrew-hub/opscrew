@@ -102,9 +102,16 @@ export const GeneratedValuesSchema = z.object({
   basicAuth: z.string().min(1).optional(),
   /** The app's storage server's values; damaged ones read as none (writing them stops). */
   storage: StorageValuesSchema.optional().catch(undefined),
-  /** A WordPress site's first admin, made by `opscrew wordpress install` (083, T8312). */
+  /**
+   * A WordPress site's first admin, made by `opscrew wordpress install` (083, T8312); `pending`
+   * while its install hasn't said it finished.
+   */
   wordpressAdmin: z
-    .strictObject({ user: z.string().min(1), password: z.string().min(1) })
+    .strictObject({
+      user: z.string().min(1),
+      password: z.string().min(1),
+      pending: z.literal(true).optional(),
+    })
     .optional(),
 });
 

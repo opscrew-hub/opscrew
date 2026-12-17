@@ -30,7 +30,12 @@ import type { PhaseDeps } from "../context";
 import { phpFrameworkOf } from "../design/php-runtime";
 import { NOTHING_CHANGED } from "../promote/shared";
 import type { ProvisionServices } from "../provision/types";
-import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import {
+  changeGenerated,
+  GeneratedValuesSchema,
+  generatedValuesFile,
+  registerAppSecrets,
+} from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
 import { randomPassword } from "../shared/ssh-keys";
 import { requireNoDeployOrMove, type SnapshotRun, snapshotRun } from "../snapshot/run";
@@ -79,6 +84,8 @@ export type WordPressInstallResult =
 interface WordPressPlace {
   /** `wp-load.php` in the container: `/app`, then WordPress's own folder. */
   load: string;
+  /** WordPress's folder under the site's address: `""`, Bedrock's `/wp`, `/wordpress`. */
+  path: string;
   loginPath: string;
 }
 
@@ -88,6 +95,7 @@ export interface WordPressHashInput {
   environment: string;
   container: Pick<AppControlContainer, "id" | "image">;
   load: string;
+  path: string;
   title: string;
   user: string;
   email: string;
@@ -103,6 +111,7 @@ export function wordPressHash(input: WordPressHashInput): string {
       server: APP_SERVER,
       container: { id: input.container.id, image: input.container.image },
       load: input.load,
+      path: input.path,
       title: input.title,
       user: input.user,
       email: input.email,
@@ -160,9 +169,11 @@ async function wordPressPlace(deps: PhaseDeps, flags: string): Promise<WordPress
   }
   // WP-Cron's job runs `php <WordPress's folder>/wp-cron.php`; wp-load.php is beside it.
   const folder = posix.dirname(cron.replace(/^php /, ""));
+  const path = phpWordPressSiteUrlPath(site) ?? "";
   return {
     load: posix.join("/app", folder, "wp-load.php"),
-    loginPath: `${phpWordPressSiteUrlPath(site) ?? ""}/wp-login.php`,
+    path,
+    loginPath: `${path}/wp-login.php`,
   };
 }
 
@@ -227,27 +238,28 @@ async function runningApp(run: SnapshotRun, docker: RemoteExec): Promise<AppCont
   return container;
 }
 
-/**
- * The admin's password: the one this computer keeps for `user` from an install that didn't finish,
- * else a new one.
- */
-async function adminPassword(
-  deps: PhaseDeps,
-  user: string,
-  services: WordPressServices,
-): Promise<string> {
-  const kept = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))
-    ?.wordpressAdmin;
-  if (kept?.user === user) return kept.password;
-  return (services.password ?? (() => randomPassword(32)))();
+/** The admin this computer keeps, as {@link GeneratedValuesSchema}'s `wordpressAdmin`. */
+type KeptAdmin = { user: string; password: string; pending?: true };
+
+async function keptAdmin(deps: PhaseDeps): Promise<KeptAdmin | undefined> {
+  return (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.wordpressAdmin;
 }
 
 /** Keeps the admin in the generated values (0600), or removes it (`undefined`). */
-function keepAdmin(deps: PhaseDeps, admin: { user: string; password: string } | undefined) {
+function keepAdmin(deps: PhaseDeps, admin: KeptAdmin | undefined) {
   return changeGenerated(deps, (values) => {
     const { wordpressAdmin: _, ...rest } = values;
     return admin === undefined ? rest : { ...rest, wordpressAdmin: admin };
   });
+}
+
+/** What a kept admin is, for a message that can't show the password: its user and its file. */
+function keptNote(deps: PhaseDeps, kept: KeptAdmin | undefined): string {
+  if (kept === undefined) return "";
+  const where = `as wordpressAdmin in ${generatedValuesFile(deps)}`;
+  return kept.pending === true
+    ? ` OpsCrew keeps a password for the admin ${kept.user} from a run that may not have finished, ${where}; it works only if that run finished the install.`
+    : ` OpsCrew keeps the password of the admin ${kept.user} it made, ${where}.`;
 }
 
 /**
@@ -297,23 +309,34 @@ export async function installWordPress(
   }
   const place = await wordPressPlace(deps, flags);
   await requireNoDeployOrMove(run, "install WordPress");
+  // Whatever the container prints may hold the app's values: mask them all before reading it.
+  await registerAppSecrets(deps, plan);
 
   const docker = await appServer(run, services);
   const container = await runningApp(run, docker);
-  const target = { app: plan.app.name, container: container.id, load: place.load };
+  const target = {
+    app: plan.app.name,
+    container: container.id,
+    load: place.load,
+    path: place.path,
+  };
+  const kept = await keptAdmin(deps);
   if ((await readWordPressInstall(docker, target)) === "installed") {
-    const summary = `WordPress is already installed in ${environment}. ${NOTHING_CHANGED}`;
+    const summary = `WordPress is already installed in ${environment}. ${NOTHING_CHANGED}${keptNote(deps, kept)}`;
     deps.reporter.info(summary);
     return { installed: false, summary };
   }
 
-  const password = await adminPassword(deps, user, services);
+  // A password from an install that never said it finished, for the same admin, else a new one.
+  const reused = kept?.pending === true && kept.user === user;
+  const password = reused ? kept.password : (services.password ?? (() => randomPassword(32)))();
   deps.redactor.addLiteral(password, "wordpress-admin-password");
   const planHash = wordPressHash({
     app: plan.app.name,
     environment,
     container,
     load: place.load,
+    path: place.path,
     title,
     user,
     email,
@@ -335,7 +358,7 @@ export async function installWordPress(
     details: [
       "- Runs WordPress's own installer (wp_install) through PHP's command line in the app's running container on its server, never through the browser: OpsCrew's nginx refuses install.php.",
       `- Site: "${title}" at ${site}`,
-      `- Admin: ${user} <${email}>, with a new random password kept with OpsCrew's generated values on this computer and shown once after the install.`,
+      `- Admin: ${user} <${email}>, with ${reused ? "the random password an earlier unfinished run made" : "a new random password"} kept with OpsCrew's generated values on this computer and shown once after the install.`,
       "- Writes WordPress's tables and its first admin in the app's database; changes nothing else.",
       "- This approval works once: a deploy, start, stop or restart changes the container and invalidates this hash.",
       `Plan hash: ${planHash}`,
@@ -353,7 +376,7 @@ export async function installWordPress(
   await deps.approvals.assertApprovedRemoteExec(planHash);
 
   // Kept before the install, so a site whose install finished never has a password nobody knows.
-  await keepAdmin(deps, { user, password });
+  await keepAdmin(deps, { user, password, pending: true });
   deps.reporter.step("Installing WordPress in the app's container");
   const params: WordPressInstallParams = { ...target, title, user, email, password };
   let state: "done" | "installed";
@@ -361,21 +384,28 @@ export async function installWordPress(
     state = await installOnServer(docker, params);
   } catch (error) {
     await audit("install wordpress", "approved", "; failed");
-    if (error instanceof OpsCrewError) {
-      throw new OpsCrewError(error.code, deps.redactor.redact(error.message), {
-        ...(error.hint === undefined ? {} : { hint: error.hint }),
-      });
-    }
-    throw new OpsCrewError("COMMAND_FAILED", deps.redactor.redact(errorText(error)));
+    // A timeout or a dropped connection stops ssh, not PHP: the install may still finish.
+    const anyway = `If the install finished anyway, the admin is ${user}, with the password kept as wordpressAdmin in ${generatedValuesFile(deps)}.`;
+    const hint =
+      error instanceof OpsCrewError && error.hint !== undefined
+        ? `${error.hint} ${anyway}`
+        : anyway;
+    const message = error instanceof OpsCrewError ? error.message : errorText(error);
+    throw new OpsCrewError(
+      error instanceof OpsCrewError ? error.code : "COMMAND_FAILED",
+      deps.redactor.redact(message),
+      { hint },
+    );
   }
   if (state === "installed") {
-    // Installed by someone else since the check: this password was never used.
-    await keepAdmin(deps, undefined);
+    // Installed by someone else since the check: a password made in this run was never used.
+    if (!reused) await keepAdmin(deps, kept);
     await audit("install wordpress", "approved", "; already installed");
     const summary = `WordPress was installed in ${environment} in the meantime. ${NOTHING_CHANGED}`;
     deps.reporter.info(summary);
     return { installed: false, summary };
   }
+  await keepAdmin(deps, { user, password });
   await audit("install wordpress", "approved", "; done");
   deps.reporter.success(`Installed WordPress in ${environment}.`);
   return {
