@@ -33,6 +33,7 @@ import {
   type AwsEcsTaskSettings,
   awsBehindNat,
   checkEcsEc2Fit,
+  checkedEnvironment,
   checkedWorkers,
   ECS_EC2_ROOT_VOLUME_GB,
   type EcsContainerRefs,
@@ -42,6 +43,7 @@ import {
   ecsEc2Capacity,
   ecsTaskSettings,
   ecsWeb,
+  ecsWebStopTimeout,
   ecsWorkerStopTimeout,
   ecsWorkerTaskSettings,
 } from "../ecs-task";
@@ -156,6 +158,13 @@ export interface RenderAwsHclContext {
   readonly secretNames?: readonly string[];
   /** The app's enabled workers (the plan's `processes.workers`): on ECS, a service each (#87). */
   readonly workers?: readonly ManagedCloudWorker[];
+  /**
+   * The app's plain, non-secret environment variables (the contract's `appEnv`): on ECS,
+   * the web and worker containers get each; any other compute refuses them (`checkedEnvironment`).
+   */
+  readonly appEnv?: Readonly<Record<string, string>>;
+  /** The web container's stop grace (`ecsWebStopTimeout`); absent: ECS's default. */
+  readonly stopGraceSeconds?: number;
   /**
    * The app's newest image in its ECR repository (`repository@sha256:…`). `lambda-web` plans its
    * function, the function URL and `app_endpoint` only once it is set: Lambda takes an image only
@@ -1316,6 +1325,7 @@ function renderEcsWorkers(
   secretNames: readonly string[],
   placement: string,
   ec2: boolean,
+  environment: readonly (readonly [string, string])[],
 ): string {
   if (workers.length === 0) return "";
   const byName = Object.fromEntries(
@@ -1337,6 +1347,7 @@ function renderEcsWorkers(
     command: placeholderCommand(undefined, ""),
     name: new HclExpr("each.key"),
     stopTimeout: new HclExpr("each.value.stop_timeout"),
+    environment,
   });
   const attr = ecsServiceAttr;
   const serviceAttrs = [
@@ -1694,6 +1705,7 @@ ${secretsPolicy}${ctx.appImage === undefined ? lambdaWaitsForImage : lambdaFunct
     const web = task.port !== undefined;
     const port = task.port ?? 0;
     const secrets = contextSecrets(ctx);
+    const environment = checkedEnvironment(ctx.target, ctx.appEnv, secrets.names);
     const workers = checkedWorkers(ctx.workers);
     // The plan's worker copies at their own sizes, which design checked as compute.workerTasks.
     checkEcsEc2Fit(
@@ -1713,8 +1725,11 @@ ${secretsPolicy}${ctx.appImage === undefined ? lambdaWaitsForImage : lambdaFunct
             : `"${hclParameterArn(name)}"`,
         ),
     };
+    const stopTimeout = ecsWebStopTimeout(task, ctx.stopGraceSeconds);
     const container = ecsAppContainer(task, refs, secrets.names, {
       command: placeholderCommand(task.port, ctx.healthPath ?? "/health"),
+      ...(stopTimeout === undefined ? {} : { stopTimeout }),
+      environment,
     });
     // The execution role reads the app's secrets as each task starts, and only those.
     const secretsPolicy =
@@ -1835,7 +1850,7 @@ ${serviceAttrs}${placement}${loadBalancer}
     ignore_changes = ${ignoreChanges}
 ${fargateSubnetCheck}  }
 ${dependsOn}}${renderEcsAutoscale(autoscale)}
-${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2)}`;
+${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2, environment)}`;
   }
 
   throw new AwsProviderError(
@@ -2105,6 +2120,8 @@ ${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */
 export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile[] {
   const workers = checkedWorkers(ctx.workers);
+  // Refused on a compute that can't take them, before anything renders.
+  checkedEnvironment(ctx.target, ctx.appEnv, ctx.secretNames);
   const { compute } = ctx.target;
   if (workers.length > 0 && (compute === "lambda-web" || compute === "lightsail-containers")) {
     throw new AwsProviderError(
