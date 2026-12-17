@@ -356,7 +356,7 @@ The lead appends it to `docs/adr/0035-shared-created-server.md` (T9401):
 The lead also updates `AGENTS.md`'s `src/shares` line ("puts a second app on a server…") to say
 that it covers native games.
 
-## Lead decisions (open)
+## Lead decisions (answered 2026-12-17: each as recommended)
 
 Each question has a recommendation. D1 to D10 stand as written unless the lead changes one.
 
