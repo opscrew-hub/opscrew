@@ -1,11 +1,16 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell variables in the rendered Dockerfile, not JavaScript.
+
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   type AppBuild,
   type ProjectFacts,
   PYTHON_RUNTIME_MATRIX,
   PYTHON_RUNTIMES,
 } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { checkPythonRuntimeConfig } from "@opscrew/secops";
+import { describe, expect, it, vi } from "vitest";
 import { renderDockerAssets } from "../docker";
 import { pythonImage } from "../docker/images";
 import { UVICORN_FORWARDED_ALLOW_IPS } from "../docker/stacks";
@@ -19,6 +24,13 @@ import {
 } from "./dockerfile";
 import { PYTHON_ENTRYPOINT_PATH, pythonEntrypointSh } from "./entrypoint";
 import { pythonSizerEnv } from "./sizer";
+
+// OpsCrew's Python runtime check, spied on: no input of the renderer's own makes it find a problem
+// in the image it renders.
+vi.mock("@opscrew/secops", async (importOriginal) => {
+  const secops = await importOriginal<typeof import("@opscrew/secops")>();
+  return { ...secops, checkPythonRuntimeConfig: vi.fn(secops.checkPythonRuntimeConfig) };
+});
 
 function facts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   return {
@@ -604,5 +616,127 @@ describe("the folders a volume keeps", () => {
 
   it("adds nothing without one", () => {
     expect(render(FLASK, { pythonRuntime: "gunicorn" }, FLASK_FACTORY)).not.toContain("chown");
+  });
+});
+
+/** A fixture app's Python files, with paths relative to the app. */
+function fixtureFiles(name: string): { path: string; content: string }[] {
+  const root = fileURLToPath(new URL(`./__fixtures__/${name}`, import.meta.url));
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((path) => path.endsWith(".py"))
+    .map((path) => ({
+      path: path.replaceAll("\\", "/"),
+      content: readFileSync(join(root, path), "utf8"),
+    }));
+}
+
+describe("OpsCrew's Python runtime check (T8406)", () => {
+  const FIXTURES: readonly {
+    name: string;
+    framework: "django" | "fastapi" | "flask";
+    facts: ProjectFacts;
+    wsgi?: PythonServedApp;
+    asgi?: PythonServedApp;
+  }[] = [
+    {
+      name: "django-src",
+      framework: "django",
+      facts: DJANGO,
+      wsgi: DJANGO_SRC_WSGI,
+      asgi: DJANGO_SRC_ASGI,
+    },
+    { name: "django-channels", framework: "django", facts: DJANGO, asgi: DJANGO_SRC_ASGI },
+    {
+      name: "fastapi",
+      framework: "fastapi",
+      facts: FASTAPI,
+      asgi: { target: "main:app", framework: "fastapi" },
+    },
+    { name: "flask", framework: "flask", facts: FLASK, wsgi: FLASK_FACTORY },
+  ];
+
+  /** Every runtime that serves a fixture app, over each interface the app has. */
+  const CASES = FIXTURES.flatMap((fixture) =>
+    PYTHON_RUNTIMES.flatMap((runtime) => {
+      const row = PYTHON_RUNTIME_MATRIX[runtime];
+      const frameworks: readonly string[] = row.frameworks;
+      if (!frameworks.includes(fixture.framework)) return [];
+      const interfaces: readonly string[] = row.interfaces;
+      return (["wsgi", "asgi"] as const).flatMap((pythonInterface) => {
+        const app: PythonServedApp | undefined = fixture[pythonInterface];
+        if (app === undefined || !interfaces.includes(pythonInterface)) return [];
+        return [{ fixture, runtime, pythonInterface, app }];
+      });
+    }),
+  );
+
+  it("covers every runtime, and every fixture app", () => {
+    expect(new Set(CASES.map((c) => c.runtime))).toEqual(new Set(PYTHON_RUNTIMES));
+    expect(new Set(CASES.map((c) => c.fixture.name)).size).toBe(FIXTURES.length);
+  });
+
+  it.each(CASES.map((c) => [c.fixture.name, c.runtime, c.pythonInterface, c] as const))(
+    "passes the %s fixture on %s over %s: the image, its entrypoint and the app's files",
+    (_n, runtime, pythonInterface, c) => {
+      vi.mocked(checkPythonRuntimeConfig).mockClear();
+      const build = {
+        pythonRuntime: runtime,
+        ...(runtime === "granian" ? { pythonInterface } : {}),
+      };
+      const dockerfile = render(c.fixture.facts, build, c.app);
+      // The renderer checked the image it wrote, entrypoint included.
+      expect(vi.mocked(checkPythonRuntimeConfig).mock.calls).toEqual([
+        [{ framework: c.fixture.framework, files: [{ path: "Dockerfile", content: dockerfile }] }],
+      ]);
+      expect(execLine(dockerfile)).toMatch(/^exec /);
+      const files = [{ path: "Dockerfile", content: dockerfile }, ...fixtureFiles(c.fixture.name)];
+      expect(files.length).toBeGreaterThan(1);
+      expect(checkPythonRuntimeConfig({ framework: c.fixture.framework, files })).toEqual([]);
+    },
+  );
+
+  it("reads the server's command in the image's entrypoint", () => {
+    const uvicorn = render(FASTAPI, { pythonRuntime: "uvicorn" }, FASTAPI_APP);
+    const trusted = `--forwarded-allow-ips=${UVICORN_FORWARDED_ALLOW_IPS}`;
+    expect(uvicorn).toContain(trusted);
+    const open = uvicorn.replace(trusted, "--forwarded-allow-ips=*");
+    const findings = checkPythonRuntimeConfig({
+      framework: "fastapi",
+      files: [{ path: "Dockerfile", content: open }],
+    });
+    expect(findings.map((f) => `${f.severity} ${f.ruleId}`)).toEqual([
+      "medium python-runtime/forwarded-allow-ips",
+    ]);
+    expect(findings[0]?.line).toBe(open.split("\n").findIndex((l) => l.startsWith("exec ")) + 1);
+
+    const daphne = render(DJANGO, { pythonRuntime: "daphne" }, DJANGO_SRC_ASGI);
+    const trusting = daphne.replace(" daphne --bind", " daphne --proxy-headers --bind");
+    expect(trusting).not.toBe(daphne);
+    expect(
+      checkPythonRuntimeConfig({
+        framework: "django",
+        files: [{ path: "Dockerfile", content: trusting }],
+      }).map((f) => f.ruleId),
+    ).toEqual(["python-runtime/daphne-proxy-headers"]);
+  });
+
+  it("refuses the image when the check finds anything in it, a warning included", () => {
+    vi.mocked(checkPythonRuntimeConfig).mockReturnValueOnce([
+      {
+        id: "medium",
+        ruleId: "python-runtime/forwarded-allow-ips",
+        title: "A finding",
+        severity: "medium",
+        category: "config",
+        file: "Dockerfile",
+        line: 3,
+        description: "What is wrong.",
+        remediation: "What to do.",
+        source: "opscrew-python-runtime",
+      },
+    ]);
+    expect(() => render(FASTAPI, { pythonRuntime: "uvicorn" }, FASTAPI_APP)).toThrow(
+      /OpsCrew refused the Uvicorn image it rendered[\s\S]*A finding \(Dockerfile:3\): What is wrong\. What to do\./,
+    );
   });
 });

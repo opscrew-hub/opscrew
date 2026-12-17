@@ -42,6 +42,7 @@ import {
   type PythonInterface,
   type PythonRuntime,
 } from "@opscrew/plan-schema";
+import { checkPythonRuntimeConfig } from "@opscrew/secops";
 import type { BaseImage } from "../docker/images";
 import {
   appDirectory,
@@ -123,6 +124,9 @@ const HEREDOC = "OPSCREW_EOF";
 /**
  * The Dockerfile of the image for the plan's Python runtime (module comment), from the app's
  * facts and `options`.
+ * The image it writes passes OpsCrew's Python runtime check (`checkPythonRuntimeConfig`, T8406),
+ * entrypoint included.
+ * @throws Error when that check finds anything in the image, which is a fault of the renderer.
  * @throws OpsCrewError `INVALID_INPUT` for a framework or interface the runtime can't serve
  * (`PYTHON_RUNTIME_MATRIX`), a `pythonInterface` the framework doesn't speak, an entrypoint that
  * isn't `module:callable`, or a Django entrypoint outside `manage.py`'s folder.
@@ -150,7 +154,7 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
               .join(" ")}`,
           ];
   const inFolder = served.folder === "." ? "" : `cd ${served.folder} && `;
-  return [
+  const dockerfile = [
     header(stackOf(app.framework), options.base),
     `# The server: ${SERVER_TITLE[runtime]} (pythonRuntime "${runtime}" in ${planFile}), as uid 10001`,
     runtime === "daphne" || runtime === "hypercorn"
@@ -201,6 +205,23 @@ export function pythonRuntimeDockerfile(facts: ProjectFacts, options: PythonImag
     `ENTRYPOINT [${PYTHON_IMAGE_ENTRYPOINT.map((word) => JSON.stringify(word)).join(", ")}]`,
     "",
   ].join("\n");
+  // The image is OpsCrew's alone, so a warning in it is as much a fault of the renderer as an error.
+  const findings = checkPythonRuntimeConfig({
+    framework: matrixFramework(app.framework),
+    files: [{ path: "Dockerfile", content: dockerfile }],
+  });
+  if (findings.length > 0) {
+    throw new Error(
+      [
+        `OpsCrew refused the ${SERVER_NAME[runtime]} image it rendered for this app: OpsCrew's Python runtime check found`,
+        ...findings.map(
+          (f) =>
+            `- ${f.title}${f.file === undefined ? "" : ` (${f.file}${f.line === undefined ? "" : `:${f.line}`})`}: ${f.description} ${f.remediation}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  return dockerfile;
 }
 
 /**

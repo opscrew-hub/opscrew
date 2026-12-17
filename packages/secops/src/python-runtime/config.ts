@@ -7,7 +7,8 @@
  *
  * A `high` finding fails closed; a `medium` one is a warning to show the user. OpsCrew's own images
  * pass: Gunicorn and Uvicorn trust forwarded headers only from private and loopback ranges, and
- * Granian, Hypercorn and Daphne trust none (`packages/iac-templates/src/python/dockerfile.ts`).
+ * Granian, Hypercorn and Daphne trust none; their renderer runs this check on every image it writes
+ * (`packages/iac-templates/src/python/dockerfile.ts`).
  *
  * `DEBUG = True` written in Django's settings and `debug=True` in Flask's code are `opscrew scan`'s
  * (`config/django-debug`, `config/flask-debug`); this check reads the environment and the start

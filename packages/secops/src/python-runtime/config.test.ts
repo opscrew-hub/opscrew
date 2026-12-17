@@ -1,6 +1,3 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Finding } from "@opscrew/contracts";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
@@ -384,79 +381,33 @@ describe("checkPythonRuntimeConfig: findings", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------
-// OpsCrew's own images. iac-templates depends on this package, so its renderers can't be imported
-// here; these read what they render (their tests' snapshots) and their fixture apps from disk.
-
-const PYTHON_TEMPLATES = fileURLToPath(
-  new URL("../../../iac-templates/src/python/", import.meta.url),
-);
-
-/** The rendered Dockerfiles in a Vitest snapshot file, by snapshot name. */
-function snapshots(file: string): [string, string][] {
-  const text = readFileSync(join(PYTHON_TEMPLATES, "__snapshots__", file), "utf8");
-  return [...text.matchAll(/^exports\[`(.+?) 1`\] = `\n?([\s\S]*?)\n?`;$/gm)].map((match) => [
-    match[1] as string,
-    (match[2] as string).replace(/\\([\\`$])/g, "$1").replace(/^"|"$/g, ""),
-  ]);
-}
-
-/** A fixture app's Python files, with paths relative to the app. */
-function fixtureFiles(name: string): PythonRuntimeFile[] {
-  const root = join(PYTHON_TEMPLATES, "__fixtures__", name);
-  return readdirSync(root, { recursive: true, encoding: "utf8" })
-    .filter((path) => path.endsWith(".py"))
-    .map((path) => ({
-      path: relative(root, join(root, path)).replaceAll("\\", "/"),
-      content: readFileSync(join(root, path), "utf8"),
-    }));
-}
-
-describe("checkPythonRuntimeConfig: OpsCrew's own Python images and fixtures", () => {
-  const images = snapshots("dockerfile.test.ts.snap");
-
-  it("finds the six runtimes' images", () => {
-    expect(images.map(([name]) => name.replace(/^.*> /, "").split(",")[0]).sort()).toEqual([
-      "daphne",
-      "granian",
-      "gunicorn",
-      "gunicorn-uvicorn",
-      "hypercorn",
-      "uvicorn",
+describe("checkPythonRuntimeConfig: a script the Dockerfile writes", () => {
+  /** A Dockerfile that writes its entrypoint with a heredoc, as OpsCrew's Python images do. */
+  const withEntrypoint = (exec: string, instruction = "COPY --chmod=755") =>
+    dockerfile([
+      `${instruction} <<'OPSCREW_EOF' /usr/local/bin/entrypoint`,
+      "#!/bin/sh",
+      "set -eu",
+      "env --chdir=/app true",
+      exec,
+      "OPSCREW_EOF",
+      'ENTRYPOINT ["/usr/local/bin/tini", "--", "/usr/local/bin/entrypoint"]',
     ]);
-    for (const [, content] of images) expect(content).toMatch(/^ENTRYPOINT \[/m);
+
+  it("reads the server's command from the script, on its line in the Dockerfile", () => {
+    expect(
+      check({ files: [withEntrypoint(`exec gunicorn --forwarded-allow-ips=${PRIVATE} app:app`)] }),
+    ).toEqual([]);
+    const findings = check({
+      files: [
+        withEntrypoint("exec env --chdir=/app/src daphne --proxy-headers config.asgi:application"),
+      ],
+    });
+    expect(rules(findings)).toEqual(["medium python-runtime/daphne-proxy-headers"]);
+    expect(findings[0]).toMatchObject({ file: "Dockerfile", line: 13 });
   });
 
-  it.each(images)("passes %s", (_name, content) => {
-    for (const framework of ["django", "fastapi", "flask", "python"] as const) {
-      expect(check({ framework, files: [{ path: "Dockerfile", content }] })).toEqual([]);
-    }
-  });
-
-  it("reads the server's command from the image's entrypoint script", () => {
-    const uvicorn = images.find(([name]) => name.includes("> uvicorn"))?.[1] ?? "";
-    expect(uvicorn).toContain(`--forwarded-allow-ips=${PRIVATE}`);
-    const open = uvicorn.replace(`--forwarded-allow-ips=${PRIVATE}`, "--forwarded-allow-ips=*");
-    const findings = check({ files: [{ path: "Dockerfile", content: open }] });
-    expect(rules(findings)).toEqual(["medium python-runtime/forwarded-allow-ips"]);
-    expect(findings[0]?.line).toBe(open.split("\n").findIndex((l) => l.startsWith("exec ")) + 1);
-
-    const daphne = images.find(([name]) => name.includes("> daphne"))?.[1] ?? "";
-    const trusting = daphne.replace(" daphne --bind", " daphne --proxy-headers --bind");
-    expect(trusting).not.toBe(daphne);
-    expect(rules(check({ files: [{ path: "Dockerfile", content: trusting }] }))).toEqual([
-      "medium python-runtime/daphne-proxy-headers",
-    ]);
-  });
-
-  it.each([
-    ["django-src", "django"],
-    ["django-channels", "django"],
-    ["fastapi", "fastapi"],
-    ["flask", "flask"],
-  ] as const)("passes the %s fixture app", (name, framework) => {
-    const files = fixtureFiles(name);
-    expect(files.length).toBeGreaterThan(0);
-    expect(check({ framework, files })).toEqual([]);
+  it("leaves a build step's heredoc alone", () => {
+    expect(check({ files: [withEntrypoint("uvicorn main:app --reload", "RUN")] })).toEqual([]);
   });
 });
