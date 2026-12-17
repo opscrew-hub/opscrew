@@ -122,3 +122,14 @@
 - **`xmlrpc.php` behind an edge:** it stays blocked for a WordPress site, as OpsCrew's probe rule has always blocked it for every app. T8306c's "it stays open by default" holds for the app itself: nginx doesn't deny it, so it is open without an edge. A per-app setting to open it behind the edge is T8315.
 - **Private Composer packages:** they are not supported yet. The guide says so, and T8314 builds it.
 - **The managed PHP matrix's `tmp` field** is removed, since nothing read it. OpsCrew mounts nothing at `/tmp` on a managed compute.
+
+## Lead decisions (T8314, 2026-12-17)
+
+- **The mark:** `buildSecret: true` on an `app.env` entry, accepted only with `secret: true`. It sends the value through the build secrets that already exist (`OPSCREW_BUILD_SECRETS`), so it reaches every image build as a BuildKit secret, never a build argument or the app's environment. A field on `app.build` would have meant changing every per-variable `isBuildValue` caller.
+- **Generic, not Composer only:** an own Dockerfile or Railpack takes any secret name with the mark. OpsCrew's own Dockerfile takes only a PHP app's `COMPOSER_AUTH`, the one secret it mounts.
+- **Refused, not wired:**
+  - on the managed clouds, because their workflows pass no build values today;
+  - with Buildpacks, which have no secret mounts;
+  - on a hosting account, Cloudflare hosting and GitHub Pages, where no image is built.
+- **Design and the mark:** `chooseBuilder` doesn't read the mark. If design picks Buildpacks for such an app, the plan refusal names the cause and the user sets the builder.
+- **GitHub's CSV parsing:** `docker/build-push-action` reads `secrets:` as CSV, so a JSON array of three or more strings in a value loses quotes, and the build then fails loudly. This applies to every secret build value. The guide documents it and names the shapes that pass. Rendering `secret-files:` instead is left until a user needs such a value.
