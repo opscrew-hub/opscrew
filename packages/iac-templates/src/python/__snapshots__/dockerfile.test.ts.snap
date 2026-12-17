@@ -175,7 +175,7 @@ opscrew_python_size() {
     _opscrew_cpus=$OPSCREW_PYTHON_FALLBACK_CPUS
     _opscrew_cpu_from='the plan'
   else
-    _opscrew_cpus=$(nproc 2>/dev/null || :)
+    _opscrew_cpus=$(unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null || :)
     if opscrew_python_limit "$_opscrew_cpus"; then
       _opscrew_cpu_from='the server'
     else
@@ -353,7 +353,7 @@ opscrew_python_size() {
     _opscrew_cpus=$OPSCREW_PYTHON_FALLBACK_CPUS
     _opscrew_cpu_from='the plan'
   else
-    _opscrew_cpus=$(nproc 2>/dev/null || :)
+    _opscrew_cpus=$(unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null || :)
     if opscrew_python_limit "$_opscrew_cpus"; then
       _opscrew_cpu_from='the server'
     else
@@ -528,7 +528,7 @@ opscrew_python_size() {
     _opscrew_cpus=$OPSCREW_PYTHON_FALLBACK_CPUS
     _opscrew_cpu_from='the plan'
   else
-    _opscrew_cpus=$(nproc 2>/dev/null || :)
+    _opscrew_cpus=$(unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null || :)
     if opscrew_python_limit "$_opscrew_cpus"; then
       _opscrew_cpu_from='the server'
     else
@@ -770,7 +770,7 @@ opscrew_python_size() {
     _opscrew_cpus=$OPSCREW_PYTHON_FALLBACK_CPUS
     _opscrew_cpu_from='the plan'
   else
-    _opscrew_cpus=$(nproc 2>/dev/null || :)
+    _opscrew_cpus=$(unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null || :)
     if opscrew_python_limit "$_opscrew_cpus"; then
       _opscrew_cpu_from='the server'
     else

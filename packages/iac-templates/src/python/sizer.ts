@@ -132,8 +132,9 @@ export function pythonSizerEnv(
  * `cpu.cfs_period_us`, `memory/memory.limit_in_bytes`) under `cgroupRoot`. For each one the cgroup
  * does not set it falls back to the plan's (`OPSCREW_PYTHON_FALLBACK_*`; the Compose file gives
  * the plan's memory, and the plan holds no CPU count), then for the CPUs to the server's own, as
- * `nproc` counts them (OpsCrew's Compose file limits the app's memory, never its CPUs, so this is
- * the step a server's container takes), then to {@link PYTHON_SIZER_FALLBACK}. It
+ * `nproc` counts them without the app's `OMP_NUM_THREADS` and `OMP_THREAD_LIMIT`, which GNU `nproc`
+ * would print in their place (OpsCrew's Compose file limits the app's memory, never its CPUs, so
+ * this is the step a server's container takes), then to {@link PYTHON_SIZER_FALLBACK}. It
  * exports `OPSCREW_PYTHON_WORKERS`, logs the count and its inputs to stderr, and warns there as
  * {@link pythonSizing} does. A sized count stops at {@link PYTHON_MAX_WORKERS}, and the log says
  * so. It runs under `set -eu`, and stops the entrypoint with a plain message when
@@ -201,7 +202,7 @@ opscrew_python_size() {
     _opscrew_cpus=$OPSCREW_PYTHON_FALLBACK_CPUS
     _opscrew_cpu_from='the plan'
   else
-    _opscrew_cpus=$(nproc 2>/dev/null || :)
+    _opscrew_cpus=$(unset OMP_NUM_THREADS OMP_THREAD_LIMIT; nproc 2>/dev/null || :)
     if opscrew_python_limit "$_opscrew_cpus"; then
       _opscrew_cpu_from='the server'
     else

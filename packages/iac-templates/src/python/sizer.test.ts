@@ -187,6 +187,9 @@ function runShell(script: string, env: Record<string, string> = {}) {
   });
 }
 
+/** For the harness: run the shell's own `nproc`, not a fake one. */
+const REAL_NPROC = "the shell's own nproc";
+
 /** Whether {@link SHELL} runs here (Git Bash on Windows); the sh tests skip without it. */
 function shellWorks(): boolean {
   try {
@@ -213,7 +216,8 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
   /**
    * Runs `opscrew_python_size` under `set -eu` on `files` with `env`, then prints its export.
    * `server` is what `nproc` prints, the server's CPUs; without it `nproc` fails, as where the
-   * image has none, so the test machine's own count never decides a result.
+   * image has none, so the test machine's own count never decides a result. {@link REAL_NPROC}
+   * leaves the shell's own `nproc` in place.
    */
   function run(files: CgroupFiles, env: Record<string, string>, server?: string) {
     dir = mkdtempSync(join(tmpdir(), "opscrew-python-sizer-"));
@@ -223,7 +227,11 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
     }
     const script = [
       "set -eu",
-      server === undefined ? "nproc() { return 1; }" : `nproc() { echo '${server}'; }`,
+      server === REAL_NPROC
+        ? ""
+        : server === undefined
+          ? "nproc() { return 1; }"
+          : `nproc() { echo '${server}'; }`,
       pythonSizerSh(dir.replaceAll("\\", "/")),
       "opscrew_python_size",
       // Exported, so the server's processes see it.
@@ -327,6 +335,27 @@ describe.skipIf(!shellWorks())(`the sizer in ${SHELL.join(" ")}, on fake cgroup 
       expect(log[0], count).toContain("container: CPU 2 (the default), memory 512 MiB (cgroup v2)");
     }
   });
+
+  it.skipIf(runShell("nproc").status !== 0)(
+    "counts the server's CPUs whatever the app's OpenMP variables say",
+    () => {
+      // GNU nproc prints OMP_NUM_THREADS, at most OMP_THREAD_LIMIT, in place of the CPUs.
+      const env = pythonSizerEnv("gunicorn", {});
+      const files = V2("max 100000", `${8192 * MIB}`);
+      const plain = size(files, env, REAL_NPROC);
+      expect(plain.log[0]).toMatch(/container: CPU \d+ \(the server\), memory 8192 MiB/);
+      const set: Record<string, string>[] = [
+        { OMP_NUM_THREADS: "1" },
+        { OMP_NUM_THREADS: "2" },
+        { OMP_THREAD_LIMIT: "1" },
+      ];
+      for (const openmp of set) {
+        expect(size(files, { ...env, ...openmp }, REAL_NPROC), JSON.stringify(openmp)).toEqual(
+          plain,
+        );
+      }
+    },
+  );
 
   it("takes each limit from where it is set: CPU from the plan, memory from the cgroup", () => {
     const env = pythonSizerEnv("gunicorn", {}, { cpus: 1, memoryMb: 999_999 });
