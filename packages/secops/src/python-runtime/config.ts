@@ -1,7 +1,8 @@
 /**
  * Feature 084's static check of a Python runtime's configuration (T8406): the commands a container
  * starts with (a Dockerfile's final stage, start scripts, the entrypoint script OpsCrew's image
- * holds), its environment, `gunicorn.conf.py` and, for Django, the settings. It looks for a
+ * holds, the command Railpack starts: `railpack.json`'s or the Procfile's), its environment,
+ * `gunicorn.conf.py` and, for Django, the settings. It looks for a
  * development server, a server that reloads on file changes, debug mode, forwarded headers trusted
  * from any address, and a Django `SECRET_KEY` the app would start without.
  *
@@ -34,17 +35,25 @@ import {
 import { basename, lineLocator, splitLines } from "../scan/text";
 
 /** A file the checks read: its path relative to the app's folder, and its text. */
-export type PythonRuntimeFile = StartFile;
+export interface PythonRuntimeFile extends StartFile {
+  /**
+   * `dockerfile`: read as a Dockerfile whatever its name, for the Dockerfile a plan builds
+   * (`docker/prod`, `Dockerfile-prod`). Findings name the file's own path.
+   */
+  kind?: "dockerfile";
+}
 
 /** What {@link checkPythonRuntimeConfig} checks. */
 export interface PythonRuntimeConfigInput {
   /** The app's framework; Django's settings are read only for `django`. */
   framework: PythonFramework;
   /**
-   * The rendered files and the app's own files to check, told apart by name: Dockerfiles (their
-   * final stage's `ENV`, `CMD`, `ENTRYPOINT` and `HEALTHCHECK`, and a script a `COPY <<EOF` writes,
-   * as OpsCrew's entrypoint is), `*.sh` scripts (all run when the container starts),
-   * `gunicorn.conf.py`, which Gunicorn reads from the folder it starts in, and Django's settings
+   * The rendered files and the app's own files to check, told apart by name: Dockerfiles, and a
+   * file of `kind` `dockerfile` (their final stage's `ENV`, `CMD`, `ENTRYPOINT` and `HEALTHCHECK`,
+   * and a script a `COPY <<EOF` writes, as OpsCrew's entrypoint is), `*.sh` scripts (all run when
+   * the container starts), `railpack.json` (its `deploy.startCommand`) and a `Procfile` (the
+   * command a builder that reads it starts the web process with: its `web:` line, else as
+   * Railpack chooses; not read when `railpack.json` sets the start command), `gunicorn.conf.py`, which Gunicorn reads from the folder it starts in, and Django's settings
    * (`settings.py` or a `settings/` package, without its development and test modules). A check
    * whose files are left out does not run.
    */
@@ -229,7 +238,10 @@ function devServer(server: Server, flags: readonly string[]): string | undefined
   return undefined;
 }
 
-/** The problems with one simple command; `from` names an environment variable that holds it. */
+/**
+ * The problems with one simple command; `from` names what holds it when that is not a file of
+ * commands: an environment variable, a Procfile's command or `railpack.json`'s.
+ */
 function commandHits(words: readonly string[], where: Where, from?: string): Hit[] {
   const run = serverOf(words);
   if (run === undefined) return [];
@@ -339,6 +351,150 @@ function heredocs(file: PythonRuntimeFile): { dockerfile: PythonRuntimeFile; scr
     }
   }
   return { dockerfile: { path: file.path, content: kept.join("\n") }, scripts };
+}
+
+/** A command the web process starts with, and what holds it, for the findings' text. */
+interface PlacedCommand extends Command {
+  place: string;
+}
+
+/** A Procfile's process types with a command, each on its line (`web: gunicorn app:app`). */
+function procfileTypes(content: string): { type: string; command: string; line: number }[] {
+  return splitLines(content).flatMap((text, index) => {
+    const entry = /^([A-Za-z0-9_-]+):(.*)$/.exec(text);
+    if (!entry) return [];
+    // Railpack reads the Procfile as YAML, where a command may be in quotes.
+    const value = (entry[2] as string).trim();
+    const quoted = /^(["'])(.*)\1$/.exec(value);
+    const command = quoted ? (quoted[2] as string) : value;
+    return command === "" ? [] : [{ type: entry[1] as string, command, line: index + 1 }];
+  });
+}
+
+/**
+ * The commands a Procfile starts the web process with: the `web:` line of the file named
+ * `Procfile`. Without one, Railpack (v0.42.0, `core/providers/procfile`) starts the `worker:`
+ * command, and without that one of the others, whichever its map gives first, so all of those are
+ * read. Each command is on its line, and named as the Procfile's.
+ */
+function procfileCommands(file: PythonRuntimeFile): PlacedCommand[] {
+  if (basename(file.path) !== "Procfile") return [];
+  const types = procfileTypes(file.content);
+  const started = (["web", "worker"] as const)
+    .map((name) => types.filter(({ type }) => type === name))
+    .find((found) => found.length > 0);
+  return (started ?? types).flatMap(({ type, command, line }) =>
+    commandsOf({ file: file.path, line }, shellWords(command)).map((found) => ({
+      ...found,
+      place: `${file.path}'s ${type} command`,
+    })),
+  );
+}
+
+/**
+ * JSON as Railpack reads it (v0.42.0 runs each JSON file through hujson, `internal/utils`
+ * `StandardizeJSON`: `//` and `/* *\/` comments and a comma before a closing bracket are allowed),
+ * as plain JSON of the same lines: comments and those commas become blanks, strings stay as they
+ * are.
+ */
+function standardJson(text: string): string {
+  let plain = "";
+  let at = 0;
+  while (at < text.length) {
+    const two = text.slice(at, at + 2);
+    let end = at + 1;
+    if (text[at] === '"') {
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      end += 1;
+      plain += text.slice(at, end);
+    } else if (two === "//") {
+      const newline = text.indexOf("\n", at);
+      end = newline < 0 ? text.length : newline;
+      plain += " ".repeat(end - at);
+    } else if (two === "/*" && text.includes("*/", at + 2)) {
+      end = text.indexOf("*/", at + 2) + 2;
+      plain += text.slice(at, end).replace(/[^\n]/g, " ");
+    } else {
+      plain += text[at];
+    }
+    at = end;
+  }
+  // No comment is left, so a quote now only opens or closes a string.
+  return plain.replace(/"(?:[^"\\]|\\.)*"?|[^"]+/g, (part) =>
+    part.startsWith('"') ? part : part.replace(/,(?=\s*[}\]])/g, " "),
+  );
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The keys of `object` that Go's `encoding/json` reads as the field `name`, with their values, in
+ * the file's order: a key matches in any letter case (Unicode's simple case folding, which the
+ * `iu` flags apply too), and of several keys for one field, each is read over the one before.
+ */
+function fieldsOf(object: Record<string, unknown>, name: string): [string, unknown][] {
+  const field = new RegExp(`^${name}$`, "iu");
+  return Object.entries(object).filter(([key]) => field.test(key));
+}
+
+/**
+ * What the file named `railpack.json` says Railpack starts: the start command
+ * (`deploy.startCommand`), on the line that sets it, which Railpack runs instead of the Procfile's
+ * and its own (v0.42.0, `core/generate/context.go`). Railpack reads the file with Go's
+ * `encoding/json` (`core/app/app.go`), so both keys count in any letter case
+ * ({@link fieldsOf}). A file OpsCrew can't read (not JSON as {@link standardJson} takes it, or
+ * with a `deploy` or a start command of another kind) gives a high finding instead: the command
+ * it may set can't be checked.
+ */
+function railpackStart(file: PythonRuntimeFile): { commands: PlacedCommand[]; hits: Hit[] } {
+  if (basename(file.path) !== "railpack.json") return { commands: [], hits: [] };
+  const unreadable = (why: string) => ({
+    commands: [],
+    hits: [
+      {
+        rule: "railpack-config",
+        severity: "high" as const,
+        title: "railpack.json can't be read",
+        description: `OpsCrew can't read ${file.path}: ${why}. Railpack takes the app's start command from this file (deploy.startCommand), so OpsCrew can't check that command.`,
+        remediation: `Fix ${file.path} so that it is valid JSON, or remove it.`,
+        file: file.path,
+        line: 1,
+        match: "railpack.json unreadable",
+      },
+    ],
+  });
+  const standard = standardJson(file.content);
+  let config: unknown;
+  try {
+    config = JSON.parse(standard);
+  } catch {
+    return unreadable("it is not valid JSON (comments and trailing commas are allowed)");
+  }
+  if (config === null) return { commands: [], hits: [] };
+  if (!isObject(config)) return unreadable("it is not a JSON object");
+  let command = "";
+  let key = "startCommand";
+  for (const [, deploy] of fieldsOf(config, "deploy")) {
+    // A null leaves what an earlier key set.
+    if (deploy === null) continue;
+    if (!isObject(deploy)) return unreadable("its deploy is not an object");
+    for (const [name, value] of fieldsOf(deploy, "startCommand")) {
+      if (value === null) continue;
+      if (typeof value !== "string") return unreadable("its deploy.startCommand is not text");
+      command = value;
+      key = name;
+    }
+  }
+  if (command.trim() === "") return { commands: [], hits: [] };
+  // The line of the key that set it (letters only, as matched), in the text without its comments,
+  // which keeps the lines.
+  const written = new RegExp(`"${key}"\\s*:`);
+  const at = splitLines(standard).findLastIndex((text) => written.test(text));
+  const commands = commandsOf({ file: file.path, line: at + 1 || 1 }, shellWords(command)).map(
+    (found) => ({ ...found, place: `${file.path}'s deploy.startCommand` }),
+  );
+  return { commands, hits: [] };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -622,6 +778,8 @@ function gunicornConfHits(file: PythonRuntimeFile): Hit[] {
  *   (`manage.py runserver`, `flask run`, `fastapi dev`);
  * - `python-runtime/debug` (high): `DEBUG`, `DJANGO_DEBUG` or `FLASK_DEBUG` on in the app's
  *   environment, or `flask --debug`;
+ * - `python-runtime/railpack-config` (high): a `railpack.json` that can't be read, so the start
+ *   command it may set can't be checked;
  * - `python-runtime/django-secret-key` (high): Django's `SECRET_KEY` written in the settings or
  *   given a fallback value, so the app starts without the real one;
  * - `python-runtime/django-random-secret-key` (medium): a `SECRET_KEY` made at random when the
@@ -634,29 +792,46 @@ function gunicornConfHits(file: PythonRuntimeFile): Hit[] {
  *   header other than `X-Forwarded-Proto`, the one OpsCrew's proxies set.
  *
  * The variables are read from the container's environment and from the start commands that set
- * them (`DEBUG=1 gunicorn …`, `export`, `env`). A finding names files, settings and variables, and the
+ * them (`DEBUG=1 gunicorn …`, `export`, `env`). A finding from a Procfile or `railpack.json` names
+ * the file and the line of the command. A finding names files, settings and variables, and the
  * header `SECURE_PROXY_SSL_HEADER` names when it is a plain `HTTP_…` name; it holds no other text
  * from a file, so never a secret's value.
  */
 export function checkPythonRuntimeConfig(input: PythonRuntimeConfigInput): Finding[] {
   const scripts: Command[] = [];
-  const files = input.files.map((file) => {
-    if (!isDockerfile(file.path)) return file;
+  // The start model tells files apart by name, so a Dockerfile by another name goes in under one
+  // it knows, and its commands and variables get their own path back before any finding is made.
+  const renamed = new Map<string, string>();
+  const own = (path: string) => renamed.get(path) ?? path;
+  const files: StartFile[] = input.files.map((file) => {
+    if (!isDockerfile(file.path) && file.kind !== "dockerfile") return file;
     const { dockerfile, scripts: bodies } = heredocs(file);
     for (const body of bodies) {
       for (const { text, line } of scriptLines(body)) {
         scripts.push(...commandsOf({ file: file.path, line }, shellWords(text)));
       }
     }
-    return dockerfile;
+    if (isDockerfile(file.path)) return dockerfile;
+    const known = `${file.path}.dockerfile`;
+    renamed.set(known, file.path);
+    return { path: known, content: dockerfile.content };
   });
   const model = startModel(files, input.env);
-  const hits: Hit[] = [];
-  for (const { words, file, line } of [...model.commands, ...scripts]) {
+  // What Railpack starts: railpack.json's command, else the Procfile's.
+  const railpacks = input.files.map(railpackStart);
+  const hits: Hit[] = railpacks.flatMap((read) => read.hits);
+  const railpack = railpacks.flatMap((read) => read.commands);
+  const placed = railpack.length > 0 ? railpack : input.files.flatMap(procfileCommands);
+  const commands: (Command & { place?: string })[] = [
+    ...model.commands.map((command) => ({ ...command, file: own(command.file) })),
+    ...scripts,
+    ...placed,
+  ];
+  for (const { words, file, line, place } of commands) {
     for (const command of simpleCommands(words)) {
-      hits.push(...commandHits(command, { file, line }));
+      hits.push(...commandHits(command, { file, line }, place));
       for (const [name, value] of assignedIn(command)) {
-        hits.push(...variableHits(name, value, { file, line }, file, input.framework));
+        hits.push(...variableHits(name, value, { file, line }, place ?? file, input.framework));
       }
     }
   }
@@ -665,7 +840,7 @@ export function checkPythonRuntimeConfig(input: PythonRuntimeConfigInput): Findi
       ...variableHits(
         name,
         set.value,
-        whereOf(set),
+        whereOf(set.file === undefined ? set : { ...set, file: own(set.file) }),
         "The container's environment",
         input.framework,
       ),

@@ -62,9 +62,25 @@ describe("a server's Compose file", () => {
   });
 
   it("gives the workers and the release command the drain too, which their command ignores", () => {
-    expect(pythonRuntimeEnvironment(onRuntime(testPlan(), "uvicorn"))).toEqual({
+    const plan = onRuntime(testPlan(), "uvicorn");
+    expect(pythonRuntimeEnvironment(plan)).toEqual({
       OPSCREW_PYTHON_DRAIN_SECONDS: "30",
+      OPSCREW_PYTHON_FALLBACK_MEMORY_MB: String(plan.app.memoryMb),
     });
+  });
+
+  it("gives the sizer the plan's memory for a container without a memory limit", () => {
+    const plan = onRuntime(testPlan(), "gunicorn");
+    const sized = { ...plan, app: { ...plan.app, memoryMb: 768 } };
+    expect(appService(sized).environment).toMatchObject({
+      OPSCREW_PYTHON_FALLBACK_MEMORY_MB: "768",
+    });
+    // Hypercorn runs one worker and Daphne one process: nothing is sized.
+    for (const runtime of ["hypercorn", "daphne"] as const) {
+      expect(pythonRuntimeEnvironment(onRuntime(testPlan(), runtime))).toEqual({
+        OPSCREW_PYTHON_DRAIN_SECONDS: "30",
+      });
+    }
   });
 
   it("gives Railpack's image only the stop grace, whose user and entrypoint OpsCrew doesn't set", () => {
@@ -104,6 +120,10 @@ describe("a Portainer stack", () => {
     const app = parse(renderPortainerStack(plan, CTX).content).services.app;
     expect(app.tmpfs).toEqual(["/tmp:mode=0700,uid=10001,gid=10001"]);
     expect(app.environment).toMatchObject({ OPSCREW_PYTHON_DRAIN_SECONDS: "30" });
+    // The sizer's plan step: the plan's memory, for a container without a memory limit.
+    expect(app.environment).toMatchObject({
+      OPSCREW_PYTHON_FALLBACK_MEMORY_MB: String(plan.app.memoryMb),
+    });
     expect(app.stop_grace_period).toBe("40s");
   });
 
@@ -125,8 +145,12 @@ describe("a Swarm stack", () => {
     ).services.app;
 
   it("gives the app the drain and a stop grace, but no tmpfs, which Swarm can't give a mode", () => {
-    const app = swarm(onRuntime(portainerTestPlan(), "gunicorn"));
+    const plan = onRuntime(portainerTestPlan(), "gunicorn");
+    const app = swarm(plan);
     expect(app.environment).toMatchObject({ OPSCREW_PYTHON_DRAIN_SECONDS: "30" });
+    expect(app.environment).toMatchObject({
+      OPSCREW_PYTHON_FALLBACK_MEMORY_MB: String(plan.app.memoryMb),
+    });
     expect(app.stop_grace_period).toBe("40s");
     expect(app).not.toHaveProperty("tmpfs");
   });
