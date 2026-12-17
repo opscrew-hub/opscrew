@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpsCrew's game-query sample, version 1",
+  "description": "The `query` field of a game-server agent's `status` reply: the players, slots, bots and map its game reports (feature 090). Counts and map come only with `ok`. Generated from @opscrew/server-agent; do not edit.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "number",
+          "const": 1
+        },
+        "protocol": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,32}$"
+        },
+        "sampledAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "state": {
+          "type": "string",
+          "const": "ok"
+        },
+        "players": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "bots": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "map": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["v", "protocol", "sampledAt", "state", "players", "maxPlayers", "bots"]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "number",
+          "const": 1
+        },
+        "protocol": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,32}$"
+        },
+        "sampledAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "state": {
+          "type": "string",
+          "enum": ["stopped", "unavailable", "malformed", "unsupported"]
+        },
+        "players": {
+          "not": {}
+        },
+        "maxPlayers": {
+          "not": {}
+        },
+        "bots": {
+          "not": {}
+        },
+        "map": {
+          "not": {}
+        }
+      },
+      "required": ["v", "protocol", "sampledAt", "state"]
+    }
+  ]
+}
