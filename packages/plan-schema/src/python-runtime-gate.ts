@@ -21,8 +21,8 @@ const enabled: PythonRuntime[] = [
 export const ENABLED_PYTHON_RUNTIMES: readonly PythonRuntime[] = enabled;
 
 /**
- * For tests only: makes `runtimes` the gate, so a test checks the rules as they run once a runtime
- * is enabled, and returns a function that puts the gate back as it was. Never call it from
+ * For tests only: makes `runtimes` the gate, so a test checks the rules under another gate (an
+ * empty one, or a subset), and returns a function that puts the gate back as it was. Never call it from
  * production code: the gate is the release's.
  */
 export function setEnabledPythonRuntimesForTests(runtimes: readonly PythonRuntime[]): () => void {

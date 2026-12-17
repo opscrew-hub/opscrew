@@ -2,8 +2,8 @@
 // amd64 and arm64 (`ENABLED_PYTHON_RUNTIMES` is all of `PYTHON_RUNTIMES`), so design takes each
 // and proposes one, without ever switching the plan to it. The last tests empty the gate, to keep
 // what design does for a release that takes none.
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { listProjectFiles } from "@opscrew/detect";
 import {
   type Architecture,
@@ -31,13 +31,23 @@ vi.mock("@opscrew/detect", async (importOriginal) => {
 });
 
 /** A FastAPI app that installs Granian, analyzed and interviewed. */
-async function fastapiApp(): Promise<TestPhaseDeps> {
+function fastapiApp(): Promise<TestPhaseDeps> {
+  return pythonApp("fastapi", {
+    "requirements.txt": "fastapi\ngranian\n",
+    "main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+  });
+}
+
+/** A Python app of `framework` made of `files`, analyzed and interviewed. */
+async function pythonApp(
+  framework: "fastapi" | "django" | "flask",
+  files: Record<string, string>,
+): Promise<TestPhaseDeps> {
   const deps = await createTestPhaseDeps();
-  await writeFile(join(deps.paths.root, "requirements.txt"), "fastapi\ngranian\n");
-  await writeFile(
-    join(deps.paths.root, "main.py"),
-    "from fastapi import FastAPI\napp = FastAPI()\n",
-  );
+  for (const [name, text] of Object.entries(files)) {
+    await mkdir(dirname(join(deps.paths.root, name)), { recursive: true });
+    await writeFile(join(deps.paths.root, name), text);
+  }
   const architecture: Architecture = {
     schemaVersion: 1,
     generatedAt: "2026-10-11T10:00:00.000Z",
@@ -47,7 +57,7 @@ async function fastapiApp(): Promise<TestPhaseDeps> {
       languages: ["python"],
       packageManager: "pip",
       port: 8000,
-      frameworks: [{ name: "fastapi", path: "." }],
+      frameworks: [{ name: framework, path: "." }],
     }),
     summary: "An app.",
     risks: [],
@@ -102,6 +112,42 @@ describe("design: Python runtimes through the release gate (084)", () => {
       [],
     );
     expect(deps.reporter.text().split(PROPOSAL)).toHaveLength(3);
+  });
+
+  it.each([
+    [
+      "Django",
+      () =>
+        pythonApp("django", {
+          "requirements.txt": "Django\n",
+          "manage.py":
+            "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')\n",
+          "config/__init__.py": "",
+          "config/settings.py": "ROOT_URLCONF = 'config.urls'\n",
+          "config/wsgi.py":
+            "from django.core.wsgi import get_wsgi_application\napplication = get_wsgi_application()\n",
+        }),
+    ],
+    [
+      "Flask",
+      () =>
+        pythonApp("flask", {
+          "requirements.txt": "flask\n",
+          "app.py": "from flask import Flask\napp = Flask(__name__)\n",
+        }),
+    ],
+  ])("never switches a %s app's plan to a runtime by itself", async (_name, app) => {
+    const deps = await app();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    // Design proposes a runtime for the app, and leaves the plan as it was.
+    expect(deps.reporter.text()).toContain("run `opscrew design --set build.pythonRuntime=");
+    expect(first.plan.app.build).not.toHaveProperty("pythonRuntime");
+    const again = await runDesign(deps, { catalog: euCatalog() });
+    expect(again.plan.app.build).toEqual(first.plan.app.build);
+    const written = await readArtifact("plan", deps.paths.files.plan);
+    expect(Object.keys(written.app.build ?? {}).filter((key) => key.startsWith("python"))).toEqual(
+      [],
+    );
   });
 
   it("takes --set build.pythonRuntime=uvicorn into the plan", async () => {
