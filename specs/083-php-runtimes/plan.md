@@ -145,4 +145,5 @@
 - **Contracts** (the lead approved them, as their owner): three optional fields.
   - `EdgeRootInput.wordpressXmlrpc?`;
   - the managed `renderHcl` input's `wordpressXmlrpc?` and `wafCustomRules?` (absent means true).
+  - `wafCustomRules?` on the managed `designTarget` and `applyOverrides` inputs too (absent means true), so the AWS provider prices CloudFront without Function calls when the rule is off.
 - **The AWS design and `security`:** a re-design keeps the previous AWS plan's `security` settings rather than rebuilding them from defaults (fixed in T8315, test first).
