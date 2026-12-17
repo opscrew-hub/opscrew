@@ -59,6 +59,7 @@ const WAF = "http_request_firewall_custom";
 const CONFIG = "http_config_settings";
 const BLOCK = "opscrew-block-probes";
 const WORDPRESS = "opscrew-block-probes-wordpress";
+const XMLRPC = "opscrew-block-probes-wordpress-xmlrpc";
 const TLS = "opscrew-strict-tls";
 const OPEN_PULL = { number: 7, url: "https://github.com/acme/shop/pull/7" };
 
@@ -323,6 +324,122 @@ describe("a WordPress site's hostnames go into the probe rule that leaves its si
       ),
     });
     expect(s.zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+  });
+});
+
+// T8315: Jetpack and the WordPress mobile apps call /xmlrpc.php (`security.wordpressXmlrpc`).
+describe("a WordPress site's xmlrpc.php left open behind Cloudflare's probe rule", () => {
+  const hosts = ["shop.example.com"];
+  const zoneOf = { zoneId: FAKE_ZONE_ID, zoneName: "example.com", accountId: FAKE_ACCOUNT_ID };
+  const base = testPlan({ domain: "shop.example.com" });
+  const open = { ...base, security: { ...base.security, wordpressXmlrpc: true } };
+  const analyzed = async (s: Hetzner, wordpress: boolean) => {
+    await writeArchitecture(s.deps.paths.files.architecture, "shop");
+    const file = s.deps.paths.files.architecture;
+    const architecture = await readArtifact("architecture", file);
+    await writeArtifact("architecture", file, {
+      ...architecture,
+      facts: {
+        ...architecture.facts,
+        frameworks: wordpress ? [{ name: "wordpress", path: "." }] : [],
+      },
+    });
+  };
+  const planned = (s: Hetzner, plan: typeof base) =>
+    planSharedCloudflare(s.deps, {
+      services: s.services,
+      plan,
+      cloudflare: zoneOf,
+      command: "opscrew provision",
+    });
+  const apply = async (s: Hetzner, plan: typeof base) => {
+    const next = await planned(s, plan);
+    await applySharedCloudflare(s.deps, next as NonNullable<typeof next>, {
+      app: plan.app.name,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    return next;
+  };
+  const rules = (plan: SharedPlan | undefined) =>
+    (plan?.changes ?? []).flatMap((change) => ("rule" in change ? [change.rule] : []));
+
+  it("sharedDesired names the rule without xmlrpc.php for a WordPress site with the setting, and only for it", () => {
+    expect(sharedDesired(open, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: [], [XMLRPC]: hosts, [TLS]: hosts },
+    });
+    // Without WAF rules the site is in none of the three.
+    const noWaf = { ...open, security: { ...open.security, wafCustomRules: false } };
+    expect(sharedDesired(noWaf, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: [], [XMLRPC]: [], [TLS]: hosts },
+    });
+    // Off, written or not: the WordPress sites' rule, as before the setting existed.
+    const off = { ...base, security: { ...base.security, wordpressXmlrpc: false } };
+    expect(sharedDesired(off, "example.com", true)).toEqual(
+      sharedDesired(base, "example.com", true),
+    );
+    expect(sharedDesired(base, "example.com", true)).toEqual({
+      hostnames: { [BLOCK]: [], [WORDPRESS]: hosts, [TLS]: hosts },
+    });
+    // Another app with the setting: the common rule, as without it.
+    expect(sharedDesired(open, "example.com")).toEqual({ hostnames: both(hosts) });
+  });
+
+  it("plans the rule without xmlrpc.php, every other path still blocked, and the plan says so", async () => {
+    const s = await hetzner();
+    await analyzed(s, true);
+    const main = (await planned(s, open))?.main;
+    const [waf] = rules(main?.plan).filter((rule) => rule.ref === XMLRPC);
+    expect(waf?.expression).toBe(
+      '(http.host in {"shop.example.com"}) and (http.request.uri.path contains "/.env" or starts_with(http.request.uri.path, "/.git") or http.request.uri.path contains "/phpmyadmin")',
+    );
+    expect(rules(main?.plan).map((rule) => rule.ref)).toEqual([XMLRPC, TLS]);
+    expect(main?.details).toContain(
+      "Block probes for secrets and admin panels on a WordPress site with xmlrpc.php left open (/.env, /.git and /phpmyadmin stay blocked; /wp-admin, /wp-login.php and /xmlrpc.php stay open, for Jetpack and the WordPress mobile apps): add shop.example.com",
+    );
+    expect(main?.details).toContain(
+      "Its WordPress sites have a second probe rule, which leaves their sign-in open, so a zone with one uses one more WAF custom rule. This site leaves /xmlrpc.php open too (security.wordpressXmlrpc), through a third probe rule for such sites, which uses one more. Rules OpsCrew did not create stay exactly as they are, in the same order.",
+    );
+  });
+
+  it("plans a WordPress site without the setting, and another app with it, as before", async () => {
+    const wordpress = await hetzner();
+    await analyzed(wordpress, true);
+    const expected = (await planned(wordpress, base))?.main;
+    expect(rules(expected?.plan).map((rule) => rule.ref)).toEqual([WORDPRESS, TLS]);
+    expect(expected?.details).not.toContain("xmlrpc.php open");
+
+    const other = await hetzner();
+    await analyzed(other, false);
+    const common = (await planned(other, base))?.main;
+    const set = (await planned(other, open))?.main;
+    expect(set?.plan.changes).toEqual(common?.plan.changes);
+    expect(set?.plan.hash).toBe(common?.plan.hash);
+    expect(set?.details).toBe(common?.details);
+  });
+
+  it("moves a site that turns the setting on, and back when it is turned off, each through one approved plan", async () => {
+    const s = await hetzner();
+    await analyzed(s, true);
+    await apply(s, base);
+    expect((await record(s)).hostnames).toEqual({ [WORDPRESS]: hosts, [TLS]: hosts });
+
+    const asked = s.handler.requests.length;
+    const next = await apply(s, open);
+    expect(next?.main?.plan.changes.map((c) => c.kind)).toEqual(["delete-rule", "add-rule"]);
+    const approvals = s.handler.requests.slice(asked);
+    expect(approvals.map((r) => r.kind)).toEqual(["cloudflare-apply"]);
+    expect(approvals[0]?.planHash).toBe(next?.main?.plan.hash);
+    expect((await record(s)).hostnames).toEqual({ [XMLRPC]: hosts, [TLS]: hosts });
+    expect(s.zone.opscrewRule(WAF, WORDPRESS)).toBeUndefined();
+    expect(s.zone.opscrewRule(WAF, XMLRPC)).toMatchObject({ action: "block", enabled: true });
+
+    const back = await apply(s, base);
+    expect(back?.main?.plan.changes.map((c) => c.kind)).toEqual(["delete-rule", "add-rule"]);
+    expect((await record(s)).hostnames).toEqual({ [WORDPRESS]: hosts, [TLS]: hosts });
+    expect(s.zone.opscrewRule(WAF, XMLRPC)).toBeUndefined();
+    expect(s.zone.opscrewRule(WAF, WORDPRESS)).toMatchObject({ action: "block", enabled: true });
   });
 });
 

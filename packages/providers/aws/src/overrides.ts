@@ -116,11 +116,13 @@ function repriceComponent(
 /**
  * Applies one or more `--set <component>.<field>=<value>` overrides to an `AwsTarget`, validates
  * the updated target through `AwsTargetSchema` (enforcing guardrails & pin rules), re-prices, and
- * reports the exact before/after monthly cost difference.
+ * reports the exact before/after monthly cost difference. `options.wafCustomRules` is the plan's
+ * `security.wafCustomRules`, which an edge these overrides rebuild is priced by.
  */
 export function applyAwsOverrides(
   target: AwsTarget,
   expressions: readonly string[],
+  options: { readonly wafCustomRules?: boolean } = {},
 ): AwsOverrideResult {
   const before = estimateAwsMonthlyCost(target);
   const draft: AwsTarget = structuredClone(target);
@@ -243,6 +245,7 @@ export function applyAwsOverrides(
           typeof monthlyRequests === "number" ? monthlyRequests : fallback.monthlyRequests,
         monthlyGbOut: typeof monthlyGbOut === "number" ? monthlyGbOut : fallback.monthlyGbOut,
       },
+      ...(options.wafCustomRules === false ? { wafCustomRules: false } : {}),
     });
     // Without CloudFront its validated names go too: turned on again, it starts over.
     const { cloudFront: _dropped, [AWS_CLOUDFRONT_VALIDATED_NAMES]: names, ...kept } = edge.config;

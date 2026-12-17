@@ -245,6 +245,12 @@ export interface ManagedCloudProviderDefinition {
      * the design then picks a compute that runs them.
      */
     readonly runsWorkers?: boolean;
+    /**
+     * The plan's `security.wafCustomRules`. False: a probe rule the provider would put in front
+     * of the app is not there, so its price is left out of the estimate. Ignored by a provider
+     * without such a rule. Absent: true.
+     */
+    readonly wafCustomRules?: boolean;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;
@@ -256,6 +262,8 @@ export interface ManagedCloudProviderDefinition {
   readonly applyOverrides?: (input: {
     readonly target: unknown;
     readonly setFlags: readonly string[];
+    /** The plan's `security.wafCustomRules`, as `designTarget` takes it. Absent: true. */
+    readonly wafCustomRules?: boolean;
   }) => {
     readonly target: unknown;
     readonly beforeMonthlyUsd: number;
@@ -328,6 +336,17 @@ export interface ManagedCloudProviderDefinition {
      * provider without such a rule. Absent or false: the rule blocks them all.
      */
     readonly wordpress?: boolean;
+    /**
+     * True when a WordPress site's `/xmlrpc.php` stays open behind that probe rule as well (the
+     * plan's `security.wordpressXmlrpc`, for Jetpack and the WordPress mobile apps). Read only
+     * with `wordpress`. Absent or false: the rule blocks it.
+     */
+    readonly wordpressXmlrpc?: boolean;
+    /**
+     * The plan's `security.wafCustomRules`. False: a probe rule the provider puts in front of the
+     * app blocks no path. Ignored by a provider without such a rule. Absent: true.
+     */
+    readonly wafCustomRules?: boolean;
     /**
      * Create GitHub Actions' OIDC identity provider with the app's infrastructure, for an account
      * that has none yet. Absent or false: the deploy role uses the account's existing one.

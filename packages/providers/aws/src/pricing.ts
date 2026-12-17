@@ -155,8 +155,14 @@ export const AWS_CLOUDFRONT_TRAFFIC: Readonly<Record<UserScale, AwsCloudFrontTra
  * CloudFront's monthly price for `traffic` in front of an app in `region`: data out per GB, HTTPS
  * requests per 10,000 (Europe's rate for an app in an `eu-` region, else the US one), and one
  * CloudFront Function call per request (the probe rule) per million, each past its free tier.
+ * `functionCalls` false leaves the Function calls out: the distribution has no Function (behind a
+ * load balancer with the plan's `security.wafCustomRules` off, T8315).
  */
-export function cloudFrontMonthlyUsd(traffic: AwsCloudFrontTraffic, region: string): number {
+export function cloudFrontMonthlyUsd(
+  traffic: AwsCloudFrontTraffic,
+  region: string,
+  functionCalls = true,
+): number {
   const rates = AWS_CLOUDFRONT_RATES_USD;
   const past = (used: number, free: number) => Math.max(0, used - free);
   const perTenThousand = region.startsWith("eu-")
@@ -165,8 +171,10 @@ export function cloudFrontMonthlyUsd(traffic: AwsCloudFrontTraffic, region: stri
   return roundUsd(
     past(traffic.monthlyGbOut, rates.freeGbOut) * rates.perGbOut +
       (past(traffic.monthlyRequests, rates.freeRequests) / 10_000) * perTenThousand +
-      (past(traffic.monthlyRequests, rates.freeFunctionCalls) / 1_000_000) *
-        rates.perMillionFunctionCalls,
+      (functionCalls
+        ? (past(traffic.monthlyRequests, rates.freeFunctionCalls) / 1_000_000) *
+          rates.perMillionFunctionCalls
+        : 0),
   );
 }
 

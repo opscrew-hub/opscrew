@@ -434,18 +434,31 @@ that blocks paths bots probe for. For every other app that rule also blocks `/wp
   `/wp` too, and `/wp/xmlrpc.php` is blocked like `/xmlrpc.php`.
 
 `npx opscrew design` says so when the rule is in front of the site. A WordPress site deployed
-with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. On Cloudflare,
-Bunny.net, Fastly and Gcore the rule is on while `security.wafCustomRules` is `true` in
-`opscrew/plan.yaml`, which is the default. With CloudFront it is always on.
+with an earlier OpsCrew gets the new rule on its next `npx opscrew provision`. On each of these
+edges the rule is on while `security.wafCustomRules` is `true` in `opscrew/plan.yaml`, which is
+the default; `false` turns the whole rule off.
 
 ### `xmlrpc.php`
 
 nginx serves `xmlrpc.php`, because Jetpack and WordPress's mobile apps use it.
 
 - **Behind an edge with the probe rule,** `/xmlrpc.php` is blocked before it reaches your server,
-  so Jetpack and the mobile apps can't use it either. OpsCrew has no setting that opens this one
-  path: `security.wafCustomRules: false` turns the whole probe rule off, and behind CloudFront
-  nothing turns it off.
+  so Jetpack and the mobile apps can't use it either. To open it for them, set this in
+  `opscrew/plan.yaml`, then run `npx opscrew provision`:
+
+  ```yaml
+  security:
+    wordpressXmlrpc: true
+  ```
+
+  The edge's rule then leaves `/xmlrpc.php` open for this site (on Bedrock `/wp/xmlrpc.php` too)
+  and still blocks `/.env`, `/.git` and `/phpmyadmin`. The setting is off by default and
+  `npx opscrew design` keeps it. Leave it off unless you use Jetpack, the mobile apps or another
+  XML-RPC client: the path is blocked because bots probe it.
+  - **Only a WordPress site has it.** For any other app the setting changes nothing, and design
+    says so.
+  - **On Cloudflare** the site's hostnames move to a third probe rule, so the zone uses
+    [one more WAF custom rule](cloudflare.md#the-rules-opscrew-keeps-in-your-zone).
 - **Without one,** `xmlrpc.php` is reachable, and OpsCrew has no setting that closes it. Put the
   site behind one of the edges above to close it.
 

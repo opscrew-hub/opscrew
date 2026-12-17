@@ -4156,6 +4156,9 @@
           "default": true,
           "type": "boolean"
         },
+        "wordpressXmlrpc": {
+          "type": "boolean"
+        },
         "imageScan": {
           "default": true,
           "type": "boolean"
