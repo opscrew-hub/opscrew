@@ -8,9 +8,9 @@ import { IMAGES } from "../pins";
 import { type RubyBuiltApp, rubyDockerfile } from "./dockerfile";
 import { rubyEntrypointSh } from "./entrypoint";
 import {
-  PUMA_PLUGIN,
   PUMA_PLUGIN_PATH,
   PUMA_PLUGIN_ROOT,
+  pumaPlugin,
   pumaWebServer,
   RUBY_THRUSTER_TARGET_PORT,
 } from "./puma";
@@ -50,26 +50,26 @@ const RACK: RubyBuiltApp = {
 };
 
 describe("pumaWebServer", () => {
-  it("runs Puma on the app's port, its threads and OpsCrew's plugin from the command line", () => {
+  it("runs Puma with only OpsCrew's plugin on the command line, which binds the app's port", () => {
     const web = pumaWebServer("puma", 3000);
+    // Puma 6.5 to 8.1 drop the first option the command line sets (--bind, as it was) when they
+    // give a plugin its settings, so the plugin sets them all.
     expect(web.command).toEqual([
       "bundle",
       "exec",
       "puma",
       `--include=${PUMA_PLUGIN_ROOT}`,
       "--plugin=opscrew",
-      "--bind=tcp://0.0.0.0:3000",
-      "--threads=${RAILS_MAX_THREADS}:${RAILS_MAX_THREADS}",
     ]);
-    // No --config: Puma reads the app's own config/puma.rb, which the command line overrides.
+    // No --config: Puma reads the app's own config/puma.rb, which the plugin overrides.
     expect(web.command.join(" ")).not.toMatch(/--config|-C\b/);
     expect(web.env).toEqual({});
-    expect(web.files).toEqual([{ path: PUMA_PLUGIN_PATH, content: PUMA_PLUGIN }]);
+    expect(web.files).toEqual([{ path: PUMA_PLUGIN_PATH, content: pumaPlugin("0.0.0.0", 3000) }]);
     expect(web.gems).toEqual([
       {
         name: "puma",
         minimum: "6.5.0",
-        why: "the --plugin option, which loads the workers and the drain OpsCrew sets",
+        why: "the --plugin option, which loads the address, threads, workers and drain OpsCrew sets",
       },
     ]);
   });
@@ -83,8 +83,9 @@ describe("pumaWebServer", () => {
       "puma",
       `--include=${PUMA_PLUGIN_ROOT}`,
       "--plugin=opscrew",
-      `--bind=tcp://127.0.0.1:${RUBY_THRUSTER_TARGET_PORT}`,
-      "--threads=${RAILS_MAX_THREADS}:${RAILS_MAX_THREADS}",
+    ]);
+    expect(web.files).toEqual([
+      { path: PUMA_PLUGIN_PATH, content: pumaPlugin("127.0.0.1", RUBY_THRUSTER_TARGET_PORT) },
     ]);
     // Thruster's own names, which win over an app's HTTP_PORT or TARGET_PORT.
     expect(web.env).toEqual({
@@ -103,13 +104,14 @@ describe("pumaWebServer", () => {
     );
   });
 
-  it("gives the entrypoint a command it takes, reading only the variables OpsCrew sets", () => {
+  it("gives the entrypoint a command it takes, with no variable: the plugin reads them", () => {
     for (const runtime of ["puma", "puma-thruster"] as const) {
       const script = rubyEntrypointSh({
         runtime,
         webCommand: pumaWebServer(runtime, 8080).command,
       });
-      expect(script).toContain(': "${RAILS_MAX_THREADS:?');
+      expect(script).toContain(" --plugin=opscrew\n");
+      expect(script).not.toContain(":?is not set");
     }
   });
 });
@@ -119,21 +121,46 @@ describe("OpsCrew's Puma plugin", () => {
     expect(PUMA_PLUGIN_PATH).toBe(`${PUMA_PLUGIN_ROOT}/puma/plugin/opscrew.rb`);
   });
 
+  const plugin = pumaPlugin("0.0.0.0", 3000);
+
+  it("binds only the address OpsCrew gives, in place of config/puma.rb's", () => {
+    expect(plugin).toContain('    dsl.clear_binds!\n    dsl.bind("tcp://0.0.0.0:3000")\n');
+    expect(pumaPlugin("127.0.0.1", 3001)).toContain('dsl.bind("tcp://127.0.0.1:3001")');
+    expect(plugin.match(/dsl\.bind\(/g)).toHaveLength(1);
+  });
+
+  it("runs the image's threads, as both the least and the most", () => {
+    expect(plugin).toContain(
+      '    threads = opscrew_count("RAILS_MAX_THREADS")\n    dsl.threads(threads, threads)\n',
+    );
+  });
+
   it("runs one worker in single mode, and more as a cluster", () => {
-    expect(PUMA_PLUGIN).toContain('workers = Integer(ENV.fetch("WEB_CONCURRENCY"), 10)');
-    expect(PUMA_PLUGIN).toContain("dsl.workers(workers > 1 ? workers : 0)");
+    expect(plugin).toContain('workers = opscrew_count("WEB_CONCURRENCY")');
+    expect(plugin).toContain("dsl.workers(workers > 1 ? workers : 0)");
   });
 
   it("gives a worker and a request the drain to finish, then exits 0", () => {
-    expect(PUMA_PLUGIN).toContain('drain = Integer(ENV.fetch("OPSCREW_RUBY_DRAIN_SECONDS"), 10)');
-    expect(PUMA_PLUGIN).toContain("dsl.worker_shutdown_timeout(drain)");
-    expect(PUMA_PLUGIN).toContain("dsl.force_shutdown_after(drain)");
-    expect(PUMA_PLUGIN).toContain("dsl.raise_exception_on_sigterm(false)");
+    expect(plugin).toContain('drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")');
+    expect(plugin).toContain("dsl.worker_shutdown_timeout(drain)");
+    expect(plugin).toContain("dsl.force_shutdown_after(drain)");
+    expect(plugin).toContain("dsl.raise_exception_on_sigterm(false)");
+  });
+
+  it("stops Puma with a plain message on a count that isn't a whole number of at least 1", () => {
+    expect(plugin).toContain('    value = ENV.fetch(name, "")\n');
+    expect(plugin).toContain("    unless value.match?(/\\A[1-9][0-9]{0,8}\\z/)\n");
+    expect(plugin).toContain(
+      '      abort "opscrew: #{name} must be a whole number of at least 1, not #{value.inspect}; OpsCrew\'s image and entrypoint set it, so remove the value the container is given."\n',
+    );
   });
 
   it("reads no other variable", () => {
-    const read = [...PUMA_PLUGIN.matchAll(/ENV\.fetch\("([A-Z_]+)"\)/g)].map((m) => m[1]);
-    expect(read).toEqual(["WEB_CONCURRENCY", "OPSCREW_RUBY_DRAIN_SECONDS"]);
+    const read = [...plugin.matchAll(/(?:ENV\.fetch\(|opscrew_count\()"([A-Z_]+)"/g)].map(
+      (m) => m[1],
+    );
+    expect(read).toEqual(["RAILS_MAX_THREADS", "WEB_CONCURRENCY", "OPSCREW_RUBY_DRAIN_SECONDS"]);
+    expect(plugin.match(/ENV/g)).toHaveLength(1);
   });
 });
 
@@ -153,7 +180,7 @@ describe("rubyDockerfile on Puma", () => {
   it("puts the plugin in the image, root's and readable, after the entrypoint", () => {
     const dockerfile = render("puma");
     expect(dockerfile).toContain(
-      `\nCOPY <<'OPSCREW_EOF' ${PUMA_PLUGIN_PATH}\n${PUMA_PLUGIN}OPSCREW_EOF\n`,
+      `\nCOPY <<'OPSCREW_EOF' ${PUMA_PLUGIN_PATH}\n${pumaPlugin("0.0.0.0", 3000)}OPSCREW_EOF\n`,
     );
     expect(dockerfile.indexOf(PUMA_PLUGIN_PATH)).toBeGreaterThan(
       dockerfile.indexOf("/usr/local/bin/opscrew-ruby-entrypoint\n#!/bin/sh"),
@@ -164,7 +191,7 @@ describe("rubyDockerfile on Puma", () => {
     const dockerfile = render("puma");
     const check = dockerfile.split("\n").filter((line) => line.includes("Gem.loaded_specs"));
     expect(check).toEqual([
-      `RUN bundle exec ruby -e 'spec = Gem.loaded_specs["puma"]; abort "OpsCrew: rubyRuntime \\"puma\\" runs the puma gem, which the app does not install; add gem \\"puma\\" to the Gemfile, then run bundle lock." if spec.nil?; abort "OpsCrew: puma #{spec.version} is installed, and OpsCrew needs 6.5.0 or later for the --plugin option, which loads the workers and the drain OpsCrew sets; require puma >= 6.5.0 in the Gemfile, then run bundle update puma." if spec.version < Gem::Version.new("6.5.0")'`,
+      `RUN bundle exec ruby -e 'spec = Gem.loaded_specs["puma"]; abort "OpsCrew: rubyRuntime \\"puma\\" runs the puma gem, which the app does not install; add gem \\"puma\\" to the Gemfile, then run bundle lock." if spec.nil?; abort "OpsCrew: puma #{spec.version} is installed, and OpsCrew needs 6.5.0 or later for the --plugin option, which loads the address, threads, workers and drain OpsCrew sets; require puma >= 6.5.0 in the Gemfile, then run bundle update puma." if spec.version < Gem::Version.new("6.5.0")'`,
     ]);
     // Right after the gems install, before anything else is built.
     const lines = dockerfile.split("\n");
@@ -184,7 +211,7 @@ describe("rubyDockerfile on Puma", () => {
   });
 
   it("serves a Rack app on Puma, and refuses Thruster for one", () => {
-    expect(render("puma", RACK)).toContain("--bind=tcp://0.0.0.0:3000");
+    expect(render("puma", RACK)).toContain('dsl.bind("tcp://0.0.0.0:3000")');
     expect(() => render("puma-thruster", RACK)).toThrow(
       expect.objectContaining({ code: "INVALID_INPUT" }),
     );
@@ -238,7 +265,7 @@ describe("renderDockerAssets with a Ruby runtime", () => {
   it("writes it for a Rack app, which has no other template, and a Rails app with a front end", () => {
     const rack = facts({ frameworks: [{ name: "sinatra", path: "." }] });
     expect(() => assets(rack, null)).toThrow(/no container template/);
-    expect(assets(rack, "puma", RACK)[0]?.content).toContain("--bind=tcp://0.0.0.0:3000");
+    expect(assets(rack, "puma", RACK)[0]?.content).toContain('dsl.bind("tcp://0.0.0.0:3000")');
     // Detection reads a Rails app with a package.json as a Node.js stack too.
     const front = facts({ languages: ["javascript", "ruby"], packageManager: "npm" });
     const image = assets(front)[0]?.content;

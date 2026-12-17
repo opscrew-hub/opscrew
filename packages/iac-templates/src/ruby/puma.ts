@@ -3,23 +3,17 @@
  * Rails 8's HTTP proxy, which caches and compresses the responses and serves `X-Sendfile` files
  * (`puma-thruster`), on the shared Ruby image (`rubyRuntimeDockerfile`'s `web`).
  *
- * Puma starts as `bundle exec puma` without `--config`, so it reads the app's own
- * `config/puma.rb` (its plugins, hooks and pid file) as it does anywhere, and OpsCrew's settings
- * come from the command line, which Puma puts above every config file:
- * - the bind: the app's port on every address; behind Thruster, Puma takes
- *   {@link RUBY_THRUSTER_TARGET_PORT} on loopback only, and Thruster the app's port;
- * - the threads, `RAILS_MAX_THREADS` (the image's: `rubyThreads`, else Rails' default), as both the
- *   least and the most;
- * - OpsCrew's Puma plugin ({@link PUMA_PLUGIN}), for what has no flag of its own: the workers,
- *   `WEB_CONCURRENCY` from the sizer, with one worker in single mode (a cluster of one adds a
- *   master process for nothing); the drain, `OPSCREW_RUBY_DRAIN_SECONDS`, as the time a worker
- *   (`worker_shutdown_timeout`) and each request (`force_shutdown_after`) get to finish after
- *   SIGTERM; and exit status 0 once they have, instead of SIGTERM's 143.
+ * Puma starts as `bundle exec puma --include=… --plugin=opscrew`, without `--config`, so it reads
+ * the app's own `config/puma.rb` (its plugins, hooks and pid file) as it does anywhere. OpsCrew's
+ * settings all come from OpsCrew's Puma plugin ({@link pumaPlugin}), which Puma loads at the
+ * command line's level, above every config file: the address, the threads, the workers and the
+ * drain. They are not command-line flags, because Puma 6.5 to 8.1 drop the first option the
+ * command line sets when they give a plugin its settings, and that was `--bind`.
  *
  * Thruster relays SIGTERM to Puma and keeps serving the requests in flight until Puma exits. With
  * its TLS off, as here behind kamal-proxy, it passes on the `X-Forwarded-*` headers it is sent.
  * The build stops, saying what to change, when the app's `Gemfile.lock` lacks a server or has one
- * older than these flags need ({@link RubyWebServer}'s `gems`).
+ * older than the plugin and those headers need ({@link RubyWebServer}'s `gems`).
  */
 import { OpsCrewError } from "@opscrew/core";
 import type { RubyWebServer } from "./dockerfile";
@@ -39,42 +33,61 @@ export const PUMA_PLUGIN_PATH = `${PUMA_PLUGIN_ROOT}/puma/plugin/opscrew.rb`;
  */
 export const RUBY_THRUSTER_TARGET_PORT = 3001;
 
+/** The address Puma takes: every address, or loopback only behind Thruster. */
+export type PumaHost = "0.0.0.0" | "127.0.0.1";
+
 /**
- * OpsCrew's Puma plugin (module comment). Puma calls a plugin's `config` with the configuration of
- * the level that loaded it, the command line's for `--plugin`, so these settings win over the
- * app's `config/puma.rb`. It reads only the sizer's `WEB_CONCURRENCY` and the drain, both of which
- * the entrypoint checks before it starts Puma.
+ * OpsCrew's Puma plugin (module comment), binding `host`:`port`. Puma calls a plugin's `config`
+ * with the configuration of the level that loaded it, the command line's for `--plugin`, so these
+ * settings win over the app's `config/puma.rb`. It reads the image's threads (`RAILS_MAX_THREADS`),
+ * the sizer's `WEB_CONCURRENCY` and the drain, which the entrypoint checks before it starts Puma,
+ * and stops Puma with a plain message when one is not a whole number of at least 1.
  */
-export const PUMA_PLUGIN = `# OpsCrew's Puma plugin (feature 085): the settings Puma has no command-line flag for, from the
-# environment OpsCrew's entrypoint checks. Loaded with --plugin, so they win over config/puma.rb.
+export function pumaPlugin(host: PumaHost, port: number): string {
+  return `# OpsCrew's Puma plugin (feature 085): the address, threads, workers and drain OpsCrew sets.
+# Loaded with --plugin, so they win over config/puma.rb. They are not command-line flags: Puma 6.5
+# to 8.1 drop the first option the command line sets when they give a plugin its settings.
 require "puma/plugin"
 
 Puma::Plugin.create do
   def config(dsl)
+    # Only the address OpsCrew gives Puma, whatever config/puma.rb binds.
+    dsl.clear_binds!
+    dsl.bind("tcp://${host}:${port}")
+    # The image's threads, as both the least and the most.
+    threads = opscrew_count("RAILS_MAX_THREADS")
+    dsl.threads(threads, threads)
     # The sizer's workers; one runs in single mode, without a master process to manage it.
-    workers = Integer(ENV.fetch("WEB_CONCURRENCY"), 10)
+    workers = opscrew_count("WEB_CONCURRENCY")
     dsl.workers(workers > 1 ? workers : 0)
     # The drain: how long a worker, and each request, gets to finish after SIGTERM.
-    drain = Integer(ENV.fetch("OPSCREW_RUBY_DRAIN_SECONDS"), 10)
+    drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")
     dsl.worker_shutdown_timeout(drain)
     dsl.force_shutdown_after(drain)
     # Exit 0 once the requests in flight have finished, not with SIGTERM's status.
     dsl.raise_exception_on_sigterm(false)
   end
+
+  # The whole number of at least 1 in the variable \`name\`, or a stop that says so.
+  def opscrew_count(name)
+    value = ENV.fetch(name, "")
+    unless value.match?(/\\A[1-9][0-9]{0,8}\\z/)
+      abort "opscrew: #{name} must be a whole number of at least 1, not #{value.inspect}; OpsCrew's image and entrypoint set it, so remove the value the container is given."
+    end
+    Integer(value, 10)
+  end
 end
 `;
+}
 
-/** The command-line words every Puma here starts with: OpsCrew's plugin, from its folder. */
-const PLUGIN_FLAGS = [`--include=${PUMA_PLUGIN_ROOT}`, "--plugin=opscrew"];
-
-// biome-ignore lint/suspicious/noTemplateCurlyInString: a variable the entrypoint expands.
-const THREADS = "--threads=${RAILS_MAX_THREADS}:${RAILS_MAX_THREADS}";
+/** The command line every Puma here starts with: only OpsCrew's plugin, from its folder. */
+const PUMA = ["puma", `--include=${PUMA_PLUGIN_ROOT}`, "--plugin=opscrew"];
 
 /** Puma's release with `--plugin` (6.5.0), which loads OpsCrew's settings. */
 const PUMA_GEM = {
   name: "puma",
   minimum: "6.5.0",
-  why: "the --plugin option, which loads the workers and the drain OpsCrew sets",
+  why: "the --plugin option, which loads the address, threads, workers and drain OpsCrew sets",
 };
 
 /** Thruster's release that keeps the `X-Forwarded-*` headers it is sent (0.1.7). */
@@ -90,13 +103,12 @@ const THRUSTER_GEM = {
  * ({@link RUBY_THRUSTER_TARGET_PORT}).
  */
 export function pumaWebServer(runtime: PumaRuntime, port: number): RubyWebServer {
-  const files = [{ path: PUMA_PLUGIN_PATH, content: PUMA_PLUGIN }];
   if (runtime === "puma") {
     return {
       title: "Puma",
-      command: ["bundle", "exec", "puma", ...PLUGIN_FLAGS, `--bind=tcp://0.0.0.0:${port}`, THREADS],
+      command: ["bundle", "exec", ...PUMA],
       env: {},
-      files,
+      files: [{ path: PUMA_PLUGIN_PATH, content: pumaPlugin("0.0.0.0", port) }],
       gems: [PUMA_GEM],
     };
   }
@@ -109,21 +121,15 @@ export function pumaWebServer(runtime: PumaRuntime, port: number): RubyWebServer
   }
   return {
     title: "Puma behind Thruster",
-    command: [
-      "bundle",
-      "exec",
-      "thrust",
-      "puma",
-      ...PLUGIN_FLAGS,
-      `--bind=tcp://127.0.0.1:${RUBY_THRUSTER_TARGET_PORT}`,
-      THREADS,
-    ],
+    command: ["bundle", "exec", "thrust", ...PUMA],
     // Thruster's prefixed names win over the unprefixed ones an app may use for itself.
     env: {
       THRUSTER_HTTP_PORT: String(port),
       THRUSTER_TARGET_PORT: String(RUBY_THRUSTER_TARGET_PORT),
     },
-    files,
+    files: [
+      { path: PUMA_PLUGIN_PATH, content: pumaPlugin("127.0.0.1", RUBY_THRUSTER_TARGET_PORT) },
+    ],
     gems: [PUMA_GEM, THRUSTER_GEM],
   };
 }

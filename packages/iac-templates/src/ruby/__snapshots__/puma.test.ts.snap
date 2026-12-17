@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 # The Gemfile, its lock and the files its \`ruby file:\` line may read the version from.
 COPY Gemfile Gemfile.lock* .ruby-version* .tool-versions* ./
 RUN bundle install && rm -rf ~/.bundle "\${BUNDLE_PATH}"/ruby/*/cache "\${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git
-RUN bundle exec ruby -e 'spec = Gem.loaded_specs["puma"]; abort "OpsCrew: rubyRuntime \\"puma\\" runs the puma gem, which the app does not install; add gem \\"puma\\" to the Gemfile, then run bundle lock." if spec.nil?; abort "OpsCrew: puma #{spec.version} is installed, and OpsCrew needs 6.5.0 or later for the --plugin option, which loads the workers and the drain OpsCrew sets; require puma >= 6.5.0 in the Gemfile, then run bundle update puma." if spec.version < Gem::Version.new("6.5.0")'
+RUN bundle exec ruby -e 'spec = Gem.loaded_specs["puma"]; abort "OpsCrew: rubyRuntime \\"puma\\" runs the puma gem, which the app does not install; add gem \\"puma\\" to the Gemfile, then run bundle lock." if spec.nil?; abort "OpsCrew: puma #{spec.version} is installed, and OpsCrew needs 6.5.0 or later for the --plugin option, which loads the address, threads, workers and drain OpsCrew sets; require puma >= 6.5.0 in the Gemfile, then run bundle update puma." if spec.version < Gem::Version.new("6.5.0")'
 # Bootsnap's cache of the gems and the app, which the app reads read-only (one job: QEMU's
 # arm64 builds hang on more, rails/bootsnap#495).
 RUN bundle exec bootsnap precompile -j 1 --gemfile
@@ -172,25 +172,40 @@ opscrew_ruby_size() {
 }
 
 opscrew_ruby_size
-: "\${RAILS_MAX_THREADS:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"
-exec bundle exec puma --include=/usr/local/lib/opscrew-ruby --plugin=opscrew --bind=tcp://0.0.0.0:3000 "--threads=\${RAILS_MAX_THREADS}:\${RAILS_MAX_THREADS}"
+exec bundle exec puma --include=/usr/local/lib/opscrew-ruby --plugin=opscrew
 OPSCREW_EOF
 COPY <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/puma/plugin/opscrew.rb
-# OpsCrew's Puma plugin (feature 085): the settings Puma has no command-line flag for, from the
-# environment OpsCrew's entrypoint checks. Loaded with --plugin, so they win over config/puma.rb.
+# OpsCrew's Puma plugin (feature 085): the address, threads, workers and drain OpsCrew sets.
+# Loaded with --plugin, so they win over config/puma.rb. They are not command-line flags: Puma 6.5
+# to 8.1 drop the first option the command line sets when they give a plugin its settings.
 require "puma/plugin"
 
 Puma::Plugin.create do
   def config(dsl)
+    # Only the address OpsCrew gives Puma, whatever config/puma.rb binds.
+    dsl.clear_binds!
+    dsl.bind("tcp://0.0.0.0:3000")
+    # The image's threads, as both the least and the most.
+    threads = opscrew_count("RAILS_MAX_THREADS")
+    dsl.threads(threads, threads)
     # The sizer's workers; one runs in single mode, without a master process to manage it.
-    workers = Integer(ENV.fetch("WEB_CONCURRENCY"), 10)
+    workers = opscrew_count("WEB_CONCURRENCY")
     dsl.workers(workers > 1 ? workers : 0)
     # The drain: how long a worker, and each request, gets to finish after SIGTERM.
-    drain = Integer(ENV.fetch("OPSCREW_RUBY_DRAIN_SECONDS"), 10)
+    drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")
     dsl.worker_shutdown_timeout(drain)
     dsl.force_shutdown_after(drain)
     # Exit 0 once the requests in flight have finished, not with SIGTERM's status.
     dsl.raise_exception_on_sigterm(false)
+  end
+
+  # The whole number of at least 1 in the variable \`name\`, or a stop that says so.
+  def opscrew_count(name)
+    value = ENV.fetch(name, "")
+    unless value.match?(/\\A[1-9][0-9]{0,8}\\z/)
+      abort "opscrew: #{name} must be a whole number of at least 1, not #{value.inspect}; OpsCrew's image and entrypoint set it, so remove the value the container is given."
+    end
+    Integer(value, 10)
   end
 end
 OPSCREW_EOF
@@ -228,7 +243,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 # The Gemfile, its lock and the files its \`ruby file:\` line may read the version from.
 COPY Gemfile Gemfile.lock* .ruby-version* .tool-versions* ./
 RUN bundle install && rm -rf ~/.bundle "\${BUNDLE_PATH}"/ruby/*/cache "\${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git
-RUN bundle exec ruby -e 'spec = Gem.loaded_specs["puma"]; abort "OpsCrew: rubyRuntime \\"puma-thruster\\" runs the puma gem, which the app does not install; add gem \\"puma\\" to the Gemfile, then run bundle lock." if spec.nil?; abort "OpsCrew: puma #{spec.version} is installed, and OpsCrew needs 6.5.0 or later for the --plugin option, which loads the workers and the drain OpsCrew sets; require puma >= 6.5.0 in the Gemfile, then run bundle update puma." if spec.version < Gem::Version.new("6.5.0")'
+RUN bundle exec ruby -e 'spec = Gem.loaded_specs["puma"]; abort "OpsCrew: rubyRuntime \\"puma-thruster\\" runs the puma gem, which the app does not install; add gem \\"puma\\" to the Gemfile, then run bundle lock." if spec.nil?; abort "OpsCrew: puma #{spec.version} is installed, and OpsCrew needs 6.5.0 or later for the --plugin option, which loads the address, threads, workers and drain OpsCrew sets; require puma >= 6.5.0 in the Gemfile, then run bundle update puma." if spec.version < Gem::Version.new("6.5.0")'
 RUN bundle exec ruby -e 'spec = Gem.loaded_specs["thruster"]; abort "OpsCrew: rubyRuntime \\"puma-thruster\\" runs the thruster gem, which the app does not install; add gem \\"thruster\\" to the Gemfile, then run bundle lock." if spec.nil?; abort "OpsCrew: thruster #{spec.version} is installed, and OpsCrew needs 0.1.7 or later for keeping the X-Forwarded-* headers kamal-proxy sets; require thruster >= 0.1.7 in the Gemfile, then run bundle update thruster." if spec.version < Gem::Version.new("0.1.7")'
 # Bootsnap's cache of the gems and the app, which the app reads read-only (one job: QEMU's
 # arm64 builds hang on more, rails/bootsnap#495).
@@ -375,25 +390,40 @@ opscrew_ruby_size() {
 }
 
 opscrew_ruby_size
-: "\${RAILS_MAX_THREADS:?is not set or is empty: the web command reads it from the environment OpsCrew renders}"
-exec bundle exec thrust puma --include=/usr/local/lib/opscrew-ruby --plugin=opscrew --bind=tcp://127.0.0.1:3001 "--threads=\${RAILS_MAX_THREADS}:\${RAILS_MAX_THREADS}"
+exec bundle exec thrust puma --include=/usr/local/lib/opscrew-ruby --plugin=opscrew
 OPSCREW_EOF
 COPY <<'OPSCREW_EOF' /usr/local/lib/opscrew-ruby/puma/plugin/opscrew.rb
-# OpsCrew's Puma plugin (feature 085): the settings Puma has no command-line flag for, from the
-# environment OpsCrew's entrypoint checks. Loaded with --plugin, so they win over config/puma.rb.
+# OpsCrew's Puma plugin (feature 085): the address, threads, workers and drain OpsCrew sets.
+# Loaded with --plugin, so they win over config/puma.rb. They are not command-line flags: Puma 6.5
+# to 8.1 drop the first option the command line sets when they give a plugin its settings.
 require "puma/plugin"
 
 Puma::Plugin.create do
   def config(dsl)
+    # Only the address OpsCrew gives Puma, whatever config/puma.rb binds.
+    dsl.clear_binds!
+    dsl.bind("tcp://127.0.0.1:3001")
+    # The image's threads, as both the least and the most.
+    threads = opscrew_count("RAILS_MAX_THREADS")
+    dsl.threads(threads, threads)
     # The sizer's workers; one runs in single mode, without a master process to manage it.
-    workers = Integer(ENV.fetch("WEB_CONCURRENCY"), 10)
+    workers = opscrew_count("WEB_CONCURRENCY")
     dsl.workers(workers > 1 ? workers : 0)
     # The drain: how long a worker, and each request, gets to finish after SIGTERM.
-    drain = Integer(ENV.fetch("OPSCREW_RUBY_DRAIN_SECONDS"), 10)
+    drain = opscrew_count("OPSCREW_RUBY_DRAIN_SECONDS")
     dsl.worker_shutdown_timeout(drain)
     dsl.force_shutdown_after(drain)
     # Exit 0 once the requests in flight have finished, not with SIGTERM's status.
     dsl.raise_exception_on_sigterm(false)
+  end
+
+  # The whole number of at least 1 in the variable \`name\`, or a stop that says so.
+  def opscrew_count(name)
+    value = ENV.fetch(name, "")
+    unless value.match?(/\\A[1-9][0-9]{0,8}\\z/)
+      abort "opscrew: #{name} must be a whole number of at least 1, not #{value.inspect}; OpsCrew's image and entrypoint set it, so remove the value the container is given."
+    end
+    Integer(value, 10)
   end
 end
 OPSCREW_EOF
