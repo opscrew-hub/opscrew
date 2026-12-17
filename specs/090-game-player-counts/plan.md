@@ -230,7 +230,7 @@ gameServer:
 - **Who can exceed every bound:** root, anyone who can change the bounds manifest, the deploy user
   with Docker access, and a deploy runner in the `docker` group (ADR 0043 D7). Unchanged.
 
-## The ADR 0043 amendment (draft, for the founder's confirmation)
+## The ADR 0043 amendment (the founder confirmed it on 2026-12-17; recorded in the ADR)
 
 The lead appends it to `docs/adr/0043-game-server-standing-approval.md` once the founder confirms
 the wording (T9001):
@@ -274,8 +274,8 @@ there says "including", so the query's port is one more named bound.
 
 ## Lead decisions (2026-12-17)
 
-The lead confirmed every recommendation below as written (2026-12-17). The ADR 0043 amendment
-above waits for the founder (F1).
+The lead confirmed every recommendation below as written (2026-12-17). D1 to D8 stand as written. The founder confirmed the
+ADR 0043 amendment above on 2026-12-17 (F1).
 
 - **Q1, the channel.** The brief said results flow through "the existing read-only server agent".
   This plan uses the game-server action agent's `status` instead. OpsCrew's read-only agent (ADR

@@ -483,3 +483,39 @@ games keep their settings in JSON (Arma Reforger), INI sections (ARK) or Java pr
   what the game user can already change. The helper checks every request against the root-owned
   bounds.
 - The plan, the design summary and the guide say this plainly.
+
+## Amendment (2026-12-17, #385): player counts from the game's local query port
+
+**Context.** Owners want to see how many players are on, the capacity and the map. Most dedicated
+game servers answer a small read-only UDP query for server browsers. Arma Reforger answers
+Valve's A2S_INFO on its configured query port with its counts and scenario, with no password.
+
+**Decision.**
+- **The plan names the query.** `gameServer.agent.query: { protocol, port }`, with `protocol`
+  only `a2s` for now and a port the plan must give. It needs `status`. The bounds manifest
+  carries it only when set, and the plan's hash binds it. The catalog and the dashboard may
+  propose it; neither grants it.
+- **Part of `status`.** While answering `status` for a running game, the agent may send Valve's
+  A2S_INFO request to the game, and answer one challenge. It never sends A2S_PLAYER, A2S_RULES or
+  anything else. Nothing runs on a timer.
+- **Where.** Natively, the loopback address and the approved port, from the agent's own process:
+  no sudo rule, helper or unit change. In Docker, the game's service on the approved port, over a
+  new network, `game-query`, with no way out, that only the game and the agent join. The request
+  never names a host, a port or a protocol.
+- **Bounds on the target.** At most two datagrams per query, one query at a time, a result kept
+  10 seconds, 1.5 seconds for the whole exchange, at most 1400 bytes a datagram, and a fixed,
+  bounded parse. A protocol the agent doesn't speak sends nothing.
+- **What it returns.** Online players, capacity, bots, the map or scenario, the time and a state.
+  Never the server's name, its rules, player names or the raw reply. A failed query never changes
+  the rest of `status`. The audit entry records the state only.
+- **Unchanged.** The actions list, the proxy, the public ports, the firewall, and every plan
+  without a query, byte for byte, with the hashes of their host plans.
+
+**What this widens (D7's disclosure).**
+- **In Docker,** a tampered agent can reach any port of the game's container on `game-query`, not
+  only the query port. Docker can't limit a network to one port. This is the reach RCON's network
+  already gives for RCON plans.
+- **Natively,** nothing: the agent could already send network traffic.
+- The plan, the design summary and the guide say this plainly.
+
+The founder confirmed this amendment on 2026-12-17, for native and Docker runtimes alike.
