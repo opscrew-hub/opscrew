@@ -1,10 +1,22 @@
 import { sha256Hex } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
 import { noWebCommandPlan, testContext } from "../__fixtures__/plans";
-import { nativePlan } from "./__fixtures__/native-servers";
+import { serviceSpec } from "../catalog";
+import { renderDeployment } from "../render";
+import { buildGameAgentBounds } from "../runtime/game-agent";
+import {
+  type NativeServersOptions,
+  nativePlan,
+  nativeServersPlan,
+} from "./__fixtures__/native-servers";
 import { inEnvironment, splitPlan } from "./__fixtures__/plans";
-import { deploySecretNamesFor, renderWorkflowFiles } from "./index";
+import { runSh, shWorks } from "./__fixtures__/sh";
+import { DEPLOY_SECRETS, deploySecretNamesFor, renderWorkflowFiles } from "./index";
+import { linuxGsmCheckScript } from "./linuxgsm";
+import { serverDeploySecrets } from "./servers";
+import { serviceEnvSecret } from "./shared";
 
 /** `plan` with the Docker game agent on (`gameServer.agent`, Docker runtime) and `recreate`. */
 function dockerGame(plan: DeployPlan): DeployPlan {
@@ -98,5 +110,302 @@ describe("today's renders stay byte for byte (093 D8)", () => {
 
   it.each(DOCKER_TODAY)("%s", (_name, plan) => {
     expect(rendered(plan(), true)).toMatchSnapshot();
+  });
+});
+
+/** A catalog service entry as design writes it, with the catalog's defaults. */
+function serviceSpecEntry(kind: "nats", name: string) {
+  const spec = serviceSpec(kind);
+  return {
+    name,
+    kind,
+    version: spec.defaultVersion,
+    memoryMb: spec.memory.defaultMb,
+    enabled: true,
+    options: {},
+    reason: "The game uses it.",
+    licence: spec.licence.id,
+  };
+}
+
+/** A deploy job's step as parsed. */
+interface Step {
+  name?: string;
+  uses?: string;
+  env?: Record<string, string>;
+  run?: string;
+}
+
+/** The four layouts: each game launcher on each host (SC-9302). */
+const LAYOUTS = [
+  { host: "hetzner", game: "armarserver" },
+  { host: "own", game: "armarserver" },
+  { host: "hetzner", game: "mcserver" },
+  { host: "own", game: "mcserver" },
+] as const satisfies readonly NativeServersOptions[];
+
+/** Each step of the deploy job, with its text: its YAML and the step file it runs, if moved. */
+function deploySteps(plan: DeployPlan): { name: string; text: string; step: Step }[] {
+  const [workflow, ...files] = renderWorkflowFiles(plan, testContext({ sshPort: 2222 }));
+  const steps: Step[] = parse(workflow.content).jobs.deploy.steps;
+  return steps.map((step) => {
+    const moved = files.filter((file) => step.run?.includes(file.path) === true);
+    return {
+      name: step.name ?? step.uses ?? "",
+      text: [stringify({ ...step, run: undefined }), step.run, ...moved.map((f) => f.content)].join(
+        "\n",
+      ),
+      step,
+    };
+  });
+}
+
+const CHECKOUT = /^actions\/checkout@/;
+const OTHER_SERVERS = "Configure SSH for the app's other servers";
+const DATA = "Update the services on the server data";
+const CONNECT = "Configure SSH with the pinned host key";
+const UPLOAD = "Upload runtime files and environment";
+const LOGIN = "Write the game's login on the game server";
+const AGENT = "Deliver the native game agent credentials";
+const check = (plan: DeployPlan) => `Check opscrew-gamesrv-${plan.app.name}.service`;
+
+/** The deploy job's step names, the checkout as `checkout`. */
+function names(plan: DeployPlan): string[] {
+  return deploySteps(plan).map(({ name }) => (CHECKOUT.test(name) ? "checkout" : name));
+}
+
+describe("a native game with services on extra servers (093)", () => {
+  it.each(LAYOUTS)("renders the deploy and the workflow for $game on $host", (o) => {
+    const plan = nativeServersPlan(o);
+    expect(() => renderDeployment(plan, testContext())).not.toThrow();
+    const [workflow] = renderWorkflowFiles(plan, testContext());
+    expect(workflow.content).toContain(DATA);
+  });
+
+  it.each(LAYOUTS)("updates data, then connects to the game host for $game on $host", (o) => {
+    const plan = nativeServersPlan(o);
+    expect(names(plan)).toEqual(["checkout", OTHER_SERVERS, DATA, CONNECT, LOGIN, check(plan)]);
+  });
+
+  it("runs the agent's step after the login and before the check", () => {
+    const plan = nativeServersPlan({ host: "hetzner", game: "armarserver", agent: true });
+    expect(names(plan)).toEqual([
+      "checkout",
+      OTHER_SERVERS,
+      DATA,
+      CONNECT,
+      LOGIN,
+      AGENT,
+      check(plan),
+    ]);
+  });
+
+  it("deploys the game host's own service as today, after data's step", () => {
+    const plan = nativeServersPlan({ host: "own", game: "armarserver", serviceOnGameHost: true });
+    expect(names(plan)).toEqual(["checkout", OTHER_SERVERS, DATA, CONNECT, UPLOAD, check(plan)]);
+    const steps = deploySteps(plan);
+    expect(steps.at(-1)?.text).toContain("docker compose up -d");
+    // Its upload still stops the job while a restore or a rotation holds the app.
+    expect(steps.find(({ name }) => name === UPLOAD)?.text).toContain("/.snapshots/.held");
+  });
+
+  it("runs on the server's runner with no connect step", () => {
+    const plan = nativeServersPlan({ host: "own", game: "armarserver", serverRunner: true });
+    expect(names(plan)).toEqual(["checkout", OTHER_SERVERS, DATA, LOGIN, check(plan)]);
+  });
+
+  it("gives data's step no release: no image, mode or running version", () => {
+    for (const o of [...LAYOUTS, { host: "own", game: "armarserver", agent: true } as const]) {
+      const plan = nativeServersPlan(o);
+      const data = deploySteps(plan).find(({ name }) => name === DATA);
+      expect(Object.keys(data?.step.env ?? {})).not.toContain("IMAGE");
+      expect(Object.keys(data?.step.env ?? {})).not.toContain("MODE");
+      expect(Object.keys(data?.step.env ?? {})).not.toContain("RUNNING");
+      const text = renderWorkflowFiles(plan, testContext())
+        .map((file) => file.content)
+        .join("\n");
+      // snapshot.sh reads an earlier image's name from .env when there is one, as on one host.
+      expect(text).not.toMatch(
+        /\$IMAGE\b|\$APP_IMAGE|steps\.build|ghcr\.io|docker (?:build|push|login)/,
+      );
+      expect(text).not.toMatch(/Railpack|packages: write/);
+    }
+  });
+
+  describe("secrets", () => {
+    const data = serverDeploySecrets("data");
+
+    it("reads data's host, known hosts and its service's env file", () => {
+      const plan = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+      expect(deploySecretNamesFor(plan)).toEqual([
+        DEPLOY_SECRETS.host,
+        DEPLOY_SECRETS.sshKey,
+        DEPLOY_SECRETS.knownHosts,
+        data.host,
+        data.knownHosts,
+        DEPLOY_SECRETS.appEnv,
+        serviceEnvSecret("db"),
+      ]);
+    });
+
+    it("reads only data's known hosts and the deploy key with public SSH closed in place", () => {
+      const plan = nativeServersPlan({
+        host: "own",
+        game: "mcserver",
+        publicSshClosed: true,
+        serverRunner: true,
+      });
+      expect(deploySecretNamesFor(plan)).toEqual([
+        DEPLOY_SECRETS.sshKey,
+        data.knownHosts,
+        DEPLOY_SECRETS.appEnv,
+        serviceEnvSecret("mysql"),
+      ]);
+      const step = deploySteps(plan).find(({ name }) => name === DATA);
+      expect(step?.step.env?.HOST).toBe("10.200.4.2");
+    });
+
+    it("names each service's env secret only in its own server's step", () => {
+      const plan = nativeServersPlan({ host: "own", game: "armarserver", serviceOnGameHost: true });
+      const steps = deploySteps(plan);
+      const naming = (name: string) =>
+        steps.filter(({ text }) => text.includes(name)).map((step) => step.name);
+      expect(naming(serviceEnvSecret("db"))).toEqual([DATA]);
+      expect(naming(serviceEnvSecret("cache"))).toEqual([UPLOAD]);
+      expect(naming(DEPLOY_SECRETS.appEnv)).toEqual([UPLOAD]);
+    });
+
+    it("names no service env secret of data on the game host", () => {
+      for (const o of LAYOUTS) {
+        const plan = nativeServersPlan(o);
+        const service = plan.services[0]?.name ?? "";
+        const after = deploySteps(plan).slice(names(plan).indexOf(CONNECT));
+        for (const { text } of after) expect(text).not.toContain(serviceEnvSecret(service));
+      }
+    });
+  });
+
+  describe("the game's login (D4)", () => {
+    it("writes app.env owner-only into the app's folder, with no docker compose there", () => {
+      const plan = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+      const steps = deploySteps(plan);
+      const login = steps.find(({ name }) => name === LOGIN);
+      expect(login?.step.env?.[DEPLOY_SECRETS.appEnv]).toBe(
+        `\${{ secrets.${DEPLOY_SECRETS.appEnv} }}`,
+      );
+      expect(login?.text).toContain("umask 077");
+      expect(login?.text).toContain("cat > /srv/apps/bot/app.env");
+      expect(login?.text).toContain("mkdir -p /srv/apps/bot");
+      for (const { text } of steps.slice(names(plan).indexOf(CONNECT))) {
+        expect(text).not.toContain("docker compose");
+      }
+    });
+
+    it("writes it in place on the server's runner", () => {
+      const plan = nativeServersPlan({ host: "own", game: "armarserver", serverRunner: true });
+      const login = deploySteps(plan).find(({ name }) => name === LOGIN);
+      expect(login?.text).toContain("dir=/srv/apps/bot");
+      expect(login?.text).toContain('cat > "$dir"/app.env');
+      expect(login?.text).not.toContain("ssh ");
+    });
+  });
+
+  describe("the reach check (D6)", () => {
+    it.each([
+      [{ host: "hetzner", game: "armarserver" }, "nc -z -w 5 10.200.4.2 5432"],
+      [{ host: "own", game: "mcserver" }, "nc -z -w 5 10.200.4.2 3306"],
+      [{ host: "own", game: "armarserver", pooler: true }, "nc -z -w 5 10.200.4.2 6432"],
+      [{ host: "own", game: "armarserver", meshOnly: true }, "nc -z -w 5 100.64.0.11 5432"],
+    ] as const)("checks %j with %s before the unit check", (o, line) => {
+      const plan = nativeServersPlan(o);
+      const last = deploySteps(plan).at(-1);
+      expect(last?.name).toBe(check(plan));
+      const text = last?.text ?? "";
+      expect(text).toContain(line);
+      expect(text.indexOf(line)).toBeLessThan(text.indexOf("systemctl is-active"));
+    });
+
+    it("checks nothing for a native game on one host", () => {
+      for (const plan of [nativePlan("own"), nativePlan("own", { postgres: true })]) {
+        expect(linuxGsmCheckScript(plan, true).join("\n")).not.toContain("nc -z");
+      }
+    });
+
+    it.skipIf(!shWorks())("passes sh -n and stops with the service, its server and status", () => {
+      const plan = nativeServersPlan({ host: "own", game: "mcserver" });
+      const script = linuxGsmCheckScript(plan, false);
+      const syntax = runSh(["set -n", ...script], [], { WORK: "." });
+      expect(syntax.status, syntax.output).toBe(0);
+      const failed = runSh(["nc() { return 1; }", "systemctl() { return 0; }", ...script], [], {
+        WORK: ".",
+      });
+      expect(failed.status).toBe(1);
+      expect(failed.output).toContain(
+        "The game server can't reach mysql on the server data over the private network.",
+      );
+      expect(failed.output).toContain("opscrew status");
+      expect(failed.output).not.toMatch(/OPSCREW_|secrets\./);
+      const reached = runSh(
+        ["nc() { return 0; }", 'systemctl() { [ "$1" = show ] && echo 3; return 0; }', ...script],
+        [],
+        { WORK: "." },
+      );
+      expect(reached.status, reached.output).toBe(0);
+    });
+  });
+
+  it("filters pushes on data's Compose file", () => {
+    for (const o of LAYOUTS) {
+      const [workflow, ...files] = renderWorkflowFiles(nativeServersPlan(o), testContext());
+      const paths: string[] = parse(workflow.content).on.push.paths;
+      expect(paths).toContain("opscrew/runtime/servers/data/compose.yaml");
+      if (files.length > 0) expect(paths).toContain("opscrew/deploy-steps/**");
+    }
+  });
+
+  it("filters pushes on the settings folder of a service on data", () => {
+    const base = nativeServersPlan({ host: "own", game: "armarserver" });
+    const nats = { ...serviceSpecEntry("nats", "events"), server: "data" };
+    const plan = DeployPlanSchema.parse({ ...base, services: [...base.services, nats] });
+    const [workflow, ...files] = renderWorkflowFiles(plan, testContext());
+    const paths: string[] = parse(workflow.content).on.push.paths;
+    expect(paths).toContain("opscrew/runtime/services/events/**");
+    expect(paths).not.toContain("opscrew/runtime/services/**");
+    const data = files.find((file) => file.path.endsWith("-server-data.sh"));
+    expect(data?.content).toContain("opscrew/runtime/services/events ");
+    // With a service on the game host, the upload's services folder covers it.
+    const both = nativeServersPlan({ host: "own", game: "armarserver", serviceOnGameHost: true });
+    const covered = DeployPlanSchema.parse({ ...both, services: [...both.services, nats] });
+    const bothPaths: string[] = parse(renderWorkflowFiles(covered, testContext())[0].content).on
+      .push.paths;
+    expect(bothPaths).toContain("opscrew/runtime/services/**");
+    expect(bothPaths).not.toContain("opscrew/runtime/services/events/**");
+  });
+
+  it("renders the same steps on Forgejo Actions", () => {
+    const github = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    const forgejo = nativeServersPlan({ host: "hetzner", game: "armarserver", forgejo: true });
+    const [workflow] = renderWorkflowFiles(forgejo, testContext());
+    expect(workflow.path).toBe(".forgejo/workflows/opscrew-deploy.yml");
+    const steps: Step[] = parse(workflow.content).jobs.deploy.steps;
+    const forgejoNames = steps.map((step) => step.name ?? "checkout");
+    expect(forgejoNames.filter((name) => !/checkout/.test(name))).toEqual(
+      names(github).filter((name) => name !== "checkout"),
+    );
+    expect(workflow.content).toContain("nc -z -w 5 10.200.4.2 5432");
+  });
+
+  it("renders the native agent's step and bounds as before", () => {
+    const plan = nativeServersPlan({ host: "hetzner", game: "armarserver", agent: true });
+    const alone = DeployPlanSchema.parse({
+      ...plan,
+      services: [],
+      servers: undefined,
+      network: undefined,
+    });
+    const agent = (p: DeployPlan) => deploySteps(p).find(({ name }) => name === AGENT)?.text;
+    expect(agent(plan)).toBeDefined();
+    expect(agent(plan)).toBe(agent(alone));
+    expect(buildGameAgentBounds(plan)).toEqual(buildGameAgentBounds(alone));
   });
 });
