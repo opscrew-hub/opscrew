@@ -672,7 +672,7 @@ async function provisionFlow(
   const root = deps.paths.root;
   // A native game deployed before 093 records no placement: where its services really ran.
   let plan = await withRanPlacement(
-    deps.paths.root,
+    deps,
     extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
   );
   const initialRecovery =

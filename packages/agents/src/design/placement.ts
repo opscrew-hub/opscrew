@@ -175,7 +175,7 @@ export async function designPlacement(
   // A native game deployed before 093 records no placement: where its services really ran.
   const input = {
     ...placementInput,
-    previous: await withRanPlacement(deps.paths.root, placementInput.previous),
+    previous: await withRanPlacement(deps, placementInput.previous),
   };
   const { edits } = input;
   // The monitoring and multi-server scaling edits were read with the placement; put them back.

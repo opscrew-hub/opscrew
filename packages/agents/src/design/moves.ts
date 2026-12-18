@@ -1,5 +1,4 @@
-import { join } from "node:path";
-import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { runtimeDir, serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -10,6 +9,7 @@ import {
   REDIS_PROTOCOL_KINDS,
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
+import type { PhaseDeps } from "../context";
 import { downtimeMinutes, sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords } from "../shared/server-address";
 
@@ -38,15 +38,19 @@ function runningOn(previous: DeployPlan | undefined): Record<string, string> | u
   );
 }
 
-/** The service names in a Compose file's `services`, or `undefined` when it can't be read. */
+/**
+ * The service names in a Compose file's `services`, or `undefined` when it can't be read or has no
+ * `services` map (an empty one is `services: {}`).
+ */
 function composeServices(text: string | undefined): Set<string> | undefined {
   if (text === undefined) return undefined;
   try {
     const parsed: unknown = parseYaml(text);
     if (typeof parsed !== "object" || parsed === null) return undefined;
     const { services } = parsed as { services?: unknown };
-    if (services === undefined || services === null) return new Set();
-    if (typeof services !== "object" || Array.isArray(services)) return undefined;
+    if (typeof services !== "object" || services === null || Array.isArray(services)) {
+      return undefined;
+    }
     return new Set(Object.keys(services));
   } catch {
     return undefined;
@@ -56,18 +60,19 @@ function composeServices(text: string | undefined): Set<string> | undefined {
 /**
  * `plan` with the placement of what really ran, for a native LinuxGSM game deployed before 093,
  * whose plan records none (`deployment.placement`): such a game could run services only on its
- * host, so the services that ran are those in the game host's Compose file as provision last
- * rendered it (`<runtime>/compose.yaml` in `root`), and a service added since never ran. Without a
- * readable file it is returned as it is, so that every enabled service counts as running on the
- * game host ({@link runningOn}). Any other plan is returned as it is.
+ * host, so the services that ran are those in the committed copy of the game host's Compose file
+ * (`git show HEAD:<runtime>/compose.yaml` in the project), which a `--plan-only` or a failed run
+ * never changes; a service added since never ran. When that copy can't be read, it is returned as
+ * it is, so that every enabled service counts as running on the game host ({@link runningOn}).
+ * Any other plan is returned as it is.
  */
 export async function withRanPlacement<P extends DeployPlan | undefined>(
-  root: string,
+  deps: Pick<PhaseDeps, "paths" | "runner">,
   plan: P,
 ): Promise<P> {
   if (plan === undefined || linuxGsmOf(plan) === undefined) return plan;
   if (plan.deployment.placement !== undefined || !hasDeployment(plan)) return plan;
-  const ran = composeServices(await readTextIfExists(join(root, runtimeDir(plan), "compose.yaml")));
+  const ran = composeServices(await committedCompose(deps, plan));
   if (ran === undefined) return plan;
   const placement = Object.fromEntries(
     plan.services
@@ -75,6 +80,21 @@ export async function withRanPlacement<P extends DeployPlan | undefined>(
       .map((service) => [service.name, APP_SERVER]),
   );
   return { ...plan, deployment: { ...plan.deployment, placement } };
+}
+
+/** The committed game host's Compose file (`HEAD`), or `undefined` when git can't show it. */
+async function committedCompose(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+): Promise<string | undefined> {
+  try {
+    const shown = await deps.runner.run("git", ["show", `HEAD:${runtimeDir(plan)}/compose.yaml`], {
+      cwd: deps.paths.root,
+    });
+    return shown.exitCode === 0 ? shown.stdout : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** {@link designMove}'s result. */

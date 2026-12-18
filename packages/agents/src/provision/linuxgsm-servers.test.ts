@@ -14,7 +14,7 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
 import { nativeRemoteServices, TOOLS } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { withNetwork } from "../network/__fixtures__/plans";
@@ -42,6 +42,7 @@ import {
   SERVER_IPV4,
   testKeyMaker,
 } from "../testing";
+import { noOtherApps } from "../testing/other-apps";
 import {
   cloudServerFacts,
   DATA_IPV4,
@@ -419,37 +420,63 @@ describe.skipIf(!findExecutable("git"))(
       expect(main).toContain('module "server_data"');
     });
 
-    it("lets a native game deployed on one host before 093, with no placement record, add db on data", async () => {
-      const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
-      const old = DeployPlanSchema.parse({
+    /** `plan` deployed before 093: no placement recorded. */
+    const unrecorded = (plan: DeployPlan) =>
+      DeployPlanSchema.parse({
         ...plan,
         deployment: {
           lastApplyAt: "2026-12-01T08:00:00.000Z",
           firstDeployAt: "2026-12-01T09:00:00.000Z",
         },
       });
-      const s = await setup("hetzner", "armarserver", old);
-      // The game host's Compose file the last provision rendered: no service ran there.
+
+    /** The game host's Compose file the last provision committed, with `body` as its services. */
+    async function committedCompose(s: Setup, body: string): Promise<void> {
       const compose = join(s.root, "opscrew", "runtime", "compose.yaml");
       await mkdir(dirname(compose), { recursive: true });
-      await writeFile(compose, "services: {}\n");
+      await writeFile(compose, body);
+      await s.git(s.root, "add", "opscrew/runtime/compose.yaml");
+      await s.git(s.root, "commit", "-m", "chore(opscrew): deployment files");
+    }
+
+    const ranMessage =
+      /^db \(PostgreSQL\) runs on the app's server, and OpsCrew can't move a LinuxGSM game's service to server data yet/;
+
+    it("lets a native game deployed on one host before 093, with no placement record, add db on data", async () => {
+      const old = unrecorded(nativeServersPlan({ host: "hetzner", game: "armarserver" }).plan);
+      const s = await setup("hetzner", "armarserver", old);
+      // No service ran on the game host.
+      await committedCompose(s, "services: {}\n");
       const result = await runProvision(s.deps, { services: s.services, planOnly: true });
       expect(result.applied).toBe(false);
       expect(s.hosts.applies).toEqual([]);
 
       // Had db run on the game host, the same plan is a move, refused before any change.
       const ran = await setup("hetzner", "armarserver", old);
-      const ranCompose = join(ran.root, "opscrew", "runtime", "compose.yaml");
-      await mkdir(dirname(ranCompose), { recursive: true });
-      await writeFile(ranCompose, "services:\n  db:\n    image: postgres:17\n");
+      await committedCompose(ran, "services:\n  db:\n    image: postgres:17\n");
       await expect(
         runProvision(ran.deps, { services: ran.services, planOnly: true }),
-      ).rejects.toMatchObject({
-        message: expect.stringMatching(
-          /^db \(PostgreSQL\) runs on the app's server, and OpsCrew can't move a LinuxGSM game's service to server data yet/,
-        ),
-      });
+      ).rejects.toMatchObject({ message: expect.stringMatching(ranMessage) });
       expect(ran.events).toEqual([]);
+    });
+
+    it("lets a db only planned on the game host (--plan-only) go on data instead", async () => {
+      const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+      const old = unrecorded(plan);
+      // The game ran alone on its host; the owner adds db there and only plans it.
+      const s = await setup("hetzner", "armarserver", unrecorded(oneHost(plan)));
+      await committedCompose(s, "services: {}\n");
+      await runProvision(s.deps, { services: s.services, planOnly: true });
+      const working = await readFile(join(s.root, "opscrew", "runtime", "compose.yaml"), "utf8");
+      expect(working).toContain("  db:\n");
+
+      // Then places it on data: it never ran, so it goes there. The new private network looks
+      // for other apps on the game host first; none run there.
+      await writeArtifact("plan", s.deps.paths.files.plan, old);
+      const services = { ...s.services, otherApps: { inspect: noOtherApps } };
+      const result = await runProvision(s.deps, { services, planOnly: true });
+      expect(result.applied).toBe(false);
+      expect(s.hosts.applies).toEqual([]);
     });
 
     it.each([

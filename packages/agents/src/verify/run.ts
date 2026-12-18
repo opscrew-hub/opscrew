@@ -23,6 +23,7 @@ import { defaultTcpConnect, type TcpConnect } from "@opscrew/secops";
 import { runAwsVerify } from "../aws";
 import { runAzureVerify } from "../azure";
 import type { PhaseDeps } from "../context";
+import { withRanPlacement } from "../design/moves";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { runGcpVerify } from "../gcp";
@@ -531,7 +532,13 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     };
     // Where each service runs, when none is recorded yet and no move is under way: a recorded one
     // changes only with a move, so a placement edited by hand never reads as done.
-    if (deployment.placement === undefined) current = withPlacement(current);
+    // A native game deployed before 093 records what ran, never a server edited by hand (093).
+    if (deployment.placement === undefined) {
+      current =
+        linuxGsmOf(current) !== undefined
+          ? await withRanPlacement(deps, current)
+          : withPlacement(current);
+    }
     await writePlanIfChanged(deps, current);
   }
 
