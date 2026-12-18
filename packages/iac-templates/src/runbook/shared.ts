@@ -416,12 +416,14 @@ export function fixForward(plan: DeployPlan): string {
 /**
  * A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>`. A
  * native game with services on other servers (093) gets one more block per such server: the
- * deploy key `keyPath` at the server's private address, and its containers.
+ * deploy key `keyPath` at the server's private address, with `-p` for its SSH port in
+ * `serverSshPorts` (`RenderContext.serverSshPorts`) when that isn't 22, and its containers.
  */
 export function serverCommands(
   plan: DeployPlan,
   login: readonly string[],
   keyPath: string,
+  serverSshPorts?: Readonly<Record<string, number>>,
 ): string[] {
   if (linuxGsmOf(plan) !== undefined) {
     const remote = nativeRemoteServices(plan);
@@ -437,7 +439,7 @@ export function serverCommands(
         `The server \`${server}\`, over the private network (with this computer on it, see "Devices and SSH"):`,
         "",
         "```bash",
-        `ssh -i ${keyPath} deploy@${address}`,
+        `ssh ${(serverSshPorts?.[server] ?? 22) === 22 ? "" : `-p ${serverSshPorts?.[server]} `}-i ${keyPath} deploy@${address}`,
         `cd ${appDir(plan)}`,
         "docker compose ps",
         "```",

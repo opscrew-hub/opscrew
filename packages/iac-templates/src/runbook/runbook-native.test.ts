@@ -130,7 +130,7 @@ describe("the runbook of a native LinuxGSM game", () => {
 
     it("names the database's real server in At a glance", () => {
       expect(runbook(nativeServersPlan({ host: "hetzner", game: "armarserver" }))).toContain(
-        "| Database | PostgreSQL 17 on the server `data`, data in `/srv/data/bot` there (see Components); Hetzner automated backups are on |",
+        "| Database | PostgreSQL 17 on the server `data`, data in `/srv/data/bot` there (see Components); Hetzner automated backups are on for the game server |",
       );
       const both = runbook(
         nativeServersPlan({ host: "own", game: "mcserver", serviceOnGameHost: true }),
@@ -138,6 +138,54 @@ describe("the runbook of a native LinuxGSM game", () => {
       expect(both).toMatch(
         /\| Database \| Valkey \S+ on the game server, data in `\/srv\/data\/sandbox`; MariaDB \S+ on the server `data`, data in `\/srv\/data\/sandbox` there \(see Components\);/,
       );
+    });
+
+    it("adds -p for an extra server's recorded SSH port other than 22", () => {
+      const key = "~/.opscrew/projects/shop-0123456789ab/deploy_key";
+      const plan = nativeServersPlan({ host: "own", game: "armarserver" });
+      const ssh = (ports?: Record<string, number>) =>
+        serverCommands(plan, ["ssh -i key deploy@<server>"], key, ports).find((line) =>
+          line.includes("10.200.4.2"),
+        );
+      expect(ssh({ data: 2222 })).toBe(`ssh -p 2222 -i ${key} deploy@10.200.4.2`);
+      expect(ssh({ data: 22 })).toBe(`ssh -i ${key} deploy@10.200.4.2`);
+      expect(ssh()).toBe(`ssh -i ${key} deploy@10.200.4.2`);
+      for (const host of ["own", "hetzner"] as const) {
+        expect(
+          renderRunbook(nativeServersPlan({ host, game: "armarserver" }), {
+            ...ctx,
+            serverSshPorts: { data: 2222 },
+          }).content,
+        ).toContain(`ssh -p 2222 -i ${key} deploy@10.200.4.2`);
+      }
+    });
+
+    it("says whose backups cover what in the cloud runbook's Database backups", () => {
+      const text = runbook(nativeServersPlan({ host: "hetzner", game: "armarserver" }));
+      const start = text.indexOf("## Database backups");
+      const section = text.slice(start, text.indexOf("\n## ", start + 3));
+      expect(section).toContain(
+        "The database `db` runs on the server `data`. `opscrew snapshot` takes a snapshot of its data there,",
+      );
+      expect(section).toContain("Hetzner's automated backups of the server `data` are on as well.");
+      expect(section).toContain(
+        "For the game server: Hetzner takes a backup of the whole server every day and keeps the last seven",
+      );
+      expect(section).toContain(
+        "You can also dump the database by hand on the server `data`, in `/srv/apps/bot`:",
+      );
+      expect(section).not.toContain("\nHetzner takes a backup of the whole server");
+    });
+
+    it("names the server the database lives on in Tear it down", () => {
+      const text = runbook(nativeServersPlan({ host: "hetzner", game: "armarserver" }));
+      expect(text).toContain(
+        "- **Snapshot first:** because `db` lives on the server `data`, OpsCrew takes a snapshot of that server before",
+      );
+      expect(text).toContain(
+        "- **Snapshot first (the game server):** because automated backups are on for this server, OpsCrew takes a Hetzner snapshot of the server",
+      );
+      expect(text).not.toContain("because the database lives on the server,");
     });
 
     it("lists the service under its own server in Components, not as a container on the game host", () => {

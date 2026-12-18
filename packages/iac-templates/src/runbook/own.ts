@@ -155,7 +155,12 @@ export function renderOwnRunbook(
     "",
     "Your own login keeps working as before (with your key). To work as the deploy user:",
     "",
-    ...serverCommands(plan, [`ssh ${port}-i ${keyPath} deploy@${server}`], keyPath),
+    ...serverCommands(
+      plan,
+      [`ssh ${port}-i ${keyPath} deploy@${server}`],
+      keyPath,
+      ctx.serverSshPorts,
+    ),
     "",
     `\`<server>\` is the address you gave OpsCrew; it is not written in this repository. \`${status}\` shows it on the`,
     `machine that ran \`${provision}\`.`,
