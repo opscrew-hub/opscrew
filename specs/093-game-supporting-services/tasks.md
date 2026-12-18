@@ -79,7 +79,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
 
 ## Wave 2: the workflow and the unit
 
-- [ ] T9302 [P] The native workflow deploys services on extra servers
+- [x] T9302 [P] The native workflow deploys services on extra servers
   - **Owns:**
     - in `packages/iac-templates/src/`:
       - `workflow/index.ts`: the refusal in `renderWorkflowFiles`, `linuxGsmWorkflow`,
@@ -128,7 +128,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates`, then `pnpm --filter @opscrew/iac-templates exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9303 [P] The game's unit starts after the private network
+- [x] T9303 [P] The game's unit starts after the private network
   - **Owns:** in `packages/connectors/ssh-host/src/`, `linuxgsm.ts` (`LinuxGsmUnitInput`,
     `renderLinuxGsmUnit`, `PlanLinuxGsmOptions`, `planLinuxGsm`) and its tests.
   - **Reads:** D5, D8; spec FR-9320; research.md R5.
@@ -207,6 +207,9 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **drift** compares the unit with the ordering lines and reports nothing on a fresh install;
     - **unchanged:** a native game on one host and a Docker app with extra servers provision as
       before (their existing tests pass unchanged).
+  - **Accept also (T9302's report):** provision writes each extra server's Compose file for a native
+    plan (`agents/provision/render.ts`, `renderServerCompose`), with a test of a native plan whose
+    database is on `data`.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run src/provision src/design src/retarget src/drift --maxWorkers=2`.
   - **Effort:** high.
 
