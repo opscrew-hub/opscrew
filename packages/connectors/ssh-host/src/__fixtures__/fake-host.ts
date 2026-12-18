@@ -830,7 +830,8 @@ export class FakeHost implements RemoteExec {
   /** True when `path` is under `dir`, but not one of `keep` or under it. */
   private static goesBut(path: string, dir: string, keep: readonly string[]): boolean {
     return (
-      path.startsWith(`${dir}/`) && !keep.some((kept) => path === kept || path.startsWith(`${kept}/`))
+      path.startsWith(`${dir}/`) &&
+      !keep.some((kept) => path === kept || path.startsWith(`${kept}/`))
     );
   }
 
@@ -2406,9 +2407,10 @@ export class FakeHost implements RemoteExec {
         const app = p.APP_DIR ?? "";
         // Without DELETE_DATA the app's snapshots and game data stay in its folder.
         const kept = this.keptEntries(p);
+        const paths = [...this.files.keys(), ...this.dirs.keys()];
         const appGone =
           kept.length > 0
-            ? ![...this.files.keys(), ...this.dirs.keys()].some((path) => FakeHost.goesBut(path, app, kept))
+            ? !paths.some((path) => FakeHost.goesBut(path, app, kept))
             : !this.dirs.has(app);
         const ok =
           !this.running(p.APP ?? "") &&

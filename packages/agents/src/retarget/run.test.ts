@@ -1966,7 +1966,9 @@ describe.skipIf(!findExecutable("git"))("runRetarget: the app's origin TLS", () 
       `its game agent keeps the game's world, backups, config recovery copies and action log in ${folder} (game-data, game-backups, game-config-recovery and game-agent.audit.jsonl)`,
     );
     expect(error.message).toContain("Nothing was changed.");
-    expect(error.hint).toContain(`copy ${folder}/game-data and ${folder}/game-backups off the server`);
+    expect(error.hint).toContain(
+      `copy ${folder}/game-data and ${folder}/game-backups off the server`,
+    );
     // A snapshot alone stays on the server the move tears down: only an off-site copy keeps it.
     expect(error.hint).toContain("`npx opscrew snapshot offsite on --to <bucket>`");
     expect(error.hint).not.toContain("opscrew retarget --abort");
