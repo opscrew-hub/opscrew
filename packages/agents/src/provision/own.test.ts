@@ -141,7 +141,7 @@ const WAF = "http_request_firewall_custom";
 const CONFIG = "http_config_settings";
 
 describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns", () => {
-  it("refuses LinuxGSM with supporting services on extra servers before any apply", async () => {
+  it("plans both servers of LinuxGSM with supporting services on an extra server (093)", async () => {
     const base = networked(splitPlan({ app: "own" }), {
       app: { udpPortsInUse: [], wireguardInterfaces: [] },
     }).plan;
@@ -151,11 +151,24 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
     });
     const s = await setup({ plan });
-    await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(
-      /LinuxGSM.*extra servers/,
-    );
+    const hetzner = { configured: true, verify: async () => ({ ok: true, message: "ok" }) };
+    const result = await runProvision(s.deps, {
+      services: { ...s.services, providers: { hetzner } },
+      hostKey: ED25519_FINGERPRINT,
+      planOnly: true,
+    });
+    expect(result.applied).toBe(false);
     expect(s.host.applies).toHaveLength(0);
-    expect(kinds(s)).toEqual([]);
+    // The infrastructure plan creates data beside the game host.
+    const main = await readFile(join(s.root, plan.infra.dir, "main.tf"), "utf8");
+    expect(main).toContain('module "server_data"');
+    // The game host's LinuxGSM host plan starts the game after the private network.
+    const hash = result.serverHostPlanHashes?.[0] ?? "";
+    const host = HostPlanSchema.parse(
+      JSON.parse(await readFile(hostPlanFile(s.deps.paths, hash), "utf8")),
+    );
+    expect(host.steps.map((step) => step.id)).toEqual(["linuxgsm"]);
+    expect(host.steps[0]?.params.afterPrivateNetwork).toBe(true);
   });
 
   it("plans a native LinuxGSM install with no Dockerfile or application code (#367)", async () => {
