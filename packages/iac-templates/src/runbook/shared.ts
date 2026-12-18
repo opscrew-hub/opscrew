@@ -8,7 +8,7 @@ import {
 } from "@opscrew/plan-schema";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
-import { hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
+import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
 import type { RenderContext } from "../types";
 import { DEPLOY_PAUSED_VARIABLE } from "../workflow/pause";
@@ -211,6 +211,7 @@ export function deploySections(
         : []),
       "Back up the game folder separately before making changes. Service snapshots and a Git revert cannot restore the world.",
       "",
+      ...remoteServicesLines(plan, environments),
       ...(agent === undefined
         ? []
         : [
@@ -372,6 +373,35 @@ function rollbackSection(plan: DeployPlan, environments: readonly string[] | und
 }
 
 /**
+ * "Services on other servers" of a native game (093, FR-9341): each service with its server and
+ * the private address and port the game uses, that the workflow deploys them there, where the
+ * game's login is on the game host, and that the game's own copy is updated by hand after a
+ * rotation. Nothing when every service runs on the game host. Names and addresses only.
+ */
+function remoteServicesLines(
+  plan: DeployPlan,
+  environments: readonly string[] | undefined,
+): string[] {
+  const remote = nativeRemoteServices(plan);
+  if (remote.length === 0) return [];
+  return [
+    "### Services on other servers",
+    "",
+    "| Service | Server | The game reaches it at |",
+    "|---|---|---|",
+    ...remote.map(
+      ({ service, server, address, port }) =>
+        `| \`${service}\` | \`${server}\` | ${address}:${port}, over the private network |`,
+    ),
+    "",
+    "The workflow deploys each of them with Docker Compose on its server, then checks that the game server reaches it.",
+    `The game's login is in \`${appDir(plan)}/app.env\` on the game server, readable only by the deploy user. The game and any mod or plugin it loads connect with it; copy the values into their config.`,
+    `After \`${opscrew(plan, "rotate <name>", environments)}\`, the next deploy updates \`app.env\`. Update the game's config by hand with the new values.`,
+    "",
+  ];
+}
+
+/**
  * The last bullet of "Roll back": the fix pushed to the branch, then for a promoted environment
  * deployed by its source and promoted; otherwise a revert the workflow deploys.
  */
@@ -391,6 +421,11 @@ export function serverCommands(plan: DeployPlan, login: readonly string[]): stri
       ...login,
       `systemctl status ${linuxGsmService(plan)}`,
       ...(hasSupportingServices(plan) ? [`cd ${appDir(plan)}`, "docker compose ps"] : []),
+      ...[...new Set(nativeRemoteServices(plan).map(({ server }) => server))].flatMap((server) => [
+        `# On the server ${server}, logged in the same way at that server's address:`,
+        `cd ${appDir(plan)}`,
+        "docker compose ps",
+      ]),
       "```",
     ];
   }
