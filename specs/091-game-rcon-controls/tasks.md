@@ -73,7 +73,7 @@ reuse them.
 
 ## Wave 1: the approvals and the shared schema
 
-- [ ] T9101 (lead) Record Amendment A: typed controls over the approved actions
+- [x] T9101 (lead) Record Amendment A: typed controls over the approved actions
   - **Accept:**
     - the lead appends plan.md's "Amendment A" to `docs/adr/0043-game-server-standing-approval.md`,
       dated the day it lands, citing #391 and the lead's answer of 2026-12-16;
@@ -84,7 +84,7 @@ reuse them.
       edits it in the feature's pull request, once they exist.
   - **Depends:** nothing. No code of this feature merges to `main` before this lands.
 
-- [ ] T9102 (lead, needs the founder) Record Amendment B and the constitution change
+- [x] T9102 (lead, needs the founder) Record Amendment B and the constitution change
   - **Accept:**
     - the lead posts spec "Needs the founder" with plan.md's "Amendment B" and "The constitution
       change" on the feature's issue, labelled `needs-founder`, with the lead's recommendation;
@@ -323,6 +323,11 @@ reuse them.
       version 3 manifest acts on neither;
     - **the approval note:** it lists each control, the protocol, dialect, port, where it is
       reachable, the permission and the disclosure; it is unchanged without the new fields.
+  - **Accept also (T9108's report):** the dispatcher's `withinRateLimit` reads the host's shared
+    60-a-minute window without counting again (the WebSocket loop already counts every message), so a
+    control counts once; `rate-limited` stays unaudited, as the host audits it once per window; pass
+    `hostBusy` from the agent's `mutating`/`updateInFlight`. T9104's moderation handlers route to the
+    dialect port with no dispatcher change (one test).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** xhigh.
 
