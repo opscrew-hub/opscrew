@@ -310,7 +310,10 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     const s = await deployed();
     s.host.facts = HostFactsSchema.parse({
       ...s.host.facts,
-      gameData: [{ app: "shop", name: "game-data" }],
+      gameData: [
+        { app: "shop", name: "game-data" },
+        { app: "shop", name: "game-backups" },
+      ],
     });
     const previews: DestroyPreview[] = [];
     await runDestroy(s.deps, {
@@ -323,6 +326,9 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     });
     expect(previews[0]?.dataWarning).toContain(
       "the game's world and server files in /srv/apps/shop/game-data",
+    );
+    expect(previews[0]?.dataWarning).toContain(
+      "the game's backups in /srv/apps/shop/game-backups",
     );
     expect(s.host.facts.gameData).toEqual([]);
   });

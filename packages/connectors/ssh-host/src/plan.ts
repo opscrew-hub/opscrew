@@ -2865,13 +2865,19 @@ export function planTeardown(
   // folder), or with its record: never Compose volumes alone, which could be another project's.
   // Its scheduled snapshots' line in the deploy user's crontab goes with it; other apps' stay.
   const scheduled = f.snapshotSchedules.includes(app);
-  // Its snapshots (D17) and a game agent's world, backups and config recovery copies are data:
-  // they stay in its folder without `deleteData`, as its data does.
+  // Its snapshots (D17) and a game agent's world, backups, config recovery copies and action log
+  // are data: they stay in its folder without `deleteData`, as its data does.
   const snapshots = f.snapshotDirs.includes(app) ? snapshotsDir(app) : undefined;
   const kept = [
     ...(snapshots === undefined ? [] : [`its snapshots in ${snapshots}`]),
     ...gameDataOf(f, app),
   ];
+  // Each kept part is plural ("its snapshots", "the game's backups") but the game agent's action
+  // log: "which stays" when it is all that stays.
+  const single =
+    kept.length === 1 &&
+    f.gameData.some((item) => item.app === app && item.name === "game-agent.audit.jsonl");
+  const stay = single ? "stays" : "stay";
   const folder = dir(dirs.app);
   // A folder that holds only that data has no runtime files left.
   const runtime = folder !== undefined && !(kept.length > 0 && folder.entries === kept.length);
@@ -2894,7 +2900,7 @@ export function planTeardown(
     ...(scheduled ? ["its line in the deploy user's crontab (other apps' lines stay)"] : []),
     ...(deleteData && dataFiles ? [`its data in ${dirs.data}`] : []),
     ...(deleteData && own !== null && volumes ? ["its Compose volumes"] : []),
-    ...(kept.length === 0 ? [] : [`${listText(kept)}${deleteData ? "" : ", which stay"}`]),
+    ...(kept.length === 0 ? [] : [`${listText(kept)}${deleteData ? "" : `, which ${stay}`}`]),
   ];
   steps.push(
     step(
@@ -2908,7 +2914,7 @@ export function planTeardown(
         ? `${upperFirst(present.join("; "))}.`
         : kept.length === 0
           ? "Nothing of the app is left."
-          : `Only ${listText(kept)} are left, which stay.`,
+          : `Only ${listText(kept)} ${single ? "is" : "are"} left, which ${stay}.`,
     ),
   );
   // The app's private network goes once its containers, which listen on it, are gone.

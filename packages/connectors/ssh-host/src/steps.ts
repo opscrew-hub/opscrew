@@ -84,6 +84,7 @@ import {
   runnerUnit,
   runtimeFilePath,
   SHARED_DIRS,
+  SNAPSHOTS_NAME,
   SSHD_BACKUP,
   SSHD_DROP_IN,
   SSHD_HEADER,
@@ -3098,7 +3099,7 @@ fi`
       // `#` mean themselves in an extended pattern).
       CRON_RE: `${snapshotScheduleTag(p.app)}$`,
       // The app's data in its folder (D17, #433): its snapshots and a game agent's data and log.
-      KEPT: [".snapshots", ...GAME_DATA_ENTRIES].join(" "),
+      KEPT: [SNAPSHOTS_NAME, ...GAME_DATA_ENTRIES].join(" "),
       // Encryption-at-rest paths (Finding 8: own-server destroy --delete-data closes and removes
       // the LUKS2 container, artifacts, and unlock-key line when present).
       CRYPT_CONFIG: cryptConfigPath(p.app),

@@ -1040,6 +1040,26 @@ esac`,
       expect(h.run(verify).status).toBe(0);
     });
 
+    it("deletes a symbolic link in a game data folder's place beside data it keeps, never following it", () => {
+      const h = harness();
+      h.stub("docker", DOCKER);
+      h.write("/state/active.docker", "");
+      h.write("/srv/apps/shop/compose.yaml", "name: shop\n");
+      h.write("/srv/apps/shop/.snapshots/20261106T190000Z/about.json", "{}\n");
+      h.write("/srv/elsewhere/world/level.dat", "world\n");
+      symlink(h, "/srv/elsewhere", "/srv/apps/shop/game-data");
+      const isLink = "if [ -L /srv/apps/shop/game-data ]; then echo link; fi";
+      expect(h.run(isLink).stdout.trim()).toBe("link");
+      const { apply, verify } = teardown(false);
+      const run = h.run(apply);
+      expect(run.status, run.stderr).toBe(0);
+      // Only the snapshots stay: the link went, and the folder it pointed to stays as it was.
+      expect(readdirSync(h.native("/srv/apps/shop"))).toEqual([".snapshots"]);
+      expect(h.read("/srv/apps/shop/.snapshots/20261106T190000Z/about.json")).toBe("{}\n");
+      expect(h.read("/srv/elsewhere/world/level.dat")).toBe("world\n");
+      expect(h.run(verify).status).toBe(0);
+    });
+
     it("removes the shared edge with its containers, network, volumes and folder", () => {
       const h = harness();
       h.stub("docker", DOCKER);

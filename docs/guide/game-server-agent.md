@@ -126,7 +126,10 @@ game:
 - **Moving the app:** `opscrew retarget` does not copy a LinuxGSM game's world: the game starts
   with a fresh world on the new side. The move's summary says so before you confirm it, and names
   the folder to back up first (`/srv/gamesrv/<app>` on the old side). Away from a cloud server,
-  `opscrew retarget --finish` deletes the server with the world on it.
+  `opscrew retarget --finish` deletes the server with the world on it. A game in Docker can't move
+  yet: `opscrew retarget` stops before any change, because the agent's folders in
+  `/srv/apps/<app>` would not be copied (see
+  [What can't move yet](retarget.md#what-cant-move-yet)).
 - **Security disclosure (Constitution I / ADR 0043 D7):** `root` and anything able to edit systemd
   units, `/etc/sudoers.d/`, or `/etc/opscrew/game-agent/<app>/bounds.json` (including the `deploy`
   user if in the `docker` group) can exceed these bounds.

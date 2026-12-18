@@ -598,6 +598,25 @@ describe("removing an app", () => {
     expect((await inspectHost(fake)).gameData).toEqual([]);
   });
 
+  it("says the action log stays, in the singular, when it is all that is left", async () => {
+    const fake = await withShop();
+    fake.files.set("/srv/apps/shop/game-agent.audit.jsonl", "{}\n");
+    const input = {
+      deleteData: false,
+      app: "shop",
+      projectId: SHOP_PROJECT,
+      repositoryUrl: SHOP_REPOSITORY,
+    };
+    const keep = planTeardown(await inspectHost(fake), input, "opscrew destroy");
+    await applyApproved(fake, keep, { command: "opscrew destroy" });
+    const again = planTeardown(await inspectHost(fake), input, "opscrew destroy");
+    expect(again.steps.find((item) => item.id === "app-dirs")).toMatchObject({
+      state: "in-place",
+      reason:
+        "Only the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl is left, which stays.",
+    });
+  });
+
   it("keeps the app's record, and so its name, when a game's world is all its data", async () => {
     const fake = await withShop();
     const data = fake.dirs.get("/srv/data/shop");

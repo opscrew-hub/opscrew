@@ -60,7 +60,10 @@ export type AppRecord = z.infer<typeof AppRecordSchema>;
 const PreviousSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]));
 
 /** A game-server agent's data folder or log in an app's folder: `/srv/apps/<app>/<name>`. */
-export const GameDataEntrySchema = z.object({ app: AppNameSchema, name: z.enum(GAME_DATA_ENTRIES) });
+export const GameDataEntrySchema = z.object({
+  app: AppNameSchema,
+  name: z.enum(GAME_DATA_ENTRIES),
+});
 
 export const HostRecordEntrySchema = z.object({
   step: HostStepIdSchema,

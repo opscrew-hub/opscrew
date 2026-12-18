@@ -554,8 +554,8 @@ function gameFiles(facts: HostFacts, app: string): string | undefined {
 
 /**
  * True when app data is on the server: files in its data folder, a Docker volume of the app, its
- * snapshots, a Docker game's world, backups or config recovery copies in its folder, or its
- * bare-metal game server's files.
+ * snapshots, a Docker game's world, backups, config recovery copies or action log in its folder,
+ * or its bare-metal game server's files.
  */
 function hasAppData(facts: HostFacts, app: string): boolean {
   const data = facts.dirs.find((dir) => dir.path === appDirs(app).data);
@@ -622,9 +622,9 @@ function volumeRm(project: string): string {
 
 /**
  * Exactly which data stays on the server after a teardown without `deleteData` (the data
- * directory, the app's Compose volumes, its snapshots, a Docker game's world, backups and config
- * recovery copies, and with the last app Portainer's volumes) and the
- * commands that remove it, or `undefined` when there is none.
+ * directory, the app's Compose volumes, its snapshots, a Docker game's world, backups, config
+ * recovery copies and action log, and with the last app Portainer's volumes) and the commands that
+ * remove it, or `undefined` when there is none.
  */
 function keptData(facts: HostFacts, app: string, last: boolean): string | undefined {
   const parts: string[] = [];

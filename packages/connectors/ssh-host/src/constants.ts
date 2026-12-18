@@ -609,12 +609,17 @@ export function snapshotScheduleTag(app: string): string {
 }
 
 /**
+ * The name of the app's snapshots folder in its folder (feature 024). A copy of `SNAPSHOTS_DIR` in
+ * `@opscrew/iac-templates`' `workflow/snapshots.ts`.
+ */
+export const SNAPSHOTS_NAME = ".snapshots";
+
+/**
  * The app's snapshots (feature 024), `/srv/apps/<app>/.snapshots`: data, which a teardown keeps
- * unless it deletes the app's data. A copy of `SNAPSHOTS_DIR` in `@opscrew/iac-templates`'
- * `workflow/snapshots.ts`.
+ * unless it deletes the app's data.
  */
 export function snapshotsDir(app: string): string {
-  return `${appDirs(app).app}/.snapshots`;
+  return `${appDirs(app).app}/${SNAPSHOTS_NAME}`;
 }
 
 /**
