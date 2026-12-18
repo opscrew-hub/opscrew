@@ -15,6 +15,7 @@ import {
   GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_PROXY_SERVICE,
+  GAME_AGENT_RECOVERY_PREFIX,
   GAME_AGENT_SERVICE,
   GAME_CONSOLE_RELAY_SERVICE,
   gameConsoleOf,
@@ -115,12 +116,26 @@ export function gameAgentFolders(agent: GameServerAgent): string[] {
 }
 
 /**
+ * ` && mkdir -p -m 0700 <prefix>game-config-recovery/<dataDir>`, beside {@link gameAgentFolders}:
+ * with typed config grants (feature 089), the agent's recovery folder, which holds copies of the
+ * game's config files and only the agent mounts. `""` otherwise, so the deploy and the restore
+ * drill of every other plan stay as they were.
+ */
+export function gameAgentPrivateMkdir(agent: GameServerAgent, prefix = ""): string {
+  const typed = (agent.writableConfigs ?? []).some((entry) => "fields" in entry);
+  return typed
+    ? ` && mkdir -p -m 0700 ${prefix}${GAME_AGENT_RECOVERY_PREFIX}/${agent.dataDir}`
+    : "";
+}
+
+/**
  * Upload step lines run as the `deploy` user on the app's server before `docker compose up`:
  * - writes `game-agent.env` via stdin with `umask 077` (never in command args or logs);
  * - records `OPSCREW_DEPLOY_UID` / `OPSCREW_DEPLOY_GID` in `.env` (idempotently, preserving other keys);
  * - pre-creates `game-data/<dataDir>`, `game-data/<dataDir>/<worldDir>` (when set), isolated
  *   sibling `game-backups/<backupLimits.dir>` (when set), `game-control/<dataDir>` (with
- *   `game-update`), and the `game-agent.audit.jsonl` file
+ *   `game-update`), `game-config-recovery/<dataDir>` with mode 0700 (with typed config grants),
+ *   and the `game-agent.audit.jsonl` file
  *   (`chmod 0640`) so Docker never creates root-owned directories in their place.
  */
 export function gameAgentUploadLines(
@@ -132,7 +147,7 @@ export function gameAgentUploadLines(
   if (linuxGsmOf(plan) !== undefined || agent === undefined) return [];
   const ids =
     '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
-  const prepare = `mkdir -p ${gameAgentFolders(agent).join(" ")} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
+  const prepare = `mkdir -p ${gameAgentFolders(agent).join(" ")}${gameAgentPrivateMkdir(agent)} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
   return [
     `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "\${${GAME_AGENT_URL_VARIABLE}:-}" "\${${GAME_AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${GAME_AGENT_ENV_FILE}`)}`,
     `    ${on(`cd ${dir} && ${ids} && ${prepare}`)}`,

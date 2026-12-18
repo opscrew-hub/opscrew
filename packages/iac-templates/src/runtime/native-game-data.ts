@@ -3,11 +3,93 @@ import { GAME_CONFIG_EDIT_CHECKS, GAME_CONFIG_PATCH } from "./game-agent-script"
 /** A key must name exactly one plain assignment, never a comment, section or escape. */
 export const NATIVE_CONFIG_KEY = /^[A-Za-z0-9_.-]{1,128}$/;
 
+/** The game user's recovery folder for typed edits, beside `serverfiles` (spec FR-8934). */
+export const NATIVE_CONFIG_RECOVERY_DIR = ".opscrew-config-recovery";
+
+/**
+ * Checks of a typed `writableConfigs` entry and its fields, the same limits as plan-schema's
+ * (spec FR-8901 to FR-8904). Only in typed mode.
+ */
+const TYPED_BOUNDS = String.raw`
+const CONFIG_FORMATS = {
+  json: /\.json$/i,
+  ini: /\.(?:ini|cfg|conf)$/i,
+  properties: /\.properties$/i,
+  keyvalue: /\.(?:properties|ini|cfg|conf|txt)$/i,
+};
+const CONFIG_POINTER = /^(?:\/[\x20\x21\x23-\x5b\x5d-\x7e]*){1,8}$/;
+const CONFIG_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const typedEntry = (cfg) => Object.hasOwn(cfg, "fields");
+
+function validTypedField(f) {
+  const int = (n) => Number.isSafeInteger(n);
+  const finite = (n) => typeof n === "number" && Number.isFinite(n);
+  const text = (t, max) => typeof t === "string" && t.length >= 1 && t.length <= max && !CONFIG_TEXT.test(t);
+  if (!f || typeof f !== "object" || typeof f.pointer !== "string" || f.pointer.length > 256 ||
+      !CONFIG_POINTER.test(f.pointer) || (f.access !== "read" && f.access !== "read-write")) return false;
+  if (f.type === "string") {
+    return int(f.maxLength) && f.maxLength >= 1 && f.maxLength <= 256 && (f.enum === undefined ||
+      (Array.isArray(f.enum) && f.enum.length >= 1 && f.enum.length <= 32 && f.enum.every((v) => text(v, 64))));
+  }
+  if (f.type === "integer") return int(f.min) && int(f.max) && f.min <= f.max;
+  if (f.type === "number") return finite(f.min) && finite(f.max) && f.min <= f.max;
+  return f.type === "boolean" && (f.text === undefined || (Array.isArray(f.text) && f.text.length === 2 &&
+    f.text[0] !== f.text[1] && f.text.every((t) => typeof t === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(t))));
+}
+
+// The manifest spells out every field's access (plan-schema's parsed output): none is assumed.
+function validTypedConfig(cfg) {
+  return Object.keys(cfg).every((key) => ["path", "format", "fields", "requireStopped"].includes(key)) &&
+    Object.hasOwn(CONFIG_FORMATS, cfg.format) && CONFIG_FORMATS[cfg.format].test(cfg.path) &&
+    (cfg.requireStopped === undefined || typeof cfg.requireStopped === "boolean") &&
+    Array.isArray(cfg.fields) && cfg.fields.length >= 1 && cfg.fields.length <= 50 &&
+    cfg.fields.every(validTypedField) && new Set(cfg.fields.map((f) => f.pointer)).size === cfg.fields.length;
+}
+`;
+
+/** At most 8 typed files, each path granted once (spec FR-8908). */
+const TYPED_LIMITS = String.raw`    requireSafe(b.writableConfigs.filter(typedEntry).length <= 8 &&
+      new Set(b.writableConfigs.map((cfg) => cfg.path)).size === b.writableConfigs.length);
+`;
+
+/**
+ * The game user's side of a typed request (spec FR-8934): it loads the root-owned bounds again,
+ * runs the edit core under `serverfiles` and keeps the recovery copy outside it. The agent sends
+ * the revision key on standard input; the helper never sees the agent's token.
+ */
+const TYPED_DATA = String.raw`
+async function editTyped(data, b, input) {
+  requireSafe(Object.keys(input).sort().join() === "action,request,revisionKey,running" &&
+    /^[0-9a-f]{64}$/.test(input.revisionKey) && typeof input.running === "boolean" &&
+    input.request !== null && typeof input.request === "object" && !Array.isArray(input.request));
+  const { createGameConfigEditor, nodeConfigFiles } = globalThis.OpsCrewGameConfig;
+  const editor = createGameConfigEditor({
+    entries: b.writableConfigs.filter(typedEntry),
+    files: nodeConfigFiles({
+      dataRoot: data,
+      recoveryRoot: path.join(path.dirname(data), ${JSON.stringify(NATIVE_CONFIG_RECOVERY_DIR)}),
+    }),
+    revisionKey: Buffer.from(input.revisionKey, "hex"),
+    checks: { knownSecrets: [], redact: (text) => redact(text) },
+  });
+  try {
+    const { reply, audit } = await editor.handle(input.request, { running: input.running });
+    return { reply, adapter: audit.adapter };
+  } catch {
+    // A fault that is neither a refusal nor a write failure: the agent replies and audits it.
+    return { reply: { ok: false, error: "The game config edit failed." } };
+  }
+}
+`;
+
 /**
  * Shared by the outbound agent (request validation only) and its fixed game-user
- * helpers. Only --data accepts input. Neither update stage accepts a request.
+ * helpers. Only --data accepts input. Neither update stage accepts a request. With `typed`
+ * (bounds with a typed entry, plan.md D8) it also checks typed entries and runs typed requests;
+ * without it, the text is byte for byte what it was before feature 089.
  */
-export const NATIVE_GAME_DATA = String.raw`
+export function renderNativeGameData(typed: boolean): string {
+  return String.raw`
 const CONFIG_KEY = ${NATIVE_CONFIG_KEY};
 const BACKUP_ID = /^world-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-[0-9a-f]{12}$/;
 const BUILD_ID = /^sha256:[0-9a-f]{64}$/;
@@ -29,10 +111,10 @@ function validateDataBounds(b) {
   if (actions.includes("config-edit")) {
     requireSafe(Array.isArray(b.writableConfigs) && b.writableConfigs.length &&
       b.writableConfigs.every((cfg) => relative(cfg.path) && !NOT_GAME_FILE.test(cfg.path) &&
-        /\.(properties|ini|cfg|conf|txt)$/i.test(cfg.path) &&
+${typed ? "        (typedEntry(cfg) ? validTypedConfig(cfg) :\n" : ""}        /\.(properties|ini|cfg|conf|txt)$/i.test(cfg.path) &&
         Array.isArray(cfg.allowedKeys) && cfg.allowedKeys.length &&
-        cfg.allowedKeys.every((key) => typeof key === "string" && CONFIG_KEY.test(key))));
-  }
+        cfg.allowedKeys.every((key) => typeof key === "string" && CONFIG_KEY.test(key))${typed ? ")" : ""}));
+${typed ? TYPED_LIMITS : ""}  }
   const validSpace = (mb) => Number.isSafeInteger(mb) && mb >= 100;
   if (actions.includes("world-backup") || actions.includes("game-update")) {
     const limits = b.backupLimits;
@@ -49,7 +131,7 @@ function validateDataBounds(b) {
 }
 
 function validEdit(b, request) {
-  const allowed = b.writableConfigs?.find((cfg) => cfg.path === request.path);
+  const allowed = b.writableConfigs?.find((cfg) => cfg.path === request.path${typed ? " && !typedEntry(cfg)" : ""});
   const values = request.updates;
   if (!allowed || !values || typeof values !== "object" || Array.isArray(values)) return false;
   const entries = Object.entries(values);
@@ -185,7 +267,7 @@ function runData(env, b, mode, input) {
   const backups = env.OPSCREW_GAME_BACKUPS_ROOT;
   if (mode === "--data") {
     requireSafe(b.allowedActions.includes(input.action));
-    if (input.action === "config-edit") return editConfig(data, b, input);
+${typed ? '    if (input.action === "config-edit" && Object.hasOwn(input, "request")) return editTyped(data, b, input);\n' : ""}    if (input.action === "config-edit") return editConfig(data, b, input);
     requireSafe(input.action === "world-backup");
     return { ok: true, backupId: backup(data, backups, b, false) };
   }
@@ -206,4 +288,5 @@ async function readRequest() {
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-`;
+${typed ? TYPED_BOUNDS + TYPED_DATA : ""}`;
+}

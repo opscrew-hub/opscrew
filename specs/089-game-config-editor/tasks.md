@@ -310,7 +310,7 @@ them, and later tasks reuse them.
 
 ## Wave 3: the agents on the server
 
-- [ ] T8908 [P] Docker: typed mode, the manifest, the recovery folder, the approval note
+- [x] T8908 [P] Docker: typed mode, the manifest, the recovery folder, the approval note
   - **Owns:**
     - in `packages/iac-templates/src/`:
       - `runtime/game-agent-script.ts` and `runtime/game-agent.ts`, with their tests and snapshots;
@@ -375,7 +375,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** xhigh.
 
-- [ ] T8909 [P] Native LinuxGSM: typed mode in the agent and the data helper
+- [x] T8909 [P] Native LinuxGSM: typed mode in the agent and the data helper
   - **Owns:**
     - `packages/iac-templates/src/runtime/native-game-agent-script.ts` and `native-game-data.ts`,
       with their tests;

@@ -659,3 +659,107 @@ function installed(unitSha256: string): LinuxGsmFacts {
     unitFailed: false,
   };
 }
+
+describe("the game's unit after the private network (feature 093, D5)", () => {
+  const base = {
+    app: "armar",
+    enabled: true,
+    serverScript: "armarserver",
+    linuxgsmUrl: PIN_URL,
+    linuxgsmSha256: PIN_SHA,
+  } as const;
+  const fixtures = {
+    plain: base,
+    limited: {
+      ...base,
+      aptPackages: ["libcurl4t64"],
+      memoryMb: 8192,
+      cpuQuotaPercent: 400,
+    },
+  } as const;
+
+  it("keeps the unit, the step and the host plan's hash of every existing fixture", () => {
+    for (const [name, options] of Object.entries(fixtures)) {
+      const plan = planLinuxGsm(options);
+      const [step] = plan.steps;
+      if (!step) throw new Error("Expected an install step");
+      expect(renderLinuxGsmUnit(options)).toMatchSnapshot(`${name} unit`);
+      expect(step).toMatchSnapshot(`${name} step`);
+      expect(stepScripts(plan, step).apply).toMatchSnapshot(`${name} apply`);
+      expect(hostPlanHash(plan)).toMatchSnapshot(`${name} hash`);
+    }
+  });
+
+  it("orders the unit after wg-quick.target with Wants= and After= only", () => {
+    const unit = renderLinuxGsmUnit({
+      app: base.app,
+      serverScript: base.serverScript,
+      afterPrivateNetwork: true,
+    });
+    const section = unit.slice(unit.indexOf("[Unit]"), unit.indexOf("[Service]"));
+    expect(section.split("\n").filter((line) => /^(After|Wants)=/.test(line))).toEqual([
+      "After=network-online.target",
+      "Wants=network-online.target",
+      "Wants=wg-quick.target",
+      "After=wg-quick.target",
+    ]);
+    expect(unit).not.toMatch(/^(Requires|BindsTo)=/m);
+    // Only these two lines differ from the unit without the option.
+    const plain = renderLinuxGsmUnit({ app: base.app, serverScript: base.serverScript });
+    expect(unit.replace("Wants=wg-quick.target\nAfter=wg-quick.target\n", "")).toBe(plain);
+  });
+
+  it("binds the ordering into the step and its hash, says a running game isn't restarted, and renders valid shell", () => {
+    const plain = planLinuxGsm(base);
+    const plan = planLinuxGsm({ ...base, afterPrivateNetwork: true });
+    const [step] = plan.steps;
+    if (!step) throw new Error("Expected an install step");
+    expect(step.params.afterPrivateNetwork).toBe(true);
+    expect(step.params.unitSha256).toBe(
+      sha256Hex(
+        renderLinuxGsmUnit({
+          app: base.app,
+          serverScript: base.serverScript,
+          afterPrivateNetwork: true,
+        }),
+      ),
+    );
+    expect(step.title).toContain("starts after the private network");
+    expect(step.title).toContain("a running game isn't restarted");
+    expect(hostPlanHash(plan)).not.toBe(hostPlanHash(plain));
+    // false is no option: the plan stays as without it.
+    expect(hostPlanHash(planLinuxGsm({ ...base, afterPrivateNetwork: false }))).toBe(
+      hostPlanHash(plain),
+    );
+    // Dropping the ordering from an approved step no longer matches its unit's digest.
+    const { afterPrivateNetwork: _, ...withoutOrdering } = step.params;
+    expect(() => linuxGsmStepScripts({ ...step, params: withoutOrdering })).toThrow(/unitSha256/);
+
+    const scripts = stepScripts(plan, step);
+    for (const script of [scripts.check, scripts.apply, scripts.verify]) {
+      assertValidPosixShell(script);
+    }
+    expect(scripts.apply).toContain("systemctl daemon-reload");
+    expect(scripts.apply).toContain('systemctl enable --now "$UNIT_NAME"');
+    expect(scripts.apply).not.toMatch(
+      /systemctl (re)?start|systemctl (try-)?restart|reload-or-restart/,
+    );
+
+    // An install with today's unit needs the new one: the step changes.
+    const cs2 = { ...base, app: "cs2" };
+    const current = installed(String(planLinuxGsm(cs2).steps[0]?.params.unitSha256));
+    expect(planLinuxGsm({ ...cs2, current }).steps[0]?.state).toBe("in-place");
+    expect(planLinuxGsm({ ...cs2, afterPrivateNetwork: true, current }).steps[0]?.state).toBe(
+      "change",
+    );
+  });
+
+  it("removes the unit as today with the option set", () => {
+    for (const purgeData of [false, true]) {
+      const removal = { app: base.app, enabled: false, purgeData } as const;
+      expect(planLinuxGsm({ ...removal, afterPrivateNetwork: true })).toEqual(
+        planLinuxGsm(removal),
+      );
+    }
+  });
+});

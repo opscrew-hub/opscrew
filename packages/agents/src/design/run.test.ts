@@ -1217,6 +1217,55 @@ describe("runDesign", () => {
       });
     });
 
+    describe("with typed config grants (feature 089)", () => {
+      const ARMA = {
+        path: "serverfiles/armarserver_config.json",
+        format: "json",
+        fields: [
+          { pointer: "/game/name", type: "string", maxLength: 64 },
+          { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+          { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+        ],
+      };
+      const LEGACY = { path: "server.properties", allowedKeys: ["motd"] };
+      const LINE = "Typed game config grants (ADR 0043, 2026-12-16 amendment)";
+
+      /** The summary of a design whose plan.yaml grants `writableConfigs`. */
+      async function summary(writableConfigs: unknown[]): Promise<string> {
+        const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
+          ...plan,
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          gameServer: {
+            agent: {
+              enabled: true,
+              dataDir: "data",
+              allowedActions: ["status", "config-edit"],
+              writableConfigs,
+            },
+          } as DeployPlan["gameServer"],
+        }));
+        await runDesign(deps, { catalog: euCatalog(), optionId: "hetzner-single-cx13-fsn1" });
+        return deps.reporter.text();
+      }
+
+      it("lists every typed file with its read-write fields on a line of its own", async () => {
+        const text = await summary([ARMA, LEGACY]);
+        const line = text.split("\n").find((candidate) => candidate.includes(LINE));
+        expect(line).toContain(
+          "serverfiles/armarserver_config.json (json): owners may change /game/name, /game/maxPlayers; 1 field more read-only.",
+        );
+        // The disclosure stays its own line, as before.
+        expect(line).not.toContain("can alter the agent");
+        expect(text).toContain("can alter the agent, proxy, or game container directly");
+      });
+
+      it("adds no line without a typed entry", async () => {
+        const text = await summary([LEGACY]);
+        expect(text).not.toContain(LINE);
+        expect(text).toContain("can alter the agent, proxy, or game container directly");
+      });
+    });
+
     describe("with console: rcon", () => {
       const RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
       const AGENT = {
