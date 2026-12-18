@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -12,7 +15,7 @@ import {
   nativeServersPlan,
 } from "./__fixtures__/native-servers";
 import { inEnvironment, splitPlan } from "./__fixtures__/plans";
-import { runSh, shWorks } from "./__fixtures__/sh";
+import { fakeBin, runSh, shWorks } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, renderWorkflowFiles } from "./index";
 import { linuxGsmCheckScript } from "./linuxgsm";
 import { serverDeploySecrets } from "./servers";
@@ -128,6 +131,9 @@ function serviceSpecEntry(kind: "nats", name: string) {
   };
 }
 
+/** Where the shell tests write: the run's temporary folder, else the system's. */
+const testTmp = () => process.env.OPSCREW_TEST_TMP ?? tmpdir();
+
 /** A deploy job's step as parsed. */
 interface Step {
   name?: string;
@@ -164,10 +170,18 @@ const CHECKOUT = /^actions\/checkout@/;
 const OTHER_SERVERS = "Configure SSH for the app's other servers";
 const DATA = "Update the services on the server data";
 const CONNECT = "Configure SSH with the pinned host key";
+const HOLD = "Check that the game server isn't held or paused";
 const UPLOAD = "Upload runtime files and environment";
 const LOGIN = "Write the game's login on the game server";
 const AGENT = "Deliver the native game agent credentials";
 const check = (plan: DeployPlan) => `Check opscrew-gamesrv-${plan.app.name}.service`;
+
+/** The deploy job's steps on the game host: all but the checkout and data's. */
+function gameHostSteps(plan: DeployPlan) {
+  return deploySteps(plan).filter(
+    ({ name }) => !CHECKOUT.test(name) && name !== OTHER_SERVERS && name !== DATA,
+  );
+}
 
 /** The deploy job's step names, the checkout as `checkout`. */
 function names(plan: DeployPlan): string[] {
@@ -182,18 +196,27 @@ describe("a native game with services on extra servers (093)", () => {
     expect(workflow.content).toContain(DATA);
   });
 
-  it.each(LAYOUTS)("updates data, then connects to the game host for $game on $host", (o) => {
+  it.each(LAYOUTS)("checks the hold, updates data, then the game host for $game on $host", (o) => {
     const plan = nativeServersPlan(o);
-    expect(names(plan)).toEqual(["checkout", OTHER_SERVERS, DATA, CONNECT, LOGIN, check(plan)]);
+    expect(names(plan)).toEqual([
+      "checkout",
+      CONNECT,
+      HOLD,
+      OTHER_SERVERS,
+      DATA,
+      LOGIN,
+      check(plan),
+    ]);
   });
 
   it("runs the agent's step after the login and before the check", () => {
     const plan = nativeServersPlan({ host: "hetzner", game: "armarserver", agent: true });
     expect(names(plan)).toEqual([
       "checkout",
+      CONNECT,
+      HOLD,
       OTHER_SERVERS,
       DATA,
-      CONNECT,
       LOGIN,
       AGENT,
       check(plan),
@@ -202,16 +225,24 @@ describe("a native game with services on extra servers (093)", () => {
 
   it("deploys the game host's own service as today, after data's step", () => {
     const plan = nativeServersPlan({ host: "own", game: "armarserver", serviceOnGameHost: true });
-    expect(names(plan)).toEqual(["checkout", OTHER_SERVERS, DATA, CONNECT, UPLOAD, check(plan)]);
+    expect(names(plan)).toEqual([
+      "checkout",
+      CONNECT,
+      HOLD,
+      OTHER_SERVERS,
+      DATA,
+      UPLOAD,
+      check(plan),
+    ]);
     const steps = deploySteps(plan);
     expect(steps.at(-1)?.text).toContain("docker compose up -d");
-    // Its upload still stops the job while a restore or a rotation holds the app.
-    expect(steps.find(({ name }) => name === UPLOAD)?.text).toContain("/.snapshots/.held");
+    // The hold step checked the hold and the pause already.
+    expect(steps.find(({ name }) => name === UPLOAD)?.text).not.toContain("/.snapshots/.held");
   });
 
   it("runs on the server's runner with no connect step", () => {
     const plan = nativeServersPlan({ host: "own", game: "armarserver", serverRunner: true });
-    expect(names(plan)).toEqual(["checkout", OTHER_SERVERS, DATA, LOGIN, check(plan)]);
+    expect(names(plan)).toEqual(["checkout", HOLD, OTHER_SERVERS, DATA, LOGIN, check(plan)]);
   });
 
   it("gives data's step no release: no image, mode or running version", () => {
@@ -230,6 +261,63 @@ describe("a native game with services on extra servers (093)", () => {
       );
       expect(text).not.toMatch(/Railpack|packages: write/);
     }
+  });
+
+  describe("a held or paused deploy (093)", () => {
+    it.skipIf(!shWorks())("stops before data's step and changes nothing", () => {
+      const plan = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+      const steps = deploySteps(plan);
+      const hold = steps.findIndex(({ name }) => name === HOLD);
+      expect(hold).toBeGreaterThanOrEqual(0);
+      expect(hold).toBeLessThan(steps.findIndex(({ name }) => name === OTHER_SERVERS));
+      const run = steps[hold]?.step.run ?? "";
+      const work = mkdtempSync(join(testTmp(), "opscrew-hold-"));
+      try {
+        // ssh answers the probes as the game host would, and records every other command.
+        fakeBin(work, {
+          ssh: [
+            "#!/bin/sh",
+            "for last; do :; done",
+            'case "$last" in',
+            '  *.held*) [ "$STATE" = held ] && echo "held restore 1700000000" ;;',
+            '  *paused*) [ "$STATE" = paused ] && echo paused ;;',
+            '  *) echo "$last" >> "$WORK/changed" ;;',
+            "esac",
+            "exit 0",
+          ].join("\n"),
+        });
+        for (const state of ["held", "paused"]) {
+          const result = runSh(
+            [run],
+            [],
+            { WORK: work, STATE: state, HOST: "game", MODE: "deploy" },
+            "bash",
+          );
+          expect(result.status, result.output).toBe(1);
+          expect(result.output).toMatch(
+            state === "held" ? /::error::.*restor/i : /::error::.*paus/i,
+          );
+          expect(existsSync(join(work, "changed"))).toBe(false);
+        }
+        const free = runSh(
+          [run],
+          [],
+          { WORK: work, STATE: "", HOST: "game", MODE: "deploy" },
+          "bash",
+        );
+        expect(free.status, free.output).toBe(0);
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    });
+
+    it("checks the hold first on the server's runner too", () => {
+      const plan = nativeServersPlan({ host: "own", game: "armarserver", serverRunner: true });
+      const hold = deploySteps(plan).find(({ name }) => name === HOLD);
+      expect(hold?.text).toContain("/.snapshots/.held");
+      expect(hold?.text).toContain("paused");
+      expect(hold?.text).not.toContain("ssh ");
+    });
   });
 
   describe("secrets", () => {
@@ -279,8 +367,9 @@ describe("a native game with services on extra servers (093)", () => {
       for (const o of LAYOUTS) {
         const plan = nativeServersPlan(o);
         const service = plan.services[0]?.name ?? "";
-        const after = deploySteps(plan).slice(names(plan).indexOf(CONNECT));
-        for (const { text } of after) expect(text).not.toContain(serviceEnvSecret(service));
+        for (const { text } of gameHostSteps(plan)) {
+          expect(text).not.toContain(serviceEnvSecret(service));
+        }
       }
     });
   });
@@ -296,9 +385,7 @@ describe("a native game with services on extra servers (093)", () => {
       expect(login?.text).toContain("umask 077");
       expect(login?.text).toContain("cat > /srv/apps/bot/app.env");
       expect(login?.text).toContain("mkdir -p /srv/apps/bot");
-      for (const { text } of steps.slice(names(plan).indexOf(CONNECT))) {
-        expect(text).not.toContain("docker compose");
-      }
+      for (const { text } of gameHostSteps(plan)) expect(text).not.toContain("docker compose");
     });
 
     it("writes it in place on the server's runner", () => {

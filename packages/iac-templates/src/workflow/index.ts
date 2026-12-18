@@ -2474,9 +2474,10 @@ function renderVpsFiles(
     ...offsiteEnvFiles(plan, APP_SERVER),
   ];
   // A restore or a rotation can hold the app. The job's first contact with the app's server stops
-  // it then: before the extra servers' steps when it has any, else the upload; a native game's
-  // deploy reaches the game host only after them, so its upload checks it (093).
-  const early = (plan.servers ?? []).length > 0 && linuxGsmOf(plan) === undefined;
+  // it then: before the extra servers' steps when it has any, else the upload. A native game's
+  // extra servers have steps only with a service there (093).
+  const early =
+    (plan.servers ?? []).length > 0 && (linuxGsmOf(plan) === undefined || hasRemoteServices(plan));
   const upload: Upload = {
     env: [
       ...envFileEnv(plan, envFiles),
@@ -2640,8 +2641,9 @@ function renderVpsFiles(
  * branch, pause, runner and pinned SSH connection as an image deploy. Independent
  * services still use their own images when the plan actually calls for them.
  *
- * With services on extra servers (093), their servers' steps ({@link extraServerSteps}, with no
- * release snapshot: a native game has no release) run first, then the game host's: the upload
+ * With services on extra servers (093), the game host's hold and pause check comes first
+ * ({@link gameHoldStep}), then their servers' steps ({@link extraServerSteps}, with no release
+ * snapshot: a native game has no release), then the game host's: the upload
  * when something runs in Compose there, else only the game's login ({@link gameLoginStep}), the
  * native agent's step and the check, which first checks that the game host reaches each of them.
  */
@@ -2658,12 +2660,16 @@ function linuxGsmWorkflow(
   const own = selfHosted(plan);
   const unit = linuxGsmService(plan);
   const folder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
+  // With services on extra servers, the game host's hold and pause first: a held or paused deploy
+  // changes nothing, on any server (093).
+  const early = !upload.held;
   const steps = [
     ...(checkout
       ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
       : []),
+    ...(early ? [...connect, ...gameHoldStep(plan, reach)] : []),
     ...extra,
-    ...connect,
+    ...(early ? [] : connect),
     ...(supporting
       ? [
           ...cryptUnlockStep(plan, {
@@ -2735,6 +2741,26 @@ function linuxGsmWorkflow(
       template: templateOf("gha-deploy"),
     },
     ...moved.files,
+  ];
+}
+
+/**
+ * The native deploy's first step on the game host when services run on extra servers (093), before
+ * their steps: it stops the job while a restore or a rotation holds the app ({@link heldCheck}) or
+ * an automatic rollback paused it ({@link pauseCheck}), as {@link outgoingStep} does for a Docker
+ * app, which also reads the running version a native game doesn't have.
+ */
+function gameHoldStep(plan: DeployPlan, reach: Reach): string[] {
+  return [
+    "- name: Check that the game server isn't held or paused",
+    "  env:",
+    ...reach.env,
+    modeEnv(plan),
+    "  run: |",
+    "    set -euo pipefail",
+    ...reach.prelude,
+    ...heldCheck(plan, reach.held),
+    ...pauseCheck(plan, reach.paused),
   ];
 }
 
