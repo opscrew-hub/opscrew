@@ -8,6 +8,7 @@ import {
   type BuilderChoice,
   chooseBuilder,
   phpExtensionsLine,
+  probeFor,
   railpackPhpExtensions,
   runtimeLanguageOf,
 } from "./builder";
@@ -423,6 +424,23 @@ describe("chooseBuilder rules", () => {
     expect(chooseBuilder(facts, undefined, "amd64")).toEqual(
       chooseBuilder(facts, undefined, "amd64"),
     );
+  });
+});
+
+describe("probeFor", () => {
+  it("probes OpsCrew's Ruby image with Ruby, also for a Rails app read as a Node.js stack", () => {
+    // Feature 085: the image for app.build.rubyRuntime has Ruby, and no Node.js.
+    expect(probeFor("generated-dockerfile", "ruby", undefined)).toBe("ruby");
+    expect(probeFor("generated-dockerfile", "ruby", "node-server")).toBe("ruby");
+  });
+
+  it("probes OpsCrew's other images as before", () => {
+    expect(probeFor("generated-dockerfile", "node", "node-server")).toBe("node");
+    expect(probeFor("generated-dockerfile", "node", "static-spa")).toBe("wget");
+    expect(probeFor("generated-dockerfile", "python", "python-django")).toBe("python");
+    expect(probeFor("generated-dockerfile", "php", undefined)).toBe("php");
+    expect(probeFor("railpack", "ruby", undefined)).toBe("ruby");
+    expect(probeFor("own-dockerfile", "ruby", undefined)).toBe("none");
   });
 });
 

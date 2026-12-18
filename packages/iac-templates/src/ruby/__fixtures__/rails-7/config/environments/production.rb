@@ -1,0 +1,12 @@
+Rails.application.configure do
+  config.enable_reloading = false
+  config.eager_load = true
+  config.consider_all_requests_local = false
+
+  # No assume_ssl: the app reads the scheme from kamal-proxy's X-Forwarded-Proto, which the smoke
+  # tests check.
+
+  # Log to STDOUT.
+  config.logger = ActiveSupport::Logger.new(STDOUT)
+  config.log_level = :info
+end

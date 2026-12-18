@@ -1,0 +1,106 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails 8 with Thruster, Railpack, Solid Queue 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "9d52b7be6e0a6274128509eed463c300c45947bebf95b88bfac9d391bc4cac1c 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "e52637ec0514f941dff10b1dd305e7119b54153c47a752d79af6482c25b17477 644",
+  "opscrew/runtime/compose.yaml": "4abe7b4b95884ea47135a2c0d0827243643618b7446300fe012682edce1d768e",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails with jsbundling, Railpack 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "70b01d6f7862404f6e74c9ec4f3a5d39faf0b20a95921ca7dbbb9f34b864f515 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "396f99749ec15b18fc4d438fb3095c1963861f27989adb556f0b079578c88427",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails, Buildpacks 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "3510c56ca88c3d5610c04e810cb56f6cf9d8dd589bf5b509c4bfe569a639168b 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "17401e02dd871962a67286096eb42938114d295d29106a85f24ee820f95e7c89 644",
+  "opscrew/runtime/compose.yaml": "7044db1fc8e1817f78c4c187b618dd6a33483645d884ce4b1ba235445ce98b17",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails, Railpack, Portainer 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/runtime/compose.yaml": "5b3da2b846aa5b2d9cd98c02a636f55c5c287204b4f675d89a869c802f41f0eb",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails, Railpack, Sidekiq, migrations, cron 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "36c9802edb53af7eda163f01f6c385bd29af76e183557128bb8c4c72fe4843f1 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "19a72928403fc2d44f5144003650def2e0b6a2a422d8a0196460badc3185d69c 644",
+  "opscrew/runtime/compose.yaml": "e6aaa8adbcd85f9b437b4de22c488559c12b7ab9c8aef5a047ec3d054ff2aa8b",
+  "opscrew/runtime/crontab": "e705dddb6fe535955f23b106dade9a6212489088e0d4822c84b90636b67be269",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails, Railpack, rolling 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "9f6f86040aaffec461dc847176545bee540645d8f4ca92f78e44894a64e7469d 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "032247dc8922fa837161400ee09eb3103bc335b497c7361faa99f4b0b40113da 644",
+  "opscrew/runtime/compose.yaml": "2d0b1389f26943f18a35d13bc82693a4bee6aa9596857c8b003e00fd256d49cc",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails, Railpack, the user's own server 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "0d558d3799c23a30e205ee2353119cdfedae04b513088d12997c137583cc6983 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "17401e02dd871962a67286096eb42938114d295d29106a85f24ee820f95e7c89 644",
+  "opscrew/runtime/compose.yaml": "63301c440487326495d4c2e5bb2771e01f2d5bae665918a9403eb2c7f33ad29c",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Rails, own Dockerfile 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "5d06fafa9c2ce03c8402d3867f23caace84da1c265484be9928758442675164b 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "3e128b451a338b6b487a8313fb6c316923b9102e8ea67e200b89b827e2cdd6b4",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`Ruby apps without a Ruby runtime render as before feature 085 (SC-8501) > Sinatra, Railpack 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "bad514291ea9ce03437615554157424e8fe0822ae7bc8f2c5b28a689be851550 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "e8185553902e847f60c667645302039b99e3857e0fd4bae978d4b4eefa0a9f2a",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;

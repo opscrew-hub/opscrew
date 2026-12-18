@@ -1,0 +1,12 @@
+source "https://rubygems.org"
+
+# The Rails 8 fixture (../../rails-8) on Puma 8.1.4, the last Puma that drops the first option the
+# command line sets when it gives a plugin its settings, behind Thruster: this shows Puma takes
+# OpsCrew's loopback port, not the one config/puma.rb reads from PORT. Rails is pinned to a
+# three-part release: the repository's push scan reads a four-part version as an address.
+gem "actionpack", "8.1.4"
+gem "bootsnap", require: false
+gem "propshaft"
+gem "puma", "8.1.4"
+gem "railties", "8.1.4"
+gem "thruster", require: false

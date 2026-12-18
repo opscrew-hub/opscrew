@@ -1,0 +1,8 @@
+source "https://rubygems.org"
+
+# A Rails 7 app on Puma, cut to what the smoke tests serve: Action Controller, no asset pipeline
+# and no Bootsnap, with the config/puma.rb Rails 7.1 wrote, which reads WEB_CONCURRENCY and writes
+# a pid file.
+gem "actionpack", "~> 7.2.4"
+gem "puma", "~> 7.2"
+gem "railties", "~> 7.2.4"

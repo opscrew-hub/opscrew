@@ -52,6 +52,7 @@ import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonTmpfs } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
+import { rubyRuntimeEnvironment, rubyTmpfs } from "../ruby/server";
 import { runtimeDir } from "../runtime-dir";
 import { STORAGE_EDGE_NETWORK } from "../storage/compose";
 import { CONNECTOR_MEMORY_MB, CONNECTOR_METRICS, tunnelMode } from "../tunnel";
@@ -325,6 +326,7 @@ export function renderCompose(
     ...(web !== undefined ? { PORT: String(web.port) } : {}),
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
+    ...rubyRuntimeEnvironment(plan),
     ...gameAgentAppEnvironment(plan),
   };
   const environment = (files: readonly string[] = []) => ({
@@ -349,6 +351,7 @@ export function renderCompose(
     ...(healthcheck === undefined ? {} : { healthcheck }),
     ...phpTmpfs(plan),
     ...pythonTmpfs(plan),
+    ...rubyTmpfs(plan),
     // Docker waits this long after SIGTERM: the drain, plus time to finish shutting down.
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
@@ -512,10 +515,11 @@ export function renderServerCompose(
   const canaryImage =
     "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
   const web = webProcessOf(plan);
+  const runtimeEnv = { ...pythonRuntimeEnvironment(plan), ...rubyRuntimeEnvironment(plan) };
   const envMap =
     web !== undefined
-      ? { PORT: String(web.port), ...imageEnvironment(plan), ...pythonRuntimeEnvironment(plan) }
-      : { ...imageEnvironment(plan), ...pythonRuntimeEnvironment(plan) };
+      ? { PORT: String(web.port), ...imageEnvironment(plan), ...runtimeEnv }
+      : { ...imageEnvironment(plan), ...runtimeEnv };
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
@@ -531,6 +535,7 @@ export function renderServerCompose(
       ...(healthcheck === undefined ? {} : { healthcheck }),
       ...phpTmpfs(plan),
       ...pythonTmpfs(plan),
+      ...rubyTmpfs(plan),
       stop_grace_period: `${appStopGraceSeconds(plan)}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),

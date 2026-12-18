@@ -43,6 +43,7 @@ import {
   pythonTmpfs,
 } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
+import { rubyRuntimeEnvironment, rubyRuntimeOf, rubyTmpfs } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
 import {
@@ -686,6 +687,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...Object.fromEntries(previousValueVariables(plan).map((name) => [name, null])),
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
+    ...rubyRuntimeEnvironment(plan),
   });
   const backing = stackServices(plan);
   const snapshots = stackSnapshots(plan, backing, {
@@ -703,8 +705,12 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...appVolumes(plan),
     ...phpTmpfs(plan),
     ...pythonTmpfs(plan),
-    // A PHP or Python runtime drains its requests on SIGTERM; Docker's own 10 s would cut them.
-    ...(phpRuntimeOf(plan) === undefined && pythonRuntimeOf(plan) === undefined
+    ...rubyTmpfs(plan),
+    // A PHP, Python or Ruby runtime drains its requests on SIGTERM; Docker's own 10 s would cut
+    // them.
+    ...(phpRuntimeOf(plan) === undefined &&
+    pythonRuntimeOf(plan) === undefined &&
+    rubyRuntimeOf(plan) === undefined
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
     ...memoryLimit(plan.app.memoryMb),
