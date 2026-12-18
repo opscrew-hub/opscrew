@@ -1,5 +1,5 @@
 import { type DeployPlan, type GameServerAction, gameServerAgentOf } from "@opscrew/plan-schema";
-import { GAME_CONFIG_SCRIPT } from "@opscrew/server-agent";
+import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { GAME_CONFIG_CAPABILITY, GAME_REDACTOR } from "./game-agent-script";
 import { renderNativeGameData } from "./native-game-data";
 
@@ -180,6 +180,83 @@ const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("h
   }
 `;
 
+/** Query mode's import (feature 090): the UDP socket maker the agent hands the fragment. */
+const QUERY_IMPORT = 'import dgram from "node:dgram";\n';
+
+/**
+ * Query mode's module-level part (feature 090): the game query fragment, the fixed loopback host
+ * and the sample for `status` and the hello. Built only when query mode renders, so
+ * `GAME_QUERY_SCRIPT` is read only then.
+ */
+function queryHeader(): string {
+  return `
+// Game query (feature 090): OpsCrew's A2S_INFO client, which sets only globalThis.OpsCrewGameQuery
+// and reaches nothing but the UDP socket maker the agent hands it.
+${GAME_QUERY_SCRIPT.replace(/\n$/, "")}
+const GAME_QUERY = globalThis.OpsCrewGameQuery;
+// The game's query port on this server's loopback address, from the agent's own process.
+const QUERY_HOST = "127.0.0.1";
+
+// The bounds name the protocol and the port, never a request. One query per bounds, so one per
+// agent start, made inside a try: a bad query in the bounds reads as unsupported and never fails
+// status. The fragment shares one frozen sample in its reuse window; each reply gets its own copy.
+const QUERY_PROTOCOL_NAME = /^[a-z0-9-]{1,32}$/;
+const gameQueries = new WeakMap();
+
+function gameQueryOf(bounds) {
+  if (!gameQueries.has(bounds)) {
+    let query;
+    try {
+      const { protocol, port } = bounds.query;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error("The bounds' query port must be an integer from 1 to 65535.");
+      }
+      query = GAME_QUERY.createGameQuery({
+        query: { protocol, port },
+        host: QUERY_HOST,
+        createSocket: (type) => dgram.createSocket(type),
+        now: () => Date.now(),
+      });
+    } catch {
+      query = undefined;
+    }
+    gameQueries.set(bounds, query);
+  }
+  return gameQueries.get(bounds);
+}
+
+// The protocol a sample and the hello name: the bounds', when it is a protocol name at all.
+function queryProtocolOf(bounds) {
+  const protocol = bounds.query?.protocol;
+  return typeof protocol === "string" && QUERY_PROTOCOL_NAME.test(protocol) ? protocol : "unknown";
+}
+
+async function gameQuerySample(bounds, running) {
+  const query = gameQueryOf(bounds);
+  if (query === undefined) {
+    return { v: 1, protocol: queryProtocolOf(bounds), state: "unsupported", sampledAt: new Date().toISOString() };
+  }
+  return { ...(await query.sample(running)) };
+}
+
+// The hello's query capability, only with a query in the bounds.
+function queryHello(bounds) {
+  return bounds.query === undefined ? {} : { query: { v: 1, protocol: queryProtocolOf(bounds) } };
+}`;
+}
+
+/**
+ * Query mode's `status` (feature 090), with a query in the bounds: after a status that worked, the
+ * game's sample (`stopped` unless it runs, `unsupported` for a bad query). It can only add `query`,
+ * and the audit records the sample's state alone.
+ */
+const QUERY_STATUS = `        if (bounds.query !== undefined && result.ok) {
+          // Only a running game is queried. The sample never changes ok or status.
+          result = { ...result, query: await gameQuerySample(bounds, result.status === "running") };
+          entry.query = result.query.state;
+        }
+`;
+
 /**
  * Host-plan payload, installed root-owned, never uploaded by a workflow. The Debian
  * node-ws package provides an authenticated WebSocket upgrade on supported hosts.
@@ -189,15 +266,21 @@ const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("h
  * config fragment, the typed route, the hello's `config` and the unprivileged running state, with
  * bounds of schema version 2. Without one, the script is byte for byte what it was before feature
  * 089, and loads only version 1 bounds.
+ *
+ * Query mode (feature 090) renders only when `plan` has `gameServer.agent.query`: the query
+ * fragment and `node:dgram`, and with a query in its bounds, `query` in a working `status` reply
+ * (one A2S_INFO exchange with `127.0.0.1` on the bounds' port alone, for a running game, reused for
+ * 10 seconds) and in the hello. It works with either bounds version, adds no sudo rule, and never
+ * changes `ok` or `status`. Without a query, the script is byte for byte what it was before.
  */
 export function renderNativeGameAgentScript(plan?: DeployPlan): string {
-  const typed =
-    plan !== undefined &&
-    (gameServerAgentOf(plan)?.writableConfigs ?? []).some((entry) => "fields" in entry);
+  const agent = plan === undefined ? undefined : gameServerAgentOf(plan);
+  const typed = (agent?.writableConfigs ?? []).some((entry) => "fields" in entry);
+  const query = agent?.query !== undefined;
   return String.raw`// Generated by OpsCrew (ADR 0043). Runs unprivileged under systemd.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import fs from "node:fs";
+${query ? QUERY_IMPORT : ""}import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
@@ -207,7 +290,7 @@ const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
 const noLinks = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-${typed ? typedHeader() : ""}${renderNativeGameData(typed)}
+${typed ? typedHeader() : ""}${query ? queryHeader() : ""}${renderNativeGameData(typed)}
 
 function read(file, credentials) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | noLinks);
@@ -367,7 +450,7 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
             result = { ok: true, status: Number(tasks.stdout) > 0 ? "running" : "exited" };
           }
         }
-      } else if (action === "start" || action === "stop" || action === "restart") {
+${query ? QUERY_STATUS : ""}      } else if (action === "start" || action === "stop" || action === "restart") {
         const changed = await execute(SUDO, ["-n", SYSTEMCTL, action, unit], action === "restart" ? 125000 : 60000);
         if (changed.code === 0) result = { ok: true, status: 204 };
       } else if (action === "config-edit" || action === "world-backup") {
@@ -441,7 +524,7 @@ ${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTy
     ws.on("open", () => {
       if (!authorized() || socket !== ws) return;
       delay = 1000;
-      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""} }));
+      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""}${query ? ", ...queryHello(bounds)" : ""} }));
     });
     ws.on("message", async (data, binary) => {
       if (!authorized() || socket !== ws) return;
