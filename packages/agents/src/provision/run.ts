@@ -680,12 +680,14 @@ async function provisionFlow(
   };
   const services = options.services ?? {};
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
-  if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
+  // A live service's move stops the app's containers during its window; a native game has none,
+  // so it would go on writing to the old copy (093, D7).
+  if (linuxGsmOf(plan) !== undefined && plan.move !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      "Bare-metal LinuxGSM cannot deploy services on extra servers. Nothing was changed.",
+      `OpsCrew can't move ${plan.move.service} of a LinuxGSM game to another server yet: the game keeps running during a move and would go on using the old copy. Nothing was changed.`,
       {
-        hint: "Keep supporting services on the game host. For a new deployment, remove servers and services[].server from opscrew/plan.yaml, then run `opscrew provision --plan-only` again. Back up and migrate existing data before changing placement.",
+        hint: `Remove move from ${planFile(plan)} and keep services[].server of ${plan.move.service} as it was, then run \`opscrew design\` and \`opscrew provision\` again. A service that never ran may go on any server.`,
       },
     );
   }

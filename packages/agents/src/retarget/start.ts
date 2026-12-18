@@ -57,6 +57,7 @@ import {
   setAsideOldConnection,
 } from "../shared";
 import { connectAndInspectOwnServer, ownServerFacts } from "../shared/own-server";
+import { serverWords } from "../shared/server-address";
 import { extraServers, hasExtraServers } from "../shared/servers";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
 import { besideFirstApp } from "./beside";
@@ -91,6 +92,23 @@ import {
 } from "./texts";
 import type { MoveData, MoveTargetId, RetargetOptions, RetargetSummary } from "./types";
 import { copiedWhole, mountWords } from "./window";
+
+/**
+ * A native LinuxGSM game with services on other servers stays where it is (093, D7): a move of
+ * that layout is untested, and the game's folder is never copied. Names what to back up first.
+ */
+function nativeServersNoMove(plan: DeployPlan): OpsCrewError {
+  const services = plan.services
+    .filter((service) => service.enabled)
+    .map((service) => `${service.name} on ${serverWords(service.server ?? APP_SERVER)}`);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew can't move ${plan.app.name} yet: it runs a LinuxGSM game whose services run on other servers. Nothing was changed.`,
+    {
+      hint: `To move it by hand, back up the game's folder ${linuxGsmHomeDir(plan.app.name)} on the app's server and ${listText(services)} (\`opscrew snapshot\`) first. Moving a LinuxGSM game with services on other servers comes in a later version.`,
+    },
+  );
+}
 
 /** What `--to` takes for a move to a server, in hints: the cloud providers, then `own`. */
 const SERVER_TARGETS: readonly string[] = [...VPS_PROVIDERS, "own"];
@@ -1012,6 +1030,7 @@ export async function startMove(
   if (isServerlessProvider(from.provider)) throw siteServerNoMove(plan);
   if (from.provider === "own" && from.home !== undefined) throw homeNoMove();
   if (from.provider === "portainer" && from.swarm === true) throw swarmNoMove(plan, "old");
+  if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
   // A side over SSH is reached at its public address before it joins the app's private network.
   if (plan.network?.publicSsh === false) {
     throw new OpsCrewError(

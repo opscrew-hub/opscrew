@@ -3,6 +3,7 @@ import { serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
+  linuxGsmOf,
   type Move,
   type PlanService,
   REDIS_PROTOCOL_KINDS,
@@ -49,8 +50,9 @@ export interface DesignedMove {
  * Valkey, Redis and Dragonfly start empty (`empty`, with the warning about queued jobs). A move in
  * progress (`current`) is kept while the plan still asks for it.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before any change: another kind's move on a live app
- * (until 022), a second move while one is in progress or asked for at once, and a server that
- * would go away while it still holds a moving service's data.
+ * (until 022), any move of a deployed native LinuxGSM game's service (093, D7), a second move while
+ * one is in progress or asked for at once, and a server that would go away while it still holds a
+ * moving service's data.
  */
 export function designMove(
   plan: Pick<DeployPlan, "services" | "servers">,
@@ -62,6 +64,8 @@ export function designMove(
     const now = where?.[service.name];
     return service.enabled && now !== undefined && now !== (service.server ?? APP_SERVER);
   });
+  if (previous !== undefined && linuxGsmOf(previous) !== undefined)
+    requireNoNativeMove(moved, where);
   if (current !== undefined) {
     const others = moved.filter(
       (s) => s.name !== current.service || (s.server ?? APP_SERVER) !== current.to,
@@ -115,6 +119,27 @@ export function designMove(
       `${service} starts empty on ${serverWords(to)}: what it holds on ${serverWords(from)} is not copied, so jobs waiting in it are lost. Let the queue drain before \`opscrew provision\`.`,
     ],
   };
+}
+
+/**
+ * Stops when a deployed native LinuxGSM game's service would change servers (093, D7): a move stops
+ * the app's containers during its window, and the game, which runs outside them, would go on
+ * writing to the old copy.
+ */
+function requireNoNativeMove(
+  moved: readonly PlanService[],
+  where: Record<string, string> | undefined,
+): void {
+  const [first] = moved;
+  if (first === undefined) return;
+  const from = where?.[first.name] ?? APP_SERVER;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${serviceWords(first)} runs on ${serverWords(from)}, and OpsCrew can't move a LinuxGSM game's service to ${serverWords(first.server ?? APP_SERVER)} yet: the game keeps running during a move and would go on using the old copy. plan.yaml was not changed.`,
+    {
+      hint: `Keep services[].server of ${first.name} as it was (${serverWords(from)}). A service the game has not deployed yet may go on any server.`,
+    },
+  );
 }
 
 /**
