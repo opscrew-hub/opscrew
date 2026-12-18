@@ -26,7 +26,7 @@ import { CRYPT_DIR, UNLOCKED_DIR } from "../runtime/crypt-paths";
 import { drillDataHostMount, drillDataRoot } from "../runtime/data-root";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
-import { gameAgentFolders } from "../workflow/game-agent";
+import { gameAgentFolders, gameAgentPrivateMkdir } from "../workflow/game-agent";
 import { planFilePath, said } from "../workflow/shared";
 import {
   CRYPT_HEADER_PART,
@@ -260,7 +260,7 @@ export function drillCommand(plan: DeployPlan): string[] {
       : [
           `  (umask 022 && mkdir -p ${gameAgentFolders(game)
             .map((dir) => `${DIR}/${dir}`)
-            .join(" ")}) || drill_finish failed files`,
+            .join(" ")}${gameAgentPrivateMkdir(game, `${DIR}/`)}) || drill_finish failed files`,
           '  export OPSCREW_DEPLOY_UID="$(id -u)" OPSCREW_DEPLOY_GID="$(id -g)"',
         ];
   const gameRemoval =

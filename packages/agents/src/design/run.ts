@@ -29,6 +29,7 @@ import {
   type EdgeProxy,
   edgeMemoryMb,
   edgeProxy,
+  gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
   serviceSpec,
@@ -2446,6 +2447,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const gameAgentLines =
     gameServerAgentOf(plan) === undefined ? [] : [say(gameServerBoundsDisclosure(plan))];
   for (const line of gameAgentLines) warn(line);
+  // Feature 089: a line of its own for the typed config grants, each file with the fields owners
+  // may change (spec FR-8940). None without them.
+  const typedConfigLine = gameAgentTypedConfigLine(plan);
+  if (typedConfigLine !== undefined) reporter.info(say(typedConfigLine));
   const otherEnvironments = (await environmentsOf(paths.root, paths.app)).filter(
     (env) => env !== name,
   );
