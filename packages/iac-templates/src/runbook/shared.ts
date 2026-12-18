@@ -4,8 +4,10 @@ import {
   ghcrImageFor,
   linuxGsmOf,
   publicPortsOf,
+  servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
 import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
@@ -399,6 +401,49 @@ function remoteServicesLines(
     `After \`${opscrew(plan, "rotate <name>", environments)}\`, the next deploy updates \`app.env\`. Update the game's config by hand with the new values.`,
     "",
   ];
+}
+
+/**
+ * The extra servers at a cloud provider that hold a native game's services (093): `opscrew
+ * destroy` deletes each after its typed name. Own servers are not among them.
+ */
+export function nativeCloudServers(
+  plan: DeployPlan,
+): (NonNullable<DeployPlan["servers"]>[number] & { name: string })[] {
+  if (linuxGsmOf(plan) === undefined) return [];
+  const names = new Set(nativeRemoteServices(plan).map((r) => r.server));
+  return (plan.servers ?? []).filter(
+    (server) => names.has(server.name) && server.target.provider !== "own",
+  );
+}
+
+/**
+ * "Tear it down"'s line for each of {@link nativeCloudServers}, as destroy's `serverSnapshots`
+ * decides: a provider snapshot first where the provider's snapshots outlive the server and a
+ * service there keeps data (enabled, not `mode: cache`) or its backups are on; else none, and why.
+ */
+export function nativeCloudServerLines(plan: DeployPlan): string[] {
+  return nativeCloudServers(plan).map(({ name, target }) => {
+    const provider = cloudProvider(target.provider as Parameters<typeof cloudProvider>[0]);
+    const kept = servicesOn(plan, name).filter(
+      (service) =>
+        service.enabled && !("mode" in service.options && service.options.mode === "cache"),
+    );
+    const backups = "backups" in target && target.backups === true;
+    const lead = `- **The server \`${name}\`:** \`opscrew destroy\` deletes it after you type its name.`;
+    if (!provider.offering.serverSnapshotsOutliveServer) {
+      return `${lead} OpsCrew takes no ${provider.name} snapshot of it: ${provider.name} deletes a ${provider.serverNoun}'s snapshots with the ${provider.serverNoun}, so one would not keep its data.${kept.length > 0 ? " With data on it, `opscrew destroy` offers to stop first so you can take OpsCrew's own snapshot (`opscrew snapshot`)." : ""}`;
+    }
+    if (kept.length === 0 && !backups) {
+      return `${lead} Nothing on it keeps data, so OpsCrew takes no snapshot first.`;
+    }
+    const names = kept.map((service) => `\`${service.name}\``).join(", ");
+    const why = [
+      ...(kept.length > 0 ? [`${names} ${kept.length === 1 ? "keeps" : "keep"} data on it`] : []),
+      ...(backups ? ["its automated backups are on"] : []),
+    ].join(" and ");
+    return `${lead} Because ${why}, OpsCrew first takes a ${provider.name} snapshot of it (skip it with \`--no-snapshot\`).`;
+  });
 }
 
 /**

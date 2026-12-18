@@ -39,6 +39,7 @@ import {
   deploySections,
   driftFiles,
   externalDatabaseCell,
+  nativeCloudServerLines,
   opscrew,
   type RunbookContext,
   runbookFolders,
@@ -402,26 +403,22 @@ function remoteDatabaseBackups(
 
 /**
  * "Snapshot first" of a native game with services on other servers (093): each cloud server
- * holding them is snapshotted before its deletion, named with what lives there; the game server
- * as before, by its own backups or services.
+ * holding them ({@link nativeCloudServerLines}), then the game server, snapshotted for its own
+ * backups or its services that keep data (destroy's `serverData`: enabled, not `mode: cache`).
  */
 function remoteSnapshotLines(
   plan: DeployPlan,
-  remote: readonly NativeRemoteService[],
   backups: boolean,
   provider: CloudProviderDefinition,
 ): string[] {
   const text = provider.texts.runbook;
-  const servers = [...new Set(remote.map((r) => r.server))].filter(
-    (name) => plan.servers?.find((s) => s.name === name)?.target.provider !== "own",
-  );
   const [snapshotLead = "", ...snapshotRest] = text.snapshotFirst;
-  const onGame = servicesOn(plan, APP_SERVER).length > 0;
+  const onGame = servicesOn(plan, APP_SERVER).some(
+    (service) =>
+      service.enabled && !("mode" in service.options && service.options.mode === "cache"),
+  );
   return [
-    ...servers.map((server) => {
-      const names = remote.filter((r) => r.server === server).map((r) => `\`${r.service}\``);
-      return `- **Snapshot first:** because ${names.join(", ")} ${names.length === 1 ? "lives" : "live"} on the server \`${server}\`, OpsCrew takes a snapshot of that server before deleting it (skip it with \`--no-snapshot\`).`;
-    }),
+    ...nativeCloudServerLines(plan),
     ...(backups || onGame
       ? [
           `- **Snapshot first (the game server):** because ${backups ? text.snapshotReason : "supporting services keep data on it"}, ${snapshotLead}`,
@@ -461,7 +458,7 @@ function teardown(
     "",
     ...text.deleteProtectionNote,
     ...(remote.length > 0
-      ? remoteSnapshotLines(plan, remote, backups, provider)
+      ? remoteSnapshotLines(plan, backups, provider)
       : keepsData
         ? [`- **Snapshot first:** because ${reason}, ${snapshotLead}`, ...snapshotRest]
         : linuxGsmOf(plan) !== undefined

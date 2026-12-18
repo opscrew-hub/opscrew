@@ -184,7 +184,7 @@ the server, its firewall and SSH key.
 It first lists everything it will delete and the data at risk, then asks you to type the server name
 (\`bot\`) before anything is deleted. In scripts, pass \`--confirm bot\`.
 
-- **Snapshot first:** because \`db\` lives on the server \`data\`, OpsCrew takes a snapshot of that server before deleting it (skip it with \`--no-snapshot\`).
+- **The server \`data\`:** \`opscrew destroy\` deletes it after you type its name. Because \`db\` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with \`--no-snapshot\`).
 - **Snapshot first (the game server):** because automated backups are on for this server, OpsCrew takes a Hetzner snapshot of the server
   before deleting it (skip it with \`--no-snapshot\`). Hetzner's automated backups are deleted together with
   the server, so the snapshot is the only copy that remains.
@@ -303,12 +303,14 @@ secret). OpsCrew turned off password logins on the server.
 ## Backups
 
 You are responsible for backups. Copy the game folder \`/srv/gamesrv/bot\` off the server and test restoring it.
-OpsCrew takes no snapshot before destroy. Keep separate backups of the server itself.
+OpsCrew takes no snapshot of the game server before destroy. Keep separate backups of the server itself.
 
 \`opscrew snapshot\` takes a snapshot of the app's data on the server each service runs on (\`db\` on \`data\`),
 \`opscrew snapshot schedule on\` takes them on a schedule, and \`opscrew snapshot offsite on --to <provider>\` keeps an encrypted copy of each off the
-servers; \`opscrew restore <id>\` puts one back. \`opscrew destroy\` takes no snapshot first. OpsCrew cannot back up the servers
-themselves: back them up the way your hosting provider or your own setup allows, and keep copies somewhere else.
+servers; \`opscrew restore <id>\` puts one back.
+\`opscrew destroy\` deletes the server \`data\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.
+\`opscrew destroy\` takes no snapshot of your own server. OpsCrew cannot back up your own server: back it up
+the way your hosting provider or your own setup allows, and keep copies somewhere else.
 
 You can also dump the database by hand on the server \`data\`, in \`/srv/apps/bot\`, for example:
 
@@ -390,9 +392,10 @@ Run \`opscrew destroy\` on the machine that ran \`opscrew provision\`. It remove
 app's containers and runtime
 files on the server, and the GitHub deploy secrets. It **never** deletes, rebuilds or reinstalls your server.
 
-- **App data:** the data in \`/srv/data/bot\` and the app's Docker volumes stay unless you add
+- **App data on your server:** the data in \`/srv/data/bot\` and the app's Docker volumes stay unless you add
   \`--delete-data\`, which needs the destroy approval and the typed app name (\`bot\`; \`--confirm bot\` in scripts).
   There is no snapshot: back up first if you want to keep it. Other apps on the server keep their data.
+- **The server \`data\`:** \`opscrew destroy\` deletes it after you type its name. Because \`db\` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with \`--no-snapshot\`).
 - **Undo OpsCrew's host changes:** \`opscrew destroy --undo-host\` also plans the reverse of what OpsCrew changed on the
   server (deploy user, SSH settings, firewall, automatic updates, Docker if OpsCrew installed it), from the record in
   \`/etc/opscrew/host.json\`. It is a separate plan that you approve on its own.
@@ -570,7 +573,7 @@ the server, its firewall and SSH key.
 It first lists everything it will delete and the data at risk, then asks you to type the server name
 (\`sandbox\`) before anything is deleted. In scripts, pass \`--confirm sandbox\`.
 
-- **Snapshot first:** because \`mysql\` lives on the server \`data\`, OpsCrew takes a snapshot of that server before deleting it (skip it with \`--no-snapshot\`).
+- **The server \`data\`:** \`opscrew destroy\` deletes it after you type its name. Because \`mysql\` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with \`--no-snapshot\`).
 - **Snapshot first (the game server):** because automated backups are on for this server, OpsCrew takes a Hetzner snapshot of the server
   before deleting it (skip it with \`--no-snapshot\`). Hetzner's automated backups are deleted together with
   the server, so the snapshot is the only copy that remains.
@@ -689,12 +692,14 @@ secret). OpsCrew turned off password logins on the server.
 ## Backups
 
 You are responsible for backups. Copy the game folder \`/srv/gamesrv/sandbox\` off the server and test restoring it.
-OpsCrew takes no snapshot before destroy. Keep separate backups of the server itself.
+OpsCrew takes no snapshot of the game server before destroy. Keep separate backups of the server itself.
 
 \`opscrew snapshot\` takes a snapshot of the app's data on the server each service runs on (\`mysql\` on \`data\`),
 \`opscrew snapshot schedule on\` takes them on a schedule, and \`opscrew snapshot offsite on --to <provider>\` keeps an encrypted copy of each off the
-servers; \`opscrew restore <id>\` puts one back. \`opscrew destroy\` takes no snapshot first. OpsCrew cannot back up the servers
-themselves: back them up the way your hosting provider or your own setup allows, and keep copies somewhere else.
+servers; \`opscrew restore <id>\` puts one back.
+\`opscrew destroy\` deletes the server \`data\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.
+\`opscrew destroy\` takes no snapshot of your own server. OpsCrew cannot back up your own server: back it up
+the way your hosting provider or your own setup allows, and keep copies somewhere else.
 
 ## Change settings and secrets
 
@@ -767,9 +772,10 @@ Run \`opscrew destroy\` on the machine that ran \`opscrew provision\`. It remove
 app's containers and runtime
 files on the server, and the GitHub deploy secrets. It **never** deletes, rebuilds or reinstalls your server.
 
-- **App data:** the data in \`/srv/data/sandbox\` and the app's Docker volumes stay unless you add
+- **App data on your server:** the data in \`/srv/data/sandbox\` and the app's Docker volumes stay unless you add
   \`--delete-data\`, which needs the destroy approval and the typed app name (\`sandbox\`; \`--confirm sandbox\` in scripts).
   There is no snapshot: back up first if you want to keep it. Other apps on the server keep their data.
+- **The server \`data\`:** \`opscrew destroy\` deletes it after you type its name. Because \`mysql\` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with \`--no-snapshot\`).
 - **Undo OpsCrew's host changes:** \`opscrew destroy --undo-host\` also plans the reverse of what OpsCrew changed on the
   server (deploy user, SSH settings, firewall, automatic updates, Docker if OpsCrew installed it), from the record in
   \`/etc/opscrew/host.json\`. It is a separate plan that you approve on its own.

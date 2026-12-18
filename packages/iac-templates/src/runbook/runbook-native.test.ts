@@ -1,4 +1,4 @@
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext } from "../__fixtures__/plans";
 import {
@@ -14,6 +14,49 @@ const HEADING = "## Bare-metal LinuxGSM";
 
 function runbook(plan: DeployPlan): string {
   return renderRunbook(plan, ctx).content;
+}
+
+/** The runbook's section under `heading`, up to the next `## ` heading. */
+function part(text: string, heading: string): string {
+  const start = text.indexOf(heading);
+  if (start < 0) throw new Error(`no ${heading}`);
+  const end = text.indexOf("\n## ", start + heading.length);
+  return text.slice(start, end < 0 ? undefined : end);
+}
+
+/** `plan` with `edit` applied, parsed again. */
+function edited(plan: DeployPlan, edit: (plan: DeployPlan) => Partial<DeployPlan>): DeployPlan {
+  return DeployPlanSchema.parse({ ...plan, ...edit(plan) });
+}
+
+/** `data` moved to Contabo, whose snapshots go with the server. */
+function onContabo(plan: DeployPlan): DeployPlan {
+  return edited(plan, (p) => ({
+    servers: (p.servers ?? []).map((server) => ({
+      ...server,
+      target: {
+        provider: "contabo",
+        mode: "vps-compose",
+        location: "EU",
+        serverType: "V153",
+        backups: false,
+      },
+    })),
+  }));
+}
+
+/** Only Valkey `cache` (mode cache), now on `data`, whose backups are off. */
+function cacheOnlyOnData(): DeployPlan {
+  const plan = nativeServersPlan({ host: "hetzner", game: "armarserver", serviceOnGameHost: true });
+  return edited(plan, (p) => ({
+    services: p.services
+      .filter((service) => service.name === "cache")
+      .map((service) => ({ ...service, server: "data" })),
+    servers: (p.servers ?? []).map((server) => ({
+      ...server,
+      target: { ...server.target, backups: false } as typeof server.target,
+    })),
+  }));
 }
 
 /** The runbook's "Bare-metal LinuxGSM" section, up to the next `## ` heading. */
@@ -177,15 +220,63 @@ describe("the runbook of a native LinuxGSM game", () => {
       expect(section).not.toContain("\nHetzner takes a backup of the whole server");
     });
 
-    it("names the server the database lives on in Tear it down", () => {
-      const text = runbook(nativeServersPlan({ host: "hetzner", game: "armarserver" }));
+    it("names the server the database lives on in Tear it down, as destroy snapshots it", () => {
+      const text = part(
+        runbook(nativeServersPlan({ host: "hetzner", game: "armarserver" })),
+        "## Tear it down",
+      );
       expect(text).toContain(
-        "- **Snapshot first:** because `db` lives on the server `data`, OpsCrew takes a snapshot of that server before",
+        "- **The server `data`:** `opscrew destroy` deletes it after you type its name. Because `db` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with `--no-snapshot`).",
       );
       expect(text).toContain(
         "- **Snapshot first (the game server):** because automated backups are on for this server, OpsCrew takes a Hetzner snapshot of the server",
       );
       expect(text).not.toContain("because the database lives on the server,");
+    });
+
+    it("takes no provider snapshot of an extra server whose snapshots go with it", () => {
+      for (const host of ["hetzner", "own"] as const) {
+        const text = part(
+          runbook(onContabo(nativeServersPlan({ host, game: "armarserver" }))),
+          "## Tear it down",
+        );
+        expect(text).toContain(
+          "- **The server `data`:** `opscrew destroy` deletes it after you type its name. OpsCrew takes no Contabo snapshot of it: Contabo deletes a server's snapshots with the server, so one would not keep its data. With data on it, `opscrew destroy` offers to stop first so you can take OpsCrew's own snapshot (`opscrew snapshot`).",
+        );
+      }
+    });
+
+    it("takes no snapshot of an extra server that keeps only a cache, nor of the game server for one", () => {
+      const text = part(runbook(cacheOnlyOnData()), "## Tear it down");
+      expect(text).toContain(
+        "- **The server `data`:** `opscrew destroy` deletes it after you type its name. Nothing on it keeps data, so OpsCrew takes no snapshot first.",
+      );
+      const cacheOnGame = edited(
+        nativeServersPlan({ host: "hetzner", game: "armarserver", serviceOnGameHost: true }),
+        (p) => ({ target: { ...p.target, backups: false } as typeof p.target }),
+      );
+      expect(part(runbook(cacheOnGame), "## Tear it down")).toContain(
+        "- OpsCrew does not take an automatic snapshot of this game before deleting the server.",
+      );
+    });
+
+    it("says in the own runbook that destroy deletes the cloud data server, and when it snapshots it", () => {
+      const text = runbook(nativeServersPlan({ host: "own", game: "armarserver" }));
+      const backups = part(text, "## Backups");
+      expect(backups).toContain(
+        "OpsCrew takes no snapshot of the game server before destroy. Keep separate backups of the server itself.",
+      );
+      expect(backups).toContain(
+        '`opscrew destroy` deletes the server `data`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.',
+      );
+      expect(backups).toContain("`opscrew destroy` takes no snapshot of your own server.");
+      expect(backups).toContain("OpsCrew cannot back up your own server: back it up");
+      expect(backups).not.toContain("`opscrew destroy` takes no snapshot first.");
+      const teardown = part(text, "## Tear it down");
+      expect(teardown).toContain("- **App data on your server:**");
+      expect(teardown).toContain(
+        "- **The server `data`:** `opscrew destroy` deletes it after you type its name. Because `db` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with `--no-snapshot`).",
+      );
     });
 
     it("lists the service under its own server in Components, not as a container on the game host", () => {
@@ -222,14 +313,20 @@ describe("the runbook of a native LinuxGSM game", () => {
     });
 
     it("covers the service on data in the own-server Backups section", () => {
-      const text = runbook(nativeServersPlan({ host: "own", game: "armarserver" }));
-      const start = text.indexOf("## Backups");
-      const backups = text.slice(start, text.indexOf("\n## ", start + 3));
+      const backups = part(
+        runbook(nativeServersPlan({ host: "own", game: "armarserver" })),
+        "## Backups",
+      );
       expect(backups).toContain("Copy the game folder `/srv/gamesrv/bot` off the server");
       expect(backups).toContain(
-        "`opscrew snapshot` takes a snapshot of the app's data on the server each service runs on (`db` on `data`)",
+        "`opscrew snapshot` takes a snapshot of the app's data on the server each service runs on (`db` on `data`),",
       );
-      expect(backups).toContain("OpsCrew cannot back up the servers\nthemselves");
+      expect(
+        part(
+          runbook(nativeServersPlan({ host: "own", game: "armarserver", serviceOnGameHost: true })),
+          "## Backups",
+        ),
+      ).toContain("(`db` on `data`, the others on the game server),");
     });
 
     it("prints no login value and no private key", () => {
