@@ -1,6 +1,6 @@
 import { type DeployPlan, type GameServerAction, gameServerAgentOf } from "@opscrew/plan-schema";
 import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
-import { GAME_CONFIG_CAPABILITY, GAME_REDACTOR } from "./game-agent-script";
+import { GAME_CONFIG_CAPABILITY, GAME_QUERY_HELPERS, GAME_REDACTOR } from "./game-agent-script";
 import { renderNativeGameData } from "./native-game-data";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
@@ -197,52 +197,7 @@ const GAME_QUERY = globalThis.OpsCrewGameQuery;
 // The game's query port on this server's loopback address, from the agent's own process.
 const QUERY_HOST = "127.0.0.1";
 
-// The bounds name the protocol and the port, never a request. One query per bounds, so one per
-// agent start, made inside a try: a bad query in the bounds reads as unsupported and never fails
-// status. The fragment shares one frozen sample in its reuse window; each reply gets its own copy.
-const QUERY_PROTOCOL_NAME = /^[a-z0-9-]{1,32}$/;
-const gameQueries = new WeakMap();
-
-function gameQueryOf(bounds) {
-  if (!gameQueries.has(bounds)) {
-    let query;
-    try {
-      const { protocol, port } = bounds.query;
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error("The bounds' query port must be an integer from 1 to 65535.");
-      }
-      query = GAME_QUERY.createGameQuery({
-        query: { protocol, port },
-        host: QUERY_HOST,
-        createSocket: (type) => dgram.createSocket(type),
-        now: () => Date.now(),
-      });
-    } catch {
-      query = undefined;
-    }
-    gameQueries.set(bounds, query);
-  }
-  return gameQueries.get(bounds);
-}
-
-// The protocol a sample and the hello name: the bounds', when it is a protocol name at all.
-function queryProtocolOf(bounds) {
-  const protocol = bounds.query?.protocol;
-  return typeof protocol === "string" && QUERY_PROTOCOL_NAME.test(protocol) ? protocol : "unknown";
-}
-
-async function gameQuerySample(bounds, running) {
-  const query = gameQueryOf(bounds);
-  if (query === undefined) {
-    return { v: 1, protocol: queryProtocolOf(bounds), state: "unsupported", sampledAt: new Date().toISOString() };
-  }
-  return { ...(await query.sample(running)) };
-}
-
-// The hello's query capability, only with a query in the bounds.
-function queryHello(bounds) {
-  return bounds.query === undefined ? {} : { query: { v: 1, protocol: queryProtocolOf(bounds) } };
-}`;
+${GAME_QUERY_HELPERS}`;
 }
 
 /**

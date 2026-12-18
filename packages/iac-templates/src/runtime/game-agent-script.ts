@@ -225,9 +225,12 @@ const QUERY_HOST_LINE = `// The game's query port, by its Compose service's name
 const QUERY_HOST = SERVICE;
 `;
 
-/** Query mode's sample for `status` and its hello, after the config routes. */
-const QUERY_ROUTES = `
-// Game query (feature 090): the bounds name the protocol and the port, never a request. One query
+/**
+ * The game query's helpers both agents share (feature 090): the query made from the bounds, the
+ * sample for `status` and the hello's capability. Each agent defines `GAME_QUERY`, `QUERY_HOST`
+ * and `dgram` before it.
+ */
+export const GAME_QUERY_HELPERS = `// Game query (feature 090): the bounds name the protocol and the port, never a request. One query
 // per bounds, so one per agent start, made inside a try: a bad query in the bounds reads as
 // unsupported and never fails status. The fragment shares one frozen sample in its reuse window;
 // each reply gets its own copy.
@@ -278,7 +281,11 @@ async function gameQuerySample(bounds, running) {
 // The hello's query capability, only with a query in the bounds.
 function queryHello(bounds) {
   return bounds.query === undefined ? {} : { query: { v: 1, protocol: queryProtocolOf(bounds) } };
-}
+}`;
+
+/** Query mode's sample for `status` and its hello, after the config routes. */
+const QUERY_ROUTES = `
+${GAME_QUERY_HELPERS}
 `;
 
 /** Query mode's `status`, with a query in the bounds: the sample after the fields it had. */

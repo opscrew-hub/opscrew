@@ -1944,7 +1944,7 @@ describe("native game query in status (feature 090)", () => {
       expect(checked.status, checked.stderr).toBe(0);
       // Built-ins added after Node 18.15 (ES2023's change-array-by-copy, ES2024 and later).
       expect(script).not.toMatch(
-        /\.(toSorted|toReversed|toSpliced|groupBy|withResolvers|fromAsync|union|intersection|isWellFormed)\(|\bawait using\b|Symbol\.(dispose|asyncDispose)|import\.meta\.(dirname|filename)/,
+        /\.(toSorted|toReversed|toSpliced|with|groupBy|withResolvers|fromAsync|union|intersection|isWellFormed)\(|\bawait using\b|Symbol\.(dispose|asyncDispose)|import\.meta\.(dirname|filename)/,
       );
     }
   });
