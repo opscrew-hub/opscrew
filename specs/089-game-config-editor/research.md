@@ -308,8 +308,10 @@ skipped in tests on Windows.
 - **When typed grants or the agent are removed,** the folder stays where it is.
   - Its copies are bytes of the same files, with the same owner, on the same disk, so they add no
     exposure.
-  - The folder goes wherever the app's data goes: with a cloud server when it is deleted, and with
-    the game's folder under `opscrew destroy --delete-data` on a server the user owns.
+  - The folder goes when the app's folder goes: with a cloud server when it is deleted; in Docker
+    on a server the user owns, with the app's folder at any `opscrew destroy` today (bug #433 keeps
+    the game's folders without `--delete-data`); on bare-metal LinuxGSM, with the game's folder
+    under `opscrew destroy --delete-data`.
   - The guide says how to delete it by hand.
 
 ## R8. Older agents and byte identity
