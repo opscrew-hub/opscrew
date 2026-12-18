@@ -14,6 +14,7 @@ import {
   isHostingTarget,
   isServerlessTarget,
   linuxGsmOf,
+  type PlanService,
   servicesOn,
   snapshotOffsiteOf,
   webProcessOf,
@@ -48,7 +49,7 @@ import {
   serverComposePath,
 } from "../runtime";
 import { checkGameServerAgent } from "../runtime/game-agent";
-import { hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
+import { hasRemoteServices, hasSupportingServices, linuxGsmService } from "../runtime/linuxgsm";
 import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -1853,9 +1854,7 @@ function extraServerSteps(
       // The mask also holds a moving service's old copy's values while it still runs there.
       const maskFiles = [...serviceEnvFiles(running(server.name)), ...copyEnv];
       const mask = maskFileWrite(plan, server.name, maskFiles, dir, OVER_SSH);
-      const folders = services
-        .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
-        .filter((folder) => rendered.some((path) => path.startsWith(`${folder}/`)));
+      const folders = settingsFolders(plan, services, rendered);
       const release = snapshotting.includes(server.name);
       const storage = storageVolumeCheck(plan, server.name);
       const canary = canaryOnServer(plan);
@@ -1965,6 +1964,20 @@ function extraServerSteps(
       ];
     }),
   ];
+}
+
+/**
+ * The repository folders of `services`' settings (`<runtimeDir>/services/<name>`) that hold a file
+ * among `rendered` (the runtime files' paths), which a server's step copies there.
+ */
+function settingsFolders(
+  plan: DeployPlan,
+  services: readonly PlanService[],
+  rendered: readonly string[],
+): string[] {
+  return services
+    .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
+    .filter((folder) => rendered.some((path) => path.startsWith(`${folder}/`)));
 }
 
 /**
@@ -2278,15 +2291,6 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
         DEPLOY_SECRETS.knownHosts,
         ...(tunnel ? Object.values(TUNNEL_DEPLOY_SECRETS) : []),
       ];
-  if (linuxGsmOf(plan) !== undefined) {
-    return [
-      ...connection,
-      ...(hasSupportingServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
-      ...servicesOn(plan, APP_SERVER).map(({ name }) => serviceEnvSecret(name)),
-      ...offsiteEnvFiles(plan, APP_SERVER).map((env) => env.secret),
-      ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),
-    ];
-  }
   const servers = plan.servers ?? [];
   // The extra servers' known hosts, and their addresses unless public SSH is closed (then the
   // deploy reaches their private addresses); the deploy key, which a deploy in place has no other
@@ -2296,6 +2300,21 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     return publicSshClosed(plan) ? [names.knownHosts] : [names.host, names.knownHosts];
   });
   if (extra.length > 0 && deploysInPlace(plan)) extra.unshift(DEPLOY_SECRETS.sshKey);
+  if (linuxGsmOf(plan) !== undefined) {
+    // The game's login (app.env) whenever it has a service, each service's env file for its own
+    // server's step, and the off-server copy's key for any server that holds data (093).
+    const offsite = [APP_SERVER, ...servers.map((server) => server.name)].flatMap((server) =>
+      offsiteEnvFiles(plan, server).map((env) => env.secret),
+    );
+    return [
+      ...connection,
+      ...extra,
+      ...(hasSupportingServices(plan) || hasRemoteServices(plan) ? [DEPLOY_SECRETS.appEnv] : []),
+      ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
+      ...new Set(offsite),
+      ...(plan.dataEncryption !== undefined ? [DATA_KEY_ENV_VAR] : []),
+    ];
+  }
   const copyEnvSecrets = appCopyServers(plan).flatMap((server) =>
     copyServerEnvFiles(plan, server).map((env) => env.secret),
   );
@@ -2403,15 +2422,6 @@ export function renderWorkflowFiles(
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
-  if (linuxGsmOf(plan) !== undefined && (plan.servers?.length ?? 0) > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      "Bare-metal LinuxGSM cannot deploy services to extra servers.",
-      {
-        hint: "Place supporting services on the game server and remove the extra servers from the plan.",
-      },
-    );
-  }
   if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
   if (plan.cicd.provider === "azure-pipelines") return [renderAzurePipeline(plan, ctx)];
   if (plan.cicd.provider === "bitbucket-pipelines") return [renderBitbucketPipeline(plan, ctx)];
@@ -2464,8 +2474,10 @@ function renderVpsFiles(
     ...offsiteEnvFiles(plan, APP_SERVER),
   ];
   // A restore or a rotation can hold the app. The job's first contact with the app's server stops
-  // it then: before the extra servers' steps when it has any, else the upload.
-  const early = (plan.servers ?? []).length > 0;
+  // it then: before the extra servers' steps when it has any, else the upload. A native game's
+  // extra servers have steps only with a service there (093).
+  const early =
+    (plan.servers ?? []).length > 0 && (linuxGsmOf(plan) === undefined || hasRemoteServices(plan));
   const upload: Upload = {
     env: [
       ...envFileEnv(plan, envFiles),
@@ -2628,6 +2640,12 @@ function renderVpsFiles(
  * The host plan owns the game. CI only reads its state, with the same environment,
  * branch, pause, runner and pinned SSH connection as an image deploy. Independent
  * services still use their own images when the plan actually calls for them.
+ *
+ * With services on extra servers (093), the game host's hold and pause check comes first
+ * ({@link gameHoldStep}), then their servers' steps ({@link extraServerSteps}, with no release
+ * snapshot: a native game has no release), then the game host's: the upload
+ * when something runs in Compose there, else only the game's login ({@link gameLoginStep}), the
+ * native agent's step and the check, which first checks that the game host reaches each of them.
  */
 function linuxGsmWorkflow(
   plan: DeployPlan,
@@ -2637,14 +2655,21 @@ function linuxGsmWorkflow(
   split: boolean,
 ): [RenderedFile, ...RenderedFile[]] {
   const supporting = hasSupportingServices(plan) || ctx.serverAgent === "on";
+  const extra = extraServerSteps(plan, ctx, []);
+  const checkout = supporting || extra.length > 0;
   const own = selfHosted(plan);
   const unit = linuxGsmService(plan);
   const folder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
+  // With services on extra servers, the game host's hold and pause first: a held or paused deploy
+  // changes nothing, on any server (093).
+  const early = !upload.held;
   const steps = [
-    ...(supporting
+    ...(checkout
       ? [`- uses: ${ACTIONS.checkout}`, "  with:", "    persist-credentials: false"]
       : []),
-    ...connect,
+    ...(early ? [...connect, ...gameHoldStep(plan, reach)] : []),
+    ...extra,
+    ...(early ? [] : connect),
     ...(supporting
       ? [
           ...cryptUnlockStep(plan, {
@@ -2654,7 +2679,9 @@ function linuxGsmWorkflow(
           }),
           ...setup,
         ]
-      : []),
+      : hasRemoteServices(plan)
+        ? gameLoginStep(plan, reach)
+        : []),
     ...nativeGameAgentStep(plan, reach, deploysInPlace(plan) ? HERE : OVER_SSH),
     `- name: Check ${unit}`,
     ...(reach.env.length > 0 ? ["  env:", ...reach.env] : []),
@@ -2667,6 +2694,18 @@ function linuxGsmWorkflow(
   const moved = split
     ? moveLongRuns(steps, { folder, job: "deploy", shell: own ? "bash" : undefined })
     : { steps, files: [] };
+  // Each extra server's Compose file, and its services' settings folders unless the upload's
+  // `services` folder already covers them.
+  const servers = plan.servers ?? [];
+  const rendered = renderRuntimeFiles(plan).map((file) => file.path);
+  const serverReads = [
+    ...servers.map((server) => serverComposePath(plan, server.name)),
+    ...(supporting
+      ? []
+      : servers.flatMap((server) =>
+          settingsFolders(plan, servicesOn(plan, server.name), rendered).map(inFolder),
+        )),
+  ];
   const lines = [
     ...workflowStart(
       plan,
@@ -2677,6 +2716,7 @@ function linuxGsmWorkflow(
         planFilePath(plan),
         plan.cicd.workflowPath,
         ...(supporting ? uploadReads(plan, upload.files, ctx.serverAgent) : []),
+        ...serverReads,
         ...(moved.files.length > 0 ? [inFolder(folder)] : []),
       ],
       DISPATCH_BY_HAND,
@@ -2688,7 +2728,7 @@ function linuxGsmWorkflow(
       environment: githubEnvironment(plan),
       runsOn: own ? `[self-hosted, ${runnerLabel(plan)}]` : undefined,
       shell: own ? "bash" : undefined,
-      permissions: supporting ? ["contents: read"] : [],
+      permissions: checkout ? ["contents: read"] : [],
       steps: moved.steps,
     }),
     "",
@@ -2701,5 +2741,48 @@ function linuxGsmWorkflow(
       template: templateOf("gha-deploy"),
     },
     ...moved.files,
+  ];
+}
+
+/**
+ * The native deploy's first step on the game host when services run on extra servers (093), before
+ * their steps: it stops the job while a restore or a rotation holds the app ({@link heldCheck}) or
+ * an automatic rollback paused it ({@link pauseCheck}), as {@link outgoingStep} does for a Docker
+ * app, which also reads the running version a native game doesn't have.
+ */
+function gameHoldStep(plan: DeployPlan, reach: Reach): string[] {
+  return [
+    "- name: Check that the game server isn't held or paused",
+    "  env:",
+    ...reach.env,
+    modeEnv(plan),
+    "  run: |",
+    "    set -euo pipefail",
+    ...reach.prelude,
+    ...heldCheck(plan, reach.held),
+    ...pauseCheck(plan, reach.paused),
+  ];
+}
+
+/**
+ * A native game's login on the game host when nothing runs in Compose there (093 D4): `app.env`
+ * from its deploy secret into the app's folder, owner-only ({@link envFileWrites}), with Grafana
+ * Alloy's masking file when it runs there. No `docker compose` runs.
+ */
+function gameLoginStep(plan: DeployPlan, reach: Reach): string[] {
+  const inPlace = deploysInPlace(plan);
+  const dir = inPlace ? '"$dir"' : appDir(plan);
+  const on = inPlace ? HERE : OVER_SSH;
+  return [
+    "- name: Write the game's login on the game server",
+    "  env:",
+    ...reach.env,
+    ...envFileEnv(plan, [APP_ENV_FILE]),
+    "  run: |",
+    "    set -euo pipefail",
+    ...reach.prelude,
+    `    ${on(`mkdir -p ${dir}`)}`,
+    ...envFileWrites([APP_ENV_FILE], dir, on),
+    ...maskFileWrite(plan, APP_SERVER, [APP_ENV_FILE], dir, on).map((line) => `    ${line}`),
   ];
 }

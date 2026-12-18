@@ -172,7 +172,13 @@ export {
   commandHealthStartPeriodSeconds,
   commandHealthWaitSeconds,
 } from "./runtime/healthcheck";
-export { linuxGsmProcessCommand, linuxGsmService } from "./runtime/linuxgsm";
+export {
+  hasRemoteServices,
+  linuxGsmProcessCommand,
+  linuxGsmService,
+  type NativeRemoteService,
+  nativeRemoteServices,
+} from "./runtime/linuxgsm";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
