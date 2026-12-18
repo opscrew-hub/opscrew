@@ -78,7 +78,7 @@ internals.
 
 ## Wave 1: the approval and the plan field
 
-- [ ] T9001 (lead) Record the ADR 0043 amendment
+- [x] T9001 (lead) Record the ADR 0043 amendment
   - **Accept:**
     - the founder confirms the wording in plan.md, "The ADR 0043 amendment", on #385. The lead adds
       `needs-founder` to #385 while it waits, and removes it after;
@@ -94,7 +94,7 @@ internals.
   - **Verify:** `pnpm lint`.
   - **Effort:** medium (lead).
 
-- [ ] T9002 (lead; shared: plan-schema) `gameServer.agent.query`
+- [x] T9002 (lead; shared: plan-schema) `gameServer.agent.query`
   - **Owns:**
     - in `packages/plan-schema`: `src/game-server.ts` (`GAME_QUERY_PROTOCOLS`,
       `GameQueryProtocolSchema`, `GameServerQuerySchema`, the `query` field and its `status` check),
