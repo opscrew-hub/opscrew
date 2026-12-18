@@ -1,4 +1,4 @@
-import { sha256Hex } from "@opscrew/core";
+import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
 import { applyApproved, desiredFor } from "./__fixtures__/helpers";
@@ -503,4 +503,123 @@ esac`,
     // Git Bash starts a process for every stub and coreutils call in each convergence pass.
     process.platform === "win32" ? 420_000 : 180_000,
   );
+});
+
+describe("typed config bounds (feature 089, T8909)", () => {
+  /** Hashes that bind a native agent's host step, recorded before feature 089. */
+  function hashes(agent: { script: string; boundsJson: string }) {
+    const plan = planLinuxGsm({ ...base, nativeAgent: agent });
+    const step = plan.steps[1];
+    if (!step) throw new Error("Missing agent");
+    return {
+      plan: hostPlanHash(plan),
+      script: step.params.scriptSha256,
+      installation: step.params.installationSha256,
+      payload: sha256Hex(stepScripts(plan, step).payload ?? ""),
+    };
+  }
+
+  it("keeps every existing native agent's host step, fingerprint and plan hash byte for byte", () => {
+    expect({
+      status: hashes(nativeAgent()),
+      console: hashes(nativeAgent(["status", "restart", "console-command", "console-stream"])),
+      data: hashes(dataPayload(["world-backup", "config-edit"]).agent),
+      update: hashes(dataPayload(["game-update"]).agent),
+    }).toMatchInlineSnapshot(`
+      {
+        "console": {
+          "installation": "b0c06cf20b36545993c718b41aca6f51b1693fd93a2907864a2a37a93da3d3a4",
+          "payload": "f6b3d830001ad8f33fab9318bd6db71b035d342e8404bcfcfd9579c12eba1666",
+          "plan": "799378f74bc93d1486f6aca03fe80fd03d3e2266c4c482a04d743e9311ad0107",
+          "script": "803f488169e5de8ca3e07947c6c10407991d0c6d2c306faa264ad21c7f5508d9",
+        },
+        "data": {
+          "installation": "d8f81ac0bcacefe2e39838c22a98a916740f15199be218067b8bb9c2c7fa150b",
+          "payload": "30bb52eb204af4bb9285b748e9fbce31f0882275424574eea9fc72035497397b",
+          "plan": "51ecfee1f789e2add3346bd3d1cc2da7ffad2306aee5b082757d5d309c6a43aa",
+          "script": "803f488169e5de8ca3e07947c6c10407991d0c6d2c306faa264ad21c7f5508d9",
+        },
+        "status": {
+          "installation": "ab231079dadb1a908f103bf82848a604ec1d1e278628cc5f50b814bbda4fd2db",
+          "payload": "37fd4905a6f5646e4833e22195e9a1e2e82a2ac0c4220b8170df6635daccd916",
+          "plan": "091866d593f146a510120f9d4b2a49f1fa1633ea979970c94cd7f8af45c82f13",
+          "script": "803f488169e5de8ca3e07947c6c10407991d0c6d2c306faa264ad21c7f5508d9",
+        },
+        "update": {
+          "installation": "662c72861e5f2feddada49eab18667005955962a493346a3cf40d670c0ed931e",
+          "payload": "3d93e7056b6148dff002d0162fa984e92b560679c2f83f73da982c9503e4fa15",
+          "plan": "20723ec70b22a3b0346db8430187bdab9da21ce1c79721cc87c8bf08dcb250bd",
+          "script": "803f488169e5de8ca3e07947c6c10407991d0c6d2c306faa264ad21c7f5508d9",
+        },
+      }
+    `);
+  });
+
+  /** Bounds of a native agent for `actions` with `writableConfigs`, at `schemaVersion`. */
+  function configAgent(writableConfigs: object[], schemaVersion = 2) {
+    const agent = nativeAgent(["status", "config-edit"]);
+    return {
+      ...agent,
+      boundsJson: JSON.stringify({
+        ...JSON.parse(agent.boundsJson),
+        schemaVersion,
+        writableConfigs,
+      }),
+    };
+  }
+  const legacy = { path: "settings.ini", allowedKeys: ["Motd"] };
+  const typed = {
+    path: "armarserver_config.json",
+    format: "json",
+    fields: [
+      { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128, access: "read-write" },
+      { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+    ],
+    requireStopped: false,
+  };
+  const sudoersOf = (agent: { script: string; boundsJson: string }) => {
+    const plan = planLinuxGsm({ ...base, nativeAgent: agent });
+    const step = plan.steps[1];
+    if (!step) throw new Error("Missing agent");
+    return stepScripts(plan, step)
+      .payload?.trim()
+      .split("\n")
+      .map((text) => Buffer.from(text, "base64").toString())
+      .find((text) => /^deploy ALL=/m.test(text));
+  };
+
+  it("accepts typed entries at schema version 2 and adds no sudo rule", () => {
+    const agent = configAgent([legacy, typed]);
+    const plan = planLinuxGsm({ ...base, nativeAgent: agent });
+    expect(plan.steps[1]?.params.boundsSha256).toBe(sha256Hex(agent.boundsJson));
+    expect(sudoersOf(agent)).toBe(sudoersOf(configAgent([legacy], 1)));
+    expect(sudoersOf(agent)?.trim().split("\n").slice(1)).toEqual([
+      `deploy ALL=(gamesrv-arma) NOPASSWD: ${helpers}data-arma ""`,
+      "deploy ALL=(root) NOPASSWD: /usr/bin/systemctl is-active opscrew-gamesrv-arma.service",
+    ]);
+  });
+
+  it("refuses typed bounds that don't fit, with a plain message", () => {
+    const { access: _access, ...noAccess } = typed.fields[0] ?? {};
+    for (const [writableConfigs, schemaVersion, message] of [
+      [
+        [legacy, typed],
+        1,
+        "schemaVersion must be 2 with a typed writableConfigs entry and 1 without",
+      ],
+      [[legacy], 2, "schemaVersion must be 2 with a typed writableConfigs entry and 1 without"],
+      [[{ ...typed, fields: [noAccess] }], 2, "writableConfigs.0"],
+      [[{ ...typed, format: "yaml" }], 2, "writableConfigs.0"],
+      [[{ ...typed, allowedKeys: ["Motd"] }], 2, "writableConfigs.0"],
+      [[{ ...legacy, format: "ini" }], 1, "writableConfigs.0"],
+    ] as const) {
+      const run = () =>
+        planLinuxGsm({ ...base, nativeAgent: configAgent([...writableConfigs], schemaVersion) });
+      expect(run).toThrow(OpsCrewError);
+      expect(run).toThrow(message);
+      expect(run).toThrow(
+        "The native game agent's bounds don't fit what this version of OpsCrew installs",
+      );
+    }
+  });
 });

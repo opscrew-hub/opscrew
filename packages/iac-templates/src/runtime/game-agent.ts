@@ -8,6 +8,8 @@ import {
   type GameServerBackupLimits,
   type GameServerConsole,
   type GameServerRcon,
+  type GameServerTypedConfig,
+  GameServerTypedConfigSchema,
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
   gameServerAgentOf,
@@ -80,6 +82,14 @@ export const GAME_AGENT_BACKUP_PREFIX = "game-backups";
 export const GAME_AGENT_CONTROL_PREFIX = "game-control";
 
 /**
+ * Fixed sibling host subdirectory prefix of the agent's config recovery folder
+ * (`./game-config-recovery/<dataDir>`), there only with typed config grants (feature 089): it
+ * holds one recovery copy per typed file, writable by `opscrew-game-agent` alone and never
+ * mounted in `app` or its workers.
+ */
+export const GAME_AGENT_RECOVERY_PREFIX = "game-config-recovery";
+
+/**
  * The console relay's Compose service (`console: linuxgsm`, ADR 0043's 2026-12-10 amendment): the
  * game's own image, as the game's user, with no network, holding the game's tmux socket.
  */
@@ -122,6 +132,9 @@ export const GAME_AGENT_CONTAINER_DATA_DIR = "/game-data";
 /** Mount path of the isolated backup folder inside `opscrew-game-agent` alone (never mounted in `app`). */
 export const GAME_AGENT_CONTAINER_BACKUP_DIR = "/game-backups";
 
+/** Mount path of the config recovery folder inside `opscrew-game-agent` alone, read-write. */
+export const GAME_AGENT_CONTAINER_RECOVERY_DIR = "/game-config-recovery";
+
 /** Mount path of the control folder inside `opscrew-game-agent`, read-write. */
 export const GAME_AGENT_CONTAINER_CONTROL_DIR = "/game-control";
 
@@ -148,7 +161,8 @@ export const GAME_AGENT_ENV_FILE = "game-agent.env";
 
 /** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
 export interface GameAgentBoundsManifest {
-  schemaVersion: 1;
+  /** 2 with a typed config grant, which only a typed-mode agent loads; 1 otherwise (feature 089). */
+  schemaVersion: 1 | 2;
   app: string;
   environment: string;
   service: string;
@@ -429,6 +443,54 @@ export function gameAgentWorkerVolumes(plan: DeployPlan): string[] {
   return gameDataVolumes(plan).map((volume) => (volume.endsWith(":ro") ? volume : `${volume}:ro`));
 }
 
+/** The typed `writableConfigs` entries of `plan`'s enabled game agent (feature 089). */
+function typedGameConfigs(plan: Pick<DeployPlan, "gameServer">): GameServerTypedConfig[] {
+  return (gameServerAgentOf(plan)?.writableConfigs ?? []).filter(
+    (entry): entry is GameServerTypedConfig => "fields" in entry,
+  );
+}
+
+/**
+ * The bounds manifest's schema version for `plan` (feature 089, plan.md D3): 2 with a typed
+ * `writableConfigs` entry, which agents older than typed mode refuse to load, and 1 otherwise, so
+ * the bounds of every earlier plan keep their bytes and their hash. The Docker agent renders in
+ * typed mode exactly when this is 2, and then loads only version 2 bounds.
+ */
+export function gameAgentManifestVersion(plan: Pick<DeployPlan, "gameServer">): 1 | 2 {
+  return typedGameConfigs(plan).length > 0 ? 2 : 1;
+}
+
+/**
+ * The typed config grants in words, for the approval note and the design summary (spec FR-8940):
+ * each typed file with its format and the fields owners may change. `undefined` without a typed
+ * entry or without `config-edit`, which alone reads and changes them.
+ */
+export function gameAgentTypedConfigLine(plan: Pick<DeployPlan, "gameServer">): string | undefined {
+  const typed = typedGameConfigs(plan);
+  if (typed.length === 0 || !gameServerAgentOf(plan)?.allowedActions.includes("config-edit")) {
+    return undefined;
+  }
+  const files = typed.map((entry) => {
+    const writable = entry.fields
+      .filter((field) => field.access !== "read")
+      .map((field) => field.pointer);
+    const readOnly = entry.fields.length - writable.length;
+    const fields = (n: number) => `${n} ${n === 1 ? "field" : "fields"}`;
+    const grant =
+      writable.length === 0
+        ? `${fields(readOnly)}, all read-only`
+        : `owners may change ${writable.join(", ")}${readOnly === 0 ? "" : `; ${fields(readOnly)} more read-only`}`;
+    const stopped =
+      entry.requireStopped === true ? " (changed only while the game is stopped)" : "";
+    return `${entry.path} (${entry.format})${stopped}: ${grant}`;
+  });
+  return (
+    `Typed game config grants (ADR 0043, 2026-12-16 amendment): config-edit reads the granted fields ` +
+    `of these files and changes only the read-write ones, within their types and limits, and can ` +
+    `undo its last change to each: ${files.join("; ")}.`
+  );
+}
+
 /**
  * Builds the target-enforced bounds manifest object from `plan.gameServer.agent` (ADR 0043 D2).
  * Returns `undefined` when `plan.gameServer.agent` is absent or disabled.
@@ -438,7 +500,7 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
   if (agent === undefined) return undefined;
   const native = linuxGsmOf(plan) !== undefined;
   return {
-    schemaVersion: 1,
+    schemaVersion: gameAgentManifestVersion(plan),
     app: plan.app.name,
     environment: environmentName(plan),
     service: native ? linuxGsmService(plan) : "app",
@@ -448,10 +510,12 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
     auditLogPath: gameAgentAuditLogPath(plan),
     redactionSource: native ? "agent-token" : "container-env-and-agent-token",
     allowedActions: [...agent.allowedActions],
-    // A typed entry passes through unchanged: until the typed agents (feature 089) it grants no
-    // key, as the Docker agent finds no allowedKeys and the native agent refuses such bounds.
+    // A typed entry as the plan's schema outputs it, every field's access spelled out: the
+    // agents' edit core reads a missing access as read-only (feature 089).
     writableConfigs: (agent.writableConfigs ?? []).map((entry) =>
-      "allowedKeys" in entry ? { path: entry.path, allowedKeys: [...entry.allowedKeys] } : entry,
+      "allowedKeys" in entry
+        ? { path: entry.path, allowedKeys: [...entry.allowedKeys] }
+        : GameServerTypedConfigSchema.parse(entry),
     ),
     ...(agent.updateLimits !== undefined ? { updateLimits: { ...agent.updateLimits } } : {}),
     ...(agent.backupLimits !== undefined ? { backupLimits: { ...agent.backupLimits } } : {}),
@@ -478,7 +542,12 @@ export function renderGameAgentBounds(plan: DeployPlan): RenderedFile | undefine
   if (bounds === undefined) return undefined;
   return {
     path: `${runtimeDir(plan)}/${GAME_AGENT_BOUNDS_FILE}`,
-    content: `${JSON.stringify(bounds, null, 2)}\n`,
+    // Version 2 is one line: indented, typed grants under the schema's 40 KiB (an enum's values
+    // one per line) would pass the agents' 64 KiB limits. Version 1 keeps its bytes and its hash.
+    content:
+      bounds.schemaVersion === 1
+        ? `${JSON.stringify(bounds, null, 2)}\n`
+        : `${JSON.stringify(bounds)}\n`,
     kind: "runtime",
   };
 }
@@ -503,11 +572,12 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
   const agent = gameServerAgentOf(plan);
   const hash = gameAgentBoundsHash(plan);
   if (agent === undefined || hash === undefined) return undefined;
+  const typed = gameAgentTypedConfigLine(plan);
   return (
     `Game-server standing approval (ADR 0043): permits [${agent.allowedActions.join(", ")}] ` +
     `on ${plan.app.name} (${environmentName(plan)}); root-owned bounds at ` +
     `${gameAgentHostBoundsPath(plan)} with SHA-256 ${hash} (any change to these bounds requires ` +
-    `a new hash-approved host plan). ${gameServerBoundsDisclosure(plan)}`
+    `a new hash-approved host plan). ${typed === undefined ? "" : `${typed} `}${gameServerBoundsDisclosure(plan)}`
   );
 }
 
@@ -536,7 +606,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   };
   const scriptFile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/game-agent.mjs`,
-    content: renderGameAgentScript(),
+    content: renderGameAgentScript({ typedConfigs: gameAgentManifestVersion(plan) === 2 }),
     kind: "runtime",
   };
   const relayFile: RenderedFile[] =
@@ -627,7 +697,9 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   `game-agent.env` so `docker compose up` never fails before token setup, mounts
  *   `./game-data/<dataDir>:/game-data` (`:ro` when `config-edit` is off), isolated sibling
  *   `./game-backups/<dir>:/game-backups` (never mounted in `app`), with `game-update` its control
- *   folder `./game-control/<dataDir>:/game-control` (read-only in `app`), and never mounts
+ *   folder `./game-control/<dataDir>:/game-control` (read-only in `app`), with typed config
+ *   grants its recovery folder `./game-config-recovery/<dataDir>:/game-config-recovery` (in no
+ *   other service), and never mounts
  *   `/var/run/docker.sock`, `.env`, `app.env`, `agent.env`, or SSH keys;
  * - `opscrew-game-agent-proxy`: `network_mode: "none"` Caddy proxy exposing only the approved
  *   actions on the single game service container `<project>-app-1` (never `containers/json`);
@@ -688,6 +760,12 @@ export function gameAgentServices(
     // symlink-mount races and preventing a compromised game server from corrupting backups.
     const backupDir = safeRelativeMountPath(agent.backupLimits.dir, "backupLimits.dir");
     volumes.push(`./${GAME_AGENT_BACKUP_PREFIX}/${backupDir}:${GAME_AGENT_CONTAINER_BACKUP_DIR}`);
+  }
+  if (gameAgentManifestVersion(plan) === 2) {
+    // Typed config grants: the recovery copies, in a folder of the agent's own, which no grant
+    // can name and the game can't reach (feature 089, research.md R7).
+    const dataDir = safeDataMountSubpath(agent.dataDir);
+    volumes.push(`./${GAME_AGENT_RECOVERY_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_RECOVERY_DIR}`);
   }
   if (agent.allowedActions.includes("game-update")) {
     // The one folder game-update writes: its update request for the game's entrypoint, which

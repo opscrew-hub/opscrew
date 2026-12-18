@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,7 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sha256Hex } from "@opscrew/core";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { fakeSecret } from "@opscrew/core/testing";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { GAME_CONFIG_SCRIPT } from "@opscrew/server-agent";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { noWebProcessPlan } from "../__fixtures__/plans";
 import { checkGameServerAgent, renderGameAgentBounds } from "./game-agent";
@@ -55,6 +58,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 function setup(
   actions = ["status", "start", "stop", "restart", "console-command", "console-stream"],
+  options: { create?: typeof createAgent; bounds?: string } = {},
 ) {
   const plan = DeployPlanSchema.parse({
     ...noWebProcessPlan({ provider: "own" }),
@@ -66,7 +70,7 @@ function setup(
   });
   const agentToken = token();
   const files = {
-    bounds: renderGameAgentBounds(plan)?.content ?? "",
+    bounds: options.bounds ?? renderGameAgentBounds(plan)?.content ?? "",
     credentials: credentials(agentToken),
   };
   const audit = vi.fn();
@@ -100,7 +104,7 @@ function setup(
       return this.frames.at(-1);
     }
   }
-  const tick = createAgent({
+  const tick = (options.create ?? createAgent)({
     env: {
       OPSCREW_GAME_APP: "bot",
       OPSCREW_GAME_USER: "gamesrv-bot",
@@ -219,7 +223,7 @@ describe("native LinuxGSM action agent (#381)", () => {
       );
     }
   });
-  it("refuses bounds with a typed entry until the typed agent lands (feature 089)", () => {
+  it("refuses bounds with a typed entry in the legacy-mode script (feature 089)", () => {
     const { env } = folders();
     const plan = DeployPlanSchema.parse({
       ...noWebProcessPlan({ provider: "own" }),
@@ -631,5 +635,855 @@ describe("native LinuxGSM action agent (#381)", () => {
     s.execute.mockResolvedValueOnce({ code: 1, stdout: s.agentToken });
     expect(await socket.ask("stop")).toMatchObject({ ok: false });
     expect(JSON.stringify([s.audit.mock.calls, socket.frames])).not.toContain(s.agentToken);
+  });
+});
+
+// Feature 089 (T8909): typed config-edit through the native agent and its game-user data helper.
+type HelperOutput = { reply: Record<string, unknown>; adapter?: string };
+type Module = {
+  createAgent: typeof createAgent;
+  read: typeof read;
+  runData: (env: object, bounds: object, mode: string, input?: object) => Promise<HelperOutput>;
+  execute: (
+    file: string,
+    args: string[],
+    timeout: number,
+    input?: string,
+  ) => Promise<{ code: unknown; stdout: string }>;
+};
+type Frame = Record<string, unknown> | undefined;
+
+const ARMA = "armarserver_config.json";
+const [RCON, GAME, ADMIN] = ["rcon", "game", "admin"].map((seed) =>
+  fakeSecret("generic-password", seed),
+);
+/** The shape of LinuxGSM's Arma Reforger default: 4-space indents and `"admins" : []`. */
+const ARMA_TEXT = `{
+    "bindAddress": "",
+    "bindPort": 2001,
+    "publicAddress": "",
+    "publicPort": 2001,
+    "rcon": {
+        "address": "",
+        "port": 19999,
+        "password": "${RCON}",
+        "permission": "admin"
+    },
+    "game": {
+        "name": "Arma Reforger server",
+        "password": "${GAME}",
+        "passwordAdmin": "${ADMIN}",
+        "admins" : [],
+        "scenarioId": "{ECC61978EDCC2B5A}Missions/23_Campaign.conf",
+        "maxPlayers": 64,
+        "visible": true,
+        "gameProperties": {
+            "serverMaxViewDistance": 2500,
+            "disableThirdPerson": false,
+            "fastValidation": true
+        }
+    }
+}
+`;
+const ARMA_PATCHED = ARMA_TEXT.replace('"maxPlayers": 64', '"maxPlayers": 48').replace(
+  '"disableThirdPerson": false',
+  '"disableThirdPerson": true',
+);
+const ARMA_PATCH = { "/game/maxPlayers": 48, "/game/gameProperties/disableThirdPerson": true };
+/** plan.md D5's grant. */
+const ARMA_FIELDS = [
+  { pointer: "/game/name", type: "string", maxLength: 64 },
+  { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+  { pointer: "/game/visible", type: "boolean" },
+  { pointer: "/game/gameProperties/disableThirdPerson", type: "boolean" },
+  { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+];
+const KEY = "ab".repeat(32);
+const FAILED =
+  "The game config edit failed. Check the game's files and the server audit, then try again.";
+
+function typedPlan(entry: Record<string, unknown> = {}) {
+  return DeployPlanSchema.parse({
+    ...noWebProcessPlan({ provider: "own" }),
+    gameServer: {
+      runtime: "linuxgsm",
+      linuxgsm: { serverScript: "armarserver" },
+      agent: {
+        enabled: true,
+        console: "linuxgsm",
+        ...dataBounds,
+        writableConfigs: [
+          ...dataBounds.writableConfigs,
+          { path: ARMA, format: "json", fields: ARMA_FIELDS, ...entry },
+        ],
+      },
+    },
+  });
+}
+const legacyPlan = () =>
+  DeployPlanSchema.parse({
+    ...noWebProcessPlan({ provider: "own" }),
+    gameServer: {
+      runtime: "linuxgsm",
+      linuxgsm: { serverScript: "armarserver" },
+      agent: { enabled: true, console: "linuxgsm", ...dataBounds },
+    },
+  });
+/** The plan's manifest exactly as `renderGameAgentBounds` writes it (single-line JSON, version 2). */
+function typedBoundsText(plan: DeployPlan = typedPlan()): string {
+  const content = renderGameAgentBounds(plan)?.content;
+  if (content === undefined) throw new Error("the typed plan renders no bounds");
+  return content;
+}
+/** The same manifest, parsed. */
+function typedBounds(plan: DeployPlan = typedPlan()): Record<string, unknown> {
+  return JSON.parse(typedBoundsText(plan));
+}
+const boundsText = (bounds: object) => `${JSON.stringify(bounds, null, 2)}\n`;
+const line = (value: object) => `${JSON.stringify(value)}\n`;
+
+describe("native typed config-edit (feature 089)", () => {
+  let typed: Module;
+  let older: Module;
+  const legacyScript = readFileSync(
+    new URL("./__fixtures__/native-game-agent-0.2.17.mjs", import.meta.url),
+    "utf8",
+  );
+  async function load(script: string, name: string): Promise<Module> {
+    const main = script.indexOf("// Start the approved service or one of its fixed helpers.");
+    expect(main).toBeGreaterThan(0);
+    const file = join(dir, name);
+    writeFileSync(
+      file,
+      `${script.slice(0, main)}export { createAgent, read, runData, execute };\n`,
+    );
+    return import(pathToFileURL(file).href);
+  }
+  beforeAll(async () => {
+    typed = await load(renderNativeGameAgentScript(typedPlan()), "typed.mjs");
+    older = await load(legacyScript, "older.mjs");
+  });
+
+  function folders() {
+    const root = mkdtempSync(join(dir, "arma-"));
+    const data = join(root, "serverfiles");
+    mkdirSync(data);
+    writeFileSync(join(data, ARMA), ARMA_TEXT);
+    writeFileSync(join(data, "server.cfg"), "name=old\nother=preserved\n");
+    const env = { OPSCREW_GAME_DATA_ROOT: data, OPSCREW_GAME_BACKUPS_ROOT: join(root, "backups") };
+    const text = (name = ARMA) => readFileSync(join(data, name), "utf8");
+    return { root, data, env, text, recovery: join(root, ".opscrew-config-recovery") };
+  }
+  /** One run of the game user's data helper, as `--data` gets it on standard input. */
+  function helper(
+    env: object,
+    request: Record<string, unknown>,
+    options: { bounds?: object; running?: boolean; key?: string } = {},
+  ) {
+    return typed.runData(env, options.bounds ?? typedBounds(), "--data", {
+      action: "config-edit",
+      revisionKey: options.key ?? KEY,
+      running: options.running ?? false,
+      request: { requestId: "request-1", action: "config-edit", file: ARMA, ...request },
+    });
+  }
+
+  /** A typed agent whose data helper runs in process on real files. */
+  function agent(plan = typedPlan(), state = { running: false }) {
+    const bounds = typedBounds(plan);
+    const s = setup(dataBounds.allowedActions, {
+      create: typed.createAgent,
+      bounds: typedBoundsText(plan),
+    });
+    const f = folders();
+    const stdin: string[] = [];
+    s.execute.mockImplementation(async (file, args, _timeout, input) => {
+      if (file === "/usr/bin/systemctl") {
+        if (args[0] !== "is-active") return { code: 0, stdout: "8\n" };
+        return state.running ? { code: 0, stdout: "active\n" } : { code: 3, stdout: "inactive\n" };
+      }
+      stdin.push(input ?? "");
+      const out = await typed.runData(f.env, bounds, "--data", JSON.parse(input ?? ""));
+      return { code: 0, stdout: line(out) };
+    });
+    const socket = s.open();
+    const ask = (extra: object): Promise<Frame> => socket.ask("config-edit", extra);
+    return { ...s, ...f, socket, ask, stdin, bounds };
+  }
+
+  it("keeps the script byte for byte without a typed entry, and embeds the fragment only with one", () => {
+    for (const plan of [undefined, noWebProcessPlan({ provider: "own" }), legacyPlan()]) {
+      const script = renderNativeGameAgentScript(plan);
+      expect(script).toBe(legacyScript);
+      expect(sha256Hex(script)).toBe(sha256Hex(legacyScript));
+      expect(script).not.toContain("OpsCrewGameConfig");
+    }
+    const script = renderNativeGameAgentScript(typedPlan());
+    expect(script).toContain(
+      `const require = createRequire(import.meta.url);\n${GAME_CONFIG_SCRIPT}`,
+    );
+    expect(script).toContain("error?.message === STALE_BOUNDS ? STALE_BOUNDS :");
+    // The host step installs a script of at most 256 KiB.
+    expect(Buffer.byteLength(script)).toBeLessThan(262144);
+    expect(script).not.toMatch(/docker|\.sock|shell: true|eval\(/i);
+    // The running state needs no sudo: every sudo call is one that was there before.
+    const sudo = (text: string) => text.match(/execute\(SUDO, /g)?.length;
+    expect(sudo(script)).toBe((sudo(legacyScript) ?? 0) + 1);
+    expect(script.match(/execute\(SUDO, \[[^\]]*\]/g)?.at(-1)).toBe(
+      'execute(SUDO, ["-n", "-u", user, helper]',
+    );
+  });
+
+  it("loads only version 2 bounds in typed mode and only version 1 in legacy mode", () => {
+    const start = (module: Module, bounds: object) => {
+      const text = boundsText(bounds);
+      return () =>
+        module.createAgent({
+          env: {
+            OPSCREW_GAME_APP: "bot",
+            OPSCREW_GAME_USER: "gamesrv-bot",
+            OPSCREW_GAME_BOUNDS_FILE: "bounds",
+            OPSCREW_GAME_BOUNDS_SHA256: sha256Hex(text),
+          },
+          read: () => text,
+        });
+    };
+    const v2 = typedBounds();
+    expect(start(typed, { ...v2, schemaVersion: 1 })).toThrow(
+      "The game agent's approved bounds and its script come from different plans. Apply the newest plan",
+    );
+    expect(start(typed, v2)).not.toThrow();
+    expect(v2.schemaVersion).toBe(2);
+    // The manifest exactly as the plan renders it, not re-indented, loads in typed mode.
+    const rendered = typedBoundsText();
+    expect(() =>
+      typed.createAgent({
+        env: {
+          OPSCREW_GAME_APP: "bot",
+          OPSCREW_GAME_USER: "gamesrv-bot",
+          OPSCREW_GAME_BOUNDS_FILE: "bounds",
+          OPSCREW_GAME_BOUNDS_SHA256: sha256Hex(rendered),
+        },
+        read: () => rendered,
+      }),
+    ).not.toThrow();
+    // The legacy script is byte for byte today's, so it keeps today's error.
+    expect(start(older, v2)).toThrow("Invalid approved actions.");
+  });
+
+  it("reads, patches, refuses a stale patch and rolls back Arma Reforger's config as the game user", async () => {
+    const f = folders();
+    const read = await helper(f.env, { op: "read" });
+    expect(read.adapter).toBe("json@1");
+    expect(read.reply).toMatchObject({
+      ok: true,
+      op: "read",
+      file: ARMA,
+      format: "json",
+      adapter: "json@1",
+      requireStopped: false,
+      running: false,
+      revision: expect.stringMatching(/^r1\.[0-9a-f]{64}$/),
+      fields: [
+        {
+          pointer: "/game/name",
+          access: "read-write",
+          state: "set",
+          value: "Arma Reforger server",
+        },
+        { pointer: "/game/maxPlayers", state: "set", value: 64 },
+        { pointer: "/game/visible", state: "set", value: true },
+        { pointer: "/game/gameProperties/disableThirdPerson", state: "set", value: false },
+        { pointer: "/bindPort", access: "read", state: "set", value: 2001 },
+      ],
+    });
+    // Another key gives another revision, which the helper refuses as stale.
+    const other = await helper(f.env, { op: "read" }, { key: "cd".repeat(32) });
+    expect(other.reply.revision).not.toBe(read.reply.revision);
+    const patch = { op: "patch", revision: read.reply.revision, set: ARMA_PATCH };
+    expect((await helper(f.env, patch, { key: "cd".repeat(32) })).reply).toMatchObject({
+      ok: false,
+      code: "stale-revision",
+    });
+    const patched = await helper(f.env, patch);
+    expect(patched.reply).toMatchObject({
+      ok: true,
+      op: "patch",
+      changed: Object.keys(ARMA_PATCH),
+      restartRequired: false,
+    });
+    expect(f.text()).toBe(ARMA_PATCHED);
+    // Two patches against one revision write once.
+    const second = await helper(f.env, { ...patch, set: { "/game/maxPlayers": 10 } });
+    expect(second.reply).toMatchObject({ ok: false, code: "stale-revision" });
+    expect(f.text()).toBe(ARMA_PATCHED);
+    // The recovery copy is the game user's, beside serverfiles and outside it.
+    expect(readdirSync(f.recovery)).toHaveLength(2);
+    expect(readdirSync(f.data).sort()).toEqual([ARMA, "server.cfg"]);
+    if (process.platform !== "win32") expect(statSync(f.recovery).mode & 0o777).toBe(0o700);
+    const rollback = await helper(f.env, { op: "rollback", revision: patched.reply.revision });
+    expect(rollback.reply).toMatchObject({
+      ok: true,
+      op: "rollback",
+      changed: Object.keys(ARMA_PATCH),
+    });
+    expect(f.text()).toBe(ARMA_TEXT);
+    const again = await helper(f.env, { op: "rollback", revision: rollback.reply.revision });
+    expect(again.reply).toMatchObject({ ok: false, code: "no-recovery" });
+    expect(f.text()).toBe(ARMA_TEXT);
+    expect(JSON.stringify([read, patched, rollback])).not.toMatch(
+      new RegExp([RCON, GAME, ADMIN].join("|")),
+    );
+  });
+
+  it("loads the bounds again and refuses any request or bounds outside them", async () => {
+    const f = folders();
+    const bounds = typedBounds();
+    const read = await helper(f.env, { op: "read" });
+    const revision = read.reply.revision;
+    for (const [request, code] of [
+      [{ file: "other.json", op: "read" }, "not-granted"],
+      [{ file: "server.cfg", op: "read" }, "not-granted"],
+      [{ op: "patch", revision, set: { "/bindPort": 2002 } }, "read-only"],
+      [{ op: "patch", revision, set: { "/rcon/password": "x" } }, "not-granted"],
+      [{ op: "patch", revision, set: { "/game/maxPlayers": 129 } }, "invalid-value"],
+      [{ op: "read", path: ARMA }, "bad-request"],
+    ] as const) {
+      expect((await helper(f.env, request)).reply, JSON.stringify(request)).toMatchObject({
+        ok: false,
+        code,
+      });
+    }
+    const configs = bounds.writableConfigs as Record<string, unknown>[];
+    const entry = configs[1] as { fields: Record<string, unknown>[] };
+    const field = entry.fields[0] as Record<string, unknown>;
+    const { access: _access, ...noAccess } = field;
+    const { maxLength: _max, ...noMax } = field;
+    const swap = (changed: object) => ({ ...bounds, writableConfigs: [configs[0], changed] });
+    for (const invalid of [
+      swap({ ...entry, fields: [noAccess] }),
+      swap({ ...entry, fields: [noMax] }),
+      swap({ ...entry, fields: [{ ...field, pointer: '/game/"name' }] }),
+      swap({ ...entry, fields: [{ ...field, access: "write" }] }),
+      swap({ ...entry, fields: [field, field] }),
+      swap({ ...entry, path: "armarserver_config.ini" }),
+      swap({ ...entry, path: "lgsm/config-lgsm/x.json" }),
+      swap({ ...entry, extra: true }),
+      { ...bounds, writableConfigs: [configs[0], entry, entry] },
+      {
+        ...bounds,
+        writableConfigs: Array.from({ length: 9 }, (_, i) => ({ ...entry, path: `c${i}.json` })),
+      },
+    ]) {
+      await expect(async () => helper(f.env, { op: "read" }, { bounds: invalid })).rejects.toThrow(
+        "Invalid game data or action bounds.",
+      );
+    }
+    for (const input of [
+      { revisionKey: "ab" },
+      { revisionKey: KEY.toUpperCase() },
+      { running: "no" },
+      { request: null },
+      { extra: true },
+    ]) {
+      await expect(async () =>
+        typed.runData(f.env, bounds, "--data", {
+          action: "config-edit",
+          revisionKey: KEY,
+          running: false,
+          request: { action: "config-edit", op: "read", file: ARMA },
+          ...input,
+        }),
+      ).rejects.toThrow("Invalid game data or action bounds.");
+    }
+    expect(f.text()).toBe(ARMA_TEXT);
+  });
+
+  it("refuses each injected fault and leaves the data folder as it was", async () => {
+    const f = folders();
+    const target = join(f.data, ARMA);
+    const cases: [string, () => void, string][] = [
+      ["missing", () => {}, "missing-file"],
+      ["comment", () => writeFileSync(target, "{\n  // no\n}\n"), "unsupported-content"],
+      ["large", () => writeFileSync(target, " ".repeat(1048577)), "too-large"],
+    ];
+    if (process.platform !== "win32") {
+      cases.push([
+        "link",
+        () => symlinkSync(join(f.data, "server.cfg"), target),
+        "not-regular-file",
+      ]);
+    }
+    for (const [name, inject, code] of cases) {
+      rmSync(target, { force: true });
+      inject();
+      const before = readdirSync(f.data).sort();
+      const bytes = before.includes(ARMA) ? readFileSync(target) : undefined;
+      expect((await helper(f.env, { op: "read" })).reply, name).toMatchObject({ ok: false, code });
+      const revision = `r1.${"0".repeat(64)}`;
+      const patch = await helper(f.env, { op: "patch", revision, set: ARMA_PATCH });
+      expect(patch.reply, name).toMatchObject({ ok: false });
+      expect(readdirSync(f.data).sort(), name).toEqual(before);
+      if (bytes) expect(readFileSync(target).equals(bytes), name).toBe(true);
+    }
+    expect(f.text("server.cfg")).toBe("name=old\nother=preserved\n");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a folder that is a link on the way and a recovery folder that is a link",
+    async () => {
+      const f = folders();
+      const outside = mkdtempSync(join(dir, "outside-"));
+      writeFileSync(join(outside, ARMA), ARMA_TEXT);
+      symlinkSync(outside, join(f.data, "sub"));
+      const bounds = typedBounds(typedPlan({ path: `sub/${ARMA}` }));
+      const swapped = await helper(f.env, { op: "read", file: `sub/${ARMA}` }, { bounds });
+      expect(swapped.reply).toMatchObject({ ok: false, code: "path-escape" });
+      const read = await helper(f.env, { op: "read" });
+      symlinkSync(outside, f.recovery);
+      const patch = await helper(f.env, {
+        op: "patch",
+        revision: read.reply.revision,
+        set: ARMA_PATCH,
+      });
+      expect(patch.reply).toMatchObject({ ok: false, code: "path-escape" });
+      expect(f.text()).toBe(ARMA_TEXT);
+      expect(readdirSync(outside)).toEqual([ARMA]);
+      expect(readdirSync(f.data).sort()).toEqual([ARMA, "server.cfg", "sub"]);
+    },
+  );
+
+  it("writes a legacy request's bytes as the 0.2.17 script does, each route on its own entries", async () => {
+    const f = folders();
+    const old = folders();
+    const request = { action: "config-edit", path: "server.cfg", updates: { name: "new" } };
+    expect(await typed.runData(f.env, typedBounds(), "--data", request)).toEqual({ ok: true });
+    expect(older.runData(old.env, dataBounds, "--data", request)).toEqual({ ok: true });
+    expect(f.text("server.cfg")).toBe(old.text("server.cfg"));
+    expect(f.text("server.cfg")).toBe("name=new\nother=preserved\n");
+    // A legacy request on the typed entry, and a typed request on the legacy entry.
+    await expect(async () =>
+      typed.runData(f.env, typedBounds(), "--data", { ...request, path: ARMA }),
+    ).rejects.toThrow("Invalid game data or action bounds.");
+    expect((await helper(f.env, { file: "server.cfg", op: "read" })).reply).toMatchObject({
+      ok: false,
+      code: "not-granted",
+    });
+    expect(f.text()).toBe(ARMA_TEXT);
+    const a = agent();
+    const reply = await a.ask({ path: ARMA, updates: { name: "x" } });
+    expect(reply).toMatchObject({ ok: false });
+    expect(a.execute).not.toHaveBeenCalled();
+  });
+
+  it("the 0.2.17 agent refuses each typed request and writes nothing", async () => {
+    const f = folders();
+    const revision = `r1.${"0".repeat(64)}`;
+    const requests = [
+      { op: "read", file: ARMA },
+      { op: "patch", file: ARMA, revision, set: ARMA_PATCH },
+      { op: "rollback", file: ARMA, revision },
+    ];
+    for (const request of requests) {
+      expect(() =>
+        older.runData(f.env, dataBounds, "--data", { action: "config-edit", ...request }),
+      ).toThrow();
+    }
+    const s = setup(dataBounds.allowedActions, {
+      create: older.createAgent,
+      bounds: renderGameAgentBounds(legacyPlan())?.content ?? "",
+    });
+    const socket = s.open();
+    expect(socket.frames[0]).not.toHaveProperty("config");
+    for (const request of requests) {
+      expect(await socket.ask("config-edit", request)).toMatchObject({ ok: false });
+    }
+    expect(s.execute).not.toHaveBeenCalled();
+    expect(f.text()).toBe(ARMA_TEXT);
+    expect(f.text("server.cfg")).toBe("name=old\nother=preserved\n");
+  });
+
+  it("announces typed mode and runs typed requests through the helper, the key on standard input only", async () => {
+    const a = agent();
+    expect(a.socket.frames[0]).toMatchObject({
+      type: "hello",
+      config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 } },
+    });
+    // An envelope field doesn't make it a bad request.
+    const read = await a.ask({ op: "read", file: ARMA, type: "request", sentAt: 1 });
+    expect(read).toMatchObject({ type: "result", requestId: "request-1", ok: true, op: "read" });
+    expect(Object.keys(read ?? {}).sort()).toEqual([
+      "adapter",
+      "fields",
+      "file",
+      "format",
+      "ok",
+      "op",
+      "requestId",
+      "requireStopped",
+      "revision",
+      "running",
+      "type",
+    ]);
+    // An unprivileged systemctl, then the fixed helper through its existing sudo rule.
+    expect(a.execute.mock.calls[0]?.slice(0, 2)).toEqual([
+      "/usr/bin/systemctl",
+      ["is-active", "opscrew-gamesrv-bot.service"],
+    ]);
+    expect(a.execute.mock.calls[1]?.slice(0, 2)).toEqual([
+      "/usr/bin/sudo",
+      ["-n", "-u", "gamesrv-bot", "/usr/local/libexec/opscrew-linuxgsm-data-bot"],
+    ]);
+    const input = JSON.parse(a.stdin[0] ?? "");
+    expect(Object.keys(input).sort()).toEqual(["action", "request", "revisionKey", "running"]);
+    expect(input.revisionKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(input.request).toEqual({
+      requestId: "request-1",
+      action: "config-edit",
+      op: "read",
+      file: ARMA,
+    });
+    expect(JSON.stringify(a.execute.mock.calls.map((call) => call.slice(0, 3)))).not.toContain(
+      input.revisionKey,
+    );
+    // The real child process gets a fixed environment, and the input on standard input only.
+    const child = await typed.execute(
+      process.execPath,
+      [
+        "-e",
+        'let d="";process.stdin.on("data",(c)=>{d+=c}).on("end",()=>process.stdout.write(JSON.stringify({argv:process.argv,env:process.env,stdin:d})))',
+      ],
+      10000,
+      a.stdin[0],
+    );
+    const seen = JSON.parse(child.stdout);
+    expect(seen.stdin).toContain(input.revisionKey);
+    expect(JSON.stringify([seen.argv, seen.env])).not.toContain(input.revisionKey);
+    expect(Object.keys(seen.env).some((name) => name.startsWith("OPSCREW"))).toBe(false);
+
+    const patch = await a.ask({
+      op: "patch",
+      file: ARMA,
+      revision: read?.revision,
+      set: ARMA_PATCH,
+    });
+    expect(patch).toEqual({
+      type: "result",
+      requestId: "request-1",
+      ok: true,
+      op: "patch",
+      revision: expect.stringMatching(/^r1\./),
+      changed: Object.keys(ARMA_PATCH),
+      restartRequired: false,
+    });
+    expect(a.text()).toBe(ARMA_PATCHED);
+    const entry = {
+      action: "config-edit",
+      op: "patch",
+      file: ARMA,
+      pointers: Object.keys(ARMA_PATCH),
+    };
+    expect(a.audit.mock.calls.slice(-2).map((call) => call[1])).toEqual([
+      expect.objectContaining({ ...entry, outcome: "requested" }),
+      expect.objectContaining({
+        ...entry,
+        adapter: "json@1",
+        outcome: "ok",
+        restartRequired: false,
+      }),
+    ]);
+    const rollback = await a.ask({ op: "rollback", file: ARMA, revision: patch?.revision });
+    expect(rollback).toMatchObject({ ok: true, op: "rollback", changed: Object.keys(ARMA_PATCH) });
+    expect(a.text()).toBe(ARMA_TEXT);
+    expect(a.audit.mock.calls.at(-1)?.[1]).toMatchObject({
+      op: "rollback",
+      pointers: Object.keys(ARMA_PATCH),
+      outcome: "ok",
+    });
+    expect(JSON.stringify(a.audit.mock.calls)).not.toMatch(
+      new RegExp([RCON, GAME, ADMIN, "Arma Reforger server", input.revisionKey].join("|")),
+    );
+    expect(JSON.stringify(a.socket.frames)).not.toMatch(
+      new RegExp([RCON, GAME, ADMIN, input.revisionKey].join("|")),
+    );
+  });
+
+  it("checks each request's shape and grant before the helper runs", async () => {
+    const a = agent();
+    const revision = `r1.${"0".repeat(64)}`;
+    const patch = (set: object) => ({ op: "patch", file: ARMA, revision, set });
+    for (const [request, code] of [
+      [{ op: "read", file: ARMA, path: ARMA }, "bad-request"],
+      [{ op: "patch", file: ARMA, revision, updates: { name: "x" } }, "bad-request"],
+      [{ file: ARMA }, "bad-request"],
+      [{ set: { "/game/maxPlayers": 2 } }, "bad-request"],
+      [{ op: "delete", file: ARMA }, "bad-request"],
+      [{ op: "read", file: ARMA, revision }, "bad-request"],
+      [{ op: "patch", file: ARMA, revision }, "bad-request"],
+      [patch({}), "bad-request"],
+      [{ op: "rollback", file: ARMA }, "bad-request"],
+      [{ op: "read", file: "server.cfg" }, "not-granted"],
+      [patch({ "/rcon/password": "x" }), "not-granted"],
+      [patch({ "/bindPort": 2002 }), "read-only"],
+      [patch({ "/game/maxPlayers": "10" }), "invalid-value"],
+      [patch({ "/game/maxPlayers": 0 }), "invalid-value"],
+      [patch({ "/game/name": "a\nb" }), "invalid-value"],
+      [patch({ "/game/name": "x".repeat(65) }), "invalid-value"],
+      [patch({ "/game/name": `x ${a.agentToken}` }), "sensitive"],
+    ] as const) {
+      const reply = await a.ask(request);
+      expect(reply, JSON.stringify(request)).toMatchObject({ ok: false, code });
+      expect(String(reply?.error)).toMatch(/\.$/);
+      expect(a.audit.mock.calls.at(-1)?.[1], JSON.stringify(request)).toMatchObject({
+        action: "config-edit",
+        outcome: "refused",
+        code,
+      });
+    }
+    expect(a.execute).not.toHaveBeenCalled();
+    expect(JSON.stringify([a.audit.mock.calls, a.socket.frames])).not.toContain(a.agentToken);
+  });
+
+  it("refuses a second change, and a change during a game update, as busy; reads go on", async () => {
+    const a = agent();
+    const read = await a.ask({ op: "read", file: ARMA });
+    const run = a.execute.getMockImplementation();
+    let release = () => {};
+    const held = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    a.execute.mockImplementation(async (file, args, timeout, input) => {
+      if (args.at(-1)?.endsWith("update-bot")) {
+        await held();
+        return { code: 1, stdout: "" };
+      }
+      if (file === "/usr/bin/sudo" && JSON.parse(input ?? "{}").request?.op === "patch") {
+        await held();
+      }
+      return run ? run(file, args, timeout, input) : { code: 1, stdout: "" };
+    });
+    const handle = a.socket.listeners("message")[0];
+    const send = (body: object) => handle?.(Buffer.from(JSON.stringify(body)), false);
+    const first = send({
+      requestId: "first",
+      action: "config-edit",
+      op: "patch",
+      file: ARMA,
+      revision: read?.revision,
+      set: ARMA_PATCH,
+    });
+    await vi.waitFor(() =>
+      expect(a.execute.mock.calls.filter((call) => call[0] === "/usr/bin/sudo")).toHaveLength(2),
+    );
+    const second = {
+      op: "patch",
+      file: ARMA,
+      revision: read?.revision,
+      set: { "/game/visible": false },
+    };
+    expect(await a.ask(second)).toMatchObject({ ok: false, code: "busy" });
+    expect(await a.ask({ op: "rollback", file: ARMA, revision: read?.revision })).toMatchObject({
+      ok: false,
+      code: "busy",
+    });
+    expect(await a.socket.ask("world-backup")).toMatchObject({ ok: false });
+    // A read is no change, so it is served meanwhile.
+    expect(await a.ask({ op: "read", file: ARMA })).toMatchObject({ ok: true, op: "read" });
+    release();
+    await first;
+    expect(a.socket.frames.find((frame) => frame.requestId === "first")).toMatchObject({
+      ok: true,
+    });
+    expect(a.text()).toBe(ARMA_PATCHED);
+    const update = send({ requestId: "update", action: "game-update" });
+    await vi.waitFor(() => expect(a.execute.mock.calls.at(-1)?.[1].at(-1)).toMatch(/update-bot$/));
+    expect(await a.ask(second)).toMatchObject({ ok: false, code: "busy" });
+    release();
+    await update;
+    expect(a.text()).toBe(ARMA_PATCHED);
+  });
+
+  it("reports the running state, refuses requireStopped files while the game runs and still reads them", async () => {
+    const state = { running: true };
+    const a = agent(typedPlan({ requireStopped: true }), state);
+    const read = await a.ask({ op: "read", file: ARMA });
+    expect(read).toMatchObject({ ok: true, running: true, requireStopped: true });
+    const unit = "opscrew-gamesrv-bot.service";
+    expect(a.execute.mock.calls.slice(0, 2).map((call) => call.slice(0, 2))).toEqual([
+      ["/usr/bin/systemctl", ["is-active", unit]],
+      ["/usr/bin/systemctl", ["show", "--property=TasksCurrent", "--value", unit]],
+    ]);
+    const patch = { op: "patch", file: ARMA, revision: read?.revision, set: ARMA_PATCH };
+    expect(await a.ask(patch)).toMatchObject({ ok: false, code: "game-running" });
+    expect(a.text()).toBe(ARMA_TEXT);
+    state.running = false;
+    expect(await a.ask(patch)).toMatchObject({ ok: true, restartRequired: false });
+    const b = agent(typedPlan(), { running: true });
+    const again = await b.ask({ op: "read", file: ARMA });
+    expect(await b.ask({ ...patch, revision: again?.revision })).toMatchObject({
+      ok: true,
+      restartRequired: true,
+    });
+  });
+
+  it("returns only typed, validated fields of the helper's output", async () => {
+    const a = agent();
+    const read = await a.ask({ op: "read", file: ARMA });
+    const { type: _type, requestId: _id, ...reply } = read ?? {};
+    const good = { reply: { ...reply, extra: "private-output" }, adapter: "json@1" };
+    const fields = (read?.fields ?? []) as Record<string, unknown>[];
+    const answer = (stdout: string, code = 0) =>
+      a.execute.mockImplementation(async (file) =>
+        file === "/usr/bin/systemctl" ? { code: 3, stdout: "inactive\n" } : { code, stdout },
+      );
+    answer(line(good));
+    const clean = await a.ask({ op: "read", file: ARMA });
+    expect(clean).toMatchObject({ ok: true, fields: read?.fields });
+    expect(JSON.stringify(clean)).not.toContain("private-output");
+    const withField = (index: number, change: object) => ({
+      ...good,
+      reply: {
+        ...good.reply,
+        fields: fields.map((f, i) => (i === index ? { ...f, ...change } : f)),
+      },
+    });
+    answer(line(withField(0, { value: a.agentToken })));
+    const token = await a.ask({ op: "read", file: ARMA });
+    expect((token?.fields as Record<string, unknown>[] | undefined)?.[0]).toEqual({
+      pointer: "/game/name",
+      type: "string",
+      access: "read-write",
+      state: "sensitive",
+    });
+    // Types and access come from the bounds, never from the helper.
+    answer(line(withField(4, { access: "read-write", type: "string" })));
+    expect(await a.ask({ op: "read", file: ARMA })).toMatchObject({
+      fields: [{}, {}, {}, {}, { access: "read", type: "integer" }],
+    });
+    for (const [label, stdout, code] of [
+      ["exit", line(good), 1],
+      ["two lines", `${line(good)}${line(good)}`, 0],
+      ["not JSON", "private-output\n", 0],
+      ["value outside its limits", line(withField(1, { value: 500 })), 0],
+      ["string with a line break", line(withField(0, { value: "a\nb" })), 0],
+      ["another pointer", line(withField(0, { pointer: "/rcon/password" })), 0],
+      ["unknown state", line(withField(0, { state: "private-output" })), 0],
+      ["fewer fields", line({ ...good, reply: { ...good.reply, fields: fields.slice(1) } }), 0],
+      ["another adapter", line({ ...good, adapter: "ini@1" }), 0],
+      ["another file", line({ ...good, reply: { ...good.reply, file: "other.json" } }), 0],
+      ["a bare revision", line({ ...good, reply: { ...good.reply, revision: "x" } }), 0],
+      ["unknown code", line({ reply: { ok: false, code: "private-output", error: "x." } }), 0],
+      ["error with a line break", line({ reply: { ok: false, code: "busy", error: "a\nb" } }), 0],
+      ["no code", line({ reply: { ok: false, error: "The game config edit failed." } }), 0],
+    ] as const) {
+      answer(stdout, code);
+      expect(await a.ask({ op: "read", file: ARMA }), label).toEqual({
+        type: "result",
+        requestId: "request-1",
+        ok: false,
+        op: "read",
+        error: FAILED,
+      });
+      expect(a.audit.mock.calls.at(-1)?.[1], label).toMatchObject({
+        op: "read",
+        file: ARMA,
+        outcome: "failed",
+      });
+    }
+    const refusal = { ok: false, code: "unsupported-content", error: "Fix it.", line: 3, more: 1 };
+    answer(line({ reply: refusal }));
+    expect(await a.ask({ op: "read", file: ARMA })).toEqual({
+      type: "result",
+      requestId: "request-1",
+      ok: false,
+      op: "read",
+      code: "unsupported-content",
+      error: "Fix it.",
+      line: 3,
+    });
+    const revision = `r1.${"1".repeat(64)}`;
+    const changed = { ok: true, op: "patch", revision, changed: ["/game/visible"] };
+    answer(line({ reply: changed, adapter: "json@1" }));
+    expect(
+      await a.ask({ op: "patch", file: ARMA, revision, set: { "/game/maxPlayers": 2 } }),
+    ).toMatchObject({ ok: false, error: FAILED });
+    expect(JSON.stringify([a.audit.mock.calls, a.socket.frames])).not.toMatch(
+      new RegExp(`private-output|${a.agentToken}`),
+    );
+  });
+
+  it("replies and audits plainly when the edit core throws", async () => {
+    const a = agent();
+    const global = globalThis as Record<string, unknown>;
+    const real = global.OpsCrewGameConfig as Record<string, unknown>;
+    global.OpsCrewGameConfig = {
+      ...real,
+      createGameConfigEditor: () => ({
+        handle: async () => {
+          throw new Error(`private-output ${RCON}`);
+        },
+      }),
+    };
+    try {
+      expect(await a.ask({ op: "read", file: ARMA })).toMatchObject({
+        ok: false,
+        op: "read",
+        error: FAILED,
+      });
+    } finally {
+      global.OpsCrewGameConfig = real;
+    }
+    expect(a.audit.mock.calls.at(-1)?.[1]).toMatchObject({
+      op: "read",
+      file: ARMA,
+      outcome: "failed",
+    });
+    expect(JSON.stringify([a.audit.mock.calls, a.socket.frames])).not.toMatch(
+      new RegExp(`private-output|${RCON}`),
+    );
+  });
+
+  it("blocks a typed change when auditing fails", async () => {
+    const a = agent();
+    const read = await a.ask({ op: "read", file: ARMA });
+    a.execute.mockClear();
+    a.audit.mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    const patch = { op: "patch", file: ARMA, revision: read?.revision, set: ARMA_PATCH };
+    expect(await a.ask(patch)).toMatchObject({ ok: false });
+    expect(a.execute).not.toHaveBeenCalled();
+    expect(a.text()).toBe(ARMA_TEXT);
+  });
+
+  it("fits the largest patch request and read reply in the 64 KiB limits", async () => {
+    // 50 string fields at the longest pointers, each value 256 `"`, which JSON doubles.
+    const pointers = Array.from({ length: 50 }, (_, i) => `/${`f${i}`.padEnd(255, "x")}`);
+    const plan = typedPlan({
+      fields: pointers.map((pointer) => ({ pointer, type: "string", maxLength: 256 })),
+    });
+    const a = agent(plan);
+    const names = Object.fromEntries(pointers.map((pointer) => [pointer.slice(1), "x"]));
+    writeFileSync(join(a.data, ARMA), `${JSON.stringify(names, null, 4)}\n`);
+    const read = await a.ask({ op: "read", file: ARMA });
+    const value = '"'.repeat(256);
+    const request = {
+      requestId: "request-1",
+      action: "config-edit",
+      op: "patch",
+      file: ARMA,
+      revision: read?.revision,
+      set: Object.fromEntries(pointers.map((pointer) => [pointer, value])),
+    };
+    expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThan(65536);
+    expect(await a.ask(request)).toMatchObject({ ok: true, changed: pointers });
+    expect(Buffer.byteLength(a.stdin.at(-1) ?? "")).toBeLessThan(65536);
+    const full = await a.ask({ op: "read", file: ARMA });
+    const values = ((full?.fields ?? []) as Record<string, unknown>[]).map((field) => field.value);
+    expect(values).toEqual(pointers.map(() => value));
+    const out = await helper(a.env, { op: "read" }, { bounds: a.bounds });
+    expect(Buffer.byteLength(line(out))).toBeLessThan(65536);
+    expect(Buffer.byteLength(JSON.stringify(full))).toBeLessThan(65536);
   });
 });

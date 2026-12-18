@@ -1,0 +1,36 @@
+=== bounds sha256:596298556b053c035723a853b834bd9f4e551c733ae0d36e66c0f7b59f9a9dee
+{
+  "schemaVersion": 1,
+  "app": "bot",
+  "environment": "prod",
+  "service": "opscrew-gamesrv-bot.service",
+  "hostBoundsPath": "/etc/opscrew/game-agent/bot/bounds.json",
+  "dataDir": "data",
+  "worldDir": "world",
+  "auditLogPath": "/srv/apps/bot/game-agent.audit.jsonl",
+  "redactionSource": "agent-token",
+  "allowedActions": [
+    "status",
+    "restart",
+    "config-edit",
+    "world-backup"
+  ],
+  "writableConfigs": [
+    {
+      "path": "server.cfg",
+      "allowedKeys": [
+        "name"
+      ]
+    }
+  ],
+  "backupLimits": {
+    "dir": "copies",
+    "maxCount": 1,
+    "minFreeDiskMb": 100
+  },
+  "console": "linuxgsm",
+  "disclosure": "The native game action agent connects outbound for bot (prod). The hash-approved host plan installs its systemd unit, fixed commands and root-owned bounds at /etc/opscrew/game-agent/bot/bounds.json. The agent checks the approved SHA-256 digest before each request. Root, users who can edit units, sudoers or bounds, and anyone with equivalent privileges (including deploy in the docker group) can exceed those limits. Anyone able to change the deploy workflow or dashboard URL can redirect the bearer token."
+}
+=== approval note sha256:2436c92f50fc5efd69e2086f06b274411d66b3bf4c0e3c2fc2a912deeb88e7ba
+Game-server standing approval (ADR 0043): permits [status, restart, config-edit, world-backup] on bot (prod); root-owned bounds at /etc/opscrew/game-agent/bot/bounds.json with SHA-256 596298556b053c035723a853b834bd9f4e551c733ae0d36e66c0f7b59f9a9dee (any change to these bounds requires a new hash-approved host plan). The native game action agent connects outbound for bot (prod). The hash-approved host plan installs its systemd unit, fixed commands and root-owned bounds at /etc/opscrew/game-agent/bot/bounds.json. The agent checks the approved SHA-256 digest before each request. Root, users who can edit units, sudoers or bounds, and anyone with equivalent privileges (including deploy in the docker group) can exceed those limits. Anyone able to change the deploy workflow or dashboard URL can redirect the bearer token.
+=== .github/workflows/opscrew-deploy.yml sha256:614271a8019eeb11524740bde259287df37d6c0a87e30722b83ed87a383d07ef

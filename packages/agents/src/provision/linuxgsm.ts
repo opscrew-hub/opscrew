@@ -110,7 +110,7 @@ export function cloudLinuxGsmPlan(
       linuxgsmSha256: TOOLS.linuxgsm.sha256,
       ...(bounds === undefined
         ? {}
-        : { nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript() } }),
+        : { nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript(plan) } }),
       current,
     });
   }
