@@ -74,8 +74,9 @@ function finished(plan: DeployPlan, from: string, leaves: boolean): DeployPlan {
  * when one is left and its data folder on `move.from`, by a fixed command. Then `move` is cleared
  * and `deployment.placement` updated in `opscrew/plan.yaml`; a server that runs nothing else
  * leaves `servers`, and the next provision deletes it after its typed name.
- * @throws OpsCrewError `PHASE_PRECONDITION`, before any change, without a move, while its step
- * is not `switched`, or while the app's settings on its server use the old copy;
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change, without a move, for a native
+ * LinuxGSM game, whose services never move (093, D7), while its step is not `switched`, or while
+ * the app's settings on its server use the old copy;
  * `APPROVAL_REFUSED` without the approval and the typed name; `COMMAND_FAILED`
  * when the deletion fails (the plan keeps the move).
  */

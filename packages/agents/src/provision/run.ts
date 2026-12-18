@@ -88,7 +88,7 @@ import {
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { setupFeeOf } from "../design/cost";
-import { requireNoNativeMove } from "../design/moves";
+import { requireNoNativeMove, withRanPlacement } from "../design/moves";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
@@ -670,7 +670,11 @@ async function provisionFlow(
   extras: PhaseFlowExtras,
 ): Promise<ProvisionResult> {
   const root = deps.paths.root;
-  let plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
+  // A native game deployed before 093 records no placement: where its services really ran.
+  let plan = await withRanPlacement(
+    deps.paths.root,
+    extras.plan ?? (await readArtifact("plan", deps.paths.files.plan)),
+  );
   const initialRecovery =
     optionsArg.planOnly === true
       ? optionsArg.recovery

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { freshFacts, testKeyMaker, testPlan, withOtherApp } from "../testing";
+import { nativeServersPlan } from "./__fixtures__/native-servers";
 import { dashboardsOnNetwork } from "./own";
 import { deploySecretNames } from "./secrets";
 import {
@@ -118,6 +119,16 @@ describe("withPlacement", () => {
 
   it("records where each enabled service runs once the deployment exists", () => {
     expect(withPlacement(deployed(split(), {})).deployment.placement).toEqual({ db: "data" });
+  });
+
+  it("records where a native game's services run, on one host too (093)", () => {
+    const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    const { servers: _servers, network: _network, ...single } = plan;
+    const oneHost = DeployPlanSchema.parse({
+      ...single,
+      services: plan.services.map(({ server: _server, ...service }) => service),
+    });
+    expect(withPlacement(deployed(oneHost, succeeded)).deployment.placement).toEqual({ db: "app" });
   });
 
   it("leaves the plan as it is before the deployment exists, during a move and without extra servers", () => {

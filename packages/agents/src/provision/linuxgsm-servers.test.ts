@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import {
   type ApplyOptions,
@@ -417,6 +417,39 @@ describe.skipIf(!findExecutable("git"))(
       expect(s.hosts.applies).toEqual([]);
       const main = await readFile(join(s.root, s.plan.infra.dir, "main.tf"), "utf8");
       expect(main).toContain('module "server_data"');
+    });
+
+    it("lets a native game deployed on one host before 093, with no placement record, add db on data", async () => {
+      const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+      const old = DeployPlanSchema.parse({
+        ...plan,
+        deployment: {
+          lastApplyAt: "2026-12-01T08:00:00.000Z",
+          firstDeployAt: "2026-12-01T09:00:00.000Z",
+        },
+      });
+      const s = await setup("hetzner", "armarserver", old);
+      // The game host's Compose file the last provision rendered: no service ran there.
+      const compose = join(s.root, "opscrew", "runtime", "compose.yaml");
+      await mkdir(dirname(compose), { recursive: true });
+      await writeFile(compose, "services: {}\n");
+      const result = await runProvision(s.deps, { services: s.services, planOnly: true });
+      expect(result.applied).toBe(false);
+      expect(s.hosts.applies).toEqual([]);
+
+      // Had db run on the game host, the same plan is a move, refused before any change.
+      const ran = await setup("hetzner", "armarserver", old);
+      const ranCompose = join(ran.root, "opscrew", "runtime", "compose.yaml");
+      await mkdir(dirname(ranCompose), { recursive: true });
+      await writeFile(ranCompose, "services:\n  db:\n    image: postgres:17\n");
+      await expect(
+        runProvision(ran.deps, { services: ran.services, planOnly: true }),
+      ).rejects.toMatchObject({
+        message: expect.stringMatching(
+          /^db \(PostgreSQL\) runs on the app's server, and OpsCrew can't move a LinuxGSM game's service to server data yet/,
+        ),
+      });
+      expect(ran.events).toEqual([]);
     });
 
     it.each([

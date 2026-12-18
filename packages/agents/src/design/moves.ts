@@ -1,5 +1,6 @@
-import { listText, OpsCrewError } from "@opscrew/core";
-import { serviceSpec } from "@opscrew/iac-templates";
+import { join } from "node:path";
+import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { runtimeDir, serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -8,6 +9,7 @@ import {
   type PlanService,
   REDIS_PROTOCOL_KINDS,
 } from "@opscrew/plan-schema";
+import { parse as parseYaml } from "yaml";
 import { downtimeMinutes, sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords } from "../shared/server-address";
 
@@ -34,6 +36,45 @@ function runningOn(previous: DeployPlan | undefined): Record<string, string> | u
   return Object.fromEntries(
     previous.services.filter((s) => s.enabled).map((s) => [s.name, APP_SERVER]),
   );
+}
+
+/** The service names in a Compose file's `services`, or `undefined` when it can't be read. */
+function composeServices(text: string | undefined): Set<string> | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const parsed: unknown = parseYaml(text);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { services } = parsed as { services?: unknown };
+    if (services === undefined || services === null) return new Set();
+    if (typeof services !== "object" || Array.isArray(services)) return undefined;
+    return new Set(Object.keys(services));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `plan` with the placement of what really ran, for a native LinuxGSM game deployed before 093,
+ * whose plan records none (`deployment.placement`): such a game could run services only on its
+ * host, so the services that ran are those in the game host's Compose file as provision last
+ * rendered it (`<runtime>/compose.yaml` in `root`), and a service added since never ran. Without a
+ * readable file it is returned as it is, so that every enabled service counts as running on the
+ * game host ({@link runningOn}). Any other plan is returned as it is.
+ */
+export async function withRanPlacement<P extends DeployPlan | undefined>(
+  root: string,
+  plan: P,
+): Promise<P> {
+  if (plan === undefined || linuxGsmOf(plan) === undefined) return plan;
+  if (plan.deployment.placement !== undefined || !hasDeployment(plan)) return plan;
+  const ran = composeServices(await readTextIfExists(join(root, runtimeDir(plan), "compose.yaml")));
+  if (ran === undefined) return plan;
+  const placement = Object.fromEntries(
+    plan.services
+      .filter((service) => service.enabled && ran.has(service.name))
+      .map((service) => [service.name, APP_SERVER]),
+  );
+  return { ...plan, deployment: { ...plan.deployment, placement } };
 }
 
 /** {@link designMove}'s result. */
