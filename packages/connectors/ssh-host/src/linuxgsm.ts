@@ -276,6 +276,12 @@ export interface LinuxGsmUnitInput {
   serverScript: string;
   memoryMb?: number | undefined;
   cpuQuotaPercent?: number | undefined;
+  /**
+   * Start the game after the private network's WireGuard interfaces (`wg-quick.target`), for a
+   * game whose services run on another server (feature 093, D5). Ordering only: a failed network
+   * never stops the game.
+   */
+  afterPrivateNetwork?: boolean | undefined;
 }
 
 /** Renders the hardened systemd unit file for a bare-metal LinuxGSM game server. */
@@ -291,6 +297,9 @@ export function renderLinuxGsmUnit(input: LinuxGsmUnitInput): string {
     `Description=OpsCrew LinuxGSM game server (${input.app}: ${input.serverScript})`,
     "After=network-online.target",
     "Wants=network-online.target",
+    ...(input.afterPrivateNetwork === true
+      ? ["Wants=wg-quick.target", "After=wg-quick.target"]
+      : []),
     "",
     "[Service]",
     "Type=oneshot",
@@ -468,6 +477,7 @@ const LinuxGsmInstallParamsSchema = z
     aptPackages: z.string(),
     memoryMb: z.number().int().min(256).max(262_144).optional(),
     cpuQuotaPercent: z.number().int().min(10).max(6400).optional(),
+    afterPrivateNetwork: z.literal(true).optional(),
     linuxgsmUrl: LinuxGsmUrlSchema,
     linuxgsmSha256: Sha256Schema,
     unitSha256: Sha256Schema,
@@ -497,6 +507,7 @@ const LinuxGsmInstallParamsSchema = z
         serverScript: p.serverScript,
         memoryMb: p.memoryMb,
         cpuQuotaPercent: p.cpuQuotaPercent,
+        afterPrivateNetwork: p.afterPrivateNetwork,
       }),
     );
     if (p.unitSha256 !== expectedUnit) {
@@ -754,6 +765,8 @@ export type PlanLinuxGsmOptions =
       aptPackages?: readonly string[] | undefined;
       memoryMb?: number | undefined;
       cpuQuotaPercent?: number | undefined;
+      /** See {@link LinuxGsmUnitInput.afterPrivateNetwork}. */
+      afterPrivateNetwork?: boolean | undefined;
       linuxgsmUrl: string;
       linuxgsmSha256: string;
       nativeAgent?: DesiredNativeAgent | undefined;
@@ -764,6 +777,8 @@ export type PlanLinuxGsmOptions =
       enabled: false;
       purgeData?: boolean | undefined;
       keepAgentBounds?: boolean | undefined;
+      /** Ignored: a removal removes the unit whatever its ordering. */
+      afterPrivateNetwork?: boolean | undefined;
       current?: LinuxGsmFacts | undefined;
     };
 
@@ -860,6 +875,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     serverScript: options.serverScript,
     memoryMb: options.memoryMb,
     cpuQuotaPercent: options.cpuQuotaPercent,
+    afterPrivateNetwork: options.afterPrivateNetwork,
   });
   const unitSha256 = sha256Hex(unitText);
   const journalHelperSha256 = sha256Hex(renderLinuxGsmJournalHelper(options.app));
@@ -874,6 +890,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     aptPackages: extraPkgs.join(" "),
     ...(options.memoryMb === undefined ? {} : { memoryMb: options.memoryMb }),
     ...(options.cpuQuotaPercent === undefined ? {} : { cpuQuotaPercent: options.cpuQuotaPercent }),
+    ...(options.afterPrivateNetwork === true ? { afterPrivateNetwork: true } : {}),
     linuxgsmUrl: options.linuxgsmUrl,
     linuxgsmSha256: options.linuxgsmSha256,
     unitSha256,
@@ -917,7 +934,11 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service`,
+      : `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service${
+          parsed.data.afterPrivateNetwork === true
+            ? ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
+            : ""
+        }`,
     state: inPlace ? "in-place" : "change",
     scope: "app",
     params: parsed.data,
@@ -1073,6 +1094,7 @@ fi`,
     serverScript: data.serverScript,
     memoryMb: data.memoryMb,
     cpuQuotaPercent: data.cpuQuotaPercent,
+    afterPrivateNetwork: data.afterPrivateNetwork,
   });
   const journalHelperText = renderLinuxGsmJournalHelper(data.app);
   const journalSudoersText = renderLinuxGsmJournalSudoers(data.app);
