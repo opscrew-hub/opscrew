@@ -383,6 +383,21 @@ function content(app: string, serverScript: string, agent: DesiredNativeAgent) {
   return { entries, params, backup, update };
 }
 
+/**
+ * The data helper (`undefined` when the bounds need none) and the sudoers file that the native
+ * `game-agent` step installs for `app`, exactly as the step writes them; for tests that run them
+ * outside a host plan (089, T8912).
+ */
+export function nativeAgentFiles(
+  app: string,
+  serverScript: string,
+  agent: DesiredNativeAgent,
+): { dataHelper: string | undefined; sudoers: string } {
+  const { entries } = content(app, serverScript, agent);
+  const text = (key: string) => entries.find((entry) => entry.key === key)?.text;
+  return { dataHelper: text("AGENT_DATA"), sudoers: text("AGENT_SUDO") ?? "" };
+}
+
 export function nativeAgentInstallStep(
   app: string,
   serverScript: string,

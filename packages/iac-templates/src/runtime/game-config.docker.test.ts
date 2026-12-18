@@ -6,10 +6,12 @@
  *   bind-mounted at `/game-data`, the recovery folder at `/game-config-recovery`.
  * - **Native:** a Debian bookworm container gets `nodejs` and `sudo` from apt, a `deploy` user and
  *   the game user `gamesrv-test`. The rendered native script is installed root-owned with its bounds
- *   in `/etc/opscrew/game-agent/test`, the data helper at
- *   `/usr/local/libexec/opscrew-linuxgsm-data-test` with the `game-agent` step's sudoers line. The
- *   agent's typed route runs as `deploy` and reaches `armar-server.json` in
- *   `/srv/gamesrv/test/serverfiles` only through sudo and the helper, as the game user.
+ *   in `/etc/opscrew/game-agent/test`, and the data helper at
+ *   `/usr/local/libexec/opscrew-linuxgsm-data-test` and the sudoers file exactly as the
+ *   `game-agent` step writes them (`nativeAgentFiles`). Its credentials and action log are in
+ *   `/srv/apps/test`, as the unit's are. The agent's typed route runs as `deploy` and reaches
+ *   `armar-server.json` in `/srv/gamesrv/test/serverfiles` only through sudo and the helper, as the
+ *   game user.
  *
  * In each, the runner (`__fixtures__/game-config-runner.mjs`) calls the agent's handler for a
  * read, a patch, a stale patch, a rollback, and a patch onto a file another uid owns. After each
@@ -25,7 +27,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { linuxGsmHomeDir, linuxGsmSudoersPath, linuxGsmUser } from "@opscrew/connector-ssh-host";
+import {
+  linuxGsmHomeDir,
+  linuxGsmSudoersPath,
+  linuxGsmUser,
+  nativeAgentFiles,
+} from "@opscrew/connector-ssh-host";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -260,6 +267,8 @@ interface Runtime {
   owner: string;
   /** Another user's `uid:gid`, given the file for the last patch. */
   other: string;
+  /** Credentials this runtime's agent holds, besides the fixture's: never in any output. */
+  secrets: string[];
   runner: () => Runner;
 }
 
@@ -399,7 +408,9 @@ function scenario(
         // No patched value: 48 or 10 as a JSON value.
         expect(JSON.stringify(rest)).not.toMatch(/:(?:48|10)[,}\]]/);
       }
-      for (const secret of SECRETS) {
+      // The check means something only when the fixture holds every secret it looks for.
+      for (const secret of SECRETS) expect(ARMA_TEXT).toContain(secret);
+      for (const secret of [...SECRETS, ...rt.secrets]) {
         for (const text of [...replies, audit, runner.stdout, runner.stderr]) {
           expect(text).not.toContain(secret);
         }
@@ -514,6 +525,7 @@ scenario("typed config-edit in the Docker agent's container (089, T8912)", () =>
     audit: "/var/log/opscrew/game-agent.audit.jsonl",
     owner: "1000:1000",
     other: "1001:1001",
+    secrets: [],
     runner: () =>
       new Runner([
         "exec",
@@ -538,6 +550,12 @@ scenario("typed config-edit through the native agent and its data helper (089, T
   const script = renderNativeGameAgentScript(plan);
   const runtime = `/run/opscrew-game-agent-${app}`;
   const helper = `/usr/local/libexec/opscrew-linuxgsm-data-${app}`;
+  const serverScript = plan.gameServer?.linuxgsm?.serverScript;
+  if (serverScript === undefined) throw new Error("The native plan has no LinuxGSM server script.");
+  // The data helper and the sudoers file exactly as the native `game-agent` step writes them.
+  const real = nativeAgentFiles(app, serverScript, { script, boundsJson: bounds });
+  if (real.dataHelper === undefined) throw new Error("The bounds grant no data helper.");
+  const token = `opscrew_game_agent_${randomBytes(32).toString("base64url")}`;
   const dir = tempFolder("native");
   const files: Record<string, string | Buffer> = {
     [ARMA]: ARMA_TEXT,
@@ -549,11 +567,9 @@ scenario("typed config-edit through the native agent and its data helper (089, T
       "createAgent, read, audit, execute",
     ),
     "runner.mjs": readFileSync(new URL("./__fixtures__/game-config-runner.mjs", import.meta.url)),
-    // The data helper and the sudoers line as the native `game-agent` step writes them
-    // (`content()` in packages/connectors/ssh-host/src/native-game-agent.ts).
-    "data-helper": `#!/bin/sh\n# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.\nset -eu\numask 077\ncd /\nexec /usr/bin/timeout -k 15s 15m /usr/bin/env -i PATH=/usr/bin:/bin HOME=${home} OPSCREW_GAME_APP=${app} OPSCREW_GAME_USER=${user} OPSCREW_GAME_DATA_ROOT=${home}/serverfiles OPSCREW_GAME_BACKUPS_ROOT=${home}/game-backups OPSCREW_GAME_BOUNDS_FILE=${runtime}/bounds.json OPSCREW_GAME_BOUNDS_SHA256=${digest} /usr/bin/node ${runtime}/agent.mjs --data\n`,
-    sudoers: `# Managed by OpsCrew (feature 082, ADR 0043). Do not edit by hand.\ndeploy ALL=(${user}) NOPASSWD: ${helper} ""\n`,
-    credentials: `OPSCREW_GAME_AGENT_URL=wss://dashboard.example.com/game-agent\nOPSCREW_GAME_AGENT_TOKEN=opscrew_game_agent_${randomBytes(32).toString("base64url")}\n`,
+    "data-helper": real.dataHelper,
+    sudoers: real.sudoers,
+    credentials: `OPSCREW_GAME_AGENT_URL=wss://dashboard.example.com/game-agent\nOPSCREW_GAME_AGENT_TOKEN=${token}\n`,
     // No systemd in a container: a stand-in that says the game runs and logs who asked.
     systemctl: `#!/bin/sh\necho "$(id -u) $*" >> /tmp/systemctl.calls\ncase "$1" in is-active) echo active ;; show) echo 1 ;; *) exit 1 ;; esac\n`,
   };
@@ -597,7 +613,10 @@ install -m 0440 -o root -g root /t/sudoers ${linuxGsmSudoersPath(app)}
 visudo -cf ${linuxGsmSudoersPath(app)} >/dev/null
 install -m 0755 -o root -g root /t/systemctl /usr/bin/systemctl
 install -m 0644 -o root -g root /t/agent-module.mjs /t/runner.mjs /opt/t8912/
-install -m 0600 -o deploy -g deploy /t/credentials /home/deploy/game-agent.env`,
+# The agent unit's credentials and action log live in the app's folder (ProtectHome=true).
+install -d -m 0755 -o root -g root /srv/apps
+install -d -m 0750 -o deploy -g deploy /srv/apps/${app}
+install -m 0600 -o deploy -g deploy /t/credentials /srv/apps/${app}/game-agent.env`,
   );
   const ids = (name: string) => sh(container, "0", `echo "$(id -u ${name}):$(id -g ${name})"`);
   return {
@@ -605,9 +624,10 @@ install -m 0600 -o deploy -g deploy /t/credentials /home/deploy/game-agent.env`,
     file: `${home}/serverfiles/${ARMA}`,
     folder: `${home}/serverfiles`,
     recovery: `${home}/.opscrew-config-recovery`,
-    audit: "/home/deploy/game-agent.audit.jsonl",
+    audit: `/srv/apps/${app}/game-agent.audit.jsonl`,
     owner: ids(user),
     other: ids("deploy"),
+    secrets: [token],
     runner: () =>
       new Runner([
         "exec",
@@ -623,9 +643,9 @@ install -m 0600 -o deploy -g deploy /t/credentials /home/deploy/game-agent.env`,
         "-e",
         `OPSCREW_GAME_BOUNDS_SHA256=${digest}`,
         "-e",
-        "OPSCREW_GAME_CREDENTIALS_FILE=/home/deploy/game-agent.env",
+        `OPSCREW_GAME_CREDENTIALS_FILE=/srv/apps/${app}/game-agent.env`,
         "-e",
-        "OPSCREW_GAME_AUDIT_LOG=/home/deploy/game-agent.audit.jsonl",
+        `OPSCREW_GAME_AUDIT_LOG=/srv/apps/${app}/game-agent.audit.jsonl`,
         container,
         "node",
         "/opt/t8912/runner.mjs",

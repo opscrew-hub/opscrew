@@ -556,6 +556,7 @@ export {
   renderLinuxGsmUnit,
 } from "./linuxgsm";
 export { localExec } from "./local";
+export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
 export {
