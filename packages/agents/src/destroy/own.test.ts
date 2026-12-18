@@ -327,9 +327,7 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(previews[0]?.dataWarning).toContain(
       "the game's world and server files in /srv/apps/shop/game-data",
     );
-    expect(previews[0]?.dataWarning).toContain(
-      "the game's backups in /srv/apps/shop/game-backups",
-    );
+    expect(previews[0]?.dataWarning).toContain("the game's backups in /srv/apps/shop/game-backups");
     expect(s.host.facts.gameData).toEqual([]);
   });
 
