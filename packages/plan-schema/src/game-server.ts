@@ -404,7 +404,7 @@ export function checkGameRcon(
       message:
         game.rcon.protocol === undefined
           ? "is only for console: rcon; remove it, or set console: rcon"
-          : `serves only controls ${where}, and they need its dialect; set rcon.dialect (${GAME_RCON_DIALECT_LIST}), ${game.console === "attach" ? "set console: rcon, " : ""}or remove rcon`,
+          : `serves only controls ${where}, and they need its dialect; set rcon.dialect (${GAME_RCON_DIALECT_LIST}) with its protocol, ${game.console === "attach" ? "set console: rcon, " : ""}or remove rcon`,
     });
   }
 }

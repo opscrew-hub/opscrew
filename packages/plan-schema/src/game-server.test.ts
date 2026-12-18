@@ -2723,14 +2723,14 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
     it("refuses rcon natively without dialect arma-reforger", async () => {
       const { dialect: _dialect, ...bercon } = RCON;
       const message =
-        "serves only controls with console: linuxgsm, and they need its dialect; set rcon.dialect (arma-reforger), or remove rcon";
+        "serves only controls with console: linuxgsm, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, or remove rcon";
       expect(
         await planIssues({ ...NATIVE, agent: agent({ console: "linuxgsm", rcon: bercon }) }),
       ).toEqual([`gameServer.agent.rcon: ${message}`]);
       expect(
         declaredIssues({ ...NATIVE, console: "linuxgsm", agent: agent({ rcon: bercon }) }),
       ).toEqual([
-        "game.agent.rcon: serves only controls without console: rcon, and they need its dialect; set rcon.dialect (arma-reforger), or remove rcon",
+        "game.agent.rcon: serves only controls without console: rcon, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, or remove rcon",
       ]);
     });
 
@@ -2763,10 +2763,10 @@ describe("bercon, the arma-reforger dialect, moderation handlers and native RCON
     it("refuses rcon in Docker with neither console: rcon nor a dialect", async () => {
       const { dialect: _dialect, ...bercon } = RCON;
       expect(await planIssues({ agent: agent({ console: "attach", rcon: bercon }) })).toEqual([
-        "gameServer.agent.rcon: serves only controls with console: attach, and they need its dialect; set rcon.dialect (arma-reforger), set console: rcon, or remove rcon",
+        "gameServer.agent.rcon: serves only controls with console: attach, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, set console: rcon, or remove rcon",
       ]);
       expect(declaredIssues({ runtime: "docker", console: "linuxgsm", rcon: bercon })).toEqual([
-        "game.rcon: serves only controls with console: linuxgsm, and they need its dialect; set rcon.dialect (arma-reforger), or remove rcon",
+        "game.rcon: serves only controls with console: linuxgsm, and they need its dialect; set rcon.dialect (arma-reforger) with its protocol, or remove rcon",
       ]);
     });
 
