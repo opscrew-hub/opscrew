@@ -434,6 +434,10 @@ them, and later tasks reuse them.
     - one block per rule, each naming the field and saying to drop it or make it `read`;
     - a plan with only legacy entries gets the same findings as today (a snapshot);
     - the existing `config-edit` check counts typed entries as named files.
+  - **Accept also (review of #427):** the path check (`game-server.ts`, about line 346) passes the
+    entry's `format` to `gameServerWritableConfigPathIssue`, so a typed `.json` entry isn't refused;
+    one test provisions a typed native plan and one a typed Docker plan through
+    `requireValidGameServerPolicies` (today both fail closed).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/secops`.
   - **Effort:** medium.
 
@@ -452,6 +456,9 @@ them, and later tasks reuse them.
       - recovery and the one-step rollback;
       - where the recovery folder stays when grants or the agent go;
       - how to delete it by hand;
+      - (review of #427) if the agent's helper is stopped between the edit's two renames (its 10 s
+        limit), the file may be changed while rollback answers `no-recovery`; the agent replies
+        "failed", so read the file again before another change;
     - **restarts** and `requireStopped`;
     - **the disclosure,** as the amendment words it;
     - `pnpm lint` passes.
