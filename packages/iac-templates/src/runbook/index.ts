@@ -147,12 +147,16 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     ...networkSection(plan, environments),
     "## Connect to the server",
     "",
-    ...serverCommands(plan, [
-      ssh,
-      ...(ip === undefined
-        ? [`# without a global install: ssh -i ${keyPath} deploy@$(npx ${statusIp})`]
-        : []),
-    ]),
+    ...serverCommands(
+      plan,
+      [
+        ssh,
+        ...(ip === undefined
+          ? [`# without a global install: ssh -i ${keyPath} deploy@$(npx ${statusIp})`]
+          : []),
+      ],
+      keyPath,
+    ),
     "",
     deployKeyStored(plan, environments),
     "secret). Password login and root login are disabled on the server.",

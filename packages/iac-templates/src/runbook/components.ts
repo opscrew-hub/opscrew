@@ -16,6 +16,7 @@ import { usesCloudflare } from "../predicates";
 import { STORAGE_NAMES } from "../prices";
 import { cronMemoryMb, FILES_VOLUME, garageFolder, serverDataFolder } from "../runtime/components";
 import { dataRoot } from "../runtime/data-root";
+import { nativeRemoteServices } from "../runtime/linuxgsm";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
@@ -63,6 +64,8 @@ function dataPlace(plan: DeployPlan, service: DeployPlan["services"][number]): s
  * external services; `backups` says how the server is backed up.
  */
 export function dataCell(plan: DeployPlan, backups: string, external: string): string {
+  const remote = linuxGsmOf(plan) === undefined ? [] : nativeRemoteServices(plan);
+  if (remote.length > 0) return nativeDataCell(plan, remote, backups);
   const services = enabledServices(plan);
   const sqlite = plan.storage?.sqlite !== undefined;
   const stores = [
@@ -82,6 +85,46 @@ export function dataCell(plan: DeployPlan, backups: string, external: string): s
   return `${listText(stores)} on the server, data in ${listText(places)} (see Components); ${backups}`;
 }
 
+/** `PostgreSQL 17`. */
+function storeName(service: DeployPlan["services"][number]): string {
+  return `${serviceSpec(service.kind).title} ${service.version}`;
+}
+
+/** Where `services` keep their data on one server: its data folder, Docker volumes, or both. */
+function dataPlaces(plan: DeployPlan, services: DeployPlan["services"]): string {
+  const folder = services.some((s) => serviceSpec(s.kind).namedVolume !== true);
+  const volumes = services.some((s) => serviceSpec(s.kind).namedVolume === true);
+  return listText([
+    ...(folder ? [`\`${dataRoot(plan)}\``] : []),
+    ...(volumes ? ["Docker volumes"] : []),
+  ]);
+}
+
+/**
+ * {@link dataCell} of a native game with services on other servers (093): the game server's
+ * services, then each other server's, each named with where its data is.
+ */
+function nativeDataCell(
+  plan: DeployPlan,
+  remote: ReturnType<typeof nativeRemoteServices>,
+  backups: string,
+): string {
+  const services = enabledServices(plan);
+  const serverOf = new Map(remote.map((r) => [r.service, r.server]));
+  const local = services.filter((s) => !serverOf.has(s.name));
+  const servers = [...new Set(remote.map((r) => r.server))];
+  const parts = [
+    ...(local.length > 0
+      ? [`${listText(local.map(storeName))} on the game server, data in ${dataPlaces(plan, local)}`]
+      : []),
+    ...servers.map((server) => {
+      const there = services.filter((s) => serverOf.get(s.name) === server);
+      return `${listText(there.map(storeName))} on the server \`${server}\`, data in ${dataPlaces(plan, there)} there`;
+    }),
+  ];
+  return `${parts.join("; ")} (see Components); ${backups}`;
+}
+
 /**
  * "Components": each container of the app's Compose project (on a server) or stack (in the
  * user's Portainer) with what it runs, its memory limit and where it keeps its data
@@ -95,6 +138,14 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
   const jobs = cron.filter((job) => job.enabled);
   const cronMb = cronMemoryMb(plan);
   const native = linuxGsmOf(plan);
+  // A native game's services on other servers (093) get a table of their own, by server.
+  const remote = new Map(
+    (native === undefined ? [] : nativeRemoteServices(plan)).map((r) => [r.service, r.server]),
+  );
+  const serviceRow = (service: DeployPlan["services"][number], server?: string) => {
+    const spec = serviceSpec(service.kind);
+    return `| \`${service.name}\` |${server === undefined ? "" : ` \`${server}\` |`} ${spec.title} ${service.version} (${spec.licence.id}) | ${service.memoryMb} MB | ${dataPlace(plan, service)} |`;
+  };
   const rows = [
     native !== undefined
       ? `| LinuxGSM | \`${native.serverScript}\` | ${native.memoryMb === undefined ? "No unit limit" : `${native.memoryMb} MB`} | \`/srv/gamesrv/${plan.app.name}\` |`
@@ -108,10 +159,9 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     ...(cronMb === undefined
       ? []
       : [`| \`cron\` | the cron jobs below, with supercronic | ${cronMb} MB | |`]),
-    ...enabledServices(plan).map((service) => {
-      const spec = serviceSpec(service.kind);
-      return `| \`${service.name}\` | ${spec.title} ${service.version} (${spec.licence.id}) | ${service.memoryMb} MB | ${dataPlace(plan, service)} |`;
-    }),
+    ...enabledServices(plan)
+      .filter((service) => !remote.has(service.name))
+      .map((service) => serviceRow(service)),
     ...companionsOf(plan).map((companion) => {
       const mounts = (companion.volumes ?? []).map(
         (m) =>
@@ -131,7 +181,9 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
           "The game runs under systemd and owns its game ports.",
           ...(rows.length > 1
             ? [
-                `Supporting containers use the Compose project \`${project}\` in \`${appDir(plan)}\`.`,
+                remote.size > 0
+                  ? `Supporting containers on the game server use the Compose project \`${project}\` in \`${appDir(plan)}\`.`
+                  : `Supporting containers use the Compose project \`${project}\` in \`${appDir(plan)}\`.`,
               ]
             : []),
         ]
@@ -151,6 +203,19 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     "|---|---|---|---|",
     ...rows,
     "",
+    ...(remote.size === 0
+      ? []
+      : [
+          `On other servers, each in the Compose project \`${project}\` in \`${appDir(plan)}\` on its server:`,
+          "",
+          "| Component | Server | Runs | Memory limit | Data |",
+          "|---|---|---|---|---|",
+          ...enabledServices(plan).flatMap((service) => {
+            const server = remote.get(service.name);
+            return server === undefined ? [] : [serviceRow(service, server)];
+          }),
+          "",
+        ]),
   ];
   if (jobs.length > 0) {
     lines.push(

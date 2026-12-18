@@ -413,20 +413,35 @@ export function fixForward(plan: DeployPlan): string {
     : `- **With git:** revert the bad commit and push to \`${branch}\`; the workflow deploys the reverted code.`;
 }
 
-/** A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>`. */
-export function serverCommands(plan: DeployPlan, login: readonly string[]): string[] {
+/**
+ * A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>`. A
+ * native game with services on other servers (093) gets one more block per such server: the
+ * deploy key `keyPath` at the server's private address, and its containers.
+ */
+export function serverCommands(
+  plan: DeployPlan,
+  login: readonly string[],
+  keyPath: string,
+): string[] {
   if (linuxGsmOf(plan) !== undefined) {
+    const remote = nativeRemoteServices(plan);
+    const servers = [...new Map(remote.map((r) => [r.server, r.address])).entries()];
     return [
       "```bash",
       ...login,
       `systemctl status ${linuxGsmService(plan)}`,
       ...(hasSupportingServices(plan) ? [`cd ${appDir(plan)}`, "docker compose ps"] : []),
-      ...[...new Set(nativeRemoteServices(plan).map(({ server }) => server))].flatMap((server) => [
-        `# On the server ${server}, logged in the same way at that server's address:`,
+      "```",
+      ...servers.flatMap(([server, address]) => [
+        "",
+        `The server \`${server}\`, over the private network (with this computer on it, see "Devices and SSH"):`,
+        "",
+        "```bash",
+        `ssh -i ${keyPath} deploy@${address}`,
         `cd ${appDir(plan)}`,
         "docker compose ps",
+        "```",
       ]),
-      "```",
     ];
   }
   return [

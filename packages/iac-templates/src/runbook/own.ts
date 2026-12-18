@@ -6,11 +6,12 @@ import {
   serviceOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { appDir } from "../edge";
 import { providerBucket } from "../infra/storage";
 import { usesCloudflare } from "../predicates";
 import { siteHosts } from "../runtime";
 import { dataRoot } from "../runtime/data-root";
-import { hasSupportingServices } from "../runtime/linuxgsm";
+import { hasSupportingServices, nativeRemoteServices } from "../runtime/linuxgsm";
 import { artefactsFolder } from "../runtime-dir";
 import {
   homeIpv4,
@@ -68,6 +69,7 @@ export function renderOwnRunbook(
   const cloudflare = usesCloudflare(plan);
   const proxied = cloudflare && plan.dns.proxied;
   const native = linuxGsmOf(plan) !== undefined;
+  const remote = native ? nativeRemoteServices(plan) : [];
   const hasWeb = !native && webProcessOf(plan) !== undefined;
   const hosts = siteHosts(plan);
   const url = hasWeb
@@ -153,7 +155,7 @@ export function renderOwnRunbook(
     "",
     "Your own login keeps working as before (with your key). To work as the deploy user:",
     "",
-    ...serverCommands(plan, [`ssh ${port}-i ${keyPath} deploy@${server}`]),
+    ...serverCommands(plan, [`ssh ${port}-i ${keyPath} deploy@${server}`], keyPath),
     "",
     `\`<server>\` is the address you gave OpsCrew; it is not written in this repository. \`${status}\` shows it on the`,
     `machine that ran \`${provision}\`.`,
@@ -181,18 +183,33 @@ export function renderOwnRunbook(
           "",
         ]
       : []),
-    ...(native && !hasSupportingServices(plan)
-      ? []
-      : [
-          `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on this server, \`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a`,
-          `schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the server; \`${opscrew(plan, "restore <id>", environments)}\``,
-          `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the server itself: back it up the`,
-          "way your hosting provider or your own setup allows, and keep copies somewhere else.",
+    ...(remote.length > 0
+      ? [
+          `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on the server each service runs on (${remote.map((r) => `\`${r.service}\` on \`${r.server}\``).join(", ")}${hasSupportingServices(plan) ? ", the others on the game server" : ""}),`,
+          `\`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the`,
+          `servers; \`${opscrew(plan, "restore <id>", environments)}\` puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the servers`,
+          "themselves: back them up the way your hosting provider or your own setup allows, and keep copies somewhere else.",
           "",
-        ]),
+        ]
+      : native && !hasSupportingServices(plan)
+        ? []
+        : [
+            `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on this server, \`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a`,
+            `schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the server; \`${opscrew(plan, "restore <id>", environments)}\``,
+            `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the server itself: back it up the`,
+            "way your hosting provider or your own setup allows, and keep copies somewhere else.",
+            "",
+          ]),
   ];
   if (serviceOf(plan, "postgres")) {
-    lines.push("You can also dump the database by hand, for example:", "", ...DATABASE_DUMP);
+    const db = remote.find((r) => r.service === serviceOf(plan, "postgres")?.name);
+    lines.push(
+      db === undefined
+        ? "You can also dump the database by hand, for example:"
+        : `You can also dump the database by hand on the server \`${db.server}\`, in \`${appDir(plan)}\`, for example:`,
+      "",
+      ...DATABASE_DUMP,
+    );
   }
 
   if (portainer !== undefined) {

@@ -88,29 +88,100 @@ describe("the runbook of a native LinuxGSM game", () => {
       ).toContain("| `db` | `data` | 100.64.0.11:5432, over the private network |");
     });
 
-    it("shows the extra server's containers the way a Docker app's runbook does", () => {
-      const plan = nativeServersPlan({ host: "own", game: "armarserver" });
-      expect(serverCommands(plan, ["ssh -i key deploy@<server>"])).toEqual([
+    it("gives each extra server's ssh line and containers the way a Docker app's runbook does", () => {
+      const key = "~/.opscrew/projects/shop-0123456789ab/deploy_key";
+      const after = [
+        "",
+        'The server `data`, over the private network (with this computer on it, see "Devices and SSH"):',
+        "",
         "```bash",
-        "ssh -i key deploy@<server>",
-        "systemctl status opscrew-gamesrv-bot.service",
-        "# On the server data, logged in the same way at that server's address:",
+        `ssh -i ${key} deploy@10.200.4.2`,
         "cd /srv/apps/bot",
         "docker compose ps",
         "```",
+      ];
+      const plan = nativeServersPlan({ host: "own", game: "armarserver" });
+      expect(serverCommands(plan, ["ssh -i key deploy@<server>"], key)).toEqual([
+        "```bash",
+        "ssh -i key deploy@<server>",
+        "systemctl status opscrew-gamesrv-bot.service",
+        "```",
+        ...after,
       ]);
       const both = nativeServersPlan({ host: "own", game: "armarserver", serviceOnGameHost: true });
-      expect(serverCommands(both, ["ssh -i key deploy@<server>"])).toEqual([
+      expect(serverCommands(both, ["ssh -i key deploy@<server>"], key)).toEqual([
         "```bash",
         "ssh -i key deploy@<server>",
         "systemctl status opscrew-gamesrv-bot.service",
         "cd /srv/apps/bot",
         "docker compose ps",
-        "# On the server data, logged in the same way at that server's address:",
-        "cd /srv/apps/bot",
-        "docker compose ps",
         "```",
+        ...after,
       ]);
+      for (const host of ["own", "hetzner"] as const) {
+        expect(runbook(nativeServersPlan({ host, game: "armarserver" }))).toContain(
+          `ssh -i ${key} deploy@10.200.4.2`,
+        );
+      }
+      expect(
+        runbook(nativeServersPlan({ host: "hetzner", game: "armarserver", meshOnly: true })),
+      ).toContain(`ssh -i ${key} deploy@100.64.0.11`);
+    });
+
+    it("names the database's real server in At a glance", () => {
+      expect(runbook(nativeServersPlan({ host: "hetzner", game: "armarserver" }))).toContain(
+        "| Database | PostgreSQL 17 on the server `data`, data in `/srv/data/bot` there (see Components); Hetzner automated backups are on |",
+      );
+      const both = runbook(
+        nativeServersPlan({ host: "own", game: "mcserver", serviceOnGameHost: true }),
+      );
+      expect(both).toMatch(
+        /\| Database \| Valkey \S+ on the game server, data in `\/srv\/data\/sandbox`; MariaDB \S+ on the server `data`, data in `\/srv\/data\/sandbox` there \(see Components\);/,
+      );
+    });
+
+    it("lists the service under its own server in Components, not as a container on the game host", () => {
+      const text = runbook(nativeServersPlan({ host: "own", game: "mcserver" }));
+      const start = text.indexOf("## Components");
+      const components = text.slice(start, text.indexOf("\n## ", start + 3));
+      expect(components).not.toContain("Supporting containers use the Compose project");
+      expect(components).toMatch(
+        /\| LinuxGSM \| `mcserver` \| No unit limit \| `\/srv\/gamesrv\/sandbox` \|\n\n/,
+      );
+      expect(components).toContain(
+        "On other servers, each in the Compose project `sandbox` in `/srv/apps/sandbox` on its server:",
+      );
+      expect(components).toMatch(
+        /\| `mysql` \| `data` \| MariaDB \S+ \(GPL-2\.0\) \| 384 MB \| `\/srv\/data\/sandbox\/mysql` \|/,
+      );
+      const both = runbook(
+        nativeServersPlan({ host: "own", game: "mcserver", serviceOnGameHost: true }),
+      );
+      expect(both).toContain(
+        "Supporting containers on the game server use the Compose project `sandbox` in `/srv/apps/sandbox`.",
+      );
+    });
+
+    it("describes the game, not Docker processes, in the network table's app row", () => {
+      expect(runbook(nativeServersPlan({ host: "own", game: "armarserver" }))).toContain(
+        "| `app` | your own server | the game (`armarserver`, under systemd) | 10.200.4.1, UDP 51820 (`wg-opscrew0`) |",
+      );
+      expect(
+        runbook(nativeServersPlan({ host: "own", game: "mcserver", serviceOnGameHost: true })),
+      ).toContain(
+        "| `app` | your own server | the game (`mcserver`, under systemd), Valkey (`cache`) |",
+      );
+    });
+
+    it("covers the service on data in the own-server Backups section", () => {
+      const text = runbook(nativeServersPlan({ host: "own", game: "armarserver" }));
+      const start = text.indexOf("## Backups");
+      const backups = text.slice(start, text.indexOf("\n## ", start + 3));
+      expect(backups).toContain("Copy the game folder `/srv/gamesrv/bot` off the server");
+      expect(backups).toContain(
+        "`opscrew snapshot` takes a snapshot of the app's data on the server each service runs on (`db` on `data`)",
+      );
+      expect(backups).toContain("OpsCrew cannot back up the servers\nthemselves");
     });
 
     it("prints no login value and no private key", () => {
