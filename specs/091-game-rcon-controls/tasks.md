@@ -286,6 +286,8 @@ reuse them.
     - if the framing differs from BERCon, the lead renames or changes the protocol in plan.md before
       T9104 merges.
   - **Depends:** the founder. Beside wave 2.
+  - **Accept also (T9104's report):** if the transcripts show another `identityId` shape, change
+    `GAME_CONTROL_HANDLERS["bans.remove"]`'s pattern (today a UUID, `maxLength` 36) and its test.
 
 ## Wave 3: the agents on the server
 
@@ -390,6 +392,9 @@ reuse them.
       of each);
     - **the summary line:** a separate line lists each control, the protocol, dialect, port, where
       it is reachable and the permission; it is absent without the new fields.
+  - **Accept also (T9104's report):** the declared `game.rcon` description no longer says "With
+    console: rcon only" (re-pin the declared-schema hash); a declared app setting both `game.rcon`
+    and `game.agent.rcon` is refused with a plain message naming which to keep.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`.
   - **Effort:** high.
 
