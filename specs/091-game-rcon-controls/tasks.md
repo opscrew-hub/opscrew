@@ -98,7 +98,7 @@ reuse them.
   - **Depends:** the founder. T9104, and every line of T9106, T9107, T9111 to T9116 that needs
     `bercon`, a dialect, a moderation handler or native RCON, merge only after this.
 
-- [ ] T9103 (lead, shared: plan-schema) Controls, the `source` protocol field, handlers over actions
+- [x] T9103 (lead, shared: plan-schema) Controls, the `source` protocol field, handlers over actions
   - **Owns:**
     - in `packages/plan-schema`: `src/game-server.ts` (`controls`, `GameControlSchema`, the
       parameter schemas, `GAME_CONTROL_HANDLERS` for the action handlers and `test.ping`,
@@ -246,6 +246,9 @@ reuse them.
       for integers, booleans, enums and `playerId`; lengths for strings, names and `identityId`s;
       never an answer's text;
     - **one at a time:** a second control while one runs is `busy`, at once.
+  - **Accept also (review of #425):** a `string` value is tested against
+    `new RegExp("^(?:" + pattern + ")$", "u")`, never the bare pattern, so a top-level alternation
+    such as `^a|b$` refuses `a-free-text`; one test.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
   - **Effort:** high.
 

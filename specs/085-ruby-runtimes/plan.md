@@ -28,6 +28,13 @@
 - **Detection:** `detectRubyRuntime(root, appDir)` stands alone like `detectPythonRuntime`. It reads the Gemfile's gems outside the development and test groups, through `Gemfile.lock`'s specs, and the Ruby version from `.ruby-version`, then the lockfile's `RUBY VERSION`, then the Gemfile's `ruby` line.
 - **Pins and asset gems:** T8503's Accept now covers a digest per supported version, and the `jsbundling`, `cssbundling`, `tailwindcss` and `dartsass` gems.
 
+## Lead decisions (#419 review, 2026-12-17)
+
+- **No `read_only: true` in production Compose,** as 084 decided (`specs/084-python-runtimes/plan.md`):
+  the image is root-owned with only `tmp`, the volumes and the tmpfs writable by uid 10001, and the
+  Docker smoke tests run the image with a read-only root. FR-8503's `read_only` holds for those
+  tests, not for the rendered Compose file.
+
 ## Lead decisions (T8503, 2026-12-17)
 
 - **Base images:** `ruby:<minor>-slim-trixie`, pinned by digest for 3.3, 3.4 and 4.0. The Debian release is named in the tag so a pin refresh never moves to a new Debian with other package names. A test keeps the schema's versions and the pins in step.

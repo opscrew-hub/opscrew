@@ -4908,6 +4908,10 @@
                 "passwordVar": {
                   "type": "string",
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "protocol": {
+                  "type": "string",
+                  "enum": ["source"]
                 }
               },
               "required": ["port", "passwordVar"],
@@ -5118,6 +5122,153 @@
                     "additionalProperties": false
                   }
                 ]
+              }
+            },
+            "query": {
+              "type": "object",
+              "properties": {
+                "protocol": {
+                  "type": "string",
+                  "enum": ["a2s"]
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              },
+              "required": ["protocol", "port"],
+              "additionalProperties": false
+            },
+            "controls": {
+              "maxItems": 32,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{1,31}\\.[a-z][a-z0-9-]{1,31}$"
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 999
+                  },
+                  "handler": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "stop",
+                      "restart",
+                      "status",
+                      "console-stream",
+                      "world-backup",
+                      "game-update",
+                      "test.ping"
+                    ]
+                  },
+                  "requires": {
+                    "type": "object",
+                    "properties": {
+                      "runtime": {
+                        "type": "string",
+                        "enum": ["docker", "linuxgsm"]
+                      },
+                      "console": {
+                        "type": "string",
+                        "enum": ["attach", "linuxgsm", "rcon"]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "params": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-zA-Z0-9]{0,31}$"
+                    },
+                    "additionalProperties": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "string"
+                            },
+                            "pattern": {
+                              "type": "string"
+                            },
+                            "maxLength": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 128
+                            }
+                          },
+                          "required": ["type", "pattern", "maxLength"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "integer"
+                            },
+                            "min": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "max": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": ["type", "min", "max"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "boolean"
+                            }
+                          },
+                          "required": ["type"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "type": {
+                              "type": "string",
+                              "const": "enum"
+                            },
+                            "values": {
+                              "minItems": 1,
+                              "maxItems": 32,
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64,
+                                "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+                              }
+                            }
+                          },
+                          "required": ["type", "values"],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  }
+                },
+                "required": ["id", "version", "handler"],
+                "additionalProperties": false
               }
             },
             "updateLimits": {
