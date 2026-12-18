@@ -7,6 +7,7 @@ import {
   GameServerAgentSchema,
   type GameServerBackupLimits,
   type GameServerConsole,
+  type GameServerQuery,
   type GameServerRcon,
   type GameServerTypedConfig,
   GameServerTypedConfigSchema,
@@ -55,6 +56,14 @@ export const GAME_AGENT_NETWORK = "game-agent";
  * `internal` reach that port too, behind the generated password.
  */
 export const GAME_RCON_NETWORK = "game-rcon";
+
+/**
+ * With `gameServer.agent.query`, the network (`internal: true`, no way out) that only `app` and
+ * `opscrew-game-agent` join, on which the agent asks the game for its player counts (feature 090,
+ * ADR 0043's 2026-12-17 amendment). Separate from {@link GAME_RCON_NETWORK}, so each network has
+ * one reason to exist.
+ */
+export const GAME_QUERY_NETWORK = "game-query";
 
 /** Memory limit (MB) for the game-server action agent container. */
 export const GAME_AGENT_MEMORY_MB = 64;
@@ -179,6 +188,8 @@ export interface GameAgentBoundsManifest {
   console?: Exclude<GameServerConsole, "attach">;
   /** RCON's port and password variable, with `console: rcon`. */
   rcon?: GameServerRcon;
+  /** The game's query protocol and port, with `gameServer.agent.query` (feature 090). */
+  query?: GameServerQuery;
   disclosure: string;
 }
 
@@ -202,11 +213,17 @@ export function gameConsoleOf(plan: Pick<DeployPlan, "gameServer">): GameServerC
   return agent.console ?? "attach";
 }
 
+/** The game's query protocol and port in `plan`, from its enabled agent (feature 090). */
+function gameQueryOf(plan: Pick<DeployPlan, "gameServer">): GameServerQuery | undefined {
+  return gameServerAgentOf(plan)?.query;
+}
+
 /**
  * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
  * game-server action agent's standing-approval bounds, with `console: linuxgsm` what the console
- * relay's tmux socket reaches (the 2026-12-10 amendment), and with `console: rcon` what the private
- * network and the game's inspect reach (the 2026-12-11 amendment).
+ * relay's tmux socket reaches (the 2026-12-10 amendment), with `console: rcon` what the private
+ * network and the game's inspect reach (the 2026-12-11 amendment), and in Docker with a game query
+ * what its private network reaches (the 2026-12-17 amendment).
  */
 export function gameServerBoundsDisclosure(
   plan?: Pick<DeployPlan, "app" | "environment" | "gameServer">,
@@ -252,6 +269,12 @@ export function gameServerBoundsDisclosure(
         `redaction already requires; it still mounts none of the app's env files. The game's RCON ` +
         `port is also reachable from the app's other services on its internal network, as every ` +
         `port the game listens on is, behind the generated 32-character password.`
+      : "") +
+    (plan !== undefined && gameQueryOf(plan) !== undefined
+      ? ` With a game query, the agent and the game share a network, \`${GAME_QUERY_NETWORK}\`, ` +
+        `that no other container joins: a tampered agent can reach any port of the game's ` +
+        `container on it, not only the query port (Docker can't limit a network to one port), as ` +
+        `with RCON's network.`
       : "")
   );
 }
@@ -412,12 +435,22 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
 }
 
 /**
- * The networks of the game's `app` service with `console: rcon` (and `console-command`): its
- * project's `internal` and {@link GAME_RCON_NETWORK}, on which the agent reaches RCON. `{}`
- * otherwise, keeping `app` as it was.
+ * The networks of the game's `app` service: its project's `internal`, with `console: rcon` (and
+ * `console-command`) {@link GAME_RCON_NETWORK}, on which the agent reaches RCON, and with a game
+ * query {@link GAME_QUERY_NETWORK}, on which it asks the game for its counts. `{}` with neither,
+ * keeping `app` as it was.
  */
 export function gameAgentAppNetworks(plan: DeployPlan): { networks?: string[] } {
-  return gameConsoleOf(plan) === "rcon" ? { networks: ["internal", GAME_RCON_NETWORK] } : {};
+  const rcon = gameConsoleOf(plan) === "rcon";
+  const query = gameQueryOf(plan) !== undefined;
+  if (!rcon && !query) return {};
+  return {
+    networks: [
+      "internal",
+      ...(rcon ? [GAME_RCON_NETWORK] : []),
+      ...(query ? [GAME_QUERY_NETWORK] : []),
+    ],
+  };
 }
 
 /** The game's data folder and, with `game-update`, the agent's control folder read-only. */
@@ -524,6 +557,8 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
       ? { console: agent.console }
       : {}),
     ...(agent.rcon !== undefined ? { rcon: { ...agent.rcon } } : {}),
+    // Only when set, so the bounds of plans without a query keep their bytes and their hash.
+    ...(agent.query !== undefined ? { query: { ...agent.query } } : {}),
     disclosure: gameServerBoundsDisclosure(plan),
   };
 }
@@ -573,11 +608,19 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
   const hash = gameAgentBoundsHash(plan);
   if (agent === undefined || hash === undefined) return undefined;
   const typed = gameAgentTypedConfigLine(plan);
+  const query = agent.query;
+  const queryLine =
+    query === undefined
+      ? ""
+      : `Game query (ADR 0043, 2026-12-17 amendment): while it answers status for a running game, ` +
+        `the agent asks the game itself, on the server, for its player counts and map with ` +
+        `${query.protocol} on port ${query.port}: at most two datagrams a query, one query at a ` +
+        `time, a result kept 10 seconds, and never to another host or port. `;
   return (
     `Game-server standing approval (ADR 0043): permits [${agent.allowedActions.join(", ")}] ` +
     `on ${plan.app.name} (${environmentName(plan)}); root-owned bounds at ` +
     `${gameAgentHostBoundsPath(plan)} with SHA-256 ${hash} (any change to these bounds requires ` +
-    `a new hash-approved host plan). ${typed === undefined ? "" : `${typed} `}${gameServerBoundsDisclosure(plan)}`
+    `a new hash-approved host plan). ${typed === undefined ? "" : `${typed} `}${queryLine}${gameServerBoundsDisclosure(plan)}`
   );
 }
 
@@ -606,7 +649,10 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   };
   const scriptFile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/game-agent.mjs`,
-    content: renderGameAgentScript({ typedConfigs: gameAgentManifestVersion(plan) === 2 }),
+    content: renderGameAgentScript({
+      typedConfigs: gameAgentManifestVersion(plan) === 2,
+      query: agent.query !== undefined,
+    }),
     kind: "runtime",
   };
   const relayFile: RenderedFile[] =
@@ -708,7 +754,9 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
  *   user;
  * - with `console: rcon`, the agent also joins {@link GAME_RCON_NETWORK} (`internal: true`), which
- *   only `app` shares ({@link gameAgentAppNetworks}).
+ *   only `app` shares ({@link gameAgentAppNetworks});
+ * - with a game query, the agent also joins {@link GAME_QUERY_NETWORK} (`internal: true`), which
+ *   only `app` shares: nothing is published, and the scoped proxy gains no route.
  * The agent takes the console's delivery and RCON's settings from the approved bounds.
  */
 export function gameAgentServices(
@@ -776,6 +824,7 @@ export function gameAgentServices(
   const relay = gameConsoleOf(plan) === "linuxgsm";
   if (relay) volumes.push(`${GAME_CONSOLE_VOLUME}:${GAME_AGENT_CONTAINER_CONSOLE_DIR}`);
   const rcon = gameConsoleOf(plan) === "rcon";
+  const query = agent.query !== undefined;
 
   const service = {
     image: IMAGES.nodeAlpine.ref,
@@ -796,7 +845,11 @@ export function gameAgentServices(
       ...(opscrewVersion !== undefined ? { OPSCREW_VERSION: opscrewVersion } : {}),
     },
     volumes,
-    networks: [GAME_AGENT_NETWORK, ...(rcon ? [GAME_RCON_NETWORK] : [])],
+    networks: [
+      GAME_AGENT_NETWORK,
+      ...(rcon ? [GAME_RCON_NETWORK] : []),
+      ...(query ? [GAME_QUERY_NETWORK] : []),
+    ],
     read_only: true,
     ...memoryLimit(GAME_AGENT_MEMORY_MB),
     ...hardened({ noCapabilities: true }),
@@ -814,6 +867,7 @@ export function gameAgentServices(
     networks: {
       [GAME_AGENT_NETWORK]: {},
       ...(rcon ? { [GAME_RCON_NETWORK]: { internal: true } } : {}),
+      ...(query ? { [GAME_QUERY_NETWORK]: { internal: true } } : {}),
     },
     volumes: {
       [GAME_AGENT_PROXY_VOLUME]: {},

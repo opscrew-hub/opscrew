@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { createSocket as createUdpSocket, type Socket as UdpSocket } from "node:dgram";
 import fs, {
   chmodSync,
   existsSync,
@@ -18,7 +19,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
-import { GAME_CONFIG_SCRIPT } from "@opscrew/server-agent";
+import { GAME_QUERY_PROTOCOLS } from "@opscrew/plan-schema";
+import {
+  GAME_CONFIG_SCRIPT,
+  GAME_QUERY_PROTOCOLS_SPOKEN,
+  GameQuerySampleSchema,
+} from "@opscrew/server-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 import {
@@ -177,6 +183,8 @@ async function loadAgent<T extends Agent = Agent>(
     expect(script).toContain(line);
     script = script.replace(line, local);
   }
+  // In query mode, the game's query is reached on this computer too.
+  script = script.replace("const QUERY_HOST = SERVICE;", 'const QUERY_HOST = "127.0.0.1";');
   const main = script.indexOf("main().catch(");
   expect(main).toBeGreaterThan(-1);
   const file = at(`agent-${randomBytes(4).toString("hex")}.mjs`);
@@ -1642,5 +1650,328 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
       return (found ?? "").replaceAll("\\/", "/");
     };
     expect(literal(GAME_CONFIG_EDIT_CHECKS)).toBe(literal(GAME_CONFIG_SCRIPT));
+  });
+});
+
+describe("the game-server agent's game query in status (feature 090)", () => {
+  /** A distinctive server name, folder and game, none of which may come out of the agent. */
+  const HIDDEN = ["OpsCrew fixture hidden server", "hidden-folder", "Hidden Game"];
+  const SCENARIO = "{ECC61978EDCC2B5A}Missions/23_Campaign.conf";
+  const CHALLENGE = Buffer.from([0x0a, 0x0b, 0x0c, 0x0d]);
+  const cstr = (text: string) => Buffer.concat([Buffer.from(text, "utf8"), Buffer.from([0])]);
+  /** Arma Reforger's A2S_INFO reply (research.md R3's layout): 0 of 64 players, its scenario. */
+  const REFORGER = Buffer.concat([
+    Buffer.from([0xff, 0xff, 0xff, 0xff, 0x49, 17]),
+    cstr(HIDDEN[0] ?? ""),
+    cstr(SCENARIO),
+    cstr(HIDDEN[1] ?? ""),
+    cstr(HIDDEN[2] ?? ""),
+    // App id 0, 0 players, 64 max, 0 bots, dedicated, Linux, public, no VAC.
+    Buffer.from([0x00, 0x00, 0, 64, 0, 0x64, 0x6c, 0, 0]),
+    cstr("1.2.76"),
+  ]);
+  /** A split reply, which reads as malformed. */
+  const SPLIT = Buffer.from([0xff, 0xff, 0xff, 0xfe, 1, 0, 0, 0, 2, 0]);
+
+  type Mode = "info" | "challenge" | "silent" | "malformed";
+  interface FakeGame {
+    port: number;
+    datagrams: Buffer[];
+  }
+  let games: UdpSocket[] = [];
+
+  /** A fake game answering A2S on the loopback address, recording every datagram it gets. */
+  async function fakeGame(mode: Mode = "info"): Promise<FakeGame> {
+    const socket = createUdpSocket("udp4");
+    games.push(socket);
+    const datagrams: Buffer[] = [];
+    socket.on("message", (message, from) => {
+      datagrams.push(message);
+      const reply = (bytes: Buffer) => socket.send(bytes, from.port, from.address);
+      if (mode === "silent") return;
+      if (mode === "malformed") reply(SPLIT);
+      else if (mode === "challenge" && !message.subarray(25).equals(CHALLENGE)) {
+        reply(Buffer.concat([Buffer.from([0xff, 0xff, 0xff, 0xff, 0x41]), CHALLENGE]));
+      } else reply(REFORGER);
+    });
+    await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+    return { port: socket.address().port, datagrams };
+  }
+
+  afterEach(async () => {
+    await Promise.all(
+      games.map((socket) => new Promise<void>((resolve) => socket.close(() => resolve()))),
+    );
+    games = [];
+  });
+
+  const STATUS = { ...BOUNDS, allowedActions: ["status", "stop"] };
+  const boundsFor = (query: unknown) => ({ ...STATUS, query });
+  const status = (requestId: string, more: Record<string, unknown> = {}) => ({
+    requestId,
+    action: "status",
+    ...more,
+  });
+  const loadQuery = () =>
+    loadAgent<Agent & { queryHello(bounds: object): object }>(
+      renderGameAgentScript({ query: true }),
+      "export { queryHello };\n",
+    );
+  const fixtureScript = () =>
+    readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8");
+  /** The reply's query, checked against the readers' schema. */
+  const sampleOf = (reply: Reply) => {
+    expect(GameQuerySampleSchema.safeParse(reply.query).success, JSON.stringify(reply)).toBe(true);
+    return reply.query as Record<string, unknown>;
+  };
+
+  it("speaks exactly the protocols the plan's schema allows", () => {
+    expect([...GAME_QUERY_PROTOCOLS_SPOKEN]).toEqual([...GAME_QUERY_PROTOCOLS]);
+  });
+
+  it("adds an ok sample to status for a running game, recording only its state in the audit", async () => {
+    const secret = fakeSecret("generic-password", "game-query");
+    gameEnv = [`GAME_PASSWORD=${secret}`];
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-1"),
+    );
+    expect(reply).toEqual({
+      ok: true,
+      requestId: "q-1",
+      status: "running",
+      image: "sha256:game",
+      query: {
+        v: 1,
+        protocol: "a2s",
+        state: "ok",
+        sampledAt: expect.any(String),
+        players: 0,
+        maxPlayers: 64,
+        bots: 0,
+        map: SCENARIO,
+      },
+    });
+    sampleOf(reply);
+    expect(game.datagrams).toHaveLength(1);
+    expect(audit().at(-1)).toEqual({
+      ts: expect.any(String),
+      requestId: "q-1",
+      action: "status",
+      outcome: "ok",
+      query: "ok",
+    });
+    const everything = JSON.stringify([reply, audit()]);
+    for (const text of [...HIDDEN, secret]) expect(everything).not.toContain(text);
+  });
+
+  it("answers the game's challenge once, with its key", async () => {
+    const game = await fakeGame("challenge");
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-2"),
+    );
+    expect(sampleOf(reply)).toMatchObject({ state: "ok", players: 0, maxPlayers: 64 });
+    expect(game.datagrams).toHaveLength(2);
+    expect(game.datagrams[0]).toHaveLength(25);
+    expect(game.datagrams[1]?.subarray(25)).toEqual(CHALLENGE);
+  });
+
+  it("gives unavailable within 1.5 seconds when the game doesn't answer, the rest of status unchanged", async () => {
+    const game = await fakeGame("silent");
+    const agent = await loadQuery();
+    const started = Date.now();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-3"),
+    );
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(1400);
+    expect(took).toBeLessThan(2500);
+    expect(sampleOf(reply)).toEqual({
+      v: 1,
+      protocol: "a2s",
+      state: "unavailable",
+      sampledAt: expect.any(String),
+    });
+    const { query: _, ...rest } = reply;
+    const legacy = await (await loadAgent()).handleAction(STATUS, status("q-3"));
+    expect(rest).toEqual(legacy);
+    expect(audit().at(-2)).toMatchObject({ query: "unavailable", outcome: "ok" });
+  });
+
+  it("gives stopped for a stopped game, sending nothing", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const bounds = boundsFor({ protocol: "a2s", port: game.port });
+    expect(await agent.handleAction(bounds, { requestId: "q-4", action: "stop" })).toMatchObject({
+      ok: true,
+    });
+    const reply = await agent.handleAction(bounds, status("q-5"));
+    expect(reply).toMatchObject({ ok: true, status: "exited" });
+    expect(sampleOf(reply)).toEqual({
+      v: 1,
+      protocol: "a2s",
+      state: "stopped",
+      sampledAt: expect.any(String),
+    });
+    expect(game.datagrams).toEqual([]);
+    expect(audit().at(-1)).toMatchObject({ requestId: "q-5", query: "stopped" });
+  });
+
+  it("gives malformed for a reply outside the limits", async () => {
+    const game = await fakeGame("malformed");
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-6"),
+    );
+    expect(sampleOf(reply)).toEqual({
+      v: 1,
+      protocol: "a2s",
+      state: "malformed",
+      sampledAt: expect.any(String),
+    });
+    expect(audit().at(-1)).toMatchObject({ query: "malformed" });
+  });
+
+  it("queries only the bounds' port, whatever host, port or protocol the request names", async () => {
+    const game = await fakeGame();
+    const elsewhere = await fakeGame();
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-7", { host: "127.0.0.1", port: elsewhere.port, protocol: "minecraft" }),
+    );
+    expect(sampleOf(reply)).toMatchObject({ protocol: "a2s", state: "ok" });
+    expect(game.datagrams).toHaveLength(1);
+    expect(elsewhere.datagrams).toEqual([]);
+  });
+
+  it("gives unsupported for a protocol it doesn't speak, running or stopped, sending nothing", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const bounds = boundsFor({ protocol: "minecraft", port: game.port });
+    const running = await agent.handleAction(bounds, status("q-8"));
+    expect(sampleOf(running)).toEqual({
+      v: 1,
+      protocol: "minecraft",
+      state: "unsupported",
+      sampledAt: expect.any(String),
+    });
+    await agent.handleAction(bounds, { requestId: "q-9", action: "stop" });
+    const stopped = await agent.handleAction(bounds, status("q-10"));
+    expect(sampleOf(stopped)).toMatchObject({ state: "unsupported" });
+    expect(game.datagrams).toEqual([]);
+    expect(audit().at(-1)).toMatchObject({ requestId: "q-10", query: "unsupported" });
+  });
+
+  it("answers status with unsupported for a bad query in the bounds, never crashing or failing", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    for (const [query, protocol] of [
+      [{ protocol: "A2S", port: game.port }, "unknown"],
+      [{ protocol: 17, port: game.port }, "unknown"],
+      [{ protocol: "a2s", port: 0 }, "a2s"],
+      [{ protocol: "a2s", port: 65536 }, "a2s"],
+      [{ protocol: "a2s", port: "27016" }, "a2s"],
+      [{}, "unknown"],
+      [null, "unknown"],
+      ["a2s", "unknown"],
+    ] as const) {
+      const reply = await agent.handleAction(boundsFor(query), status("q-11"));
+      expect(reply, JSON.stringify(query)).toMatchObject({ ok: true, status: "running" });
+      expect(sampleOf(reply)).toEqual({
+        v: 1,
+        protocol,
+        state: "unsupported",
+        sampledAt: expect.any(String),
+      });
+      expect(audit().at(-1)).toMatchObject({ requestId: "q-11", query: "unsupported" });
+    }
+    expect(game.datagrams).toEqual([]);
+  });
+
+  it("copies the shared sample into each reply, so no reply changes another", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const bounds = boundsFor({ protocol: "a2s", port: game.port });
+    const first = await agent.handleAction(bounds, status("q-12"));
+    const second = await agent.handleAction(bounds, status("q-13"));
+    // One query in the reuse window: both replies hold its sample.
+    expect(game.datagrams).toHaveLength(1);
+    expect(second.query).toEqual(first.query);
+    expect(second.query).not.toBe(first.query);
+    expect(Object.isFrozen(first.query)).toBe(false);
+    (first.query as Record<string, unknown>).players = 99;
+    const third = await agent.handleAction(bounds, status("q-14"));
+    expect(sampleOf(third)).toMatchObject({ players: 0 });
+  });
+
+  it("announces the query in its hello only with a query in the bounds", async () => {
+    const agent = await loadQuery();
+    expect(agent.queryHello(boundsFor({ protocol: "a2s", port: 17777 }))).toEqual({
+      query: { v: 1, protocol: "a2s" },
+    });
+    expect(agent.queryHello(STATUS)).toEqual({});
+    expect(renderGameAgentScript({ query: true })).toContain(
+      "actions: bounds.allowedActions, ...queryHello(bounds) }",
+    );
+    expect(renderGameAgentScript()).not.toContain("queryHello");
+    expect(renderGameAgentScript({ typedConfigs: true, query: true })).toContain(
+      "actions: bounds.allowedActions, config: CONFIG_CAPABILITY, ...queryHello(bounds) }",
+    );
+  });
+
+  it("adds no field and sends nothing in query mode with bounds without query", async () => {
+    const game = await fakeGame();
+    const reply = await (await loadQuery()).handleAction(STATUS, status("q-15"));
+    const queryAudit = audit().at(-1);
+    const legacy = await (await loadAgent()).handleAction(STATUS, status("q-15"));
+    expect(reply).toEqual(legacy);
+    expect(reply).not.toHaveProperty("query");
+    expect({ ...queryAudit, ts: "" }).toEqual({ ...audit().at(-1), ts: "" });
+    expect(game.datagrams).toEqual([]);
+  });
+
+  it("the 0.2.17 agent, given bounds with a query, answers status as before and sends nothing", async () => {
+    const game = await fakeGame();
+    const older = await loadAgent(fixtureScript());
+    const reply = await older.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-16"),
+    );
+    expect(reply).toEqual({ ok: true, requestId: "q-16", status: "running", image: "sha256:game" });
+    expect(audit().at(-1)).toEqual({
+      ts: expect.any(String),
+      requestId: "q-16",
+      action: "status",
+      outcome: "ok",
+    });
+    expect(game.datagrams).toEqual([]);
+  });
+
+  it("embeds the query only in query mode, with typed mode or without", async () => {
+    // Both fragments in one script: it loads, and status queries the game.
+    const game = await fakeGame();
+    const both = await loadAgent(renderGameAgentScript({ typedConfigs: true, query: true }));
+    const reply = await both.handleAction(
+      { ...boundsFor({ protocol: "a2s", port: game.port }), schemaVersion: 2 },
+      status("q-17"),
+    );
+    expect(sampleOf(reply)).toMatchObject({ state: "ok", players: 0, maxPlayers: 64 });
+    for (const typedConfigs of [false, true]) {
+      const query = renderGameAgentScript({ typedConfigs, query: true });
+      expect(query).toContain('import dgram from "node:dgram";');
+      expect(query).toContain("globalThis.OpsCrewGameQuery");
+      expect(query).toContain("const QUERY_HOST = SERVICE;");
+      const without = renderGameAgentScript({ typedConfigs });
+      for (const text of ["node:dgram", "OpsCrewGameQuery", "QUERY_HOST", "query"]) {
+        expect(without, text).not.toContain(text);
+      }
+    }
   });
 });
