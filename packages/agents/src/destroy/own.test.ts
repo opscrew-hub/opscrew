@@ -1,6 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  GAME_DATA_DIRS,
   HostApplyError,
   HostFactsSchema,
   type HostPlan,
@@ -12,7 +13,12 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
-import { renderWorkflowFiles, TOOLS } from "@opscrew/iac-templates";
+import {
+  GAME_AGENT_BACKUP_PREFIX,
+  GAME_AGENT_DATA_PREFIX,
+  renderWorkflowFiles,
+  TOOLS,
+} from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, withUptimeAccount } from "../check/uptime.fakes";
@@ -260,6 +266,69 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     );
     expect(result.remaining.join("\n")).toContain("`rm -rf /srv/apps/shop`");
     expect(s.host.facts.snapshotDirs).toEqual(["shop"]);
+  });
+
+  it("keeps a Docker game's world and backups without --delete-data and says where they stay (#433)", async () => {
+    const s = await deployed();
+    s.host.facts = HostFactsSchema.parse({
+      ...s.host.facts,
+      gameDataDirs: [
+        { app: "shop", dir: "game-data" },
+        { app: "shop", dir: "game-backups" },
+      ],
+    });
+    const previews: DestroyPreview[] = [];
+    const result = await runDestroy(s.deps, {
+      services: services(s),
+      confirm: async (preview) => {
+        previews.push(preview);
+        return true;
+      },
+    });
+    const kept =
+      "the game's world and server files in /srv/apps/shop/game-data, and the game's backups in /srv/apps/shop/game-backups";
+    expect(previews[0]?.hostSteps?.join("\n")).toContain(
+      "the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups and Compose volumes stay",
+    );
+    expect(s.deps.reporter.text()).toContain(
+      `The app's data on your server (/srv/data/shop and its Docker volumes, ${kept}) is kept. To delete the data as well, cancel now and run \`opscrew destroy --delete-data\`.`,
+    );
+    expect(s.handler.requests.find((r) => r.kind === "host-apply")?.details).toContain(
+      `its Docker volumes, ${kept}, stay`,
+    );
+    const remaining = result.remaining.join("\n");
+    expect(remaining).toContain(
+      "the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups",
+    );
+    expect(remaining).toContain("`rm -rf /srv/apps/shop`");
+    expect(s.host.facts.gameDataDirs).toHaveLength(2);
+  });
+
+  it("names a Docker game's world and backups among the data --delete-data deletes (#433)", async () => {
+    const s = await deployed();
+    s.host.facts = HostFactsSchema.parse({
+      ...s.host.facts,
+      gameDataDirs: [{ app: "shop", dir: "game-data" }],
+    });
+    const previews: DestroyPreview[] = [];
+    await runDestroy(s.deps, {
+      services: services(s),
+      deleteData: true,
+      confirm: async (preview) => {
+        previews.push(preview);
+        return true;
+      },
+    });
+    expect(previews[0]?.dataWarning).toContain(
+      "the game's world and server files in /srv/apps/shop/game-data",
+    );
+    expect(s.host.facts.gameDataDirs).toEqual([]);
+  });
+
+  it("keeps the world and backups folders the game agent's Compose file mounts", () => {
+    expect(GAME_DATA_DIRS).toEqual(
+      expect.arrayContaining([GAME_AGENT_DATA_PREFIX, GAME_AGENT_BACKUP_PREFIX]),
+    );
   });
 
   it("deletes the app's snapshots with --delete-data, saying the off-server copies stay in their bucket", async () => {

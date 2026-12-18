@@ -28,6 +28,7 @@ import {
   drillScheduleTag,
   EDGE_DIR,
   FAIL2BAN_JAIL_PATH,
+  GAME_DATA_DIRS,
   GRAFANA_ADMIN_CREDENTIAL,
   HASHED_RUNTIME_FILES,
   HOST_SYSCTL_KEYS,
@@ -119,6 +120,7 @@ import {
   parseDpkg,
   parseDrills,
   parseFree,
+  parseGameDataDirs,
   parseIpv4Routes,
   parseLinuxGsmInstalls,
   parseLinuxGsmUsers,
@@ -547,6 +549,21 @@ if [ -d "${APPS_DIR}" ] && [ ! -L "${APPS_DIR}" ]; then
 fi`;
 
 /**
+ * The game-server agent's data folders in the apps' folders in /srv/apps (`GAME_DATA_DIRS`), one
+ * `<app> <dir>` per line; never through a symbolic link.
+ */
+const GAME_DATA_DIRS_SNIPPET = `${APP_NAME_FN}
+if [ -d "${APPS_DIR}" ] && [ ! -L "${APPS_DIR}" ]; then
+  for d in "${APPS_DIR}"/*; do
+    app_name "\${d##*/}" || continue
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    for g in ${GAME_DATA_DIRS.join(" ")}; do
+      if [ -d "$d/$g" ] && [ ! -L "$d/$g" ]; then echo "\${d##*/} $g"; fi
+    done
+  done
+fi`;
+
+/**
  * Each app's scheduled restore drills (the `drills` step): the deploy user's lines that end in
  * `drillScheduleTag(<app>)` (`cron <app> <line>`), and for each app folder in /srv/apps with its
  * recipe (`recipe <app>`, `.drill-recipe/`) the SHA-256 of each file there (never `values.env` or
@@ -869,6 +886,7 @@ export const INSPECT_SECTIONS: readonly (readonly [string, string])[] = [
   ["previews", PREVIEWS_SNIPPET],
   ["snapshot-schedules", SNAPSHOT_SCHEDULES_SNIPPET],
   ["snapshot-dirs", SNAPSHOT_DIRS_SNIPPET],
+  ["game-data-dirs", GAME_DATA_DIRS_SNIPPET],
   ["drills", DRILLS_SNIPPET],
   ["web-filter", WEB_FILTER_SNIPPET],
   [
@@ -1323,6 +1341,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     previews: parsePreviews(text("previews")),
     snapshotSchedules: parseAppNames(text("snapshot-schedules")),
     snapshotDirs: parseAppNames(text("snapshot-dirs")),
+    gameDataDirs: parseGameDataDirs(text("game-data-dirs")),
     drills: parseDrills(text("drills")),
     webFilter: {
       ...dockerFirewall({

@@ -23,6 +23,7 @@ import {
   DnsUpdaterConfigSchema,
   type DnsUpdaterFact,
   type DnsUpdaterFiles,
+  GameDataDirSchema,
   type HostFacts,
   type Listener,
   type NetworkFacts,
@@ -1009,6 +1010,15 @@ export function parseDrills(text: string): HostFacts["drills"] {
 export function parseAppNames(text: string): string[] {
   const apps = linesOf(text).filter((app) => AppNameSchema.safeParse(app).success);
   return [...new Set(apps)].sort();
+}
+
+/** The `game-data-dirs` section's `<app> <dir>` lines (see `GameDataDirSchema`), the valid ones. */
+export function parseGameDataDirs(text: string): HostFacts["gameDataDirs"] {
+  return linesOf(text).flatMap((line) => {
+    const [app, dir, ...rest] = line.split(" ");
+    const parsed = GameDataDirSchema.safeParse({ app, dir });
+    return rest.length === 0 && parsed.success ? [parsed.data] : [];
+  });
 }
 
 /**

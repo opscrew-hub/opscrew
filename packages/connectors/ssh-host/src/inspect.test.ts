@@ -20,6 +20,7 @@ import {
   parseAddons,
   parseAppRecords,
   parseDirs,
+  parseGameDataDirs,
   parseLinuxGsmInstalls,
   parseLinuxGsmUsers,
   parseRuntimeFiles,
@@ -523,6 +524,29 @@ describe("inspectHost: the apps' records and folders (real shell)", () => {
       }
     },
   );
+});
+
+describe("inspectHost: a game agent's data folders in the apps' folders (real shell)", () => {
+  it.skipIf(!BASH_AVAILABLE)("lists each that is a folder, by app, and nothing else", () => {
+    const sh = new ShellHarness();
+    try {
+      sh.write("/srv/apps/shop/game-data/world/level.dat", "world\n");
+      sh.write("/srv/apps/shop/game-backups/world/b.tar.gz", "backup\n");
+      sh.write("/srv/apps/shop/game-control/world/request", "\n");
+      sh.write("/srv/apps/blog/game-config-recovery/world/server.properties", "\n");
+      // A file of that name is not a folder.
+      sh.write("/srv/apps/notes/game-data", "\n");
+      sh.write("/srv/apps/Bad Name/game-data/x", "\n");
+      const sections = splitSections(sh.run(inspectScript()).stdout.replaceAll(sh.root, ""));
+      expect(parseGameDataDirs(sections.get("game-data-dirs")?.text ?? "")).toEqual([
+        { app: "blog", dir: "game-config-recovery" },
+        { app: "shop", dir: "game-data" },
+        { app: "shop", dir: "game-backups" },
+      ]);
+    } finally {
+      sh.dispose();
+    }
+  });
 });
 
 describe("the apps' bare-metal LinuxGSM game servers", () => {

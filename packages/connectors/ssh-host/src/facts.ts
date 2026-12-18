@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ALLOY_DESTINATIONS, RUNTIME_FILE_NAMES } from "./constants";
+import { ALLOY_DESTINATIONS, appDirs, GAME_DATA_DIRS, RUNTIME_FILE_NAMES } from "./constants";
 import {
   AccessModeSchema,
   AddonFileNameSchema,
@@ -58,6 +58,9 @@ export const AppRecordSchema = z.object({
 export type AppRecord = z.infer<typeof AppRecordSchema>;
 
 const PreviousSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean()]));
+
+/** A game-server agent's data folder in an app's folder: `/srv/apps/<app>/<dir>`. */
+export const GameDataDirSchema = z.object({ app: AppNameSchema, dir: z.enum(GAME_DATA_DIRS) });
 
 export const HostRecordEntrySchema = z.object({
   step: HostStepIdSchema,
@@ -722,6 +725,11 @@ export const HostFactsSchema = z.object({
   snapshotSchedules: z.array(z.string()).default([]),
   /** The apps whose folder holds a snapshots folder (`snapshotsDir(app)`, not a link), in order. */
   snapshotDirs: z.array(z.string()).default([]),
+  /**
+   * The game-server agent's data folders (`GAME_DATA_DIRS`) in the apps' folders, each a folder,
+   * not a link: `/srv/apps/<app>/<dir>`, by app, in order.
+   */
+  gameDataDirs: z.array(GameDataDirSchema).default([]),
   /** Root-owned game-server bounds manifest SHA-256 digests already on the server, keyed by app name. */
   gameAgentBounds: z.record(z.string(), z.string()).optional(),
   /** Managed native game agent units, including inactive ones needing teardown. */
@@ -863,6 +871,23 @@ export type RunnerFacts = z.infer<typeof RunnerFactsSchema>;
  */
 export function tunnelOf(facts: Pick<HostFacts, "tunnels">, app: string): AddonFact {
   return facts.tunnels.find((tunnel) => tunnel.app === app) ?? NO_ADDON;
+}
+
+/** What each game data folder holds, always plural ("... stay"). */
+const GAME_DATA_WHAT: Record<(typeof GAME_DATA_DIRS)[number], string> = {
+  "game-data": "the game's world and server files",
+  "game-backups": "the game's backups",
+  "game-config-recovery": "the game's config recovery copies",
+};
+
+/**
+ * `app`'s game-server agent data folders that inspection found in its folder, each said as "the
+ * game's world and server files in /srv/apps/<app>/game-data" and the like, in order.
+ */
+export function gameDataOf(facts: Pick<HostFacts, "gameDataDirs">, app: string): string[] {
+  return facts.gameDataDirs
+    .filter((item) => item.app === app)
+    .map((item) => `${GAME_DATA_WHAT[item.dir]} in ${appDirs(app).app}/${item.dir}`);
 }
 
 /** `app`'s GitHub Actions runner as inspection found it in its folder, undefined without one. */

@@ -398,8 +398,9 @@ theirs; see [Removing an app](cloudflare.md#removing-an-app)). The other apps on
 running; the shared edge goes with the last app. It asks you to type the app's name first, and
 never deletes, rebuilds or reinstalls your server.
 
-- The app's data (`/srv/data/<app>`, its snapshots in `/srv/apps/<app>/.snapshots`, its Docker
-  volumes and its bucket) stays unless you add
+- The app's data (`/srv/data/<app>`, its snapshots in `/srv/apps/<app>/.snapshots`, a Docker game
+  server's world and backups in `/srv/apps/<app>/game-data`, `game-backups` and
+  `game-config-recovery`, its Docker volumes and its bucket) stays unless you add
   `--delete-data`; deleting it needs the app's name typed as well. Its name stays reserved for the
   same project, which can take the kept data again.
 - `npx opscrew destroy --undo-host` also reverses OpsCrew's own changes to the server (the deploy

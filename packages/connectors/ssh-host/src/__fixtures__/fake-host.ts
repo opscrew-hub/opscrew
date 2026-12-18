@@ -24,6 +24,7 @@ import {
   EDGE_DIR,
   EDGE_PROJECT,
   FAIL2BAN_JAIL_PATH,
+  GAME_DATA_DIRS,
   GRAFANA_ADMIN_CREDENTIAL,
   HASHED_RUNTIME_FILES,
   PORTAINER_DIR,
@@ -826,13 +827,15 @@ export class FakeHost implements RemoteExec {
     this.removeUnder(path);
   }
 
-  /** True when `path` is under `dir`, but not `keep` or under it. */
-  private static goesBut(path: string, dir: string, keep: string): boolean {
-    return path.startsWith(`${dir}/`) && path !== keep && !path.startsWith(`${keep}/`);
+  /** True when `path` is under `dir`, but not one of `keep` or under it. */
+  private static goesBut(path: string, dir: string, keep: readonly string[]): boolean {
+    return (
+      path.startsWith(`${dir}/`) && !keep.some((kept) => path === kept || path.startsWith(`${kept}/`))
+    );
   }
 
-  /** Empties `dir` but `keep` (a folder in it) and what is in that. */
-  private removeBut(dir: string, keep: string): void {
+  /** Empties `dir` but `keep` (folders in it) and what is in them. */
+  private removeBut(dir: string, keep: readonly string[]): void {
     for (const path of [...this.files.keys()]) if (FakeHost.goesBut(path, dir, keep)) this.files.delete(path);
     for (const path of [...this.dirs.keys()]) if (FakeHost.goesBut(path, dir, keep)) this.dirs.delete(path);
     const kept = this.dirs.get(dir);
@@ -1149,6 +1152,7 @@ export class FakeHost implements RemoteExec {
     add("previews", this.previewLines());
     add("snapshot-schedules", this.snapshotScheduleLines());
     add("snapshot-dirs", this.snapshotDirLines());
+    add("game-data-dirs", this.gameDataDirLines());
     add("drills", this.drillLines());
     const fileLine = (name: string, path: string) => {
       const content = this.files.get(path);
@@ -2398,11 +2402,11 @@ export class FakeHost implements RemoteExec {
       case "app-dirs.teardown.verify": {
         const wipe = p.DELETE_DATA === "true";
         const app = p.APP_DIR ?? "";
-        const snapshots = p.SNAPSHOTS_DIR ?? "";
-        // Without DELETE_DATA the app's snapshots stay in its folder.
+        // Without DELETE_DATA the app's snapshots and game data stay in its folder.
+        const kept = this.keptDirs(p);
         const appGone =
-          !wipe && this.dirs.has(snapshots)
-            ? ![...this.files.keys(), ...this.dirs.keys()].some((path) => FakeHost.goesBut(path, app, snapshots))
+          kept.length > 0
+            ? ![...this.files.keys(), ...this.dirs.keys()].some((path) => FakeHost.goesBut(path, app, kept))
             : !this.dirs.has(app);
         const ok =
           !this.running(p.APP ?? "") &&
@@ -2429,7 +2433,8 @@ export class FakeHost implements RemoteExec {
           }
           this.proxyServices.delete(p.APP ?? "");
         }
-        if (p.DELETE_DATA !== "true" && this.dirs.has(p.SNAPSHOTS_DIR ?? "")) this.removeBut(p.APP_DIR ?? "", p.SNAPSHOTS_DIR ?? "");
+        const kept = this.keptDirs(p);
+        if (kept.length > 0) this.removeBut(p.APP_DIR ?? "", kept);
         else this.removeDir(p.APP_DIR ?? "");
         this.appFiles.delete(p.APP ?? "");
         if (p.DELETE_DATA === "true") this.removeDir(p.DATA_DIR ?? "");
@@ -2697,6 +2702,26 @@ export class FakeHost implements RemoteExec {
   private snapshotScheduleLines(): string {
     const tag = / # opscrew-snapshots ([a-z0-9][a-z0-9-]*)$/;
     return (this.crontab ?? []).flatMap((line) => tag.exec(line)?.[1] ?? []).join("\n");
+  }
+
+  /** The folders of `KEPT_DIRS` in the app's folder an `app-dirs.teardown` keeps (none with DELETE_DATA). */
+  private keptDirs(p: Record<string, string>): string[] {
+    if (p.DELETE_DATA === "true") return [];
+    return FakeHost.words(p.KEPT_DIRS)
+      .map((name) => `${p.APP_DIR}/${name}`)
+      .filter((path) => this.dirs.has(path));
+  }
+
+  /** The `game-data-dirs` section: `<app> <dir>` for each game data folder in an app's folder. */
+  private gameDataDirLines(): string {
+    const dir = new RegExp(`^${APPS_DIR}/([a-z0-9-]+)/(${GAME_DATA_DIRS.join("|")})$`);
+    return [...this.dirs.keys()]
+      .flatMap((path) => {
+        const match = dir.exec(path);
+        return match === null ? [] : [`${match[1]} ${match[2]}`];
+      })
+      .sort()
+      .join("\n");
   }
 
   /** The `snapshot-dirs` section: the apps whose folder holds a `.snapshots` folder. */

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   appDirs,
+  gameDataOf,
   HostApplyError,
   type HostFacts,
   type HostPlan,
@@ -553,7 +554,8 @@ function gameFiles(facts: HostFacts, app: string): string | undefined {
 
 /**
  * True when app data is on the server: files in its data folder, a Docker volume of the app, its
- * snapshots or its game server's files.
+ * snapshots, a Docker game's world, backups or config recovery copies in its folder, or its
+ * bare-metal game server's files.
  */
 function hasAppData(facts: HostFacts, app: string): boolean {
   const data = facts.dirs.find((dir) => dir.path === appDirs(app).data);
@@ -561,6 +563,7 @@ function hasAppData(facts: HostFacts, app: string): boolean {
     (data?.entries ?? 0) > 0 ||
     facts.volumeProjects.includes(app) ||
     appSnapshots(facts, app) !== undefined ||
+    gameDataOf(facts, app).length > 0 ||
     gameFiles(facts, app) !== undefined
   );
 }
@@ -576,6 +579,7 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
   );
   const snapshots = appSnapshots(facts, plan.app.name);
   if (snapshots !== undefined) lost.push(`its snapshots in ${snapshots}`);
+  lost.push(...gameDataOf(facts, plan.app.name));
   const game = gameFiles(facts, plan.app.name);
   if (game !== undefined) {
     lost.push(`its game server's files in ${game} with its user ${linuxGsmUser(plan.app.name)}`);
@@ -618,7 +622,8 @@ function volumeRm(project: string): string {
 
 /**
  * Exactly which data stays on the server after a teardown without `deleteData` (the data
- * directory, the app's Compose volumes, its snapshots, and with the last app Portainer's volumes) and the
+ * directory, the app's Compose volumes, its snapshots, a Docker game's world, backups and config
+ * recovery copies, and with the last app Portainer's volumes) and the
  * commands that remove it, or `undefined` when there is none.
  */
 function keptData(facts: HostFacts, app: string, last: boolean): string | undefined {
@@ -633,10 +638,14 @@ function keptData(facts: HostFacts, app: string, last: boolean): string | undefi
     parts.push(`the Docker volumes of the Compose project "${app}"`);
     commands.push(volumeRm(app));
   }
-  // The snapshots are all that the teardown leaves in the app's folder.
+  // The snapshots and a Docker game's data are all that the teardown leaves in the app's folder.
   const snapshots = appSnapshots(facts, app);
-  if (snapshots !== undefined) {
-    parts.push(`the app's snapshots in ${snapshots}`);
+  const inFolder = [
+    ...(snapshots === undefined ? [] : [`the app's snapshots in ${snapshots}`]),
+    ...gameDataOf(facts, app),
+  ];
+  if (inFolder.length > 0) {
+    parts.push(...inFolder);
     commands.push(`\`rm -rf ${appDirs(app).app}\``);
   }
   const game = gameFiles(facts, app);
@@ -1094,6 +1103,7 @@ export async function destroyOwnServer(
   // What stays besides the data folder and the volumes, said after them: ", and X" or ", X, and Y".
   const keptParts = [
     ...(snapshotsHere === undefined ? [] : [`its snapshots in ${snapshotsHere}`]),
+    ...(facts === undefined ? [] : gameDataOf(facts, name)),
     ...(gameHere === undefined ? [] : [`its game server's files in ${gameHere}`]),
   ];
   const keptSnapshots = keptParts
