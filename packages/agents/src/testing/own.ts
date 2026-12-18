@@ -752,8 +752,9 @@ function goneLinuxGsm(
  * The facts after the teardown `plan`: only what OpsCrew set up for the app goes (its Compose
  * project, its folder, its line of scheduled snapshots in deploy's crontab, its tunnel connector
  * and deploy key, Portainer and the edge with the last app, its record; its data, and its
- * snapshots and a Docker game's data folders in its folder, only with `deleteData`, else its record stays as data-kept), as the
- * real adapter does. Other apps, and containers, volumes and users OpsCrew did not create, stay.
+ * snapshots and a Docker game's data folders and action log in its folder, only with
+ * `deleteData`, else its record stays as data-kept), as the real adapter does. Other apps, and
+ * containers, volumes and users OpsCrew did not create, stay.
  */
 function tornDownFacts(before: HostFacts, plan: HostPlan): HostFacts {
   const f = structuredClone(before);

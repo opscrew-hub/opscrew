@@ -1947,4 +1947,28 @@ describe.skipIf(!findExecutable("git"))("runRetarget: the app's origin TLS", () 
     expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
     expect(h.events).toEqual([]);
   });
+
+  it("refuses a Docker game with OpsCrew's game agent before any connection or file, naming its folders (#433)", async () => {
+    const h = await moveHarness();
+    const base = await readArtifact("plan", h.paths.files.plan);
+    const game = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { agent: { enabled: true, dataDir: "data", allowedActions: ["status"] } },
+    });
+    await writeArtifact("plan", h.paths.files.plan, game);
+    const before = await readFile(h.paths.files.plan, "utf8");
+
+    const error = await caught(run(h));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    const folder = `/srv/apps/${game.app.name}`;
+    expect(error.message).toContain(
+      `its game agent keeps the game's world, backups and config recovery copies in ${folder} (game-data, game-backups and game-config-recovery)`,
+    );
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain("`npx opscrew snapshot`");
+    expect(error.hint).toContain(`${folder}/game-data and ${folder}/game-backups`);
+    expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
+    expect(h.events).toEqual([]);
+  });
 });

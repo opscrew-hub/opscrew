@@ -527,26 +527,48 @@ describe("inspectHost: the apps' records and folders (real shell)", () => {
 });
 
 describe("inspectHost: a game agent's data folders in the apps' folders (real shell)", () => {
-  it.skipIf(!BASH_AVAILABLE)("lists each that is a folder, by app, and nothing else", () => {
-    const sh = new ShellHarness();
-    try {
-      sh.write("/srv/apps/shop/game-data/world/level.dat", "world\n");
-      sh.write("/srv/apps/shop/game-backups/world/b.tar.gz", "backup\n");
-      sh.write("/srv/apps/shop/game-control/world/request", "\n");
-      sh.write("/srv/apps/blog/game-config-recovery/world/server.properties", "\n");
-      // A file of that name is not a folder.
-      sh.write("/srv/apps/notes/game-data", "\n");
-      sh.write("/srv/apps/Bad Name/game-data/x", "\n");
-      const sections = splitSections(sh.run(inspectScript()).stdout.replaceAll(sh.root, ""));
-      expect(parseGameData(sections.get("game-data")?.text ?? "")).toEqual([
-        { app: "blog", name: "game-config-recovery" },
-        { app: "shop", name: "game-data" },
-        { app: "shop", name: "game-backups" },
-      ]);
-    } finally {
-      sh.dispose();
-    }
-  });
+  it.skipIf(!BASH_AVAILABLE)(
+    "lists each that is a folder or a file, by app in their order, never a symbolic link",
+    () => {
+      const sh = new ShellHarness();
+      try {
+        sh.write("/srv/apps/shop/game-data/world/level.dat", "world\n");
+        sh.write("/srv/apps/shop/game-backups/world/b.tar.gz", "backup\n");
+        sh.write("/srv/apps/shop/game-agent.audit.jsonl", "{}\n");
+        // Not one of the game agent's data entries: its control folder is rebuilt by a deploy.
+        sh.write("/srv/apps/shop/game-control/world/request", "\n");
+        sh.write("/srv/apps/blog/game-config-recovery/world/server.properties", "\n");
+        sh.write("/srv/apps/Bad Name/game-data/x", "\n");
+        const listed = () =>
+          parseGameData(
+            splitSections(sh.run(inspectScript()).stdout.replaceAll(sh.root, "")).get("game-data")
+              ?.text ?? "",
+          );
+        expect(listed()).toEqual([
+          { app: "blog", name: "game-config-recovery" },
+          { app: "shop", name: "game-data" },
+          { app: "shop", name: "game-backups" },
+          { app: "shop", name: "game-agent.audit.jsonl" },
+        ]);
+
+        // A symbolic link of that name leads elsewhere: it is not the app's data (#433, finding 2).
+        sh.write("/srv/elsewhere/world/level.dat", "world\n");
+        sh.write("/srv/apps/notes/compose.yaml", "services: {}\n");
+        let linked = true;
+        try {
+          const link = sh.native("/srv/apps/notes/game-data");
+          symlinkSync(sh.native("/srv/elsewhere"), link, "junction");
+        } catch {
+          linked = false; // this machine cannot create links
+        }
+        if (linked && sh.run('[ -L "/srv/apps/notes/game-data" ]').status === 0) {
+          expect(listed().filter((item) => item.app === "notes")).toEqual([]);
+        }
+      } finally {
+        sh.dispose();
+      }
+    },
+  );
 });
 
 describe("the apps' bare-metal LinuxGSM game servers", () => {

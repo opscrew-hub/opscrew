@@ -119,9 +119,10 @@ game:
   service an earlier destroy left on the server, keeping its files. `opscrew retarget` away from
   the server stops the service there and keeps the game's files.
 - **Removing a Docker game server from a server you own:** `opscrew destroy` keeps the game's
-  world and backups in the app's folder (`game-data/`, `game-backups/` and
-  `game-config-recovery/` in `/srv/apps/<app>`) and names them in its summary; `--delete-data`
-  deletes them with the rest of the app's data.
+  world, backups and config recovery copies and the agent's action log in the app's folder
+  (`game-data/`, `game-backups/`, `game-config-recovery/` and `game-agent.audit.jsonl` in
+  `/srv/apps/<app>`) and names them in its summary; `--delete-data` deletes them with the rest of
+  the app's data.
 - **Moving the app:** `opscrew retarget` does not copy a LinuxGSM game's world: the game starts
   with a fresh world on the new side. The move's summary says so before you confirm it, and names
   the folder to back up first (`/srv/gamesrv/<app>` on the old side). Away from a cloud server,

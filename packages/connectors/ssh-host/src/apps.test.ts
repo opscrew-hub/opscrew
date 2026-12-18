@@ -540,17 +540,19 @@ describe("removing an app", () => {
     expect((await inspectHost(fake)).snapshotDirs).toEqual([]);
   });
 
-  it("keeps a game agent's world and backups without deleteData, names them as kept, and deletes them with it", async () => {
+  it("keeps a game agent's world, backups and action log without deleteData, names them as kept, and deletes them with it", async () => {
     const fake = await withShop();
     const owner = { owner: "deploy", group: "deploy", mode: "755", entries: 0 };
     fake.dirs.set("/srv/apps/shop/game-data", owner);
     fake.dirs.set("/srv/apps/shop/game-backups", owner);
     fake.files.set("/srv/apps/shop/game-data/world/level.dat", "world");
     fake.files.set("/srv/apps/shop/game-backups/world/20261218T090000Z.tar.gz", "backup");
+    fake.files.set("/srv/apps/shop/game-agent.audit.jsonl", "{}\n");
     const facts = await inspectHost(fake);
     expect(facts.gameData).toEqual([
-      { app: "shop", name: "game-backups" },
       { app: "shop", name: "game-data" },
+      { app: "shop", name: "game-backups" },
+      { app: "shop", name: "game-agent.audit.jsonl" },
     ]);
     const keep = planTeardown(
       facts,
@@ -559,16 +561,17 @@ describe("removing an app", () => {
     );
     const step = keep.steps.find((item) => item.id === "app-dirs");
     expect(step?.title).toBe(
-      "Remove the app \"shop\": its containers, /srv/apps/shop and its site on the shared edge (its data in /srv/data/shop, the game's backups in /srv/apps/shop/game-backups, the game's world and server files in /srv/apps/shop/game-data and Compose volumes stay)",
+      "Remove the app \"shop\": its containers, /srv/apps/shop and its site on the shared edge (its data in /srv/data/shop, the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups, the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl and Compose volumes stay)",
     );
     expect(step?.reason).toContain(
-      "the game's backups in /srv/apps/shop/game-backups and the game's world and server files in /srv/apps/shop/game-data, which stay.",
+      "the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups and the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl, which stay.",
     );
     await applyApproved(fake, keep, { command: "opscrew destroy" });
     expect(fake.files.get("/srv/apps/shop/game-data/world/level.dat")).toBe("world");
     expect(fake.files.get("/srv/apps/shop/game-backups/world/20261218T090000Z.tar.gz")).toBe(
       "backup",
     );
+    expect(fake.files.get("/srv/apps/shop/game-agent.audit.jsonl")).toBe("{}\n");
     expect(fake.files.has("/srv/apps/shop/compose.yaml")).toBe(false);
     expect(appRecord(fake, "shop")?.state).toBe("data-kept");
     const again = planTeardown(
@@ -579,7 +582,7 @@ describe("removing an app", () => {
     expect(again.steps.find((item) => item.id === "app-dirs")).toMatchObject({
       state: "in-place",
       reason:
-        "Only the game's backups in /srv/apps/shop/game-backups and the game's world and server files in /srv/apps/shop/game-data are left, which stay.",
+        "Only the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups and the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl are left, which stay.",
     });
 
     const wipe = planTeardown(
@@ -591,6 +594,7 @@ describe("removing an app", () => {
     await applyApproved(fake, wipe, { command: "opscrew destroy" });
     expect(fake.dirs.has("/srv/apps/shop")).toBe(false);
     expect(fake.files.has("/srv/apps/shop/game-data/world/level.dat")).toBe(false);
+    expect(fake.files.has("/srv/apps/shop/game-agent.audit.jsonl")).toBe(false);
     expect((await inspectHost(fake)).gameData).toEqual([]);
   });
 

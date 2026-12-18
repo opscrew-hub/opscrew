@@ -1,6 +1,7 @@
 import { exists, listText, OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
+  gameServerAgentOf,
   isCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
@@ -126,6 +127,23 @@ async function runSteps(session: MoveSession, options: RetargetOptions): Promise
 }
 
 /**
+ * The refusal for a Docker game with OpsCrew's game agent (#433): the agent keeps the game's world,
+ * backups and config recovery copies in the app's folder (`/srv/apps/<app>`), outside the data
+ * folder a move copies, and the old side's teardown deletes them. Refused before any change until
+ * the move copies them.
+ */
+function dockerGameNoMove(plan: DeployPlan): OpsCrewError {
+  const folder = `/srv/apps/${plan.app.name}`;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `opscrew retarget can't move ${plan.app.name} yet: its game agent keeps the game's world, backups and config recovery copies in ${folder} (game-data, game-backups and game-config-recovery) on ${placeWords(plan.target)}, and a move does not copy them, so the game would start with a fresh world and the old ones would be deleted. Nothing was changed.`,
+    {
+      hint: `Keep the game on its server for now. To keep its world before moving it by hand, take a snapshot (\`npx opscrew snapshot\`, which archives game-data and game-backups) or copy ${folder}/game-data and ${folder}/game-backups off the server, and say in an issue that you need the move.`,
+    },
+  );
+}
+
+/**
  * `opscrew retarget`: moves a live deployment between any two server targets (a cloud provider,
  * the user's own server, the user's Portainer; ADR 0027) inside the same root module and state
  * (ADR 0007), resuming from the last step recorded in `plan.retarget`: start (the new target,
@@ -146,6 +164,9 @@ export async function runRetarget(
   const plan = await readArtifact("plan", deps.paths.files.plan);
   // Before any phase, connection or file (093, D7).
   if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
+  if (gameServerAgentOf(plan) !== undefined && linuxGsmOf(plan) === undefined) {
+    throw dockerGameNoMove(plan);
+  }
   if (webProcessOf(plan) === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

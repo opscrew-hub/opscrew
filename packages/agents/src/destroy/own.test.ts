@@ -14,8 +14,10 @@ import {
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import {
+  GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
   GAME_AGENT_DATA_PREFIX,
+  GAME_AGENT_RECOVERY_PREFIX,
   renderWorkflowFiles,
   TOOLS,
 } from "@opscrew/iac-templates";
@@ -325,10 +327,28 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(s.host.facts.gameData).toEqual([]);
   });
 
-  it("keeps the world and backups folders the game agent's Compose file mounts", () => {
-    expect(GAME_DATA_ENTRIES).toEqual(
-      expect.arrayContaining([GAME_AGENT_DATA_PREFIX, GAME_AGENT_BACKUP_PREFIX]),
-    );
+  it("keeps the action log and the world, backups and recovery folders the game agent's Compose file mounts", () => {
+    expect(GAME_DATA_ENTRIES).toEqual([
+      GAME_AGENT_DATA_PREFIX,
+      GAME_AGENT_BACKUP_PREFIX,
+      GAME_AGENT_RECOVERY_PREFIX,
+      GAME_AGENT_AUDIT_LOG_FILE,
+    ]);
+  });
+
+  it("keeps a Docker game agent's action log without --delete-data and says where it stays (#433)", async () => {
+    const s = await deployed();
+    s.host.facts = HostFactsSchema.parse({
+      ...s.host.facts,
+      gameData: [{ app: "shop", name: "game-agent.audit.jsonl" }],
+    });
+    const result = await runDestroy(s.deps, { services: services(s), confirm: async () => true });
+    const log = "the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl";
+    expect(s.deps.reporter.text()).toContain(log);
+    const remaining = result.remaining.join("\n");
+    expect(remaining).toContain(log);
+    expect(remaining).toContain("`rm -rf /srv/apps/shop`");
+    expect(s.host.facts.gameData).toEqual([{ app: "shop", name: "game-agent.audit.jsonl" }]);
   });
 
   it("deletes the app's snapshots with --delete-data, saying the off-server copies stay in their bucket", async () => {
