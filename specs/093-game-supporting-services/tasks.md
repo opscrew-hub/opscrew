@@ -213,6 +213,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **drift** compares the unit with the ordering lines and reports nothing on a fresh install;
     - **unchanged:** a native game on one host and a Docker app with extra servers provision as
       before (their existing tests pass unchanged).
+  - **Accept also (lead, from T9305's review):** the retarget refusal runs in `retarget/run.ts` right after reading the plan, before the web-process check and any phase, connection or file; design's native move refusal runs in `design/placement.ts` before the extra-server loop (no login prompt, connection, catalog call or `.opscrew/server.json` write); `move/index.ts`'s `finishMove` refuses a native plan too. Each is tested at the command level, and provision's refusal of a hand-edited native placement with no `move` has its own no-side-effect test. Owns grows by those three files and their tests.
   - **Accept also (T9302's report):** provision writes each extra server's Compose file for a native
     plan (`agents/provision/render.ts`, `renderServerCompose`), with a test of a native plan whose
     database is on `data`.
