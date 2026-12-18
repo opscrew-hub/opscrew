@@ -16,6 +16,7 @@ import {
   gameServerWritableConfigPathIssue,
   isSecretGameConfigKey,
   LINUXGSM_SERVER_SCRIPT_RE,
+  normalizeGameRelativePath,
   onOneServer,
   parseGameConfigPointer,
 } from "@opscrew/plan-schema";
@@ -125,6 +126,21 @@ function typedConfigPolicies(writableConfigs: Array<Record<string, unknown>>): P
     if (!isTypedEntry(entry)) continue;
     typedFiles += 1;
     const label = entryLabel(entry, index);
+    if (typeof entry.path === "string") {
+      const normalized = normalizeGameRelativePath(entry.path);
+      const repeated = writableConfigs
+        .slice(0, index)
+        .some(
+          (earlier) =>
+            typeof earlier.path === "string" &&
+            normalizeGameRelativePath(earlier.path) === normalized,
+        );
+      if (repeated) {
+        entryViolations.push(
+          `${label} repeats an earlier writableConfigs entry; combine its fields into one entry`,
+        );
+      }
+    }
     if ("allowedKeys" in entry) {
       entryViolations.push(
         `${label} has both allowedKeys and fields; keep allowedKeys or format and fields, never both`,
@@ -207,7 +223,20 @@ function typedConfigPolicies(writableConfigs: Array<Record<string, unknown>>): P
       `${typedFiles} typed files, over the ${GAME_CONFIG_LIMITS.typedFiles} a plan may grant`,
     );
   }
-  const bytes = new TextEncoder().encode(JSON.stringify(writableConfigs)).length;
+  // Counted as plan-schema counts the parsed plan, where every field has its access.
+  const parsedShape = writableConfigs.map((entry) =>
+    isTypedEntry(entry) && Array.isArray(entry.fields)
+      ? {
+          ...entry,
+          fields: entry.fields.map((field: unknown) =>
+            field !== null && typeof field === "object"
+              ? { access: "read-write", ...(field as Record<string, unknown>) }
+              : field,
+          ),
+        }
+      : entry,
+  );
+  const bytes = new TextEncoder().encode(JSON.stringify(parsedShape)).length;
   if (bytes >= GAME_CONFIG_LIMITS.writableConfigsJsonBytes) {
     entryViolations.push(
       `writableConfigs takes ${bytes} bytes as JSON, reaching the 40 KiB (${GAME_CONFIG_LIMITS.writableConfigsJsonBytes} bytes) the bounds manifest allows`,

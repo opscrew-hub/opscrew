@@ -675,6 +675,31 @@ describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-894
     expect(rule?.message).not.toContain("/game/name");
   });
 
+  it.each([
+    ["json", "/rcon~1password", ARMA],
+    ["json", "/a~0secret", ARMA],
+    ["ini", "/AdminPassword/MaxPlayers", ARK],
+    ["ini", "/ServerSettings/SERVERADMINPASSWORD", ARK],
+  ])("blocks the %s pointer %s as secret-shaped", (_format, pointer, entry) => {
+    const rule = typedRule(
+      [{ ...entry, fields: [{ pointer, type: "integer", min: 1, max: 8, access: "read" }] }],
+      "game-server-typed-config-fields-non-secret",
+    );
+    expect(rule?.passed).toBe(false);
+    expect(rule?.message).toContain(`"${entry.path}" ${pointer}`);
+  });
+
+  it("blocks two typed entries naming the same file", () => {
+    const rule = typedRule(
+      [ARMA, { ...ARMA, path: "./serverfiles//armarserver_config.json" }],
+      "game-server-typed-config-entries",
+    );
+    expect(rule?.passed).toBe(false);
+    expect(rule?.message).toContain(
+      '"./serverfiles//armarserver_config.json" repeats an earlier writableConfigs entry; combine its fields into one entry',
+    );
+  });
+
   it("blocks a read-write port, address, command, location or mod field, saying to make it read", () => {
     const rule = typedRule(
       [
