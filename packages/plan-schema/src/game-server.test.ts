@@ -2449,6 +2449,18 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       ]);
     });
 
+    it("takes a top-level alternation, which the agents' wrapped form bounds as a whole", () => {
+      const pattern = "^a|b$";
+      expect(paramIssues({ type: "string", pattern, maxLength: 16 })).toEqual([]);
+      // The agents test values against this wrapped form (T9108), never the bare pattern.
+      const wrapped = new RegExp(`^(?:${pattern})$`, "u");
+      expect(["a", "b"].map((value) => wrapped.test(value))).toEqual([true, true]);
+      expect(["a-free-text", "free-text-b"].map((value) => wrapped.test(value))).toEqual([
+        false,
+        false,
+      ]);
+    });
+
     for (const maxLength of [0, 129]) {
       it(`refuses maxLength ${maxLength}`, () => {
         expect(paramIssues({ type: "string", pattern: "^[a-z]+$", maxLength })).toEqual([

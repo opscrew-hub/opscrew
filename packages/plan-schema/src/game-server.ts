@@ -1011,11 +1011,11 @@ function requiredLimit(missing: string, invalid: string) {
   return (issue: { readonly input?: unknown }) => (issue.input === undefined ? missing : invalid);
 }
 
-/** A safe integer limit of an integer field. */
-const safeIntegerLimit = () =>
+/** A safe integer limit of an integer field, or of another integer named by `noun`. */
+const safeIntegerLimit = (noun = "field") =>
   z.int({
     error: requiredLimit(
-      "is required for an integer field: set a safe integer",
+      `is required for an integer ${noun}: set a safe integer`,
       "must be a safe integer, between -9007199254740991 and 9007199254740991",
     ),
   });
@@ -1332,18 +1332,11 @@ export const GAME_CONTROL_ID_RE = /^[a-z][a-z0-9-]{1,31}\.[a-z][a-z0-9-]{1,31}$/
 /** A control parameter's name, such as `durationSeconds` (spec FR-9142). */
 export const GAME_CONTROL_PARAM_NAME_RE = /^[a-z][a-zA-Z0-9]{0,31}$/;
 
-/** A safe integer limit of an integer parameter. */
-const controlIntegerLimit = () =>
-  z.int({
-    error: requiredLimit(
-      "is required for an integer parameter: set a safe integer",
-      "must be a safe integer, between -9007199254740991 and 9007199254740991",
-    ),
-  });
-
 /**
  * Why `pattern` can't bound a `string` parameter, or `undefined` when it can: it must start with
  * `^`, end with an unescaped `$`, and compile as a JavaScript regular expression with the `u` flag.
+ * The agents test a value against `new RegExp("^(?:" + pattern + ")$", "u")`, so a top-level
+ * alternation such as `^a|b$` still bounds the whole value; that wrapped form must compile too.
  */
 function controlPatternIssue(pattern: string): string | undefined {
   const escapes = /(\\*)\$$/.exec(pattern)?.[1];
@@ -1352,6 +1345,7 @@ function controlPatternIssue(pattern: string): string | undefined {
   }
   try {
     new RegExp(pattern, "u");
+    new RegExp(`^(?:${pattern})$`, "u");
   } catch {
     return "is not a valid regular expression (JavaScript, with the u flag); fix it, such as ^[a-z0-9-]+$";
   }
@@ -1402,9 +1396,9 @@ export const GameControlParamSchema = z.discriminatedUnion(
       .strictObject({
         type: z.literal("integer"),
         /** The lowest value, a safe integer. Read by the agents' argument checks, like `max`. */
-        min: controlIntegerLimit(),
+        min: safeIntegerLimit("parameter"),
         /** The highest value, a safe integer. Read by the agents' argument checks. */
-        max: controlIntegerLimit(),
+        max: safeIntegerLimit("parameter"),
       })
       .refine((param) => param.min <= param.max, MIN_ABOVE_MAX),
     z.strictObject({ type: z.literal("boolean") }),
