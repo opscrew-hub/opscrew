@@ -1,8 +1,10 @@
 import {
+  APP_SERVER,
   type DeployPlan,
   gameServerAgentOf,
   ghcrImageFor,
   linuxGsmOf,
+  type PlanService,
   publicPortsOf,
   servicesOn,
   webProcessOf,
@@ -10,7 +12,9 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
+import { garageFolder } from "../runtime/components";
 import { hasSupportingServices, linuxGsmService, nativeRemoteServices } from "../runtime/linuxgsm";
+import { privateAddress } from "../runtime/network";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
 import type { RenderContext } from "../types";
 import { DEPLOY_PAUSED_VARIABLE } from "../workflow/pause";
@@ -404,42 +408,58 @@ function remoteServicesLines(
 }
 
 /**
- * The extra servers at a cloud provider that hold a native game's services (093): `opscrew
- * destroy` deletes each after its typed name. Own servers are not among them.
+ * The enabled services placed on an extra server, in the plan's order, each with its server: a
+ * native game's (093) or a Docker app's (#431). Garage on the storage server (076) is not among
+ * them: the runbook names its storage folder instead.
  */
-export function nativeCloudServers(
+export function servicesOnExtraServers(
   plan: DeployPlan,
-): (NonNullable<DeployPlan["servers"]>[number] & { name: string })[] {
-  if (linuxGsmOf(plan) === undefined) return [];
-  const names = new Set(nativeRemoteServices(plan).map((r) => r.server));
-  return (plan.servers ?? []).filter(
-    (server) => names.has(server.name) && server.target.provider !== "own",
+): { service: PlanService; server: string }[] {
+  return plan.services.flatMap((service) =>
+    service.enabled &&
+    service.server !== undefined &&
+    service.server !== APP_SERVER &&
+    garageFolder(plan, service.server) === undefined
+      ? [{ service, server: service.server }]
+      : [],
   );
 }
 
+/** How a runbook names the app's own server beside its extra servers. */
+export function appServerLabel(plan: DeployPlan): string {
+  return linuxGsmOf(plan) === undefined ? "the app's server" : "the game server";
+}
+
 /**
- * "Tear it down"'s line for each of {@link nativeCloudServers}, as destroy's `serverSnapshots`
- * decides: a provider snapshot first where the provider's snapshots outlive the server and a
- * service there keeps data (enabled, not `mode: cache`) or its backups are on; else none, and why.
+ * The app's extra servers at a cloud provider, whatever runs on them: `opscrew destroy` deletes
+ * each after its typed name (destroy's `extraCloudServers`). Own servers are not among them.
  */
-export function nativeCloudServerLines(
+export function cloudExtraServers(
   plan: DeployPlan,
-  environments?: readonly string[],
-): string[] {
+): (NonNullable<DeployPlan["servers"]>[number] & { name: string })[] {
+  return (plan.servers ?? []).filter((server) => server.target.provider !== "own");
+}
+
+/**
+ * "Tear it down"'s line for each of {@link cloudExtraServers}, with the name destroy asks to type
+ * (`<app>-<name>`), and as destroy's `serverSnapshots` decides: a provider snapshot first where
+ * the provider's snapshots outlive the server and a service there keeps data (enabled, not
+ * `mode: cache`) or its backups are on; else none, and why.
+ */
+export function cloudServerLines(plan: DeployPlan, environments?: readonly string[]): string[] {
   const destroy = opscrew(plan, "destroy", environments);
-  return nativeCloudServers(plan).map(({ name, target }) => {
+  return cloudExtraServers(plan).map(({ name, target }) => {
     const provider = cloudProvider(target.provider as Parameters<typeof cloudProvider>[0]);
     const kept = servicesOn(plan, name).filter(
-      (service) =>
-        service.enabled && !("mode" in service.options && service.options.mode === "cache"),
+      (service) => !("mode" in service.options && service.options.mode === "cache"),
     );
     const backups = "backups" in target && target.backups === true;
-    const lead = `- **The server \`${name}\`:** \`${destroy}\` deletes it after you type its name.`;
+    const lead = `- **The server \`${name}\`:** \`${destroy}\` deletes it after you type its name (\`${plan.app.name}-${name}\`).`;
     if (!provider.offering.serverSnapshotsOutliveServer) {
       return `${lead} OpsCrew takes no ${provider.name} snapshot of it: ${provider.name} deletes a ${provider.serverNoun}'s snapshots with the ${provider.serverNoun}, so one would not keep its data.${kept.length > 0 ? ` With data on it, \`${destroy}\` offers to stop first so you can take OpsCrew's own snapshot (\`${opscrew(plan, "snapshot", environments)}\`).` : ""}`;
     }
     if (kept.length === 0 && !backups) {
-      return `${lead} Nothing on it keeps data, so OpsCrew takes no snapshot first.`;
+      return `${lead} None of the app's services keeps data on it, so OpsCrew takes no snapshot first.`;
     }
     const names = kept.map((service) => `\`${service.name}\``).join(", ");
     const why = [
@@ -463,10 +483,11 @@ export function fixForward(plan: DeployPlan): string {
 }
 
 /**
- * A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>`. A
- * native game with services on other servers (093) gets one more block per such server: the
- * deploy key `keyPath` at the server's private address, with `-p` for its SSH port in
- * `serverSshPorts` (`RenderContext.serverSshPorts`) when that isn't 22, and its containers.
+ * A shell block that logs in with `login` and shows the app's containers in `/srv/apps/<app>` (a
+ * native game's service). An app with services on extra servers ({@link servicesOnExtraServers})
+ * gets one more block per such server: the deploy key `keyPath` at the server's private address,
+ * with `-p` for its SSH port in `serverSshPorts` (`RenderContext.serverSshPorts`) when that isn't
+ * 22, and its containers.
  */
 export function serverCommands(
   plan: DeployPlan,
@@ -474,25 +495,28 @@ export function serverCommands(
   keyPath: string,
   serverSshPorts?: Readonly<Record<string, number>>,
 ): string[] {
+  const servers = [...new Set(servicesOnExtraServers(plan).map((r) => r.server))];
+  const extra = servers.flatMap((server) => {
+    const port = serverSshPorts?.[server] ?? 22;
+    return [
+      "",
+      `The server \`${server}\`, over the private network (with this computer on it, see "Devices and SSH"):`,
+      "",
+      "```bash",
+      `ssh ${port === 22 ? "" : `-p ${port} `}-i ${keyPath} deploy@${privateAddress(plan, server)}`,
+      `cd ${appDir(plan)}`,
+      "docker compose ps",
+      "```",
+    ];
+  });
   if (linuxGsmOf(plan) !== undefined) {
-    const remote = nativeRemoteServices(plan);
-    const servers = [...new Map(remote.map((r) => [r.server, r.address])).entries()];
     return [
       "```bash",
       ...login,
       `systemctl status ${linuxGsmService(plan)}`,
       ...(hasSupportingServices(plan) ? [`cd ${appDir(plan)}`, "docker compose ps"] : []),
       "```",
-      ...servers.flatMap(([server, address]) => [
-        "",
-        `The server \`${server}\`, over the private network (with this computer on it, see "Devices and SSH"):`,
-        "",
-        "```bash",
-        `ssh ${(serverSshPorts?.[server] ?? 22) === 22 ? "" : `-p ${serverSshPorts?.[server]} `}-i ${keyPath} deploy@${address}`,
-        `cd ${appDir(plan)}`,
-        "docker compose ps",
-        "```",
-      ]),
+      ...extra,
     ];
   }
   return [
@@ -503,6 +527,7 @@ export function serverCommands(
     "docker compose logs -f app        # follow the app's logs",
     "docker compose restart app        # restart the app",
     "```",
+    ...extra,
   ];
 }
 
