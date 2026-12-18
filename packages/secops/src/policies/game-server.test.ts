@@ -548,3 +548,224 @@ describe("evaluateGameServerPolicies with console: rcon (ADR 0043, 2026-12-11 am
     );
   });
 });
+
+describe("evaluateGameServerPolicies with typed grants (feature 089, spec FR-8941)", () => {
+  it("gives a plan with only legacy entries the same findings as before typed grants", () => {
+    const passing = rawPlanWithAgent({});
+    const failing = rawPlanWithAgent({
+      writableConfigs: [
+        { path: "server.properties", allowedKeys: ["motd", "rcon.password"] },
+        { path: "lgsm/config-lgsm/common.cfg", allowedKeys: ["maxplayers"] },
+        { path: "config.json", allowedKeys: [] },
+        { allowedKeys: ["motd"] },
+      ],
+    });
+    const noConfigs = rawPlanWithAgent({ writableConfigs: [] });
+    expect({
+      passing: evaluateGameServerPolicies(passing),
+      failing: evaluateGameServerPolicies(failing),
+      noConfigs: evaluateGameServerPolicies(noConfigs),
+    }).toMatchSnapshot();
+  });
+
+  /** Arma Reforger's config, as plan.md D5 grants it. */
+  const ARMA = {
+    path: "serverfiles/armarserver_config.json",
+    format: "json",
+    fields: [
+      { pointer: "/game/name", type: "string", maxLength: 64 },
+      { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+      { pointer: "/game/visible", type: "boolean" },
+      { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+    ],
+  };
+  const ARK = {
+    path: "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini",
+    format: "ini",
+    requireStopped: true,
+    fields: [
+      { pointer: "/ServerSettings/DifficultyOffset", type: "number", min: 0, max: 1 },
+      {
+        pointer: "/ServerSettings/ServerPort",
+        type: "integer",
+        min: 1,
+        max: 65535,
+        access: "read",
+      },
+    ],
+  };
+  const LEGACY = { path: "server.properties", allowedKeys: ["motd"] };
+
+  const typedRule = (
+    entries: unknown[],
+    policyId: string,
+  ): ReturnType<typeof evaluateGameServerPolicies>[number] | undefined =>
+    evaluateGameServerPolicies(rawPlanWithAgent({ writableConfigs: entries })).find(
+      (r) => r.policyId === policyId,
+    );
+
+  it("passes a plan with typed and legacy entries, counting typed entries as named files", () => {
+    const plan = validDeployPlan({
+      agent: {
+        enabled: true,
+        worldDir: "world",
+        allowedActions: [...GAME_SERVER_ACTIONS],
+        writableConfigs: [LEGACY, ARMA, ARK],
+        updateLimits: { requireBackupFirst: true, minIntervalSeconds: 300, minFreeDiskMb: 1024 },
+        backupLimits: { dir: "backups/worlds", maxCount: 10, minFreeDiskMb: 1024 },
+      },
+    });
+    const results = evaluateGameServerPolicies(plan);
+    expect(results.filter((r) => !r.passed)).toEqual([]);
+    expect(results.find((r) => r.policyId === "game-server-config-edit-bounds")?.message).toMatch(
+      /3 explicit config file/,
+    );
+    expect(results.map((r) => r.policyId)).toEqual(
+      expect.arrayContaining([
+        "game-server-typed-config-entries",
+        "game-server-typed-config-fields-valid",
+        "game-server-typed-config-fields-non-secret",
+        "game-server-typed-config-fields-read-only",
+      ]),
+    );
+
+    const typedOnly = validDeployPlan({
+      agent: { enabled: true, allowedActions: ["status", "config-edit"], writableConfigs: [ARMA] },
+    });
+    expect(blockingPolicyFailures(evaluatePlanPolicies({}, typedOnly))).toEqual([]);
+  });
+
+  it("checks a typed entry's path against its format, and keeps the lgsm and secrets-* refusals", () => {
+    const paths = (entry: Record<string, unknown>) =>
+      typedRule([entry], "game-server-writable-config-paths-safe");
+    expect(paths(ARMA)?.passed).toBe(true);
+    expect(paths({ ...ARMA, format: "ini" })?.passed).toBe(false);
+    expect(paths({ ...ARK, path: "lgsm/config-lgsm/armarserver/common.ini" })?.message).toMatch(
+      /lgsm/,
+    );
+    expect(paths({ ...ARK, path: "serverfiles/secrets-common.ini" })?.passed).toBe(false);
+    expect(paths({ ...ARMA, format: "yaml" })?.passed).toBe(false);
+  });
+
+  it("blocks config-edit when a typed entry lists no fields", () => {
+    const rule = typedRule([{ ...ARMA, fields: [] }], "game-server-config-edit-bounds");
+    expect(rule?.passed).toBe(false);
+    expect(rule?.message).toMatch(/allowedKeys list, or typed fields/);
+  });
+
+  it("blocks a secret-shaped name anywhere in a pointer, read or write, saying to drop the field", () => {
+    const rule = typedRule(
+      [
+        {
+          ...ARMA,
+          fields: [
+            ...ARMA.fields,
+            { pointer: "/game/passwordAdmin", type: "string", maxLength: 64, access: "read" },
+            { pointer: "/a/secrets/b", type: "integer", min: 1, max: 8 },
+          ],
+        },
+      ],
+      "game-server-typed-config-fields-non-secret",
+    );
+    expect(rule?.passed).toBe(false);
+    expect(rule?.severity).toBe("critical");
+    expect(rule?.message).toContain('"serverfiles/armarserver_config.json" /game/passwordAdmin');
+    expect(rule?.message).toContain('"serverfiles/armarserver_config.json" /a/secrets/b');
+    expect(rule?.message).toMatch(/drop/);
+    expect(rule?.message).not.toContain("/game/name");
+  });
+
+  it("blocks a read-write port, address, command, location or mod field, saying to make it read", () => {
+    const rule = typedRule(
+      [
+        {
+          ...ARK,
+          fields: [
+            { pointer: "/ServerSettings/ServerPort", type: "integer", min: 1, max: 65535 },
+            { pointer: "/ServerSettings/ActiveMods", type: "string", maxLength: 64 },
+          ],
+        },
+      ],
+      "game-server-typed-config-fields-read-only",
+    );
+    expect(rule?.passed).toBe(false);
+    expect(rule?.message).toContain(
+      '"ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini" /ServerSettings/ServerPort',
+    );
+    expect(rule?.message).toContain("/ServerSettings/ActiveMods");
+    expect(rule?.message).toMatch(/access: read/);
+    expect(typedRule([ARK], "game-server-typed-config-fields-read-only")?.passed).toBe(true);
+    // A field with no access is read-write.
+    expect(
+      typedRule(
+        [{ ...ARMA, fields: [{ pointer: "/bindAddress", type: "string", maxLength: 64 }] }],
+        "game-server-typed-config-fields-read-only",
+      )?.passed,
+    ).toBe(false);
+  });
+
+  it.each([
+    ["an ini pointer three deep", { ...ARK, fields: [{ ...ARK.fields[0], pointer: "/a/b/c" }] }],
+    [
+      "a duplicate pointer",
+      { ...ARMA, fields: [ARMA.fields[0], { ...ARMA.fields[0], maxLength: 32 }] },
+    ],
+    [
+      "one pointer inside another",
+      { ...ARMA, fields: [{ pointer: "/game", type: "boolean" }, ARMA.fields[0]] },
+    ],
+    [
+      "ini keys differing only in case",
+      {
+        ...ARK,
+        fields: [ARK.fields[0], { ...ARK.fields[0], pointer: "/serversettings/difficultyoffset" }],
+      },
+    ],
+    [
+      "a string without maxLength",
+      { ...ARMA, fields: [{ pointer: "/game/name", type: "string" }] },
+    ],
+    [
+      "min above max",
+      { ...ARMA, fields: [{ pointer: "/game/maxPlayers", type: "integer", min: 9, max: 1 }] },
+    ],
+    ["an unknown type", { ...ARMA, fields: [{ pointer: "/game/name", type: "date" }] }],
+    ["an array index", { ...ARMA, fields: [{ pointer: "/game/0", type: "boolean" }] }],
+  ])("blocks %s, naming the field", (_name, entry) => {
+    const rule = typedRule([entry], "game-server-typed-config-fields-valid");
+    expect(rule?.passed).toBe(false);
+    expect(rule?.message).toContain(`"${entry.path}" /`);
+    expect(rule?.message).toMatch(/drop each field/i);
+  });
+
+  it("blocks an entry that is both legacy and typed, an unknown format, or too many files or fields", () => {
+    const entries = (list: unknown[]) => typedRule(list, "game-server-typed-config-entries");
+    expect(entries([ARMA, ARK])?.passed).toBe(true);
+    const both = entries([{ ...ARMA, allowedKeys: ["motd"] }]);
+    expect(both?.passed).toBe(false);
+    expect(both?.message).toContain('"serverfiles/armarserver_config.json"');
+    expect(entries([{ ...ARMA, format: "yaml" }])?.passed).toBe(false);
+    expect(entries([{ ...ARMA, requireStopped: "yes" }])?.passed).toBe(false);
+    const nine = Array.from({ length: 9 }, (_, i) => ({ ...ARMA, path: `c${i}.json` }));
+    expect(entries(nine)?.message).toMatch(/9 typed files/);
+    const many = Array.from({ length: 51 }, (_, i) => ({
+      pointer: `/k${i}`,
+      type: "boolean",
+    }));
+    expect(entries([{ ...ARMA, fields: many }])?.message).toMatch(/51 fields/);
+    const big = Array.from({ length: 8 }, (_, f) => ({
+      path: `c${f}.json`,
+      format: "json",
+      fields: Array.from({ length: 50 }, (_, i) => ({
+        pointer: `/${"x".repeat(100)}${i}`,
+        type: "boolean",
+      })),
+    }));
+    expect(entries(big)?.message).toMatch(/40 KiB/);
+  });
+
+  it("adds no typed rule to a plan with only legacy entries", () => {
+    const ids = evaluateGameServerPolicies(rawPlanWithAgent({})).map((r) => r.policyId);
+    expect(ids.some((id) => id.startsWith("game-server-typed-config"))).toBe(false);
+  });
+});
