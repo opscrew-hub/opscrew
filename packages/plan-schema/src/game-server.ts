@@ -160,6 +160,45 @@ export const LinuxGsmConfigSchema = z.strictObject({
 export type LinuxGsmConfig = z.output<typeof LinuxGsmConfigSchema>;
 
 /**
+ * Checks `rcon` against the runtime (feature 091, spec FR-9102), for the plan's agent and the
+ * declared app's `game` and `game.agent`: natively, `rcon` takes only a dialect that runs on bare
+ * metal, with that dialect's `linuxgsm.serverScript`. `rconPath` is where `rcon` sits. Without a
+ * dialect, {@link checkGameRcon} refuses `rcon` natively; `console: rcon` natively is
+ * {@link checkGameRuntime}'s.
+ */
+export function checkGameRconRuntime(
+  game: {
+    readonly runtime?: GameServerRuntime | undefined;
+    readonly linuxgsm?: LinuxGsmConfig | undefined;
+    readonly console?: GameServerConsole | undefined;
+    readonly rcon?: GameServerRcon | undefined;
+  },
+  ctx: z.core.$RefinementCtx,
+  rconPath: readonly (string | number)[],
+): void {
+  const dialect = game.rcon?.dialect;
+  // `console: rcon` natively keeps checkGameRuntime's message alone.
+  if (game.runtime === "linuxgsm" && dialect !== undefined && game.console !== "rcon") {
+    const own: GameRconDialect = GAME_RCON_DIALECTS[dialect];
+    const script = own.nativeServerScript;
+    const serverScript = game.linuxgsm?.serverScript;
+    if (script === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...rconPath, "dialect"],
+        message: `is ${dialect}, which OpsCrew reaches only in Docker; remove rcon, or set runtime: "docker"`,
+      });
+    } else if (serverScript !== undefined && serverScript !== script) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...rconPath],
+        message: `with dialect ${dialect} is only for linuxgsm.serverScript: ${script} on runtime: "linuxgsm", not ${serverScript}; remove rcon, or set runtime: "docker" to reach this game over RCON`,
+      });
+    }
+  }
+}
+
+/**
  * Validates `runtime`, `linuxgsm`, and `console` compatibility on both `DeclaredAppSchema.game`
  * and `GameServerSchema` (FR-8201).
  */
@@ -180,7 +219,7 @@ export function checkGameRuntime(
           'is required with runtime: "linuxgsm": set linuxgsm.serverScript (for example { serverScript: "armarserver" })',
       });
     }
-    // The native agent reaches the game only through its tmux session; nothing sets up RCON.
+    // Natively, console commands go only through the game's tmux session; RCON serves controls.
     if (game.console === "attach" || game.console === "rcon") {
       ctx.addIssue({
         code: "custom",
@@ -204,11 +243,12 @@ export function checkGameRuntime(
 export const GAME_RCON_PASSWORD_MIN_LENGTH = 24;
 
 /**
- * The RCON protocols the game-server agent speaks (feature 091, spec FR-9101): `source` is Valve's
- * Source RCON over TCP, the agent's client today. Read by the plan's schema; the agents get the
- * plan's choice through the bounds manifest.
+ * The RCON protocols the game-server agent speaks (feature 091, spec FR-9101, FR-9103): `source` is
+ * Valve's Source RCON over TCP, the agent's client today; `bercon` is BattlEye's RCON framing over
+ * UDP, which Arma Reforger speaks. Read by the plan's schema; the agents get the plan's choice
+ * through the bounds manifest and pick their adapter only from it.
  */
-export const GAME_RCON_PROTOCOLS = ["source"] as const;
+export const GAME_RCON_PROTOCOLS = ["source", "bercon"] as const;
 
 export const GameRconProtocolSchema = z.enum(GAME_RCON_PROTOCOLS, {
   error: `must be one of: ${GAME_RCON_PROTOCOLS.join(", ")}, the RCON protocols OpsCrew speaks; leave it out for source`,
@@ -216,30 +256,131 @@ export const GameRconProtocolSchema = z.enum(GAME_RCON_PROTOCOLS, {
 export type GameRconProtocol = z.output<typeof GameRconProtocolSchema>;
 
 /**
- * RCON's settings with `console: rcon`: the TCP port the game listens on for RCON inside its
- * container, the app variable holding its password, which design adds to `app.env` as a generated
- * secret, and optionally the protocol.
+ * The game's own RCON rights a dialect's handler needs (spec FR-9150): `monitor` runs only commands
+ * that don't change the server's state, `admin` any command. Read by the plan's schema and
+ * {@link gameRconPermission}; natively the agents write the derived one into the game's config.
  */
-export const GameServerRconSchema = z.strictObject({
-  /** The TCP port of RCON in the game's container, reached only on the agent's private network. */
-  port: PortSchema,
-  /** The app variable the game reads RCON's password from, such as `RCON_PASSWORD`. */
-  passwordVar: EnvVarNameSchema,
+export const GAME_RCON_PERMISSIONS = ["monitor", "admin"] as const;
+
+export type GameRconPermission = (typeof GAME_RCON_PERMISSIONS)[number];
+
+/** The moderation handlers' ids: the handlers in {@link GAME_CONTROL_HANDLERS} marked `moderation`. */
+export type GameModerationHandlerId = {
+  [K in GameControlHandlerId]: (typeof GAME_CONTROL_HANDLERS)[K] extends {
+    readonly moderation: true;
+  }
+    ? K
+    : never;
+}[GameControlHandlerId];
+
+/**
+ * A game's RCON command set (plan.md D1, D5): the protocol it speaks, the LinuxGSM script whose game
+ * may use it on bare metal, each moderation handler it runs with the game permission that handler
+ * needs, and the capabilities it opts out of.
+ */
+export interface GameRconDialect {
+  /** The protocol the game speaks; `rcon.protocol` must name it. */
+  readonly protocol: GameRconProtocol;
   /**
-   * The protocol RCON speaks, one of {@link GAME_RCON_PROTOCOLS} (spec FR-9101). Left out, it is
-   * `source`, today's behaviour, and nothing writes a default. Read by the game agents through
-   * the bounds manifest once feature 091's agents land; until then the renderer refuses it.
+   * The only `linuxgsm.serverScript` with which a native plan may name this dialect; absent, the
+   * dialect is for Docker only.
    */
-  protocol: GameRconProtocolSchema.optional(),
+  readonly nativeServerScript?: string;
+  /** The moderation handlers the dialect runs, each with the game permission it needs. */
+  readonly handlers: Readonly<
+    Partial<Record<GameModerationHandlerId, { readonly permission: GameRconPermission }>>
+  >;
+  /** Capabilities the dialect declares unsupported, so no handler is built for them. */
+  readonly unsupported: readonly string[];
+}
+
+/**
+ * The RCON dialects (spec FR-9101, FR-9150; ADR 0043, the 2026-12-17 amendment for #383 and #391):
+ * `arma-reforger` speaks `bercon`, runs natively only with the `armarserver` script, and runs every
+ * moderation handler; it has no announce command. Read by the plan's schema here, by
+ * {@link gameRconPermission}, and by the agents' dialects, whose own copy a parity test compares.
+ */
+export const GAME_RCON_DIALECTS = {
+  "arma-reforger": {
+    protocol: "bercon",
+    nativeServerScript: "armarserver",
+    handlers: {
+      "players.list": { permission: "monitor" },
+      "players.kick": { permission: "admin" },
+      "players.ban": { permission: "admin" },
+      "players.ban-permanent": { permission: "admin" },
+      "bans.list": { permission: "admin" },
+      "bans.remove": { permission: "admin" },
+    },
+    unsupported: ["announce"],
+  },
+} as const satisfies Readonly<Record<string, GameRconDialect>>;
+
+export type GameRconDialectId = keyof typeof GAME_RCON_DIALECTS;
+
+/** The dialects' ids, in {@link GAME_RCON_DIALECTS}' order. */
+export const GAME_RCON_DIALECT_IDS = Object.keys(GAME_RCON_DIALECTS) as [
+  GameRconDialectId,
+  ...GameRconDialectId[],
+];
+
+const GAME_RCON_DIALECT_LIST = GAME_RCON_DIALECT_IDS.join(", ");
+
+export const GameRconDialectSchema = z.enum(GAME_RCON_DIALECT_IDS, {
+  error: `must be one of: ${GAME_RCON_DIALECT_LIST}, the RCON dialects built into the agent; leave it out for console-command alone`,
 });
+
+/**
+ * RCON's settings: the port the game listens on for RCON (inside its container in Docker, on the
+ * loopback address natively), the app variable holding its password, which design adds to
+ * `app.env` as a generated secret, and optionally the protocol and the dialect.
+ */
+export const GameServerRconSchema = z
+  .strictObject({
+    /**
+     * RCON's port: TCP for `source`, UDP for `bercon` (spec FR-9103). Reached only on the agent's
+     * private network in Docker and on the loopback address natively; never a public port.
+     */
+    port: PortSchema,
+    /** The app variable the game reads RCON's password from, such as `RCON_PASSWORD`. */
+    passwordVar: EnvVarNameSchema,
+    /**
+     * The protocol RCON speaks, one of {@link GAME_RCON_PROTOCOLS} (spec FR-9101). Left out, it is
+     * `source`, today's behaviour, and nothing writes a default. Read by the game agents through
+     * the bounds manifest once feature 091's agents land; until then the renderer refuses it.
+     */
+    protocol: GameRconProtocolSchema.optional(),
+    /**
+     * The game's command set, one of {@link GAME_RCON_DIALECTS} (spec FR-9101): needed for the
+     * moderation handlers, and for `rcon` without `console: rcon`. `protocol` must name the
+     * dialect's protocol. Read by the game agents through the bounds manifest once feature 091's
+     * agents land; until then the renderer refuses it.
+     */
+    dialect: GameRconDialectSchema.optional(),
+  })
+  .superRefine((rcon, ctx) => {
+    if (rcon.dialect === undefined) return;
+    const speaks = GAME_RCON_DIALECTS[rcon.dialect].protocol;
+    if (rcon.protocol !== speaks) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["protocol"],
+        message: `is ${rcon.protocol ?? "left out, which means source"}, but dialect ${rcon.dialect} speaks ${speaks}; set protocol: ${speaks}`,
+      });
+    }
+  });
 export type GameServerRcon = z.output<typeof GameServerRconSchema>;
 
 /**
- * Requires `rcon` exactly when `console` is `rcon`, for the plan's game settings and the declared
- * app's `game`.
+ * Checks `rcon` against `console` (plan.md D1), for the plan's agent and the declared app's `game`:
+ * `console: rcon` requires `rcon`; any other console takes `rcon` only with a dialect, for
+ * controls. Runtime rules are {@link checkGameRuntime}'s.
  */
 export function checkGameRcon(
-  game: { readonly console?: GameServerConsole | undefined; readonly rcon?: unknown },
+  game: {
+    readonly console?: GameServerConsole | undefined;
+    readonly rcon?: GameServerRcon | undefined;
+  },
   ctx: z.core.$RefinementCtx,
 ): void {
   if (game.console === "rcon" && game.rcon === undefined) {
@@ -249,11 +390,21 @@ export function checkGameRcon(
       message:
         "is required with console: rcon: the port the game listens on for RCON and the variable holding its password, such as { port: 25575, passwordVar: RCON_PASSWORD }",
     });
-  } else if (game.console !== "rcon" && game.rcon !== undefined) {
+  } else if (
+    game.console !== "rcon" &&
+    game.rcon !== undefined &&
+    game.rcon.dialect === undefined
+  ) {
+    const where =
+      game.console === undefined ? "without console: rcon" : `with console: ${game.console}`;
     ctx.addIssue({
       code: "custom",
       path: ["rcon"],
-      message: "is only for console: rcon; remove it, or set console: rcon",
+      // A plan without the new fields keeps today's message.
+      message:
+        game.rcon.protocol === undefined
+          ? "is only for console: rcon; remove it, or set console: rcon"
+          : `serves only controls ${where}, and they need its dialect; set rcon.dialect (${GAME_RCON_DIALECT_LIST}), ${game.console === "attach" ? "set console: rcon, " : ""}or remove rcon`,
     });
   }
 }
@@ -1428,20 +1579,44 @@ export type GameControlParam = z.output<typeof GameControlParamSchema>;
 
 /**
  * A handler built into the agent (spec FR-9141): the action it runs, which `allowedActions` must
- * also grant (absent for `test.ping`), and the parameters it takes with its widest limits, which a
- * control may only narrow (`"any"`: any names, as `test.ping` takes).
+ * also grant (absent for `test.ping` and the moderation handlers), whether it is a moderation
+ * handler, which needs `rcon.dialect` and a dialect that runs it, and the parameters it takes with
+ * its widest limits, which a control may only narrow (`"any"`: any names, as `test.ping` takes).
  */
 export interface GameControlHandler {
   readonly action?: GameServerAction;
+  readonly moderation?: true;
   readonly params: Readonly<Record<string, GameControlParam>> | "any";
 }
 
+/** The largest `playerId` a moderation handler takes, 2^31 - 1 (spec FR-9151). */
+const GAME_PLAYER_ID_MAX = 2_147_483_647;
+
+/** The longest ban a `players.ban` control may grant: 365 days, in seconds (spec FR-9151). */
+const GAME_BAN_SECONDS_MAX = 31_536_000;
+
+/** `playerId` and `playerName`, which the kick and ban handlers take (spec FR-9151). */
+const GAME_PLAYER_PARAMS = {
+  playerId: { type: "integer", min: 0, max: GAME_PLAYER_ID_MAX },
+  // Printable: no control characters. Only compared with the roster, never sent.
+  playerName: { type: "string", pattern: "^\\P{Cc}+$", maxLength: 64 },
+} as const;
+
+/** A ban list page: 25 bans a page, at most 40 pages (spec FR-9151). */
+const GAME_BAN_PAGE = { type: "integer", min: 1, max: 40 } as const;
+
 /**
- * The closed list of handlers a control may name (spec FR-9141; ADR 0043, Amendment A): the bounded
- * actions, each also needing its action in `allowedActions`, and `test.ping`, which touches nothing
- * and echoes its validated arguments. `console-command` and `config-edit` are never handlers. Read
- * by the plan's schema here and by the agents' dispatch (feature 091, T9108), whose own table must
- * match it.
+ * The closed list of handlers a control may name (spec FR-9141; ADR 0043, Amendment A and the
+ * 2026-12-17 amendment for #383 and #391):
+ * - the bounded actions, each also needing its action in `allowedActions`;
+ * - `test.ping`, which touches nothing and echoes its validated arguments;
+ * - the moderation handlers, each needing `rcon.dialect` and a dialect that runs it, with their
+ *   fixed arguments (spec FR-9151): `players.ban`'s `durationSeconds` from 60 to 31536000, a
+ *   `bans.remove` `identityId` as a lowercase or uppercase UUID (provisional until T9110's
+ *   transcripts settle it).
+ *
+ * `console-command` and `config-edit` are never handlers. Read by the plan's schema here and by the
+ * agents' dispatch (feature 091, T9108), whose own table must match it.
  */
 export const GAME_CONTROL_HANDLERS = {
   start: { action: "start", params: {} },
@@ -1455,6 +1630,28 @@ export const GAME_CONTROL_HANDLERS = {
   "world-backup": { action: "world-backup", params: {} },
   "game-update": { action: "game-update", params: {} },
   "test.ping": { params: "any" },
+  "players.list": { moderation: true, params: {} },
+  "players.kick": { moderation: true, params: GAME_PLAYER_PARAMS },
+  "players.ban": {
+    moderation: true,
+    params: {
+      ...GAME_PLAYER_PARAMS,
+      durationSeconds: { type: "integer", min: 60, max: GAME_BAN_SECONDS_MAX },
+    },
+  },
+  "players.ban-permanent": { moderation: true, params: GAME_PLAYER_PARAMS },
+  "bans.list": { moderation: true, params: { page: GAME_BAN_PAGE } },
+  "bans.remove": {
+    moderation: true,
+    params: {
+      identityId: {
+        type: "string",
+        pattern: "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+        maxLength: 36,
+      },
+      page: GAME_BAN_PAGE,
+    },
+  },
 } as const satisfies Readonly<Record<string, GameControlHandler>>;
 
 export type GameControlHandlerId = keyof typeof GAME_CONTROL_HANDLERS;
@@ -1507,13 +1704,15 @@ export const GameControlSchema = z
       },
     }),
     /**
-     * What the plan must have for this control: its runtime and the agent's console. Read by the
-     * plan's schema, which refuses a control whose prerequisites the plan doesn't meet.
+     * What the plan must have for this control: its runtime, the agent's console and RCON's
+     * dialect. Read by the plan's schema, which refuses a control whose prerequisites the plan
+     * doesn't meet.
      */
     requires: z
       .strictObject({
         runtime: GameServerRuntimeSchema.optional(),
         console: GameServerConsoleSchema.optional(),
+        dialect: GameRconDialectSchema.optional(),
       })
       .optional(),
     /**
@@ -1558,7 +1757,9 @@ export const GameControlSchema = z
       } else if (param.type !== own.type) {
         message = `must be ${own.type === "integer" || own.type === "enum" ? "an" : "a"} ${own.type}, as ${control.handler}'s ${name} is`;
       } else if (own.type === "integer" && param.type === "integer") {
-        if (param.min < own.min || param.max > own.max) {
+        if (control.handler === "players.ban" && name === "durationSeconds" && param.min === 0) {
+          message = `must not take 0, which bans permanently; grant players.ban-permanent for that, and keep min within ${own.min} to ${own.max}`;
+        } else if (param.min < own.min || param.max > own.max) {
           message = `must stay within ${own.min} to ${own.max}, ${control.handler}'s own limits for ${name}; narrow min and max`;
         }
       } else if (JSON.stringify(param) !== JSON.stringify(own)) {
@@ -1572,14 +1773,57 @@ export const GameControlSchema = z
 export type GameControl = z.output<typeof GameControlSchema>;
 
 /**
- * Checks each control's `requires` against the game server's runtime and the agent's console (spec
- * FR-9140), for the plan's `gameServer` and the declared app's `game`; a value it doesn't know is
- * not checked. Paths start at `agent.controls`.
+ * Why `handler` can't run with RCON's `dialect`, or `undefined` when it can (spec FR-9141): a
+ * moderation handler needs a dialect, and one that runs it. `dialects` is the table to read
+ * ({@link GAME_RCON_DIALECTS}). Read by the plan's schema; SecOps relies on it.
+ */
+export function gameControlDialectIssue(
+  handler: GameControlHandlerId,
+  dialect: string | undefined,
+  dialects: Readonly<Record<string, GameRconDialect>> = GAME_RCON_DIALECTS,
+): string | undefined {
+  const own: GameControlHandler = GAME_CONTROL_HANDLERS[handler];
+  if (own.moderation !== true) return undefined;
+  if (dialect === undefined) {
+    return `runs ${handler} through the game's RCON, which needs rcon.dialect; set rcon with protocol and dialect (${GAME_RCON_DIALECT_LIST}), or remove this control`;
+  }
+  const handlers: Readonly<Record<string, unknown>> = dialects[dialect]?.handlers ?? {};
+  if (handlers[handler] === undefined) {
+    return `runs ${handler}, which dialect ${dialect} doesn't support; remove this control`;
+  }
+  return undefined;
+}
+
+/**
+ * The game permission OpsCrew writes into the game's RCON settings natively (spec FR-9156;
+ * plan.md D5): `admin` when a granted moderation handler needs it, otherwise `monitor` (with
+ * `players.list` alone, or no moderation handler); `undefined` without `rcon.dialect`. Read by the
+ * native agent's manifest and the approval note (feature 091, T9111, T9112).
+ */
+export function gameRconPermission(agent: {
+  readonly rcon?: GameServerRcon | undefined;
+  readonly controls?: readonly GameControl[] | undefined;
+}): GameRconPermission | undefined {
+  const dialect = agent.rcon?.dialect;
+  if (dialect === undefined) return undefined;
+  const handlers: GameRconDialect["handlers"] = GAME_RCON_DIALECTS[dialect].handlers;
+  const admin = (agent.controls ?? []).some((control) => {
+    const own = handlers[control.handler as GameModerationHandlerId];
+    return own?.permission === "admin";
+  });
+  return admin ? "admin" : "monitor";
+}
+
+/**
+ * Checks each control's `requires` against the game server's runtime, the agent's console and
+ * RCON's dialect (spec FR-9140), for the plan's `gameServer` and the declared app's `game`; a
+ * console it doesn't know is not checked. Paths start at `agent.controls`.
  */
 export function checkGameControlRequires(
   game: {
     readonly runtime: GameServerRuntime;
     readonly console: GameServerConsole | undefined;
+    readonly dialect?: GameRconDialectId | undefined;
     readonly controls: readonly GameControl[] | undefined;
   },
   ctx: z.core.$RefinementCtx,
@@ -1600,6 +1844,17 @@ export function checkGameControlRequires(
         code: "custom",
         path: [...path, "console"],
         message: `is ${wanted}, but the agent's console is ${game.console}; set requires.console to ${game.console}, or remove this control`,
+      });
+    }
+    const dialect = control.requires?.dialect;
+    if (dialect !== undefined && dialect !== game.dialect) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path, "dialect"],
+        message:
+          game.dialect === undefined
+            ? `is ${dialect}, but rcon has no dialect; set rcon.dialect: ${dialect} with its protocol, or remove this control`
+            : `is ${dialect}, but rcon.dialect is ${game.dialect}; set requires.dialect to ${game.dialect}, or remove this control`,
       });
     }
   }
@@ -1712,6 +1967,14 @@ export const GameServerAgentSchema = z
           code: "custom",
           path: ["controls", index, "handler"],
           message: `runs the ${handler.action} action, which allowedActions doesn't grant, and a control never widens the plan's actions; add ${handler.action} to allowedActions, or remove this control`,
+        });
+      }
+      const dialectIssue = gameControlDialectIssue(control.handler, agent.rcon?.dialect);
+      if (dialectIssue !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["controls", index, "handler"],
+          message: dialectIssue,
         });
       }
     }
@@ -1849,12 +2112,23 @@ export const GameServerSchema = z
       },
       ctx,
     );
+    checkGameRconRuntime(
+      {
+        runtime: gameServer.runtime,
+        linuxgsm: gameServer.linuxgsm,
+        console: gameServer.agent?.console,
+        rcon: gameServer.agent?.rcon,
+      },
+      ctx,
+      ["agent", "rcon"],
+    );
     const runtime = gameServer.runtime ?? "docker";
     checkGameControlRequires(
       {
         runtime,
         // In Docker, an agent without console attaches; natively it must name linuxgsm.
         console: gameServer.agent?.console ?? (runtime === "docker" ? "attach" : undefined),
+        dialect: gameServer.agent?.rcon?.dialect,
         controls: gameServer.agent?.controls,
       },
       ctx,
