@@ -422,7 +422,11 @@ export function nativeCloudServers(
  * decides: a provider snapshot first where the provider's snapshots outlive the server and a
  * service there keeps data (enabled, not `mode: cache`) or its backups are on; else none, and why.
  */
-export function nativeCloudServerLines(plan: DeployPlan): string[] {
+export function nativeCloudServerLines(
+  plan: DeployPlan,
+  environments?: readonly string[],
+): string[] {
+  const destroy = opscrew(plan, "destroy", environments);
   return nativeCloudServers(plan).map(({ name, target }) => {
     const provider = cloudProvider(target.provider as Parameters<typeof cloudProvider>[0]);
     const kept = servicesOn(plan, name).filter(
@@ -430,9 +434,9 @@ export function nativeCloudServerLines(plan: DeployPlan): string[] {
         service.enabled && !("mode" in service.options && service.options.mode === "cache"),
     );
     const backups = "backups" in target && target.backups === true;
-    const lead = `- **The server \`${name}\`:** \`opscrew destroy\` deletes it after you type its name.`;
+    const lead = `- **The server \`${name}\`:** \`${destroy}\` deletes it after you type its name.`;
     if (!provider.offering.serverSnapshotsOutliveServer) {
-      return `${lead} OpsCrew takes no ${provider.name} snapshot of it: ${provider.name} deletes a ${provider.serverNoun}'s snapshots with the ${provider.serverNoun}, so one would not keep its data.${kept.length > 0 ? " With data on it, `opscrew destroy` offers to stop first so you can take OpsCrew's own snapshot (`opscrew snapshot`)." : ""}`;
+      return `${lead} OpsCrew takes no ${provider.name} snapshot of it: ${provider.name} deletes a ${provider.serverNoun}'s snapshots with the ${provider.serverNoun}, so one would not keep its data.${kept.length > 0 ? ` With data on it, \`${destroy}\` offers to stop first so you can take OpsCrew's own snapshot (\`${opscrew(plan, "snapshot", environments)}\`).` : ""}`;
     }
     if (kept.length === 0 && !backups) {
       return `${lead} Nothing on it keeps data, so OpsCrew takes no snapshot first.`;

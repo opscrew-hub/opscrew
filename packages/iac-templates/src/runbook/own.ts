@@ -315,7 +315,7 @@ export function renderOwnRunbook(
     `- **App data${cloudExtras.length > 0 ? " on your server" : ""}:** the data in \`${dataRoot(plan)}\`${bucket === undefined ? " and" : ","} the app's Docker volumes${bucket === undefined ? "" : ` and the bucket \`${bucket}\``} stay unless you add`,
     `  \`--delete-data\`, which needs the destroy approval and the typed app name (\`${name}\`; \`--confirm ${name}\` in scripts).`,
     "  There is no snapshot: back up first if you want to keep it. Other apps on the server keep their data.",
-    ...nativeCloudServerLines(plan),
+    ...nativeCloudServerLines(plan, environments),
     `- **Undo OpsCrew's host changes:** \`${opscrew(plan, "destroy --undo-host", environments)}\` also plans the reverse of what OpsCrew changed on the`,
     "  server (deploy user, SSH settings, firewall, automatic updates, Docker if OpsCrew installed it), from the record in",
     "  `/etc/opscrew/host.json`. It is a separate plan that you approve on its own.",

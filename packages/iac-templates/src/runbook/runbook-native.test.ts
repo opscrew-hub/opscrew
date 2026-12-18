@@ -246,6 +246,23 @@ describe("the runbook of a native LinuxGSM game", () => {
       }
     });
 
+    it("names the environment in the extra server's destroy and snapshot commands (review of T9304)", () => {
+      const envs = { ...ctx, environments: ["prod", "staging"] };
+      for (const host of ["hetzner", "own"] as const) {
+        const plain = renderRunbook(nativeServersPlan({ host, game: "armarserver" }), envs);
+        expect(part(plain.content, "## Tear it down")).toContain(
+          "- **The server `data`:** `opscrew destroy --env prod` deletes it after you type its name.",
+        );
+        const contabo = renderRunbook(
+          onContabo(nativeServersPlan({ host, game: "armarserver" })),
+          envs,
+        );
+        expect(part(contabo.content, "## Tear it down")).toContain(
+          "`opscrew destroy --env prod` offers to stop first so you can take OpsCrew's own snapshot (`opscrew snapshot --env prod`).",
+        );
+      }
+    });
+
     it("takes no snapshot of an extra server that keeps only a cache, nor of the game server for one", () => {
       const text = part(runbook(cacheOnlyOnData()), "## Tear it down");
       expect(text).toContain(

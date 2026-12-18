@@ -410,6 +410,7 @@ function remoteSnapshotLines(
   plan: DeployPlan,
   backups: boolean,
   provider: CloudProviderDefinition,
+  environments?: readonly string[],
 ): string[] {
   const text = provider.texts.runbook;
   const [snapshotLead = "", ...snapshotRest] = text.snapshotFirst;
@@ -418,7 +419,7 @@ function remoteSnapshotLines(
       service.enabled && !("mode" in service.options && service.options.mode === "cache"),
   );
   return [
-    ...nativeCloudServerLines(plan),
+    ...nativeCloudServerLines(plan, environments),
     ...(backups || onGame
       ? [
           `- **Snapshot first (the game server):** because ${backups ? text.snapshotReason : "supporting services keep data on it"}, ${snapshotLead}`,
@@ -458,7 +459,7 @@ function teardown(
     "",
     ...text.deleteProtectionNote,
     ...(remote.length > 0
-      ? remoteSnapshotLines(plan, backups, provider)
+      ? remoteSnapshotLines(plan, backups, provider, environments)
       : keepsData
         ? [`- **Snapshot first:** because ${reason}, ${snapshotLead}`, ...snapshotRest]
         : linuxGsmOf(plan) !== undefined
