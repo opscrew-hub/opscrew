@@ -1,6 +1,7 @@
-import type { GameServerAction } from "@opscrew/plan-schema";
+import { type DeployPlan, type GameServerAction, gameServerAgentOf } from "@opscrew/plan-schema";
+import { GAME_CONFIG_SCRIPT } from "@opscrew/server-agent";
 import { GAME_REDACTOR } from "./game-agent-script";
-import { NATIVE_GAME_DATA } from "./native-game-data";
+import { renderNativeGameData } from "./native-game-data";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
  * but never credentials in the authority, a query string or a fragment. */
@@ -20,11 +21,179 @@ const NATIVE_GAME_ACTIONS: readonly GameServerAction[] = [
 ];
 
 /**
+ * Typed mode's module-level part (feature 089): the config fragment, given `require` first, and
+ * the checks of a typed request and of what the game user's helper answers. Built only when typed
+ * mode renders, so the fragment is read only then.
+ */
+function typedHeader(): string {
+  return String.raw`
+const require = createRequire(import.meta.url);
+${GAME_CONFIG_SCRIPT}
+const STALE_BOUNDS = "The game agent's approved bounds and its script come from different plans. Apply the newest plan, then the agent starts again.";
+const CONFIG_HELLO = { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 } };
+const CONFIG_REQUEST = ["requestId", "action", "op", "file", "revision", "set"];
+const CONFIG_STATES = new Set(["set", "missing", "invalid", "ambiguous", "sensitive", "redacted"]);
+const CONFIG_REVISION = /^r1\.[0-9a-f]{64}$/;
+const CONFIG_CODES = new Set([
+  "unsupported-format", "unsupported-content", "ambiguous", "not-granted", "read-only", "sensitive",
+  "invalid-value", "stale-revision", "bad-request", "missing-file", "path-escape", "not-regular-file",
+  "owner-mismatch", "too-large", "game-running", "busy", "changed-during-write", "changed-after-write",
+  "write-failed", "no-recovery",
+]);
+const CONFIG_REFUSALS = {
+  "bad-request": "The request isn't a typed config request: op must be read, patch or rollback with a file, a patch needs a revision and 1 to 50 fields in set, a rollback a revision, and path and updates belong to legacy requests. Fix the request, then send it again.",
+  "not-granted": "The approved plan doesn't grant this file or field. Use a granted one, or grant it in the plan's writableConfigs and apply the plan.",
+  "read-only": "The plan grants this field read-only. Change it by hand, or grant it read-write in a new plan.",
+  "invalid-value": "A value doesn't fit its field: the wrong type, outside the limits the plan grants, or with a control character or a line break. Send a value within the field's limits.",
+  sensitive: "The value holds a secret-shaped setting or a known secret, so the agent neither shows nor changes it. Change it by hand, or with a new plan.",
+  busy: "Another change to the game's files is in progress. Try again when it ends.",
+};
+const CONFIG_FAILED = "The game config edit failed. Check the game's files and the server audit, then try again.";
+
+// A value the field allows: its type and limits, and no control character or line break.
+function fitsConfigField(f, value) {
+  if (f.type === "string") {
+    return typeof value === "string" && Buffer.byteLength(value) <= f.maxLength &&
+      (f.enum === undefined || f.enum.includes(value)) && !CONFIG_TEXT.test(value);
+  }
+  if (f.type === "boolean") return typeof value === "boolean";
+  return (f.type === "integer" ? Number.isSafeInteger(value) : typeof value === "number" && Number.isFinite(value)) &&
+    value >= f.min && value <= f.max;
+}
+const holdsToken = (value, token) => typeof value === "string" && token.length >= 8 && value.includes(token);
+
+// Only typed, validated fields of the helper's one line reach the reply and the audit. The
+// types, access and limits come from the bounds, never from the helper.
+function typedResult(cfg, request, running, response, token) {
+  const op = request.op;
+  let out;
+  try {
+    if (response.code === 0 && /^[^\n]+\n$/.test(response.stdout)) out = JSON.parse(response.stdout);
+  } catch {}
+  const reply = out?.reply;
+  const adapter = typeof out?.adapter === "string" && new RegExp("^" + cfg.format + "@[1-9][0-9]{0,3}$").test(out.adapter)
+    ? out.adapter : undefined;
+  const base = adapter ? { adapter } : {};
+  const failed = { reply: { ok: false, op, error: CONFIG_FAILED }, audit: { ...base, outcome: "failed" } };
+  if (!reply || typeof reply !== "object") return failed;
+  if (reply.ok === false) {
+    if (!CONFIG_CODES.has(reply.code) || typeof reply.error !== "string" || !/^[ -~]{1,1024}$/.test(reply.error) ||
+        (reply.line !== undefined && !(Number.isSafeInteger(reply.line) && reply.line > 0))) return failed;
+    return {
+      reply: { ok: false, op, code: reply.code, error: reply.error, ...(reply.line ? { line: reply.line } : {}) },
+      audit: { ...base, outcome: "refused", code: reply.code },
+    };
+  }
+  if (reply.ok !== true || reply.op !== op || !adapter || typeof reply.revision !== "string" ||
+      !CONFIG_REVISION.test(reply.revision)) return failed;
+  if (op === "read") {
+    if (reply.file !== cfg.path || reply.format !== cfg.format || reply.adapter !== adapter ||
+        !Array.isArray(reply.fields) || reply.fields.length !== cfg.fields.length) return failed;
+    const fields = [];
+    for (const [index, f] of cfg.fields.entries()) {
+      const got = reply.fields[index];
+      if (got?.pointer !== f.pointer || !CONFIG_STATES.has(got.state) ||
+          (got.state === "set" && !fitsConfigField(f, got.value))) return failed;
+      const state = got.state === "set" && holdsToken(got.value, token) ? "sensitive" : got.state;
+      fields.push({ pointer: f.pointer, type: f.type, access: f.access, state, ...(state === "set" ? { value: got.value } : {}) });
+    }
+    return {
+      reply: {
+        ok: true, op, file: cfg.path, format: cfg.format, adapter, revision: reply.revision,
+        requireStopped: cfg.requireStopped === true, running, fields,
+      },
+      audit: { ...base, outcome: "ok" },
+    };
+  }
+  const changed = reply.changed;
+  const allowed = op === "patch" ? Object.keys(request.set) : cfg.fields.map((f) => f.pointer);
+  if (!Array.isArray(changed) || new Set(changed).size !== changed.length ||
+      changed.some((pointer) => !allowed.includes(pointer))) return failed;
+  const restartRequired = running && changed.length > 0;
+  return {
+    reply: { ok: true, op, revision: reply.revision, changed, restartRequired },
+    audit: { ...base, ...(op === "rollback" ? { pointers: changed } : {}), outcome: "ok", restartRequired },
+  };
+}`;
+}
+
+/**
+ * Typed mode's part of the agent (feature 089), inside `createAgent`: the revision key, the
+ * unprivileged running state, and the typed route, which checks the request's shape and grant and
+ * hands it to the game user's data helper. Patches and rollbacks are changes; reads are not.
+ */
+const TYPED_AGENT = String.raw`  const revisionKey = randomBytes(32).toString("hex");
+  // Unprivileged, so no sudo rule is added. A oneshot unit may stay active with no game tasks;
+  // a state it can't tell counts as running.
+  async function gameRunning() {
+    const state = await execute(SYSTEMCTL, ["is-active", unit], 4000);
+    const text = state.stdout.trim();
+    if (state.code !== 0 || text !== "active") return !(state.code === 3 && /^(inactive|failed)$/.test(text));
+    const tasks = await execute(SYSTEMCTL, ["show", "--property=TasksCurrent", "--value", unit], 4000);
+    return !(tasks.code === 0 && tasks.stdout.trim() === "0");
+  }
+  async function typedEdit(raw, token) {
+    // Only the request's own keys go on: an envelope field never makes it a bad request.
+    const request = {};
+    for (const key of CONFIG_REQUEST) if (Object.hasOwn(raw, key)) request[key] = raw[key];
+    const { op, file, revision, set } = request;
+    const cfg = bounds.writableConfigs.find((c) => typedEntry(c) && c.path === file);
+    const keys = op === "patch" && set && typeof set === "object" && !Array.isArray(set) ? Object.keys(set) : undefined;
+    const entry = { requestId: request.requestId, action: "config-edit" };
+    if (["read", "patch", "rollback"].includes(op)) entry.op = op;
+    if (cfg) entry.file = cfg.path;
+    if (cfg && keys) entry.pointers = keys.filter((pointer) => cfg.fields.some((f) => f.pointer === pointer));
+    const done = (reply, extra) => {
+      record({ ...entry, ...extra });
+      return reply;
+    };
+    const refuse = (code) => done({ ok: false, ...(entry.op ? { op } : {}), code, error: CONFIG_REFUSALS[code] }, { outcome: "refused", code });
+    if (!entry.op || Object.hasOwn(raw, "path") || Object.hasOwn(raw, "updates") || request.action !== "config-edit" ||
+        typeof file !== "string" || !file || (op === "read") !== (revision === undefined) ||
+        (revision !== undefined && typeof revision !== "string") || (op === "patch") !== (set !== undefined) ||
+        (op === "patch" && (!keys || keys.length < 1 || keys.length > 50))) return refuse("bad-request");
+    if (!cfg) return refuse("not-granted");
+    for (const pointer of keys ?? []) {
+      const field = cfg.fields.find((f) => f.pointer === pointer);
+      if (!field) return refuse("not-granted");
+      if (field.access !== "read-write") return refuse("read-only");
+      if (!fitsConfigField(field, set[pointer])) return refuse("invalid-value");
+      if (holdsToken(set[pointer], token)) return refuse("sensitive");
+    }
+    const changes = op !== "read";
+    if (pending >= 4 || (changes && mutating)) return refuse("busy");
+    if (changes) record({ ...entry, outcome: "requested" });
+    pending++;
+    if (changes) mutating = true;
+    try {
+      const running = await gameRunning();
+      const helper = "/usr/local/libexec/opscrew-linuxgsm-data-" + app;
+      // The revision key goes on standard input, never in an argument or the environment.
+      const input = { action: "config-edit", revisionKey, running, request };
+      const response = await execute(SUDO, ["-n", "-u", user, helper], 10000, JSON.stringify(input) + "\n");
+      const result = typedResult(cfg, request, running, response, token);
+      return done(result.reply, result.audit);
+    } finally {
+      pending--;
+      if (changes) mutating = false;
+    }
+  }
+`;
+
+/**
  * Host-plan payload, installed root-owned, never uploaded by a workflow. The Debian
  * node-ws package provides an authenticated WebSocket upgrade on supported hosts.
  * Bind requests to the approved manifest each time, including after token rotation.
+ *
+ * Typed mode (plan.md D8) renders only when `plan` grants a typed `writableConfigs` entry: the
+ * config fragment, the typed route, the hello's `config` and the unprivileged running state, with
+ * bounds of schema version 2. Without one, the script is byte for byte what it was before feature
+ * 089, and loads only version 1 bounds.
  */
-export function renderNativeGameAgentScript(): string {
+export function renderNativeGameAgentScript(plan?: DeployPlan): string {
+  const typed =
+    plan !== undefined &&
+    (gameServerAgentOf(plan)?.writableConfigs ?? []).some((entry) => "fields" in entry);
   return String.raw`// Generated by OpsCrew (ADR 0043). Runs unprivileged under systemd.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -38,7 +207,7 @@ const MAX_BYTES = 65536;
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SUDO = "/usr/bin/sudo";
 const noLinks = fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
-${NATIVE_GAME_DATA}
+${typed ? typedHeader() : ""}${renderNativeGameData(typed)}
 
 function read(file, credentials) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | noLinks);
@@ -105,7 +274,7 @@ function loadBounds(env, read) {
   const text = read(env.OPSCREW_GAME_BOUNDS_FILE, false);
   if (createHash("sha256").update(text).digest("hex") !== hash) throw new Error("Bounds changed.");
   const b = JSON.parse(text);
-  if (b.schemaVersion !== 1 || b.app !== app || b.service !== unit || b.console !== "linuxgsm" ||
+${typed ? "  if (b.schemaVersion !== 2) throw new Error(STALE_BOUNDS);\n" : ""}  if (b.schemaVersion !== ${typed ? 2 : 1} || b.app !== app || b.service !== unit || b.console !== "linuxgsm" ||
       typeof b.environment !== "string" || !b.environment || !Array.isArray(b.allowedActions) ||
       !b.allowedActions.length || b.allowedActions.some((a) => !ACTIONS.has(a))) {
     throw new Error("Invalid approved actions.");
@@ -161,7 +330,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
   let mutating = false;
   let windowStart = now();
   let count = 0;
-  async function dispatch(request, token) {
+${typed ? TYPED_AGENT : ""}  async function dispatch(request, token) {
     const { requestId, action } = request;
     const allowed = bounds.allowedActions.includes(action);
     const entry = { requestId, action: ACTIONS.has(action) ? action : "unknown" };
@@ -170,7 +339,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
       return { ok: false, error: reason };
     };
     if (!allowed) return refuse("Action outside the approved bounds.");
-    if (action === "config-edit") {
+${typed ? '    if (action === "config-edit" && globalThis.OpsCrewGameConfig.isTypedConfigRequest(request)) return typedEdit(request, token);\n' : ""}    if (action === "config-edit") {
       if (!validEdit(bounds, request)) return refuse("Use an approved config file and keys, each value " + CONFIG_VALUE_RULE + ".");
       entry.target = request.path;
       entry.keys = Object.keys(request.updates);
@@ -272,7 +441,7 @@ function createAgent({ env, read, execute, audit, WebSocket, now = Date.now }) {
     ws.on("open", () => {
       if (!authorized() || socket !== ws) return;
       delay = 1000;
-      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, actions: bounds.allowedActions }));
+      ws.send(JSON.stringify({ type: "hello", app, environment: bounds.environment, actions: bounds.allowedActions${typed ? ", config: CONFIG_HELLO" : ""} }));
     });
     ws.on("message", async (data, binary) => {
       if (!authorized() || socket !== ws) return;
@@ -321,11 +490,11 @@ try {
     requireSafe(process.argv.length === 3 && ["--data", "--backup-before-update", "--build-after-update"].includes(mode));
     const input = mode === "--data" ? await readRequest() : undefined;
     const bounds = loadBounds(process.env, read);
-    const result = runData(process.env, bounds, mode, input);
+    const result = ${typed ? "await " : ""}runData(process.env, bounds, mode, input);
     process.stdout.write(JSON.stringify(result) + "\n");
   }
-} catch {
-  console.error("Native game agent failed. Check the approved bounds, permissions, game data and system packages.");
+} catch${typed ? " (error)" : ""} {
+  console.error(${typed ? "error?.message === STALE_BOUNDS ? STALE_BOUNDS : " : ""}"Native game agent failed. Check the approved bounds, permissions, game data and system packages.");
   process.exitCode = 1;
 }
 `;
