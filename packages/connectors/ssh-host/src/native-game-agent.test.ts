@@ -623,3 +623,70 @@ describe("typed config bounds (feature 089, T8909)", () => {
     }
   });
 });
+
+describe("game query bounds (feature 090, T9007)", () => {
+  /** A native agent's step with `query` in its bounds, when given. */
+  function queryAgent(query?: unknown, actions = ["status", "restart", "console-command"]) {
+    const agent = nativeAgent(actions);
+    if (query === undefined) return agent;
+    return { ...agent, boundsJson: JSON.stringify({ ...JSON.parse(agent.boundsJson), query }) };
+  }
+  /** The step's installed files, decoded from its payload. */
+  function files(agent: { script: string; boundsJson: string }) {
+    const plan = planLinuxGsm({ ...base, nativeAgent: agent });
+    const step = plan.steps[1];
+    if (!step) throw new Error("Missing agent");
+    const texts =
+      stepScripts(plan, step)
+        .payload?.trim()
+        .split("\n")
+        .map((line) => Buffer.from(line, "base64").toString()) ?? [];
+    return {
+      step,
+      unit: texts.find((text) => text.includes("[Service]")),
+      sudoers: texts.find((text) => /^deploy ALL=/m.test(text)),
+      helpers: texts.filter((text) => text.startsWith("#!/bin/sh")),
+    };
+  }
+
+  it("accepts a query with the same sudo rules, helpers and unit, bound by the bounds' hash", () => {
+    const agent = queryAgent({ protocol: "a2s", port: 17777 });
+    const query = files(agent);
+    const without = files(queryAgent());
+    expect(query.step.params.boundsSha256).toBe(sha256Hex(agent.boundsJson));
+    expect(query.step.params.boundsJson).toBe(agent.boundsJson);
+    expect(query.sudoers).toBe(without.sudoers);
+    expect(query.helpers).toEqual(without.helpers);
+    // The unit differs only by the bounds' hash it pins.
+    const pin = (unit: string | undefined, json: string) =>
+      unit?.replace(sha256Hex(json), "<bounds>");
+    expect(query.unit).toContain(`OPSCREW_GAME_BOUNDS_SHA256=${sha256Hex(agent.boundsJson)}`);
+    expect(pin(query.unit, agent.boundsJson)).toBe(pin(without.unit, queryAgent().boundsJson));
+    expect(query.step.params.installationSha256).not.toBe(without.step.params.installationSha256);
+    for (const port of [1, 65535]) {
+      expect(() =>
+        planLinuxGsm({ ...base, nativeAgent: queryAgent({ protocol: "a2s", port }) }),
+      ).not.toThrow();
+    }
+  });
+
+  it("refuses a query that doesn't fit, with a plain message", () => {
+    for (const query of [
+      { protocol: "a2s", port: 0 },
+      { protocol: "a2s", port: 65536 },
+      { protocol: "a2s", port: 1.5 },
+      { protocol: "a2s", port: "17777" },
+      { protocol: "a2s" },
+      { protocol: "minecraft", port: 17777 },
+      { protocol: "a2s", port: 17777, host: "127.0.0.1" },
+      "a2s",
+    ]) {
+      const run = () => planLinuxGsm({ ...base, nativeAgent: queryAgent(query) });
+      expect(run, JSON.stringify(query)).toThrow(OpsCrewError);
+      expect(run, JSON.stringify(query)).toThrow(/query/);
+      expect(run, JSON.stringify(query)).toThrow(
+        "The native game agent's bounds don't fit what this version of OpsCrew installs",
+      );
+    }
+  });
+});
