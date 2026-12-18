@@ -41,7 +41,13 @@ import { backupsByDefault } from "./backups";
 import { memoryText, serverMemoryText } from "./components";
 import { convertMoney, EXCHANGE_RATE_NOTE } from "./cost";
 import { type HopDelay, hopDelay, type ServerPlace } from "./delay";
-import { designMove, moveLine, requireMoveServersKept } from "./moves";
+import {
+  designMove,
+  moveLine,
+  requireMoveServersKept,
+  requireNoNativeMove,
+  withRanPlacement,
+} from "./moves";
 import { designOwnServer, type OwnServersOptions } from "./own-servers";
 import { hasPlacement, type PlacementEdits } from "./placement-edits";
 import { withServerThreads } from "./plan";
@@ -163,9 +169,14 @@ export function onAppServer<T extends Pick<DeployPlan, "services">>(plan: T): T 
  */
 export async function designPlacement(
   deps: PhaseDeps,
-  input: PlacementInput,
+  placementInput: PlacementInput,
   options: PlacementOptions = {},
 ): Promise<DesignedPlacement> {
+  // A native game deployed before 093 records no placement: where its services really ran.
+  const input = {
+    ...placementInput,
+    previous: await withRanPlacement(deps, placementInput.previous),
+  };
   const { edits } = input;
   // The monitoring and multi-server scaling edits were read with the placement; put them back.
   const baseWithEdits: DeployPlan = {
@@ -207,6 +218,8 @@ export async function designPlacement(
       ...(replica === undefined ? {} : { replica }),
     };
   });
+  // A live native game's service stays where it runs, refused before any server is read (093, D7).
+  requireNoNativeMove({ services: placedServices }, input.previous);
   // Enable/recommend PgBouncer before sizing servers so its memory limit is counted on the DB server.
   const pgbouncer = pgBouncerScaling(
     { ...baseWithEdits, services: placedServices },

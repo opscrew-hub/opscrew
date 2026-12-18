@@ -1,4 +1,5 @@
 import {
+  APP_SERVER,
   type DeployPlan,
   ghcrImageFor,
   linuxGsmOf,
@@ -6,11 +7,12 @@ import {
   serviceOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { appDir } from "../edge";
 import { providerBucket } from "../infra/storage";
 import { usesCloudflare } from "../predicates";
 import { siteHosts } from "../runtime";
 import { dataRoot } from "../runtime/data-root";
-import { hasSupportingServices } from "../runtime/linuxgsm";
+import { hasSupportingServices, nativeRemoteServices } from "../runtime/linuxgsm";
 import { artefactsFolder } from "../runtime-dir";
 import {
   homeIpv4,
@@ -24,6 +26,7 @@ import {
 import type { RenderedFile } from "../types";
 import { OUTSIDE_CHECK_WORKFLOW_FILE } from "../workflow/outside-check";
 import { runbookFilePath, selfHosted } from "../workflow/shared";
+import { snapshotParts } from "../workflow/snapshots";
 import {
   componentsSection,
   dataCell,
@@ -42,6 +45,8 @@ import {
   deploySections,
   driftFiles,
   externalDatabaseCell,
+  nativeCloudServerLines,
+  nativeCloudServers,
   opscrew,
   type RunbookContext,
   runbookFolders,
@@ -68,6 +73,11 @@ export function renderOwnRunbook(
   const cloudflare = usesCloudflare(plan);
   const proxied = cloudflare && plan.dns.proxied;
   const native = linuxGsmOf(plan) !== undefined;
+  const remote = native ? nativeRemoteServices(plan) : [];
+  // The extra servers OpsCrew created for them, which destroy deletes; the user's own besides the
+  // game server, which it never does.
+  const cloudExtras = nativeCloudServers(plan);
+  const ownServers = 1 + new Set(remote.map((r) => r.server)).size - cloudExtras.length;
   const hasWeb = !native && webProcessOf(plan) !== undefined;
   const hosts = siteHosts(plan);
   const url = hasWeb
@@ -153,7 +163,12 @@ export function renderOwnRunbook(
     "",
     "Your own login keeps working as before (with your key). To work as the deploy user:",
     "",
-    ...serverCommands(plan, [`ssh ${port}-i ${keyPath} deploy@${server}`]),
+    ...serverCommands(
+      plan,
+      [`ssh ${port}-i ${keyPath} deploy@${server}`],
+      keyPath,
+      ctx.serverSshPorts,
+    ),
     "",
     `\`<server>\` is the address you gave OpsCrew; it is not written in this repository. \`${status}\` shows it on the`,
     `machine that ran \`${provision}\`.`,
@@ -177,22 +192,44 @@ export function renderOwnRunbook(
     ...(native
       ? [
           `You are responsible for backups. Copy the game folder \`/srv/gamesrv/${name}\` off the server and test restoring it.`,
-          "OpsCrew takes no snapshot before destroy. Keep separate backups of the server itself.",
+          cloudExtras.length > 0
+            ? "OpsCrew takes no snapshot of the game server before destroy. Keep separate backups of the server itself."
+            : "OpsCrew takes no snapshot before destroy. Keep separate backups of the server itself.",
           "",
         ]
       : []),
-    ...(native && !hasSupportingServices(plan)
-      ? []
-      : [
-          `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on this server, \`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a`,
-          `schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the server; \`${opscrew(plan, "restore <id>", environments)}\``,
-          `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the server itself: back it up the`,
-          "way your hosting provider or your own setup allows, and keep copies somewhere else.",
+    ...(remote.length > 0
+      ? [
+          `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on the server each service runs on (${remote.map((r) => `\`${r.service}\` on \`${r.server}\``).join(", ")}${snapshotParts(plan, APP_SERVER).length > 0 ? ", the others on the game server" : ""}),`,
+          `\`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the`,
+          `servers; \`${opscrew(plan, "restore <id>", environments)}\` puts one back.`,
+          ...cloudExtras.map(
+            (server) =>
+              `\`${opscrew(plan, "destroy", environments)}\` deletes the server \`${server.name}\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.`,
+          ),
+          `\`${opscrew(plan, "destroy", environments)}\` takes no snapshot of your own server${ownServers > 1 ? "s" : ""}. OpsCrew cannot back up your own server${ownServers > 1 ? "s: back them" : ": back it"} up`,
+          "the way your hosting provider or your own setup allows, and keep copies somewhere else.",
           "",
-        ]),
+        ]
+      : native && !hasSupportingServices(plan)
+        ? []
+        : [
+            `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on this server, \`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a`,
+            `schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the server; \`${opscrew(plan, "restore <id>", environments)}\``,
+            `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the server itself: back it up the`,
+            "way your hosting provider or your own setup allows, and keep copies somewhere else.",
+            "",
+          ]),
   ];
   if (serviceOf(plan, "postgres")) {
-    lines.push("You can also dump the database by hand, for example:", "", ...DATABASE_DUMP);
+    const db = remote.find((r) => r.service === serviceOf(plan, "postgres")?.name);
+    lines.push(
+      db === undefined
+        ? "You can also dump the database by hand, for example:"
+        : `You can also dump the database by hand on the server \`${db.server}\`, in \`${appDir(plan)}\`, for example:`,
+      "",
+      ...DATABASE_DUMP,
+    );
   }
 
   if (portainer !== undefined) {
@@ -275,9 +312,10 @@ export function renderOwnRunbook(
     `${cloudflare ? `Cloudflare ${tunnel ? "tunnel, Access applications and DNS records" : "DNS records and rules"} OpsCrew created, the ` : ""}app's containers and runtime`,
     "files on the server, and the GitHub deploy secrets. It **never** deletes, rebuilds or reinstalls your server.",
     "",
-    `- **App data:** the data in \`${dataRoot(plan)}\`${bucket === undefined ? " and" : ","} the app's Docker volumes${bucket === undefined ? "" : ` and the bucket \`${bucket}\``} stay unless you add`,
+    `- **App data${cloudExtras.length > 0 ? " on your server" : ""}:** the data in \`${dataRoot(plan)}\`${bucket === undefined ? " and" : ","} the app's Docker volumes${bucket === undefined ? "" : ` and the bucket \`${bucket}\``} stay unless you add`,
     `  \`--delete-data\`, which needs the destroy approval and the typed app name (\`${name}\`; \`--confirm ${name}\` in scripts).`,
     "  There is no snapshot: back up first if you want to keep it. Other apps on the server keep their data.",
+    ...nativeCloudServerLines(plan, environments),
     `- **Undo OpsCrew's host changes:** \`${opscrew(plan, "destroy --undo-host", environments)}\` also plans the reverse of what OpsCrew changed on the`,
     "  server (deploy user, SSH settings, firewall, automatic updates, Docker if OpsCrew installed it), from the record in",
     "  `/etc/opscrew/host.json`. It is a separate plan that you approve on its own.",

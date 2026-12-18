@@ -1,17 +1,21 @@
 import type { CloudProviderDefinition } from "@opscrew/contracts";
 import { formatMoney, taxLabel } from "@opscrew/core";
 import {
+  APP_SERVER,
   type CloudDeployTarget,
   type DeployPlan,
   ghcrImageFor,
   linuxGsmOf,
   serviceOf,
+  servicesOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { appDir } from "../edge";
 import { usesCloudflare } from "../predicates";
 import { cloudTarget } from "../providers";
 import { siteHosts } from "../runtime";
+import { type NativeRemoteService, nativeRemoteServices } from "../runtime/linuxgsm";
 import { artefactsFolder } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { runbookFilePath } from "../workflow/shared";
@@ -35,6 +39,7 @@ import {
   deploySections,
   driftFiles,
   externalDatabaseCell,
+  nativeCloudServerLines,
   opscrew,
   type RunbookContext,
   runbookFolders,
@@ -116,12 +121,17 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
   const repo = `${ctx.github.owner}/${ctx.github.repo}`;
   const snapshot = opscrew(plan, "snapshot", environments);
   const { providerBackups } = provider.offering;
+  // A native game's services on other servers (093): the provider's backups are the game
+  // server's, so the cell says so.
+  const remote = native ? nativeRemoteServices(plan) : [];
   const db = dataCell(
     plan,
     target.backups
-      ? text.backupsOnDatabaseCell
+      ? `${text.backupsOnDatabaseCell}${remote.length > 0 ? " for the game server" : ""}`
       : providerBackups
-        ? "automated backups are off"
+        ? remote.length > 0
+          ? "the game server's automated backups are off"
+          : "automated backups are off"
         : `snapshots with \`${snapshot}\``,
     externalDatabaseCell(plan),
   );
@@ -147,12 +157,17 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     ...networkSection(plan, environments),
     "## Connect to the server",
     "",
-    ...serverCommands(plan, [
-      ssh,
-      ...(ip === undefined
-        ? [`# without a global install: ssh -i ${keyPath} deploy@$(npx ${statusIp})`]
-        : []),
-    ]),
+    ...serverCommands(
+      plan,
+      [
+        ssh,
+        ...(ip === undefined
+          ? [`# without a global install: ssh -i ${keyPath} deploy@$(npx ${statusIp})`]
+          : []),
+      ],
+      keyPath,
+      ctx.serverSshPorts,
+    ),
     "",
     deployKeyStored(plan, environments),
     "secret). Password login and root login are disabled on the server.",
@@ -173,7 +188,10 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     ...text.connectNote,
   ];
 
-  if (serviceOf(plan, "postgres")) {
+  const remoteDb = remote.find((r) => r.service === serviceOf(plan, "postgres")?.name);
+  if (remoteDb !== undefined) {
+    lines.push(...remoteDatabaseBackups(plan, remoteDb, target, provider, environments));
+  } else if (serviceOf(plan, "postgres")) {
     lines.push(
       "## Database backups",
       "",
@@ -345,6 +363,72 @@ function wrap(text: string, indent = "", width = 118): string[] {
   return lines;
 }
 
+/**
+ * "Database backups" of a native game whose PostgreSQL runs on another server (093): OpsCrew's
+ * snapshots on that server, that server's own provider backups when on, the game server's provider
+ * backups as the game server's, and the manual dump on that server.
+ */
+function remoteDatabaseBackups(
+  plan: DeployPlan,
+  db: NativeRemoteService,
+  target: CloudDeployTarget,
+  provider: CloudProviderDefinition,
+  environments: readonly string[] | undefined,
+): string[] {
+  const server = plan.servers?.find((s) => s.name === db.server)?.target;
+  const serverBackups =
+    server !== undefined && server.provider !== "own" && "backups" in server && server.backups
+      ? cloudProvider(server.provider).name
+      : undefined;
+  return [
+    "## Database backups",
+    "",
+    `The database \`${db.service}\` runs on the server \`${db.server}\`. \`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of its data there,`,
+    `\`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each`,
+    `off the server; \`${opscrew(plan, "restore <id>", environments)}\` puts one back.`,
+    ...(serverBackups === undefined
+      ? []
+      : [`${serverBackups}'s automated backups of the server \`${db.server}\` are on as well.`]),
+    ...(target.backups
+      ? [`For the game server: ${provider.texts.runbook.backupsOn}`]
+      : provider.offering.providerBackups
+        ? ["The game server's automated backups are off."]
+        : []),
+    "",
+    `You can also dump the database by hand on the server \`${db.server}\`, in \`${appDir(plan)}\`:`,
+    "",
+    ...DATABASE_DUMP,
+  ];
+}
+
+/**
+ * "Snapshot first" of a native game with services on other servers (093): each cloud server
+ * holding them ({@link nativeCloudServerLines}), then the game server, snapshotted for its own
+ * backups or its services that keep data (destroy's `serverData`: enabled, not `mode: cache`).
+ */
+function remoteSnapshotLines(
+  plan: DeployPlan,
+  backups: boolean,
+  provider: CloudProviderDefinition,
+  environments?: readonly string[],
+): string[] {
+  const text = provider.texts.runbook;
+  const [snapshotLead = "", ...snapshotRest] = text.snapshotFirst;
+  const onGame = servicesOn(plan, APP_SERVER).some(
+    (service) =>
+      service.enabled && !("mode" in service.options && service.options.mode === "cache"),
+  );
+  return [
+    ...nativeCloudServerLines(plan, environments),
+    ...(backups || onGame
+      ? [
+          `- **Snapshot first (the game server):** because ${backups ? text.snapshotReason : "supporting services keep data on it"}, ${snapshotLead}`,
+          ...snapshotRest,
+        ]
+      : ["- OpsCrew does not take an automatic snapshot of this game before deleting the server."]),
+  ];
+}
+
 /** "Tear it down": what `opscrew destroy` deletes, the snapshot offer and what remains. */
 function teardown(
   plan: DeployPlan,
@@ -364,6 +448,7 @@ function teardown(
     ? `the database lives on the ${noun}`
     : text.snapshotReason;
   const [snapshotLead = "", ...snapshotRest] = text.snapshotFirst;
+  const remote = linuxGsmOf(plan) === undefined ? [] : nativeRemoteServices(plan);
   return [
     "## Tear it down",
     "",
@@ -373,11 +458,15 @@ function teardown(
     `(\`${name}\`) before anything is deleted. In scripts, pass \`--confirm ${name}\`.`,
     "",
     ...text.deleteProtectionNote,
-    ...(keepsData
-      ? [`- **Snapshot first:** because ${reason}, ${snapshotLead}`, ...snapshotRest]
-      : linuxGsmOf(plan) !== undefined
-        ? ["- OpsCrew does not take an automatic snapshot of this game before deleting the server."]
-        : text.noSnapshot),
+    ...(remote.length > 0
+      ? remoteSnapshotLines(plan, backups, provider, environments)
+      : keepsData
+        ? [`- **Snapshot first:** because ${reason}, ${snapshotLead}`, ...snapshotRest]
+        : linuxGsmOf(plan) !== undefined
+          ? [
+              "- OpsCrew does not take an automatic snapshot of this game before deleting the server.",
+            ]
+          : text.noSnapshot),
     ...(linuxGsmOf(plan) !== undefined
       ? [
           `- **Game data at risk.** Copy \`/srv/gamesrv/${name}\` off the server before deleting it. Deleting the server removes the game and its saves.`,
