@@ -9,7 +9,7 @@ import {
   GAME_SERVER_ACTIONS,
   gameServerAgentOf,
 } from "@opscrew/plan-schema";
-import { GAME_CONFIG_SCRIPT } from "@opscrew/server-agent";
+import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { noWebProcessPlan, testContext, testPlan } from "../__fixtures__/plans";
@@ -52,6 +52,7 @@ import {
   GAME_AGENT_SERVICE,
   GAME_CONSOLE_RELAY_SERVICE,
   GAME_CONSOLE_VOLUME,
+  GAME_QUERY_NETWORK,
   GAME_RCON_NETWORK,
   GAME_TMUX_VOLUME,
   type GameAgentBoundsManifest,
@@ -1266,6 +1267,166 @@ describe("console: rcon, the game's RCON on a private network", () => {
     expect(doc.services.app).toEqual(without.services.app);
     expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([GAME_AGENT_NETWORK]);
     expect(gameServerBoundsDisclosure(gamePlan(noCommand))).not.toContain("RCON");
+  });
+});
+
+describe("query: player counts from the game's query port (feature 090)", () => {
+  const QUERY = { protocol: "a2s", port: 27016 };
+  const STATUS_AGENT = {
+    enabled: true,
+    dataDir: "mc-data",
+    appDataPath: "/data",
+    allowedActions: ["status", "restart"],
+  };
+  const QUERY_AGENT = { ...STATUS_AGENT, query: QUERY };
+  const RCON_QUERY_AGENT = {
+    ...QUERY_AGENT,
+    console: "rcon",
+    rcon: { port: 25575, passwordVar: "RCON_PASSWORD" },
+    allowedActions: ["status", "console-command", "restart"],
+  };
+  const { query: _query, ...RCON_AGENT } = RCON_QUERY_AGENT;
+  const named = (name: string): DeployPlan => {
+    const base = recreateBase();
+    return { ...base, app: { ...base.app, name } };
+  };
+  const script = (plan: DeployPlan) =>
+    renderGameAgentFiles(plan).find((file) => file.path.endsWith("/game-agent.mjs"))?.content ?? "";
+
+  it("carries query in the bounds only when the plan has it, without a schema version change", () => {
+    const bounds = buildGameAgentBounds(gamePlan(QUERY_AGENT));
+    expect(bounds?.query).toEqual(QUERY);
+    expect(bounds?.schemaVersion).toBe(1);
+    for (const agent of [STATUS_AGENT, RCON_AGENT, FULL_GAME_AGENT]) {
+      expect(buildGameAgentBounds(gamePlan(agent))).not.toHaveProperty("query");
+    }
+    // The bounds hash changes with the query, and with its port.
+    const hash = gameAgentBoundsHash(gamePlan(QUERY_AGENT));
+    expect(hash).not.toBe(gameAgentBoundsHash(gamePlan(STATUS_AGENT)));
+    expect(
+      gameAgentBoundsHash(gamePlan({ ...QUERY_AGENT, query: { ...QUERY, port: 27015 } })),
+    ).not.toBe(hash);
+  });
+
+  it("renders the agent in query mode only with a query", () => {
+    const query = script(gamePlan(QUERY_AGENT));
+    expect(query).toContain(GAME_QUERY_SCRIPT.trimEnd());
+    expect(query).toContain('import dgram from "node:dgram";');
+    expect(query).toContain("const QUERY_HOST = SERVICE;");
+    for (const agent of [STATUS_AGENT, RCON_AGENT, FULL_GAME_AGENT]) {
+      const legacy = script(gamePlan(agent));
+      expect(legacy).not.toContain("OpsCrewGameQuery");
+      expect(legacy).not.toContain("node:dgram");
+      expect(legacy).not.toContain("QUERY_HOST");
+    }
+    expect(script(gamePlan(STATUS_AGENT))).toBe(
+      readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8"),
+    );
+  });
+
+  it("puts the game and the agent alone on an internal game-query network, publishing nothing", () => {
+    const plan = gamePlan(QUERY_AGENT);
+    const doc = parse(renderCompose(plan, { opscrewVersion: VERSION }).content) as Compose;
+    const without = parse(
+      renderCompose(gamePlan(STATUS_AGENT), { opscrewVersion: VERSION }).content,
+    ) as Compose;
+
+    expect(doc.networks).toEqual({ ...without.networks, [GAME_QUERY_NETWORK]: { internal: true } });
+    const onQuery = Object.entries(doc.services)
+      .filter(([, svc]) => JSON.stringify(svc.networks ?? []).includes(GAME_QUERY_NETWORK))
+      .map(([name]) => name);
+    expect(onQuery).toEqual(["app", GAME_AGENT_SERVICE]);
+    expect(doc.services.app?.networks).toEqual(["internal", GAME_QUERY_NETWORK]);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([
+      GAME_AGENT_NETWORK,
+      GAME_QUERY_NETWORK,
+    ]);
+    // Nothing else of the two services changes: nothing is published, nothing is mounted.
+    for (const name of ["app", GAME_AGENT_SERVICE, GAME_AGENT_PROXY_SERVICE]) {
+      const { networks: _a, environment: _b, ...rest } = doc.services[name] as Service;
+      const { networks: _c, environment: _d, ...before } = without.services[name] as Service;
+      expect(rest, name).toEqual(before);
+    }
+    expect(doc.services.app?.ports).toBeUndefined();
+    expect(doc.services[GAME_AGENT_SERVICE]?.ports).toBeUndefined();
+    expect(doc.services[GAME_AGENT_SERVICE]?.expose).toBeUndefined();
+    // The scoped proxy's Caddyfile gains no route.
+    const caddyfile = (agent: Record<string, unknown>) =>
+      renderGameAgentFiles(gamePlan(agent)).find((file) => file.path.endsWith("/Caddyfile"))
+        ?.content;
+    expect(caddyfile(QUERY_AGENT)).toBe(caddyfile(STATUS_AGENT));
+    expect(caddyfile(RCON_QUERY_AGENT)).toBe(caddyfile(RCON_AGENT));
+  });
+
+  it("keeps RCON's network beside the query's, each with its own reason", () => {
+    const doc = parse(renderCompose(gamePlan(RCON_QUERY_AGENT)).content) as Compose;
+    expect(doc.services.app?.networks).toEqual(["internal", GAME_RCON_NETWORK, GAME_QUERY_NETWORK]);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([
+      GAME_AGENT_NETWORK,
+      GAME_RCON_NETWORK,
+      GAME_QUERY_NETWORK,
+    ]);
+    expect(doc.networks[GAME_RCON_NETWORK]).toEqual({ internal: true });
+    expect(doc.networks[GAME_QUERY_NETWORK]).toEqual({ internal: true });
+  });
+
+  it("gives two apps each their own game-query network, and each bounds its own port", () => {
+    const first = gamePlan(QUERY_AGENT, named("arma"));
+    const second = gamePlan({ ...QUERY_AGENT, query: { ...QUERY, port: 17777 } }, named("cs"));
+    for (const [plan, port] of [
+      [first, 27016],
+      [second, 17777],
+    ] as const) {
+      const doc = parse(renderCompose(plan).content) as Compose;
+      // Compose scopes a network to its project, the app's name.
+      expect(doc.networks[GAME_QUERY_NETWORK]).toEqual({ internal: true });
+      expect(doc.networks[GAME_QUERY_NETWORK]).not.toHaveProperty("name");
+      expect(doc.networks[GAME_QUERY_NETWORK]).not.toHaveProperty("external");
+      expect(buildGameAgentBounds(plan)?.query).toEqual({ protocol: "a2s", port });
+    }
+  });
+
+  it("names the protocol and the port in the approval note, and the network in the disclosure", () => {
+    const plan = gamePlan(QUERY_AGENT);
+    const note = gameAgentApprovalNote(plan) ?? "";
+    expect(note).toContain("a2s");
+    expect(note).toContain("port 27016");
+    expect(note).toContain("asks the game itself, on the server");
+    const disclosure = gameServerBoundsDisclosure(plan);
+    expect(disclosure).toContain(
+      `With a game query, the agent and the game share a network, \`${GAME_QUERY_NETWORK}\`, that no other container joins: a tampered agent can reach any port of the game's container on it, not only the query port (Docker can't limit a network to one port), as with RCON's network.`,
+    );
+    expect(buildGameAgentBounds(plan)?.disclosure).toBe(disclosure);
+    expect(note).toContain(disclosure);
+    // Without a query, both texts are as they were.
+    const without = gamePlan(STATUS_AGENT);
+    expect(gameServerBoundsDisclosure(without)).toBe(
+      disclosure.replace(/ With a game query, .*$/, ""),
+    );
+    expect(gameAgentApprovalNote(without)).not.toContain("a2s");
+    expect(gameAgentApprovalNote(without)).not.toContain("query");
+  });
+
+  it("adds no Docker sentence to a native plan's disclosure, but names the query in its note", () => {
+    const native = (query?: object) =>
+      DeployPlanSchema.parse({
+        ...noWebProcessPlan({ provider: "own" }),
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          agent: {
+            enabled: true,
+            console: "linuxgsm",
+            allowedActions: ["status", "restart"],
+            ...(query === undefined ? {} : { query }),
+          },
+        },
+      });
+    const plan = native({ protocol: "a2s", port: 17777 });
+    expect(gameServerBoundsDisclosure(plan)).toBe(gameServerBoundsDisclosure(native()));
+    expect(gameAgentApprovalNote(plan)).toContain("a2s on port 17777");
+    expect(buildGameAgentBounds(plan)?.query).toEqual({ protocol: "a2s", port: 17777 });
+    expect(buildGameAgentBounds(native())).not.toHaveProperty("query");
   });
 });
 
