@@ -28,6 +28,7 @@ import {
 import { renderConsoleRelayScript } from "./console-relay-script";
 import {
   buildGameAgentBounds,
+  checkGameServerAgent,
   GAME_AGENT_APP_CONTROL_DIR,
   GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
@@ -637,6 +638,62 @@ describe("typed writableConfigs before the typed agents (feature 089)", () => {
     );
     expect(bounds?.writableConfigs).toEqual([typed, legacy]);
     expect(bounds?.writableConfigs[0]).not.toHaveProperty("allowedKeys");
+  });
+});
+
+describe("controls and rcon.protocol before the agents that run them (feature 091)", () => {
+  const CONTROLS = [{ id: "gamesrv.restart-now", version: 1, handler: "restart" }];
+  const RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
+  const native = (agent: Record<string, unknown>) =>
+    DeployPlanSchema.parse({
+      ...recreateBase(),
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver" },
+        agent: { enabled: true, console: "linuxgsm", allowedActions: ["restart"], ...agent },
+      },
+    });
+
+  /** The error `run` throws, as `message hint`. */
+  const thrown = (run: () => unknown): string => {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(OpsCrewError);
+      const { message, hint } = error as OpsCrewError;
+      return `${message} ${hint ?? ""}`;
+    }
+    throw new Error("expected an error");
+  };
+
+  it("refuses controls in Docker and natively, saying to remove them", () => {
+    const docker = gamePlan({ ...FULL_GAME_AGENT, controls: CONTROLS });
+    for (const plan of [docker, native({ controls: CONTROLS })]) {
+      expect(thrown(() => checkGameServerAgent(plan))).toMatch(
+        /can't run gameServer\.agent\.controls yet.*Remove controls from gameServer\.agent/,
+      );
+    }
+    expect(() => renderCompose(docker)).toThrow(/gameServer\.agent\.controls/);
+  });
+
+  it("refuses rcon.protocol, saying to leave it out for source", () => {
+    const plan = gamePlan({
+      ...FULL_GAME_AGENT,
+      console: "rcon",
+      rcon: { ...RCON, protocol: "source" },
+    });
+    expect(thrown(() => checkGameServerAgent(plan))).toMatch(
+      /can't take gameServer\.agent\.rcon\.protocol yet.*Remove protocol from gameServer\.agent\.rcon/,
+    );
+    expect(() => renderCompose(plan)).toThrow(/rcon\.protocol/);
+  });
+
+  it("leaves plans without them as they were", () => {
+    expect(() => checkGameServerAgent(gamePlan())).not.toThrow();
+    expect(() =>
+      checkGameServerAgent(gamePlan({ ...FULL_GAME_AGENT, console: "rcon", rcon: RCON })),
+    ).not.toThrow();
+    expect(() => checkGameServerAgent(native({}))).not.toThrow();
   });
 });
 
