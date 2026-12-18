@@ -4,6 +4,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   DeployPlanSchema,
+  linuxGsmOf,
   type PlanService,
   poolerName,
   postgresPooler,
@@ -13,6 +14,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { withPlacement } from "../provision/servers";
 import type { ProvisionServices } from "../provision/types";
+import { planFile } from "../runners/words";
 import { serverWords, writePlanIfChanged } from "../shared";
 import { failureDetail, switchedEnv } from "./app-env";
 import { moveShell } from "./shells";
@@ -91,6 +93,16 @@ export async function finishMove(
     );
   }
   const { service } = move;
+  // A native game's services never move (093, D7): no old copy is OpsCrew's to delete.
+  if (linuxGsmOf(plan) !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.app.name} runs a LinuxGSM game, and OpsCrew doesn't move its services between servers, so it deletes no old copy of ${service}. Nothing was deleted.`,
+      {
+        hint: `Remove move from ${planFile(plan)}, then run \`opscrew status\` to see where each service runs.`,
+      },
+    );
+  }
   const [from, to] = [serverWords(move.from), serverWords(move.to)];
   if (move.step !== "switched") {
     throw new OpsCrewError(

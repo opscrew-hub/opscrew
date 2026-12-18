@@ -1,10 +1,12 @@
 import { readdir } from "node:fs/promises";
-import type { DesignOption } from "@opscrew/plan-schema";
+import { exists, findExecutable } from "@opscrew/core";
+import { DeployPlanSchema, type DesignOption, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
-import { createTestPhaseDeps, testKeyMaker } from "../testing";
+import { createTestPhaseDeps, moveHarness, testKeyMaker } from "../testing";
+import { caught, run } from "./__fixtures__/assert";
 import { startMove, targetOf } from "./start";
 
 /** A design option on `provider`, as design builds them. */
@@ -81,48 +83,59 @@ describe("startMove: an app with a private network", () => {
   });
 });
 
-describe("startMove: a native LinuxGSM game with services on other servers (093, D7)", () => {
-  it.each([
-    ["hetzner", "armarserver", "db"],
-    ["own", "mcserver", "mysql"],
-  ] as const)(
-    "%s, %s: stops before any change, naming the game's folder and the services to back up",
-    async (host, game, service) => {
-      const commands: string[] = [];
-      const deps = await createTestPhaseDeps({
-        runner: {
-          async run(command) {
-            commands.push(command);
-            return { exitCode: 0, stdout: "", stderr: "" };
-          },
-        },
-      });
-      const before = await readdir(deps.paths.root, { recursive: true });
-      const { plan } = nativeServersPlan({ host, game });
-      const error = await startMove(deps, plan, { to: host === "own" ? "hetzner" : "own" }).catch(
-        (e: unknown) => e,
-      );
-      expect(error).toMatchObject({
-        code: "PHASE_PRECONDITION",
-        message:
-          "OpsCrew can't move shop yet: it runs a LinuxGSM game whose services run on other servers. Nothing was changed.",
-        hint: `To move it by hand, back up the game's folder /srv/gamesrv/shop on the app's server and ${service} on server data (\`opscrew snapshot\`) first. Moving a LinuxGSM game with services on other servers comes in a later version.`,
-      });
-      // No connection, no provider call and no file written.
-      expect(commands).toEqual([]);
-      expect(await readdir(deps.paths.root, { recursive: true })).toEqual(before);
-    },
-  );
+/** Every file in the project, sorted. */
+async function filesOf(root: string): Promise<string[]> {
+  return (await readdir(root, { recursive: true })).sort();
+}
 
-  it("still moves a native game on one server as before", async () => {
-    const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
-    const { servers: _servers, network: _network, ...single } = plan;
-    const deps = await createTestPhaseDeps();
-    const error = await startMove(
-      deps,
-      { ...single, services: plan.services.map(({ server: _s, ...s }) => s) },
-      {},
-    ).catch((e: unknown) => e);
-    expect(String((error as Error).message)).not.toContain("LinuxGSM game whose services");
-  });
-});
+describe.skipIf(!findExecutable("git"))(
+  "opscrew retarget of a native LinuxGSM game with services on other servers (093, D7)",
+  () => {
+    it.each([
+      ["hetzner", "armarserver", "db"],
+      ["own", "mcserver", "mysql"],
+    ] as const)(
+      "%s, %s: stops right after reading the plan, naming the game's folder and the services to back up",
+      async (host, game, service) => {
+        const h = await moveHarness();
+        await writeArtifact("plan", h.paths.files.plan, nativeServersPlan({ host, game }).plan);
+        // With the deploy key here, a move would look at the server for other apps first.
+        expect(await exists(h.paths.files.deployKey)).toBe(true);
+        const mark = h.events.length;
+        const files = await filesOf(h.root);
+
+        const error = await caught(run(h, { to: host === "own" ? "hetzner" : "own" }));
+
+        expect(error).toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message:
+            "OpsCrew can't move shop yet: it runs a LinuxGSM game whose services run on other servers. Nothing was changed.",
+          hint: `To move it by hand, back up the game's folder /srv/gamesrv/shop on the app's server and ${service} on server data (\`opscrew snapshot\`) first. Moving a LinuxGSM game with services on other servers comes in a later version.`,
+        });
+        // No engine, provider or server call, no look for other apps, no approval, no file.
+        expect(h.events.slice(mark)).toEqual([]);
+        expect(h.look.inspections).toEqual([]);
+        expect(h.handler.requests).toEqual([]);
+        expect(await filesOf(h.root)).toEqual(files);
+      },
+    );
+
+    it("lets a native game on one server past it, to the next refusal (no web process)", async () => {
+      const h = await moveHarness();
+      const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+      const { servers: _servers, network: _network, ...single } = plan;
+      await writeArtifact(
+        "plan",
+        h.paths.files.plan,
+        DeployPlanSchema.parse({
+          ...single,
+          services: plan.services.map(({ server: _s, ...s }) => s),
+        }),
+      );
+      const error = await caught(run(h));
+      expect(error.message).toBe(
+        "opscrew retarget can't move an app without a web process yet: its switch and its window check the app's domain. Keep the app on its server, and say in an issue that you need the move.",
+      );
+    });
+  },
+);

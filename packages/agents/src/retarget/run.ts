@@ -4,6 +4,7 @@ import {
   isCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
+  linuxGsmOf,
   readArtifact,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -14,11 +15,12 @@ import { requireNoSharedPreviews } from "../previews/host";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { runPhase } from "../shared/phase-status";
 import { serverAddress } from "../shared/server-address";
+import { hasExtraServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
 import { type MoveSession, moveBase, moveOf, openSession, warnUnusedApproval } from "./session";
 import { cloudProviders, placeWords } from "./sides";
 import { runSiteMove } from "./site";
-import { siteServerNoMove, startMove } from "./start";
+import { nativeServersNoMove, siteServerNoMove, startMove } from "./start";
 import { deployStep, prepareStep, renameStep } from "./steps";
 import { completeSwitch, switchStep } from "./switch";
 import { ABORT_COMMAND, FINISH_ABORT_HINT, RUN_COMMAND } from "./texts";
@@ -142,6 +144,8 @@ export async function runRetarget(
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  // Before any phase, connection or file (093, D7).
+  if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
   if (webProcessOf(plan) === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

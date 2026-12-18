@@ -1,7 +1,17 @@
-import { APP_SERVER, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { readdir, readFile } from "node:fs/promises";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  DeployPlanSchema,
+  type DesignOption,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
+import { createTestPhaseDeps, makeRequirements } from "../testing";
 import { designMove } from "./moves";
+import { designPlacement } from "./placement";
+import { readPlanWithEdits } from "./placement-edits";
 
 /** `plan` deployed, with each service running where `placement` says. */
 function deployed(plan: DeployPlan, placement: Record<string, string>): DeployPlan {
@@ -74,4 +84,61 @@ describe("designMove of a native LinuxGSM game (093, D7)", () => {
       copy: "dump",
     });
   });
+});
+
+describe("design of a native LinuxGSM game whose live service the plan places elsewhere (093, D7)", () => {
+  it.each([
+    ["own", "mcserver", "mysql (MariaDB)"],
+    ["hetzner", "armarserver", "db (PostgreSQL)"],
+  ] as const)(
+    "%s, %s: stops before it reads, connects to or prices any server, and writes nothing",
+    async (host, game, service) => {
+      const { plan } = nativeServersPlan({ host, game });
+      const name = plan.services[0]?.name ?? "";
+      // Deployed with the service on the game host; plan.yaml now places it on data.
+      const edited = deployed(plan, { [name]: APP_SERVER });
+      const deps = await createTestPhaseDeps();
+      await writeArtifact("plan", deps.paths.files.plan, edited);
+      const before = await readFile(deps.paths.files.plan, "utf8");
+      const files = (await readdir(deps.paths.root, { recursive: true })).sort();
+      const read = await readPlanWithEdits(deps.paths.files.plan);
+      if (read === undefined) throw new Error("no plan");
+      const calls: string[] = [];
+      const record = (what: string) => () => {
+        calls.push(what);
+        throw new Error(`${what} was called`);
+      };
+
+      const error = await designPlacement(
+        deps,
+        {
+          plan: read.plan,
+          edits: read.edits,
+          previous: read.plan,
+          requirements: makeRequirements(),
+          chosen: {} as DesignOption,
+          edgeMb: 128,
+          catalogFor: async () => record("catalog")(),
+        },
+        {
+          askServerLogin: async () => record("login")(),
+          extraServers: {
+            remote: record("remote"),
+            host: {
+              inspect: async () => record("inspect")(),
+              apply: async () => record("apply")(),
+            },
+          },
+        },
+      ).catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: `${service} runs on the app's server, and OpsCrew can't move a LinuxGSM game's service to server data yet: the game keeps running during a move and would go on using the old copy. plan.yaml was not changed.`,
+      });
+      expect(calls).toEqual([]);
+      expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+      expect((await readdir(deps.paths.root, { recursive: true })).sort()).toEqual(files);
+    },
+  );
 });

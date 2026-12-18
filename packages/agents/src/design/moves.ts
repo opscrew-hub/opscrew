@@ -59,13 +59,9 @@ export function designMove(
   previous: DeployPlan | undefined,
   current: Move | undefined,
 ): DesignedMove {
+  requireNoNativeMove(plan, previous);
   const where = runningOn(previous);
-  const moved = plan.services.filter((service) => {
-    const now = where?.[service.name];
-    return service.enabled && now !== undefined && now !== (service.server ?? APP_SERVER);
-  });
-  if (previous !== undefined && linuxGsmOf(previous) !== undefined)
-    requireNoNativeMove(moved, where);
+  const moved = movedServices(plan, where);
   if (current !== undefined) {
     const others = moved.filter(
       (s) => s.name !== current.service || (s.server ?? APP_SERVER) !== current.to,
@@ -121,21 +117,37 @@ export function designMove(
   };
 }
 
-/**
- * Stops when a deployed native LinuxGSM game's service would change servers (093, D7): a move stops
- * the app's containers during its window, and the game, which runs outside them, would go on
- * writing to the old copy.
- */
-function requireNoNativeMove(
-  moved: readonly PlanService[],
+/** The enabled services `plan` places on another server than the one they run on (`where`). */
+function movedServices(
+  plan: Pick<DeployPlan, "services">,
   where: Record<string, string> | undefined,
+): PlanService[] {
+  return plan.services.filter((service) => {
+    const now = where?.[service.name];
+    return service.enabled && now !== undefined && now !== (service.server ?? APP_SERVER);
+  });
+}
+
+/**
+ * Stops when `plan` places a service of a deployed native LinuxGSM game (`previous`, whose
+ * deployment says where each service runs) on another server (093, D7): a move stops the app's
+ * containers during its window, and the game, which runs outside them, would go on writing to the
+ * old copy. Design runs it before it reads any server; provision passes the plan as `previous` and
+ * `unchanged` "Nothing was changed.".
+ */
+export function requireNoNativeMove(
+  plan: Pick<DeployPlan, "services">,
+  previous: DeployPlan | undefined,
+  unchanged = "plan.yaml was not changed.",
 ): void {
-  const [first] = moved;
+  if (previous === undefined || linuxGsmOf(previous) === undefined) return;
+  const where = runningOn(previous);
+  const [first] = movedServices(plan, where);
   if (first === undefined) return;
   const from = where?.[first.name] ?? APP_SERVER;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${serviceWords(first)} runs on ${serverWords(from)}, and OpsCrew can't move a LinuxGSM game's service to ${serverWords(first.server ?? APP_SERVER)} yet: the game keeps running during a move and would go on using the old copy. plan.yaml was not changed.`,
+    `${serviceWords(first)} runs on ${serverWords(from)}, and OpsCrew can't move a LinuxGSM game's service to ${serverWords(first.server ?? APP_SERVER)} yet: the game keeps running during a move and would go on using the old copy. ${unchanged}`,
     {
       hint: `Keep services[].server of ${first.name} as it was (${serverWords(from)}). A service the game has not deployed yet may go on any server.`,
     },

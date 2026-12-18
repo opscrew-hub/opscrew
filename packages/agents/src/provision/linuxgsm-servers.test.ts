@@ -420,6 +420,46 @@ describe.skipIf(!findExecutable("git"))(
     });
 
     it.each([
+      ["hetzner", "armarserver", "db (PostgreSQL)"],
+      ["own", "mcserver", "mysql (MariaDB)"],
+    ] as const)(
+      "%s, %s: refuses %s placed by hand on another server than it runs on, with no move, before any change",
+      async (host, game, words) => {
+        const { plan } = nativeServersPlan({ host, game });
+        const name = plan.services[0]?.name ?? "";
+        // It runs on the game host; plan.yaml was edited to place it on data, without design.
+        const edited = DeployPlanSchema.parse({
+          ...plan,
+          deployment: {
+            lastApplyAt: "2026-12-17T08:00:00.000Z",
+            firstDeployAt: "2026-12-17T09:00:00.000Z",
+            placement: { [name]: "app" },
+          },
+        });
+        const s = await setup(host, game, edited);
+        const written = async () =>
+          (await readdir(s.root, { recursive: true }))
+            .filter((file) => file !== join(".opscrew", "state.json"))
+            .sort();
+        const files = await written();
+
+        const error = await runProvision(s.deps, {
+          services: s.services,
+          ...(host === "own" ? { hostKey: ED25519_FINGERPRINT } : {}),
+        }).catch((e: unknown) => e);
+
+        expect(error).toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: `${words} runs on the app's server, and OpsCrew can't move a LinuxGSM game's service to server data yet: the game keeps running during a move and would go on using the old copy. Nothing was changed.`,
+          hint: `Keep services[].server of ${name} as it was (the app's server). A service the game has not deployed yet may go on any server.`,
+        });
+        expect(s.events).toEqual([]);
+        expect(s.engine instanceof FakeEngine ? s.engine.calls : s.engine.plans).toEqual([]);
+        expect(await written()).toEqual(files);
+      },
+    );
+
+    it.each([
       ["hetzner", "armarserver", "db"],
       ["own", "mcserver", "mysql"],
     ] as const)(

@@ -88,6 +88,7 @@ import {
 import { planProvisionUptime, provisionUptime } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { setupFeeOf } from "../design/cost";
+import { requireNoNativeMove } from "../design/moves";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
@@ -681,7 +682,8 @@ async function provisionFlow(
   const services = options.services ?? {};
   if (linuxGsmOf(plan) !== undefined) checkGameServerAgent(plan);
   // A live service's move stops the app's containers during its window; a native game has none,
-  // so it would go on writing to the old copy (093, D7).
+  // so it would go on writing to the old copy (093, D7): neither a placement edited by hand nor a
+  // move goes on, before any change.
   if (linuxGsmOf(plan) !== undefined && plan.move !== undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -691,6 +693,7 @@ async function provisionFlow(
       },
     );
   }
+  requireNoNativeMove(plan, plan, "Nothing was changed.");
   /**
    * The plan a connection to a server before the infrastructure apply reaches it by: with
    * `privateSshUntilApply`, over the private network, as with public SSH closed.

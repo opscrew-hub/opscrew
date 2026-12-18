@@ -1,5 +1,6 @@
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { runProvision } from "../provision/run";
 import { moveWorld } from "./__fixtures__/world";
 
@@ -143,5 +144,35 @@ describe("opscrew provision --finish-move", () => {
     expect(w.handler.requests[0]?.details).toContain(
       "Server data runs nothing else, so it leaves servers: the next `opscrew provision` deletes it, after you type its name.",
     );
+  });
+
+  it("is refused for a native LinuxGSM game, before asking or reading anything (093, D7)", async () => {
+    const w = await switched();
+    const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    await writeArtifact(
+      "plan",
+      w.deps.paths.files.plan,
+      DeployPlanSchema.parse({
+        ...plan,
+        deployment: {
+          lastApplyAt: "2026-12-17T08:00:00.000Z",
+          firstDeployAt: "2026-12-17T09:00:00.000Z",
+          placement: { db: "data" },
+        },
+        move: { service: "db", from: "app", to: "data", step: "switched", copy: "dump" },
+      }),
+    );
+    const error = await runProvision(w.deps, { finishMove: true, services: w.services }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "shop runs a LinuxGSM game, and OpsCrew doesn't move its services between servers, so it deletes no old copy of db. Nothing was deleted.",
+      hint: "Remove move from opscrew/plan.yaml, then run `opscrew status` to see where each service runs.",
+    });
+    expect(w.handler.requests).toEqual([]);
+    expect(w.servers.app.calls).toEqual([]);
+    expect(w.servers.app.data.get("db")).toBeDefined();
   });
 });

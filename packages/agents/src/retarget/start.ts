@@ -97,7 +97,7 @@ import { copiedWhole, mountWords } from "./window";
  * A native LinuxGSM game with services on other servers stays where it is (093, D7): a move of
  * that layout is untested, and the game's folder is never copied. Names what to back up first.
  */
-function nativeServersNoMove(plan: DeployPlan): OpsCrewError {
+export function nativeServersNoMove(plan: DeployPlan): OpsCrewError {
   const services = plan.services
     .filter((service) => service.enabled)
     .map((service) => `${service.name} on ${serverWords(service.server ?? APP_SERVER)}`);
@@ -1030,7 +1030,6 @@ export async function startMove(
   if (isServerlessProvider(from.provider)) throw siteServerNoMove(plan);
   if (from.provider === "own" && from.home !== undefined) throw homeNoMove();
   if (from.provider === "portainer" && from.swarm === true) throw swarmNoMove(plan, "old");
-  if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
   // A side over SSH is reached at its public address before it joins the app's private network.
   if (plan.network?.publicSsh === false) {
     throw new OpsCrewError(

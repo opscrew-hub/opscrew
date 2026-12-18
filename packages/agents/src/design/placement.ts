@@ -41,7 +41,7 @@ import { backupsByDefault } from "./backups";
 import { memoryText, serverMemoryText } from "./components";
 import { convertMoney, EXCHANGE_RATE_NOTE } from "./cost";
 import { type HopDelay, hopDelay, type ServerPlace } from "./delay";
-import { designMove, moveLine, requireMoveServersKept } from "./moves";
+import { designMove, moveLine, requireMoveServersKept, requireNoNativeMove } from "./moves";
 import { designOwnServer, type OwnServersOptions } from "./own-servers";
 import { hasPlacement, type PlacementEdits } from "./placement-edits";
 import { withServerThreads } from "./plan";
@@ -207,6 +207,8 @@ export async function designPlacement(
       ...(replica === undefined ? {} : { replica }),
     };
   });
+  // A live native game's service stays where it runs, refused before any server is read (093, D7).
+  requireNoNativeMove({ services: placedServices }, input.previous);
   // Enable/recommend PgBouncer before sizing servers so its memory limit is counted on the DB server.
   const pgbouncer = pgBouncerScaling(
     { ...baseWithEdits, services: placedServices },
