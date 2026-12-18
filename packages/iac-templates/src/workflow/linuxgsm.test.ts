@@ -16,22 +16,10 @@ import {
   checkGameServerAgent,
   renderGameAgentFiles,
 } from "../runtime/game-agent";
-import { inEnvironment, splitPlan } from "./__fixtures__/plans";
+import { nativePlan, nativeServersPlan } from "./__fixtures__/native-servers";
+import { inEnvironment } from "./__fixtures__/plans";
 import { DEPLOY_SECRETS, deploySecretNamesFor, renderWorkflowFiles } from "./index";
 import { snapshotParts } from "./snapshots";
-
-function nativePlan(provider: "own" | "hetzner" = "own") {
-  const base = noWebProcessPlan({ provider, builder: "railpack" });
-  return DeployPlanSchema.parse({
-    ...base,
-    app: {
-      ...base.app,
-      publicPorts: [{ port: 2001, protocol: "udp", purpose: "Game traffic" }],
-    },
-    gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
-    observability: { check: { enabled: false } },
-  });
-}
 
 describe("bare-metal LinuxGSM deployment (#367)", () => {
   it.each(["own", "hetzner"] as const)("leaves the game port to systemd on %s", (provider) => {
@@ -349,17 +337,13 @@ describe("bare-metal LinuxGSM deployment (#367)", () => {
     },
   );
 
-  it("refuses extra servers rather than silently ignoring their services", () => {
-    const split = splitPlan();
-    const plan = DeployPlanSchema.parse({
-      ...nativePlan("hetzner"),
-      target: split.target,
-      services: split.services,
-      servers: split.servers,
-      network: split.network,
-    });
-    expect(() => renderDeployment(plan, testContext())).toThrow(/LinuxGSM.*extra servers/);
-    expect(() => renderWorkflowFiles(plan, testContext())).toThrow(/LinuxGSM.*extra servers/);
+  it("deploys the services on extra servers rather than ignoring them (093)", () => {
+    const plan = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    expect(() => renderDeployment(plan, testContext())).not.toThrow();
+    const [workflow] = renderWorkflowFiles(plan, testContext());
+    const names = parse(workflow.content).jobs.deploy.steps.map((s: { name?: string }) => s.name);
+    expect(names).toContain("Configure SSH for the app's other servers");
+    expect(names).toContain("Update the services on the server data");
   });
 
   it("uses the server runner without SSH credentials", () => {

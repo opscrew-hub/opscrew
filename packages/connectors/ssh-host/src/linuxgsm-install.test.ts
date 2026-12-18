@@ -190,6 +190,31 @@ esac`,
     expect(h.read(`${home}/serverfiles/game`)).toBe("player world");
   });
 
+  it("reloads systemd and never restarts a running game when only the network ordering changes (093)", async () => {
+    const first = run(scripts.apply);
+    expect(first.status, first.stderr).toBe(0);
+    const ordered = { ...options, afterPrivateNetwork: true };
+    const [step] = planLinuxGsm({ ...ordered, current: await inspect() }).steps;
+    if (!step) throw new Error("Expected an install step");
+    expect(step.state).toBe("change");
+    const next = linuxGsmStepScripts(step);
+    h.write(`${home}/serverfiles/game`, "player world");
+    h.clearCalls();
+    const applied = run(next.apply);
+    expect(applied.status, applied.stderr).toBe(0);
+    const systemctl = h.calls().filter((call) => call.startsWith("systemctl "));
+    expect(systemctl).toContain("systemctl daemon-reload");
+    expect(systemctl).toContain(start);
+    expect(
+      systemctl.filter((call) => /\b(stop|restart|try-restart|reload-or-restart)\b/.test(call)),
+    ).toEqual([]);
+    expect(h.calls()).not.toContain("launcher auto-install");
+    expect(h.read(linuxGsmUnitPath(options.app))).toBe(renderLinuxGsmUnit(ordered));
+    expect(h.read(`${home}/serverfiles/game`)).toBe("player world");
+    expect(run(next.verify).status).toBe(0);
+    expect(run(next.check).stdout).toContain("state=in-place");
+  });
+
   it("passes Bash to LinuxGSM even if the service inherits nologin", () => {
     h.write(`${home}/armarserver`, '#!/bin/sh\nprintf "%s %s" "$SHELL" "$1"\n');
     chmodSync(h.native(`${home}/armarserver`), 0o750);
