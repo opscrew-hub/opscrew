@@ -570,6 +570,7 @@ describe("removing an app", () => {
       "backup",
     );
     expect(fake.files.has("/srv/apps/shop/compose.yaml")).toBe(false);
+    expect(appRecord(fake, "shop")?.state).toBe("data-kept");
     const again = planTeardown(
       await inspectHost(fake),
       { deleteData: false, app: "shop", projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY },
@@ -591,6 +592,30 @@ describe("removing an app", () => {
     expect(fake.dirs.has("/srv/apps/shop")).toBe(false);
     expect(fake.files.has("/srv/apps/shop/game-data/world/level.dat")).toBe(false);
     expect((await inspectHost(fake)).gameDataDirs).toEqual([]);
+  });
+
+  it("keeps the app's record, and so its name, when a game's world is all its data", async () => {
+    const fake = await withShop();
+    const data = fake.dirs.get("/srv/data/shop");
+    if (data !== undefined) data.entries = 0;
+    fake.dirs.set("/srv/apps/shop/game-data", {
+      owner: "deploy",
+      group: "deploy",
+      mode: "755",
+      entries: 0,
+    });
+    fake.files.set("/srv/apps/shop/game-data/world/level.dat", "world");
+    const facts = await inspectHost(fake);
+    expect(facts.volumeProjects).not.toContain("shop");
+    const keep = planTeardown(
+      facts,
+      { deleteData: false, app: "shop", projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY },
+      "opscrew destroy",
+    );
+    expect(keep.steps.find((item) => item.id === "app-record")?.params.keepData).toBe(true);
+    await applyApproved(fake, keep, { command: "opscrew destroy" });
+    expect(fake.files.get("/srv/apps/shop/game-data/world/level.dat")).toBe("world");
+    expect(appRecord(fake, "shop")?.state).toBe("data-kept");
   });
 
   it("starts a stopped kamal-proxy to remove the app's route; one that cannot start stops the teardown", async () => {

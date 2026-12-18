@@ -3054,19 +3054,19 @@ export function planTeardown(
     }
   }
   const isListed = listed.includes(app);
-  const keepData = !deleteData && own !== null && (dataFiles || volumes || snapshots !== undefined);
+  const keepData = !deleteData && own !== null && (dataFiles || volumes || kept.length > 0);
   if (keepData) {
     // A second app's kept record still names the first app, whose commands then still see it.
     const second =
       image !== undefined && own?.shares !== undefined && own.repository !== undefined
         ? { shares: own.shares.app, repository: own.repository }
         : undefined;
-    const kept = dataKeptRecord(app, projectId, second);
+    const record = dataKeptRecord(app, projectId, second);
     steps.push(
       step(
         "app-record",
         `Record that only the data of "${app}" stays on this server`,
-        canonicalJson(own) === canonicalJson(kept) && !isListed ? "in-place" : "change",
+        canonicalJson(own) === canonicalJson(record) && !isListed ? "in-place" : "change",
         { app, keepData: true, projectId, ...second },
         "Its hostnames are free for other apps; its name stays with its project, which can take the data again.",
       ),
