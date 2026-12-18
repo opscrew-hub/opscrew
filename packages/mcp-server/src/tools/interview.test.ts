@@ -388,3 +388,44 @@ describe("opscrew_interview_questions and opscrew_save_requirements with opscrew
     expect(requirements.dataCriticality).toBe("important");
   });
 });
+
+describe("opscrew_interview_questions and encryption at rest (#436)", () => {
+  type Shown = { id: string; default?: unknown; help?: string };
+  const encryptOf = async (call: (name: string) => Promise<CallToolResult>) => {
+    const result = await call("opscrew_interview_questions");
+    const data = result.structuredContent as { questions: Shown[]; encryptQuestions: Shown[] };
+    return { result, data, question: data.encryptQuestions.find((q) => q.id === "encryptData") };
+  };
+
+  it("asks it as a follow-up for a server target only, with the CLI's default and help", async () => {
+    const { call } = await connect({});
+    const { result, data, question } = await encryptOf(call);
+    expect(question).toMatchObject({
+      default: false,
+      help: "After a restart the site stays down until the data is unlocked.",
+    });
+    // A follow-up beside the base questions, not one of them.
+    expect(data.questions.some((q) => q.id === "encryptData")).toBe(false);
+    const text = textOf(result);
+    expect(text).toContain('or "own"), also ask this and pass it as encryptData.');
+    expect(text).toContain("For any other provider, don't ask it and leave encryptData out.");
+    expect(text).toContain("Encrypt the app's data at rest on the server?");
+  });
+
+  it("defaults to a saved true, and to false once a non-server target drops it", async () => {
+    const { call } = await connect({});
+    const onServer = await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, provider: "hetzner", encryptData: true },
+    });
+    expect(onServer.isError, textOf(onServer)).toBeFalsy();
+    const saved = await encryptOf(call);
+    expect(saved.question?.default).toBe(true);
+    expect(textOf(saved.result)).toContain("The saved answer is shown as the default.");
+
+    const elsewhere = await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, provider: "localhost" },
+    });
+    expect(elsewhere.isError, textOf(elsewhere)).toBeFalsy();
+    expect((await encryptOf(call)).question?.default).toBe(false);
+  });
+});
