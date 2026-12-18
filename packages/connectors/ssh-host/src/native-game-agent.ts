@@ -95,6 +95,11 @@ const boundsSchema = z
         minFreeDiskMb: z.int().min(100),
       })
       .optional(),
+    // The game's query (feature 090): the agent asks the game on the loopback address from its own
+    // process, so it adds no sudo rule, helper or unit change.
+    query: z
+      .strictObject({ protocol: z.enum(["a2s"]), port: z.int().min(1).max(65535) })
+      .optional(),
   })
   // The agent's script loads only its own version: 2 with a typed entry, 1 without (plan.md D8).
   .refine(
