@@ -247,6 +247,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **removing `data`** from `servers` once nothing runs there asks for its typed name, as for a
       Docker app;
     - no output holds a fixture secret.
+  - **Accept also (lead, from T9304's report):** the runbook's "Tear it down" (`runbook/index.ts`, `own.ts`) says what destroy does with a service's data on an owned extra server (`data`), matching destroy's behaviour, with a test.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run src/status src/verify src/secure src/drift src/logs src/snapshot src/destroy --maxWorkers=2`.
   - **Effort:** high.
 
