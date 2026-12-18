@@ -117,7 +117,8 @@ gameServer:
     sample or `malformed`. It never throws;
   - `exchange.ts`: `queryA2s({ createSocket, host, port, now, deadlineMs })`, the socket's life,
     the challenge round, the deadline and the size cap;
-  - `reuse.ts`: `createGameQuery({ query, now })`, one query in flight, the 10-second reuse and the
+  - `reuse.ts`: `createGameQuery({ query, host, createSocket, now })` (the fragment has no imports, so the agent
+    hands over its fixed host and socket maker; lead, 2026-12-17), one query in flight, the 10-second reuse and the
     clear on `stopped`;
   - `schema.ts`: `GameQuerySampleSchema` (zod) and its type. Its `protocol` is any name of 1 to 32
     lowercase letters, digits and hyphens, so a reader also accepts an `unsupported` sample naming
@@ -153,6 +154,8 @@ gameServer:
 
 ### D6. The reply, the hello and the audit
 
+- **`unsupported` takes precedence over `stopped`** (lead, 2026-12-17): a protocol the agent
+  doesn't speak reads `unsupported` whether the game runs or not, and nothing is sent.
 - **The `status` reply** in query mode, with a query in the bounds:
 
   ```json

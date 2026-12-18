@@ -33,7 +33,7 @@ import {
   type ResolveImageDigest,
   tagOnlyNote,
 } from "../docker/images";
-import { appDirectory, copy, jsInstall } from "../docker/stacks";
+import { appDirectory, copy, envLine, jsInstall } from "../docker/stacks";
 import { IMAGES } from "../pins";
 import { phpEntrypointEnv } from "./entrypoint";
 import type { SizedPhpRuntime } from "./sizer";
@@ -331,11 +331,4 @@ function assetsStage(options: PhpBuildStagesOptions): string[] {
     `RUN ${musl ? "apk add --no-cache libstdc++ && " : ""}ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx`,
     `RUN ${jsInstall(facts)} && ${pm} run build && rm -rf node_modules`,
   ];
-}
-
-/** One `ENV` line setting `env` (values hold no space or quote). */
-function envLine(env: Record<string, string>): string {
-  return `ENV ${Object.entries(env)
-    .map(([name, value]) => `${name}=${value}`)
-    .join(" ")}`;
 }

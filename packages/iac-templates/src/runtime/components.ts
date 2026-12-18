@@ -31,6 +31,8 @@ import { GENERATED_USERS } from "../docker/stacks";
 import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { PHP_RUNTIME_USER, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
+import { RUBY_RUNTIME_USER } from "../ruby/entrypoint";
+import { rubyRuntimeOf } from "../ruby/server";
 import { runtimeDir } from "../runtime-dir";
 import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
@@ -603,7 +605,8 @@ export const FILES_VOLUME = "files";
 /**
  * The owner (`uid:gid`) Docker gives the SQLite volume when it creates it: the user the app's
  * image runs as, for the plan's builder ({@link PHP_RUNTIME_USER} for a PHP runtime's generated
- * image). Undefined for the user's own Dockerfile, whose user OpsCrew does not read.
+ * image, {@link RUBY_RUNTIME_USER} for a Ruby runtime's). Undefined for the user's own Dockerfile,
+ * whose user OpsCrew does not read.
  */
 export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
   const build = plan.app.build;
@@ -614,6 +617,7 @@ export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
       return RAILPACK_USER;
     case "generated-dockerfile":
       if (phpRuntimeOf(plan) !== undefined) return PHP_RUNTIME_USER;
+      if (rubyRuntimeOf(plan) !== undefined) return RUBY_RUNTIME_USER;
       return GENERATED_USERS[build.runtime.language === "python" ? "python" : "node"].owner;
     default:
       return undefined;

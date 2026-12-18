@@ -1,12 +1,17 @@
 /**
- * Bundles OpsCrew's two programs for a server into unminified scripts that need only Node's
- * built-in modules:
+ * Bundles OpsCrew's code for a server into unminified scripts that need only Node's built-in
+ * modules:
  * - the agent (`src/main.ts`) into `src/generated/bundle.ts` as `AGENT_SCRIPT`, which provision
  *   writes into a repository as `agent.mjs`;
  * - the storage link verifier (`src/verifier/main.ts`) into `src/generated/verifier.ts` as
- *   `VERIFIER_SCRIPT`, which the storage edge writes as `verifier.mjs`.
- * Run `pnpm --filter @opscrew/server-agent gen:bundle` and commit the result; `src/bundle.test.ts`
- * and `src/verifier-bundle.test.ts` fail when a committed bundle is out of date.
+ *   `VERIFIER_SCRIPT`, which the storage edge writes as `verifier.mjs`;
+ * - the game config adapters (`src/game-config/main.ts`) into `src/generated/game-config.ts` as
+ *   `GAME_CONFIG_SCRIPT`, an IIFE for Node 18 that the game agents embed (feature 089);
+ * - the game query (`src/game-query/main.ts`) into `src/generated/game-query.ts` as
+ *   `GAME_QUERY_SCRIPT`, an IIFE for Node 18 that the game agents embed (feature 090).
+ * Run `pnpm --filter @opscrew/server-agent gen:bundle` and commit the result; `src/bundle.test.ts`,
+ * `src/verifier-bundle.test.ts`, `src/game-config-bundle.test.ts` and
+ * `src/game-query-bundle.test.ts` fail when a committed bundle is out of date.
  */
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -15,17 +20,34 @@ import { AGENT_VERSION } from "../src/generated/version";
 
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
 
+/**
+ * How a script is built when it isn't the default, an ESM module for Node 24. `iife` wraps
+ * esbuild's CommonJS output in `(() => { … })();`, so the built-ins it loads are plain
+ * `require("node:…")` calls on the host's `require`, with no dynamic-require shim.
+ */
+interface ScriptFormat {
+  readonly format: "esm" | "iife";
+  readonly target: string;
+}
+
 /** `entry` as one script with `header` as its first lines, built the same way on every machine. */
-async function buildScript(entry: string, header: string): Promise<string> {
+async function buildScript(
+  entry: string,
+  header: string,
+  { format, target }: ScriptFormat = { format: "esm", target: "node24" },
+): Promise<string> {
   const result = await build({
     absWorkingDir: packageDir,
     entryPoints: [entry],
     bundle: true,
     platform: "node",
-    format: "esm",
-    target: "node24",
+    format: format === "iife" ? "cjs" : "esm",
+    target,
+    // jsonc-parser's `main` is a UMD build, which breaks once bundled; its `module` is plain ESM.
+    mainFields: ["module", "main"],
     minify: false,
-    banner: { js: header },
+    banner: { js: format === "iife" ? `${header}\n(() => {` : header },
+    ...(format === "iife" ? { footer: { js: "})();" } } : {}),
     charset: "utf8",
     write: false,
     logLevel: "silent",
@@ -59,6 +81,52 @@ export function buildVerifierScript(): Promise<string> {
   );
 }
 
+/** The game config adapters as one IIFE fragment, which sets only `OpsCrewGameConfig`. */
+export function buildGameConfigScript(): Promise<string> {
+  return buildScript(
+    "src/game-config/main.ts",
+    [
+      "// OpsCrew's game config adapters for Node 18 and later: sets only globalThis.OpsCrewGameConfig.",
+      "// It loads Node's built-ins with `require`; an ESM host defines it with createRequire first.",
+      "// Generated from @opscrew/server-agent's src/game-config/main.ts; do not edit.",
+      "// Regenerate with `pnpm --filter @opscrew/server-agent gen:bundle`.",
+    ].join("\n"),
+    { format: "iife", target: "node18" },
+  );
+}
+
+/**
+ * The game query as one IIFE fragment for Node 18, which sets only `OpsCrewGameQuery` (feature 090).
+ * esbuild's CommonJS output wrapped in `(() => { … })();`: the entry exports nothing and loads no
+ * module, so the fragment has no `require`, `import` or `module.exports`.
+ */
+export async function buildGameQueryScript(): Promise<string> {
+  const header = [
+    "// OpsCrew's game query for Node 18 and later: sets only globalThis.OpsCrewGameQuery.",
+    "// It loads no module; its host hands it a UDP socket maker and a clock.",
+    "// Generated from @opscrew/server-agent's src/game-query/main.ts; do not edit.",
+    "// Regenerate with `pnpm --filter @opscrew/server-agent gen:bundle`.",
+  ].join("\n");
+  const result = await build({
+    absWorkingDir: packageDir,
+    entryPoints: ["src/game-query/main.ts"],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    target: "node18",
+    mainFields: ["module", "main"],
+    minify: false,
+    banner: { js: `${header}\n(() => {` },
+    footer: { js: "})();" },
+    charset: "utf8",
+    write: false,
+    logLevel: "silent",
+  });
+  const [file] = result.outputFiles;
+  if (!file) throw new Error("esbuild wrote no bundle for src/game-query/main.ts.");
+  return file.text;
+}
+
 /** `src/generated/bundle.ts` for `script`. */
 export function renderGeneratedBundle(script: string): string {
   return [
@@ -81,10 +149,34 @@ export function renderGeneratedVerifier(script: string): string {
   ].join("\n");
 }
 
+/** `src/generated/game-config.ts` for `script`. */
+export function renderGeneratedGameConfig(script: string): string {
+  return [
+    "// Generated by scripts/gen-bundle.ts from src/game-config/main.ts. Do not edit.",
+    "// Run `pnpm --filter @opscrew/server-agent gen:bundle` after changing the adapters.",
+    "/** OpsCrew's game config adapters as one IIFE fragment the game agents embed (feature 089). */",
+    `export const GAME_CONFIG_SCRIPT = ${JSON.stringify(script)};`,
+    "",
+  ].join("\n");
+}
+
+/** `src/generated/game-query.ts` for `script`. */
+export function renderGeneratedGameQuery(script: string): string {
+  return [
+    "// Generated by scripts/gen-bundle.ts from src/game-query/main.ts. Do not edit.",
+    "// Run `pnpm --filter @opscrew/server-agent gen:bundle` after changing the game query.",
+    "/** OpsCrew's game query as one IIFE fragment the game agents embed (feature 090). */",
+    `export const GAME_QUERY_SCRIPT = ${JSON.stringify(script)};`,
+    "",
+  ].join("\n");
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const outputs = [
     ["bundle.ts", renderGeneratedBundle(await buildAgentScript())],
     ["verifier.ts", renderGeneratedVerifier(await buildVerifierScript())],
+    ["game-config.ts", renderGeneratedGameConfig(await buildGameConfigScript())],
+    ["game-query.ts", renderGeneratedGameQuery(await buildGameQueryScript())],
   ] as const;
   for (const [name, content] of outputs) {
     writeFileSync(fileURLToPath(new URL(`../src/generated/${name}`, import.meta.url)), content);

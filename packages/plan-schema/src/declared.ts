@@ -26,6 +26,7 @@ import {
   UrlPathSchema,
 } from "./enums";
 import {
+  checkGameControlRequires,
   checkGameRcon,
   checkGameRuntime,
   GameServerAgentSchema,
@@ -460,6 +461,20 @@ export const DeclaredAppSchema = z
               message:
                 'the native action agent uses tmux. Set the console to "linuxgsm" and remove RCON settings.',
             });
+          }
+          if ("controls" in game.agent) {
+            // Design gives a declared native agent the linuxgsm console.
+            checkGameControlRequires(
+              {
+                runtime: game.runtime ?? "docker",
+                console:
+                  agentConsole ??
+                  game.console ??
+                  (game.runtime === "linuxgsm" ? "linuxgsm" : undefined),
+                controls: game.agent.controls,
+              },
+              ctx,
+            );
           }
         }
         if (game.runtime !== "linuxgsm" && game.console === undefined) {

@@ -58,3 +58,15 @@ passwordless sudo.
   boundary (D7). A user who needs that boundary gives the app a server of its own.
 - Moving the first app to another server while second apps run on it is not offered. They are
   removed or moved off first.
+
+## Amendment (2026-12-18, #424): native games and ports on a shared server
+
+- **D3 grows by one part.** A second app that is a native game also plans its own ufw rules for
+  its own public ports, tagged with its name, through the login's Docker access.
+- **The first app's plan lists the second apps' public ports** (`target.sharedPorts`), which its
+  design reads from their records. Its provision refuses while a record's port is missing (D6's
+  look), since applying would close that app's ports.
+- **A native game may be a first or a second app.** A second app with web is refused on a first
+  app without web.
+- **Records say whether an app serves the web,** so apps without web need no domain to share a
+  server.

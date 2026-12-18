@@ -1,0 +1,7 @@
+{
+  "game": {
+    "name": "First",
+    "maxPlayers": 16,
+    "maxPlayers": 32
+  }
+}

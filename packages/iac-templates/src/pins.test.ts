@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { AppBuildSchema } from "@opscrew/plan-schema";
+import { AppBuildSchema, RUBY_VERSIONS } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   assetSha256,
@@ -47,6 +47,7 @@ import {
   PHP_SOURCE_EXTENSIONS,
   PYPI_PACKAGES,
   peclTarballUrl,
+  RUBY_RUNTIME_IMAGES,
   RUNTIME_DEFAULTS,
   SOPS_RELEASE,
   TOOL_RELEASES,
@@ -225,6 +226,9 @@ describe("pins.ts", () => {
         "roadrunner",
         "rclone",
         "redpanda",
+        "ruby33Slim",
+        "ruby34Slim",
+        "ruby40Slim",
         "sshAudit",
         "testssl",
         "trivy",
@@ -423,6 +427,25 @@ describe("pins.ts", () => {
       });
     }
     expect([...frankenphpReleases]).toEqual(["1.14.1"]);
+  });
+
+  it("pins Ruby's slim image on Debian trixie for every rubyVersion the schema takes, and no other", () => {
+    // The schema's list and the rubyVersion field it builds agree, and the pins follow them.
+    expect([...AppBuildSchema.shape.rubyVersion.unwrap().options]).toEqual([...RUBY_VERSIONS]);
+    expect(Object.keys(RUBY_RUNTIME_IMAGES)).toEqual([...RUBY_VERSIONS]);
+    const pinned = Object.values(IMAGES).map(({ ref }) => ref);
+    const rubyPins = Object.values(IMAGES).filter(({ ref }) => parseImageRef(ref).repo === "ruby");
+    expect(rubyPins.length).toBe(RUBY_VERSIONS.length);
+    for (const minor of RUBY_VERSIONS) {
+      const { ref } = RUBY_RUNTIME_IMAGES[minor];
+      // Each is an IMAGES entry, so update-pins refreshes its digest.
+      expect(pinned, ref).toContain(ref);
+      expect(parseImageRef(ref), minor).toMatchObject({
+        repo: "ruby",
+        tag: `${minor}-slim-trixie`,
+        digest: expect.stringMatching(HEX64),
+      });
+    }
   });
 
   it("pins RoadRunner at a release every Octane takes without downloading another", () => {

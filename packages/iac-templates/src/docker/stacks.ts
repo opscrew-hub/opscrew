@@ -477,6 +477,13 @@ export function appDirectory(facts: ProjectFacts): string {
 const PLAIN_PATH = /^[A-Za-z0-9._/@+-]+$/;
 const PLAIN_SOURCE = /^[A-Za-z0-9._/@+*-]+$/;
 
+/** One `ENV` line setting `env` (values hold no space or quote), for the generated Dockerfiles. */
+export function envLine(env: Record<string, string>): string {
+  return `ENV ${Object.entries(env)
+    .map(([name, value]) => `${name}=${value}`)
+    .join(" ")}`;
+}
+
 /** A `COPY` instruction that switches to the JSON form when a path needs quoting. */
 export function copy(prefix: string, sources: string[], destination: string): string {
   const paths = [...sources, destination];
