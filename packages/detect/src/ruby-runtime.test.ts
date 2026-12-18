@@ -152,6 +152,81 @@ describe("the gems an app installs in production", () => {
     expect(signals.assetPipelines).toEqual(["sprockets", "vite"]);
   });
 
+  it("finds jsbundling-rails and cssbundling-rails, which build with Node, in front of Sprockets", async () => {
+    const signals = await runtimeOf({
+      Gemfile: lines(
+        'gem "rails", "~> 7.1.3"',
+        'gem "sprockets-rails"',
+        'gem "jsbundling-rails"',
+        'gem "cssbundling-rails"',
+      ),
+      "Gemfile.lock": lines(
+        "GEM",
+        "  specs:",
+        "    cssbundling-rails (1.4.1)",
+        "      railties (>= 6.0.0)",
+        "    jsbundling-rails (1.3.1)",
+        "      railties (>= 6.0.0)",
+        "    rails (7.1.3)",
+        "      railties (= 7.1.3)",
+        "    railties (7.1.3)",
+        "    sprockets (4.2.1)",
+        "    sprockets-rails (3.5.2)",
+        "      sprockets (>= 3.0.0)",
+      ),
+    });
+    expect(signals.assetPipelines).toEqual(["cssbundling", "jsbundling", "sprockets"]);
+  });
+
+  it("finds tailwindcss-rails and dartsass-rails, whose standalone binaries feed Propshaft", async () => {
+    const signals = await runtimeOf({
+      Gemfile: lines(
+        'gem "rails", "~> 8.0.2"',
+        'gem "propshaft"',
+        'gem "tailwindcss-rails"',
+        'gem "dartsass-rails"',
+        "group :development do",
+        '  gem "jsbundling-rails"',
+        "end",
+      ),
+      "Gemfile.lock": lines(
+        "GEM",
+        "  specs:",
+        "    dartsass-rails (0.5.1)",
+        "      railties (>= 6.0.0)",
+        "      sass-embedded (~> 1.63)",
+        "    jsbundling-rails (1.3.1)",
+        "    propshaft (1.1.0)",
+        "    rails (8.0.2)",
+        "      railties (= 8.0.2)",
+        "    railties (8.0.2)",
+        "    sass-embedded (1.83.4-x86_64-linux-gnu)",
+        "    tailwindcss-rails (4.2.0)",
+        "      railties (>= 7.0.0)",
+        "      tailwindcss-ruby (~> 4.0)",
+        "    tailwindcss-ruby (4.0.6-x86_64-linux-gnu)",
+      ),
+    });
+    // jsbundling-rails only in the development group: not installed in production.
+    expect(signals.assetPipelines).toEqual(["dartsass", "propshaft", "tailwindcss"]);
+  });
+
+  it("finds an asset gem another gem brings, as Gemfile.lock lists it", async () => {
+    const signals = await runtimeOf({
+      Gemfile: lines('gem "rails", "~> 7.2.0"', 'gem "propshaft"', 'gem "ui_kit"'),
+      "Gemfile.lock": lines(
+        "GEM",
+        "  specs:",
+        "    cssbundling-rails (1.4.1)",
+        "    propshaft (1.1.0)",
+        "    rails (7.2.0)",
+        "    ui_kit (2.0.0)",
+        "      cssbundling-rails (>= 1.0)",
+      ),
+    });
+    expect(signals.assetPipelines).toEqual(["cssbundling", "propshaft"]);
+  });
+
   it("leaves Rails' major out when neither Gemfile.lock nor the Gemfile names a version", async () => {
     const signals = await runtimeOf({
       Gemfile: lines('gem "rails", github: "rails/rails", branch: "main"', 'gem "puma"'),

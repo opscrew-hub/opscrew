@@ -380,6 +380,22 @@ export const IMAGES = {
   phpExtensionInstaller: {
     ref: "mlocati/php-extension-installer:2.13.4@sha256:584fcc217b94a10187367552f6571cd8680ee4bf22bd752f1087a7d55e35e7de",
   },
+  // The 085 Ruby runtimes' base, by Ruby minor in RUBY_RUNTIME_IMAGES (read from Docker Hub
+  // 2026-12-17 with `docker buildx imagetools inspect`; each index lists linux/amd64 and
+  // linux/arm64/v8, and held Ruby 3.3.14, 3.4.13 and 4.0.10). Debian trixie, as the Python image
+  // is (`python:3.14-slim` is trixie, and `ruby:<minor>-slim` had the same digests as these), named
+  // in the tag as 083's Debian images are, so a refresh can't move the Debian release under the
+  // packages the image installs (libjemalloc2). Each tag follows a Ruby minor line, so update-pins
+  // moves it to the newest Ruby patch with its digest.
+  ruby33Slim: {
+    ref: "ruby:3.3-slim-trixie@sha256:cda9dadf8f3f78c2e0021dc2932170ddf461ff1269ab96e0f931320a315c7b7c",
+  },
+  ruby34Slim: {
+    ref: "ruby:3.4-slim-trixie@sha256:d1495ff8630c2f86d61f9bda1b8951851f90274aa840c7e62e97876f7c4b3130",
+  },
+  ruby40Slim: {
+    ref: "ruby:4.0-slim-trixie@sha256:ccc3afdcf3fdf474e7faea6b82ee071e5744c1c045bbf126cc9ecd407f8ce0df",
+  },
 } as const satisfies Record<string, ImagePin>;
 
 /** A PHP minor OpsCrew builds images with (`app.build.phpVersion`). */
@@ -421,6 +437,19 @@ export const PHP_RUNTIME_IMAGES: Readonly<Record<PhpMinor, PhpRuntimeImages>> = 
     cliDebian: IMAGES.php85CliDebian,
     fpmAlpine: IMAGES.php85FpmAlpine,
   },
+};
+
+/** A Ruby minor OpsCrew builds images with (`app.build.rubyVersion`). */
+export type RubyMinor = NonNullable<AppBuild["rubyVersion"]>;
+
+/**
+ * The base image of the 085 Ruby runtimes (`ruby:<minor>-slim-trixie`, an {@link IMAGES} entry),
+ * for every Ruby minor a plan takes.
+ */
+export const RUBY_RUNTIME_IMAGES: Readonly<Record<RubyMinor, ImagePin>> = {
+  "3.3": IMAGES.ruby33Slim,
+  "3.4": IMAGES.ruby34Slim,
+  "4.0": IMAGES.ruby40Slim,
 };
 
 /** The modules every pinned official PHP image loads, by their `php -m` names in lower case. */

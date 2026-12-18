@@ -1,0 +1,8 @@
+source "https://rubygems.org"
+
+# The Rails 7 fixture (../../rails-7) on Puma 6.5.0, the oldest Puma the image takes. Puma 6.5 to
+# 8.1 drop the first option the command line sets when they give a plugin its settings, so this
+# shows OpsCrew's plugin binds the app's port over the one config/puma.rb reads from PORT.
+gem "actionpack", "~> 7.2.4"
+gem "puma", "6.5.0"
+gem "railties", "~> 7.2.4"
