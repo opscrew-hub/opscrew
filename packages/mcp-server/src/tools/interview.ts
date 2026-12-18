@@ -9,6 +9,7 @@ import {
   type ConfirmPortainerCertificate,
   componentAnswerLines,
   createPortainerAccess,
+  encryptDataQuestion,
   HOSTING_FIELDS,
   hostedAdditions,
   hostingReach,
@@ -365,6 +366,9 @@ export function registerInterviewTools(
         const serverQuestions = buildServerQuestions(
           server === undefined ? {} : { previous: server },
         );
+        // Encryption at rest, asked only for a target on one server (`onOneServer`), as the
+        // terminal interview asks it; its default is the saved answer (#436).
+        const encryptQuestions = [encryptDataQuestion(previous)];
         // The follow-ups for an existing Portainer (asked only when provider is "portainer"). The
         // saved address is never shown: leaving portainer.url out keeps it.
         const portainer = recorded?.portainer;
@@ -408,6 +412,13 @@ export function registerInterviewTools(
           "When the app should run beside another of the user's OpsCrew apps, on the server OpsCrew created for that app, pass provider \"own\" with server.shares (that app's repository folder on this computer), and server.shares-app and server.shares-env when that repository has several apps or environments, instead of the questions above.",
           ...answerHelpLines(SHARES_ANSWER_IDS),
           "",
+          `Only when the app runs on one server (provider ${CLOUD_PROVIDERS.map((p) => `"${p.id}"`).join(", ")} or "own"), also ask this and pass it as encryptData. For any other provider, don't ask it and leave encryptData out.`,
+          ...(previous?.encryptData !== undefined
+            ? ["The saved answer is shown as the default."]
+            : []),
+          "",
+          ...encryptQuestions.map(renderQuestion),
+          "",
           `Only when the user chooses "portainer" (a Portainer they already run), also ask these and pass them as portainer.* answers. The access token comes only from the PORTAINER_API_KEY environment variable of the MCP server: never ask for it or a password. The address stays on the user's computer only; do not write it into any file. When OpsCrew connects, the user confirms Portainer's certificate in a dialog; never confirm it or pass a fingerprint yourself. The choices for web and redeploy follow the domain answered above: a Cloudflare Tunnel and Cloudflare redeploys need a domain on Cloudflare, Caddy needs a domain.`,
           ...(portainer !== undefined
             ? [
@@ -434,6 +445,7 @@ export function registerInterviewTools(
             questions,
             componentQuestions,
             serverQuestions,
+            encryptQuestions,
             portainerQuestions,
             inferred,
             prefilled: previous !== undefined,
