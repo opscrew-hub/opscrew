@@ -157,24 +157,23 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   confined inside `/game-data` using `O_NOFOLLOW`, `realpath` containment checks, preserved
   POSIX file modes, and atomic temp-file renames.
 - **`writableConfigs`**: each entry is either a legacy entry (`path` and `allowedKeys`, described
-  here) or a typed entry (`path`, `format` and `fields`, see
-  [Typed config edits](#typed-config-edits-format-and-fields)), never both. A legacy entry names a
-  relative path inside `dataDir` with a flat `key=value` extension
-  (`.properties`, `.ini`, `.cfg`, `.conf`, or `.txt`) and exact allowlisted non-secret key names
-  (such as `motd`, `difficulty`, `max-players`). For legacy entries, structured formats (`.json`,
-  `.yaml`, `.toml`, `.xml`) are blocked. For every entry, absolute paths, `..` traversal, Compose `$` interpolation, `.env`/`*.env`,
+  here) or a typed entry (`path`, `format` and `fields`, see [Typed config
+  edits](#typed-config-edits-format-and-fields)), never both. A legacy entry names a relative path
+  inside `dataDir` with a flat `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, or
+  `.txt`) and exact allowlisted non-secret key names (such as `motd`, `difficulty`, `max-players`).
+  For legacy entries, structured formats (`.json`, `.yaml`, `.toml`, `.xml`) are blocked. For every
+  entry, absolute paths, `..` traversal, Compose `$` interpolation, `.env`/`*.env`,
   keys/certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa`, `id_ed25519`,
   `authorized_keys`), `.netrc`, `.git/`, `secrets/`, `opscrew/*`, and secret-shaped key names
   (`PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
   `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`)
-  are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`.
-  Files LinuxGSM or the system reads can't be granted, nor named as `buildMarkerPath`: anything in
-  an `lgsm`, `config-lgsm`, `tmux`, `environment.d`, `systemd`, `pip`, `.pip`, `gnupg` or
-  `.gnupg` folder, `secrets-*` files, and files whose name starts with `.` (in a LinuxGSM image the
-  data folder is the game user's home).
-  A game's config in a dot-folder, such as `.klei/DoNotStarveTogether/Cluster_1/cluster.ini`, is
-  fine. An edited value is text or a number of up to 1024 characters on one line, with no control
-  characters, `$`, `` ` `` or `;`, and no `\` at its end.
+  are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
+  reads can't be granted, nor named as `buildMarkerPath`: anything in an `lgsm`, `config-lgsm`,
+  `tmux`, `environment.d`, `systemd`, `pip`, `.pip`, `gnupg` or `.gnupg` folder, `secrets-*` files,
+  and files whose name starts with `.` (in a LinuxGSM image the data folder is the game user's
+  home). A game's config in a dot-folder, such as `.klei/DoNotStarveTogether/Cluster_1/cluster.ini`,
+  is fine. A legacy entry's value is text or a number of up to 1024 characters on one line, with no
+  control characters, `$`, `` ` `` or `;`, and no `\` at its end.
 - **`worldDir` and `backupLimits`**: backups are stored in an isolated sibling host folder
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder
@@ -213,8 +212,11 @@ may see or change. Arma Reforger on bare-metal LinuxGSM, in `opscrew/plan.yaml`:
 ```yaml
 gameServer:
   runtime: linuxgsm
+  linuxgsm:
+    serverScript: armarserver
   agent:
     enabled: true
+    console: linuxgsm
     allowedActions: [status, restart, config-edit]
     writableConfigs:
       - path: armarserver_config.json
@@ -235,13 +237,9 @@ runs:
         format: ini
         requireStopped: true
         fields:
-          - { pointer: /ServerSettings/MaxPlayers, type: integer, min: 1, max: 100 }
           - { pointer: /ServerSettings/DifficultyOffset, type: number, min: 0, max: 1 }
           - { pointer: /ServerSettings/ServerPVE, type: boolean, text: ["True", "False"] }
-          - pointer: /~1Script~1ShooterGame.ShooterGameMode/bUseCorpseLocator
-            type: boolean
-            text: ["True", "False"]
-          - { pointer: /ServerSettings/ServerPort, type: integer, min: 1, max: 65535, access: read }
+          - { pointer: /ServerSettings/RCONPort, type: integer, min: 1, max: 65535, access: read }
 ```
 
 - **Where the path starts.** On bare-metal LinuxGSM, paths start in the game's `serverfiles`
@@ -280,8 +278,8 @@ runs:
 - **`requireStopped: true`** marks a file the game writes back while it runs or when it stops (see
   [Restarts and files the game rewrites](#restarts-and-files-the-game-rewrites)).
 - **Limits:** at most 8 typed files per plan and 50 fields per file, and all of `writableConfigs`
-  under 40 KiB as JSON. A typed entry also has the legacy path rules, and its path may not pass
-  through an `lgsm` or `config-lgsm` folder or name a `secrets-*` file.
+  under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above), and its path
+  may not pass through an `lgsm` or `config-lgsm` folder or name a `secrets-*` file.
 
 ### Pointers
 
@@ -310,8 +308,9 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
 - **Secret-shaped names are refused everywhere,** even with `access: read`. Any part of the
   pointer counts, a section or parent included. The words are the same as for legacy keys
   (`PASSWORD`, `TOKEN`, `KEY`, `SECRET`, `SESSION`, and the others listed under `writableConfigs`
-  above). This catches some harmless names too: ARK's `SessionName`, the server's display name,
-  can't be granted.
+  above). This catches some harmless names too. ARK's `[SessionSettings]` and
+  `[/Script/Engine.GameSession]` sections hold the word Session, so none of their settings can be
+  granted, the server's name (`SessionName`) and its player limit (`MaxPlayers`) included.
 - **Read-write fields may not name a port, an address, code, a location or loaded content.**
   Only the field's own key counts, never its section or parent. Its name is split at punctuation,
   capital letters and digits, and a field is kept to `access: read` when a part is one of:
@@ -325,7 +324,7 @@ The plan's schema and OpsCrew's policy checks (SecOps) also check each field's n
 
   A part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd` counts too,
   so `serverport` is caught. Common words such as `Support`, `Teleport` or `Report` are not, and
-  `hostname` stays editable. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/ServerPort`
+  `hostname` stays editable. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
   can be granted only as `read`.
 - **What SecOps says.** SecOps blocks a plan that breaks these rules, in four checks:
   `game-server-typed-config-entries` (the entry's shape, format and size),
@@ -375,7 +374,8 @@ A field's `state` is one of:
   range, not in `enum`, or an integer past 2^53). A patch may overwrite it.
 - `ambiguous`: the field appears twice, so the agent can't tell which one the game reads. In JSON,
   that is a key repeated in any object along the pointer. In INI, it is the key twice in its
-  section, or again with other letter case. Other fields of the file still work.
+  section, again with other letter case, or present only with other letter case (`maxplayers` for
+  a granted `MaxPlayers`). Other fields of the file still work.
 - `sensitive` and `redacted`: see [Hidden values](#hidden-values-sensitive-and-redacted).
 
 The **revision** is a keyed hash of the file's bytes. The key is made at each agent start and kept
@@ -407,8 +407,9 @@ in memory only, so a revision changes whenever the file changes or the agent res
 - A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
 - In text files the agent keeps how a value is written. An INI value in double quotes stays in
   quotes. A properties value is escaped as Java reads it, with non-ASCII text as `\uXXXX`. An INI
-  value may not hold `"`, `;` or `#`, or start or end with a space; a `key=value` value may not hold
-  `$`, `` ` `` or `;`, or end with `\`.
+  value may not hold `"`, `;` or `#`, or start or end with a space. A `key=value` value is at most
+  1024 characters, may not start or end with a space, and may not hold `$`, `` ` `` or `;`, or end
+  with `\`.
 
 **Rollback** puts back the file as it was before the agent's last patch of it (see
 [Recovery and rollback](#recovery-and-rollback)):
@@ -447,7 +448,7 @@ restart is needed. It never holds a value.
 |---|---|---|
 | `unsupported-format` | The agent has no reader for this format. | Apply the newest plan with an OpsCrew version that supports it. |
 | `unsupported-content` | The file holds something its format's reader doesn't accept (a comment in JSON, an INI line that is neither a section, a comment nor `key=value`, a granted key on a continued properties line), or a field to add has no parent object or section. The reply gives the line. | Fix the file by hand at that line, then read it again. |
-| `ambiguous` | A granted field appears more than once, or again with other letter case. | Remove the extra one by hand, then read the file again. |
+| `ambiguous` | A granted field appears more than once, or in INI with other letter case. | Remove the extra one by hand, then read the file again. |
 | `not-granted` | The plan doesn't grant this file or field. | Use a granted one, or grant it in `writableConfigs` and apply the plan. |
 | `read-only` | The plan grants this field `access: read`. | Change it by hand, or grant it read-write in a new plan. |
 | `sensitive` | The stored value, or the new one, holds a secret-shaped setting or a known secret. | Change it by hand, or with a new plan. |
@@ -460,7 +461,7 @@ restart is needed. It never holds a value.
 | `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
 | `too-large` | The file is over 1 MiB. | Make it smaller by hand, then try again. |
 | `game-running` | The file is `requireStopped` and the game runs. | Stop the game, then try again. |
-| `busy` | Another change is in progress: a patch, a rollback, a `game-update` or, on bare metal, a `world-backup`. | Try again when it ends. |
+| `busy` | Another change is in progress. In Docker: a patch, a rollback or a `game-update`. On bare metal: any changing action (`start`, `stop`, `restart`, a console command, a legacy `config-edit`, `world-backup`, `game-update` or another patch or rollback), or four requests already running, which refuses a read too. | Try again when it ends. |
 | `changed-during-write` | The game changed the file while the agent wrote it. Nothing was written. | Read it again, then repeat the change. |
 | `changed-after-write` | The game changed the file right after the agent's write. The file is left as the game wrote it, and rollback is refused. | Read it again to see what it holds. |
 | `write-failed` | The agent couldn't write the file (the disk may be full). It is as it was. | Free some space, then try again. |
@@ -487,8 +488,10 @@ The agent never sends a secret off the server, even from a granted field.
 
 The check for `sensitive` looks only at the text, so it has rare false positives: a message of the
 day such as `Ask an admin for the password: see our forum` reads as `sensitive`, because of
-`password:`. **A field that reads as `sensitive` can only be changed by hand on the server, or with
-a new plan.** The agent never shows or changes it.
+`password:`. In Docker, any value of 8 characters or more in the game container's environment
+counts as a known secret, so a field holding the same text reads as `sensitive` too. **A field
+that reads as `sensitive` can only be changed by hand on the server, or with a new plan.** The
+agent never shows or changes it.
 
 ### Recovery and rollback
 
@@ -515,16 +518,20 @@ a new plan.** The agent never shows or changes it.
   - Each file's copy is `<hash>.copy` with its record `<hash>.record`, where `<hash>` is the
     SHA-256 of the file's path.
 - **When the grants or the agent go,** the folder stays where it is. Its copies are bytes of the
-  same files, with the same owner, on the same disk, so they add no exposure. It goes wherever the
-  app's data goes: with a cloud server when the server is deleted, and with the game's folder under
-  `opscrew destroy --delete-data` on a server you own.
+  same files, with the same owner, on the same disk, so they add no exposure. It goes when
+  the folder holding it goes:
+  - on a cloud server, with the server when it is deleted;
+  - in Docker on a server you own, with the game's world and backups: `opscrew destroy` keeps it,
+    and `opscrew destroy --delete-data` deletes it;
+  - on bare-metal LinuxGSM, with the game's folder (`/srv/gamesrv/<app>`) under
+    `opscrew destroy --delete-data`.
 - **To delete it by hand,** once the typed grants or the agent are gone (while they remain, it
   holds your one-step undo):
   - Docker, as the deploy user in the app's folder: `rm -rf game-config-recovery/<dataDir>`;
   - bare-metal LinuxGSM: `sudo rm -rf /srv/gamesrv/<app>/.opscrew-config-recovery`.
 - **When the bare-metal helper is stopped mid-write.** On bare metal the agent stops the data
-  helper after 10 seconds. If that happens between the edit's two renames (the file's, then the
-  recovery copy's), the file may already hold the new values while the old copy and record stay.
+  helper after 10 seconds. If that happens after the file's rename but before the recovery
+  copy's and record's, the file may already hold the new values while the old copy and record stay.
   Rollback then answers `no-recovery`, because the file is not what that record says the agent
   wrote. The agent replies that the edit failed (`ok: false` with no `code`). **Read the file again
   before another change.** In Docker, an unexpected error gets the same kind of reply and the same
