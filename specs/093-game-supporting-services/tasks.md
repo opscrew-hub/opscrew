@@ -207,6 +207,9 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **drift** compares the unit with the ordering lines and reports nothing on a fresh install;
     - **unchanged:** a native game on one host and a Docker app with extra servers provision as
       before (their existing tests pass unchanged).
+  - **Accept also (T9302's report):** provision writes each extra server's Compose file for a native
+    plan (`agents/provision/render.ts`, `renderServerCompose`), with a test of a native plan whose
+    database is on `data`.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run src/provision src/design src/retarget src/drift --maxWorkers=2`.
   - **Effort:** high.
 
