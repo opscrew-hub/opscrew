@@ -1668,7 +1668,7 @@ describe("the game-server agent's game query in status (feature 090)", () => {
     cstr(HIDDEN[2] ?? ""),
     // App id 0, 0 players, 64 max, 0 bots, dedicated, Linux, public, no VAC.
     Buffer.from([0x00, 0x00, 0, 64, 0, 0x64, 0x6c, 0, 0]),
-    cstr("1.2.0.76"),
+    cstr("1.2.76"),
   ]);
   /** A split reply, which reads as malformed. */
   const SPLIT = Buffer.from([0xff, 0xff, 0xff, 0xfe, 1, 0, 0, 0, 2, 0]);
