@@ -124,7 +124,7 @@ internals.
 
 ## Wave 2: the codec, the exchange and the fragment (`packages/server-agent`)
 
-- [ ] T9003 The A2S codec and the sample's schema
+- [x] T9003 The A2S codec and the sample's schema
   - **Owns:** `packages/server-agent/src/game-query/{a2s,schema}.ts` and their tests; the fixtures in
     `game-query/__fixtures__/a2s.ts`.
   - **Reads:** D4, D5, D6; research.md R3, R8.
@@ -155,7 +155,7 @@ internals.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
   - **Effort:** high.
 
-- [ ] T9004 The exchange and the reuse window
+- [x] T9004 The exchange and the reuse window
   - **Owns:** `game-query/{exchange,reuse}.ts` and their tests, with a fake socket and a fake clock.
   - **Reads:** D3, D5, D6; research.md R6, R8.
   - **Depends:** T9003.
@@ -184,7 +184,7 @@ internals.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent`.
   - **Effort:** high.
 
-- [ ] T9005 The fragment and the JSON Schema
+- [x] T9005 The fragment and the JSON Schema
   - **Owns:**
     - `game-query/main.ts`;
     - `scripts/gen-bundle.ts` (a new output) and `src/generated/game-query.ts`;

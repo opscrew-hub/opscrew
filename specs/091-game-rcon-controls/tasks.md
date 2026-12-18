@@ -98,7 +98,7 @@ reuse them.
   - **Depends:** the founder. T9104, and every line of T9106, T9107, T9111 to T9116 that needs
     `bercon`, a dialect, a moderation handler or native RCON, merge only after this.
 
-- [ ] T9103 (lead, shared: plan-schema) Controls, the `source` protocol field, handlers over actions
+- [x] T9103 (lead, shared: plan-schema) Controls, the `source` protocol field, handlers over actions
   - **Owns:**
     - in `packages/plan-schema`: `src/game-server.ts` (`controls`, `GameControlSchema`, the
       parameter schemas, `GAME_CONTROL_HANDLERS` for the action handlers and `test.ping`,
