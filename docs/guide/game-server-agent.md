@@ -278,8 +278,7 @@ runs:
 - **`requireStopped: true`** marks a file the game writes back while it runs or when it stops (see
   [Restarts and files the game rewrites](#restarts-and-files-the-game-rewrites)).
 - **Limits:** at most 8 typed files per plan and 50 fields per file, and all of `writableConfigs`
-  under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above), and its path
-  may not pass through an `lgsm` or `config-lgsm` folder or name a `secrets-*` file.
+  under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above).
 
 ### Pointers
 
