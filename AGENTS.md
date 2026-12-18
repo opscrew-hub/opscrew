@@ -34,7 +34,7 @@ before changing anything; it overrides this file.
   - `src/snapshot`: restore drills of every target with snapshots (ADR 0034).
   - `src/shares`: puts a second app on a server OpsCrew created for a first app (reference to the
     first app's folder, second app's deploy login, the look the first app's commands take before
-    they harm another app there; ADR 0035).
+    they harm another app there; native games and their ports too; ADR 0035).
   - `src/storage-server`: dedicated storage server (`sftp-links` or `s3`/Garage) for private files
     with signed links, scheduled snapshots and restore drills (feature 076).
   - `src/app-control`: start, stop and restart an app's containers without changing infrastructure

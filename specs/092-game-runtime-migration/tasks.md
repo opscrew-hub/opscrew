@@ -92,7 +92,7 @@
 
 ## Wave 1: the approval and the shared pieces
 
-- [ ] T9201 (lead, needs the founder) Record the ADR 0043 amendment
+- [x] T9201 (lead, needs the founder) Record the ADR 0043 amendment
   - **Accept:**
     - the lead posts spec "Needs the founder" with plan.md's "The ADR 0043 amendment" on the
       feature's issue, labelled `needs-founder`, with the lead's recommendation;

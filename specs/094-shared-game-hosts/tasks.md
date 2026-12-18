@@ -69,7 +69,7 @@ n). **Issue:** opened by the lead from this spec.
 
 ## Wave 1: the approval and the plan
 
-- [ ] T9401 (lead, needs the founder) Record the ADR 0043 and ADR 0035 amendments
+- [x] T9401 (lead, needs the founder) Record the ADR 0043 and ADR 0035 amendments
   - **Accept:**
     - the founder confirms or changes plan.md F1's wording on 094's issue. The `needs-founder`
       label comes off;
