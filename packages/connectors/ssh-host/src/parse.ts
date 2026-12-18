@@ -23,7 +23,7 @@ import {
   DnsUpdaterConfigSchema,
   type DnsUpdaterFact,
   type DnsUpdaterFiles,
-  GameDataDirSchema,
+  GameDataEntrySchema,
   type HostFacts,
   type Listener,
   type NetworkFacts,
@@ -1012,11 +1012,11 @@ export function parseAppNames(text: string): string[] {
   return [...new Set(apps)].sort();
 }
 
-/** The `game-data-dirs` section's `<app> <dir>` lines (see `GameDataDirSchema`), the valid ones. */
-export function parseGameDataDirs(text: string): HostFacts["gameDataDirs"] {
+/** The `game-data` section's `<app> <name>` lines (see `GameDataEntrySchema`), the valid ones. */
+export function parseGameData(text: string): HostFacts["gameData"] {
   return linesOf(text).flatMap((line) => {
-    const [app, dir, ...rest] = line.split(" ");
-    const parsed = GameDataDirSchema.safeParse({ app, dir });
+    const [app, name, ...rest] = line.split(" ");
+    const parsed = GameDataEntrySchema.safeParse({ app, name });
     return rest.length === 0 && parsed.success ? [parsed.data] : [];
   });
 }

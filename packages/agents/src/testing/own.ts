@@ -774,10 +774,10 @@ function tornDownFacts(before: HostFacts, plan: HostPlan): HostFacts {
   const kept = deleteData
     ? 0
     : (f.snapshotDirs.includes(plan.app) ? 1 : 0) +
-      f.gameDataDirs.filter((item) => item.app === plan.app).length;
+      f.gameData.filter((item) => item.app === plan.app).length;
   if (deleteData) {
     f.snapshotDirs = f.snapshotDirs.filter((app) => app !== plan.app);
-    f.gameDataDirs = f.gameDataDirs.filter((item) => item.app !== plan.app);
+    f.gameData = f.gameData.filter((item) => item.app !== plan.app);
   }
   f.dirs = f.dirs
     .filter((dir) => (dir.path !== own.app || kept > 0) && !(deleteData && dir.path === own.data))

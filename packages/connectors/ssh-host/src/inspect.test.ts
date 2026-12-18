@@ -20,7 +20,7 @@ import {
   parseAddons,
   parseAppRecords,
   parseDirs,
-  parseGameDataDirs,
+  parseGameData,
   parseLinuxGsmInstalls,
   parseLinuxGsmUsers,
   parseRuntimeFiles,
@@ -538,10 +538,10 @@ describe("inspectHost: a game agent's data folders in the apps' folders (real sh
       sh.write("/srv/apps/notes/game-data", "\n");
       sh.write("/srv/apps/Bad Name/game-data/x", "\n");
       const sections = splitSections(sh.run(inspectScript()).stdout.replaceAll(sh.root, ""));
-      expect(parseGameDataDirs(sections.get("game-data-dirs")?.text ?? "")).toEqual([
-        { app: "blog", dir: "game-config-recovery" },
-        { app: "shop", dir: "game-data" },
-        { app: "shop", dir: "game-backups" },
+      expect(parseGameData(sections.get("game-data")?.text ?? "")).toEqual([
+        { app: "blog", name: "game-config-recovery" },
+        { app: "shop", name: "game-data" },
+        { app: "shop", name: "game-backups" },
       ]);
     } finally {
       sh.dispose();

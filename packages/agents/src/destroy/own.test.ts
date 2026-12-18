@@ -1,7 +1,7 @@
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GAME_DATA_DIRS,
+  GAME_DATA_ENTRIES,
   HostApplyError,
   HostFactsSchema,
   type HostPlan,
@@ -272,9 +272,9 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     const s = await deployed();
     s.host.facts = HostFactsSchema.parse({
       ...s.host.facts,
-      gameDataDirs: [
-        { app: "shop", dir: "game-data" },
-        { app: "shop", dir: "game-backups" },
+      gameData: [
+        { app: "shop", name: "game-data" },
+        { app: "shop", name: "game-backups" },
       ],
     });
     const previews: DestroyPreview[] = [];
@@ -301,14 +301,14 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
       "the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups",
     );
     expect(remaining).toContain("`rm -rf /srv/apps/shop`");
-    expect(s.host.facts.gameDataDirs).toHaveLength(2);
+    expect(s.host.facts.gameData).toHaveLength(2);
   });
 
   it("names a Docker game's world and backups among the data --delete-data deletes (#433)", async () => {
     const s = await deployed();
     s.host.facts = HostFactsSchema.parse({
       ...s.host.facts,
-      gameDataDirs: [{ app: "shop", dir: "game-data" }],
+      gameData: [{ app: "shop", name: "game-data" }],
     });
     const previews: DestroyPreview[] = [];
     await runDestroy(s.deps, {
@@ -322,11 +322,11 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(previews[0]?.dataWarning).toContain(
       "the game's world and server files in /srv/apps/shop/game-data",
     );
-    expect(s.host.facts.gameDataDirs).toEqual([]);
+    expect(s.host.facts.gameData).toEqual([]);
   });
 
   it("keeps the world and backups folders the game agent's Compose file mounts", () => {
-    expect(GAME_DATA_DIRS).toEqual(
+    expect(GAME_DATA_ENTRIES).toEqual(
       expect.arrayContaining([GAME_AGENT_DATA_PREFIX, GAME_AGENT_BACKUP_PREFIX]),
     );
   });

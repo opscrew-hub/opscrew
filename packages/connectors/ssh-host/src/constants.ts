@@ -618,13 +618,19 @@ export function snapshotsDir(app: string): string {
 }
 
 /**
- * The folders in an app's folder where a Docker game server's agent keeps its data: the world
- * (`game-data`), its backups (`game-backups`) and the config recovery copies
- * (`game-config-recovery`). Data, which a teardown keeps unless it deletes the app's data. Copies
- * of `GAME_AGENT_DATA_PREFIX`, `GAME_AGENT_BACKUP_PREFIX` and `GAME_AGENT_RECOVERY_PREFIX` in
+ * The folders and the file in an app's folder where a Docker game server's agent keeps its data:
+ * the world (`game-data`), its backups (`game-backups`), the config recovery copies
+ * (`game-config-recovery`) and its action log (`game-agent.audit.jsonl`). Data, which a teardown
+ * keeps unless it deletes the app's data. Copies of `GAME_AGENT_DATA_PREFIX`,
+ * `GAME_AGENT_BACKUP_PREFIX`, `GAME_AGENT_RECOVERY_PREFIX` and `GAME_AGENT_AUDIT_LOG_FILE` in
  * `@opscrew/iac-templates`' `runtime/game-agent.ts`.
  */
-export const GAME_DATA_DIRS = ["game-data", "game-backups", "game-config-recovery"] as const;
+export const GAME_DATA_ENTRIES = [
+  "game-data",
+  "game-backups",
+  "game-config-recovery",
+  "game-agent.audit.jsonl",
+] as const;
 
 /**
  * The files of a recipe's folder that a recipe leaves out: the preview values and the preview

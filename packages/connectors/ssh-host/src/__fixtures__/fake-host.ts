@@ -24,7 +24,7 @@ import {
   EDGE_DIR,
   EDGE_PROJECT,
   FAIL2BAN_JAIL_PATH,
-  GAME_DATA_DIRS,
+  GAME_DATA_ENTRIES,
   GRAFANA_ADMIN_CREDENTIAL,
   HASHED_RUNTIME_FILES,
   PORTAINER_DIR,
@@ -834,12 +834,14 @@ export class FakeHost implements RemoteExec {
     );
   }
 
-  /** Empties `dir` but `keep` (folders in it) and what is in them. */
+  /** Empties `dir` but `keep` (folders or files in it) and what is in those folders. */
   private removeBut(dir: string, keep: readonly string[]): void {
     for (const path of [...this.files.keys()]) if (FakeHost.goesBut(path, dir, keep)) this.files.delete(path);
     for (const path of [...this.dirs.keys()]) if (FakeHost.goesBut(path, dir, keep)) this.dirs.delete(path);
+    // Its own entries are then the kept files (the kept folders count as folders).
     const kept = this.dirs.get(dir);
-    if (kept !== undefined) this.dirs.set(dir, { ...kept, entries: 0 });
+    const files = keep.filter((path) => this.files.has(path)).length;
+    if (kept !== undefined) this.dirs.set(dir, { ...kept, entries: files });
   }
 
   private removeProject(project: string, volumes: boolean): void {
@@ -1152,7 +1154,7 @@ export class FakeHost implements RemoteExec {
     add("previews", this.previewLines());
     add("snapshot-schedules", this.snapshotScheduleLines());
     add("snapshot-dirs", this.snapshotDirLines());
-    add("game-data-dirs", this.gameDataDirLines());
+    add("game-data", this.gameDataLines());
     add("drills", this.drillLines());
     const fileLine = (name: string, path: string) => {
       const content = this.files.get(path);
@@ -2403,7 +2405,7 @@ export class FakeHost implements RemoteExec {
         const wipe = p.DELETE_DATA === "true";
         const app = p.APP_DIR ?? "";
         // Without DELETE_DATA the app's snapshots and game data stay in its folder.
-        const kept = this.keptDirs(p);
+        const kept = this.keptEntries(p);
         const appGone =
           kept.length > 0
             ? ![...this.files.keys(), ...this.dirs.keys()].some((path) => FakeHost.goesBut(path, app, kept))
@@ -2433,7 +2435,7 @@ export class FakeHost implements RemoteExec {
           }
           this.proxyServices.delete(p.APP ?? "");
         }
-        const kept = this.keptDirs(p);
+        const kept = this.keptEntries(p);
         if (kept.length > 0) this.removeBut(p.APP_DIR ?? "", kept);
         else this.removeDir(p.APP_DIR ?? "");
         this.appFiles.delete(p.APP ?? "");
@@ -2704,23 +2706,28 @@ export class FakeHost implements RemoteExec {
     return (this.crontab ?? []).flatMap((line) => tag.exec(line)?.[1] ?? []).join("\n");
   }
 
-  /** The folders of `KEPT_DIRS` in the app's folder an `app-dirs.teardown` keeps (none with DELETE_DATA). */
-  private keptDirs(p: Record<string, string>): string[] {
+  /** The entries of `KEPT` in the app's folder an `app-dirs.teardown` keeps (none with DELETE_DATA). */
+  private keptEntries(p: Record<string, string>): string[] {
     if (p.DELETE_DATA === "true") return [];
-    return FakeHost.words(p.KEPT_DIRS)
+    return FakeHost.words(p.KEPT)
       .map((name) => `${p.APP_DIR}/${name}`)
-      .filter((path) => this.dirs.has(path));
+      .filter((path) => this.dirs.has(path) || this.files.has(path));
   }
 
-  /** The `game-data-dirs` section: `<app> <dir>` for each game data folder in an app's folder. */
-  private gameDataDirLines(): string {
-    const dir = new RegExp(`^${APPS_DIR}/([a-z0-9-]+)/(${GAME_DATA_DIRS.join("|")})$`);
-    return [...this.dirs.keys()]
-      .flatMap((path) => {
-        const match = dir.exec(path);
-        return match === null ? [] : [`${match[1]} ${match[2]}`];
-      })
-      .sort()
+  /**
+   * The `game-data` section: `<app> <name>` for each of the game agent's data folders and log in
+   * an app's folder, by app, each app's in `GAME_DATA_ENTRIES` order.
+   */
+  private gameDataLines(): string {
+    const folder = new RegExp(`^${APPS_DIR}/([a-z0-9-]+)$`);
+    const apps = [...this.dirs.keys()].flatMap((path) => folder.exec(path)?.[1] ?? []).sort();
+    return apps
+      .flatMap((app) =>
+        GAME_DATA_ENTRIES.filter((name) => {
+          const path = `${APPS_DIR}/${app}/${name}`;
+          return this.dirs.has(path) || this.files.has(path);
+        }).map((name) => `${app} ${name}`),
+      )
       .join("\n");
   }
 

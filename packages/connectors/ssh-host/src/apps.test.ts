@@ -548,9 +548,9 @@ describe("removing an app", () => {
     fake.files.set("/srv/apps/shop/game-data/world/level.dat", "world");
     fake.files.set("/srv/apps/shop/game-backups/world/20261218T090000Z.tar.gz", "backup");
     const facts = await inspectHost(fake);
-    expect(facts.gameDataDirs).toEqual([
-      { app: "shop", dir: "game-backups" },
-      { app: "shop", dir: "game-data" },
+    expect(facts.gameData).toEqual([
+      { app: "shop", name: "game-backups" },
+      { app: "shop", name: "game-data" },
     ]);
     const keep = planTeardown(
       facts,
@@ -591,7 +591,7 @@ describe("removing an app", () => {
     await applyApproved(fake, wipe, { command: "opscrew destroy" });
     expect(fake.dirs.has("/srv/apps/shop")).toBe(false);
     expect(fake.files.has("/srv/apps/shop/game-data/world/level.dat")).toBe(false);
-    expect((await inspectHost(fake)).gameDataDirs).toEqual([]);
+    expect((await inspectHost(fake)).gameData).toEqual([]);
   });
 
   it("keeps the app's record, and so its name, when a game's world is all its data", async () => {
