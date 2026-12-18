@@ -1,0 +1,5 @@
+# Active Storage's services: detection reads this file as Active Storage, for which the image has
+# libvips.
+local:
+  service: Disk
+  root: <%= Rails.root.join("storage") %>

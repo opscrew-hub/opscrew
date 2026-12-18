@@ -588,3 +588,88 @@ console commands.
 - The plan, the design summary and the guide say this plainly.
 
 The founder confirmed this amendment on 2026-12-17, with a permanent ban as its own grant and players' names and ids allowed in replies to the dashboard.
+
+## Amendment (2026-12-18, #371): moving a game between Docker and native LinuxGSM
+
+**Context.** The bare-metal amendment (2026-12-14) refuses in-place conversion from Docker, with
+no automatic container removal or game data migration. An owner who changes a game's runtime
+starts an empty world, or copies the old one by hand as root.
+
+**Decision (the founder, 2026-12-18).**
+- **Provision is unchanged.** It still refuses an in-place conversion from Docker, and still never
+  moves game data. A fresh install is as before.
+- **An explicit migration.** `opscrew game migrate` may move one app's game between Docker with a
+  LinuxGSM image and native LinuxGSM, on the server it runs on. Each change is a host plan
+  approved by its hash. The params bind the app, the environment, both runtimes, their folders,
+  the server script, the image's digest and the public ports.
+- **The order.**
+  1. It stops the source and holds it stopped: a masked unit, or removed containers and a move
+     marker. Two copies of one world never run.
+  2. It writes a root-only backup of the carried files, and verifies it against the held source
+     before it writes the destination.
+  3. It lays the files into the destination as the destination's owner. It carries only
+     LinuxGSM's home, minus what each runtime makes again.
+  4. It starts the destination and checks it on the server and from outside.
+- **Automatic rollback.** The owner approves the rollback's host plan with the cutover's, before
+  the first change. When a step after the stop fails, or the check fails, the rollback runs
+  without asking again:
+  - it stops the destination;
+  - it checks that the destination's ports are free;
+  - it puts the source's bounds back;
+  - it starts the source.
+
+  It deletes nothing.
+- **Deletion.** The old runtime's data, its containers, its backups and the move's backup go only
+  by a separate plan. That plan needs `allowDestroy` and the app's name typed. It runs only while
+  the backup's recorded SHA-256 matches and the new game runs.
+- **The agent.** The source's agent stops with the source. The cutover's plan installs the
+  destination's bounds, as any change of bounds is installed. The rollback installs the source's
+  again. No bound widens.
+- **Credentials.** The game's own credential files are copied as bytes. They are never read,
+  parsed, logged or sent. They stay on the server, in the root-only backup and the destination,
+  until the finish or a discard.
+- **Unchanged:**
+  - the actions and their bounds;
+  - no new sudo rule;
+  - nothing runs inside the game's processes;
+  - where a native game may share a server is set by the other amendments (feature 094, #424).
+
+**What this widens (D7's disclosure).**
+- During a move, root reads the game's files and keeps a copy of them, credentials included, in
+  a root-only folder until the finish.
+- The rollback runs without a second approval, inside the plan the owner approved.
+- The guide and the approval prompt say this plainly.
+
+The founder confirmed this amendment on 2026-12-18, with the command name `opscrew game migrate`.
+
+## Amendment (2026-12-18, #424): several native games on one server
+
+**Context.** Owners run two or three small game servers on one machine. Each native game already
+has its own Linux user, home, LinuxGSM installation, units, helpers, sudoers file, bounds,
+credentials and backups, all named after its app. What kept them apart was the refusal in the
+2026-12-14 amendment, the games' clashing default ports and no check of the server's size.
+
+**Decision.**
+- **Several native games per server.** This replaces "Single-app-per-server in v1 (refused with
+  `shares`)". A native game may be a second app on a server OpsCrew created (ADR 0035), the first
+  app others join, or one of several apps on the user's own server. Each stays its own app and
+  environment, with everything listed above its own.
+- **The standing approval stays per game.** Each agent reads only its own root-owned bounds. A
+  request never names an app. No bound is shared or added up across games.
+- **Ports stay outside the standing approval** (D5). The plan names each port, where it is set,
+  and one offset. The root-owned `linuxgsm` host step writes them as the game user, under the host
+  plan's hash. The agent never changes a port: a `writableConfigs` grant may not name one.
+- **Firewalls stay outside it too.** Each game's host step opens only its own ports in ufw, tagged
+  with its name, and removes only its own. The cloud firewall and the server's own firewall open a
+  second app's ports only through the first app's approved plan.
+- **Removal and updates stay per game.** Removing one game removes nothing of another's. Each
+  game's pre-update world backup goes into its own home, within its own limits.
+- **The origin-IP rule stays.** A public game never shares a server with an app behind
+  Cloudflare's proxy or a tunnel.
+
+**What this widens (D7's disclosure).** Every game's agent runs as `deploy`. A tampered agent of
+one game can read the other games' agent credentials and run their helpers through sudo, each
+within that game's bounds. `deploy` already becomes root through Docker (D7), so this adds no
+reach. The design summary, the host plan's approval and the guide say so for every shared server.
+
+The founder confirmed this amendment on 2026-12-18.

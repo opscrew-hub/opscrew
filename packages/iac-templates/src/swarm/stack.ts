@@ -57,6 +57,7 @@ import {
 import { previousValueVariables } from "../previous-values";
 import { appStopGraceSeconds, pythonRuntimeEnvironment, pythonRuntimeOf } from "../python/server";
 import { imageEnvironment } from "../railpack-laravel";
+import { rubyRuntimeEnvironment, rubyRuntimeOf } from "../ruby/server";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
 import {
@@ -703,6 +704,7 @@ export function renderSwarmStack(
     ...Object.fromEntries(previousValueVariables(plan).map((name) => [name, null])),
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
+    ...rubyRuntimeEnvironment(plan),
   };
 
   const backing = renderServices(plan, {
@@ -729,11 +731,14 @@ export function renderSwarmStack(
             phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS,
           ),
         }),
-    // A PHP or Python runtime drains its requests on SIGTERM; Swarm's own 10 s would cut them. No
-    // private /tmp (`phpTmpfs`, `pythonTmpfs`) here: `docker stack deploy` ignores a service's
-    // `tmpfs:` and gives a tmpfs volume only a size, never the mode, uid and gid the runtime's /tmp
-    // needs (docker/cli cli/compose/convert/service.go and volume.go); the Python entrypoint warns.
-    ...(phpRuntimeOf(plan) === undefined && pythonRuntimeOf(plan) === undefined
+    // A PHP, Python or Ruby runtime drains its requests on SIGTERM; Swarm's own 10 s would cut
+    // them. No private /tmp (`phpTmpfs`, `pythonTmpfs`, `rubyTmpfs`) here: `docker stack deploy`
+    // ignores a service's `tmpfs:` and gives a tmpfs volume only a size, never the mode, uid and gid
+    // the runtime's /tmp needs (docker/cli cli/compose/convert/service.go and volume.go); the
+    // Python and Ruby entrypoints warn.
+    ...(phpRuntimeOf(plan) === undefined &&
+    pythonRuntimeOf(plan) === undefined &&
+    rubyRuntimeOf(plan) === undefined
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
   };

@@ -254,6 +254,25 @@ export function gameServerBoundsDisclosure(
 export function checkGameServerAgent(plan: DeployPlan): void {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return;
+  // Feature 091's fields fail closed until its agents run them (T9111, T9112).
+  if (agent.controls !== undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "This version of OpsCrew's game agent can't run gameServer.agent.controls yet.",
+      {
+        hint: `Remove controls from gameServer.agent in ${planFilePath(plan)}, then run \`opscrew provision\` again.`,
+      },
+    );
+  }
+  if (agent.rcon?.protocol !== undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "This version of OpsCrew's game agent can't take gameServer.agent.rcon.protocol yet.",
+      {
+        hint: `Remove protocol from gameServer.agent.rcon in ${planFilePath(plan)} (left out, it is source, what the agent speaks), then run \`opscrew provision\` again.`,
+      },
+    );
+  }
   if (linuxGsmOf(plan) !== undefined) {
     if (!GameServerAgentSchema.safeParse(agent).success) {
       throw new OpsCrewError(

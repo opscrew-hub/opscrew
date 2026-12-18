@@ -8,8 +8,20 @@ import { firstLine } from "./runtime-versions";
 /** A production Ruby server an app can install (feature 085); `thruster` runs in front of Puma. */
 export type RubyServer = "falcon" | "puma" | "thruster";
 
-/** A Rails asset pipeline, or the importmap or Vite Ruby that feeds one. */
-export type RubyAssetPipeline = "importmap" | "propshaft" | "sprockets" | "vite";
+/**
+ * A Rails asset pipeline, or what feeds one: importmap, Vite Ruby, jsbundling-rails and
+ * cssbundling-rails (which build with Node and a package manager), and tailwindcss-rails and
+ * dartsass-rails (which run standalone binaries their own gems bring).
+ */
+export type RubyAssetPipeline =
+  | "cssbundling"
+  | "dartsass"
+  | "importmap"
+  | "jsbundling"
+  | "propshaft"
+  | "sprockets"
+  | "tailwindcss"
+  | "vite";
 
 /** The Ruby version an app declares, and where. */
 export interface RubyVersionSignal {
@@ -50,7 +62,11 @@ const SERVERS: readonly RubyServer[] = ["falcon", "puma", "thruster"];
 
 /** The gems that install each asset pipeline, the Rails integrations included. */
 const PIPELINE_GEMS: Record<string, RubyAssetPipeline> = {
+  "cssbundling-rails": "cssbundling",
+  "dartsass-rails": "dartsass",
   "importmap-rails": "importmap",
+  "jsbundling-rails": "jsbundling",
+  "tailwindcss-rails": "tailwindcss",
   propshaft: "propshaft",
   sprockets: "sprockets",
   "sprockets-rails": "sprockets",

@@ -2,7 +2,11 @@
  * `@opscrew/server-agent`: OpsCrew's read-only agent on the server, which streams logs and status
  * to the dashboard (ADR 0036).
  */
+export { GAME_QUERY_PROTOCOLS_SPOKEN } from "./game-query/reuse";
+export { type GameQuerySample, GameQuerySampleSchema } from "./game-query/schema";
 export { AGENT_SCRIPT } from "./generated/bundle";
+export { GAME_CONFIG_SCRIPT } from "./generated/game-config";
+export { GAME_QUERY_SCRIPT } from "./generated/game-query";
 export { VERIFIER_SCRIPT } from "./generated/verifier";
 export { AGENT_VERSION } from "./generated/version";
 export {

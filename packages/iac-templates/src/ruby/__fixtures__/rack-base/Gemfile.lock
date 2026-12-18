@@ -1,0 +1,12 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    msgpack (1.8.7)
+    rack (3.2.9)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  msgpack
+  rack
