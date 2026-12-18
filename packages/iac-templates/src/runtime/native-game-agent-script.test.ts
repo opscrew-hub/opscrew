@@ -729,9 +729,15 @@ const legacyPlan = () =>
       agent: { enabled: true, console: "linuxgsm", ...dataBounds },
     },
   });
-/** The plan's manifest at schema version 2, which T8908's `renderGameAgentBounds` gives it. */
+/** The plan's manifest exactly as `renderGameAgentBounds` writes it (single-line JSON, version 2). */
+function typedBoundsText(plan: DeployPlan = typedPlan()): string {
+  const content = renderGameAgentBounds(plan)?.content;
+  if (content === undefined) throw new Error("the typed plan renders no bounds");
+  return content;
+}
+/** The same manifest, parsed. */
 function typedBounds(plan: DeployPlan = typedPlan()): Record<string, unknown> {
-  return { ...JSON.parse(renderGameAgentBounds(plan)?.content ?? ""), schemaVersion: 2 };
+  return JSON.parse(typedBoundsText(plan));
 }
 const boundsText = (bounds: object) => `${JSON.stringify(bounds, null, 2)}\n`;
 const line = (value: object) => `${JSON.stringify(value)}\n`;
@@ -787,7 +793,7 @@ describe("native typed config-edit (feature 089)", () => {
     const bounds = typedBounds(plan);
     const s = setup(dataBounds.allowedActions, {
       create: typed.createAgent,
-      bounds: boundsText(bounds),
+      bounds: typedBoundsText(plan),
     });
     const f = folders();
     const stdin: string[] = [];
@@ -847,6 +853,20 @@ describe("native typed config-edit (feature 089)", () => {
       "The game agent's approved bounds and its script come from different plans. Apply the newest plan",
     );
     expect(start(typed, v2)).not.toThrow();
+    expect(v2.schemaVersion).toBe(2);
+    // The manifest exactly as the plan renders it, not re-indented, loads in typed mode.
+    const rendered = typedBoundsText();
+    expect(() =>
+      typed.createAgent({
+        env: {
+          OPSCREW_GAME_APP: "bot",
+          OPSCREW_GAME_USER: "gamesrv-bot",
+          OPSCREW_GAME_BOUNDS_FILE: "bounds",
+          OPSCREW_GAME_BOUNDS_SHA256: sha256Hex(rendered),
+        },
+        read: () => rendered,
+      }),
+    ).not.toThrow();
     // The legacy script is byte for byte today's, so it keeps today's error.
     expect(start(older, v2)).toThrow("Invalid approved actions.");
   });

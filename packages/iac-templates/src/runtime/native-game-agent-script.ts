@@ -1,6 +1,6 @@
 import { type DeployPlan, type GameServerAction, gameServerAgentOf } from "@opscrew/plan-schema";
 import { GAME_CONFIG_SCRIPT } from "@opscrew/server-agent";
-import { GAME_REDACTOR } from "./game-agent-script";
+import { GAME_CONFIG_CAPABILITY, GAME_REDACTOR } from "./game-agent-script";
 import { renderNativeGameData } from "./native-game-data";
 
 /** Shared Bash ERE and JS regexp. Allow URI path characters and percent escapes,
@@ -30,7 +30,7 @@ function typedHeader(): string {
 const require = createRequire(import.meta.url);
 ${GAME_CONFIG_SCRIPT}
 const STALE_BOUNDS = "The game agent's approved bounds and its script come from different plans. Apply the newest plan, then the agent starts again.";
-const CONFIG_HELLO = { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 } };
+const CONFIG_HELLO = ${JSON.stringify(GAME_CONFIG_CAPABILITY)};
 const CONFIG_REQUEST = ["requestId", "action", "op", "file", "revision", "set"];
 const CONFIG_STATES = new Set(["set", "missing", "invalid", "ambiguous", "sensitive", "redacted"]);
 const CONFIG_REVISION = /^r1\.[0-9a-f]{64}$/;
