@@ -109,7 +109,7 @@ stays inside the AWS provider. The research is R8 in `research.md`.
     - **Price:** the cost estimate counts the price per GB, per 10,000 requests and per million
       Function calls, with their free tiers.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-aws --filter=@opscrew/plan-schema --filter=@opscrew/secops`
-- [ ] **T3414** ~~Rotate CloudFront's origin header~~: dropped with the VPC origin (lead, 2026-12-12), unless T3413 falls back to the header (`Effort: medium`, after T3413)
+- [x] **T3414** ~~Rotate CloudFront's origin header~~: dropped with the VPC origin (lead, 2026-12-12); T3413 has no header fallback (`Effort: medium`, after T3413)
   - **Accept:**
     - `opscrew rotate` gains the origin header for an AWS app with CloudFront.
     - The ALB rule (or Caddy) accepts the old and the new value until the distribution sends the

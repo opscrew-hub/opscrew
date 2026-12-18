@@ -33,4 +33,4 @@
 - [ ] **T6513 (Live, founder):** Install the built `opscrew-<version>.mcpb` in Claude Desktop; verify read-only `opscrew_scan` works with zero tokens, inspect whether MCP elicitation renders or falls back cleanly to the terminal command on a mutating tool, and update `docs/e2e-coverage.md`.
 - [ ] **T6514 (Live, founder):** Verify OpsCrew plugin load and approval dialog in Claude Code Desktop, VS Code extension, and JetBrains plugin, and update `docs/e2e-coverage.md`.
 - [ ] **T6515 (Live, founder):** Verify OpsCrew MCP tools and `~/.agents/skills/` skills in the Codex VS Code extension, and update `docs/e2e-coverage.md`.
-- [ ] **T6516 (Live, founder):** Verify OpsCrew plugin load across Antigravity CLI (`agy`), standalone IDE, and VS Code extension (`google.google-antigravity`), and update `docs/e2e-coverage.md`.
+- [x] **T6516 (Live, founder):** Verify OpsCrew plugin load across Antigravity CLI (`agy`), standalone IDE, and VS Code extension (`google.google-antigravity`), and update `docs/e2e-coverage.md`.

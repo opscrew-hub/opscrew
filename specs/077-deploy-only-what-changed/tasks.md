@@ -173,7 +173,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/ignore.test.ts`.
   - **Effort:** high.
 
-- [ ] ~~T7706~~ Dropped: T7715 decided (b) (research R5, 2026-12-10). (only if T7715 decides (a)) The record: `APP_COMMIT` in `.env`
+- [x] T7706 Dropped: T7715 decided (b) (research R5, 2026-12-10). (only if T7715 decides (a)) The record: `APP_COMMIT` in `.env`
   - **Owns:**
     - in `packages/iac-templates/src/workflow/agent.ts`, `WRITE_ENV_WITH_IDS`;
     - in `packages/iac-templates/src/workflow/switch.ts`, `writeEnvKeepingExisting`,
@@ -439,7 +439,7 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
 
 ## Wave 4: the gate and the live check
 
-- [ ] T7713 (lead) Review, `/simplify` and the gate
+- [x] T7713 (lead) Review, `/simplify` and the gate
   - **Accept:**
     - each wave is reviewed by an Opus reviewer before its pull request merges;
     - `/simplify` runs over the feature's diff;
