@@ -2,6 +2,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   isMeshOnlyNetwork,
+  linuxGsmOf,
   networkInterface,
   type PlanService,
   servicesOn,
@@ -9,6 +10,7 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { hasLogin, serviceSpec } from "../catalog";
 import { cloudTarget } from "../providers";
+import { hasRemoteServices } from "../runtime/linuxgsm";
 import { cell, opscrew, runbookFolders } from "./shared";
 
 /** `PostgreSQL (db)`. */
@@ -53,8 +55,13 @@ export function networkSection(plan: DeployPlan, environments?: readonly string[
             : "";
     return `| \`${name}\` | ${cell(where)} | ${cell(runs.join(", "))} | ${address} |`;
   };
+  const game = linuxGsmOf(plan);
   const appRuns = [
-    "the app, its workers and cron jobs, the edge",
+    // A native game with services on other servers (093) runs no app container, worker, cron or
+    // edge. Every other plan's row stays as it was.
+    game === undefined || !hasRemoteServices(plan)
+      ? "the app, its workers and cron jobs, the edge"
+      : `the game (\`${game.serverScript}\`, under systemd)`,
     ...servicesOn(plan, APP_SERVER).map(serviceWords),
   ];
   const elsewhere = servers.flatMap((server) => servicesOn(plan, server.name));
