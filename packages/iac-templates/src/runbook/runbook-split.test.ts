@@ -2,8 +2,8 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { MONITORING } from "../addons/__fixtures__/plans";
-import { withPlacement } from "../catalog/__fixtures__/plans";
-import { splitPlan } from "../workflow/__fixtures__/plans";
+import { withPlacement, withServices } from "../catalog/__fixtures__/plans";
+import { splitPlan, withSqlite } from "../workflow/__fixtures__/plans";
 import { renderRunbook } from "./index";
 import { serverCommands } from "./shared";
 
@@ -164,6 +164,18 @@ describe("the runbook of a Docker app with services on extra servers (#431)", ()
     expect(off).toContain("this app keeps no database on the server and backups are off");
   });
 
+  it("says the database stays on its server when the app moves to another provider", () => {
+    const text = part(runbook(splitPlan()), "## Moving to another provider");
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "- **The database stays on the server `data`:** the move leaves that server as it is and copies nothing of `db`; the new server joins the private network and reaches it there.",
+    );
+    expect(text).not.toContain("copies the database");
+    expect(text).not.toContain("Maintenance window");
+    expect(part(runbook(testPlan()), "## Moving to another provider")).toContain(
+      "- **Maintenance window:**",
+    );
+  });
+
   it("gives an extra cloud server holding none of the app's services its line in Tear it down", () => {
     const text = part(runbook(monitoringServerPlan()), "## Tear it down");
     expect(text).toContain(
@@ -219,6 +231,46 @@ describe("the runbook of a Docker app with services on extra servers (#431)", ()
     }
     expect(runbook(testPlan({ provider: "own" }))).toContain(
       "| Cost | no server price: you already pay for this server; OpsCrew adds no server cost |",
+    );
+  });
+});
+
+describe("the app's server's Snapshot first follows destroy on a single server too (#431)", () => {
+  const teardown = (plan: DeployPlan) => part(runbook(plan), "## Tear it down");
+  const KEPT =
+    "- **Snapshot first:** because the app keeps data on the server, OpsCrew takes a Hetzner snapshot of the server";
+
+  it("takes one when MySQL is the only data, with backups off", () => {
+    const text = teardown(
+      withServices([{ kind: "mysql", name: "orders" }], {}, { backups: false }),
+    );
+    expect(text).toContain(KEPT);
+    expect(text).not.toContain("keeps no database");
+  });
+
+  it("takes one when SQLite is the only data, with backups off", () => {
+    const text = teardown(withSqlite(testPlan({ postgres: false, backups: false })));
+    expect(text).toContain(KEPT);
+    expect(text).not.toContain("keeps no database");
+  });
+
+  it("takes none for a cache alone with backups off", () => {
+    const text = teardown(
+      withServices([{ kind: "valkey", name: "cache" }], {}, { backups: false }),
+    );
+    expect(text).not.toContain("Snapshot first");
+    expect(text).toContain("this app keeps no database on the server and backups are off");
+  });
+
+  it("offers none where the provider's snapshots go with the server, with backups on and no data", () => {
+    const text = teardown(testPlan({ provider: "contabo", backups: true, postgres: false }));
+    expect(text).not.toContain("Snapshot first");
+    expect(text).toContain(
+      "- **Snapshot:** this app keeps no database on the server, so OpsCrew does not offer a snapshot before cancelling",
+    );
+    // With data there, it offers OpsCrew's own snapshot, as before.
+    expect(teardown(testPlan({ provider: "contabo", backups: true }))).toContain(
+      "- **Snapshot first:** because the database lives on the server, OpsCrew offers its own snapshot of the data first,",
     );
   });
 });
