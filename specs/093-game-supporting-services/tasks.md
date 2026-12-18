@@ -168,6 +168,12 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **unchanged** without a service on another server: the summary's lines and the runbook,
       byte for byte (snapshots);
     - neither prints a secret.
+  - **Accept also (lead, from T9304's report):** for a native game with a service on another server,
+    the runbook's "Database" row in At a glance, "## Components" (`components.ts`), the network table's
+    `app` row (`network.ts`) and the own-server "Backups" section (`own.ts`) name the service's real
+    server and say nothing Docker-only about the game host; `serverCommands` gives the extra server's
+    full ssh line the way a Docker app's runbook does (`runbook/index.ts` passes what it needs). Owns
+    grows by those files. A Docker app with extra servers keeps its text byte for byte.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/iac-templates`, then `pnpm --filter @opscrew/iac-templates exec vitest run src/runbook --maxWorkers=2`, then `pnpm --filter @opscrew/agents exec vitest run src/design --maxWorkers=2`.
   - **Effort:** medium.
 
