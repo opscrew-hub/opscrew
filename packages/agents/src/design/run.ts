@@ -32,6 +32,7 @@ import {
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
+  nativeRemoteServices,
   serviceSpec,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
@@ -2441,6 +2442,13 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       : [
           say(
             `Bare-metal LinuxGSM runtime: ${lgsm.serverScript} (systemd unit opscrew-gamesrv-${plan.app.name}.service, dedicated unprivileged user; no Docker container for the game).`,
+          ),
+          // Feature 093 (FR-9340): each service on another server, where the game reaches it and
+          // with which login. Names and addresses only.
+          ...nativeRemoteServices(plan).map(({ service, server, address, port }) =>
+            say(
+              `Service ${service} runs on server ${server}: the game reaches it at ${address}:${port} over the private network. The game and any mod or plugin it loads connect there with the login in /srv/apps/${plan.app.name}/app.env on the game server.`,
+            ),
           ),
         ];
   for (const line of linuxGsmLines) reporter.info(line);

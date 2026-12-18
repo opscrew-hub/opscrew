@@ -148,7 +148,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
 
 ## Wave 3: provision, design, retarget; the summary and the runbook
 
-- [ ] T9304 [P] The design summary and the runbook
+- [x] T9304 [P] The design summary and the runbook
   - **Owns:**
     - in `packages/agents/src/design/run.ts`, the native lines of the design summary only (near the
       `linuxGsmLines`, about line 2436), with their test;
@@ -177,7 +177,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/iac-templates`, then `pnpm --filter @opscrew/iac-templates exec vitest run src/runbook --maxWorkers=2`, then `pnpm --filter @opscrew/agents exec vitest run src/design --maxWorkers=2`.
   - **Effort:** medium.
 
-- [ ] T9305 [P] Provision, the move refusal and the retarget refusal
+- [x] T9305 [P] Provision, the move refusal and the retarget refusal
   - **Owns:**
     - in `packages/agents/src/`:
       - `provision/run.ts`: the refusal at about line 683 goes; a native plan with `move` is refused

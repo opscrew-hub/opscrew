@@ -1,12 +1,15 @@
 import { listText, OpsCrewError } from "@opscrew/core";
-import { serviceSpec } from "@opscrew/iac-templates";
+import { runtimeDir, serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
+  linuxGsmOf,
   type Move,
   type PlanService,
   REDIS_PROTOCOL_KINDS,
 } from "@opscrew/plan-schema";
+import { parse as parseYaml } from "yaml";
+import type { PhaseDeps } from "../context";
 import { downtimeMinutes, sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords } from "../shared/server-address";
 
@@ -35,6 +38,73 @@ function runningOn(previous: DeployPlan | undefined): Record<string, string> | u
   );
 }
 
+/**
+ * The service names in a Compose file's `services`, or `undefined` when it can't be read or has no
+ * `services` map (an empty one is `services: {}`).
+ */
+function composeServices(text: string | undefined): Set<string> | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const parsed: unknown = parseYaml(text);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { services } = parsed as { services?: unknown };
+    if (typeof services !== "object" || services === null || Array.isArray(services)) {
+      return undefined;
+    }
+    return new Set(Object.keys(services));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `plan` with the placement of what really ran, for a native LinuxGSM game deployed before 093,
+ * whose plan records none (`deployment.placement`): such a game could run services only on its
+ * host, so the services that ran are those in the committed copy of the game host's Compose file
+ * (`git show HEAD:<runtime>/compose.yaml` in the project), which a `--plan-only` or a failed run
+ * never changes; a service added since never ran. When that copy can't be read, it is returned as
+ * it is, so that every enabled service counts as running on the game host ({@link runningOn}).
+ * Any other plan is returned as it is.
+ */
+export async function withRanPlacement<P extends DeployPlan | undefined>(
+  deps: Pick<PhaseDeps, "paths" | "runner"> & Partial<Pick<PhaseDeps, "env">>,
+  plan: P,
+): Promise<P> {
+  if (plan === undefined || linuxGsmOf(plan) === undefined) return plan;
+  if (plan.deployment.placement !== undefined || !hasDeployment(plan)) return plan;
+  const ran = composeServices(await committedCompose(deps, plan));
+  if (ran === undefined) return plan;
+  const placement = Object.fromEntries(
+    plan.services
+      .filter((service) => service.enabled && ran.has(service.name))
+      .map((service) => [service.name, APP_SERVER]),
+  );
+  return { ...plan, deployment: { ...plan.deployment, placement } };
+}
+
+/** The committed game host's Compose file (`HEAD`), or `undefined` when git can't show it. */
+async function committedCompose(
+  deps: Pick<PhaseDeps, "paths" | "runner"> & Partial<Pick<PhaseDeps, "env">>,
+  plan: DeployPlan,
+): Promise<string | undefined> {
+  try {
+    // `./` reads the path from the project root, wherever it sits in the repository; no prompt, no
+    // lock and a time limit, as adapt reads git (a partial clone may fetch the blob).
+    const shown = await deps.runner.run(
+      "git",
+      ["show", `HEAD:./${runtimeDir(plan)}/compose.yaml`],
+      {
+        cwd: deps.paths.root,
+        env: { ...deps.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+        timeoutMs: 30_000,
+      },
+    );
+    return shown.exitCode === 0 ? shown.stdout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** {@link designMove}'s result. */
 export interface DesignedMove {
   /** The move to make (or the one in progress), for `plan.move`. */
@@ -49,19 +119,18 @@ export interface DesignedMove {
  * Valkey, Redis and Dragonfly start empty (`empty`, with the warning about queued jobs). A move in
  * progress (`current`) is kept while the plan still asks for it.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before any change: another kind's move on a live app
- * (until 022), a second move while one is in progress or asked for at once, and a server that
- * would go away while it still holds a moving service's data.
+ * (until 022), any move of a deployed native LinuxGSM game's service (093, D7), a second move while
+ * one is in progress or asked for at once, and a server that would go away while it still holds a
+ * moving service's data.
  */
 export function designMove(
   plan: Pick<DeployPlan, "services" | "servers">,
   previous: DeployPlan | undefined,
   current: Move | undefined,
 ): DesignedMove {
+  requireNoNativeMove(plan, previous);
   const where = runningOn(previous);
-  const moved = plan.services.filter((service) => {
-    const now = where?.[service.name];
-    return service.enabled && now !== undefined && now !== (service.server ?? APP_SERVER);
-  });
+  const moved = movedServices(plan, where);
   if (current !== undefined) {
     const others = moved.filter(
       (s) => s.name !== current.service || (s.server ?? APP_SERVER) !== current.to,
@@ -115,6 +184,43 @@ export function designMove(
       `${service} starts empty on ${serverWords(to)}: what it holds on ${serverWords(from)} is not copied, so jobs waiting in it are lost. Let the queue drain before \`opscrew provision\`.`,
     ],
   };
+}
+
+/** The enabled services `plan` places on another server than the one they run on (`where`). */
+function movedServices(
+  plan: Pick<DeployPlan, "services">,
+  where: Record<string, string> | undefined,
+): PlanService[] {
+  return plan.services.filter((service) => {
+    const now = where?.[service.name];
+    return service.enabled && now !== undefined && now !== (service.server ?? APP_SERVER);
+  });
+}
+
+/**
+ * Stops when `plan` places a service of a deployed native LinuxGSM game (`previous`, whose
+ * deployment says where each service runs) on another server (093, D7): a move stops the app's
+ * containers during its window, and the game, which runs outside them, would go on writing to the
+ * old copy. Design runs it before it reads any server; provision passes the plan as `previous` and
+ * `unchanged` "Nothing was changed.".
+ */
+export function requireNoNativeMove(
+  plan: Pick<DeployPlan, "services">,
+  previous: DeployPlan | undefined,
+  unchanged = "plan.yaml was not changed.",
+): void {
+  if (previous === undefined || linuxGsmOf(previous) === undefined) return;
+  const where = runningOn(previous);
+  const [first] = movedServices(plan, where);
+  if (first === undefined) return;
+  const from = where?.[first.name] ?? APP_SERVER;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${serviceWords(first)} runs on ${serverWords(from)}, and OpsCrew can't move a LinuxGSM game's service to ${serverWords(first.server ?? APP_SERVER)} yet: the game keeps running during a move and would go on using the old copy. ${unchanged}`,
+    {
+      hint: `Keep services[].server of ${first.name} as it was (${serverWords(from)}). A service the game has not deployed yet may go on any server.`,
+    },
+  );
 }
 
 /**

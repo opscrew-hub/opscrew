@@ -1,7 +1,9 @@
-import type { LinuxGsmFacts } from "@opscrew/connector-ssh-host";
+import { createHash } from "node:crypto";
+import { type LinuxGsmFacts, renderLinuxGsmUnit } from "@opscrew/connector-ssh-host";
 import { TOOLS } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { nativeServersPlan } from "../provision/__fixtures__/native-servers";
 import { cloudLinuxGsmPlan } from "../provision/linuxgsm";
 import { ensureDeployKey, recordServerAddress } from "../shared";
 import { createProject, createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
@@ -94,6 +96,26 @@ describe("bare-metal LinuxGSM drift (feature 082, #398)", () => {
       `The read-only journal helper /usr/local/libexec/opscrew-linuxgsm-journal-${app} that \`opscrew logs\` runs, or its sudoers rule /etc/sudoers.d/opscrew-linuxgsm-journal-${app}, is missing or differs from opscrew/plan.yaml.`,
       `The service opscrew-gamesrv-${app}.service does not start at boot.`,
       `The environment file an older version created (/etc/opscrew/gamesrv/${app}.env) is there.`,
+    ]);
+  });
+
+  it("compares the unit with the private network's ordering for services on another server (093)", () => {
+    const { plan } = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+    const unit = (afterPrivateNetwork: boolean) =>
+      sha256(
+        renderLinuxGsmUnit({
+          app: plan.app.name,
+          serverScript: "armarserver",
+          afterPrivateNetwork,
+        }),
+      );
+    // A fresh install: the unit provision wrote starts the game after the private network.
+    expect(linuxGsmDifferences(plan, { ...healthy(plan), unitSha256: unit(true) })).toEqual([]);
+    // A unit without the ordering is drift, which provision puts back.
+    const missing = linuxGsmDifferences(plan, { ...healthy(plan), unitSha256: unit(false) });
+    expect(missing.map((d) => d.detail)).toEqual([
+      `The systemd unit /etc/systemd/system/opscrew-gamesrv-${plan.app.name}.service is missing or differs from opscrew/plan.yaml.`,
     ]);
   });
 
