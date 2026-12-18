@@ -206,6 +206,23 @@ describe.skipIf(!findExecutable("git"))(
       });
     });
 
+    it("reads the Compose file from a project in a folder of the repository (review of T9305)", async () => {
+      const plan = unrecorded(nativeServersPlan({ host: "hetzner", game: "armarserver" }).plan);
+      const p = await gitProject(plan);
+      const dir = join(p.root, "game", "opscrew", "runtime");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "compose.yaml"), "services:\n  db:\n    image: postgres:17\n");
+      await p.git(p.root, "add", "game/opscrew/runtime/compose.yaml");
+      await p.git(p.root, "commit", "-m", "chore(opscrew): deployment files");
+      const deps = await createTestPhaseDeps({
+        root: join(p.root, "game"),
+        runner: new NodeCommandRunner(),
+      });
+      expect((await withRanPlacement(deps, plan))?.deployment.placement).toEqual({
+        db: APP_SERVER,
+      });
+    });
+
     it("never counts a service a --plan-only or failed run only wrote into the working tree", async () => {
       const plan = unrecorded(nativeServersPlan({ host: "hetzner", game: "armarserver" }).plan);
       const p = await gitProject(plan);

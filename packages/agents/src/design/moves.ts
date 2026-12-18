@@ -67,7 +67,7 @@ function composeServices(text: string | undefined): Set<string> | undefined {
  * Any other plan is returned as it is.
  */
 export async function withRanPlacement<P extends DeployPlan | undefined>(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
+  deps: Pick<PhaseDeps, "paths" | "runner"> & Partial<Pick<PhaseDeps, "env">>,
   plan: P,
 ): Promise<P> {
   if (plan === undefined || linuxGsmOf(plan) === undefined) return plan;
@@ -84,13 +84,21 @@ export async function withRanPlacement<P extends DeployPlan | undefined>(
 
 /** The committed game host's Compose file (`HEAD`), or `undefined` when git can't show it. */
 async function committedCompose(
-  deps: Pick<PhaseDeps, "paths" | "runner">,
+  deps: Pick<PhaseDeps, "paths" | "runner"> & Partial<Pick<PhaseDeps, "env">>,
   plan: DeployPlan,
 ): Promise<string | undefined> {
   try {
-    const shown = await deps.runner.run("git", ["show", `HEAD:${runtimeDir(plan)}/compose.yaml`], {
-      cwd: deps.paths.root,
-    });
+    // `./` reads the path from the project root, wherever it sits in the repository; no prompt, no
+    // lock and a time limit, as adapt reads git (a partial clone may fetch the blob).
+    const shown = await deps.runner.run(
+      "git",
+      ["show", `HEAD:./${runtimeDir(plan)}/compose.yaml`],
+      {
+        cwd: deps.paths.root,
+        env: { ...deps.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+        timeoutMs: 30_000,
+      },
+    );
     return shown.exitCode === 0 ? shown.stdout : undefined;
   } catch {
     return undefined;
