@@ -209,6 +209,22 @@ describe("a native game with services on extra servers (093)", () => {
     ]);
   });
 
+  it("checks the hold before any extra server's step, a standby's included (review of #429)", () => {
+    const base = nativeServersPlan({ host: "hetzner", game: "armarserver" });
+    // PostgreSQL on the game host, its standby on data: data has a step but no service of its own.
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map(({ server: _server, ...rest }) => ({
+        ...rest,
+        replica: { server: "data" },
+      })),
+    });
+    const steps = names(plan);
+    expect(steps.slice(0, 3)).toEqual(["checkout", CONNECT, HOLD]);
+    expect(steps).toContain(OTHER_SERVERS);
+    expect(steps.indexOf(HOLD)).toBeLessThan(steps.indexOf(OTHER_SERVERS));
+  });
+
   it("runs the agent's step after the login and before the check", () => {
     const plan = nativeServersPlan({ host: "hetzner", game: "armarserver", agent: true });
     expect(names(plan)).toEqual([

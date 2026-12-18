@@ -2476,8 +2476,7 @@ function renderVpsFiles(
   // A restore or a rotation can hold the app. The job's first contact with the app's server stops
   // it then: before the extra servers' steps when it has any, else the upload. A native game's
   // extra servers have steps only with a service there (093).
-  const early =
-    (plan.servers ?? []).length > 0 && (linuxGsmOf(plan) === undefined || hasRemoteServices(plan));
+  const early = (plan.servers ?? []).length > 0;
   const upload: Upload = {
     env: [
       ...envFileEnv(plan, envFiles),
