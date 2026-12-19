@@ -299,6 +299,34 @@ storage:
     expect(DECLARED_BY_DESIGN).toBe("is set by design, not declared; remove it");
   });
 
+  it("takes a native game's ports and diskGb, never portOffset or target.sharedPorts (FR-9408)", () => {
+    const game = `schemaVersion: 1
+game:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: vhserver
+    diskGb: 8
+    ports:
+      - { name: game, protocol: udp, default: 2456, set: [{ lgsm: port }] }
+      - { name: query, protocol: udp, default: 2457, set: derived }
+`;
+    expect(parseArtifact("declared", game, FILE).game?.linuxgsm).toEqual({
+      serverScript: "vhserver",
+      diskGb: 8,
+      ports: [
+        { name: "game", protocol: "udp", default: 2456, public: true, set: [{ lgsm: "port" }] },
+        { name: "query", protocol: "udp", default: 2457, public: true, set: "derived" },
+      ],
+    });
+    expect(issuesOf(`${game}    portOffset: 10\n`)).toEqual([
+      { path: "game.linuxgsm.portOffset", message: DECLARED_BY_DESIGN },
+    ]);
+    const sharedPorts = "target:\n  sharedPorts: [{ app: first-app, port: 2466, protocol: udp }]\n";
+    expect(issuesOf(`${game}${sharedPorts}`)).toEqual([
+      { path: "target", message: DECLARED_BY_DESIGN },
+    ]);
+  });
+
   it("keeps the plan's rules for an entry", () => {
     const single = `schemaVersion: 1
 processes:

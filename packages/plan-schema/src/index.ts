@@ -179,12 +179,17 @@ export {
   hasMailPublicPorts,
   MAIL_PUBLIC_PORTS,
   MAX_PUBLIC_PORTS,
+  MAX_SHARED_PORTS,
   type PublicPort,
   type PublicPortProtocol,
   PublicPortProtocolSchema,
   PublicPortSchema,
   PublicPortsSchema,
   publicPortsOf,
+  serverPublicPortsOf,
+  type SharedPort,
+  SharedPortSchema,
+  SharedPortsSchema,
 } from "./public-ports";
 export {
   PYTHON_BUILD_FIELD_KINDS,
