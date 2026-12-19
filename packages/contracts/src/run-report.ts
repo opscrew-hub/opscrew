@@ -23,8 +23,15 @@ export interface RunReportPlan {
   reason?: string;
 }
 
-/** Where a sealed GitHub Actions secret should be stored by the dashboard's GitHub App. */
-export type RunReportSecretPlace = { kind: "repo" } | { kind: "environment"; environment: string };
+/**
+ * Where a sealed GitHub Actions secret should be stored by the dashboard's GitHub App: this
+ * repository, one of its environments, or another repository of the user's (`owner/repo`, sealed
+ * to that repository's public key; feature 095's server facts for a second app).
+ */
+export type RunReportSecretPlace =
+  | { kind: "repo" }
+  | { kind: "environment"; environment: string }
+  | { kind: "repository"; repository: string };
 
 /** One secret to delete via the dashboard's GitHub App when `GITHUB_TOKEN` lacks Secrets: write. */
 export interface RunReportSecretDelete {
@@ -77,6 +84,29 @@ export interface RunReportVerify {
   summary: string;
 }
 
+/**
+ * A second app's request to join the server OpsCrew created for a first app (feature 095), written
+ * by `opscrew shares request` and read by `opscrew shares join` in the first app's project. Not
+ * secret, and no server address.
+ */
+export interface RunReportJoinRequest {
+  schemaVersion: 1;
+  kind: "opscrew-join-request";
+  /** The second app's name. */
+  app: string;
+  /** The second app's environment. */
+  environment: string;
+  /** The second app's repository (`owner/repo`). */
+  repository: string;
+  /** The second app's deploy key: `ssh-ed25519 <base64>`, no comment. */
+  publicKey: string;
+  /**
+   * The first app it asks to join: its app key (absent: the repository's first app), its
+   * environment and its name.
+   */
+  first: { app?: string; environment: string; name: string };
+}
+
 /** Structured failure summary when `status` is `"failed"`. */
 export interface RunReportFailure {
   code: string;
@@ -107,6 +137,8 @@ export interface RunReport {
   pullRequest?: RunReportPullRequest;
   verify?: RunReportVerify;
   failure?: RunReportFailure;
+  /** Feature 095: the join request `opscrew shares request` wrote. */
+  joinRequest?: RunReportJoinRequest;
   nextSteps: string[];
 }
 
