@@ -107,8 +107,9 @@ Docker Swarm in Portainer.
     founder, 2026-12-17, relayed by the dashboard's lead). Every one ships in 0.2.18 (the founder,
     2026-12-17).
     `095` a second app on a shared server set up from CI (#438; the founder approved the safety
-    change on 2026-12-18, recorded in ADR 0035's amendment) follows 094, which it builds on. Its
-    release isn't set yet.
+    change on 2026-12-18, recorded in ADR 0035's amendment) follows 094, which it builds on. It
+    ships in 0.2.18 with the rest (the founder, 2026-12-19: everything ships in the upcoming
+    release unless the founder says a release is close).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
