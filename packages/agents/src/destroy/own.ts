@@ -190,11 +190,18 @@ export function sharedServerStays(first: string): string {
 
 /**
  * Forgets that a second app's own deploy key is on the server (`own.joined`), from a fresh read,
- * once a teardown removed it: its next login is the first app's deploy login again.
+ * once a teardown removed it: with the first app's folder, its next login is the first app's
+ * deploy login again. With the server's facts this computer never has the first app's key, so the
+ * app's connection to the shared server goes: `opscrew interview` with fresh facts and a new join
+ * add the app again.
  */
 async function forgetJoined(paths: PhaseDeps["paths"]): Promise<void> {
   const own = await readOwnServer(paths);
   if (own?.joined !== true) return;
+  if (own.shares !== undefined && "facts" in own.shares) {
+    await recordOwnServer(paths, undefined);
+    return;
+  }
   const { joined: _joined, ...rest } = own;
   await recordOwnServer(paths, rest);
 }

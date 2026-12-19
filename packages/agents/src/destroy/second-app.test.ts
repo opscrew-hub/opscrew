@@ -4,7 +4,7 @@
  * parts (its key line, folders and record; never the edge or another line), and its DNS records
  * and Cloudflare rules as for a server the user owns. `--undo-host` is refused.
  */
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { HostApplyError } from "@opscrew/connector-ssh-host";
 import { IMAGES } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
@@ -16,7 +16,8 @@ import {
   secondAppProject,
 } from "../provision/__fixtures__/second-app";
 import { runProvision } from "../provision/run";
-import { readOwnServer } from "../shared";
+import { readOwnServer, recordOwnServer, serverAddressesFile } from "../shared";
+import { exportFacts } from "../shares/facts";
 import { ED25519_FINGERPRINT, SERVER_IPV4 } from "../testing";
 import { runDestroy } from "./run";
 import type { DestroyServices } from "./types";
@@ -167,6 +168,30 @@ describe("a second app's destroy", () => {
       runDestroy(s.deps, { services: services(s), confirm: async () => true }),
     ).rejects.toThrow("the record step failed");
     expect((await readOwnServer(s.deps.paths))?.joined).toBeUndefined();
+  });
+
+  it("with the server's facts, drops its connection to the shared server once its key is off it", async () => {
+    const s = await provisioned();
+    const joined = await readOwnServer(s.deps.paths);
+    if (joined === undefined) throw new Error("the second app's login was not recorded");
+    // The app joined with the facts the first app's project exported, whose folder isn't here.
+    const facts = await exportFacts({ ...s.shared.deps, paths: s.shared.first });
+    await recordOwnServer(s.deps.paths, { ...joined, shares: { facts } });
+    await rm(s.shared.ref.root, { recursive: true, force: true });
+    await rm(s.shared.first.projectHomeDir, { recursive: true, force: true });
+    const calls = s.runner.calls.length;
+    await runDestroy(s.deps, { services: services(s), confirm: async () => true });
+
+    // Removed as with the folder, logged in with its own key: its key line and record are gone.
+    const used = keyFiles(s, calls);
+    expect(used.length).toBeGreaterThan(0);
+    expect(used.every((file) => file === s.key.privateKeyFile)).toBe(true);
+    expect(s.host.facts.deployUser?.keys).toEqual(BEFORE);
+    expect(s.host.facts.apps.find((app) => app.name === "inventory")).toBeUndefined();
+    // Its connection to the shared server is gone, never kept as facts without joined.
+    const local = JSON.parse(await readFile(serverAddressesFile(s.deps.paths), "utf8"));
+    expect(local.own).toBeUndefined();
+    expect(await readOwnServer(s.deps.paths)).toBeUndefined();
   });
 
   it("refuses --undo-host before any change: the server's setup is the first app's", async () => {
