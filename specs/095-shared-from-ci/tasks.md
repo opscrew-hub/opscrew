@@ -244,7 +244,10 @@ is the spec's user story n.
 - [ ] T9508 [US1] [US2] `opscrew shares export|request|join` in `packages/cli/src/commands/shares.ts`
   - **Owns:** `packages/cli/src/commands/shares.ts`, `shares.test.ts`, its registration in
     `packages/cli/src/program.ts`, and the report wiring in `packages/cli/src/report.ts` for
-    `joinRequest` and the sealed facts.
+    `joinRequest` and the sealed facts; and (lead, 2026-12-19, from T9507's report) the exports
+    of `exportFacts`, `writeFactsFile`, `sealFacts`, `joinRequest` and `writeRequestFile` in
+    `packages/agents/src/index.ts`. `joinPhase` already takes `planOnly` (T9507) for
+    `--plan-only`.
   - **Reads:** D7; contracts/commands.md; 041's `--plan-only` and `--approve` in
     `commands/rotate.ts` and `provision`.
   - **Depends:** T9501, T9502, T9506, T9507.
