@@ -5,7 +5,7 @@
  * secret, but private: they hold the server's address, so they are never committed, and in CI
  * they travel sealed to the second app's repository.
  */
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { sealSecret } from "@opscrew/connector-github";
 import type { RunReportSecret } from "@opscrew/contracts";
 import { type ProjectPaths, stripBom, validateSealedKeyPair, writeFileAtomic } from "@opscrew/core";
@@ -14,6 +14,7 @@ import { refusedBeforeChange } from "../previews/host";
 import { hostKeyFingerprint } from "../shared/wait";
 import { type SharedServerFacts, SharedServerFactsSchema } from "./facts-schema";
 import { type FirstAppDeps, firstApp } from "./first-app";
+import { isOutsideRepository } from "./outside-repository";
 
 export { type SharedServerFacts, SharedServerFactsSchema } from "./facts-schema";
 
@@ -68,8 +69,7 @@ export async function writeFactsFile(
   facts: SharedServerFacts,
 ): Promise<string> {
   const full = resolve(paths.root, file);
-  const rel = relative(paths.root, full);
-  if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) {
+  if (!isOutsideRepository(paths.root, full)) {
     throw refusedBeforeChange(
       "INVALID_INPUT",
       `The server's facts would be written inside the repository folder (${full}), where they could be committed, and they hold the server's address.`,

@@ -5,7 +5,7 @@
  * secret and no address: the second app's name, environment and repository, the public half of
  * its deploy key, and the first app it asks to join.
  */
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import type { RunReportJoinRequest } from "@opscrew/contracts";
 import { type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { readArtifact, readOptionalArtifact } from "@opscrew/plan-schema";
@@ -14,6 +14,7 @@ import { refusedBeforeChange } from "../previews/host";
 import { gitClient, githubCoordinates } from "../shared/github";
 import { ensureDeployKey } from "../shared/ssh-keys";
 import { type FirstAppDeps, firstAppView } from "./first-app";
+import { isOutsideRepository } from "./outside-repository";
 import { readShares } from "./reference";
 
 /** The join request, as `report.json` carries it (`joinRequest`). */
@@ -70,8 +71,7 @@ export async function writeRequestFile(
   request: JoinRequest,
 ): Promise<string> {
   const full = resolve(paths.root, file);
-  const rel = relative(paths.root, full);
-  if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) {
+  if (!isOutsideRepository(paths.root, full)) {
     throw refusedBeforeChange(
       "INVALID_INPUT",
       `The join request would be written inside the repository folder (${full}), where it could be committed.`,

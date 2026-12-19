@@ -199,6 +199,7 @@ export * from "./shared/s3";
 export * from "./shared/saved-plan";
 export * from "./shared/scan-phase";
 export * from "./shared/unpriced";
+export { joinPhase, type JoinServices, readJoinRequest } from "./shares/join";
 export * from "./snapshot";
 export * from "./status";
 // `opscrew values` (048).

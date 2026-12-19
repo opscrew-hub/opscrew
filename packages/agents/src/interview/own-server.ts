@@ -1,5 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
 import { listText, normalizeHostName, OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import {
@@ -31,6 +31,7 @@ import {
 } from "../shared";
 import { ownServerKeyFile } from "../shared/own-server";
 import { readFacts, SHARED_SERVER_SECRET } from "../shares/facts";
+import { isOutsideRepository } from "../shares/outside-repository";
 import {
   booleanAnswer,
   FIX_ANSWERS_HINT,
@@ -1447,8 +1448,7 @@ async function factsAnswer(
   }
   const file = sharesFolder(answer, context);
   if (!(await isFile(file))) return undefined;
-  const rel = relative(resolve(context.root ?? ""), file);
-  if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) {
+  if (!isOutsideRepository(context.root ?? "", file)) {
     throw refusedBeforeChange(
       "INVALID_INPUT",
       `The server's facts file ${file} is inside the repository folder, where it could be committed, and it holds the server's address.`,
