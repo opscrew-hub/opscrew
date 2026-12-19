@@ -28,17 +28,13 @@ import { ownServerFreeDiskGb, ownServerMemory, type ServerApp } from "../design/
 import { recordSharedServerAnswers } from "../interview/own-server";
 import { refusedBeforeChange } from "../previews/host";
 import { connectSecondApp, secondAppAdapter } from "../provision/own";
-import {
-  appMemoryMb,
-  readDeployPublicKey,
-  type ServerAddress,
-  type SharesReference,
-} from "../shared";
+import { appMemoryMb, type OwnShares, readDeployPublicKey, type ServerAddress } from "../shared";
 import { ownServerFacts } from "../shared/own-server";
 import { requireReadableRecords, requireSecondAppFits } from "../shared/own-server-design";
 import { extraServers, hasExtraServers } from "../shared/servers";
 import { firstApp, hostDescription } from "../shares/first-app";
 import { otherAppsMemory } from "../shares/guard";
+import { firstAppFolderNeeded } from "../shares/reference";
 import { sameAddress } from "./servers";
 import { RUN_COMMAND } from "./texts";
 import type { RetargetServices } from "./types";
@@ -64,6 +60,7 @@ export interface BesideFirstApp {
  * The new side of a move beside the first app that `ref` names (spec FR-3021 to FR-3023), checked
  * before any change as design checks a second app (FR-3002, FR-3003), each refusal ending "Nothing
  * was changed.":
+ * - a first app known only by the server's facts (feature 095): the move reads its folder;
  * - the first app as {@link firstApp} reads and refuses it (an app on a server the user owns, one
  *   not provisioned on this computer, previews, closed public SSH, a private network, another
  *   second app, a first app in the middle of a move);
@@ -86,11 +83,18 @@ export interface BesideFirstApp {
  */
 export async function besideFirstApp(
   deps: PhaseDeps,
-  input: { plan: DeployPlan; ref: SharesReference; from: ServerAddress | undefined },
+  input: { plan: DeployPlan; ref: OwnShares; from: ServerAddress | undefined },
   services: RetargetServices,
 ): Promise<BesideFirstApp> {
   const { plan, ref } = input;
   const app = plan.app.name;
+  if ("facts" in ref) {
+    throw firstAppFolderNeeded(
+      ref,
+      `Moving ${app} beside another app`,
+      `Run \`${AGAIN}\` with server.shares naming that app's repository folder on a computer that has it, or move ${app} to a server of its own (\`${RUN_COMMAND} --to <provider>\`).`,
+    );
+  }
   const first = await firstApp(deps, ref);
   const name = first.plan.app.name;
   if (input.from !== undefined && sameAddress(input.from, first.address)) {

@@ -4,8 +4,17 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { appPlan } from "../apps/__fixtures__/sites";
 import { checkR2Key, NEW_STORAGE_KEY_VARS } from "../provision/storage";
-import { projectEngine } from "../shared";
-import { ownPlan, portainerPlan, previewTestPlan, testPlan } from "../testing";
+import { projectEngine, recordOwnServer } from "../shared";
+import type { SharedServerFacts } from "../shares/facts";
+import {
+  ED25519,
+  ED25519_FINGERPRINT,
+  ownPlan,
+  portainerPlan,
+  previewTestPlan,
+  SERVER_IPV4,
+  testPlan,
+} from "../testing";
 import { withBucket } from "../testing/storage";
 import { accountNeeds, checkMoveStart, otherAppHostnames } from "./checks";
 import { bSetup } from "./session";
@@ -324,6 +333,43 @@ describe.skipIf(!findExecutable("git"))("the move's refusals before any change",
     const error = await refused(h, h.open({ to: "New" }));
     expect(error.message).toContain("previews per pull request (the environment preview)");
     expect(error.hint).toContain("`opscrew destroy --env preview`");
+    expect(h.cloudflare.calls).toEqual([]);
+  });
+
+  it("refuses a second app that knows the first app only by the server's facts, before any call", async () => {
+    const base = ownPlan({ domain: `inventory.${ZONE}` });
+    const inventory = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "inventory" },
+      target: { ...base.target, shares: { app: "shop", provider: "hetzner" } },
+    });
+    const h = await moveHarness({ plans: () => ({ prod: inventory }) });
+    const facts = {
+      schemaVersion: 1,
+      kind: "opscrew-shared-server",
+      environment: "prod",
+      plan: serverPlan(),
+      address: { ipv4: SERVER_IPV4 },
+      login: { host: SERVER_IPV4, port: 22 },
+      hostKey: { type: "ssh-ed25519", key: ED25519 },
+    } satisfies SharedServerFacts;
+    await recordOwnServer(h.deps.paths, {
+      host: SERVER_IPV4,
+      user: "deploy",
+      agent: false,
+      keyPath: h.deps.paths.files.deployKey,
+      hostKey: ED25519_FINGERPRINT,
+      shares: { facts },
+      joined: true,
+    });
+    const error = await refused(h, h.open({ to: "New" }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(
+      'A move to another Cloudflare account needs the repository folder of "shop" on this computer',
+    );
+    expect(error.hint).toContain(
+      "`opscrew interview` and answer server.shares with that app's repository folder",
+    );
     expect(h.cloudflare.calls).toEqual([]);
   });
 

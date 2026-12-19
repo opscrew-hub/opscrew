@@ -553,7 +553,8 @@ export interface SharesQuestionsContext {
  * several; prod by default).
  */
 export function buildSharesQuestions(context: SharesQuestionsContext = {}): ServerQuestion[] {
-  const previous = context.previous?.shares;
+  const shares = context.previous?.shares;
+  const previous = shares !== undefined && "root" in shares ? shares : undefined;
   const apps = context.apps ?? [];
   const environments = context.environments ?? [];
   return [
@@ -1414,7 +1415,8 @@ export async function answersToSharedServer(
 ): Promise<SharesReference | undefined> {
   const given = (field: ServerField) => !isBlank(split.values[field]);
   const text = (field: ServerField) => String(split.values[field]).trim();
-  const previous = context.previous?.shares;
+  const shares = context.previous?.shares;
+  const previous = shares !== undefined && "root" in shares ? shares : undefined;
   if (!SHARES_FIELDS.some(given)) {
     return hasFollowUps(split) ? undefined : previous;
   }

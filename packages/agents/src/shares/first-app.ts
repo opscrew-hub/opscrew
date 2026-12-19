@@ -2,7 +2,8 @@
  * The first app, whose server OpsCrew created and a second app shares, as this computer knows it:
  * read from its repository folder (its plan, its server's address, its deploy login and the
  * server's pinned host key), never copied into the second app's state. Only the server's public
- * host key is copied, by `secondAppLogin`.
+ * host key is copied, by `secondAppLogin`. A second app that knows the first app only by the
+ * server's facts (feature 095) reads the same view of it from them ({@link firstAppView}).
  */
 import { listText, type ProjectPaths, readTextIfExists, upperFirst } from "@opscrew/core";
 import { siteHosts } from "@opscrew/iac-templates";
@@ -18,7 +19,7 @@ import { refusedBeforeChange, sharedPreviewsOn } from "../previews/host";
 import { deployLogin } from "../provision/origin-tls";
 import { appMemoryMb } from "../shared/memory";
 import { hasDeployment, serverAddress } from "../shared/server-address";
-import type { ServerAddress, SharesReference } from "../shared/server-record";
+import type { OwnShares, ServerAddress, SharesReference } from "../shared/server-record";
 import { hostKeyFingerprint, keysFor, knownHostsName, type ScannedHostKey } from "../shared/wait";
 import { firstAppPaths, readShares } from "./reference";
 
@@ -72,10 +73,12 @@ export async function firstApp(deps: FirstAppDeps, ref: SharesReference): Promis
   const itsRef = await readShares(paths);
   if (itsFirst !== undefined || itsRef !== undefined) {
     const named = itsFirst === undefined ? "another app" : `"${itsFirst}"`;
+    // With the server's facts this computer has no folder of that app to name.
+    const folder = itsRef !== undefined && "root" in itsRef ? ` (${itsRef.root})` : "";
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${name} itself runs on the server of ${named}, which OpsCrew created for that app.`,
-      `Name the repository folder of ${named}${itsRef === undefined ? "" : ` (${itsRef.root})`} instead, with \`opscrew interview\`.`,
+      `Name the repository folder of ${named}${folder} instead, with \`opscrew interview\`.`,
     );
   }
   // During a move the plan's target is the new side, and the recorded address still the old
@@ -130,6 +133,34 @@ export async function firstApp(deps: FirstAppDeps, ref: SharesReference): Promis
     keyFile: paths.files.deployKey,
     hostKey: { type, key, fingerprint: hostKeyFingerprint(key) },
   };
+}
+
+/**
+ * The first app as a second app's design and provision read it: its plan, its server's addresses,
+ * its deploy login's address and port, and the server's pinned host key. Never its folder's paths
+ * or its deploy key.
+ */
+export type FirstAppView = Pick<FirstApp, "plan" | "address" | "login" | "hostKey">;
+
+/**
+ * The first app named by `ref` (`own.shares`) as {@link FirstAppView}: from its folder, exactly
+ * {@link firstApp}'s values, with every refusal of {@link firstApp}; from the server's facts
+ * (feature 095), theirs, with the host key's fingerprint computed from its key, and nothing of any
+ * folder or OpsCrew home read.
+ * @throws OpsCrewError `PHASE_PRECONDITION` from {@link firstApp}.
+ */
+export async function firstAppView(deps: FirstAppDeps, ref: OwnShares): Promise<FirstAppView> {
+  if ("facts" in ref) {
+    const { plan, address, login, hostKey } = ref.facts;
+    return {
+      plan,
+      address,
+      login,
+      hostKey: { ...hostKey, fingerprint: hostKeyFingerprint(hostKey.key) },
+    };
+  }
+  const { plan, address, login, hostKey } = await firstApp(deps, ref);
+  return { plan, address, login, hostKey };
 }
 
 /** Why the server of the first app `plan` can't take a second app, or `undefined` when it can. */

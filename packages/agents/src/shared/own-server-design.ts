@@ -23,7 +23,7 @@ import {
 } from "../previews/host";
 import type { CloudflareApi, OwnServerServices } from "../provision";
 import { desiredHost, hostPlanOptions, ownTarget, ownWebSources } from "../provision/own";
-import { firstApp, hostDescription } from "../shares/first-app";
+import { firstAppView, hostDescription } from "../shares/first-app";
 import { otherAppsMemory } from "../shares/guard";
 import { secondAppLogin } from "../shares/login";
 import { boundHostAdapter } from "./host-plan";
@@ -36,7 +36,7 @@ import {
   SECOND_APP_ROOT_IMAGE,
 } from "./own-server";
 import { appServerShell } from "./server-address";
-import { type OwnServerConnection, readOwnServer, type SharesReference } from "./server-record";
+import { type OwnServerConnection, type OwnShares, readOwnServer } from "./server-record";
 import { ensureDeployKey } from "./ssh-keys";
 
 /** Options of {@link inspectOwnServerForDesign}. */
@@ -184,9 +184,10 @@ export async function sharedServerDesign(
 /**
  * What design needs from the server a second app shares with the first app, the one OpsCrew
  * created it for (`own.shares`, plan 7.): the first app as its folder on this computer describes
- * it (`firstApp`, which refuses a server that can't take another app), and the server read-only
- * through the deploy login (`secondAppLogin`: the first app's deploy key until this app's own is
- * installed), root through Docker in the pinned image, so the other apps' records are read too.
+ * it (`firstApp`, which refuses a server that can't take another app) or the server's facts do
+ * (`firstAppView`), and the server read-only through the deploy login (`secondAppLogin`: the first
+ * app's deploy key until this app's own is installed), root through Docker in the pinned image, so
+ * the other apps' records are read too.
  * The first app's memory limits (from its plan) and the other apps' (from their records, without
  * this app's own on a later design, `plan`) are the apps design fits this one beside, and the site
  * is served as the first app's is: behind Cloudflare's proxy, or DNS only.
@@ -196,7 +197,7 @@ export async function sharedServerDesign(
 async function secondAppDesign(
   deps: DesignInspectDeps,
   own: OwnServerConnection,
-  ref: SharesReference,
+  ref: OwnShares,
   plan: DeployPlan | undefined,
   options: DesignInspectOptions,
 ): Promise<OwnServerDesignInput> {
@@ -207,7 +208,7 @@ async function secondAppDesign(
     own,
     options.services === undefined ? {} : { services: options.services },
   );
-  const first = login.first ?? (await firstApp(deps, ref));
+  const first = login.first ?? (await firstAppView(deps, ref));
   const adapter = options.services?.host;
   const { remote } = login.session;
   const facts =

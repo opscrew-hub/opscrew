@@ -62,6 +62,7 @@ import {
 } from "../shared";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
 import { type FirstApp, firstApp } from "../shares/first-app";
+import { firstAppFolderNeeded } from "../shares/reference";
 import {
   type BranchMatches,
   branchRoleOf,
@@ -635,7 +636,8 @@ async function addContext(deps: PhaseDeps): Promise<AddContext> {
  * connection as the default for a server the user owns or a Portainer and the interview's
  * follow-ups for another one. When prod is a second app on the server OpsCrew created for another
  * app (`own.shares`), the default is that server again, with prod's reference: the environment
- * becomes one more app there, with its own login, deploy key, hostname and record. Checks its
+ * becomes one more app there, with its own login, deploy key, hostname and record (with the
+ * server's facts in place of the first app's folder, it stops: that needs the folder). Checks its
  * runner (`runnerChoice`: a runner machine of the project with the server's CPU when it builds
  * there, never the environment's own server) and the branch it follows (`requireBranch`). An
  * environment named like a branch of the repository (FR-1537: `develop` for dev) gets the setup
@@ -775,6 +777,15 @@ export async function addEnvironment(
         await askServerQuestions(options.askServer, context),
         "server",
         SERVER_FIELDS,
+      );
+    }
+    // Prod's server again with prod's reference: the server's facts name no folder to read.
+    const prodShares = prodOwn?.shares;
+    if (!hasFollowUps(server) && prodShares !== undefined && "facts" in prodShares) {
+      throw firstAppFolderNeeded(
+        prodShares,
+        "Another environment on the server this app shares",
+        `Run \`opscrew env add ${name}${app}\` again with server.shares naming that app's repository folder on this computer, or give the environment a server of its own.`,
       );
     }
     const ref = await answersToSharedServer(server, context);
