@@ -58,9 +58,9 @@ They add a second game in another repository without any computer of their own.
 **Why this priority:** this is the whole feature. Without it, Actions-only users can't share a
 server at all.
 
-**Independent test:** with fakes for GitHub, the server and the provider, run the five steps (the
-first app's export, the second app's join request, the first app's join plan and approval, the
-second app's provision, the first app's design and provision) in two separate project folders that
+**Independent test:** with fakes for GitHub, the server and the provider, run the steps (the first
+app's export, the second app's interview and join request, the first app's join plan and approval,
+the second app's design and provision, the first app's design and provision) in two separate project folders that
 share no OpsCrew home. Both apps end up recorded and running, and the first app's key was never
 read in the second project.
 
@@ -68,7 +68,7 @@ read in the second project.
 1. **Given** a provisioned first app, **when** its export runs, **then** the facts file holds the
    server's address, the host key exactly as the first app pins it, and the first app's
    description, and no secret.
-2. **Given** the facts file in the second project, **when** the second app's interview, design and
+2. **Given** the facts file in the second project, **when** the second app's interview and
    join request run, **then** they read nothing of the first app's folder or OpsCrew home, and the
    join request holds only the second app's name, environment, repository and public key.
 3. **Given** the join request in the first project, **when** the join plan runs, **then** its
@@ -90,7 +90,7 @@ computer).
 **Why this priority:** the same files and commands serve both routes, so the terminal gets this for
 free and stays the fallback.
 
-**Independent test:** the same five steps, each run as a terminal command instead of a CI run.
+**Independent test:** the same steps, each run as a terminal command instead of a CI run.
 
 **Acceptance scenarios:**
 1. **Given** only the facts file, **when** the second app's interview runs in a terminal, **then**
@@ -139,8 +139,10 @@ free and stays the fallback.
 - **FR-9503 The second app reads the facts.** Its interview takes the facts file in place of the
   first app's folder (`server.shares` names one or the other), and its design and provision read
   nothing of the first app's folder or OpsCrew home.
-- **FR-9504 Join request.** The second app's design makes its own deploy key, kept as its other
-  state is (041), and writes a join request: its name, environment, repository and public key.
+- **FR-9504 Join request.** After its interview took the facts, the second app makes its own deploy
+  key, kept as its other state is (041), and writes a join request: its name, environment,
+  repository and public key. Its design and provision come after the join, since they read the
+  server with that key (research R1).
 - **FR-9505 Join plan.** The first app plans the host step that adds exactly that key line and
   nothing else. The summary names the second app, its repository and the key's fingerprint, and
   says plainly (D7) that the second app's deploy key can reach the first app's data through Docker.
@@ -170,7 +172,7 @@ free and stays the fallback.
 ## Success Criteria
 
 - **SC-1:** a second app is set up on a shared server with no computer holding the first app's
-  folder or OpsCrew home: all five steps pass in two isolated project folders.
+  folder or OpsCrew home: all the steps pass in two isolated project folders.
 - **SC-2:** no secret appears in the facts file, the join request or any report (tested against
   every fixture secret).
 - **SC-3:** the first app's key is read only in the first app's project (tested by a fake that
