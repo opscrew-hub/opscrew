@@ -9,8 +9,10 @@ import {
   RUN_REPORT_SCHEMA_VERSION,
   type RunReport,
   type RunReportFailure,
+  type RunReportJoinRequest,
   type RunReportPlan,
   type RunReportPullRequest,
+  type RunReportSecret,
   type RunReportStatus,
   type RunReportVerify,
   type SealedSecretSink,
@@ -188,6 +190,9 @@ export class ReportCollector {
   private readonly nextSteps: string[] = [];
   private pullRequest: RunReportPullRequest | undefined;
   private verify: RunReportVerify | undefined;
+  private joinRequest: RunReportJoinRequest | undefined;
+  /** Secrets sealed outside {@link sealedSecrets}: another repository's (feature 095). */
+  private readonly otherSecrets: RunReportSecret[] = [];
   private costsFile: string | undefined;
   private initialCostEntries = 0;
   private readonly startedAt: string;
@@ -247,6 +252,19 @@ export class ReportCollector {
 
   setVerify(verify: RunReportVerify): void {
     this.verify = verify;
+  }
+
+  /** The join request `opscrew shares request` made (feature 095), as `joinRequest`. */
+  setJoinRequest(request: RunReportJoinRequest): void {
+    this.joinRequest = request;
+  }
+
+  /**
+   * A secret sealed outside this run's sink, to another repository's Actions secrets public key
+   * (`opscrew shares export`'s server facts, feature 095): listed in `secrets[]` after the sink's.
+   */
+  addSealedSecret(secret: RunReportSecret): void {
+    this.otherSecrets.push(secret);
   }
 
   addNextStep(step: string): void {
@@ -374,12 +392,13 @@ export class ReportCollector {
       ...(this.summary === undefined ? {} : { summary: this.summary }),
       plans: this.plans,
       changes: this.changes,
-      secrets: [...(this.sealedSecrets?.entries() ?? [])],
+      secrets: [...(this.sealedSecrets?.entries() ?? []), ...this.otherSecrets],
       deletedSecrets: [...(this.sealedSecrets?.deletedEntries() ?? [])],
       costs,
       ...(this.pullRequest === undefined ? {} : { pullRequest: this.pullRequest }),
       ...(this.verify === undefined ? {} : { verify: this.verify }),
       ...(failure === undefined ? {} : { failure }),
+      ...(this.joinRequest === undefined ? {} : { joinRequest: this.joinRequest }),
       nextSteps: this.nextSteps,
     };
 
