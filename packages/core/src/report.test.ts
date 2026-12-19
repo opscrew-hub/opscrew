@@ -196,4 +196,93 @@ describe("report.json v1 (Feature 041)", () => {
     );
     expect(countValidCostEntriesSync(file)).toBe(2);
   });
+  describe("feature 095's fields", () => {
+    const key = `ssh-ed25519 ${Buffer.alloc(32, 7).toString("base64").replace(/=+$/, "")}`;
+    const joinRequest = {
+      schemaVersion: 1 as const,
+      kind: "opscrew-join-request" as const,
+      app: "second-game",
+      environment: "prod",
+      repository: "octo-org/second-game",
+      publicKey: key,
+      first: { environment: "prod", name: "first-game" },
+    };
+
+    it("takes a sealed secret for another repository of the user's", () => {
+      const place = { kind: "repository" as const, repository: "octo-org/second-game" };
+      const report = sampleReport({
+        secrets: [
+          {
+            name: "OPSCREW_SHARED_SERVER",
+            keyId: "key-456",
+            encryptedValue: Buffer.from("sealed-facts").toString("base64"),
+            place,
+          },
+        ],
+      });
+      expect(RunReportSchema.parse(report).secrets[0]?.place).toEqual(place);
+    });
+
+    it.each([
+      "second-game",
+      "octo-org/second-game/extra",
+      "octo org/second-game",
+      "/second-game",
+      "octo-org/",
+    ])("refuses the repository place %s, which is not owner/repo", (repository) => {
+      const report = sampleReport({
+        secrets: [
+          {
+            name: "OPSCREW_SHARED_SERVER",
+            keyId: "key-456",
+            encryptedValue: Buffer.from("sealed-facts").toString("base64"),
+            place: { kind: "repository", repository },
+          },
+        ],
+      });
+      expect(RunReportSchema.safeParse(report).success).toBe(false);
+    });
+
+    it("takes a join request, with or without the first app's key", () => {
+      expect(RunReportSchema.parse(sampleReport({ joinRequest })).joinRequest).toEqual(joinRequest);
+      const keyed = { ...joinRequest, first: { ...joinRequest.first, app: "game" } };
+      expect(RunReportSchema.parse(sampleReport({ joinRequest: keyed })).joinRequest).toEqual(
+        keyed,
+      );
+    });
+
+    it.each([
+      ["a key with a comment", { publicKey: `${key} opscrew-deploy` }],
+      ["a key with options", { publicKey: `command="sh" ${key}` }],
+      ["an RSA key", { publicKey: key.replace("ssh-ed25519", "ssh-rsa") }],
+      ["a repository that is not owner/repo", { repository: "second-game" }],
+      ["another schema version", { schemaVersion: 2 }],
+      ["another kind", { kind: "opscrew-shared-server" }],
+      ["an unknown field", { address: "192.0.2.10" }],
+    ])("refuses a join request with %s", (_name, change) => {
+      const report = sampleReport({ joinRequest: { ...joinRequest, ...change } as never });
+      expect(RunReportSchema.safeParse(report).success).toBe(false);
+    });
+
+    it("redacts the join request's names and leaves its public key whole", () => {
+      const secret = fakeSecret("anthropic-key");
+      const redactor = new Redactor();
+      redactor.addLiteral(secret, "test-secret");
+      const leaking = {
+        ...joinRequest,
+        environment: `prod ${secret}`,
+        first: { app: `game ${secret}`, environment: `prod ${secret}`, name: `first ${secret}` },
+      };
+      const redacted = redactRunReport(sampleReport({ joinRequest: leaking }), redactor);
+      expect(JSON.stringify(redacted.joinRequest)).not.toContain(secret);
+      expect(redacted.joinRequest?.publicKey).toBe(key);
+      expect(redacted.joinRequest?.first.app).toBeDefined();
+    });
+
+    it("leaves a report without the new fields as it was", () => {
+      const report = sampleReport();
+      expect(RunReportSchema.parse(report)).toEqual(report);
+      expect("joinRequest" in redactRunReport(report, new Redactor())).toBe(false);
+    });
+  });
 });

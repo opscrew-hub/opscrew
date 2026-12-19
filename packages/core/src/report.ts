@@ -9,6 +9,7 @@ import {
   type RunReportCostEntry,
   type RunReportCosts,
   type RunReportFailure,
+  type RunReportJoinRequest,
   type RunReportModelCost,
   type RunReportPlan,
   type RunReportSecret,
@@ -54,9 +55,13 @@ const RunReportPlanSchema: z.ZodType<RunReportPlan> = z.object({
   reason: z.string().optional(),
 });
 
+/** A GitHub repository as `owner/repo`. */
+const REPOSITORY_PATTERN = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+
 const RunReportSecretPlaceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("repo") }),
   z.object({ kind: z.literal("environment"), environment: z.string().min(1) }),
+  z.object({ kind: z.literal("repository"), repository: z.string().regex(REPOSITORY_PATTERN) }),
 ]);
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -99,6 +104,21 @@ const RunReportFailureSchema: z.ZodType<RunReportFailure> = z.object({
   hint: z.string().optional(),
 });
 
+/** A second app's join request (feature 095): an `ssh-ed25519` key with no options or comment. */
+const RunReportJoinRequestSchema: z.ZodType<RunReportJoinRequest> = z.strictObject({
+  schemaVersion: z.literal(1),
+  kind: z.literal("opscrew-join-request"),
+  app: z.string().min(1),
+  environment: z.string().min(1),
+  repository: z.string().regex(REPOSITORY_PATTERN),
+  publicKey: z.string().regex(/^ssh-ed25519 [A-Za-z0-9+/]+={0,3}$/),
+  first: z.strictObject({
+    app: z.string().min(1).optional(),
+    environment: z.string().min(1),
+    name: z.string().min(1),
+  }),
+});
+
 /** Zod schema validating `report.json` v1 (Feature 041). */
 export const RunReportSchema: z.ZodType<RunReport> = z.object({
   schemaVersion: z.literal(RUN_REPORT_SCHEMA_VERSION),
@@ -120,6 +140,7 @@ export const RunReportSchema: z.ZodType<RunReport> = z.object({
     .optional(),
   verify: z.object({ passed: z.boolean(), summary: z.string() }).optional(),
   failure: RunReportFailureSchema.optional(),
+  joinRequest: RunReportJoinRequestSchema.optional(),
   nextSteps: z.array(z.string()),
 });
 
@@ -294,7 +315,32 @@ export function redactRunReport(report: RunReport, redactor: Pick<Redactor, "red
             ...(report.failure.hint === undefined ? {} : { hint: r(report.failure.hint) }),
           },
         }),
+    ...(report.joinRequest === undefined
+      ? {}
+      : { joinRequest: redactJoinRequest(report.joinRequest, r) }),
     nextSteps: report.nextSteps.map(r),
+  };
+}
+
+/**
+ * The join request with its names passed through `r`. Its public key is left as it is, as the
+ * sealed boxes are: it is no secret, and a changed key would no longer match the schema.
+ */
+function redactJoinRequest(
+  request: RunReportJoinRequest,
+  r: (value: string) => string,
+): RunReportJoinRequest {
+  const { app, ...first } = request.first;
+  return {
+    ...request,
+    app: r(request.app),
+    environment: r(request.environment),
+    repository: r(request.repository),
+    first: {
+      ...(app === undefined ? {} : { app: r(app) }),
+      environment: r(first.environment),
+      name: r(first.name),
+    },
   };
 }
 
