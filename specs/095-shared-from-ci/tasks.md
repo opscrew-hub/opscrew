@@ -314,7 +314,11 @@ is the spec's user story n.
       feature's pull request;
     - the founder runs quickstart.md's live check, and the pull request records the result;
     - every review finding is fixed before the merge; 0.2.18's changelog names the feature.
-  - **Depends:** every other task.
+    - after 094's T9402 (`target.sharedPorts`) is on `main` and merged into the feature's branch,
+      the two `it.todo` cases T9509 left in `from-ci.test.ts` run as tests: the first app's next
+      design lists the second game's ports, and drops them after the second app's destroy
+      (lead, 2026-12-19: T9509's report, 094 wasn't merged yet).
+  - **Depends:** every other task; 094's T9402.
 
 ## Order and parallel work
 
