@@ -18,7 +18,7 @@ import {
 import { z } from "zod";
 import { refusedBeforeChange } from "../previews/host";
 import { hostKeyFingerprint } from "../shared/wait";
-import { firstApp, type FirstAppDeps } from "./first-app";
+import { type FirstAppDeps, firstApp } from "./first-app";
 
 /** The name of the secret the sealed facts are stored as, and of the variable a run reads. */
 export const SHARED_SERVER_SECRET = "OPSCREW_SHARED_SERVER";
