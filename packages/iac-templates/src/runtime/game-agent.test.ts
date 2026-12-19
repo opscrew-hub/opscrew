@@ -947,6 +947,21 @@ describe("controls and rcon.protocol before the agents that run them (feature 09
     expect(() => renderCompose(plan)).toThrow(/rcon\.protocol/);
   });
 
+  it("refuses rcon.dialect in Docker and natively, saying to remove it", () => {
+    const rcon = { ...RCON, port: 19999, protocol: "bercon", dialect: "arma-reforger" };
+    const docker = gamePlan({ ...FULL_GAME_AGENT, console: "attach", rcon });
+    for (const plan of [
+      docker,
+      gamePlan({ ...FULL_GAME_AGENT, console: "rcon", rcon }),
+      native({ rcon }),
+    ]) {
+      expect(thrown(() => checkGameServerAgent(plan))).toMatch(
+        /can't take gameServer\.agent\.rcon\.dialect yet.*Remove rcon from gameServer\.agent/,
+      );
+    }
+    expect(() => renderCompose(docker)).toThrow(/rcon\.dialect/);
+  });
+
   it("leaves plans without them as they were", () => {
     expect(() => checkGameServerAgent(gamePlan())).not.toThrow();
     expect(() =>
