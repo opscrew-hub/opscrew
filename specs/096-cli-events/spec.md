@@ -104,7 +104,7 @@ malformed line, and an answer to a question that was not asked.
 1. **Given** a hidden-value question, **then** its `ask` has kind `password`, and the CLI never
    writes the answer in any line it sends, any error, any progress line, the audit log or a
    report; a test checks every line a run writes.
-2. **Given** a client that declines password questions (in its `hello`, or by declining one ask),
+2. **Given** a client that declines password questions (for the whole run, or by declining one ask),
    **then** the command stops before any change, and its `result` names the terminal command
    that asks it there.
 3. **Given** a command that would show a newly made password once (a VPN device's database

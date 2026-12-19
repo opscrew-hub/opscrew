@@ -1,0 +1,100 @@
+# Contract: the CLI's event protocol, version 1 (096)
+
+The CLI started with `--ui events --ui-client <name>` writes one JSON object per line to standard
+output and reads one JSON object per line from standard input. Lines are UTF-8, end with `\n`, and
+hold no raw newline inside a value (JSON escapes it). Standard error carries nothing in event mode
+except a crash before the event mode starts (an unparsable command line), which the client shows as
+it is.
+
+## Flags
+
+| Flag | Value | Notes |
+| --- | --- | --- |
+| `--ui events` | | Turns the mode on. Default `terminal`. |
+| `--ui-client <name>` | `^[a-z0-9][a-z0-9-]{0,39}$` | Required with `--ui events`. Recorded in the approver. |
+| `--ui-timeout <minutes>` | 1 to 120, default 15 | How long one ask waits for its answer. |
+| `--ui-passwords decline` | | Every `password` ask stops the command instead (see "Passwords"). |
+
+Refused with `--ui events`, before anything runs: `--yes`, and the command `opscrew mcp`.
+`--approve <hash>`, `--plan-only`, `--report` and every command's own flags work as without it.
+
+## CLI → client
+
+```json
+{"type":"hello","protocol":1,"version":"0.2.18","client":"opscrew-vscode"}
+{"type":"progress","stream":"stdout","text":"Planning the server for shop (prod)…"}
+{"type":"ask","id":1,"kind":"select","message":"Which environment?","options":[{"value":"prod","label":"prod"},{"value":"staging","label":"staging","hint":"previews"}],"initial":"prod"}
+{"type":"ask","id":2,"kind":"multiselect","message":"…","options":[…],"initial":["a"],"required":true}
+{"type":"ask","id":3,"kind":"text","message":"Type the app's name to delete its data","placeholder":"shop"}
+{"type":"ask","id":4,"kind":"confirm","message":"Use this server?","initial":false}
+{"type":"ask","id":5,"kind":"password","message":"The panel's password"}
+{"type":"ask","id":6,"kind":"approval","title":"Roll back shop (prod)","lines":["…"],"planHash":"sha256:…","phrase":"shop"}
+{"type":"invalid","id":3,"message":"Type exactly \"shop\"."}
+{"type":"result","ok":false,"exitCode":3,"code":"APPROVAL_REFUSED","message":"…","hint":"…"}
+{"type":"result","ok":true,"exitCode":0}
+```
+
+- **`hello`:** always first. A client that doesn't know `protocol` stops (closes standard input).
+- **`progress`:** the terminal's output, line by line, redacted, without colours or control codes.
+  `stream` says which terminal stream it would have gone to.
+- **`ask`:** one open at a time; `id` counts up from 1. Fields by kind:
+  - `select`: `options` (`value`, `label`, optional `hint`), optional `initial`;
+  - `multiselect`: `options`, optional `initial` (array), `required`;
+  - `text`: optional `placeholder`, `initial`;
+  - `confirm`: optional `initial`;
+  - `password`: `message` only;
+  - `approval`: `title`, `lines` (what the terminal shows before asking), `planHash` when the
+    change has one, `phrase` when the person must type it (a destroy, a replacement).
+- **`invalid`:** the answer to `id` was refused (`message` says why); the same `ask` is sent
+  again with the same `id`. Also sent with no `id` for a line that isn't valid JSON or isn't an
+  answer.
+- **`result`:** always last; nothing follows it. `exitCode` is the terminal's for the same
+  outcome. A failure carries the error's `code`, `message` and `hint`. With `--plan-only` a success
+  carries `planHash`.
+
+## Client → CLI
+
+```json
+{"id":1,"value":"prod"}
+{"id":2,"value":["a","b"]}
+{"id":4,"value":true}
+{"id":6,"value":"shop"}
+{"id":6,"value":true}
+{"id":3,"cancel":true}
+{"id":5,"decline":true}
+```
+
+- **`value`:** a string for `select`, `text`, `password` and an `approval` with `phrase`; an
+  array of strings for `multiselect`; a boolean for `confirm` and an `approval` without `phrase`.
+- **`cancel`:** the person cancelled; the command stops as a cancelled terminal prompt does.
+- **`decline`:** only for `password` (see below).
+- An answer to an `id` that isn't open, a second answer, or a malformed line gets `invalid` and
+  counts as nothing.
+- Closing standard input cancels the open ask and any later one.
+
+## Passwords (the founder, 2026-12-19)
+
+The client **must**:
+- show a `password` ask as a masked input;
+- send the answer only in its answer line, and never log, store, echo or include it in a report
+  of its own (its output panel and debug logs included).
+
+The CLI:
+- never writes the answer in any line, error, audit entry or report, and redacts it from the
+  rest of the run's output;
+- on `decline` (or with `--ui-passwords decline`) stops before any change with a `result` whose
+  `hint` names the same command to run in a terminal.
+
+A command that would show a newly made secret once (`opscrew vpn grant`, `opscrew wordpress`)
+refuses in event mode before any change, with the terminal command in its `hint`.
+
+## Time-outs
+
+An ask unanswered for `--ui-timeout` minutes is cancelled; the command refuses as cancelled, and
+its `result` says the question timed out.
+
+## Approvals
+
+The CLI checks every answer itself: the phrase, the plan's hash, `allowDestroy`. The approver in
+the audit log is `<name> via <client>`, `<name>` being what the terminal records (`git config
+user.name`, else the OS user name).
