@@ -15,6 +15,9 @@ declare const __OPSCREW_VERSION__: string | undefined;
 export const CLI_VERSION =
   typeof __OPSCREW_VERSION__ === "string" ? __OPSCREW_VERSION__ : `${packageVersion}-dev`;
 
+/** How the CLI asks and prints: in a terminal, or as JSON lines for a client (`--ui events`). */
+export type UiMode = "terminal" | "events";
+
 /** Everything a command needs from the outside world. Tests build their own. */
 export interface CliContext {
   /** Absolute project directory; the global `--cwd <dir>` option replaces it before an action. */
@@ -22,8 +25,13 @@ export interface CliContext {
   env: Record<string, string | undefined>;
   /** OpsCrew's version ({@link CLI_VERSION}). */
   version: string;
-  /** True when a human can answer prompts (stdin and stdout are TTYs and `CI` is not set). */
+  /**
+   * True when a human can answer prompts: stdin and stdout are TTYs and `CI` is not set, or a
+   * client answers them in event mode.
+   */
   isInteractive: boolean;
+  /** `events` once `--ui events` has started event mode for the run; absent in a terminal. */
+  ui?: UiMode;
   /** Writes redacted text to standard output (no newline added). */
   stdout(text: string): void;
   /** Writes redacted text to standard error (no newline added). */

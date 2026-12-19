@@ -1,4 +1,3 @@
-import { userInfo } from "node:os";
 import { approvalRequestLines } from "@opscrew/agents";
 import type {
   ApprovalDecision,
@@ -15,6 +14,7 @@ import {
   PHRASE_MISMATCH,
   systemClock,
 } from "@opscrew/core";
+import { findApproverName } from "../../approval";
 import type { EventSession } from "./session";
 
 export interface EventApprovalHandlerOptions {
@@ -79,28 +79,16 @@ export class EventApprovalHandler implements ApprovalHandler {
     return outcome.value ? decide(true) : decide(false, { reason: DECLINED_BY_USER });
   }
 
-  /** `git config user.name`, falling back to the OS user name; cached after the first call. */
+  /** {@link findApproverName}, cached after the first call. */
   private async approverName(): Promise<string> {
-    if (this.approver !== undefined) return this.approver;
-    let name = "";
-    try {
-      const result = await this.runner.run("git", ["config", "user.name"], {
-        ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }),
-      });
-      if (result.exitCode === 0) name = result.stdout.trim();
-    } catch {
-      // git is not installed; fall back to the OS user.
-    }
-    if (name === "") name = (this.options.osUserName ?? osUserName)();
+    const name =
+      this.approver ??
+      (await findApproverName({
+        runner: this.runner,
+        cwd: this.options.cwd,
+        osUserName: this.options.osUserName,
+      }));
     this.approver = name;
     return name;
-  }
-}
-
-function osUserName(): string {
-  try {
-    return userInfo().username || "unknown user";
-  } catch {
-    return "unknown user";
   }
 }

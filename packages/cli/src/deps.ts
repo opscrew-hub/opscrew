@@ -64,6 +64,7 @@ import { createApprovalHandler, PlanOnlyApprovalHandler } from "./approval";
 import type { ValueInput } from "./commands/values";
 import type { CliContext } from "./context";
 import { checkActionsPlanFile } from "./report";
+import type { EventSessionOptions } from "./ui/events/session";
 import { clackPrompts, type UiPrompts } from "./ui/prompts";
 
 /**
@@ -93,6 +94,11 @@ export interface CliServices {
   approvalHandler?: ApprovalHandler;
   /** Terminal prompts (questions, choices, typed names and masked secret values). */
   prompts?: UiPrompts;
+  /**
+   * Standard input and output of `--ui events` (default: the process's), and the timer of each
+   * question's time limit.
+   */
+  events?: Partial<Pick<EventSessionOptions, "input" | "output" | "setTimer">>;
   /** GitHub client for `adapt` (pull requests). */
   github?: AdaptGitHub;
   /** Home directory used to resolve `~/.opscrew` when `OPSCREW_HOME` is not set. */
