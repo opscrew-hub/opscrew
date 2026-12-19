@@ -16,11 +16,10 @@ import { usesCloudflare } from "../predicates";
 import { STORAGE_NAMES } from "../prices";
 import { cronMemoryMb, FILES_VOLUME, garageFolder, serverDataFolder } from "../runtime/components";
 import { dataRoot } from "../runtime/data-root";
-import { nativeRemoteServices } from "../runtime/linuxgsm";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
-import { cell, opscrew, runbookFolders } from "./shared";
+import { appServerLabel, cell, opscrew, runbookFolders, servicesOnExtraServers } from "./shared";
 
 /** True for an app in the user's Portainer, whose components are the app's stack. */
 function inPortainer(plan: DeployPlan): boolean {
@@ -64,8 +63,8 @@ function dataPlace(plan: DeployPlan, service: DeployPlan["services"][number]): s
  * external services; `backups` says how the server is backed up.
  */
 export function dataCell(plan: DeployPlan, backups: string, external: string): string {
-  const remote = linuxGsmOf(plan) === undefined ? [] : nativeRemoteServices(plan);
-  if (remote.length > 0) return nativeDataCell(plan, remote, backups);
+  const remote = servicesOnExtraServers(plan);
+  if (remote.length > 0) return splitDataCell(plan, remote, backups);
   const services = enabledServices(plan);
   const sqlite = plan.storage?.sqlite !== undefined;
   const stores = [
@@ -90,10 +89,13 @@ function storeName(service: DeployPlan["services"][number]): string {
   return `${serviceSpec(service.kind).title} ${service.version}`;
 }
 
-/** Where `services` keep their data on one server: its data folder, Docker volumes, or both. */
-function dataPlaces(plan: DeployPlan, services: DeployPlan["services"]): string {
+/**
+ * Where `services` (and the app's SQLite database, `sqlite`) keep their data on one server: its
+ * data folder, Docker volumes, or both.
+ */
+function dataPlaces(plan: DeployPlan, services: DeployPlan["services"], sqlite = false): string {
   const folder = services.some((s) => serviceSpec(s.kind).namedVolume !== true);
-  const volumes = services.some((s) => serviceSpec(s.kind).namedVolume === true);
+  const volumes = sqlite || services.some((s) => serviceSpec(s.kind).namedVolume === true);
   return listText([
     ...(folder ? [`\`${dataRoot(plan)}\``] : []),
     ...(volumes ? ["Docker volumes"] : []),
@@ -101,22 +103,29 @@ function dataPlaces(plan: DeployPlan, services: DeployPlan["services"]): string 
 }
 
 /**
- * {@link dataCell} of a native game with services on other servers (093): the game server's
- * services, then each other server's, each named with where its data is.
+ * {@link dataCell} of an app with services on extra servers (a native game's, 093; a Docker
+ * app's, #431): the app's server's services and SQLite, Garage on the storage server (076), then
+ * each extra server's services, each named with where its data is.
  */
-function nativeDataCell(
+function splitDataCell(
   plan: DeployPlan,
-  remote: ReturnType<typeof nativeRemoteServices>,
+  remote: ReturnType<typeof servicesOnExtraServers>,
   backups: string,
 ): string {
   const services = enabledServices(plan);
-  const serverOf = new Map(remote.map((r) => [r.service, r.server]));
-  const local = services.filter((s) => !serverOf.has(s.name));
+  const serverOf = new Map(remote.map((r) => [r.service.name, r.server]));
+  const stored = services.filter((s) => storagePlace(plan, s) !== undefined);
+  const local = services.filter((s) => !serverOf.has(s.name) && !stored.includes(s));
+  const sqlite = plan.storage?.sqlite !== undefined;
+  const stores = [...local.map(storeName), ...(sqlite ? ["SQLite"] : [])];
   const servers = [...new Set(remote.map((r) => r.server))];
   const parts = [
-    ...(local.length > 0
-      ? [`${listText(local.map(storeName))} on the game server, data in ${dataPlaces(plan, local)}`]
+    ...(stores.length > 0
+      ? [
+          `${listText(stores)} on ${appServerLabel(plan)}, data in ${dataPlaces(plan, local, sqlite)}`,
+        ]
       : []),
+    ...stored.map((s) => `${storeName(s)}, data in ${storagePlace(plan, s)}`),
     ...servers.map((server) => {
       const there = services.filter((s) => serverOf.get(s.name) === server);
       return `${listText(there.map(storeName))} on the server \`${server}\`, data in ${dataPlaces(plan, there)} there`;
@@ -138,10 +147,9 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
   const jobs = cron.filter((job) => job.enabled);
   const cronMb = cronMemoryMb(plan);
   const native = linuxGsmOf(plan);
-  // A native game's services on other servers (093) get a table of their own, by server.
-  const remote = new Map(
-    (native === undefined ? [] : nativeRemoteServices(plan)).map((r) => [r.service, r.server]),
-  );
+  // Services on other servers (a native game's, 093; a Docker app's, #431) get a table of their
+  // own, by server.
+  const remote = new Map(servicesOnExtraServers(plan).map((r) => [r.service.name, r.server]));
   const serviceRow = (service: DeployPlan["services"][number], server?: string) => {
     const spec = serviceSpec(service.kind);
     return `| \`${service.name}\` |${server === undefined ? "" : ` \`${server}\` |`} ${spec.title} ${service.version} (${spec.licence.id}) | ${service.memoryMb} MB | ${dataPlace(plan, service)} |`;
@@ -193,7 +201,7 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
             "limit, and none publishes a port.",
           ]
         : [
-            `The app runs as the Docker Compose project \`${project}\` in \`${appDir(plan)}\` on the server. Each component is a`,
+            `The app runs as the Docker Compose project \`${project}\` in \`${appDir(plan)}\` on ${remote.size > 0 ? "the app's server" : "the server"}. Each component is a`,
             webProcessOf(plan) === undefined
               ? "container with its own memory limit, and none publishes a port."
               : "container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.",

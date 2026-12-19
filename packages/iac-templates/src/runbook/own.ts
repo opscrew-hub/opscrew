@@ -1,3 +1,4 @@
+import { formatMoney, listText, taxLabel } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -7,12 +8,13 @@ import {
   serviceOf,
   webProcessOf,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { appDir } from "../edge";
 import { providerBucket } from "../infra/storage";
 import { usesCloudflare } from "../predicates";
 import { siteHosts } from "../runtime";
 import { dataRoot } from "../runtime/data-root";
-import { hasSupportingServices, nativeRemoteServices } from "../runtime/linuxgsm";
+import { hasSupportingServices } from "../runtime/linuxgsm";
 import { artefactsFolder } from "../runtime-dir";
 import {
   homeIpv4,
@@ -27,6 +29,7 @@ import type { RenderedFile } from "../types";
 import { OUTSIDE_CHECK_WORKFLOW_FILE } from "../workflow/outside-check";
 import { runbookFilePath, selfHosted } from "../workflow/shared";
 import { snapshotParts } from "../workflow/snapshots";
+import { orderPageBackupsText, orderPageProviders } from "./backups";
 import {
   componentsSection,
   dataCell,
@@ -37,7 +40,10 @@ import {
 import { networkSection } from "./network";
 import { addonSections, checkSection } from "./observability";
 import {
+  appServerLabel,
   cell,
+  cloudExtraServers,
+  cloudServerLines,
   DATABASE_DUMP,
   deployAgain,
   deployKeyStored,
@@ -45,14 +51,13 @@ import {
   deploySections,
   driftFiles,
   externalDatabaseCell,
-  nativeCloudServerLines,
-  nativeCloudServers,
   opscrew,
   type RunbookContext,
   runbookFolders,
   runbookHead,
   securityHead,
   serverCommands,
+  servicesOnExtraServers,
   settingsSection,
   troubleshooting,
 } from "./shared";
@@ -73,11 +78,13 @@ export function renderOwnRunbook(
   const cloudflare = usesCloudflare(plan);
   const proxied = cloudflare && plan.dns.proxied;
   const native = linuxGsmOf(plan) !== undefined;
-  const remote = native ? nativeRemoteServices(plan) : [];
-  // The extra servers OpsCrew created for them, which destroy deletes; the user's own besides the
-  // game server, which it never does.
-  const cloudExtras = nativeCloudServers(plan);
-  const ownServers = 1 + new Set(remote.map((r) => r.server)).size - cloudExtras.length;
+  const remote = servicesOnExtraServers(plan);
+  // The extra servers OpsCrew created, which destroy deletes; the user's own besides the app's
+  // server holding the app's services, which it never does.
+  const cloudExtras = cloudExtraServers(plan);
+  const cloudNames = new Set(cloudExtras.map((server) => server.name));
+  const ownServers =
+    1 + new Set(remote.map((r) => r.server).filter((name) => !cloudNames.has(name))).size;
   const hasWeb = !native && webProcessOf(plan) !== undefined;
   const hosts = siteHosts(plan);
   const url = hasWeb
@@ -103,6 +110,10 @@ export function renderOwnRunbook(
   const status = opscrew(plan, "status", environments);
   const provision = opscrew(plan, "provision", environments);
   const drift = opscrew(plan, "drift", environments);
+  const cloudDeletes = cloudExtras.map(
+    (server) =>
+      `\`${opscrew(plan, "destroy", environments)}\` deletes the server \`${server.name}\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.`,
+  );
 
   const addresses = tunnel
     ? "none needed: the server is reached through a Cloudflare Tunnel"
@@ -139,7 +150,7 @@ export function renderOwnRunbook(
       : [
           `| Portainer | ${cell(portainerHost ? `https://${portainerHost} (Cloudflare Access) and through an SSH tunnel` : "through an SSH tunnel only")} |`,
         ]),
-    "| Cost | no server price: you already pay for this server; OpsCrew adds no server cost |",
+    `| Cost | ${cell(costCell(plan, cloudExtras, ownServers))} |`,
     "",
     ...deploySections(plan, ctx, {
       build:
@@ -200,13 +211,10 @@ export function renderOwnRunbook(
       : []),
     ...(remote.length > 0
       ? [
-          `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on the server each service runs on (${remote.map((r) => `\`${r.service}\` on \`${r.server}\``).join(", ")}${snapshotParts(plan, APP_SERVER).length > 0 ? ", the others on the game server" : ""}),`,
+          `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on the server each service runs on (${remote.map((r) => `\`${r.service.name}\` on \`${r.server}\``).join(", ")}${snapshotParts(plan, APP_SERVER).length > 0 ? `, the others on ${appServerLabel(plan)}` : ""}),`,
           `\`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the`,
           `servers; \`${opscrew(plan, "restore <id>", environments)}\` puts one back.`,
-          ...cloudExtras.map(
-            (server) =>
-              `\`${opscrew(plan, "destroy", environments)}\` deletes the server \`${server.name}\`, which OpsCrew created; "Tear it down" says when it takes a snapshot first.`,
-          ),
+          ...cloudDeletes,
           `\`${opscrew(plan, "destroy", environments)}\` takes no snapshot of your own server${ownServers > 1 ? "s" : ""}. OpsCrew cannot back up your own server${ownServers > 1 ? "s: back them" : ": back it"} up`,
           "the way your hosting provider or your own setup allows, and keep copies somewhere else.",
           "",
@@ -216,13 +224,14 @@ export function renderOwnRunbook(
         : [
             `\`${opscrew(plan, "snapshot", environments)}\` takes a snapshot of the app's data on this server, \`${opscrew(plan, "snapshot schedule on", environments)}\` takes them on a`,
             `schedule, and \`${opscrew(plan, "snapshot offsite on --to <provider>", environments)}\` keeps an encrypted copy of each off the server; \`${opscrew(plan, "restore <id>", environments)}\``,
-            `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot first. OpsCrew cannot back up the server itself: back it up the`,
+            `puts one back. \`${opscrew(plan, "destroy", environments)}\` takes no snapshot ${cloudExtras.length > 0 ? "of this server" : "first"}. OpsCrew cannot back up the server itself: back it up the`,
             "way your hosting provider or your own setup allows, and keep copies somewhere else.",
+            ...cloudDeletes,
             "",
           ]),
   ];
   if (serviceOf(plan, "postgres")) {
-    const db = remote.find((r) => r.service === serviceOf(plan, "postgres")?.name);
+    const db = remote.find((r) => r.service.name === serviceOf(plan, "postgres")?.name);
     lines.push(
       db === undefined
         ? "You can also dump the database by hand, for example:"
@@ -312,10 +321,10 @@ export function renderOwnRunbook(
     `${cloudflare ? `Cloudflare ${tunnel ? "tunnel, Access applications and DNS records" : "DNS records and rules"} OpsCrew created, the ` : ""}app's containers and runtime`,
     "files on the server, and the GitHub deploy secrets. It **never** deletes, rebuilds or reinstalls your server.",
     "",
-    `- **App data${cloudExtras.length > 0 ? " on your server" : ""}:** the data in \`${dataRoot(plan)}\`${bucket === undefined ? " and" : ","} the app's Docker volumes${bucket === undefined ? "" : ` and the bucket \`${bucket}\``} stay unless you add`,
+    `- **App data${cloudExtras.length > 0 ? ` on your server${ownServers > 1 ? "s" : ""}` : ""}:** the data in \`${dataRoot(plan)}\`${bucket === undefined ? " and" : ","} the app's Docker volumes${bucket === undefined ? "" : ` and the bucket \`${bucket}\``} stay unless you add`,
     `  \`--delete-data\`, which needs the destroy approval and the typed app name (\`${name}\`; \`--confirm ${name}\` in scripts).`,
     "  There is no snapshot: back up first if you want to keep it. Other apps on the server keep their data.",
-    ...nativeCloudServerLines(plan, environments),
+    ...cloudServerLines(plan, environments),
     `- **Undo OpsCrew's host changes:** \`${opscrew(plan, "destroy --undo-host", environments)}\` also plans the reverse of what OpsCrew changed on the`,
     "  server (deploy user, SSH settings, firewall, automatic updates, Docker if OpsCrew installed it), from the record in",
     "  `/etc/opscrew/host.json`. It is a separate plan that you approve on its own.",
@@ -327,6 +336,39 @@ export function renderOwnRunbook(
     ...deployAgain(plan, environments),
   );
   return { path: runbookFilePath(plan), content: lines.join("\n"), kind: "doc" };
+}
+
+/**
+ * "At a glance"'s Cost: nothing for the user's own servers, and with extra servers OpsCrew created
+ * (#431) their price, which `plan.cost` holds, with where it comes from.
+ */
+function costCell(
+  plan: DeployPlan,
+  cloudExtras: ReturnType<typeof cloudExtraServers>,
+  ownServers: number,
+): string {
+  if (cloudExtras.length === 0) {
+    return "no server price: you already pay for this server; OpsCrew adds no server cost";
+  }
+  const { monthly } = plan.cost;
+  const tax = taxLabel(monthly.currency, plan.cost.pricesIncludeVat);
+  const names = [
+    ...new Set(
+      cloudExtras.map(
+        (server) =>
+          cloudProvider(server.target.provider as Parameters<typeof cloudProvider>[0]).name,
+      ),
+    ),
+  ];
+  const source =
+    plan.cost.source === "static"
+      ? `, estimate from ${listText(names)}'s price list${names.length > 1 ? "s" : ""} of ${plan.cost.asOf.slice(0, 10)}`
+      : "";
+  const servers = listText(cloudExtras.map((server) => `the server \`${server.name}\``));
+  const unpriced = orderPageProviders(cloudExtras.map((server) => server.target)).map(
+    (id) => ` ${orderPageBackupsText(id, "this cost")}`,
+  );
+  return `${formatMoney(monthly)} per month (${tax}${source}) for ${servers}, which OpsCrew created; no price for your own server${ownServers > 1 ? "s" : ""}, which you already pay for${unpriced.join("")}`;
 }
 
 /**
