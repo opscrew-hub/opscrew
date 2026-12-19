@@ -16,11 +16,18 @@ export interface SealedSecretTargets {
    * `name` is required so secrets can never be accidentally sealed with the wrong environment's key.
    */
   environment?: { name: string; keyId: string; publicKey: string };
+  /**
+   * Optional Actions secrets public key of another repository of the user's (`owner/repo`), for a
+   * secret the dashboard writes there (feature 095's server facts for a second app). `repository`
+   * is required so a secret is never sealed with another repository's key.
+   */
+  repository?: { repository: string; keyId: string; publicKey: string };
 }
 
 function samePlace(a: RunReportSecretPlace, b: RunReportSecretPlace): boolean {
-  if (a.kind !== b.kind) return false;
-  return a.kind === "repo" || (b.kind === "environment" && a.environment === b.environment);
+  if (a.kind === "repo") return b.kind === "repo";
+  if (a.kind === "environment") return b.kind === "environment" && a.environment === b.environment;
+  return b.kind === "repository" && a.repository === b.repository;
 }
 
 /**
@@ -58,6 +65,17 @@ export function createSealedSecretSink(
       ),
     };
   }
+  const repository =
+    targets.repository === undefined
+      ? undefined
+      : {
+          repository: targets.repository.repository,
+          ...validateSealedKeyPair(
+            targets.repository.keyId,
+            targets.repository.publicKey,
+            "other repository's secrets public key",
+          ),
+        };
   const sealed: RunReportSecret[] = [];
   const deleted: RunReportSecretDelete[] = [];
 
@@ -67,6 +85,17 @@ export function createSealedSecretSink(
       let target: { keyId: string; publicKey: string };
       if (place.kind === "repo") {
         target = repo;
+      } else if (place.kind === "repository") {
+        if (repository?.repository !== place.repository) {
+          throw new OpsCrewError(
+            "PHASE_PRECONDITION",
+            `Secret ${name} belongs to the repository ${place.repository}, but no secrets public key of that repository was passed to this run. Nothing was changed.`,
+            {
+              hint: `Pass the Actions secrets public key of ${place.repository} (its key id and key, from GitHub's secrets public-key API) and run again.`,
+            },
+          );
+        }
+        target = repository;
       } else {
         if (environment === undefined) {
           throw new OpsCrewError(

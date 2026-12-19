@@ -130,4 +130,82 @@ describe("createSealedSecretSink (Feature 041)", () => {
       { name: "OLD_SECRET", place: { kind: "environment", environment: "production" } },
     ]);
   });
+  describe("another repository's place (feature 095)", () => {
+    const place = { kind: "repository" as const, repository: "octo-org/second-game" };
+
+    it("seals only to that repository's key, and keeps one entry per name and place", async () => {
+      const repoKp = await generateKeyPair();
+      const otherKp = await generateKeyPair();
+      const redactor = new Redactor();
+      const sink = createSealedSecretSink(
+        {
+          repo: { keyId: "repo-key-1", publicKey: repoKp.publicKey },
+          repository: { ...place, keyId: "other-key-3", publicKey: otherKp.publicKey },
+        },
+        redactor,
+      );
+      const facts = `{"address":"192.0.2.10","note":"${fakeSecret("generic-password")}"}`;
+      await sink.seal("OPSCREW_SHARED_SERVER", `${facts} `, place);
+      const entry = await sink.seal("OPSCREW_SHARED_SERVER", facts, place);
+
+      expect(sink.entries()).toEqual([entry]);
+      expect(entry.keyId).toBe("other-key-3");
+      expect(entry.place).toEqual(place);
+      expect(JSON.stringify(sink.entries())).not.toContain("192.0.2.10");
+      const opened = sodium.to_string(
+        sodium.crypto_box_seal_open(
+          sodium.from_base64(entry.encryptedValue, sodium.base64_variants.ORIGINAL),
+          otherKp.publicKeyBytes,
+          otherKp.privateKeyBytes,
+        ),
+      );
+      expect(opened).toBe(facts);
+
+      sink.recordDelete("OPSCREW_SHARED_SERVER", place);
+      expect(sink.entries()).toEqual([]);
+      expect(sink.deletedEntries()).toEqual([{ name: "OPSCREW_SHARED_SERVER", place }]);
+    });
+
+    it("refuses a repository whose key wasn't passed, or another repository's", async () => {
+      const repoKp = await generateKeyPair();
+      const otherKp = await generateKeyPair();
+      const without = createSealedSecretSink(
+        { repo: { keyId: "repo-key-1", publicKey: repoKp.publicKey } },
+        new Redactor(),
+      );
+      await expect(without.seal("OPSCREW_SHARED_SERVER", "facts", place)).rejects.toThrow(
+        /no secrets public key of that repository/,
+      );
+      const other = createSealedSecretSink(
+        {
+          repo: { keyId: "repo-key-1", publicKey: repoKp.publicKey },
+          repository: {
+            repository: "octo-org/another-app",
+            keyId: "other-key-3",
+            publicKey: otherKp.publicKey,
+          },
+        },
+        new Redactor(),
+      );
+      await expect(other.seal("OPSCREW_SHARED_SERVER", "facts", place)).rejects.toThrow(
+        /octo-org\/second-game/,
+      );
+      expect(other.entries()).toEqual([]);
+    });
+
+    it("tells a repository place from the repo and environment places", async () => {
+      const repoKp = await generateKeyPair();
+      const otherKp = await generateKeyPair();
+      const sink = createSealedSecretSink(
+        {
+          repo: { keyId: "repo-key-1", publicKey: repoKp.publicKey },
+          repository: { ...place, keyId: "other-key-3", publicKey: otherKp.publicKey },
+        },
+        new Redactor(),
+      );
+      await sink.seal("SAME_NAME", "one", { kind: "repo" });
+      await sink.seal("SAME_NAME", "two", place);
+      expect(sink.entries().map((entry) => entry.place)).toEqual([{ kind: "repo" }, place]);
+    });
+  });
 });
