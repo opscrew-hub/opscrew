@@ -1,5 +1,5 @@
-import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
 import { listText, normalizeHostName, OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import {
@@ -13,19 +13,24 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { FIRST_APP, mayHaveFurtherApps } from "../apps/choice";
+import { refusedBeforeChange } from "../previews/host";
 import {
   type AdoptedServer,
   AdoptedServerSchema,
   type CreatedServer,
   CreatedServerSchema,
   deepDomainProblem,
+  type FactsReference,
   gatewayInNetwork,
+  knownHostsName,
   type OwnServerConnection,
+  type OwnShares,
   readOwnServer,
   recordOwnServer,
-  type SharesReference,
+  writeKnownHost,
 } from "../shared";
 import { ownServerKeyFile } from "../shared/own-server";
+import { readFacts, SHARED_SERVER_SECRET } from "../shares/facts";
 import {
   booleanAnswer,
   FIX_ANSWERS_HINT,
@@ -529,7 +534,7 @@ export function serverKindQuestion(
       {
         value: SERVER_KINDS.shares,
         label: "A server another of your OpsCrew apps runs on",
-        hint: "beside that app, with no server to pay for: one OpsCrew created for it, or one of yours it reaches at its public address; that app's repository must be on this computer, where it was provisioned",
+        hint: "beside that app, with no server to pay for: one OpsCrew created for it, or one of yours it reaches at its public address; that app's repository must be on this computer, where it was provisioned, or on a server OpsCrew created, the server's facts that app's project exported",
       },
     ],
     default: context.previous?.shares === undefined ? SERVER_KINDS.own : SERVER_KINDS.shares,
@@ -561,7 +566,7 @@ export function buildSharesQuestions(context: SharesQuestionsContext = {}): Serv
     {
       id: "server.shares",
       prompt: "Where is the repository of the app whose server this app should share?",
-      help: "That app's repository folder on this computer, for example /home/you/code/inventory. That app must have been provisioned from this computer. On a server OpsCrew created, OpsCrew reads that app's plan, its server's address and its deploy key there, and copies only the server's public host key. On a server of yours, this app takes that app's login to the server and the server's pinned host key, and is one more app there. Kept on this computer only.",
+      help: `That app's repository folder on this computer, for example /home/you/code/inventory. That app must have been provisioned from this computer. On a server OpsCrew created, OpsCrew reads that app's plan, its server's address and its deploy key there, and copies only the server's public host key. On a server of yours, this app takes that app's login to the server and the server's pinned host key, and is one more app there. Without that folder, on a server OpsCrew created: the file \`opscrew shares export\` wrote in that app's project (outside this repository, never committed), or $${SHARED_SERVER_SECRET} to read the same facts from that variable. Kept on this computer only.`,
       kind: "text",
       ...withDefault(previous?.root),
       required: true,
@@ -608,6 +613,14 @@ function sharesFolder(answer: unknown, context: Pick<OwnServerContext, "root" | 
   return context.root === undefined ? resolve(typed ?? "") : resolve(context.root, typed ?? "");
 }
 
+/**
+ * True for the `server.shares` answer `$OPSCREW_SHARED_SERVER`: the server's facts in that
+ * variable (in CI, the repository's secret the first app's export was sealed into).
+ */
+function isFactsVariable(answer: unknown): boolean {
+  return String(answer).trim() === `$${SHARED_SERVER_SECRET}`;
+}
+
 /** True when `a` and `b` are the same folder (in any letter case on Windows). */
 function sameFolder(a: string | undefined, b: string | undefined): boolean {
   if (a === undefined || b === undefined) return a === b;
@@ -624,7 +637,8 @@ function only(built: ServerQuestion[], id: ServerQuestionId): ServerQuestion[] {
 /**
  * Asks the questions naming the app whose server this app shares, one round each: its
  * repository's folder; its app, when that repository has several; its environment, when the app
- * has several.
+ * has several. The server's facts (a file, or `$OPSCREW_SHARED_SERVER`) name the app and its
+ * environment, so nothing more is asked after them.
  */
 async function askSharesQuestions(
   ask: (questions: ServerQuestion[]) => Promise<InterviewAnswers>,
@@ -632,8 +646,9 @@ async function askSharesQuestions(
 ): Promise<InterviewAnswers> {
   const previous = context.previous === undefined ? {} : { previous: context.previous };
   const folder = await ask(only(buildSharesQuestions(previous), "server.shares"));
-  if (isBlank(folder["server.shares"])) return folder;
+  if (isBlank(folder["server.shares"]) || isFactsVariable(folder["server.shares"])) return folder;
   const root = sharesFolder(folder["server.shares"], context);
+  if (await isFile(root)) return folder;
   const apps = (await mayHaveFurtherApps(root)) ? await appsOf(root) : [];
   const none: InterviewAnswers = {};
   const which =
@@ -1398,21 +1413,70 @@ async function isFolder(path: string): Promise<boolean> {
   }
 }
 
+/** True when `path` is a file on this computer. */
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The server's facts a `server.shares` answer names (feature 095): `$OPSCREW_SHARED_SERVER` reads
+ * them from that variable of `context.env`, a file (`~/` and relative as a folder's) from that
+ * file; `undefined` for any other answer, a folder's. Refused before any change: the variable
+ * unset or empty, a file inside the repository folder `context.root` (it holds the server's
+ * address, so it is never committed), and facts {@link readFacts} refuses.
+ * @throws OpsCrewError `INVALID_INPUT`, ending "Nothing was changed.".
+ */
+async function factsAnswer(
+  answer: string,
+  context: Pick<OwnServerContext, "root" | "env">,
+): Promise<FactsReference | undefined> {
+  if (isFactsVariable(answer)) {
+    const value = context.env?.[SHARED_SERVER_SECRET];
+    if (value === undefined || value.trim() === "") {
+      throw refusedBeforeChange(
+        "INVALID_INPUT",
+        `server.shares names ${answer}, but the variable ${SHARED_SERVER_SECRET} is not set or is empty.`,
+        `Set ${SHARED_SERVER_SECRET} to the server's facts \`opscrew shares export\` wrote in the first app's project (in CI, the repository's secret of that name), or answer server.shares with the file they are in, and run the command again.`,
+      );
+    }
+    return { facts: readFacts(value, answer).facts };
+  }
+  const file = sharesFolder(answer, context);
+  if (!(await isFile(file))) return undefined;
+  const rel = relative(resolve(context.root ?? ""), file);
+  if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) {
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `The server's facts file ${file} is inside the repository folder, where it could be committed, and it holds the server's address.`,
+      "Move the file out of the repository folder and never commit it, then answer server.shares with its new place and run the command again.",
+    );
+  }
+  return { facts: readFacts(await readFile(file, "utf8"), file).facts };
+}
+
 /**
  * The app whose server this app shares, from the `server.shares*` answers: its repository folder
  * on this computer (`server.shares`, which must exist; a relative one is read from
  * `context.root`), its app key (`server.shares-app`, `.` or absent for the repository's first app)
  * and its environment (`server.shares-env`, prod by default). Answers left out keep the ones of
  * `context.previous` for the same folder. With no server answer at all, an earlier record's
- * reference is kept: the same server again (as `opscrew env add` offers prod's). `undefined` when
- * the answers are about a server of the user's own ({@link answersToOwnServer}).
+ * folder reference is kept: the same server again (as `opscrew env add` offers prod's). Without
+ * that folder, `server.shares` names the server's facts instead (a file outside the repository
+ * folder, or `$OPSCREW_SHARED_SERVER`), which name the app and its environment: the reference is
+ * then the facts ({@link factsAnswer}). `undefined` when the answers are about a server of the
+ * user's own ({@link answersToOwnServer}).
  * @throws OpsCrewError `INVALID_INPUT` naming each missing or invalid answer, and the address or
- * login answers given beside it (they come from the other app's server).
+ * login answers given beside it (they come from the other app's server), or the app and
+ * environment answers beside the facts (they name them).
  */
 export async function answersToSharedServer(
   split: Pick<FollowUps<ServerField>, "values" | "unknown">,
   context: Pick<OwnServerContext, "previous" | "root" | "env">,
-): Promise<SharesReference | undefined> {
+): Promise<OwnShares | undefined> {
   const given = (field: ServerField) => !isBlank(split.values[field]);
   const text = (field: ServerField) => String(split.values[field]).trim();
   const shares = context.previous?.shares;
@@ -1432,6 +1496,23 @@ export async function answersToSharedServer(
     problems.push(
       `${own.map((field) => `server.${field}`).join(", ")}: the address and the login come from the other app's server; remove ${own.length === 1 ? "it" : "them"}, or remove server.shares to name a server of yours`,
     );
+  }
+  const invalid = () =>
+    new OpsCrewError(
+      "INVALID_INPUT",
+      `Some answers about the server this app shares are missing or not valid: ${problems.join("; ")}.`,
+      { hint: FIX_ANSWERS_HINT },
+    );
+  const facts = given("shares") ? await factsAnswer(text("shares"), context) : undefined;
+  if (facts !== undefined) {
+    const named = (["shares-app", "shares-env"] as const).filter(given);
+    if (named.length > 0) {
+      problems.push(
+        `${named.map((field) => `server.${field}`).join(", ")}: the server's facts name the app and its environment; remove ${named.length === 1 ? "it" : "them"}`,
+      );
+    }
+    if (problems.length > 0) throw invalid();
+    return facts;
   }
   let root = previous?.root;
   if (given("shares")) {
@@ -1465,13 +1546,7 @@ export async function answersToSharedServer(
     if (EnvironmentNameSchema.safeParse(name).success) environment = name;
     else problems.push("server.shares-env: write the environment's name, such as prod or staging");
   }
-  if (problems.length > 0 || root === undefined) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Some answers about the server this app shares are missing or not valid: ${problems.join("; ")}.`,
-      { hint: FIX_ANSWERS_HINT },
-    );
-  }
+  if (problems.length > 0 || root === undefined) throw invalid();
   return { root, ...(app === undefined ? {} : { app }), environment };
 }
 
@@ -1482,11 +1557,14 @@ export async function answersToSharedServer(
  * public addresses of `pinned` (by default `previous`, this app's record so far; prod's for a new
  * environment) are kept; its pinned host key only while it is the first app's pin now
  * (`server.hostKey`), and `previous`'s `joined` with it: this app's own deploy key is on that
- * server already. A server recreated at the same address, with a new key, keeps neither.
+ * server already. A server recreated at the same address, with a new key, keeps neither. With the
+ * server's facts (feature 095) the app is always `joined` with `server.hostKey` (the first app's
+ * project joins its key), and the facts' host key is pinned in this app's `known_hosts` under
+ * `server`'s address and port.
  */
 export async function recordSharedServerAnswers(
   paths: ProjectPaths,
-  shares: SharesReference,
+  shares: OwnShares,
   server: { host: string; port: number; hostKey: string },
   previous?: OwnServerConnection,
   pinned: OwnServerConnection | undefined = previous,
@@ -1501,7 +1579,8 @@ export async function recordSharedServerAnswers(
       }
     : {};
   const joined =
-    same(previous) && previous.joined === true && previous.hostKey === server.hostKey
+    "facts" in shares ||
+    (same(previous) && previous.joined === true && previous.hostKey === server.hostKey)
       ? { hostKey: server.hostKey, joined: true as const }
       : {};
   await recordOwnServer(paths, {
@@ -1514,4 +1593,8 @@ export async function recordSharedServerAnswers(
     ...kept,
     ...joined,
   });
+  if ("facts" in shares) {
+    const name = knownHostsName(server.host, server.port);
+    await writeKnownHost(paths.files.knownHosts, name, [shares.facts.hostKey]);
+  }
 }

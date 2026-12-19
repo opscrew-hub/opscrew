@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { type Architecture, writeArtifact } from "@opscrew/plan-schema";
@@ -8,7 +10,7 @@ import { runDesign } from "../design/run";
 import type { ServerQuestion } from "../interview/own-server";
 import { readOwnServer, recordOwnServer, serverAddressesFile } from "../shared";
 import { inspectOwnServerForDesign } from "../shared/own-server-design";
-import { exportFacts } from "../shares/facts";
+import { exportFacts, writeFactsFile } from "../shares/facts";
 import {
   createdServerFacts,
   createTestPhaseDeps,
@@ -183,6 +185,30 @@ describe("addEnvironment for a second app", () => {
     });
     const error = await addEnvironment(staging, {
       answers: { provider: "own", domain: STAGING },
+      ownServer: { services },
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown as { code: string; message: string; hint?: string },
+    );
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        'Another environment on the server this app shares needs the repository folder of "shop" on this computer',
+      ),
+      hint: expect.stringContaining("`opscrew env add staging` again with server.shares"),
+    });
+    expect(error?.message).toMatch(/Nothing was changed\.$/);
+    expect(await readOwnServer(staging.paths)).toBeUndefined();
+    await expect(readFile(staging.paths.files.plan, "utf8")).rejects.toThrow();
+  });
+
+  it("stops before any change when the answer is the server's facts", async () => {
+    const { project, staging, services } = await prodBesideShop();
+    const facts = await exportFacts({ ...project.deps, paths: project.first });
+    const outside = await mkdtemp(join(tmpdir(), "opscrew-facts-"));
+    const file = await writeFactsFile(staging.paths, join(outside, "shop.json"), facts);
+    const error = await addEnvironment(staging, {
+      answers: { provider: "own", domain: STAGING, "server.shares": file },
       ownServer: { services },
     }).then(
       () => undefined,

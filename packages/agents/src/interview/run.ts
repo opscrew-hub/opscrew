@@ -39,6 +39,7 @@ import {
   gitClient,
   hidePortainerAddress,
   type OwnServerConnection,
+  type OwnShares,
   readAdoptedServer,
   readCreatedServer,
   readOwnServer,
@@ -46,12 +47,11 @@ import {
   recordAdoptedServer,
   recordCreatedServer,
   recordOwnServer,
-  type SharesReference,
   serverlessName,
   setAsideServerAddresses,
 } from "../shared";
 import { runPhase } from "../shared/phase-status";
-import { type FirstApp, firstApp } from "../shares/first-app";
+import { type FirstAppView, firstAppView } from "../shares/first-app";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
 import { answersToRequirements } from "./answers";
 import {
@@ -199,9 +199,11 @@ export interface InterviewResult {
   created?: CreatedServer;
   /**
    * For the server of another of the user's OpsCrew apps, one OpsCrew created (`server.shares`):
-   * that app's repository folder, app key and environment, saved in `.opscrew/server.json`.
+   * that app's repository folder, app key and environment, or the server's facts that app's
+   * project exported, saved in `.opscrew/server.json`. The facts hold the server's address: never
+   * print them.
    */
-  shares?: SharesReference;
+  shares?: OwnShares;
   /**
    * For an existing Portainer: its address, pinned certificate, environment and the redeploy and
    * web modes, saved in `.opscrew/server.json` (never in `opscrew/requirements.yaml`; never the
@@ -413,8 +415,10 @@ async function environmentSetupNote(
  * (`server.shares*`) that app is checked first (`firstApp`, which refuses before anything is
  * written) and its server's address is saved with the reference; on a server the user owns its
  * login, way of serving and pinned host key become this app's own (`ownFirstApp`), with no
- * reference kept. For a new server OpsCrew creates on the user's own hardware (a provider whose
- * servers are set up by host plans) it takes its follow-ups (`server.address`, `server.gateway`,
+ * reference kept. With the server's facts in place of that app's folder (feature 095) nothing of
+ * any folder is read: the facts are the reference, the app is recorded as joined, and their host
+ * key is pinned in this app's `known_hosts`. For a new server OpsCrew creates on the user's own
+ * hardware (a provider whose servers are set up by host plans) it takes its follow-ups (`server.address`, `server.gateway`,
  * the key and the access) from the answers or `options.askServer` and saves them in
  * `.opscrew/server.json` → `created`. With `server.shares*` no budget is needed (FR-3026): a terminal asks the budget
  * after the server's questions, and only for another server. For an existing Portainer
@@ -536,8 +540,8 @@ export async function runInterview(
     }
     requirements = applyComponentAnswers(requirements, componentSplit);
     let ownServer: OwnServerAnswers | undefined;
-    let shares: SharesReference | undefined;
-    let first: FirstApp | undefined;
+    let shares: OwnShares | undefined;
+    let first: FirstAppView | undefined;
     let ownFirst: OwnFirstApp | undefined;
     let previousServer: OwnServerConnection | undefined;
     let created: CreatedServer | undefined;
@@ -579,15 +583,16 @@ export async function runInterview(
       }
       shares = await answersToSharedServer(split, serverContext);
       // On a server of the user's own this app is one more app there, with that server's login
-      // (FR-3025), and no reference is kept.
-      ownFirst = shares === undefined ? undefined : await ownFirstApp(deps, shares);
+      // (FR-3025), and no reference is kept. The server's facts are of a server OpsCrew created.
+      ownFirst =
+        shares === undefined || "facts" in shares ? undefined : await ownFirstApp(deps, shares);
       if (ownFirst !== undefined) {
         ownServer = ownFirst.answers;
         shares = undefined;
       } else if (shares !== undefined) {
         // The app named must allow a second app beside it (FR-3002): refused before anything is
-        // written, and how to reach its server is read from its folder.
-        first = await firstApp(deps, shares);
+        // written, and how to reach its server is read from its folder, or from the facts.
+        first = await firstAppView(deps, shares);
       } else ownServer = answersToOwnServer(split, serverContext);
     } else if (adoptsServers(requirements.provider)) {
       // A server the user ordered in its provider's portal, which OpsCrew adopts once the plan is
@@ -827,8 +832,11 @@ export async function runInterview(
         { ...first.login, hostKey: first.hostKey.fingerprint },
         previousServer,
       );
+      const name = first.plan.app.name;
       reporter.info(
-        `Saved that this app runs on the server of "${first.plan.app.name}" in .opscrew/server.json, on this computer only. That app's deploy key stays where that app keeps it on this computer: OpsCrew reads it there and never copies it.`,
+        "facts" in shares
+          ? `Saved that this app runs on the server of "${name}", with that server's address and host key from its facts, in .opscrew/server.json, on this computer only. This app logs in there with its own deploy key once the project of "${name}" joins it: write its request with \`opscrew shares request\`.`
+          : `Saved that this app runs on the server of "${name}" in .opscrew/server.json, on this computer only. That app's deploy key stays where that app keeps it on this computer: OpsCrew reads it there and never copies it.`,
       );
     }
     if (portainer !== undefined) {

@@ -779,16 +779,20 @@ export async function addEnvironment(
         SERVER_FIELDS,
       );
     }
-    // Prod's server again with prod's reference: the server's facts name no folder to read.
+    // Prod's server again with prod's reference, or the server's facts as the answer: the facts
+    // name no folder to read.
     const prodShares = prodOwn?.shares;
-    if (!hasFollowUps(server) && prodShares !== undefined && "facts" in prodShares) {
+    const ref =
+      !hasFollowUps(server) && prodShares !== undefined && "facts" in prodShares
+        ? prodShares
+        : await answersToSharedServer(server, context);
+    if (ref !== undefined && "facts" in ref) {
       throw firstAppFolderNeeded(
-        prodShares,
+        ref,
         "Another environment on the server this app shares",
         `Run \`opscrew env add ${name}${app}\` again with server.shares naming that app's repository folder on this computer, or give the environment a server of its own.`,
       );
     }
-    const ref = await answersToSharedServer(server, context);
     if (ref !== undefined) shared = { ref, first: await firstApp(deps, ref) };
     else ownServer = answersToOwnServer(server, context);
     if (name === "prod") {
