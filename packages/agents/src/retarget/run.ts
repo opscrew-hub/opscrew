@@ -1,6 +1,8 @@
+import { appDirs } from "@opscrew/connector-ssh-host";
 import { exists, listText, OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
+  gameServerAgentOf,
   isCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
@@ -126,6 +128,30 @@ async function runSteps(session: MoveSession, options: RetargetOptions): Promise
 }
 
 /**
+ * The refusal for a Docker game with OpsCrew's game agent (#433): the agent keeps the game's world,
+ * backups, config recovery copies and action log in the app's folder (`/srv/apps/<app>`), outside
+ * the data folder a move copies, and the old side's teardown deletes them. Refused before any
+ * change until the move copies them; a move recorded before this refusal can still be aborted.
+ * `flags` are the environment's command flags (` --app <key> --env <name>`, or none).
+ */
+function dockerGameNoMove(plan: DeployPlan, flags: string): OpsCrewError {
+  const folder = appDirs(plan.app.name).app;
+  const started = plan.retarget !== undefined;
+  // A snapshot stays in the app's folder on the same server, which the old side's teardown
+  // deletes: only an off-site copy, or the folders copied off the server, keep the world.
+  const keep = `copy ${folder}/game-data and ${folder}/game-backups off the server first (a snapshot stays in ${folder}/.snapshots on the same server, unless it has an off-site copy: \`npx opscrew snapshot offsite on --to <bucket>${flags}\`, then \`npx opscrew snapshot${flags}\`)`;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `opscrew retarget can't move ${plan.app.name} yet: its game agent keeps the game's world, backups, config recovery copies and action log in ${folder} (game-data, game-backups, game-config-recovery and game-agent.audit.jsonl) on ${placeWords(plan.target)}, and a move does not copy them, so the game would start with a fresh world and the old ones would be deleted. ${started ? "The move that already started is left as it is." : "Nothing was changed."}`,
+    {
+      hint: started
+        ? `Run \`${ABORT_COMMAND}${flags}\` to stop the move and keep the game where it is. To take its world elsewhere by hand, ${keep}.`
+        : `Keep the game on its server for now. To take its world elsewhere by hand, ${keep}, and say in an issue that you need the move.`,
+    },
+  );
+}
+
+/**
  * `opscrew retarget`: moves a live deployment between any two server targets (a cloud provider,
  * the user's own server, the user's Portainer; ADR 0027) inside the same root module and state
  * (ADR 0007), resuming from the last step recorded in `plan.retarget`: start (the new target,
@@ -146,6 +172,13 @@ export async function runRetarget(
   const plan = await readArtifact("plan", deps.paths.files.plan);
   // Before any phase, connection or file (093, D7).
   if (linuxGsmOf(plan) !== undefined && hasExtraServers(plan)) throw nativeServersNoMove(plan);
+  if (gameServerAgentOf(plan) !== undefined && linuxGsmOf(plan) === undefined) {
+    // The flags only read local files: still before any connection or change.
+    throw dockerGameNoMove(
+      plan,
+      await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+    );
+  }
   if (webProcessOf(plan) === undefined) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

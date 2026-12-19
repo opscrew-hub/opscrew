@@ -529,6 +529,12 @@ offers a snapshot first), so back up your data first and restore it on the new t
   `interview`, `design` and `provision` for the new target, and load the dump there.
 - **A site to a server, or a server to a site host:** the app's whole design changes. Run
   `npx opscrew destroy`, then `interview`, `design` and `provision` for the new target.
+- **A game in Docker with OpsCrew's [game agent](game-server-agent.md):** the agent keeps the
+  game's world, backups, config recovery copies and action log in `/srv/apps/<app>`, which a move
+  doesn't copy, and the old side's teardown deletes them. Copy `game-data` and `game-backups` off
+  the server first (a snapshot stays on the same server unless it has an
+  [off-site copy](snapshots.md)), then remove the app with `destroy` and set it up on the new
+  target. A move started before this check can still be stopped with `opscrew retarget --abort`.
 - **A move within one cloud provider:** for another size, see
   [Advice on size, cost and upkeep](advise.md#applying-a-proposal). For another location, back up
   the data, run `destroy`, then `interview` with the new location, `design` and `provision`, and
