@@ -3,8 +3,21 @@
  * (`shared/server-record.ts`) can keep them in `own.shares` without importing the first app's
  * readers: `facts.ts` reads and writes them, and re-exports both names.
  */
-import { AppKeySchema, DeployPlanSchema, EnvironmentNameSchema } from "@opscrew/plan-schema";
+import {
+  AppKeySchema,
+  type DeployPlan,
+  DeployPlanSchema,
+  EnvironmentNameSchema,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
+
+/**
+ * The first app's plan, parsed as `DeployPlanSchema` parses it, and typed as the parsed plan on
+ * both sides: the facts only ever hold a parsed plan, and the server record that keeps them
+ * (`own.shares.facts`) must take its own output back as input (its updaters read, change and
+ * write the record).
+ */
+const FactsPlanSchema = DeployPlanSchema as unknown as z.ZodType<DeployPlan, DeployPlan>;
 
 /**
  * The server's facts (data-model.md "Server facts"): the first app's key and environment, its
@@ -16,7 +29,7 @@ export const SharedServerFactsSchema = z.strictObject({
   kind: z.literal("opscrew-shared-server"),
   app: AppKeySchema.optional(),
   environment: EnvironmentNameSchema,
-  plan: DeployPlanSchema,
+  plan: FactsPlanSchema,
   address: z.strictObject({ ipv4: z.ipv4(), ipv6: z.ipv6().optional() }),
   login: z.strictObject({ host: z.union([z.ipv4(), z.ipv6()]), port: z.int().min(1).max(65535) }),
   hostKey: z.strictObject({
