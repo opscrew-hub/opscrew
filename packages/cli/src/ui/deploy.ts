@@ -1,6 +1,7 @@
 import { isUserFacingError, OpsCrewError } from "@opscrew/core";
 import type { CliContext } from "../context";
 import { CliExit, exitCodeFor, printError } from "../exit";
+import { recordPlans } from "./events/result";
 
 /**
  * Runs a phase and turns any error into plain-English output (see `printError`) and a
@@ -162,6 +163,7 @@ export function printPlanHashes(
   approveCommand: string,
 ): void {
   ctx.report?.recordPlannedHashes(plans, approveCommand);
+  recordPlans(ctx, plans, approveCommand);
   if (plans.length === 1 && plans[0] !== undefined) {
     printPlanHash(ctx, plans[0].hash, approveCommand);
     return;

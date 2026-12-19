@@ -16,6 +16,7 @@ import {
   resolveSealedTargets,
 } from "./report";
 import { enterEventMode, eventSessionOf } from "./ui/events/context";
+import { resultLine } from "./ui/events/result";
 import { EventSession, type PasswordsPolicy } from "./ui/events/session";
 
 /** Command path without the root `opscrew` binary name, for example `provision` or `secrets restore`. */
@@ -218,8 +219,6 @@ export async function runProgram(
     caught = error;
     exitCode = handleError(error, ctx);
   }
-  // In event mode, stop reading the client's answers once the run is over, so the process can end.
-  eventSessionOf(ctx)?.close();
   // If parsing failed before preAction ran (e.g. CommanderError), still write report.json when configured.
   if (ctx.report === undefined && caught !== undefined) {
     const opts = program.opts<ReportGlobalFlags & { cwd?: string }>();
@@ -240,8 +239,15 @@ export async function runProgram(
       await ctx.report.finalize({ exitCode, ...(caught === undefined ? {} : { error: caught }) });
     } catch (reportError) {
       printError(ctx, reportError, { unexpected: "Could not write run report" });
-      return ERROR_EXIT_CODE;
+      exitCode = ERROR_EXIT_CODE;
     }
+  }
+  // In event mode, the run's one `result` line is the last; then stop reading the client's
+  // answers, so the process can end.
+  const session = eventSessionOf(ctx);
+  if (session !== undefined) {
+    session.send(resultLine(ctx, exitCode));
+    session.close();
   }
   return exitCode;
 }

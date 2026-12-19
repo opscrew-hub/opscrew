@@ -32,6 +32,7 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
 {"type":"invalid","id":3,"message":"Type exactly \"shop\"."}
 {"type":"result","ok":false,"exitCode":3,"code":"APPROVAL_REFUSED","message":"…","hint":"…"}
 {"type":"result","ok":true,"exitCode":0}
+{"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"sha256:…"},{"label":"host plan for your server","hash":"sha256:…"}],"approve":"opscrew provision --approve sha256:… --approve sha256:…"}
 ```
 
 - **`hello`:** always first. A client that doesn't know `protocol` stops (closes standard input).
@@ -50,7 +51,9 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
   answer.
 - **`result`:** always last; nothing follows it. `exitCode` is the terminal's for the same
   outcome. A failure carries the error's `code`, `message` and `hint`. With `--plan-only` a success
-  carries `planHash`.
+  carries `plans`, every plan the run stopped before (`label`, `hash`; each needs its own
+  approval), and `approve`, the exact command that applies them, when the terminal prints one.
+  The run's output has already gone out as `progress` lines, so `result` repeats none of it.
 
 ## Client → CLI
 

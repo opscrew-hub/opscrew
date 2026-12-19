@@ -129,10 +129,18 @@ writes to `process.stdout` in event mode; the `ui/stop.ts` flush stays (it write
 
 ### D8. The end (`bin.ts` / `exit.ts`)
 
-The top-level error handler, in event mode, writes one `result` line (`ok`, `exitCode`, `text`,
+The top-level error handler, in event mode, writes one `result` line (`ok`, `exitCode`,
 and for an `OpsCrewError` its `code`, `message` and `hint`, redacted) instead of the terminal's
 error text, and the success path writes `{ ok: true, exitCode: 0 }`. The exit codes are the
 terminal's (`exit.ts`'s mapping).
+
+**As built in T9604 (lead, 2026-12-19):** `printError` keeps the error for the result in event
+mode (commands print it and throw `CliExit`, so `runProgram` never sees it), and `runProgram`
+sends the line after the report is written, then closes the session. A `--plan-only` success
+carries `plans` (every plan, each with its own approval, as the terminal lists them) and
+`approve`, not one `planHash`: a run on a server of the user's own makes two plans. They come from
+`printPlanHashes`, retarget's plan hash and the `--plan-only` approval handler (`deps.ts`). No
+`text`: the output already went out as `progress` lines.
 
 ### D9. The MCP tools (`mcp-server/src/tools/rollback.ts`, `restore.ts`)
 

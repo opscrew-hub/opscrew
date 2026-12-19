@@ -13,7 +13,13 @@ interface Failure {
 }
 
 const failures = new WeakMap<CliContext, Failure>();
-const planHashes = new WeakMap<CliContext, string>();
+/** A plan a `--plan-only` run stopped before, as the terminal lists it. */
+export interface PlannedResult {
+  label: string;
+  hash: string;
+}
+
+const planned = new WeakMap<CliContext, { plans: PlannedResult[]; approve?: string }>();
 
 /**
  * Keeps `error` for the run's `result` line, which event mode sends in place of the terminal's
@@ -27,21 +33,43 @@ export function recordFailure(
   failures.set(ctx, { error, ...options });
 }
 
-/** Keeps the plan hash a `--plan-only` run printed, for its `result` line. */
-export function recordPlanHash(ctx: CliContext, planHash: string): void {
-  planHashes.set(ctx, planHash);
+/**
+ * Keeps the plans a `--plan-only` run stopped before (each needs its own approval), and the
+ * command that applies exactly them when the terminal prints one, for the `result` line. A hash
+ * already kept is not added again; a later `approve` replaces an earlier one.
+ */
+export function recordPlans(
+  ctx: CliContext,
+  plans: readonly PlannedResult[],
+  approve?: string,
+): void {
+  const kept = planned.get(ctx) ?? { plans: [] };
+  for (const { label, hash } of plans) {
+    const known = kept.plans.some((plan) => plan.hash.toLowerCase() === hash.toLowerCase());
+    if (!known) kept.plans.push({ label, hash });
+  }
+  if (approve !== undefined) kept.approve = approve;
+  planned.set(ctx, kept);
 }
 
 /**
  * The `result` line of a run that ended with `exitCode` (the terminal's for the same outcome).
- * A success carries the plan hash of a `--plan-only` run; a failure carries the code, message and
+ * A success carries the plans of a `--plan-only` run and the command that applies them; a failure carries the code, message and
  * hint of the error the run ended with, masked, and never a stack. An unexpected error (not an
  * OpsCrew one) is `INTERNAL`.
  */
 export function resultLine(ctx: CliContext, exitCode: number): ResultLine {
   if (exitCode === 0) {
-    const planHash = planHashes.get(ctx);
-    return { type: "result", ok: true, exitCode, ...(planHash === undefined ? {} : { planHash }) };
+    const kept = planned.get(ctx);
+    if (kept === undefined || kept.plans.length === 0)
+      return { type: "result", ok: true, exitCode };
+    return {
+      type: "result",
+      ok: true,
+      exitCode,
+      plans: kept.plans.map((plan) => ({ ...plan })),
+      ...(kept.approve === undefined ? {} : { approve: kept.approve }),
+    };
   }
   const failure = failures.get(ctx);
   if (failure === undefined) return { type: "result", ok: false, exitCode };

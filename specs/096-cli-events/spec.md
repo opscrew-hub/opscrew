@@ -167,7 +167,7 @@ data and asks to restore a snapshot, or to run the restore test.
 - **FR-9609 (output):** each piece of output is a `progress` line, redacted as the terminal's is;
   colours and terminal control codes are left out.
 - **FR-9610 (the end):** every run ends with exactly one `result` line: success or not, the exit
-  code, the text, and for a failure the error code, message and next step. The exit code equals
+  code, and for a failure the error code, message and next step. The exit code equals
   the terminal's for the same outcome.
 - **FR-9611 (unchanged elsewhere):** the terminal, CI, `--approve <hash>`, `--yes`, `--plan-only`
   and `--report` behave exactly as today without the flag.

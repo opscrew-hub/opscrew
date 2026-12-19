@@ -245,7 +245,7 @@ describe("event mode (--ui events)", () => {
     expect(promptsOf(ctx)).toBe(clackPrompts);
   });
 
-  it("runs opscrew status through the protocol: hello, then its output as progress lines, and nothing else", async () => {
+  it("runs opscrew status through the protocol: hello, its output as progress lines, then one result", async () => {
     const paths = resolveProjectPaths(dir, { env: {} });
     const clock = { now: () => new Date("2026-10-11T08:30:00.000Z") };
     await new ProjectStateStore(paths.files.state, clock).markPhase("scan", "ok", "2 findings");
@@ -259,13 +259,17 @@ describe("event mode (--ui events)", () => {
 
     // Each chunk is one whole line, and each line is one of the protocol's.
     for (const chunk of client.chunks) expect(chunk.indexOf("\n")).toBe(chunk.length - 1);
-    const [hello, ...rest] = client.lines();
+    const lines = client.lines();
+    const [hello, ...middle] = lines;
+    const result = middle.pop();
     expect(hello).toEqual({
       type: "hello",
       protocol: 1,
       version: ctx.version,
       client: "opscrew-vscode",
     });
+    expect(result).toEqual({ type: "result", ok: true, exitCode: 0 });
+    const rest = middle;
     expect(rest.filter((line) => line.type !== "progress")).toEqual([]);
     expect(rest.length).toBeGreaterThan(1);
     const text = rest.map((line) => (line.type === "progress" ? `${line.text}\n` : "")).join("");
@@ -276,7 +280,20 @@ describe("event mode (--ui events)", () => {
     // The run is over, so the client's input is no longer read.
     client.input.write(`${JSON.stringify({ id: 1, value: true })}\n`);
     await new Promise((resolve) => setImmediate(resolve));
-    expect(client.chunks).toHaveLength(rest.length + 1);
+    expect(client.chunks).toHaveLength(lines.length);
+  });
+
+  it("ends a failed run with one result line carrying the error, and nothing on standard error", async () => {
+    const ctx = createTestContext({ cwd: dir });
+    const client = eventClient();
+    withServices(ctx, client.services);
+    const code = await main(events("rollback", "--to", "not-a-release"), ctx);
+    expect(code).not.toBe(0);
+    const lines = client.lines();
+    expect(lines.filter((line) => line.type === "result")).toHaveLength(1);
+    expect(lines.at(-1)).toMatchObject({ type: "result", ok: false, exitCode: code });
+    expect((lines.at(-1) as { code?: string }).code).toEqual(expect.any(String));
+    expect(ctx.errors).toBe("");
   });
 
   it("asks questions and approvals over the protocol, each waiting 15 minutes or --ui-timeout", async () => {

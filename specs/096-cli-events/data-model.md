@@ -8,7 +8,8 @@ this page lists the types the CLI keeps.
   - `progress { stream: "stdout" | "stderr", text }`;
   - `ask { id, kind, message | title, … }` by kind, as the contract lists;
   - `invalid { id?, message }`;
-  - `result { ok, exitCode, text?, code?, message?, hint?, planHash? }`.
+  - `result { ok, exitCode, code?, message?, hint?, plans?, approve? }`; `plans` is
+    `[{ label, hash }]`, one per plan a `--plan-only` run stopped before.
 - **`AnswerLine`** (client → CLI), strict, one of:
   `{ id, value }`, `{ id, cancel: true }`, `{ id, decline: true }`. `id` is a positive integer;
   `value` is a string, a boolean or an array of strings, checked against the open ask's kind.

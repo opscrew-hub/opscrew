@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { CliExit, exitCodeFor } from "../../exit";
 import { createTestContext } from "../../test-context";
 import { EventLineSchema } from "./protocol";
-import { recordFailure, recordPlanHash, resultLine } from "./result";
+import { recordFailure, recordPlans, resultLine } from "./result";
 
 const HASH = "ab".repeat(32);
 
@@ -15,15 +15,35 @@ describe("resultLine", () => {
     expect(EventLineSchema.parse(line)).toEqual(line);
   });
 
-  it("carries the plan hash of a --plan-only run that succeeded", () => {
+  it("carries every plan of a --plan-only run that succeeded, once each, and the command", () => {
     const ctx = createTestContext();
-    recordPlanHash(ctx, HASH);
-    expect(resultLine(ctx, 0)).toEqual({ type: "result", ok: true, exitCode: 0, planHash: HASH });
+    const other = `sha256:${"b".repeat(64)}`;
+    recordPlans(ctx, [{ label: "infrastructure", hash: HASH }]);
+    recordPlans(
+      ctx,
+      [
+        { label: "infrastructure again", hash: HASH.toUpperCase() },
+        { label: "host plan for your server", hash: other },
+      ],
+      "opscrew provision --approve a --approve b",
+    );
+    const line = resultLine(ctx, 0);
+    expect(line).toEqual({
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      plans: [
+        { label: "infrastructure", hash: HASH },
+        { label: "host plan for your server", hash: other },
+      ],
+      approve: "opscrew provision --approve a --approve b",
+    });
+    expect(EventLineSchema.parse(line)).toEqual(line);
   });
 
-  it("carries no plan hash when the run failed after planning", () => {
+  it("carries no plans when the run failed after planning", () => {
     const ctx = createTestContext();
-    recordPlanHash(ctx, HASH);
+    recordPlans(ctx, [{ label: "infrastructure", hash: HASH }]);
     expect(resultLine(ctx, 2)).toEqual({ type: "result", ok: false, exitCode: 2 });
   });
 
@@ -142,7 +162,7 @@ describe("resultLine", () => {
   it("keeps each run's failure and plan hash to its own context", () => {
     const failed = createTestContext();
     recordFailure(failed, new OpsCrewError("APPROVAL_REFUSED", "Refused."));
-    recordPlanHash(failed, HASH);
+    recordPlans(failed, HASH);
     const other = createTestContext();
     expect(resultLine(other, 0)).toEqual({ type: "result", ok: true, exitCode: 0 });
     expect(resultLine(other, 1)).toEqual({ type: "result", ok: false, exitCode: 1 });

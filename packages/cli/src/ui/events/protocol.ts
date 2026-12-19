@@ -82,11 +82,14 @@ export const EventLineSchema = z.union([
     type: z.literal("result"),
     ok: z.boolean(),
     exitCode: z.number().int().nonnegative(),
-    text: z.string().optional(),
     code: z.string().optional(),
     message: z.string().optional(),
     hint: z.string().optional(),
-    planHash: z.string().optional(),
+    plans: z
+      .array(z.strictObject({ label: z.string(), hash: z.string() }))
+      .min(1)
+      .optional(),
+    approve: z.string().optional(),
   }),
 ]);
 

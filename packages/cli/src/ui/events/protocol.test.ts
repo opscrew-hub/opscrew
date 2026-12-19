@@ -52,7 +52,13 @@ describe("EventLineSchema", () => {
         hint: "Run it again.",
       },
       { type: "result", ok: true, exitCode: 0 },
-      { type: "result", ok: true, exitCode: 0, planHash: HASH },
+      {
+        type: "result",
+        ok: true,
+        exitCode: 0,
+        plans: [{ label: "infrastructure", hash: HASH }],
+        approve: `opscrew provision --approve ${HASH}`,
+      },
     ];
     for (const line of lines) expect(EventLineSchema.safeParse(line).success).toBe(true);
   });

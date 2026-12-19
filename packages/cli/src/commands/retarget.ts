@@ -43,6 +43,7 @@ import {
   runPhaseCommand,
 } from "../ui/deploy";
 import { addEnvOption, type ChosenEnvironment, chooseEnvironment } from "../ui/environment";
+import { recordPlans } from "../ui/events/result";
 import { ON_HOSTING_INSTEAD, requireServer } from "../ui/hosting";
 import { chooseOption } from "../ui/options";
 import { printNextSteps } from "../ui/output";
@@ -718,10 +719,10 @@ export function register(program: Command, ctx: CliContext): void {
       if (result === undefined) return;
       if (result.pendingPlanHash !== undefined) {
         ctx.stdout(`\nPlan hash (SHA-256): ${result.pendingPlanHash}\n`);
-        ctx.report?.recordPlannedHashes(
-          [{ label: "retarget plan", hash: result.pendingPlanHash }],
-          `opscrew retarget${environment.flag} --approve ${result.pendingPlanHash}`,
-        );
+        const planned = [{ label: "retarget plan", hash: result.pendingPlanHash }];
+        const approve = `opscrew retarget${environment.flag} --approve ${result.pendingPlanHash}`;
+        ctx.report?.recordPlannedHashes(planned, approve);
+        recordPlans(ctx, planned, approve);
       }
       const repeat = repeatedFlags(flags, environment);
       printNextSteps(ctx, [

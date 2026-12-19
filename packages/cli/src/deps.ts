@@ -64,6 +64,7 @@ import { createApprovalHandler, PlanOnlyApprovalHandler } from "./approval";
 import type { ValueInput } from "./commands/values";
 import type { CliContext } from "./context";
 import { checkActionsPlanFile } from "./report";
+import { recordPlans } from "./ui/events/result";
 import type { EventSessionOptions } from "./ui/events/session";
 import { clackPrompts, type UiPrompts } from "./ui/prompts";
 
@@ -295,6 +296,22 @@ export const MODEL_SETUP_HINT =
   "To use the AI agents, set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_FEDERATION_RULE_ID for GitHub Actions OIDC), OPENAI_API_KEY (with optional OPENAI_BASE_URL for compatible gateways, or OPENAI_IDENTITY_PROVIDER_ID, OPENAI_SERVICE_ACCOUNT_ID and OPENAI_WIF_AUDIENCE for GitHub Actions OIDC), GEMINI_API_KEY (or GOOGLE_API_KEY; or GOOGLE_GENAI_USE_VERTEXAI=true with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION for Vertex AI), or OPSCREW_COMPATIBLE_BASE_URL with --model or OPSCREW_MODEL for an open model on an OpenAI-compatible server (Ollama, vLLM, LM Studio, llama.cpp), or set CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that provider's credentials. With several set, OPSCREW_RUNTIME (claude, openai, gemini or openai-compatible) picks one.";
 
 /**
+ * The `--plan-only` handler: it prints each plan and refuses it. Each plan with a hash is also kept
+ * for event mode's `result` line, labelled by its title.
+ */
+function planOnlyHandler(ctx: CliContext, clock: Clock): ApprovalHandler {
+  const handler = new PlanOnlyApprovalHandler({ print: ctx.stdout, clock });
+  return {
+    request: async (request) => {
+      if (request.planHash !== undefined) {
+        recordPlans(ctx, [{ label: request.title, hash: request.planHash }]);
+      }
+      return handler.request(request);
+    },
+  };
+}
+
+/**
  * Builds the {@link PhaseDeps} for one command run from `ctx` (see `buildPhaseDeps`): project
  * paths (honouring `OPSCREW_HOME`), the file-backed stores, an approval gate with the interactive
  * handler on a TTY or the `--approve <hash>` handler otherwise, a `NodeCommandRunner`, the global
@@ -318,7 +335,7 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     );
   const wrappedApprovals =
     options.planOnly === true
-      ? new PlanOnlyApprovalHandler({ print: ctx.stdout, clock })
+      ? planOnlyHandler(ctx, clock)
       : options.wrapApprovals
         ? options.wrapApprovals(base, clock)
         : base;

@@ -98,7 +98,8 @@ is the spec's user story n.
   - **Depends:** T9603.
   - **Accept:**
     - every run in event mode ends with exactly one `result` line and nothing after it: success
-      `{ ok: true, exitCode: 0 }` (with `planHash` under `--plan-only`), and for a failure `ok:
+      `{ ok: true, exitCode: 0 }` (with `plans` and, when the terminal prints one, `approve` under
+      `--plan-only`), and for a failure `ok:
       false`, the terminal's exit code for that error, `code`, `message` and `hint`, redacted;
     - an unexpected (non-OpsCrew) error is a `result` with `code: "INTERNAL"` and no stack;
     - the terminal's error output is unchanged without the flag.
