@@ -23,6 +23,7 @@ export const ERROR_CODES = [
   "INTERNAL",
   "SECRETS_KEY_REJECTED",
   "SECRETS_COPY_CHANGED_ELSEWHERE",
+  "DOCKERFILE_NOT_COMMITTED",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

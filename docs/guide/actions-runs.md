@@ -96,6 +96,27 @@ environment under `opscrew/environments/<env>/secrets.sops.json`):
 npx opscrew secrets restore --from-env --use-copy --report hydrate-report.json
 ```
 
+## Preparing the code in a run (`adapt`)
+
+`opscrew adapt --no-ai --yes` runs without questions in an Actions run: it writes the Dockerfile and
+the other build files, commits them on a branch, pushes it and opens a pull request. It needs a
+token that can push branches and open pull requests, in `GITHUB_TOKEN`:
+
+- the workflow's own token, with `permissions: contents: write` and `pull-requests: write` in the
+  workflow and **Allow GitHub Actions to create and approve pull requests** turned on in the
+  repository's (or organization's) Actions settings. GitHub starts no workflow for a branch or pull
+  request this token made, so the pull request's own checks don't run until someone pushes to it or
+  reopens it;
+- or a fine-grained token with Contents and Pull requests set to read and write, which has
+  neither limit.
+
+`adapt` never changes the files under `.github/workflows`.
+
+Until that pull request is merged, `provision --plan-only` stops with the code
+`DOCKERFILE_NOT_COMMITTED` in `report.json`'s `failure.code`, and its `failure.hint` says to run
+`opscrew adapt` and merge its pull request. A script can tell this case from other failures by
+that code.
+
 ## AI keys and runner costs
 
 - **Anthropic / OpenAI without static keys:** both Anthropic Console and OpenAI support Workload
