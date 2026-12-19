@@ -27,10 +27,10 @@ import {
 import {
   exportFacts,
   readFacts,
+  sealFacts,
   SHARED_SERVER_SECRET,
   type SharedServerFacts,
   SharedServerFactsSchema,
-  sealFacts,
   writeFactsFile,
 } from "./facts";
 import type { FirstAppDeps } from "./first-app";
