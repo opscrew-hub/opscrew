@@ -52,7 +52,8 @@ is the spec's user story n.
 
 - [ ] T9501 (lead, shared: contracts) `joinRequest` and the `repository` secret place in `packages/contracts/src/run-report.ts` and `packages/core/src/report.ts`
   - **Owns:** `packages/contracts/src/run-report.ts`, `packages/core/src/report.ts`,
-    `packages/core/src/report.test.ts`, the generated report schema if one exists.
+    `packages/core/src/report.test.ts`, the generated report schema if one exists, and
+    `packages/connectors/github/src/sealed-sink.ts` with its test (the sink's `repository` target).
   - **Reads:** data-model.md "Report fields"; 041's `contracts/report-schema.md`.
   - **Accept:**
     - `RunReportSecretPlace` gains `{ kind: "repository"; repository: string }`; the schema takes
@@ -63,7 +64,10 @@ is the spec's user story n.
       `publicKey` matching `^ssh-ed25519 [A-Za-z0-9+/]+={0,3}$`, `first: { app?, environment,
       name }`), strict;
     - `schemaVersion` stays `1`; every existing report test passes unchanged;
-    - the redaction pass covers `joinRequest`'s strings like the other plain fields.
+    - the redaction pass covers `joinRequest`'s names like the other plain fields, and leaves its
+      public key whole, as it leaves the sealed boxes;
+    - the sealed-secret sink seals a `repository` place only with that repository's key, passed
+      as its `repository` target, and refuses a missing or another repository's key.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/contracts --filter=@opscrew/core`, then `pnpm --filter @opscrew/core exec vitest run --maxWorkers=2 src/report`.
   - **Effort:** medium.
 
