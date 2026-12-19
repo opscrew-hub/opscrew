@@ -186,10 +186,10 @@ export {
   PublicPortSchema,
   PublicPortsSchema,
   publicPortsOf,
-  serverPublicPortsOf,
   type SharedPort,
   SharedPortSchema,
   SharedPortsSchema,
+  serverPublicPortsOf,
 } from "./public-ports";
 export {
   PYTHON_BUILD_FIELD_KINDS,

@@ -228,14 +228,16 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
         provider: "own",
         mode: "vps-compose",
         arch: "amd64",
-        shares: { firstAppDir: "../other-app", firstApp: "other-app" },
+        shares: { app: "other-app", provider: "hetzner" },
       },
       gameServer: {
         runtime: "linuxgsm",
         linuxgsm: { serverScript: "armarserver" },
       },
     });
+    // Feature 094: a native game shares a server only with its memoryMb, diskGb and ports.
     expect(shared.success).toBe(false);
+    expect(JSON.stringify(shared.error?.issues)).toMatch(/memoryMb|diskGb|ports/);
 
     const portainer = DeployPlanSchema.safeParse({
       ...basePlan(),
