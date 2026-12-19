@@ -56,6 +56,7 @@ import {
   EMPTY_MASK,
   FAIL2BAN_JAIL_PATH,
   fail2banJail,
+  GAME_DATA_ENTRIES,
   GRAFANA_ADMIN_CREDENTIAL,
   MAX_RECIPE_FILE_BYTES,
   MAX_STACK_FILE_BYTES,
@@ -83,6 +84,7 @@ import {
   runnerUnit,
   runtimeFilePath,
   SHARED_DIRS,
+  SNAPSHOTS_NAME,
   SSHD_BACKUP,
   SSHD_DROP_IN,
   SSHD_HEADER,
@@ -92,7 +94,6 @@ import {
   STORAGE_ROOT_ERE,
   SYSCTL_FILE,
   snapshotScheduleTag,
-  snapshotsDir,
   sshdDropIn,
   tunnelDir,
   tunnelProject,
@@ -3097,7 +3098,8 @@ fi`
       // The app's line of scheduled snapshots, by its tag at the end (letters, digits, dashes and
       // `#` mean themselves in an extended pattern).
       CRON_RE: `${snapshotScheduleTag(p.app)}$`,
-      SNAPSHOTS_DIR: snapshotsDir(p.app),
+      // The app's data in its folder (D17, #433): its snapshots and a game agent's data and log.
+      KEPT: [SNAPSHOTS_NAME, ...GAME_DATA_ENTRIES].join(" "),
       // Encryption-at-rest paths (Finding 8: own-server destroy --delete-data closes and removes
       // the LUKS2 container, artifacts, and unlock-key line when present).
       CRYPT_CONFIG: cryptConfigPath(p.app),
@@ -3122,10 +3124,25 @@ remove_dir() {
   fi
 }
 edge() { docker compose -p "$EDGE_PROJECT" -f "$EDGE_COMPOSE" "$@"; }
-# The app's snapshots are data (D17): without DELETE_DATA they stay in its folder.
-keeps_snapshots() { [ "$DELETE_DATA" != true ] && [ -d "$SNAPSHOTS_DIR" ] && [ ! -L "$SNAPSHOTS_DIR" ]; }
+# The app's snapshots (D17) and a game agent's world, backups, config recovery copies and action
+# log are data: without DELETE_DATA each of them that is a folder or a file (never a symbolic link,
+# which goes) stays in the app's folder. Their names, one per line.
+kept_entries() {
+  if [ "$DELETE_DATA" = true ]; then return 0; fi
+  for k in $KEPT; do
+    if { [ -d "$APP_DIR/$k" ] || [ -f "$APP_DIR/$k" ]; } && [ ! -L "$APP_DIR/$k" ]; then echo "$k"; fi
+  done
+}
 app_dir_gone() {
-  if keeps_snapshots; then [ "$(ls -A "$APP_DIR")" = .snapshots ]; else [ ! -e "$APP_DIR" ]; fi
+  kept=$(kept_entries)
+  if [ -z "$kept" ]; then [ ! -e "$APP_DIR" ]; return; fi
+  [ "$(ls -A "$APP_DIR" | LC_ALL=C sort)" = "$(echo "$kept" | LC_ALL=C sort)" ]
+}
+# Everything in the app's folder but what kept_entries names, and what is in those folders.
+clear_app_dir() {
+  set --
+  for k in $(kept_entries); do set -- "$@" ! -path "$APP_DIR/$k" ! -path "$APP_DIR/$k/*"; done
+  find "$APP_DIR" -xdev -mindepth 1 "$@" -delete
 }`,
     verify: `  project_gone "$APP" "$DELETE_DATA" || return 1
   app_dir_gone || return 1
@@ -3176,10 +3193,9 @@ if [ -f "$EDGE_COMPOSE" ] && command -v docker >/dev/null 2>&1; then
     openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh </dev/null >/dev/null 2>&1 || true ;;
   esac
 fi
-if keeps_snapshots; then
-  # Everything in the app's folder but its snapshots.
-  find "$APP_DIR" -xdev -mindepth 1 ! -path "$SNAPSHOTS_DIR" ! -path "$SNAPSHOTS_DIR/*" -delete
-  app_dir_gone || fail "OpsCrew could not remove everything but the snapshots from $APP_DIR."
+if [ -n "$(kept_entries)" ]; then
+  clear_app_dir
+  app_dir_gone || fail "OpsCrew could not remove everything but the app's data from $APP_DIR."
 else
   remove_dir "$APP_DIR"
 fi

@@ -1,14 +1,18 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation in expected contents, not JavaScript templates.
+import { readFileSync } from "node:fs";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   DEFAULT_GAME_DATA_DIR,
   type DeployPlan,
   DeployPlanSchema,
+  GAME_CONFIG_LIMITS,
   GAME_SERVER_ACTIONS,
+  gameServerAgentOf,
 } from "@opscrew/plan-schema";
+import { GAME_CONFIG_SCRIPT, GAME_QUERY_SCRIPT } from "@opscrew/server-agent";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { testContext, testPlan } from "../__fixtures__/plans";
+import { noWebProcessPlan, testContext, testPlan } from "../__fixtures__/plans";
 import {
   GAME_AGENT_PROXY_SOCKET,
   GAME_AGENT_PROXY_SOCKET_DIR,
@@ -17,6 +21,7 @@ import {
   gameAgentReadPathPattern,
 } from "../addons/proxy";
 import { withServices } from "../catalog/__fixtures__/plans";
+import { drillCommand } from "../drill/script";
 import { IMAGES } from "../pins";
 import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
 import { inEnvironment, splitPlan, withProcesses } from "../workflow/__fixtures__/plans";
@@ -37,14 +42,17 @@ import {
   GAME_AGENT_CONTAINER_BOUNDS_PATH,
   GAME_AGENT_CONTAINER_CONTROL_DIR,
   GAME_AGENT_CONTAINER_DATA_DIR,
+  GAME_AGENT_CONTAINER_RECOVERY_DIR,
   GAME_AGENT_CONTROL_PREFIX,
   GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_NETWORK,
   GAME_AGENT_PROXY_SERVICE,
+  GAME_AGENT_RECOVERY_PREFIX,
   GAME_AGENT_SERVICE,
   GAME_CONSOLE_RELAY_SERVICE,
   GAME_CONSOLE_VOLUME,
+  GAME_QUERY_NETWORK,
   GAME_RCON_NETWORK,
   GAME_TMUX_VOLUME,
   type GameAgentBoundsManifest,
@@ -53,6 +61,9 @@ import {
   gameAgentAuditLogPath,
   gameAgentBoundsHash,
   gameAgentHostBoundsPath,
+  gameAgentManifestVersion,
+  gameAgentTypedConfigLine,
+  gameAgentWorkerVolumes,
   gameServerBoundsDisclosure,
   renderGameAgentBounds,
   renderGameAgentFiles,
@@ -622,22 +633,270 @@ describe("when gameServer.agent is enabled", () => {
   });
 });
 
-describe("typed writableConfigs before the typed agents (feature 089)", () => {
-  const typed = {
-    path: "server.json",
+describe("typed config grants (feature 089)", () => {
+  /** Arma Reforger's config, as plan.md D5 grants it; the input leaves most accesses out. */
+  const ARMA = {
+    path: "serverfiles/armarserver_config.json",
     format: "json",
     fields: [
-      { pointer: "/game/maxPlayers", access: "read-write", type: "integer", min: 1, max: 64 },
+      { pointer: "/game/name", type: "string", maxLength: 64 },
+      { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+      { pointer: "/game/visible", type: "boolean" },
+      { pointer: "/game/gameProperties/disableThirdPerson", type: "boolean" },
+      { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
     ],
   };
+  const ARK = {
+    path: "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini",
+    format: "ini",
+    requireStopped: true,
+    fields: [
+      {
+        pointer: "/ServerSettings/ServerPort",
+        type: "integer",
+        min: 1,
+        max: 65535,
+        access: "read",
+      },
+    ],
+  };
+  const LEGACY = { path: "server.properties", allowedKeys: ["motd"] };
+  const TYPED_AGENT = {
+    enabled: true,
+    dataDir: "data",
+    worldDir: "world",
+    allowedActions: ["status", "config-edit", "restart", "world-backup"],
+    writableConfigs: [ARMA, ARK, LEGACY],
+    backupLimits: { dir: "worlds", maxCount: 3, minFreeDiskMb: 1024 },
+  };
+  const typedPlan = () => gamePlan(TYPED_AGENT);
+  const legacyPlan = () => gamePlan({ ...TYPED_AGENT, writableConfigs: [LEGACY] });
+  const RECOVERY_MOUNT = `./${GAME_AGENT_RECOVERY_PREFIX}/data:${GAME_AGENT_CONTAINER_RECOVERY_DIR}`;
+  const servicesOf = (plan: DeployPlan) =>
+    (parse(renderCompose(plan, { opscrewVersion: VERSION }).content) as Compose).services;
 
-  it("passes a typed entry into the bounds unchanged, with no allowedKeys, and keeps legacy ones", () => {
-    const legacy = { path: "server.properties", allowedKeys: ["motd"] };
-    const bounds = buildGameAgentBounds(
-      gamePlan({ ...FULL_GAME_AGENT, writableConfigs: [typed, legacy] }),
+  it("gives the bounds manifest version 2 with a typed entry, and keeps version 1 without one", () => {
+    expect(gameAgentManifestVersion(typedPlan())).toBe(2);
+    expect(gameAgentManifestVersion(legacyPlan())).toBe(1);
+    expect(buildGameAgentBounds(typedPlan())?.schemaVersion).toBe(2);
+    expect(buildGameAgentBounds(legacyPlan())?.schemaVersion).toBe(1);
+    // Version 2 is one line, its hash the one Compose and the approval note carry.
+    const bounds = renderGameAgentBounds(typedPlan())?.content ?? "";
+    expect(bounds.split("\n")).toHaveLength(2);
+    expect(JSON.parse(bounds)).toEqual(buildGameAgentBounds(typedPlan()));
+    expect(gameAgentBoundsHash(typedPlan())).toBe(sha256Hex(bounds));
+    expect(
+      servicesOf(typedPlan())[GAME_AGENT_SERVICE]?.environment?.OPSCREW_GAME_BOUNDS_SHA256,
+    ).toBe(sha256Hex(bounds));
+  });
+
+  it("spells out every typed field's access in the manifest, as the plan's schema outputs it", () => {
+    const [arma, ark, legacy] = buildGameAgentBounds(typedPlan())?.writableConfigs ?? [];
+    expect(arma).toEqual({
+      ...ARMA,
+      fields: ARMA.fields.map((field) => ({ access: "read-write", ...field })),
+    });
+    expect(ark).toEqual(ARK);
+    expect(legacy).toEqual(LEGACY);
+    // The plan's own parse already filled them in; a plan built by hand gets them too.
+    const unparsed = {
+      ...typedPlan(),
+      gameServer: { agent: { ...TYPED_AGENT, writableConfigs: [ARMA] } },
+    } as DeployPlan;
+    const fields = buildGameAgentBounds(unparsed)?.writableConfigs[0];
+    expect(fields && "fields" in fields ? fields.fields.map((f) => f.access) : []).toEqual([
+      "read-write",
+      "read-write",
+      "read-write",
+      "read-write",
+      "read",
+    ]);
+  });
+
+  it("keeps the manifest at the largest grants the schema allows under 48 KiB (SC-8908)", () => {
+    /** The plan with every action and `writableConfigs`, when the schema takes it. */
+    const plan = (writableConfigs: unknown[]) =>
+      DeployPlanSchema.safeParse({
+        ...recreateBase(),
+        gameServer: {
+          agent: {
+            ...TYPED_AGENT,
+            console: "rcon",
+            rcon: { port: 25575, passwordVar: "RCON_PASSWORD" },
+            allowedActions: [...GAME_SERVER_ACTIONS],
+            updateLimits: { requireBackupFirst: true, buildMarkerPath: "version.txt" },
+            writableConfigs,
+          },
+        },
+      });
+    /** `count` fields of `field`'s shape, 50 to a file, each pointer `extra` characters longer. */
+    const grant =
+      (field: (pointer: string) => Record<string, unknown>, count: number) => (extra: number) =>
+        Array.from({ length: Math.ceil(count / GAME_CONFIG_LIMITS.fieldsPerFile) }, (_, f) => ({
+          path: `c${f}.json`,
+          format: "json",
+          fields: Array.from(
+            { length: Math.min(GAME_CONFIG_LIMITS.fieldsPerFile, count - f * 50) },
+            (_, i) => field(`/f${f}/k${String(i).padStart(2, "0")}${"x".repeat(extra)}`),
+          ),
+        }));
+    /** The plan with the largest `grow` the schema still takes. */
+    const largest = (grow: (n: number) => unknown[]): DeployPlan => {
+      let n = 1;
+      while (plan(grow(n + 1)).success) n += 1;
+      const most = plan(grow(n));
+      if (!most.success) throw new Error("The schema takes no such grant.");
+      return most.data;
+    };
+    const ENUM = Array.from({ length: 32 }, (_, i) => `v${i}`);
+    const plans = [
+      // 400 fields, their pointers grown to the budget.
+      largest(
+        grant((pointer) => ({ pointer, type: "integer", min: 1, max: 2, access: "read" }), 400),
+      ),
+      largest(
+        grant(
+          (pointer) => ({ pointer, type: "string", maxLength: 256, enum: ENUM.slice(0, 2) }),
+          400,
+        ),
+      ),
+      // As many fields with 32-value enums as fit.
+      largest((count) =>
+        grant((pointer) => ({ pointer, type: "string", maxLength: 8, enum: ENUM }), count)(0),
+      ),
+    ];
+    for (const most of plans) {
+      const configs = JSON.stringify(gameServerAgentOf(most)?.writableConfigs);
+      expect(new TextEncoder().encode(configs).length).toBeGreaterThan(39 * 1024);
+      const bounds = renderGameAgentBounds(most)?.content ?? "";
+      expect(new TextEncoder().encode(bounds).length).toBeLessThan(48 * 1024);
+    }
+    // Indented, the enums' manifest would pass even the agents' 64 KiB limits.
+    const enums = renderGameAgentBounds(plans[2] as DeployPlan)?.content ?? "";
+    expect(JSON.stringify(JSON.parse(enums), null, 2).length).toBeGreaterThan(64 * 1024);
+  });
+
+  it("mounts the recovery folder in opscrew-game-agent alone, only with a typed entry", () => {
+    const services = servicesOf(typedPlan());
+    expect(services[GAME_AGENT_SERVICE]?.volumes).toContain(RECOVERY_MOUNT);
+    expect(services[GAME_AGENT_SERVICE]?.volumes).toContain(
+      `./${GAME_AGENT_DATA_PREFIX}/data:${GAME_AGENT_CONTAINER_DATA_DIR}`,
     );
-    expect(bounds?.writableConfigs).toEqual([typed, legacy]);
-    expect(bounds?.writableConfigs[0]).not.toHaveProperty("allowedKeys");
+    for (const [name, service] of Object.entries(services)) {
+      if (name === GAME_AGENT_SERVICE) continue;
+      expect(JSON.stringify(service.volumes ?? []), name).not.toContain(GAME_AGENT_RECOVERY_PREFIX);
+    }
+    expect(gameAgentAppVolumes(typedPlan()).join()).not.toContain(GAME_AGENT_RECOVERY_PREFIX);
+    expect(gameAgentWorkerVolumes(typedPlan()).join()).not.toContain(GAME_AGENT_RECOVERY_PREFIX);
+    expect(renderCompose(legacyPlan()).content).not.toContain(GAME_AGENT_RECOVERY_PREFIX);
+  });
+
+  it("makes the recovery folder with mkdir -m 0700 for the deploy and the restore drill, only with a typed entry", () => {
+    const deploy = workflowWithScripts(typedPlan(), testContext()).content;
+    expect(deploy).toContain(
+      "mkdir -p game-data/data game-data/data/world game-backups/worlds && mkdir -p -m 0700 game-config-recovery/data && touch game-agent.audit.jsonl",
+    );
+    expect(workflowWithScripts(legacyPlan(), testContext()).content).not.toContain(
+      GAME_AGENT_RECOVERY_PREFIX,
+    );
+    const withDrill = (plan: DeployPlan) =>
+      DeployPlanSchema.parse({ ...plan, snapshots: { ...plan.snapshots, schedule: {} } });
+    const drill = drillCommand(withDrill(typedPlan())).join("\n");
+    expect(drill).toContain(
+      '"$_drill_dir"/game-backups/worlds && mkdir -p -m 0700 "$_drill_dir"/game-config-recovery/data) || drill_finish failed files',
+    );
+    expect(drillCommand(withDrill(legacyPlan())).join("\n")).not.toContain(
+      GAME_AGENT_RECOVERY_PREFIX,
+    );
+  });
+
+  it("renders the agent in typed mode only with a typed entry", () => {
+    const script = (plan: DeployPlan) =>
+      renderGameAgentFiles(plan).find((file) => file.path.endsWith("/game-agent.mjs"))?.content ??
+      "";
+    const typed = script(typedPlan());
+    expect(typed).toContain(GAME_CONFIG_SCRIPT.trimEnd());
+    expect(typed).toContain('const RECOVERY_ROOT = "/game-config-recovery";');
+    expect(typed).toContain(
+      'const CONFIG_CAPABILITY = {"protocol":1,"formats":{"json":1,"ini":1,"properties":1,"keyvalue":1}};',
+    );
+    expect(typed).toContain("actions: bounds.allowedActions, config: CONFIG_CAPABILITY }");
+    const legacy = script(legacyPlan());
+    expect(legacy).toBe(
+      readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8"),
+    );
+    expect(legacy).not.toContain("OpsCrewGameConfig");
+  });
+
+  it("lists every typed file with its read-write fields in the approval note, the disclosure unchanged", () => {
+    const line = gameAgentTypedConfigLine(typedPlan());
+    expect(line).toBe(
+      "Typed game config grants (ADR 0043, 2026-12-16 amendment): config-edit reads the granted fields of these files and changes only the read-write ones, within their types and limits, and can undo its last change to each: " +
+        "serverfiles/armarserver_config.json (json): owners may change /game/name, /game/maxPlayers, /game/visible, /game/gameProperties/disableThirdPerson; 1 field more read-only; " +
+        "ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini (ini) (changed only while the game is stopped): 1 field, all read-only.",
+    );
+    const note = gameAgentApprovalNote(typedPlan()) ?? "";
+    expect(note).toContain(`a new hash-approved host plan). ${line} `);
+    expect(note).toContain(gameAgentBoundsHash(typedPlan()));
+    // The disclosure, which the manifest carries, is the same with or without typed entries.
+    expect(gameServerBoundsDisclosure(typedPlan())).toBe(gameServerBoundsDisclosure(legacyPlan()));
+    expect(buildGameAgentBounds(typedPlan())?.disclosure).toBe(
+      buildGameAgentBounds(legacyPlan())?.disclosure,
+    );
+    expect(note.endsWith(gameServerBoundsDisclosure(typedPlan()))).toBe(true);
+    // Without a typed entry, or without config-edit to read them, no line.
+    expect(gameAgentTypedConfigLine(legacyPlan())).toBeUndefined();
+    expect(gameAgentApprovalNote(legacyPlan())).not.toContain("Typed game config grants");
+    expect(
+      gameAgentTypedConfigLine(gamePlan({ ...TYPED_AGENT, allowedActions: ["status"] })),
+    ).toBeUndefined();
+  });
+
+  describe("natively", () => {
+    const nativePlan = (writableConfigs: unknown[]) =>
+      DeployPlanSchema.parse({
+        ...noWebProcessPlan({ provider: "own" }),
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "arkserver" },
+          agent: {
+            enabled: true,
+            console: "linuxgsm",
+            allowedActions: ["status", "config-edit"],
+            writableConfigs,
+          },
+        },
+      });
+    const SECTION = {
+      path: "serverfiles/ShooterGame/Saved/Config/LinuxServer/Game.ini",
+      format: "ini",
+      fields: [
+        // Tokens NATIVE_CONFIG_KEY would refuse: sections with slashes and with a space.
+        { pointer: "/~1Script~1ShooterGame.ShooterGameMode/bUseCorpseLocator", type: "boolean" },
+        { pointer: "/Server Settings/MaxPlayers", type: "integer", min: 1, max: 70 },
+      ],
+    };
+
+    it("checks typed entries' tokens by the pointer rule, and legacy keys by NATIVE_CONFIG_KEY", () => {
+      const plan = nativePlan([SECTION, LEGACY]);
+      expect(() => checkGameServerAgent(plan)).not.toThrow();
+      expect(buildGameAgentBounds(plan)?.schemaVersion).toBe(2);
+      // A legacy key outside NATIVE_CONFIG_KEY is still refused.
+      const badKey = nativePlan([{ path: "server.cfg", allowedKeys: ["Max Players"] }]);
+      expect(() => checkGameServerAgent(badKey)).toThrow(
+        "A native game config key cannot be safely edited.",
+      );
+      // A typed token the pointer rule refuses (secret-shaped) never reaches the agent.
+      const secret = structuredClone(plan);
+      const entry = secret.gameServer?.agent?.writableConfigs?.[0];
+      if (entry === undefined || !("fields" in entry)) throw new Error("no typed entry");
+      entry.fields = [
+        { pointer: "/ServerSettings/AdminPassword", type: "boolean", access: "read" },
+      ];
+      expect(() => checkGameServerAgent(secret)).toThrow(
+        "The LinuxGSM agent has incomplete or unsafe action bounds.",
+      );
+    });
   });
 });
 
@@ -1008,6 +1267,166 @@ describe("console: rcon, the game's RCON on a private network", () => {
     expect(doc.services.app).toEqual(without.services.app);
     expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([GAME_AGENT_NETWORK]);
     expect(gameServerBoundsDisclosure(gamePlan(noCommand))).not.toContain("RCON");
+  });
+});
+
+describe("query: player counts from the game's query port (feature 090)", () => {
+  const QUERY = { protocol: "a2s", port: 27016 };
+  const STATUS_AGENT = {
+    enabled: true,
+    dataDir: "mc-data",
+    appDataPath: "/data",
+    allowedActions: ["status", "restart"],
+  };
+  const QUERY_AGENT = { ...STATUS_AGENT, query: QUERY };
+  const RCON_QUERY_AGENT = {
+    ...QUERY_AGENT,
+    console: "rcon",
+    rcon: { port: 25575, passwordVar: "RCON_PASSWORD" },
+    allowedActions: ["status", "console-command", "restart"],
+  };
+  const { query: _query, ...RCON_AGENT } = RCON_QUERY_AGENT;
+  const named = (name: string): DeployPlan => {
+    const base = recreateBase();
+    return { ...base, app: { ...base.app, name } };
+  };
+  const script = (plan: DeployPlan) =>
+    renderGameAgentFiles(plan).find((file) => file.path.endsWith("/game-agent.mjs"))?.content ?? "";
+
+  it("carries query in the bounds only when the plan has it, without a schema version change", () => {
+    const bounds = buildGameAgentBounds(gamePlan(QUERY_AGENT));
+    expect(bounds?.query).toEqual(QUERY);
+    expect(bounds?.schemaVersion).toBe(1);
+    for (const agent of [STATUS_AGENT, RCON_AGENT, FULL_GAME_AGENT]) {
+      expect(buildGameAgentBounds(gamePlan(agent))).not.toHaveProperty("query");
+    }
+    // The bounds hash changes with the query, and with its port.
+    const hash = gameAgentBoundsHash(gamePlan(QUERY_AGENT));
+    expect(hash).not.toBe(gameAgentBoundsHash(gamePlan(STATUS_AGENT)));
+    expect(
+      gameAgentBoundsHash(gamePlan({ ...QUERY_AGENT, query: { ...QUERY, port: 27015 } })),
+    ).not.toBe(hash);
+  });
+
+  it("renders the agent in query mode only with a query", () => {
+    const query = script(gamePlan(QUERY_AGENT));
+    expect(query).toContain(GAME_QUERY_SCRIPT.trimEnd());
+    expect(query).toContain('import dgram from "node:dgram";');
+    expect(query).toContain("const QUERY_HOST = SERVICE;");
+    for (const agent of [STATUS_AGENT, RCON_AGENT, FULL_GAME_AGENT]) {
+      const legacy = script(gamePlan(agent));
+      expect(legacy).not.toContain("OpsCrewGameQuery");
+      expect(legacy).not.toContain("node:dgram");
+      expect(legacy).not.toContain("QUERY_HOST");
+    }
+    expect(script(gamePlan(STATUS_AGENT))).toBe(
+      readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8"),
+    );
+  });
+
+  it("puts the game and the agent alone on an internal game-query network, publishing nothing", () => {
+    const plan = gamePlan(QUERY_AGENT);
+    const doc = parse(renderCompose(plan, { opscrewVersion: VERSION }).content) as Compose;
+    const without = parse(
+      renderCompose(gamePlan(STATUS_AGENT), { opscrewVersion: VERSION }).content,
+    ) as Compose;
+
+    expect(doc.networks).toEqual({ ...without.networks, [GAME_QUERY_NETWORK]: { internal: true } });
+    const onQuery = Object.entries(doc.services)
+      .filter(([, svc]) => JSON.stringify(svc.networks ?? []).includes(GAME_QUERY_NETWORK))
+      .map(([name]) => name);
+    expect(onQuery).toEqual(["app", GAME_AGENT_SERVICE]);
+    expect(doc.services.app?.networks).toEqual(["internal", GAME_QUERY_NETWORK]);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([
+      GAME_AGENT_NETWORK,
+      GAME_QUERY_NETWORK,
+    ]);
+    // Nothing else of the two services changes: nothing is published, nothing is mounted.
+    for (const name of ["app", GAME_AGENT_SERVICE, GAME_AGENT_PROXY_SERVICE]) {
+      const { networks: _a, environment: _b, ...rest } = doc.services[name] as Service;
+      const { networks: _c, environment: _d, ...before } = without.services[name] as Service;
+      expect(rest, name).toEqual(before);
+    }
+    expect(doc.services.app?.ports).toBeUndefined();
+    expect(doc.services[GAME_AGENT_SERVICE]?.ports).toBeUndefined();
+    expect(doc.services[GAME_AGENT_SERVICE]?.expose).toBeUndefined();
+    // The scoped proxy's Caddyfile gains no route.
+    const caddyfile = (agent: Record<string, unknown>) =>
+      renderGameAgentFiles(gamePlan(agent)).find((file) => file.path.endsWith("/Caddyfile"))
+        ?.content;
+    expect(caddyfile(QUERY_AGENT)).toBe(caddyfile(STATUS_AGENT));
+    expect(caddyfile(RCON_QUERY_AGENT)).toBe(caddyfile(RCON_AGENT));
+  });
+
+  it("keeps RCON's network beside the query's, each with its own reason", () => {
+    const doc = parse(renderCompose(gamePlan(RCON_QUERY_AGENT)).content) as Compose;
+    expect(doc.services.app?.networks).toEqual(["internal", GAME_RCON_NETWORK, GAME_QUERY_NETWORK]);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([
+      GAME_AGENT_NETWORK,
+      GAME_RCON_NETWORK,
+      GAME_QUERY_NETWORK,
+    ]);
+    expect(doc.networks[GAME_RCON_NETWORK]).toEqual({ internal: true });
+    expect(doc.networks[GAME_QUERY_NETWORK]).toEqual({ internal: true });
+  });
+
+  it("gives two apps each their own game-query network, and each bounds its own port", () => {
+    const first = gamePlan(QUERY_AGENT, named("arma"));
+    const second = gamePlan({ ...QUERY_AGENT, query: { ...QUERY, port: 17777 } }, named("cs"));
+    for (const [plan, port] of [
+      [first, 27016],
+      [second, 17777],
+    ] as const) {
+      const doc = parse(renderCompose(plan).content) as Compose;
+      // Compose scopes a network to its project, the app's name.
+      expect(doc.networks[GAME_QUERY_NETWORK]).toEqual({ internal: true });
+      expect(doc.networks[GAME_QUERY_NETWORK]).not.toHaveProperty("name");
+      expect(doc.networks[GAME_QUERY_NETWORK]).not.toHaveProperty("external");
+      expect(buildGameAgentBounds(plan)?.query).toEqual({ protocol: "a2s", port });
+    }
+  });
+
+  it("names the protocol and the port in the approval note, and the network in the disclosure", () => {
+    const plan = gamePlan(QUERY_AGENT);
+    const note = gameAgentApprovalNote(plan) ?? "";
+    expect(note).toContain("a2s");
+    expect(note).toContain("port 27016");
+    expect(note).toContain("asks the game itself, on the server");
+    const disclosure = gameServerBoundsDisclosure(plan);
+    expect(disclosure).toContain(
+      `With a game query, the agent and the game share a network, \`${GAME_QUERY_NETWORK}\`, that no other container joins: a tampered agent can reach any port of the game's container on it, not only the query port (Docker can't limit a network to one port), as with RCON's network.`,
+    );
+    expect(buildGameAgentBounds(plan)?.disclosure).toBe(disclosure);
+    expect(note).toContain(disclosure);
+    // Without a query, both texts are as they were.
+    const without = gamePlan(STATUS_AGENT);
+    expect(gameServerBoundsDisclosure(without)).toBe(
+      disclosure.replace(/ With a game query, .*$/, ""),
+    );
+    expect(gameAgentApprovalNote(without)).not.toContain("a2s");
+    expect(gameAgentApprovalNote(without)).not.toContain("query");
+  });
+
+  it("adds no Docker sentence to a native plan's disclosure, but names the query in its note", () => {
+    const native = (query?: object) =>
+      DeployPlanSchema.parse({
+        ...noWebProcessPlan({ provider: "own" }),
+        gameServer: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          agent: {
+            enabled: true,
+            console: "linuxgsm",
+            allowedActions: ["status", "restart"],
+            ...(query === undefined ? {} : { query }),
+          },
+        },
+      });
+    const plan = native({ protocol: "a2s", port: 17777 });
+    expect(gameServerBoundsDisclosure(plan)).toBe(gameServerBoundsDisclosure(native()));
+    expect(gameAgentApprovalNote(plan)).toContain("a2s on port 17777");
+    expect(buildGameAgentBounds(plan)?.query).toEqual({ protocol: "a2s", port: 17777 });
+    expect(buildGameAgentBounds(native())).not.toHaveProperty("query");
   });
 });
 

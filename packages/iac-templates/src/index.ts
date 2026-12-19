@@ -154,6 +154,7 @@ export {
   GAME_AGENT_NETWORK,
   GAME_AGENT_PROXY_MEMORY_MB,
   GAME_AGENT_PROXY_SERVICE,
+  GAME_AGENT_RECOVERY_PREFIX,
   GAME_AGENT_SERVICE,
   GAME_AGENT_UPDATE_REQUEST_FILE,
   type GameAgentBoundsManifest,
@@ -162,7 +163,9 @@ export {
   gameAgentAuditLogPath,
   gameAgentBoundsHash,
   gameAgentHostBoundsPath,
+  gameAgentManifestVersion,
   gameAgentServices,
+  gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   renderGameAgentBounds,
   renderGameAgentFiles,
@@ -172,7 +175,13 @@ export {
   commandHealthStartPeriodSeconds,
   commandHealthWaitSeconds,
 } from "./runtime/healthcheck";
-export { linuxGsmProcessCommand, linuxGsmService } from "./runtime/linuxgsm";
+export {
+  hasRemoteServices,
+  linuxGsmProcessCommand,
+  linuxGsmService,
+  type NativeRemoteService,
+  nativeRemoteServices,
+} from "./runtime/linuxgsm";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";

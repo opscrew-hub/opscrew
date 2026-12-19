@@ -79,7 +79,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
 
 ## Wave 2: the workflow and the unit
 
-- [ ] T9302 [P] The native workflow deploys services on extra servers
+- [x] T9302 [P] The native workflow deploys services on extra servers
   - **Owns:**
     - in `packages/iac-templates/src/`:
       - `workflow/index.ts`: the refusal in `renderWorkflowFiles`, `linuxGsmWorkflow`,
@@ -128,7 +128,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates`, then `pnpm --filter @opscrew/iac-templates exec vitest run --maxWorkers=2`.
   - **Effort:** high.
 
-- [ ] T9303 [P] The game's unit starts after the private network
+- [x] T9303 [P] The game's unit starts after the private network
   - **Owns:** in `packages/connectors/ssh-host/src/`, `linuxgsm.ts` (`LinuxGsmUnitInput`,
     `renderLinuxGsmUnit`, `PlanLinuxGsmOptions`, `planLinuxGsm`) and its tests.
   - **Reads:** D5, D8; spec FR-9320; research.md R5.
@@ -148,7 +148,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
 
 ## Wave 3: provision, design, retarget; the summary and the runbook
 
-- [ ] T9304 [P] The design summary and the runbook
+- [x] T9304 [P] The design summary and the runbook
   - **Owns:**
     - in `packages/agents/src/design/run.ts`, the native lines of the design summary only (near the
       `linuxGsmLines`, about line 2436), with their test;
@@ -168,10 +168,16 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **unchanged** without a service on another server: the summary's lines and the runbook,
       byte for byte (snapshots);
     - neither prints a secret.
+  - **Accept also (lead, from T9304's report):** for a native game with a service on another server,
+    the runbook's "Database" row in At a glance, "## Components" (`components.ts`), the network table's
+    `app` row (`network.ts`) and the own-server "Backups" section (`own.ts`) name the service's real
+    server and say nothing Docker-only about the game host; `serverCommands` gives the extra server's
+    full ssh line the way a Docker app's runbook does (`runbook/index.ts` passes what it needs). Owns
+    grows by those files. A Docker app with extra servers keeps its text byte for byte.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/iac-templates`, then `pnpm --filter @opscrew/iac-templates exec vitest run src/runbook --maxWorkers=2`, then `pnpm --filter @opscrew/agents exec vitest run src/design --maxWorkers=2`.
   - **Effort:** medium.
 
-- [ ] T9305 [P] Provision, the move refusal and the retarget refusal
+- [x] T9305 [P] Provision, the move refusal and the retarget refusal
   - **Owns:**
     - in `packages/agents/src/`:
       - `provision/run.ts`: the refusal at about line 683 goes; a native plan with `move` is refused
@@ -207,6 +213,12 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **drift** compares the unit with the ordering lines and reports nothing on a fresh install;
     - **unchanged:** a native game on one host and a Docker app with extra servers provision as
       before (their existing tests pass unchanged).
+  - **Accept also (lead, from T9305's review):** the retarget refusal runs in `retarget/run.ts` right after reading the plan, before the web-process check and any phase, connection or file; design's native move refusal runs in `design/placement.ts` before the extra-server loop (no login prompt, connection, catalog call or `.opscrew/server.json` write); `move/index.ts`'s `finishMove` refuses a native plan too. Each is tested at the command level, and provision's refusal of a hand-edited native placement with no `move` has its own no-side-effect test. Owns grows by those three files and their tests.
+  - **Accept also (lead, from T9305's re-review):** a native game already deployed on one host, with no `deployment.placement` recorded, can add a service that never ran on another server: provision records `placement` for every native plan (`provision/servers.ts`, `withPlacement`), and design and provision count a service as running only when it ran (in the recorded placement, or, with none recorded, in the plan last provisioned when that is known). A test deploys a one-host native game with no placement record and adds `db` on `data`. Owns grows by `provision/servers.ts` and its test.
+  - **Accept also (lead, from T9305's third review):** what ran is read from the committed copy of the game host's Compose file (`HEAD`), so a `--plan-only` run or a failed one never makes a new service count as run; `opscrew verify` records, for a native plan with no placement, what ran (`withRanPlacement`), never the hand-edited `services[].server`; a Compose file with an empty `services:` key fails closed. Owns grows by `verify/run.ts` and its test.
+  - **Accept also (T9302's report):** provision writes each extra server's Compose file for a native
+    plan (`agents/provision/render.ts`, `renderServerCompose`), with a test of a native plan whose
+    database is on `data`.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run src/provision src/design src/retarget src/drift --maxWorkers=2`.
   - **Effort:** high.
 
@@ -237,6 +249,7 @@ Two layouts, each with two launchers (SC-9302). Every name, address and key is s
     - **removing `data`** from `servers` once nothing runs there asks for its typed name, as for a
       Docker app;
     - no output holds a fixture secret.
+  - **Accept also (lead, from T9304's report):** the runbook's "Tear it down" (`runbook/index.ts`, `own.ts`) says what destroy does with a service's data on an owned extra server (`data`), matching destroy's behaviour, with a test.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run src/status src/verify src/secure src/drift src/logs src/snapshot src/destroy --maxWorkers=2`.
   - **Effort:** high.
 

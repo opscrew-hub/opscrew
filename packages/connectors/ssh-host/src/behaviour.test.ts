@@ -2,6 +2,7 @@
  * The host scripts' behaviour in a real POSIX shell: real files under a temporary root, stubbed
  * commands for everything that would change the machine (see `__fixtures__/shell-harness.ts`).
  */
+import { spawnSync } from "node:child_process";
 import { readdirSync, rmSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { portainerDesired, portainerPassword } from "./__fixtures__/helpers";
@@ -21,6 +22,17 @@ import {
 
 const KEY =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAK opscrew-deploy";
+
+/**
+ * A symbolic link at `path` to `target` (both under the harness's root). Git Bash makes a copy for
+ * `ln -s` unless told otherwise; `winsymlinks:lnk` makes a link it sees as one.
+ */
+function symlink(h: ShellHarness, target: string, path: string): void {
+  const run = spawnSync("sh", ["-c", `ln -s '${h.posix(target)}' '${h.posix(path)}'`], {
+    env: { ...process.env, MSYS: "winsymlinks:lnk" },
+  });
+  if (run.status !== 0) throw new Error(`ln -s failed: ${run.stderr}`);
+}
 
 function scriptsFor(
   purpose: HostPlan["purpose"],
@@ -954,6 +966,98 @@ esac`,
       expect(again.status, again.stderr).toBe(0);
       expect(h.exists("/srv/apps/shop")).toBe(false);
       expect(h.run(wipe.verify).status).toBe(0);
+    });
+
+    it("keeps a game agent's world, backups, recovery copies and log without deleteData, and deletes them with it", () => {
+      const h = harness();
+      h.stub("docker", DOCKER);
+      h.write("/state/active.docker", "");
+      h.write("/srv/apps/shop/compose.yaml", "name: shop\n");
+      h.write("/srv/apps/shop/game-agent.env", "TOKEN=x\n");
+      h.write("/srv/apps/shop/game-control/world/request", "update\n");
+      h.write("/srv/apps/shop/game-data/world/level.dat", "world\n");
+      h.write("/srv/apps/shop/game-backups/world/20261218T090000Z.tar.gz", "backup\n");
+      h.write("/srv/apps/shop/game-config-recovery/world/server.properties", "motd=x\n");
+      h.write("/srv/apps/shop/game-agent.audit.jsonl", '{"action":"restart"}\n');
+      h.write("/srv/apps/shop/.snapshots/20261106T190000Z/about.json", "{}\n");
+      const keep = teardown(false);
+      expect(h.run(keep.verify).status).not.toBe(0);
+      const run = h.run(keep.apply);
+      expect(run.status, run.stderr).toBe(0);
+      expect(h.read("/srv/apps/shop/game-data/world/level.dat")).toBe("world\n");
+      expect(h.read("/srv/apps/shop/game-backups/world/20261218T090000Z.tar.gz")).toBe("backup\n");
+      expect(h.read("/srv/apps/shop/game-config-recovery/world/server.properties")).toBe(
+        "motd=x\n",
+      );
+      expect(h.read("/srv/apps/shop/game-agent.audit.jsonl")).toBe('{"action":"restart"}\n');
+      expect(readdirSync(h.native("/srv/apps/shop")).sort()).toEqual([
+        ".snapshots",
+        "game-agent.audit.jsonl",
+        "game-backups",
+        "game-config-recovery",
+        "game-data",
+      ]);
+      expect(h.run(keep.verify).status).toBe(0);
+
+      const wipe = teardown(true);
+      expect(h.run(wipe.verify).status).not.toBe(0);
+      const again = h.run(wipe.apply);
+      expect(again.status, again.stderr).toBe(0);
+      expect(h.exists("/srv/apps/shop")).toBe(false);
+      expect(h.run(wipe.verify).status).toBe(0);
+    });
+
+    it("keeps a game's world alone without snapshots", () => {
+      const h = harness();
+      h.stub("docker", DOCKER);
+      h.write("/state/active.docker", "");
+      h.write("/srv/apps/shop/compose.yaml", "name: shop\n");
+      h.write("/srv/apps/shop/game-data/world/level.dat", "world\n");
+      const { apply, verify } = teardown(false);
+      const run = h.run(apply);
+      expect(run.status, run.stderr).toBe(0);
+      expect(readdirSync(h.native("/srv/apps/shop"))).toEqual(["game-data"]);
+      expect(h.read("/srv/apps/shop/game-data/world/level.dat")).toBe("world\n");
+      expect(h.run(verify).status).toBe(0);
+    });
+
+    it("never keeps or follows a symbolic link in a game data folder's place", () => {
+      const h = harness();
+      h.stub("docker", DOCKER);
+      h.write("/state/active.docker", "");
+      h.write("/srv/apps/shop/compose.yaml", "name: shop\n");
+      h.write("/srv/elsewhere/world/level.dat", "world\n");
+      symlink(h, "/srv/elsewhere", "/srv/apps/shop/game-data");
+      const isLink = "if [ -L /srv/apps/shop/game-data ]; then echo link; fi";
+      expect(h.run(isLink).stdout.trim()).toBe("link");
+      const { apply, verify } = teardown(false);
+      const run = h.run(apply);
+      expect(run.status, run.stderr).toBe(0);
+      // The link went with the app's folder; the folder it pointed to stays as it was.
+      expect(h.run(isLink).stdout.trim()).toBe("");
+      expect(h.exists("/srv/apps/shop")).toBe(false);
+      expect(h.read("/srv/elsewhere/world/level.dat")).toBe("world\n");
+      expect(h.run(verify).status).toBe(0);
+    });
+
+    it("deletes a symbolic link in a game data folder's place beside data it keeps, never following it", () => {
+      const h = harness();
+      h.stub("docker", DOCKER);
+      h.write("/state/active.docker", "");
+      h.write("/srv/apps/shop/compose.yaml", "name: shop\n");
+      h.write("/srv/apps/shop/.snapshots/20261106T190000Z/about.json", "{}\n");
+      h.write("/srv/elsewhere/world/level.dat", "world\n");
+      symlink(h, "/srv/elsewhere", "/srv/apps/shop/game-data");
+      const isLink = "if [ -L /srv/apps/shop/game-data ]; then echo link; fi";
+      expect(h.run(isLink).stdout.trim()).toBe("link");
+      const { apply, verify } = teardown(false);
+      const run = h.run(apply);
+      expect(run.status, run.stderr).toBe(0);
+      // Only the snapshots stay: the link went, and the folder it pointed to stays as it was.
+      expect(readdirSync(h.native("/srv/apps/shop"))).toEqual([".snapshots"]);
+      expect(h.read("/srv/apps/shop/.snapshots/20261106T190000Z/about.json")).toBe("{}\n");
+      expect(h.read("/srv/elsewhere/world/level.dat")).toBe("world\n");
+      expect(h.run(verify).status).toBe(0);
     });
 
     it("removes the shared edge with its containers, network, volumes and folder", () => {

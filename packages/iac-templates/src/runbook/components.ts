@@ -19,7 +19,7 @@ import { dataRoot } from "../runtime/data-root";
 import { runtimeDir } from "../runtime-dir";
 import { tunnelMode } from "../tunnel";
 import { planFilePath } from "../workflow/shared";
-import { cell, opscrew, runbookFolders } from "./shared";
+import { appServerLabel, cell, opscrew, runbookFolders, servicesOnExtraServers } from "./shared";
 
 /** True for an app in the user's Portainer, whose components are the app's stack. */
 function inPortainer(plan: DeployPlan): boolean {
@@ -63,6 +63,8 @@ function dataPlace(plan: DeployPlan, service: DeployPlan["services"][number]): s
  * external services; `backups` says how the server is backed up.
  */
 export function dataCell(plan: DeployPlan, backups: string, external: string): string {
+  const remote = servicesOnExtraServers(plan);
+  if (remote.length > 0) return splitDataCell(plan, remote, backups);
   const services = enabledServices(plan);
   const sqlite = plan.storage?.sqlite !== undefined;
   const stores = [
@@ -82,6 +84,56 @@ export function dataCell(plan: DeployPlan, backups: string, external: string): s
   return `${listText(stores)} on the server, data in ${listText(places)} (see Components); ${backups}`;
 }
 
+/** `PostgreSQL 17`. */
+function storeName(service: DeployPlan["services"][number]): string {
+  return `${serviceSpec(service.kind).title} ${service.version}`;
+}
+
+/**
+ * Where `services` (and the app's SQLite database, `sqlite`) keep their data on one server: its
+ * data folder, Docker volumes, or both.
+ */
+function dataPlaces(plan: DeployPlan, services: DeployPlan["services"], sqlite = false): string {
+  const folder = services.some((s) => serviceSpec(s.kind).namedVolume !== true);
+  const volumes = sqlite || services.some((s) => serviceSpec(s.kind).namedVolume === true);
+  return listText([
+    ...(folder ? [`\`${dataRoot(plan)}\``] : []),
+    ...(volumes ? ["Docker volumes"] : []),
+  ]);
+}
+
+/**
+ * {@link dataCell} of an app with services on extra servers (a native game's, 093; a Docker
+ * app's, #431): the app's server's services and SQLite, Garage on the storage server (076), then
+ * each extra server's services, each named with where its data is.
+ */
+function splitDataCell(
+  plan: DeployPlan,
+  remote: ReturnType<typeof servicesOnExtraServers>,
+  backups: string,
+): string {
+  const services = enabledServices(plan);
+  const serverOf = new Map(remote.map((r) => [r.service.name, r.server]));
+  const stored = services.filter((s) => storagePlace(plan, s) !== undefined);
+  const local = services.filter((s) => !serverOf.has(s.name) && !stored.includes(s));
+  const sqlite = plan.storage?.sqlite !== undefined;
+  const stores = [...local.map(storeName), ...(sqlite ? ["SQLite"] : [])];
+  const servers = [...new Set(remote.map((r) => r.server))];
+  const parts = [
+    ...(stores.length > 0
+      ? [
+          `${listText(stores)} on ${appServerLabel(plan)}, data in ${dataPlaces(plan, local, sqlite)}`,
+        ]
+      : []),
+    ...stored.map((s) => `${storeName(s)}, data in ${storagePlace(plan, s)}`),
+    ...servers.map((server) => {
+      const there = services.filter((s) => serverOf.get(s.name) === server);
+      return `${listText(there.map(storeName))} on the server \`${server}\`, data in ${dataPlaces(plan, there)} there`;
+    }),
+  ];
+  return `${parts.join("; ")} (see Components); ${backups}`;
+}
+
 /**
  * "Components": each container of the app's Compose project (on a server) or stack (in the
  * user's Portainer) with what it runs, its memory limit and where it keeps its data
@@ -95,6 +147,13 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
   const jobs = cron.filter((job) => job.enabled);
   const cronMb = cronMemoryMb(plan);
   const native = linuxGsmOf(plan);
+  // Services on other servers (a native game's, 093; a Docker app's, #431) get a table of their
+  // own, by server.
+  const remote = new Map(servicesOnExtraServers(plan).map((r) => [r.service.name, r.server]));
+  const serviceRow = (service: DeployPlan["services"][number], server?: string) => {
+    const spec = serviceSpec(service.kind);
+    return `| \`${service.name}\` |${server === undefined ? "" : ` \`${server}\` |`} ${spec.title} ${service.version} (${spec.licence.id}) | ${service.memoryMb} MB | ${dataPlace(plan, service)} |`;
+  };
   const rows = [
     native !== undefined
       ? `| LinuxGSM | \`${native.serverScript}\` | ${native.memoryMb === undefined ? "No unit limit" : `${native.memoryMb} MB`} | \`/srv/gamesrv/${plan.app.name}\` |`
@@ -108,10 +167,9 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     ...(cronMb === undefined
       ? []
       : [`| \`cron\` | the cron jobs below, with supercronic | ${cronMb} MB | |`]),
-    ...enabledServices(plan).map((service) => {
-      const spec = serviceSpec(service.kind);
-      return `| \`${service.name}\` | ${spec.title} ${service.version} (${spec.licence.id}) | ${service.memoryMb} MB | ${dataPlace(plan, service)} |`;
-    }),
+    ...enabledServices(plan)
+      .filter((service) => !remote.has(service.name))
+      .map((service) => serviceRow(service)),
     ...companionsOf(plan).map((companion) => {
       const mounts = (companion.volumes ?? []).map(
         (m) =>
@@ -131,7 +189,9 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
           "The game runs under systemd and owns its game ports.",
           ...(rows.length > 1
             ? [
-                `Supporting containers use the Compose project \`${project}\` in \`${appDir(plan)}\`.`,
+                remote.size > 0
+                  ? `Supporting containers on the game server use the Compose project \`${project}\` in \`${appDir(plan)}\`.`
+                  : `Supporting containers use the Compose project \`${project}\` in \`${appDir(plan)}\`.`,
               ]
             : []),
         ]
@@ -141,7 +201,7 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
             "limit, and none publishes a port.",
           ]
         : [
-            `The app runs as the Docker Compose project \`${project}\` in \`${appDir(plan)}\` on the server. Each component is a`,
+            `The app runs as the Docker Compose project \`${project}\` in \`${appDir(plan)}\` on ${remote.size > 0 ? "the app's server" : "the server"}. Each component is a`,
             webProcessOf(plan) === undefined
               ? "container with its own memory limit, and none publishes a port."
               : "container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.",
@@ -151,6 +211,19 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     "|---|---|---|---|",
     ...rows,
     "",
+    ...(remote.size === 0
+      ? []
+      : [
+          `On other servers, each in the Compose project \`${project}\` in \`${appDir(plan)}\` on its server:`,
+          "",
+          "| Component | Server | Runs | Memory limit | Data |",
+          "|---|---|---|---|---|",
+          ...enabledServices(plan).flatMap((service) => {
+            const server = remote.get(service.name);
+            return server === undefined ? [] : [serviceRow(service, server)];
+          }),
+          "",
+        ]),
   ];
   if (jobs.length > 0) {
     lines.push(

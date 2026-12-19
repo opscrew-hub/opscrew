@@ -1947,4 +1947,55 @@ describe.skipIf(!findExecutable("git"))("runRetarget: the app's origin TLS", () 
     expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
     expect(h.events).toEqual([]);
   });
+
+  it("refuses a Docker game with OpsCrew's game agent before any connection or file, naming its folders (#433)", async () => {
+    const h = await moveHarness();
+    const base = await readArtifact("plan", h.paths.files.plan);
+    const game = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { agent: { enabled: true, dataDir: "data", allowedActions: ["status"] } },
+    });
+    await writeArtifact("plan", h.paths.files.plan, game);
+    const before = await readFile(h.paths.files.plan, "utf8");
+
+    const error = await caught(run(h));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    const folder = `/srv/apps/${game.app.name}`;
+    expect(error.message).toContain(
+      `its game agent keeps the game's world, backups, config recovery copies and action log in ${folder} (game-data, game-backups, game-config-recovery and game-agent.audit.jsonl)`,
+    );
+    expect(error.message).toContain("Nothing was changed.");
+    expect(error.hint).toContain(
+      `copy ${folder}/game-data and ${folder}/game-backups off the server`,
+    );
+    // A snapshot alone stays on the server the move tears down: only an off-site copy keeps it.
+    expect(error.hint).toContain("`npx opscrew snapshot offsite on --to <bucket>`");
+    expect(error.hint).not.toContain("opscrew retarget --abort");
+    expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
+    expect(h.events).toEqual([]);
+  });
+
+  it("refuses a Docker game agent added during a started move, pointing to the abort and leaving the move as it is (#433)", async () => {
+    const h = await moveHarness();
+    crashAfter(h, "started");
+    await expect(run(h)).rejects.toThrow("interrupted");
+    const moving = await readArtifact("plan", h.paths.files.plan);
+    const game = DeployPlanSchema.parse({
+      ...moving,
+      deploy: { ...moving.deploy, strategy: "recreate" },
+      gameServer: { agent: { enabled: true, dataDir: "data", allowedActions: ["status"] } },
+    });
+    await writeArtifact("plan", h.paths.files.plan, game);
+    const before = await readFile(h.paths.files.plan, "utf8");
+    const mark = h.events.length;
+
+    const error = await caught(run(h));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("The move that already started is left as it is.");
+    expect(error.message).not.toContain("Nothing was changed.");
+    expect(error.hint).toContain("Run `opscrew retarget --abort` to stop the move");
+    expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
+    expect(h.events.slice(mark)).toEqual([]);
+  });
 });

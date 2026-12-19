@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { createSocket as createUdpSocket, type Socket as UdpSocket } from "node:dgram";
 import fs, {
   chmodSync,
   existsSync,
@@ -11,12 +12,19 @@ import fs, {
   statSync,
   writeFileSync,
 } from "node:fs";
+import fsp from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createServer as createTcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { fakeSecret } from "@opscrew/core/testing";
+import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
+import { GAME_QUERY_PROTOCOLS } from "@opscrew/plan-schema";
+import {
+  GAME_CONFIG_SCRIPT,
+  GAME_QUERY_PROTOCOLS_SPOKEN,
+  GameQuerySampleSchema,
+} from "@opscrew/server-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 import {
@@ -24,9 +32,14 @@ import {
   GAME_AGENT_CONTAINER_CONSOLE_DIR,
   GAME_AGENT_CONTAINER_CONTROL_DIR,
   GAME_AGENT_CONTAINER_DATA_DIR,
+  GAME_AGENT_CONTAINER_RECOVERY_DIR,
   GAME_AGENT_UPDATE_REQUEST_FILE,
 } from "./game-agent";
-import { renderGameAgentScript } from "./game-agent-script";
+import {
+  GAME_CONFIG_CAPABILITY,
+  GAME_CONFIG_EDIT_CHECKS,
+  renderGameAgentScript,
+} from "./game-agent-script";
 
 type Reply = Record<string, unknown>;
 interface Agent {
@@ -139,17 +152,23 @@ async function fakeDocker(socket: string): Promise<void> {
 }
 
 /**
- * The generated script as a module: its container folders moved under the test's folder, the
- * relay's reply and RCON's answer awaited for 300 ms, RCON reached on this computer, and
- * `handleAction` exported in place of the outbound connection `main()` would open.
+ * The generated script (`script`, the legacy-mode one by default) as a module: its container
+ * folders moved under the test's folder, the relay's reply and RCON's answer awaited for 300 ms,
+ * RCON reached on this computer, and `handleAction` (and `extra` exports) in place of the outbound
+ * connection `main()` would open.
  */
-async function loadAgent(): Promise<Agent> {
-  let script = renderGameAgentScript();
+async function loadAgent<T extends Agent = Agent>(
+  script = renderGameAgentScript(),
+  extra = "",
+): Promise<T> {
   const folders = [
     ["DATA_ROOT", GAME_AGENT_CONTAINER_DATA_DIR, "game-data"],
     ["BACKUP_ROOT", GAME_AGENT_CONTAINER_BACKUP_DIR, "game-backups"],
     ["CONTROL_ROOT", GAME_AGENT_CONTAINER_CONTROL_DIR, "game-control"],
     ["CONSOLE_ROOT", GAME_AGENT_CONTAINER_CONSOLE_DIR, "game-console"],
+    ...(script.includes("const RECOVERY_ROOT")
+      ? ([["RECOVERY_ROOT", GAME_AGENT_CONTAINER_RECOVERY_DIR, "game-config-recovery"]] as const)
+      : []),
   ] as const;
   for (const [name, mount, folder] of folders) {
     const line = `const ${name} = ${JSON.stringify(mount)};`;
@@ -164,11 +183,13 @@ async function loadAgent(): Promise<Agent> {
     expect(script).toContain(line);
     script = script.replace(line, local);
   }
+  // In query mode, the game's query is reached on this computer too.
+  script = script.replace("const QUERY_HOST = SERVICE;", 'const QUERY_HOST = "127.0.0.1";');
   const main = script.indexOf("main().catch(");
   expect(main).toBeGreaterThan(-1);
   const file = at(`agent-${randomBytes(4).toString("hex")}.mjs`);
-  writeFileSync(file, `${script.slice(0, main)}export { handleAction };\n`);
-  return (await import(pathToFileURL(file).href)) as Agent;
+  writeFileSync(file, `${script.slice(0, main)}export { handleAction };\n${extra}`);
+  return (await import(pathToFileURL(file).href)) as T;
 }
 
 beforeEach(async () => {
@@ -1070,5 +1091,887 @@ describe("the game-server agent's game-update", () => {
     expect(docker.filter((call) => call.startsWith("POST"))).toEqual([]);
     expect(readdirSync(at("game-backups"))).toEqual([]);
     expect(existsSync(at("game-control"))).toBe(false);
+  });
+});
+
+describe("the game-server agent's typed config-edit (feature 089)", () => {
+  /** Arma Reforger's config in the shape of LinuxGSM's default (research.md R4), fake secrets in it. */
+  const ARMA_TEXT = expandFakeSecrets(
+    [
+      "{",
+      '    "bindAddress": "",',
+      '    "bindPort": 2001,',
+      '    "rcon": {',
+      '        "address": "",',
+      '        "port": 19999,',
+      '        "password": "{{FAKE:generic-password:rcon}}",',
+      '        "permission": "monitor"',
+      "    },",
+      '    "game": {',
+      '        "name": "OpsCrew fixture server",',
+      '        "password": "{{FAKE:generic-password:game}}",',
+      '        "passwordAdmin": "{{FAKE:generic-password:admin}}",',
+      '        "admins" : [],',
+      '        "maxPlayers": 64,',
+      '        "visible": true,',
+      '        "gameProperties": {',
+      '            "serverMaxViewDistance": 2500,',
+      '            "disableThirdPerson": false',
+      "        },",
+      '        "mods": []',
+      "    }",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const SECRETS = ["rcon", "game", "admin"].map((seed) => fakeSecret("generic-password", seed));
+  const ARMA_PATCH = { "/game/maxPlayers": 48, "/game/gameProperties/disableThirdPerson": true };
+  const ARMA_PATCHED = ARMA_TEXT.replace('"maxPlayers": 64', '"maxPlayers": 48').replace(
+    '"disableThirdPerson": false',
+    '"disableThirdPerson": true',
+  );
+  const ARMA_FILE = "serverfiles/armarserver_config.json";
+  const ARMA = {
+    path: ARMA_FILE,
+    format: "json",
+    fields: [
+      { pointer: "/game/name", access: "read-write", type: "string", maxLength: 64 },
+      { pointer: "/game/maxPlayers", access: "read-write", type: "integer", min: 1, max: 128 },
+      { pointer: "/game/visible", access: "read-write", type: "boolean" },
+      {
+        pointer: "/game/gameProperties/disableThirdPerson",
+        access: "read-write",
+        type: "boolean",
+      },
+      { pointer: "/bindPort", access: "read", type: "integer", min: 1, max: 65535 },
+    ],
+  };
+  const LEGACY_FILE = "serverfiles/server.properties";
+  const LEGACY_TEXT = "# A server\nmotd=A server\npvp=true\n";
+  const TYPED = {
+    ...BOUNDS,
+    schemaVersion: 2,
+    allowedActions: ["status", "config-edit", "game-update"],
+    writableConfigs: [ARMA, { path: LEGACY_FILE, allowedKeys: ["motd"] }],
+  };
+  const arma = () => read(`game-data/${ARMA_FILE}`);
+  const temps = (folder: string) =>
+    readdirSync(at(folder)).filter((name) => name.includes(".tmp-"));
+  const configRequest = (op: string, more: Record<string, unknown> = {}) => ({
+    requestId: `${op}-${randomBytes(3).toString("hex")}`,
+    action: "config-edit",
+    op,
+    file: ARMA_FILE,
+    ...more,
+  });
+
+  interface TypedAgent extends Agent {
+    setUpdateInFlight(value: boolean): void;
+    CONFIG_CAPABILITY: object;
+  }
+  const loadTyped = () =>
+    loadAgent<TypedAgent>(
+      renderGameAgentScript({ typedConfigs: true }),
+      "export function setUpdateInFlight(value) { updateInFlight = value; }\nexport { CONFIG_CAPABILITY };\n",
+    );
+  const fixtureScript = () =>
+    readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8");
+
+  /** Reads the Arma file and returns its revision. */
+  async function revisionOf(agent: Agent): Promise<string> {
+    const reply = await agent.handleAction(TYPED, configRequest("read"));
+    expect(reply.ok).toBe(true);
+    return reply.revision as string;
+  }
+
+  /** The FileHandle methods a test faults. */
+  type HandleMethods = Record<
+    "write" | "sync" | "stat",
+    (this: unknown, ...args: unknown[]) => Promise<unknown>
+  >;
+
+  /** FileHandle's prototype, so a test can fault a handle's write, sync or stat. */
+  async function handlePrototype(): Promise<HandleMethods> {
+    const handle = await fsp.open(at("game-data/version.txt"));
+    const proto = Object.getPrototypeOf(handle) as HandleMethods;
+    await handle.close();
+    return proto;
+  }
+
+  beforeEach(() => {
+    mkdirSync(at("game-data/serverfiles"));
+    mkdirSync(at("game-config-recovery"));
+    writeFileSync(at(`game-data/${ARMA_FILE}`), ARMA_TEXT);
+    writeFileSync(at(`game-data/${LEGACY_FILE}`), LEGACY_TEXT);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("reads the granted fields with a revision, holding back the secrets and sending no other field", async () => {
+    const agent = await loadTyped();
+    const reply = await agent.handleAction(TYPED, configRequest("read", { requestId: "read-1" }));
+    expect(reply).toEqual({
+      ok: true,
+      requestId: "read-1",
+      op: "read",
+      file: ARMA_FILE,
+      format: "json",
+      adapter: "json@1",
+      revision: expect.stringMatching(/^r1\.[0-9a-f]{64}$/),
+      requireStopped: false,
+      running: true,
+      fields: [
+        {
+          pointer: "/game/name",
+          type: "string",
+          access: "read-write",
+          state: "set",
+          value: "OpsCrew fixture server",
+        },
+        {
+          pointer: "/game/maxPlayers",
+          type: "integer",
+          access: "read-write",
+          state: "set",
+          value: 64,
+        },
+        {
+          pointer: "/game/visible",
+          type: "boolean",
+          access: "read-write",
+          state: "set",
+          value: true,
+        },
+        {
+          pointer: "/game/gameProperties/disableThirdPerson",
+          type: "boolean",
+          access: "read-write",
+          state: "set",
+          value: false,
+        },
+        { pointer: "/bindPort", type: "integer", access: "read", state: "set", value: 2001 },
+      ],
+    });
+    expect(audit().at(-1)).toEqual({
+      ts: expect.any(String),
+      requestId: "read-1",
+      action: "config-edit",
+      op: "read",
+      file: ARMA_FILE,
+      adapter: "json@1",
+      outcome: "ok",
+    });
+    for (const secret of SECRETS) {
+      expect(JSON.stringify(reply)).not.toContain(secret);
+      expect(read("audit.jsonl")).not.toContain(secret);
+    }
+  });
+
+  it("patches two fields, changing only their bytes, keeps a recovery copy, and rolls back once", async () => {
+    const agent = await loadTyped();
+    const revision = await revisionOf(agent);
+    const patched = await agent.handleAction(
+      TYPED,
+      configRequest("patch", { requestId: "patch-1", revision, set: ARMA_PATCH }),
+    );
+    expect(patched).toEqual({
+      ok: true,
+      requestId: "patch-1",
+      op: "patch",
+      revision: expect.stringMatching(/^r1\./),
+      changed: ["/game/maxPlayers", "/game/gameProperties/disableThirdPerson"],
+      restartRequired: true,
+    });
+    expect(arma()).toBe(ARMA_PATCHED);
+    expect(temps("game-data/serverfiles")).toEqual([]);
+    const kept = readdirSync(at("game-config-recovery")).sort();
+    expect(kept).toHaveLength(2);
+    expect(kept.map((name) => name.replace(/^[0-9a-f]{64}/, ""))).toEqual([".copy", ".record"]);
+    expect(audit().at(-1)).toEqual({
+      ts: expect.any(String),
+      requestId: "patch-1",
+      action: "config-edit",
+      op: "patch",
+      file: ARMA_FILE,
+      adapter: "json@1",
+      pointers: ["/game/maxPlayers", "/game/gameProperties/disableThirdPerson"],
+      outcome: "ok",
+      restartRequired: true,
+    });
+    expect(read("audit.jsonl")).not.toContain('"48"');
+    expect(read("audit.jsonl")).not.toMatch(/:48\b/);
+
+    // A stale revision changes nothing.
+    const stale = await agent.handleAction(
+      TYPED,
+      configRequest("patch", { revision, set: { "/game/maxPlayers": 10 } }),
+    );
+    expect(stale).toMatchObject({ ok: false, op: "patch", code: "stale-revision" });
+    expect(stale.error).toContain("Read it again");
+    expect(arma()).toBe(ARMA_PATCHED);
+
+    const back = await agent.handleAction(
+      TYPED,
+      configRequest("rollback", { requestId: "rollback-1", revision: patched.revision }),
+    );
+    expect(back).toEqual({
+      ok: true,
+      requestId: "rollback-1",
+      op: "rollback",
+      revision,
+      changed: ["/game/maxPlayers", "/game/gameProperties/disableThirdPerson"],
+      restartRequired: true,
+    });
+    expect(arma()).toBe(ARMA_TEXT);
+    expect(readdirSync(at("game-config-recovery"))).toEqual([]);
+    const again = await agent.handleAction(TYPED, configRequest("rollback", { revision }));
+    expect(again).toMatchObject({ ok: false, code: "no-recovery" });
+    expect(arma()).toBe(ARMA_TEXT);
+  });
+
+  it("passes the edit core only the request's own keys, so an envelope field is no bad request", async () => {
+    const agent = await loadTyped();
+    const reply = await agent.handleAction(TYPED, {
+      ...configRequest("read"),
+      type: "request",
+      id: "envelope-7",
+      sentAt: "2026-12-17T10:00:00Z",
+    });
+    expect(reply).toMatchObject({ ok: true, op: "read", file: ARMA_FILE });
+    // Its own keys stay strict: op with path or updates is a bad request.
+    const mixed = await agent.handleAction(TYPED, configRequest("read", { path: ARMA_FILE }));
+    expect(mixed).toMatchObject({ ok: false, code: "bad-request" });
+  });
+
+  it("refuses a second change while one runs (busy), still serving a read, and writes once", async () => {
+    const agent = await loadTyped();
+    const revision = await revisionOf(agent);
+    const proto = await handlePrototype();
+    const sync = proto.sync;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = false;
+    vi.spyOn(proto, "sync").mockImplementation(async function (this: unknown) {
+      if (!entered) {
+        entered = true;
+        await gate;
+      }
+      return sync.call(this);
+    });
+    const first = agent.handleAction(
+      TYPED,
+      configRequest("patch", { revision, set: { "/game/maxPlayers": 48 } }),
+    );
+    await vi.waitFor(() => expect(entered).toBe(true));
+    const second = await agent.handleAction(
+      TYPED,
+      configRequest("patch", { revision, set: { "/game/maxPlayers": 32 } }),
+    );
+    expect(second).toMatchObject({ ok: false, code: "busy" });
+    const rollback = await agent.handleAction(TYPED, configRequest("rollback", { revision }));
+    expect(rollback).toMatchObject({ ok: false, code: "busy" });
+    const reading = await agent.handleAction(TYPED, configRequest("read"));
+    expect(reading).toMatchObject({ ok: true, revision });
+    release();
+    expect(await first).toMatchObject({ ok: true, changed: ["/game/maxPlayers"] });
+    expect(arma()).toBe(ARMA_TEXT.replace('"maxPlayers": 64', '"maxPlayers": 48'));
+  });
+
+  it("refuses a patch or a rollback while a game update runs, writing nothing, and still serves a read", async () => {
+    const agent = await loadTyped();
+    const revision = await revisionOf(agent);
+    agent.setUpdateInFlight(true);
+    for (const request of [
+      configRequest("patch", { requestId: "p-busy", revision, set: { "/game/maxPlayers": 48 } }),
+      configRequest("rollback", { requestId: "r-busy", revision }),
+    ]) {
+      const reply = await agent.handleAction(TYPED, request);
+      expect(reply).toMatchObject({
+        ok: false,
+        requestId: request.requestId,
+        op: request.op,
+        code: "busy",
+      });
+      expect(reply.error).toContain("game update is in progress");
+      expect(audit().at(-1)).toMatchObject({
+        requestId: request.requestId,
+        action: "config-edit",
+        op: request.op,
+        file: ARMA_FILE,
+        outcome: "refused",
+        code: "busy",
+      });
+    }
+    expect(arma()).toBe(ARMA_TEXT);
+    expect(readdirSync(at("game-config-recovery"))).toEqual([]);
+    expect(await agent.handleAction(TYPED, configRequest("read"))).toMatchObject({ ok: true });
+    agent.setUpdateInFlight(false);
+  });
+
+  it("answers anything the edit core throws with a plain error and an audit entry", async () => {
+    const agent = await loadTyped();
+    const open = fsp.open;
+    vi.spyOn(fsp, "open").mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      if (String(args[0]).endsWith("armarserver_config.json")) {
+        throw Object.assign(new Error("EIO: i/o error, open"), { code: "EIO" });
+      }
+      return open(...args);
+    }) as typeof fsp.open);
+    const reply = await agent.handleAction(TYPED, configRequest("read", { requestId: "boom-1" }));
+    expect(reply).toEqual({
+      ok: false,
+      requestId: "boom-1",
+      op: "read",
+      error: expect.stringContaining("unexpected error on the server"),
+    });
+    expect(audit().at(-1)).toMatchObject({
+      requestId: "boom-1",
+      action: "config-edit",
+      op: "read",
+      file: ARMA_FILE,
+      outcome: "failed",
+      reason: expect.stringContaining("EIO"),
+    });
+  });
+
+  describe("each injected fault leaves the file as it was and no temp file", () => {
+    async function faulted(inject: (proto: HandleMethods) => Promise<void> | void) {
+      const agent = await loadTyped();
+      const revision = await revisionOf(agent);
+      await inject(await handlePrototype());
+      const reply = await agent.handleAction(
+        TYPED,
+        configRequest("patch", { revision, set: ARMA_PATCH }),
+      );
+      vi.restoreAllMocks();
+      expect(temps("game-data/serverfiles")).toEqual([]);
+      expect(temps("game-config-recovery")).toEqual([]);
+      expect(readdirSync(at("game-config-recovery"))).toEqual([]);
+      return reply;
+    }
+    const fault = () => Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+
+    it("creating the temp file", async () => {
+      const open = fsp.open;
+      const reply = await faulted(() => {
+        vi.spyOn(fsp, "open").mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+          if (String(args[0]).includes(".tmp-")) throw fault();
+          return open(...args);
+        }) as typeof fsp.open);
+      });
+      expect(reply).toMatchObject({ ok: false, code: "write-failed" });
+      expect(arma()).toBe(ARMA_TEXT);
+    });
+
+    it.each(["write", "sync"])("%s on the temp file", async (method) => {
+      const reply = await faulted((proto) => {
+        vi.spyOn(proto, method as "write" | "sync").mockRejectedValueOnce(fault());
+      });
+      expect(reply).toMatchObject({ ok: false, code: "write-failed" });
+      expect(arma()).toBe(ARMA_TEXT);
+    });
+
+    it("rename", async () => {
+      const reply = await faulted(() => {
+        vi.spyOn(fsp, "rename").mockRejectedValueOnce(fault());
+      });
+      expect(reply).toMatchObject({ ok: false, code: "write-failed" });
+      expect(arma()).toBe(ARMA_TEXT);
+    });
+
+    it("an owner mismatch, refused with the owner named, as today", async () => {
+      const reply = await faulted((proto) => {
+        const stat = proto.stat;
+        // The file's own stat, the first, reports the game's user.
+        vi.spyOn(proto, "stat").mockImplementationOnce(async function (this: unknown) {
+          return Object.assign((await stat.call(this)) as fs.Stats, { uid: 4242, gid: 4343 });
+        });
+      });
+      expect(reply).toMatchObject({ ok: false, code: "owner-mismatch" });
+      expect(reply.error).toContain("belongs to uid 4242 and gid 4343");
+      expect(arma()).toBe(ARMA_TEXT);
+    });
+
+    it("the game's change before the rename, which keeps the game's bytes", async () => {
+      const changed = `${ARMA_TEXT} `;
+      const reply = await faulted((proto) => {
+        const sync = proto.sync;
+        vi.spyOn(proto, "sync").mockImplementationOnce(async function (this: unknown) {
+          writeFileSync(at(`game-data/${ARMA_FILE}`), changed);
+          return sync.call(this);
+        });
+      });
+      expect(reply).toMatchObject({ ok: false, code: "changed-during-write" });
+      expect(arma()).toBe(changed);
+    });
+
+    it.skipIf(process.platform !== "linux")(
+      "a parent folder swapped for a link, caught after the open by /proc/self/fd",
+      async () => {
+        const agent = await loadTyped();
+        const revision = await revisionOf(agent);
+        // The game moves its folder away and leaves a link to another one in its place.
+        fs.renameSync(at("game-data/serverfiles"), at("game-data/elsewhere"));
+        fs.symlinkSync(at("game-data/elsewhere"), at("game-data/serverfiles"));
+        const linked = await agent.handleAction(
+          TYPED,
+          configRequest("patch", { revision, set: ARMA_PATCH }),
+        );
+        expect(linked).toMatchObject({ ok: false, code: "path-escape" });
+        // With the folder checks before the open passed, the open's own check still catches it.
+        vi.spyOn(fsp, "realpath").mockImplementation((async (path: string) => path) as never);
+        const raced = await agent.handleAction(
+          TYPED,
+          configRequest("patch", { revision, set: ARMA_PATCH }),
+        );
+        expect(raced).toMatchObject({ ok: false, code: "path-escape" });
+        vi.restoreAllMocks();
+        expect(read(`game-data/elsewhere/armarserver_config.json`)).toBe(ARMA_TEXT);
+        expect(temps("game-data/elsewhere")).toEqual([]);
+      },
+    );
+  });
+
+  describe("legacy and typed requests", () => {
+    const legacyEdit = (path: string) => ({
+      requestId: "legacy-1",
+      action: "config-edit",
+      path,
+      updates: { motd: "New" },
+    });
+
+    it("writes a legacy request on a legacy entry with the same bytes as the 0.2.17 agent", async () => {
+      const older = await loadAgent(fixtureScript());
+      const legacyBounds = {
+        ...TYPED,
+        schemaVersion: 1,
+        writableConfigs: [TYPED.writableConfigs[1]],
+      };
+      expect(await older.handleAction(legacyBounds, legacyEdit(LEGACY_FILE))).toEqual({
+        ok: true,
+        requestId: "legacy-1",
+      });
+      const before = read(`game-data/${LEGACY_FILE}`);
+      writeFileSync(at(`game-data/${LEGACY_FILE}`), LEGACY_TEXT);
+      const agent = await loadTyped();
+      expect(await agent.handleAction(TYPED, legacyEdit(LEGACY_FILE))).toEqual({
+        ok: true,
+        requestId: "legacy-1",
+      });
+      expect(read(`game-data/${LEGACY_FILE}`)).toBe(before);
+      expect(before).toBe("# A server\nmotd=New\npvp=true\n");
+    });
+
+    it("refuses a legacy request on a typed entry, and a typed request on a legacy one", async () => {
+      const agent = await loadTyped();
+      const legacy = await agent.handleAction(TYPED, legacyEdit(ARMA_FILE));
+      expect(legacy.ok).toBe(false);
+      expect(legacy.error).toContain("granted as a typed file");
+      expect(arma()).toBe(ARMA_TEXT);
+      const typed = await agent.handleAction(TYPED, {
+        ...configRequest("read"),
+        file: LEGACY_FILE,
+      });
+      expect(typed).toMatchObject({ ok: false, code: "not-granted" });
+      expect(read(`game-data/${LEGACY_FILE}`)).toBe(LEGACY_TEXT);
+    });
+
+    it("the 0.2.17 agent, given each typed request, writes nothing", async () => {
+      const agent = await loadTyped();
+      const revision = await revisionOf(agent);
+      const older = await loadAgent(fixtureScript());
+      for (const request of [
+        configRequest("read"),
+        configRequest("patch", { revision, set: ARMA_PATCH }),
+        configRequest("rollback", { revision }),
+      ]) {
+        const reply = await older.handleAction(TYPED, request);
+        expect(reply.ok, request.op).toBe(false);
+      }
+      expect(arma()).toBe(ARMA_TEXT);
+      expect(readdirSync(at("game-data/serverfiles")).sort()).toEqual([
+        "armarserver_config.json",
+        "server.properties",
+      ]);
+      expect(readdirSync(at("game-config-recovery"))).toEqual([]);
+    });
+  });
+
+  describe("the bounds' schema version", () => {
+    /** `loadBounds` of `script`, given bounds of `schemaVersion`. */
+    async function loadBoundsOf(script: string, schemaVersion: number): Promise<() => unknown> {
+      const content = `${JSON.stringify({ ...TYPED, schemaVersion })}\n`;
+      writeFileSync(at("bounds.json"), content);
+      vi.stubEnv("OPSCREW_GAME_BOUNDS_FILE", at("bounds.json"));
+      vi.stubEnv("OPSCREW_GAME_BOUNDS_SHA256", createHash("sha256").update(content).digest("hex"));
+      const agent = await loadAgent<Agent & { loadBounds: () => unknown }>(
+        script,
+        "export { loadBounds };\n",
+      );
+      return agent.loadBounds;
+    }
+
+    it("loads only version 2 in typed mode, and says to apply the newest plan otherwise", async () => {
+      const typed = renderGameAgentScript({ typedConfigs: true });
+      expect((await loadBoundsOf(typed, 2))()).toMatchObject({ schemaVersion: 2 });
+      expect(await loadBoundsOf(typed, 1)).toThrow(
+        /has schema version 1, and this agent, which serves typed config grants, loads only version 2: the bounds and the agent come from different plans\. Apply the newest plan \(opscrew provision\), then deploy again\./,
+      );
+    });
+
+    it("loads only version 1 in legacy mode, as the 0.2.17 agent does", async () => {
+      for (const script of [renderGameAgentScript(), fixtureScript()]) {
+        expect((await loadBoundsOf(script, 1))()).toMatchObject({ schemaVersion: 1 });
+        // Its bytes are older than typed mode, so its refusal says only that the bounds are invalid.
+        expect(await loadBoundsOf(script, 2)).toThrow(/Refusing to start: invalid bounds manifest/);
+      }
+    });
+  });
+
+  it("announces typed config-edit in its hello", async () => {
+    const agent = await loadTyped();
+    expect(agent.CONFIG_CAPABILITY).toEqual(GAME_CONFIG_CAPABILITY);
+    expect(GAME_CONFIG_CAPABILITY).toEqual({
+      protocol: 1,
+      formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 },
+    });
+  });
+
+  it("refuses the same LinuxGSM and system files as server-agent's edit core (NOT_GAME_FILE)", () => {
+    /** The regular expression literal `NOT_GAME_FILE` is set to in `source`. */
+    const literal = (source: string) => {
+      const found = /\bNOT_GAME_FILE =\s*(\/.+\/[a-z]*);/.exec(source)?.[1];
+      expect(found).toBeDefined();
+      // `\/` and `/` mean the same in a regular expression literal.
+      return (found ?? "").replaceAll("\\/", "/");
+    };
+    expect(literal(GAME_CONFIG_EDIT_CHECKS)).toBe(literal(GAME_CONFIG_SCRIPT));
+  });
+});
+
+describe("the game-server agent's game query in status (feature 090)", () => {
+  /** A distinctive server name, folder and game, none of which may come out of the agent. */
+  const HIDDEN = ["OpsCrew fixture hidden server", "hidden-folder", "Hidden Game"];
+  const SCENARIO = "{ECC61978EDCC2B5A}Missions/23_Campaign.conf";
+  const CHALLENGE = Buffer.from([0x0a, 0x0b, 0x0c, 0x0d]);
+  const cstr = (text: string) => Buffer.concat([Buffer.from(text, "utf8"), Buffer.from([0])]);
+  /** Arma Reforger's A2S_INFO reply (research.md R3's layout): 0 of 64 players, its scenario. */
+  const REFORGER = Buffer.concat([
+    Buffer.from([0xff, 0xff, 0xff, 0xff, 0x49, 17]),
+    cstr(HIDDEN[0] ?? ""),
+    cstr(SCENARIO),
+    cstr(HIDDEN[1] ?? ""),
+    cstr(HIDDEN[2] ?? ""),
+    // App id 0, 0 players, 64 max, 0 bots, dedicated, Linux, public, no VAC.
+    Buffer.from([0x00, 0x00, 0, 64, 0, 0x64, 0x6c, 0, 0]),
+    cstr("1.2.76"),
+  ]);
+  /** A split reply, which reads as malformed. */
+  const SPLIT = Buffer.from([0xff, 0xff, 0xff, 0xfe, 1, 0, 0, 0, 2, 0]);
+
+  type Mode = "info" | "challenge" | "silent" | "malformed";
+  interface FakeGame {
+    port: number;
+    datagrams: Buffer[];
+  }
+  let games: UdpSocket[] = [];
+
+  /** A fake game answering A2S on the loopback address, recording every datagram it gets. */
+  async function fakeGame(mode: Mode = "info"): Promise<FakeGame> {
+    const socket = createUdpSocket("udp4");
+    games.push(socket);
+    const datagrams: Buffer[] = [];
+    socket.on("message", (message, from) => {
+      datagrams.push(message);
+      const reply = (bytes: Buffer) => socket.send(bytes, from.port, from.address);
+      if (mode === "silent") return;
+      if (mode === "malformed") reply(SPLIT);
+      else if (mode === "challenge" && !message.subarray(25).equals(CHALLENGE)) {
+        reply(Buffer.concat([Buffer.from([0xff, 0xff, 0xff, 0xff, 0x41]), CHALLENGE]));
+      } else reply(REFORGER);
+    });
+    await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+    return { port: socket.address().port, datagrams };
+  }
+
+  afterEach(async () => {
+    await Promise.all(
+      games.map((socket) => new Promise<void>((resolve) => socket.close(() => resolve()))),
+    );
+    games = [];
+  });
+
+  const STATUS = { ...BOUNDS, allowedActions: ["status", "stop"] };
+  const boundsFor = (query: unknown) => ({ ...STATUS, query });
+  const status = (requestId: string, more: Record<string, unknown> = {}) => ({
+    requestId,
+    action: "status",
+    ...more,
+  });
+  const loadQuery = () =>
+    loadAgent<Agent & { queryHello(bounds: object): object }>(
+      renderGameAgentScript({ query: true }),
+      "export { queryHello };\n",
+    );
+  const fixtureScript = () =>
+    readFileSync(new URL("./__fixtures__/game-agent-0.2.17.mjs", import.meta.url), "utf8");
+  /** The reply's query, checked against the readers' schema. */
+  const sampleOf = (reply: Reply) => {
+    expect(GameQuerySampleSchema.safeParse(reply.query).success, JSON.stringify(reply)).toBe(true);
+    return reply.query as Record<string, unknown>;
+  };
+
+  it("speaks exactly the protocols the plan's schema allows", () => {
+    expect([...GAME_QUERY_PROTOCOLS_SPOKEN]).toEqual([...GAME_QUERY_PROTOCOLS]);
+  });
+
+  it("adds an ok sample to status for a running game, recording only its state in the audit", async () => {
+    const secret = fakeSecret("generic-password", "game-query");
+    gameEnv = [`GAME_PASSWORD=${secret}`];
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-1"),
+    );
+    expect(reply).toEqual({
+      ok: true,
+      requestId: "q-1",
+      status: "running",
+      image: "sha256:game",
+      query: {
+        v: 1,
+        protocol: "a2s",
+        state: "ok",
+        sampledAt: expect.any(String),
+        players: 0,
+        maxPlayers: 64,
+        bots: 0,
+        map: SCENARIO,
+      },
+    });
+    sampleOf(reply);
+    expect(game.datagrams).toHaveLength(1);
+    expect(audit().at(-1)).toEqual({
+      ts: expect.any(String),
+      requestId: "q-1",
+      action: "status",
+      outcome: "ok",
+      query: "ok",
+    });
+    const everything = JSON.stringify([reply, audit()]);
+    for (const text of [...HIDDEN, secret]) expect(everything).not.toContain(text);
+  });
+
+  it("answers the game's challenge once, with its key", async () => {
+    const game = await fakeGame("challenge");
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-2"),
+    );
+    expect(sampleOf(reply)).toMatchObject({ state: "ok", players: 0, maxPlayers: 64 });
+    expect(game.datagrams).toHaveLength(2);
+    expect(game.datagrams[0]).toHaveLength(25);
+    expect(game.datagrams[1]?.subarray(25)).toEqual(CHALLENGE);
+  });
+
+  it("gives unavailable within 1.5 seconds when the game doesn't answer, the rest of status unchanged", async () => {
+    const game = await fakeGame("silent");
+    const agent = await loadQuery();
+    const started = Date.now();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-3"),
+    );
+    const took = Date.now() - started;
+    expect(took).toBeGreaterThanOrEqual(1400);
+    expect(took).toBeLessThan(2500);
+    expect(sampleOf(reply)).toEqual({
+      v: 1,
+      protocol: "a2s",
+      state: "unavailable",
+      sampledAt: expect.any(String),
+    });
+    const { query: _, ...rest } = reply;
+    const legacy = await (await loadAgent()).handleAction(STATUS, status("q-3"));
+    expect(rest).toEqual(legacy);
+    expect(audit().at(-2)).toMatchObject({ query: "unavailable", outcome: "ok" });
+  });
+
+  it("gives stopped for a stopped game, sending nothing", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const bounds = boundsFor({ protocol: "a2s", port: game.port });
+    expect(await agent.handleAction(bounds, { requestId: "q-4", action: "stop" })).toMatchObject({
+      ok: true,
+    });
+    const reply = await agent.handleAction(bounds, status("q-5"));
+    expect(reply).toMatchObject({ ok: true, status: "exited" });
+    expect(sampleOf(reply)).toEqual({
+      v: 1,
+      protocol: "a2s",
+      state: "stopped",
+      sampledAt: expect.any(String),
+    });
+    expect(game.datagrams).toEqual([]);
+    expect(audit().at(-1)).toMatchObject({ requestId: "q-5", query: "stopped" });
+  });
+
+  it("gives malformed for a reply outside the limits", async () => {
+    const game = await fakeGame("malformed");
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-6"),
+    );
+    expect(sampleOf(reply)).toEqual({
+      v: 1,
+      protocol: "a2s",
+      state: "malformed",
+      sampledAt: expect.any(String),
+    });
+    expect(audit().at(-1)).toMatchObject({ query: "malformed" });
+  });
+
+  it("queries only the bounds' port, whatever host, port or protocol the request names", async () => {
+    const game = await fakeGame();
+    const elsewhere = await fakeGame();
+    const agent = await loadQuery();
+    const reply = await agent.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-7", { host: "127.0.0.1", port: elsewhere.port, protocol: "minecraft" }),
+    );
+    expect(sampleOf(reply)).toMatchObject({ protocol: "a2s", state: "ok" });
+    expect(game.datagrams).toHaveLength(1);
+    expect(elsewhere.datagrams).toEqual([]);
+  });
+
+  it("gives unsupported for a protocol it doesn't speak, running or stopped, sending nothing", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const bounds = boundsFor({ protocol: "minecraft", port: game.port });
+    const running = await agent.handleAction(bounds, status("q-8"));
+    expect(sampleOf(running)).toEqual({
+      v: 1,
+      protocol: "minecraft",
+      state: "unsupported",
+      sampledAt: expect.any(String),
+    });
+    await agent.handleAction(bounds, { requestId: "q-9", action: "stop" });
+    const stopped = await agent.handleAction(bounds, status("q-10"));
+    expect(sampleOf(stopped)).toMatchObject({ state: "unsupported" });
+    expect(game.datagrams).toEqual([]);
+    expect(audit().at(-1)).toMatchObject({ requestId: "q-10", query: "unsupported" });
+  });
+
+  it("answers status with unsupported for a bad query in the bounds, never crashing or failing", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    for (const [query, protocol] of [
+      [{ protocol: "A2S", port: game.port }, "unknown"],
+      [{ protocol: 17, port: game.port }, "unknown"],
+      [{ protocol: "a2s", port: 0 }, "a2s"],
+      [{ protocol: "a2s", port: 65536 }, "a2s"],
+      [{ protocol: "a2s", port: "27016" }, "a2s"],
+      [{}, "unknown"],
+      [null, "unknown"],
+      ["a2s", "unknown"],
+    ] as const) {
+      const reply = await agent.handleAction(boundsFor(query), status("q-11"));
+      expect(reply, JSON.stringify(query)).toMatchObject({ ok: true, status: "running" });
+      expect(sampleOf(reply)).toEqual({
+        v: 1,
+        protocol,
+        state: "unsupported",
+        sampledAt: expect.any(String),
+      });
+      expect(audit().at(-1)).toMatchObject({ requestId: "q-11", query: "unsupported" });
+    }
+    expect(game.datagrams).toEqual([]);
+  });
+
+  it("copies the shared sample into each reply, so no reply changes another", async () => {
+    const game = await fakeGame();
+    const agent = await loadQuery();
+    const bounds = boundsFor({ protocol: "a2s", port: game.port });
+    const first = await agent.handleAction(bounds, status("q-12"));
+    const second = await agent.handleAction(bounds, status("q-13"));
+    // One query in the reuse window: both replies hold its sample.
+    expect(game.datagrams).toHaveLength(1);
+    expect(second.query).toEqual(first.query);
+    expect(second.query).not.toBe(first.query);
+    expect(Object.isFrozen(first.query)).toBe(false);
+    (first.query as Record<string, unknown>).players = 99;
+    const third = await agent.handleAction(bounds, status("q-14"));
+    expect(sampleOf(third)).toMatchObject({ players: 0 });
+  });
+
+  it("announces the query in its hello only with a query in the bounds", async () => {
+    const agent = await loadQuery();
+    expect(agent.queryHello(boundsFor({ protocol: "a2s", port: 17777 }))).toEqual({
+      query: { v: 1, protocol: "a2s" },
+    });
+    expect(agent.queryHello(STATUS)).toEqual({});
+    expect(renderGameAgentScript({ query: true })).toContain(
+      "actions: bounds.allowedActions, ...queryHello(bounds) }",
+    );
+    expect(renderGameAgentScript()).not.toContain("queryHello");
+    expect(renderGameAgentScript({ typedConfigs: true, query: true })).toContain(
+      "actions: bounds.allowedActions, config: CONFIG_CAPABILITY, ...queryHello(bounds) }",
+    );
+  });
+
+  it("adds no field and sends nothing in query mode with bounds without query", async () => {
+    const game = await fakeGame();
+    const reply = await (await loadQuery()).handleAction(STATUS, status("q-15"));
+    const queryAudit = audit().at(-1);
+    const legacy = await (await loadAgent()).handleAction(STATUS, status("q-15"));
+    expect(reply).toEqual(legacy);
+    expect(reply).not.toHaveProperty("query");
+    expect({ ...queryAudit, ts: "" }).toEqual({ ...audit().at(-1), ts: "" });
+    expect(game.datagrams).toEqual([]);
+  });
+
+  it("the 0.2.17 agent, given bounds with a query, answers status as before and sends nothing", async () => {
+    const game = await fakeGame();
+    const older = await loadAgent(fixtureScript());
+    const reply = await older.handleAction(
+      boundsFor({ protocol: "a2s", port: game.port }),
+      status("q-16"),
+    );
+    expect(reply).toEqual({ ok: true, requestId: "q-16", status: "running", image: "sha256:game" });
+    expect(audit().at(-1)).toEqual({
+      ts: expect.any(String),
+      requestId: "q-16",
+      action: "status",
+      outcome: "ok",
+    });
+    expect(game.datagrams).toEqual([]);
+  });
+
+  it("embeds the query only in query mode, with typed mode or without", async () => {
+    // Both fragments in one script: it loads, and status queries the game.
+    const game = await fakeGame();
+    const both = await loadAgent(renderGameAgentScript({ typedConfigs: true, query: true }));
+    const reply = await both.handleAction(
+      { ...boundsFor({ protocol: "a2s", port: game.port }), schemaVersion: 2 },
+      status("q-17"),
+    );
+    expect(sampleOf(reply)).toMatchObject({ state: "ok", players: 0, maxPlayers: 64 });
+    for (const typedConfigs of [false, true]) {
+      const query = renderGameAgentScript({ typedConfigs, query: true });
+      expect(query).toContain('import dgram from "node:dgram";');
+      expect(query).toContain("globalThis.OpsCrewGameQuery");
+      expect(query).toContain("const QUERY_HOST = SERVICE;");
+      const without = renderGameAgentScript({ typedConfigs });
+      for (const text of ["node:dgram", "OpsCrewGameQuery", "QUERY_HOST", "query"]) {
+        expect(without, text).not.toContain(text);
+      }
+    }
   });
 });

@@ -9,7 +9,7 @@ import { otherActiveApps } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ApprovalRequest, IacEngine, PhaseName } from "@opscrew/contracts";
 import { listText, OpsCrewError, orText, readTextIfExists, tfstateFile } from "@opscrew/core";
 import { sharedResources } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, serverOfService } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, linuxGsmOf, serverOfService } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
@@ -603,12 +603,19 @@ export async function serverForNetwork(
  * the deployment exists (`hasDeployment`) and no move is under way: the deploy this run sets up
  * starts each service there, and until it has, nothing runs anywhere to move. Design and
  * {@link requireDesignedPlacement} compare it with `services[].server` to find a move. A plan that
- * has and had no extra server is returned as it is.
+ * has and had no extra server is returned as it is, except a native LinuxGSM game's, whose
+ * placement is always recorded (093): a service it adds later on another server never ran.
  */
 export function withPlacement(plan: DeployPlan): DeployPlan {
   const { deployment } = plan;
   if (plan.move !== undefined || !hasDeployment(plan)) return plan;
-  if ((plan.servers ?? []).length === 0 && deployment.placement === undefined) return plan;
+  if (
+    (plan.servers ?? []).length === 0 &&
+    deployment.placement === undefined &&
+    linuxGsmOf(plan) === undefined
+  ) {
+    return plan;
+  }
   const placement = Object.fromEntries(
     plan.services
       .filter((service) => service.enabled)

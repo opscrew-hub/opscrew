@@ -212,7 +212,7 @@ internals.
 
 ## Wave 3: the agents on the server
 
-- [ ] T9006 [P] Docker: query mode, the bounds, the network, the approval note
+- [x] T9006 [P] Docker: query mode, the bounds, the network, the approval note
   - **Owns:**
     - in `packages/iac-templates/src/runtime/`: `game-agent-script.ts` and `game-agent.ts`, with
       their tests and snapshots;
@@ -259,7 +259,7 @@ internals.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
-- [ ] T9007 [P] Native LinuxGSM: query mode in the agent, the host step's bounds
+- [x] T9007 [P] Native LinuxGSM: query mode in the agent, the host step's bounds
   - **Owns:**
     - `packages/iac-templates/src/runtime/native-game-agent-script.ts` and its tests;
     - in `packages/connectors/ssh-host/src/native-game-agent.ts`, `query` in `boundsSchema` only,

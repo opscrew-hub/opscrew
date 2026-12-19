@@ -310,7 +310,7 @@ them, and later tasks reuse them.
 
 ## Wave 3: the agents on the server
 
-- [ ] T8908 [P] Docker: typed mode, the manifest, the recovery folder, the approval note
+- [x] T8908 [P] Docker: typed mode, the manifest, the recovery folder, the approval note
   - **Owns:**
     - in `packages/iac-templates/src/`:
       - `runtime/game-agent-script.ts` and `runtime/game-agent.ts`, with their tests and snapshots;
@@ -375,7 +375,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** xhigh.
 
-- [ ] T8909 [P] Native LinuxGSM: typed mode in the agent and the data helper
+- [x] T8909 [P] Native LinuxGSM: typed mode in the agent and the data helper
   - **Owns:**
     - `packages/iac-templates/src/runtime/native-game-agent-script.ts` and `native-game-data.ts`,
       with their tests;
@@ -426,7 +426,7 @@ them, and later tasks reuse them.
 
 ## Wave 4: SecOps, the guide, the container test
 
-- [ ] T8910 [P] SecOps rules for typed grants
+- [x] T8910 [P] SecOps rules for typed grants
   - **Owns:** `packages/secops/src/policies/game-server.ts` and its test.
   - **Reads:** spec FR-8905 to FR-8909, FR-8941.
   - **Depends:** T8902.
@@ -434,10 +434,14 @@ them, and later tasks reuse them.
     - one block per rule, each naming the field and saying to drop it or make it `read`;
     - a plan with only legacy entries gets the same findings as today (a snapshot);
     - the existing `config-edit` check counts typed entries as named files.
+  - **Accept also (review of #427):** the path check (`game-server.ts`, about line 346) passes the
+    entry's `format` to `gameServerWritableConfigPathIssue`, so a typed `.json` entry isn't refused;
+    one test provisions a typed native plan and one a typed Docker plan through
+    `requireValidGameServerPolicies` (today both fail closed).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/secops`.
   - **Effort:** medium.
 
-- [ ] T8911 [P] The guide
+- [x] T8911 [P] The guide
   - **Owns:** `docs/guide/game-server-agent.md`.
   - **Reads:** plan.md "Security model", D1 to D4; research.md R7.
   - **Depends:** T8908, T8909.
@@ -452,13 +456,16 @@ them, and later tasks reuse them.
       - recovery and the one-step rollback;
       - where the recovery folder stays when grants or the agent go;
       - how to delete it by hand;
+      - (review of #427) if the agent's helper is stopped between the edit's two renames (its 10 s
+        limit), the file may be changed while rollback answers `no-recovery`; the agent replies
+        "failed", so read the file again before another change;
     - **restarts** and `requireStopped`;
     - **the disclosure,** as the amendment words it;
     - `pnpm lint` passes.
   - **Verify:** `pnpm lint`.
   - **Effort:** medium.
 
-- [ ] T8912 Both runtimes in containers (Docker-gated)
+- [x] T8912 Both runtimes in containers (Docker-gated)
   - **Owns:** `packages/iac-templates/src/runtime/game-config.docker.test.ts` and its small runner
     script under `runtime/__fixtures__/`.
   - **Reads:** `runtime/agent.docker.test.ts` and `runtime/crypt.docker.test.ts` for the pattern;

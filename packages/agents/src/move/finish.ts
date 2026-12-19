@@ -4,6 +4,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   DeployPlanSchema,
+  linuxGsmOf,
   type PlanService,
   poolerName,
   postgresPooler,
@@ -13,6 +14,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { withPlacement } from "../provision/servers";
 import type { ProvisionServices } from "../provision/types";
+import { planFile } from "../runners/words";
 import { serverWords, writePlanIfChanged } from "../shared";
 import { failureDetail, switchedEnv } from "./app-env";
 import { moveShell } from "./shells";
@@ -72,8 +74,9 @@ function finished(plan: DeployPlan, from: string, leaves: boolean): DeployPlan {
  * when one is left and its data folder on `move.from`, by a fixed command. Then `move` is cleared
  * and `deployment.placement` updated in `opscrew/plan.yaml`; a server that runs nothing else
  * leaves `servers`, and the next provision deletes it after its typed name.
- * @throws OpsCrewError `PHASE_PRECONDITION`, before any change, without a move, while its step
- * is not `switched`, or while the app's settings on its server use the old copy;
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change, without a move, for a native
+ * LinuxGSM game, whose services never move (093, D7), while its step is not `switched`, or while
+ * the app's settings on its server use the old copy;
  * `APPROVAL_REFUSED` without the approval and the typed name; `COMMAND_FAILED`
  * when the deletion fails (the plan keeps the move).
  */
@@ -91,6 +94,16 @@ export async function finishMove(
     );
   }
   const { service } = move;
+  // A native game's services never move (093, D7): no old copy is OpsCrew's to delete.
+  if (linuxGsmOf(plan) !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.app.name} runs a LinuxGSM game, and OpsCrew doesn't move its services between servers, so it deletes no old copy of ${service}. Nothing was deleted.`,
+      {
+        hint: `Remove move from ${planFile(plan)}, then run \`opscrew status\` to see where each service runs.`,
+      },
+    );
+  }
   const [from, to] = [serverWords(move.from), serverWords(move.to)];
   if (move.step !== "switched") {
     throw new OpsCrewError(

@@ -182,6 +182,7 @@ export {
   drillProject,
   EDGE_DIR,
   EDGE_PROJECT,
+  GAME_DATA_ENTRIES,
   HASHED_RUNTIME_FILES,
   MIN_DOCKER_MAJOR,
   PORTAINER_DIR,
@@ -452,6 +453,7 @@ export {
   DnsUpdaterConfigSchema,
   type DnsUpdaterFact,
   type DnsUpdaterFiles,
+  gameDataOf,
   type HostFacts,
   HostFactsSchema,
   otherActiveApps,
@@ -556,6 +558,7 @@ export {
   renderLinuxGsmUnit,
 } from "./linuxgsm";
 export { localExec } from "./local";
+export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
 export {

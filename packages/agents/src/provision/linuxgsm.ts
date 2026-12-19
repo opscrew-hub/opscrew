@@ -25,6 +25,7 @@ import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import {
   checkGameServerAgent,
   gameAgentApprovalNote,
+  hasRemoteServices,
   IMAGES,
   renderGameAgentBounds,
   renderNativeGameAgentScript,
@@ -34,6 +35,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   isCloudTarget,
+  isMeshOnlyNetwork,
   linuxGsmOf,
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
@@ -85,9 +87,19 @@ export async function committedHasLinuxGsm(
 }
 
 /**
+ * True when the game's unit starts after the private network's WireGuard interfaces: a service
+ * runs on another server and the network isn't a mesh alone (whose ordering is Later).
+ */
+function afterPrivateNetwork(plan: DeployPlan): boolean {
+  return hasRemoteServices(plan) && plan.network !== undefined && !isMeshOnlyNetwork(plan.network);
+}
+
+/**
  * Builds the standalone hash-bindable {@link HostPlan} for a server's bare-metal LinuxGSM
  * runtime (`opscrew-gamesrv-<app>.service`), or `undefined` when `plan` does not use
- * `gameServer.runtime: "linuxgsm"` and `removing` is not set.
+ * `gameServer.runtime: "linuxgsm"` and `removing` is not set. With a service on another server and
+ * a WireGuard network, the game starts after the private network (093, D5); otherwise the step and
+ * its hash are as on one host.
  */
 export function cloudLinuxGsmPlan(
   plan: DeployPlan,
@@ -106,11 +118,14 @@ export function cloudLinuxGsmPlan(
       aptPackages: lgsm.aptPackages,
       memoryMb: lgsm.memoryMb,
       cpuQuotaPercent: lgsm.cpuQuotaPercent,
+      ...(afterPrivateNetwork(plan) ? { afterPrivateNetwork: true } : {}),
       linuxgsmUrl: TOOLS.linuxgsm.url,
       linuxgsmSha256: TOOLS.linuxgsm.sha256,
       ...(bounds === undefined
         ? {}
-        : { nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript() } }),
+        : {
+            nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript(plan) },
+          }),
       current,
     });
   }
