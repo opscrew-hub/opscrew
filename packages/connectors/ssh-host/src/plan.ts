@@ -96,6 +96,7 @@ import {
   type AppRecord,
   alloyOwners,
   assumedApps,
+  gameDataOf,
   type HostFacts,
   HostFactsSchema,
   type HostRecordEntry,
@@ -2864,26 +2865,34 @@ export function planTeardown(
   // folder), or with its record: never Compose volumes alone, which could be another project's.
   // Its scheduled snapshots' line in the deploy user's crontab goes with it; other apps' stay.
   const scheduled = f.snapshotSchedules.includes(app);
-  // Its snapshots are data (D17): they stay in its folder without `deleteData`, as its data does.
+  // Its snapshots (D17) and a game agent's world, backups, config recovery copies and action log
+  // are data: they stay in its folder without `deleteData`, as its data does.
   const snapshots = f.snapshotDirs.includes(app) ? snapshotsDir(app) : undefined;
+  const kept = [
+    ...(snapshots === undefined ? [] : [`its snapshots in ${snapshots}`]),
+    ...gameDataOf(f, app),
+  ];
+  // Each kept part is plural ("its snapshots", "the game's backups") but the game agent's action
+  // log: "which stays" when it is all that stays.
+  const single =
+    kept.length === 1 &&
+    f.gameData.some((item) => item.app === app && item.name === "game-agent.audit.jsonl");
+  const stay = single ? "stays" : "stay";
   const folder = dir(dirs.app);
-  // A folder that holds only the snapshots has no runtime files left.
-  const runtime = folder !== undefined && !(snapshots !== undefined && folder.entries === 1);
+  // A folder that holds only that data has no runtime files left.
+  const runtime = folder !== undefined && !(kept.length > 0 && folder.entries === kept.length);
   const busy =
     containers.length > 0 ||
     runtime ||
     scheduled ||
-    (deleteData && (dataFiles || snapshots !== undefined || (own !== null && volumes)));
+    (deleteData && (dataFiles || kept.length > 0 || (own !== null && volumes)));
   const parts = [
     "its containers",
     dirs.app,
     "its site on the shared edge",
     ...(scheduled ? ["its scheduled snapshots in the deploy user's crontab"] : []),
   ];
-  const data =
-    snapshots === undefined
-      ? `its data in ${dirs.data} and Compose volumes`
-      : `its data in ${dirs.data}, its snapshots in ${snapshots} and Compose volumes`;
+  const data = listText([`its data in ${dirs.data}`, ...kept, "Compose volumes"]);
   // What is there now, each part only when it is.
   const present = [
     ...(containers.length > 0 ? [`${plural(containers.length, "container")} of the app`] : []),
@@ -2891,9 +2900,7 @@ export function planTeardown(
     ...(scheduled ? ["its line in the deploy user's crontab (other apps' lines stay)"] : []),
     ...(deleteData && dataFiles ? [`its data in ${dirs.data}`] : []),
     ...(deleteData && own !== null && volumes ? ["its Compose volumes"] : []),
-    ...(snapshots === undefined
-      ? []
-      : [`its snapshots in ${snapshots}${deleteData ? "" : ", which stay"}`]),
+    ...(kept.length === 0 ? [] : [`${listText(kept)}${deleteData ? "" : `, which ${stay}`}`]),
   ];
   steps.push(
     step(
@@ -2905,9 +2912,9 @@ export function planTeardown(
       { app, deleteData, ...login },
       busy
         ? `${upperFirst(present.join("; "))}.`
-        : snapshots === undefined
+        : kept.length === 0
           ? "Nothing of the app is left."
-          : `Only its snapshots in ${snapshots} are left, which stay.`,
+          : `Only ${listText(kept)} ${single ? "is" : "are"} left, which ${stay}.`,
     ),
   );
   // The app's private network goes once its containers, which listen on it, are gone.
@@ -3053,19 +3060,19 @@ export function planTeardown(
     }
   }
   const isListed = listed.includes(app);
-  const keepData = !deleteData && own !== null && (dataFiles || volumes || snapshots !== undefined);
+  const keepData = !deleteData && own !== null && (dataFiles || volumes || kept.length > 0);
   if (keepData) {
     // A second app's kept record still names the first app, whose commands then still see it.
     const second =
       image !== undefined && own?.shares !== undefined && own.repository !== undefined
         ? { shares: own.shares.app, repository: own.repository }
         : undefined;
-    const kept = dataKeptRecord(app, projectId, second);
+    const record = dataKeptRecord(app, projectId, second);
     steps.push(
       step(
         "app-record",
         `Record that only the data of "${app}" stays on this server`,
-        canonicalJson(own) === canonicalJson(kept) && !isListed ? "in-place" : "change",
+        canonicalJson(own) === canonicalJson(record) && !isListed ? "in-place" : "change",
         { app, keepData: true, projectId, ...second },
         "Its hostnames are free for other apps; its name stays with its project, which can take the data again.",
       ),

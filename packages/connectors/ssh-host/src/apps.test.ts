@@ -540,6 +540,107 @@ describe("removing an app", () => {
     expect((await inspectHost(fake)).snapshotDirs).toEqual([]);
   });
 
+  it("keeps a game agent's world, backups and action log without deleteData, names them as kept, and deletes them with it", async () => {
+    const fake = await withShop();
+    const owner = { owner: "deploy", group: "deploy", mode: "755", entries: 0 };
+    fake.dirs.set("/srv/apps/shop/game-data", owner);
+    fake.dirs.set("/srv/apps/shop/game-backups", owner);
+    fake.files.set("/srv/apps/shop/game-data/world/level.dat", "world");
+    fake.files.set("/srv/apps/shop/game-backups/world/20261218T090000Z.tar.gz", "backup");
+    fake.files.set("/srv/apps/shop/game-agent.audit.jsonl", "{}\n");
+    const facts = await inspectHost(fake);
+    expect(facts.gameData).toEqual([
+      { app: "shop", name: "game-data" },
+      { app: "shop", name: "game-backups" },
+      { app: "shop", name: "game-agent.audit.jsonl" },
+    ]);
+    const keep = planTeardown(
+      facts,
+      { deleteData: false, app: "shop", projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY },
+      "opscrew destroy",
+    );
+    const step = keep.steps.find((item) => item.id === "app-dirs");
+    expect(step?.title).toBe(
+      "Remove the app \"shop\": its containers, /srv/apps/shop and its site on the shared edge (its data in /srv/data/shop, the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups, the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl and Compose volumes stay)",
+    );
+    expect(step?.reason).toContain(
+      "the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups and the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl, which stay.",
+    );
+    await applyApproved(fake, keep, { command: "opscrew destroy" });
+    expect(fake.files.get("/srv/apps/shop/game-data/world/level.dat")).toBe("world");
+    expect(fake.files.get("/srv/apps/shop/game-backups/world/20261218T090000Z.tar.gz")).toBe(
+      "backup",
+    );
+    expect(fake.files.get("/srv/apps/shop/game-agent.audit.jsonl")).toBe("{}\n");
+    expect(fake.files.has("/srv/apps/shop/compose.yaml")).toBe(false);
+    expect(appRecord(fake, "shop")?.state).toBe("data-kept");
+    const again = planTeardown(
+      await inspectHost(fake),
+      { deleteData: false, app: "shop", projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY },
+      "opscrew destroy",
+    );
+    expect(again.steps.find((item) => item.id === "app-dirs")).toMatchObject({
+      state: "in-place",
+      reason:
+        "Only the game's world and server files in /srv/apps/shop/game-data, the game's backups in /srv/apps/shop/game-backups and the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl are left, which stay.",
+    });
+
+    const wipe = planTeardown(
+      await inspectHost(fake),
+      { deleteData: true, app: "shop", projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY },
+      "opscrew destroy",
+    );
+    expect(wipe.steps.find((item) => item.id === "app-dirs")?.state).toBe("change");
+    await applyApproved(fake, wipe, { command: "opscrew destroy" });
+    expect(fake.dirs.has("/srv/apps/shop")).toBe(false);
+    expect(fake.files.has("/srv/apps/shop/game-data/world/level.dat")).toBe(false);
+    expect(fake.files.has("/srv/apps/shop/game-agent.audit.jsonl")).toBe(false);
+    expect((await inspectHost(fake)).gameData).toEqual([]);
+  });
+
+  it("says the action log stays, in the singular, when it is all that is left", async () => {
+    const fake = await withShop();
+    fake.files.set("/srv/apps/shop/game-agent.audit.jsonl", "{}\n");
+    const input = {
+      deleteData: false,
+      app: "shop",
+      projectId: SHOP_PROJECT,
+      repositoryUrl: SHOP_REPOSITORY,
+    };
+    const keep = planTeardown(await inspectHost(fake), input, "opscrew destroy");
+    await applyApproved(fake, keep, { command: "opscrew destroy" });
+    const again = planTeardown(await inspectHost(fake), input, "opscrew destroy");
+    expect(again.steps.find((item) => item.id === "app-dirs")).toMatchObject({
+      state: "in-place",
+      reason:
+        "Only the game agent's action log in /srv/apps/shop/game-agent.audit.jsonl is left, which stays.",
+    });
+  });
+
+  it("keeps the app's record, and so its name, when a game's world is all its data", async () => {
+    const fake = await withShop();
+    const data = fake.dirs.get("/srv/data/shop");
+    if (data !== undefined) data.entries = 0;
+    fake.dirs.set("/srv/apps/shop/game-data", {
+      owner: "deploy",
+      group: "deploy",
+      mode: "755",
+      entries: 0,
+    });
+    fake.files.set("/srv/apps/shop/game-data/world/level.dat", "world");
+    const facts = await inspectHost(fake);
+    expect(facts.volumeProjects).not.toContain("shop");
+    const keep = planTeardown(
+      facts,
+      { deleteData: false, app: "shop", projectId: SHOP_PROJECT, repositoryUrl: SHOP_REPOSITORY },
+      "opscrew destroy",
+    );
+    expect(keep.steps.find((item) => item.id === "app-record")?.params.keepData).toBe(true);
+    await applyApproved(fake, keep, { command: "opscrew destroy" });
+    expect(fake.files.get("/srv/apps/shop/game-data/world/level.dat")).toBe("world");
+    expect(appRecord(fake, "shop")?.state).toBe("data-kept");
+  });
+
   it("starts a stopped kamal-proxy to remove the app's route; one that cannot start stops the teardown", async () => {
     const fake = await withTwo();
     const proxy = fake.containers.find((container) => container.name.includes("kamal-proxy"));
