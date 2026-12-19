@@ -1,5 +1,6 @@
 import { type ErrorCode, isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "./context";
+import { recordFailure } from "./ui/events/result";
 
 /** Thrown by a command to end the process with `exitCode` after it has printed its own output. */
 export class CliExit extends Error {
@@ -39,13 +40,18 @@ export function exitCodeFor(error: unknown): number {
 /**
  * Prints `error` for the user on standard error: a user-facing error's message, then its hint
  * (once); anything else as `<unexpected>: <message>` with how to see the details. The stack
- * follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for this run) comes last.
+ * follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for this run) comes last. In event
+ * mode nothing is printed: the error goes in the run's `result` line instead (`recordFailure`).
  */
 export function printError(
   ctx: CliContext,
   error: unknown,
   options: { unexpected?: string; extraHint?: string } = {},
 ): void {
+  if (ctx.ui === "events") {
+    recordFailure(ctx, error, options);
+    return;
+  }
   const debug = ctx.env.OPSCREW_DEBUG === "1";
   if (isUserFacingError(error)) {
     ctx.reporter.error(error.message);
