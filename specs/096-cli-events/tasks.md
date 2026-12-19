@@ -72,7 +72,9 @@ is the spec's user story n.
 - [ ] T9603 [US1] [US2] The flags, the context and the output in `packages/cli/src/`
   - **Owns:** `program.ts` (the `--ui`, `--ui-client`, `--ui-timeout`, `--ui-passwords` global
     options and their refusals), `context.ts` (`ui?: "terminal" | "events"` on `CliContext`),
-    `deps.ts` (the event services), `ui/events/context.ts`, `ui/events/output.ts`, their tests.
+    `deps.ts` (the event services), `ui/events/context.ts`, `ui/events/output.ts`, their tests;
+    `approval.ts` (export the approver-name helper) and `ui/events/approval.ts` (use it instead of
+    its copy; lead, 2026-12-19).
   - **Reads:** D1, D7; R2, R3.
   - **Depends:** T9602.
   - **Accept:**

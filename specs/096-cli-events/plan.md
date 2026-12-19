@@ -78,6 +78,24 @@ the CLI compares the phrase exactly as the terminal does. `askTypedName` already
 config user.name`, else the OS user name) and `<client>` the `--ui-client` value: the audit log's
 existing approver field, shown beside the plan hash (FR-9606).
 
+**As built in T9601 and T9602 (lead, 2026-12-19, from their report):**
+- `EventSession` also exposes `send(line)` (progress and result lines), `client`, `cancelReason`
+  (`timeout`, `closed` or `cancelled`), `close()`, the `passwords: "answer" | "decline"` option
+  and an injected `setTimer(ms, fn)` (`Clock` has only `now()`). T9603 to T9605 use these and
+  don't edit `session.ts`.
+- An answer to an id that isn't open gets `invalid` with that id, and nothing is asked again; only
+  a refused answer to the open ask repeats that ask. After the input closes, later asks aren't
+  written. The time limit restarts each time an ask is sent again.
+- A wrong phrase on an approval is a refused decision (`PHRASE_MISMATCH`), as in the terminal, not
+  an `invalid` with a repeat: the phrase is the safeguard, and a repeat would let a client guess.
+- Approval titles and lines go through the redactor, as the terminal prints them through
+  `ctx.stdout`; a line with newlines in it becomes several lines. A multiselect's `required`
+  defaults to true and is always sent.
+- Until T9605, a declined password ends as a cancel (fails closed); T9605 replaces that with
+  D5's `INTERACTIVE_REQUIRED` refusal and adds the redactor step.
+- The approver-name lookup is copied from `src/approval.ts`. T9603 exports one helper from
+  `approval.ts` and removes the copy (added to T9603's Owns).
+
 ### D5. Passwords (`ui/events/prompts.ts`)
 
 `password` sends an `ask` of kind `password` with only the message. The answer:
