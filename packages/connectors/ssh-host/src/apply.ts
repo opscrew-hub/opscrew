@@ -639,6 +639,8 @@ class Recorder {
    */
   async before(step: HostStepId, previous: Record<string, string | boolean>): Promise<void> {
     const purpose = this.ctx.plan.purpose;
+    // A join's one step runs as the login (`applyHostPlan` checks), so it never loads the record.
+    if (purpose === "join") throw new Error("A join plan writes no host record.");
     if (purpose === "setup") {
       const known = this.record.changes.some(
         (entry) => entry.step === step && entry.purpose === "setup",
@@ -1005,6 +1007,17 @@ export async function applyHostPlan(
     throw refuse(
       `The host plan has blocked steps (${blocked.map((step) => step.id).join(", ")}), so OpsCrew changes nothing.`,
       "Resolve what blocks them, then make and approve a fresh host plan.",
+    );
+  }
+  // A join (095) only adds a second app's key line, as the login: it holds that step alone.
+  const [joinStep] = valid.steps;
+  if (
+    valid.purpose === "join" &&
+    (valid.steps.length !== 1 || joinStep?.id !== "deploy-key" || runAsOf(joinStep) !== "login")
+  ) {
+    throw refuse(
+      "This join plan holds more than the second app's key line, so OpsCrew changes nothing.",
+      `Make a fresh join plan with ${opts.command} and approve that one.`,
     );
   }
   const deadManSeconds = opts.deadManSeconds ?? DEFAULT_DEAD_MAN_SECONDS;
