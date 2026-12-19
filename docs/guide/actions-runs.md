@@ -22,7 +22,11 @@ change runs as two short dispatches:
 
 Supported `--plan-only` commands include `provision`, `destroy`, `promote`, `rollback`, `restore`,
 `rotate`, `retarget`, `secure --close-public-ssh|--open-public-ssh`, `addon enable|disable`,
-`portainer enable|disable`, `start`, `stop`, `restart`, and `values set|unset`.
+`portainer enable|disable`, `start`, `stop`, `restart`, `values set|unset`, and `shares join`.
+
+To put a second app on the server OpsCrew created for a first app, from Actions runs in both
+repositories, see
+[From GitHub Actions or without the first app's folder](shared-server.md#from-github-actions-or-without-the-first-apps-folder).
 
 ## Global flags for Actions runs
 
