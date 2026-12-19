@@ -22,8 +22,11 @@ function part(text: string, heading: string): string {
   return text.slice(start, end < 0 ? undefined : end);
 }
 
+/** Fields to change, as the schema reads them (its defaults fill in the rest). */
+type Edit = (plan: DeployPlan) => Record<string, unknown>;
+
 /** `plan` with `edit` applied, parsed again. */
-function edited(plan: DeployPlan, edit: (plan: DeployPlan) => Partial<DeployPlan>): DeployPlan {
+function edited(plan: DeployPlan, edit: Edit): DeployPlan {
   return DeployPlanSchema.parse({ ...plan, ...edit(plan) });
 }
 
