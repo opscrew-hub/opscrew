@@ -85,6 +85,12 @@ a non-cloud target again.
 
 ### D4. The interview (agents, `interview/own-server.ts`, `interview/run.ts`)
 
+**Rerunning the interview (lead, 2026-12-19, from T9505's report):** with a facts reference
+recorded and no `server.*` answer given, the interview does not reuse it: an answers file falls
+through to a server of the user's own, and a terminal asks `server.shares` again with no default.
+Kept: the facts can be stale (the first app's server rebuilt), CI always passes
+`server.shares: $OPSCREW_SHARED_SERVER`, and asking again costs a terminal user one answer.
+
 The `server.shares` answer is a folder (today), a file (the facts) or the literal
 `$OPSCREW_SHARED_SERVER` (the facts from that environment variable). A facts file inside the
 repository folder is refused, saying to move it out and never commit it. With the facts it skips

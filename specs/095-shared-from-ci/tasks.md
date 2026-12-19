@@ -195,8 +195,9 @@ is the spec's user story n.
     `packages/agents/src/index.ts`; and (lead, 2026-12-19, from T9506's report) the `export`
     keyword on `RunReportJoinRequestSchema` in `packages/core/src/report.ts`, a new
     `packages/agents/src/shares/outside-repository.ts` with the "inside the repository folder"
-    check `writeFactsFile` and `writeRequestFile` both carry today, and the two calls to it in
-    `shares/facts.ts` and `shares/request.ts`.
+    check `writeFactsFile` and `writeRequestFile` both carry today, and the calls to it in
+    `shares/facts.ts`, `shares/request.ts` and (from T9505's report) `factsAnswer` in
+    `interview/own-server.ts`.
   - **Reads:** D6; research R5; `provision/own.ts`'s second-app inspection and host apply.
   - **Depends:** T9503, T9506.
   - **Accept:**
@@ -213,8 +214,8 @@ is the spec's user story n.
       core's `RunReportJoinRequestSchema`, so the report and the phase check one shape: bad JSON,
       another `kind`, `schemaVersion` 2 and a key line with options each refuse, naming `source`,
       ending "Nothing was changed.";
-    - `writeFactsFile` and `writeRequestFile` refuse through the one shared check, with their own
-      messages; their existing tests pass unchanged.
+    - `writeFactsFile`, `writeRequestFile` and the interview's `factsAnswer` refuse through the one
+      shared check, with their own messages; their existing tests pass unchanged.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares/join`.
   - **Effort:** high.
 
@@ -257,7 +258,10 @@ is the spec's user story n.
       `status: "needs-approval"` with one host plan and its hash; `--approve <that hash>` applies;
       another hash applies nothing and fails;
     - each report's `nextSteps` as contracts/commands.md says;
-    - none of the three is in `ACTIONS_EXCLUDED_OPS`; `--help` lists them.
+    - none of the three is in `ACTIONS_EXCLUDED_OPS`; `--help` lists them;
+    - (lead, 2026-12-19, from T9505's report) the CLI's `interview` help and the MCP interview
+      tool's `server.shares` description name the facts file and `$OPSCREW_SHARED_SERVER` beside
+      the folder, as the interview's own question does; T9508 owns those two texts too.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/cli`, then `pnpm --filter @opscrew/cli exec vitest run --maxWorkers=2 src/commands/shares src/report`.
   - **Effort:** high.
 
