@@ -2746,6 +2746,13 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
     set,
   });
 
+  /** A target in a config file, as `set` gives it. */
+  const file = (name: string, format = "ini", pointer = "/port") => ({
+    file: name,
+    format,
+    pointer,
+  });
+
   it("parses Valheim's and Arma Reforger's ports from plan.md D2, with and without portOffset", async () => {
     const games: [readonly object[], readonly number[]][] = [
       [VALHEIM, [2456, 2457]],
@@ -2836,12 +2843,6 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
   });
 
   describe("refusals of a target, each naming the field and what to do", () => {
-    const file = (name: string, format = "ini", pointer = "/port") => ({
-      file: name,
-      format,
-      pointer,
-    });
-
     it("takes LinuxGSM port settings and refuses another variable", () => {
       for (const lgsm of ["port", "queryport", "rconport", "port2port"]) {
         expect(gameIssues({ ports: [port("game", 2456, { lgsm })] })).toEqual([]);
@@ -2858,7 +2859,7 @@ describe("gameServer.linuxgsm ports, portOffset and diskGb (feature 094)", () =>
         ["lgsm/config-lgsm/vhserver/vhserver.cfg", "inside LinuxGSM's own `lgsm` folder"],
         ["config-lgsm/vhserver.cfg", "inside LinuxGSM's own `config-lgsm` folder"],
         ["secrets-vhserver.cfg", "a LinuxGSM `secrets-*` file"],
-      ]) {
+      ] as const) {
         expect(gameIssues({ ports: [port("game", 2456, file(name))] })).toEqual([
           expect.stringMatching(
             new RegExp(
