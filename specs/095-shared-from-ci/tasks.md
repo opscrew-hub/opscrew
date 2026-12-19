@@ -50,7 +50,7 @@ is the spec's user story n.
 
 ## Wave 1: the report (its own pull request: shared contracts)
 
-- [ ] T9501 (lead, shared: contracts) `joinRequest` and the `repository` secret place in `packages/contracts/src/run-report.ts` and `packages/core/src/report.ts`
+- [x] T9501 (lead, shared: contracts) `joinRequest` and the `repository` secret place in `packages/contracts/src/run-report.ts` and `packages/core/src/report.ts`
   - **Owns:** `packages/contracts/src/run-report.ts`, `packages/core/src/report.ts`,
     `packages/core/src/report.test.ts`, the generated report schema if one exists, and
     `packages/connectors/github/src/sealed-sink.ts` with its test (the sink's `repository` target).
