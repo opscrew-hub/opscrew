@@ -108,7 +108,10 @@ is the spec's user story n.
 - [ ] T9605 [US3] Passwords and secrets shown once
   - **Owns:** `ui/events/prompts.ts` (the `password` method), `ui/events/context.ts`
     (`showOnce`), the event-mode refusal at the start of `commands/vpn.ts`'s `grant` and of
-    `commands/wordpress.ts`, their tests.
+    `commands/wordpress.ts`, the event-mode refusal of the standard-input readers (`values set`
+    reading stdin in `commands/values.ts`, `--basic-auth-stdin` in `commands/env.ts`,
+    `commands/bug-report.ts`'s input), `INTERACTIVE_REQUIRED` in `packages/core/src/errors.ts`'s
+    `ERROR_CODES` (lead, 2026-12-19: additive), their tests.
   - **Reads:** D5, D6; R2.
   - **Depends:** T9603.
   - **Accept:**
@@ -121,7 +124,11 @@ is the spec's user story n.
       calls `prompts.password` (found by search), declining at once and checking nothing was
       written or called;
     - `opscrew vpn grant` and `opscrew wordpress` in event mode refuse before any change with
-      `INTERACTIVE_REQUIRED` naming the terminal command; `ctx.showOnce` in event mode throws.
+      `INTERACTIVE_REQUIRED` naming the terminal command; `ctx.showOnce` in event mode throws
+    `INTERACTIVE_REQUIRED` (T9603 left it as `INVALID_INPUT` until the code exists);
+    - the commands that read standard input themselves refuse in event mode before reading it or
+      changing anything, with `INTERACTIVE_REQUIRED` naming the terminal command (standard input
+      carries the protocol's answers there).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/cli`, then `pnpm --filter @opscrew/cli exec vitest run --maxWorkers=2 src/ui/events src/commands/vpn src/commands/wordpress`.
   - **Effort:** high.
 

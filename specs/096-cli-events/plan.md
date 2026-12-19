@@ -50,6 +50,13 @@ Global options `--ui <terminal|events>` (default `terminal`), `--ui-client <name
 
 Without `--ui events` nothing is constructed differently (FR-9611).
 
+**As built in T9603 (lead, 2026-12-19, from its report):** `enterEventMode` switches the
+registered `ctx` in place in `preAction` (every command holds that object; a copy would miss
+them), and `eventSessionOf(ctx)` gives the session to `runProgram` and T9604. Refusals before the
+session starts (`--ui-client`, `--yes`, `opscrew mcp`) go to standard error as plain text, the
+contract's "before the event mode starts" case; so do `--help` and `--version`, which never start
+it (T9610 says so). `--approve <hash>` behaves as in a terminal (FR-9611): unchanged, not refused.
+
 ### D2. The session (`ui/events/session.ts`)
 
 One `EventSession` per run owns the output stream, the input line reader, the next ask id and the
