@@ -154,7 +154,9 @@ is the spec's user story n.
 
 - [ ] T9505 [US1] [US2] The interview takes the facts in `packages/agents/src/interview/own-server.ts` and `run.ts`
   - **Owns:** `packages/agents/src/interview/own-server.ts`, `interview/run.ts` (the shares branch
-    only), their tests.
+    only), and (lead, 2026-12-19, from T9504's report) `answersToSharedServer`'s callers:
+    `retarget/answers.ts`, `retarget/types.ts` (`sharedServer`) and `environments/add.ts`
+    (`shared.ref` and its `firstApp` call); their tests.
   - **Reads:** D4; contracts/commands.md "`opscrew interview`".
   - **Depends:** T9502, T9504.
   - **Accept:**
@@ -166,8 +168,12 @@ is the spec's user story n.
     - with the facts, `server.shares-app` and `server.shares-env` are not asked; `own` is recorded
       per data-model.md and the facts' host key pinned in `known_hosts`; the message says the
       server's address is saved on this computer only;
-    - the interview's output and `requirements.yaml` hold no address and no fixture secret.
-  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/interview`.
+    - the interview's output and `requirements.yaml` hold no address and no fixture secret;
+    - `answersToSharedServer` returns the folder or the facts reference (`OwnShares`). T9504 made
+      a facts `previous` count as no folder named before; with the facts the answer is the facts
+      reference. A retarget beside, or `env add` on the shared server, given a facts answer
+      refuses before any change with T9504's `firstAppFolderNeeded`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/interview src/retarget src/environments`.
   - **Effort:** high.
 
 - [ ] T9506 [US1] The join request in `packages/agents/src/shares/request.ts`
@@ -200,6 +206,26 @@ is the spec's user story n.
     - the summary shown before approval names the second app, its repository and its key's
       fingerprint, and D7's sentence.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/shares/join`.
+  - **Effort:** high.
+
+- [ ] T9512 [US3] Removing or moving an app that has the server's facts, in `packages/agents/src/destroy/own.ts` and `retarget/sides/own.ts`
+  - **Owns:** `forgetJoined` and its callers in `packages/agents/src/destroy/own.ts` and
+    `retarget/sides/own.ts`, their tests.
+  - **Reads:** T9504's `own.shares` union and its rule that a facts reference is always `joined`.
+  - **Depends:** T9504.
+  - **Why (lead, 2026-12-19, from T9504's report):** `forgetJoined` strips `joined` and records
+    the login again, so the app falls back to the first app's key. With the server's facts this
+    computer never has that key, and the server record refuses a facts reference without
+    `joined`, so the destroy or move would throw after its teardown.
+  - **Accept:**
+    - with a folder reference, `forgetJoined` behaves exactly as today (existing tests);
+    - with a facts reference, the destroy removes the app's key and record as today, then drops
+      the server record's connection to the shared server instead of keeping a facts reference
+      without `joined`; nothing throws after the teardown; a later `opscrew interview` with fresh
+      facts and a new join adds the app again;
+    - the retarget away from the shared server does the same on its old side;
+    - one test each, on the fake host, checking `.opscrew/server.json` after the run.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents`, then `pnpm --filter @opscrew/agents exec vitest run --maxWorkers=2 src/destroy src/retarget`.
   - **Effort:** high.
 
 ## Wave 3: the commands and the whole flow
@@ -277,8 +303,8 @@ is the spec's user story n.
 
 - **Wave 1** (T9501) merges first, in its own pull request.
 - **Wave 2:** T9502 and T9503 in parallel (different packages); then T9504; then T9505 and T9506 in
-  parallel (different files); then T9507.
+  parallel (different files); then T9507; T9512 any time after T9504.
 - **Wave 3:** T9508, then T9509 (it can start beside T9508: it calls the agents directly).
 - **Wave 4:** T9510 beside T9509; T9511 last.
 - **MVP:** User Story 1 is the feature: T9501 to T9509. User Story 2 comes with the same tasks
-  (T9505, T9508); User Story 3 needs no new code and is tested in T9509.
+  (T9505, T9508); User Story 3 needs T9512 (lead, 2026-12-19) and is tested in T9509.

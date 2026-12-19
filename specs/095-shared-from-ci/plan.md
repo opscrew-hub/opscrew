@@ -71,6 +71,11 @@ server) refuse a facts reference before any change (R3).
 
 ### D3. The facts (agents, `shares/facts.ts`)
 
+**The schema's module (lead, 2026-12-19, during T9504):** `SharedServerFactsSchema` and its type
+live in `shares/facts-schema.ts`, which imports only zod and `@opscrew/plan-schema`; `facts.ts`
+re-exports them. `facts.ts` imports `first-app.ts`, which imports `shared/server-record.ts`, so
+the server record reading the schema from `facts.ts` would be an import cycle.
+
 `exportFacts(deps)` runs `firstApp` on the project itself (every refusal of today's checks) and
 builds the facts (data-model.md). Output: a file (`--out`, refused inside the repository folder),
 or in CI a sealed `secrets[]` entry for the second repository (R2), with `--out` refused in CI so
