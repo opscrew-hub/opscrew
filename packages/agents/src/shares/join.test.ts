@@ -17,7 +17,7 @@ import {
   type TestPhaseDeps,
   testPlan,
 } from "../testing";
-import { joinPhase, type JoinServices, readJoinRequest } from "./join";
+import { type JoinServices, joinPhase, readJoinRequest } from "./join";
 import type { JoinRequest } from "./request";
 
 /** D7's words: what the joined key can reach, said in the plan before its approval. */
