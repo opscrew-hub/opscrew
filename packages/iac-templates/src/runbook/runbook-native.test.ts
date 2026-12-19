@@ -226,7 +226,7 @@ describe("the runbook of a native LinuxGSM game", () => {
         "## Tear it down",
       );
       expect(text).toContain(
-        "- **The server `data`:** `opscrew destroy` deletes it after you type its name. Because `db` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with `--no-snapshot`).",
+        "- **The server `data`:** `opscrew destroy` deletes it after you type its name (`bot-data`). Because `db` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with `--no-snapshot`).",
       );
       expect(text).toContain(
         "- **Snapshot first (the game server):** because automated backups are on for this server, OpsCrew takes a Hetzner snapshot of the server",
@@ -241,7 +241,7 @@ describe("the runbook of a native LinuxGSM game", () => {
           "## Tear it down",
         );
         expect(text).toContain(
-          "- **The server `data`:** `opscrew destroy` deletes it after you type its name. OpsCrew takes no Contabo snapshot of it: Contabo deletes a server's snapshots with the server, so one would not keep its data. With data on it, `opscrew destroy` offers to stop first so you can take OpsCrew's own snapshot (`opscrew snapshot`).",
+          "- **The server `data`:** `opscrew destroy` deletes it after you type its name (`bot-data`). OpsCrew takes no Contabo snapshot of it: Contabo deletes a server's snapshots with the server, so one would not keep its data. With data on it, `opscrew destroy` offers to stop first so you can take OpsCrew's own snapshot (`opscrew snapshot`).",
         );
       }
     });
@@ -251,7 +251,7 @@ describe("the runbook of a native LinuxGSM game", () => {
       for (const host of ["hetzner", "own"] as const) {
         const plain = renderRunbook(nativeServersPlan({ host, game: "armarserver" }), envs);
         expect(part(plain.content, "## Tear it down")).toContain(
-          "- **The server `data`:** `opscrew destroy --env prod` deletes it after you type its name.",
+          "- **The server `data`:** `opscrew destroy --env prod` deletes it after you type its name (`bot-data`).",
         );
         const contabo = renderRunbook(
           onContabo(nativeServersPlan({ host, game: "armarserver" })),
@@ -266,7 +266,7 @@ describe("the runbook of a native LinuxGSM game", () => {
     it("takes no snapshot of an extra server that keeps only a cache, nor of the game server for one", () => {
       const text = part(runbook(cacheOnlyOnData()), "## Tear it down");
       expect(text).toContain(
-        "- **The server `data`:** `opscrew destroy` deletes it after you type its name. Nothing on it keeps data, so OpsCrew takes no snapshot first.",
+        "- **The server `data`:** `opscrew destroy` deletes it after you type its name (`bot-data`). None of the app's services keeps data on it, so OpsCrew takes no snapshot first.",
       );
       const cacheOnGame = edited(
         nativeServersPlan({ host: "hetzner", game: "armarserver", serviceOnGameHost: true }),
@@ -292,7 +292,7 @@ describe("the runbook of a native LinuxGSM game", () => {
       const teardown = part(text, "## Tear it down");
       expect(teardown).toContain("- **App data on your server:**");
       expect(teardown).toContain(
-        "- **The server `data`:** `opscrew destroy` deletes it after you type its name. Because `db` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with `--no-snapshot`).",
+        "- **The server `data`:** `opscrew destroy` deletes it after you type its name (`bot-data`). Because `db` keeps data on it and its automated backups are on, OpsCrew first takes a Hetzner snapshot of it (skip it with `--no-snapshot`).",
       );
     });
 
