@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -60,7 +60,7 @@ function isSet(resource: PlannedResourceJson, attribute: string): boolean {
 }
 
 /** Hetzner Cloud as a cloud server provider (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Hetzner Cloud",
@@ -296,6 +296,7 @@ resource "hcloud_server" "copy" {
     design: { summaryNoun: "server", titleSuffix: "", livePricesVar: "HCLOUD_TOKEN" },
     init: {
       fix: `Create a Read & Write API token in the Hetzner Cloud Console (${HETZNER_CREDENTIALS.createUrl} → your project → Security → API tokens) and set it as HCLOUD_TOKEN.`,
+      tokenSteps: `Create a Read & Write API token in the Hetzner Cloud Console (${HETZNER_CREDENTIALS.createUrl} → your project → Security → API tokens) and copy the token.`,
       scopeNote: "",
     },
     runbook: {

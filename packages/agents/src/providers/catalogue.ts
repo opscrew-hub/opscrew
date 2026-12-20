@@ -29,7 +29,7 @@ import {
   ProviderCatalogueSchema,
   type Requirements,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, formatCredentialFix, setsUpByHostPlan } from "@opscrew/providers";
 import { buildDesignOptions } from "../design/options";
 import { buildServerlessOption } from "../design/serverless";
 import { usableOffer } from "../design/sizing";
@@ -240,7 +240,9 @@ async function cloudServer(definition: CloudProviderDefinition, catalog: Compute
       mode: credentials.mode,
       variables: credentials.envVars.map((name) => variable(name, credentials.labels, rule)),
       createUrl: credentials.createUrl,
-      steps: [texts.init.fix, texts.init.scopeNote.trim()].filter((step) => step !== ""),
+      steps: [formatCredentialFix(definition), texts.init.scopeNote.trim()].filter(
+        (step) => step !== "",
+      ),
     },
     guideUrl: guide(definition.id),
     billing: offering.billing,
