@@ -17,6 +17,7 @@ import {
   detectProjectDetails,
   detectPythonRuntime,
   detectSite,
+  type ElixirRuntimeSignals,
   listProjectFiles,
   normalizeAppDir,
   type PhpRuntimeSignals,
@@ -27,11 +28,13 @@ import {
   caddyMemoryMb,
   checkGameServerAgent,
   type EdgeProxy,
+  ELIXIR_DEFAULT_PORT,
   edgeMemoryMb,
   edgeProxy,
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
+  nativeLocalServices,
   nativeRemoteServices,
   serviceSpec,
   webOnlyFromCloudflare,
@@ -75,7 +78,13 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
-import { plannedPythonDockerfile, pythonRuntimeDockerfileOf } from "../adapt/build-files";
+import { checkElixirRuntimeConfig } from "@opscrew/secops";
+import {
+  elixirRuntimeDockerfileOf,
+  plannedPythonDockerfile,
+  pythonRuntimeDockerfileOf,
+} from "../adapt/build-files";
+import { elixirBuiltApp, elixirRuntimeSignals } from "../analyze/elixir";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
@@ -200,6 +209,12 @@ import {
   requireDataEncryptionSupported,
   resolveEncryptDataChoice,
 } from "./data-encryption";
+import {
+  checkElixirApp,
+  designElixirBuild,
+  elixirSetFlags,
+  elixirSettingsOf,
+} from "./elixir-runtime";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -1565,8 +1580,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     };
   }
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
+  // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
   const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
+  const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1774,6 +1791,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const designCommand = `opscrew design${await appFlag(paths.root, paths.app)}`;
   /** Detection's PHP runtime signals, read for a PHP app's build. */
   let phpSignals: PhpRuntimeSignals | undefined;
+  /** Detection's Elixir runtime signals, read for an Elixir / Phoenix app's build. */
+  let elixirSignals: ElixirRuntimeSignals | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1819,7 +1838,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
                 file: toPosixRelative(paths.root, paths.files.declared),
               },
             }),
-        set: phpSetFlags(afterPython).settings,
+        set: phpSetFlags(afterElixir).settings,
         command: `opscrew design${await appFlag(paths.root, paths.app)}`,
       });
       for (const warning of php.warnings) warn(warning);
@@ -1887,6 +1906,61 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       for (const warning of python.warnings) warn(warning);
       build = { ...choice, python: python.settings };
     }
+    if (choice.runtime.language === "elixir") {
+      // Feature 087: Elixir / Phoenix Mix Release versions and pre-write render verification.
+      const detected = await elixirRuntimeSignals(paths.root, facts.appDir);
+      elixirSignals = detected;
+      const builtApp = await elixirBuiltApp(paths.root, facts, detected);
+      const declaredElixir = elixirSettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const elixir = designElixirBuild({
+        facts,
+        signals: detected,
+        builder: choice.builder,
+        runtime: choice.runtime,
+        render: (settings) => {
+          const elixirBuild = appBuildOf({ ...choice, elixir: settings }, facts);
+          const renderedDockerfile = elixirRuntimeDockerfileOf(
+            facts,
+            { build: elixirBuild },
+            facts.port ?? ELIXIR_DEFAULT_PORT,
+            builtApp,
+          );
+          const dockerfileFindings = checkElixirRuntimeConfig({
+            phoenix: detected.phoenix || facts.frameworks.some((f) => f.name === "phoenix"),
+            files: [{ path: "Dockerfile", content: renderedDockerfile }],
+          }).filter((f) => f.severity === "high" || f.severity === "critical");
+          if (dockerfileFindings.length > 0) {
+            throw new OpsCrewError(
+              "INTERNAL",
+              `Generated Elixir Dockerfile failed SecOps validation: ${dockerfileFindings.map((f) => `${f.ruleId}: ${f.title}`).join("; ")}`,
+            );
+          }
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredElixir).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredElixir,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: elixirSet,
+        command: designCommand,
+      });
+      for (const line of elixir.lines) reporter.info(say(line));
+      for (const warning of elixir.warnings) warn(warning);
+      build = { ...choice, elixir: elixir.settings };
+    }
+  }
+  if (Object.keys(elixirSet).length > 0 && elixirSignals === undefined) {
+    const fields = Object.keys(elixirSet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for an Elixir app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
   }
   if (Object.keys(pythonSet).length > 0 && pythonSignals === undefined) {
     const fields = Object.keys(pythonSet).map((field) => `--set build.${field}`);
@@ -1995,13 +2069,13 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       previous,
       edits,
     );
-    const { plan, added } = previous
+    const { plan, added, notes } = previous
       ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
-      : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [] };
+      : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
       plan: applied.plan,
-      lines: edited.lines,
+      lines: [...edited.lines, ...notes],
       warnings: edited.warnings,
       declaredLines: applied.lines,
       added,
@@ -2246,6 +2320,23 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       }
     }
   }
+  if (elixirSignals !== undefined) {
+    // Feature 087: static Elixir/BEAM SecOps checks (releases/COOKIE, Erlang distribution,
+    // baked SECRET_KEY_BASE, check_origin: false); high findings fail closed.
+    const checked = await checkElixirApp(paths.root, facts, plan, elixirSignals);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan this Elixir app: its security check found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Fix ${checked.refused.length === 1 ? "that issue" : "those issues"} in the app's configuration, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+  }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);
   await requireOwnHostnames(paths, plan);
@@ -2442,6 +2533,13 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       : [
           say(
             `Bare-metal LinuxGSM runtime: ${lgsm.serverScript} (systemd unit opscrew-gamesrv-${plan.app.name}.service, dedicated unprivileged user; no Docker container for the game).`,
+          ),
+          // Issue #423: each supporting service on the game host itself is published on 127.0.0.1
+          // only so the native game under systemd has a stable loopback address to reach it.
+          ...nativeLocalServices(plan).map(({ service, address, port }) =>
+            say(
+              `Service ${service} runs on the game server: the game reaches it at ${address}:${port} (loopback only). The game and any mod or plugin it loads connect there with the login in /srv/apps/${plan.app.name}/app.env on the game server.`,
+            ),
           ),
           // Feature 093 (FR-9340): each service on another server, where the game reaches it and
           // with which login. Names and addresses only.
@@ -3063,13 +3161,14 @@ function declaredGameAgent(
   };
 }
 
-/** Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`. */
+/** Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`, keeping any active `migration` record. */
 function withDeclaredGameServer(
   existing: DeployPlan["gameServer"],
   game: NonNullable<DeclaredApp["game"]>,
 ): DeployPlan["gameServer"] {
   const runtime = game.runtime ?? existing?.runtime;
   const agent = declaredGameAgent(existing?.agent, game);
+  const migration = existing?.migration;
   if (runtime === "linuxgsm") {
     const linuxgsm = game.linuxgsm ?? existing?.linuxgsm;
     if (linuxgsm === undefined) {
@@ -3083,12 +3182,14 @@ function withDeclaredGameServer(
       runtime: "linuxgsm",
       linuxgsm,
       ...(agent === undefined ? {} : { agent }),
+      ...(migration === undefined ? {} : { migration }),
     };
   }
   if (existing === undefined) return undefined;
   return {
     ...(runtime === "docker" ? { runtime: "docker" } : {}),
     ...(agent === undefined ? {} : { agent }),
+    ...(migration === undefined ? {} : { migration }),
   };
 }
 
@@ -3187,7 +3288,7 @@ function keepPlanSettings(
   previous: DeployPlan,
   requirements: Requirements,
   declared: DeclaredApp | undefined,
-): { plan: DeployPlan; added: string[] } {
+): { plan: DeployPlan; added: string[]; notes: string[] } {
   const key = (change: DeployPlan["codeChanges"][number]) =>
     `${change.id}\u0000${change.kind}\u0000${change.path}`;
   const statuses = new Map(previous.codeChanges.map((change) => [key(change), change.status]));
@@ -3259,13 +3360,18 @@ function keepPlanSettings(
       { hint: "Deploy this game server on its own server without shares." },
     );
   }
+  const leavingWorkersDev =
+    previous.target.provider === "cloudflare-workers" &&
+    previous.dns.provider === "none" &&
+    fresh.target.provider === "cloudflare-workers" &&
+    fresh.dns.provider === "cloudflare";
   const rconPassword = serverless ? undefined : rconPasswordVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
     ...fresh,
     // The names the user may set by hand (the app's, its Worker's, its workflow's) are kept, so
     // the resources and the workflow keep theirs.
-    target: keptTarget(fresh.target, previous.target, previous.app.name),
+    target: keptTarget(fresh.target, previous.target, previous.app.name, leavingWorkersDev),
     app: {
       ...fresh.app,
       name: previous.app.name,
@@ -3312,9 +3418,12 @@ function keepPlanSettings(
     infra: previous.infra,
     ...(previous.environment === undefined ? {} : { environment: previous.environment }),
     security:
-      fresh.target.provider === "github-pages"
+      fresh.target.provider === "github-pages" ||
+      (fresh.target.provider === "cloudflare-workers" && fresh.dns.provider === "none")
         ? { ...keptSecurity, wafCustomRules: false }
-        : keptSecurity,
+        : leavingWorkersDev
+          ? { ...keptSecurity, wafCustomRules: fresh.security.wafCustomRules }
+          : keptSecurity,
     approvals: previous.approvals,
     deployment: previous.deployment,
     // A move of the app's zone to another Cloudflare account goes on through a design.
@@ -3350,7 +3459,12 @@ function keepPlanSettings(
   if (kept.success) {
     // RCON's password is OpsCrew's now, never one the user added by hand.
     const names = added.map((variable) => variable.name).filter((name) => name !== rconPassword);
-    return { plan: kept.data, added: names };
+    const notes = leavingWorkersDev
+      ? [
+          "Now that the site uses a custom domain on Cloudflare, target.workersDev is turned off and security.wafCustomRules is turned on.",
+        ]
+      : [];
+    return { plan: kept.data, added: names, notes };
   }
   const portainer = previous.portainer;
   const issue = kept.error.issues[0];
@@ -3427,11 +3541,21 @@ function runsCaddy(
  * on Cloudflare's hosting the Worker's name, its `workers.dev` address and its preview URLs. A
  * Worker new to the plan is named after the app's kept name, `name`.
  */
-function keptTarget(fresh: DeployTarget, previous: DeployTarget, name: string): DeployTarget {
+function keptTarget(
+  fresh: DeployTarget,
+  previous: DeployTarget,
+  name: string,
+  leavingWorkersDev = false,
+): DeployTarget {
   if (fresh.provider === "cloudflare-workers") {
     if (previous.provider !== "cloudflare-workers") return { ...fresh, worker: name };
     const { worker, workersDev, previewUrls } = previous;
-    return { ...fresh, worker, workersDev, previewUrls };
+    return {
+      ...fresh,
+      worker,
+      workersDev: leavingWorkersDev ? fresh.workersDev : fresh.workersDev || workersDev,
+      previewUrls,
+    };
   }
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };

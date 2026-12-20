@@ -26,6 +26,7 @@ const LANGUAGE_NAMES: Record<string, string> = {
   php: "PHP",
   java: "Java",
   rust: "Rust",
+  elixir: "Elixir",
   other: "other languages",
 };
 

@@ -73,8 +73,18 @@ game:
 - **Deployment:** systemd owns the game process and game ports. The deployment workflow checks
   the native service without building a game image or publishing the same ports in Compose.
   To change the installed game version, use LinuxGSM's update command as the game user.
-  Keep supporting services on the same host. OpsCrew refuses an in-place migration from
-  Docker. Back up the game and use a fresh dedicated host to switch runtimes.
+  OpsCrew refuses an in-place migration from Docker. Back up the game and use a fresh dedicated
+  host to switch runtimes.
+- **Supporting services on the game host:** any backing service (such as PostgreSQL, MariaDB, or
+  Valkey) placed on the bare-metal LinuxGSM host runs in Docker Compose and is published on
+  `127.0.0.1:<port>` only. A private-network address is added only when a device grant or standby
+  asks for one. PostgreSQL with a PgBouncer pooler publishes only its pooler on `127.0.0.1:6432`,
+  leaving PostgreSQL itself internal unless a device grant or standby needs it. The native game
+  running as `gamesrv-<app>` under systemd (and any mod or plugin it loads) connects to
+  `127.0.0.1:<port>` with the login in `/srv/apps/<app>/app.env` (readable only by `deploy`; copy
+  the values into the game's or plugin's config by hand, and update them after `opscrew rotate`).
+  Services placed on separate servers (`services[].server`) are published on their server's private
+  address over the private network instead.
 - **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` (system user
   with `nologin` shell) using `Type=oneshot` + `RemainAfterExit=yes` with `NoNewPrivileges=true`,
   `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,
@@ -164,22 +174,24 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `game-control`, `backups`, `crontab`, `compose.yaml`) are blocked. All file reads and edits stay
   confined inside `/game-data` using `O_NOFOLLOW`, `realpath` containment checks, preserved
   POSIX file modes, and atomic temp-file renames.
-- **`writableConfigs`**: relative paths inside `dataDir` with a flat `key=value` extension
-  (`.properties`, `.ini`, `.cfg`, `.conf`, or `.txt`) and exact allowlisted non-secret key names
-  (such as `motd`, `difficulty`, `max-players`). Structured formats (`.json`, `.yaml`, `.toml`,
-  `.xml`), absolute paths, `..` traversal, Compose `$` interpolation, `.env`/`*.env`,
+- **`writableConfigs`**: each entry is either a legacy entry (`path` and `allowedKeys`, described
+  here) or a typed entry (`path`, `format` and `fields`, see [Typed config
+  edits](#typed-config-edits-format-and-fields)), never both. A legacy entry names a relative path
+  inside `dataDir` with a flat `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, or
+  `.txt`) and exact allowlisted non-secret key names (such as `motd`, `difficulty`, `max-players`).
+  For legacy entries, structured formats (`.json`, `.yaml`, `.toml`, `.xml`) are blocked. For every
+  entry, absolute paths, `..` traversal, Compose `$` interpolation, `.env`/`*.env`,
   keys/certificates (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa`, `id_ed25519`,
   `authorized_keys`), `.netrc`, `.git/`, `secrets/`, `opscrew/*`, and secret-shaped key names
   (`PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`, `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`,
   `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`, `CERT`, or any name part ending in `PASS` or `PW`)
-  are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`.
-  Files LinuxGSM or the system reads can't be granted, nor named as `buildMarkerPath`: anything in
-  an `lgsm`, `config-lgsm`, `tmux`, `environment.d`, `systemd`, `pip`, `.pip`, `gnupg` or
-  `.gnupg` folder, `secrets-*` files, and files whose name starts with `.` (in a LinuxGSM image the
-  data folder is the game user's home).
-  A game's config in a dot-folder, such as `.klei/DoNotStarveTogether/Cluster_1/cluster.ini`, is
-  fine. An edited value is text or a number of up to 1024 characters on one line, with no control
-  characters, `$`, `` ` `` or `;`, and no `\` at its end.
+  are blocked by both `@opscrew/plan-schema` and `@opscrew/secops`. Files LinuxGSM or the system
+  reads can't be granted, nor named as `buildMarkerPath`: anything in an `lgsm`, `config-lgsm`,
+  `tmux`, `environment.d`, `systemd`, `pip`, `.pip`, `gnupg` or `.gnupg` folder, `secrets-*` files,
+  and files whose name starts with `.` (in a LinuxGSM image the data folder is the game user's
+  home). A game's config in a dot-folder, such as `.klei/DoNotStarveTogether/Cluster_1/cluster.ini`,
+  is fine. A legacy entry's value is text or a number of up to 1024 characters on one line, with no
+  control characters, `$`, `` ` `` or `;`, and no `\` at its end.
 - **`worldDir` and `backupLimits`**: backups are stored in an isolated sibling host folder
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder
@@ -198,6 +210,382 @@ scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console r
   `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. The reply to
   `game-update` carries `buildBefore` and `buildAfter` only when a build marker path is configured
   (each one only when the marker's file could be read then).
+
+## Typed config edits (`format` and `fields`)
+
+A legacy entry changes `key=value` lines and never reads them. A typed entry lets `config-edit`
+read and change single settings in four formats: JSON (Arma Reforger), INI sections (ARK), Java
+properties (Minecraft) and plain `key=value` files. You see a setting's current value before you
+change it, and the agent changes only that value's bytes. Comments, order, spacing, line endings
+and every other setting stay as they are.
+
+This widens ADR 0043's standing approval. The amendment of 2026-12-16 records it, and
+[What typed edits widen](#what-typed-edits-widen) says what that means.
+
+### Granting files and fields
+
+The plan grants everything. Each typed entry names one file, its `format`, and the fields owners
+may see or change. Arma Reforger on bare-metal LinuxGSM, in `opscrew/plan.yaml`:
+
+```yaml
+gameServer:
+  runtime: linuxgsm
+  linuxgsm:
+    serverScript: armarserver
+  agent:
+    enabled: true
+    console: linuxgsm
+    allowedActions: [status, restart, config-edit]
+    writableConfigs:
+      - path: armarserver_config.json
+        format: json
+        fields:
+          - { pointer: /game/name, type: string, maxLength: 64 }
+          - { pointer: /game/maxPlayers, type: integer, min: 1, max: 128 }
+          - { pointer: /game/visible, type: boolean }
+          - { pointer: /game/gameProperties/disableThirdPerson, type: boolean }
+          - { pointer: /bindPort, type: integer, min: 1, max: 65535, access: read }
+```
+
+ARK's `GameUserSettings.ini`, another entry of the same list, which the game writes back while it
+runs:
+
+```yaml
+      - path: ShooterGame/Saved/Config/LinuxServer/GameUserSettings.ini
+        format: ini
+        requireStopped: true
+        fields:
+          - { pointer: /ServerSettings/DifficultyOffset, type: number, min: 0, max: 1 }
+          - { pointer: /ServerSettings/ServerPVE, type: boolean, text: ["True", "False"] }
+          - { pointer: /ServerSettings/RCONPort, type: integer, min: 1, max: 65535, access: read }
+```
+
+- **Where the path starts.** On bare-metal LinuxGSM, paths start in the game's `serverfiles`
+  folder (`/srv/gamesrv/<app>/serverfiles`). In Docker they start in `dataDir`, like a legacy
+  entry. A LinuxGSM Docker image keeps its files in `serverfiles` there, so the same Arma
+  Reforger file is `serverfiles/armarserver_config.json` in Docker.
+- **Where the grants come from.** A declared app's `game.agent.writableConfigs` in
+  [`opscrew/declared.yaml`](declared-app.md) may hold typed entries for the bare-metal runtime;
+  design copies them into the plan unchanged. For Docker, typed entries come only from
+  `opscrew/plan.yaml`. A game template or the dashboard may propose fields; only the plan you
+  approve grants them.
+- **What the approval shows.** The approval note and a line of the design summary list every
+  typed file with its format and the fields owners may change, and say which files change only
+  while the game is stopped.
+- **`format`** must fit the path's extension:
+
+  | `format` | Extensions |
+  |---|---|
+  | `json` | `.json` |
+  | `ini` | `.ini`, `.cfg`, `.conf` |
+  | `properties` | `.properties` |
+  | `keyvalue` | `.properties`, `.ini`, `.cfg`, `.conf`, `.txt` |
+
+  A JSON file with comments or trailing commas (JSONC, JSON5) is not supported. Nor are YAML,
+  TOML, XML, Lua, Source's `server.cfg`, or files a shell reads, such as LinuxGSM's own configs.
+- **`type`** and its limits:
+  - `string` needs `maxLength`, 1 to 256 bytes of UTF-8, and may list up to 32 `enum` values of up
+    to 64 characters each;
+  - `integer` needs `min` and `max`, both whole numbers within ±(2^53 − 1);
+  - `number` needs `min` and `max`;
+  - `boolean` may give `text`, how the file spells true and false (by default `["true", "false"]`).
+    The spelling must match exactly: ARK writes `True` and `False`, so its fields say so, in quotes
+    so YAML keeps them as text.
+- **`access`** is `read-write` (the default) or `read`. A `read` field shows its value and is
+  never changed.
+- **`requireStopped: true`** marks a file the game writes back while it runs or when it stops (see
+  [Restarts and files the game rewrites](#restarts-and-files-the-game-rewrites)).
+- **Limits:** at most 8 typed files per plan and 50 fields per file, and all of `writableConfigs`
+  under 40 KiB as JSON. A typed entry has the same path rules as a legacy one (above).
+
+### Pointers
+
+Every field is a JSON Pointer (RFC 6901) to one value: a string, a number or a boolean, never an
+array, an object or a whole file.
+
+- **JSON:** the member names from the top, 1 to 8 of them: `/game/maxPlayers`. A pointer through
+  an array (`/game/mods/0/name`) is refused, so Arma Reforger's `admins` and `mods` can't be
+  granted.
+- **INI:** `/<section>/<key>`, or `/<key>` for a key before the first section. Section names match
+  whatever their letter case, and a section that appears twice counts as one. A key may not start
+  with `+`, `-`, `.` or `!`: those are Unreal's list lines, which stay in the file untouched.
+- **Properties and `key=value`:** exactly `/<key>`. A properties key may not start with `!`.
+- **Escapes:** write `~1` for a `/` inside a name and `~0` for a `~`. ARK's section
+  `[/Script/ShooterGame.ShooterGameMode]` is `/~1Script~1ShooterGame.ShooterGameMode`.
+- **Every pointer** is at most 256 characters of printable ASCII, with no `"` or `\` and no empty
+  name (`//`). In text formats a key can't hold `=`, `:`, a space, `[`, `]`, `;` or `#`, and a
+  section can't hold `]`.
+- **No overlaps:** each pointer appears once per file, and none may be the start of another
+  (`/game` and `/game/name`).
+
+### Name checks
+
+The plan's schema and OpsCrew's policy checks (SecOps) also check each field's name:
+
+- **Secret-shaped names are refused everywhere,** even with `access: read`. Any part of the
+  pointer counts, a section or parent included. The words are the same as for legacy keys
+  (`PASSWORD`, `TOKEN`, `KEY`, `SECRET`, `SESSION`, and the others listed under `writableConfigs`
+  above). This catches some harmless names too. ARK's `[SessionSettings]` and
+  `[/Script/Engine.GameSession]` sections hold the word Session, so none of their settings can be
+  granted, the server's name (`SessionName`) and its player limit (`MaxPlayers`) included.
+- **Read-write fields may not name a port, an address, code, a location or loaded content.**
+  Only the field's own key counts, never its section or parent. Its name is split at punctuation,
+  capital letters and digits, and a field is kept to `access: read` when a part is one of:
+
+  | Group | Name parts |
+  |---|---|
+  | Network endpoints | `PORT`, `IP`, `ADDRESS`, `BIND`, `HOST`, `URL`, `URI`, `ENDPOINT`, `RCON`, `QUERY` |
+  | Code | `EXEC`, `CMD`, `COMMAND`, `SCRIPT` |
+  | Locations | `PATH`, `DIR`, `DIRECTORY`, `FOLDER`, `FILE` |
+  | Content loaded | `MOD`, `MODS`, `PLUGIN`, `PLUGINS`, `WORKSHOP` |
+
+  A part ending in `port`, `host`, `address`, `url`, `path`, `dir`, `command` or `cmd` counts too,
+  so `serverport` is caught. Common words such as `Support`, `Teleport` or `Report` are not, and
+  `hostname` stays editable. Arma Reforger's `/bindPort` and ARK's `/ServerSettings/RCONPort`
+  can be granted only as `read`.
+- **What SecOps says.** SecOps blocks a plan that breaks these rules, in four checks:
+  `game-server-typed-config-entries` (the entry's shape, format and size),
+  `game-server-typed-config-fields-valid` (pointers, types and limits),
+  `game-server-typed-config-fields-non-secret` and `game-server-typed-config-fields-read-only`.
+  Each names the entries or fields at fault and says what to drop, fix or make `access: read`.
+
+**The name checks back up your review of the plan. They are not the security boundary.** A field
+that names a location without saying so, such as Minecraft's `level-name`, passes them. The
+boundary is the plan's explicit list of files and fields, with their types and limits, which you
+approve by its hash. Ports and addresses stay plan-bound: the firewall opens only the plan's ports.
+
+### The protocol
+
+Typed requests are `config-edit` requests with an `op`: `read`, `patch` or `rollback`. They name
+their file in `file`, never `path`. An agent from before typed edits reads only `path`, so it finds
+no grant and refuses them, and it refuses to load a bounds manifest with typed entries
+(`schemaVersion: 2`) at all.
+
+**Read:**
+
+```json
+{ "requestId": "r-1", "action": "config-edit", "op": "read", "file": "armarserver_config.json" }
+```
+
+The reply lists every granted field of that file, in the plan's order, and nothing else from it
+(shortened here):
+
+```json
+{
+  "ok": true, "requestId": "r-1", "op": "read", "file": "armarserver_config.json",
+  "format": "json", "adapter": "json@1", "revision": "r1.<64 hex digits>",
+  "requireStopped": false, "running": true,
+  "fields": [
+    { "pointer": "/game/name", "type": "string", "access": "read-write", "state": "set", "value": "My server" },
+    { "pointer": "/game/maxPlayers", "type": "integer", "access": "read-write", "state": "set", "value": 64 },
+    { "pointer": "/bindPort", "type": "integer", "access": "read", "state": "set", "value": 2001 }
+  ]
+}
+```
+
+A field's `state` is one of:
+
+- `set`: the value is there and fits its type and limits. Only this state carries a `value`.
+- `missing`: the file doesn't have it. A patch may add it (below).
+- `invalid`: the value isn't of the field's type, or is outside its limits (too long, out of
+  range, not in `enum`, or an integer past 2^53). A patch may overwrite it.
+- `ambiguous`: the field appears twice, so the agent can't tell which one the game reads. In JSON,
+  that is a key repeated in any object along the pointer. In INI, it is the key twice in its
+  section, again with other letter case, or present only with other letter case (`maxplayers` for
+  a granted `MaxPlayers`). Other fields of the file still work.
+- `sensitive` and `redacted`: see [Hidden values](#hidden-values-sensitive-and-redacted).
+
+The **revision** is a keyed hash of the file's bytes. The key is made at each agent start and kept
+in memory only, so a revision changes whenever the file changes or the agent restarts.
+
+**Patch:**
+
+```json
+{
+  "requestId": "r-2", "action": "config-edit", "op": "patch", "file": "armarserver_config.json",
+  "revision": "r1.<the revision you read>",
+  "set": { "/game/maxPlayers": 48, "/game/gameProperties/disableThirdPerson": true }
+}
+```
+
+```json
+{
+  "ok": true, "requestId": "r-2", "op": "patch", "revision": "r1.<the new revision>",
+  "changed": ["/game/maxPlayers", "/game/gameProperties/disableThirdPerson"], "restartRequired": true
+}
+```
+
+- `set` holds 1 to 50 granted read-write fields, each with a value of its type within its limits.
+  A string may hold no control character or line break.
+- The whole patch is refused when one field is refused. Nothing is half-written.
+- A missing field is added when its parent is there: a member of its JSON object, a line at the
+  end of its INI section, or a line at the end of a flat file. A missing JSON parent or INI section
+  is refused.
+- A patch that changes nothing writes nothing, and returns the same revision with `changed: []`.
+- In text files the agent keeps how a value is written. An INI value in double quotes stays in
+  quotes. A properties value is escaped as Java reads it, with non-ASCII text as `\uXXXX`. An INI
+  value may not hold `"`, `;` or `#`, or start or end with a space. A `key=value` value is at most
+  1024 characters, may not start or end with a space, and may not hold `$`, `` ` `` or `;`, or end
+  with `\`.
+
+**Rollback** puts back the file as it was before the agent's last patch of it (see
+[Recovery and rollback](#recovery-and-rollback)):
+
+```json
+{
+  "requestId": "r-3", "action": "config-edit", "op": "rollback", "file": "armarserver_config.json",
+  "revision": "r1.<the current revision>"
+}
+```
+
+Its reply has the same shape as a patch's. `changed` lists the granted fields whose values the
+rollback changed.
+
+**Errors** are `{ "ok": false, "requestId", "op", "code", "error" }`, with `line` when a content
+error concerns a line. The `error` is plain English and names the next step. It never holds any of
+the file's content.
+
+**Strict shapes.** A typed request carries only `requestId`, `action`, `op`, `file`, and the
+`revision` and `set` its `op` needs. A request with `op` and also `path` or `updates`, or with
+`file` or `set` but no `op`, is a `bad-request`. A legacy request (`path` and `updates`) works only
+on legacy entries, and a typed request only on typed entries.
+
+**The hello.** An agent serving typed grants announces them when it connects:
+`config: { protocol: 1, formats: { json: 1, ini: 1, properties: 1, keyvalue: 1 } }`. The numbers
+are each format reader's version, which every reply names too (`"adapter": "json@1"`). A caller
+sends typed requests only to an agent that announces them.
+
+**The audit.** Every typed request, answered or refused, adds one entry to the agent's audit log:
+the op, the file, the pointers, the reader's version, the outcome and its code, and whether a
+restart is needed. It never holds a value.
+
+### Refusal codes
+
+| Code | What it means | What to do |
+|---|---|---|
+| `unsupported-format` | The agent has no reader for this format. | Apply the newest plan with an OpsCrew version that supports it. |
+| `unsupported-content` | The file holds something its format's reader doesn't accept (a comment in JSON, an INI line that is neither a section, a comment nor `key=value`, a granted key on a continued properties line), or a field to add has no parent object or section. The reply gives the line. | Fix the file by hand at that line, then read it again. |
+| `ambiguous` | A granted field appears more than once, or in INI with other letter case. | Remove the extra one by hand, then read the file again. |
+| `not-granted` | The plan doesn't grant this file or field. | Use a granted one, or grant it in `writableConfigs` and apply the plan. |
+| `read-only` | The plan grants this field `access: read`. | Change it by hand, or grant it read-write in a new plan. |
+| `sensitive` | The stored value, or the new one, holds a secret-shaped setting or a known secret. | Change it by hand, or with a new plan. |
+| `invalid-value` | A new value has the wrong type, is outside its limits, or holds a control character, a line break or a character its format can't write. | Send a value within the field's limits. |
+| `stale-revision` | The file changed since you read it, or the agent restarted. | Read it again, then repeat the change. |
+| `bad-request` | The request's shape is wrong (see Strict shapes above). | Fix the request, then send it again. |
+| `missing-file` | The file doesn't exist. | Start the game once so it writes its config, then try again. |
+| `path-escape` | The path leaves the data folder, passes through a link, or names a file LinuxGSM or the system reads. | Make every folder on the way a real folder, or remove the entry from the plan. |
+| `not-regular-file` | The file is a link, a folder or a pipe, or has another hard link. | Make it a plain file, then try again. |
+| `owner-mismatch` | The agent may not open or write the file as its owner; the reply names the owner. | Make the file belong to the user the agent writes as, then try again. |
+| `too-large` | The file is over 1 MiB. | Make it smaller by hand, then try again. |
+| `game-running` | The file is `requireStopped` and the game runs. | Stop the game, then try again. |
+| `busy` | Another change is in progress. In Docker: a patch, a rollback or a `game-update`. On bare metal: any changing action (`start`, `stop`, `restart`, a console command, a legacy `config-edit`, `world-backup`, `game-update` or another patch or rollback), or four requests already running, which refuses a read too. | Try again when it ends. |
+| `changed-during-write` | The game changed the file while the agent wrote it. Nothing was written. | Read it again, then repeat the change. |
+| `changed-after-write` | The game changed the file right after the agent's write. The file is left as the game wrote it, and rollback is refused. | Read it again to see what it holds. |
+| `write-failed` | The agent couldn't write the file (the disk may be full). It is as it was. | Free some space, then try again. |
+| `no-recovery` | There's no change of the agent's to undo: no recovery copy, or the file changed since the agent wrote it. | Read the file, then set the values you want with a patch. |
+
+A file that isn't UTF-8, holds a NUL or a lone carriage return, or has a line the reader can't
+place is `unsupported-content`. A `write-failed` reply that says the agent wrote the file but
+couldn't finish syncing it or keeping its recovery copy means the file did change: read it again
+before another change.
+
+A reply with `ok: false` and no `code` means the agent couldn't answer at all. Read the file again
+before another change, and see [Recovery and rollback](#recovery-and-rollback).
+
+### Hidden values (`sensitive` and `redacted`)
+
+The agent never sends a secret off the server, even from a granted field.
+
+- **`sensitive`:** a string that holds a secret-shaped `name=` or `name:` assignment (Palworld's
+  `AdminPassword="…"`, say), or a secret the agent knows: its own token and, in Docker, the values
+  of the game container's environment. The read shows the state with no value. A patch to that
+  field is refused, and so is a new value that would read as `sensitive`.
+- **`redacted`:** a string OpsCrew's redactor would change, because it looks like a key or a
+  token. The read shows the state with no value. A patch may still overwrite it.
+
+The check for `sensitive` looks only at the text, so it has rare false positives: a message of the
+day such as `Ask an admin for the password: see our forum` reads as `sensitive`, because of
+`password:`. In Docker, any value of 8 characters or more in the game container's environment
+counts as a known secret, so a field holding the same text reads as `sensitive` too. **A field
+that reads as `sensitive` can only be changed by hand on the server, or with a new plan.** The
+agent never shows or changes it.
+
+### Recovery and rollback
+
+- **One copy per file.** Before each patch, the agent keeps the file's previous bytes as its single
+  recovery copy, with a small record: the old and new SHA-256, the time, the request id and the
+  changed pointers, never a value. Each patch replaces the copy, so a rollback undoes the last
+  patch only.
+- **Writes are atomic.** The agent writes a temp file in the same folder, syncs it, checks that the
+  file didn't change meanwhile, renames the temp file into place, syncs the folder and reads the
+  file back. It keeps the file's mode and refuses to change its owner. A refusal or a failure
+  before the rename leaves the file and the old recovery copy as they were, and removes the temp
+  file.
+- **Rollback** restores the copy only while the file is still exactly what the agent wrote. It
+  then deletes the copy, so it works once: a second rollback is `no-recovery`. It never restores
+  over a file the game or someone else changed since, and it never runs by itself.
+- **Where the copies are:**
+  - **Docker:** `./game-config-recovery/<dataDir>` in the app's folder on the server, mounted at
+    `/game-config-recovery` in `opscrew-game-agent` alone, never in the game or its workers. The
+    deploy and the restore drill create it with mode `0700`, as the deploy user, only when the plan
+    has typed grants. Its files are `0600`.
+  - **Bare-metal LinuxGSM:** `/srv/gamesrv/<app>/.opscrew-config-recovery`, beside `serverfiles`,
+    so no grant can name it. The data helper creates it at the first patch, as `gamesrv-<app>`,
+    with mode `0700` and files `0600`.
+  - Each file's copy is `<hash>.copy` with its record `<hash>.record`, where `<hash>` is the
+    SHA-256 of the file's path.
+- **When the grants or the agent go,** the folder stays where it is. Its copies are bytes of the
+  same files, with the same owner, on the same disk, so they add no exposure. It goes when
+  the folder holding it goes:
+  - on a cloud server, with the server when it is deleted;
+  - in Docker on a server you own, with the game's world and backups: `opscrew destroy` keeps it,
+    and `opscrew destroy --delete-data` deletes it;
+  - on bare-metal LinuxGSM, with the game's folder (`/srv/gamesrv/<app>`) under
+    `opscrew destroy --delete-data`.
+- **To delete it by hand,** once the typed grants or the agent are gone (while they remain, it
+  holds your one-step undo):
+  - Docker, as the deploy user in the app's folder: `rm -rf game-config-recovery/<dataDir>`;
+  - bare-metal LinuxGSM: `sudo rm -rf /srv/gamesrv/<app>/.opscrew-config-recovery`.
+- **When the bare-metal helper is stopped mid-write.** On bare metal the agent stops the data
+  helper after 10 seconds. If that happens after the file's rename but before the recovery
+  copy's and record's, the file may already hold the new values while the old copy and record stay.
+  Rollback then answers `no-recovery`, because the file is not what that record says the agent
+  wrote. The agent replies that the edit failed (`ok: false` with no `code`). **Read the file again
+  before another change.** In Docker, an unexpected error gets the same kind of reply and the same
+  advice.
+
+### Restarts and files the game rewrites
+
+- **An edit never restarts the game.** A change takes effect at the game's next start, unless the
+  game reads it while it runs. A patch or rollback reply says `restartRequired: true` when the game
+  is running and something changed. Then use `restart`, if the plan grants it.
+- **`requireStopped: true`** is for a file the game writes back while it runs or when it stops,
+  which would undo your change. ARK's `GameUserSettings.ini` is the known case. While the game
+  runs, a patch or rollback of that file is refused with `game-running`; a read still works. Stop
+  the game, patch, then start it.
+- **How the agent knows the game runs.** In Docker, from the game container's state. On bare
+  metal, from `systemctl is-active` on the game's unit, run without sudo: an active unit with no
+  tasks left counts as stopped. A state the agent can't tell counts as running, so a
+  `requireStopped` file is left alone.
+
+### What typed edits widen
+
+ADR 0043's amendment of 2026-12-16 states it:
+
+- **A leaked token** can now read the granted fields' values, read-only fields included, not only
+  set allowlisted keys. It can also undo the agent's last write to a file. Values it sets are typed
+  and bounded.
+- **In Docker,** the agent gets one more writable folder. It holds copies of config files, which
+  may contain the game's secrets, and the game can't reach it. A tampered agent's reach is
+  otherwise unchanged: it could already write the data folder.
+- **Natively,** the data helper parses the files as the game user, so a parser fault reaches only
+  what the game user can already change. The helper checks every request against the root-owned
+  bounds.
+
+On bare metal, the game runs as the same user as the recovery folder's owner, so the game could
+change a copy. That is no new reach: it can already change the file itself. Root, the deploy user
+with Docker access, and a deploy runner in the `docker` group can still exceed every bound (see
+[Who on the server can exceed these bounds](#who-on-the-server-can-exceed-these-bounds)).
 
 ## Images that keep their data elsewhere or start as root
 
@@ -400,6 +788,148 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+## Player counts from the game's local query port (`query`)
+
+When `gameServer.agent.query` is set in `opscrew/plan.yaml`, the agent reads aggregate player
+counts, capacity, bot count and the current map or scenario from the game's local UDP query port
+while answering `status`. No password or RCON console is needed, and nothing runs on a timer.
+
+This widens [ADR 0043](../adr/0043-game-server-standing-approval.md#amendment-2026-12-17-385-player-counts-from-the-games-local-query-port)'s
+standing approval for Docker games. The amendment of 2026-12-17 records it, and
+[What the local query widens](#what-the-local-query-widens) says what that means.
+
+### Setting the query in the plan
+
+`query` names a `protocol` (`a2s`, Valve's `A2S_INFO`, in v1) and the game's UDP `port`. It
+requires `status` in `allowedActions`. OpsCrew never guesses a default port, because query ports
+vary by game and config:
+
+- **Native LinuxGSM (Arma Reforger):** check `.a2s.port` in the game's JSON config (or
+  `opscrew/declared.yaml`'s `game.agent.query`, which `opscrew design` copies into `plan.yaml`):
+
+  ```yaml
+  gameServer:
+    runtime: linuxgsm
+    linuxgsm:
+      serverScript: armarserver
+    agent:
+      enabled: true
+      console: linuxgsm
+      allowedActions: [status, start, stop, restart]
+      query:
+        protocol: a2s
+        port: 17777
+  ```
+
+- **Docker (Source-engine game):** check the game's configured query port (some Source games answer
+  A2S on their game port, others on a separate `queryport` — LinuxGSM's per-game `_default.cfg`
+  lists `querytype="protocol-valve"` and the port variable):
+
+  ```yaml
+  gameServer:
+    runtime: docker
+    agent:
+      enabled: true
+      allowedActions: [status, start, stop, restart]
+      query:
+        protocol: a2s
+        port: 27015
+  ```
+
+### Where the query goes and how the game must bind
+
+- **Native LinuxGSM:** the agent sends UDP datagrams to `127.0.0.1:<port>` (IPv4 loopback) from its
+  own process as `deploy`. No new sudo rule, helper script or systemd unit change is added.
+- **Docker:** Compose creates an internal-only network, `game-query` (`internal: true`), that only
+  `app` and `opscrew-game-agent` join (separate from `game-rcon`; a plan with both gets both). The
+  agent sends to `app:<port>`.
+- **Not a public port:** the query stays local to the server. OpsCrew does not publish the port,
+  open a firewall rule, or add a proxy route for it.
+- **Binding:** on native LinuxGSM, a game that binds its query socket to one public IP address
+  only will not answer on loopback and reads `unavailable` — bind it to all addresses (`0.0.0.0`)
+  or to loopback (`127.0.0.1`). In Docker, bind the game's query listener to all addresses
+  (`0.0.0.0`) inside the container, because loopback inside the container is unreachable from the
+  agent over `game-query`.
+
+### The `status` reply and states
+
+When `query` is configured, `status` keeps every field it already returned (`ok`, `status`, and
+`image` in Docker) and adds an optional, versioned `query` object (`v: 1`):
+
+```json
+{
+  "ok": true,
+  "requestId": "r1",
+  "status": "running",
+  "query": {
+    "v": 1,
+    "protocol": "a2s",
+    "state": "ok",
+    "sampledAt": "2026-12-17T10:00:00.000Z",
+    "players": 0,
+    "maxPlayers": 64,
+    "bots": 0,
+    "map": "Conflict: Everon"
+  }
+}
+```
+
+- **Zero is `0`, never missing:** an empty server returns `players: 0`, `bots: 0`, and its
+  `maxPlayers`.
+- **Every state and what to do:**
+  - `ok`: the game answered within the limits; `players`, `maxPlayers`, `bots` and (when valid
+    UTF-8, at most 128 characters, no control characters) `map` are included.
+  - `stopped`: the game is not running, so nothing was sent. Start the game to get counts again.
+  - `unavailable`: the game did not answer within 1.5 seconds or refused the UDP port. Check that
+    the game has finished starting, that `query.port` matches its config, and that the game binds
+    its query socket to `0.0.0.0` (or `127.0.0.1` on native LinuxGSM; in Docker, loopback inside
+    the container is unreachable from the agent).
+  - `malformed`: the game sent an oversized (> 1400 bytes), split, truncated, non-A2S or
+    repeated-challenge reply. Verify the port speaks standard single-packet `A2S_INFO`.
+  - `unsupported`: the bounds manifest names a protocol this agent does not speak (checked even
+    when the game is stopped; nothing is sent). Update the agent or switch `query.protocol` to a
+    supported protocol (`a2s`).
+- A failed query never fails `status` or changes `ok`, `status` or `image`.
+- The agent's `hello` carries `query: { v: 1, protocol: "a2s" }`, and the audit entry for `status`
+  records only `query: "<state>"` (never player counts or the map).
+
+### Limits and polling
+
+- **Exchange deadline:** `1500 ms` (1.5 seconds) for the whole exchange, over one fresh connected
+  UDP socket closed immediately on reply, error or deadline.
+- **Packet bounds:** at most 2 datagrams sent per query (one `A2S_INFO` request plus at most one
+  challenge round), and at most `1400` bytes per reply datagram.
+- **Reuse window:** one query runs in flight at a time (concurrent `status` calls share it), and a
+  result is reused for `10` seconds (at most **6 queries a minute** while running). A `stopped`
+  result sends nothing and clears the kept result so the next `status` after a start reads fresh
+  counts.
+- **Polling guidance:** poll `status` no faster than every **30 seconds** so the agent's audit log
+  (one line per `status`) does not grow unnecessarily.
+
+### What never leaves the server
+
+The agent sends only `A2S_INFO` (never `A2S_PLAYER` or `A2S_RULES`) and skips the server's name,
+folder, game description and extra fields. **The server's name, its rules, player names and the raw
+UDP reply never leave the server.**
+
+### Compatibility and plans without `query`
+
+- **Plans without `query`** render byte for byte as before: no `game-query` network, no query
+  code in either agent script, and unchanged manifest and host-plan hashes. Adding or changing
+  `query` updates the bounds manifest and host-plan hashes and requires a fresh SHA-256 approval.
+- **Older agents** ignore `query` in the bounds manifest and keep answering `status` without
+  counts. A query-mode script given bounds without `query` sends nothing and omits the `query`
+  field.
+
+### What the local query widens
+
+From [ADR 0043 (2026-12-17 amendment)](../adr/0043-game-server-standing-approval.md#amendment-2026-12-17-385-player-counts-from-the-games-local-query-port):
+
+> - **In Docker,** a tampered agent can reach any port of the game's container on `game-query`, not
+>   only the query port. Docker can't limit a network to one port. This is the reach RCON's network
+>   already gives for RCON plans.
+> - **Natively,** nothing: the agent could already send network traffic.
+
 ## The game's own update (for game image authors)
 
 OpsCrew never runs a game's updater itself: `game-update` asks the game's own entrypoint to run
@@ -468,8 +998,9 @@ malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.boun
 ## Outbound-only transport, scoped proxy, and redaction
 
 - **Zero inbound listening ports:** `opscrew-game-agent` runs on its own isolated bridge network
-  (`game-agent`, and with `console: rcon` also the private `game-rcon`, which it shares with the
-  game alone) and opens one outbound `wss://` WebSocket (refusing `ws://`) authenticated by a
+  (`game-agent`, and with `console: rcon` also the private `game-rcon`, and with `query` also the
+  private `game-query`, each shared with the game alone) and opens one outbound `wss://` WebSocket
+  (refusing `ws://`) authenticated by a
   per-environment bearer token in `game-agent.env` (delivered with `umask 077` over stdin). Inbound
   requests are rate-limited and message sizes are bounded.
 - **No raw Docker socket:** only `opscrew-game-agent-proxy` (running with `network_mode: none`)
@@ -516,4 +1047,6 @@ and exceed these bounds.**
 
 With `console: rcon`, a tampered agent can also reach any port of the game's container on their
 shared network, not only RCON's, use the game's full RCON console, and read the game container's
-environment through its inspect (see [RCON](#rcon-console-rcon)).
+environment through its inspect (see [RCON](#rcon-console-rcon)). With `query` in Docker, a
+tampered agent can likewise reach any port of the game's container on `game-query`, not only the
+query port (see [What the local query widens](#what-the-local-query-widens)).

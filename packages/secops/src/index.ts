@@ -23,6 +23,13 @@ export {
   type TestsslItem,
 } from "./deep";
 export {
+  checkElixirRuntimeConfig,
+  type ElixirRuntimeConfigInput,
+  type ElixirRuntimeFile,
+  type ScanElixirImageOptions,
+  scanElixirImage,
+} from "./elixir-runtime";
+export {
   CERTIFICATE_WARN_DAYS,
   certbotFailureCommand,
   certificateHostChecks,

@@ -2264,12 +2264,264 @@ export const GameServerAgentSchema = z
   });
 export type GameServerAgent = z.output<typeof GameServerAgentSchema>;
 
+/**
+ * Strict pattern for a game-server runtime migration identifier (`gameServer.migration.id`,
+ * feature 092, spec FR-9201): `m-YYYYMMDD-<6 lowercase hex>`. Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GAME_MIGRATION_ID_RE = /^m-[0-9]{8}-[0-9a-f]{6}$/;
+
+/**
+ * Recorded lifecycle steps of a game-server runtime migration (`gameServer.migration.step`,
+ * feature 092, spec FR-9201): `started` from the run's first server change until the check
+ * passes, then `cut-over`. Read by the migration (`opscrew game migrate`), the guard
+ * (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GAME_MIGRATION_STEPS = ["started", "cut-over"] as const;
+
+/**
+ * Schema for `gameServer.migration.step` (feature 092, spec FR-9201). Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GameMigrationStepSchema = z.enum(GAME_MIGRATION_STEPS, {
+  error: (issue) =>
+    issue.input === undefined
+      ? 'migration.step is required: must be "started" or "cut-over"; restore opscrew/plan.yaml or let `opscrew game migrate` write it'
+      : 'migration.step must be "started" or "cut-over"; restore opscrew/plan.yaml or finish/abort with `opscrew game migrate`',
+});
+export type GameMigrationStep = z.output<typeof GameMigrationStepSchema>;
+
+/** Lowercase 64-character SHA-256 hex digest for `gameServer.migration.archive.sha256` (FR-9201). */
+const LOWERCASE_SHA256_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * Source `gameServer` settings before a runtime migration (`gameServer.migration.from`,
+ * feature 092, spec FR-9201, FR-9202): the source's `runtime`, `linuxgsm` and `agent` as the plan
+ * on GitHub's deploy branch had them. Never nests another `migration`. Read by the migration
+ * (`opscrew game migrate`, for rollback and `--abort`), the guard (`requireNoGameMigration`),
+ * `status` and `drift`.
+ */
+export const GameMigrationFromSchema = z
+  .strictObject(
+    {
+      /**
+       * Source runtime being migrated away from (`"docker"` or `"linuxgsm"`), which must differ
+       * from `gameServer.runtime` (spec FR-9201, FR-9202). Read by the migration
+       * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+       */
+      runtime: GameServerRuntimeSchema,
+      /**
+       * Source bare-metal LinuxGSM settings when `from.runtime` is `"linuxgsm"`, validated with
+       * {@link LinuxGsmConfigSchema} (spec FR-9201). Read by the migration (`opscrew game migrate`),
+       * the guard (`requireNoGameMigration`), `status` and `drift`.
+       */
+      linuxgsm: LinuxGsmConfigSchema.optional(),
+      /**
+       * Source game-server action agent bounds, validated with {@link GameServerAgentSchema}
+       * (spec FR-9201). Read by the migration (`opscrew game migrate`), the guard
+       * (`requireNoGameMigration`), `status` and `drift`.
+       */
+      agent: GameServerAgentSchema.optional(),
+    },
+    {
+      error: (issue) => {
+        if (issue.code === "unrecognized_keys") {
+          if (issue.keys.includes("migration")) {
+            return `migration.from cannot contain a nested migration (found ${issue.keys.join(", ")}); remove migration from gameServer.migration.from or restore opscrew/plan.yaml`;
+          }
+          return `migration.from takes only runtime, linuxgsm and agent; remove ${issue.keys.join(", ")}`;
+        }
+        if (issue.code === "invalid_type") {
+          return "migration.from must be an object with runtime (and optionally linuxgsm and agent); restore opscrew/plan.yaml";
+        }
+        return undefined;
+      },
+    },
+  )
+  .superRefine((from, ctx) => {
+    checkGameRuntime(
+      {
+        runtime: from.runtime,
+        linuxgsm: from.linuxgsm,
+        console: from.agent?.console,
+      },
+      ctx,
+    );
+    checkGameControlRequires(
+      {
+        runtime: from.runtime,
+        console: from.agent?.console ?? (from.runtime === "docker" ? "attach" : undefined),
+        controls: from.agent?.controls,
+      },
+      ctx,
+    );
+    if (
+      from.runtime === "linuxgsm" &&
+      from.agent?.enabled === true &&
+      from.agent.console === undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["agent", "console"],
+        message:
+          'is required when migration.from.runtime is "linuxgsm" and migration.from.agent.enabled is true: set console to "linuxgsm"',
+      });
+    }
+  });
+export type GameMigrationFrom = z.output<typeof GameMigrationFromSchema>;
+
+/**
+ * Verified backup archive metadata recorded once the backup passes `tar --compare`
+ * (`gameServer.migration.archive`, feature 092, spec FR-9201). Read by the migration
+ * (`opscrew game migrate`, including `--finish`'s `purge-source` check), the guard
+ * (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GameMigrationArchiveSchema = z.strictObject(
+  {
+    /**
+     * Lowercase 64-character SHA-256 hex digest of the verified backup archive (`source.tar`).
+     * Read by the migration (`opscrew game migrate`), the guard (`requireNoGameMigration`),
+     * `status` and `drift`.
+     */
+    sha256: z
+      .string({
+        error: (issue) =>
+          issue.input === undefined
+            ? "archive.sha256 is required: 64 lowercase hex characters; restore opscrew/plan.yaml or re-run `opscrew game migrate`"
+            : "archive.sha256 must be 64 lowercase hex characters; restore opscrew/plan.yaml or re-run `opscrew game migrate`",
+      })
+      .regex(
+        LOWERCASE_SHA256_RE,
+        "archive.sha256 must be 64 lowercase hex characters (0-9, a-f); restore opscrew/plan.yaml or re-run `opscrew game migrate`",
+      ),
+    /**
+     * Size of the verified backup archive in bytes (safe non-negative integer). Read by the
+     * migration (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and
+     * `drift`.
+     */
+    bytes: z
+      .int({
+        error: (issue) =>
+          issue.input === undefined
+            ? "archive.bytes is required: a safe non-negative integer byte count; restore opscrew/plan.yaml"
+            : "archive.bytes must be a safe non-negative integer (0 to 9007199254740991); restore opscrew/plan.yaml",
+      })
+      .min(
+        0,
+        "archive.bytes must be a safe non-negative integer (0 or more); restore opscrew/plan.yaml",
+      ),
+    /**
+     * Count of entries recorded in the verified backup manifest (safe non-negative integer).
+     * Read by the migration (`opscrew game migrate`), the guard (`requireNoGameMigration`),
+     * `status` and `drift`.
+     */
+    files: z
+      .int({
+        error: (issue) =>
+          issue.input === undefined
+            ? "archive.files is required: a safe non-negative integer file count; restore opscrew/plan.yaml"
+            : "archive.files must be a safe non-negative integer (0 to 9007199254740991); restore opscrew/plan.yaml",
+      })
+      .min(
+        0,
+        "archive.files must be a safe non-negative integer (0 or more); restore opscrew/plan.yaml",
+      ),
+  },
+  {
+    error: (issue) => {
+      if (issue.code === "unrecognized_keys") {
+        return `migration.archive takes only sha256, bytes and files; remove ${issue.keys.join(", ")}`;
+      }
+      if (issue.code === "invalid_type") {
+        return "migration.archive must be { sha256, bytes, files }, or left out before the backup is verified; restore opscrew/plan.yaml";
+      }
+      return undefined;
+    },
+  },
+);
+export type GameMigrationArchive = z.output<typeof GameMigrationArchiveSchema>;
+
+/**
+ * In-progress runtime migration record between Docker (`docker`) and native LinuxGSM (`linuxgsm`)
+ * on `plan.gameServer.migration` (feature 092, spec FR-9201, FR-9202, plan.md D4, D10). Written
+ * and cleared only by `opscrew game migrate` (never by `opscrew design`). Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export const GameMigrationSchema = z.strictObject(
+  {
+    /**
+     * Unique migration attempt id matching `^m-[0-9]{8}-[0-9a-f]{6}$` (for example
+     * `m-20261218-1a2b3c`). Read by the migration (`opscrew game migrate`), the guard
+     * (`requireNoGameMigration`), `status` and `drift`.
+     */
+    id: z
+      .string({
+        error: (issue) =>
+          issue.input === undefined
+            ? "migration.id is required: must match m-YYYYMMDD-<6 lowercase hex>; restore opscrew/plan.yaml or let `opscrew game migrate` write it"
+            : "migration.id must match m-YYYYMMDD-<6 lowercase hex> (for example m-20261218-1a2b3c); restore opscrew/plan.yaml or let `opscrew game migrate` write it",
+      })
+      .regex(
+        GAME_MIGRATION_ID_RE,
+        "migration.id must match m-YYYYMMDD-<6 lowercase hex> (for example m-20261218-1a2b3c); restore opscrew/plan.yaml or let `opscrew game migrate` write it",
+      ),
+    /**
+     * RFC 3339 timestamp when the migration started (for example `2026-12-18T14:30:00Z` or with a
+     * numeric offset). Read by the migration (`opscrew game migrate`), the guard
+     * (`requireNoGameMigration`), `status` and `drift`.
+     */
+    startedAt: z.iso.datetime({
+      offset: true,
+      error: (issue) =>
+        issue.input === undefined
+          ? "migration.startedAt is required: an RFC 3339 timestamp such as 2026-12-18T14:30:00Z; restore opscrew/plan.yaml"
+          : "migration.startedAt must be an RFC 3339 timestamp (for example 2026-12-18T14:30:00Z); restore opscrew/plan.yaml or re-run `opscrew game migrate`",
+    }),
+    /**
+     * Current migration step (`"started"` or `"cut-over"`). Read by the migration
+     * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+     */
+    step: GameMigrationStepSchema,
+    /**
+     * Source `gameServer` settings (`runtime`, `linuxgsm`, `agent`) as the deploy branch had them
+     * before the move. Read by the migration (`opscrew game migrate`), the guard
+     * (`requireNoGameMigration`), `status` and `drift`.
+     */
+    from: GameMigrationFromSchema,
+    /**
+     * Verified backup archive digest and counts, set once the backup is verified. Read by the
+     * migration (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and
+     * `drift`.
+     */
+    archive: GameMigrationArchiveSchema.optional(),
+  },
+  {
+    error: (issue) => {
+      if (issue.code === "unrecognized_keys") {
+        return `gameServer.migration takes only id, startedAt, step, from and archive; remove ${issue.keys.join(", ")}`;
+      }
+      if (issue.code === "invalid_type") {
+        return "gameServer.migration must be a migration record written by `opscrew game migrate`, or removed";
+      }
+      return undefined;
+    },
+  },
+);
+export type GameMigration = z.output<typeof GameMigrationSchema>;
+
 /** Optional game-server settings on `opscrew/plan.yaml` (`plan.gameServer`, ADR 0043, Feature 082). */
 export const GameServerSchema = z
   .strictObject({
     runtime: GameServerRuntimeSchema.optional(),
     linuxgsm: LinuxGsmConfigSchema.optional(),
     agent: GameServerAgentSchema.optional(),
+    /**
+     * In-progress runtime migration between Docker and native LinuxGSM (feature 092, spec
+     * FR-9201, FR-9202). Absent when no migration is active; never written by `opscrew design`.
+     * Read by the migration (`opscrew game migrate`), the guard (`requireNoGameMigration`),
+     * `status` and `drift`.
+     */
+    migration: GameMigrationSchema.optional(),
   })
   .superRefine((gameServer, ctx) => {
     checkGameRuntime(
@@ -2322,6 +2574,13 @@ export const GameServerSchema = z
         });
       }
     }
+    if (gameServer.migration !== undefined && gameServer.migration.from.runtime === runtime) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["migration", "from", "runtime"],
+        message: `migration.from.runtime ("${gameServer.migration.from.runtime}") cannot equal gameServer.runtime ("${runtime}"): a runtime migration moves between docker and linuxgsm; restore opscrew/plan.yaml or finish/abort with \`opscrew game migrate\``,
+      });
+    }
   });
 export type GameServerSettings = z.output<typeof GameServerSchema>;
 
@@ -2344,4 +2603,15 @@ export function linuxGsmOf(plan: {
   readonly gameServer?: GameServerSettings | undefined;
 }): LinuxGsmConfig | undefined {
   return plan.gameServer?.runtime === "linuxgsm" ? plan.gameServer.linuxgsm : undefined;
+}
+
+/**
+ * The plan's active game-server runtime migration record (`plan.gameServer.migration`, feature
+ * 092), or `undefined` when no migration is recorded. Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+export function gameServerMigrationOf(plan: {
+  readonly gameServer?: GameServerSettings | undefined;
+}): GameMigration | undefined {
+  return plan.gameServer?.migration;
 }

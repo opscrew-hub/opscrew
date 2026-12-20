@@ -53,6 +53,44 @@ const FRAMEWORK_RULES: readonly FrameworkRule[] = [
   // WordPress installed with Composer: Bedrock (`roots/wordpress`) or the older package.
   { ecosystem: "composer", match: "roots/wordpress", name: "wordpress", role: "fullstack" },
   { ecosystem: "composer", match: "johnpbloch/wordpress", name: "wordpress", role: "fullstack" },
+  // Java / Kotlin HTTP server frameworks (feature 088).
+  {
+    ecosystem: "maven",
+    match: "org.springframework.boot:spring-boot-starter-web",
+    name: "spring-boot",
+    role: "server",
+  },
+  {
+    ecosystem: "maven",
+    match: "org.springframework.boot:spring-boot-starter-webflux",
+    name: "spring-boot",
+    role: "server",
+  },
+  { ecosystem: "maven", match: "io.quarkus:quarkus-rest", name: "quarkus", role: "server" },
+  {
+    ecosystem: "maven",
+    match: "io.quarkus:quarkus-resteasy-reactive",
+    name: "quarkus",
+    role: "server",
+  },
+  { ecosystem: "maven", match: "io.quarkus:quarkus-resteasy", name: "quarkus", role: "server" },
+  {
+    ecosystem: "maven",
+    match: "io.micronaut:micronaut-http-server-netty",
+    name: "micronaut",
+    role: "server",
+  },
+  { ecosystem: "maven", match: "io.ktor:ktor-server-core", name: "ktor", role: "server" },
+  { ecosystem: "maven", match: "io.ktor:ktor-server-netty", name: "ktor", role: "server" },
+  { ecosystem: "maven", match: "io.ktor:ktor-server-cio", name: "ktor", role: "server" },
+  { ecosystem: "maven", match: "io.ktor:ktor-server-jetty", name: "ktor", role: "server" },
+  { ecosystem: "maven", match: "io.ktor:ktor-server-tomcat", name: "ktor", role: "server" },
+  // Rust web frameworks (feature 088).
+  { ecosystem: "cargo", match: "axum", name: "axum", role: "server" },
+  { ecosystem: "cargo", match: "actix-web", name: "actix-web", role: "server" },
+  { ecosystem: "cargo", match: "rocket", name: "rocket", role: "server" },
+  { ecosystem: "cargo", match: "poem", name: "poem", role: "server" },
+  { ecosystem: "hex", match: "phoenix", name: "phoenix", role: "fullstack" },
 ];
 
 const WORKER_LIBRARIES: Record<DependencyEcosystem, readonly string[]> = {
@@ -64,6 +102,9 @@ const WORKER_LIBRARIES: Record<DependencyEcosystem, readonly string[]> = {
   go: [],
   maven: [],
   nuget: [],
+  cargo: [],
+  // Oban runs inside the BEAM supervision tree by default, not as a separate OS worker process.
+  hex: [],
 };
 
 const ASTRO_ADAPTERS = /^@astrojs\/(?:node|vercel|netlify|cloudflare|deno)$/;
@@ -84,10 +125,13 @@ function matches(rule: FrameworkRule, dep: Dependency): boolean {
 /** Frameworks declared by a unit, in rule order (one entry per framework name). */
 export function detectFrameworks(unit: Unit): DetectedFramework[] {
   const found: DetectedFramework[] = [];
+  const seen = new Set<string>();
   for (const rule of FRAMEWORK_RULES) {
+    if (seen.has(rule.name)) continue;
     const deps = unit.dependencies.filter((dep) => matches(rule, dep));
     const dep = deps.find((d) => !d.dev) ?? deps[0];
     if (!dep) continue;
+    seen.add(rule.name);
     found.push({
       name: rule.name,
       role: rule.role,
@@ -186,7 +230,16 @@ export function defaultPort(
   if (names.has("flask")) return 5000;
   if (names.has("rails")) return 3000;
   if (names.has("laravel")) return 8000;
+  if (names.has("phoenix")) return 4000;
   // `yarn rw serve api` listens on 8911 by default.
   if (names.has("redwood")) return 8911;
+  if (
+    ["spring-boot", "quarkus", "micronaut", "ktor", "axum", "actix-web", "poem"].some((n) =>
+      names.has(n),
+    )
+  ) {
+    return 8080;
+  }
+  if (names.has("rocket")) return 8000;
   return undefined;
 }

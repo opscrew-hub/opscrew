@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -52,7 +52,7 @@ function hasFirewall(server: PlannedResourceJson): boolean {
  * FixtureCloud, a made-up cloud server provider (ADR 0041, D12): a complete provider package that
  * proves a provider's package alone adds it. It has a static price list and no API.
  */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "FixtureCloud",
@@ -172,7 +172,11 @@ export const definition: CloudProviderDefinition = {
       hint: "a test fixture, not a real provider; one size in Frankfurt and New York",
     },
     design: { summaryNoun: "FixtureCloud server", titleSuffix: " on FixtureCloud" },
-    init: { fix: TOKEN_HINT, scopeNote: "" },
+    init: {
+      fix: TOKEN_HINT,
+      tokenSteps: `Create a Read & Write API token in the FixtureCloud Console (${FIXTURECLOUD_TOKEN_URL}) and copy the token.`,
+      scopeNote: "",
+    },
     runbook: {
       serverLabel: (type, location) => `FixtureCloud ${type} in ${location}`,
       console: CONSOLE,

@@ -426,7 +426,7 @@ them, and later tasks reuse them.
 
 ## Wave 4: SecOps, the guide, the container test
 
-- [ ] T8910 [P] SecOps rules for typed grants
+- [x] T8910 [P] SecOps rules for typed grants
   - **Owns:** `packages/secops/src/policies/game-server.ts` and its test.
   - **Reads:** spec FR-8905 to FR-8909, FR-8941.
   - **Depends:** T8902.
@@ -441,7 +441,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/secops`.
   - **Effort:** medium.
 
-- [ ] T8911 [P] The guide
+- [x] T8911 [P] The guide
   - **Owns:** `docs/guide/game-server-agent.md`.
   - **Reads:** plan.md "Security model", D1 to D4; research.md R7.
   - **Depends:** T8908, T8909.
@@ -465,7 +465,7 @@ them, and later tasks reuse them.
   - **Verify:** `pnpm lint`.
   - **Effort:** medium.
 
-- [ ] T8912 Both runtimes in containers (Docker-gated)
+- [x] T8912 Both runtimes in containers (Docker-gated)
   - **Owns:** `packages/iac-templates/src/runtime/game-config.docker.test.ts` and its small runner
     script under `runtime/__fixtures__/`.
   - **Reads:** `runtime/agent.docker.test.ts` and `runtime/crypt.docker.test.ts` for the pattern;

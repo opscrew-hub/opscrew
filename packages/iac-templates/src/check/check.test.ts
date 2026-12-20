@@ -793,4 +793,23 @@ describe("checkHosts", () => {
     expect(env?.hosts).toEqual([]);
     expect(env?.server).toBeDefined();
   });
+
+  it("returns an empty host list for workers.dev-only Cloudflare Workers plans and never emits <your-subdomain>", () => {
+    const base = withCheck(ssrPlan());
+    const workersDevOnly: DeployPlan = {
+      ...base,
+      target: {
+        ...(base.target as Extract<DeployPlan["target"], { provider: "cloudflare-workers" }>),
+        workersDev: true,
+      },
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: {},
+    };
+    expect(checkHosts(workersDevOnly)).toEqual([]);
+    const rendered = renderCheck({ plans: [workersDevOnly], repo: PUBLIC });
+    for (const file of rendered) {
+      expect(file.content).not.toContain("<your-subdomain>");
+    }
+  });
 });

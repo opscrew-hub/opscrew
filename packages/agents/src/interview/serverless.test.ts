@@ -92,6 +92,18 @@ describe("the interview's server-less targets", () => {
     ]);
   });
 
+  it("allows Cloudflare hosting with no domain (workers.dev)", async () => {
+    const { result } = await interview("static-vite", {
+      ...ANSWERS,
+      provider: "cloudflare-workers",
+      domain: "",
+      dnsProvider: "none",
+    });
+    expect(result.requirements.provider).toBe("cloudflare-workers");
+    expect(result.requirements.domain).toBeUndefined();
+    expect(result.requirements.dnsProvider).toBe("none");
+  });
+
   it("defaults to a server-less answer given before only while the question offers it", () => {
     const previous = makeRequirements({ provider: "github-pages" });
     const offered = buildQuestions(staticSpaFacts(), previous, [], {

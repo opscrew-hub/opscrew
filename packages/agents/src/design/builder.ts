@@ -9,6 +9,7 @@ import {
   type RuntimeLanguage,
 } from "@opscrew/plan-schema";
 import { frameworkName } from "../analyze/names";
+import type { ElixirSettings } from "./elixir-runtime";
 import type { PhpSettings } from "./php-runtime";
 import type { PythonSettings } from "./python-runtime";
 import { offered, RUNTIME_NAMES, resolveRuntime } from "./runtime-version";
@@ -54,6 +55,11 @@ export interface BuilderChoice {
    * (`designPhpBuild`) resolved them; a move keeps the plan's.
    */
   php?: PhpSettings;
+  /**
+   * For an Elixir app: its pinned Mix Release Elixir/OTP versions (`app.build.elixirVersion`,
+   * `app.build.otpVersion`), as design's Elixir step (`designElixirBuild`) resolved them.
+   */
+  elixir?: ElixirSettings;
 }
 
 /**
@@ -113,8 +119,10 @@ export function phpExtensionsLine(needs: PhpNeeds): string | undefined {
 export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild {
   const { builder, chosen, reason, runtime, probe, automatic, githubToken, phpExtensions } = choice;
   const railpackPhp = builder === "railpack" && runtime.language === "php";
-  // OpsCrew's Dockerfile builds the PHP minor its PHP step chose.
+  // OpsCrew's Dockerfile builds the PHP minor its PHP step chose, and the Elixir minor its Elixir step chose.
   const phpVersion = builder === "generated-dockerfile" ? choice.php?.phpVersion : undefined;
+  const elixirVersion =
+    builder === "generated-dockerfile" ? choice.elixir?.elixirVersion : undefined;
   return {
     builder,
     chosen,
@@ -122,7 +130,9 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
     runtime:
       runtime.language === "php" && phpVersion !== undefined
         ? { language: "php", version: phpVersion }
-        : runtime,
+        : runtime.language === "elixir" && elixirVersion !== undefined
+          ? { language: "elixir", version: elixirVersion }
+          : runtime,
     probe,
     automatic,
     ...(githubToken === undefined ? {} : { githubToken }),
@@ -140,6 +150,8 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
     ...(runtime.language === "python" ? choice.python : {}),
     // The PHP runtime and its tuning, which the plan's hash covers.
     ...(runtime.language === "php" ? choice.php : {}),
+    // The Elixir/OTP versions, which the plan's hash covers.
+    ...(runtime.language === "elixir" ? choice.elixir : {}),
   };
 }
 
@@ -158,19 +170,20 @@ export const BUILDER_NAMES: Readonly<Record<ImageBuilder, string>> = {
 };
 
 /** Languages detected from their own manifests, in the order one is picked when several are. */
-const SERVER_LANGUAGES = ["ruby", "php", "go", "java", "rust"] as const;
+const SERVER_LANGUAGES = ["ruby", "php", "elixir", "go", "java", "rust"] as const;
 
 const hasFramework = (facts: ProjectFacts, name: string) =>
   facts.frameworks.some((f) => f.name === name);
 
 /**
- * The language the app runs on. Rails and Laravel decide first, then FastAPI and Django, then a
- * Ruby, PHP, Go, Java, .NET or Rust project (its JavaScript is the frontend's), then the Node or
- * Python stack OpsCrew has a Dockerfile for, else `other`.
+ * The language the app runs on. Rails, Laravel, and Phoenix decide first, then FastAPI and
+ * Django, then a Ruby, PHP, Elixir, Go, Java, .NET or Rust project (its JavaScript is the
+ * frontend's), then the Node or Python stack OpsCrew has a Dockerfile for, else `other`.
  */
 export function runtimeLanguageOf(facts: ProjectFacts): RuntimeLanguage {
   if (hasFramework(facts, "rails")) return "ruby";
   if (hasFramework(facts, "laravel")) return "php";
+  if (hasFramework(facts, "phoenix")) return "elixir";
   if (hasFramework(facts, "fastapi") || hasFramework(facts, "django")) return "python";
   const server = SERVER_LANGUAGES.find((language) => facts.languages.includes(language));
   if (server !== undefined) return server;
@@ -217,10 +230,11 @@ export function probeFor(
     case "own-dockerfile":
       return "none";
     case "generated-dockerfile":
-      // OpsCrew's PHP images have PHP's CLI, and its Ruby images Ruby (feature 085), also for a
-      // Rails app with a front end, which detection reads as a Node.js stack too.
+      // OpsCrew's PHP images have PHP's CLI, its Ruby images Ruby (feature 085), and its Elixir
+      // Mix Release images run on Debian Bookworm slim with bash (feature 087).
       if (language === "php") return "php";
       if (language === "ruby") return "ruby";
+      if (language === "elixir") return "bash";
       return stack === "static-spa" ? "wget" : language === "python" ? "python" : "node";
     case "buildpacks":
       return language === "ruby" ? "ruby" : "bash";
@@ -261,6 +275,13 @@ function automaticChoice(
 ): Decision {
   if (isBun(facts, language)) {
     return { builder: "railpack", reason: `A${BUN_REASON.slice(1)}.` };
+  }
+  if (language === "elixir") {
+    const what = hasFramework(facts, "phoenix") ? "Phoenix" : "Elixir";
+    return {
+      builder: "generated-dockerfile",
+      reason: `OpsCrew builds a hardened multi-stage Mix Release image for ${what} that runs as a non-root user on a read-only filesystem.`,
+    };
   }
   if ((language === "node" || language === "python") && stack !== undefined) {
     return {
@@ -347,11 +368,13 @@ function userChoiceCheck(
   stack: DockerStack | undefined,
 ): UserCheck {
   const name = BUILDER_NAMES[builder];
-  // A PHP app's is the one of its PHP runtime (design's PHP step checks that one is set).
-  if (builder === "generated-dockerfile" && language === "php") return { warnings: [] };
+  // A PHP app's is the one of its PHP runtime; an Elixir app's is OpsCrew's Mix Release Dockerfile.
+  if (builder === "generated-dockerfile" && (language === "php" || language === "elixir")) {
+    return { warnings: [] };
+  }
   if (builder === "generated-dockerfile" && !(language === "node" || language === "python")) {
     return {
-      problem: `${name} exists only for Node.js, Python and PHP apps, and this app runs on ${RUNTIME_NAMES[language]}`,
+      problem: `${name} exists only for Node.js, Python, PHP and Elixir apps, and this app runs on ${RUNTIME_NAMES[language]}`,
     };
   }
   if (builder === "generated-dockerfile" && isBun(facts, language)) {
