@@ -778,6 +778,140 @@ the reach `console-command` already gives. And through the game container's insp
 the game's environment, RCON's password included, as redaction already requires; it still mounts
 none of the app's env files.
 
+## Player counts from the game's local query port (`query`)
+
+When `gameServer.agent.query` is set in `opscrew/plan.yaml`, the agent reads aggregate player
+counts, capacity, bot count and the current map or scenario from the game's local UDP query port
+while answering `status`. No password or RCON console is needed, and nothing runs on a timer.
+
+This widens ADR 0043's standing approval for Docker games. The amendment of 2026-12-17 records it,
+and [What the local query widens](#what-the-local-query-widens) says what that means.
+
+### Setting the query in the plan
+
+`query` names a `protocol` (`a2s`, Valve's `A2S_INFO`, in v1) and the game's UDP `port`. It
+requires `status` in `allowedActions`. OpsCrew never guesses a default port, because query ports
+vary by game and config:
+
+- **Native LinuxGSM (Arma Reforger):** check `.a2s.port` in the game's JSON config (or
+  `opscrew/declared.yaml`'s `game.agent.query`, which `opscrew design` copies into `plan.yaml`):
+
+  ```yaml
+  gameServer:
+    runtime: linuxgsm
+    linuxgsm:
+      serverScript: armarserver
+    agent:
+      enabled: true
+      console: linuxgsm
+      allowedActions: [status, start, stop, restart]
+      query:
+        protocol: a2s
+        port: 17777
+  ```
+
+- **Docker (Source-engine game):** check the game's configured query port (some Source games answer
+  A2S on their game port, others on a separate `queryport` — LinuxGSM's per-game `_default.cfg`
+  lists `querytype="protocol-valve"` and the port variable):
+
+  ```yaml
+  gameServer:
+    runtime: docker
+    agent:
+      enabled: true
+      allowedActions: [status, start, stop, restart]
+      query:
+        protocol: a2s
+        port: 27015
+  ```
+
+### Where the query goes and how the game must bind
+
+- **Native LinuxGSM:** the agent sends UDP datagrams to `127.0.0.1:<port>` (IPv4 loopback) from its
+  own process as `deploy`. No new sudo rule, helper script or systemd unit change is added.
+- **Docker:** Compose creates an internal-only network, `game-query` (`internal: true`), that only
+  `app` and `opscrew-game-agent` join (separate from `game-rcon`; a plan with both gets both). The
+  agent sends to `app:<port>`.
+- **Not a public port:** the query stays local to the server. OpsCrew does not publish the port,
+  open a firewall rule, or add a proxy route for it.
+- **Binding:** a game that binds its query socket to one public IP address only will not answer on
+  loopback and reads `unavailable`. Bind the game's query listener to all addresses (`0.0.0.0`) or to
+  loopback (`127.0.0.1`).
+
+### The `status` reply and states
+
+When `query` is configured, `status` keeps every field it already returned (`ok`, `status`, and
+`image` in Docker) and adds an optional, versioned `query` object (`v: 1`):
+
+```json
+{
+  "ok": true,
+  "requestId": "r1",
+  "status": "running",
+  "query": {
+    "v": 1,
+    "protocol": "a2s",
+    "state": "ok",
+    "sampledAt": "2026-12-17T10:00:00.000Z",
+    "players": 0,
+    "maxPlayers": 64,
+    "bots": 0,
+    "map": "Conflict: Everon"
+  }
+}
+```
+
+- **Zero is `0`, never missing:** an empty server returns `players: 0`, `bots: 0`, and its
+  `maxPlayers`.
+- **Every state and what to do:**
+  - `ok`: the game answered within the limits; `players`, `maxPlayers`, `bots` and (when valid
+    UTF-8, at most 128 characters, no control characters) `map` are included.
+  - `stopped`: the game is not running, so nothing was sent. Start the game to get counts again.
+  - `unavailable`: the game did not answer within 1.5 seconds or refused the UDP port. Check that
+    the game has finished starting, that `query.port` matches its config, and that the game binds
+    its query socket to `0.0.0.0` or `127.0.0.1` rather than a single public address.
+  - `malformed`: the game sent an oversized (> 1400 bytes), split, truncated, non-A2S or repeated-
+    challenge reply. Verify the port speaks standard single-packet `A2S_INFO`.
+  - `unsupported`: the bounds manifest names a protocol this agent does not speak (checked even
+    when the game is stopped; nothing is sent). Update the agent or switch `query.protocol` to a
+    supported protocol (`a2s`).
+- A failed query never fails `status` or changes `ok`, `status` or `image`.
+- The agent's `hello` carries `query: { v: 1, protocol: "a2s" }`, and the audit entry for `status`
+  records only `query: "<state>"` (never player counts or the map).
+
+### Limits and polling
+
+- **Exchange deadline:** `1500 ms` (1.5 seconds) for the whole exchange, over one fresh connected
+  UDP socket closed immediately on reply, error or deadline.
+- **Packet bounds:** at most 2 datagrams sent per query (one `A2S_INFO` request plus at most one
+  challenge round), and at most `1400` bytes per reply datagram.
+- **Reuse window:** one query runs in flight at a time (concurrent `status` calls share it), and a
+  result is reused for `10` seconds (cleared immediately on `stopped`). That caps the agent at **at
+  most 6 queries a minute**.
+- **Polling guidance:** poll `status` no faster than every **30 seconds** so the agent's audit log
+  (one line per `status`) does not grow unnecessarily.
+
+### What never leaves the server
+
+The agent sends only `A2S_INFO` (never `A2S_PLAYER` or `A2S_RULES`) and skips the server's name,
+folder, game description and extra fields. **The server's name, its rules, player names and the raw
+UDP reply never leave the server.**
+
+### Compatibility and plans without `query`
+
+- **Plans without `query`** render byte for byte as before: no `game-query` network, no query
+  code in either agent script, and unchanged manifest and host-plan hashes.
+- **Older agents** ignore `query` in the bounds manifest and keep answering `status` without
+  counts. A query-mode script given bounds without `query` sends nothing and omits the `query`
+  field.
+
+### What the local query widens
+
+- **In Docker,** a tampered agent can reach any port of the game's container on `game-query`, not
+  only the query port. Docker cannot limit a network to one port. This is the same reach RCON's
+  network (`game-rcon`) already gives for RCON plans.
+- **Natively,** nothing new: the agent could already send network traffic as `deploy`.
+
 ## The game's own update (for game image authors)
 
 OpsCrew never runs a game's updater itself: `game-update` asks the game's own entrypoint to run
@@ -846,8 +980,8 @@ malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.boun
 ## Outbound-only transport, scoped proxy, and redaction
 
 - **Zero inbound listening ports:** `opscrew-game-agent` runs on its own isolated bridge network
-  (`game-agent`, and with `console: rcon` also the private `game-rcon`, which it shares with the
-  game alone) and opens one outbound `wss://` WebSocket (refusing `ws://`) authenticated by a
+  (`game-agent`, and with `console: rcon` also the private `game-rcon`, and with `query` also the
+  private `game-query`, each shared with the game alone) and opens one outbound `wss://` WebSocket (refusing `ws://`) authenticated by a
   per-environment bearer token in `game-agent.env` (delivered with `umask 077` over stdin). Inbound
   requests are rate-limited and message sizes are bounded.
 - **No raw Docker socket:** only `opscrew-game-agent-proxy` (running with `network_mode: none`)
@@ -894,4 +1028,6 @@ and exceed these bounds.**
 
 With `console: rcon`, a tampered agent can also reach any port of the game's container on their
 shared network, not only RCON's, use the game's full RCON console, and read the game container's
-environment through its inspect (see [RCON](#rcon-console-rcon)).
+environment through its inspect (see [RCON](#rcon-console-rcon)). With `query` in Docker, a
+tampered agent can likewise reach any port of the game's container on `game-query`, not only the
+query port (see [What the local query widens](#what-the-local-query-widens)).
