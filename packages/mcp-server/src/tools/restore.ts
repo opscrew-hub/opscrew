@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { drillSnapshot, restoreSnapshot, shellWord } from "@opscrew/agents";
-import { isUserFacingError, listText, OpsCrewError } from "@opscrew/core";
+import { listText, OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
@@ -12,7 +12,8 @@ import {
   projectDirInput,
   runTool,
   toolEnvironment,
-  withHint,
+  ToolFailure,
+  withRefusalHint,
 } from "./shared";
 
 /**
@@ -68,13 +69,15 @@ export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): v
         try {
           if (drill === true) {
             const report = await drillSnapshot(phase, id, {});
-            // As the terminal exits 1, a drill that didn't pass is an error the model can't miss.
+            const data = { report, approvals: dialogs.decisions };
+            // As the terminal exits 1, a drill that didn't pass is an error the model can't miss,
+            // with its report beside it.
             if (!DRILL_PASSED.has(report.outcome)) {
-              throw new OpsCrewError("COMMAND_FAILED", report.summary, {
+              throw new ToolFailure("COMMAND_FAILED", report.summary, data, {
                 hint: "Fix what the drill found, then call opscrew_restore with drill true again when the user asks.",
               });
             }
-            return { text: report.summary, data: { report, approvals: dialogs.decisions } };
+            return { text: report.summary, data };
           }
           const restored = await restoreSnapshot(phase, id ?? "", {});
           const saved = Object.values(restored.saved);
@@ -90,13 +93,10 @@ export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): v
           };
         } catch (error) {
           // The agents' hint names `--confirm` and `--approve` for a script: never offered here.
-          if (isUserFacingError(error) && error.code === "APPROVAL_REFUSED") {
-            withHint(
-              error,
-              `The user did not approve it; nothing was changed. Call opscrew_restore again only when the user asks, or ask them to run \`${terminal}\` in their terminal.`,
-            );
-          }
-          throw error;
+          withRefusalHint(
+            error,
+            `Nothing was changed. Call opscrew_restore again only when the user asks, or ask them to run \`${terminal}\` in their terminal.`,
+          );
         }
       }),
   );

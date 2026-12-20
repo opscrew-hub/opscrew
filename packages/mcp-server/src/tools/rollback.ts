@@ -1,6 +1,6 @@
 import type { ElicitResult, McpServer } from "@modelcontextprotocol/server";
 import { type RollbackResult, rollback, shellWord, WORKER_SECRET_NAME } from "@opscrew/agents";
-import { isUserFacingError, OpsCrewError } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
@@ -12,7 +12,7 @@ import {
   projectDirInput,
   runTool,
   toolEnvironment,
-  withHint,
+  withRefusalHint,
 } from "./shared";
 
 const ChoiceAnswer = z.object({ choice: z.string() });
@@ -163,11 +163,8 @@ export function registerRollbackTool(server: McpServer, deps: ResolvedMcpDeps): 
               )) === "keep",
           });
         } catch (error) {
-          // The agent's hint names `--approve <hash>` for a script: never offered here.
-          if (isUserFacingError(error) && error.code === "APPROVAL_REFUSED") {
-            withHint(error, `The user did not approve it; nothing was rolled back. ${again}`);
-          }
-          throw error;
+          // The agent's hint names `--confirm` and `--approve` for a script: never offered here.
+          withRefusalHint(error, `Nothing was rolled back. ${again}`);
         }
         if (result.kind !== "rolled-back") {
           throw new Error(`rollback returned ${result.kind} for a rollback.`);

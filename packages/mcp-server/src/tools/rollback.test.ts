@@ -22,7 +22,7 @@ import type {
   RollbackResult,
 } from "@opscrew/agents";
 import { forbiddenFetch, ScriptedRunner, testPlan } from "@opscrew/agents/testing";
-import { OpsCrewError, resolveProjectPaths, sha256Hex } from "@opscrew/core";
+import { type ErrorCode, OpsCrewError, resolveProjectPaths, sha256Hex } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -105,21 +105,23 @@ function approval(choice: string) {
 
 /**
  * A server's rollback as the agents' asks it: the database's treatment and the queues (when it
- * restores the snapshot) through the tool's questions, then the approval. `changed` records
- * whether it went on to change anything.
+ * restores the snapshot) through the tool's questions, then the approval; a refusal throws `code`
+ * with the script's command. `changed` records whether it went on to change anything.
  */
-function serverRollback(state: { changed: boolean; reason?: string }) {
+function serverRollback(
+  state: { changed: boolean; reason?: string },
+  code: ErrorCode = "APPROVAL_REFUSED",
+) {
   return async (deps: PhaseDeps, options: RollbackOptions): Promise<RollbackResult> => {
     const choice = (await options.chooseDatabase?.(DATABASE)) ?? DATABASE.default;
     if (choice === "snapshot") await options.chooseKeepQueues?.(QUEUES);
     const decision = await deps.approvals.request(approval(choice));
     if (!decision.approved) {
       state.reason = decision.reason;
-      throw new OpsCrewError(
-        "APPROVAL_REFUSED",
-        "The rollback was not approved. Nothing was changed.",
-        { hint: `To roll back later without prompts, run: opscrew rollback --approve ${HASH}` },
-      );
+      const confirm = choice === "keep" ? "" : " --confirm shop";
+      throw new OpsCrewError(code, "The rollback was not approved. Nothing was changed.", {
+        hint: `To roll back later without prompts, run: opscrew rollback --database ${choice}${confirm} --approve ${HASH}`,
+      });
     }
     state.changed = true;
     return {
@@ -306,6 +308,39 @@ describe("opscrew_rollback", () => {
     expect(state).toEqual({ changed: false, reason: "confirmation phrase did not match" });
     expect(await auditText(h.root, h.env)).toContain('"decision":"refused"');
   });
+
+  const refusedCodes: ErrorCode[] = [
+    "APPROVAL_REFUSED",
+    "PLAN_NOT_APPROVED",
+    "PLAN_HASH_MISMATCH",
+    "DESTROY_NOT_APPROVED",
+  ];
+  it.each(refusedCodes)(
+    "gives no script's --confirm or --approve when a wrong name ends as %s",
+    async (code) => {
+      const state: { changed: boolean; reason?: string } = { changed: false };
+      fake.answer = serverRollback(state, code);
+      const h = await connect([
+        { action: "accept", content: { choice: "snapshot" } },
+        { action: "accept", content: { choice: "restore" } },
+        { action: "accept", content: { confirmation: "shop-staging" } },
+      ]);
+      const result = await h.call();
+      expect(result.isError).toBe(true);
+      expect(state).toEqual({ changed: false, reason: "confirmation phrase did not match" });
+      expect(dataOf(result).error).toMatchObject({
+        code,
+        message: "The rollback was not approved. Nothing was changed.",
+      });
+      expect(dataOf(result).error.hint).toContain(
+        "Call opscrew_rollback again only when the user asks",
+      );
+      for (const shown of [textOf(result), JSON.stringify(dataOf(result))]) {
+        expect(shown).not.toContain("--confirm");
+        expect(shown).not.toContain("--approve");
+      }
+    },
+  );
 
   const unanswered: [string, ElicitResult][] = [
     ["declines", { action: "decline" }],

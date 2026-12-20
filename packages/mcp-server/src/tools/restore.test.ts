@@ -17,7 +17,7 @@ import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import type { PhaseDeps } from "@opscrew/agents";
 import { forbiddenFetch, ScriptedRunner, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalRequest } from "@opscrew/contracts";
-import { OpsCrewError, resolveProjectPaths, sha256Hex } from "@opscrew/core";
+import { type ErrorCode, OpsCrewError, resolveProjectPaths, sha256Hex } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -106,24 +106,21 @@ const DRILLED = {
 
 /**
  * A restore that asks `request` as the agents' do and reports in `state` whether it went on to
- * change anything, and why not: on a refusal it throws with a hint for a script.
+ * change anything, and why not: on a refusal it throws `code` with a hint for a script.
  */
 function asking(
   request: ApprovalRequest,
   result: unknown,
   state: { changed: boolean; reason?: string },
+  code: ErrorCode = "APPROVAL_REFUSED",
 ) {
   return async (deps: PhaseDeps) => {
     const decision = await deps.approvals.request(request);
     if (!decision.approved) {
       state.reason = decision.reason;
-      throw new OpsCrewError(
-        "APPROVAL_REFUSED",
-        "The restore was not approved. Nothing was changed.",
-        {
-          hint: `In a script, run it with --confirm ${request.confirmPhrase} --approve ${HASH}.`,
-        },
-      );
+      throw new OpsCrewError(code, "The restore was not approved. Nothing was changed.", {
+        hint: `In a script, run it with --confirm ${request.confirmPhrase} --approve ${HASH}.`,
+      });
     }
     state.changed = true;
     return result;
@@ -278,6 +275,34 @@ describe("opscrew_restore", () => {
     expect(textOf(result)).not.toContain("--approve");
   });
 
+  const refusedCodes: ErrorCode[] = [
+    "PLAN_NOT_APPROVED",
+    "PLAN_HASH_MISMATCH",
+    "DESTROY_NOT_APPROVED",
+  ];
+  it.each(refusedCodes)(
+    "gives no script's --confirm or --approve when a wrong name ends as %s",
+    async (code) => {
+      const state: { changed: boolean; reason?: string } = { changed: false };
+      fake.answer = asking(RESTORE, RESTORED, state, code);
+      const h = await connect([typed("shop-staging")]);
+      const result = await h.call({ id: ID });
+      expect(result.isError).toBe(true);
+      expect(state).toEqual({ changed: false, reason: "confirmation phrase did not match" });
+      expect(dataOf(result).error).toMatchObject({
+        code,
+        message: "The restore was not approved. Nothing was changed.",
+      });
+      expect(dataOf(result).error.hint).toContain(
+        "Call opscrew_restore again only when the user asks",
+      );
+      for (const shown of [textOf(result), JSON.stringify(dataOf(result))]) {
+        expect(shown).not.toContain("--confirm");
+        expect(shown).not.toContain("--approve");
+      }
+    },
+  );
+
   const drills: [Record<string, unknown>, unknown[]][] = [
     [{ drill: true }, [undefined, {}]],
     [{ drill: true, id: ID }, [ID, {}]],
@@ -312,6 +337,10 @@ describe("opscrew_restore", () => {
     const result = await h.call({ drill: true });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain(failed.summary);
+    // What the drill found stays readable: its report and the approval, beside the error.
+    expect(dataOf(result).error.code).toBe("COMMAND_FAILED");
+    expect(dataOf(result).report).toMatchObject({ outcome: "unhealthy", summary: failed.summary });
+    expect(dataOf(result).approvals).toEqual([{ kind: "remote-exec", approved: true }]);
   });
 
   it("changes nothing when the user types the app's name for a drill", async () => {
