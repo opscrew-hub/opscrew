@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { isRecord, readTextIfExists } from "@opscrew/core";
 import { normalizeAppDir } from "./app-dir";
 import { listProjectFiles } from "./files";
-import { parseTomlSafe, readUnits } from "./manifests";
+import { parseTomlSafe, parseYamlSafe, readUnits } from "./manifests";
 import {
   basenameRel,
   depthOf,
@@ -117,6 +117,7 @@ export interface CompiledRuntimeSignals {
 /** Go modules that require CGO (`CGO_ENABLED=1`) to compile. */
 const CGO_GO_MODULES: readonly string[] = [
   "github.com/mattn/go-sqlite3",
+  "gorm.io/driver/sqlite",
   "github.com/confluentinc/confluent-kafka-go",
   "github.com/godror/godror",
   "github.com/h2non/bimg",
@@ -137,10 +138,64 @@ function capture(text: string | undefined, pattern: RegExp): string | undefined 
   return pattern.exec(text ?? "")?.[1]?.trim() || undefined;
 }
 
+function normalizeJavaVersion(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  return raw.replace(/^1[_.](\d+)$/, "$1");
+}
+
+/** Parses all required module paths from `go.mod`, including `// indirect` requirements. */
+function allGoModModules(goModText: string): Set<string> {
+  const modules = new Set<string>();
+  let inBlock = false;
+  for (const raw of goModText.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (inBlock && line === ")") {
+      inBlock = false;
+      continue;
+    }
+    if (/^require\s*\($/.test(line)) {
+      inBlock = true;
+      continue;
+    }
+    const spec = inBlock ? line : /^require\s+(.+)$/.exec(line)?.[1];
+    if (!spec || spec.startsWith("//")) continue;
+    const match = /^(\S+)\s+v\S+/.exec(spec);
+    if (match?.[1]) modules.add(match[1].replace(/\/v\d+$/, ""));
+  }
+  return modules;
+}
+
+/** True when a Quarkus application.properties/yml/yaml enables native image builds. */
+function hasQuarkusNativeConfig(file: string, content: string): boolean {
+  if (file.endsWith(".properties")) {
+    return (
+      /^[ \t]*quarkus\.native\.enabled[ \t]*[=:][ \t]*true(?:\s|$)/im.test(content) ||
+      /^[ \t]*quarkus\.package\.type[ \t]*[=:][ \t]*native(?:\s|$)/im.test(content)
+    );
+  }
+  const parsed = parseYamlSafe(content);
+  if (!isRecord(parsed)) return false;
+  if (parsed["quarkus.native.enabled"] === true || parsed["quarkus.package.type"] === "native") {
+    return true;
+  }
+  const quarkus = parsed.quarkus;
+  if (!isRecord(quarkus)) return false;
+  if (isRecord(quarkus.native) && quarkus.native.enabled === true) return true;
+  if (isRecord(quarkus.package) && quarkus.package.type === "native") return true;
+  return false;
+}
+
 /** Detects Java/Kotlin build tool, framework, embedded server, migrations, and native-image hints. */
 export async function detectJavaRuntime(root: string, appDir = "."): Promise<JavaRuntimeSignals> {
-  const dir = normalizeAppDir(appDir);
   const { files } = await listProjectFiles(root);
+  return detectJavaRuntimeWithFiles(root, normalizeAppDir(appDir), files);
+}
+
+async function detectJavaRuntimeWithFiles(
+  root: string,
+  dir: string,
+  files: readonly string[],
+): Promise<JavaRuntimeSignals> {
   const fileSet = new Set(files);
   const read = makeReader(root);
 
@@ -202,12 +257,17 @@ export async function detectJavaRuntime(root: string, appDir = "."): Promise<Jav
     /\bkotlin\s*\(\s*["']jvm["']\s*\)|org\.jetbrains\.kotlin|kotlin-stdlib/.test(stripped);
 
   // Java version.
-  const javaVersion =
+  const rawJavaVersion =
     buildTool === "maven"
       ? (capture(stripped, /<maven\.compiler\.release>\s*(\d[^<]*)</) ??
         capture(stripped, /<java\.version>\s*(\d[^<]*)</))
-      : (capture(stripped, /JavaLanguageVersion\.of\(\s*["']?(\d+)/) ??
-        capture(stripped, /\bsourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?["']?(\d+)/));
+      : (capture(stripped, /JavaLanguageVersion\.of\(\s*["']?(\d+(?:_\d+)?)/) ??
+        capture(stripped, /\bjvmToolchain\s*\(\s*["']?(\d+(?:_\d+)?)/) ??
+        capture(
+          stripped,
+          /\bsourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?["']?(\d+(?:_\d+)?)/,
+        ));
+  const javaVersion = normalizeJavaVersion(rawJavaVersion);
   if (javaVersion !== undefined) signals.javaVersion = javaVersion;
 
   // Framework detection.
@@ -248,16 +308,19 @@ export async function detectJavaRuntime(root: string, appDir = "."): Promise<Jav
     signals.framework = "ktor";
   }
 
-  // Migrations: Flyway and Liquibase.
+  // Migrations: Flyway and Liquibase (runtime dependencies or migration files only, never test-scoped).
+  const resourceDirs = [...new Set([dir, manifestDir])];
   const migrations = new Set<JavaMigrationTool>();
   if (
     hasDepPrefix("org.flywaydb:") ||
     depNames.has("io.quarkus:quarkus-flyway") ||
-    /\bflyway(?:-core|-database)?\b/i.test(stripped) ||
-    files.some(
-      (f) =>
-        isWithin(dir, f) &&
-        /^src\/main\/resources\/db\/migration\/.+\.sql$/i.test(relativeTo(dir, f)),
+    runtimeDeps.some((dep) => /flyway/i.test(dep.name)) ||
+    resourceDirs.some((resDir) =>
+      files.some(
+        (f) =>
+          isWithin(resDir, f) &&
+          /^src\/main\/resources\/db\/migration\/.+\.sql$/i.test(relativeTo(resDir, f)),
+      ),
     )
   ) {
     migrations.add("flyway");
@@ -265,9 +328,13 @@ export async function detectJavaRuntime(root: string, appDir = "."): Promise<Jav
   if (
     hasDepPrefix("org.liquibase:") ||
     depNames.has("io.quarkus:quarkus-liquibase") ||
-    /\bliquibase(?:-core)?\b/i.test(stripped) ||
-    files.some(
-      (f) => isWithin(dir, f) && /^src\/main\/resources\/db\/changelog\//.test(relativeTo(dir, f)),
+    runtimeDeps.some((dep) => /liquibase/i.test(dep.name)) ||
+    resourceDirs.some((resDir) =>
+      files.some(
+        (f) =>
+          isWithin(resDir, f) &&
+          /^src\/main\/resources\/db\/changelog\//.test(relativeTo(resDir, f)),
+      ),
     )
   ) {
     migrations.add("liquibase");
@@ -277,16 +344,19 @@ export async function detectJavaRuntime(root: string, appDir = "."): Promise<Jav
   // GraalVM Native Image hints.
   let nativeImage = /org\.graalvm\.buildtools|native-maven-plugin|nativeCompile/.test(stripped);
   if (!nativeImage) {
-    for (const props of [
-      "src/main/resources/application.properties",
-      "src/main/resources/application.yml",
-      "src/main/resources/application.yaml",
-    ]) {
-      const content = await read(joinRel(dir, props));
-      if (content !== undefined && /\bquarkus\.native\./.test(content)) {
-        nativeImage = true;
-        break;
+    for (const resDir of resourceDirs) {
+      for (const props of [
+        "src/main/resources/application.properties",
+        "src/main/resources/application.yml",
+        "src/main/resources/application.yaml",
+      ]) {
+        const content = await read(joinRel(resDir, props));
+        if (content !== undefined && hasQuarkusNativeConfig(props, content)) {
+          nativeImage = true;
+          break;
+        }
       }
+      if (nativeImage) break;
     }
   }
   signals.nativeImage = nativeImage;
@@ -296,8 +366,15 @@ export async function detectJavaRuntime(root: string, appDir = "."): Promise<Jav
 
 /** Detects Go module metadata, `package main` directories, CGO requirements, and migrations. */
 export async function detectGoRuntime(root: string, appDir = "."): Promise<GoRuntimeSignals> {
-  const dir = normalizeAppDir(appDir);
   const { files } = await listProjectFiles(root);
+  return detectGoRuntimeWithFiles(root, normalizeAppDir(appDir), files);
+}
+
+async function detectGoRuntimeWithFiles(
+  root: string,
+  dir: string,
+  files: readonly string[],
+): Promise<GoRuntimeSignals> {
   const fileSet = new Set(files);
   const read = makeReader(root);
 
@@ -321,10 +398,8 @@ export async function detectGoRuntime(root: string, appDir = "."): Promise<GoRun
     capture(goModText, /^toolchain\s+go(\S+)/m) ?? capture(goModText, /^go\s+(\S+)/m);
   if (goVersion !== undefined) signals.goVersion = goVersion;
 
-  const [unit] = await readUnits([goModPath], read);
-  const goDeps = new Set(
-    (unit?.dependencies ?? []).filter((d) => d.ecosystem === "go" && !d.dev).map((d) => d.name),
-  );
+  // Include indirect requires too: transitive CGO modules still require CGO_ENABLED=1 at build time.
+  const goDeps = allGoModModules(goModText);
 
   const cgoEvidence = new Set<string>();
   for (const mod of CGO_GO_MODULES) {
@@ -388,8 +463,15 @@ export async function detectGoRuntime(root: string, appDir = "."): Promise<GoRun
 
 /** Detects Rust Cargo.toml metadata, web frameworks, binary targets, migrations, and toolchain. */
 export async function detectRustRuntime(root: string, appDir = "."): Promise<RustRuntimeSignals> {
-  const dir = normalizeAppDir(appDir);
   const { files } = await listProjectFiles(root);
+  return detectRustRuntimeWithFiles(root, normalizeAppDir(appDir), files);
+}
+
+async function detectRustRuntimeWithFiles(
+  root: string,
+  dir: string,
+  files: readonly string[],
+): Promise<RustRuntimeSignals> {
   const fileSet = new Set(files);
   const read = makeReader(root);
 
@@ -507,13 +589,32 @@ export async function detectRustRuntime(root: string, appDir = "."): Promise<Rus
   return signals;
 }
 
+/** Extracts the highest `netX.Y` version from `<TargetFramework>` or `<TargetFrameworks>`. */
+function dotnetTargetFramework(csprojText: string): string | undefined {
+  const single = capture(csprojText, /<TargetFramework>\s*net(\d+\.\d+)\s*</i);
+  if (single !== undefined) return single;
+  const multi = capture(csprojText, /<TargetFrameworks>\s*([^<]+?)\s*<\/TargetFrameworks>/i);
+  if (multi === undefined) return undefined;
+  const versions = [...multi.matchAll(/\bnet(\d+)\.(\d+)\b/gi)]
+    .map((m) => ({ major: Number(m[1]), minor: Number(m[2]), raw: `${m[1]}.${m[2]}` }))
+    .sort((a, b) => b.major - a.major || b.minor - a.minor);
+  return versions[0]?.raw;
+}
+
 /** Detects .NET projects, ASP.NET Core / Kestrel, `PublishAot`, EF Core, and TargetFramework. */
 export async function detectDotnetRuntime(
   root: string,
   appDir = ".",
 ): Promise<DotnetRuntimeSignals> {
-  const dir = normalizeAppDir(appDir);
   const { files } = await listProjectFiles(root);
+  return detectDotnetRuntimeWithFiles(root, normalizeAppDir(appDir), files);
+}
+
+async function detectDotnetRuntimeWithFiles(
+  root: string,
+  dir: string,
+  files: readonly string[],
+): Promise<DotnetRuntimeSignals> {
   const read = makeReader(root);
 
   const signals: DotnetRuntimeSignals = {
@@ -550,7 +651,7 @@ export async function detectDotnetRuntime(
     capture(primary.text, /<AssemblyName>\s*([^<]+?)\s*<\/AssemblyName>/i) ??
     basenameRel(primary.path).replace(/\.csproj$/i, "");
 
-  const targetFramework = capture(primary.text, /<TargetFramework>\s*net(\d+\.\d+)\s*</i);
+  const targetFramework = dotnetTargetFramework(primary.text);
   if (targetFramework !== undefined) signals.targetFramework = targetFramework;
 
   // Kestrel: Microsoft.NET.Sdk.Web, AspNetCore FrameworkReference, or Program.cs builder.
@@ -567,14 +668,16 @@ export async function detectDotnetRuntime(
   }
   signals.kestrel = kestrel;
 
-  // PublishAot: in project file or Directory.Build.props (in project dir, appDir, or root).
-  let publishAot = /<PublishAot>\s*true\s*<\/PublishAot>/i.test(primary.text);
-  if (!publishAot) {
+  // PublishAot: project-level setting takes precedence over Directory.Build.props (including explicit false).
+  const projectAot = capture(primary.text, /<PublishAot>\s*(true|false)\s*<\/PublishAot>/i);
+  let publishAot = projectAot?.toLowerCase() === "true";
+  if (projectAot === undefined) {
     const propsDirs = new Set([dirnameRel(primary.path), dir, "."]);
     for (const propsDir of propsDirs) {
       const propsText = await read(joinRel(propsDir, "Directory.Build.props"));
-      if (propsText !== undefined && /<PublishAot>\s*true\s*<\/PublishAot>/i.test(propsText)) {
-        publishAot = true;
+      const propsAot = capture(propsText, /<PublishAot>\s*(true|false)\s*<\/PublishAot>/i);
+      if (propsAot !== undefined) {
+        publishAot = propsAot.toLowerCase() === "true";
         break;
       }
     }
@@ -594,11 +697,13 @@ export async function detectCompiledRuntime(
   root: string,
   appDir = ".",
 ): Promise<CompiledRuntimeSignals> {
+  const dir = normalizeAppDir(appDir);
+  const { files } = await listProjectFiles(root);
   const [java, go, rust, dotnet] = await Promise.all([
-    detectJavaRuntime(root, appDir),
-    detectGoRuntime(root, appDir),
-    detectRustRuntime(root, appDir),
-    detectDotnetRuntime(root, appDir),
+    detectJavaRuntimeWithFiles(root, dir, files),
+    detectGoRuntimeWithFiles(root, dir, files),
+    detectRustRuntimeWithFiles(root, dir, files),
+    detectDotnetRuntimeWithFiles(root, dir, files),
   ]);
   return { java, go, rust, dotnet };
 }

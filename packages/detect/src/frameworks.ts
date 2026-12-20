@@ -53,7 +53,7 @@ const FRAMEWORK_RULES: readonly FrameworkRule[] = [
   // WordPress installed with Composer: Bedrock (`roots/wordpress`) or the older package.
   { ecosystem: "composer", match: "roots/wordpress", name: "wordpress", role: "fullstack" },
   { ecosystem: "composer", match: "johnpbloch/wordpress", name: "wordpress", role: "fullstack" },
-  // Java / Kotlin frameworks (feature 088).
+  // Java / Kotlin HTTP server frameworks (feature 088).
   {
     ecosystem: "maven",
     match: "org.springframework.boot:spring-boot-starter-web",
@@ -66,12 +66,6 @@ const FRAMEWORK_RULES: readonly FrameworkRule[] = [
     name: "spring-boot",
     role: "server",
   },
-  {
-    ecosystem: "maven",
-    match: "org.springframework.boot:spring-boot-starter",
-    name: "spring-boot",
-    role: "server",
-  },
   { ecosystem: "maven", match: "io.quarkus:quarkus-rest", name: "quarkus", role: "server" },
   {
     ecosystem: "maven",
@@ -80,16 +74,9 @@ const FRAMEWORK_RULES: readonly FrameworkRule[] = [
     role: "server",
   },
   { ecosystem: "maven", match: "io.quarkus:quarkus-resteasy", name: "quarkus", role: "server" },
-  { ecosystem: "maven", match: "io.quarkus:quarkus-arc", name: "quarkus", role: "server" },
   {
     ecosystem: "maven",
     match: "io.micronaut:micronaut-http-server-netty",
-    name: "micronaut",
-    role: "server",
-  },
-  {
-    ecosystem: "maven",
-    match: "io.micronaut:micronaut-runtime",
     name: "micronaut",
     role: "server",
   },

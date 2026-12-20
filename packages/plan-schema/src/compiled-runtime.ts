@@ -43,18 +43,6 @@ export const COMPILED_BUILD_FIELD_LANGUAGES = {
   dotnetNativeAot: "dotnet",
 } as const satisfies Record<CompiledBuildField, RuntimeLanguage>;
 
-/**
- * Every compiled build field is `build-time` (baked into OpsCrew's generated multi-stage
- * Dockerfile), so `own-dockerfile` (Constitution I) and `railpack`/`buildpacks` (SC-8801)
- * refuse them with a hard schema error.
- */
-export const COMPILED_BUILD_FIELD_KINDS = {
-  jvmMaxRamPercentage: "build-time",
-  javaNativeImage: "build-time",
-  goCgoEnabled: "build-time",
-  dotnetNativeAot: "build-time",
-} as const satisfies Record<CompiledBuildField, "build-time">;
-
 const LANGUAGE_LABELS: Record<"java" | "go" | "dotnet", string> = {
   java: "Java/Kotlin",
   go: "Go",

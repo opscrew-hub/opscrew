@@ -160,6 +160,58 @@ dependencies {
     const ktorFacts = await detectProject(ktorRoot);
     expect(ktorFacts.frameworks.filter((f) => f.name === "ktor")).toHaveLength(1);
   });
+
+  it("handles Quarkus native false positive and nested YAML positive, and reads from manifestDir", async () => {
+    const disabledRoot = await tree({
+      "pom.xml": `<project><dependencies>
+  <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-rest</artifactId></dependency>
+</dependencies></project>`,
+      "src/main/resources/application.properties": "quarkus.native.enabled=false\n",
+    });
+    expect((await detectJavaRuntime(disabledRoot)).nativeImage).toBe(false);
+
+    const yamlRoot = await tree({
+      "pom.xml": `<project><dependencies>
+  <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-rest</artifactId></dependency>
+</dependencies></project>`,
+      "src/main/resources/application.yml": "quarkus:\n  native:\n    enabled: true\n",
+    });
+    expect((await detectJavaRuntime(yamlRoot)).nativeImage).toBe(true);
+  });
+
+  it("does not classify non-HTTP spring-boot-starter as a server on port 8080", async () => {
+    const cliRoot = await tree({
+      "pom.xml": `<project><dependencies>
+  <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter</artifactId></dependency>
+</dependencies></project>`,
+    });
+    const facts = await detectProject(cliRoot);
+    expect(facts.frameworks).toEqual([]);
+    expect(facts.appKind).toBe("unknown");
+    expect(facts.port).toBeUndefined();
+  });
+
+  it("normalizes JavaVersion.VERSION_1_8 to '8', detects jvmToolchain(21), and ignores test-scoped Flyway", async () => {
+    const legacyRoot = await tree({
+      "build.gradle": `java {
+  sourceCompatibility = JavaVersion.VERSION_1_8
+}
+dependencies {
+  testImplementation 'org.flywaydb:flyway-core'
+}`,
+    });
+    expect(await detectJavaRuntime(legacyRoot)).toMatchObject({
+      javaVersion: "8",
+      migrations: [],
+    });
+
+    const kotlinRoot = await tree({
+      "build.gradle.kts": `kotlin {
+  jvmToolchain(21)
+}`,
+    });
+    expect((await detectJavaRuntime(kotlinRoot)).javaVersion).toBe("21");
+  });
 });
 
 describe("detectGoRuntime", () => {
@@ -209,6 +261,29 @@ describe("detectGoRuntime", () => {
     const signals = await detectGoRuntime(root);
     expect(signals.cgoNeeded).toBe(false);
     expect(signals.cgoEvidence).toEqual([]);
+  });
+
+  it("detects CGO needs from indirect go.mod requires and gorm.io/driver/sqlite", async () => {
+    const indirectRoot = await tree({
+      "go.mod": [
+        "module example.com/indirectcgo",
+        "",
+        "go 1.24",
+        "",
+        "require (",
+        "\tgorm.io/driver/sqlite v1.5.7",
+        "\tgithub.com/mattn/go-sqlite3 v1.14.24 // indirect",
+        ")",
+        "",
+      ].join("\n"),
+      "main.go": "package main\nfunc main() {}\n",
+    });
+    const signals = await detectGoRuntime(indirectRoot);
+    expect(signals.cgoNeeded).toBe(true);
+    expect(signals.cgoEvidence).toEqual([
+      "go.mod: github.com/mattn/go-sqlite3",
+      "go.mod: gorm.io/driver/sqlite",
+    ]);
   });
 });
 
@@ -292,6 +367,20 @@ rocket = "0.5"
       binaryNames: ["rocket-api"],
     });
   });
+
+  it("ignores dev-only Cargo web framework dependencies", async () => {
+    const devOnlyRoot = await tree({
+      "Cargo.toml": `[package]
+name = "cli-tool"
+version = "0.1.0"
+
+[dev-dependencies]
+axum = "0.8"
+`,
+      "src/main.rs": "fn main() {}\n",
+    });
+    expect((await detectRustRuntime(devOnlyRoot)).frameworks).toEqual([]);
+  });
 });
 
 describe("detectDotnetRuntime", () => {
@@ -341,6 +430,29 @@ describe("detectDotnetRuntime", () => {
       kestrel: true,
       targetFramework: "8.0",
       publishAot: true,
+      efCore: false,
+    });
+  });
+
+  it("reads plural TargetFrameworks and lets project-level PublishAot=false override Directory.Build.props", async () => {
+    const root = await tree({
+      "Api.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+    <PublishAot>false</PublishAot>
+  </PropertyGroup>
+</Project>`,
+      "Directory.Build.props": `<Project>
+  <PropertyGroup><PublishAot>true</PublishAot></PropertyGroup>
+</Project>`,
+    });
+    expect(await detectDotnetRuntime(root)).toEqual({
+      projects: ["Api.csproj"],
+      webProject: "Api.csproj",
+      assemblyName: "Api",
+      kestrel: true,
+      targetFramework: "9.0",
+      publishAot: false,
       efCore: false,
     });
   });

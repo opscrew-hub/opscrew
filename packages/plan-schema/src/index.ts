@@ -44,7 +44,6 @@ export {
   normalizeContainerPath,
 } from "./companions";
 export {
-  COMPILED_BUILD_FIELD_KINDS,
   COMPILED_BUILD_FIELD_LANGUAGES,
   COMPILED_BUILD_FIELDS,
   type CompiledBuildField,
