@@ -22,11 +22,17 @@ import {
   GAME_CONTROL_ID_RE,
   GAME_CONTROL_LIMITS,
   GAME_CONTROL_PARAM_NAME_RE,
+  GAME_MIGRATION_ID_RE,
+  GAME_MIGRATION_STEPS,
   GAME_QUERY_PROTOCOLS,
   GAME_RCON_PROTOCOLS,
   GAME_SERVER_ACTIONS,
   GAME_SERVER_CONSOLES,
   GameControlSchema,
+  GameMigrationArchiveSchema,
+  GameMigrationFromSchema,
+  GameMigrationSchema,
+  GameMigrationStepSchema,
   GameQueryProtocolSchema,
   GameServerAgentSchema,
   GameServerQuerySchema,
@@ -34,7 +40,9 @@ import {
   gameConfigPointerIssue,
   gamePathsOverlap,
   gameServerAgentOf,
+  gameServerMigrationOf,
   isSecretGameConfigKey,
+  LinuxGsmConfigSchema,
   parseGameConfigPointer,
   readArtifact,
 } from "./index";
@@ -1200,11 +1208,12 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const queries: unknown[] = [];
       const controls: unknown[] = [];
       const protocols: unknown[] = [];
+      const migrations: unknown[] = [];
       /**
        * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
-       * `protocol` (feature 091) left out, and feature 088's optional compiled build fields left
-       * out.
+       * `protocol` (feature 091) left out, `gameServer.migration` (feature 092) left out, and
+       * feature 088's optional compiled build fields left out.
        */
       const compiledBuildKeys = new Set([
         "jvmMaxRamPercentage",
@@ -1216,10 +1225,15 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
         if (Array.isArray(node)) return node.map(legacyOnly);
         if (typeof node !== "object" || node === null) return node;
         const out: Record<string, unknown> = {};
+        const gameServerProperties = "linuxgsm" in node && "agent" in node && "migration" in node;
         const agentProperties = "allowedActions" in node && "query" in node;
         const rconProperties = "passwordVar" in node && "protocol" in node;
         const buildProperties = "builder" in node && "jvmMaxRamPercentage" in node;
         for (const [key, value] of Object.entries(node)) {
+          if (gameServerProperties && key === "migration") {
+            migrations.push(value);
+            continue;
+          }
           if (agentProperties && key === "query") {
             queries.push(value);
             continue;
@@ -1320,6 +1334,39 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       for (const protocol of protocols) {
         expect(protocol).toEqual({ type: "string", enum: [...GAME_RCON_PROTOCOLS] });
       }
+      // Feature 092: only plan.schema.json's gameServer gains the optional migration record;
+      // declared.schema.json and every other schema stay byte-identical.
+      expect(migrations).toHaveLength(1);
+      expect(migrations[0]).toMatchObject({
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "startedAt", "step", "from"],
+        properties: {
+          id: { type: "string", pattern: GAME_MIGRATION_ID_RE.source },
+          startedAt: { type: "string", format: "date-time" },
+          step: { type: "string", enum: [...GAME_MIGRATION_STEPS] },
+          from: {
+            type: "object",
+            additionalProperties: false,
+            required: ["runtime"],
+            properties: {
+              runtime: { type: "string", enum: ["docker", "linuxgsm"] },
+              linuxgsm: { type: "object", additionalProperties: false },
+              agent: { type: "object", additionalProperties: false },
+            },
+          },
+          archive: {
+            type: "object",
+            additionalProperties: false,
+            required: ["sha256", "bytes", "files"],
+            properties: {
+              sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+              bytes: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+              files: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+            },
+          },
+        },
+      });
     });
   });
 
@@ -2600,6 +2647,460 @@ describe("gameServer.agent.controls and rcon.protocol (feature 091, ADR 0043 Ame
       expect(issuesOf(agent({ controls: [control({ requires: { dialect: "x" } })] }))).toEqual([
         expect.stringMatching(/^controls\.0\.requires: .*dialect/),
       ]);
+    });
+  });
+});
+
+describe("gameServer.migration: moving a game server between Docker and native LinuxGSM (feature 092)", () => {
+  const VALID_ID = "m-20261218-1a2b3c";
+  const VALID_STARTED_AT = "2026-12-18T14:30:00Z";
+  const VALID_SHA256 = "a".repeat(64);
+  const VALID_ARCHIVE = { sha256: VALID_SHA256, bytes: 1_048_576, files: 42 };
+
+  const DOCKER_AGENT = {
+    enabled: true,
+    appDataPath: "/data",
+    console: "linuxgsm" as const,
+    allowedActions: ["status" as const, "start" as const, "stop" as const, "restart" as const],
+    query: { protocol: "a2s" as const, port: 17777 },
+  };
+
+  const NATIVE_AGENT = {
+    enabled: true,
+    console: "linuxgsm" as const,
+    allowedActions: ["status" as const, "start" as const, "stop" as const, "restart" as const],
+    query: { protocol: "a2s" as const, port: 17777 },
+  };
+
+  const NATIVE_LINUXGSM = {
+    serverScript: "armarserver",
+    aptPackages: ["libcurl4" as const],
+    memoryMb: 4096,
+    cpuQuotaPercent: 200,
+  };
+
+  /** A valid `docker -> linuxgsm` gameServer object at `step`, with optional overrides. */
+  const dockerToNative = (
+    migrationOverrides: Record<string, unknown> = {},
+    gameOverrides: Record<string, unknown> = {},
+  ) => ({
+    runtime: "linuxgsm",
+    linuxgsm: NATIVE_LINUXGSM,
+    agent: NATIVE_AGENT,
+    migration: {
+      id: VALID_ID,
+      startedAt: VALID_STARTED_AT,
+      step: "started",
+      from: {
+        runtime: "docker",
+        agent: DOCKER_AGENT,
+      },
+      ...migrationOverrides,
+    },
+    ...gameOverrides,
+  });
+
+  /** A valid `linuxgsm -> docker` gameServer object at `step`, with optional overrides. */
+  const nativeToDocker = (
+    migrationOverrides: Record<string, unknown> = {},
+    gameOverrides: Record<string, unknown> = {},
+  ) => ({
+    runtime: "docker",
+    agent: DOCKER_AGENT,
+    migration: {
+      id: VALID_ID,
+      startedAt: VALID_STARTED_AT,
+      step: "started",
+      from: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "vhserver" },
+        agent: NATIVE_AGENT,
+      },
+      ...migrationOverrides,
+    },
+    ...gameOverrides,
+  });
+
+  const planIssues = async (gameServer: unknown, planOverrides: Record<string, unknown> = {}) => {
+    const base = await basePlan();
+    const result = DeployPlanSchema.safeParse({
+      ...base,
+      deploy: recreateDeploy(base),
+      ...planOverrides,
+      gameServer,
+    });
+    return (result.error?.issues ?? []).map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+  };
+
+  describe("parsing", () => {
+    it("exports GAME_MIGRATION_ID_RE, GAME_MIGRATION_STEPS and step schema", () => {
+      expect(GAME_MIGRATION_ID_RE.source).toBe("^m-[0-9]{8}-[0-9a-f]{6}$");
+      expect(GAME_MIGRATION_STEPS).toEqual(["started", "cut-over"]);
+      expect(GameMigrationStepSchema.parse("started")).toBe("started");
+      expect(GameMigrationStepSchema.parse("cut-over")).toBe("cut-over");
+    });
+
+    it("parses docker -> linuxgsm at started and at cut-over with archive", async () => {
+      const base = await basePlan();
+      expect(gameServerMigrationOf(base)).toBeUndefined();
+
+      const started = DeployPlanSchema.parse({
+        ...base,
+        deploy: recreateDeploy(base),
+        gameServer: dockerToNative(),
+      });
+      expect(gameServerMigrationOf(started)).toEqual({
+        id: VALID_ID,
+        startedAt: VALID_STARTED_AT,
+        step: "started",
+        from: {
+          runtime: "docker",
+          agent: GameServerAgentSchema.parse(DOCKER_AGENT),
+        },
+      });
+
+      const cutOver = DeployPlanSchema.parse({
+        ...base,
+        deploy: recreateDeploy(base),
+        gameServer: dockerToNative({
+          step: "cut-over",
+          startedAt: "2026-12-18T14:30:00+01:00",
+          archive: VALID_ARCHIVE,
+        }),
+      });
+      expect(gameServerMigrationOf(cutOver)).toMatchObject({
+        id: VALID_ID,
+        startedAt: "2026-12-18T14:30:00+01:00",
+        step: "cut-over",
+        archive: VALID_ARCHIVE,
+      });
+    });
+
+    it("parses linuxgsm -> docker at started and at cut-over with archive (explicit or omitted runtime)", async () => {
+      const base = await basePlan();
+      const started = DeployPlanSchema.parse({
+        ...base,
+        deploy: recreateDeploy(base),
+        gameServer: nativeToDocker(),
+      });
+      expect(gameServerMigrationOf(started)).toEqual({
+        id: VALID_ID,
+        startedAt: VALID_STARTED_AT,
+        step: "started",
+        from: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "vhserver" },
+          agent: GameServerAgentSchema.parse(NATIVE_AGENT),
+        },
+      });
+
+      // Omitted gameServer.runtime defaults to "docker", so linuxgsm -> docker parses too.
+      const cutOverOmitted = DeployPlanSchema.parse({
+        ...base,
+        deploy: recreateDeploy(base),
+        gameServer: nativeToDocker(
+          { step: "cut-over", archive: { sha256: VALID_SHA256, bytes: 0, files: 0 } },
+          { runtime: undefined },
+        ),
+      });
+      expect(gameServerMigrationOf(cutOverOmitted)?.step).toBe("cut-over");
+      expect(gameServerMigrationOf(cutOverOmitted)?.archive).toEqual({
+        sha256: VALID_SHA256,
+        bytes: 0,
+        files: 0,
+      });
+    });
+
+    it("parses from.linuxgsm and from.agent with the existing LinuxGsmConfigSchema and GameServerAgentSchema", () => {
+      const parsedFrom = GameMigrationFromSchema.parse({
+        runtime: "linuxgsm",
+        linuxgsm: NATIVE_LINUXGSM,
+        agent: {
+          ...NATIVE_AGENT,
+          writableConfigs: [
+            {
+              path: "serverfiles/armarserver_config.json",
+              format: "json",
+              fields: [{ pointer: "/game/maxPlayers", type: "integer", min: 1, max: 64 }],
+            },
+          ],
+          controls: [{ id: "gamesrv.restart-now", version: 1, handler: "restart" }],
+        },
+      });
+      expect(parsedFrom.linuxgsm).toEqual(LinuxGsmConfigSchema.parse(NATIVE_LINUXGSM));
+      expect(parsedFrom.agent).toEqual(
+        GameServerAgentSchema.parse({
+          ...NATIVE_AGENT,
+          writableConfigs: [
+            {
+              path: "serverfiles/armarserver_config.json",
+              format: "json",
+              fields: [{ pointer: "/game/maxPlayers", type: "integer", min: 1, max: 64 }],
+            },
+          ],
+          controls: [{ id: "gamesrv.restart-now", version: 1, handler: "restart" }],
+        }),
+      );
+
+      // Invalid from.linuxgsm and from.agent are refused by the existing schemas.
+      expect(
+        GameMigrationFromSchema.safeParse({
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "BAD_SCRIPT!" },
+        }).success,
+      ).toBe(false);
+      expect(
+        GameMigrationFromSchema.safeParse({
+          runtime: "docker",
+          agent: {
+            enabled: true,
+            allowedActions: ["config-edit"],
+            writableConfigs: [{ path: "server.properties", allowedKeys: ["admin_password"] }],
+          },
+        }).success,
+      ).toBe(false);
+      // from.linuxgsm is required for from.runtime: "linuxgsm" and refused for "docker".
+      expect(GameMigrationFromSchema.safeParse({ runtime: "linuxgsm" }).success).toBe(false);
+      expect(
+        GameMigrationFromSchema.safeParse({
+          runtime: "docker",
+          linuxgsm: { serverScript: "armarserver" },
+        }).success,
+      ).toBe(false);
+    });
+  });
+
+  describe("refusals, each naming the field and what to do", () => {
+    it.each([
+      "m-2026121-1a2b3c",
+      "m-20261218-1A2B3C",
+      "x-20261218-1a2b3c",
+      "m-20261218-1a2b3c4",
+      "",
+    ])("refuses id %j outside ^m-[0-9]{8}-[0-9a-f]{6}$", async (badId) => {
+      const issues = await planIssues(dockerToNative({ id: badId }));
+      expect(issues).toEqual([
+        expect.stringMatching(
+          /^gameServer\.migration\.id: .*id.*m-YYYYMMDD-<6 lowercase hex>.*(?:restore|opscrew game migrate)/,
+        ),
+      ]);
+    });
+
+    it.each(["2026-12-18", "2026-12-18 14:30:00Z", "not-a-date", "2026-13-01T00:00:00Z"])(
+      "refuses startedAt %j that isn't RFC 3339",
+      async (badStartedAt) => {
+        const issues = await planIssues(dockerToNative({ startedAt: badStartedAt }));
+        expect(issues).toEqual([
+          expect.stringMatching(
+            /^gameServer\.migration\.startedAt: .*startedAt.*RFC 3339.*(?:restore|opscrew game migrate)/,
+          ),
+        ]);
+      },
+    );
+
+    it.each(["finished", "aborted", "prepared", ""])("refuses unknown step %j", async (badStep) => {
+      const issues = await planIssues(dockerToNative({ step: badStep }));
+      expect(issues).toEqual([
+        expect.stringMatching(
+          /^gameServer\.migration\.step: .*step.*started.*cut-over.*(?:restore|opscrew game migrate)/,
+        ),
+      ]);
+    });
+
+    it("refuses from.runtime equal to gameServer.runtime (linuxgsm, explicit docker, and omitted docker)", async () => {
+      const sameNative = await planIssues(
+        dockerToNative({
+          from: { runtime: "linuxgsm", linuxgsm: NATIVE_LINUXGSM, agent: NATIVE_AGENT },
+        }),
+      );
+      expect(sameNative).toEqual([
+        expect.stringMatching(
+          /^gameServer\.migration\.from\.runtime: .*from\.runtime.*gameServer\.runtime.*(?:restore|opscrew game migrate|remove)/,
+        ),
+      ]);
+
+      const sameDockerExplicit = await planIssues(
+        nativeToDocker({ from: { runtime: "docker", agent: DOCKER_AGENT } }),
+      );
+      expect(sameDockerExplicit).toEqual([
+        expect.stringMatching(
+          /^gameServer\.migration\.from\.runtime: .*from\.runtime.*gameServer\.runtime.*(?:restore|opscrew game migrate|remove)/,
+        ),
+      ]);
+
+      const sameDockerOmitted = await planIssues(
+        nativeToDocker(
+          { from: { runtime: "docker", agent: DOCKER_AGENT } },
+          { runtime: undefined },
+        ),
+      );
+      expect(sameDockerOmitted).toEqual([
+        expect.stringMatching(
+          /^gameServer\.migration\.from\.runtime: .*from\.runtime.*gameServer\.runtime.*(?:restore|opscrew game migrate|remove)/,
+        ),
+      ]);
+    });
+
+    it("refuses a migration nested inside from", async () => {
+      const issues = await planIssues(
+        dockerToNative({
+          from: {
+            runtime: "docker",
+            agent: DOCKER_AGENT,
+            migration: {
+              id: VALID_ID,
+              startedAt: VALID_STARTED_AT,
+              step: "started",
+              from: { runtime: "linuxgsm", linuxgsm: NATIVE_LINUXGSM },
+            },
+          },
+        }),
+      );
+      expect(issues).toEqual([
+        expect.stringMatching(/^gameServer\.migration\.from: .*migration.*from.*remove/),
+      ]);
+    });
+
+    it("refuses an extra key on migration, migration.from and migration.archive (every object is strict)", async () => {
+      const extraOnMigration = await planIssues(dockerToNative({ owner: "root" }));
+      expect(extraOnMigration).toEqual([
+        expect.stringMatching(/^gameServer\.migration: .*owner.*remove|remove.*owner/),
+      ]);
+
+      const extraOnFrom = await planIssues(
+        dockerToNative({ from: { runtime: "docker", agent: DOCKER_AGENT, extra: true } }),
+      );
+      expect(extraOnFrom).toEqual([
+        expect.stringMatching(/^gameServer\.migration\.from: .*extra.*remove|remove.*extra/),
+      ]);
+
+      const extraOnArchive = await planIssues(
+        dockerToNative({
+          step: "cut-over",
+          archive: { ...VALID_ARCHIVE, path: "/srv/opscrew/source.tar" },
+        }),
+      );
+      expect(extraOnArchive).toEqual([
+        expect.stringMatching(/^gameServer\.migration\.archive: .*path.*remove|remove.*path/),
+      ]);
+
+      expect(GameMigrationSchema.safeParse("not-an-object").success).toBe(false);
+      expect(GameMigrationArchiveSchema.safeParse("not-an-object").success).toBe(false);
+    });
+
+    it.each(["A".repeat(64), "a".repeat(63), "a".repeat(65), "g".repeat(64)])(
+      "refuses archive.sha256 %j that isn't 64 lowercase hex characters",
+      async (badSha) => {
+        const issues = await planIssues(
+          dockerToNative({ step: "cut-over", archive: { ...VALID_ARCHIVE, sha256: badSha } }),
+        );
+        expect(issues).toEqual([
+          expect.stringMatching(
+            /^gameServer\.migration\.archive\.sha256: .*sha256.*64 lowercase hex.*(?:restore|opscrew game migrate)/,
+          ),
+        ]);
+      },
+    );
+
+    it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1024"])(
+      "refuses archive.bytes %j that isn't a safe non-negative integer",
+      async (badBytes) => {
+        const issues = await planIssues(
+          dockerToNative({ step: "cut-over", archive: { ...VALID_ARCHIVE, bytes: badBytes } }),
+        );
+        expect(issues).toEqual([
+          expect.stringMatching(
+            /^gameServer\.migration\.archive\.bytes: .*bytes.*non-negative.*integer.*(?:restore|opscrew game migrate)/,
+          ),
+        ]);
+      },
+    );
+
+    it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "42"])(
+      "refuses archive.files %j that isn't a safe non-negative integer",
+      async (badFiles) => {
+        const issues = await planIssues(
+          dockerToNative({ step: "cut-over", archive: { ...VALID_ARCHIVE, files: badFiles } }),
+        );
+        expect(issues).toEqual([
+          expect.stringMatching(
+            /^gameServer\.migration\.archive\.files: .*files.*non-negative.*integer.*(?:restore|opscrew game migrate)/,
+          ),
+        ]);
+      },
+    );
+
+    it("refuses migration beside retarget", async () => {
+      const base = await basePlan();
+      const issues = await planIssues(dockerToNative(), {
+        retarget: {
+          from: { target: base.target, deploy: base.deploy },
+          step: "started",
+          startedAt: VALID_STARTED_AT,
+        },
+      });
+      expect(issues).toContainEqual(
+        expect.stringMatching(
+          /^gameServer\.migration: .*retarget.*opscrew retarget.*opscrew game migrate/,
+        ),
+      );
+      // Also refused when runtime is docker and agent is absent (early-return guard).
+      const dockerNoAgentIssues = await planIssues(nativeToDocker({}, { agent: undefined }), {
+        retarget: {
+          from: { target: base.target, deploy: base.deploy },
+          step: "started",
+          startedAt: VALID_STARTED_AT,
+        },
+      });
+      expect(dockerNoAgentIssues).toContainEqual(
+        expect.stringMatching(/^gameServer\.migration: .*retarget/),
+      );
+    });
+
+    it("refuses migration beside cloudflareMove", async () => {
+      const issues = await planIssues(dockerToNative(), {
+        cloudflareMove: {
+          zone: "example.com",
+          from: { accountId: "1".repeat(32), zoneId: "2".repeat(32) },
+          to: { accountId: "3".repeat(32) },
+          dsAtStart: false,
+          step: "started",
+          startedAt: VALID_STARTED_AT,
+        },
+      });
+      expect(issues).toContainEqual(
+        expect.stringMatching(
+          /^gameServer\.migration: .*cloudflareMove.*opscrew cloudflare move.*opscrew game migrate/,
+        ),
+      );
+    });
+
+    it("refuses migration beside dataEncryption", async () => {
+      const issues = await planIssues(dockerToNative(), {
+        dataEncryption: { backing: "file", sizeGb: 20 },
+      });
+      expect(issues).toContainEqual(
+        expect.stringMatching(
+          /^gameServer\.migration: .*dataEncryption.*(?:opscrew game migrate|dataEncryption)/,
+        ),
+      );
+    });
+
+    it("refuses migration inside declared.yaml game section", () => {
+      const declared = DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        game: {
+          runtime: "linuxgsm",
+          linuxgsm: { serverScript: "armarserver" },
+          migration: {
+            id: VALID_ID,
+            startedAt: VALID_STARTED_AT,
+            step: "started",
+            from: { runtime: "docker" },
+          },
+        },
+      });
+      expect(declared.success).toBe(false);
     });
   });
 });

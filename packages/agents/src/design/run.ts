@@ -3161,13 +3161,14 @@ function declaredGameAgent(
   };
 }
 
-/** Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`. */
+/** Merges `declared.game` (runtime, linuxgsm, agent console/rcon) into `existing` `gameServer`, keeping any active `migration` record. */
 function withDeclaredGameServer(
   existing: DeployPlan["gameServer"],
   game: NonNullable<DeclaredApp["game"]>,
 ): DeployPlan["gameServer"] {
   const runtime = game.runtime ?? existing?.runtime;
   const agent = declaredGameAgent(existing?.agent, game);
+  const migration = existing?.migration;
   if (runtime === "linuxgsm") {
     const linuxgsm = game.linuxgsm ?? existing?.linuxgsm;
     if (linuxgsm === undefined) {
@@ -3181,12 +3182,14 @@ function withDeclaredGameServer(
       runtime: "linuxgsm",
       linuxgsm,
       ...(agent === undefined ? {} : { agent }),
+      ...(migration === undefined ? {} : { migration }),
     };
   }
   if (existing === undefined) return undefined;
   return {
     ...(runtime === "docker" ? { runtime: "docker" } : {}),
     ...(agent === undefined ? {} : { agent }),
+    ...(migration === undefined ? {} : { migration }),
   };
 }
 

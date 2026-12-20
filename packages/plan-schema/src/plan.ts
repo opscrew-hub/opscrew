@@ -3635,6 +3635,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkServerSetup(plan, ctx);
   if (plan.retarget !== undefined) checkRetarget(plan.retarget, plan, ctx);
   if (plan.cloudflareMove !== undefined) checkCloudflareMove(plan.cloudflareMove, plan, ctx);
+  if (plan.gameServer?.migration !== undefined) checkGameMigration(plan, ctx);
   if (plan.target.provider === "portainer") checkPortainerTarget(plan.target, plan, ctx);
   if (plan.target.provider === "localhost") checkLocalhostTarget(plan, ctx);
   if (isServerlessTarget(plan.target)) checkServerlessTarget(plan.target, plan, ctx);
@@ -4378,6 +4379,31 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         }
       }
     }
+  }
+}
+
+/**
+ * Mutual-exclusion rules for `gameServer.migration` (feature 092, spec FR-9202): never beside
+ * `retarget`, `cloudflareMove` or `dataEncryption`. Read by the migration
+ * (`opscrew game migrate`), the guard (`requireNoGameMigration`), `status` and `drift`.
+ */
+function checkGameMigration(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const issue = (message: string) =>
+    ctx.addIssue({ code: "custom", path: ["gameServer", "migration"], message });
+  if (plan.retarget !== undefined) {
+    issue(
+      "gameServer.migration can't be present beside retarget: finish or abort the target move first (opscrew retarget --finish or --abort), or finish or abort the runtime migration (opscrew game migrate --finish or --abort)",
+    );
+  }
+  if (plan.cloudflareMove !== undefined) {
+    issue(
+      "gameServer.migration can't be present beside cloudflareMove: finish or abort the Cloudflare zone move first (opscrew cloudflare move --finish or --abort), or finish or abort the runtime migration (opscrew game migrate --finish or --abort)",
+    );
+  }
+  if (plan.dataEncryption !== undefined) {
+    issue(
+      "gameServer.migration can't be present beside dataEncryption: game runtime migration is not supported with encrypted data yet; finish or abort the migration with `opscrew game migrate` or remove dataEncryption",
+    );
   }
 }
 
