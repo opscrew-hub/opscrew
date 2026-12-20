@@ -251,7 +251,7 @@ export async function runProgram(
   // answers, so the process can end.
   const session = eventSessionOf(ctx);
   if (session !== undefined) {
-    session.send(resultLine(ctx, exitCode));
+    session.send(resultLine(ctx, exitCode, session.cancelReason));
     session.close();
   }
   return exitCode;

@@ -3,8 +3,9 @@
 The CLI started with `--ui events --ui-client <name>` writes one JSON object per line to standard
 output and reads one JSON object per line from standard input. Lines are UTF-8, end with `\n`, and
 hold no raw newline inside a value (JSON escapes it). Standard error carries nothing in event mode
-except a crash before the event mode starts (an unparsable command line), which the client shows as
-it is.
+except what comes before the event mode starts: an unparsable command line, and the refusals of
+a missing or malformed `--ui-client`, `--yes` and `opscrew mcp` (exit code 2), which the client
+shows as they are. `--help` and `--version` never start it either.
 
 ## Flags
 
@@ -13,7 +14,7 @@ it is.
 | `--ui events` | | Turns the mode on. Default `terminal`. |
 | `--ui-client <name>` | `^[a-z0-9][a-z0-9-]{0,39}$` | Required with `--ui events`. Recorded in the approver. |
 | `--ui-timeout <minutes>` | 1 to 120, default 15 | How long one ask waits for its answer. |
-| `--ui-passwords decline` | | Every `password` ask stops the command instead (see "Passwords"). |
+| `--ui-passwords <answer\|decline>` | default `answer` | With `decline`, every `password` ask stops the command instead (see "Passwords"). |
 
 Refused with `--ui events`, before anything runs: `--yes`, and the command `opscrew mcp`.
 `--approve <hash>`, `--plan-only`, `--report` and every command's own flags work as without it.
@@ -29,7 +30,7 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
 {"type":"ask","id":4,"kind":"confirm","message":"Use this server?","initial":false}
 {"type":"ask","id":5,"kind":"password","message":"The panel's password"}
 {"type":"ask","id":6,"kind":"approval","title":"Roll back shop (prod)","lines":["…"],"planHash":"sha256:…","phrase":"shop"}
-{"type":"invalid","id":3,"message":"Type exactly \"shop\"."}
+{"type":"invalid","id":3,"message":"Use only letters, digits and dashes."}
 {"type":"result","ok":false,"exitCode":3,"code":"APPROVAL_REFUSED","message":"…","hint":"…"}
 {"type":"result","ok":true,"exitCode":0}
 {"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"sha256:…"},{"label":"host plan for your server","hash":"sha256:…"}],"approve":"opscrew provision --approve sha256:… --approve sha256:…"}
@@ -90,13 +91,13 @@ The CLI:
   the same command to run in a terminal. Most commands ask before any change; the few that ask
   partway (plan.md D5) resume from there when run again.
 
-A command that would show a newly made secret once (`opscrew vpn grant`, `opscrew wordpress`)
+A command that would show a newly made secret once (`opscrew vpn grant`, `opscrew wordpress install`)
 refuses in event mode before any change, with the terminal command in its `hint`.
 
 ## Time-outs
 
 An ask unanswered for `--ui-timeout` minutes is cancelled; the command refuses as cancelled, and
-its `result` says the question timed out.
+its `result` keeps the error's `code` and says the question timed out.
 
 ## Approvals
 

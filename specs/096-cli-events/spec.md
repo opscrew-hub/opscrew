@@ -136,7 +136,9 @@ data and asks to restore a snapshot, or to run the restore test.
 - **The client closes its side** before answering: the command stops as cancelled and changes
   nothing more.
 - **`opscrew mcp`** owns its own input and output: event mode refuses it.
-- **`logs --follow`** streams: each log line is a `progress` line until the client cancels.
+- **`logs --follow`** streams: each log line is a `progress` line until the client ends the
+  process, as Ctrl-C does in a terminal; no ask is open, so there is nothing to cancel, and no
+  `result` follows.
 - **A command asked with `--plan-only` in event mode:** works; the plan's hash is in the `result`.
 - **Two answers to one question:** the first counts; the second is refused as an answer to a
   question not asked.
@@ -154,8 +156,9 @@ data and asks to restore a snapshot, or to run the restore test.
   hidden value, typed name, approval) is an `ask` with OpsCrew's own wording, its choices and
   defaults, and for an approval the plan's hash and what must be typed.
 - **FR-9604 (checks stay in the CLI):** every check a terminal answer passes (format, typed names,
-  phrases, `allowDestroy`, the plan's hash) runs in the CLI on the client's answer; a failed check
-  is an `invalid` line and the same question again.
+  phrases, `allowDestroy`, the plan's hash) runs in the CLI on the client's answer. A failed format
+  check (a question's own `validate`) is an `invalid` line and the same question again; a wrong
+  typed name or phrase is refused, as in the terminal, so a client can't keep guessing it.
 - **FR-9605 (nothing granted):** an unanswered question times out and refuses (default 15 minutes,
   `--ui-timeout <minutes>`, 1 to 120); event mode with `--yes` is refused; a malformed or
   unexpected line never counts as an answer.

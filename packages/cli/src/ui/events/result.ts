@@ -56,9 +56,14 @@ export function recordPlans(
  * The `result` line of a run that ended with `exitCode` (the terminal's for the same outcome).
  * A success carries the plans of a `--plan-only` run and the command that applies them; a failure carries the code, message and
  * hint of the error the run ended with, masked, and never a stack. An unexpected error (not an
- * OpsCrew one) is `INTERNAL`.
+ * OpsCrew one) is `INTERNAL`. After a question timed out (`cancelReason`), the message and hint
+ * say so.
  */
-export function resultLine(ctx: CliContext, exitCode: number): ResultLine {
+export function resultLine(
+  ctx: CliContext,
+  exitCode: number,
+  cancelReason?: "cancelled" | "timeout" | "closed",
+): ResultLine {
   if (exitCode === 0) {
     const kept = planned.get(ctx);
     if (kept === undefined || kept.plans.length === 0)
@@ -72,6 +77,19 @@ export function resultLine(ctx: CliContext, exitCode: number): ResultLine {
     };
   }
   const failure = failures.get(ctx);
+  if (cancelReason === "timeout") {
+    // The command saw a cancel; the client should learn that no answer came in time.
+    return {
+      type: "result",
+      ok: false,
+      exitCode,
+      ...(failure !== undefined && isUserFacingError(failure.error)
+        ? { code: failure.error.code }
+        : {}),
+      message: "No answer came within the time limit, so OpsCrew stopped at that question.",
+      hint: "Run the command again and answer each question within --ui-timeout minutes (15 by default).",
+    };
+  }
   if (failure === undefined) return { type: "result", ok: false, exitCode };
   const { error, unexpected, extraHint } = failure;
   const { code, message, hint } = isUserFacingError(error)

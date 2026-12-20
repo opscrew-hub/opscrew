@@ -41,6 +41,22 @@ describe("resultLine", () => {
     expect(EventLineSchema.parse(line)).toEqual(line);
   });
 
+  it("says a question timed out when the run stopped after one, keeping the error's code", () => {
+    const ctx = createTestContext();
+    recordFailure(ctx, new OpsCrewError("APPROVAL_REFUSED", "You cancelled the choice."));
+    const line = resultLine(ctx, 1, "timeout");
+    expect(line).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 1,
+      code: "APPROVAL_REFUSED",
+      message: "No answer came within the time limit, so OpsCrew stopped at that question.",
+      hint: "Run the command again and answer each question within --ui-timeout minutes (15 by default).",
+    });
+    expect(EventLineSchema.parse(line)).toEqual(line);
+    expect(resultLine(ctx, 1, "cancelled")).toMatchObject({ message: "You cancelled the choice." });
+  });
+
   it("carries no plans when the run failed after planning", () => {
     const ctx = createTestContext();
     recordPlans(ctx, [{ label: "infrastructure", hash: HASH }]);

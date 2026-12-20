@@ -124,7 +124,7 @@ hint. Reordering those flows would change five features' specified behaviour for
 ### D6. Secrets shown once
 
 `ctx.showOnce` in event mode throws `INTERACTIVE_REQUIRED` naming the terminal command. Its two
-callers, `opscrew vpn grant` and `opscrew wordpress`, check `ctx.ui === "events"` at their start
+callers, `opscrew vpn grant` and `opscrew wordpress install`, check `ctx.ui === "events"` at their start
 and refuse before any change, so a generated password is never made and then lost.
 
 ### D7. Output (`ui/events/output.ts`)
