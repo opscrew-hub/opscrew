@@ -170,7 +170,7 @@ def game_runtimes_running(state):
     return native_running, docker_running
 
 
-def log_lifecycle(state, runtime, action, target):
+def log_lifecycle(state, runtime, action, target, service=None):
     """Appends one structured lifecycle event (must be called under with_state lock)."""
     native_running, docker_running = game_runtimes_running(state)
     entry = {
@@ -181,6 +181,8 @@ def log_lifecycle(state, runtime, action, target):
         "native_running": native_running,
         "docker_running": docker_running,
     }
+    if service is not None:
+        entry["service"] = service
     with open(LIFECYCLE_LOG, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, sort_keys=True) + "\n")
 

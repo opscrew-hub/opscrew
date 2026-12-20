@@ -190,6 +190,7 @@ interface LifecycleEvent {
   readonly runtime: "native" | "docker" | "native-agent";
   readonly action: "start" | "stop";
   readonly target: string;
+  readonly service?: string;
   readonly native_running: boolean;
   readonly docker_running: boolean;
 }
@@ -203,7 +204,14 @@ interface KillTrigger {
 
 const activeContainers = new Set<string>();
 const activeTempDirs = new Set<string>();
+const activeFixtures = new Set<FixtureTree>();
 let testImageTag = "";
+
+function disposeFixture(fixture: FixtureTree | undefined): void {
+  if (fixture === undefined) return;
+  fixture.dispose();
+  activeFixtures.delete(fixture);
+}
 
 /** Copies fixture runner scripts to a temp dir with guaranteed LF endings and builds the test image. */
 function buildTestImage(): string {
@@ -704,7 +712,7 @@ function assertNeverTwoAtOnce(events: readonly LifecycleEvent[]): void {
 
     if (ev.runtime === "native") {
       nativeRunning = ev.action === "start";
-    } else if (ev.runtime === "docker") {
+    } else if (ev.runtime === "docker" && ev.service === "app") {
       dockerRunning = ev.action === "start";
     }
     expect(
@@ -723,7 +731,13 @@ function assertNoSecretLeak(
   for (const out of host.allOutputs) {
     expect(out).not.toContain(password);
   }
-  for (const text of extraTexts) {
+  const containerArtefacts: Array<string | undefined> = [
+    host.readFile(gameMigrateStatePath(APP, MIGRATION_ID)),
+    host.readFile(gameMigrateManifestPath(APP, MIGRATION_ID)),
+    host.readFile(gameMigrateArchiveShaPath(APP, MIGRATION_ID)),
+    host.sh('for f in /var/lib/opscrew-stub/*.log; do [ -f "$f" ] && cat "$f"; done').stdout,
+  ];
+  for (const text of [...extraTexts, ...containerArtefacts]) {
     if (text !== undefined) {
       expect(text).not.toContain(password);
     }
@@ -748,6 +762,7 @@ function setupNativeValheimSource(
   } = {},
 ): FixtureTree {
   const fixture = nativeValheim({ app: APP });
+  activeFixtures.add(fixture);
   const systemFiles: Array<{ path: string; content: string; owner: string; mode: string }> = [
     {
       path: linuxGsmUnitPath(APP),
@@ -797,47 +812,52 @@ function setupNativeValheimSource(
   }
   postCommands.push(`systemctl enable --now ${linuxGsmUnitName(APP)}`);
 
-  host.bootstrap({
-    stubState: {
-      units: {},
-      containers: {},
-      app_ports: { [APP]: [...VALHEIM_PORTS] },
-      docker_app_ports: { [APP]: [...VALHEIM_PORTS] },
-      images: {
-        [IMAGE_DIGEST]: [
-          "GAMESERVER=vhserver",
-          "LGSM_LOGDIR=/data/log",
-          "LGSM_SERVERFILES=/data/serverfiles",
-          "LGSM_DATADIR=/data/data",
-          "LGSM_CONFIG=/data/config-lgsm",
-          "LGSM_BACKUPDIR=/data/backup",
-        ],
+  try {
+    host.bootstrap({
+      stubState: {
+        units: {},
+        containers: {},
+        app_ports: { [APP]: [...VALHEIM_PORTS] },
+        docker_app_ports: { [APP]: [...VALHEIM_PORTS] },
+        images: {
+          [IMAGE_DIGEST]: [
+            "GAMESERVER=vhserver",
+            "LGSM_LOGDIR=/data/log",
+            "LGSM_SERVERFILES=/data/serverfiles",
+            "LGSM_DATADIR=/data/data",
+            "LGSM_CONFIG=/data/config-lgsm",
+            "LGSM_BACKUPDIR=/data/backup",
+          ],
+        },
       },
-    },
-    tree: {
-      fixture,
-      destDir: NATIVE_ROOT,
-      owner: `${GAME_USER}:${GAME_USER}`,
-      rootMode: "0750",
-      fileModes: {
-        "serverfiles/valheim_server.x86_64": "0755",
-        "lgsm/config-lgsm/vhserver/secrets-vhserver.cfg": "0600",
-        "linuxgsm.sh": "0755",
-        vhserver: "0755",
-        "lgsm/modules/alert.sh": "0755",
+      tree: {
+        fixture,
+        destDir: NATIVE_ROOT,
+        owner: `${GAME_USER}:${GAME_USER}`,
+        rootMode: "0750",
+        fileModes: {
+          "serverfiles/valheim_server.x86_64": "0755",
+          "lgsm/config-lgsm/vhserver/secrets-vhserver.cfg": "0600",
+          "linuxgsm.sh": "0755",
+          vhserver: "0755",
+          "lgsm/modules/alert.sh": "0755",
+        },
+        dirModes: {
+          ".tmux": "0700",
+        },
+        symlinks: {
+          ".steam/abs-link": `${NATIVE_ROOT}/serverfiles/valheim_server.x86_64`,
+          ...(options.extraSymlinks ?? {}),
+        },
+        extraFiles: options.extraFiles,
       },
-      dirModes: {
-        ".tmux": "0700",
-      },
-      symlinks: {
-        ".steam/abs-link": `${NATIVE_ROOT}/serverfiles/valheim_server.x86_64`,
-        ...(options.extraSymlinks ?? {}),
-      },
-      extraFiles: options.extraFiles,
-    },
-    systemFiles,
-    postCommands,
-  });
+      systemFiles,
+      postCommands,
+    });
+  } catch (err) {
+    disposeFixture(fixture);
+    throw err;
+  }
 
   return fixture;
 }
@@ -852,80 +872,86 @@ function setupDockerArmarSource(
   } = {},
 ): FixtureTree {
   const fixture = options.fixture ?? dockerArmar({ app: APP });
-  host.bootstrap({
-    stubState: {
-      units: {},
-      containers: {},
-      app_ports: { [APP]: [...ARMAR_PORTS] },
-      docker_app_ports: { [APP]: [...ARMAR_PORTS] },
-      images: {
-        [IMAGE_DIGEST]: [
-          "GAMESERVER=armarserver",
-          "LGSM_LOGDIR=/data/log",
-          "LGSM_SERVERFILES=/data/serverfiles",
-          "LGSM_DATADIR=/data/data",
-          "LGSM_CONFIG=/data/config-lgsm",
-          "LGSM_BACKUPDIR=/data/backup",
-        ],
+  activeFixtures.add(fixture);
+  try {
+    host.bootstrap({
+      stubState: {
+        units: {},
+        containers: {},
+        app_ports: { [APP]: [...ARMAR_PORTS] },
+        docker_app_ports: { [APP]: [...ARMAR_PORTS] },
+        images: {
+          [IMAGE_DIGEST]: [
+            "GAMESERVER=armarserver",
+            "LGSM_LOGDIR=/data/log",
+            "LGSM_SERVERFILES=/data/serverfiles",
+            "LGSM_DATADIR=/data/data",
+            "LGSM_CONFIG=/data/config-lgsm",
+            "LGSM_BACKUPDIR=/data/backup",
+          ],
+        },
       },
-    },
-    dirs: [
-      { path: "/srv/apps", owner: "deploy:deploy", mode: "0750" },
-      { path: `/srv/apps/${APP}`, owner: "deploy:deploy", mode: "0750" },
-      { path: `/srv/apps/${APP}/game-data`, owner: "deploy:deploy", mode: "0750" },
-      { path: `/srv/apps/${APP}/game-backups`, owner: "deploy:deploy", mode: "0750" },
-      { path: gameMigrateDockerBackupDir(APP, "worlds"), owner: "deploy:deploy", mode: "0750" },
-      { path: `/srv/apps/${APP}/game-control`, owner: "deploy:deploy", mode: "0750" },
-      { path: gameMigrateDockerControlDir(APP, "data"), owner: "deploy:deploy", mode: "0750" },
-      { path: `/srv/apps/${APP}/game-config-recovery`, owner: "deploy:deploy", mode: "0750" },
-      { path: gameMigrateDockerRecoveryDir(APP, "data"), owner: "deploy:deploy", mode: "0750" },
-    ],
-    tree: {
-      fixture,
-      destDir: DOCKER_ROOT,
-      owner: "deploy:deploy",
-      rootMode: "0755",
-      fileModes: {
-        "serverfiles/ArmaReforgerServer": "0755",
-        "config-lgsm/armarserver/secrets-armarserver.cfg": "0600",
-      },
-      symlinks: {
-        ".steam/relative-link": "../serverfiles/ArmaReforgerServer",
-        ".steam/abs-link": "/data/serverfiles/ArmaReforgerServer",
-        ...(options.extraSymlinks ?? {}),
-      },
-      extraFiles: options.extraFiles,
-    },
-    systemFiles: [
-      {
-        path: `/srv/apps/${APP}/compose.yaml`,
-        content: composeYamlFor(ARMAR_PORTS),
+      dirs: [
+        { path: "/srv/apps", owner: "deploy:deploy", mode: "0750" },
+        { path: `/srv/apps/${APP}`, owner: "deploy:deploy", mode: "0750" },
+        { path: `/srv/apps/${APP}/game-data`, owner: "deploy:deploy", mode: "0750" },
+        { path: `/srv/apps/${APP}/game-backups`, owner: "deploy:deploy", mode: "0750" },
+        { path: gameMigrateDockerBackupDir(APP, "worlds"), owner: "deploy:deploy", mode: "0750" },
+        { path: `/srv/apps/${APP}/game-control`, owner: "deploy:deploy", mode: "0750" },
+        { path: gameMigrateDockerControlDir(APP, "data"), owner: "deploy:deploy", mode: "0750" },
+        { path: `/srv/apps/${APP}/game-config-recovery`, owner: "deploy:deploy", mode: "0750" },
+        { path: gameMigrateDockerRecoveryDir(APP, "data"), owner: "deploy:deploy", mode: "0750" },
+      ],
+      tree: {
+        fixture,
+        destDir: DOCKER_ROOT,
         owner: "deploy:deploy",
-        mode: "0644",
+        rootMode: "0755",
+        fileModes: {
+          "serverfiles/ArmaReforgerServer": "0755",
+          "config-lgsm/armarserver/secrets-armarserver.cfg": "0600",
+        },
+        symlinks: {
+          ".steam/relative-link": "../serverfiles/ArmaReforgerServer",
+          ".steam/abs-link": "/data/serverfiles/ArmaReforgerServer",
+          ...(options.extraSymlinks ?? {}),
+        },
+        extraFiles: options.extraFiles,
       },
-      {
-        path: `${gameMigrateDockerBackupDir(APP, "worlds")}/world-20261220.tar.gz`,
-        content: "synthetic-docker-world-backup\n",
-        owner: "deploy:deploy",
-        mode: "0644",
-      },
-      {
-        path: `${gameMigrateDockerControlDir(APP, "data")}/control.json`,
-        content: '{"ok":true}\n',
-        owner: "deploy:deploy",
-        mode: "0644",
-      },
-      {
-        path: `${gameMigrateDockerRecoveryDir(APP, "data")}/recovery.json`,
-        content: '{"ok":true}\n',
-        owner: "deploy:deploy",
-        mode: "0644",
-      },
-    ],
-    postCommands: [
-      `cd /srv/apps/${APP} && docker compose -p ${APP} -f /srv/apps/${APP}/compose.yaml up -d app opscrew-game-agent db`,
-    ],
-  });
+      systemFiles: [
+        {
+          path: `/srv/apps/${APP}/compose.yaml`,
+          content: composeYamlFor(ARMAR_PORTS),
+          owner: "deploy:deploy",
+          mode: "0644",
+        },
+        {
+          path: `${gameMigrateDockerBackupDir(APP, "worlds")}/world-20261220.tar.gz`,
+          content: "synthetic-docker-world-backup\n",
+          owner: "deploy:deploy",
+          mode: "0644",
+        },
+        {
+          path: `${gameMigrateDockerControlDir(APP, "data")}/control.json`,
+          content: '{"ok":true}\n',
+          owner: "deploy:deploy",
+          mode: "0644",
+        },
+        {
+          path: `${gameMigrateDockerRecoveryDir(APP, "data")}/recovery.json`,
+          content: '{"ok":true}\n',
+          owner: "deploy:deploy",
+          mode: "0644",
+        },
+      ],
+      postCommands: [
+        `cd /srv/apps/${APP} && docker compose -p ${APP} -f /srv/apps/${APP}/compose.yaml up -d app opscrew-game-agent db`,
+      ],
+    });
+  } catch (err) {
+    disposeFixture(fixture);
+    throw err;
+  }
   return fixture;
 }
 
@@ -937,6 +963,10 @@ describe.skipIf(reason !== undefined)(
     }, 180_000);
 
     afterAll(() => {
+      for (const fixture of [...activeFixtures]) {
+        fixture.dispose();
+        activeFixtures.delete(fixture);
+      }
       for (const cid of [...activeContainers]) {
         spawnSync("docker", ["rm", "-f", cid], { encoding: "utf8" });
         activeContainers.delete(cid);
@@ -955,8 +985,9 @@ describe.skipIf(reason !== undefined)(
       timeout: 120_000,
     }, async () => {
       const host = new DockerHost();
-      const fixture = setupNativeValheimSource(host);
+      let fixture: FixtureTree | undefined;
       try {
+        fixture = setupNativeValheimSource(host);
         // Verify real Debian binaries and users are in place.
         const tools = host.mustSh(
           `set -eu
@@ -1000,7 +1031,7 @@ id -u ${GAME_USER}`,
             host.containerId,
             "sh",
             "-c",
-            `exec 9>"/srv/opscrew/game-migrations/${APP}/${MIGRATION_ID}/lock"; flock -n 9; echo LOCKED; sleep 30`,
+            `exec 9>"/srv/opscrew/game-migrations/${APP}/${MIGRATION_ID}/lock"; flock -n 9 || exit 1; echo LOCKED; sleep 30`,
           ],
           { stdio: ["ignore", "pipe", "pipe"] },
         );
@@ -1033,7 +1064,7 @@ id -u ${GAME_USER}`,
 
         assertNoSecretLeak(host, fixture.password);
       } finally {
-        fixture.dispose();
+        disposeFixture(fixture);
         host.dispose();
       }
     });
@@ -1042,8 +1073,9 @@ id -u ${GAME_USER}`,
       timeout: 300_000,
     }, async () => {
       const host = new DockerHost();
-      const fixture = setupNativeValheimSource(host, { withNativeAgent: true });
+      let fixture: FixtureTree | undefined;
       try {
+        fixture = setupNativeValheimSource(host, { withNativeAgent: true });
         const sourceBefore = host.snapshotTree(NATIVE_ROOT);
 
         // 1. Read-only inspect confirms source layout, real listeners, and absent destination.
@@ -1125,7 +1157,7 @@ id -u ${GAME_USER}`,
         for (const [rel, entry] of Object.entries(destSnap)) {
           expect(entry.owner, `owner of ${rel}`).toBe("deploy:deploy");
         }
-        // Verify byte-for-byte content and exact mode for every carried regular file.
+        // Verify byte-for-byte content and exact mode for EVERY regular file in GOLDEN_CARRIED.nativeValheim.
         const expectedRenames: Record<string, string> = {
           ".config/unity3d/IronGate/Valheim/worlds_local/valheim.db":
             ".config/unity3d/IronGate/Valheim/worlds_local/valheim.db",
@@ -1138,6 +1170,10 @@ id -u ${GAME_USER}`,
           "serverfiles/steamapps/libraryfolders.vdf": "serverfiles/steamapps/libraryfolders.vdf",
           "serverfiles/valheim_server.x86_64": "serverfiles/valheim_server.x86_64",
         };
+        const goldenNativeRegularFiles = GOLDEN_CARRIED.nativeValheim.carriedPaths
+          .filter((rel) => destLeaves[rel]?.kind === "file")
+          .sort();
+        expect(Object.keys(expectedRenames).sort()).toEqual(goldenNativeRegularFiles);
         for (const [destRel, srcRel] of Object.entries(expectedRenames)) {
           expect(destLeaves[destRel]?.sha256, `sha256 of ${destRel}`).toBe(
             sourceBefore[srcRel]?.sha256,
@@ -1217,11 +1253,21 @@ id -u ${GAME_USER}`,
 
         const lifecycle = host.readLifecycleLog();
         expect(lifecycle.some((e) => e.runtime === "native" && e.action === "stop")).toBe(true);
-        expect(lifecycle.some((e) => e.runtime === "docker" && e.action === "start")).toBe(true);
+        expect(
+          lifecycle.some(
+            (e) => e.runtime === "docker" && e.service === "app" && e.action === "start",
+          ),
+        ).toBe(true);
+        expect(
+          lifecycle.some(
+            (e) =>
+              e.runtime === "docker" && e.service === "opscrew-game-agent" && e.action === "start",
+          ),
+        ).toBe(true);
         assertNeverTwoAtOnce(lifecycle);
         assertNoSecretLeak(host, fixture.password, [rawState, rawManifest, rawSha]);
       } finally {
-        fixture.dispose();
+        disposeFixture(fixture);
         host.dispose();
       }
     });
@@ -1230,8 +1276,9 @@ id -u ${GAME_USER}`,
       timeout: 300_000,
     }, async () => {
       const host = new DockerHost();
-      const fixture = setupDockerArmarSource(host);
+      let fixture: FixtureTree | undefined;
       try {
+        fixture = setupDockerArmarSource(host);
         const sourceBefore = host.snapshotTree(DOCKER_ROOT);
 
         // 1. Read-only inspect confirms Docker source, image env, and real UDP listeners.
@@ -1294,14 +1341,21 @@ id -u ${GAME_USER}`,
           "db:running",
         ]);
 
-        // Verify carried files in /srv/gamesrv/test: exact bytes, owner gamesrv-test, exact modes.
+        // Verify carried files and directories in /srv/gamesrv/test: exact bytes, owner gamesrv-test, exact modes.
         const nativeSnap = host.snapshotTree(NATIVE_ROOT);
         const nativeLeaves = leafEntriesOf(nativeSnap);
         for (const carriedRel of GOLDEN_CARRIED.dockerArmar.carriedPaths) {
           expect(nativeLeaves[carriedRel], `carried path ${carriedRel}`).toBeDefined();
-          expect(nativeLeaves[carriedRel]?.owner, `owner of ${carriedRel}`).toBe(
-            `${GAME_USER}:${GAME_USER}`,
-          );
+        }
+        const carriedRoots = [".steam", "lgsm/config-lgsm", "serverfiles"];
+        const carriedEntries = Object.entries(nativeSnap).filter(
+          ([rel]) =>
+            rel === "lgsm" ||
+            carriedRoots.some((root) => rel === root || rel.startsWith(`${root}/`)),
+        );
+        expect(carriedEntries.some(([, entry]) => entry.kind === "dir")).toBe(true);
+        for (const [rel, entry] of carriedEntries) {
+          expect(entry.owner, `owner of ${rel} (${entry.kind})`).toBe(`${GAME_USER}:${GAME_USER}`);
         }
         const expectedRenames: Record<string, string> = {
           ".steam/sdk64/steamclient.so": ".steam/sdk64/steamclient.so",
@@ -1312,6 +1366,10 @@ id -u ${GAME_USER}`,
           "serverfiles/ArmaReforgerServer": "serverfiles/ArmaReforgerServer",
           "serverfiles/profile/save.bin": "serverfiles/profile/save.bin",
         };
+        const goldenDockerRegularFiles = GOLDEN_CARRIED.dockerArmar.carriedPaths
+          .filter((rel) => nativeLeaves[rel]?.kind === "file")
+          .sort();
+        expect(Object.keys(expectedRenames).sort()).toEqual(goldenDockerRegularFiles);
         for (const [destRel, srcRel] of Object.entries(expectedRenames)) {
           expect(nativeLeaves[destRel]?.sha256, `sha256 of ${destRel}`).toBe(
             sourceBefore[srcRel]?.sha256,
@@ -1381,12 +1439,32 @@ id -u ${GAME_USER}`,
         expect(finishRerun.applied).toEqual([]);
 
         const lifecycle = host.readLifecycleLog();
-        expect(lifecycle.some((e) => e.runtime === "docker" && e.action === "stop")).toBe(true);
+        expect(
+          lifecycle.some(
+            (e) => e.runtime === "docker" && e.service === "app" && e.action === "stop",
+          ),
+        ).toBe(true);
+        expect(
+          lifecycle.some(
+            (e) =>
+              e.runtime === "docker" && e.service === "opscrew-game-agent" && e.action === "stop",
+          ),
+        ).toBe(true);
+        expect(
+          lifecycle.some(
+            (e) => e.runtime === "docker" && e.service === "db" && e.action === "start",
+          ),
+        ).toBe(true);
+        expect(
+          lifecycle.some(
+            (e) => e.runtime === "docker" && e.service === "db" && e.action === "stop",
+          ),
+        ).toBe(false);
         expect(lifecycle.some((e) => e.runtime === "native" && e.action === "start")).toBe(true);
         assertNeverTwoAtOnce(lifecycle);
         assertNoSecretLeak(host, fixture.password, [rawState, rawManifest, rawSha]);
       } finally {
-        fixture.dispose();
+        disposeFixture(fixture);
         host.dispose();
       }
     });
@@ -1397,12 +1475,13 @@ id -u ${GAME_USER}`,
       // Part A: Docker -> Native (relative link + absolute serverfiles link + absolute config-lgsm link).
       {
         const host = new DockerHost();
-        const fixture = setupDockerArmarSource(host, {
-          extraSymlinks: {
-            ".steam/cfg-abs-link": "/data/config-lgsm/armarserver/common.cfg",
-          },
-        });
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupDockerArmarSource(host, {
+            extraSymlinks: {
+              ".steam/cfg-abs-link": "/data/config-lgsm/armarserver/common.cfg",
+            },
+          });
           const linuxgsmPlan = planLinuxGsm({
             app: APP,
             enabled: true,
@@ -1430,7 +1509,7 @@ id -u ${GAME_USER}`,
           assertNeverTwoAtOnce(host.readLifecycleLog());
           assertNoSecretLeak(host, fixture.password);
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1438,13 +1517,14 @@ id -u ${GAME_USER}`,
       // Part B: Native -> Docker (relative link + absolute serverfiles link + absolute lgsm/config-lgsm link).
       {
         const host = new DockerHost();
-        const fixture = setupNativeValheimSource(host, {
-          extraSymlinks: {
-            ".steam/relative-link": "../serverfiles/valheim_server.x86_64",
-            ".steam/cfg-abs-link": `${NATIVE_ROOT}/lgsm/config-lgsm/vhserver/common.cfg`,
-          },
-        });
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupNativeValheimSource(host, {
+            extraSymlinks: {
+              ".steam/relative-link": "../serverfiles/valheim_server.x86_64",
+              ".steam/cfg-abs-link": `${NATIVE_ROOT}/lgsm/config-lgsm/vhserver/common.cfg`,
+            },
+          });
           await applyApproved(
             host,
             makePlan([
@@ -1461,7 +1541,7 @@ id -u ${GAME_USER}`,
           assertNeverTwoAtOnce(host.readLifecycleLog());
           assertNoSecretLeak(host, fixture.password);
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1469,14 +1549,15 @@ id -u ${GAME_USER}`,
       // Part C: Links escaping the home (/etc/passwd and relative ../../../etc/passwd) are refused.
       {
         const host = new DockerHost();
-        const fixture = setupDockerArmarSource(host, {
-          fixture: linkOutside({ app: APP }),
-          extraSymlinks: {
-            "serverfiles/escape-link": "/etc/passwd",
-            "serverfiles/rel-escape": "../../../etc/passwd",
-          },
-        });
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupDockerArmarSource(host, {
+            fixture: linkOutside({ app: APP }),
+            extraSymlinks: {
+              "serverfiles/escape-link": "/etc/passwd",
+              "serverfiles/rel-escape": "../../../etc/passwd",
+            },
+          });
           const inspect = await inspectGameMigration(host.remote, {
             ...DOCKER_TO_NATIVE_BASE,
             phase: "inspect",
@@ -1499,7 +1580,7 @@ id -u ${GAME_USER}`,
           expect(host.exists(gameMigrateArchivePath(APP, MIGRATION_ID))).toBe(false);
           assertNoSecretLeak(host, fixture.password);
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1513,8 +1594,9 @@ id -u ${GAME_USER}`,
         const host = new DockerHost({
           tmpfs: ["/srv/opscrew/game-migrations:rw,size=1m"],
         });
-        const fixture = setupNativeValheimSource(host);
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupNativeValheimSource(host);
           const sourceBefore = host.snapshotTree(NATIVE_ROOT);
           await applyApproved(
             host,
@@ -1545,7 +1627,7 @@ id -u ${GAME_USER}`,
           assertNeverTwoAtOnce(host.readLifecycleLog());
           assertNoSecretLeak(host, fixture.password);
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1553,12 +1635,13 @@ id -u ${GAME_USER}`,
       // Fault 2: `seed-docker` fails due to full disk on a 32 KiB tmpfs mounted at DOCKER_ROOT.
       {
         const host = new DockerHost({ privileged: true });
-        const fixture = setupNativeValheimSource(host, {
-          extraFiles: {
-            "serverfiles/big-world.bin": { content: "W".repeat(65_536), mode: "0644" },
-          },
-        });
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupNativeValheimSource(host, {
+            extraFiles: {
+              "serverfiles/big-world.bin": { content: "W".repeat(65_536), mode: "0644" },
+            },
+          });
           const sourceBefore = host.snapshotTree(NATIVE_ROOT);
           await applyApproved(
             host,
@@ -1597,7 +1680,7 @@ id -u ${GAME_USER}`,
             host.sh(`umount "${DOCKER_ROOT}" 2>/dev/null || true`);
           }
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1605,8 +1688,9 @@ id -u ${GAME_USER}`,
       // Fault 3: `settle` fails because Docker `app` started (holding ports) while `opscrew-game-agent` failed.
       {
         const host = new DockerHost();
-        const fixture = setupNativeValheimSource(host);
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupNativeValheimSource(host);
           const sourceBefore = host.snapshotTree(NATIVE_ROOT);
           host.mustSh(`install -d -m 0750 -o deploy -g deploy /srv/apps /srv/apps/${APP}`);
           host.writeFile(
@@ -1655,7 +1739,7 @@ id -u ${GAME_USER}`,
           assertNeverTwoAtOnce(host.readLifecycleLog());
           assertNoSecretLeak(host, fixture.password);
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1669,8 +1753,9 @@ id -u ${GAME_USER}`,
         const host = new DockerHost({
           tmpfs: ["/srv/opscrew/game-migrations:rw,size=1m"],
         });
-        const fixture = setupDockerArmarSource(host);
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupDockerArmarSource(host);
           const sourceBefore = host.snapshotTree(DOCKER_ROOT);
           await applyApproved(
             host,
@@ -1696,7 +1781,7 @@ id -u ${GAME_USER}`,
           assertNeverTwoAtOnce(host.readLifecycleLog());
           assertNoSecretLeak(host, fixture.password);
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1704,12 +1789,13 @@ id -u ${GAME_USER}`,
       // Fault 2: `linuxgsm` (native seed) hits real kernel ENOSPC on a 32 KiB tmpfs at NATIVE_ROOT.
       {
         const host = new DockerHost({ privileged: true });
-        const fixture = setupDockerArmarSource(host, {
-          extraFiles: {
-            "serverfiles/profile/big-save.bin": { content: "S".repeat(65_536), mode: "0644" },
-          },
-        });
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupDockerArmarSource(host, {
+            extraFiles: {
+              "serverfiles/profile/big-save.bin": { content: "S".repeat(65_536), mode: "0644" },
+            },
+          });
           const sourceBefore = host.snapshotTree(DOCKER_ROOT);
           await applyApproved(
             host,
@@ -1732,8 +1818,17 @@ id -u ${GAME_USER}`,
               linuxgsmSha256: SYNTHETIC_LINUXGSM_SHA,
               seedFrom: MIGRATION_ID,
             });
-            await expect(applyApproved(host, makePlan([...linuxgsmPlan.steps]))).rejects.toThrow(
-              HostApplyError,
+            const outputOffset = host.allOutputs.length;
+            let seedError: unknown;
+            try {
+              await applyApproved(host, makePlan([...linuxgsmPlan.steps]));
+            } catch (err) {
+              seedError = err;
+            }
+            expect(seedError).toBeInstanceOf(HostApplyError);
+            const seedCombinedOutput = `${(seedError as Error).message}\n${host.allOutputs.slice(outputOffset).join("\n")}`;
+            expect(seedCombinedOutput).toMatch(
+              /No space left on device|Not enough free disk space/i,
             );
 
             const rollbackPlan = planGameMigrateRollback({
@@ -1742,6 +1837,9 @@ id -u ${GAME_USER}`,
             });
             await applyApproved(host, rollbackPlan);
 
+            expect(host.sh(`systemctl is-active --quiet ${linuxGsmUnitName(APP)}`).status).not.toBe(
+              0,
+            );
             expect(host.listeningUdpPorts()).toEqual([...ARMAR_PORTS]);
             expect(host.snapshotTree(DOCKER_ROOT)).toEqual(sourceBefore);
             expect(host.exists(gameMigrateArchivePath(APP, MIGRATION_ID))).toBe(true);
@@ -1751,7 +1849,7 @@ id -u ${GAME_USER}`,
             host.sh(`umount "${NATIVE_ROOT}" 2>/dev/null || true`);
           }
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1759,8 +1857,9 @@ id -u ${GAME_USER}`,
       // Fault 3: Post-start check failure after native LinuxGSM is already running and holding UDP ports.
       {
         const host = new DockerHost();
-        const fixture = setupDockerArmarSource(host);
+        let fixture: FixtureTree | undefined;
         try {
+          fixture = setupDockerArmarSource(host);
           const sourceBefore = host.snapshotTree(DOCKER_ROOT);
           const linuxgsmPlan = planLinuxGsm({
             app: APP,
@@ -1799,7 +1898,7 @@ id -u ${GAME_USER}`,
           assertNeverTwoAtOnce(host.readLifecycleLog());
           assertNoSecretLeak(host, fixture.password);
         } finally {
-          fixture.dispose();
+          disposeFixture(fixture);
           host.dispose();
         }
       }
@@ -1813,8 +1912,9 @@ id -u ${GAME_USER}`,
       let refSourceSnap: TreeSnapshot;
       {
         const refHost = new DockerHost();
-        const refFixture = setupNativeValheimSource(refHost);
+        let refFixture: FixtureTree | undefined;
         try {
+          refFixture = setupNativeValheimSource(refHost);
           refHost.mustSh(`install -d -m 0750 -o deploy -g deploy /srv/apps /srv/apps/${APP}`);
           refHost.writeFile(
             `/srv/apps/${APP}/compose.yaml`,
@@ -1840,16 +1940,19 @@ id -u ${GAME_USER}`,
           );
           refDestSnap = refHost.snapshotTree(DOCKER_ROOT);
           refSourceSnap = refHost.snapshotTree(NATIVE_ROOT);
+          assertNeverTwoAtOnce(refHost.readLifecycleLog());
+          assertNoSecretLeak(refHost, refFixture.password);
         } finally {
-          refFixture.dispose();
+          disposeFixture(refFixture);
           refHost.dispose();
         }
       }
 
       // 2. Kill inside EACH phase (prepare, hold, backup, seed-docker, settle) and rerun.
       const host = new DockerHost();
-      const fixture = setupNativeValheimSource(host);
+      let fixture: FixtureTree | undefined;
       try {
+        fixture = setupNativeValheimSource(host);
         host.mustSh(`install -d -m 0750 -o deploy -g deploy /srv/apps /srv/apps/${APP}`);
         host.writeFile(
           `/srv/apps/${APP}/compose.yaml`,
@@ -1977,12 +2080,9 @@ id -u ${GAME_USER}`,
         expect(host.snapshotTree(NATIVE_ROOT)).toEqual(refSourceSnap);
         expect(host.listeningUdpPorts()).toEqual([...VALHEIM_PORTS]);
         assertNeverTwoAtOnce(host.readLifecycleLog());
-        assertNoSecretLeak(host, fixture.password, [
-          host.readFile(gameMigrateStatePath(APP, MIGRATION_ID)),
-          host.readFile(gameMigrateManifestPath(APP, MIGRATION_ID)),
-        ]);
+        assertNoSecretLeak(host, fixture.password);
       } finally {
-        fixture.dispose();
+        disposeFixture(fixture);
         host.dispose();
       }
     });
@@ -2003,8 +2103,9 @@ id -u ${GAME_USER}`,
       let refNativeSnap: TreeSnapshot;
       {
         const refHost = new DockerHost();
-        const refFixture = setupDockerArmarSource(refHost);
+        let refFixture: FixtureTree | undefined;
         try {
+          refFixture = setupDockerArmarSource(refHost);
           await applyApproved(
             refHost,
             makePlan([
@@ -2014,16 +2115,19 @@ id -u ${GAME_USER}`,
             ]),
           );
           refNativeSnap = refHost.snapshotTree(NATIVE_ROOT);
+          assertNeverTwoAtOnce(refHost.readLifecycleLog());
+          assertNoSecretLeak(refHost, refFixture.password);
         } finally {
-          refFixture.dispose();
+          disposeFixture(refFixture);
           refHost.dispose();
         }
       }
 
       // 2. Kill inside EACH phase (hold, backup, linuxgsm seed, purge-source) and rerun.
       const host = new DockerHost();
-      const fixture = setupDockerArmarSource(host);
+      let fixture: FixtureTree | undefined;
       try {
+        fixture = setupDockerArmarSource(host);
         // Kill mid-hold right after docker compose rm removes containers (before .move.waiting).
         host.armKillTrigger({
           tool: "docker",
@@ -2118,7 +2222,7 @@ id -u ${GAME_USER}`,
         assertNeverTwoAtOnce(host.readLifecycleLog());
         assertNoSecretLeak(host, fixture.password, [rawState, rawManifest]);
       } finally {
-        fixture.dispose();
+        disposeFixture(fixture);
         host.dispose();
       }
     });

@@ -191,8 +191,9 @@ def _stop_container(state, cont):
     cont["pid"] = None
     cont["ports"] = ""
     cont["state"] = "exited"
-    if was_running and cont.get("service") == "app":
-        sc.log_lifecycle(state, "docker", "stop", f"{cont.get('project')}:{cont.get('service')}")
+    if was_running:
+        svc = cont.get("service", "")
+        sc.log_lifecycle(state, "docker", "stop", f"{cont.get('project')}:{svc}", service=svc)
 
 
 def _handle_rm(args):
@@ -322,7 +323,7 @@ def _handle_compose(args):
                         "started_at": now_iso,
                         "restart_count": 0,
                     }
-                    sc.log_lifecycle(state, "docker", "start", key)
+                    sc.log_lifecycle(state, "docker", "start", key, service=svc)
                 else:
                     containers[key] = {
                         "id": cid,
@@ -336,6 +337,7 @@ def _handle_compose(args):
                         "started_at": now_iso,
                         "restart_count": 0,
                     }
+                    sc.log_lifecycle(state, "docker", "start", key, service=svc)
             return (0, ""), True
 
         rc, err = sc.with_state(op)
