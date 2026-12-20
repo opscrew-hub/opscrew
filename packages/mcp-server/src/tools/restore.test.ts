@@ -300,6 +300,20 @@ describe("opscrew_restore", () => {
     },
   );
 
+  it("returns a drill that didn't pass as an error, with its summary, as the terminal exits 1", async () => {
+    const state = { changed: false };
+    const failed = {
+      ...DRILLED,
+      outcome: "unhealthy",
+      summary: `The snapshot ${ID} restored, but the app didn't answer healthy on the copy.`,
+    };
+    fake.answer = asking(DRILL, failed, state);
+    const h = await connect([typed("shop-drill")]);
+    const result = await h.call({ drill: true });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(failed.summary);
+  });
+
   it("changes nothing when the user types the app's name for a drill", async () => {
     const state: { changed: boolean; reason?: string } = { changed: false };
     fake.answer = asking(DRILL, DRILLED, state);

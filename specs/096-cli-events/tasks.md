@@ -185,7 +185,12 @@ is the spec's user story n.
 
 - [ ] T9609 [US4] The skills and the generated lists
   - **Owns:** `plugin/skills/opscrew-troubleshoot/SKILL.md`, `plugin/skills/opscrew-snapshots/SKILL.md`,
-    the MCP server's instructions text, and the files the tool-list generator writes.
+    the MCP server's instructions text, and the files the tool-list generator writes; also (lead,
+    2026-12-20, from T9607/T9608's report) the descriptions of `opscrew_status`
+    (`tools/status.ts`) and `opscrew_snapshots` (`tools/snapshots.ts`, and `snapshots.test.ts`'s
+    `npx opscrew restore <id>` assertion), which still say rollbacks and restores stay in the
+    terminal, `plugin/skills/opscrew-deploy/SKILL.md` and its references, and
+    `plugin/mcpb/manifest.json`'s snapshots prompt.
   - **Depends:** T9607, T9608.
   - **Accept:** the troubleshoot skill offers `opscrew_rollback` and the snapshots skill
     `opscrew_restore` instead of the terminal where a dialog is available, the terminal command
@@ -198,7 +203,7 @@ is the spec's user story n.
 ## Wave 4: the guide and the gate
 
 - [ ] T9610 The protocol page in `docs/guide/cli-events.md`
-  - **Owns:** `docs/guide/cli-events.md`, its link in the guide's index.
+  - **Owns:** `docs/guide/cli-events.md`, its link in the guide's index, and `docs/guide/snapshots.md`'s line on restores staying in the terminal (lead, 2026-12-20).
   - **Reads:** contracts/events-protocol.md.
   - **Accept:** a client author can write a client from the page alone: the flags, each line with
     an example, the password rules a client must follow, time-outs, refusals, and the approver.

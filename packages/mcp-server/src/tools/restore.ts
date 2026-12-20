@@ -22,6 +22,9 @@ import {
  * the approval checks it as the terminal does. A client without dialogs is refused before
  * anything runs.
  */
+/** The drill outcomes the terminal ends with exit code 0 (`opscrew restore --drill`). */
+const DRILL_PASSED: ReadonlySet<string> = new Set(["healthy", "removed", "none"]);
+
 export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): void {
   registerDialogTool(
     server,
@@ -65,6 +68,12 @@ export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): v
         try {
           if (drill === true) {
             const report = await drillSnapshot(phase, id, {});
+            // As the terminal exits 1, a drill that didn't pass is an error the model can't miss.
+            if (!DRILL_PASSED.has(report.outcome)) {
+              throw new OpsCrewError("COMMAND_FAILED", report.summary, {
+                hint: "Fix what the drill found, then call opscrew_restore with drill true again when the user asks.",
+              });
+            }
             return { text: report.summary, data: { report, approvals: dialogs.decisions } };
           }
           const restored = await restoreSnapshot(phase, id ?? "", {});

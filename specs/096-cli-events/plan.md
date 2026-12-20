@@ -159,6 +159,14 @@ treatment; `opscrew_restore`'s form has a text field for the typed app name (`<a
 says rollbacks stay in the terminal, is updated. The troubleshoot and snapshots skills name the
 tools; the generated tool lists are regenerated.
 
+
+**As built in T9607 and T9608 (lead, 2026-12-20, from their report):** the typed name is checked
+by `ElicitationApprovalHandler` and `ApprovalGate`, the same exact comparison as the terminal's
+handler (the MCP server can't import the CLI's `checkConfirmName`). `opscrew_restore` takes only
+`id` or `drill: true`, as the founder's decision names; `--only`, `--allow-other-version`,
+`--server`, `--from offsite`, `--keep` and `--remove` stay terminal-only. A drill whose outcome
+isn't one the terminal ends with exit 0 (`healthy`, `removed`, `none`) is an error result with
+its summary. The approver is `user via <client> (elicitation)`.
 ## Security model
 
 - **Who can answer:** whoever controls the process's standard input. That is already true of the
