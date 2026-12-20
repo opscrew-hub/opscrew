@@ -94,8 +94,37 @@ const FORMATS = {
 const POINTER_RE = /^(?:\/[\x20\x21\x23-\x5b\x5d-\x7e]*){1,8}$/;
 const BAD_POINTER_ESCAPE = /~(?![01])/;
 const NOT_GAME_FILE =
-  /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg)(?:\/|$)|(?:^|\/)(?:secrets-|\.)[^/]*$/i;
+  /(?:^|\/)(?:lgsm|config-lgsm|tmux|environment\.d|systemd|\.?pip|\.?gnupg|secrets-[^/]*|\.[^/]*)(?:\/|$)/i;
 const RECOVERY_DIR = ${JSON.stringify(NATIVE_CONFIG_RECOVERY_DIR)};
+
+// Static messages keyed by refusal code: never forward raw adapter or parser errors,
+// which can quote file lines holding secrets (Constitution IV).
+const STATIC_REASONS = {
+  "missing-file": "the file does not exist.",
+  "path-escape": "the path leaves serverfiles or passes through a link.",
+  "not-regular-file": "the target is not a regular file with a single link.",
+  "owner-mismatch": "the file owner does not match the game user.",
+  "too-large": "the file exceeds the 1 MiB limit.",
+  "unsupported-format": "the config format is not supported.",
+  "unsupported-content": "the file could not be parsed safely.",
+  ambiguous: "the field appears more than once.",
+  "invalid-value": "the value is not a valid port integer.",
+  sensitive: "the field holds a sensitive value.",
+  "stale-revision": "the file changed before it could be written.",
+  "changed-during-write": "the file changed during write.",
+  "changed-after-write": "the file changed right after write.",
+  "write-failed": "the file could not be written.",
+  "not-granted": "the target is not permitted.",
+  "read-only": "the target is read-only.",
+  busy: "another config change is in progress.",
+  "game-running": "the game must be stopped before writing.",
+  "bad-request": "the request is invalid.",
+  "no-recovery": "no recovery copy is available.",
+};
+
+function staticReason(code) {
+  return Object.hasOwn(STATIC_REASONS, code) ? STATIC_REASONS[code] : "the config operation failed.";
+}
 
 class HelperError extends Error {
   constructor(code, error, file, pointer) {
@@ -315,7 +344,7 @@ async function main() {
       pointer: target.pointer,
       type: "integer",
       access: "read-write",
-      min: 0,
+      min: MIN_PORT,
       max: MAX_PORT,
     })),
   }));
@@ -342,7 +371,7 @@ async function main() {
       const firstPointer = group.targets[0].pointer;
       throw new HelperError(
         readRes.reply.code,
-        "Could not read " + group.file + " (" + firstPointer + "): " + readRes.reply.error,
+        "Could not read " + group.file + " (" + firstPointer + "): " + staticReason(readRes.reply.code),
         group.file,
         firstPointer,
       );
@@ -387,6 +416,8 @@ async function main() {
     return;
   }
 
+  // Writes are atomic per file (temp file + fsync + rename via 089's editor). Multi-file writes
+  // patch one file at a time; if a later file fails, the caller re-runs check mode to converge.
   const changed = [];
   for (const plan of plannedWrites) {
     const patchRes = await editor.handle(
@@ -403,7 +434,7 @@ async function main() {
       const pointers = Object.keys(plan.set);
       throw new HelperError(
         patchRes.reply.code,
-        "Could not update " + plan.file + " (" + pointers.join(", ") + "): " + patchRes.reply.error,
+        "Could not update " + plan.file + " (" + pointers.join(", ") + "): " + staticReason(patchRes.reply.code),
         plan.file,
         pointers[0],
       );

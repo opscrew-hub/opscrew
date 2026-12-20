@@ -139,7 +139,8 @@ describe("renderLinuxGsmPortsHelper", () => {
     it("round-trips Arma Reforger JSON keeping 4-space indents, fake secrets, and every other byte", async () => {
       const { serverfiles } = await makeServerFiles();
       const configPath = join(serverfiles, "armarserver_config.json");
-      const before = readFileSync(configPath, "utf8");
+      const beforeBuf = readFileSync(configPath);
+      const before = beforeBuf.toString("utf8");
 
       const res = runHelper(serverfiles, {
         mode: "write",
@@ -162,12 +163,16 @@ describe("renderLinuxGsmPortsHelper", () => {
         ],
       });
 
-      const after = readFileSync(configPath, "utf8");
-      const expected = before
-        .replace('"bindPort": 2001', '"bindPort": 2011')
-        .replace('"publicPort": 2001', '"publicPort": 2011')
-        .replace('"port": 17777', '"port": 17787');
-      expect(after).toBe(expected);
+      const afterBuf = readFileSync(configPath);
+      const expectedBuf = Buffer.from(
+        before
+          .replace('"bindPort": 2001', '"bindPort": 2011')
+          .replace('"publicPort": 2001', '"publicPort": 2011')
+          .replace('"port": 17777', '"port": 17787'),
+        "utf8",
+      );
+      expect(afterBuf.equals(expectedBuf)).toBe(true);
+      const after = afterBuf.toString("utf8");
       expect(after).toContain(fakeSecret("generic-password", "rcon"));
       expect(after).toContain(fakeSecret("generic-password", "game"));
       expect(after).toContain(fakeSecret("generic-password", "admin"));
@@ -189,7 +194,8 @@ describe("renderLinuxGsmPortsHelper", () => {
     it("round-trips Minecraft server.properties keeping ! comments, no final newline, fake secrets, and every other byte", async () => {
       const { serverfiles } = await makeServerFiles();
       const propsPath = join(serverfiles, "server.properties");
-      const before = readFileSync(propsPath, "utf8");
+      const beforeBuf = readFileSync(propsPath);
+      const before = beforeBuf.toString("utf8");
       expect(before.endsWith("\n")).toBe(false);
 
       const res = runHelper(serverfiles, {
@@ -217,12 +223,16 @@ describe("renderLinuxGsmPortsHelper", () => {
         ],
       });
 
-      const after = readFileSync(propsPath, "utf8");
-      const expected = before
-        .replace("server-port=25565", "server-port=25575")
-        .replace("query.port : 25565", "query.port : 25575")
-        .replace("rcon.port=25575", "rcon.port=25585");
-      expect(after).toBe(expected);
+      const afterBuf = readFileSync(propsPath);
+      const expectedBuf = Buffer.from(
+        before
+          .replace("server-port=25565", "server-port=25575")
+          .replace("query.port : 25565", "query.port : 25575")
+          .replace("rcon.port=25575", "rcon.port=25585"),
+        "utf8",
+      );
+      expect(afterBuf.equals(expectedBuf)).toBe(true);
+      const after = afterBuf.toString("utf8");
       expect(after.endsWith("\n")).toBe(false);
       expect(after).toContain("! Written by hand for the OpsCrew tests");
       expect(after).toContain(fakeSecret("generic-password", "mc-rcon"));
@@ -260,6 +270,8 @@ describe("renderLinuxGsmPortsHelper", () => {
       ["path through config-lgsm", "config-lgsm/vhserver/vhserver.cfg", "ini", "/port"],
       ["path naming secrets-*", "secrets-game.cfg", "ini", "/port"],
       ["nested secrets-* file", "sub/secrets-app.json", "json", "/port"],
+      ["path through secrets-* folder", "secrets-dir/game.json", "json", "/bindPort"],
+      ["path through dot-prefixed folder", ".hidden/game.json", "json", "/bindPort"],
       ["path with backslash", "sub\\armarserver_config.json", "json", "/bindPort"],
     ])("refuses %s", async (_label, file, format, pointer) => {
       const { serverfiles } = await makeServerFiles();
@@ -273,25 +285,56 @@ describe("renderLinuxGsmPortsHelper", () => {
       expect(err.ok).toBe(false);
     });
 
-    it("refuses a path through a symlink directory", async () => {
+    it("refuses a path through a symlink directory in check and write modes without modifying the outside file", async () => {
       const { root, serverfiles } = await makeServerFiles();
       const outside = join(root, "outside");
       mkdirSync(outside, { recursive: true });
-      writeFileSync(join(outside, "linked.json"), '{"bindPort": 2001}\n', "utf8");
+      const outsideFile = join(outside, "linked.json");
+      const original = Buffer.from('{"bindPort": 2001}\n', "utf8");
+      writeFileSync(outsideFile, original);
       symlinkSync(outside, join(serverfiles, "linked-dir"), "junction");
 
-      const res = runHelper(serverfiles, {
-        mode: "check",
-        targets: [
-          { file: "linked-dir/linked.json", format: "json", pointer: "/bindPort", value: 2011 },
-        ],
-      });
-      expect(res.status).not.toBe(0);
-      expect(res.stdout).toBe("");
-      const err = JSON.parse(res.stderr);
-      expect(err.ok).toBe(false);
-      expect(err.code).toBe("path-escape");
+      for (const mode of ["check", "write"] as const) {
+        const res = runHelper(serverfiles, {
+          mode,
+          targets: [
+            { file: "linked-dir/linked.json", format: "json", pointer: "/bindPort", value: 2011 },
+          ],
+        });
+        expect(res.status).not.toBe(0);
+        expect(res.stdout).toBe("");
+        const err = JSON.parse(res.stderr);
+        expect(err.ok).toBe(false);
+        expect(err.code).toBe("path-escape");
+      }
+      expect(readFileSync(outsideFile).equals(original)).toBe(true);
     });
+
+    it.skipIf(process.platform === "win32")(
+      "refuses a symlinked target file in check and write modes (not on Windows: file symlinks need admin)",
+      async () => {
+        const { root, serverfiles } = await makeServerFiles();
+        const outsideFile = join(root, "real.json");
+        const original = Buffer.from('{"bindPort": 2001}\n', "utf8");
+        writeFileSync(outsideFile, original);
+        symlinkSync(outsideFile, join(serverfiles, "linked-file.json"));
+
+        for (const mode of ["check", "write"] as const) {
+          const res = runHelper(serverfiles, {
+            mode,
+            targets: [
+              { file: "linked-file.json", format: "json", pointer: "/bindPort", value: 2011 },
+            ],
+          });
+          expect(res.status).not.toBe(0);
+          expect(res.stdout).toBe("");
+          const err = JSON.parse(res.stderr);
+          expect(err.ok).toBe(false);
+          expect(err.code).toBe("not-regular-file");
+        }
+        expect(readFileSync(outsideFile).equals(original)).toBe(true);
+      },
+    );
 
     it.each([
       ["below 1024", 1023],
@@ -376,6 +419,21 @@ describe("renderLinuxGsmPortsHelper", () => {
           ],
         },
       ],
+      [
+        "extra keys on target object",
+        {
+          mode: "check",
+          targets: [
+            {
+              file: "armarserver_config.json",
+              format: "json",
+              pointer: "/bindPort",
+              value: 2011,
+              extra: true,
+            },
+          ],
+        },
+      ],
     ])("refuses %s", async (_label, payload) => {
       const { serverfiles } = await makeServerFiles();
       const res = runHelper(serverfiles, payload);
@@ -383,6 +441,74 @@ describe("renderLinuxGsmPortsHelper", () => {
       expect(res.stdout).toBe("");
       const err = JSON.parse(res.stderr);
       expect(err.ok).toBe(false);
+    });
+
+    it("refuses non-JSON stdin and oversize stdin (>64 KiB)", async () => {
+      const { serverfiles } = await makeServerFiles();
+      const badJson = runHelper(serverfiles, "{not-valid-json");
+      expect(badJson.status).not.toBe(0);
+      expect(badJson.stdout).toBe("");
+      expect(JSON.parse(badJson.stderr).code).toBe("bad-request");
+
+      const oversize = runHelper(serverfiles, " ".repeat(65_537));
+      expect(oversize.status).not.toBe(0);
+      expect(oversize.stdout).toBe("");
+      expect(JSON.parse(oversize.stderr).code).toBe("bad-request");
+    });
+
+    it("never leaks fake secrets when fixtures are corrupted in check or write mode", async () => {
+      const { serverfiles } = await makeServerFiles();
+      const armaPath = join(serverfiles, "armarserver_config.json");
+      const propsPath = join(serverfiles, "server.properties");
+
+      // Corrupt JSON right next to the fake rcon.password secret.
+      const brokenArma = readFileSync(armaPath, "utf8").replace(
+        '"password": "',
+        '"password": { "broken", "',
+      );
+      writeFileSync(armaPath, brokenArma, "utf8");
+
+      // Corrupt rcon.port to a non-integer while fake rcon.password remains adjacent.
+      const brokenProps = readFileSync(propsPath, "utf8").replace(
+        "rcon.port=25575",
+        "rcon.port=not-a-port",
+      );
+      writeFileSync(propsPath, brokenProps, "utf8");
+
+      for (const mode of ["check", "write"] as const) {
+        const armaRes = runHelper(serverfiles, {
+          mode,
+          targets: [
+            { file: "armarserver_config.json", format: "json", pointer: "/bindPort", value: 2011 },
+          ],
+        });
+        expect(armaRes.status).not.toBe(0);
+        expect(armaRes.stdout).toBe("");
+        const armaErr = JSON.parse(armaRes.stderr);
+        expect(armaErr.ok).toBe(false);
+        expect(armaErr.code).toBe("unsupported-content");
+        expect(armaErr.file).toBe("armarserver_config.json");
+        expect(armaErr.pointer).toBe("/bindPort");
+
+        const propsRes = runHelper(serverfiles, {
+          mode,
+          targets: [
+            {
+              file: "server.properties",
+              format: "properties",
+              pointer: "/rcon.port",
+              value: 25585,
+            },
+          ],
+        });
+        expect(propsRes.status).not.toBe(0);
+        expect(propsRes.stdout).toBe("");
+        const propsErr = JSON.parse(propsRes.stderr);
+        expect(propsErr.ok).toBe(false);
+        expect(propsErr.code).toBe("invalid");
+        expect(propsErr.file).toBe("server.properties");
+        expect(propsErr.pointer).toBe("/rcon.port");
+      }
     });
 
     it("fails cleanly naming the file and pointer when a file is missing", async () => {
