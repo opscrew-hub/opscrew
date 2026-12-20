@@ -31,6 +31,7 @@ import {
   basicAuthSiteFor,
   caddyMemoryMb,
 } from "../edge";
+import { elixirReadOnly, elixirTmpfs, isElixirPlan } from "../elixir/server";
 import { offsiteVariables } from "../offsite";
 import { phpRuntimeOf, phpTmpfs } from "../php/server";
 import { IMAGES } from "../pins";
@@ -706,11 +707,14 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...phpTmpfs(plan),
     ...pythonTmpfs(plan),
     ...rubyTmpfs(plan),
-    // A PHP, Python or Ruby runtime drains its requests on SIGTERM; Docker's own 10 s would cut
+    ...elixirReadOnly(plan),
+    ...elixirTmpfs(plan),
+    // A PHP, Python, Ruby or Elixir runtime drains its requests on SIGTERM; Docker's own 10 s would cut
     // them.
     ...(phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
-    rubyRuntimeOf(plan) === undefined
+    rubyRuntimeOf(plan) === undefined &&
+    !isElixirPlan(plan)
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
     ...memoryLimit(plan.app.memoryMb),
@@ -733,6 +737,8 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
         OPSCREW_RELEASE: PORTAINER_RELEASE_PLACEHOLDER,
       },
       ...appVolumes(plan),
+      ...elixirReadOnly(plan),
+      ...elixirTmpfs(plan),
       // `$$` keeps Compose from substituting variables: the shell in the container sees `$`.
       ...oneOffStart(plan, `if [ "$OPSCREW_RELEASE" = skip ]; then exit 0; fi; ${release}`),
       ...memoryLimit(plan.app.memoryMb),

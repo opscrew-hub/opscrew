@@ -396,6 +396,38 @@ export const IMAGES = {
   ruby40Slim: {
     ref: "ruby:4.0-slim-trixie@sha256:ccc3afdcf3fdf474e7faea6b82ee071e5744c1c045bbf126cc9ecd407f8ce0df",
   },
+  // The 087 Elixir Mix Release builder and runtime images (read from Docker Hub 2026-12-20; each
+  // index lists linux/amd64 and linux/arm64). Builder tags pair every supported ELIXIR_OTP_COMPAT
+  // (Elixir minor, Erlang/OTP major) combination on Debian Bookworm slim; Elixir 1.18 + OTP 28
+  // requires Elixir 1.18.4+ (1.18.4 is the latest 1.18 patch hexpm/elixir publishes for OTP 28).
+  debianBookwormSlim: {
+    ref: "debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c",
+  },
+  elixir117Otp26: {
+    ref: "hexpm/elixir:1.17.3-erlang-26.2.5.21-debian-bookworm-20261218-slim@sha256:0a7a5c8e0e43e99ad3e5d4a435db0984985b8d4c442047d542cb61839eb6dd67",
+  },
+  elixir117Otp27: {
+    ref: "hexpm/elixir:1.17.3-erlang-27.3.4.21-debian-bookworm-20261218-slim@sha256:d08d27ec92c70a12a5d425fda31f6a29edfb6d3f2936c3831b871d5b200cff39",
+  },
+  elixir118Otp26: {
+    ref: "hexpm/elixir:1.18.6-erlang-26.2.5.21-debian-bookworm-20261218-slim@sha256:df4143229bfb791a74ae2003afb2ef8b2d522a2c8dcbb087734bbf4ec32e8a02",
+  },
+  elixir118Otp27: {
+    ref: "hexpm/elixir:1.18.6-erlang-27.3.4.21-debian-bookworm-20261218-slim@sha256:548099a1021005f745591cefc40b59c0204c976f53ced1fca397642389dbdef6",
+  },
+  /** Latest upstream hexpm/elixir tag published for Elixir 1.18 + OTP 28 (1.18.4, bookworm 20260610). */
+  elixir118Otp28: {
+    ref: "hexpm/elixir:1.18.4-erlang-28.5.0.2-debian-bookworm-20260610-slim@sha256:00f337791840142d1fdfee29204848c6fc558982145524a3426803ee81763ee9",
+  },
+  elixir119Otp26: {
+    ref: "hexpm/elixir:1.19.7-erlang-26.2.5.21-debian-bookworm-20261218-slim@sha256:20700e5e2f0ad34a02000daa86bcaae9e3640340612b4e43a0ca86056c4df59a",
+  },
+  elixir119Otp27: {
+    ref: "hexpm/elixir:1.19.7-erlang-27.3.4.21-debian-bookworm-20261218-slim@sha256:8b360de21362546c6a949fcafb96f2fc7e24f37c9c7b8b04d7ba5165dbfe1266",
+  },
+  elixir119Otp28: {
+    ref: "hexpm/elixir:1.19.7-erlang-28.5.0.10-debian-bookworm-20261218-slim@sha256:788f4413dd4aceb0cff95cb8a8df66eca21c1b38efcec69b3ca73d06b703ac96",
+  },
 } as const satisfies Record<string, ImagePin>;
 
 /** A PHP minor OpsCrew builds images with (`app.build.phpVersion`). */
@@ -451,6 +483,50 @@ export const RUBY_RUNTIME_IMAGES: Readonly<Record<RubyMinor, ImagePin>> = {
   "3.4": IMAGES.ruby34Slim,
   "4.0": IMAGES.ruby40Slim,
 };
+
+/** An Elixir minor OpsCrew builds Mix Release images with (`app.build.elixirVersion`). */
+export type ElixirMinor = NonNullable<AppBuild["elixirVersion"]>;
+
+/** An Erlang/OTP major OpsCrew builds Mix Release images with (`app.build.otpVersion`). */
+export type OtpMajor = NonNullable<AppBuild["otpVersion"]>;
+
+/** Default Erlang/OTP major for each supported Elixir minor when `app.build.otpVersion` is omitted. */
+export const ELIXIR_DEFAULT_OTP: Readonly<Record<ElixirMinor, OtpMajor>> = {
+  "1.17": "27",
+  "1.18": "27",
+  "1.19": "28",
+};
+
+/**
+ * The pinned `hexpm/elixir` Debian Bookworm slim builder images for every supported
+ * `(elixirVersion, otpVersion)` pair in `ELIXIR_OTP_COMPAT` (feature 087).
+ */
+export const ELIXIR_RUNTIME_IMAGES: Readonly<
+  Record<ElixirMinor, Readonly<Partial<Record<OtpMajor, ImagePin>>>>
+> = {
+  "1.17": {
+    "26": IMAGES.elixir117Otp26,
+    "27": IMAGES.elixir117Otp27,
+  },
+  "1.18": {
+    "26": IMAGES.elixir118Otp26,
+    "27": IMAGES.elixir118Otp27,
+    "28": IMAGES.elixir118Otp28,
+  },
+  "1.19": {
+    "26": IMAGES.elixir119Otp26,
+    "27": IMAGES.elixir119Otp27,
+    "28": IMAGES.elixir119Otp28,
+  },
+};
+
+/** The slim Debian Bookworm runtime base image for compiled Elixir Mix Releases (feature 087). */
+export const ELIXIR_RUNTIME_BASE: ImagePin = IMAGES.debianBookwormSlim;
+
+/** Looks up the pinned `hexpm/elixir` builder image for `(elixir, otp)`, or undefined if unsupported. */
+export function elixirBuilderImage(elixir: ElixirMinor, otp: OtpMajor): ImagePin | undefined {
+  return ELIXIR_RUNTIME_IMAGES[elixir]?.[otp];
+}
 
 /** The modules every pinned official PHP image loads, by their `php -m` names in lower case. */
 const PHP_IMAGE_MODULES = [
