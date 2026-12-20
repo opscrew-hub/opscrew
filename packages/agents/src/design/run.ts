@@ -82,6 +82,7 @@ import {
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { checkCompiledRuntimeConfig, checkElixirRuntimeConfig } from "@opscrew/secops";
 import {
+  compiledDockerAssetOptions,
   compiledRuntimeDockerfileOf,
   elixirRuntimeDockerfileOf,
   plannedPythonDockerfile,
@@ -197,6 +198,7 @@ import {
   checkCompiledApp,
   compiledSetFlags,
   compiledSettingsOf,
+  compiledSummaryLines,
   designCompiledBuild,
   isCompiledLanguage,
 } from "./compiled-runtime";
@@ -2007,7 +2009,6 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         set: compiledSet,
         command: designCommand,
       });
-      for (const line of compiled.lines) reporter.info(say(line));
       for (const warning of compiled.warnings) warn(warning);
       build = {
         ...choice,
@@ -2410,15 +2411,21 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     for (const warning of checked.warnings) warn(warning);
   }
   if (compiledSignals !== undefined && compiledLanguage !== undefined) {
-    // Feature 088 (I1): when using OpsCrew's generated Dockerfile, render the exact artifact
-    // `adapt` writes (final plan.app.memoryMb, plan.deploy.drainSeconds, web port, kept folders,
-    // supercronic) and verify it passes SecOps before writing plan.yaml.
+    // Feature 088 (I1, I3): when using OpsCrew's generated Dockerfile, render the exact artifact
+    // `adapt` writes (final plan.app.memoryMb, plan.deploy.drainSeconds, assetOptions.appPort,
+    // kept folders, supercronic) and verify it passes SecOps before writing plan.yaml.
+    let renderedDockerfile: string | undefined;
+    let checkAppPort = webProcessOf(plan)?.port;
     if (plan.app.build?.builder === "generated-dockerfile") {
-      const renderedDockerfile = compiledRuntimeDockerfileOf(facts, plan, compiledBuiltApps ?? {});
-      const appPort = webProcessOf(plan)?.port;
+      const assetOptions = compiledDockerAssetOptions(facts, plan, compiledBuiltApps ?? {}, {
+        dockerfile: true,
+        resolveImageDigest: () => undefined,
+      });
+      checkAppPort = assetOptions.appPort;
+      renderedDockerfile = compiledRuntimeDockerfileOf(facts, plan, compiledBuiltApps ?? {});
       const dockerfileFindings = checkCompiledRuntimeConfig({
         language: compiledLanguage,
-        ...(appPort === undefined ? {} : { appPort }),
+        appPort: assetOptions.appPort,
         files: [{ path: "Dockerfile", content: renderedDockerfile }],
       }).filter((f) => f.severity === "high" || f.severity === "critical");
       if (dockerfileFindings.length > 0) {
@@ -2429,13 +2436,17 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       }
     }
     // Feature 088: static Java/Go/Rust/.NET SecOps checks (JDWP, exposed JMX, .NET Development
-    // env, SDKs in final stage, hardcoded config secrets); high findings fail closed.
+    // env, SDKs in final stage, Procfile, hardcoded config secrets); high findings fail closed.
     const checked = await checkCompiledApp(
       paths.root,
       facts,
       plan,
       compiledLanguage,
       compiledSignals,
+      {
+        ...(renderedDockerfile === undefined ? {} : { generatedDockerfile: renderedDockerfile }),
+        ...(checkAppPort === undefined ? {} : { appPort: checkAppPort }),
+      },
     );
     if (checked.refused.length > 0) {
       throw new OpsCrewError(
@@ -2449,6 +2460,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       );
     }
     for (const warning of checked.warnings) warn(warning);
+    for (const line of compiledSummaryLines(compiledLanguage, compiledSignals, plan)) {
+      reporter.info(say(line));
+    }
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);

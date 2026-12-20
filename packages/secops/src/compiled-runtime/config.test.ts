@@ -181,22 +181,23 @@ describe("checkCompiledRuntimeConfig — JVM JDWP & JMX (T8806)", () => {
     ).toHaveLength(2);
   });
 
-  it("downgrades jvm-jmx-exposed to medium when both authenticate=true and ssl=true are explicitly set", () => {
+  it("downgrades jvm-jmx-exposed (including EXPOSE of the configured JMX port) to medium when both authenticate=true and ssl=true are explicitly set", () => {
     const authSslJmx = [
       "FROM gcr.io/distroless/java21-debian12:nonroot",
       'ENV JAVA_TOOL_OPTIONS="-Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.port=9010 -Dcom.sun.management.jmxremote.authenticate=true -Dcom.sun.management.jmxremote.ssl=true"',
+      "EXPOSE 9010",
       'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
     ].join("\n");
     const findings = checkCompiledRuntimeConfig({
       language: "java",
       files: [{ path: "Dockerfile", content: authSslJmx }],
     });
-    expect(findings).toHaveLength(1);
-    expect(findings[0]?.ruleId).toBe("compiled-runtime/jvm-jmx-exposed");
-    expect(findings[0]?.severity).toBe("medium");
+    expect(findings).toHaveLength(2);
+    expect(findings.every((f) => f.ruleId === "compiled-runtime/jvm-jmx-exposed")).toBe(true);
+    expect(findings.every((f) => f.severity === "medium")).toBe(true);
   });
 
-  it("checks EXPOSE across finalChain and only the last effective CMD/ENTRYPOINT in finalChain", () => {
+  it("checks EXPOSE across finalChain, clears inherited parent CMD on child ENTRYPOINT, and keeps same-stage CMD before ENTRYPOINT (B1)", () => {
     // Inherited EXPOSE 5005 in ancestor stage of finalChain IS caught
     const inheritedExpose = [
       "FROM gcr.io/distroless/java21-debian12:nonroot AS base",
@@ -225,6 +226,39 @@ describe("checkCompiledRuntimeConfig — JVM JDWP & JMX (T8806)", () => {
         files: [{ path: "Dockerfile", content: overriddenCmd }],
       }),
     ).toEqual([]);
+
+    // Same-stage CMD before ENTRYPOINT IS still active and caught (B1)
+    const sameStageCmdBeforeEntrypoint = [
+      "FROM gcr.io/distroless/java21-debian12:nonroot",
+      'CMD ["-agentlib:jdwp=transport=dt_socket,server=y,address=*:5005", "-jar", "/app/app.jar"]',
+      'ENTRYPOINT ["java"]',
+    ].join("\n");
+    expect(
+      checkCompiledRuntimeConfig({
+        language: "java",
+        files: [{ path: "Dockerfile", content: sameStageCmdBeforeEntrypoint }],
+      }).map((f) => f.ruleId),
+    ).toEqual(["compiled-runtime/jvm-jdwp-enabled"]);
+  });
+
+  it("scans Procfile process lines for JDWP, JMX, and .NET Development env (B2)", () => {
+    const findings = checkCompiledRuntimeConfig({
+      files: [
+        {
+          path: "Procfile",
+          content: [
+            "# comment with -agentlib:jdwp ignored",
+            "web: java -agentlib:jdwp=transport=dt_socket,server=y,address=*:5005 -jar app.jar",
+            "worker: ASPNETCORE_ENVIRONMENT=Development dotnet Worker.dll",
+          ].join("\n"),
+        },
+      ],
+    });
+    expect(findings.map((f) => f.ruleId).sort()).toEqual([
+      "compiled-runtime/dotnet-development-env",
+      "compiled-runtime/jvm-jdwp-enabled",
+    ]);
+    expect(findings.every((f) => f.severity === "high")).toBe(true);
   });
 });
 
@@ -381,13 +415,18 @@ describe("checkCompiledRuntimeConfig — SDKs & compilers in final stage (T8806)
   it("flags installing compilers/SDKs via RUN in the final stage (including Alpine/RHEL/Temurin/Corretto/Microsoft JDKs) and avoids URL/substring false positives (I4)", () => {
     for (const runLine of [
       "RUN apt-get update && apt-get install -y openjdk-21-jdk maven",
+      "RUN apt-get install -y openjdk-17-jdk-headless",
       "RUN apk add --no-cache openjdk21",
       "RUN apk add --no-cache openjdk21-jdk",
       "RUN apt-get install -y temurin-21-jdk",
       "RUN dnf install -y java-21-amazon-corretto-devel",
       "RUN apt-get install -y msopenjdk-21",
       "RUN apk add --no-cache go",
+      "RUN apt-get install -y golang-1.22-go",
+      "RUN apk add --no-cache dotnet8-sdk",
       "RUN apt-get install -y dotnet-sdk-8.0=8.0.400",
+      'RUN ["apt-get", "install", "-y", "maven"]',
+      'RUN ["sh", "-c", "apt-get install -y gradle"]',
       "RUN curl https://sh.rustup.rs -sSf | sh -s -- -y",
     ]) {
       const df = ["FROM debian:bookworm-slim", runLine, 'ENTRYPOINT ["/app/app"]'].join("\n");
@@ -646,5 +685,19 @@ describe("checkCompiledRuntimeConfig — hardcoded secrets in JVM & .NET configs
     expect(badConfigs).toHaveLength(2);
     expect(badConfigs.every((f) => f.ruleId === "compiled-runtime/config-unparseable")).toBe(true);
     expect(badConfigs.every((f) => f.severity === "medium")).toBe(true);
+
+    // UTF-8 BOM-prefixed appsettings.json is stripped before parsing (I2)
+    const bomSecret = fakeSecret("generic-password");
+    const bomFindings = checkCompiledRuntimeConfig({
+      files: [
+        {
+          path: "appsettings.json",
+          content: `\uFEFF{\n  "Jwt": { "SigningKey": "${bomSecret}" }\n}\n`,
+        },
+      ],
+    });
+    expect(bomFindings.map((f) => f.ruleId)).toEqual(["compiled-runtime/config-hardcoded-secret"]);
+    expect(bomFindings[0]?.severity).toBe("high");
+    expect(JSON.stringify(bomFindings)).not.toContain(bomSecret);
   });
 });

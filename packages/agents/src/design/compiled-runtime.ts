@@ -156,9 +156,9 @@ export interface CompiledBuildInput {
   signals: CompiledRuntimeSignals;
   builder: ImageBuilder;
   chosen: "auto" | "user";
-  /** Planned app memory budget in MiB (used for Go `GOMEMLIMIT` summary). */
+  /** Planned app memory budget in MiB (used when calling `designCompiledBuild` standalone). */
   memoryMb: number;
-  /** Planned drain duration in seconds (used for summary & pre-write render). */
+  /** Planned drain duration in seconds (used when calling `designCompiledBuild` standalone). */
   drainSeconds: number;
   /** The previous plan's build (`plan.app.build`). */
   recorded?: AppBuild;
@@ -166,8 +166,6 @@ export interface CompiledBuildInput {
   declared?: { settings: CompiledSettings; file: string };
   /** Compiled settings passed via `opscrew design --set build.*`. */
   set?: CompiledSettings;
-  /** Optional offline render + SecOps check run before writing the plan. */
-  render?: (settings: CompiledSettings) => void;
   command: string;
 }
 
@@ -375,9 +373,6 @@ export function designCompiledBuild(input: CompiledBuildInput): CompiledBuildDes
   }
   const settings = merged as CompiledSettings;
 
-  // Verify the hardened Dockerfile renders cleanly and passes SecOps before writing plan.yaml.
-  input.render?.(settings);
-
   if (language === "go" && signals.go.cgoNeeded && settings.goCgoEnabled !== true) {
     const why = signals.go.cgoEvidence.length > 0 ? ` (${signals.go.cgoEvidence.join(", ")})` : "";
     warnings.push(
@@ -404,6 +399,40 @@ export function designCompiledBuild(input: CompiledBuildInput): CompiledBuildDes
     lines,
     warnings,
   };
+}
+
+/**
+ * Builds the proposal or hardened-runtime summary lines from the final assembled `plan`, so
+ * reported `GOMEMLIMIT` (`plan.app.memoryMb`) and drain duration (`plan.deploy.drainSeconds`)
+ * never drift from what `adapt` renders.
+ */
+export function compiledSummaryLines(
+  language: CompiledRuntimeLanguage,
+  signals: CompiledRuntimeSignals,
+  plan: DeployPlan,
+): string[] {
+  const builder = plan.app.build?.builder;
+  const memoryMb = plan.app.memoryMb;
+  const drainSeconds = plan.deploy.drainSeconds;
+  if (builder === "railpack" || builder === "buildpacks") {
+    return [hardenedProposalLine(language, signals, memoryMb)];
+  }
+  if (builder !== "generated-dockerfile") return [];
+
+  const settings = compiledSettingsOf(plan.app.build);
+  const lines: string[] = [];
+  if (language === "dotnet" && signals.dotnet.publishAot && settings.dotnetNativeAot !== true) {
+    lines.push(
+      "Detected `<PublishAot>true</PublishAot>`: pass `--set build.dotnetNativeAot=true` to publish a Native AOT binary on `runtime-deps:*-noble-chiseled`.",
+    );
+  }
+  if (language === "java" && signals.java.nativeImage && settings.javaNativeImage !== true) {
+    lines.push(
+      "Detected GraalVM Native Image configuration: pass `--set build.javaNativeImage=true` to compile a native binary on `distroless/base-debian12:nonroot`.",
+    );
+  }
+  lines.push(hardenedSummaryLine(language, signals, settings, memoryMb, drainSeconds));
+  return lines;
 }
 
 const JAVA_CONFIG_CANDIDATES = [
@@ -441,10 +470,18 @@ export interface CompiledCheckResult {
   warnings: string[];
 }
 
+/** Extra context passed to {@link checkCompiledApp} from `design`. */
+export interface CompiledCheckOptions {
+  /** OpsCrew's rendered Dockerfile when `builder === "generated-dockerfile"`. */
+  generatedDockerfile?: string;
+  /** Effective container port (from `compiledDockerAssetOptions` or `webProcessOf(plan)`). */
+  appPort?: number;
+}
+
 /**
  * Runs static compiled & JVM/CLR SecOps checks (`checkCompiledRuntimeConfig`) over repository
- * config files (`application*.properties`/`yml`, `appsettings*.json`, start scripts, and the
- * user's own Dockerfile when `builder: "own-dockerfile"`).
+ * config files (`application*.properties`/`yml`, `appsettings*.json`, `Procfile`, start scripts,
+ * and the user's own Dockerfile when `builder: "own-dockerfile"`).
  */
 export async function checkCompiledApp(
   root: string,
@@ -452,6 +489,7 @@ export async function checkCompiledApp(
   plan: DeployPlan,
   language: CompiledRuntimeLanguage,
   signals?: CompiledRuntimeSignals,
+  options: CompiledCheckOptions = {},
 ): Promise<CompiledCheckResult> {
   const dir = appDirOf(facts);
   const files: CompiledRuntimeFile[] = [];
@@ -496,10 +534,34 @@ export async function checkCompiledApp(
     }
   }
 
-  const procfileContent =
-    (await readTextIfExists(join(root, ...under(dir, "Procfile").split("/")))) ??
-    (dir !== "." ? await readTextIfExists(join(root, "Procfile")) : undefined);
-  const referenceText = `${ownDockerfileContent ?? ""}\n${procfileContent ?? ""}`;
+  // Scan Procfile itself for JDWP/JMX/.NET Development flags and include it in referenceText.
+  let procfileContent: string | undefined;
+  for (const procfilePath of dir === "." ? ["Procfile"] : [under(dir, "Procfile"), "Procfile"]) {
+    const normalizedPf = procfilePath.replace(/^\.\//, "");
+    const text = await readTextIfExists(join(root, ...normalizedPf.split("/")));
+    if (text !== undefined) {
+      procfileContent = text;
+      if (!seen.has(normalizedPf)) {
+        seen.add(normalizedPf);
+        files.push({ path: normalizedPf, content: text });
+      }
+      break;
+    }
+  }
+
+  const planCommands = [
+    facts.build.startCommand,
+    plan.app.releaseCommand,
+    ...plan.processes.workers.map((w) => w.command),
+    ...plan.processes.cron.map((c) => c.command),
+  ].filter((cmd): cmd is string => typeof cmd === "string" && cmd.trim() !== "");
+
+  const referenceText = [
+    ownDockerfileContent ?? "",
+    options.generatedDockerfile ?? "",
+    procfileContent ?? "",
+    ...planCommands,
+  ].join("\n");
   const unreferencedScripts = new Set<string>();
 
   for (const script of START_SCRIPT_CANDIDATES) {
@@ -517,7 +579,7 @@ export async function checkCompiledApp(
 
   if (files.length === 0) return { refused: [], warnings: [] };
 
-  const appPort = webProcessOf(plan)?.port;
+  const appPort = options.appPort ?? webProcessOf(plan)?.port;
   const findings = checkCompiledRuntimeConfig({
     language,
     ...(appPort === undefined ? {} : { appPort }),
@@ -529,8 +591,8 @@ export async function checkCompiledApp(
     return `${f.title}${where}: ${f.remediation}`;
   };
 
-  // Downgrade findings from scripts not referenced by the Dockerfile or Procfile to warnings so
-  // local dev helper scripts (e.g. a local `run.sh`) do not fail-closed production design.
+  // Downgrade findings from scripts not referenced by the Dockerfile, Procfile, or plan commands
+  // to warnings so local dev helper scripts (e.g. a local `run.sh`) do not fail-closed design.
   const effectiveSeverity = (f: (typeof findings)[number]) =>
     f.file !== undefined &&
     unreferencedScripts.has(f.file) &&

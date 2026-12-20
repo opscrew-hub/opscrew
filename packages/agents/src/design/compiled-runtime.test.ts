@@ -235,6 +235,72 @@ describe("design: compiled & JVM/CLR runtimes end-to-end (T8807)", () => {
     await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(/JDWP/);
   });
 
+  it("fails closed when a script is referenced only by a plan process command and when Procfile itself contains JDWP (B2)", async () => {
+    // (a) Script referenced only by plan's startCommand (no Dockerfile / no Procfile) stays high
+    const startCmdFacts = makeFacts({
+      name: "shop-java-startcmd",
+      languages: ["java"],
+      packageManager: "none",
+      frameworks: [{ name: "spring-boot", path: "." }],
+      appKind: "api",
+      port: 8080,
+      runtimeVersions: { java: "21" },
+      build: { startCommand: "./start.sh" },
+    });
+    const depsStart = await setupCompiledRepo(startCmdFacts, {
+      "pom.xml": SPRING_POM,
+      "start.sh":
+        "#!/bin/sh\njava -agentlib:jdwp=transport=dt_socket,server=y,address=*:5005 -jar app.jar\n",
+    });
+    await expect(runDesign(depsStart, { catalog: euCatalog() })).rejects.toThrow(/JDWP/);
+
+    // (b) Procfile directly containing JDWP fails closed
+    const procfileFacts = makeFacts({
+      name: "shop-java-procfile",
+      languages: ["java"],
+      packageManager: "none",
+      frameworks: [{ name: "spring-boot", path: "." }],
+      appKind: "api",
+      port: 8080,
+      runtimeVersions: { java: "21" },
+    });
+    const depsProcfile = await setupCompiledRepo(procfileFacts, {
+      "pom.xml": SPRING_POM,
+      Procfile:
+        "web: java -agentlib:jdwp=transport=dt_socket,server=y,address=*:5005 -jar app.jar\n",
+    });
+    await expect(runDesign(depsProcfile, { catalog: euCatalog() })).rejects.toThrow(/JDWP/);
+  });
+
+  it("uses compiledDockerAssetOptions appPort consistently for no-web-process Java apps on port 9999 (I3)", async () => {
+    const facts = makeFacts({
+      name: "shop-java-noweb-9999",
+      languages: ["java"],
+      packageManager: "none",
+      frameworks: [{ name: "spring-boot", path: "." }],
+      appKind: "api",
+      port: 9999,
+      runtimeVersions: { java: "21" },
+    });
+    const deps = await setupCompiledRepo(facts, {
+      "pom.xml": SPRING_POM,
+      "opscrew/declared.yaml": [
+        "schemaVersion: 1",
+        "app:",
+        "  healthCheck:",
+        "    kind: process",
+        "  build:",
+        "    builder: generated-dockerfile",
+        "",
+      ].join("\n"),
+    });
+
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.app.port).toBeUndefined();
+    expect(result.plan.app.healthCheck).toEqual({ kind: "process" });
+    expect(result.plan.app.build?.builder).toBe("generated-dockerfile");
+  });
+
   it("opts .NET into Native AOT chiseled Dockerfile via declared.yaml + --set build.dotnetNativeAot=true", async () => {
     const facts = makeFacts({
       name: "shop-dotnet",
