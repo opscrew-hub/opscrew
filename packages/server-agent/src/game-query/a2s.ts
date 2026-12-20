@@ -145,3 +145,107 @@ const REFUSED_CHARACTER = new RegExp(`[${MAP_REFUSED}]`);
 export function hasControlCharacter(text: string): boolean {
   return REFUSED_CHARACTER.test(text);
 }
+
+/**
+ * The A2S_INFO fields needed by the outside migration check (feature 092, FR-9250): map, folder,
+ * game, max players and the optional advertised game port from EDF (`0x80`). Never includes the
+ * server's name.
+ */
+export interface A2sInfo {
+  readonly map: string;
+  readonly folder: string;
+  readonly game: string;
+  readonly maxPlayers: number;
+  readonly gamePort?: number;
+}
+
+/** A parsed A2S_INFO reply for migration checks: challenge, info (never `name`), or `malformed`. */
+export type A2sInfoReply =
+  | { readonly type: "challenge"; readonly challenge: Uint8Array }
+  | { readonly type: "info"; readonly info: A2sInfo }
+  | { readonly type: "malformed" };
+
+const INFO_TEXT_MAX_LENGTH = 256;
+
+/**
+ * Parses one A2S_INFO datagram for the outside migration check (feature 092, FR-9250).
+ *
+ * Walks past `name` as a raw NUL-terminated byte span without decoding it (never calls
+ * `TextDecoder` on `name` and never returns a `name` property). Decodes `map`, `folder`, and
+ * `game`, reads `maxPlayers`, skips `version`, and reads EDF `0x80` (`gamePort`, uint16 LE) when
+ * present. Returns `{ type: "malformed" }` on any truncated or invalid datagram; never throws.
+ */
+export function parseA2sInfoReply(bytes: Uint8Array): A2sInfoReply {
+  if (bytes.length > A2S_MAX_DATAGRAM_BYTES || bytes.length < 5) return { type: "malformed" };
+  for (let i = 0; i < 4; i++) if (bytes[i] !== HEADER) return { type: "malformed" };
+  if (bytes[4] === CHALLENGE_TYPE) {
+    if (bytes.length < 5 + CHALLENGE_BYTES) return { type: "malformed" };
+    return { type: "challenge", challenge: new Uint8Array(bytes.subarray(5, 5 + CHALLENGE_BYTES)) };
+  }
+  if (bytes[4] !== INFO_TYPE) return { type: "malformed" };
+  return parseInfoFull(bytes);
+}
+
+function parseInfoFull(bytes: Uint8Array): A2sInfoReply {
+  // Protocol (byte 5), then server name starting at byte 6: skipped as raw bytes, never decoded.
+  let at = skipString(bytes, 6);
+  if (at < 0) return { type: "malformed" };
+
+  const mapStart = at;
+  at = skipString(bytes, at);
+  if (at < 0) return { type: "malformed" };
+  const mapEnd = at - 1;
+
+  const folderStart = at;
+  at = skipString(bytes, at);
+  if (at < 0) return { type: "malformed" };
+  const folderEnd = at - 1;
+
+  const gameStart = at;
+  at = skipString(bytes, at);
+  if (at < 0) return { type: "malformed" };
+  const gameEnd = at - 1;
+
+  // App id (2), players, max players, bots, server type, environment, visibility, VAC.
+  if (at + 9 > bytes.length) return { type: "malformed" };
+  const appId = (bytes[at] as number) | ((bytes[at + 1] as number) << 8);
+  const maxPlayers = bytes[at + 3] as number;
+  at += 9;
+  if (appId === THE_SHIP_APP_ID) {
+    if (at + 3 > bytes.length) return { type: "malformed" };
+    at += 3;
+  }
+
+  at = skipString(bytes, at); // version (skipped, never decoded)
+  if (at < 0) return { type: "malformed" };
+
+  let gamePort: number | undefined;
+  if (at < bytes.length) {
+    if (!hasExtraData(bytes, at)) return { type: "malformed" };
+    const flag = bytes[at] as number;
+    if (flag & 0x80) {
+      gamePort = (bytes[at + 1] as number) | ((bytes[at + 2] as number) << 8);
+    }
+  }
+
+  const map = readInfoText(bytes.subarray(mapStart, mapEnd));
+  const folder = readInfoText(bytes.subarray(folderStart, folderEnd));
+  const game = readInfoText(bytes.subarray(gameStart, gameEnd));
+  if (map === undefined || folder === undefined || game === undefined) return { type: "malformed" };
+
+  const info: A2sInfo =
+    gamePort === undefined
+      ? { map, folder, game, maxPlayers }
+      : { map, folder, game, maxPlayers, gamePort };
+  return { type: "info", info };
+}
+
+function readInfoText(bytes: Uint8Array): string | undefined {
+  let text: string;
+  try {
+    text = decoder.decode(bytes);
+  } catch {
+    return undefined;
+  }
+  return text.length > INFO_TEXT_MAX_LENGTH || hasControlCharacter(text) ? undefined : text;
+}
