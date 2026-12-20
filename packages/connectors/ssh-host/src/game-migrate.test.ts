@@ -395,8 +395,15 @@ describe("game-migrate host step registration and params schema (FR-9220, FR-922
 });
 
 describe("unbuilt phases fail closed (T9204 Accept)", () => {
-  const unbuiltPhases: readonly Exclude<GameMigratePhase, "inspect">[] = GAME_MIGRATE_PHASES.filter(
-    (p): p is Exclude<GameMigratePhase, "inspect"> => p !== "inspect",
+  const builtPhases = new Set<GameMigratePhase>([
+    "inspect",
+    "prepare",
+    "hold",
+    "settle",
+    "release",
+  ]);
+  const unbuiltPhases: readonly GameMigratePhase[] = GAME_MIGRATE_PHASES.filter(
+    (p) => !builtPhases.has(p),
   );
 
   it.each(unbuiltPhases)('phase "%s" fails closed with "This step isn\'t built yet"', (phase) => {
