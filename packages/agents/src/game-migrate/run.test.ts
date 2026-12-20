@@ -8,6 +8,7 @@ import {
   type GameMigrateState,
   GameMigrateStateSchema,
   type GameMigrationRuntime,
+  gameAgentStepScripts,
   gameMigrateDockerRoot,
   gameMigrateNativeRoot,
   gameMigrateStepScripts,
@@ -18,6 +19,7 @@ import {
   JOURNAL_HELPER_STAT,
   JOURNAL_SUDOERS_STAT,
   type LinuxGsmFacts,
+  linuxGsmStepScripts,
   linuxGsmUnitName,
   linuxGsmUser,
   parseGameMigrateStepParams,
@@ -62,10 +64,13 @@ import {
   makeInspectFixture,
 } from "./__fixtures__/plans";
 import {
+  buildRollbackHostPlan,
   checkMarkerWorkflow,
   GAME_MIGRATE_MOVE_HOLD_SENTINEL,
   type GameMigrationHostApi,
+  isConnectionDroppedError,
   type PinnedBranchSnapshot,
+  RemoteTransportError,
   type RunGameMigrationOptions,
   type RunGameMigrationResult,
   runGameMigration,
@@ -99,16 +104,24 @@ interface TimelineEntry {
 interface FaultInjection {
   /** Inject a non-connection failure inside a host step (`<step.id>` or `game-migrate:<phase>`). */
   failAtStep?: string;
+  /** Partial failure inside `game-migrate:hold` AFTER recording `hold:started` and stopping source. */
+  failMidHold?: boolean;
+  /** Custom error thrown at `failAtStep` (for testing timeout vs transport cause classification). */
+  failStepError?: (applied: HostStepId[]) => Error;
   /** Inject a connection drop (`ECONNRESET`) inside a host step (once, then cleared for rerun). */
   dropConnectionAtStep?: string;
   /** Inject a connection drop inside rollback step (once, then cleared for rerun). */
   dropConnectionDuringRollbackStep?: string;
   /** Fail deploy workflow with non-success conclusion. */
   failDeployWorkflow?: boolean;
+  /** Custom error thrown by deploy workflow (e.g. "timed out waiting for workflow"). */
+  deployWorkflowError?: Error;
   /** Drop connection during deploy workflow dispatch (once, then cleared for rerun). */
   dropConnectionAtDeployWorkflow?: boolean;
-  /** Drop connection during `waitForDestinationCheck` inspect (once, then cleared for rerun). */
+  /** Drop connection during `waitForDestinationCheck` inspect (persistently until cleared). */
   dropConnectionAtCheck?: boolean;
+  /** Drop connection on ONE `waitForDestinationCheck` inspect poll, then succeed normally. */
+  dropConnectionAtCheckOnce?: boolean;
   /** Fail `waitForDestinationCheck` (destination answers wrong map -> triggers automatic rollback). */
   failDestinationCheck?: boolean;
   /** Fail the pre-hold A2S baseline probe (`requireA2sBaselineBeforeHold`). */
@@ -423,6 +436,10 @@ class StatefulFakeGameServer {
           phase: String(params.phase ?? ""),
           hasDigest: typeof params.dockerImageDigest === "string",
         });
+        if (this.faults.dropConnectionAtCheckOnce && this.destRunning) {
+          this.faults.dropConnectionAtCheckOnce = undefined;
+          throw makeConnectionDropError("transient destination check inspect");
+        }
         if (this.faults.dropConnectionAtCheck && this.destRunning) {
           throw makeConnectionDropError("destination check inspect");
         }
@@ -476,9 +493,12 @@ class StatefulFakeGameServer {
             throw makeConnectionDropError(label);
           }
           if (!isRollbackPlan && this.faults.failAtStep === label) {
+            if (this.faults.failStepError !== undefined) {
+              throw this.faults.failStepError([...applied]);
+            }
             throw new HostApplyError(
               "COMMAND_FAILED",
-              `Simulated step failure at ${label} (secret=${plantedSecret()})`,
+              `Simulated step failure at ${label} (secret=${plantedSecret()}, host=${SERVER_IPV4}, name=${DISTINCTIVE_SERVER_NAME})`,
               applied,
             );
           }
@@ -498,6 +518,15 @@ class StatefulFakeGameServer {
                 this.nativeUnitMasked = true;
               } else {
                 this.marker = "empty";
+              }
+              if (this.faults.failMidHold) {
+                this.faults.failMidHold = undefined;
+                this.recordTimeline("hold-partial-fail");
+                throw new HostApplyError(
+                  "COMMAND_FAILED",
+                  `Simulated mid-hold failure after stopping source (${SERVER_IPV4}, ${DISTINCTIVE_SERVER_NAME})`,
+                  applied,
+                );
               }
               this.appendStateEvent(id, "hold", "ok");
               this.recordTimeline("hold");
@@ -652,7 +681,11 @@ async function createRunHarness(opts: HarnessOptions) {
   const destination = opts.direction === "docker-to-native" ? pair.native : pair.docker;
 
   let approveDecision: (req: ApprovalRequest) => boolean = () => true;
-  const approvalHandler = new ScriptedApprovalHandler((req) => approveDecision(req));
+  const approvalRequests: ApprovalRequest[] = [];
+  const approvalHandler = new ScriptedApprovalHandler((req) => {
+    approvalRequests.push(req);
+    return approveDecision(req);
+  });
   const deps = await createTestPhaseDeps({
     interactive: opts.interactive ?? true,
     approvalHandler,
@@ -685,77 +718,83 @@ async function createRunHarness(opts: HarnessOptions) {
 
   const buildOptions = (
     overrides: Partial<RunGameMigrationOptions> = {},
-  ): RunGameMigrationOptions => ({
-    github,
-    owner: "acme",
-    repo: "gameserver",
-    remote: FAKE_REMOTE,
-    hostAddress: SERVER_IPV4,
-    randomBytes: () => new Uint8Array([0x1a, 0x2b, 0x3c]),
-    services: {
-      host: server.asHostApi(),
-      createSocket: a2s.createSocket,
-      a2sDeadlineMs: 50,
-      now: () => nowMs,
-      sleep: async (ms: number) => {
-        nowMs += ms;
+  ): RunGameMigrationOptions => {
+    const { services: overrideServices, ...restOverrides } = overrides;
+    return {
+      github,
+      owner: "acme",
+      repo: "gameserver",
+      remote: FAKE_REMOTE,
+      hostAddress: SERVER_IPV4,
+      randomBytes: () => new Uint8Array([0x1a, 0x2b, 0x3c]),
+      ...restOverrides,
+      services: {
+        host: server.asHostApi(),
+        createSocket: a2s.createSocket,
+        a2sDeadlineMs: 50,
+        now: () => nowMs,
+        sleep: async (ms: number) => {
+          nowMs += ms;
+        },
+        readBranchSnapshot: async (): Promise<PinnedBranchSnapshot> => ({
+          commitSha: PINNED_COMMIT_SHA,
+          read: async (path) => branchFiles.get(path),
+        }),
+        renderDeployFiles: async (plan) => {
+          const isNative = gameServerRuntimeOf(plan) === "linuxgsm";
+          return [
+            {
+              path: plan.cicd.workflowPath,
+              kind: "workflow",
+              content: isNative ? NATIVE_LINUXGSM_WORKFLOW : DOCKER_WORKFLOW_WITH_SENTINEL,
+            },
+            ...(isNative
+              ? []
+              : [
+                  {
+                    path: "opscrew/runtime/compose.yaml",
+                    kind: "runtime" as const,
+                    content: renderCompose(plan).content,
+                  },
+                ]),
+          ];
+        },
+        proposeDeployFiles: async ({ plan, files, branch }): Promise<DeployFilesProposal> => {
+          const isNative = gameServerRuntimeOf(plan) === "linuxgsm";
+          // Check if branch already matches rendered workflow
+          const wf = files.find((f) => f.kind === "workflow");
+          if (wf && branchFiles.get(wf.path) === wf.content) {
+            return { kind: "merged" };
+          }
+          proposedPrs.push({
+            planRuntime: isNative ? "linuxgsm" : "docker",
+            filePaths: files.map((f) => f.path),
+            branch,
+          });
+          const prUrl = `https://github.com/acme/gameserver/pull/${proposedPrs.length + 10}`;
+          return { kind: "proposed", branch, prUrl, merge: `Merge ${prUrl}` };
+        },
+        runDeployWorkflow: async ({ plan, digest }) => {
+          if (server.faults.dropConnectionAtDeployWorkflow) {
+            server.faults.dropConnectionAtDeployWorkflow = undefined;
+            throw makeConnectionDropError("deploy-workflow");
+          }
+          dispatchedDeploys.push({ digest, runtime: gameServerRuntimeOf(plan) });
+          if (server.faults.deployWorkflowError !== undefined) {
+            throw server.faults.deployWorkflowError;
+          }
+          if (server.faults.failDeployWorkflow) {
+            throw new OpsCrewError(
+              "COMMAND_FAILED",
+              `The deploy workflow did not succeed (failure): https://github.com/acme/gameserver/actions/runs/99.`,
+            );
+          }
+          server.simulateStartDockerDeploy();
+        },
+        ...overrideServices,
       },
-      readBranchSnapshot: async (): Promise<PinnedBranchSnapshot> => ({
-        commitSha: PINNED_COMMIT_SHA,
-        read: async (path) => branchFiles.get(path),
-      }),
-      renderDeployFiles: async (plan) => {
-        const isNative = gameServerRuntimeOf(plan) === "linuxgsm";
-        return [
-          {
-            path: plan.cicd.workflowPath,
-            kind: "workflow",
-            content: isNative ? NATIVE_LINUXGSM_WORKFLOW : DOCKER_WORKFLOW_WITH_SENTINEL,
-          },
-          ...(isNative
-            ? []
-            : [
-                {
-                  path: "opscrew/runtime/compose.yaml",
-                  kind: "runtime" as const,
-                  content: renderCompose(plan).content,
-                },
-              ]),
-        ];
-      },
-      proposeDeployFiles: async ({ plan, files, branch }): Promise<DeployFilesProposal> => {
-        const isNative = gameServerRuntimeOf(plan) === "linuxgsm";
-        // Check if branch already matches rendered workflow
-        const wf = files.find((f) => f.kind === "workflow");
-        if (wf && branchFiles.get(wf.path) === wf.content) {
-          return { kind: "merged" };
-        }
-        proposedPrs.push({
-          planRuntime: isNative ? "linuxgsm" : "docker",
-          filePaths: files.map((f) => f.path),
-          branch,
-        });
-        const prUrl = `https://github.com/acme/gameserver/pull/${proposedPrs.length + 10}`;
-        return { kind: "proposed", branch, prUrl, merge: `Merge ${prUrl}` };
-      },
-      runDeployWorkflow: async ({ plan, digest }) => {
-        if (server.faults.dropConnectionAtDeployWorkflow) {
-          server.faults.dropConnectionAtDeployWorkflow = undefined;
-          throw makeConnectionDropError("deploy-workflow");
-        }
-        dispatchedDeploys.push({ digest, runtime: gameServerRuntimeOf(plan) });
-        if (server.faults.failDeployWorkflow) {
-          throw new OpsCrewError(
-            "COMMAND_FAILED",
-            `The deploy workflow did not succeed (failure): https://github.com/acme/gameserver/actions/runs/99.`,
-          );
-        }
-        server.simulateStartDockerDeploy();
-      },
-      ...overrides.services,
-    },
-    ...overrides,
-  });
+    };
+  };
 
   /** Simulates merging the Native -> Docker PR and running the held Docker deploy. */
   const mergeDockerPrAndRunHeldDeploy = () => {
@@ -791,6 +830,7 @@ async function createRunHarness(opts: HarnessOptions) {
     server,
     proposedPrs,
     dispatchedDeploys,
+    approvalRequests,
     buildOptions,
     mergeDockerPrAndRunHeldDeploy,
     assertNoLeaks,
@@ -1492,5 +1532,527 @@ describe("T9211: Accept #7 & #8 — Concurrent lock & Audit/Secrets invariants",
       expect(entry.detail).not.toContain(plantedSecret());
     }
     await h.assertNoLeaks(result);
+  });
+});
+
+describe("T9211: Review hardening — Blocking #1-#7 & Non-blocking #1-#5", () => {
+  it("Blocking #1: isConnectionDroppedError matches ONLY real transport errors, never step/workflow timeouts", () => {
+    // Real socket codes and RemoteTransportError match.
+    for (const code of [
+      "ECONNRESET",
+      "EPIPE",
+      "ECONNREFUSED",
+      "EHOSTUNREACH",
+      "ENETUNREACH",
+      "ECONNABORTED",
+    ]) {
+      const err = Object.assign(new Error("socket failed"), { code });
+      expect(isConnectionDroppedError(err), `plain ${code}`).toBe(true);
+      expect(
+        isConnectionDroppedError(
+          new HostApplyError("COMMAND_FAILED", "lost link", [], { cause: err }),
+        ),
+        `HostApplyError cause ${code}`,
+      ).toBe(true);
+    }
+    expect(isConnectionDroppedError(new RemoteTransportError("transport broken"))).toBe(true);
+    expect(
+      isConnectionDroppedError(
+        new HostApplyError("COMMAND_FAILED", "lost link", [], {
+          cause: new RemoteTransportError("transport broken"),
+        }),
+      ),
+    ).toBe(true);
+
+    // ETIMEDOUT matches ONLY non-HostApplyError transport failures, NEVER HostApplyError.
+    const etimedout = Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" });
+    expect(isConnectionDroppedError(etimedout)).toBe(true);
+    expect(
+      isConnectionDroppedError(
+        new HostApplyError("COMMAND_FAILED", "step timed out", ["game-migrate"], {
+          cause: etimedout,
+        }),
+      ),
+    ).toBe(false);
+
+    // Message strings without transport codes NEVER match!
+    expect(
+      isConnectionDroppedError(
+        new OpsCrewError("COMMAND_FAILED", "timed out waiting for workflow"),
+      ),
+    ).toBe(false);
+    expect(
+      isConnectionDroppedError(
+        new HostApplyError("COMMAND_FAILED", "ssh connection timed out during step", [
+          "game-migrate",
+        ]),
+      ),
+    ).toBe(false);
+  });
+
+  it("Blocking #1a: Native -> Docker deploy workflow rejecting with 'timed out waiting for workflow' rolls back automatically", async () => {
+    const h = await createRunHarness({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+      faults: {
+        deployWorkflowError: new OpsCrewError(
+          "COMMAND_FAILED",
+          "Running the deploy workflow failed: timed out waiting for workflow run 42.",
+        ),
+      },
+    });
+    expect((await runGameMigration(h.deps, h.buildOptions())).outcome).toBe("pr-pending");
+    h.mergeDockerPrAndRunHeldDeploy();
+
+    const result = await runGameMigration(h.deps, h.buildOptions());
+    expect(result.outcome).toBe("rolled-back");
+    expect(result.sourceVerified).toBe(true);
+    expect(h.server.sourceRunning).toBe(true);
+    expect(h.server.destRunning).toBe(false);
+    expect(h.server.deletedPaths).toEqual([]);
+    await h.assertNoLeaks(result);
+  });
+
+  it("Blocking #1b: HostApplyError whose step timed out rolls back automatically (never treated as dropped link)", async () => {
+    const etimedout = Object.assign(new Error("command timed out"), { code: "ETIMEDOUT" });
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      faults: {
+        failAtStep: "game-migrate:backup",
+        failStepError: (applied) =>
+          new HostApplyError(
+            "COMMAND_FAILED",
+            "OpsCrew stopped while backing up: step timed out after 300s (ssh connection idle).",
+            applied,
+            { cause: etimedout },
+          ),
+      },
+    });
+
+    const result = await runGameMigration(h.deps, h.buildOptions());
+    expect(result.outcome).toBe("rolled-back");
+    expect(result.sourceVerified).toBe(true);
+    expect(h.server.sourceRunning).toBe(true);
+    expect(h.server.destRunning).toBe(false);
+    expect(h.server.deletedPaths).toEqual([]);
+    await h.assertNoLeaks(result);
+  });
+
+  it("Blocking #2: non-interactive run with approveHashes: undefined ALWAYS refuses before any server change and NEVER calls approvals.request", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      interactive: false,
+    });
+    expect(h.approvalRequests).toHaveLength(0);
+
+    await expect(
+      runGameMigration(h.deps, h.buildOptions({ approveHashes: undefined })),
+    ).rejects.toThrow(/missing --approve/i);
+
+    expect(h.server.appliedPlans).toHaveLength(0);
+    expect(h.approvalRequests).toHaveLength(0);
+    expect(h.server.sourceRunning).toBe(true);
+  });
+
+  it("Blocking #3: Portainer, legacy docker-compose, docker stack, and unrecognized workflows without sentinel stop via marker-workflow-stop before any server touch", async () => {
+    const workflows: [string, string][] = [
+      [
+        "portainer",
+        [
+          "name: Deploy Portainer",
+          "on: [push]",
+          "jobs:",
+          "  deploy:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - run: curl -fsSL https://portainer.local/api/stacks/1?endpointId=1",
+        ].join("\n"),
+      ],
+      [
+        "legacy-docker-compose",
+        [
+          "name: Deploy",
+          "on: [push]",
+          "jobs:",
+          "  deploy:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - run: docker-compose up -d app",
+        ].join("\n"),
+      ],
+      [
+        "docker-stack",
+        [
+          "name: Deploy",
+          "on: [push]",
+          "jobs:",
+          "  deploy:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - run: docker stack deploy -c compose.yaml reforger",
+        ].join("\n"),
+      ],
+      [
+        "unrecognized-custom",
+        [
+          "name: Custom Deploy",
+          "on: [push]",
+          "jobs:",
+          "  deploy:",
+          "    runs-on: ubuntu-latest",
+          "    steps:",
+          "      - run: ./scripts/custom-start.sh",
+        ].join("\n"),
+      ],
+    ];
+
+    for (const [label, wf] of workflows) {
+      const h = await createRunHarness({
+        gameId: "armarserver",
+        direction: "docker-to-native",
+        workflowOnBranch: wf,
+      });
+      const res = await runGameMigration(h.deps, h.buildOptions());
+      expect(res.outcome, `workflow=${label}`).toBe("marker-workflow-stop");
+      expect(res.workflowCommitSha, `workflow=${label}`).toBe(PINNED_COMMIT_SHA);
+      expect(h.server.appliedPlans, `workflow=${label}`).toHaveLength(0);
+      expect(h.server.sourceRunning, `workflow=${label}`).toBe(true);
+    }
+  });
+
+  it("Blocking #4: §3b rolled-back state checks verifySourceAfterRollback and missing resolvedAddress honestly (never claims verified when down)", async () => {
+    // Case A: server already recorded `rolled-back`, but source is NOT running -> sourceVerified: false, plan NOT restored.
+    const h1 = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    const migrationId = "m-20261220-1a2b3c";
+    await writeArtifact("plan", h1.deps.paths.files.plan, {
+      ...h1.destination,
+      gameServer: {
+        ...h1.destination.gameServer,
+        runtime: "linuxgsm",
+        migration: {
+          id: migrationId,
+          startedAt: "2026-12-20T12:00:00.000Z",
+          step: "started",
+          from: {
+            runtime: "docker",
+            ...(h1.source.gameServer?.agent !== undefined
+              ? { agent: h1.source.gameServer.agent }
+              : {}),
+          },
+        },
+      },
+    });
+    h1.server.sourceRunning = false;
+    h1.server.destRunning = false;
+    h1.server.state = GameMigrateStateSchema.parse({
+      schemaVersion: 1,
+      id: migrationId,
+      app: h1.destination.app.name,
+      environment: "prod",
+      fromRuntime: "docker",
+      toRuntime: "linuxgsm",
+      fromRoot: gameMigrateDockerRoot(h1.destination.app.name, "data"),
+      toRoot: gameMigrateNativeRoot(h1.destination.app.name),
+      status: "rolled-back",
+      events: [{ phase: "release", at: "2026-12-20T12:00:00.000Z", outcome: "ok" }],
+      baseline: {
+        map: GAME_FIXTURES.armarserver.a2s.map,
+        folder: GAME_FIXTURES.armarserver.a2s.folder,
+        game: GAME_FIXTURES.armarserver.a2s.game,
+        maxPlayers: GAME_FIXTURES.armarserver.a2s.maxPlayers,
+      },
+    });
+
+    const unverified = await runGameMigration(h1.deps, h1.buildOptions());
+    expect(unverified.outcome).toBe("rolled-back");
+    expect(unverified.sourceVerified).toBe(false);
+    expect(unverified.next.join(" ").toLowerCase()).not.toContain("is running again");
+    // plan.yaml MUST NOT be prematurely restored while source is unverified.
+    const planAfter = await readArtifact("plan", h1.deps.paths.files.plan);
+    expect(gameServerMigrationOf(planAfter)?.id).toBe(migrationId);
+
+    // Case B: missing resolvedAddress -> refuses with PHASE_PRECONDITION (never claims sourceVerified: true).
+    const optsMissingAddr = h1.buildOptions({ hostAddress: undefined });
+    await expect(runGameMigration(h1.deps, optsMissingAddr)).rejects.toThrow(
+      /public IPv4 address/i,
+    );
+  });
+
+  it("Blocking #5: missing githubApi (Docker destination) and missing resolvedAddress refuse BEFORE approvePlansUpFront with zero server changes", async () => {
+    // 5a: Native -> Docker cutover without githubApi and without injected runDeployWorkflow -> refuses BEFORE approvals!
+    const hDocker = await createRunHarness({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+    });
+    expect((await runGameMigration(hDocker.deps, hDocker.buildOptions())).outcome).toBe(
+      "pr-pending",
+    );
+    hDocker.mergeDockerPrAndRunHeldDeploy();
+    const approvalsBefore = hDocker.approvalRequests.length;
+    const appliedBefore = hDocker.server.appliedPlans.length;
+
+    const baseOpts = hDocker.buildOptions();
+    const errMissingApi = await runGameMigration(hDocker.deps, {
+      ...baseOpts,
+      services: {
+        ...baseOpts.services,
+        runDeployWorkflow: undefined,
+        githubApi: undefined,
+      },
+    }).catch((e: unknown) => e);
+    expect(errMissingApi).toBeInstanceOf(OpsCrewError);
+    expect((errMissingApi as OpsCrewError).code).toBe("CREDENTIALS_MISSING");
+    expect((errMissingApi as OpsCrewError).message).toContain("Nothing on the server was changed.");
+    expect(hDocker.approvalRequests.length).toBe(approvalsBefore);
+    expect(hDocker.server.appliedPlans.length).toBe(appliedBefore);
+
+    // 5b: Resuming post-hold cutover without resolvedAddress -> refuses BEFORE approvals!
+    const hAddr = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      faults: { dropConnectionAtStep: "game-migrate:backup" },
+    });
+    await expect(runGameMigration(hAddr.deps, hAddr.buildOptions())).rejects.toThrow();
+    const addrApprovalsBefore = hAddr.approvalRequests.length;
+    const addrAppliedBefore = hAddr.server.appliedPlans.length;
+
+    const errMissingAddr = await runGameMigration(
+      hAddr.deps,
+      hAddr.buildOptions({ hostAddress: undefined }),
+    ).catch((e: unknown) => e);
+    expect(errMissingAddr).toBeInstanceOf(OpsCrewError);
+    expect((errMissingAddr as OpsCrewError).message).toContain(
+      "Nothing on the server was changed.",
+    );
+    expect(hAddr.approvalRequests.length).toBe(addrApprovalsBefore);
+    expect(hAddr.server.appliedPlans.length).toBe(addrAppliedBefore);
+  });
+
+  it("Blocking #6: pre-approved Docker -> native rollback has ZERO destroy-class steps, is no-op-safe before LinuxGSM install, and applies exact pre-approved rollback hash on failure at hold, backup, linuxgsm(seedFrom), and destination check", async () => {
+    // 6a: Inspect real rollback plan & ssh-host scripts directly.
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const rollbackEntry = buildRollbackHostPlan({
+      source: pair.docker,
+      destination: pair.native,
+      baseParams: {
+        app: pair.docker.app.name,
+        environment: "prod",
+        id: "m-20261220-1a2b3c",
+        fromRuntime: "docker",
+        toRuntime: "linuxgsm",
+        fromRoot: gameMigrateDockerRoot(pair.docker.app.name, "data"),
+        toRoot: gameMigrateNativeRoot(pair.docker.app.name),
+        serverScript: "armarserver",
+        dockerImageDigest: VERIFIED_IMAGE_DIGEST,
+        dockerServices: ["app", "opscrew-game-agent"],
+        carried: "serverfiles",
+        publicPorts: "2001/udp 17777/udp",
+      },
+      forPreApproval: true,
+    });
+    expect(rollbackEntry.plan.purpose).toBe("setup");
+    for (const step of rollbackEntry.plan.steps) {
+      expect(step.params.purgeData).not.toBe(true);
+      expect(step.params.deleteData).not.toBe(true);
+      if (step.id === "linuxgsm") {
+        const scripts = linuxGsmStepScripts(step);
+        // Check returns state=in-place when LinuxGSM wasn't installed yet, and PURGE_DATA=0.
+        expect(scripts.check).toContain("echo state=in-place");
+        expect(scripts.apply).toContain("PURGE_DATA='0'");
+      } else if (step.id === "game-agent") {
+        if (step.params.native === true) {
+          expect(step.params).toEqual({
+            native: true,
+            app: pair.docker.app.name,
+            remove: true,
+            keepBounds: true,
+          });
+        } else {
+          const scripts = gameAgentStepScripts(step);
+          expect(scripts.check).toContain("state=in-place");
+        }
+      } else if (step.id === "game-migrate") {
+        const scripts = gameMigrateStepScripts(step);
+        expect(scripts.apply).toContain("# opscrew-host: game-migrate.release.apply");
+      }
+    }
+
+    // 6b: Docker -> native applies exact pre-approved rollback hash (with allowDestroy: false!)
+    // on failure at EACH of: hold (partial), backup, linuxgsm(seedFrom), and destination check.
+    const cases: [string, FaultInjection][] = [
+      ["hold", { failMidHold: true }],
+      ["backup", { failAtStep: "game-migrate:backup" }],
+      ["linuxgsm(seedFrom)", { failAtStep: "linuxgsm" }],
+      ["destination-check", { failDestinationCheck: true }],
+    ];
+
+    for (const [label, faults] of cases) {
+      const h = await createRunHarness({
+        gameId: "armarserver",
+        direction: "docker-to-native",
+        faults,
+      });
+      const preview = await runGameMigration(h.deps, h.buildOptions({ planOnly: true }));
+      const preApprovedRollbackHash = planAt(preview.plans, 1).hash;
+
+      const result = await runGameMigration(h.deps, h.buildOptions());
+      expect(result.outcome, `case=${label}`).toBe("rolled-back");
+      expect(result.sourceVerified, `case=${label}`).toBe(true);
+      expect(
+        h.server.appliedPlans.some((p) => p.hash === preApprovedRollbackHash),
+        `case=${label} must apply exact pre-approved rollback hash`,
+      ).toBe(true);
+      // Confirm allowDestroy: false passes against the approval store for the rollback hash.
+      await expect(
+        h.deps.approvals.assertApprovedHostPlan(preApprovedRollbackHash, { allowDestroy: false }),
+      ).resolves.toBeDefined();
+      expect(h.server.sourceRunning, `case=${label}`).toBe(true);
+      expect(h.server.destRunning, `case=${label}`).toBe(false);
+      expect(h.server.deletedPaths, `case=${label}`).toEqual([]);
+      expect(h.server.timeline.every((t) => !(t.sourceRunning && t.destRunning))).toBe(true);
+      await h.assertNoLeaks(result);
+    }
+  });
+
+  it("Blocking #7: §3b interrupted rollback finishes cleanly even when live .env APP_IMAGE is absent", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      faults: {
+        failDestinationCheck: true,
+        dropConnectionDuringRollbackStep: "game-migrate:release",
+      },
+    });
+
+    // Run 1 records cutover digest in state.json and release:started, then drops mid-release.
+    await expect(runGameMigration(h.deps, h.buildOptions())).rejects.toThrow();
+    expect(h.server.state?.events.some((e) => e.phase === "release")).toBe(true);
+
+    // Simulate missing/deleted `/srv/apps/<app>/.env` before resume!
+    h.server.deployedImageDigest = undefined;
+
+    const resumed = await runGameMigration(h.deps, h.buildOptions());
+    expect(resumed.outcome).toBe("rolled-back");
+    expect(resumed.sourceVerified).toBe(true);
+    expect(h.server.sourceRunning).toBe(true);
+    expect(h.server.destRunning).toBe(false);
+    expect(h.server.deletedPaths).toEqual([]);
+    await h.assertNoLeaks(resumed);
+  });
+
+  it("Non-blocking #1: re-checks branch head SHA right before hold (stops untouched) and right before runDeploy (rolls back)", async () => {
+    const newCommitSha = "fedcba0987654321fedcba0987654321fedcba09";
+
+    // Case A: branch changes between checkMarkerWorkflow and hold -> refuses BEFORE hold with 0 server changes.
+    const hPreHold = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+    });
+    let snapshotReadsA = 0;
+    const optsA = hPreHold.buildOptions({
+      services: {
+        readBranchSnapshot: async () => ({
+          commitSha: snapshotReadsA++ === 0 ? PINNED_COMMIT_SHA : newCommitSha,
+          read: async (p) => hPreHold.branchFiles.get(p),
+        }),
+      },
+    });
+    await expect(runGameMigration(hPreHold.deps, optsA)).rejects.toThrow(/deploy branch.*changed/i);
+    expect(hPreHold.server.appliedPlans).toHaveLength(0);
+    expect(hPreHold.server.sourceRunning).toBe(true);
+
+    // Case B: Native -> Docker branch changes between hold and runDeploy -> refuses uninspected deploy and rolls back!
+    const hPreDeploy = await createRunHarness({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+    });
+    expect((await runGameMigration(hPreDeploy.deps, hPreDeploy.buildOptions())).outcome).toBe(
+      "pr-pending",
+    );
+    hPreDeploy.mergeDockerPrAndRunHeldDeploy();
+
+    let snapshotReadsB = 0;
+    const optsB = hPreDeploy.buildOptions({
+      services: {
+        readBranchSnapshot: async () => {
+          snapshotReadsB++;
+          // Reads 1 (checkMarkerWorkflow) & 2 (before hold) see pinned SHA; Read 3 (before runDeploy) sees new push!
+          return {
+            commitSha: snapshotReadsB <= 2 ? PINNED_COMMIT_SHA : newCommitSha,
+            read: async (p) => hPreDeploy.branchFiles.get(p),
+          };
+        },
+      },
+    });
+    const rolledBack = await runGameMigration(hPreDeploy.deps, optsB);
+    expect(rolledBack.outcome).toBe("rolled-back");
+    expect(rolledBack.sourceVerified).toBe(true);
+    expect(hPreDeploy.dispatchedDeploys).toHaveLength(0);
+    expect(hPreDeploy.server.sourceRunning).toBe(true);
+    expect(hPreDeploy.server.destRunning).toBe(false);
+    await hPreDeploy.assertNoLeaks(rolledBack);
+  });
+
+  it("Non-blocking #2: §8c transient inspect drop followed by genuine check failure triggers rollback (never misclassified as dropped)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      faults: {
+        dropConnectionAtCheckOnce: true,
+        failDestinationCheck: true,
+      },
+    });
+
+    const result = await runGameMigration(h.deps, h.buildOptions());
+    expect(result.outcome).toBe("rolled-back");
+    expect(result.sourceVerified).toBe(true);
+    expect(h.server.sourceRunning).toBe(true);
+    expect(h.server.destRunning).toBe(false);
+    await h.assertNoLeaks(result);
+  });
+
+  it("Non-blocking #4 & #5: honors options.branch and ensures failureReason/next never embed resolvedAddress or A2S server name", async () => {
+    // Non-blocking #4: options.branch ("production") is passed to proposeDeployFiles.
+    const hBranch = await createRunHarness({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+    });
+    hBranch.github.setPlan("production", "opscrew/plan.yaml", hBranch.source);
+    const prRes = await runGameMigration(
+      hBranch.deps,
+      hBranch.buildOptions({ branch: "production" }),
+    );
+    expect(prRes.outcome).toBe("pr-pending");
+    expect(hBranch.proposedPrs[0]?.branch).toBe("production");
+
+    // Non-blocking #5: even if a failure message contains SERVER_IPV4, DISTINCTIVE_SERVER_NAME, and secret,
+    // result.failureReason and result.next NEVER embed any of them.
+    const hLeak = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      faults: {
+        failAtStep: "game-migrate:backup",
+        failStepError: (applied) =>
+          new HostApplyError(
+            "COMMAND_FAILED",
+            `backup failed on ${SERVER_IPV4} (${DISTINCTIVE_SERVER_NAME}) token=${plantedSecret()}`,
+            applied,
+          ),
+      },
+    });
+    const rolled = await runGameMigration(hLeak.deps, hLeak.buildOptions());
+    expect(rolled.outcome).toBe("rolled-back");
+    expect(rolled.failureReason).toBeDefined();
+    for (const text of [rolled.failureReason ?? "", ...rolled.next]) {
+      expect(text).not.toContain(SERVER_IPV4);
+      expect(text).not.toContain(DISTINCTIVE_SERVER_NAME);
+      expect(text).not.toContain(plantedSecret());
+    }
+    await hLeak.assertNoLeaks(rolled);
   });
 });

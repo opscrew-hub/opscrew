@@ -6,6 +6,8 @@
  * FR-9242, FR-9250 to FR-9252, SC-9202 to SC-9204, SC-9207).
  */
 import { randomBytes as nodeRandomBytes } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import {
   type ApplyOptions,
@@ -28,6 +30,7 @@ import {
   gameMigrateStatePath,
   HostApplyError,
   type HostPlan,
+  HostPlanSchema,
   type HostPrivilege,
   type HostStep,
   hostPlanHash,
@@ -146,29 +149,38 @@ const INSPECT_PROBE_ABSENT_DIGEST = `sha256:${"0".repeat(64)}`;
 const COMMIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 const IMAGE_WITH_DIGEST_RE = /^[^@\s'"`$\\]+@(sha256:[0-9a-f]{64})$/;
-const DOCKER_COMPOSE_RE = /\bdocker\s+compose\b/;
+const STATE_DIGEST_DETAIL_RE = /\bdigest=(sha256:[0-9a-f]{64})\b/;
+/** Positive markers for a native LinuxGSM deploy workflow (never inferred merely by absence of `docker compose`). */
+const POSITIVE_LINUXGSM_WORKFLOW_RE = /\bopscrew-gamesrv-[a-z0-9-]+\.service\b|\blinuxgsm\b/i;
+/** Container/orchestrator deploy markers that MUST NOT be classified as LinuxGSM. */
+const CONTAINER_DEPLOY_WORKFLOW_RE =
+  /\bdocker[\s-]+compose\b|\bdocker\s+stack\b|\bdocker\s+run\b|\bportainer\b|\/api\/stacks\b/i;
 const DEFAULT_ROLLBACK_VERIFY_TIMEOUT_MS = 5 * 60_000;
 
-const CONNECTION_ERROR_CODES = new Set([
+/** Low-level SSH / TCP transport error codes indicating a dropped connection. */
+const TRANSPORT_ERROR_CODES = new Set([
   "ECONNRESET",
-  "ECONNREFUSED",
-  "ETIMEDOUT",
   "EPIPE",
+  "ECONNREFUSED",
   "EHOSTUNREACH",
   "ENETUNREACH",
   "ECONNABORTED",
-  "ERR_TIMED_OUT",
 ]);
 
-const CONNECTION_ERROR_PHRASES = [
-  "connection dropped",
-  "connection reset",
-  "connection refused",
-  "broken pipe",
-  "closed by remote host",
-  "ssh connection",
-  "timed out",
-];
+/** Transport timeout code (only treated as a connection drop outside `HostApplyError`). */
+const TRANSPORT_TIMEOUT_CODE = "ETIMEDOUT";
+
+/** Typed transport error that `RemoteExec` implementations or tests may throw on a dropped link. */
+export class RemoteTransportError extends Error {
+  readonly transport = true;
+  readonly code?: string | undefined;
+
+  constructor(message: string, options?: { readonly code?: string; readonly cause?: unknown }) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "RemoteTransportError";
+    this.code = options?.code;
+  }
+}
 
 /** Pinned commit snapshot of the deploy branch used for fail-closed workflow inspection. */
 export interface PinnedBranchSnapshot {
@@ -345,22 +357,36 @@ export function isLockHeldError(error: unknown): boolean {
 }
 
 /**
- * True when `error` indicates a dropped SSH/network connection or transport timeout.
- * Connection drops propagate for resume on rerun instead of triggering automatic rollback.
+ * True ONLY when `error` represents a real SSH/network transport drop (typed
+ * {@link RemoteTransportError} or OS socket error codes `ECONNRESET`, `EPIPE`, `ECONNREFUSED`,
+ * `EHOSTUNREACH`, `ENETUNREACH`, `ECONNABORTED`, plus `ETIMEDOUT` on non-`HostApplyError`
+ * transport failures).
+ *
+ * Step timeouts (`HostApplyError` without an underlying socket drop) and deploy-workflow wait
+ * timeouts NEVER match here, so after `hold` they trigger automatic rollback instead of stranding
+ * the server stopped.
  */
 export function isConnectionDroppedError(error: unknown): boolean {
+  const fromHostApply = error instanceof HostApplyError;
   let cur: unknown = error;
   for (let depth = 0; depth < 6 && cur !== undefined && cur !== null; depth++) {
+    if (cur instanceof RemoteTransportError) {
+      return true;
+    }
     if (typeof cur === "object") {
-      const code = (cur as { readonly code?: unknown }).code;
-      if (typeof code === "string" && CONNECTION_ERROR_CODES.has(code)) {
+      if ((cur as { readonly transport?: unknown }).transport === true) {
         return true;
       }
-      if (cur instanceof Error) {
-        const msg = cur.message.toLowerCase();
-        if (CONNECTION_ERROR_PHRASES.some((phrase) => msg.includes(phrase))) {
+      const code = (cur as { readonly code?: unknown }).code;
+      if (typeof code === "string") {
+        if (TRANSPORT_ERROR_CODES.has(code)) {
           return true;
         }
+        if (!fromHostApply && code === TRANSPORT_TIMEOUT_CODE) {
+          return true;
+        }
+      }
+      if (cur instanceof Error) {
         cur = cur.cause;
         continue;
       }
@@ -368,6 +394,57 @@ export function isConnectionDroppedError(error: unknown): boolean {
     break;
   }
   return false;
+}
+
+/** Extracts the cutover-bound `sha256:<64 hex>` digest recorded in `<id>/state.json` events. */
+function extractDigestFromState(state: GameMigrateState | undefined): string | undefined {
+  if (state === undefined) return undefined;
+  for (let i = state.events.length - 1; i >= 0; i--) {
+    const detail = state.events[i]?.detail;
+    if (detail === undefined) continue;
+    const match = STATE_DIGEST_DETAIL_RE.exec(detail);
+    if (match?.[1] !== undefined && SHA256_DIGEST_RE.test(match[1])) {
+      return match[1];
+    }
+  }
+  return undefined;
+}
+
+/** Fallback lookup for the cutover-bound digest in locally saved `.opscrew/plans/host-*.json`. */
+async function readDigestFromSavedHostPlans(
+  deps: Pick<PhaseDeps, "paths">,
+  migrationId: string,
+): Promise<string | undefined> {
+  let entries: string[];
+  try {
+    entries = await readdir(deps.paths.files.plansDir);
+  } catch {
+    return undefined;
+  }
+  for (const name of entries) {
+    if (!name.startsWith("host-") || !name.endsWith(".json")) continue;
+    const raw = await readTextIfExists(join(deps.paths.files.plansDir, name));
+    if (raw === undefined) continue;
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const plan = HostPlanSchema.safeParse(parsedJson);
+    if (!plan.success) continue;
+    for (const step of plan.data.steps) {
+      if (
+        step.id === "game-migrate" &&
+        step.params.id === migrationId &&
+        typeof step.params.dockerImageDigest === "string" &&
+        SHA256_DIGEST_RE.test(step.params.dockerImageDigest)
+      ) {
+        return step.params.dockerImageDigest;
+      }
+    }
+  }
+  return undefined;
 }
 
 function hasCompletedPhase(state: GameMigrateState | undefined, phase: GameMigratePhase): boolean {
@@ -478,6 +555,11 @@ function approveFlagsHint(plans: readonly GameMigrationPlanEntry[]): string {
   return `To apply these plans without prompts, run: ${MIGRATE_COMMAND} ${flags}`;
 }
 
+function stripSensitiveAddress(text: string, hostAddress: string | undefined): string {
+  if (hostAddress === undefined || hostAddress.trim() === "") return text;
+  return text.split(hostAddress).join("the server");
+}
+
 function sanitizeStepFailureReason(error: unknown, defaultReason: string): string {
   if (error instanceof HostApplyError) {
     const applied = error.applied.length > 0 ? ` after ${error.applied.join(", ")}` : "";
@@ -486,6 +568,9 @@ function sanitizeStepFailureReason(error: unknown, defaultReason: string): strin
   if (error instanceof OpsCrewError) {
     if (error.message.includes("deploy workflow")) {
       return "The deploy workflow failed to start the Docker destination.";
+    }
+    if (error.message.includes("deploy branch") && error.message.includes("changed")) {
+      return "The deploy branch changed before the Docker deploy workflow could run.";
     }
   }
   return defaultReason;
@@ -596,12 +681,16 @@ export async function checkMarkerWorkflow(
   }
 
   const combined = [workflowText, ...scripts].join("\n");
-  if (!DOCKER_COMPOSE_RE.test(combined)) {
+  const hasPositiveLinuxGsm = POSITIVE_LINUXGSM_WORKFLOW_RE.test(combined);
+  const hasContainerDeploy = CONTAINER_DEPLOY_WORKFLOW_RE.test(combined);
+  const hasMoveHoldSentinel = combined.includes(GAME_MIGRATE_MOVE_HOLD_SENTINEL);
+
+  if (hasPositiveLinuxGsm && !hasContainerDeploy) {
     await auditCheck(commitSha, true, "linuxgsm");
     return { ok: true, mode: "linuxgsm", commitSha };
   }
 
-  if (combined.includes(GAME_MIGRATE_MOVE_HOLD_SENTINEL)) {
+  if (hasMoveHoldSentinel) {
     await auditCheck(commitSha, true, "docker-hold");
     return { ok: true, mode: "docker-hold", commitSha };
   }
@@ -613,7 +702,7 @@ export async function checkMarkerWorkflow(
     reason: "missing-hold-sentinel",
     commitSha,
     ...(proposal !== undefined ? { proposal } : {}),
-    message: `The deploy workflow on "${branch}" (commit ${commitSha.slice(0, 12)}) runs Docker deploys without OpsCrew's move-marker hold (${GAME_MIGRATE_MOVE_HOLD_SENTINEL}), so a push could start the Docker game during the migration. Nothing was changed.`,
+    message: `The deploy workflow on "${branch}" (commit ${commitSha.slice(0, 12)}) does not confirm OpsCrew's move-marker hold (${GAME_MIGRATE_MOVE_HOLD_SENTINEL}) or a bare-metal LinuxGSM workflow, so a push could start the Docker game during the migration. Nothing was changed.`,
     hint:
       proposal?.kind === "proposed"
         ? `${proposal.merge}, then run \`${MIGRATE_COMMAND}\` again.`
@@ -959,10 +1048,25 @@ export function buildRollbackHostPlan(input: {
     params: buildGameMigrationStepParams({ ...baseParams, phase: "release" }),
   });
 
+  const rollbackPlan = makeHostPlan(app, steps);
+  for (const step of rollbackPlan.steps) {
+    if (
+      step.params.purgeData === true ||
+      step.params.deleteData === true ||
+      step.params.phase === "purge-source" ||
+      step.params.phase === "discard"
+    ) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        `Refusing to build a rollback host plan with a destructive step (${step.id}).`,
+      );
+    }
+  }
+
   return planEntry(
     "rollback",
     `Automatic rollback for "${app}" back to ${runtimeLabel(baseParams.fromRuntime)} (${baseParams.id}, deletes nothing)`,
-    makeHostPlan(app, steps),
+    rollbackPlan,
   );
 }
 
@@ -1002,10 +1106,12 @@ function runRootScript(
 }
 
 function defaultGameMigrationHost(
+  dockerPlan: DeployPlan,
   privilege: HostPrivilege,
   rootImage?: string,
 ): GameMigrationHostApi {
   const effectiveImage = privilege === "docker" ? (rootImage ?? IMAGES.caddy.ref) : rootImage;
+  const dockerAppDir = appDir(dockerPlan);
   return {
     inspect: (remote, params) => {
       const withProbeDigest =
@@ -1058,10 +1164,9 @@ function defaultGameMigrationHost(
       inspectLinuxGsm(remote, app, serverScript, privilege, effectiveImage),
     readGameAgentBoundsSha256: (remote, app) =>
       readGameAgentBoundsSha256(remote, app, privilege, effectiveImage),
-    readDeployedImageDigest: async (remote, app) => {
-      const dir = appDir({ app: { name: app } } as DeployPlan);
+    readDeployedImageDigest: async (remote, _app) => {
       const res = await remote.run(
-        `sed -n 's/^APP_IMAGE=//p' ${shellQuote(`${dir}/.env`)} 2>/dev/null | head -n 1`,
+        `sed -n 's/^APP_IMAGE=//p' ${shellQuote(`${dockerAppDir}/.env`)} 2>/dev/null | head -n 1`,
         { timeoutMs: 30_000 },
       );
       if (res.exitCode !== 0) return undefined;
@@ -1142,8 +1247,10 @@ async function approvePlansUpFront(
 
   // Non-interactive guard: EVERY plan with changes MUST have its own exact `--approve <hash>`
   // BEFORE requesting or consuming any approval and BEFORE touching the server.
-  if (!deps.interactive && approveHashes !== undefined) {
-    const provided = new Set(approveHashes.map((h) => h.trim().toLowerCase()).filter(Boolean));
+  if (!deps.interactive) {
+    const provided = new Set(
+      (approveHashes ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean),
+    );
     const missing = changing.filter((entry) => !provided.has(entry.hash.toLowerCase()));
     if (missing.length > 0) {
       const roles = missing.map((m) => `${m.role} (${m.hash})`).join(", ");
@@ -1352,6 +1459,7 @@ async function resolveDeployFileProposer(
       github: githubSetup,
       plan,
       files,
+      branch,
       ...(snap !== undefined ? { readBranchFile: snap.read } : {}),
       phase: "provision",
     });
@@ -1361,6 +1469,7 @@ async function resolveDeployFileProposer(
 async function resolveDeployWorkflowRunner(
   deps: PhaseDeps,
   options: RunGameMigrationOptions,
+  branch: string,
 ): Promise<(input: { readonly plan: DeployPlan; readonly digest: string }) => Promise<void>> {
   if (options.services?.runDeployWorkflow !== undefined) {
     return options.services.runDeployWorkflow;
@@ -1370,16 +1479,18 @@ async function resolveDeployWorkflowRunner(
     if (api === undefined) {
       throw new OpsCrewError(
         "CREDENTIALS_MISSING",
-        "OpsCrew needs GitHub API access to run the deploy workflow for the Docker destination.",
+        "OpsCrew needs GitHub API access to run the deploy workflow for the Docker destination. Nothing on the server was changed.",
         {
           hint: `Set GITHUB_TOKEN (or authenticate with \`gh auth login\`), then run \`${MIGRATE_COMMAND}\` again.`,
         },
       );
     }
+    const effectivePlan: DeployPlan =
+      branch !== plan.cicd.branch ? { ...plan, cicd: { ...plan.cicd, branch } } : plan;
     await dispatchAndWaitDeployWorkflow({
       deps,
       github: { api, owner: options.owner, repo: options.repo },
-      plan,
+      plan: effectivePlan,
       how: {
         inputs: { [ROLLBACK_INPUTS.digest]: digest },
         purpose: "to start the Docker game destination on the migrated world",
@@ -1473,9 +1584,12 @@ export async function runGameMigration(
     );
   }
 
+  const dockerPlan = fromRuntime === "docker" ? source : destination;
+  const nativePlan = fromRuntime === "linuxgsm" ? source : destination;
+
   const privilege: HostPrivilege =
     options.privilege ?? (isCloudTarget(destination.target) ? "docker" : "root");
-  const defaultHost = defaultGameMigrationHost(privilege, options.rootImage);
+  const defaultHost = defaultGameMigrationHost(dockerPlan, privilege, options.rootImage);
   const host: GameMigrationHostApi = {
     ...defaultHost,
     ...options.services?.host,
@@ -1485,7 +1599,7 @@ export async function runGameMigration(
     options.services?.renderDeployFiles ??
     ((plan: DeployPlan) => defaultRenderDeployFiles(deps, plan, options.owner, options.repo));
   const proposeFiles = await resolveDeployFileProposer(deps, options);
-  const runDeploy = await resolveDeployWorkflowRunner(deps, options);
+  const runDeploy = await resolveDeployWorkflowRunner(deps, options, branch);
 
   const outputsOptions =
     options.services?.engine !== undefined ? { engine: options.services.engine } : undefined;
@@ -1493,8 +1607,6 @@ export async function runGameMigration(
     options.hostAddress ??
     (await resolveMigrationServerAddress(deps, source, outputsOptions))?.ipv4;
 
-  const dockerPlan = fromRuntime === "docker" ? source : destination;
-  const nativePlan = fromRuntime === "linuxgsm" ? source : destination;
   const serverScript = linuxGsmOf(nativePlan)?.serverScript;
   const dockerDataDir = gameServerAgentOf(dockerPlan)?.dataDir ?? "data";
   const dockerRoot = gameMigrateDockerRoot(app, dockerDataDir);
@@ -1522,17 +1634,31 @@ export async function runGameMigration(
     readonly rollbackEntry: GameMigrationPlanEntry;
     readonly allPlans: readonly GameMigrationPlanEntry[];
     readonly workflowCommitSha?: string | undefined;
+    readonly dockerImageDigest?: string | undefined;
     readonly baseline:
       | Pick<A2SBaselineResult, "map" | "folder" | "game" | "maxPlayers">
       | undefined;
     readonly failureReason: string;
     readonly inspectParams: Record<string, string | number | boolean>;
   }): Promise<RunGameMigrationResult> => {
-    const { migrationId, rollbackEntry, allPlans, baseline, failureReason, inspectParams } = params;
-    // Mark release intent in state.json BEFORE applying rollback steps so any mid-rollback
-    // connection drop is unmistakably detected and resumed FIRST on the next run.
+    const {
+      migrationId,
+      rollbackEntry,
+      allPlans,
+      dockerImageDigest: rollbackDigest,
+      baseline,
+      failureReason,
+      inspectParams,
+    } = params;
+    // Mark release intent (and cutover-bound digest) in state.json BEFORE applying rollback steps
+    // so any mid-rollback connection drop is unmistakably detected and resumed FIRST on the next run
+    // even if `/srv/apps/<app>/.env` is absent.
     const currentState = await host.readState(remote, app, migrationId).catch(() => serverState);
     if (currentState !== undefined && !hasPhaseStarted(currentState, "release")) {
+      const releaseDetail =
+        rollbackDigest !== undefined && SHA256_DIGEST_RE.test(rollbackDigest)
+          ? `automatic rollback started digest=${rollbackDigest}`
+          : "automatic rollback started";
       const marked: GameMigrateState = GameMigrateStateSchema.parse({
         ...currentState,
         events: [
@@ -1541,7 +1667,7 @@ export async function runGameMigration(
             phase: "release",
             at: deps.clock.now().toISOString(),
             outcome: "started",
-            detail: "automatic rollback started",
+            detail: releaseDetail,
           },
         ],
       });
@@ -1610,7 +1736,7 @@ export async function runGameMigration(
     // Restore working-copy plan back to source runtime (no migration record).
     await writePlan(deps, deps.paths.files.plan, restoreSourcePlan(source, destination));
 
-    const cleanReason = deps.redactor.redact(failureReason);
+    const cleanReason = deps.redactor.redact(stripSensitiveAddress(failureReason, resolvedAddress));
     const backupDir = gameMigrateDir(app, migrationId);
     const next = [
       `${cleanReason} OpsCrew automatically rolled back: ${runtimeLabel(fromRuntime)} is running again and answers the baseline, the destination is stopped with its ports free, and nothing was deleted.`,
@@ -1639,7 +1765,12 @@ export async function runGameMigration(
   // 3b. Interrupted rollback ALWAYS resumes and finishes FIRST before anything else (FR-9242, Accept #6)!
   if (recorded !== undefined && isInterruptedRollback(serverState)) {
     const migrationId = recorded.id;
-    const digest = await host.readDeployedImageDigest?.(remote, app);
+    // Read cutover-bound digest from persisted state.json first, then local saved host plans,
+    // falling back to live `.env` so an interrupted rollback can finish even if `.env` is absent.
+    const digest =
+      extractDigestFromState(serverState) ??
+      (await readDigestFromSavedHostPlans(deps, migrationId)) ??
+      (await host.readDeployedImageDigest?.(remote, app));
     const inspectParams = buildGameMigrationStepParams({
       app,
       environment,
@@ -1657,20 +1788,46 @@ export async function runGameMigration(
     });
 
     if (serverState?.status === "rolled-back") {
-      // Server already finished rolling back; verify source & restore plan.yaml.
-      if (resolvedAddress !== undefined) {
-        await verifySourceAfterRollback({
-          source,
-          baseline: serverState.baseline,
-          hostAddress: resolvedAddress,
-          inspect: () => host.inspect(remote, inspectParams),
-          services: options.services,
-        });
+      // Server already recorded `rolled-back`: verify source actually answers before claiming it runs!
+      if (resolvedAddress === undefined) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `The server already recorded migration ${migrationId} as rolled back, but OpsCrew does not know the server's public IPv4 address to verify ${runtimeLabel(fromRuntime)} from outside. Nothing on the server was changed.`,
+          {
+            hint: `Run \`${MIGRATE_COMMAND}\` on the computer that ran \`opscrew provision\` (its \`.opscrew/server.json\` holds the server's address), or verify ${runtimeLabel(fromRuntime)} on the server.`,
+          },
+        );
+      }
+      const sourceVerified = await verifySourceAfterRollback({
+        source,
+        baseline: serverState.baseline,
+        hostAddress: resolvedAddress,
+        inspect: () => host.inspect(remote, inspectParams),
+        services: options.services,
+      });
+      const backupDir = gameMigrateDir(app, migrationId);
+      if (!sourceVerified) {
+        const next = [
+          `The server recorded migration ${migrationId} as rolled back, but ${runtimeLabel(fromRuntime)} could not be verified as running and answering the A2S baseline.`,
+          `opscrew/plan.yaml was NOT restored yet and nothing was deleted. The destination's copy stays at ${toRoot} and the backup stays at ${backupDir}.`,
+          `Check ${runtimeLabel(fromRuntime)} on the server, then run \`${MIGRATE_COMMAND}\` again.`,
+        ];
+        deps.reporter.warn(deps.redactor.redact(next.join("\n")));
+        return {
+          outcome: "rolled-back",
+          done: false,
+          step: "rolled-back",
+          migrationId,
+          plans: [],
+          destinationCopyPath: toRoot,
+          backupDir,
+          sourceVerified: false,
+          next,
+        };
       }
       await writePlan(deps, deps.paths.files.plan, restoreSourcePlan(source, destination));
-      const backupDir = gameMigrateDir(app, migrationId);
       const next = [
-        `Resumed rollback finished: ${runtimeLabel(fromRuntime)} is running again and opscrew/plan.yaml was restored to the source.`,
+        `Resumed rollback finished: ${runtimeLabel(fromRuntime)} is running again and answers the baseline, and opscrew/plan.yaml was restored to the source.`,
         `The destination's copy stays at ${toRoot} and the backup stays at ${backupDir}.`,
         `Run \`${DISCARD_COMMAND}\` to remove that copy before starting a new migration.`,
       ];
@@ -1685,6 +1842,13 @@ export async function runGameMigration(
         sourceVerified: true,
         next,
       };
+    }
+
+    if (digest === undefined || !SHA256_DIGEST_RE.test(digest)) {
+      throw refused(
+        `An interrupted rollback is pending for ${migrationId}, but OpsCrew could not recover the cutover Docker image digest from server state, saved host plans, or .env. Nothing on the server was changed.`,
+        `Check ${gameMigrateStatePath(app, migrationId)} and the server's .env, then run \`${MIGRATE_COMMAND}\` again.`,
+      );
     }
 
     const inspected = await host.inspect(remote, inspectParams);
@@ -1733,6 +1897,12 @@ export async function runGameMigration(
         ],
       };
     }
+    if (resolvedAddress === undefined) {
+      throw refused(
+        `OpsCrew does not know the server's public IPv4 address for "${app}", so it cannot verify ${runtimeLabel(fromRuntime)} after rolling back. Nothing on the server was changed.`,
+        `Run \`${MIGRATE_COMMAND}\` on the computer that ran \`opscrew provision\` (its \`.opscrew/server.json\` holds the server's address).`,
+      );
+    }
     await approvePlansUpFront(
       deps,
       plans,
@@ -1743,6 +1913,7 @@ export async function runGameMigration(
       migrationId,
       rollbackEntry,
       allPlans: plans,
+      dockerImageDigest: digest,
       baseline: serverState?.baseline,
       failureReason: "Resuming interrupted rollback from previous run.",
       inspectParams,
@@ -1938,6 +2109,13 @@ export async function runGameMigration(
       };
     }
 
+    if (resolvedAddress === undefined) {
+      throw refused(
+        `OpsCrew does not know the server's public IPv4 address for "${app}", so it cannot verify the game from outside. Nothing on the server was changed.`,
+        `Run \`${MIGRATE_COMMAND}\` on the computer that ran \`opscrew provision\` (its \`.opscrew/server.json\` holds the server's address).`,
+      );
+    }
+
     await approvePlansUpFront(
       deps,
       plans,
@@ -1998,8 +2176,23 @@ export async function runGameMigration(
   const startedAt = recorded?.startedAt ?? deps.clock.now().toISOString();
   const holdAlreadyStarted = hasPhaseStarted(serverState, "hold");
 
-  // 7a. Read verified Docker image digest from server.
-  const dockerImageDigest = await host.readDeployedImageDigest?.(remote, app);
+  const assertBranchUnchanged = async (stage: string): Promise<void> => {
+    const latest = await fetchSnapshot();
+    if (latest === undefined || latest.commitSha !== workflowCommitSha) {
+      throw refused(
+        `The deploy branch "${branch}" changed before ${stage} (expected commit ${workflowCommitSha.slice(0, 12)}, found ${latest?.commitSha.slice(0, 12) ?? "unreadable"}). Nothing further was changed.`,
+        `Review the new commit on "${branch}", then run \`${MIGRATE_COMMAND}\` again.`,
+      );
+    }
+  };
+
+  // 7a. Read verified Docker image digest from server (with persisted fallback when resuming after hold).
+  const dockerImageDigest =
+    (await host.readDeployedImageDigest?.(remote, app)) ??
+    (holdAlreadyStarted
+      ? (extractDigestFromState(serverState) ??
+        (await readDigestFromSavedHostPlans(deps, migrationId)))
+      : undefined);
   if (dockerImageDigest === undefined || !SHA256_DIGEST_RE.test(dockerImageDigest)) {
     throw refused(
       toRuntime === "docker"
@@ -2159,7 +2352,28 @@ export async function runGameMigration(
     };
   }
 
-  // 7f. Approve EVERY changing plan UP FRONT before touching the server!
+  // 7f. Check all cutover & rollback preconditions BEFORE asking for any approvals or touching the server!
+  if (resolvedAddress === undefined) {
+    throw refused(
+      `OpsCrew does not know the server's public IPv4 address for "${app}", so it cannot verify the game from outside. Nothing on the server was changed.`,
+      `Run \`${MIGRATE_COMMAND}\` on the computer that ran \`opscrew provision\` (its \`.opscrew/server.json\` holds the server's address).`,
+    );
+  }
+  if (
+    toRuntime === "docker" &&
+    options.services?.runDeployWorkflow === undefined &&
+    options.services?.githubApi === undefined
+  ) {
+    throw new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      "OpsCrew needs GitHub API access to run the deploy workflow for the Docker destination. Nothing on the server was changed.",
+      {
+        hint: `Set GITHUB_TOKEN (or authenticate with \`gh auth login\`), then run \`${MIGRATE_COMMAND}\` again.`,
+      },
+    );
+  }
+
+  // Approve EVERY changing plan UP FRONT before touching the server!
   await approvePlansUpFront(
     deps,
     allPlans,
@@ -2175,9 +2389,10 @@ export async function runGameMigration(
     );
   }
 
-  // 7h. Take A2S baseline AGAIN right before `hold` (`requireA2sBaselineBeforeHold`, FR-9250).
+  // 7h. Re-verify deploy branch head SHA and take A2S baseline AGAIN right before `hold` (FR-9250).
   let activeBaseline: A2SBaselineResult;
   if (!holdAlreadyStarted) {
+    await assertBranchUnchanged("stopping the source (hold)");
     activeBaseline = await requireA2sBaselineBeforeHold({
       plan: source,
       deps,
@@ -2190,8 +2405,9 @@ export async function runGameMigration(
     activeBaseline = initialBaseline;
   }
 
-  // 7i. Persist `gameServer.migration` at `step: "started"` and record `baseline` in `state.json`
-  //     before `hold` stops the source so any interruption after `hold` keeps the baseline!
+  // 7i. Persist `gameServer.migration` at `step: "started"` and record `baseline` + cutover-bound
+  //     `dockerImageDigest` in `state.json` before `hold` stops the source so any interruption
+  //     after `hold` (even without `.env`) keeps both the baseline and the image digest!
   const startedRecord: GameMigration = {
     id: migrationId,
     startedAt,
@@ -2202,6 +2418,19 @@ export async function runGameMigration(
   await writePlan(deps, deps.paths.files.plan, withMigrationRecord(destination, startedRecord));
 
   if (!holdAlreadyStarted) {
+    const existingEvents = serverState?.events ?? [];
+    const hasRecordedDigest = extractDigestFromState(serverState) === dockerImageDigest;
+    const initialEvents = hasRecordedDigest
+      ? existingEvents
+      : [
+          ...existingEvents,
+          {
+            phase: "inspect" as const,
+            at: deps.clock.now().toISOString(),
+            outcome: "ok" as const,
+            detail: `cutover digest=${dockerImageDigest}`,
+          },
+        ];
     const initialState: GameMigrateState = GameMigrateStateSchema.parse({
       schemaVersion: 1,
       id: migrationId,
@@ -2212,7 +2441,7 @@ export async function runGameMigration(
       fromRoot,
       toRoot,
       status: "in-progress",
-      events: serverState?.events ?? [],
+      events: initialEvents,
       ...(serverState?.sizes !== undefined ? { sizes: serverState.sizes } : {}),
       ...(serverState?.archiveSha256 !== undefined
         ? { archiveSha256: serverState.archiveSha256 }
@@ -2250,6 +2479,7 @@ export async function runGameMigration(
       rollbackEntry,
       allPlans,
       workflowCommitSha,
+      dockerImageDigest,
       baseline: activeBaseline,
       failureReason: sanitizeStepFailureReason(error, fallbackReason),
       inspectParams,
@@ -2263,7 +2493,7 @@ export async function runGameMigration(
     return maybeRollbackOrThrow(error, "A cutover step failed on the server.");
   }
 
-  // 8b. For Docker destination: run deploy workflow to start the game on copied data.
+  // 8b. For Docker destination: re-verify branch head SHA, then run deploy workflow.
   if (toRuntime === "docker") {
     const postCutoverInspect = await host.inspect(remote, inspectParams).catch(() => undefined);
     const destAlreadyUp =
@@ -2273,6 +2503,7 @@ export async function runGameMigration(
       );
     if (!destAlreadyUp) {
       try {
+        await assertBranchUnchanged("running the Docker deploy workflow");
         await runDeploy({ plan: destination, digest: dockerImageDigest });
       } catch (error) {
         return maybeRollbackOrThrow(
@@ -2284,7 +2515,9 @@ export async function runGameMigration(
   }
 
   // 8c. Wait for on-server status + outside A2S check (FR-9251, FR-9252).
-  let checkDroppedError: unknown;
+  //     Only treat as interrupted if the LAST inspect poll threw a transport error (not an
+  //     earlier transient drop followed by a genuine check failure).
+  let lastInspectDroppedError: unknown;
   const checkResult = await waitForDestinationCheck({
     destination,
     baseline: activeBaseline,
@@ -2293,11 +2526,11 @@ export async function runGameMigration(
     outputs: outputsOptions,
     inspect: async () => {
       try {
-        return await host.inspect(remote, inspectParams);
+        const result = await host.inspect(remote, inspectParams);
+        lastInspectDroppedError = undefined;
+        return result;
       } catch (error) {
-        if (isConnectionDroppedError(error)) {
-          checkDroppedError = error;
-        }
+        lastInspectDroppedError = isConnectionDroppedError(error) ? error : undefined;
         throw error;
       }
     },
@@ -2311,13 +2544,13 @@ export async function runGameMigration(
     dockerServices,
   });
 
-  if (checkDroppedError !== undefined && !checkResult.ok) {
+  if (lastInspectDroppedError !== undefined && !checkResult.ok) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `The connection to the server dropped while verifying the destination game (${migrationId}).`,
       {
         hint: `Run \`${MIGRATE_COMMAND}\` again to resume verification and complete the migration.`,
-        cause: checkDroppedError,
+        cause: lastInspectDroppedError,
       },
     );
   }
@@ -2328,6 +2561,7 @@ export async function runGameMigration(
       rollbackEntry,
       allPlans,
       workflowCommitSha,
+      dockerImageDigest,
       baseline: activeBaseline,
       failureReason: checkResult.reason,
       inspectParams,

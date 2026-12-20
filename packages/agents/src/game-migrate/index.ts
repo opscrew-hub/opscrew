@@ -82,6 +82,7 @@ export {
   type MarkerWorkflowCheckResult,
   type MigrationStepParamsInput,
   type PinnedBranchSnapshot,
+  RemoteTransportError,
   type RunGameMigrationOptions,
   type RunGameMigrationOutcome,
   type RunGameMigrationResult,

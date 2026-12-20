@@ -619,6 +619,8 @@ export interface ProposeRenderedDeployFilesInput {
   readonly plan: DeployPlan;
   /** Rendered files for `plan` (filtered to `workflow` and `runtime` files here). */
   readonly files: readonly RenderedFile[];
+  /** Optional target deploy branch override (defaults to `workflowBranch(plan, github.defaultBranch)`). */
+  readonly branch?: string | undefined;
   /** Optional branch file reader (defaults to fetching `branch` via {@link deploymentBranchSnapshot}). */
   readonly readBranchFile?: ((path: string) => Promise<string | undefined>) | undefined;
   /** Phase recorded in `publishDeploySetup` (default `"retarget"`). */
@@ -636,7 +638,9 @@ export async function proposeRenderedDeployFiles(
   input: ProposeRenderedDeployFilesInput,
 ): Promise<DeployFilesProposal> {
   const { deps, git, github, plan, files } = input;
-  const branch = workflowBranch(plan, github.defaultBranch);
+  const branch = input.branch ?? workflowBranch(plan, github.defaultBranch);
+  const effectivePlan: DeployPlan =
+    branch !== plan.cicd.branch ? { ...plan, cicd: { ...plan.cicd, branch } } : plan;
   const read = input.readBranchFile ?? (await deploymentBranchSnapshot(deps, branch)).read;
   const differing: RenderedFile[] = [];
   for (const file of deployFiles(files)) {
@@ -652,7 +656,7 @@ export async function proposeRenderedDeployFiles(
     const published = await publishDeploySetup(deps, {
       git,
       github,
-      plan,
+      plan: effectivePlan,
       paths: differing.map((file) => file.path),
       push: true,
       phase: input.phase ?? "retarget",
