@@ -799,6 +799,32 @@ export function runbookFilePath(plan: AppEnvironment): string {
 export const RELEASE_LOG = "release.log";
 
 /**
+ * The marker a move to this server leaves in the app's folder (FR-3027). While the app's data is
+ * still on the server it moves from, it is empty, and the start script brings up only the image
+ * and the services; once the move's maintenance window copied the data, it says
+ * {@link MOVE_COPIED}, and the start script deploys the app on that data. The move removes it once
+ * the app answers there.
+ */
+export const MOVE_WAITING = ".move.waiting";
+
+/** What {@link MOVE_WAITING} says once the move copied the app's data. */
+export const MOVE_COPIED = "copied";
+
+/**
+ * Shared POSIX sh predicate (true while a move's marker holds the app: it exists and does not say
+ * {@link MOVE_COPIED}). Reused by `switch.ts` (`moveWaiting`, `moveRollbackRefusal`) and
+ * `game-agent.ts` (`gameAgentUploadLines`) so both branches cannot drift. Contains no single
+ * quotes so it embeds safely inside SSH single-quoted commands.
+ */
+export const MOVE_HELD_TEST = `[ -f ${MOVE_WAITING} ] && [ "$(cat ${MOVE_WAITING})" != ${MOVE_COPIED} ]`;
+
+/**
+ * Stable comment sentinel emitted inside the deploy-time move-hold block for Docker game workflows
+ * so callers can detect the deploy-time hold without fragile string matching.
+ */
+export const MOVE_HOLD_SENTINEL = "# opscrew:move-hold v1";
+
+/**
  * Where a log that can quote data stays: `stays on the server in %s/<log> …`, a printf format
  * whose `%s` is the app's folder.
  */

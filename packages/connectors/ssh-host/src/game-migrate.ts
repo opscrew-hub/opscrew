@@ -261,7 +261,13 @@ export const GameMigrateStepParamsSchema = z
     fromRoot: z.string().min(1),
     toRoot: z.string().min(1),
     serverScript: ServerScriptSchema,
-    dockerImageDigest: DockerImageDigestSchema,
+    /**
+     * Pinned Docker image digest (`sha256:<64 hex>`). Optional on `prepare`, which runs before the
+     * destination Docker image is built and must omit this key when absent; required on every other
+     * phase (`inspect`, `hold`, `backup`, `seed-docker`, `settle`, `release`, `purge-source`,
+     * `discard`).
+     */
+    dockerImageDigest: DockerImageDigestSchema.optional(),
     dockerServices: z.string().min(1, {
       message: "must list at least one Compose service name such as app",
     }),
@@ -273,6 +279,14 @@ export const GameMigrateStepParamsSchema = z
     }),
   })
   .superRefine((p, ctx) => {
+    if (p.phase !== "prepare" && p.dockerImageDigest === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["dockerImageDigest"],
+        message: `is required for phase "${p.phase}" (must be sha256:<64 lowercase hex characters>)`,
+      });
+    }
+
     if (p.fromRuntime === p.toRuntime) {
       ctx.addIssue({
         code: "custom",
@@ -393,6 +407,10 @@ export function parseGameMigrateStepParams(raw: unknown): GameMigrateStepParams 
       `The host plan's "game-migrate" step has invalid parameters (${field}: ${issue?.message ?? "invalid"}).`,
       { hint: "Run opscrew game migrate again to build a fresh host plan." },
     );
+  }
+  if (parsed.data.dockerImageDigest === undefined) {
+    const { dockerImageDigest: _, ...rest } = parsed.data;
+    return rest;
   }
   return parsed.data;
 }
@@ -762,6 +780,12 @@ function buildFindPruneExpr(relPaths: readonly string[]): string {
  */
 export function renderGameMigrateInspectScript(rawParams: GameMigrateStepParams): string {
   const p = parseGameMigrateStepParams(rawParams);
+  if (p.dockerImageDigest === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      'The "game-migrate" inspect script requires dockerImageDigest (sha256:<64 lowercase hex characters>).',
+    );
+  }
   const sourceOwner = p.fromRuntime === "docker" ? "deploy" : linuxGsmUser(p.app);
   const oldHomePath = p.fromRuntime === "docker" ? DOCKER_LINUXGSM_HOME : linuxGsmHomeDir(p.app);
   const skipped = skippedPathsForRuntime(p.fromRuntime, p.serverScript);
