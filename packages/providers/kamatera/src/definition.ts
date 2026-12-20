@@ -49,7 +49,13 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** Kamatera, as OpsCrew creates cloud servers there (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+type BuiltInProviderDefinition = CloudProviderDefinition & {
+  texts: CloudProviderDefinition["texts"] & {
+    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
+  };
+};
+
+export const definition: BuiltInProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Kamatera",
@@ -190,6 +196,7 @@ export const definition: CloudProviderDefinition = {
     design: { summaryNoun: `Kamatera server (${FIREWALL_WORDS})`, titleSuffix: " on Kamatera" },
     init: {
       fix: `${KAMATERA_CREDENTIALS_HINT} Kamatera's steps: ${KAMATERA_CREDENTIALS.createUrl}. A key can't be limited: it can do everything on your Kamatera account, so a separate Kamatera account for OpsCrew is the safest.`,
+      tokenSteps: `In Kamatera's console, open API → Keys and create a key (Kamatera's steps: ${KAMATERA_CREDENTIALS.createUrl}), then copy its access key and secret key. A key can't be limited in scope or permissions: it can do everything on your Kamatera account, so a separate Kamatera account for OpsCrew is the safest.`,
       scopeNote: "",
     },
     runbook: {

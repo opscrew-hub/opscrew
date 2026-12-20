@@ -54,7 +54,7 @@ import {
   type ServerlessProvider,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { cloudProvider, formatCredentialFix } from "@opscrew/providers";
 import { checksInActions, usesUptimeWorker } from "../check/settings";
 import type { PhaseDeps } from "../context";
 import { PAGES_NOT_ALLOWED } from "../design/serverless";
@@ -867,7 +867,7 @@ async function checkProviderToken(
     }
     const fixes = CLOUD_SERVER_PROVIDERS.map((id) => {
       const profile = providerProfile(id);
-      return `For ${profile.displayName}, ${lowerFirst(cloudProvider(id).texts.init.fix)}`;
+      return `For ${profile.displayName}, ${lowerFirst(formatCredentialFix(cloudProvider(id)))}`;
     });
     const docker = which("docker");
     return {
@@ -905,7 +905,9 @@ async function checkProviderToken(
   const connector = vpsConnector(provider, deps);
   // How to create the token, and for a provider whose API can't list a token's scopes, the ones
   // OpsCrew needs (appended as it is: it starts with a space, or is empty).
-  const { fix, scopeNote } = cloudProvider(provider).texts.init;
+  const providerDefinition = cloudProvider(provider);
+  const fix = formatCredentialFix(providerDefinition);
+  const { scopeNote } = providerDefinition.texts.init;
   // Its token, or every credential of a set: until all are set, the missing ones are named and
   // nothing is called.
   const { set, missing } = providerCredentials(profile, env);
@@ -924,7 +926,7 @@ async function checkProviderToken(
     return {
       status: "fail",
       message: `${tokenNotSet(missing)}${why}.`,
-      fix: `${fix}${scopeNote}`,
+      fix: formatCredentialFix(providerDefinition, { includeScopeNote: true }),
     };
   }
   const envVar = listText(set);

@@ -100,7 +100,13 @@ const SECOPS: ProviderSecOps = {
  * Proxmox VE: a VM cloned from the user's template on their own node, by a plan approved by its
  * hash, then set up as a server the user owns by the own-server host plans (ADR 0029, D15).
  */
-export const definition: CloudProviderDefinition = {
+type BuiltInProviderDefinition = CloudProviderDefinition & {
+  texts: CloudProviderDefinition["texts"] & {
+    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
+  };
+};
+
+export const definition: BuiltInProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Proxmox VE",
@@ -213,6 +219,7 @@ export const definition: CloudProviderDefinition = {
     design: { summaryNoun: "Proxmox VE VM", titleSuffix: " on Proxmox VE" },
     init: {
       fix: `Create OpsCrew's user, role and API token on your node (${PROXMOX_SETUP_COMMANDS.map((c) => `\`${c}\``).join(", then ")}). ${ENV_HINT}.`,
+      tokenSteps: `Create OpsCrew's user, role and API token on your Proxmox VE node (see ${TOKEN_GUIDE}): add user opscrew@pve, create the OpsCrew role with the pool, clone, storage, bridge and node permissions, grant it on /pool/opscrew, and create the API token (opscrew@pve!opscrew) with privilege separation off. Copy your node's https:// address (port 8006) and the full token value.`,
       scopeNote: "",
     },
     runbook: {

@@ -40,8 +40,14 @@ function httpArguments({ extra }: ModuleCall): (readonly [string, string])[] {
   return extra === undefined ? [["http_allowed_cidrs", "var.http_allowed_cidrs"]] : [];
 }
 
+type BuiltInProviderDefinition = CloudProviderDefinition & {
+  texts: CloudProviderDefinition["texts"] & {
+    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
+  };
+};
+
 /** DigitalOcean, as OpsCrew creates Droplets there (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: DISPLAY_NAME,
@@ -271,6 +277,7 @@ export const definition: CloudProviderDefinition = {
     },
     init: {
       fix: `Create a personal access token with custom scopes at ${TOKEN_URL}, select these scopes (${SCOPES}), and set ${TOKEN_VARS[0]} to it.`,
+      tokenSteps: `Create a personal access token with custom scopes at ${TOKEN_URL}, select these scopes (${SCOPES}), and copy the token.`,
       scopeNote: ` ${DISPLAY_NAME} cannot report which scopes a token has, so make sure it has these (${SCOPES}).`,
     },
     runbook: {

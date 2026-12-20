@@ -8,6 +8,7 @@ import type {
 import { isRecord, listText } from "@opscrew/core";
 import declaration from "../declaration.json";
 import {
+  OVHCLOUD_VPS_ACCESS_RULES_URL,
   OVHCLOUD_VPS_CONSOLE_URL,
   OVHCLOUD_VPS_CREDENTIALS_HINT,
   OVHCLOUD_VPS_ENDPOINT,
@@ -109,7 +110,13 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** OVHcloud VPS, ordered via `ovh_vps` and set up by OpsCrew's host plans (feature 080, design 6). */
-export const definition: CloudProviderDefinition = {
+type BuiltInProviderDefinition = CloudProviderDefinition & {
+  texts: CloudProviderDefinition["texts"] & {
+    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
+  };
+};
+
+export const definition: BuiltInProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "OVHcloud VPS",
@@ -239,6 +246,7 @@ export const definition: CloudProviderDefinition = {
     design: { summaryNoun: "OVHcloud VPS", titleSuffix: " on OVHcloud VPS" },
     init: {
       fix: OVHCLOUD_VPS_CREDENTIALS_HINT,
+      tokenSteps: `Create an OVHcloud API application and consumer key at ${OVHCLOUD_VPS_TOKEN_URL} with permission for ${OVHCLOUD_VPS_REQUIRED_ROUTES_SUMMARY} (see ${OVHCLOUD_VPS_ACCESS_RULES_URL}). Copy the region endpoint (such as ${OVHCLOUD_VPS_ENDPOINT}), application key, application secret and consumer key.`,
       scopeNote: "",
     },
     runbook: {

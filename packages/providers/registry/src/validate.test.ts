@@ -613,4 +613,15 @@ describe("validateCloudProvider", () => {
       expect(validateCloudProvider(thirdParty, declarations)).toBe(thirdParty);
     });
   });
+
+  it("allows omitting texts.init.tokenSteps for external definitions, and refuses an empty string", () => {
+    const { tokenSteps: _omitted, ...initWithoutSteps } = hetzner.texts.init;
+    const external = { ...hetzner, texts: { ...hetzner.texts, init: initWithoutSteps } };
+    expect(validateCloudProvider(external)).toBe(external);
+    const empty = {
+      ...hetzner,
+      texts: { ...hetzner.texts, init: { ...hetzner.texts.init, tokenSteps: "" } },
+    };
+    expect(failure(empty)).toContain("texts.init.tokenSteps");
+  });
 });

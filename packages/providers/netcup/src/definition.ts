@@ -112,7 +112,13 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** netcup, as OpsCrew adopts and manages G12.5 VPS and Root Servers there (ADR 0029, D14). */
-export const definition: CloudProviderDefinition = {
+type BuiltInProviderDefinition = CloudProviderDefinition & {
+  texts: CloudProviderDefinition["texts"] & {
+    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
+  };
+};
+
+export const definition: BuiltInProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "netcup",
@@ -234,6 +240,7 @@ export const definition: CloudProviderDefinition = {
     design: { summaryNoun: "netcup server", titleSuffix: " on netcup" },
     init: {
       fix: `${NETCUP_CREDENTIALS_HINT} SCP tokens reach every server on your netcup account, so keep them only where OpsCrew runs.`,
+      tokenSteps: `Create an offline OIDC refresh token for netcup's Server Control Panel (${NETCUP_SCP_URL}, client id scp, scope openid offline_access) and copy the refresh token (and your numeric SCP user id if the token does not include it). SCP tokens have permission for every server on your netcup account, so keep them only where OpsCrew runs.`,
       scopeNote: "",
     },
     runbook: {

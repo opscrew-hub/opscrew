@@ -85,7 +85,13 @@ function scalewaySecurityGroupAttached(server: PlannedResourceJson): boolean {
 }
 
 /** Scaleway as a cloud server provider (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+type BuiltInProviderDefinition = CloudProviderDefinition & {
+  texts: CloudProviderDefinition["texts"] & {
+    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
+  };
+};
+
+export const definition: BuiltInProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Scaleway",
@@ -237,6 +243,7 @@ export const definition: CloudProviderDefinition = {
     },
     init: {
       fix: SCALEWAY_CREDENTIALS_HINT,
+      tokenSteps: `Create a Scaleway API key with InstancesFullAccess and BlockStorageFullAccess permissions on your project at ${SCALEWAY_KEYS_URL}, then copy the access key, secret key and project id.`,
       scopeNote: "",
     },
     runbook: {
