@@ -32,6 +32,7 @@ import {
   gameAgentTypedConfigLine,
   gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
+  nativeLocalServices,
   nativeRemoteServices,
   serviceSpec,
   webOnlyFromCloudflare,
@@ -2442,6 +2443,13 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       : [
           say(
             `Bare-metal LinuxGSM runtime: ${lgsm.serverScript} (systemd unit opscrew-gamesrv-${plan.app.name}.service, dedicated unprivileged user; no Docker container for the game).`,
+          ),
+          // Issue #423: each supporting service on the game host itself is published on 127.0.0.1
+          // only so the native game under systemd has a stable loopback address to reach it.
+          ...nativeLocalServices(plan).map(({ service, address, port }) =>
+            say(
+              `Service ${service} runs on the game server: the game reaches it at ${address}:${port} (loopback only). The game and any mod or plugin it loads connect there with the login in /srv/apps/${plan.app.name}/app.env on the game server.`,
+            ),
           ),
           // Feature 093 (FR-9340): each service on another server, where the game reaches it and
           // with which login. Names and addresses only.

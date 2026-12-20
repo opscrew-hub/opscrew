@@ -41,7 +41,13 @@ import { filesFolder, planFilePath, sqliteFolder, storageVolumeFolders } from ".
 import { dataRoot, postgresDataFolder } from "./data-root";
 import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
-import { dashboardAddress, publishablePrivateAddress, publishedAddress } from "./network";
+import {
+  dashboardAddress,
+  NATIVE_GAME_LOOPBACK,
+  nativeHostLoopback,
+  publishablePrivateAddress,
+  publishedAddress,
+} from "./network";
 import { composeLiteral, hardened, scriptLiteral, shellQuote } from "./services";
 
 /** `mem_limit` and an equal `memswap_limit`: Docker's default lets a container swap as much again. */
@@ -344,8 +350,8 @@ export function renderServices(
   };
   const sysctl = target.kind === "server" && hostSettingsServices(plan, server).length > 0;
   if (sysctl) rendered.services[SYSCTL_SERVICE] = sysctlService(plan, server);
-  /** The service published on each port. */
-  const published = new Map<number, string>();
+  /** The service published on each address:port binding. */
+  const published = new Map<string, string>();
   const standbys = replicasOn(plan, server).filter(
     (service) => placedReplica(plan, service) !== undefined,
   );
@@ -354,15 +360,22 @@ export function renderServices(
     ...standbys.map((service) => [service, true] as const),
   ]) {
     const spec = serviceSpec(service.kind);
-    const address = standby
+    const privateAddr = standby
       ? publishablePrivateAddress(plan, server)
       : publishedAddress(plan, service);
-    if (address !== undefined) {
-      const other = published.get(spec.port);
+    const loopbackAddr =
+      !standby && target.kind === "server" ? nativeHostLoopback(plan, server) : undefined;
+    const addresses = [
+      ...(privateAddr === undefined ? [] : [privateAddr]),
+      ...(loopbackAddr === undefined ? [] : [loopbackAddr]),
+    ];
+    for (const address of addresses) {
+      const binding = `${address}:${spec.port}`;
+      const other = published.get(binding);
       if (other !== undefined) {
         throw portTaken(plan, server, [other, service.name], spec.port, address);
       }
-      published.set(spec.port, service.name);
+      published.set(binding, service.name);
     }
     checkServiceVersion(plan, service, spec);
     const ctx = renderContext(plan, service);
@@ -406,7 +419,9 @@ export function renderServices(
       ...(files.length > 0
         ? configLabel(files.map((file) => `${file.name}\n${file.content}`).join("\n"))
         : {}),
-      ...(address === undefined ? {} : { ports: [`${address}:${spec.port}:${spec.port}`] }),
+      ...(addresses.length === 0
+        ? {}
+        : { ports: addresses.map((address) => `${address}:${spec.port}:${spec.port}`) }),
       healthcheck: healthcheck(spec.healthcheck(ctx)),
       ...(spec.stopGraceSeconds === undefined
         ? {}
@@ -491,7 +506,15 @@ function poolerService(
   target: ComponentTarget,
   standby?: { address: string | undefined },
 ): object {
-  const address = standby === undefined ? poolerAddress(plan, service) : standby.address;
+  const privateAddr = standby === undefined ? poolerAddress(plan, service) : standby.address;
+  const loopbackAddr =
+    standby === undefined && target.kind === "server"
+      ? nativeHostLoopback(plan, service.server ?? APP_SERVER)
+      : undefined;
+  const addresses = [
+    ...(privateAddr === undefined ? [] : [privateAddr]),
+    ...(loopbackAddr === undefined ? [] : [loopbackAddr]),
+  ];
   return {
     image: IMAGES.pgbouncer.ref,
     ...(standby === undefined ? {} : { profiles: [STANDBY_PROFILE] }),
@@ -507,7 +530,9 @@ function poolerService(
           },
         }),
     depends_on: { [service.name]: { condition: "service_healthy" } },
-    ...(address === undefined ? {} : { ports: [`${address}:${POOLER_PORT}:${POOLER_PORT}`] }),
+    ...(addresses.length === 0
+      ? {}
+      : { ports: addresses.map((address) => `${address}:${POOLER_PORT}:${POOLER_PORT}`) }),
     healthcheck: healthcheck(POOLER_HEALTHCHECK),
     ...memoryLimit(POOLER_MEMORY_MB),
     ...hardened({ noCapabilities: true, internal: true }),
@@ -529,7 +554,7 @@ function portTaken(
     `The services ${services.join(" and ")} both listen on port ${port}, and both would be published at ${address} on ${server === APP_SERVER ? "the app's server" : `the server ${server}`}.`,
     {
       hint:
-        server === APP_SERVER
+        server === APP_SERVER && address !== NATIVE_GAME_LOOPBACK
           ? `Grant devices only one of them (opscrew vpn revoke <device> <service> for the other), or place one ${elsewhere}`
           : `Place one of them ${elsewhere}`,
     },

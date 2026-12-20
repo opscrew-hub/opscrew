@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { CheckResult, CommandResult } from "@opscrew/contracts";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { hostPlanFile, keepServerSetup } from "../shared/host-plan";
@@ -9,7 +9,7 @@ import { updateServerAddresses } from "../shared/server-record";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { HOST_KEY, ScriptedRunner } from "../testing";
 import { type RunSecureOptions, runSecure } from "./run";
-import type { NetworkFilterReader } from "./servers";
+import { type NetworkFilterReader, privateAddressChecks } from "./servers";
 
 const HARDENED_SSHD = [
   "PasswordAuthentication no",
@@ -315,5 +315,61 @@ describe("secure across an app's servers", () => {
     expect(find(result.settings, "network-grants").message).toBe(
       "device laptop to PostgreSQL (db), full.",
     );
+  });
+
+  it("allows 127.0.0.1 alongside a private-network binding on a native LinuxGSM game host (#423)", async () => {
+    const w = await secureWorld({ grant: true });
+    const { port: _port, healthPath: _healthPath, ...appWithoutWeb } = w.plan.app;
+    const nativePlan = DeployPlanSchema.parse({
+      ...w.plan,
+      app: {
+        ...appWithoutWeb,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 2001, protocol: "udp", purpose: "Game traffic" }],
+      },
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      processes: { workers: [], cron: [] },
+      dns: { provider: "none", proxied: false },
+      servers: undefined,
+      services: w.plan.services.map(({ server: _server, ...rest }) => rest),
+      network: {
+        ...w.plan.network,
+        members: (w.plan.network?.members ?? []).filter((member) => member.name === "app"),
+      },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const appServer = w.servers[APP_HOST];
+    if (appServer !== undefined) {
+      appServer.ports = `db|${w.prefix}.1:5432->5432/tcp, 127.0.0.1:5432->5432/tcp\n`;
+    }
+    const ok = await privateAddressChecks(w.deps, nativePlan, {
+      hostChecks: true,
+      connect: outside,
+      timeoutMs: 5_000,
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+      readNetworkFilter: async () => [
+        { port: 5432, sources: [`${w.prefix}.1`, `${w.prefix}.100`] },
+      ],
+    });
+    expect(find(ok, "service-db-private").status).toBe("pass");
+
+    if (appServer !== undefined) {
+      appServer.ports = `db|${w.prefix}.1:5432->5432/tcp, 127.0.0.1:5432->5432/tcp, 0.0.0.0:5432->5432/tcp\n`;
+    }
+    const open = await privateAddressChecks(w.deps, nativePlan, {
+      hostChecks: true,
+      connect: outside,
+      timeoutMs: 5_000,
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+      readNetworkFilter: async () => [
+        { port: 5432, sources: [`${w.prefix}.1`, `${w.prefix}.100`] },
+      ],
+    });
+    expect(find(open, "service-db-private")).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining("0.0.0.0:5432"),
+    });
   });
 });

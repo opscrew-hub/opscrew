@@ -8,11 +8,12 @@
 import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
-import { IMAGES, publishedOnNetwork } from "@opscrew/iac-templates";
+import { IMAGES, NATIVE_GAME_LOOPBACK, publishedOnNetwork } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   allPublicPortsOf,
   type DeployPlan,
+  linuxGsmOf,
   networkInterface,
 } from "@opscrew/plan-schema";
 import {
@@ -233,7 +234,10 @@ async function privateAddressChecksOn(
     const what = `${serviceWords(plan, entry.service)} on server ${server}`;
     const where = `${entry.address}:${entry.port}`;
     const bindings = published.filter((p) => p.service === entry.service);
-    const elsewhere = bindings.filter((p) => p.address !== entry.address);
+    const allowLoopback = server === APP_SERVER && linuxGsmOf(plan) !== undefined;
+    const elsewhere = bindings.filter(
+      (p) => p.address !== entry.address && !(allowLoopback && p.address === NATIVE_GAME_LOOPBACK),
+    );
     const check = (status: CheckResult["status"], message: string, remediation?: string) =>
       checkResult(
         `service-${entry.service}-private`,
