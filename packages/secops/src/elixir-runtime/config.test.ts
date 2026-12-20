@@ -165,6 +165,21 @@ describe("checkElixirRuntimeConfig: releases/COOKIE and baked RELEASE_COOKIE", (
     const argFindings = check({ files: [{ path: "Dockerfile", content: withArg }] });
     expect(rules(argFindings)).toEqual(["high elixir-runtime/baked-cookie"]);
     expect(JSON.stringify(argFindings)).not.toContain(cookie);
+
+    // Bare ARG RELEASE_COOKIE before a RUN step leaks build-arg into image history (B4)
+    const argBeforeRun = HARDENED_DOCKERFILE.replace(
+      "ENV MIX_ENV=prod",
+      "ARG RELEASE_COOKIE\nENV MIX_ENV=prod",
+    );
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRun }] }))).toEqual([
+      "high elixir-runtime/baked-cookie",
+    ]);
+
+    // ARG -> ENV $RELEASE_COOKIE indirection in final stage persists into Config.Env (B4)
+    const argToEnv = `${HARDENED_DOCKERFILE}\nARG RELEASE_COOKIE\nENV RELEASE_COOKIE=$RELEASE_COOKIE\n`;
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argToEnv }] }))).toEqual([
+      "high elixir-runtime/baked-cookie",
+    ]);
   });
 
   it("fails closed on literal -setcookie in rel/vm.args* and RELEASE_COOKIE in rel/env.sh*", () => {
@@ -308,6 +323,64 @@ describe("checkElixirRuntimeConfig: baked SECRET_KEY_BASE", () => {
     });
     expect(rules(inInputEnv)).toEqual(["high elixir-runtime/baked-secret-key-base"]);
     expect(JSON.stringify(inInputEnv)).not.toContain(secret);
+
+    // ARG SECRET_KEY_BASE + ENV SECRET_KEY_BASE=$SECRET_KEY_BASE in final stage persists into Config.Env (B4)
+    const argToEnv = `${HARDENED_DOCKERFILE}\nARG SECRET_KEY_BASE\nENV SECRET_KEY_BASE=$SECRET_KEY_BASE\n`;
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argToEnv }] }))).toEqual([
+      "high elixir-runtime/baked-secret-key-base",
+    ]);
+
+    // Bare ARG SECRET_KEY_BASE before a RUN step leaks into build history (B4)
+    const argBeforeRun = HARDENED_DOCKERFILE.replace(
+      "ENV MIX_ENV=prod",
+      "ARG SECRET_KEY_BASE\nENV MIX_ENV=prod",
+    );
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRun }] }))).toEqual([
+      "high elixir-runtime/baked-secret-key-base",
+    ]);
+  });
+
+  it("catches multi-line System.get_env fallback and downgrades legacy config/config.exs literal when runtime.exs overrides safely", () => {
+    const secret = fakeSecret("generic-password");
+    const multilineFallback = check({
+      phoenix: true,
+      https: false,
+      files: [
+        {
+          path: "config/runtime.exs",
+          content: [
+            "import Config",
+            "secret_key_base =",
+            '  System.get_env("SECRET_KEY_BASE") ||',
+            `    "${secret}"`,
+            "config :demo, DemoWeb.Endpoint, secret_key_base: secret_key_base",
+          ].join("\n"),
+        },
+      ],
+    });
+    expect(rules(multilineFallback)).toEqual(["high elixir-runtime/baked-secret-key-base"]);
+    expect(JSON.stringify(multilineFallback)).not.toContain(secret);
+
+    const legacyDowngraded = check({
+      phoenix: true,
+      https: false,
+      files: [
+        {
+          path: "config/config.exs",
+          content: [
+            "import Config",
+            "config :demo, DemoWeb.Endpoint,",
+            `  secret_key_base: "${secret}"`,
+          ].join("\n"),
+        },
+        {
+          path: "config/runtime.exs",
+          content: CLEAN_RUNTIME_EXS,
+        },
+      ],
+    });
+    expect(rules(legacyDowngraded)).toEqual(["medium elixir-runtime/baked-secret-key-base"]);
+    expect(JSON.stringify(legacyDowngraded)).not.toContain(secret);
   });
 
   it("fails closed when secret_key_base is hardcoded or has a literal fallback in prod/runtime config", () => {

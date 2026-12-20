@@ -75,7 +75,10 @@ npx opscrew provision
 Both **Bandit** (the Phoenix 1.7.11+ default) and **Plug.Cowboy** speak HTTP/1.1 and WebSockets on
 `PORT` (default `4000`).
 
-- For Phoenix apps, OpsCrew sets `PHX_SERVER=true` so the Mix Release boots the Phoenix Endpoint.
+- For Phoenix apps, OpsCrew sets `PHX_SERVER=true` so the Mix Release boots the Phoenix Endpoint,
+  and derives `PHX_HOST` from `plan.dns.domain` (or the server/localhost hostname when no domain is
+  configured) so `config/runtime.exs` URL generation and `check_origin` match your live host instead
+  of falling back to `example.com`.
 - Caddy terminates TLS at the edge and forwards to `kamal-proxy`, which OpsCrew deploys with
   `--forward-headers` for Elixir plans so Bandit and Plug.Cowboy receive `X-Forwarded-For` and
   `X-Forwarded-Proto`.

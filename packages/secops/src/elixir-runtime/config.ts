@@ -4,15 +4,19 @@
  * production configs (`config/prod.exs`, `config/runtime.exs`, `config/config.exs`) for:
  *
  * - `elixir-runtime/baked-cookie` (high): `mix release` without removing `releases/COOKIE`,
- *   `COPY` of `COOKIE`, baked `RELEASE_COOKIE` in Dockerfile/scripts/env, or literal `-setcookie`
- *   in `rel/vm.args*`;
+ *   `COPY` of `COOKIE`, `ENV RELEASE_COOKIE` in the final stage chain (even via `$VAR`),
+ *   `ARG RELEASE_COOKIE` with a literal default or a subsequent `RUN` (build-history leak),
+ *   baked `RELEASE_COOKIE` in scripts/env, or literal `-setcookie` in `rel/vm.args*`;
  * - `elixir-runtime/erlang-distribution` (high): `RELEASE_DISTRIBUTION` not `none` without
  *   explicit clustering opt-in (`clustering: true`), or opt-in clustering without
  *   `inet_dist_use_interface` (non-wildcard) and pinned `inet_dist_listen_min`/`max`;
  * - `elixir-runtime/epmd-exposed` (high): `ERL_EPMD_ADDRESS` bound to a wildcard or non-loopback
  *   interface, or `EXPOSE 4369` in a Dockerfile;
- * - `elixir-runtime/baked-secret-key-base` (high): `SECRET_KEY_BASE` baked in a Dockerfile,
- *   environment, script, or Elixir production config (including literal fallback values);
+ * - `elixir-runtime/baked-secret-key-base` (high; medium for legacy `config/config.exs` when a
+ *   prod/runtime config safely overrides from the environment): `SECRET_KEY_BASE` baked in a
+ *   Dockerfile (`ENV` in final stage chain including `$VAR`, `ARG` with literal or subsequent
+ *   `RUN`), environment, script, or Elixir production config (including single- and multi-line
+ *   literal fallback values);
  * - `elixir-runtime/check-origin-disabled` (high): `check_origin: false` in Phoenix production
  *   config (`config/prod.exs`, `config/runtime.exs`);
  * - `elixir-runtime/force-ssl-missing` (medium): Phoenix production config over HTTPS without
@@ -32,11 +36,10 @@ import {
   type StartFile,
   scriptLines,
   stagesOf,
-  startModel,
   type Where,
   whereOf,
 } from "../scan/start-commands";
-import { basename, splitLines } from "../scan/text";
+import { lineLocator, splitLines } from "../scan/text";
 
 /** A file the Elixir runtime checks read: its path relative to the app's folder, and its text. */
 export interface ElixirRuntimeFile extends StartFile {
@@ -108,6 +111,7 @@ const isRelEnvScript = (path: string) => /(?:^|\/)env\.sh(?:\.eex)?$/i.test(path
 const isElixirConfig = (path: string) => /(?:^|\/)config\/[^/]+\.exs$/i.test(path);
 const isDevOrTestConfig = (path: string) =>
   /(?:^|\/)config\/(?:dev|test)(?:\.[^/]+)?\.exs$/i.test(path);
+const isBaseConfig = (path: string) => /(?:^|\/)config\/config\.exs$/i.test(path);
 const isProdRuntimeConfig = (path: string) =>
   /(?:^|\/)config\/(?:prod|runtime|releases|prod\.secret)\.exs$/i.test(path);
 
@@ -126,6 +130,12 @@ function stripLineComment(line: string): string {
     }
   }
   return line;
+}
+
+/** True when a value is non-empty after trimming quotes. */
+function isNonEmptyValue(raw: string | undefined): boolean {
+  if (raw === undefined) return false;
+  return raw.trim().replace(/^["']|["']$/g, "") !== "";
 }
 
 /** True when a value is a non-empty literal (not empty and not solely a variable reference). */
@@ -177,22 +187,25 @@ function isMixReleaseDockerfile(stages: readonly Stage[]): boolean {
 // ---------------------------------------------------------------------------------------------
 // Dockerfile checks
 
-function dockerfileHits(
-  path: string,
-  stages: readonly Stage[],
-  clustering: boolean,
-): { hits: Hit[]; hasMixRelease: boolean } {
+function dockerfileHits(path: string, stages: Stage[]): { hits: Hit[]; hasMixRelease: boolean } {
   const hits: Hit[] = [];
   const finalStage = stages.at(-1);
+  const inFinalChain = new Set(finalChain(stages));
   const hasMixRelease = isMixReleaseDockerfile(stages);
 
   for (const stage of stages) {
     const isFinal = stage === finalStage;
+    const persistsInFinal = inFinalChain.has(stage);
     let mixReleaseLine: number | undefined;
     let cookieRemovedInStage = false;
     let sameRunRemoved = false;
 
-    for (const { keyword, args, line } of stage.instructions) {
+    for (let idx = 0; idx < stage.instructions.length; idx++) {
+      const { keyword, args, line } = stage.instructions[idx] as Stage["instructions"][number];
+      const hasSubsequentRun = stage.instructions
+        .slice(idx + 1)
+        .some((later) => later.keyword === "RUN");
+
       if (keyword === "RUN" && /\bmix\s+release\b/.test(args)) {
         mixReleaseLine = line;
         if (deletesCookie(args)) {
@@ -205,26 +218,46 @@ function dockerfileHits(
 
       if (keyword === "ENV" || keyword === "ARG") {
         for (const [name, value] of envPairs(keyword, args)) {
-          if (name === "RELEASE_COOKIE" && isBakedLiteral(value)) {
+          const isFinalEnvPersist = keyword === "ENV" && persistsInFinal && isNonEmptyValue(value);
+          const isArgHistoryLeak = keyword === "ARG" && (isBakedLiteral(value) || hasSubsequentRun);
+          const isOtherBakedEnv = keyword === "ENV" && !persistsInFinal && isBakedLiteral(value);
+
+          if (
+            name === "RELEASE_COOKIE" &&
+            (isFinalEnvPersist || isArgHistoryLeak || isOtherBakedEnv)
+          ) {
             hits.push({
               rule: "baked-cookie",
               severity: "high",
               category: "secret",
               title: `RELEASE_COOKIE is baked into ${path}`,
-              description: `${path} sets ${keyword} RELEASE_COOKIE to a literal value. Anyone who can pull the image can read the Erlang distribution cookie and execute arbitrary code on connected BEAM nodes.`,
+              description:
+                keyword === "ARG" && hasSubsequentRun && !isBakedLiteral(value)
+                  ? `${path} declares ARG RELEASE_COOKIE before a RUN step, which records the build-arg value in the image build history where anyone who pulls the image can read it.`
+                  : keyword === "ENV" && persistsInFinal && !isBakedLiteral(value)
+                    ? `${path} persists RELEASE_COOKIE into the final image's ENV (even via $VAR expansion from ARG), storing the Erlang distribution cookie in image metadata.`
+                    : `${path} sets ${keyword} RELEASE_COOKIE to a literal value. Anyone who can pull the image can read the Erlang distribution cookie and execute arbitrary code on connected BEAM nodes.`,
               remediation:
-                "Remove RELEASE_COOKIE from the Dockerfile. Keep RELEASE_DISTRIBUTION=none by default, or inject RELEASE_COOKIE only at runtime from OpsCrew's secret store when clustering is opted in.",
+                "Remove RELEASE_COOKIE from the Dockerfile. Keep RELEASE_DISTRIBUTION=none (the default for single-node Mix Releases), or inject RELEASE_COOKIE only at runtime from OpsCrew's secret store.",
               file: path,
               line,
               match: `dockerfile-${keyword}-RELEASE_COOKIE`,
             });
-          } else if (name === "SECRET_KEY_BASE" && isBakedLiteral(value)) {
+          } else if (
+            name === "SECRET_KEY_BASE" &&
+            (isFinalEnvPersist || isArgHistoryLeak || isOtherBakedEnv)
+          ) {
             hits.push({
               rule: "baked-secret-key-base",
               severity: "high",
               category: "secret",
               title: `SECRET_KEY_BASE is baked into ${path}`,
-              description: `${path} sets ${keyword} SECRET_KEY_BASE to a literal value. Anyone who can pull the image can forge Phoenix session cookies, signed tokens, and LiveView state.`,
+              description:
+                keyword === "ARG" && hasSubsequentRun && !isBakedLiteral(value)
+                  ? `${path} declares ARG SECRET_KEY_BASE before a RUN step, which records the build-arg value in the image build history where anyone who pulls the image can read it.`
+                  : keyword === "ENV" && persistsInFinal && !isBakedLiteral(value)
+                    ? `${path} persists SECRET_KEY_BASE into the final image's ENV (even via $VAR expansion from ARG), storing the signing key in image metadata.`
+                    : `${path} sets ${keyword} SECRET_KEY_BASE to a literal value. Anyone who can pull the image can forge Phoenix session cookies, signed tokens, and LiveView state.`,
               remediation:
                 'Remove SECRET_KEY_BASE from the Dockerfile and read it at runtime in config/runtime.exs via System.fetch_env!("SECRET_KEY_BASE"). Rotate the exposed secret if the image was pushed.',
               file: path,
@@ -260,7 +293,7 @@ function dockerfileHits(
             title: "EPMD port 4369 is exposed in the Dockerfile",
             description: `${path} exposes TCP port 4369 (Erlang Port Mapper Daemon). Exposing EPMD lets external callers discover BEAM node names and distribution ports.`,
             remediation:
-              "Remove 4369 from EXPOSE, set ERL_EPMD_ADDRESS=127.0.0.1, and keep RELEASE_DISTRIBUTION=none unless clustering over a private network.",
+              "Remove 4369 from EXPOSE, set ERL_EPMD_ADDRESS=127.0.0.1, and keep RELEASE_DISTRIBUTION=none.",
             file: path,
             line,
             match: "dockerfile-EXPOSE-4369",
@@ -300,8 +333,6 @@ function dockerfileHits(
     }
   }
 
-  // Silence unused parameter lint while keeping signature extensible for per-stage clustering checks
-  void clustering;
   return { hits, hasMixRelease };
 }
 
@@ -346,7 +377,7 @@ function vmArgsHits(file: ElixirRuntimeFile): Hit[] {
         title: `Static Erlang cookie baked in ${file.path}`,
         description: `${file.path} sets -setcookie to a literal value. Anyone who can read the repository or image can connect to the BEAM node and execute arbitrary code.`,
         remediation:
-          "Remove -setcookie from vm.args and inject RELEASE_COOKIE at runtime from OpsCrew's secret store (or keep RELEASE_DISTRIBUTION=none).",
+          "Remove -setcookie from vm.args and keep RELEASE_DISTRIBUTION=none (or inject RELEASE_COOKIE at runtime from OpsCrew's secret store).",
         file: file.path,
         line: index + 1,
         match: "vm-args-setcookie",
@@ -359,50 +390,81 @@ function vmArgsHits(file: ElixirRuntimeFile): Hit[] {
 // ---------------------------------------------------------------------------------------------
 // Elixir config files (`config/prod.exs`, `config/runtime.exs`, `config/config.exs`)
 
-/** True when an Elixir config line has a literal fallback or hardcoded string for `secret_key_base`. */
-function elixirConfigHits(file: ElixirRuntimeFile): {
+interface ElixirConfigResult {
   hits: Hit[];
   hasEndpoint: boolean;
   hasForceSsl: boolean;
-} {
+  safelyOverridesSecretKeyBase: boolean;
+}
+
+/** True when a prod/runtime config safely reads `SECRET_KEY_BASE` from env without a literal fallback. */
+function hasSafeSecretKeyBaseOverride(strippedText: string): boolean {
+  if (/\bSystem\.fetch_env!\(\s*["']SECRET_KEY_BASE["']\s*\)/.test(strippedText)) return true;
+  if (/\bSystem\.get_env\(\s*["']SECRET_KEY_BASE["']\s*\)\s*\|\|\s*raise\b/.test(strippedText)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Inspects an Elixir config file (`config/*.exs`) for baked `secret_key_base` (including
+ * multi-line literal fallbacks), `check_origin: false`, `Endpoint`, and `force_ssl`.
+ */
+function elixirConfigHits(file: ElixirRuntimeFile): ElixirConfigResult {
   const hits: Hit[] = [];
+  if (isDevOrTestConfig(file.path)) {
+    return {
+      hits,
+      hasEndpoint: false,
+      hasForceSsl: false,
+      safelyOverridesSecretKeyBase: false,
+    };
+  }
+
   const lines = splitLines(file.content);
   const stripped = lines.map((line) => stripLineComment(line));
   const joined = stripped.join("\n");
+  const lineAt = lineLocator(joined);
 
   const hasEndpoint = /\bconfig\s+:\w+\s*,\s*[\w.]*Endpoint\b/.test(joined);
   const hasForceSsl = /\bforce_ssl\s*:/.test(joined);
+  const safelyOverridesSecretKeyBase =
+    isProdRuntimeConfig(file.path) && hasSafeSecretKeyBaseOverride(joined);
 
-  if (isDevOrTestConfig(file.path)) {
-    return { hits, hasEndpoint: false, hasForceSsl: false };
+  const secretHitLines = new Set<number>();
+  const addSecretHit = (offset: number, match: string) => {
+    const line = lineAt(offset);
+    if (secretHitLines.has(line)) return;
+    secretHitLines.add(line);
+    hits.push(bakedSecretKeyBaseHit(file.path, line, match));
+  };
+
+  // Multi-line aware secret_key_base checks on comment-stripped text:
+  // 1. Direct literal `secret_key_base: "..."` or `secret_key_base:\n  "..."`
+  for (const m of joined.matchAll(/\bsecret_key_base\s*:\s*(?:"[^"\n]+"|'[^'\n]+')/g)) {
+    addSecretHit(m.index, "elixir-config-literal");
+  }
+  // 2. `System.get_env("SECRET_KEY_BASE", "literal")`
+  for (const m of joined.matchAll(
+    /\bSystem\.get_env\(\s*["']SECRET_KEY_BASE["']\s*,\s*(?:"[^"\n]+"|'[^'\n]+')\s*\)/g,
+  )) {
+    addSecretHit(m.index, "elixir-config-default-arg");
+  }
+  // 3. `System.get_env("SECRET_KEY_BASE") || "literal"` (including multi-line, NOT `|| raise`)
+  for (const m of joined.matchAll(
+    /\bSystem\.get_env\(\s*["']SECRET_KEY_BASE["']\s*\)\s*\|\|\s*(?!raise\b)(?:"[^"\n]+"|'[^'\n]+')/g,
+  )) {
+    addSecretHit(m.index, "elixir-config-fallback");
+  }
+  // 4. Local assignment `secret_key_base = "literal"` (single- or multi-line)
+  for (const m of joined.matchAll(
+    /(?:^|\n)[ \t]*secret_key_base\s*=\s*(?:"[^"\n]+"|'[^'\n]+')[ \t]*(?=\n|$)/g,
+  )) {
+    addSecretHit(m.index + (m[0].startsWith("\n") ? 1 : 0), "elixir-config-var-literal");
   }
 
+  // 5. `check_origin: false` in production config
   for (const [index, line] of stripped.entries()) {
-    const lineNumber = index + 1;
-    // 1. Direct literal `secret_key_base: "..."` or `secret_key_base: '...'`
-    if (/\bsecret_key_base\s*:\s*(?:"[^"\n]+"|'[^'\n]+')/.test(line)) {
-      hits.push(bakedSecretKeyBaseHit(file.path, lineNumber, "elixir-config-literal"));
-    }
-    // 2. `System.get_env("SECRET_KEY_BASE", "literal")`
-    else if (
-      /\bSystem\.get_env\(\s*["']SECRET_KEY_BASE["']\s*,\s*(?:"[^"\n]+"|'[^'\n]+')\s*\)/.test(line)
-    ) {
-      hits.push(bakedSecretKeyBaseHit(file.path, lineNumber, "elixir-config-default-arg"));
-    }
-    // 3. `System.get_env("SECRET_KEY_BASE") || "literal"` (NOT `|| raise "..."`)
-    else if (
-      /\bSystem\.get_env\(\s*["']SECRET_KEY_BASE["']\s*\)\s*\|\|\s*(?!raise\b)(?:"[^"\n]+"|'[^'\n]+')/.test(
-        line,
-      )
-    ) {
-      hits.push(bakedSecretKeyBaseHit(file.path, lineNumber, "elixir-config-fallback"));
-    }
-    // 4. Local assignment `secret_key_base = "literal"`
-    else if (/^\s*secret_key_base\s*=\s*(?:"[^"\n]+"|'[^'\n]+')\s*$/.test(line)) {
-      hits.push(bakedSecretKeyBaseHit(file.path, lineNumber, "elixir-config-var-literal"));
-    }
-
-    // 5. `check_origin: false` in production config
     if (/\bcheck_origin\s*:\s*false\b/.test(line)) {
       hits.push({
         rule: "check-origin-disabled",
@@ -413,24 +475,25 @@ function elixirConfigHits(file: ElixirRuntimeFile): {
         remediation:
           'Remove check_origin: false (Phoenix defaults to checking the endpoint host) or list the exact allowed origins, for example check_origin: ["https://app.example.com"].',
         file: file.path,
-        line: lineNumber,
+        line: index + 1,
         match: "check-origin-false",
       });
     }
   }
 
-  return { hits, hasEndpoint, hasForceSsl };
+  return { hits, hasEndpoint, hasForceSsl, safelyOverridesSecretKeyBase };
 }
 
 function bakedSecretKeyBaseHit(
   file: string | undefined,
   line: number | undefined,
   match: string,
+  severity: "high" | "medium" = "high",
 ): Hit {
   const place = file ?? "The container environment";
   return {
     rule: "baked-secret-key-base",
-    severity: "high",
+    severity,
     category: "secret",
     title: "Phoenix SECRET_KEY_BASE is hardcoded or has a literal fallback",
     description: `${place} assigns a literal value or literal fallback to SECRET_KEY_BASE. Anyone who can read the repository or container image can forge signed cookies, tokens, and LiveView sessions.`,
@@ -519,20 +582,11 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
   const clustering = input.clustering === true;
   const hits: Hit[] = [];
 
-  // Normalize files with explicit `kind: "dockerfile"` so `startModel` parses them too.
-  const normalized: StartFile[] = [];
   const dockerfileEntries: { path: string; stages: Stage[] }[] = [];
 
   for (const file of input.files) {
     if (file.kind === "dockerfile" || isDockerfile(file.path)) {
-      const stages = stagesOf(file.content);
-      dockerfileEntries.push({ path: file.path, stages });
-      normalized.push({
-        path: file.kind === "dockerfile" && !isDockerfile(file.path) ? "Dockerfile" : file.path,
-        content: file.content,
-      });
-    } else {
-      normalized.push(file);
+      dockerfileEntries.push({ path: file.path, stages: stagesOf(file.content) });
     }
   }
 
@@ -541,7 +595,7 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
   let anyMixReleaseDockerfile = false;
 
   for (const { path, stages } of dockerfileEntries) {
-    const df = dockerfileHits(path, stages, clustering);
+    const df = dockerfileHits(path, stages);
     hits.push(...df.hits);
     if (df.hasMixRelease) anyMixReleaseDockerfile = true;
     for (const stage of finalChain(stages)) {
@@ -554,9 +608,6 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
       }
     }
   }
-
-  // Keep startModel check for any start scripts (unused directly except env/vm.args/scripts).
-  void startModel;
 
   // Check scripts (`rel/env.sh*`, `*.sh`) and `rel/vm.args*`.
   for (const file of input.files) {
@@ -573,7 +624,7 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
             title: `RELEASE_COOKIE is hardcoded in ${file.path}`,
             description: `${file.path} sets RELEASE_COOKIE to a literal value (or literal fallback). Anyone who can read the repository or image can connect to the BEAM node.`,
             remediation:
-              "Remove the hardcoded cookie from the script and inject RELEASE_COOKIE at runtime from OpsCrew's secret store.",
+              "Remove the hardcoded cookie from the script and keep RELEASE_DISTRIBUTION=none (or inject RELEASE_COOKIE at runtime from OpsCrew's secret store).",
             ...where,
             match: "script-RELEASE_COOKIE",
           });
@@ -599,7 +650,7 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
         description:
           "RELEASE_COOKIE is present as a literal value in the static environment configuration instead of being injected from OpsCrew's secret store at runtime.",
         remediation:
-          "Keep RELEASE_DISTRIBUTION=none by default, or supply RELEASE_COOKIE only through OpsCrew's secret store at runtime.",
+          "Keep RELEASE_DISTRIBUTION=none (the default for single-node deploys), or supply RELEASE_COOKIE only through OpsCrew's secret store at runtime.",
         match: "env-RELEASE_COOKIE",
       });
     } else if (name === "SECRET_KEY_BASE" && isBakedLiteral(value)) {
@@ -622,7 +673,7 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
         description:
           "RELEASE_DISTRIBUTION is not set to none. Leaving Erlang distribution enabled opens a BEAM distribution listener that allows remote code execution to anyone who obtains the cookie.",
         remediation:
-          "Set RELEASE_DISTRIBUTION=none in the runtime environment (the default for single-node Mix Releases), or explicitly opt in to clustering with a private interface, pinned distribution port range, and runtime-injected RELEASE_COOKIE.",
+          "Set RELEASE_DISTRIBUTION=none in the runtime environment (the default for single-node Mix Releases; remove any RELEASE_DISTRIBUTION=name/sname override in rel/env.sh or the Dockerfile).",
         ...whereOf({ value: dist.value, ...dist.where }),
         match: "release-distribution-enabled",
       });
@@ -635,8 +686,7 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
         title: "RELEASE_DISTRIBUTION is not set to none",
         description:
           "Mix Releases default to RELEASE_DISTRIBUTION=sname when RELEASE_DISTRIBUTION is unset, starting EPMD and opening an unpinned Erlang distribution listener. Setting ERL_EPMD_ADDRESS=127.0.0.1 alone does not close the distribution listener.",
-        remediation:
-          'Set ENV RELEASE_DISTRIBUTION="none" in the Dockerfile runtime stage (or explicitly enable clustering with inet_dist_use_interface and inet_dist_listen_min/max pinned).',
+        remediation: 'Set ENV RELEASE_DISTRIBUTION="none" in the Dockerfile runtime stage.',
         ...(dfPath !== undefined ? { file: dfPath } : {}),
         match: "release-distribution-unset",
       });
@@ -704,17 +754,41 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
   let sawProdConfig = false;
   let sawEndpoint = false;
   let sawForceSsl = false;
+  let hasSafeProdSecretOverride = false;
   let firstProdConfigFile: string | undefined;
+  const configHits: { file: string; hits: Hit[] }[] = [];
 
   for (const file of input.files) {
     if (!isElixirConfig(file.path)) continue;
     const result = elixirConfigHits(file);
-    hits.push(...result.hits);
+    configHits.push({ file: file.path, hits: result.hits });
     if (result.hasEndpoint) sawEndpoint = true;
     if (result.hasForceSsl) sawForceSsl = true;
+    if (result.safelyOverridesSecretKeyBase) hasSafeProdSecretOverride = true;
     if (isProdRuntimeConfig(file.path)) {
       sawProdConfig = true;
       firstProdConfigFile ??= file.path;
+    }
+  }
+
+  // Legacy Phoenix generators put a compile-time `secret_key_base` in `config/config.exs` and
+  // override it in `config/runtime.exs` or `config/prod.exs` from env. Downgrade `config/config.exs`
+  // literal findings to `medium` when a prod/runtime config safely overrides from env.
+  for (const entry of configHits) {
+    for (const hit of entry.hits) {
+      if (
+        hasSafeProdSecretOverride &&
+        hit.rule === "baked-secret-key-base" &&
+        isBaseConfig(entry.file)
+      ) {
+        hits.push({
+          ...hit,
+          severity: "medium",
+          description: `${entry.file} contains a legacy literal secret_key_base, though production config overrides it from SECRET_KEY_BASE. Remove the literal from ${entry.file} so no fallback key remains in the repository.`,
+        });
+      } else {
+        hits.push(hit);
+      }
     }
   }
 
@@ -735,7 +809,5 @@ export function checkElixirRuntimeConfig(input: ElixirRuntimeConfigInput): Findi
     });
   }
 
-  // Suppress unused helper lint if basename wasn't needed
-  void basename;
   return sortFindings(hits.map(toFinding));
 }

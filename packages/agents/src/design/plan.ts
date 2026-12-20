@@ -382,7 +382,8 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
         ? "generated"
         : addressVariable(variable.name) &&
             variable.name !== "DEFAULT_URI" &&
-            variable.name !== "WP_HOME"
+            variable.name !== "WP_HOME" &&
+            variable.name !== "PHX_HOST"
           ? "derived"
           : "user",
       // A code default for a secret is a development placeholder: production needs a value.
@@ -422,6 +423,12 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   if (facts.frameworks.some((f) => f.name === "symfony")) {
     env.set("APP_ENV", derived("APP_ENV", false));
     env.set("DEFAULT_URI", derived("DEFAULT_URI", false));
+  }
+  // Phoenix (087) reads PHX_HOST in config/runtime.exs for Endpoint url: [host: host] and
+  // check_origin matching; without it mix phx.gen.release falls back to "example.com" and
+  // LiveView/Channel WebSockets fail with 403.
+  if (facts.frameworks.some((f) => f.name === "phoenix")) {
+    env.set("PHX_HOST", derived("PHX_HOST", false));
   }
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.

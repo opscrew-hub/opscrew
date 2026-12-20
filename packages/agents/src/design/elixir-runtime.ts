@@ -90,14 +90,11 @@ export function elixirSetFlags(flags: readonly string[] | undefined): ElixirSetF
       const settable = meant !== undefined && SET_FIELDS.has(meant);
       throw new OpsCrewError(
         "INVALID_INPUT",
-        written === undefined && settable
+        settable
           ? `--set ${flag} is not how opscrew design takes an Elixir setting.`
           : `--set ${flag} names no Elixir setting opscrew design takes.`,
         {
-          hint:
-            written === undefined && settable
-              ? `Write it as --set build.${meant}=<value>.`
-              : `Use ${takes}.`,
+          hint: settable ? `Write it as --set build.${meant}=<value>.` : `Use ${takes}.`,
         },
       );
     }
@@ -213,14 +210,17 @@ export function designElixirBuild(input: ElixirBuildInput): ElixirBuildDesign {
   const warnings: string[] = [];
   const lines: string[] = [];
 
-  const explicitElixir =
-    set.elixirVersion ?? declared?.settings.elixirVersion ?? recorded?.elixirVersion;
-  const explicitOtp = set.otpVersion ?? declared?.settings.otpVersion ?? recorded?.otpVersion;
+  // Only `--set` and `opscrew/declared.yaml` are explicit overrides; `recorded` from the
+  // previous plan is kept only while it satisfies the current `mix.exs` floor and OTP compatibility.
+  const explicitElixir = set.elixirVersion ?? declared?.settings.elixirVersion;
+  const explicitOtp = set.otpVersion ?? declared?.settings.otpVersion;
 
   if (builder !== "generated-dockerfile") {
     const ignored = [
-      ...(explicitElixir !== undefined ? ["elixirVersion"] : []),
-      ...(explicitOtp !== undefined ? ["otpVersion"] : []),
+      ...(explicitElixir !== undefined || recorded?.elixirVersion !== undefined
+        ? ["elixirVersion"]
+        : []),
+      ...(explicitOtp !== undefined || recorded?.otpVersion !== undefined ? ["otpVersion"] : []),
     ];
     if (ignored.length > 0) {
       warnings.push(
@@ -230,26 +230,33 @@ export function designElixirBuild(input: ElixirBuildInput): ElixirBuildDesign {
     return { settings: {}, lines, warnings };
   }
 
+  const recordedElixir =
+    recorded?.elixirVersion ??
+    (recorded?.runtime?.language === "elixir"
+      ? /^(\d+\.\d+)/.exec(recorded.runtime.version ?? "")?.[1]
+      : undefined);
+
   let elixirVersion: ElixirMinor;
   if (explicitElixir !== undefined) {
     elixirVersion = explicitElixir;
   } else if (signals.elixir?.from === "mix.exs") {
-    const recordedMinor =
-      recorded?.runtime?.language === "elixir"
-        ? /^(\d+\.\d+)/.exec(recorded.runtime.version ?? "")?.[1]
-        : undefined;
     const floorParts = parseMinor(signals.elixir.minor ?? signals.elixir.version);
-    const recParts = parseMinor(recordedMinor);
+    const recParts = parseMinor(recordedElixir);
     if (
-      isElixirMinor(recordedMinor) &&
+      isElixirMinor(recordedElixir) &&
       (floorParts === undefined ||
         recParts === undefined ||
         compareMinor(recParts, floorParts) >= 0)
     ) {
-      elixirVersion = recordedMinor;
+      elixirVersion = recordedElixir;
     } else {
       const clamped = clampElixirMixFloor(signals.elixir.minor ?? signals.elixir.version);
       elixirVersion = clamped.elixir;
+      if (isElixirMinor(recordedElixir) && recordedElixir !== elixirVersion) {
+        warnings.push(
+          `${signals.elixir.file} requires Elixir ${signals.elixir.version}, newer than Elixir ${recordedElixir} recorded in opscrew/plan.yaml; moving to Elixir ${elixirVersion}.`,
+        );
+      }
       if (clamped.clampedAbove) {
         warnings.push(
           `${signals.elixir.file} asks for Elixir ${signals.elixir.version}, newer than OpsCrew's newest pinned Mix Release builder (${elixirVersion}). Using Elixir ${elixirVersion}; or build with your own Dockerfile.`,
@@ -269,7 +276,7 @@ export function designElixirBuild(input: ElixirBuildInput): ElixirBuildDesign {
     }
     elixirVersion = minor;
   } else {
-    const runtimeMinor = /^(\d+\.\d+)/.exec(input.runtime.version ?? "")?.[1];
+    const runtimeMinor = recordedElixir ?? /^(\d+\.\d+)/.exec(input.runtime.version ?? "")?.[1];
     if (runtimeMinor !== undefined && !isElixirMinor(runtimeMinor)) {
       throw new OpsCrewError(
         "INVALID_INPUT",
@@ -295,6 +302,15 @@ export function designElixirBuild(input: ElixirBuildInput): ElixirBuildDesign {
       );
     }
     otpVersion = explicitOtp;
+  } else if (recorded?.otpVersion !== undefined) {
+    if (compatibleOtp.includes(recorded.otpVersion)) {
+      otpVersion = recorded.otpVersion;
+    } else {
+      otpVersion = ELIXIR_DEFAULT_OTP[elixirVersion];
+      warnings.push(
+        `opscrew/plan.yaml recorded Erlang/OTP ${recorded.otpVersion}, which is not compatible with Elixir ${elixirVersion} (supported OTP: ${listText(compatibleOtp)}); switching to Erlang/OTP ${otpVersion}.`,
+      );
+    }
   } else if (signals.otp?.major !== undefined) {
     if (isOtpMajor(signals.otp.major) && compatibleOtp.includes(signals.otp.major)) {
       otpVersion = signals.otp.major;
@@ -369,15 +385,24 @@ export async function checkElixirApp(
 ): Promise<ElixirCheckResult> {
   const dir = appDirOf(facts);
   const files: ElixirRuntimeFile[] = [];
-  for (const rel of ELIXIR_CHECK_FILES) {
-    const repoPath = under(dir, rel);
+  const seen = new Set<string>();
+  const addIfExists = async (repoPath: string, kind?: "dockerfile") => {
+    if (seen.has(repoPath)) return false;
     const content = await readTextIfExists(join(root, ...repoPath.split("/")));
-    if (content !== undefined) files.push({ path: repoPath, content });
+    if (content === undefined) return false;
+    seen.add(repoPath);
+    files.push({ path: repoPath, content, ...(kind === undefined ? {} : { kind }) });
+    return true;
+  };
+  for (const rel of ELIXIR_CHECK_FILES) {
+    const foundInApp = await addIfExists(under(dir, rel));
+    // Monorepo / umbrella sub-apps often share root `config/` or `rel/` files.
+    if (!foundInApp && dir !== ".") {
+      await addIfExists(rel);
+    }
   }
   if (plan.app.build?.builder === "own-dockerfile") {
-    const dfPath = plan.app.dockerfile;
-    const content = await readTextIfExists(join(root, ...dfPath.split("/")));
-    if (content !== undefined) files.push({ path: dfPath, content, kind: "dockerfile" });
+    await addIfExists(plan.app.dockerfile, "dockerfile");
   }
   if (files.length === 0) return { refused: [], warnings: [] };
 

@@ -11,7 +11,12 @@ import {
   type TestPhaseDeps,
 } from "../testing";
 import { chooseBuilder, runtimeLanguageOf } from "./builder";
-import { clampElixirMixFloor, designElixirBuild, elixirSetFlags } from "./elixir-runtime";
+import {
+  checkElixirApp,
+  clampElixirMixFloor,
+  designElixirBuild,
+  elixirSetFlags,
+} from "./elixir-runtime";
 import { runDesign } from "./run";
 
 const PHOENIX_MIX = (elixirReq = "~> 1.15") =>
@@ -100,6 +105,14 @@ describe("elixirSetFlags & clampElixirMixFloor", () => {
     );
     expect(() => elixirSetFlags(["build.otpVersion=25"])).toThrow(/build\.otpVersion takes/);
     expect(() => elixirSetFlags(["elixirVersion=1.18"])).toThrow(/not how opscrew design takes/);
+    // Wrong-case build.elixirversion gives the exact build.elixirVersion hint
+    let hint = "";
+    try {
+      elixirSetFlags(["build.elixirversion=1.18"]);
+    } catch (error) {
+      hint = (error as { hint?: string }).hint ?? "";
+    }
+    expect(hint).toBe("Write it as --set build.elixirVersion=<value>.");
   });
 
   it("treats mix.exs versions as a floor clamped to ELIXIR_VERSIONS", () => {
@@ -205,7 +218,7 @@ describe("chooseBuilder & designElixirBuild", () => {
     });
     expect(fromExplicit.settings).toEqual({ elixirVersion: "1.19", otpVersion: "28" });
 
-    // 4. incompatible Elixir + OTP pair throws INVALID_INPUT
+    // 4. incompatible explicit Elixir + OTP pair throws INVALID_INPUT
     expect(() =>
       designElixirBuild({
         facts: phoenixFacts(),
@@ -216,6 +229,57 @@ describe("chooseBuilder & designElixirBuild", () => {
         command: "opscrew design",
       }),
     ).toThrow(/not compatible with Erlang\/OTP 28/);
+
+    // 5. B3(a): recorded elixirVersion 1.18 + mix.exs floor ~> 1.19 bumps to 1.19 with warning
+    const bumped = designElixirBuild({
+      facts: phoenixFacts({ runtimeVersions: { elixir: "1.19" } }),
+      signals: {
+        ...baseSignals,
+        elixir: { version: "1.19", minor: "1.19", from: "mix.exs", file: "mix.exs" },
+      },
+      builder: "generated-dockerfile",
+      runtime: { language: "elixir", version: "1.19" },
+      recorded: {
+        builder: "generated-dockerfile",
+        chosen: "auto",
+        reason: "x",
+        runtime: { language: "elixir", version: "1.18" },
+        probe: "bash",
+        elixirVersion: "1.18",
+        otpVersion: "27",
+      },
+      command: "opscrew design",
+    });
+    expect(bumped.settings).toEqual({ elixirVersion: "1.19", otpVersion: "27" });
+    expect(bumped.warnings.join("\n")).toContain("moving to Elixir 1.19");
+
+    // 6. B3(b): recorded otpVersion 28 incompatible with resolved Elixir 1.17 re-defaults to 27 with warning
+    const redefaultedOtp = designElixirBuild({
+      facts: phoenixFacts(),
+      signals: {
+        ...baseSignals,
+        elixir: {
+          version: "1.17.3",
+          minor: "1.17",
+          from: ".elixir-version",
+          file: ".elixir-version",
+        },
+      },
+      builder: "generated-dockerfile",
+      runtime: { language: "elixir", version: "1.17" },
+      recorded: {
+        builder: "generated-dockerfile",
+        chosen: "auto",
+        reason: "x",
+        runtime: { language: "elixir", version: "1.19" },
+        probe: "bash",
+        elixirVersion: "1.19",
+        otpVersion: "28",
+      },
+      command: "opscrew design",
+    });
+    expect(redefaultedOtp.settings).toEqual({ elixirVersion: "1.17", otpVersion: "27" });
+    expect(redefaultedOtp.warnings.join("\n")).toContain("switching to Erlang/OTP 27");
   });
 });
 
@@ -250,6 +314,11 @@ describe("runDesign: Elixir / Phoenix end-to-end (087)", () => {
     });
     expect(envByName.PHX_SERVER).toEqual({
       name: "PHX_SERVER",
+      secret: false,
+      source: "derived",
+    });
+    expect(envByName.PHX_HOST).toEqual({
+      name: "PHX_HOST",
       secret: false,
       source: "derived",
     });
@@ -299,5 +368,42 @@ describe("runDesign: Elixir / Phoenix end-to-end (087)", () => {
     await expect(
       runDesign(deps, { catalog: euCatalog(), setFlags: ["build.elixirVersion=1.18"] }),
     ).rejects.toThrow(/only for an Elixir app/);
+  });
+
+  it("checks root config/prod.exs fallback for a monorepo/umbrella subdir app", async () => {
+    const deps = await setupElixirRepo(phoenixFacts({ appDir: "apps/web", monorepo: true }), {
+      "apps/web/mix.exs": PHOENIX_MIX("~> 1.18"),
+      "config/prod.exs":
+        "import Config\nconfig :demo_phoenix, DemoPhoenixWeb.Endpoint, check_origin: false\n",
+    });
+    const plan = (
+      await runDesign(
+        await setupElixirRepo(phoenixFacts(), {
+          "mix.exs": PHOENIX_MIX("~> 1.18"),
+          "config/runtime.exs": CLEAN_RUNTIME_EXS,
+        }),
+        { catalog: euCatalog() },
+      )
+    ).plan;
+    const checked = await checkElixirApp(
+      deps.paths.root,
+      phoenixFacts({ appDir: "apps/web", monorepo: true }),
+      plan,
+      {
+        mixProject: true,
+        hasMixLock: true,
+        appName: "demo_phoenix",
+        phoenix: true,
+        liveView: false,
+        httpServer: "bandit",
+        ecto: true,
+        ectoSql: true,
+        migrationsAtStartup: false,
+        oban: false,
+        assetTools: [],
+        hasAssetsDeploy: false,
+      },
+    );
+    expect(checked.refused).toEqual([expect.stringContaining("check_origin is disabled")]);
   });
 });

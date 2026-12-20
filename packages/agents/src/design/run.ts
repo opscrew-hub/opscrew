@@ -28,6 +28,7 @@ import {
   caddyMemoryMb,
   checkGameServerAgent,
   type EdgeProxy,
+  ELIXIR_DEFAULT_PORT,
   edgeMemoryMb,
   edgeProxy,
   gameAgentTypedConfigLine,
@@ -77,6 +78,7 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
+import { checkElixirRuntimeConfig } from "@opscrew/secops";
 import {
   elixirRuntimeDockerfileOf,
   plannedPythonDockerfile,
@@ -1918,7 +1920,22 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         runtime: choice.runtime,
         render: (settings) => {
           const elixirBuild = appBuildOf({ ...choice, elixir: settings }, facts);
-          elixirRuntimeDockerfileOf(facts, { build: elixirBuild }, facts.port ?? 4000, builtApp);
+          const renderedDockerfile = elixirRuntimeDockerfileOf(
+            facts,
+            { build: elixirBuild },
+            facts.port ?? ELIXIR_DEFAULT_PORT,
+            builtApp,
+          );
+          const dockerfileFindings = checkElixirRuntimeConfig({
+            phoenix: detected.phoenix || facts.frameworks.some((f) => f.name === "phoenix"),
+            files: [{ path: "Dockerfile", content: renderedDockerfile }],
+          }).filter((f) => f.severity === "high" || f.severity === "critical");
+          if (dockerfileFindings.length > 0) {
+            throw new OpsCrewError(
+              "INTERNAL",
+              `Generated Elixir Dockerfile failed SecOps validation: ${dockerfileFindings.map((f) => `${f.ruleId}: ${f.title}`).join("; ")}`,
+            );
+          }
         },
         ...(recorded === undefined ? {} : { recorded }),
         ...(Object.keys(declaredElixir).length === 0
