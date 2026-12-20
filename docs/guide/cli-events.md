@@ -216,7 +216,8 @@ Event mode gives your client no way around a person's approval:
 ## Time-outs and closing the input
 
 - **Time-out:** a question unanswered for `--ui-timeout` minutes (15 by default) is cancelled, and
-  the command stops as it does when the person cancels that question. The limit starts again each
+  the command stops as it does when the person cancels that question. Its `result` keeps the
+  error's `code` and says that no answer came within the time limit. The limit starts again each
   time a question is sent again after `invalid`.
 - **Closing the input:** when your client closes the CLI's standard input, the open question is
   cancelled, and so is every later one, at once. Close it to stop a run that is waiting for an
