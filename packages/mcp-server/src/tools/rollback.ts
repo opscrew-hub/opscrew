@@ -164,7 +164,7 @@ export function registerRollbackTool(server: McpServer, deps: ResolvedMcpDeps): 
           });
         } catch (error) {
           // The agent's hint names `--confirm` and `--approve` for a script: never offered here.
-          withRefusalHint(error, `Nothing was rolled back. ${again}`);
+          return withRefusalHint(error, `Nothing was rolled back. ${again}`);
         }
         if (result.kind !== "rolled-back") {
           throw new Error(`rollback returned ${result.kind} for a rollback.`);

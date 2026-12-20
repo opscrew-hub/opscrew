@@ -93,7 +93,7 @@ export function registerRestoreTool(server: McpServer, deps: ResolvedMcpDeps): v
           };
         } catch (error) {
           // The agents' hint names `--confirm` and `--approve` for a script: never offered here.
-          withRefusalHint(
+          return withRefusalHint(
             error,
             `Nothing was changed. Call opscrew_restore again only when the user asks, or ask them to run \`${terminal}\` in their terminal.`,
           );
