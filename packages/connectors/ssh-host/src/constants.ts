@@ -184,6 +184,12 @@ export const PORTAINER_REPOSITORY = "portainer/portainer-ce";
 /** Portainer listens only on the server itself. */
 export const PORTAINER_PORT = 9443;
 
+/** The TCP port Beszel's monitoring agent listens on, on every server with Beszel. */
+export const BESZEL_AGENT_PORT = 45876;
+
+/** The TCP port of Grafana Alloy's HTTP server, on every server with Alloy. */
+export const ALLOY_HTTP_PORT = 12345;
+
 /**
  * OpsCrew's monitoring add-ons, each one per server: Beszel and Grafana Alloy (feature 017), and
  * the self-hosted monitoring stack (feature 020).

@@ -21,12 +21,14 @@ import {
   type AddonKind,
   ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_DESTINATIONS,
+  ALLOY_HTTP_PORT,
   ALLOY_NEEDS_FILE,
   ALLOY_SERVER_CONFIG,
   type AlloyDestination,
   APPS_DIR,
   addonDir,
   appDirs,
+  BESZEL_AGENT_PORT,
   checkKeyComment,
   DATA_DIR,
   DRILL_DIR,
@@ -1168,10 +1170,8 @@ function serverSshPorts(facts: HostFacts): number[] {
   return [...ports].sort((a, b) => a - b);
 }
 
-/** Well-known TCP ports used by OpsCrew's monitoring add-ons on a server. */
-const BESZEL_AGENT_PORT = 45876;
+/** Beszel's hub's TCP port on a server (its agent's and Alloy's are in `constants`). */
 const BESZEL_HUB_PORT = 8090;
-const ALLOY_HTTP_PORT = 12345;
 
 /**
  * Checks declared extra public ports (`app.publicPorts`, feature 067) against facts only the

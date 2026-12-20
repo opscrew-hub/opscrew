@@ -164,11 +164,13 @@ export {
   ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_CONF_DIR,
   ALLOY_DESTINATIONS_FILE,
+  ALLOY_HTTP_PORT,
   ALLOY_NEEDS_FILE,
   ALLOY_SERVER_CONFIG,
   ALLOY_SHARED_VERSION_FILE,
   addonDir,
   appDirs,
+  BESZEL_AGENT_PORT,
   CADDY_RELOAD,
   checkKeyComment,
   checkKeyLine,
@@ -567,7 +569,7 @@ export {
   type NetworkFilterRule,
   readNetworkFilter,
 } from "./network-filter";
-export { canonicalSshSource, isPublicAddress } from "./parse";
+export { canonicalSshSource, isPublicAddress, publishesHostPort } from "./parse";
 export {
   type AddonConnector,
   type AddonEnable,

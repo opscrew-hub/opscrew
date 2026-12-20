@@ -2,7 +2,13 @@
  * A native game's port offset (feature 094, plan.md D3): the ports already taken on its server,
  * and the smallest offset that moves every one of the game's ports onto free ones.
  */
-import type { AppRecord, HostFacts } from "@opscrew/connector-ssh-host";
+import {
+  ALLOY_HTTP_PORT,
+  type AppRecord,
+  BESZEL_AGENT_PORT,
+  type HostFacts,
+  publishesHostPort,
+} from "@opscrew/connector-ssh-host";
 import { listText } from "@opscrew/core";
 import { BESZEL_PORT, PORTAINER_PORT, TUNNEL_ORIGIN_PORT } from "@opscrew/iac-templates";
 import {
@@ -13,10 +19,11 @@ import {
   type LinuxGsmPort,
   linuxGsmOf,
   networkInterface,
+  WIREGUARD_FIRST_PORT,
 } from "@opscrew/plan-schema";
 
 /** Who holds each taken port, by `<port>/<protocol>`, such as `the app "inventory"`. */
-export type TakenPorts = ReadonlyMap<string, string>;
+export type TakenPorts = Pick<ReadonlyMap<string, string>, "get" | "has">;
 
 /** The offsets design tries, in steps of 10 (plan.md Q2). */
 const OFFSET_STEP = 10;
@@ -25,7 +32,16 @@ const OFFSET_STEP = 10;
 const WEB_PORTS = ["80/tcp", "443/tcp", "443/udp"];
 
 /** The ports of the first app's plan {@link takenPorts} reads. */
-export type FirstAppPorts = Pick<DeployPlan, "app" | "companions" | "gameServer" | "network">;
+export type FirstAppPorts = Pick<
+  DeployPlan,
+  "app" | "companions" | "gameServer" | "network" | "observability"
+>;
+
+/** What of the game's own plan runs on its server beside the game: its add-ons and its network. */
+export type OwnPlanPorts = Pick<DeployPlan, "network" | "observability">;
+
+/** OpsCrew's WireGuard interfaces' names: `wg-opscrew<port - WIREGUARD_FIRST_PORT>`. */
+const INTERFACE_RE = /^wg-opscrew(\d{1,5})$/;
 
 /** `<port>/<protocol>` of each entry, moved by `offset`. */
 function movedPorts(entries: readonly LinuxGsmPort[], offset: number): string[] {
@@ -34,21 +50,25 @@ function movedPorts(entries: readonly LinuxGsmPort[], offset: number): string[] 
 
 /**
  * The ports taken on a game's server (spec FR-9410), each with its holder: SSH, OpsCrew's web edge,
- * WireGuard (the first app's network on this server, and the sockets of OpsCrew's interfaces),
- * the add-ons, the other active records' public ports, the first app's public and LinuxGSM ports
- * from its plan (`first`), Docker's publications, and the listeners on every address, the loopback
- * one included. The game `self`'s own record and listeners are left out.
+ * WireGuard (the network of the first app's plan and of the game's own, `own`, on this server, and
+ * OpsCrew's interfaces there or in the host record, up or not), the add-ons (Beszel's agent and
+ * Alloy whenever a plan turns them on, running or not), the other active records' public ports,
+ * the first app's public and LinuxGSM ports from its plan (`first`), Docker's publications, and
+ * the listeners on every address, the loopback one included. The game `self`'s own record and
+ * listeners are left out.
  */
 export function takenPorts(
   facts: HostFacts,
   first: FirstAppPorts | undefined,
   records: readonly AppRecord[],
   self: string,
+  own?: OwnPlanPorts,
 ): TakenPorts {
   const taken = new Map<string, string>();
   const add = (port: string, holder: string) => {
     if (!taken.has(port)) taken.set(port, holder);
   };
+  const plans = [first, own].filter((plan): plan is OwnPlanPorts => plan !== undefined);
 
   const ssh = new Set(facts.sshd?.ports ?? []);
   for (const listener of facts.listeners) {
@@ -59,15 +79,31 @@ export function takenPorts(
   for (const port of WEB_PORTS) add(port, "OpsCrew's web edge");
 
   const wireguard = "an OpsCrew WireGuard private network";
-  const member = first?.network?.members.find((entry) => entry.name === APP_SERVER);
-  if (member !== undefined) add(`${member.port}/udp`, wireguard);
-
-  if (facts.portainer.installed || facts.portainer.running)
-    add(`${PORTAINER_PORT}/tcp`, "Portainer");
-  if (facts.addons.beszel.installed || facts.addons.beszel.running) {
-    add(`${BESZEL_PORT}/tcp`, "Beszel's monitoring hub");
+  for (const plan of plans) {
+    const member = plan.network?.members.find((entry) => entry.name === APP_SERVER);
+    if (member !== undefined) add(`${member.port}/udp`, wireguard);
   }
-  if (facts.tunnels.some((tunnel) => tunnel.installed || tunnel.running)) {
+  for (const iface of [
+    ...facts.wireguardInterfaces,
+    ...Object.keys(facts.record?.networks ?? {}),
+  ]) {
+    const index = INTERFACE_RE.exec(iface)?.[1];
+    if (index !== undefined) add(`${WIREGUARD_FIRST_PORT + Number(index)}/udp`, wireguard);
+  }
+
+  const on = (addon: { installed: boolean; running: boolean }) => addon.installed || addon.running;
+  if (on(facts.portainer)) add(`${PORTAINER_PORT}/tcp`, "Portainer");
+  if (on(facts.addons.beszel)) add(`${BESZEL_PORT}/tcp`, "Beszel's monitoring hub");
+  if (on(facts.addons.beszel) || plans.some((plan) => plan.observability?.beszel?.enabled)) {
+    add(`${BESZEL_AGENT_PORT}/tcp`, "Beszel's monitoring agent");
+  }
+  const alloy = (plan: OwnPlanPorts) =>
+    plan.observability?.grafanaCloud?.enabled === true ||
+    plan.observability?.monitoring?.enabled === true;
+  if (on(facts.addons.alloy) || plans.some(alloy)) {
+    add(`${ALLOY_HTTP_PORT}/tcp`, "Grafana Alloy's monitoring agent");
+  }
+  if (facts.tunnels.some(on)) {
     add(`${TUNNEL_ORIGIN_PORT}/tcp`, "OpsCrew's Cloudflare Tunnel connector");
   }
 
@@ -85,23 +121,15 @@ export function takenPorts(
     }
   }
 
-  for (const container of facts.containers) {
-    for (const mapping of container.ports.split(",")) {
-      const match = /:(\d+)(?:-(\d+))?->\d+(?:-\d+)?\/(tcp|udp)\s*$/.exec(mapping);
-      if (match === null) continue;
-      const low = Number(match[1]);
-      const high = match[2] === undefined ? low : Number(match[2]);
-      for (let port = low; port <= high; port += 1) {
-        add(`${port}/${match[3]}`, `the container ${container.name}`);
-      }
-    }
-  }
-
+  const listening = new Map<string, string>();
   for (const listener of facts.listeners) {
     if (listener.linuxGsmApp === self) continue;
-    const holder =
+    const spec = `${listener.port}/${listener.proto}`;
+    if (listening.has(spec)) continue;
+    listening.set(
+      spec,
       listener.proto === "udp" &&
-      facts.wireguardInterfaces.includes(networkInterface({ port: listener.port }))
+        facts.wireguardInterfaces.includes(networkInterface({ port: listener.port }))
         ? wireguard
         : listener.linuxGsmApp !== undefined
           ? `the game "${listener.linuxGsmApp}"`
@@ -109,15 +137,31 @@ export function takenPorts(
             ? "a Docker container"
             : listener.process === ""
               ? "another program"
-              : `the program ${listener.process}`;
-    add(`${listener.port}/${listener.proto}`, holder);
+              : `the program ${listener.process}`,
+    );
   }
-  return taken;
+
+  // Docker's publications come after the plans and records, and before the listeners.
+  const holderOf = (spec: string): string | undefined => {
+    const known = taken.get(spec);
+    if (known !== undefined) return known;
+    const [port, protocol] = spec.split("/");
+    if (protocol === "tcp" || protocol === "udp") {
+      const container = facts.containers.find((item) =>
+        publishesHostPort(item.ports, Number(port), protocol),
+      );
+      if (container !== undefined) return `the container ${container.name}`;
+    }
+    return listening.get(spec);
+  };
+  return { get: holderOf, has: (spec) => holderOf(spec) !== undefined };
 }
 
 /**
  * The game's `portOffset` (spec FR-9411 and FR-9412) for its `entries`, given the `taken` ports
- * ({@link takenPorts}). Pure.
+ * ({@link takenPorts}). Pure, and design's only: the offset goes into the plan as
+ * `gameServer.linuxgsm.portOffset`, whose hash the approvals bind, and nothing picks it again at
+ * provision or apply time (Constitution I).
  * - **Installed** (`current` given): `current`, when every moved port is free; else a refusal
  *   naming each held port and its holder.
  * - **Not yet installed:** the smallest multiple of 10 from 0 to 1000 that moves every entry, the

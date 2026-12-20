@@ -1,9 +1,14 @@
-import type { HostFacts } from "@opscrew/connector-ssh-host";
+import { ALLOY_HTTP_PORT, BESZEL_AGENT_PORT, type HostFacts } from "@opscrew/connector-ssh-host";
 import { BESZEL_PORT, PORTAINER_PORT, TUNNEL_ORIGIN_PORT } from "@opscrew/iac-templates";
-import { type DeployPlan, GameServerSchema, LinuxGsmPortsSchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  GameServerSchema,
+  LinuxGsmPortsSchema,
+  WIREGUARD_FIRST_PORT,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { createdServerFacts, secondAppRecord, testPlan } from "../testing";
-import { pickGamePortOffset, type TakenPorts, takenPorts } from "./game-ports";
+import { type OwnPlanPorts, pickGamePortOffset, type TakenPorts, takenPorts } from "./game-ports";
 
 /** Valheim's ports (plan.md D2): the game port, and the query port the game derives from it. */
 const valheim = LinuxGsmPortsSchema.parse([
@@ -233,6 +238,66 @@ describe("takenPorts", () => {
     expect(ports.get(`${BESZEL_PORT}/tcp`)).toBe("Beszel's monitoring hub");
     expect(ports.get(`${TUNNEL_ORIGIN_PORT}/tcp`)).toBe("OpsCrew's Cloudflare Tunnel connector");
     expect(takenPorts(facts(), undefined, [], "game").has(`${PORTAINER_PORT}/tcp`)).toBe(false);
+  });
+
+  it("counts Beszel's agent and Alloy whenever a plan turns them on, running or not", () => {
+    // Only the add-ons `takenPorts` reads: the rest of `observability` doesn't matter here.
+    const withAddons = (observability: Record<string, { enabled: boolean }>) =>
+      ({ observability }) as unknown as OwnPlanPorts;
+    const agent = `${BESZEL_AGENT_PORT}/tcp`;
+    const alloy = `${ALLOY_HTTP_PORT}/tcp`;
+    const none = takenPorts(facts(), undefined, [], "game");
+    expect(none.has(agent)).toBe(false);
+    expect(none.has(alloy)).toBe(false);
+
+    const own = takenPorts(
+      facts(),
+      undefined,
+      [],
+      "game",
+      withAddons({ beszel: { enabled: true } }),
+    );
+    expect(own.get(agent)).toBe("Beszel's monitoring agent");
+    expect(own.has(alloy)).toBe(false);
+    const first = { ...testPlan(), ...withAddons({ grafanaCloud: { enabled: true } }) };
+    expect(takenPorts(facts(), first, [], "game").get(alloy)).toBe(
+      "Grafana Alloy's monitoring agent",
+    );
+    const monitoring = withAddons({ monitoring: { enabled: true } });
+    expect(takenPorts(facts(), undefined, [], "game", monitoring).has(alloy)).toBe(true);
+
+    // Installed and stopped on the server.
+    const base = createdServerFacts();
+    const stopped = takenPorts(
+      facts({ addons: { ...base.addons, alloy: { ...ADDON, running: false } } }),
+      undefined,
+      [],
+      "game",
+    );
+    expect(stopped.get(alloy)).toBe("Grafana Alloy's monitoring agent");
+  });
+
+  it("counts the game's own network and OpsCrew's interfaces in the host record, up or not", () => {
+    expect(WIREGUARD_FIRST_PORT).toBe(51820);
+    const own: OwnPlanPorts = {
+      network: {
+        members: [{ name: "app", address: "10.200.4.1", port: 51821, publicKey: "game" }],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+      },
+    };
+    const record = {
+      schemaVersion: 1 as const,
+      apps: ["other"],
+      opscrewVersion: "0.2.17",
+      changes: [],
+      networks: { "wg-opscrew3": "other" },
+    };
+    const ports = takenPorts(facts({ record }), undefined, [], "game", own);
+    expect(ports.get("51821/udp")).toBe("an OpsCrew WireGuard private network");
+    expect(ports.get("51823/udp")).toBe("an OpsCrew WireGuard private network");
+    expect(ports.has("51822/udp")).toBe(false);
   });
 
   it("counts Docker's publications, ranges included, on any address", () => {
