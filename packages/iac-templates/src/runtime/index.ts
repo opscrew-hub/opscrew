@@ -46,6 +46,7 @@ import {
   openlitespeedAdditionsFile,
   openlitespeedSite,
 } from "../edge/openlitespeed";
+import { elixirReadOnly, elixirTmpfs } from "../elixir/server";
 import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
 import { phpTmpfs } from "../php/server";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
@@ -352,6 +353,8 @@ export function renderCompose(
     ...phpTmpfs(plan),
     ...pythonTmpfs(plan),
     ...rubyTmpfs(plan),
+    ...elixirReadOnly(plan),
+    ...elixirTmpfs(plan),
     // Docker waits this long after SIGTERM: the drain, plus time to finish shutting down.
     stop_grace_period: `${appStopGraceSeconds(plan)}s`,
     ...memoryLimit(plan.app.memoryMb),
@@ -386,6 +389,8 @@ export function renderCompose(
     profiles: [name],
     ...environment(files),
     ...appVolumes(plan),
+    ...elixirReadOnly(plan),
+    ...elixirTmpfs(plan),
     ...oneOffStart(plan, command),
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
@@ -536,6 +541,8 @@ export function renderServerCompose(
       ...phpTmpfs(plan),
       ...pythonTmpfs(plan),
       ...rubyTmpfs(plan),
+      ...elixirReadOnly(plan),
+      ...elixirTmpfs(plan),
       stop_grace_period: `${appStopGraceSeconds(plan)}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),

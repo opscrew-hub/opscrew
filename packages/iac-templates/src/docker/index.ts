@@ -5,6 +5,12 @@ import {
   type ProjectFacts,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
+import {
+  type ElixirBuiltApp,
+  elixirAppFromFacts,
+  elixirDockerfile,
+  elixirReleaseCommand,
+} from "../elixir/dockerfile";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
 import { type RubyBuiltApp, rubyDockerfile } from "../ruby/dockerfile";
@@ -90,6 +96,12 @@ export interface DockerAssetOptions {
    * the plan sets `app.build.rubyRuntime`.
    */
   rubyApp?: RubyBuiltApp;
+  /**
+   * What detection found in an Elixir app's `mix.exs` / `mix.lock` (`detectElixirRuntime`,
+   * feature 087): OTP app name, Phoenix/LiveView, HTTP adapter (`bandit` vs `plug_cowboy`),
+   * Ecto release module, and asset deploy alias. Derived from `facts` when omitted.
+   */
+  elixirApp?: ElixirBuiltApp;
 }
 
 /** Port the container listens on for a stack. */
@@ -127,6 +139,24 @@ function rubyRuntimeImage(
     ...(options.resolveImageDigest === undefined
       ? {}
       : { resolveImageDigest: options.resolveImageDigest }),
+  });
+}
+
+/** The Dockerfile of a plan that builds an Elixir / Phoenix Mix Release image (feature 087). */
+function elixirRuntimeImage(facts: ProjectFacts, options: DockerAssetOptions): string {
+  const app = options.elixirApp ?? elixirAppFromFacts(facts);
+  const release =
+    options.app !== undefined
+      ? options.app.releaseCommand
+      : (facts.build.releaseCommand ?? elixirReleaseCommand(app));
+  return elixirDockerfile(facts, {
+    ...(options.app?.build === undefined ? {} : { build: options.app.build }),
+    app,
+    port: options.appPort,
+    planFile: planFilePath({ app: { key: options.app?.key } }, "prod"),
+    ...(release === undefined ? {} : { releaseCommand: release }),
+    ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
+    kept: keptFolders(options),
   });
 }
 
@@ -283,6 +313,23 @@ const RUBY_DOCKERIGNORE = [
   ".kamal",
 ];
 
+/**
+ * An Elixir app's local build output, kept out of OpsCrew's Mix Release image (feature 087):
+ * Mix fetches production dependencies and compiles the release from scratch in the builder stage.
+ */
+const ELIXIR_DOCKERIGNORE = [
+  "# Elixir: the image's build fetches deps and compiles the release itself.",
+  "_build",
+  "**/_build",
+  "deps",
+  "**/deps",
+  "erl_crash.dump",
+  "**/erl_crash.dump",
+  "*.ez",
+  "priv/static/assets",
+  "**/priv/static/assets",
+];
+
 /** {@link RUBY_DOCKERIGNORE} for an app in folder `dir` of the build context. */
 function rubyDockerignore(dir: string): string[] {
   const at = (path: string) => (dir === "." ? path : `${dir}/${path}`);
@@ -307,7 +354,8 @@ export function dockerignore(
 ): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
   const ruby = dockerfile && rubyRuntime !== undefined ? rubyDockerignore(appDirectory(facts)) : [];
-  return [...DOCKERIGNORE, ...php, ...ruby, ""].join("\n");
+  const elixir = dockerfile && facts.languages.includes("elixir") ? ELIXIR_DOCKERIGNORE : [];
+  return [...DOCKERIGNORE, ...php, ...ruby, ...elixir, ""].join("\n");
 }
 
 /**
@@ -378,6 +426,15 @@ export function renderDockerAssets(
       { path, content: rubyRuntimeImage(facts, rubyRuntime, options), kind: "docker" },
       ...context,
     ];
+  }
+  // An Elixir Mix Release image next: a plain Plug app has no JS/Python stack, and a Phoenix app
+  // with `assets/package.json` would otherwise read as a Node.js one.
+  const isElixir =
+    options.app?.build?.runtime.language === "elixir" ||
+    (options.elixirApp !== undefined && facts.languages.includes("elixir")) ||
+    (options.app?.build === undefined && facts.languages.includes("elixir"));
+  if (isElixir) {
+    return [{ path, content: elixirRuntimeImage(facts, options), kind: "docker" }, ...context];
   }
   const stack = detectStack(facts);
   if (stack === undefined) {

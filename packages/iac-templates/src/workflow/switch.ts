@@ -52,6 +52,7 @@ import {
   RELOAD_DIR,
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
+import { elixirKamalProxyFlags } from "../elixir/server";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import {
   drainSecondsOf,
@@ -878,7 +879,7 @@ function deployTimeoutSeconds(plan: DeployPlan): number {
  */
 function deployOptions(plan: DeployPlan, what?: string): string {
   const target = Math.max(TARGET_TIMEOUT_SECONDS, phpRequestTimeoutSeconds(plan) ?? 0);
-  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}`;
+  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}${elixirKamalProxyFlags(plan)}`;
 }
 
 const BUILDER_LABEL: Record<ImageBuilder, string> = {

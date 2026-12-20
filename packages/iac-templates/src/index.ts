@@ -60,6 +60,31 @@ export {
   type VercelRoutingContext,
   type VercelRoutingTranslation,
 } from "./edge/vercel-routing";
+export {
+  ELIXIR_DEFAULT_PORT,
+  ELIXIR_RELEASE_TMP,
+  ELIXIR_RUNTIME_USER,
+  ELIXIR_STOP_BUFFER_SECONDS,
+  ELIXIR_TMPFS,
+  type ElixirAssetTool,
+  type ElixirBuiltApp,
+  type ElixirHttpServer,
+  type ElixirImageBuild,
+  type ElixirImageOptions,
+  elixirAppFromFacts,
+  elixirDockerfile,
+  elixirReleaseCommand,
+  elixirStopGraceSeconds,
+  resolveElixirVersions,
+  validateElixirAppName,
+} from "./elixir/dockerfile";
+export {
+  elixirKamalProxyFlags,
+  elixirReadOnly,
+  elixirTmpfs,
+  isElixirGeneratedImage,
+  isElixirPlan,
+} from "./elixir/server";
 export * from "./gitea";
 export * from "./headscale";
 export * from "./hosting";

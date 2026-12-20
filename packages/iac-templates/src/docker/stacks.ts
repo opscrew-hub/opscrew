@@ -951,7 +951,11 @@ const RELEASE_TOOLS: readonly [RegExp, ReleaseTool][] = [
   [/^diesel\b/, OTHER_TOOL("Diesel migrations", "the Diesel CLI")],
   [/^sqlx\b/, OTHER_TOOL("sqlx migrations", "the sqlx CLI")],
   [/^sea-orm-cli\b/, OTHER_TOOL("SeaORM migrations", "the SeaORM CLI")],
-  [/^(?:mix\b|bin\/\w+ eval\b)/, OTHER_TOOL("Ecto migrations", "the Elixir release of the app")],
+  [
+    /^bin\/[a-z][a-z0-9_]* eval\b/,
+    OTHER_TOOL("Ecto migrations", "the Elixir release of the app", "elixir"),
+  ],
+  [/^mix\b/, OTHER_TOOL("Ecto migrations", "Mix and the Elixir build toolchain")],
   [/^dotnet\b/, OTHER_TOOL("EF Core migrations", "the .NET SDK and the dotnet-ef tool", "dotnet")],
 ];
 
@@ -1012,11 +1016,23 @@ export function imageReleaseCommand(
   build?: ImageBuild,
 ): ImageReleaseCommand {
   const command = facts.build.releaseCommand;
+  if (command === undefined) return {};
+  const plan = planFilePath({ app: { key } });
+  // Elixir Mix Release images run `bin/<app> eval "<App>.Release.migrate"` directly from `/app`,
+  // without Mix in the slim Debian runtime stage.
+  if (build?.runtime?.language === "elixir") {
+    const bare = bareCommand(command);
+    if (build.builder === "generated-dockerfile" && /^mix\b/.test(bare)) {
+      return {
+        notRun: `OpsCrew found Ecto migrations, but \`${command}\` runs \`mix\`, which is not included in the slim Mix Release runtime image. Add a release module (\`mix phx.gen.release\`) and set \`app.releaseCommand\` in ${plan} to \`bin/<app> eval "<App>.Release.migrate"\`.`,
+      };
+    }
+    return { command: inAppFolder(command, appDirectory(facts)) };
+  }
   const stack = detectStack(facts);
-  if (command === undefined || stack === undefined || stack === "static-spa") return {};
+  if (stack === undefined || stack === "static-spa") return {};
   const tool = releaseToolOf(command);
   const python = stack.startsWith("python-");
-  const plan = planFilePath({ app: { key } });
   if (tool !== undefined && tool.runtime !== (python ? "python" : "node")) {
     if (buildsLanguageOf(build, tool)) return { command };
     return { notRun: wrongImage(tool, stack, command, plan) };

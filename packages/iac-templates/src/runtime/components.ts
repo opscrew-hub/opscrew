@@ -29,6 +29,8 @@ import { RUNTIME_PASSWORD_ENV } from "../catalog/postgres-logins";
 import type { ServiceHealthcheck, ServiceSpec } from "../catalog/types";
 import { GENERATED_USERS } from "../docker/stacks";
 import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
+import { ELIXIR_RUNTIME_USER } from "../elixir/dockerfile";
+import { elixirReadOnly, elixirTmpfs, isElixirPlan } from "../elixir/server";
 import { PHP_RUNTIME_USER, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import { RUBY_RUNTIME_USER } from "../ruby/entrypoint";
@@ -656,6 +658,7 @@ export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
     case "generated-dockerfile":
       if (phpRuntimeOf(plan) !== undefined) return PHP_RUNTIME_USER;
       if (rubyRuntimeOf(plan) !== undefined) return RUBY_RUNTIME_USER;
+      if (isElixirPlan(plan)) return ELIXIR_RUNTIME_USER;
       return GENERATED_USERS[build.runtime.language === "python" ? "python" : "node"].owner;
     default:
       return undefined;
@@ -913,6 +916,11 @@ export interface ProcessBase {
   crontab: { volumes: string[] } | { configs: { source: string; target: string }[] };
   /** A worker's own mounts before {@link appVolumes}'s: the game's folders, read-only (162). */
   workerVolumes?: readonly string[];
+  /**
+   * False on Docker Swarm, where `docker stack deploy` does not support `tmpfs:` uid/mode options
+   * required by read-only Elixir containers (`RELEASE_TMP=/tmp/elixir`). Default true.
+   */
+  allowTmpfs?: boolean;
 }
 
 /**
@@ -941,6 +949,8 @@ export function renderProcesses(
       worker.enabled &&
       (server === APP_SERVER ? true : (worker.servers?.includes(server) ?? false)),
   );
+  const elixirHardening =
+    base.allowTmpfs === false ? {} : { ...elixirReadOnly(plan), ...elixirTmpfs(plan) };
   for (const worker of workers) {
     services[worker.name] = {
       image: base.image,
@@ -949,6 +959,7 @@ export function renderProcesses(
       ...base.environment("worker"),
       ...workerStart(plan, worker),
       ...appVolumes(plan, base.workerVolumes),
+      ...elixirHardening,
       stop_grace_period: `${worker.stopGraceSeconds}s`,
       deploy: { replicas: worker.count },
       ...end(worker.memoryMb),
@@ -965,6 +976,7 @@ export function renderProcesses(
       ...cronStart(plan),
       ...base.crontab,
       ...appVolumes(plan, "volumes" in base.crontab ? base.crontab.volumes : []),
+      ...elixirHardening,
       // supercronic reads its crontab once, when it starts.
       ...configLabel(crontab(plan)),
       stop_grace_period: "10s",

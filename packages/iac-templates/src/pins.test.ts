@@ -1,5 +1,11 @@
 import { readFile } from "node:fs/promises";
-import { AppBuildSchema, RUBY_VERSIONS } from "@opscrew/plan-schema";
+import {
+  AppBuildSchema,
+  ELIXIR_OTP_COMPAT,
+  ELIXIR_VERSIONS,
+  OTP_VERSIONS,
+  RUBY_VERSIONS,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   assetSha256,
@@ -35,6 +41,10 @@ import {
   ACTIONS,
   BUILDPACKS_OFFERS,
   detectStack,
+  ELIXIR_DEFAULT_OTP,
+  ELIXIR_RUNTIME_BASE,
+  ELIXIR_RUNTIME_IMAGES,
+  elixirBuilderImage,
   GITHUB_RUNNER_RELEASE,
   HUGO_RELEASE,
   IMAGES,
@@ -123,6 +133,7 @@ describe("pins.ts", () => {
       pgvector: "1.0.0-pg17-trixie",
       postgis: "17-3.7-alpine",
       composer: "2.11.2",
+      debianBookwormSlim: "bookworm-slim",
       roadrunner: "2025.1.15",
       phpExtensionInstaller: "2.13.4",
     });
@@ -175,10 +186,19 @@ describe("pins.ts", () => {
         "composer",
         "cloudflared",
         "curl",
+        "debianBookwormSlim",
         "dockerCli",
         "dockerDind",
         "dockerfileSyntax",
         "dragonfly",
+        "elixir117Otp26",
+        "elixir117Otp27",
+        "elixir118Otp26",
+        "elixir118Otp27",
+        "elixir118Otp28",
+        "elixir119Otp26",
+        "elixir119Otp27",
+        "elixir119Otp28",
         "redis",
         "garage",
         "gitea",
@@ -448,6 +468,61 @@ describe("pins.ts", () => {
     }
   });
 
+  it("pins hexpm/elixir on Debian Bookworm slim for every ELIXIR_OTP_COMPAT pair and debian:bookworm-slim for runtime", () => {
+    expect([...AppBuildSchema.shape.elixirVersion.unwrap().options]).toEqual([...ELIXIR_VERSIONS]);
+    expect([...AppBuildSchema.shape.otpVersion.unwrap().options]).toEqual([...OTP_VERSIONS]);
+    expect(Object.keys(ELIXIR_RUNTIME_IMAGES)).toEqual([...ELIXIR_VERSIONS]);
+
+    const pinned = Object.values(IMAGES).map(({ ref }) => ref);
+    expect(pinned).toContain(ELIXIR_RUNTIME_BASE.ref);
+    expect(parseImageRef(ELIXIR_RUNTIME_BASE.ref)).toMatchObject({
+      repo: "debian",
+      tag: "bookworm-slim",
+      digest: expect.stringMatching(HEX64),
+    });
+
+    const elixirPins = Object.values(IMAGES).filter(
+      ({ ref }) => parseImageRef(ref).repo === "hexpm/elixir",
+    );
+    const totalPairs = ELIXIR_VERSIONS.reduce(
+      (sum, minor) => sum + ELIXIR_OTP_COMPAT[minor].length,
+      0,
+    );
+    expect(elixirPins.length).toBe(totalPairs);
+
+    for (const elixir of ELIXIR_VERSIONS) {
+      const compatible = ELIXIR_OTP_COMPAT[elixir];
+      expect(compatible).toContain(ELIXIR_DEFAULT_OTP[elixir]);
+      expect(Object.keys(ELIXIR_RUNTIME_IMAGES[elixir]).sort()).toEqual([...compatible].sort());
+
+      for (const otp of OTP_VERSIONS) {
+        const pin = elixirBuilderImage(elixir, otp);
+        if (!compatible.includes(otp)) {
+          expect(pin, `${elixir}+${otp}`).toBeUndefined();
+          continue;
+        }
+        expect(pin, `${elixir}+${otp}`).toBeDefined();
+        const ref = pin?.ref as string;
+        expect(pinned, ref).toContain(ref);
+        const parsed = parseImageRef(ref);
+        expect(parsed).toMatchObject({
+          repo: "hexpm/elixir",
+          digest: expect.stringMatching(HEX64),
+        });
+        const match = /^(\d+\.\d+)\.(\d+)-erlang-(\d+)\.\d+.*-debian-bookworm-\d+-slim$/.exec(
+          parsed.tag,
+        );
+        expect(match, parsed.tag).not.toBeNull();
+        expect(match?.[1]).toBe(elixir);
+        expect(match?.[3]).toBe(otp);
+        // Elixir 1.18 + OTP 28 requires Elixir 1.18.4+
+        if (elixir === "1.18" && otp === "28") {
+          expect(Number(match?.[2])).toBeGreaterThanOrEqual(4);
+        }
+      }
+    }
+  });
+
   it("pins RoadRunner at a release every Octane takes without downloading another", () => {
     // Octane before 2.23 offers to download another rr for any version below 2023.3.0, which
     // RoadRunner 3.x is by number; a calendar release from 2023.3.0 passes every Octane's check.
@@ -544,6 +619,7 @@ describe("pins.ts", () => {
       rust: "1.98",
       dotnet: "10.0",
       java: "25",
+      elixir: "1.18",
     });
     const version = AppBuildSchema.shape.runtime.shape.version;
     for (const [language, value] of Object.entries(RUNTIME_DEFAULTS)) {
