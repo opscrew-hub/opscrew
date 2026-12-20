@@ -1812,6 +1812,10 @@ describe("connectDomain: the registry's own answer", () => {
       provider: "cloudflare-workers",
       workersDev: false,
     });
-    expect(updated.security.wafCustomRules).toBe(true);
+    expect(updated.security).toEqual({
+      ...existing.security,
+      httpAllowedFrom: "edge",
+      wafCustomRules: true,
+    });
   });
 });

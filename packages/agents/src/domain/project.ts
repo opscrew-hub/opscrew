@@ -172,12 +172,11 @@ export async function recordDomain(
   if (files.plan !== undefined) {
     const plan = files.plan;
     const switching = switchesToProxy(plan, hostname);
-    const leavingWorkersDev =
-      plan.target.provider === "cloudflare-workers" && plan.dns.provider === "none";
     const nextTarget =
       plan.target.provider === "cloudflare-workers" && plan.dns.provider === "none"
         ? { ...plan.target, workersDev: false }
         : plan.target;
+    const leavingWorkersDev = nextTarget !== plan.target;
     await writePlanIfChanged(deps, {
       ...plan,
       target: nextTarget,

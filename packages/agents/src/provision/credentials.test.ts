@@ -425,5 +425,23 @@ describe("setupCloudflareAccount", () => {
       code: "CREDENTIALS_INVALID",
       hint: expect.stringContaining("CLOUDFLARE_ACCOUNT_ID"),
     });
+
+    // When both CLOUDFLARE_ACCOUNT_ID and committed terraform.tfvars.json are set and differ, refuse.
+    const mismatch = await createTestPhaseDeps({
+      root: withTfvars.paths.root,
+      env: { CLOUDFLARE_ACCOUNT_ID: "b".repeat(32) },
+    });
+    const mismatchErr = await setupCloudflareAccount(
+      mismatch,
+      { cloudflare: multiAccount },
+      { plan },
+    ).catch((e: unknown) => e);
+    expect(mismatchErr).toMatchObject({
+      code: "CREDENTIALS_INVALID",
+      message: expect.stringContaining("CLOUDFLARE_ACCOUNT_ID"),
+    });
+    expect((mismatchErr as Error).message).toContain("terraform.tfvars.json");
+    expect((mismatchErr as Error).message).not.toContain("a".repeat(32));
+    expect((mismatchErr as Error).message).not.toContain("b".repeat(32));
   });
 });

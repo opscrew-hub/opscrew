@@ -530,12 +530,27 @@ export async function setupCloudflareAccount(
   if (api === null) throw missing("Cloudflare", requirement);
   const check = await api.verifyToken();
   if (!check.ok) throw invalid("Cloudflare", check.message, requirement);
-  const pinned =
-    options.accountId?.trim() ||
-    deps.env.CLOUDFLARE_ACCOUNT_ID?.trim() ||
-    (options.plan !== undefined
+  const envAccountId = deps.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const tfvarsAccountId =
+    options.plan !== undefined
       ? await committedAccountId(deps.paths.root, options.plan)
-      : undefined);
+      : undefined;
+  if (
+    options.accountId === undefined &&
+    envAccountId !== undefined &&
+    envAccountId !== "" &&
+    tfvarsAccountId !== undefined &&
+    envAccountId !== tfvarsAccountId
+  ) {
+    throw new OpsCrewError(
+      "CREDENTIALS_INVALID",
+      "CLOUDFLARE_ACCOUNT_ID does not match cloudflare_account_id in terraform.tfvars.json. Nothing was changed.",
+      {
+        hint: "Set CLOUDFLARE_ACCOUNT_ID to the account that holds this Worker, or unset it to use the account recorded in terraform.tfvars.json.",
+      },
+    );
+  }
+  const pinned = options.accountId?.trim() || envAccountId || tfvarsAccountId;
   if (pinned) return { accountId: pinned };
   const accounts = await api.listAccounts();
   const only = accounts.length === 1 ? accounts[0] : undefined;

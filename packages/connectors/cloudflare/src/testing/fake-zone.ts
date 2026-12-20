@@ -167,7 +167,6 @@ export class FakeZone {
   readonly sockets: FakeTailSocket[] = [];
   /** The Workers' figures since any time, by Worker name. */
   readonly figures = new Map<string, FakeWorkerFigures>();
-  /** The account's Workers, by name. */
   /** The account's `workers.dev` subdomain (`GET /accounts/{id}/workers/subdomain`); `undefined` = 404. */
   workersSubdomain: string | undefined = "opscrew-test";
   /** The Worker scripts in the account, by name. */
