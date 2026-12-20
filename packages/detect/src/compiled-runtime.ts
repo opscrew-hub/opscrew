@@ -160,7 +160,7 @@ function allGoModModules(goModText: string): Set<string> {
     const spec = inBlock ? line : /^require\s+(.+)$/.exec(line)?.[1];
     if (!spec || spec.startsWith("//")) continue;
     const match = /^(\S+)\s+v\S+/.exec(spec);
-    if (match?.[1]) modules.add(match[1].replace(/\/v\d+$/, ""));
+    if (match?.[1]) modules.add(match[1].replace(/(?:\/|\.)v\d+$/, ""));
   }
   return modules;
 }
@@ -260,12 +260,13 @@ async function detectJavaRuntimeWithFiles(
   const rawJavaVersion =
     buildTool === "maven"
       ? (capture(stripped, /<maven\.compiler\.release>\s*(\d[^<]*)</) ??
-        capture(stripped, /<java\.version>\s*(\d[^<]*)</))
-      : (capture(stripped, /JavaLanguageVersion\.of\(\s*["']?(\d+(?:_\d+)?)/) ??
-        capture(stripped, /\bjvmToolchain\s*\(\s*["']?(\d+(?:_\d+)?)/) ??
+        capture(stripped, /<java\.version>\s*(\d[^<]*)</) ??
+        capture(stripped, /<maven\.compiler\.source>\s*(\d[^<]*)</))
+      : (capture(stripped, /JavaLanguageVersion\.of\(\s*["']?(\d+(?:[_.]\d+)?)/) ??
+        capture(stripped, /\bjvmToolchain\s*\(\s*["']?(\d+(?:[_.]\d+)?)/) ??
         capture(
           stripped,
-          /\bsourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?["']?(\d+(?:_\d+)?)/,
+          /\bsourceCompatibility\s*=\s*(?:JavaVersion\.VERSION_)?["']?(\d+(?:[_.]\d+)?)/,
         ));
   const javaVersion = normalizeJavaVersion(rawJavaVersion);
   if (javaVersion !== undefined) signals.javaVersion = javaVersion;

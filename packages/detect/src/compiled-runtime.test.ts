@@ -211,6 +211,13 @@ dependencies {
 }`,
     });
     expect((await detectJavaRuntime(kotlinRoot)).javaVersion).toBe("21");
+
+    const groovyStringRoot = await tree({
+      "build.gradle": `java {
+  sourceCompatibility = '1.8'
+}`,
+    });
+    expect((await detectJavaRuntime(groovyStringRoot)).javaVersion).toBe("8");
   });
 });
 
@@ -284,6 +291,15 @@ describe("detectGoRuntime", () => {
       "go.mod: github.com/mattn/go-sqlite3",
       "go.mod: gorm.io/driver/sqlite",
     ]);
+
+    const imagickRoot = await tree({
+      "go.mod":
+        "module example.com/img\n\ngo 1.24\n\nrequire gopkg.in/gographics/imagick.v3 v3.7.0\n",
+      "main.go": "package main\nfunc main() {}\n",
+    });
+    const imagick = await detectGoRuntime(imagickRoot);
+    expect(imagick.cgoNeeded).toBe(true);
+    expect(imagick.cgoEvidence).toEqual(["go.mod: gopkg.in/gographics/imagick"]);
   });
 });
 
