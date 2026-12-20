@@ -14,6 +14,7 @@ import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import sodium from "libsodium-wrappers";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "./deps";
+import { CliExit } from "./exit";
 import { main } from "./program";
 import { checkActionsPlanFile, ReportCollector } from "./report";
 import { createTestContext } from "./test-context";
@@ -343,5 +344,35 @@ describe("CLI --report, sealed secrets, and Actions guard (Feature 041)", () => 
     const rep = await collector.finalize({ exitCode: 0 });
     expect(rep?.costs.entries).toHaveLength(1);
     expect(rep?.costs.totalUsd).toBe(0.02);
+  });
+
+  it("unwraps CliExit cause so report.json preserves the OpsCrewError code, firstLine, hint, and nextSteps", async () => {
+    const dir = await tempDir();
+    const reportFile = path.join(dir, "report.json");
+    const collector = new ReportCollector({
+      filePath: reportFile,
+      redactor: new Redactor(),
+      version: "0.2.13-test",
+    });
+    collector.setOp("provision", true);
+
+    const cause = new OpsCrewError(
+      "DOCKERFILE_NOT_COMMITTED",
+      "Dockerfile is not committed on main, so GitHub Actions has nothing to build.",
+      {
+        hint: "Run `opscrew adapt`, merge its pull request, check out the updated branch, then run `opscrew provision` again.",
+      },
+    );
+    const rep = await collector.finalize({ exitCode: 1, error: new CliExit(1, cause) });
+    expect(rep?.status).toBe("failed");
+    expect(rep?.failure).toEqual({
+      code: "DOCKERFILE_NOT_COMMITTED",
+      step: "provision",
+      firstLine: "Dockerfile is not committed on main, so GitHub Actions has nothing to build.",
+      hint: "Run `opscrew adapt`, merge its pull request, check out the updated branch, then run `opscrew provision` again.",
+    });
+    expect(rep?.nextSteps).toEqual([
+      "Run `opscrew adapt`, merge its pull request, check out the updated branch, then run `opscrew provision` again.",
+    ]);
   });
 });

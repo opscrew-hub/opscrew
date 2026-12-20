@@ -347,18 +347,23 @@ export class ReportCollector {
     let status: RunReportStatus;
     let failure: RunReportFailure | undefined;
 
+    const rootError =
+      outcome.error instanceof CliExit && outcome.error.cause !== undefined
+        ? outcome.error.cause
+        : outcome.error;
+
     if (outcome.exitCode === 0 && outcome.error === undefined) {
       status = this.planOnly && hasPendingPlan ? "needs-approval" : "ok";
     } else if (
-      isUserFacingError(outcome.error) &&
-      APPROVAL_WAIT_CODES.has(outcome.error.code) &&
+      isUserFacingError(rootError) &&
+      APPROVAL_WAIT_CODES.has(rootError.code) &&
       hasPendingPlan
     ) {
       status = "needs-approval";
-      if (outcome.error.hint) this.addNextStep(outcome.error.hint);
+      if (rootError.hint) this.addNextStep(rootError.hint);
     } else {
       status = "failed";
-      failure = this.buildFailure(outcome.error, outcome.exitCode);
+      failure = this.buildFailure(rootError, outcome.exitCode);
       if (failure.hint) this.addNextStep(failure.hint);
     }
 

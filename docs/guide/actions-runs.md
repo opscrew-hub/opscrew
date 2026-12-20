@@ -96,6 +96,33 @@ environment under `opscrew/environments/<env>/secrets.sops.json`):
 npx opscrew secrets restore --from-env --use-copy --report hydrate-report.json
 ```
 
+## Preparing a Dockerfile in Actions (`opscrew adapt --no-ai --yes`)
+
+When `opscrew provision --plan-only` runs before the app's `Dockerfile` is committed, it fails with
+`failure.code: "DOCKERFILE_NOT_COMMITTED"` in `report.json` (and `failure.hint` / `nextSteps`
+pointing to `opscrew adapt`).
+
+Running `opscrew adapt --no-ai --yes` inside a GitHub Actions job is a supported non-interactive
+path to commit the deterministic build files (`Dockerfile`, `.dockerignore`, `.env.example`,
+runtime version file, and supported framework edits) and open a pull request, with zero model calls
+and no AI key required. `--yes` approves the three non-infrastructure prompts (`repo-write`,
+`git-push`, `pull-request`).
+
+To run `opscrew adapt --no-ai --yes` in GitHub Actions, the job still needs:
+
+- **A checked-out branch with a clean working tree** (uncommitted files outside `opscrew/` and
+  `.opscrew/` cause `adapt` to stop before touching anything).
+- **A git author identity** (`git config user.name` and `git config user.email`), because
+  GitHub-hosted runners do not configure one by default and `adapt` runs `git commit` directly.
+- **A token that can push branches and open pull requests:**
+  - Grant `permissions: { contents: write, pull-requests: write }` to the job (or supply a PAT /
+    GitHub App token to `actions/checkout` and as `GITHUB_TOKEN` / `GH_TOKEN`).
+  - When using the job's `GITHUB_TOKEN`, enable **Settings → Actions → General → Workflow
+    permissions → Allow GitHub Actions to create and approve pull requests** in the repository
+    settings (a PAT or GitHub App token bypasses that setting).
+- **Merge the pull request before re-running `provision`:** `adapt` opens the pull request and
+  never merges it; once merged, run `opscrew provision --plan-only` from the updated branch.
+
 ## AI keys and runner costs
 
 - **Anthropic / OpenAI without static keys:** both Anthropic Console and OpenAI support Workload
