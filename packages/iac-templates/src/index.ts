@@ -51,6 +51,7 @@ export type {
   ServiceSpec,
 } from "./catalog/types";
 export * from "./check";
+export * from "./compiled";
 export * from "./dependabot";
 export * from "./docker";
 export * from "./drill";

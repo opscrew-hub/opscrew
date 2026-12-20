@@ -17,6 +17,7 @@ import {
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceSpec } from "../catalog";
 import { standbyStart } from "../catalog/replica";
+import { compiledKamalProxyFlags } from "../compiled/server";
 import {
   APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
@@ -879,7 +880,7 @@ function deployTimeoutSeconds(plan: DeployPlan): number {
  */
 function deployOptions(plan: DeployPlan, what?: string): string {
   const target = Math.max(TARGET_TIMEOUT_SECONDS, phpRequestTimeoutSeconds(plan) ?? 0);
-  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}${elixirKamalProxyFlags(plan)}`;
+  return `--health-check-path ${shellQuote(healthPath(plan, what))} --deploy-timeout ${deployTimeoutSeconds(plan)}s --drain-timeout ${drainSecondsOf(plan)}s --target-timeout ${target}s${phpKamalProxyFlags(plan)}${pythonKamalProxyFlags(plan)}${rubyKamalProxyFlags(plan)}${elixirKamalProxyFlags(plan)}${compiledKamalProxyFlags(plan)}`;
 }
 
 const BUILDER_LABEL: Record<ImageBuilder, string> = {

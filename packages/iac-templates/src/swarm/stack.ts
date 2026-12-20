@@ -42,6 +42,11 @@ import {
   workerVariables,
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
+import {
+  compiledRuntimeEnvironment,
+  compiledRuntimeLanguageOf,
+  compiledSwarmSecurity,
+} from "../compiled/server";
 import { isBuildValue } from "../docker";
 import { caddyMemoryMb } from "../edge";
 import { isElixirPlan } from "../elixir/server";
@@ -706,6 +711,7 @@ export function renderSwarmStack(
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
+    ...compiledRuntimeEnvironment(plan),
   };
 
   const backing = renderServices(plan, {
@@ -720,6 +726,7 @@ export function renderSwarmStack(
     image,
     environment: appEnv,
     ...appVolumes(plan),
+    ...compiledSwarmSecurity(plan),
     cap_drop: ["ALL"],
     ...appCapAdd(plan),
     logging: serviceLogging(),
@@ -740,7 +747,8 @@ export function renderSwarmStack(
     ...(phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
     rubyRuntimeOf(plan) === undefined &&
-    !isElixirPlan(plan)
+    !isElixirPlan(plan) &&
+    compiledRuntimeLanguageOf(plan) === undefined
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
   };
