@@ -82,7 +82,7 @@ const MigrationIdSchema = z.string().regex(GAME_MIGRATION_ID_RE, {
   message: "must be a migration id matching m-YYYYMMDD-<6 hex> such as m-20261217-1a2b3c",
 });
 
-const ServerScriptSchema = z.string().regex(LINUXGSM_SERVER_SCRIPT_RE, {
+const ServerScriptSchema = z.string().refine((v) => LINUXGSM_SERVER_SCRIPT_RE.test(v), {
   message: "must be a lowercase LinuxGSM script name such as armarserver or vhserver",
 });
 

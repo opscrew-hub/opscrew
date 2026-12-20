@@ -1,10 +1,31 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sha256Hex } from "@opscrew/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { dockerArmar, POSIX_SYMLINKS_SUPPORTED } from "./__fixtures__/game-migrate";
+import { BASH_AVAILABLE, ShellHarness, type ShellResult } from "./__fixtures__/shell-harness";
+import {
+  type GameMigrateStepParams,
+  gameMigrateArchivePath,
+  gameMigrateArchiveShaPath,
+  gameMigrateManifestPath,
+  gameMigrateStatePath,
+  gameMigrateStepScripts,
+} from "./game-migrate";
 import {
   inspectLinuxGsm,
   linuxGsmJournalHelperPath,
@@ -16,6 +37,7 @@ import {
   renderLinuxGsmJournalSudoers,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
+import type { HostStep } from "./types";
 
 // The bootstrapper only creates the launcher. Like LinuxGSM, the launcher creates
 // serverfiles before downloading, and can leave files behind when a download fails.
@@ -357,6 +379,10 @@ esac`,
       expect(result.stderr).toMatch(
         state === "existing app" ? /Docker.*migrat/i : /check.*Docker/i,
       );
+      if (state === "existing app") {
+        expect(result.stderr).toContain("opscrew game migrate");
+        expect(result.stderr).toContain("game.runtime back to docker");
+      }
       expect(result.stderr).not.toMatch(/stopped-container-id|untrusted/);
       expect(h.calls()).toEqual([
         "docker ps -aq --filter label=com.docker.compose.project=arma --filter label=com.docker.compose.service=app",
@@ -683,3 +709,635 @@ exec rm "$@"`,
     expect(removed.stderr).toMatch(/Could not delete the user gamesrv-arma.*ps -u gamesrv-arma/);
   });
 });
+
+const hasGnuTar =
+  supported &&
+  spawnSync("sh", ["-c", "PATH=/usr/bin:/bin; tar --version"], {
+    encoding: "utf8",
+  }).stdout.includes("GNU tar");
+
+describe.skipIf(!hasGnuTar)(
+  "LinuxGSM native seed with seedFrom (feature 092, T9207; requires Bash, GNU find and GNU tar)",
+  () => {
+    const SEED_APP = "armar";
+    const MIGRATION_ID = "m-20261217-1a2b3c";
+    const DIGEST = `sha256:${"a".repeat(64)}`;
+    const seedHome = `/srv/gamesrv/${SEED_APP}`;
+    const seedStart = `systemctl enable --now opscrew-gamesrv-${SEED_APP}.service`;
+
+    const seedBootstrap = bootstrap.replaceAll("gamesrv-arma", `gamesrv-${SEED_APP}`);
+    const seedOptions = {
+      app: SEED_APP,
+      enabled: true,
+      serverScript: "armarserver",
+      linuxgsmUrl:
+        "https://raw.githubusercontent.com/GameServerManagers/LinuxGSM/9ca2e951c6e15d4db7184a60e1fd8a831b2cdb0f/linuxgsm.sh",
+      linuxgsmSha256: sha256Hex(seedBootstrap),
+      seedFrom: MIGRATION_ID,
+    } as const;
+
+    const [seedInstallStep] = planLinuxGsm(seedOptions).steps;
+    if (!seedInstallStep) throw new Error("Expected a seeded install step");
+    const seedScripts = linuxGsmStepScripts(seedInstallStep);
+
+    const backupParams: GameMigrateStepParams = {
+      app: SEED_APP,
+      environment: "prod",
+      id: MIGRATION_ID,
+      phase: "backup",
+      fromRuntime: "docker",
+      toRuntime: "linuxgsm",
+      fromRoot: `/srv/apps/${SEED_APP}/game-data/data`,
+      toRoot: seedHome,
+      serverScript: "armarserver",
+      dockerImageDigest: DIGEST,
+      dockerServices: "app opscrew-game-agent",
+      carried: ".steam config-lgsm serverfiles",
+      publicPorts: "2001/udp 17777/udp",
+    };
+
+    const backupStep: HostStep = {
+      id: "game-migrate",
+      title: "Game migration backup",
+      state: "change",
+      scope: "app",
+      params: backupParams,
+    };
+
+    let h: ShellHarness;
+
+    const realStat = hasGnuTar
+      ? spawnSync("bash", ["-c", "command -v stat"], { encoding: "utf8" }).stdout.trim()
+      : "stat";
+    const realChmod = hasGnuTar
+      ? spawnSync("bash", ["-c", "command -v chmod"], { encoding: "utf8" }).stdout.trim()
+      : "chmod";
+    const realMv = hasGnuTar
+      ? spawnSync("bash", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim()
+      : "mv";
+    const realInstall = hasGnuTar
+      ? spawnSync("bash", ["-c", "command -v install"], { encoding: "utf8" }).stdout.trim()
+      : "install";
+    const isWin = process.platform === "win32";
+
+    /**
+     * Runs `script` in `harness` with LinuxGSM paths remapped AND logical `OLD_HOME`/`NEW_HOME`
+     * preserved so symlink rewriting targets `/srv/gamesrv/<app>` rather than `${harness.root}/srv/...`.
+     */
+    const runSeedIn = (harness: ShellHarness, script: string): ShellResult => {
+      const escapedRoot = harness.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const remapped = script.replace(
+        /\/etc\/sudoers\.d|\/usr\/local\/libexec|\/tmp\/opscrew-lgsm\./g,
+        (p) => harness.posix(p),
+      );
+      const rooted = harness
+        .rooted(remapped)
+        .replace(new RegExp(`^(OLD_HOME|NEW_HOME)='${escapedRoot}/srv/`, "gm"), "$1='/srv/");
+      const file = join(harness.dir, "script.sh");
+      writeFileSync(file, rooted);
+      const run = spawnSync("sh", [`${harness.root}/script.sh`], {
+        cwd: join(harness.dir, "work"),
+        encoding: "utf8",
+      });
+      return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+    };
+
+    const runSeed = (script: string): ShellResult => runSeedIn(h, script);
+
+    const inspectSeeded = () =>
+      inspectLinuxGsm(
+        {
+          host: "localhost",
+          run: async (command) => {
+            const result = runSeed(command);
+            return { ...result, exitCode: result.status ?? 1, timedOut: false };
+          },
+        },
+        SEED_APP,
+        "armarserver",
+      );
+
+    function configureSeedHarness(harness: ShellHarness): void {
+      harness.write("/etc/systemd/system/.keep", "");
+      harness.write("/etc/sudoers.d/.keep", "");
+      harness.write("/tmp/.keep", "");
+      harness.write("/state/bootstrap", seedBootstrap);
+      harness.write("/state/result", "ready");
+      harness.stub("curl", 'while [ "$1" != -o ]; do shift; done; cp "$S/bootstrap" "$2"');
+      harness.stub("apt-get", "exit 0");
+      harness.stub("docker", "exit 0");
+      harness.stub("visudo", "exit 0");
+      harness.stub("dpkg", 'if [ "$1" = --print-architecture ]; then echo amd64; fi');
+      harness.stub("crontab", "exit 0");
+      harness.stub("pgrep", "exit 1", { log: false });
+      harness.stub(
+        "timeout",
+        `[ "$1" = -k ] || exit 13
+shift 3
+exec "$@"`,
+        { log: false },
+      );
+
+      // Multi-user id stub: root=0, deploy=1000, gamesrv-*=42
+      harness.stub(
+        "id",
+        `flag=$1
+user=\${2:-root}
+case "$user" in
+  root) uid=0; gid=0 ;;
+  deploy) uid=1000; gid=1000 ;;
+  gamesrv-*) uid=42; gid=42 ;;
+  *) exit 1 ;;
+esac
+case "$flag" in
+  -u) echo "$uid" ;;
+  -g) echo "$gid" ;;
+  *) echo "uid=$uid($user) gid=$gid($user)" ;;
+esac`,
+        { log: false },
+      );
+
+      // Multi-user runuser stub: supports deploy (backup) and gamesrv-armar (native install/seed)
+      harness.stub(
+        "runuser",
+        `[ "$1" = -u ] && [ "$3" = -- ] || exit 12
+printf '%s\\n' "runuser:$2:$4" >> "$S/runuser.log"
+export USER="$2" LOG="${harness.posix("/calls.log")}" S
+if [ "$2" = "gamesrv-${SEED_APP}" ]; then
+  export HOME="${harness.posix(seedHome)}"
+fi
+shift 3
+exec "$@"`,
+        { log: false },
+      );
+
+      harness.stub(
+        "chown",
+        `if [ "\${1:-}" = -h ]; then shift; fi
+owner=$1
+shift
+for target in "$@"; do
+  printf '%s\\t%s\\n' "$target" "$owner" >> "$S/owners.log"
+done`,
+      );
+
+      harness.stub(
+        "chmod",
+        `mode=$1
+shift
+norm_mode=\${mode#0}
+for target in "$@"; do
+  printf '%s\\t%s\\n' "$target" "$norm_mode" >> "$S/modes.log"
+done
+${isWin ? "exit 0" : `exec '${realChmod}' "$mode" "$@"`}`,
+        { log: false },
+      );
+
+      harness.stub(
+        "mv",
+        `'${realMv}' "$@"
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  src=''
+  dst=''
+  for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    src=$dst
+    dst=$a
+  done
+  if [ -n "$src" ] && [ -n "$dst" ]; then
+    if [ -f "$S/owners.log" ]; then
+      last_o=$(TARGET="$src" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { o = $2 } END { print o }' "$S/owners.log")
+      [ -z "$last_o" ] || printf '%s\\t%s\\n' "$dst" "$last_o" >> "$S/owners.log"
+    fi
+    if [ -f "$S/modes.log" ]; then
+      last_m=$(TARGET="$src" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { m = $2 } END { print m }' "$S/modes.log")
+      [ -z "$last_m" ] || printf '%s\\t%s\\n' "$dst" "$last_m" >> "$S/modes.log"
+    fi
+  fi
+fi
+exit $rc`,
+        { log: false },
+      );
+
+      const dropped = isWin ? "-o|-g|-m" : "-o|-g";
+      harness.stub(
+        "install",
+        `skip=no
+rec_owner=''
+rec_mode=''
+last_flag=''
+for a do
+  shift
+  if [ "$skip" = yes ]; then
+    if [ "$last_flag" = -o ]; then rec_owner=$a; fi
+    if [ "$last_flag" = -m ]; then rec_mode=\${a#0}; fi
+    skip=no
+    last_flag=''
+    continue
+  fi
+  case "$a" in
+    ${dropped}) skip=yes; last_flag=$a; continue ;;
+    -m) set -- "$@" "$a"; last_flag=-m; continue ;;
+  esac
+  if [ "$last_flag" = -m ]; then rec_mode=\${a#0}; last_flag=''; fi
+  set -- "$@" "$a"
+done
+'${realInstall}' "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ -n "$rec_owner" ]; then
+  for a in "$@"; do
+    case "$a" in -*|[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) continue ;; esac
+    printf '%s\\t%s:%s\\n' "$a" "$rec_owner" "$rec_owner" >> "$S/owners.log"
+    [ -z "$rec_mode" ] || printf '%s\\t%s\\n' "$a" "$rec_mode" >> "$S/modes.log"
+  done
+fi
+exit $rc`,
+        { log: false },
+      );
+
+      harness.stub(
+        "stat",
+        `resolve_uid_gid() {
+  target=$1
+  if [ -f "$S/owners.log" ]; then
+    last=$(TARGET="$target" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { o = $2 } END { print o }' "$S/owners.log")
+    case "$last" in
+      deploy|deploy:*) echo "1000 1000"; return 0 ;;
+      root|root:*) echo "0 0"; return 0 ;;
+      gamesrv-*|gamesrv-*:*) echo "42 42"; return 0 ;;
+      [0-9]*) u="\${last%%:*}"; echo "$u $u"; return 0 ;;
+    esac
+  fi
+  case "$target" in
+    */.tmux|*/srv/gamesrv/*) echo "42 42" ;;
+    *) echo "0 0" ;;
+  esac
+}
+if [ "$1" = -c ] && [ "$2" = "%u:%g:%a" ]; then
+  case "$3" in
+    */.tmux) echo 42:42:700 ;;
+    */libexec/opscrew-linuxgsm-journal-*) echo 0:0:755 ;;
+    */sudoers.d/opscrew-linuxgsm-journal-*) echo 0:0:440 ;;
+    */srv/gamesrv/${SEED_APP}) echo 42:42:750 ;;
+    *) echo 42:42:750 ;;
+  esac
+  exit 0
+fi
+if [ "$1" = -c ] && [ "$2" = "%a %u %g" ]; then
+  target=$3
+  ug=$(resolve_uid_gid "$target")
+  ${
+    isWin
+      ? `mode=''
+  if [ -f "$S/modes.log" ]; then
+    mode=$(TARGET="$target" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { m = $2 } END { print m }' "$S/modes.log")
+  fi
+  [ -n "$mode" ] || mode=$('${realStat}' -c '%a' "$target")`
+      : `mode=$('${realStat}' -c '%a' "$target")`
+  }
+  echo "$mode $ug"
+  exit 0
+fi
+if [ "$1" = -c ] && [ "$2" = "%u" ]; then
+  ug=$(resolve_uid_gid "$3")
+  echo "\${ug%% *}"
+  exit 0
+fi
+exec '${realStat}' "$@"`,
+        { log: false },
+      );
+
+      harness.stub(
+        "systemctl",
+        `case "$1" in
+  enable) touch "$S/enabled"; [ ! -f "$S/start-failed" ] || exit 1; touch "$S/active" ;;
+  disable) rm -f "$S/enabled" ;;
+  stop) [ -f "$S/stuck" ] || rm -f "$S/active" ;;
+  is-active) [ -f "$S/active" ] ;;
+  is-enabled) [ -f "$S/enabled" ] ;;
+  is-failed) [ -f "$S/start-failed" ] ;;
+esac`,
+      );
+    }
+
+    /** Immutable snapshot of T9206's real `backup.apply` output on `dockerArmar()`, copied cleanly into each isolated test harness. */
+    let cachedBackup: {
+      archive: Buffer;
+      archiveSha: string;
+      manifest: string;
+      state: string;
+      password: string;
+      linksCreated: boolean;
+    };
+
+    beforeAll(() => {
+      const templateH = new ShellHarness();
+      try {
+        configureSeedHarness(templateH);
+        const srcPath = templateH.native(`/srv/apps/${SEED_APP}/game-data/data`);
+        const tree = dockerArmar({ dir: srcPath, app: SEED_APP });
+        try {
+          const bScripts = gameMigrateStepScripts(backupStep);
+          const bRes = runSeedIn(templateH, bScripts.apply);
+          expect(bRes.status, bRes.stderr).toBe(0);
+          cachedBackup = {
+            archive: readFileSync(templateH.native(gameMigrateArchivePath(SEED_APP, MIGRATION_ID))),
+            archiveSha: templateH.read(gameMigrateArchiveShaPath(SEED_APP, MIGRATION_ID)) ?? "",
+            manifest: templateH.read(gameMigrateManifestPath(SEED_APP, MIGRATION_ID)) ?? "",
+            state: (templateH.read(gameMigrateStatePath(SEED_APP, MIGRATION_ID)) ?? "").replaceAll(
+              templateH.root,
+              "",
+            ),
+            password: tree.password,
+            linksCreated: tree.linksCreated,
+          };
+        } finally {
+          tree.dispose();
+        }
+      } finally {
+        templateH.dispose();
+      }
+    }, 120_000);
+
+    /** Copies the real `dockerArmar()` backup output into this test's fresh isolated `ShellHarness`. */
+    function prepareDockerArmarBackup() {
+      const archivePath = gameMigrateArchivePath(SEED_APP, MIGRATION_ID);
+      const archiveNative = h.native(archivePath);
+      h.write(gameMigrateArchiveShaPath(SEED_APP, MIGRATION_ID), cachedBackup.archiveSha);
+      h.write(gameMigrateManifestPath(SEED_APP, MIGRATION_ID), cachedBackup.manifest);
+      h.write(gameMigrateStatePath(SEED_APP, MIGRATION_ID), cachedBackup.state);
+      writeFileSync(archiveNative, cachedBackup.archive);
+      h.clearCalls();
+      return {
+        password: cachedBackup.password,
+        linksCreated: cachedBackup.linksCreated,
+        dispose() {
+          // Owned by ShellHarness; cleaned up in afterEach.
+        },
+      };
+    }
+
+    beforeEach(() => {
+      h = new ShellHarness();
+      configureSeedHarness(h);
+    });
+
+    afterEach(() => h.dispose());
+
+    it("seeds dockerArmar() after creating the launcher, skips auto-install, keeps ownership, hides secrets, and reports in-place on rerun", async () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        const res = runSeed(seedScripts.apply);
+        expect(res.status, res.stderr).toBe(0);
+
+        // Launcher created, NO auto-install ran, service started, "Existing game files" did NOT fire
+        const calls = h.calls();
+        expect(calls).toContain("bootstrap armarserver");
+        expect(calls).toContain(seedStart);
+        expect(calls.some((c) => c.includes("auto-install"))).toBe(false);
+        expect(res.stderr).not.toContain("Existing game files");
+
+        const dstPath = h.native(seedHome);
+
+        // Carried files & saves arrived at expected native locations
+        expect(readFileSync(join(dstPath, "serverfiles", "profile", "save.bin"), "utf8")).toBe(
+          "SYNTHETIC-ARMA-SAVE-v1",
+        );
+        expect(existsSync(join(dstPath, "serverfiles", "ArmaReforgerServer"))).toBe(true);
+        expect(
+          readFileSync(join(dstPath, "lgsm", "config-lgsm", "armarserver", "common.cfg"), "utf8"),
+        ).toContain('maxplayers="32"');
+        expect(
+          readFileSync(
+            join(dstPath, "lgsm", "config-lgsm", "armarserver", "armarserver.cfg"),
+            "utf8",
+          ),
+        ).toContain('port="2001"');
+        expect(
+          readFileSync(
+            join(dstPath, "lgsm", "config-lgsm", "armarserver", "secrets-armarserver.cfg"),
+            "utf8",
+          ),
+        ).toContain(tree.password);
+        expect(existsSync(join(dstPath, ".steam", "sdk64", "steamclient.so"))).toBe(true);
+
+        // POSIX modes & rewritten symlinks
+        if (process.platform !== "win32") {
+          expect(statSync(join(dstPath, "serverfiles", "ArmaReforgerServer")).mode & 0o777).toBe(
+            0o755,
+          );
+          expect(
+            statSync(join(dstPath, "lgsm", "config-lgsm", "armarserver", "secrets-armarserver.cfg"))
+              .mode & 0o777,
+          ).toBe(0o600);
+        }
+        if (tree.linksCreated) {
+          expect(readlinkSync(join(dstPath, ".steam", "abs-link"))).toBe(
+            `/srv/gamesrv/${SEED_APP}/serverfiles/ArmaReforgerServer`,
+          );
+          expect(readlinkSync(join(dstPath, ".steam", "relative-link"))).toBe(
+            "../serverfiles/ArmaReforgerServer",
+          );
+        }
+
+        // Skipped Docker entries & unrenamed config-lgsm are absent
+        expect(existsSync(join(dstPath, ".machine-id"))).toBe(false);
+        expect(existsSync(join(dstPath, "data"))).toBe(false);
+        expect(existsSync(join(dstPath, "backup"))).toBe(false);
+        expect(existsSync(join(dstPath, "log"))).toBe(false);
+        expect(existsSync(join(dstPath, "config-lgsm"))).toBe(false);
+
+        // Native launcher & linuxgsm.sh are in place
+        expect(existsSync(join(dstPath, "linuxgsm.sh"))).toBe(true);
+        expect(existsSync(join(dstPath, "armarserver"))).toBe(true);
+
+        // Ownership: home dir installed as gamesrv-armar and extraction/rewrite/manifest ran as gamesrv-armar
+        const ownersLog = h.read("/state/owners.log") ?? "";
+        expect(ownersLog).toContain(
+          `${h.posix(seedHome)}\tgamesrv-${SEED_APP}:gamesrv-${SEED_APP}`,
+        );
+        const runuserLog = h.read("/state/runuser.log") ?? "";
+        expect(runuserLog).toContain(`runuser:gamesrv-${SEED_APP}:tar`);
+        expect(runuserLog).not.toContain("runuser:root:");
+
+        // Constitution IV: secret never appears in stdout, stderr, state.json, manifest.json or sha file
+        expect(res.stdout).not.toContain(tree.password);
+        expect(res.stderr).not.toContain(tree.password);
+        expect(h.read(gameMigrateStatePath(SEED_APP, MIGRATION_ID)) ?? "").not.toContain(
+          tree.password,
+        );
+        expect(h.read(gameMigrateManifestPath(SEED_APP, MIGRATION_ID)) ?? "").not.toContain(
+          tree.password,
+        );
+        expect(h.read(gameMigrateArchiveShaPath(SEED_APP, MIGRATION_ID)) ?? "").not.toContain(
+          tree.password,
+        );
+
+        // Verify passes, check reports state=in-place, and inspect agrees
+        const verifyRes = runSeed(seedScripts.verify);
+        expect(verifyRes.status, verifyRes.stderr).toBe(0);
+        const checkRes = runSeed(seedScripts.check);
+        expect(checkRes.status, checkRes.stderr).toBe(0);
+        expect(checkRes.stdout).toContain("state=in-place");
+
+        const current = await inspectSeeded();
+        expect(current.gameFilesPresent).toBe(true);
+        expect(current.serverScriptPresent).toBe(true);
+        expect(current.unitActive).toBe(true);
+        expect(planLinuxGsm({ ...seedOptions, current }).steps[0]?.state).toBe("in-place");
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("fails when the archive differs from the SHA-256 recorded in state.json", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        // Flip one byte in source.tar after backup verified it
+        const archiveNative = h.native(gameMigrateArchivePath(SEED_APP, MIGRATION_ID));
+        const bytes = Buffer.from(readFileSync(archiveNative));
+        bytes[0] = (bytes[0] ?? 0) ^ 0xff;
+        writeFileSync(archiveNative, bytes);
+
+        const res = runSeed(seedScripts.apply);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toMatch(/SHA-256 mismatch/i);
+        expect(h.exists(`${seedHome}/serverfiles`)).toBe(false);
+        expect(h.calls()).not.toContain(seedStart);
+        expect(h.calls().some((c) => c.includes("auto-install"))).toBe(false);
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("fails when manifest.json does not match the archive members", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        const manifestPath = gameMigrateManifestPath(SEED_APP, MIGRATION_ID);
+        const raw = h.read(manifestPath) ?? "";
+        // Remove the last entry line so manifest no longer matches archive members
+        const tampered = raw.replace(/,\n\s+\{"kind":[^\n]+\n\s+\]/, "\n  ]");
+        expect(tampered).not.toBe(raw);
+        h.write(manifestPath, tampered);
+
+        const res = runSeed(seedScripts.apply);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toMatch(/manifest does not match/i);
+        expect(h.exists(`${seedHome}/serverfiles`)).toBe(false);
+        expect(h.calls()).not.toContain(seedStart);
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("allows a created never-started app container (held deploy) and refuses a running or exited one", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        // 1. Running container -> refused before any mutation
+        h.stub("docker", 'echo "abc123def456 running"');
+        const runningRes = runSeed(seedScripts.apply);
+        expect(runningRes.status).not.toBe(0);
+        expect(runningRes.stderr).toMatch(/still active or was started/i);
+        expect(h.exists(seedHome)).toBe(false);
+        expect(h.calls()).not.toContain(seedStart);
+
+        // 2. Exited container (was previously started) -> also refused before any mutation
+        h.clearCalls();
+        h.stub("docker", 'echo "abc123def456 exited"');
+        const exitedRes = runSeed(seedScripts.apply);
+        expect(exitedRes.status).not.toBe(0);
+        expect(exitedRes.stderr).toMatch(/still active or was started/i);
+        expect(h.exists(seedHome)).toBe(false);
+
+        // 3. Created, never-started container (held deploy) -> allowed and seeds cleanly
+        h.clearCalls();
+        h.stub("docker", 'echo "abc123def456 created"');
+        const createdRes = runSeed(seedScripts.apply);
+        expect(createdRes.status, createdRes.stderr).toBe(0);
+        expect(h.exists(`${seedHome}/serverfiles/profile/save.bin`)).toBe(true);
+        expect(h.calls()).toContain(seedStart);
+        expect(runSeed(seedScripts.check).stdout).toContain("state=in-place");
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("clears an interrupted seed on retry and reaches the same in-place end state", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        // Simulate an interrupted prior seed: pending marker for THIS migration + partial files
+        h.write(`/etc/opscrew/gamesrv/${SEED_APP}.installing`, `seed:${MIGRATION_ID}\n`);
+        h.write(`${seedHome}/serverfiles/partial.tmp`, "half-written");
+        h.write(`${seedHome}/lgsm/config-lgsm/stale.cfg`, "stale");
+
+        // Before retry, check reports change and verify fails
+        expect(runSeed(seedScripts.check).stdout).toContain("state=change");
+        expect(runSeed(seedScripts.verify).status).not.toBe(0);
+
+        const retry = runSeed(seedScripts.apply);
+        expect(retry.status, retry.stderr).toBe(0);
+        expect(h.exists(`${seedHome}/serverfiles/partial.tmp`)).toBe(false);
+        expect(h.exists(`${seedHome}/lgsm/config-lgsm/stale.cfg`)).toBe(false);
+        expect(h.exists(`/etc/opscrew/gamesrv/${SEED_APP}.installing`)).toBe(false);
+        expect(h.read(`${seedHome}/serverfiles/profile/save.bin`)).toBe("SYNTHETIC-ARMA-SAVE-v1");
+        expect(h.calls().some((c) => c.includes("auto-install"))).toBe(false);
+        expect(runSeed(seedScripts.verify).status).toBe(0);
+        expect(runSeed(seedScripts.check).stdout).toContain("state=in-place");
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("still refuses pre-existing game files without a launcher when no pending seed marker exists", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        h.write(`${seedHome}/serverfiles/unrelated.bin`, "other game");
+        const res = runSeed(seedScripts.apply);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain(
+          `Existing game files in ${h.posix(seedHome)} have no armarserver launcher`,
+        );
+        expect(h.read(`${seedHome}/serverfiles/unrelated.bin`)).toBe("other game");
+        expect(h.exists(`${seedHome}/armarserver`)).toBe(false);
+        expect(h.calls()).not.toContain(seedStart);
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("refuses when the migration lock is held by another run", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        h.stub("flock", "exit 1", { log: false });
+        const res = runSeed(seedScripts.apply);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toMatch(/already in progress/i);
+        expect(h.exists(seedHome)).toBe(false);
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it.skipIf(!POSIX_SYMLINKS_SUPPORTED)(
+      "refuses a symlink in the migration archive path (requires POSIX symlinks)",
+      () => {
+        const tree = prepareDockerArmarBackup();
+        try {
+          const archivePath = h.native(gameMigrateArchivePath(SEED_APP, MIGRATION_ID));
+          const moved = `${archivePath}.real`;
+          renameSync(archivePath, moved);
+          symlinkSync(moved, archivePath);
+
+          const res = runSeed(seedScripts.apply);
+          expect(res.status).not.toBe(0);
+          expect(res.stderr).toMatch(/symbolic link/i);
+          expect(h.exists(`${seedHome}/serverfiles`)).toBe(false);
+        } finally {
+          tree.dispose();
+        }
+      },
+      120_000,
+    );
+  },
+);
