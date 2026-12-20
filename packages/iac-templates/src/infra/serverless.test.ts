@@ -361,6 +361,43 @@ describe("the cloudflare-workers module", () => {
     expect(domain).toMatch(/^ {2}count += var\.custom_domains \? 1 : 0$/m);
     expect(variables).toMatch(/variable "custom_domains" \{[^}]*default {5}= true\n\}/);
   });
+
+  it("renders a workers.dev-only root without zone, domain or www variables when dns.provider is none", () => {
+    const base = serverlessPlan({ ...WORKERS, workersDev: true });
+    const noDomainPlan = DeployPlanSchema.parse({
+      ...base,
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: {},
+    });
+    const files = renderInfra(noDomainPlan, {
+      ...testContext(),
+      cloudflare: { accountId: ACCOUNT_ID, workersDevSubdomain: "acme" },
+    });
+    const byPath = new Map(files.map((f) => [f.path, f.content]));
+    const rootMain = byPath.get("opscrew/infra/prod/main.tf") ?? "";
+    const rootVars = byPath.get("opscrew/infra/prod/variables.tf") ?? "";
+    const tfvars = JSON.parse(byPath.get("opscrew/infra/prod/terraform.tfvars.json") ?? "{}");
+
+    expect(rootMain).toContain("custom_domains        = false");
+    expect(rootMain).toContain("workers_dev_subdomain = var.workers_dev_subdomain");
+    expect(rootMain).not.toContain("var.cloudflare_zone_id");
+    expect(rootMain).not.toContain("var.domain");
+    expect(rootVars).not.toContain('variable "cloudflare_zone_id"');
+    expect(rootVars).not.toContain('variable "domain"');
+    expect(rootVars).not.toContain('variable "www"');
+    expect(rootVars).toContain('variable "workers_dev_subdomain"');
+    expect(tfvars).toEqual({
+      cloudflare_account_id: ACCOUNT_ID,
+      worker: "example-app",
+      workers_dev: true,
+      preview_urls: false,
+      workers_dev_subdomain: "acme",
+    });
+
+    const outputs = MODULE_FILES["cloudflare-workers/outputs.tf"] ?? "";
+    expect(outputs).toContain("https://${var.worker}.${var.workers_dev_subdomain}.workers.dev");
+  });
 });
 
 describe("the cloudflare-dns module's GitHub Pages mode", () => {

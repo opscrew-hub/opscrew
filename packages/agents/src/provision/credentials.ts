@@ -493,6 +493,38 @@ export async function setupCloudflare(
   }
 }
 
+/**
+ * Cloudflare account check for a plan with no Cloudflare zone (for example a Cloudflare Workers
+ * static site served on `*.workers.dev` with `dns.provider: "none"`): verifies the token and
+ * resolves the single account the token sees (or `options.accountId` when given).
+ */
+export async function setupCloudflareAccount(
+  deps: PhaseDeps,
+  services: ProvisionServices,
+  options: { accountId?: string } = {},
+): Promise<{ accountId: string }> {
+  const connector = cloudflareConnector(deps);
+  const requirement = connector.credentials;
+  const api: CloudflareApi | null =
+    services.cloudflare === undefined ? (connector.client ?? null) : services.cloudflare;
+  if (api === null) throw missing("Cloudflare", requirement);
+  const check = await api.verifyToken();
+  if (!check.ok) throw invalid("Cloudflare", check.message, requirement);
+  if (options.accountId !== undefined && options.accountId !== "") {
+    return { accountId: options.accountId };
+  }
+  const accounts = await api.listAccounts();
+  const only = accounts.length === 1 ? accounts[0] : undefined;
+  if (only !== undefined) return { accountId: only.id };
+  throw new OpsCrewError(
+    "CREDENTIALS_INVALID",
+    `Your Cloudflare token ${accounts.length === 0 ? "sees no account" : "sees several accounts"}, so OpsCrew cannot tell which Cloudflare account should hold the Worker.`,
+    {
+      hint: `Create a token scoped to one Cloudflare account with Account → Account Settings → Read and Account → Workers Scripts → Edit at ${requirement.createUrl}, set CLOUDFLARE_API_TOKEN to it, then run the command again.`,
+    },
+  );
+}
+
 /** GitHub token, repository from the `origin` remote, push access and default branch. */
 export async function setupGitHub(
   deps: PhaseDeps,

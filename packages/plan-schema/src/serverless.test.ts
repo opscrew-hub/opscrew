@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { escapeRegExp, orText } from "@opscrew/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
@@ -426,24 +427,139 @@ describe("the plan's rules for the server-less targets", () => {
   ] as const;
 
   it.each(targets)("%s needs the domain on Cloudflare", async (name, target) => {
-    const why =
+    const expected =
       name === "GitHub Pages"
-        ? "OpsCrew creates the site's DNS records, and GitHub's verification record, in the domain's Cloudflare zone"
-        : "the site answers on your domain as a custom domain of its Worker, which needs the domain on Cloudflare";
-    const none = { provider: "none", proxied: name === "Cloudflare hosting", www: false };
-    expect(issues(DeployPlanSchema.safeParse(await serverlessPlan(target, { dns: none })))).toEqual(
-      [
-        {
-          path: "dns.provider",
-          message: `must be "cloudflare" with ${name}: ${why}; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.domain`,
-        },
-      ],
-    );
+        ? "must be \"cloudflare\" with GitHub Pages: OpsCrew creates the site's DNS records, and GitHub's verification record, in the domain's Cloudflare zone; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to \"cloudflare\" with dns.domain"
+        : 'must be "cloudflare" with Cloudflare hosting: the site answers on your domain as a custom domain of its Worker, which needs the domain on Cloudflare; move your domain\'s DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.domain, or set target.workersDev to true to serve on *.workers.dev with dns.provider "none"';
+    const none = { provider: "none", proxied: false, www: false };
+    const noWaf = name === "Cloudflare hosting" ? { security: { wafCustomRules: false } } : {};
+    expect(
+      issues(DeployPlanSchema.safeParse(await serverlessPlan(target, { dns: none, ...noWaf }))),
+    ).toEqual([
+      {
+        path: "dns.provider",
+        message: expected,
+      },
+    ]);
     const plan = await serverlessPlan(target);
     const { domain: _domain, ...noDomain } = plan.dns;
     expect(issues(DeployPlanSchema.safeParse({ ...plan, dns: noDomain }))).toEqual([
       { path: "dns.domain", message: 'is required when dns.provider is "cloudflare"' },
     ]);
+  });
+
+  it("allows Cloudflare hosting without a domain on *.workers.dev when workersDev is true", async () => {
+    const workersDevTarget = cloudflare({ workersDev: true });
+    const base = await serverlessPlan(workersDevTarget, {
+      dns: { provider: "none", proxied: false, www: false },
+      security: { wafCustomRules: false },
+      deployment: {},
+    });
+    const parsed = DeployPlanSchema.parse(base);
+    expect(parsed.target.provider === "cloudflare-workers" && parsed.target.workersDev).toBe(true);
+    expect(parsed.dns).toEqual({ provider: "none", proxied: false, www: false });
+    expect(parsed.security.wafCustomRules).toBe(false);
+
+    const withWorkersDevUrl = DeployPlanSchema.parse({
+      ...base,
+      deployment: { url: "https://example-app.acme.workers.dev" },
+    });
+    expect(withWorkersDevUrl.deployment.url).toBe("https://example-app.acme.workers.dev");
+
+    // Regression: workersDev: true with a custom Cloudflare domain remains valid when proxied,
+    // and still requires proxied: true.
+    expect(
+      DeployPlanSchema.safeParse(await serverlessPlan(workersDevTarget, { dns: proxiedDns }))
+        .success,
+    ).toBe(true);
+    expect(
+      issues(DeployPlanSchema.safeParse(await serverlessPlan(workersDevTarget, { dns: dnsOnly }))),
+    ).toEqual([
+      {
+        path: "dns.proxied",
+        message:
+          "must be true with Cloudflare hosting: a custom domain of a Worker is always behind Cloudflare's proxy; set dns.proxied to true",
+      },
+    ]);
+  });
+
+  it("refuses zone-scoped dns and security fields on Cloudflare hosting with dns.provider none", async () => {
+    const base = await serverlessPlan(cloudflare({ workersDev: true }), {
+      dns: { provider: "none", proxied: false, www: false },
+      security: { wafCustomRules: false },
+      deployment: {},
+    });
+    const cases: [string, Record<string, unknown>, string][] = [
+      [
+        "security.wafCustomRules",
+        { security: { wafCustomRules: true } },
+        "security.wafCustomRules",
+      ],
+      ["dns.proxied", { dns: { ...base.dns, proxied: true } }, "dns.proxied"],
+      ["dns.domain", { dns: { ...base.dns, domain: "docs.example.com" } }, "dns.domain"],
+      ["dns.zone", { dns: { ...base.dns, zone: "example.com" } }, "dns.zone"],
+      ["dns.www", { dns: { ...base.dns, www: true } }, "dns.www"],
+      [
+        "dns.registration",
+        {
+          dns: {
+            ...base.dns,
+            registration: {
+              registrar: "cloudflare",
+              autoRenew: true,
+              privacy: true,
+              dnssec: true,
+            },
+          },
+        },
+        "dns.registration",
+      ],
+      [
+        "security.wordpressXmlrpc",
+        { security: { wafCustomRules: false, wordpressXmlrpc: true } },
+        "security.wordpressXmlrpc",
+      ],
+      [
+        "cloudflareMove",
+        {
+          cloudflareMove: {
+            step: "started",
+            zone: "example.com",
+            from: { accountId: "a".repeat(32), zoneId: "1".repeat(32) },
+            to: { accountId: "b".repeat(32), zoneId: "2".repeat(32) },
+            startedAt: "2026-10-23T00:00:00.000Z",
+            dsAtStart: false,
+          },
+        },
+        "cloudflareMove",
+      ],
+      [
+        "security.cloudflareAccess (refused generically via workersDev)",
+        {
+          security: {
+            wafCustomRules: false,
+            cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+          },
+        },
+        "target.workersDev",
+      ],
+    ];
+    for (const [label, override, expectedPath] of cases) {
+      const found = issues(DeployPlanSchema.safeParse({ ...base, ...override }));
+      expect(
+        found?.map((i) => i.path),
+        label,
+      ).toContain(expectedPath);
+    }
+  });
+
+  it("keeps the canonical serialized hash of an existing Cloudflare Workers plan fixture unchanged", async () => {
+    const raw = await fixture("before-placement/plan-cloudflare-workers.yaml");
+    const parsed = parseArtifact("plan", raw, "plan-cloudflare-workers.yaml");
+    const serialized = serializeArtifact("plan", parsed);
+    const digest = createHash("sha256").update(serialized).digest("hex");
+    expect(serialized).toBe(raw);
+    expect(digest).toBe(createHash("sha256").update(raw).digest("hex"));
   });
 
   it.each(targets)("%s serves a hostname two levels below the zone", async (name, target) => {

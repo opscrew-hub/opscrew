@@ -968,4 +968,60 @@ describe.skipIf(!findExecutable("git"))("provision on Cloudflare's hosting", () 
     expect(s.handler.requests.map((r) => r.kind)).not.toContain("host-apply");
     expect(await everything(s)).not.toContain(webhook);
   });
+
+  it("provisions a workers.dev-only site without a custom domain and records its workers.dev URL", async () => {
+    const base = sitePlan({ workersDev: true, env: [] });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: {},
+    });
+    const scenario: FakeEngineScenario = {
+      changes: workerCreate(plan).filter((c) => !c.address.includes("custom_domain")),
+      planJson: workerPlanJson(plan),
+      outputs: { url: "https://example-app.opscrew-test.workers.dev" },
+    };
+    const s = await setup({ plan, scenario });
+    if (s.services.cloudflare) {
+      s.services.cloudflare = {
+        ...s.services.cloudflare,
+        listAccounts: async () => [{ id: FAKE_ACCOUNT_ID, name: "Test" }],
+      };
+    }
+    const result = await runProvision(s.deps, { services: s.services });
+    expect(result.applied).toBe(true);
+    // No zone-scoped Cloudflare plan or rules applied.
+    expect(s.handler.requests.map((r) => r.kind)).not.toContain("cloudflare-apply");
+    const saved = await readArtifact("plan", s.deps.paths.files.plan);
+    expect(saved.deployment.url).toBe("https://example-app.opscrew-test.workers.dev");
+    const mainTf = await readFile(join(s.root, "opscrew/infra/prod/main.tf"), "utf8");
+    expect(mainTf).toContain("custom_domains        = false");
+    const wrangler = await readFile(join(s.root, "opscrew/cloudflare/wrangler.jsonc"), "utf8");
+    expect(wrangler).toContain('"workers_dev": true');
+    const workflow = await readFile(join(s.root, ".github/workflows/opscrew-deploy.yml"), "utf8");
+    expect(workflow).toContain("URL: https://example-app.opscrew-test.workers.dev/");
+  });
+
+  it("stops before changes when provisioning a workers.dev-only site on an account with no workers.dev subdomain", async () => {
+    const base = sitePlan({ workersDev: true, env: [] });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: {},
+    });
+    const s = await setup({ plan });
+    if (s.services.cloudflare) {
+      s.services.cloudflare = {
+        ...s.services.cloudflare,
+        listAccounts: async () => [{ id: FAKE_ACCOUNT_ID, name: "Test" }],
+      };
+    }
+    s.zone.workersSubdomain = undefined;
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("no workers.dev subdomain yet"),
+    });
+  });
 });

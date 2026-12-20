@@ -3312,7 +3312,8 @@ function keepPlanSettings(
     infra: previous.infra,
     ...(previous.environment === undefined ? {} : { environment: previous.environment }),
     security:
-      fresh.target.provider === "github-pages"
+      fresh.target.provider === "github-pages" ||
+      (fresh.target.provider === "cloudflare-workers" && fresh.dns.provider === "none")
         ? { ...keptSecurity, wafCustomRules: false }
         : keptSecurity,
     approvals: previous.approvals,
@@ -3431,7 +3432,7 @@ function keptTarget(fresh: DeployTarget, previous: DeployTarget, name: string): 
   if (fresh.provider === "cloudflare-workers") {
     if (previous.provider !== "cloudflare-workers") return { ...fresh, worker: name };
     const { worker, workersDev, previewUrls } = previous;
-    return { ...fresh, worker, workersDev, previewUrls };
+    return { ...fresh, worker, workersDev: fresh.workersDev || workersDev, previewUrls };
   }
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };

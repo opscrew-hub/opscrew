@@ -1965,20 +1965,75 @@ function checkServerlessTarget(
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
   const { dns } = plan;
-  if (dns.provider !== "cloudflare") {
-    const why = pages
-      ? "OpsCrew creates the site's DNS records, and GitHub's verification record, in the domain's Cloudflare zone"
-      : "the site answers on your domain as a custom domain of its Worker, which needs the domain on Cloudflare";
+  const workersDevOnly = !pages && dns.provider === "none";
+  if (pages) {
+    if (dns.provider !== "cloudflare") {
+      issue(
+        ["dns", "provider"],
+        "must be \"cloudflare\" with GitHub Pages: OpsCrew creates the site's DNS records, and GitHub's verification record, in the domain's Cloudflare zone; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to \"cloudflare\" with dns.domain",
+      );
+    }
+  } else if (dns.provider !== "cloudflare" && !(dns.provider === "none" && target.workersDev)) {
     issue(
       ["dns", "provider"],
-      `must be "cloudflare" with ${name}: ${why}; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.domain`,
+      'must be "cloudflare" with Cloudflare hosting: the site answers on your domain as a custom domain of its Worker, which needs the domain on Cloudflare; move your domain\'s DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.domain, or set target.workersDev to true to serve on *.workers.dev with dns.provider "none"',
     );
   }
-  if (!pages && !dns.proxied) {
+  if (!pages && dns.provider === "cloudflare" && !dns.proxied) {
     issue(
       ["dns", "proxied"],
       "must be true with Cloudflare hosting: a custom domain of a Worker is always behind Cloudflare's proxy; set dns.proxied to true",
     );
+  }
+  if (workersDevOnly) {
+    if (dns.domain !== undefined) {
+      issue(
+        ["dns", "domain"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no custom domain; remove dns.domain, or set dns.provider to "cloudflare"',
+      );
+    }
+    if (dns.zone !== undefined) {
+      issue(
+        ["dns", "zone"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no Cloudflare zone; remove dns.zone, or set dns.provider to "cloudflare"',
+      );
+    }
+    if (dns.proxied) {
+      issue(
+        ["dns", "proxied"],
+        'must be false with Cloudflare hosting when dns.provider is "none": there is no custom domain behind Cloudflare\'s proxy; set dns.proxied to false',
+      );
+    }
+    if (dns.www) {
+      issue(
+        ["dns", "www"],
+        'must be false with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no custom domain for www; set dns.www to false',
+      );
+    }
+    if (dns.registration !== undefined) {
+      issue(
+        ["dns", "registration"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no registered custom domain; remove dns.registration',
+      );
+    }
+    if (plan.security.wafCustomRules) {
+      issue(
+        ["security", "wafCustomRules"],
+        'must be false with Cloudflare hosting when dns.provider is "none": there is no Cloudflare zone for WAF custom rules; set security.wafCustomRules to false',
+      );
+    }
+    if (plan.security.wordpressXmlrpc !== undefined) {
+      issue(
+        ["security", "wordpressXmlrpc"],
+        'is refused with Cloudflare hosting when dns.provider is "none": there is no Cloudflare zone or WAF probe rule; remove security.wordpressXmlrpc',
+      );
+    }
+    if (plan.cloudflareMove !== undefined) {
+      issue(
+        ["cloudflareMove"],
+        'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no Cloudflare zone to move; remove cloudflareMove',
+      );
+    }
   }
   if (pages && dns.proxied) {
     issue(

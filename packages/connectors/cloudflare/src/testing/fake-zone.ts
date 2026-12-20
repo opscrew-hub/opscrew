@@ -168,6 +168,8 @@ export class FakeZone {
   /** The Workers' figures since any time, by Worker name. */
   readonly figures = new Map<string, FakeWorkerFigures>();
   /** The account's Workers, by name. */
+  /** The account's `workers.dev` subdomain (`GET /accounts/{id}/workers/subdomain`); `undefined` = 404. */
+  workersSubdomain: string | undefined = "opscrew-test";
   readonly workers = new Map<string, FakeWorker>();
   /** The account's Workers custom domains. */
   readonly workerDomains: FakeWorkerDomain[] = [];
@@ -533,6 +535,12 @@ export class FakeZone {
   /** `/accounts/{id}/workers` + `rest`. */
   #workers(method: string, rest: string, url: URL, body: unknown): FakeReply {
     if (this.denied.has("workers")) return refuse(403, 10000, "Authentication error");
+    if (rest === "/subdomain" && method === "GET") {
+      if (this.workersSubdomain === undefined) {
+        return refuse(404, 10007, "This subdomain does not exist.");
+      }
+      return ok({ subdomain: this.workersSubdomain });
+    }
     if (rest === "/scripts" && method === "GET") {
       return ok([...this.workers.keys()].map((id) => ({ id })));
     }

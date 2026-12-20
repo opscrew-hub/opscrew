@@ -444,6 +444,39 @@ describe("design on Cloudflare's hosting", () => {
     });
   });
 
+  it("designs a static site on Cloudflare hosting without a domain on *.workers.dev", async () => {
+    const deps = await project({
+      example: "static-vite",
+      requirements: { domain: undefined, dnsProvider: "none" },
+    });
+    const result = await runDesign(deps);
+    expect(result.plan.target).toMatchObject({
+      provider: "cloudflare-workers",
+      mode: "workers-assets",
+      render: "static",
+      workersDev: true,
+      previewUrls: false,
+    });
+    expect(result.plan.dns).toEqual({ provider: "none", proxied: false, www: false });
+    expect(result.plan.security.wafCustomRules).toBe(false);
+    expect(result.options[0]?.summary).toContain("*.workers.dev");
+    expect(result.options[0]?.summary).toContain("opscrew domain connect");
+    expect(result.options[0]?.tradeoffs.some((t) => t.includes("target.workersDev: true"))).toBe(
+      true,
+    );
+  });
+
+  it("keeps GitHub Pages refusing a missing domain", async () => {
+    const deps = await project({
+      example: "static-vite",
+      requirements: { provider: "github-pages", domain: undefined, dnsProvider: "none" },
+    });
+    await expect(runDesign(deps)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("GitHub Pages is not offered for this app"),
+    });
+  });
+
   it("warns about a secret whose name has a public prefix", async () => {
     const deps = await project({
       example: "static-vite",
