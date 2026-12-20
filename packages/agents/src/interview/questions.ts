@@ -75,7 +75,7 @@ export interface InterviewContext {
 /** The provider question's hints for the server-less targets. */
 const SERVERLESS_HINTS: Readonly<Record<ServerlessProvider, string>> = {
   "cloudflare-workers":
-    "Cloudflare serves the site from its edge, with no server to rent or patch; free for static files, and server-side rendering for Astro, Next.js, Nuxt and SvelteKit; needs the domain's DNS on Cloudflare",
+    "Cloudflare serves the site from its edge, with no server to rent or patch; free for static files, and server-side rendering for Astro, Next.js, Nuxt and SvelteKit; uses your domain (DNS on Cloudflare) or Cloudflare's *.workers.dev address if you leave the domain empty",
   "github-pages":
     "GitHub publishes the static site from your repository's workflow at no cost; public repositories, or private ones on a paid GitHub plan; no custom headers and no commercial use; needs the domain's DNS on Cloudflare",
 };

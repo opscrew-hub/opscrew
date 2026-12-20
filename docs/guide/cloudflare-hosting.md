@@ -83,7 +83,9 @@ missing permission.
 ## Step by step
 
 1. `npx opscrew interview`: choose **Cloudflare (no server)**. In scripts, answer
-   `provider: cloudflare-workers` with your `domain` and `dnsProvider: cloudflare`.
+   `provider: cloudflare-workers` with your `domain` and `dnsProvider: cloudflare`, or leave
+   `domain` empty (`dnsProvider: none`) to deploy on Cloudflare's `*.workers.dev` address (you can
+   connect a custom domain later with `npx opscrew domain connect`).
 2. `npx opscrew design` shows the option with its price and its limits.
 3. `npx opscrew adapt`, for a server-rendered app without its adapter: merge its pull request.
 4. `npx opscrew provision` checks the tokens, the Worker's name in your account and the DNS records
@@ -116,7 +118,8 @@ request.
   - what a path that is no file gets (`target.notFound` in `opscrew/plan.yaml`): the app itself for
     a single-page app (`single-page-application`), the site's own 404 page (`404-page`), or the
     Worker (`none`, for server rendering);
-  - preview URLs and the `workers.dev` address, both off.
+  - preview URLs and the `workers.dev` address: both off when you have a custom domain, or
+    `workers.dev` on (`target.workersDev: true`) when you deploy without a domain.
 - **For server rendering**, `opscrew/cloudflare/headers-entry.js`, a small wrapper around the
   adapter's Worker that adds OpsCrew's security headers to its answers.
 - **The deploy workflow** in `.github/workflows/`, with Cloudflare's own `wrangler-action` pinned by
@@ -251,11 +254,15 @@ zone also protects the site's hostnames (see [Your domain on Cloudflare](cloudfl
 for an app on a server (see [The minimum TLS version](tls-and-caa.md#the-minimum-tls-version)). The
 records Cloudflare makes for the custom domains of OpsCrew apps' Workers count as OpsCrew's.
 
-## Previews
+## Previews and `workers.dev`
 
-Cloudflare's preview URLs and the `workers.dev` address are off, so the site answers only on your
-domain. To turn either on, set `target.previewUrls` or `target.workersDev` to `true` in
-`opscrew/plan.yaml` and run `npx opscrew provision`: its pull request updates the Worker's settings.
+With a custom domain, Cloudflare's preview URLs and the `workers.dev` address are off, so the site
+answers only on your domain. Without a domain (`dns.provider: none`), `target.workersDev` is `true`
+so the site is served on `https://<worker>.<your-subdomain>.workers.dev` (your Cloudflare account
+must have a `workers.dev` subdomain claimed in **Workers & Pages**), and you can connect a custom
+domain later with `npx opscrew domain connect`. To turn preview URLs or `workers.dev` on with a
+custom domain, set `target.previewUrls` or `target.workersDev` to `true` in `opscrew/plan.yaml` and
+run `npx opscrew provision`: its pull request updates the Worker's settings.
 
 ## Day 2
 

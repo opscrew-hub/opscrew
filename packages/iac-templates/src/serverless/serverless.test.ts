@@ -157,6 +157,24 @@ describe("renderWranglerConfig", () => {
       expect.objectContaining({ code: "PHASE_PRECONDITION" }),
     );
   });
+
+  it("renders workflow and runbook for a workers.dev-only site without a custom domain", () => {
+    const base = cloudflarePlan({ workersDev: true });
+    const noDomainPlan = {
+      ...base,
+      dns: { provider: "none" as const, proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: { url: "https://example-app.acme.workers.dev" },
+    };
+    const wf = renderCloudflareWorkersWorkflow(noDomainPlan, {
+      cloudflare: { accountId: "a".repeat(32), workersDevSubdomain: "acme" },
+    });
+    expect(wf.content).toContain("URL: https://example-app.acme.workers.dev/");
+    expect(wf.content).not.toContain("certificate for undefined");
+    expect(jsonc(renderWranglerConfig(noDomainPlan).content)).toMatchObject({
+      workers_dev: true,
+    });
+  });
 });
 
 describe("OpsCrew's headers in _headers (the deploy step's program)", () => {
