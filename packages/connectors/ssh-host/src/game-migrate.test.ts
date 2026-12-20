@@ -399,6 +399,8 @@ describe("unbuilt phases fail closed (T9204 Accept)", () => {
     "inspect",
     "prepare",
     "hold",
+    "backup",
+    "seed-docker",
     "settle",
     "release",
   ]);
