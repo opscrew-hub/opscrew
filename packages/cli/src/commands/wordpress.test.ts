@@ -87,12 +87,12 @@ describe("opscrew wordpress install", () => {
       "--title",
       "Ana Shop",
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(fake.calls).toEqual([]);
     expect(chunks.map((chunk) => JSON.parse(chunk)).at(-1)).toEqual({
       type: "result",
       ok: false,
-      exitCode: 2,
+      exitCode: 1,
       code: "INTERACTIVE_REQUIRED",
       message:
         "`opscrew wordpress install` shows the new admin's password only once, and event mode never sends a new password to a client. Nothing was changed.",

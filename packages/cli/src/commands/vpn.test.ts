@@ -181,14 +181,14 @@ describe("opscrew vpn", () => {
       events: { input: new PassThrough(), output: { write: (text: string) => chunks.push(text) } },
     });
     const args = ["--ui", "events", "--ui-client", "opscrew-vscode"];
-    expect(await run(ctx, ...args, "vpn", "grant", "laptop", "db", "--full")).toBe(2);
+    expect(await run(ctx, ...args, "vpn", "grant", "laptop", "db", "--full")).toBe(1);
     expect(applies).toEqual([]);
     expect(keys.made).toEqual([]);
     expect(await auditText(project)).toBe("");
     expect(chunks.map((chunk) => JSON.parse(chunk)).at(-1)).toEqual({
       type: "result",
       ok: false,
-      exitCode: 2,
+      exitCode: 1,
       code: "INTERACTIVE_REQUIRED",
       message:
         "`opscrew vpn grant` shows the device's new password only once, and event mode never sends a new password to a client. Nothing was changed.",

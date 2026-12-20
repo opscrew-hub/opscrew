@@ -111,8 +111,15 @@ existing approver field, shown beside the plan hash (FR-9606).
 
 The client sends no `hello` of its own, so it declines password questions for the whole run with
 the flag `--ui-passwords decline`, or one at a time with `{"id":n,"decline":true}`. Either way `password` throws `OpsCrewError("INTERACTIVE_REQUIRED", …)` with the hint naming the same
-command without `--ui events`; the commands that ask a password ask it before any change (as the
-terminal flow already orders them), which T9605 checks for each.
+command without the `--ui` options (`terminalCommand`, from the run's arguments).
+
+**Declining partway (lead, 2026-12-20, from T9605's report):** most commands ask a password
+before any change, and T9605 tests each of them. Provision and `dns` (environment values, the
+storage key), retarget, the Cloudflare move's finish and `vpn mesh` (the auth key) ask after a
+first change, where a cancel in a terminal stops them too and running the command again resumes.
+A decline there ends the same way, with nothing more changed and the terminal command in the
+hint. Reordering those flows would change five features' specified behaviour for no safety gain.
+`INTERACTIVE_REQUIRED` exits 1, as a refusal.
 
 ### D6. Secrets shown once
 

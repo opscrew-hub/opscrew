@@ -18,6 +18,7 @@ export const ERROR_EXIT_CODE = 2;
 /** Error codes that mean "stopped on purpose" (exit 1) rather than "could not run" (exit 2). */
 const REFUSED_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   "APPROVAL_REFUSED",
+  "INTERACTIVE_REQUIRED",
   "PLAN_NOT_APPROVED",
   "PLAN_HASH_MISMATCH",
   "DESTROY_NOT_APPROVED",

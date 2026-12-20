@@ -105,8 +105,11 @@ malformed line, and an answer to a question that was not asked.
    writes the answer in any line it sends, any error, any progress line, the audit log or a
    report; a test checks every line a run writes.
 2. **Given** a client that declines password questions (for the whole run, or by declining one ask),
-   **then** the command stops before any change, and its `result` names the terminal command
-   that asks it there.
+   **then** the command stops at that question, and its `result` names the terminal command
+   that asks it there. A command that asks before changing anything stops with nothing changed;
+   one that asks partway through (provision's environment values and storage key, a move's
+   finish, a mesh's auth key) stops where a terminal stops when the person cancels that
+   question, and the terminal command resumes from there.
 3. **Given** a command that would show a newly made password once (a VPN device's database
    password, a WordPress administrator's password), **then** in event mode it refuses before any
    change and names the terminal command, so the password is never sent to a client.
@@ -161,7 +164,8 @@ data and asks to restore a snapshot, or to run the restore test.
 - **FR-9607 (passwords):** a hidden-value question is an `ask` of kind `password`. Its answer
   appears in no line the CLI sends, no error, no audit entry and no report, and the redactor
   learns it for the rest of the run. A client may decline password questions; the command then
-  stops before any change with a `result` naming the terminal command.
+  stops at that question, as a terminal does when the person cancels it, with a `result` naming
+  the terminal command.
 - **FR-9608 (secrets shown once):** a command that would show a newly made secret once refuses in
   event mode before any change, naming the terminal command.
 - **FR-9609 (output):** each piece of output is a `progress` line, redacted as the terminal's is;

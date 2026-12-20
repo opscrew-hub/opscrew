@@ -15,7 +15,7 @@ import {
   resolveReportPath,
   resolveSealedTargets,
 } from "./report";
-import { enterEventMode, eventSessionOf } from "./ui/events/context";
+import { enterEventMode, eventSessionOf, terminalCommand } from "./ui/events/context";
 import { resultLine } from "./ui/events/result";
 import { EventSession, type PasswordsPolicy } from "./ui/events/session";
 
@@ -95,8 +95,12 @@ function startEventMode(ctx: CliContext, flags: UiFlags, actionCommand: Command)
     ...(flags.uiPasswords === undefined ? {} : { passwords: flags.uiPasswords }),
     ...(events.setTimer === undefined ? {} : { setTimer: events.setTimer }),
   });
-  enterEventMode(ctx, session);
+  const args = argvOf.get(ctx);
+  enterEventMode(ctx, session, args === undefined ? undefined : terminalCommand(args.slice(2)));
 }
+
+/** The arguments each run was started with (`runProgram`), for event mode's terminal command. */
+const argvOf = new WeakMap<CliContext, readonly string[]>();
 
 /** Builds the `opscrew` program with every command registered. Errors are thrown, not exited. */
 export function createProgram(ctx: CliContext): Command {
@@ -212,6 +216,7 @@ export async function runProgram(
 ): Promise<number> {
   let exitCode = 0;
   let caught: unknown;
+  argvOf.set(ctx, argv);
   try {
     await program.parseAsync([...argv]);
     exitCode = 0;

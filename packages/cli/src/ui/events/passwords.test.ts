@@ -63,10 +63,13 @@ async function files(dir: string): Promise<Map<string, string>> {
 const declined = {
   type: "result",
   ok: false,
-  exitCode: 2,
+  exitCode: 1,
   code: "INTERACTIVE_REQUIRED",
   message: expect.stringContaining("opscrew-vscode declined the password question"),
-  hint: "Run the same command in a terminal, without --ui events and the other --ui options: it asks for the password there.",
+  // The run's own command, without the --ui options.
+  hint: expect.stringMatching(
+    /^Run `opscrew (?!.*--ui)[^`]+` in a terminal: it asks for the password there\.$/,
+  ),
 };
 
 /** A deployed app with a staging environment beside prod. */
@@ -90,7 +93,7 @@ describe("password questions in event mode", () => {
       "--basic-auth",
       "reviewer",
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(lines.filter((line) => line.type !== "hello" && line.type !== "progress")).toEqual([
       {
         type: "ask",
@@ -118,7 +121,7 @@ describe("password questions in event mode", () => {
       "--env",
       "staging",
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(lines.filter((line) => line.type === "ask")).toEqual([]);
     expect(lines.at(-1)).toEqual(declined);
     expect(await files(p.dir)).toEqual(before);
@@ -152,7 +155,7 @@ describe("password questions in event mode", () => {
       "--logs-user",
       "7654321",
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(lines.at(-1)).toEqual(declined);
     expect(host.commands).toEqual([]);
     expect(host.applies).toEqual([]);
@@ -174,13 +177,13 @@ describe("standard input in event mode", () => {
       "staging",
       "STRIPE_SECRET_KEY",
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(read).not.toHaveBeenCalled();
     expect(lines.slice(1)).toEqual([
       {
         type: "result",
         ok: false,
-        exitCode: 2,
+        exitCode: 1,
         code: "INTERACTIVE_REQUIRED",
         message:
           "`opscrew values set` reads the value from standard input, which carries the client's answers in event mode. Nothing was changed.",
@@ -202,12 +205,12 @@ describe("standard input in event mode", () => {
       "reviewer",
       "--basic-auth-stdin",
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(lines.slice(1)).toEqual([
       {
         type: "result",
         ok: false,
-        exitCode: 2,
+        exitCode: 1,
         code: "INTERACTIVE_REQUIRED",
         message:
           "--basic-auth-stdin reads the password from standard input, which carries the client's answers in event mode. Nothing was changed.",
@@ -227,12 +230,12 @@ describe("standard input in event mode", () => {
       "--input",
       "-",
     );
-    expect(code).toBe(2);
+    expect(code).toBe(1);
     expect(lines.slice(1)).toEqual([
       {
         type: "result",
         ok: false,
-        exitCode: 2,
+        exitCode: 1,
         code: "INTERACTIVE_REQUIRED",
         message:
           "`--input -` reads the draft from standard input, which carries the client's answers in event mode. Nothing was read or sent.",

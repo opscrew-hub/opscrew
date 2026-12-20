@@ -191,7 +191,7 @@ describe("eventPrompts", () => {
       code: "INTERACTIVE_REQUIRED",
       message:
         'opscrew-vscode declined the password question "The panel\'s password", so OpsCrew stopped there.',
-      hint: "Run the same command in a terminal, without --ui events and the other --ui options: it asks for the password there.",
+      hint: "Run the same command in a terminal: it asks for the password there.",
     });
     expect(asks()).toEqual([
       { type: "ask", id: 1, kind: "password", message: "The panel's password" },

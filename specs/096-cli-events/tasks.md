@@ -121,9 +121,10 @@ is the spec's user story n.
       through `ctx.stdout` and through an error and finds only the redaction);
     - `{"id":n,"decline":true}`, or `--ui-passwords decline`, makes `password` throw
       `INTERACTIVE_REQUIRED` whose hint names the same command without the event flags;
-    - each command that asks a password asks it before any change: one test per command that
-      calls `prompts.password` (found by search), declining at once and checking nothing was
-      written or called;
+    - each command that asks a password before any change: one test per command that calls
+      `prompts.password` there (found by search), declining at once and checking nothing was
+      written or called; the commands that ask partway (plan.md D5) stop there as a terminal
+      cancel does;
     - `opscrew vpn grant` and `opscrew wordpress` in event mode refuse before any change with
       `INTERACTIVE_REQUIRED` naming the terminal command; `ctx.showOnce` in event mode throws
     `INTERACTIVE_REQUIRED` (T9603 left it as `INVALID_INPUT` until the code exists);

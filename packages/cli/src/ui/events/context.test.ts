@@ -7,7 +7,7 @@ import { promptsOf, servicesOf, withServices } from "../../deps";
 import { exitCodeFor, printError } from "../../exit";
 import { createTestContext } from "../../test-context";
 import { EventApprovalHandler } from "./approval";
-import { enterEventMode, eventSessionOf } from "./context";
+import { enterEventMode, eventSessionOf, terminalCommand } from "./context";
 import { type EventLine, EventLineSchema } from "./protocol";
 import { resultLine } from "./result";
 import { EventSession } from "./session";
@@ -140,7 +140,7 @@ describe("enterEventMode", () => {
     expect(thrown).toBeInstanceOf(OpsCrewError);
     expect(thrown).toMatchObject({
       code: "INTERACTIVE_REQUIRED",
-      hint: "Run the same command in a terminal, without --ui events and the other --ui options.",
+      hint: "Run the same command in a terminal: it shows the secret there.",
     });
     expect(chunks.join("")).not.toContain(password);
     expect(ctx.output).toBe("");
@@ -175,5 +175,26 @@ describe("enterEventMode", () => {
         hint: "Check [REDACTED:password].",
       },
     ]);
+  });
+});
+
+describe("terminalCommand", () => {
+  it("is the run's command without the --ui options, quoted for a shell", () => {
+    expect(
+      terminalCommand([
+        "--ui",
+        "events",
+        "--ui-client=opscrew-vscode",
+        "--ui-timeout",
+        "5",
+        "env",
+        "set",
+        "staging",
+        "--basic-auth",
+        "the reviewer",
+        "--ui-passwords",
+        "decline",
+      ]),
+    ).toBe("opscrew env set staging --basic-auth 'the reviewer'");
   });
 });

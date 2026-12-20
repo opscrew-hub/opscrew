@@ -85,8 +85,10 @@ The client **must**:
 The CLI:
 - never writes the answer in any line, error, audit entry or report, and redacts it from the
   rest of the run's output;
-- on `decline` (or with `--ui-passwords decline`) stops before any change with a `result` whose
-  `hint` names the same command to run in a terminal.
+- on `decline` (or with `--ui-passwords decline`) stops at that question, as a terminal does when
+  the person cancels it, with a `result` (`INTERACTIVE_REQUIRED`, exit code 1) whose `hint` names
+  the same command to run in a terminal. Most commands ask before any change; the few that ask
+  partway (plan.md D5) resume from there when run again.
 
 A command that would show a newly made secret once (`opscrew vpn grant`, `opscrew wordpress`)
 refuses in event mode before any change, with the terminal command in its `hint`.

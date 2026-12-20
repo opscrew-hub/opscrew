@@ -23,7 +23,11 @@ const asText: ParseAnswer<string> = (value) =>
  * answer goes to `redactor` before it is returned; a declined password question (the client's
  * `decline`, or `--ui-passwords decline`) throws `INTERACTIVE_REQUIRED`.
  */
-export function eventPrompts(session: EventSession, redactor: Redactor): UiPrompts {
+export function eventPrompts(
+  session: EventSession,
+  redactor: Redactor,
+  command = "the same command",
+): UiPrompts {
   return {
     async select({ message, options, initialValue }) {
       const outcome = await session.ask<string>(
@@ -99,7 +103,7 @@ export function eventPrompts(session: EventSession, redactor: Redactor): UiPromp
           "INTERACTIVE_REQUIRED",
           `${session.client} declined the password question "${message}", so OpsCrew stopped there.`,
           {
-            hint: "Run the same command in a terminal, without --ui events and the other --ui options: it asks for the password there.",
+            hint: `Run ${inTerminal(command)} in a terminal: it asks for the password there.`,
           },
         );
       }
@@ -111,4 +115,9 @@ export function eventPrompts(session: EventSession, redactor: Redactor): UiPromp
 
     isCancel: (value: unknown): value is symbol => value === CANCEL,
   };
+}
+
+/** `command` as a sentence names it: an `opscrew …` command in backticks, other words as they are. */
+export function inTerminal(command: string): string {
+  return command.startsWith("opscrew") ? `\`${command}\`` : command;
 }
