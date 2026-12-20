@@ -29,7 +29,9 @@ import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { NodeCommandRunner } from "@opscrew/core";
 import type { AppBuild, ProjectFacts } from "@opscrew/plan-schema";
+import { localDocker, scanElixirImage } from "@opscrew/secops";
 import { afterAll, describe, expect, it } from "vitest";
 import { docker, hasImage } from "../__fixtures__/docker";
 import { testPlan } from "../__fixtures__/plans";
@@ -288,7 +290,7 @@ describe.skipIf(SKIP !== undefined)(
 
       it(
         "builds a hardened slim image with uid 10001, zero compilers, and zero secrets/COOKIE in layers",
-        () => {
+        async () => {
           tag = buildImage(c);
           const config = JSON.parse(
             docker(["image", "inspect", "-f", "{{json .Config}}", tag]),
@@ -321,6 +323,13 @@ describe.skipIf(SKIP !== undefined)(
             "find /app -name COOKIE; for b in cc gcc g++ make mix iex; do command -v $b; done; echo clean",
           ]);
           expect(check).toBe("clean");
+
+          // Image-layer SecOps check passes with zero findings
+          const imageFindings = await scanElixirImage(
+            localDocker(new NodeCommandRunner({ defaultTimeoutMs: 120_000 })),
+            tag,
+          );
+          expect(imageFindings).toEqual([]);
         },
         THIRTY_MINUTES,
       );

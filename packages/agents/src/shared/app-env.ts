@@ -174,6 +174,9 @@ export const FRAMEWORK_ENV: Readonly<
   >
 > = {
   rails: { fixed: { RAILS_ENV: "production" }, generated: { SECRET_KEY_BASE: "hex64" } },
+  // Phoenix signs sessions/LiveView tokens with SECRET_KEY_BASE (>= 64 bytes) and starts the
+  // Endpoint inside a Mix Release when PHX_SERVER=true (feature 087).
+  phoenix: { fixed: { PHX_SERVER: "true" }, generated: { SECRET_KEY_BASE: "hex64" } },
   laravel: {
     fixed: { APP_ENV: "production", APP_DEBUG: "false", LOG_CHANNEL: "stderr" },
     // `php artisan key:generate`'s format for the default cipher, AES-256-CBC.

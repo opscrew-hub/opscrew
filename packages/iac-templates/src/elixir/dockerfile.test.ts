@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ELIXIR_OTP_COMPAT, ELIXIR_VERSIONS, type ProjectFacts } from "@opscrew/plan-schema";
-import { createSecretsScanner, scanDockerfile } from "@opscrew/secops";
+import { checkElixirRuntimeConfig, createSecretsScanner, scanDockerfile } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { dockerignore, imageReleaseCommand, renderDockerAssets } from "../docker";
 import {
@@ -20,7 +20,6 @@ import {
   type ElixirBuiltApp,
   type ElixirImageBuild,
   type ElixirImageOptions,
-  elixirAppFromFacts,
   elixirDockerfile,
   elixirReleaseCommand,
   resolveElixirVersions,
@@ -153,21 +152,6 @@ describe("validateElixirAppName and elixirReleaseCommand", () => {
     expect(() =>
       elixirReleaseCommand({ appName: "demo", ectoSql: true, releaseModule: "Bad;Module" }),
     ).toThrow(/Invalid Elixir release module/);
-  });
-
-  it("derives fallback ElixirBuiltApp metadata from ProjectFacts", () => {
-    const derived = elixirAppFromFacts(
-      facts({
-        name: "my-cool-app",
-        build: { releaseCommand: 'bin/my_cool_app eval "MyCoolApp.Release.migrate"' },
-      }),
-    );
-    expect(derived).toEqual({
-      appName: "my_cool_app",
-      phoenix: true,
-      ectoSql: true,
-      releaseModule: "MyCoolApp.Release",
-    });
   });
 });
 
@@ -439,6 +423,21 @@ describe("elixirDockerfile", () => {
     });
     expect(withMixCmd[0]?.content).toContain('bin/demo_phoenix eval "DemoPhoenix.Release.migrate"');
     expect(withMixCmd[0]?.content).not.toContain("mix ecto.migrate");
+  });
+
+  it("passes checkElixirRuntimeConfig with zero findings for Phoenix and Plug renders", () => {
+    expect(
+      checkElixirRuntimeConfig({
+        phoenix: true,
+        files: [{ path: "Dockerfile", content: render() }],
+      }),
+    ).toEqual([]);
+    expect(
+      checkElixirRuntimeConfig({
+        phoenix: false,
+        files: [{ path: "Dockerfile", content: render({ app: PLUG_COWBOY }) }],
+      }),
+    ).toEqual([]);
   });
 
   it("ships clean Phoenix (Bandit) and Plug (Cowboy) fixtures with zero embedded secrets", async () => {
