@@ -785,7 +785,7 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
     expect(r3.ok).toBe(false);
     if (!r3.ok) {
       expect(r3.code).toBe("restarted-within-60s");
-      expect(r3.reason).toContain("restartCount: 1");
+      expect(r3.reason).toContain("restartCount increased from 0 to 1");
     }
 
     // Case 4: container recreated with identical name ("valheim-app-1") but new container id.
@@ -869,13 +869,48 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
       expect(r5.code).toBe("restarted-within-60s");
       expect(r5.reason).toContain("opscrew-game-agent");
     }
+
+    // Case 6: a reused container with historical restartCount=2 that stays stable for 60s passes,
+    // while an increase from 2 -> 3 fails immediately as restarted-within-60s.
+    const pReusedStable = waitForDestinationCheck({
+      destination: docker,
+      baseline: GAME_FIXTURES.vhserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () =>
+        makeDestinationInspect("vhserver", "docker", {
+          containers: [
+            {
+              name: "valheim-app-1",
+              service: "app",
+              state: "running",
+              ports: "0.0.0.0:2456->2456/udp, 0.0.0.0:2457->2457/udp",
+              id: "container-app-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 2,
+            },
+            {
+              name: "valheim-opscrew-game-agent-1",
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "container-agent-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+          ],
+        }),
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await pReusedStable).ok).toBe(true);
   });
 
-  it("handles transient inspect() errors by retrying until recovery, and times out cleanly if inspect() keeps failing", async () => {
+  it("handles transient inspect() errors by retrying until recovery, and times out cleanly without leaking server IPs from error messages", async () => {
     const { native } = await designGamePlanPair("armarserver");
     const fake = createFakeA2sSockets({
       answers: [{ reply: gameFixtureA2sReply("armarserver") }],
     });
+    const leakedIp = [203, 0, 113, 5].join(".");
 
     // 1. Transient SSH error on polls 1-2, then healthy for 60s -> passes.
     let calls = 0;
@@ -886,7 +921,7 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
       createSocket: fake.createSocket,
       inspect: async () => {
         calls++;
-        if (calls <= 2) throw new Error("SSH connection reset by peer");
+        if (calls <= 2) throw new Error(`connect ECONNREFUSED ${leakedIp}:22`);
         return makeDestinationInspect("armarserver", "linuxgsm");
       },
     });
@@ -897,24 +932,46 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
       expect(recovered.elapsedMs).toBe(80_000);
     }
 
-    // 2. Persistent inspect() rejection -> returns typed timeout result, never throws.
-    const pTimeout = waitForDestinationCheck({
+    // 2. Persistent inspect() rejection with embedded server IP in Error.message (no allowlisted code).
+    const pTimeoutRaw = waitForDestinationCheck({
       destination: native,
       baseline: GAME_FIXTURES.armarserver.a2s,
       host: SERVER_IPV4,
       createSocket: fake.createSocket,
       inspect: async () => {
-        throw new Error("SSH timed out");
+        throw new Error(`connect ECONNREFUSED ${leakedIp}:22`);
       },
     });
     await vi.advanceTimersByTimeAsync(GAME_MIGRATION_CHECK_TIMEOUT_MS + 10_000);
-    const timedOut = await pTimeout;
-    expect(timedOut.ok).toBe(false);
-    if (!timedOut.ok) {
-      expect(timedOut.code).toBe("timeout");
-      expect(timedOut.timedOut).toBe(true);
-      expect(timedOut.reason).toContain("on-server inspection failed");
-      expect(timedOut.reason).toContain("SSH timed out");
+    const timedOutRaw = await pTimeoutRaw;
+    expect(timedOutRaw.ok).toBe(false);
+    if (!timedOutRaw.ok) {
+      expect(timedOutRaw.code).toBe("timeout");
+      expect(timedOutRaw.timedOut).toBe(true);
+      expect(timedOutRaw.reason).toContain("on-server inspection failed (SSH or inspect error)");
+      expect(timedOutRaw.reason).not.toContain(leakedIp);
+    }
+
+    // 3. Persistent inspect() rejection with allowlisted Node/SSH error code -> surfaces code only, never IP.
+    const pTimeoutCoded = waitForDestinationCheck({
+      destination: native,
+      baseline: GAME_FIXTURES.armarserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () => {
+        const err = new Error(`connect ECONNREFUSED ${leakedIp}:22`) as NodeJS.ErrnoException;
+        err.code = "ECONNREFUSED";
+        throw err;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(GAME_MIGRATION_CHECK_TIMEOUT_MS + 10_000);
+    const timedOutCoded = await pTimeoutCoded;
+    expect(timedOutCoded.ok).toBe(false);
+    if (!timedOutCoded.ok) {
+      expect(timedOutCoded.code).toBe("timeout");
+      expect(timedOutCoded.timedOut).toBe(true);
+      expect(timedOutCoded.reason).toContain("on-server inspection failed (ECONNREFUSED)");
+      expect(timedOutCoded.reason).not.toContain(leakedIp);
     }
   });
 

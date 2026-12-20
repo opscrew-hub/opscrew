@@ -482,6 +482,23 @@ const defaultSleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
+/** Allowlisted Node/SSH error codes safe to surface when `inspect()` throws (never raw messages/IPs). */
+const SAFE_INSPECT_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ECONNRESET",
+  "EPIPE",
+  "ERR_TIMED_OUT",
+]);
+
+function safeInspectErrorCode(error: unknown): string | undefined {
+  if (error === null || typeof error !== "object") return undefined;
+  const code = (error as { readonly code?: unknown }).code;
+  return typeof code === "string" && SAFE_INSPECT_ERROR_CODES.has(code) ? code : undefined;
+}
+
 /**
  * Polls both on-server inspection (`options.inspect`) and outside A2S_INFO every 10 seconds for at
  * most 15 minutes (FR-9251, FR-9252, plan.md D8).
@@ -579,10 +596,13 @@ export async function waitForDestinationCheck(
     try {
       inspectResult = await inspect();
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      const code = safeInspectErrorCode(error);
       lastBlocker = {
         code: "inspect-failed",
-        reason: `on-server inspection failed (${detail})`,
+        reason:
+          code !== undefined
+            ? `on-server inspection failed (${code})`
+            : "on-server inspection failed (SSH or inspect error)",
       };
     }
 
@@ -634,7 +654,7 @@ export async function waitForDestinationCheck(
           observedActiveEnterUsec = unit.activeEnterMonotonicUsec;
         }
       } else {
-        // Docker: check every target service for immediate restart indicators first.
+        // Docker: check every target service for immediate active restarting state first.
         const byService = new Map(inspectResult.containers.map((c) => [c.service, c]));
         for (const svc of targetDockerServices) {
           const c = byService.get(svc);
@@ -644,16 +664,6 @@ export async function waitForDestinationCheck(
               ok: false,
               code: "restarted-within-60s",
               reason: `Destination Docker container "${c.name}" (service "${svc}") is restarting within 60 seconds.`,
-              polls,
-              elapsedMs: now() - startMs,
-              timedOut: false,
-            };
-          }
-          if (c.restartCount !== undefined && c.restartCount > 0) {
-            return {
-              ok: false,
-              code: "restarted-within-60s",
-              reason: `Destination Docker container "${c.name}" (service "${svc}") restarted within 60 seconds (restartCount: ${c.restartCount}).`,
               polls,
               elapsedMs: now() - startMs,
               timedOut: false,
@@ -712,9 +722,25 @@ export async function waitForDestinationCheck(
                   timedOut: false,
                 };
               }
+              if (c.restartCount !== undefined) {
+                const baseRestarts = prev.restartCount ?? 0;
+                if (c.restartCount > baseRestarts) {
+                  return {
+                    ok: false,
+                    code: "restarted-within-60s",
+                    reason: `Destination Docker container "${c.name}" (service "${svc}") restarted within 60 seconds (after ${elapsedRunningSec}s; restartCount increased from ${baseRestarts} to ${c.restartCount}).`,
+                    polls,
+                    elapsedMs: now() - startMs,
+                    timedOut: false,
+                  };
+                }
+              }
               if (prev.id === undefined && c.id !== undefined) prev.id = c.id;
               if (prev.startedAt === undefined && c.startedAt !== undefined) {
                 prev.startedAt = c.startedAt;
+              }
+              if (prev.restartCount === undefined && c.restartCount !== undefined) {
+                prev.restartCount = c.restartCount;
               }
             }
           }
