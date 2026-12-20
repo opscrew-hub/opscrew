@@ -1,9 +1,11 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { CheckResult, CommandResult } from "@opscrew/contracts";
-import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { publishedOnNetwork, renderCompose } from "@opscrew/iac-templates";
+import { APP_SERVER, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { hostPlanFile, keepServerSetup } from "../shared/host-plan";
 import { updateServerAddresses } from "../shared/server-record";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
@@ -488,9 +490,25 @@ describe("secure across an app's servers", () => {
       },
       gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
     });
+    const composeServices = parse(renderCompose(pooledGrantedNative).content).services as Record<
+      string,
+      { ports?: string[] }
+    >;
+    expect(composeServices.db?.ports).toEqual([`${w.prefix}.1:5432:5432`]);
+    expect(composeServices["db-pooler"]?.ports).toEqual(["127.0.0.1:6432:6432"]);
+    expect(publishedOnNetwork(pooledGrantedNative, APP_SERVER)).toEqual([
+      { service: "db", port: 5432, address: `${w.prefix}.1` },
+    ]);
+    const dockerPsPorts = (name: string) =>
+      (composeServices[name]?.ports ?? [])
+        .map((mapping) => {
+          const [addr, hostPort, containerPort] = mapping.split(":");
+          return `${addr}:${hostPort}->${containerPort}/tcp`;
+        })
+        .join(", ");
     const appServer = w.servers[APP_HOST];
     if (appServer !== undefined) {
-      appServer.ports = `db|${w.prefix}.1:5432->5432/tcp\ndb-pooler|127.0.0.1:6432->6432/tcp\n`;
+      appServer.ports = `db|${dockerPsPorts("db")}\ndb-pooler|${dockerPsPorts("db-pooler")}\n`;
     }
     const loopback = await nativeLoopbackChecks(w.deps, pooledGrantedNative, {
       appRemote: w.remote(APP_HOST),
