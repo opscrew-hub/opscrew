@@ -153,7 +153,7 @@ game:
 `opscrew game migrate` moves one game server's saves, configs, mods, game build, identity and
 credentials between Docker (`docker-linuxgsm`) and native LinuxGSM on the same server. Every server
 change goes through a host plan approved by its SHA-256 hash. Two copies of one world never run at
-the same time. The source stays untouched until you run `--finish`.
+the same time. The source's data stays untouched until you run `--finish`.
 
 This command runs in your terminal only; no MCP tool runs it.
 
@@ -166,14 +166,14 @@ This command runs in your terminal only; no MCP tool runs it.
 2. **Keep A2S query enabled.** Both plans must set `gameServer.agent.query` (`protocol: a2s`,
    `port`), and the query port (and any game port A2S advertises) must be in `app.publicPorts`
    with `containerPort` equal to `port`.
-3. **For a Docker destination, add a two-line `Dockerfile`.** A Docker destination must build from
-   your repository's own Dockerfile (`app.build.builder: own-dockerfile`) based on LinuxGSM's Docker
-   image (`gameservermanagers/gameserver`), whose `GAMESERVER` matches your native `serverScript`
-   and whose `LGSM_*` paths use `/data`:
+3. **For a Docker destination, add a one-line `FROM` `Dockerfile`.** A Docker destination must build
+   from your repository's own Dockerfile (`app.build.builder: own-dockerfile`) based on LinuxGSM's
+   Docker image (`gameservermanagers/gameserver`), whose `GAMESERVER` matches your native
+   `serverScript` and whose `LGSM_*` paths use `/data`. Replace `armar` with your game's
+   `docker-linuxgsm` tag (for example `vh` for Valheim):
 
    ```dockerfile
    FROM gameservermanagers/gameserver:armar
-   # Replace "armar" with your game's docker-linuxgsm tag (for example "vh" for Valheim).
    ```
 
    Commit the `Dockerfile`, then run `opscrew analyze` and `opscrew design`.
@@ -184,7 +184,7 @@ This command runs in your terminal only; no MCP tool runs it.
 
 1. Run `opscrew game migrate`. OpsCrew inspects the server, checks the running game over A2S from
    your computer, and prints the preview.
-2. Approve the cutover plan and the rollback plan together, each by its SHA-256 hash.
+2. Approve the cutover plan and the `release` rollback plan together, each by its SHA-256 hash.
 3. OpsCrew checks A2S again right before stopping the game. It then stops and removes the Docker
    containers that mount the game's data (and writes the move marker so a deploy cannot start
    them), creates and verifies the backup, installs native LinuxGSM seeded from that backup,
@@ -209,8 +209,8 @@ This command runs in your terminal only; no MCP tool runs it.
 3. Merge the pull request. Its deploy builds and pulls your Docker image and creates the game
    container without starting it.
 4. Run `opscrew game migrate` again. OpsCrew checks the pulled image's `GAMESERVER` and `LGSM_*`
-   paths, takes a fresh A2S baseline, and asks you to approve the cutover, `settle`, and rollback
-   host plans together, each by its SHA-256 hash.
+   paths, takes a fresh A2S baseline, and asks you to approve the cutover, `settle`, and `release`
+   rollback host plans together, each by its SHA-256 hash.
 5. OpsCrew stops, disables and masks the native unit (and stops its agent), creates and verifies
    the backup, extracts it into `/srv/apps/<app>/game-data/<dataDir>` as the deploy user, installs
    the destination agent bounds, runs the deploy workflow to start the Docker game, and runs the
@@ -264,8 +264,9 @@ LinuxGSM's config folder:
     reserve**.
   - The reserve is the agent's `minFreeDiskMb`, at least **1024 MB** (1 GB).
 - **Downtime estimate:** two local copies of the carried set (estimated conservatively at
-  **50 MB/s per pass**) plus up to **15 minutes** for the game to start and pass the checks. The
-  preview always labels this figure as an estimate.
+  **50 MB/s per pass**) plus up to **15 minutes** for the game to start and pass the checks. Moving
+  from Docker to native LinuxGSM also downloads LinuxGSM during downtime (not included in the copy
+  estimate). The preview always labels this figure as an estimate.
 
 ### Automatic rollback, `--abort`, `--discard`, `--finish` and flags
 
@@ -318,7 +319,7 @@ copy:
 | Missing `serverScript` or mismatch with Docker image's `GAMESERVER` | Set the same LinuxGSM script name on both sides. |
 | Denied game (`hytserver`) | Hytale's saved credentials depend on `/etc/machine-id`. Keep its current runtime or start a fresh server. |
 | Source folder missing, symlink, unreadable, missing `config-lgsm/<script>/`, or empty `serverfiles/` | Verify the game is installed, has started at least once, and is readable by its runtime owner. |
-| Docker destination missing `app.build.builder: own-dockerfile` or `Dockerfile` | Add the two-line `Dockerfile` above, commit it, and run `opscrew analyze` and `opscrew design`. |
+| Docker destination missing `app.build.builder: own-dockerfile` or `Dockerfile` | Add the one-line `FROM` `Dockerfile` above, commit it, and run `opscrew analyze` and `opscrew design`. |
 | Native game user has a crontab | Inspect it with `sudo crontab -u gamesrv-<app> -l` and remove or disable its jobs (`sudo crontab -u gamesrv-<app> -r`) so it cannot restart the game during the move. |
 | `gameServer.agent.query` missing | Add `gameServer.agent.query: { protocol: a2s, port: <port> }` to both plans (and provision the source first). |
 | Query port or advertised game port not in `app.publicPorts`, or `containerPort` differs from `port` | Update `app.publicPorts` so every port uses the same `containerPort` as `port` (or omits it) and includes the query and advertised ports, then run `opscrew provision`. |
@@ -336,13 +337,14 @@ copy:
 - **Root keeps a copy with the game's credentials until `--finish`:** during a move, OpsCrew reads
   the game's files as the source's owner and writes an uncompressed tar archive to
   `/srv/opscrew/game-migrations/<app>/<id>/` (`root:root`, mode `0700`, files `0600`). Credential
-  files (`secrets-*.cfg` and passwords in game configs) travel inside that archive as bytes—never
-  read, parsed, logged or sent off the server—and stay in that root-only folder (and in the
+  files (`secrets-*.cfg` and passwords in game configs) travel inside that archive as bytes—scanned
+  on the server only for the old home path; contents are never logged, stored elsewhere, or sent off
+  the server. Only matching file names leave. Those files stay in that root-only folder (and in the
   destination, owned by its user) until `--finish` or `--discard`.
 - **Automatic rollback runs without asking again:** you approve the `release` rollback host plan
-  together with the cutover plan before the first change. If a step after `hold` fails or the
-  post-move check fails, OpsCrew runs that pre-approved rollback automatically without a second
-  prompt. It stops the destination, restores the source, and deletes nothing.
+  together with the cutover plan before the first change. If a step after stopping the source fails
+  or the post-move check fails, OpsCrew runs that pre-approved rollback automatically without a
+  second prompt. It stops the destination, restores the source, and deletes nothing.
 - **Owners touch game files, not root:** source files are read as their owner and destination files
   are written as their owner through pipes. Root never follows a symlink inside a game folder.
 - **What leaves the server:** only folder names, sizes, counts, modes, hashes, names of files
