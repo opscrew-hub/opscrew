@@ -6,6 +6,8 @@ import {
   type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
+  type LinuxGsmPort,
+  linuxGsmOf,
   type PlanService,
   PlanServiceSchema,
   type ProjectFacts,
@@ -321,6 +323,24 @@ function buildWith(
 }
 
 /**
+ * Where a native game's `port` goes when its `portOffset` changes from `from` to `to` (feature
+ * 094, spec FR-9413): a port of `ports` moved by `from` (of `protocol`, when given) moves by `to`
+ * instead; any other port stays where it is.
+ */
+export function movedGamePort(
+  port: number,
+  ports: readonly LinuxGsmPort[],
+  from: number,
+  to: number,
+  protocol?: string,
+): number {
+  const entry = ports.find(
+    (one) => one.default + from === port && (protocol === undefined || one.protocol === protocol),
+  );
+  return entry === undefined ? port : entry.default + to;
+}
+
+/**
  * One line per declared value that differs from what analyze's facts give that field, in the
  * fragment's order: the port, health route, Dockerfile and release command; a variable's secret
  * (only raised) and optional; a detected worker's command, `single` and `enabled: false`; and the
@@ -377,9 +397,11 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
  * `plan` with `declared` applied over it (FR-6604, FR-6605): run after design's keep rules, so a
  * declared value wins over detection and over a value kept from the previous plan. It sets the
  * web process's port, health route, build folder, Dockerfile, release command, memory and body
- * size; merges the variables by name ({@link envWith}); makes a declared builder the user's choice
- * (`app.build.chosen: user`; design passes it to `chooseBuilder` first, so its refusal applies) with
- * the declared runtime and probe; and merges the components ({@link withDeclaredComponents}). As
+ * size, and the public ports (a native game's where the plan's `portOffset` moves them,
+ * {@link movedGamePort}); merges the variables by name ({@link envWith}); makes a declared builder
+ * the user's choice (`app.build.chosen: user`; design passes it to `chooseBuilder` first, so its
+ * refusal applies) with the declared runtime and probe; and merges the components
+ * ({@link withDeclaredComponents}). As
  * design does, an enabled route job gets the generated `CRON_SECRET` and SQLite a `recreate`
  * deploy. Nothing records the fragment in the plan: each design applies it again. `lines` say
  * each declared value that overrode what analyze found ("Used app.port 8080 from
@@ -436,7 +458,15 @@ export function applyDeclared(
   const port = noWeb ? undefined : (own.port ?? prevPort);
   const healthPath = noWeb ? undefined : (own.healthPath ?? prevHealthPath);
   const healthCheck = own.port !== undefined ? undefined : (own.healthCheck ?? prevHealthCheck);
-  const publicPorts = own.publicPorts ?? prevPublicPorts;
+  // A native game's declared ports are its own: they go where its `portOffset` moves them.
+  const linuxgsm = linuxGsmOf(merged);
+  const ports = linuxgsm?.ports ?? [];
+  const offset = linuxgsm?.portOffset ?? 0;
+  const publicPorts =
+    own.publicPorts?.map((entry) => ({
+      ...entry,
+      port: movedGamePort(entry.port, ports, 0, offset, entry.protocol),
+    })) ?? prevPublicPorts;
   const companions = declared.companions ?? merged.companions;
   const hasCompanionPorts = (companions ?? []).some(
     (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,

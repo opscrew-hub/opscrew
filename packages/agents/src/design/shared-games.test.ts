@@ -1,0 +1,438 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { type AppRecord, type HostFacts, HostFactsSchema } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
+import { gameServerBoundsDisclosure } from "@opscrew/iac-templates";
+import {
+  type Architecture,
+  type DeployPlan,
+  DeployPlanSchema,
+  type ProjectFacts,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import type { PhaseDeps } from "../context";
+import { recordServerAddress } from "../shared";
+import { inspectOwnServerForDesign } from "../shared/own-server-design";
+import {
+  createdServerFacts,
+  createTestPhaseDeps,
+  euCatalog,
+  FakeHostServer,
+  makeFacts,
+  makeRequirements,
+  ScriptedRunner,
+  SERVER_IPV4,
+  type SharedServerProject,
+  secondAppRecord,
+  sharedServerProject,
+  staticSpaFacts,
+  type TestPhaseDeps,
+  testPlan,
+} from "../testing";
+import { runDesign } from "./run";
+
+/** Valheim's ports, and an RCON port on the loopback address only. */
+const VALHEIM_PORTS = [
+  { name: "game", protocol: "udp", default: 2456, set: [{ lgsm: "port" }] },
+  { name: "query", protocol: "udp", default: 2457, set: "derived" },
+  { name: "rcon", protocol: "tcp", default: 25575, public: false, set: "derived" },
+];
+
+/** The first app: a Valheim world `name` on a Hetzner server OpsCrew created, moved by `offset`. */
+function valheim(name = "shop", offset = 0): DeployPlan {
+  const base = testPlan({ deployed: true, postgres: false });
+  return DeployPlanSchema.parse({
+    ...base,
+    app: {
+      name,
+      healthCheck: { kind: "process" },
+      publicPorts: [
+        { port: 2456 + offset, protocol: "udp" },
+        { port: 2457 + offset, protocol: "udp" },
+      ],
+      env: [],
+    },
+    deploy: { ...base.deploy, strategy: "recreate" },
+    gameServer: {
+      runtime: "linuxgsm",
+      linuxgsm: {
+        serverScript: "vhserver",
+        memoryMb: 2048,
+        diskGb: 8,
+        ports: VALHEIM_PORTS,
+        ...(offset === 0 ? {} : { portOffset: offset }),
+      },
+    },
+  });
+}
+
+/**
+ * The second Valheim world's `opscrew/declared.yaml`: its own ports (2456 and 2457/udp), 2,048 MB,
+ * `diskGb` (8 by default; `null` leaves it out) and an agent that queries the game.
+ */
+function declaredWorld(o: { diskGb?: number | null } = {}): string {
+  const diskGb = o.diskGb === undefined ? 8 : o.diskGb;
+  return [
+    "schemaVersion: 1",
+    "app:",
+    "  healthCheck: { kind: process }",
+    "  publicPorts:",
+    "    - { port: 2456, protocol: udp }",
+    "    - { port: 2457, protocol: udp }",
+    "game:",
+    "  runtime: linuxgsm",
+    "  linuxgsm:",
+    "    serverScript: vhserver",
+    "    memoryMb: 2048",
+    ...(diskGb === null ? [] : [`    diskGb: ${diskGb}`]),
+    "    ports:",
+    "      - { name: game, protocol: udp, default: 2456, set: [{ lgsm: port }] }",
+    "      - { name: query, protocol: udp, default: 2457, set: derived }",
+    "  agent:",
+    "    enabled: true",
+    "    allowedActions: [status]",
+    "    query: { protocol: a2s, port: 2457 }",
+    "",
+  ].join("\n");
+}
+
+/** The project's runner with a GitHub origin and no network: `git ls-remote` fails. */
+function withGitHub(base: PhaseDeps["runner"]): ScriptedRunner {
+  return new ScriptedRunner(async (command, args, options) => {
+    if (command === "git" && args.includes("get-url")) {
+      return { exitCode: 0, stdout: "https://github.com/example/world2.git\n", stderr: "" };
+    }
+    if (command === "git" && args.includes("ls-remote")) {
+      return { exitCode: 128, stdout: "", stderr: "no network in tests" };
+    }
+    return base.run(command, args, options);
+  });
+}
+
+/** The deploy login's shell on the fake server: every command it runs answers nothing. */
+const shell = (connection: { host: string }): RemoteExec => ({
+  host: connection.host,
+  run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+});
+
+/** Writes `opscrew/declared.yaml` at `file`. */
+async function writeDeclared(file: string, yaml: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, yaml, "utf8");
+}
+
+/** Writes `opscrew/architecture.json` with `facts`. */
+async function writeFacts(deps: TestPhaseDeps, facts: ProjectFacts): Promise<void> {
+  const architecture: Architecture = {
+    schemaVersion: 1,
+    generatedAt: "2026-12-18T10:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.0.0-test" },
+    facts,
+    summary: "A test app.",
+    risks: [],
+    aiEnriched: false,
+  };
+  await writeArtifact("architecture", deps.paths.files.architecture, architecture);
+}
+
+interface SharedWorld extends SharedServerProject {
+  server: FakeHostServer;
+}
+
+/**
+ * The second Valheim world `world2` (`declared`, {@link declaredWorld} by default) beside the first
+ * app, the Valheim world "shop", on its server, which has `memoryGb` of memory (8 by default), 40 GB
+ * of free disk and the other apps' `records`.
+ */
+async function sharedWorld(
+  o: { declared?: string; memoryGb?: number; records?: AppRecord[] } = {},
+): Promise<SharedWorld> {
+  const project = await sharedServerProject({ plan: valheim() });
+  const { deps } = project;
+  deps.runner = withGitHub(deps.runner);
+  await writeFacts(deps, makeFacts({ name: "world2", port: 3000 }));
+  const { region: _region, ...base } = makeRequirements();
+  await writeArtifact("requirements", deps.paths.files.requirements, { ...base, provider: "own" });
+  await writeDeclared(deps.paths.files.declared, o.declared ?? declaredWorld());
+  const server = new FakeHostServer(
+    HostFactsSchema.parse({
+      ...createdServerFacts(o.records ?? []),
+      memoryBytes: (o.memoryGb ?? 8) * 1024 ** 3,
+    }),
+  );
+  return { ...project, server };
+}
+
+/** Design as the CLI runs it: the server read first, then design. */
+async function design(world: SharedWorld) {
+  const ownServer = await inspectOwnServerForDesign(world.deps, {
+    services: { remote: shell, host: world.server },
+  });
+  return runDesign(world.deps, { ownServer });
+}
+
+/** The server's facts with the game `world2` installed there, and `listeners`. */
+function installed(facts: HostFacts, listeners: HostFacts["listeners"] = []): HostFacts {
+  return HostFactsSchema.parse({
+    ...facts,
+    linuxGsm: [{ app: "world2", unit: true, home: true }],
+    listeners: [...facts.listeners, ...listeners],
+  });
+}
+
+/** The refusal `promise` ends with. */
+async function failure(promise: Promise<unknown>): Promise<Error & { code: string; hint: string }> {
+  const error = await promise.then(
+    () => undefined,
+    (thrown: unknown) => thrown as Error & { code: string; hint: string },
+  );
+  expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+  return error as Error & { code: string; hint: string };
+}
+
+/** The refusal `promise` ends with, before plan.yaml was written or the server changed. */
+async function refusal(world: SharedWorld, promise: Promise<unknown>) {
+  const error = await failure(promise);
+  await expect(readFile(world.deps.paths.files.plan, "utf8")).rejects.toThrow();
+  expect(world.server.applies).toEqual([]);
+  return error;
+}
+
+const REACH =
+  "Every game on this server runs its agent as the same deploy login: a change to one game's deploy workflow or key reaches the others.";
+
+describe("design of a native game beside other apps (094 T9411)", () => {
+  it("moves the game's ports apart from the other apps', and says so in the summary (FR-9413, FR-9435)", async () => {
+    const world = await sharedWorld();
+    const result = await design(world);
+    const { plan } = result;
+    expect(plan.app.name).toBe("world2");
+    expect(plan.target).toMatchObject({
+      provider: "own",
+      shares: { app: "shop", provider: "hetzner" },
+    });
+    // The first app holds 2456 and 2457/udp (and 25575/tcp): 10 up frees every port of the game.
+    expect(plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+    expect(plan.app.publicPorts).toEqual([
+      { port: 2466, protocol: "udp" },
+      { port: 2467, protocol: "udp" },
+    ]);
+    expect(plan.gameServer?.agent?.query).toEqual({ protocol: "a2s", port: 2467 });
+    expect(await readArtifact("plan", world.deps.paths.files.plan)).toEqual(plan);
+
+    expect(result.lines).toContain('This game shares its server with "shop".');
+    expect(result.lines).toContain(
+      "Its ports: 2466/udp (game) and 2467/udp (query), each moved 10 up from the game's own, apart from the other apps' and programs' ports (portOffset 10).",
+    );
+    expect(result.lines).toContain(
+      "It takes 2048 MB of memory for the game and 64 MB for its agent, and needs 18 GB of free disk on the server: its diskGb, 8 GB, and 10 GB for its updates and logs.",
+    );
+    expect(result.warnings).toContain(REACH);
+    expect(result.lines.filter((line) => line === REACH)).toHaveLength(1);
+    const said = world.deps.reporter.text();
+    expect(said).toContain('This game shares its server with "shop".');
+    expect(said).toContain(REACH);
+    expect(world.server.applies).toEqual([]);
+
+    // A design with nothing changed picks the same offset and leaves the plan as it is.
+    const before = await readFile(world.deps.paths.files.plan, "utf8");
+    const again = await design(world);
+    expect(again.plan).toEqual(plan);
+    expect(await readFile(world.deps.paths.files.plan, "utf8")).toBe(before);
+    expect(said).not.toContain(world.firstKey);
+    expect(before).not.toContain(world.firstKey);
+  });
+
+  it("names every other app on the server in the summary", async () => {
+    const world = await sharedWorld({ records: [secondAppRecord()] });
+    const result = await design(world);
+    expect(result.lines).toContain('This game shares its server with "shop" and "inventory".');
+  });
+
+  it("keeps an installed game's offset, and picks it again once the game is gone (FR-9411)", async () => {
+    const world = await sharedWorld();
+    expect((await design(world)).plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+    // The first app moves 100 up: 2456 and 2457/udp are free now, but the game is installed at 10.
+    await writeArtifact("plan", world.first.files.plan, valheim("shop", 100));
+    const facts = world.server.facts;
+    world.server.facts = installed(facts);
+    const kept = await design(world);
+    expect(kept.plan.gameServer?.linuxgsm?.portOffset).toBe(10);
+    expect(kept.plan.app.publicPorts).toEqual([
+      { port: 2466, protocol: "udp" },
+      { port: 2467, protocol: "udp" },
+    ]);
+    expect(kept.plan.gameServer?.agent?.query?.port).toBe(2467);
+
+    // Not installed any more: the smallest free offset, the game's own ports.
+    world.server.facts = facts;
+    const moved = await design(world);
+    expect(moved.plan.gameServer?.linuxgsm?.portOffset).toBe(0);
+    expect(moved.plan.app.publicPorts).toEqual([
+      { port: 2456, protocol: "udp" },
+      { port: 2457, protocol: "udp" },
+    ]);
+    expect(moved.plan.gameServer?.agent?.query?.port).toBe(2457);
+    expect(moved.lines).toContain(
+      "Its ports: 2456/udp (game) and 2457/udp (query), the game's own (portOffset 0).",
+    );
+    expect(await readArtifact("plan", world.deps.paths.files.plan)).toEqual(moved.plan);
+  });
+
+  it("stops an installed game whose port another program took, naming it, and keeps plan.yaml", async () => {
+    const world = await sharedWorld();
+    await design(world);
+    const before = await readFile(world.deps.paths.files.plan, "utf8");
+    world.server.facts = installed(world.server.facts, [
+      { proto: "udp", address: "0.0.0.0", port: 2466, process: "foo" },
+    ]);
+    const error = await failure(design(world));
+    expect(error.message).toBe(
+      "This game is installed with portOffset 10, so it keeps its ports 2466/udp and 2467/udp, which its players and server lists know. Now 2466/udp is held by the program foo. Stop or move what holds it, then run `opscrew design` again. Nothing was changed.",
+    );
+    expect(error.hint).toBe("Once the ports are free, run `opscrew design` again.");
+    expect(await readFile(world.deps.paths.files.plan, "utf8")).toBe(before);
+    expect(world.server.applies).toEqual([]);
+  });
+
+  it("stops before plan.yaml is written when the server has too little memory (FR-9431)", async () => {
+    const world = await sharedWorld({ memoryGb: 4 });
+    const error = await refusal(world, design(world));
+    expect(error.message).toMatch(
+      /^The server of "shop" is too small for this game\. It has 4096 MB of memory, and needs \d+ MB: 2112 MB for this game, /,
+    );
+    expect(error.message).toMatch(/Nothing was changed\.$/);
+    expect(error.hint).toMatch(/^The cheapest Hetzner size in /);
+  });
+
+  it("stops before plan.yaml is written when the server has too little free disk (FR-9432)", async () => {
+    const world = await sharedWorld({ declared: declaredWorld({ diskGb: 35 }) });
+    const error = await refusal(world, design(world));
+    expect(error.message).toBe(
+      'The server of "shop" is too small for this game. It has 40 GB of free disk, and this game needs 45 GB: its diskGb, 35 GB, and 10 GB for its updates and logs. Nothing was changed.',
+    );
+  });
+
+  it("stops a game that shares a server without its disk, naming the setting (FR-9405)", async () => {
+    const world = await sharedWorld({ declared: declaredWorld({ diskGb: null }) });
+    const error = await refusal(world, design(world));
+    expect(error.message).toBe(
+      `This game shares the server of "shop", so OpsCrew counts its memory and disk beside the other apps' and moves its ports apart from theirs, and opscrew/declared.yaml doesn't set game.linuxgsm.diskGb. plan.yaml was not changed.`,
+    );
+    expect(error.hint).toBe(
+      "Set game.linuxgsm.diskGb in opscrew/declared.yaml, or give the game a server of its own, then run `opscrew design` again.",
+    );
+  });
+
+  it("leaves the agent's bounds disclosure as it was", async () => {
+    const world = await sharedWorld();
+    const result = await design(world);
+    const disclosure = gameServerBoundsDisclosure(result.plan);
+    expect(result.warnings).toContain(disclosure);
+    expect(disclosure).toMatchInlineSnapshot(
+      `"The native game action agent connects outbound for world2 (prod). The hash-approved host plan installs its systemd unit, fixed commands and root-owned bounds at /etc/opscrew/game-agent/world2/bounds.json. The agent checks the approved SHA-256 digest before each request. Root, users who can edit units, sudoers or bounds, and anyone with equivalent privileges (including deploy in the docker group) can exceed those limits. Anyone able to change the deploy workflow or dashboard URL can redirect the bearer token."`,
+    );
+  });
+});
+
+/** A project for Hetzner, at up to 40 EUR a month, with `facts` and `declared`. */
+async function hetznerProject(facts: ProjectFacts, declared?: string): Promise<TestPhaseDeps> {
+  const deps = await createTestPhaseDeps();
+  await writeFacts(deps, facts);
+  await writeArtifact(
+    "requirements",
+    deps.paths.files.requirements,
+    makeRequirements({ budgetMonthly: { amount: 40, currency: "EUR" } }),
+  );
+  if (declared !== undefined) await writeDeclared(deps.paths.files.declared, declared);
+  return deps;
+}
+
+/** The free disk of the server type `plan` chose, from {@link euCatalog}. */
+function diskOf(plan: DeployPlan): number | undefined {
+  const { serverType, location } = plan.target as { serverType?: string; location?: string };
+  return euCatalog().offers.find((o) => o.id === serverType && o.location === location)?.diskGb;
+}
+
+describe("design of a native game alone on its server (094 T9411)", () => {
+  it("designs as before without ports or diskGb: no offset and no line of other apps", async () => {
+    const deps = await hetznerProject(
+      makeFacts({ name: "world2", port: 3000 }),
+      "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: vhserver }\n",
+    );
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.gameServer).toEqual({
+      runtime: "linuxgsm",
+      linuxgsm: { serverScript: "vhserver" },
+    });
+    expect(result.plan.target).not.toHaveProperty("sharedPorts");
+    expect(result.lines.some((line) => line.startsWith("Bare-metal LinuxGSM runtime"))).toBe(true);
+    expect(result.lines.some((line) => line.startsWith("This game shares its server"))).toBe(false);
+    expect(result.lines.some((line) => line.startsWith("Its ports:"))).toBe(false);
+    expect(result.warnings).not.toContain(REACH);
+    expect(diskOf(result.plan)).toBeLessThan(100);
+  });
+
+  it("orders a server with room for the game's diskGb (FR-9434)", async () => {
+    const deps = await hetznerProject(
+      makeFacts({ name: "world2", port: 3000 }),
+      "schemaVersion: 1\ngame:\n  runtime: linuxgsm\n  linuxgsm: { serverScript: vhserver, diskGb: 100 }\n",
+    );
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.gameServer?.linuxgsm?.diskGb).toBe(100);
+    expect(diskOf(result.plan)).toBeGreaterThanOrEqual(100);
+  });
+});
+
+/** A world2 record with its public ports moved 10 up, as its provision writes it. */
+const WORLD2: AppRecord = {
+  ...secondAppRecord({ app: "world2" }),
+  publicPorts: ["2466/udp", "2467/udp"],
+  web: false,
+};
+
+describe("the first app's design on the server OpsCrew created for it (094 T9411, FR-9426)", () => {
+  it("lists the other apps' public ports from their records as target.sharedPorts", async () => {
+    const deps = await hetznerProject(staticSpaFacts());
+    await runDesign(deps, { catalog: euCatalog() });
+    const designed = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...designed,
+      deployment: { lastApplyAt: "2026-12-18T12:30:00.000Z" },
+    });
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    await mkdir(dirname(deps.paths.files.deployKey), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "placeholder for the deploy key\n");
+    let records: AppRecord[] = [WORLD2];
+    const looked: string[] = [];
+    const otherApps = {
+      remote: (host: string): RemoteExec => ({
+        host,
+        run: async () => {
+          throw new Error("the fake inspection should have handled this");
+        },
+      }),
+      inspect: async (remote: RemoteExec) => {
+        looked.push(remote.host);
+        return createdServerFacts(records);
+      },
+    };
+
+    const result = await runDesign(deps, { catalog: euCatalog(), otherApps });
+    expect(looked).toEqual([SERVER_IPV4]);
+    expect(result.plan.target).toMatchObject({
+      sharedPorts: [
+        { app: "world2", port: 2466, protocol: "udp" },
+        { app: "world2", port: 2467, protocol: "udp" },
+      ],
+    });
+    expect(await readArtifact("plan", deps.paths.files.plan)).toEqual(result.plan);
+
+    // The game is gone: its ports go too.
+    records = [];
+    const after = await runDesign(deps, { catalog: euCatalog(), otherApps });
+    expect(after.plan.target).not.toHaveProperty("sharedPorts");
+  });
+});
