@@ -10,8 +10,8 @@ import { ALL_COMMANDS } from "./commands/index";
 import { createPhaseDeps, promptsOf, servicesOf, withServices } from "./deps";
 import { createProgram, main, runProgram } from "./program";
 import { createTestContext, type TestContext } from "./test-context";
+import { eventClient } from "./ui/events/__fixtures__/client";
 import { eventSessionOf } from "./ui/events/context";
-import { type EventLine, EventLineSchema } from "./ui/events/protocol";
 import { clackPrompts } from "./ui/prompts";
 
 const argv = (...args: string[]) => ["node", "opscrew", ...args];
@@ -194,38 +194,6 @@ describe("error mapping", () => {
 
 const events = (...args: string[]) =>
   argv("--ui", "events", "--ui-client", "opscrew-vscode", ...args);
-
-/**
- * A client of event mode in memory: records every chunk the CLI writes and each question's time
- * limit, and answers each `ask` with the next line of `script`.
- */
-function eventClient(script: unknown[] = []) {
-  const chunks: string[] = [];
-  const timeouts: number[] = [];
-  const input = new PassThrough();
-  const output = {
-    write: (text: string) => {
-      chunks.push(text);
-      const line = JSON.parse(text) as EventLine;
-      if (line.type === "ask" && script.length > 0) {
-        const next = script.shift();
-        setImmediate(() => input.write(`${JSON.stringify(next)}\n`));
-      }
-    },
-  };
-  const setTimer = (ms: number) => {
-    timeouts.push(ms);
-    return () => {};
-  };
-  return {
-    services: { events: { input, output, setTimer } },
-    input,
-    chunks,
-    timeouts,
-    /** Every line written, each checked against the protocol. */
-    lines: () => chunks.map((chunk) => EventLineSchema.parse(JSON.parse(chunk))),
-  };
-}
 
 describe("event mode (--ui events)", () => {
   it("without --ui events keeps today's context, prompts, approval handler and reporter", async () => {

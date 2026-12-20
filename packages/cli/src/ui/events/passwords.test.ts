@@ -3,50 +3,21 @@
 // refuse there, since it carries the client's answers.
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 import { recordServerAddress } from "@opscrew/agents";
 import { FakeAddonServer, firstAppLook, SERVER_IPV4, testPlan } from "@opscrew/agents/testing";
 import { resolveProjectPaths } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withServices } from "../../deps";
-import type { TestContext } from "../../test-context";
 import { inEnvironment, withEnvironments } from "../__fixtures__/environments";
-import { projectContext, run, type TempProject, tempProject } from "../__fixtures__/harness";
-import { type EventLine, EventLineSchema } from "./protocol";
+import { projectContext, type TempProject, tempProject } from "../__fixtures__/harness";
+import { runEvents } from "./__fixtures__/client";
 
 let project: TempProject | undefined;
 afterEach(async () => {
   await project?.cleanup();
   project = undefined;
 });
-
-/**
- * Runs `opscrew <args>` in event mode for the client `opscrew-vscode`, which answers each `ask`
- * with the next line of `script`; returns the exit code and every line written.
- */
-async function runEvents(ctx: TestContext, script: unknown[], ...args: string[]) {
-  const chunks: string[] = [];
-  const input = new PassThrough();
-  withServices(ctx, {
-    events: {
-      input,
-      output: {
-        write: (text: string) => {
-          chunks.push(text);
-          const line = JSON.parse(text) as EventLine;
-          if (line.type === "ask" && script.length > 0) {
-            const next = script.shift();
-            setImmediate(() => input.write(`${JSON.stringify(next)}\n`));
-          }
-        },
-      },
-      setTimer: () => () => {},
-    },
-  });
-  const code = await run(ctx, "--ui", "events", "--ui-client", "opscrew-vscode", ...args);
-  return { code, lines: chunks.map((chunk) => EventLineSchema.parse(JSON.parse(chunk))) };
-}
 
 /** Every file under `dir` but git's own, with its content: what a refused run leaves as it was. */
 async function files(dir: string): Promise<Map<string, string>> {
