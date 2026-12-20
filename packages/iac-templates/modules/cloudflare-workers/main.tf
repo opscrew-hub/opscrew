@@ -49,6 +49,13 @@ resource "cloudflare_workers_custom_domain" "domain" {
   zone_id    = var.zone_id
   hostname   = var.domain
   service    = cloudflare_workers_script.this.script_name
+
+  lifecycle {
+    precondition {
+      condition     = var.zone_id != "" && var.domain != ""
+      error_message = "zone_id and domain must be non-empty when custom_domains is true."
+    }
+  }
 }
 
 # www is a custom domain too, for its record and certificate. The zone's shared redirect rule

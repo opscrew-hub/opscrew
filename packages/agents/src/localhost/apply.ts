@@ -20,6 +20,7 @@ import {
   switchCommands,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
+import { localDocker, scanElixirImage } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { readPendingRotation } from "../rotate/values-pending";
@@ -193,6 +194,31 @@ export async function applyLocal(
         deploy.image.source === "local-build"
           ? await buildImage(deps, exec, deploy)
           : deploy.image.ref;
+
+      // Feature 087 (T8705): fail closed if a built Elixir Mix Release image leaks releases/COOKIE,
+      // baked SECRET_KEY_BASE/RELEASE_COOKIE, enabled Erlang distribution, exposed EPMD, or build tools.
+      if (plan.app.build?.runtime.language === "elixir") {
+        const docker = local.docker ?? localDocker(deps.runner);
+        const findings = await scanElixirImage(docker, image);
+        const blocking = findings.filter((f) => f.severity === "high" || f.severity === "critical");
+        if (blocking.length > 0) {
+          const details = blocking
+            .map(
+              (f) =>
+                `- [${f.ruleId}] ${f.title}${f.evidence ? ` (${f.evidence})` : ""}: ${f.remediation}`,
+            )
+            .join("\n");
+          throw new OpsCrewError(
+            "COMMAND_FAILED",
+            deps.redactor.redact(
+              `The built Elixir image ${image} failed OpsCrew's image security check. Nothing of the running stack was changed:\n${details}`,
+            ),
+            {
+              hint: "Fix the image issues above (ensure releases/COOKIE is deleted, RELEASE_DISTRIBUTION=none is set, and no secrets are baked into image layers), then run `opscrew provision` again.",
+            },
+          );
+        }
+      }
 
       const leaf = localPlan.items.find(
         (item) => item.kind === "certificate" && item.name === site.hostname,

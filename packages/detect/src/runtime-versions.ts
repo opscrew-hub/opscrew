@@ -4,6 +4,41 @@ import { depthOf } from "./paths";
 
 type RuntimeVersions = ProjectFacts["runtimeVersions"];
 
+/** Extracts a tool version from `mise.toml` `[tools]` (string or first element of an array). */
+export function miseToolEntry(text: string | undefined, tool: string): string | undefined {
+  const data = parseTomlSafe(text);
+  const tools = data?.tools as Record<string, unknown> | undefined;
+  if (!tools || typeof tools !== "object") return undefined;
+  const value = tools[tool];
+  if (typeof value === "string" && value.trim() !== "") return value.trim();
+  if (Array.isArray(value) && typeof value[0] === "string" && value[0].trim() !== "") {
+    return value[0].trim();
+  }
+  return undefined;
+}
+
+const ELIXIR_OTP_SUFFIX = /^(.+?)-otp-(\d+)$/;
+
+/** Strips an optional `-otp-NN` suffix from an asdf/mise Elixir version string. */
+export function splitElixirOtpVersion(raw: string): { elixir: string; otp?: string } {
+  const trimmed = raw.trim();
+  const match = ELIXIR_OTP_SUFFIX.exec(trimmed);
+  if (match?.[1] && match[2]) {
+    return { elixir: match[1], otp: match[2] };
+  }
+  return { elixir: trimmed };
+}
+
+/**
+ * Normalizes a raw Elixir version or Mix constraint (`1.18.2-otp-27`, `~> 1.17`, `>= 1.17.0`)
+ * to a clean version string (`1.18.2`, `1.17`, `1.17.0`).
+ */
+export function normalizeElixirVersion(raw: string): string {
+  const { elixir } = splitElixirOtpVersion(raw);
+  const constraint = /^(?:~>|>=|<=|==|>|<)?\s*(\d+(?:\.\d+){0,2})/.exec(elixir);
+  return constraint?.[1] ?? elixir;
+}
+
 /** First line that is neither empty nor a `#` comment, trimmed. */
 export function firstLine(text: string | undefined): string | undefined {
   const line = text
@@ -101,6 +136,17 @@ export async function declaredRuntimeVersions(
     rustChannel(legacyToolchain) ??
     firstLine(legacyToolchain);
   if (rust) versions.rust = rust;
+
+  const toolElixir = capture(await text(".tool-versions"), /^[ \t]*elixir[ \t]+([^#\s]+)/m);
+  const miseElixir = miseToolEntry(await text("mise.toml"), "elixir");
+  const rawElixir =
+    firstLine(await text(".elixir-version")) ??
+    toolElixir ??
+    miseElixir ??
+    capture(await text("mix.exs"), /\belixir:\s*"([^"]+)"/);
+  if (rawElixir) {
+    versions.elixir = normalizeElixirVersion(rawElixir);
+  }
 
   return versions;
 }

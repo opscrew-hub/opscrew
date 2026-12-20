@@ -274,7 +274,7 @@ describe("chooseBuilder rules", () => {
     });
     expect(chooseBuilder(NEW_LANGUAGES["rust-api"] as ProjectFacts, generated, "arm64")).toEqual({
       refused:
-        "opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but OpsCrew's generated Dockerfile exists only for Node.js, Python and PHP apps, and this app runs on Rust. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
+        "opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but OpsCrew's generated Dockerfile exists only for Node.js, Python, PHP and Elixir apps, and this app runs on Rust. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
     });
     const buildpacks = planWith({
       builder: "buildpacks",

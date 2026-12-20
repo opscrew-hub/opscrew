@@ -2,6 +2,7 @@ import { join, posix } from "node:path";
 import { exists } from "@opscrew/core";
 import {
   type DockerAssetOptions,
+  type ElixirBuiltApp,
   filesFolder,
   imageDigest,
   type PythonServedApp,
@@ -18,6 +19,7 @@ import {
   type RuntimeLanguage,
   requireWebProcess,
 } from "@opscrew/plan-schema";
+import { elixirBuiltApp } from "../analyze/elixir";
 import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
@@ -85,12 +87,19 @@ export async function renderDockerFiles(
     dockerfile && root !== undefined
       ? await pythonServedApp(root, facts, plan.app.build)
       : undefined;
+  const isElixir =
+    plan.app.build !== undefined
+      ? plan.app.build.runtime.language === "elixir"
+      : facts.languages.includes("elixir");
+  const elixirApp =
+    dockerfile && root !== undefined && isElixir ? await elixirBuiltApp(root, facts) : undefined;
   const options: DockerAssetOptions = {
     appPort: web.port,
     healthPath: web.healthPath,
     app: plan.app,
     dockerfile,
     ...(pythonApp === undefined ? {} : { pythonApp }),
+    ...(elixirApp === undefined ? {} : { elixirApp }),
     // The cron service runs supercronic from the app's image.
     ...(supercronic === undefined ? {} : { supercronic }),
     // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
@@ -194,6 +203,30 @@ export function pythonRuntimeDockerfileOf(
     dockerfile: true,
     resolveImageDigest: () => undefined,
     ...(pythonApp === undefined ? {} : { pythonApp }),
+  });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * The Mix Release Dockerfile OpsCrew writes for an Elixir / Phoenix app (`app.build.runtime.language:
+ * "elixir"`), rendered offline with `elixirApp` from `detectElixirRuntime` so `design` verifies
+ * the Dockerfile renders cleanly before writing `plan.yaml`.
+ */
+export function elixirRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  app: NonNullable<DockerAssetOptions["app"]>,
+  port: number,
+  elixirApp: ElixirBuiltApp | undefined,
+): string {
+  const rendered = renderDockerAssets(facts, {
+    appPort: port,
+    healthPath: "/",
+    app,
+    dockerfile: true,
+    resolveImageDigest: () => undefined,
+    ...(elixirApp === undefined ? {} : { elixirApp }),
   });
   const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
   if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");

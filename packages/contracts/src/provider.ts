@@ -502,6 +502,12 @@ export interface ProviderTexts {
     /** How to create the credentials, naming the page and the variables. */
     fix: string;
     /**
+     * Plain-English steps to create the credentials for non-terminal surfaces, naming the page,
+     * permissions/scopes, and what to copy, with no environment variable names or shell wording.
+     * Required on every built-in provider; optional on external providers.
+     */
+    tokenSteps?: string;
+    /**
      * For a provider whose API can't list a token's scopes: the scopes OpsCrew needs, appended to
      * `fix` as it is, so it starts with a space ("" for none).
      */
@@ -784,4 +790,14 @@ export interface CloudProviderDefinition {
   texts: ProviderTexts;
   /** Facts the shared test fakes read. */
   samples: ProviderSamples;
+}
+
+/**
+ * A built-in cloud server provider definition, which must provide plain `texts.init.tokenSteps`
+ * without environment variable names (issue #426).
+ */
+export interface BuiltInCloudProviderDefinition extends CloudProviderDefinition {
+  texts: Omit<ProviderTexts, "init"> & {
+    init: ProviderTexts["init"] & { tokenSteps: string };
+  };
 }

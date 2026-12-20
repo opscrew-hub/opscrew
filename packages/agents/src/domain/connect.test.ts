@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RegistrarDnsRecord } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { readArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   type ConnectProject,
@@ -1773,5 +1773,49 @@ describe("connectDomain: the registry's own answer", () => {
       waitSeconds: 86_400,
     });
     expect(pb.nameservers.get(DOMAIN)).toEqual(DEFAULT_NAMESERVERS.porkbun);
+  });
+
+  it("connects a domain to a workers.dev-only Cloudflare Workers plan, turning workersDev off and WAF on", async () => {
+    const { cp } = await porkbunHosted();
+    const { deps, services } = await cp.run();
+    const existing = await readArtifact("plan", deps.paths.files.plan);
+    const workersDevPlan = DeployPlanSchema.parse({
+      ...existing,
+      target: {
+        provider: "cloudflare-workers",
+        mode: "workers-assets",
+        worker: "shop",
+        render: "static",
+        notFound: "single-page-application",
+        workersDev: true,
+        previewUrls: false,
+        site: { tool: "node", packageManager: "npm", command: "npm run build", outputDir: "dist" },
+      },
+      services: [],
+      externalServices: [],
+      dns: { provider: "none", proxied: false, www: false },
+      security: { wafCustomRules: false },
+      deployment: { url: "https://shop.opscrew-test.workers.dev" },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, workersDevPlan);
+
+    await connectDomain(deps, { domain: DOMAIN, services });
+
+    const updated = await readArtifact("plan", deps.paths.files.plan);
+    expect(updated.dns).toMatchObject({
+      provider: "cloudflare",
+      domain: DOMAIN,
+      zone: DOMAIN,
+      proxied: true,
+    });
+    expect(updated.target).toMatchObject({
+      provider: "cloudflare-workers",
+      workersDev: false,
+    });
+    expect(updated.security).toEqual({
+      ...existing.security,
+      httpAllowedFrom: "edge",
+      wafCustomRules: true,
+    });
   });
 });

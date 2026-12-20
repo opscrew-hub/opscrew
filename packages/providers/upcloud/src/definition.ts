@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedResourceJson,
   ProviderSecOps,
@@ -90,7 +90,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** UpCloud, as OpsCrew creates cloud servers there (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "UpCloud",
@@ -253,6 +253,7 @@ export const definition: CloudProviderDefinition = {
     },
     init: {
       fix: `${UPCLOUD_CREDENTIALS_HINT} UpCloud's page for API tokens: ${UPCLOUD_CREDENTIALS.createUrl}.`,
+      tokenSteps: `In UpCloud's control panel (${UPCLOUD_CREDENTIALS.createUrl}), open Account → API tokens and create a token, then copy it. A token acts with the permissions of the account that made it and can't be limited to some resources, so make it as a sub-account limited to servers and storage, with an expiry of 90 days or less.`,
       scopeNote: "",
     },
     runbook: {

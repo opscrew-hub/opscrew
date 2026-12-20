@@ -140,6 +140,15 @@ export async function openSiteSession(
   const { services, command } = input;
   await requireState(deps, plan);
   const git = await requireGitRepo(deps);
+  if (plan.dns.provider === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Moving a site between Cloudflare hosting and GitHub Pages requires a custom domain on Cloudflare, and this plan has none (workers.dev only). Nothing was changed.",
+      {
+        hint: "Connect a custom domain with `opscrew domain connect`, then run `opscrew design` and `opscrew provision` before retargeting.",
+      },
+    );
+  }
   deps.reporter.step("Checking your Cloudflare and GitHub access");
   // A Worker's custom domains bring records without OpsCrew's comment: the steps check them.
   const cloudflare = await setupCloudflare(deps, plan, services, { foreignRecords: "report" });

@@ -20,7 +20,9 @@ export function designProbe(
     case "own-dockerfile":
       return "none";
     case "generated-dockerfile":
-      return language === "python" || language === "ruby" ? language : "node";
+      if (language === "python" || language === "ruby") return language;
+      if (language === "elixir") return "bash";
+      return "node";
     case "buildpacks":
       return language === "ruby" ? "ruby" : "bash";
     case "railpack":

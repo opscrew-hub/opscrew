@@ -9,11 +9,27 @@ import {
   hasRemoteAppCopies,
   isMeshNodeFiltered,
   isMeshOnlyNetwork,
+  linuxGsmOf,
   networkMemberAddress,
   type PlanService,
 } from "@opscrew/plan-schema";
 import type { RenderContext } from "../types";
 import { placedReplica } from "./move";
+
+/**
+ * The loopback address on which a bare-metal LinuxGSM host publishes its own supporting services
+ * so the game running under systemd has a stable local address (#423).
+ */
+export const NATIVE_GAME_LOOPBACK = "127.0.0.1";
+
+/**
+ * Loopback address for a supporting service running on `server`: `"127.0.0.1"` when `plan` runs a
+ * bare-metal LinuxGSM game on `APP_SERVER`, else `undefined`. Never included in
+ * `publishedOnNetwork` (which tracks private-network bindings only).
+ */
+export function nativeHostLoopback(plan: DeployPlan, server: string): string | undefined {
+  return server === APP_SERVER && linuxGsmOf(plan) !== undefined ? NATIVE_GAME_LOOPBACK : undefined;
+}
 
 /**
  * The private address of `server` ({@link APP_SERVER} or an extra server's name) on the plan's

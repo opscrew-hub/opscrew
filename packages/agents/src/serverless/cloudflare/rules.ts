@@ -31,7 +31,17 @@ export function listsRedirect(record: Pick<SharedRecord, "hostnames"> | undefine
  * the strict-TLS rule: a Worker has no origin.
  */
 export function siteRulesDesired(plan: DeployPlan, zone?: string): SharedDesired {
-  const domain = plan.dns.domain as string;
+  const { domain } = plan.dns;
+  if (domain === undefined) {
+    return {
+      hostnames: {
+        "opscrew-block-probes": [],
+        "opscrew-strict-tls": [],
+        [REDIRECT]: [],
+        [HTTPS]: [],
+      },
+    };
+  }
   const www = plan.dns.www ? [`www.${domain}`] : [];
   const accessZone = zone ?? plan.dns.zone ?? domain;
   return {

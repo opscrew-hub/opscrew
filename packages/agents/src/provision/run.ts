@@ -462,7 +462,7 @@ async function requireDockerfile(deps: PhaseDeps, git: GitClient, plan: DeployPl
   const tracked = await trackedFiles(deps, [dockerfile]);
   if (!(await exists(join(deps.paths.root, dockerfile))) || tracked.length === 0) {
     throw new OpsCrewError(
-      "PHASE_PRECONDITION",
+      "DOCKERFILE_NOT_COMMITTED",
       `${dockerfile} is not committed on ${await git.currentBranch()}, so GitHub Actions has nothing to build.`,
       {
         hint: "Run `opscrew adapt`, merge its pull request, check out the updated branch, then run `opscrew provision` again.",

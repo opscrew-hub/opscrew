@@ -152,6 +152,7 @@ import {
 import { dnssrvAcmeTlsStepScripts } from "./dnssrv-acme-tls";
 import type { AppRecord } from "./facts";
 import { gameAgentStepScripts } from "./game-agent";
+import { gameMigrateStepScripts } from "./game-migrate";
 import { giteaStepScripts } from "./gitea";
 import { GrantParamsSchema, grantEngine } from "./grant";
 import { headscaleStepScripts } from "./headscale";
@@ -6009,6 +6010,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return headscaleStepScripts(step);
     case "game-agent":
       return step.params.native === true ? nativeAgentScripts(step) : gameAgentStepScripts(step);
+    case "game-migrate":
+      return gameMigrateStepScripts(step);
     case "linuxgsm":
       return linuxGsmStepScripts(step);
     case "copy-control":

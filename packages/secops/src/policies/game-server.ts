@@ -4,9 +4,14 @@ import {
   ALLOWED_LINUXGSM_APT_PACKAGES,
   checkLinuxGsmPortGrants,
   type DeployPlan,
+  GAME_CONFIG_FORMATS,
+  GAME_CONFIG_LIMITS,
   GAME_RCON_PASSWORD_MIN_LENGTH,
   GAME_SERVER_ACTIONS,
+  GameConfigFieldSchema,
+  type GameConfigFormat,
   GameServerWritableConfigSchema,
+  gameConfigPointerIssue,
   gamePathsOverlap,
   gameServerBuildMarkerPathIssue,
   gameServerDataDirIssue,
@@ -15,7 +20,9 @@ import {
   isSecretGameConfigKey,
   LINUXGSM_SERVER_SCRIPT_RE,
   LinuxGsmPortSchema,
+  normalizeGameRelativePath,
   onOneServer,
+  parseGameConfigPointer,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 
@@ -88,6 +95,202 @@ function rconPolicies(
       generated
         ? `${name} is a generated secret in app.env: OpsCrew generates it with at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and the agent refuses a shorter one.`
         : `${name} must be a generated secret in app.env (source: generated, secret: true), so RCON's password is OpsCrew's, at least ${GAME_RCON_PASSWORD_MIN_LENGTH} characters, and nobody else's; run \`opscrew design\`, which adds it that way.`,
+    ),
+  ];
+}
+
+/** True for a `writableConfigs` entry with typed grants (`format` or `fields`; spec FR-8901). */
+function isTypedEntry(entry: Record<string, unknown>): boolean {
+  return "fields" in entry || "format" in entry;
+}
+
+/** A typed entry's known format, or `undefined` when it names none OpsCrew reads. */
+function typedFormat(entry: Record<string, unknown>): GameConfigFormat | undefined {
+  return GAME_CONFIG_FORMATS.find((format) => format === entry.format);
+}
+
+/** How a block names a `writableConfigs` entry: its path, or its index without one. */
+function entryLabel(entry: Record<string, unknown>, index: number): string {
+  return typeof entry.path === "string" ? JSON.stringify(entry.path) : `writableConfigs[${index}]`;
+}
+
+/** True when one token list equals the other or starts it (one field inside another). */
+function tokensOverlap(a: readonly string[], b: readonly string[]): boolean {
+  const shorter = a.length <= b.length ? a : b;
+  const longer = shorter === a ? b : a;
+  return shorter.every((token, index) => token === longer[index]);
+}
+
+/**
+ * The typed grants' rules (spec FR-8941), one block each: the entries' shape and size (FR-8901,
+ * FR-8902, FR-8908), each field's type, limits and pointer (FR-8903, FR-8904), secret-shaped names
+ * (FR-8905), and read-write fields naming a port, address, command, location or mod (FR-8906).
+ * Each block names the fields and says to drop them or make them `read`. The paths (FR-8907) are
+ * checked with the legacy ones, against each entry's format. Called only when a typed entry is
+ * there, so a plan with only legacy entries gets the findings it always had.
+ */
+function typedConfigPolicies(writableConfigs: Array<Record<string, unknown>>): PolicyResult[] {
+  const entryViolations: string[] = [];
+  const invalidFields: string[] = [];
+  const secretFields: string[] = [];
+  const readOnlyFields: string[] = [];
+  let typedFiles = 0;
+  for (const [index, entry] of writableConfigs.entries()) {
+    if (!isTypedEntry(entry)) continue;
+    typedFiles += 1;
+    const label = entryLabel(entry, index);
+    if (typeof entry.path === "string") {
+      const normalized = normalizeGameRelativePath(entry.path);
+      const repeated = writableConfigs
+        .slice(0, index)
+        .some(
+          (earlier) =>
+            typeof earlier.path === "string" &&
+            normalizeGameRelativePath(earlier.path) === normalized,
+        );
+      if (repeated) {
+        entryViolations.push(
+          `${label} repeats an earlier writableConfigs entry; combine its fields into one entry`,
+        );
+      }
+    }
+    if ("allowedKeys" in entry) {
+      entryViolations.push(
+        `${label} has both allowedKeys and fields; keep allowedKeys or format and fields, never both`,
+      );
+    }
+    const format = typedFormat(entry);
+    if (format === undefined) {
+      entryViolations.push(
+        `${label} has format ${JSON.stringify(String(entry.format).slice(0, 64))}; use ${GAME_CONFIG_FORMATS.join(", ")}`,
+      );
+    }
+    if (entry.requireStopped !== undefined && typeof entry.requireStopped !== "boolean") {
+      entryViolations.push(`${label} has a requireStopped that is not true or false`);
+    }
+    const fields = Array.isArray(entry.fields) ? entry.fields : [];
+    if (fields.length === 0 || fields.length > GAME_CONFIG_LIMITS.fieldsPerFile) {
+      entryViolations.push(
+        `${label} lists ${fields.length} fields, where a typed file lists 1 to ${GAME_CONFIG_LIMITS.fieldsPerFile}`,
+      );
+    }
+    if (format === undefined) continue;
+    const seen: { readonly pointer: string; readonly tokens: readonly string[] }[] = [];
+    for (const [fieldIndex, rawField] of fields.entries()) {
+      const field =
+        rawField !== null && typeof rawField === "object"
+          ? (rawField as Record<string, unknown>)
+          : {};
+      if (typeof field.pointer !== "string") {
+        invalidFields.push(`${label} fields[${fieldIndex}] (has no pointer)`);
+        continue;
+      }
+      const name = `${label} ${field.pointer}`;
+      let tokens: string[] | undefined;
+      try {
+        tokens = parseGameConfigPointer(field.pointer);
+      } catch {
+        tokens = undefined;
+      }
+      if (tokens?.some((token) => isSecretGameConfigKey(token)) === true) {
+        secretFields.push(name);
+        continue;
+      }
+      const parsed = GameConfigFieldSchema.safeParse(field);
+      const typeIssue = parsed.success ? undefined : parsed.error.issues[0];
+      if (typeIssue !== undefined) {
+        const where = typeIssue.path.length === 0 ? "" : `${typeIssue.path.join(".")} `;
+        invalidFields.push(`${name} (${where}${typeIssue.message})`);
+        continue;
+      }
+      if (format === "json" && field.type === "boolean" && field.text !== undefined) {
+        invalidFields.push(`${name} (text is only for ini, properties and keyvalue files)`);
+        continue;
+      }
+      const shapeIssue = gameConfigPointerIssue(field.pointer, format, "read");
+      if (shapeIssue !== undefined || tokens === undefined) {
+        invalidFields.push(`${name} (${shapeIssue ?? "is not a JSON Pointer"})`);
+        continue;
+      }
+      if (
+        field.access !== "read" &&
+        gameConfigPointerIssue(field.pointer, format, "read-write") !== undefined
+      ) {
+        readOnlyFields.push(name);
+      }
+      // INI sections and keys are matched without letter case.
+      const compared = format === "ini" ? tokens.map((token) => token.toLowerCase()) : tokens;
+      const other = seen.find((earlier) => tokensOverlap(earlier.tokens, compared));
+      if (other !== undefined) {
+        invalidFields.push(
+          other.tokens.length === compared.length
+            ? `${name} (repeats ${other.pointer})`
+            : `${name} (overlaps ${other.pointer}: one field names a value inside the other)`,
+        );
+      }
+      seen.push({ pointer: field.pointer, tokens: compared });
+    }
+  }
+  if (typedFiles > GAME_CONFIG_LIMITS.typedFiles) {
+    entryViolations.push(
+      `${typedFiles} typed files, over the ${GAME_CONFIG_LIMITS.typedFiles} a plan may grant`,
+    );
+  }
+  // Counted as plan-schema counts the parsed plan, where every field has its access.
+  const parsedShape = writableConfigs.map((entry) =>
+    isTypedEntry(entry) && Array.isArray(entry.fields)
+      ? {
+          ...entry,
+          fields: entry.fields.map((field: unknown) =>
+            field !== null && typeof field === "object"
+              ? { access: "read-write", ...(field as Record<string, unknown>) }
+              : field,
+          ),
+        }
+      : entry,
+  );
+  const bytes = new TextEncoder().encode(JSON.stringify(parsedShape)).length;
+  if (bytes >= GAME_CONFIG_LIMITS.writableConfigsJsonBytes) {
+    entryViolations.push(
+      `writableConfigs takes ${bytes} bytes as JSON, reaching the 40 KiB (${GAME_CONFIG_LIMITS.writableConfigsJsonBytes} bytes) the bounds manifest allows`,
+    );
+  }
+  return [
+    policy(
+      "game-server-typed-config-entries",
+      "Game-server typed config files have one shape, a known format and bounded size",
+      "critical",
+      entryViolations.length === 0,
+      entryViolations.length === 0
+        ? `Every typed writableConfigs entry has a known format and 1 to ${GAME_CONFIG_LIMITS.fieldsPerFile} fields, within ${GAME_CONFIG_LIMITS.typedFiles} typed files and 40 KiB.`
+        : `Blocked typed writableConfigs entries: ${entryViolations.join("; ")}. Drop the entry or some of its fields, or fix it as each says.`,
+    ),
+    policy(
+      "game-server-typed-config-fields-valid",
+      "Game-server typed fields have a valid pointer, type and limits",
+      "critical",
+      invalidFields.length === 0,
+      invalidFields.length === 0
+        ? "Every typed field names one value with a pointer that fits its file's format, and a type with valid limits."
+        : `Blocked invalid typed field(s): ${invalidFields.join("; ")}. Drop each field named, or fix its pointer, type and limits.`,
+    ),
+    policy(
+      "game-server-typed-config-fields-non-secret",
+      "Game-server typed fields exclude secret-shaped names",
+      "critical",
+      secretFields.length === 0,
+      secretFields.length === 0
+        ? "No typed field has a secret-shaped name in its pointer."
+        : `Blocked secret-shaped typed field(s) (${secretFields.join(", ")}); drop each one: a secret stays outside standing approval even with access: read (ADR 0043 D6).`,
+    ),
+    policy(
+      "game-server-typed-config-fields-read-only",
+      "Game-server read-write typed fields name no port, address, command, location or mod",
+      "critical",
+      readOnlyFields.length === 0,
+      readOnlyFields.length === 0
+        ? "No read-write typed field names a port, address, command, file location or mod."
+        : `Blocked read-write typed field(s) naming a port, address, command, file location or mod (${readOnlyFields.join(", ")}); make each one access: read, or drop it.`,
     ),
   ];
 }
@@ -315,12 +518,15 @@ export function evaluateGameServerPolicies(
       )
     : [];
 
-  // 2. config-edit requires non-empty writableConfigs with non-empty allowedKeys
+  // 2. config-edit requires non-empty writableConfigs, each with non-empty allowedKeys or typed
+  //    fields (a typed entry names its file too; spec FR-8941)
   const configEditEnabled = actionSet.has("config-edit");
-  const entriesMissingKeys = writableConfigs.filter(
-    (entry) =>
-      !Array.isArray(entry.allowedKeys) ||
-      entry.allowedKeys.filter((k) => typeof k === "string" && k.trim().length > 0).length === 0,
+  const hasTyped = writableConfigs.some(isTypedEntry);
+  const entriesMissingKeys = writableConfigs.filter((entry) =>
+    isTypedEntry(entry)
+      ? !Array.isArray(entry.fields) || entry.fields.length === 0
+      : !Array.isArray(entry.allowedKeys) ||
+        entry.allowedKeys.filter((k) => typeof k === "string" && k.trim().length > 0).length === 0,
   );
   const configEditBoundsOk =
     !configEditEnabled || (writableConfigs.length > 0 && entriesMissingKeys.length === 0);
@@ -333,10 +539,12 @@ export function evaluateGameServerPolicies(
       !configEditEnabled
         ? "config-edit is not in allowedActions, so no game config files are writable by the agent."
         : configEditBoundsOk
-          ? `config-edit is scoped to ${writableConfigs.length} explicit config file(s) with allowlisted keys.`
+          ? `config-edit is scoped to ${writableConfigs.length} explicit config file(s) with allowlisted keys${hasTyped ? " or typed fields" : ""}.`
           : writableConfigs.length === 0
             ? 'config-edit is in allowedActions, but gameServer.agent.writableConfigs is empty; name specific relative config files and non-secret keys, or remove "config-edit".'
-            : "Every entry in gameServer.agent.writableConfigs must specify a non-empty allowedKeys list.",
+            : hasTyped
+              ? "Every entry in gameServer.agent.writableConfigs must specify a non-empty allowedKeys list, or typed fields."
+              : "Every entry in gameServer.agent.writableConfigs must specify a non-empty allowedKeys list.",
     ),
   );
 
@@ -367,7 +575,12 @@ export function evaluateGameServerPolicies(
       pathViolations.push(`writableConfigs[${index}].path is missing or not a string`);
       continue;
     }
-    const issue = gameServerWritableConfigPathIssue(rawPath);
+    // A typed entry's path must fit its format (`.json` for json); an unknown format gets the
+    // legacy key=value extensions here and its own block in the typed rules.
+    const issue = gameServerWritableConfigPathIssue(
+      rawPath,
+      isTypedEntry(entry) ? typedFormat(entry) : undefined,
+    );
     if (issue !== undefined) {
       pathViolations.push(`"${rawPath}" (${issue})`);
     }
@@ -457,7 +670,10 @@ export function evaluateGameServerPolicies(
     ),
   );
 
-  // 4b. Spec FR-9409: no grant names a field or key a linuxgsm.ports target writes, so the agent
+  // 4b. Typed grants (spec FR-8941), only when a typed entry is there.
+  if (hasTyped) results.push(...typedConfigPolicies(writableConfigs));
+
+  // 4c. Spec FR-9409: no grant names a field or key a linuxgsm.ports target writes, so the agent
   //     never changes a port.
   const rawLinuxGsm = rawGameServer?.linuxgsm as Record<string, unknown> | undefined;
   if (rawLinuxGsm?.ports !== undefined) {

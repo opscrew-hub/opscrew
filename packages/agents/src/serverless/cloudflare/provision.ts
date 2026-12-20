@@ -4,7 +4,7 @@
  * rules, the deploy secrets and the deploy-setup pull request. No Dockerfile, image or server.
  */
 import { join } from "node:path";
-import type { ProjectPaths } from "@opscrew/core";
+import { OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import { CLOUDFLARE_DEPLOY_SECRETS, type RenderContext } from "@opscrew/iac-templates";
 import type { CloudflareWorkersDeployTarget, DeployPlan } from "@opscrew/plan-schema";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../../check/provision";
@@ -12,7 +12,7 @@ import { provisionUptime } from "../../check/uptime";
 import type { PhaseDeps } from "../../context";
 import { builderCicd } from "../../environments/branches";
 import { reportServerAgent, serverAgentOf } from "../../provision/agent";
-import { setupCloudflare, setupGitHub } from "../../provision/credentials";
+import { setupCloudflare, setupCloudflareAccount, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
 import { planAndApply } from "../../provision/plan-apply";
 import { deploymentFiles, deploymentRenderContext } from "../../provision/render";
@@ -47,6 +47,7 @@ import { requireFreeHostnames, requireOwnWorker, requireWorkersTokens } from "./
 
 /** What is set up at Cloudflare once the infrastructure plan is applied. */
 const SET_UP = "The app's Worker and its custom domains are set up at Cloudflare.";
+const SET_UP_WORKERS_DEV = "The app's Worker is set up on Cloudflare's workers.dev address.";
 
 /**
  * What the workflow of the promoted environment `plan` checks the build's run against: the branch
@@ -100,49 +101,77 @@ export async function provisionCloudflareWorkers(
   const command = `opscrew provision${(await planWhere(deps.paths.root, input.plan)).flag}`;
   const storesSecrets = options.secrets !== false;
 
+  const noDomain = input.plan.dns.provider === "none";
+
   // 1. The checks.
   deps.reporter.step("Checking your Cloudflare and GitHub access");
-  const cloudflare = await setupCloudflare(deps, input.plan, services, {
-    foreignRecords: "report",
-  });
-  // The schema gives every plan on Cloudflare's hosting a domain on Cloudflare.
-  if (cloudflare === undefined) throw new Error("A Cloudflare hosting plan without a domain.");
+  const cloudflare = noDomain
+    ? undefined
+    : await setupCloudflare(deps, input.plan, services, {
+        foreignRecords: "report",
+      });
+  if (!noDomain && cloudflare === undefined) {
+    throw new Error("A Cloudflare hosting plan without a domain.");
+  }
+  const accountId =
+    cloudflare?.accountId ??
+    (await setupCloudflareAccount(deps, services, { plan: input.plan })).accountId;
   const github = await setupGitHub(deps, git, services);
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.
   reportServerAgent(deps, await serverAgentOf(deps, input.plan, github));
   const client = sharedCloudflareClient(deps, services);
   const deployToken = await requireWorkersTokens(deps, {
     client,
-    cloudflare,
+    cloudflare: { accountId, ...(cloudflare?.zoneName ? { zoneName: cloudflare.zoneName } : {}) },
     deployToken: storesSecrets,
     command,
   });
-  let plan = withLearnedZone(deps, input.plan, cloudflare, command).plan;
+  let workersDevSubdomain: string | undefined;
+  if (noDomain) {
+    workersDevSubdomain = await client.getWorkersSubdomain(accountId);
+    if (workersDevSubdomain === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "Your Cloudflare account has no workers.dev subdomain yet, so OpsCrew cannot serve the site on *.workers.dev. Nothing was changed.",
+        {
+          hint: `Open Workers & Pages in the Cloudflare dashboard to claim your account's workers.dev subdomain, then run \`${command}\` again.`,
+        },
+      );
+    }
+  }
+  let plan =
+    cloudflare !== undefined
+      ? withLearnedZone(deps, input.plan, cloudflare, command).plan
+      : input.plan;
   const { engine, env } = await provisionEngine(deps, plan, options);
-  const { accountId } = cloudflare;
   await requireOwnWorker(deps, { client, accountId, plan, target, engine, env, command });
-  await requireFreeHostnames(deps, {
-    client,
-    accountId,
-    plan,
-    worker: target.worker,
-    foreign: cloudflare.foreignRecords,
-    command,
-  });
-  // With the plan's zone there is always a Cloudflare plan.
-  const shared = (await planSharedCloudflare(deps, {
-    services: { sharedCloudflare: client },
-    plan,
-    cloudflare,
-    command,
-    tls: { minTls: true },
-  })) as PlannedCloudflare;
+  if (cloudflare !== undefined) {
+    await requireFreeHostnames(deps, {
+      client,
+      accountId,
+      plan,
+      worker: target.worker,
+      foreign: cloudflare.foreignRecords,
+      command,
+    });
+  }
+  // With the plan's zone there is always a Cloudflare plan; without a domain there is no zone.
+  const shared =
+    cloudflare === undefined
+      ? undefined
+      : ((await planSharedCloudflare(deps, {
+          services: { sharedCloudflare: client },
+          plan,
+          cloudflare,
+          command,
+          tls: { minTls: true },
+        })) as PlannedCloudflare);
   // A hash given with `--approve` that names a Cloudflare plan is never the IaC plan's.
-  const approvePlanHash = cloudflarePlanHashes(shared).includes(
-    input.saved.apply?.toLowerCase() ?? "",
-  )
-    ? undefined
-    : input.saved.apply;
+  const approvePlanHash =
+    shared !== undefined &&
+    cloudflarePlanHashes(shared).includes(input.saved.apply?.toLowerCase() ?? "")
+      ? undefined
+      : input.saved.apply;
   const commits = !(options.planOnly && approvePlanHash === undefined);
   const push = options.push !== false;
   const branch = await deployBranchFor(deps, {
@@ -155,9 +184,9 @@ export async function provisionCloudflareWorkers(
   });
 
   const sharedInput = { app: plan.app.name, command, phase: "provision" as const };
-  const needsAccessFirst = shared.main?.desired.access !== undefined;
+  const needsAccessFirst = shared?.main?.desired.access !== undefined;
   let preShared: Awaited<ReturnType<typeof applySharedCloudflare>> | undefined;
-  if (needsAccessFirst) {
+  if (shared !== undefined && needsAccessFirst) {
     // Cloudflare Access needs the account's Zero Trust organization and one-time PIN IdP before
     // rendering and planning the infrastructure root module.
     preShared = await applySharedCloudflare(deps, shared, {
@@ -172,18 +201,27 @@ export async function provisionCloudflareWorkers(
 
   // 2. The generated files. Applying a saved plan keeps the infrastructure code the --plan-only
   // run wrote, which that plan was made from.
+  const baseCtx = await deploymentRenderContext(deps, {
+    plan,
+    requirements: input.requirements,
+    github,
+    // A Worker has no SSH deploy: its files never use the deploy key.
+    deployPublicKey: "",
+    cloudflare,
+    ...(preShared?.oneTimePinId !== undefined
+      ? { own: { oneTimePinIdentityProviderId: preShared.oneTimePinId } }
+      : {}),
+  });
   const ctx = {
-    ...(await deploymentRenderContext(deps, {
-      plan,
-      requirements: input.requirements,
-      github,
-      // A Worker has no SSH deploy: its files never use the deploy key.
-      deployPublicKey: "",
-      cloudflare,
-      ...(preShared?.oneTimePinId !== undefined
-        ? { own: { oneTimePinIdentityProviderId: preShared.oneTimePinId } }
-        : {}),
-    })),
+    ...baseCtx,
+    ...(noDomain
+      ? {
+          cloudflare: {
+            accountId,
+            ...(workersDevSubdomain !== undefined ? { workersDevSubdomain } : {}),
+          },
+        }
+      : {}),
     ...(await builder(deps.paths, plan)),
   };
   const writes = approvePlanHash === undefined;
@@ -217,7 +255,10 @@ export async function provisionCloudflareWorkers(
     // The Cloudflare plan is shown with its hash too; it is approved next to the IaC plan's. So is
     // the uptime Worker's.
     const shown =
-      preShared ?? (await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: true }));
+      shared === undefined
+        ? undefined
+        : (preShared ??
+          (await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: true })));
     const uptimePlanHash = await provisionUptime(deps, input.uptime, {
       command,
       phase: "provision",
@@ -226,7 +267,7 @@ export async function provisionCloudflareWorkers(
     await writePlanIfChanged(deps, plan);
     return {
       ...(iac.planHash ? { planHash: iac.planHash } : {}),
-      ...shown.fields,
+      ...(shown !== undefined ? shown.fields : {}),
       ...(uptimePlanHash !== undefined ? { uptimePlanHash } : {}),
       applied: false,
       outputs: {},
@@ -236,9 +277,12 @@ export async function provisionCloudflareWorkers(
     ...(preShared?.approvals.map(approvalEntry) ?? []),
     ...(iac.approval ? [approvalEntry(iac.approval)] : []),
   ];
+  const siteUrl = noDomain
+    ? `https://${target.worker}.${workersDevSubdomain}.workers.dev`
+    : `https://${plan.dns.domain}`;
   const record = deploymentRecord(deps, {
     plan,
-    url: `https://${plan.dns.domain}`,
+    url: siteUrl,
     iac,
     approvals,
   });
@@ -246,12 +290,15 @@ export async function provisionCloudflareWorkers(
   await writePlanIfChanged(deps, plan);
 
   // 4. The Cloudflare plans: the zone the app leaves, then the shared rules and the minimum TLS.
-  const applied =
-    preShared ?? (await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: false }));
-  if (preShared === undefined && applied.approvals.length > 0) {
-    approvals.push(...applied.approvals.map(approvalEntry));
-    plan = record(applied.applied);
-    await writePlanIfChanged(deps, plan);
+  let applied: Awaited<ReturnType<typeof applySharedCloudflare>> | undefined;
+  if (shared !== undefined) {
+    applied =
+      preShared ?? (await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: false }));
+    if (preShared === undefined && applied.approvals.length > 0) {
+      approvals.push(...applied.approvals.map(approvalEntry));
+      plan = record(applied.applied);
+      await writePlanIfChanged(deps, plan);
+    }
   }
 
   // 5. The deploy secrets: the deploy token, the account id and the app's values.
@@ -268,7 +315,7 @@ export async function provisionCloudflareWorkers(
             [CLOUDFLARE_DEPLOY_SECRETS.apiToken]: deployToken,
             [CLOUDFLARE_DEPLOY_SECRETS.accountId]: accountId,
           },
-    done: SET_UP,
+    done: noDomain ? SET_UP_WORKERS_DEV : SET_UP,
   });
   // 5b. The scheduled check's secrets: only the webhook's here, with no server to read.
   await provisionCheck(deps, {
@@ -302,7 +349,7 @@ export async function provisionCloudflareWorkers(
   await resumeCheck(deps, github, plan, { command, phase: "provision" });
   return {
     ...(iac.planHash ? { planHash: iac.planHash } : {}),
-    ...applied.fields,
+    ...(applied !== undefined ? applied.fields : {}),
     applied: iac.applied,
     outputs: publicOutputs(iac.outputs),
     branch: published.published.branch,

@@ -72,6 +72,27 @@ describe("cloud game-server standing approval host plan (ADR 0043 D1, N1)", () =
     expect(cloudGameAgentPlan(testPlan(), undefined)).toBeUndefined();
   });
 
+  it("provisions a typed Docker plan through the game-server SecOps policies (feature 089)", () => {
+    const plan = gameCloudPlan({
+      enabled: true,
+      allowedActions: ["status", "restart", "config-edit"],
+      writableConfigs: [
+        { path: "server.properties", allowedKeys: ["motd"] },
+        {
+          path: "serverfiles/armarserver_config.json",
+          format: "json",
+          fields: [
+            { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+            { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+          ],
+        },
+      ],
+    });
+    expect(() => requireValidGameServerPolicies(plan)).not.toThrow();
+    const host = cloudGameAgentPlan(plan, undefined);
+    expect(host?.steps[0]?.params.boundsSha256).toBe(gameAgentBoundsHash(plan));
+  });
+
   it("refuses unsafe raw game-server bounds before building or approving a host plan (D6, N2)", () => {
     const base = testPlan();
     const rollingRaw = {

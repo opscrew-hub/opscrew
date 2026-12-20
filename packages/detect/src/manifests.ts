@@ -9,7 +9,16 @@ import { parse as parseYaml } from "yaml";
 import { basenameRel, dirnameRel, joinRel, sortStrings } from "./paths";
 
 /** Where a dependency was declared (`maven` covers Gradle too: both name `group:artifact`). */
-export type DependencyEcosystem = "npm" | "pypi" | "gem" | "composer" | "go" | "maven" | "nuget";
+export type DependencyEcosystem =
+  | "npm"
+  | "pypi"
+  | "gem"
+  | "composer"
+  | "go"
+  | "maven"
+  | "nuget"
+  | "cargo"
+  | "hex";
 
 /**
  * One declared dependency, with its name normalised for its ecosystem: Go module paths lose their
@@ -69,6 +78,7 @@ const MANIFEST_NAMES = new Set([
   "composer.json",
   "go.mod",
   "Cargo.toml",
+  "mix.exs",
   "pom.xml",
   "build.gradle",
   "build.gradle.kts",
@@ -410,6 +420,34 @@ function readCsproj(path: string, text: string, deps: Dependency[]): void {
   }
 }
 
+/** Cargo.toml dependencies, dev/build dependencies as dev, workspace.dependencies as runtime. */
+function readCargoToml(data: Record<string, unknown> | undefined, deps: Dependency[]): void {
+  if (!data) return;
+  const addTable = (table: unknown, dev: boolean) => {
+    if (!isRecord(table)) return;
+    for (const [name, entry] of Object.entries(table)) {
+      const version =
+        typeof entry === "string"
+          ? entry
+          : isRecord(entry) && typeof entry.version === "string"
+            ? entry.version
+            : undefined;
+      const features = isRecord(entry) ? (stringArray(entry.features) ?? []) : [];
+      deps.push({
+        ecosystem: "cargo",
+        name,
+        ...(version ? { version } : {}),
+        dev,
+        extras: features,
+      });
+    }
+  };
+  addTable(data.dependencies, false);
+  addTable(data["dev-dependencies"], true);
+  addTable(data["build-dependencies"], true);
+  if (isRecord(data.workspace)) addTable(data.workspace.dependencies, false);
+}
+
 function readComposer(data: unknown, deps: Dependency[]): void {
   if (!isRecord(data)) return;
   for (const [group, dev] of [
@@ -419,6 +457,82 @@ function readComposer(data: unknown, deps: Dependency[]): void {
     for (const [name, version] of Object.entries(stringRecord(group))) {
       deps.push({ ecosystem: "composer", name: name.toLowerCase(), version, dev, extras: [] });
     }
+  }
+}
+
+/** Strips Elixir `#` comments while preserving `#` inside single- or double-quoted strings. */
+function stripElixirComments(text: string): string {
+  let out = "";
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    if (quote !== undefined) {
+      out += ch;
+      if (ch === "\\" && i + 1 < text.length) {
+        out += text[++i] as string;
+      } else if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+    } else if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** Reads Hex dependencies from a `mix.exs` `defp deps` / `def deps` list. */
+function readMixExs(text: string, deps: Dependency[]): void {
+  const uncommented = stripElixirComments(text);
+  const depsHeader = /\bdefp?\s+deps\b[^\n]*\bdo\b[\s\S]*?\[/.exec(uncommented);
+  if (!depsHeader) return;
+  const start = depsHeader.index + depsHeader[0].length - 1;
+  let depth = 0;
+  let end = -1;
+  for (let i = start; i < uncommented.length; i++) {
+    const ch = uncommented[i];
+    if (ch === "[") depth++;
+    else if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end === -1) return;
+  const block = uncommented.slice(start + 1, end);
+
+  for (const match of block.matchAll(/\{:([a-z][a-z0-9_]*)\s*,([^}]*)\}/g)) {
+    const name = match[1];
+    const rest = match[2] ?? "";
+    if (!name) continue;
+    const version = /^\s*"([^"]+)"/.exec(rest)?.[1];
+    let dev = false;
+    const onlyAtom = /\bonly:\s*:([a-z_]+)/.exec(rest)?.[1];
+    if (onlyAtom && onlyAtom !== "prod") {
+      dev = true;
+    } else {
+      const onlyList = /\bonly:\s*\[([^\]]*)\]/.exec(rest)?.[1];
+      if (onlyList !== undefined) {
+        const envs = [...onlyList.matchAll(/:([a-z_]+)/g)].map((m) => m[1]);
+        if (envs.length > 0 && !envs.includes("prod")) dev = true;
+      }
+    }
+    deps.push({
+      ecosystem: "hex",
+      name,
+      ...(version ? { version } : {}),
+      dev,
+      extras: [],
+    });
   }
 }
 
@@ -490,6 +604,10 @@ export async function readUnits(files: readonly string[], read: ReadText): Promi
         readComposer(parseJson(text), dependencies);
       } else if (name === "go.mod") {
         readGoMod(text, dependencies);
+      } else if (name === "Cargo.toml") {
+        readCargoToml(parseTomlSafe(text), dependencies);
+      } else if (name === "mix.exs") {
+        readMixExs(text, dependencies);
       } else if (name === "pom.xml") {
         readPom(text, dependencies);
       } else if (name.startsWith("build.gradle")) {

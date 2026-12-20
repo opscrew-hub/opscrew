@@ -14,7 +14,7 @@ import { pagesVerificationRootDir } from "@opscrew/iac-templates";
 import type { CloudflareWorkersDeployTarget, DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { missing, setupCloudflare } from "../provision/credentials";
+import { missing, setupCloudflare, setupCloudflareAccount } from "../provision/credentials";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import {
   gitClient,
@@ -135,10 +135,16 @@ async function workersDrift(
   const statePath = tfstateFile(deps.paths);
   const stateKind = await inspectState(deps, statePath);
   deps.reporter.step("Checking your Cloudflare access");
-  const cloudflare = await setupCloudflare(deps, plan, services, { foreignRecords: "report" });
-  // The schema gives every plan on Cloudflare's hosting a domain on Cloudflare.
-  if (cloudflare === undefined) throw new Error("A Cloudflare hosting plan without a domain.");
-  const cloudflareRules = await cloudflareRulesDrift(deps, services);
+  const noDomain = plan.dns.provider === "none";
+  const cloudflare = noDomain
+    ? undefined
+    : await setupCloudflare(deps, plan, services, { foreignRecords: "report" });
+  if (!noDomain && cloudflare === undefined) {
+    throw new Error("A Cloudflare hosting plan without a domain.");
+  }
+  const accountId =
+    cloudflare?.accountId ?? (await setupCloudflareAccount(deps, services, { plan })).accountId;
+  const cloudflareRules = noDomain ? undefined : await cloudflareRulesDrift(deps, services);
   const { engine, env } = await driftEngine(deps, plan, options, stateKind);
   const compared = await compareInfrastructure(deps, {
     plan,
@@ -150,7 +156,7 @@ async function workersDrift(
   });
   deps.reporter.step("Reading the Worker's custom domains at Cloudflare (nothing is changed)");
   const site = await workerDomainDifferences(sharedCloudflareClient(deps, services), {
-    accountId: cloudflare.accountId,
+    accountId,
     worker: target.worker,
     hostnames: verifyHosts(plan),
     flag,

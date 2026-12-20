@@ -25,6 +25,7 @@ import {
   agePostQuantumAvailable,
   ageRecipientOf,
   generateAgeIdentity,
+  RunReportSchema,
   resolveProjectPaths,
   shortAgeRecipient,
 } from "@opscrew/core";
@@ -999,6 +1000,26 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
         confirmPhrase: "shop",
       });
     });
+  });
+
+  it("records DOCKERFILE_NOT_COMMITTED and the opscrew adapt next step in --report when Dockerfile is not committed", async () => {
+    project = await deployProject();
+    await git(project.env, project.root, "rm", "-q", "Dockerfile");
+    await git(project.env, project.root, "commit", "-q", "-m", "drop dockerfile");
+    const reportFile = path.join(project.dir, "provision-report.json");
+    const { ctx } = context(project);
+    expect(await run(ctx, "--report", reportFile, "provision", "--plan-only")).toBe(1);
+    expect(ctx.errors).toContain("Dockerfile is not committed");
+    expect(ctx.errors).toContain("opscrew adapt");
+    const report = RunReportSchema.parse(JSON.parse(await readFile(reportFile, "utf8")));
+    expect(report.status).toBe("failed");
+    expect(report.failure).toMatchObject({
+      code: "DOCKERFILE_NOT_COMMITTED",
+      step: "provision",
+      firstLine: expect.stringContaining("Dockerfile is not committed"),
+      hint: expect.stringContaining("opscrew adapt"),
+    });
+    expect(report.nextSteps).toContainEqual(expect.stringContaining("opscrew adapt"));
   });
 
   it("shows the options in --help", async () => {

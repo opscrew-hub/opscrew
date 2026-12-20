@@ -106,6 +106,7 @@ import {
   extraServerChecks,
   hostChecksFor,
   type NetworkFilterReader,
+  nativeLoopbackChecks,
   networkListing,
   privateAddressChecks,
 } from "./servers";
@@ -677,6 +678,17 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
     ];
     probes = [...probes.map(onApp), ...extra.probes];
     extraHosts = extra.hosts;
+  }
+  // Native LinuxGSM game-host supporting services (#423): every binding must stay on 127.0.0.1
+  // (or an expected private address), even when no private network or device grant exists.
+  if (sshHost !== undefined && hostChecksSkipped === undefined && !away) {
+    hostChecks = [
+      ...hostChecks,
+      ...(await nativeLoopbackChecks(deps, plan, {
+        ...(options.serverRemote !== undefined ? { remote: options.serverRemote } : {}),
+        ...(remote !== undefined ? { appRemote: remote } : {}),
+      })),
+    ];
   }
   // Self-hosted monitoring (feature 020): Grafana and the front only on private addresses, and
   // the network's filter for their ports, on the stack's server.

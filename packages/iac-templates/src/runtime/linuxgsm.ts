@@ -3,13 +3,16 @@ import {
   AppNameSchema,
   type DeployPlan,
   hasCompanions,
+  linuxGsmOf,
   type PlanService,
   postgresPooler,
   servicesOn,
 } from "@opscrew/plan-schema";
 import { serviceSpec } from "../catalog";
 import { POOLER_PORT } from "../catalog/pooler";
-import { privateAddress } from "./network";
+import { NATIVE_GAME_LOOPBACK, privateAddress } from "./network";
+
+export { NATIVE_GAME_LOOPBACK };
 
 /** Same fixed unit name as the hash-approved LinuxGSM host step. */
 export function linuxGsmService(plan: DeployPlan): string {
@@ -60,6 +63,29 @@ export function nativeRemoteServices(plan: DeployPlan): NativeRemoteService[] {
     service: service.name,
     server: service.server,
     address: privateAddress(plan, service.server),
+    port: postgresPooler(service) ? POOLER_PORT : serviceSpec(service.kind).port,
+  }));
+}
+
+/** A service a native game reaches on the game host itself over loopback (#423). */
+export interface NativeLocalService {
+  /** The service's name in the plan. */
+  service: string;
+  /** Always `127.0.0.1`, reachable only on the game host. */
+  address: string;
+  /** The port the app's login uses: PgBouncer's beside a PostgreSQL with a pooler, else its own. */
+  port: number;
+}
+
+/**
+ * Each enabled service on the game host (`APP_SERVER`), in the plan's order, with the loopback
+ * address (`127.0.0.1`) and port the native game uses (#423). Empty for non-LinuxGSM plans.
+ */
+export function nativeLocalServices(plan: DeployPlan): NativeLocalService[] {
+  if (linuxGsmOf(plan) === undefined) return [];
+  return servicesOn(plan, APP_SERVER).map((service) => ({
+    service: service.name,
+    address: NATIVE_GAME_LOOPBACK,
     port: postgresPooler(service) ? POOLER_PORT : serviceSpec(service.kind).port,
   }));
 }
