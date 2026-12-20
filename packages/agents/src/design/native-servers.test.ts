@@ -140,6 +140,8 @@ describe("the design summary of a native game with supporting services on its ow
     const result = await runDesign(deps, { catalog: euCatalog() });
     const line = result.lines.find((l) => l.startsWith("Service db runs on the game server"));
     expect(line).toContain("127.0.0.1:6432 (loopback only)");
+    const text = [...result.lines, deps.reporter.text()].join("\n");
+    expect(text).not.toMatch(/POSTGRES_PASSWORD|DATABASE_URL=|postgresql:\/\//);
   });
 
   it("emits no loopback line for a native game without supporting services or for a Docker app", async () => {
@@ -169,6 +171,8 @@ describe("the design summary of a native game with supporting services on its ow
       makeRequirements({ provider: "hetzner" }),
     );
     const dockerResult = await runDesign(dockerDeps, { catalog: euCatalog() });
-    expect(dockerResult.lines.join("\n")).not.toContain("127.0.0.1:5432");
+    const dockerText = dockerResult.lines.join("\n");
+    expect(dockerText).not.toContain("127.0.0.1:5432");
+    expect(dockerText).not.toContain("runs on the game server");
   });
 });

@@ -8,13 +8,20 @@
 import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
-import { IMAGES, NATIVE_GAME_LOOPBACK, publishedOnNetwork } from "@opscrew/iac-templates";
+import {
+  IMAGES,
+  NATIVE_GAME_LOOPBACK,
+  nativeLocalServices,
+  publishedOnNetwork,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   allPublicPortsOf,
   type DeployPlan,
   linuxGsmOf,
   networkInterface,
+  poolerName,
+  postgresPooler,
 } from "@opscrew/plan-schema";
 import {
   cloudHostChecks,
@@ -203,6 +210,19 @@ export function memberName(network: NonNullable<DeployPlan["network"]>, address:
 }
 
 /**
+ * Compose service names on `APP_SERVER` that publish on `127.0.0.1` for a native LinuxGSM game
+ * (#423): the pooler (`<name>-pooler`) when PgBouncer fronts PostgreSQL, else the service itself.
+ */
+function nativeLoopbackServiceNames(plan: DeployPlan): Set<string> {
+  if (linuxGsmOf(plan) === undefined) return new Set();
+  return new Set(
+    plan.services
+      .filter((service) => service.enabled && (service.server ?? APP_SERVER) === APP_SERVER)
+      .map((service) => (postgresPooler(service) ? poolerName(service) : service.name)),
+  );
+}
+
+/**
  * {@link privateAddressChecks} on the server `member` of the network, for the services `expected`
  * on its private address: its shell reads what the app's containers publish there and, as root,
  * the network's filter.
@@ -230,11 +250,12 @@ async function privateAddressChecksOn(
   const rules = root
     ? await options.readNetworkFilter(remote, networkInterface(member), privilege, IMAGES.caddy.ref)
     : undefined;
+  const loopbackServices = server === APP_SERVER ? nativeLoopbackServiceNames(plan) : new Set();
   return expected.map((entry) => {
     const what = `${serviceWords(plan, entry.service)} on server ${server}`;
     const where = `${entry.address}:${entry.port}`;
     const bindings = published.filter((p) => p.service === entry.service);
-    const allowLoopback = server === APP_SERVER && linuxGsmOf(plan) !== undefined;
+    const allowLoopback = loopbackServices.has(entry.service);
     const elsewhere = bindings.filter(
       (p) => p.address !== entry.address && !(allowLoopback && p.address === NATIVE_GAME_LOOPBACK),
     );
@@ -341,6 +362,93 @@ export async function privateAddressChecks(
     }
   }
   return checks;
+}
+
+/**
+ * For each supporting service on a native LinuxGSM game host (`nativeLocalServices`, #423),
+ * verifies that every live port binding for that service (and its PgBouncer pooler, when enabled)
+ * stays on `127.0.0.1` (or an expected private-network address) and never binds `0.0.0.0`, `::`,
+ * or any other address. Runs even when no private network, device grant, or standby exists.
+ */
+export async function nativeLoopbackChecks(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: Pick<ServerSecurityOptions, "appRemote" | "remote">,
+): Promise<CheckResult[]> {
+  const local = nativeLocalServices(plan);
+  if (local.length === 0) return [];
+  let published: Awaited<ReturnType<typeof readPublishedPorts>>;
+  try {
+    const shell =
+      options.appRemote !== undefined
+        ? { remote: options.appRemote, docker: options.appRemote }
+        : await serverShell(deps, plan, APP_SERVER, options);
+    published = await readPublishedPorts(shell.docker, plan.app.name);
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return [
+      checkResult(
+        "server-app-loopback-ports",
+        "Supporting services on the game server answer on loopback only",
+        "high",
+        "warn",
+        `OpsCrew could not read the ports the game server publishes. ${errorText(error)}`,
+      ),
+    ];
+  }
+  const onNetwork = publishedOnNetwork(plan, APP_SERVER);
+  const expectedPrivateFor = (name: string) =>
+    onNetwork.filter((entry) => entry.service === name).map((entry) => entry.address);
+  return local.map(({ service, address, port }) => {
+    const planService = plan.services.find((s) => s.name === service);
+    const pooled = planService !== undefined && postgresPooler(planService);
+    const loopbackService = pooled ? poolerName(planService) : service;
+    const checkedServices = pooled ? [service, loopbackService] : [service];
+    const what = serviceWords(plan, service);
+    const where = `${address}:${port}`;
+    const provision = `Run \`opscrew provision\` to regenerate opscrew/runtime/compose.yaml so ${service} publishes only on ${where}, then deploy again.`;
+    const check = (status: CheckResult["status"], message: string, remediation?: string) =>
+      checkResult(
+        `service-${service}-loopback`,
+        `${what} answers on loopback (${NATIVE_GAME_LOOPBACK}) only`,
+        "critical",
+        status,
+        message,
+        remediation === undefined ? {} : { remediation },
+      );
+    const unexpected = checkedServices.flatMap((name) => {
+      const allowed = new Set([
+        ...(name === loopbackService ? [NATIVE_GAME_LOOPBACK] : []),
+        ...expectedPrivateFor(name),
+      ]);
+      return published.filter((p) => p.service === name && !allowed.has(p.address));
+    });
+    if (unexpected.length > 0) {
+      const list = listText(unexpected.map((p) => `${p.address}:${p.port}`));
+      return check(
+        "fail",
+        `${what} is published on ${list}, outside loopback (${where}).`,
+        provision,
+      );
+    }
+    const hasLoopback = published.some(
+      (p) => p.service === loopbackService && p.address === address && p.port === port,
+    );
+    if (!hasLoopback) {
+      return check(
+        "warn",
+        `${what} is not published on ${where}, so the game on the server can't reach it.`,
+        provision,
+      );
+    }
+    const hasPrivate = checkedServices.some((name) => expectedPrivateFor(name).length > 0);
+    return check(
+      "pass",
+      hasPrivate
+        ? `${what} is published on ${where} (loopback) and its expected private address only.`
+        : `${what} is published on ${where} (loopback only).`,
+    );
+  });
 }
 
 /**

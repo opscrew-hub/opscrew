@@ -360,11 +360,16 @@ export function renderServices(
     ...standbys.map((service) => [service, true] as const),
   ]) {
     const spec = serviceSpec(service.kind);
+    const pooled = postgresPooler(service);
     const privateAddr = standby
       ? publishablePrivateAddress(plan, server)
       : publishedAddress(plan, service);
+    // When PgBouncer fronts PostgreSQL on a native LinuxGSM host, publish loopback only on the
+    // pooler (least privilege: raw Postgres stays internal unless a private grant/standby needs it).
     const loopbackAddr =
-      !standby && target.kind === "server" ? nativeHostLoopback(plan, server) : undefined;
+      !standby && target.kind === "server" && !pooled
+        ? nativeHostLoopback(plan, server)
+        : undefined;
     const addresses = [
       ...(privateAddr === undefined ? [] : [privateAddr]),
       ...(loopbackAddr === undefined ? [] : [loopbackAddr]),
@@ -440,13 +445,29 @@ export function renderServices(
         : {}),
     };
     if (!standby) rendered.dependsOn[service.name] = { condition: "service_healthy" };
-    if (postgresPooler(service)) {
+    if (pooled) {
       const name = poolerName(service);
-      rendered.services[name] = standby
-        ? poolerService(plan, service, spec, target, {
-            address: standbyPoolerAddress(plan, server),
-          })
-        : poolerService(plan, service, spec, target);
+      const poolerPrivate = standby
+        ? standbyPoolerAddress(plan, server)
+        : poolerAddress(plan, service);
+      const poolerLoopback =
+        !standby && target.kind === "server" ? nativeHostLoopback(plan, server) : undefined;
+      const poolerAddresses = [
+        ...(poolerPrivate === undefined ? [] : [poolerPrivate]),
+        ...(poolerLoopback === undefined ? [] : [poolerLoopback]),
+      ];
+      for (const address of poolerAddresses) {
+        const binding = `${address}:${POOLER_PORT}`;
+        const other = published.get(binding);
+        if (other !== undefined) {
+          throw portTaken(plan, server, [other, name], POOLER_PORT, address);
+        }
+        published.set(binding, name);
+      }
+      rendered.services[name] = poolerService(plan, service, spec, target, {
+        standby,
+        addresses: poolerAddresses,
+      });
       if (!standby) rendered.dependsOn[name] = { condition: "service_healthy" };
     }
   }
@@ -504,20 +525,12 @@ function poolerService(
   service: PlanService,
   spec: ServiceSpec,
   target: ComponentTarget,
-  standby?: { address: string | undefined },
+  binding: { standby: boolean; addresses: readonly string[] },
 ): object {
-  const privateAddr = standby === undefined ? poolerAddress(plan, service) : standby.address;
-  const loopbackAddr =
-    standby === undefined && target.kind === "server"
-      ? nativeHostLoopback(plan, service.server ?? APP_SERVER)
-      : undefined;
-  const addresses = [
-    ...(privateAddr === undefined ? [] : [privateAddr]),
-    ...(loopbackAddr === undefined ? [] : [loopbackAddr]),
-  ];
+  const { standby, addresses } = binding;
   return {
     image: IMAGES.pgbouncer.ref,
-    ...(standby === undefined ? {} : { profiles: [STANDBY_PROFILE] }),
+    ...(standby ? { profiles: [STANDBY_PROFILE] } : {}),
     restart: "unless-stopped",
     entrypoint: poolerStart(service, placedReplica(plan, service) !== undefined).map(
       composeLiteral,

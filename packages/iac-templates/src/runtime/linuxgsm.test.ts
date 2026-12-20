@@ -88,7 +88,7 @@ describe("the services a native game reaches on its own host (#423)", () => {
     }
   });
 
-  it("publishes PgBouncer on 127.0.0.1:6432 and reports port 6432 in nativeLocalServices", () => {
+  it("publishes only PgBouncer on 127.0.0.1:6432 and leaves raw Postgres internal when pooled", () => {
     const base = nativePlan("own", { postgres: true });
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -102,7 +102,7 @@ describe("the services a native game reaches on its own host (#423)", () => {
       { service: "db", address: "127.0.0.1", port: 6432 },
     ]);
     const services = parse(renderCompose(plan).content).services;
-    expect(services.db.ports).toEqual(["127.0.0.1:5432:5432"]);
+    expect(services.db.ports).toBeUndefined();
     expect(services["db-pooler"].ports).toEqual(["127.0.0.1:6432:6432"]);
     expect(publishedOnNetwork(plan, "app")).toEqual([]);
   });
@@ -154,7 +154,7 @@ describe("the services a native game reaches on its own host (#423)", () => {
     ]);
   });
 
-  it("refuses two services sharing a port on a native LinuxGSM host with a loopback hint", () => {
+  it("refuses two services sharing a port on a native LinuxGSM host with a loopback hint, while keeping the vpn revoke hint for Docker grants", () => {
     const base = nativePlan("own", { postgres: true });
     const [db] = base.services;
     const plan = DeployPlanSchema.parse({
@@ -166,6 +166,42 @@ describe("the services a native game reaches on its own host (#423)", () => {
       renderCompose(plan);
     } catch (error) {
       expect(String((error as { hint?: string }).hint ?? "")).not.toContain("opscrew vpn revoke");
+    }
+
+    const dockerBase = testPlan();
+    const [dockerDb] = dockerBase.services;
+    const dockerGranted = DeployPlanSchema.parse({
+      ...dockerBase,
+      services: [dockerDb, { ...dockerDb, name: "analytics" }],
+      network: {
+        range: "10.200.4.0/24",
+        members: [
+          {
+            name: "app",
+            address: "10.200.4.1",
+            publicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            port: 51820,
+          },
+        ],
+        devices: [
+          {
+            name: "laptop",
+            address: "10.200.4.10",
+            publicKey: `${"B".repeat(42)}A=`,
+            addedAt: "2026-10-11T10:00:00.000Z",
+          },
+        ],
+        grants: [
+          { device: "laptop", service: "db", access: "full" },
+          { device: "laptop", service: "analytics", access: "full" },
+        ],
+      },
+    });
+    try {
+      renderCompose(dockerGranted);
+      expect.unreachable("expected port collision");
+    } catch (error) {
+      expect(String((error as { hint?: string }).hint ?? "")).toContain("opscrew vpn revoke");
     }
   });
 
