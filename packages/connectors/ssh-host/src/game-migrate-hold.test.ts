@@ -335,11 +335,18 @@ case "$sub" in
       [ -n "$svc" ] || continue
       if [ "$all" -eq 0 ] && [ "$st" != running ]; then continue; fi
       case "$fmt" in
+        *Label*Ports*) printf '%s|%s\\n' "$svc" "$ports" ;;
         *Ports*) printf '%s\\n' "$ports" ;;
         *) printf '%s|%s\\n' "$svc" "$st" ;;
       esac
     done < "$S/docker.containers" ;;
   compose)
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -p|-f|--project-name|--file) shift 2 ;;
+        *) break ;;
+      esac
+    done
     action=$1
     shift || true
     case "$action" in
@@ -512,6 +519,16 @@ describe("game-migrate-hold script validation and safety invariants", () => {
     ).toThrow(/settle|docker/i);
   });
 
+  it("refuses phase mismatch between params.phase and requested phase (Constitution I)", () => {
+    try {
+      gameMigrateHoldScripts({ ...NATIVE_TO_DOCKER, phase: "hold" }, "prepare");
+      expect.unreachable("should have thrown INVALID_INPUT");
+    } catch (err) {
+      expect(err).toMatchObject({ code: "INVALID_INPUT" });
+      expect(String(err)).toMatch(/phase/i);
+    }
+  });
+
   it("release scripts delete nothing but the move marker (lists every rm they can run)", () => {
     for (const params of [
       { ...NATIVE_TO_DOCKER, phase: "release" as const },
@@ -589,7 +606,31 @@ describe.skipIf(!HAS_WORKING_BASH)("game-migrate-hold execution in ShellHarness"
       expect(h.read("/state/runuser.log")).toBe("");
       expect(h.read(gameMigrateMarkerPath("valheim"))).toBe("");
       expect(readParsedState(h, "valheim", MIGRATION_ID).events).toEqual(st1.events);
-    });
+    }, 120_000);
+
+    it("preserves a copied marker as a no-op and refuses unexpected non-empty marker content", () => {
+      setupStatefulStubs(h);
+      const params: GameMigrateStepParams = { ...NATIVE_TO_DOCKER, phase: "prepare" };
+      const scripts = gameMigrateHoldScripts(params, "prepare");
+
+      // 1. Marker already says `copied` -> check is in-place, apply is a no-op preserving `copied`, verify passes
+      h.write(gameMigrateMarkerPath("valheim"), `${GAME_MIGRATE_MARKER_COPIED}\n`);
+      expect(h.run(scripts.check).stdout.trim()).toBe("state=in-place");
+      h.write("/state/runuser.log", "");
+      const applyCopied = h.run(scripts.apply);
+      expect(applyCopied.status, applyCopied.stderr).toBe(0);
+      expect(h.read("/state/runuser.log")).toBe("");
+      expect(h.read(gameMigrateMarkerPath("valheim"))).toBe(`${GAME_MIGRATE_MARKER_COPIED}\n`);
+      expect(h.run(scripts.verify).status).toBe(0);
+
+      // 2. Marker has unexpected non-empty content -> fails closed and does NOT truncate it
+      h.write(gameMigrateMarkerPath("valheim"), "unexpected-state\n");
+      expect(h.run(scripts.check).stdout.trim()).toBe("state=change");
+      const applyBad = h.run(scripts.apply);
+      expect(applyBad.status).not.toBe(0);
+      expect(applyBad.stderr).toMatch(/unexpected content|refusing/i);
+      expect(h.read(gameMigrateMarkerPath("valheim"))).toBe("unexpected-state\n");
+    }, 120_000);
 
     it("refuses when flock is held by another migration run", () => {
       setupStatefulStubs(h);
@@ -724,9 +765,11 @@ describe.skipIf(!HAS_WORKING_BASH)("game-migrate-hold execution in ShellHarness"
       const apply = h.run(scripts.apply);
       expect(apply.status, apply.stderr).toBe(0);
 
-      // Only `app` and `opscrew-game-agent` were named in `docker compose rm --stop --force`, NEVER `db`
-      const rmCalls = h.calls().filter((c) => c.startsWith("docker compose rm"));
-      expect(rmCalls).toEqual(["docker compose rm --stop --force app opscrew-game-agent"]);
+      // Only `app` and `opscrew-game-agent` were named in pinned `docker compose -p ... -f ... rm --stop --force`, NEVER `db`
+      const rmCalls = h.calls().filter((c) => c.startsWith("docker compose "));
+      expect(rmCalls).toEqual([
+        `docker compose -p armar -f ${h.posix("/srv/apps/armar/compose.yaml")} rm --stop --force app opscrew-game-agent`,
+      ]);
       expect(h.calls().some((c) => c.includes(" db"))).toBe(false);
 
       // `db` container still running; marker is empty
@@ -791,7 +834,55 @@ volumes:
       const res = h.run(scripts.apply);
       expect(res.status, res.stderr).toBe(0);
       expect(h.read("/state/docker.containers")).toContain("other|running|");
-    });
+    }, 120_000);
+
+    it("refuses compose.override.yaml and interpolated volume sources BEFORE any change", () => {
+      // 1. compose.override.yaml present -> refused before any docker compose or state write
+      h.write("/srv/apps/armar/compose.yaml", SAMPLE_COMPOSE);
+      h.write("/srv/apps/armar/compose.override.yaml", "services:\n  app:\n    volumes: []\n");
+      setupStatefulStubs(h, {
+        dockerContainers: {
+          app: { state: "running", ports: "0.0.0.0:2001->2001/udp" },
+          "opscrew-game-agent": { state: "running", ports: "" },
+        },
+      });
+      const scripts = gameMigrateHoldScripts({ ...DOCKER_TO_NATIVE, phase: "hold" }, "hold");
+      const ovRes = h.run(scripts.apply);
+      expect(ovRes.status).not.toBe(0);
+      expect(ovRes.stderr).toMatch(/override/i);
+      expect(h.calls().filter((c) => c.startsWith("docker compose"))).toEqual([]);
+      expect(h.exists(gameMigrateMarkerPath("armar"))).toBe(false);
+      expect(h.exists(gameMigrateStatePath("armar", MIGRATION_ID))).toBe(false);
+
+      // 2. Interpolated host volume source (${DATA_DIR}) -> refused before any change
+      const h2 = new ShellHarness();
+      try {
+        h2.write(
+          "/srv/apps/armar/compose.yaml",
+          `services:
+  app:
+    volumes:
+      - ./game-data/\${DATA_DIR}:/data
+  opscrew-game-agent:
+    volumes:
+      - ./game-data/data:/game-data
+`,
+        );
+        setupStatefulStubs(h2, {
+          dockerContainers: {
+            app: { state: "running", ports: "0.0.0.0:2001->2001/udp" },
+            "opscrew-game-agent": { state: "running", ports: "" },
+          },
+        });
+        const interpRes = h2.run(scripts.apply);
+        expect(interpRes.status).not.toBe(0);
+        expect(interpRes.stderr).toMatch(/interpolated/i);
+        expect(h2.calls().filter((c) => c.startsWith("docker compose"))).toEqual([]);
+        expect(h2.exists(gameMigrateMarkerPath("armar"))).toBe(false);
+      } finally {
+        h2.dispose();
+      }
+    }, 120_000);
 
     it("verify fails when a held container still exists or a public port (including port range) is still published", () => {
       h.write("/srv/apps/armar/compose.yaml", SAMPLE_COMPOSE);
@@ -815,13 +906,15 @@ volumes:
   });
 
   describe("settle phase (Docker destination)", () => {
-    it("removes the marker only when it says copied and all Docker destination services run", () => {
+    it("removes the marker only when it says copied, Docker destination services run, and native source stays held", () => {
       const params: GameMigrateStepParams = { ...NATIVE_TO_DOCKER, phase: "settle" };
       const scripts = gameMigrateHoldScripts(params, "settle");
 
       // 1. Marker is empty (not "copied") -> refused, marker stays
       h.write(gameMigrateMarkerPath("valheim"), "");
       setupStatefulStubs(h, {
+        nativeRunning: false,
+        nativeMasked: true,
         dockerContainers: {
           app: { state: "running", ports: "0.0.0.0:2456-2457->2456-2457/udp" },
           "opscrew-game-agent": { state: "running", ports: "" },
@@ -834,6 +927,8 @@ volumes:
       // 2. Marker says copied, but opscrew-game-agent is not running -> refused, marker stays
       h.write(gameMigrateMarkerPath("valheim"), `${GAME_MIGRATE_MARKER_COPIED}\n`);
       setupStatefulStubs(h, {
+        nativeRunning: false,
+        nativeMasked: true,
         dockerContainers: {
           app: { state: "running", ports: "0.0.0.0:2456-2457->2456-2457/udp" },
           "opscrew-game-agent": { state: "exited", ports: "" },
@@ -843,8 +938,37 @@ volumes:
       expect(failStopped.status).not.toBe(0);
       expect(h.exists(gameMigrateMarkerPath("valheim"))).toBe(true);
 
-      // 3. Marker says copied AND both services run -> succeeds and removes marker
+      // 3. Marker says copied AND both services run, BUT native unit is unmasked -> refused, marker stays
       setupStatefulStubs(h, {
+        nativeRunning: false,
+        nativeMasked: false,
+        dockerContainers: {
+          app: { state: "running", ports: "0.0.0.0:2456-2457->2456-2457/udp" },
+          "opscrew-game-agent": { state: "running", ports: "" },
+        },
+      });
+      const failUnmasked = h.run(scripts.apply);
+      expect(failUnmasked.status).not.toBe(0);
+      expect(failUnmasked.stderr).toMatch(/masked and stopped/i);
+      expect(h.exists(gameMigrateMarkerPath("valheim"))).toBe(true);
+
+      // 4. Marker says copied AND both services run, BUT native unit is active -> refused, marker stays
+      setupStatefulStubs(h, {
+        nativeRunning: true,
+        nativeMasked: true,
+        dockerContainers: {
+          app: { state: "running", ports: "0.0.0.0:2456-2457->2456-2457/udp" },
+          "opscrew-game-agent": { state: "running", ports: "" },
+        },
+      });
+      const failActive = h.run(scripts.apply);
+      expect(failActive.status).not.toBe(0);
+      expect(h.exists(gameMigrateMarkerPath("valheim"))).toBe(true);
+
+      // 5. Marker says copied, both services run, AND native source is masked & stopped -> succeeds
+      setupStatefulStubs(h, {
+        nativeRunning: false,
+        nativeMasked: true,
         dockerContainers: {
           app: { state: "running", ports: "0.0.0.0:2456-2457->2456-2457/udp" },
           "opscrew-game-agent": { state: "running", ports: "" },
@@ -856,7 +980,7 @@ volumes:
       expect(h.exists(gameMigrateMarkerPath("valheim"))).toBe(false);
       expect(h.run(scripts.verify).status).toBe(0);
       expect(h.run(scripts.check).stdout.trim()).toBe("state=in-place");
-    });
+    }, 120_000);
   });
 
   describe("release phase (FR-9227)", () => {
@@ -895,6 +1019,55 @@ volumes:
       );
       expect(h.run(relScripts.verify).status).toBe(0);
       expect(h.run(relScripts.check).stdout.trim()).toBe("state=in-place");
+    }, 120_000);
+
+    it("fails closed when state.json is missing or corrupt (never treats as pre-hold)", () => {
+      setupStatefulStubs(h);
+      const relScripts = gameMigrateHoldScripts(
+        { ...NATIVE_TO_DOCKER, phase: "release" },
+        "release",
+      );
+      h.write(gameMigrateMarkerPath("valheim"), "");
+
+      // 1. Missing state.json -> check says change, apply & verify fail closed, marker stays
+      expect(h.run(relScripts.check).stdout.trim()).toBe("state=change");
+      const missingRes = h.run(relScripts.apply);
+      expect(missingRes.status).not.toBe(0);
+      expect(missingRes.stderr).toMatch(/missing|corrupt|state file/i);
+      expect(h.exists(gameMigrateMarkerPath("valheim"))).toBe(true);
+      expect(h.run(relScripts.verify).status).not.toBe(0);
+
+      // 2. Corrupt state.json -> check says change, apply & verify fail closed, marker stays
+      h.write(gameMigrateStatePath("valheim", MIGRATION_ID), "{not-valid-json");
+      expect(h.run(relScripts.check).stdout.trim()).toBe("state=change");
+      const corruptRes = h.run(relScripts.apply);
+      expect(corruptRes.status).not.toBe(0);
+      expect(corruptRes.stderr).toMatch(/missing|corrupt|state file/i);
+      expect(h.exists(gameMigrateMarkerPath("valheim"))).toBe(true);
+      expect(h.run(relScripts.verify).status).not.toBe(0);
+    }, 120_000);
+
+    it.skipIf(!POSIX_SYMLINKS_SUPPORTED)("fails closed when state.json is a symbolic link", () => {
+      setupStatefulStubs(h);
+      const relScripts = gameMigrateHoldScripts(
+        { ...NATIVE_TO_DOCKER, phase: "release" },
+        "release",
+      );
+      h.write(gameMigrateMarkerPath("valheim"), "");
+      const decoy = h.native("/tmp/fake-state.json");
+      h.write("/tmp/fake-state.json", '{"schemaVersion":1,"events":[]}');
+      const stateNative = h.native(gameMigrateStatePath("valheim", MIGRATION_ID));
+      mkdirSync(h.native(`/srv/opscrew/game-migrations/valheim/${MIGRATION_ID}`), {
+        recursive: true,
+      });
+      symlinkSync(decoy, stateNative);
+
+      expect(h.run(relScripts.check).stdout.trim()).toBe("state=change");
+      const symRes = h.run(relScripts.apply);
+      expect(symRes.status).not.toBe(0);
+      expect(symRes.stderr).toMatch(/symbolic link|corrupt|state file/i);
+      expect(h.exists(gameMigrateMarkerPath("valheim"))).toBe(true);
+      expect(h.run(relScripts.verify).status).not.toBe(0);
     });
 
     it("native -> Docker release stops Docker destination, writes marker, fails while a public port is held, then restores native source + agent", () => {
@@ -944,7 +1117,16 @@ volumes:
       expect(blocked.stderr).toMatch(/port/i);
       // Native unit was NOT started while port was held!
       expect(h.read("/state/native.running")).toBe("0");
-      // Docker destination WAS stopped and empty marker written
+      // Empty marker was written BEFORE `docker compose -p ... -f ... stop` (Should-fix #8 & Blocker #3)
+      const allCalls = h.calls();
+      const markerWriteIdx = allCalls.findIndex((c) => c.includes("runuser -u deploy"));
+      const dockerStopIdx = allCalls.findIndex((c) =>
+        c.includes(
+          `docker compose -p valheim -f ${h.posix("/srv/apps/valheim/compose.yaml")} stop app opscrew-game-agent`,
+        ),
+      );
+      expect(markerWriteIdx).toBeGreaterThanOrEqual(0);
+      expect(dockerStopIdx).toBeGreaterThan(markerWriteIdx);
       expect(h.read(gameMigrateMarkerPath("valheim"))).toBe("");
       expect(h.read("/state/docker.containers")).toContain("db|running|");
 
@@ -1027,15 +1209,47 @@ volumes:
       expect(h.run(relScripts.verify).status).toBe(0);
       expect(h.run(relScripts.check).stdout.trim()).toBe("state=in-place");
 
-      // Marker removed, docker compose up -d named ONLY app and opscrew-game-agent
+      // Marker removed, pinned docker compose up -d named ONLY app and opscrew-game-agent
       expect(h.exists(gameMigrateMarkerPath("armar"))).toBe(false);
-      expect(h.calls().filter((c) => c.startsWith("docker compose up"))).toEqual([
-        "docker compose up -d app opscrew-game-agent",
+      expect(h.calls().filter((c) => c.startsWith("docker compose "))).toEqual([
+        `docker compose -p armar -f ${h.posix("/srv/apps/armar/compose.yaml")} up -d app opscrew-game-agent`,
       ]);
       expect(h.read("/state/docker.containers")).toContain("app|running|");
       expect(h.read("/state/docker.containers")).toContain("opscrew-game-agent|running|");
       assertNeverTwoAtOnce(h);
-    });
+    }, 120_000);
+
+    it("Docker -> native release still checks public ports when opscrew-game-agent runs but app is stopped", () => {
+      h.write("/srv/apps/armar/compose.yaml", SAMPLE_COMPOSE);
+      h.write(gameMigrateMarkerPath("armar"), "");
+      h.write(
+        gameMigrateStatePath("armar", MIGRATION_ID),
+        JSON.stringify({
+          schemaVersion: 1,
+          id: MIGRATION_ID,
+          app: "armar",
+          environment: "prod",
+          fromRuntime: "docker",
+          toRuntime: "linuxgsm",
+          fromRoot: h.posix("/srv/apps/armar/game-data/data"),
+          toRoot: h.posix("/srv/gamesrv/armar"),
+          status: "in-progress",
+          events: [{ phase: "hold", at: "2026-12-17T12:00:00Z", outcome: "ok" }],
+        }),
+      );
+      setupStatefulStubs(h, {
+        nativeRunning: false,
+        dockerContainers: {
+          "opscrew-game-agent": { state: "running", ports: "" },
+        },
+        extraListeners: ["udp UNCONN 0 0 0.0.0.0:2001 0.0.0.0:*"],
+      });
+      const scripts = gameMigrateHoldScripts({ ...DOCKER_TO_NATIVE, phase: "release" }, "release");
+      const res = h.run(scripts.apply);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toMatch(/port/i);
+      expect(h.calls().filter((c) => c.startsWith("docker compose"))).toEqual([]);
+    }, 120_000);
 
     it("planGameMigrateRollback for native -> Docker has only the game-migrate release step", () => {
       const plan = planGameMigrateRollback({ ...NATIVE_TO_DOCKER, phase: "release" });
@@ -1175,7 +1389,7 @@ exec "$@"`,
       setupStatefulStubs(h, {
         nativeRunning: false,
         dockerContainers: { db: { state: "running", ports: "" } },
-        failOnCall: { tool: "docker", match: "compose up", count: 1 },
+        failOnCall: { tool: "docker", match: "up -d", count: 1 },
       });
 
       const scripts = gameMigrateHoldScripts({ ...DOCKER_TO_NATIVE, phase: "release" }, "release");
@@ -1210,6 +1424,8 @@ exec "$@"`,
         }),
       );
       setupStatefulStubs(h, {
+        nativeRunning: false,
+        nativeMasked: true,
         dockerContainers: {
           app: { state: "running", ports: "0.0.0.0:2456-2457->2456-2457/udp" },
           "opscrew-game-agent": { state: "running", ports: "" },

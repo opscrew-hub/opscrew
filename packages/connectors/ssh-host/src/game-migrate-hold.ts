@@ -7,11 +7,20 @@
  * - Every mutating `apply` script inlines `GAME_MIGRATE_DIR_AND_LOCK_HELPERS` and holds `flock -n 9`
  *   on `<id>/lock` for the entire script lifetime.
  * - All external values passed to `awk` travel via `ENVIRON[...]` (never `awk -v`).
- * - Symbolic links on parent directories, the app directory, the move marker, and `compose.yaml`
- *   are refused before any mutation.
+ * - Symbolic links on parent directories, the app directory, the move marker, `compose.yaml`,
+ *   Compose override files, and `state.json` are refused before any mutation.
+ * - Every `docker compose` call pins `-p "$APP" -f "$COMPOSE_FILE"`, and any Compose override file
+ *   (`compose.override.y*ml` / `docker-compose.override.y*ml`) or interpolated volume source is
+ *   refused before any change.
  * - `hold` in Docker validates that the Compose services mounting `./game-data/<dataDir>` match
  *   `params.dockerServices` before making any change, and removes only those services.
- * - `release` scripts delete nothing except the move marker (`.move.waiting`).
+ * - `settle` removes `.move.waiting` only when it says `copied`, all Docker destination services
+ *   run, and the native source remains masked, inactive, and process-free.
+ * - `release` fails closed when `state.json` is missing, symlinked, or corrupt, and its scripts
+ *   delete nothing except `.move.waiting`.
+ * - Per FR-9212, FR-9227, and plan.md D8, `baseline` records only A2S fields (never unit state)
+ *   and a stopped source is refused before `hold`; `release` therefore restores the native source
+ *   unit (and installed agent) unconditionally.
  */
 import { OpsCrewError } from "@opscrew/core";
 import { APPS_DIR } from "./constants";
@@ -51,12 +60,20 @@ const MINUTE = 60_000;
  * Shared state-file helpers: reads and appends strictly typed phase events to `<id>/state.json`
  * via `ENVIRON[...]` (never `awk -v`), preserving all other keys (`sizes`, `archiveSha256`,
  * `baseline`, `status`).
+ *
+ * `hold_event_state` returns 3 distinct exit codes so `release` never fails open:
+ * - `0`: regular `state.json` parsed cleanly AND contains a `"phase":"hold"` event;
+ * - `1`: regular `state.json` parsed cleanly AND contains NO `"phase":"hold"` event;
+ * - `2`: missing, symlink, non-regular file, or corrupt/unparseable JSON.
  */
 const STATE_HELPERS = `extract_events_slice() {
-  [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ] || return 1
+  [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ] || return 2
   awk '
     { buf = buf $0 "\\n" }
     END {
+      trimmed = buf
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", trimmed)
+      if (substr(trimmed, 1, 1) != "{" || substr(trimmed, length(trimmed), 1) != "}") exit 2
       if (!match(buf, /"events"[[:space:]]*:[[:space:]]*\\[/)) exit 2
       arr_open = RSTART + RLENGTH - 1
       in_str = 0; esc = 0; depth = 1; arr_close = 0; len = length(buf)
@@ -75,12 +92,13 @@ const STATE_HELPERS = `extract_events_slice() {
           }
         }
       }
-      if (arr_close == 0) exit 2
+      if (arr_close == 0 || in_str) exit 2
       print substr(buf, arr_open, arr_close - arr_open + 1)
     }' "$STATE_FILE"
 }
-has_hold_event() {
-  ev_slice=$(extract_events_slice 2>/dev/null) || return 1
+hold_event_state() {
+  if [ -L "$STATE_FILE" ] || [ ! -f "$STATE_FILE" ]; then return 2; fi
+  ev_slice=$(extract_events_slice 2>/dev/null) || return 2
   printf '%s\\n' "$ev_slice" | awk '
     { buf = buf $0 }
     END {
@@ -94,7 +112,6 @@ state_has_event() {
     BEGIN { wp = ENVIRON["WANT_PHASE"]; wo = ENVIRON["WANT_OUTCOME"] }
     { buf = buf $0 }
     END {
-      # Walk top-level objects inside events array and match both phase and outcome on the same object
       in_str = 0; esc = 0; depth = 0; obj_start = 0; len = length(buf)
       for (i = 1; i <= len; i++) {
         c = substr(buf, i, 1)
@@ -132,13 +149,15 @@ state_has_event() {
     }'
 }
 record_state_event() {
+  # Every field below (MIGRATION_ID, APP, ENVIRONMENT, runtimes, roots, phase, UTC timestamp, outcome)
+  # is strictly schema-validated ASCII with no quotes, backslashes, or control characters.
   ev_phase=$1
   ev_outcome=$2
   ev_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
   ev_json=$(printf '{"phase":"%s","at":"%s","outcome":"%s"}' "$ev_phase" "$ev_at" "$ev_outcome")
   check_no_link "$STATE_FILE"
   if [ ! -e "$STATE_FILE" ]; then
-    printf '{"schemaVersion":1,"id":"%s","app":"%s","environment":"%s","fromRuntime":"%s","toRuntime":"%s","fromRoot":"%s","toRoot":"%s","status":"in-progress","events":[%s]}\n' \
+    printf '{"schemaVersion":1,"id":"%s","app":"%s","environment":"%s","fromRuntime":"%s","toRuntime":"%s","fromRoot":"%s","toRoot":"%s","status":"in-progress","events":[%s]}\\n' \\
       "$MIGRATION_ID" "$APP" "$ENVIRONMENT" "$FROM_RUNTIME" "$TO_RUNTIME" "$FROM_ROOT" "$TO_ROOT" "$ev_json" | write_state_file
   else
     [ -f "$STATE_FILE" ] || fail "$STATE_FILE exists and is not a regular file."
@@ -166,7 +185,7 @@ record_state_event() {
             }
           }
         }
-        if (arr_close == 0) exit 2
+        if (arr_close == 0 || in_str) exit 2
         before = substr(buf, 1, arr_close - 1)
         after = substr(buf, arr_close)
         if (has_items) printf "%s,%s%s", before, ev, after
@@ -194,10 +213,13 @@ const MARKER_HELPERS = `check_app_marker_paths() {
 marker_is_empty() {
   [ ! -L /srv ] && [ ! -L "$APPS_DIR" ] && [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && [ -f "$MARKER_FILE" ] && [ ! -L "$MARKER_FILE" ] && [ ! -s "$MARKER_FILE" ]
 }
+marker_is_copied() {
+  [ ! -L /srv ] && [ ! -L "$APPS_DIR" ] && [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && [ -f "$MARKER_FILE" ] && [ ! -L "$MARKER_FILE" ] && [ "$(cat "$MARKER_FILE" 2>/dev/null || true)" = "$MARKER_COPIED" ]
+}
 marker_is_absent() {
   [ ! -L /srv ] && [ ! -L "$APPS_DIR" ] && [ ! -L "$APP_DIR" ] && [ ! -e "$MARKER_FILE" ] && [ ! -L "$MARKER_FILE" ]
 }
-write_empty_marker() {
+ensure_app_dir_for_marker() {
   check_app_marker_paths
   if [ ! -d "$APPS_DIR" ]; then
     install -d -m 0750 -o deploy -g deploy "$APPS_DIR"
@@ -205,6 +227,17 @@ write_empty_marker() {
   if [ ! -d "$APP_DIR" ]; then
     runuser -u deploy -- /bin/sh -c 'mkdir -p "$1" && chmod 0750 "$1"' opscrew "$APP_DIR" </dev/null
   fi
+}
+write_empty_marker_if_absent() {
+  ensure_app_dir_for_marker
+  if [ -f "$MARKER_FILE" ]; then
+    if [ ! -s "$MARKER_FILE" ]; then return 0; fi
+    fail "Move marker $MARKER_FILE already has non-empty content; refusing to overwrite it."
+  fi
+  runuser -u deploy -- /bin/sh -c '[ ! -L "$1" ] && [ ! -e "$1" ] && : > "$1"' opscrew "$MARKER_FILE" </dev/null
+}
+write_empty_marker_force() {
+  ensure_app_dir_for_marker
   runuser -u deploy -- /bin/sh -c '[ ! -L "$1" ] && : > "$1"' opscrew "$MARKER_FILE" </dev/null
 }`;
 
@@ -286,6 +319,47 @@ no_target_containers_running() {
     $2 == "running" && index(svcs, " " $1 " ") > 0 { print $1 }')
   [ -z "$found" ]
 }
+target_publishes_public_port() {
+  if ! command -v docker >/dev/null 2>&1; then return 1; fi
+  out=$(docker ps --filter "label=com.docker.compose.project=$APP" --format '{{.Label "com.docker.compose.service"}}|{{.Ports}}' 2>/dev/null) || return 1
+  found=$(printf '%s\\n' "$out" | SVCS=" $DOCKER_SERVICES " PORTS=" $PUBLIC_PORTS " awk -F'|' '
+    BEGIN { svcs = ENVIRON["SVCS"]; ports = ENVIRON["PORTS"] }
+    index(svcs, " " $1 " ") == 0 { next }
+    {
+      n = split($2, segs, ",")
+      for (i = 1; i <= n; i++) {
+        seg = segs[i]
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", seg)
+        arrow = index(seg, "->")
+        if (arrow == 0) continue
+        lhs = substr(seg, 1, arrow - 1)
+        rhs = substr(seg, arrow + 2)
+        slash = index(rhs, "/")
+        if (slash == 0) continue
+        proto = substr(rhs, slash + 1)
+        if (proto != "tcp" && proto != "udp") continue
+        idx = 0
+        for (k = length(lhs); k >= 1; k--) {
+          if (substr(lhs, k, 1) == ":") { idx = k; break }
+        }
+        if (idx == 0) continue
+        spec = substr(lhs, idx + 1)
+        dash = index(spec, "-")
+        if (dash > 0) {
+          lo = substr(spec, 1, dash - 1) + 0
+          hi = substr(spec, dash + 1) + 0
+          if (lo > 0 && hi >= lo && (hi - lo) <= 65535) {
+            for (p = lo; p <= hi; p++) {
+              if (index(ports, " " p "/" proto " ") > 0) { print p "/" proto; exit 0 }
+            }
+          }
+        } else {
+          if (index(ports, " " spec "/" proto " ") > 0) { print spec "/" proto; exit 0 }
+        }
+      }
+    }')
+  [ -n "$found" ]
+}
 all_target_containers_running() {
   command -v docker >/dev/null 2>&1 || return 1
   out=$(docker ps -a --filter "label=com.docker.compose.project=$APP" --format '{{.Label "com.docker.compose.service"}}|{{.State}}' 2>/dev/null) || return 1
@@ -302,8 +376,16 @@ all_target_containers_running() {
 }`;
 
 /** Parses `compose.yaml` to list sorted services mounting `./game-data/<dataDir>` (via `ENVIRON`). */
-const COMPOSE_MOUNT_HELPERS = `check_compose_file() {
+const COMPOSE_MOUNT_HELPERS = `check_no_compose_override() {
+  for ov in "$APP_DIR/compose.override.yaml" "$APP_DIR/compose.override.yml" "$APP_DIR/docker-compose.override.yaml" "$APP_DIR/docker-compose.override.yml"; do
+    if [ -e "$ov" ] || [ -L "$ov" ]; then
+      fail "Refusing Compose override file $ov; remove it before running game migration."
+    fi
+  done
+}
+check_compose_file() {
   check_app_marker_paths
+  check_no_compose_override
   [ ! -L "$COMPOSE_FILE" ] || fail "Refusing a symbolic link at $COMPOSE_FILE."
   [ -f "$COMPOSE_FILE" ] || fail "Compose file $COMPOSE_FILE is missing."
 }
@@ -311,7 +393,7 @@ sorted_words() {
   printf '%s\\n' $1 | LC_ALL=C sort -u | tr '\\n' ' ' | sed 's/[[:space:]]*$//'
 }
 compose_mounting_services() {
-  REL_MOUNT="$DOCKER_DATA_REL_MOUNT" ABS_MOUNT="$DOCKER_DATA_ABS_MOUNT" awk '
+  raw=$(REL_MOUNT="$DOCKER_DATA_REL_MOUNT" ABS_MOUNT="$DOCKER_DATA_ABS_MOUNT" awk '
     function strip_quotes(s,    q) {
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
       if (length(s) >= 2) {
@@ -332,7 +414,14 @@ compose_mounting_services() {
       }
       return s
     }
+    function reject_if_interpolated(s) {
+      s = strip_quotes(s)
+      if (index(s, "\${") > 0 || s ~ /\\$[A-Za-z_]/) {
+        exit 3
+      }
+    }
     function matches_mount(s) {
+      reject_if_interpolated(s)
       s = norm_src(s)
       if (s == rel || s == abs) return 1
       if (index(s, rel "/") == 1 || index(s, abs "/") == 1) return 1
@@ -410,11 +499,19 @@ compose_mounting_services() {
     }
     END {
       for (s in mounted) print s
-    }' "$COMPOSE_FILE" | LC_ALL=C sort -u | tr '\\n' ' ' | sed 's/[[:space:]]*$//'
+    }' "$COMPOSE_FILE") || return $?
+  printf '%s\\n' "$raw" | LC_ALL=C sort -u | tr '\\n' ' ' | sed 's/[[:space:]]*$//'
 }
 verify_compose_mounts() {
   expected_svcs=$(sorted_words "$DOCKER_SERVICES")
-  actual_svcs=$(compose_mounting_services)
+  cm_rc=0
+  actual_svcs=$(compose_mounting_services) || cm_rc=$?
+  if [ "$cm_rc" -eq 3 ]; then
+    fail "Compose file $COMPOSE_FILE uses an interpolated volume source; refusing to guess which services mount $DOCKER_DATA_REL_MOUNT."
+  fi
+  if [ "$cm_rc" -ne 0 ]; then
+    fail "Could not parse $COMPOSE_FILE to verify services mounting $DOCKER_DATA_REL_MOUNT."
+  fi
   [ "$actual_svcs" = "$expected_svcs" ] ||
     fail "Compose services mounting $DOCKER_DATA_REL_MOUNT (\${actual_svcs:-none}) do not match the approved plan ($expected_svcs); changed nothing."
 }`;
@@ -450,8 +547,15 @@ no_game_processes() {
 
 function commonScriptParams(p: GameMigrateStepParams) {
   const appDir = `${APPS_DIR}/${p.app}`;
+  const appPrefix = `${appDir}/`;
   const dockerRoot = p.fromRuntime === "docker" ? p.fromRoot : p.toRoot;
-  const dataRel = dockerRoot.slice(`${appDir}/`.length);
+  if (!dockerRoot.startsWith(appPrefix)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Docker game data root "${dockerRoot}" must be inside "${appPrefix}".`,
+    );
+  }
+  const dataRel = dockerRoot.slice(appPrefix.length);
   const agent = nativeAgentPaths(p.app);
   return {
     APP: p.app,
@@ -493,7 +597,7 @@ function prepareScripts(p: GameMigrateStepParams): StepScripts {
       vars,
       `${FAIL_FUNCTION}
 ${MARKER_HELPERS}
-if marker_is_empty; then echo state=in-place; else echo state=change; fi`,
+if marker_is_empty || marker_is_copied; then echo state=in-place; else echo state=change; fi`,
       { tolerant: true },
     ),
     apply: buildScript(
@@ -505,14 +609,17 @@ ${STATE_HELPERS}
 ${MARKER_HELPERS}
 acquire_move_lock
 check_app_marker_paths
-if marker_is_empty; then
+if marker_is_empty || marker_is_copied; then
   if ! state_has_event prepare ok; then
     record_state_event prepare ok
   fi
   exit 0
 fi
+if [ -e "$MARKER_FILE" ]; then
+  fail "Move marker $MARKER_FILE contains unexpected content; refusing to overwrite it."
+fi
 record_state_event prepare started
-write_empty_marker
+write_empty_marker_if_absent
 record_state_event prepare ok`,
     ),
     verify: buildScript(
@@ -521,7 +628,7 @@ record_state_event prepare ok`,
       `${FAIL_FUNCTION}
 ${MARKER_HELPERS}
 check_app_marker_paths
-marker_is_empty || fail "The move marker $MARKER_FILE is missing or not empty." 5`,
+marker_is_empty || marker_is_copied || fail "The move marker $MARKER_FILE is missing or has unexpected content." 5`,
     ),
     doing: `preparing move marker for "${p.app}"`,
     timeoutMs: 2 * MINUTE,
@@ -644,8 +751,8 @@ check_compose_file
 verify_compose_mounts
 record_state_event hold started
 # shellcheck disable=SC2086 # DOCKER_SERVICES is validated by ServiceNameSchema.
-(cd "$APP_DIR" && docker compose rm --stop --force $DOCKER_SERVICES)
-write_empty_marker
+(cd "$APP_DIR" && docker compose -p "$APP" -f "$COMPOSE_FILE" rm --stop --force $DOCKER_SERVICES)
+write_empty_marker_if_absent
 no_target_containers_exist || fail "Containers for $DOCKER_SERVICES still exist after hold."
 no_public_port_listeners || fail "A public port ($PUBLIC_PORTS) still has a listener after stopping Docker services."
 no_published_public_ports || fail "A Docker container still publishes a public port ($PUBLIC_PORTS)."
@@ -673,7 +780,7 @@ no_published_public_ports || fail "A Docker container still publishes a public p
 }
 
 // ---------------------------------------------------------------------------------------------
-// Phase: settle (Docker destination only)
+// Phase: settle (Docker destination only; re-verifies native source stays held)
 
 function settleScripts(p: GameMigrateStepParams): StepScripts {
   if (p.toRuntime !== "docker") {
@@ -683,6 +790,16 @@ function settleScripts(p: GameMigrateStepParams): StepScripts {
     );
   }
   const vars = commonScriptParams(p);
+  const nativeStillHeld = `native_source_held() {
+  command -v systemctl >/dev/null 2>&1 || return 1
+  unit_is_masked || return 1
+  unit_is_inactive "$UNIT_NAME" || return 1
+  if agent_unit_installed; then
+    unit_is_inactive "$AGENT_UNIT_NAME" || return 1
+    unit_is_disabled "$AGENT_UNIT_NAME" || return 1
+  fi
+  no_game_processes || return 1
+}`;
   return {
     check: buildScript(
       "game-migrate.settle.check",
@@ -690,9 +807,12 @@ function settleScripts(p: GameMigrateStepParams): StepScripts {
       `${FAIL_FUNCTION}
 ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
+${NATIVE_HELPERS}
+${nativeStillHeld}
 verify_state() {
   marker_is_absent || return 1
   all_target_containers_running || return 1
+  native_source_held || return 1
 }
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi`,
       { tolerant: true },
@@ -705,9 +825,13 @@ ${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
 ${STATE_HELPERS}
 ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
+${NATIVE_HELPERS}
+${nativeStillHeld}
 acquire_move_lock
 command -v docker >/dev/null 2>&1 || fail "Docker is required to settle the Docker game server."
+command -v systemctl >/dev/null 2>&1 || fail "systemctl is required to confirm the native source stays held."
 check_app_marker_paths
+native_source_held || fail "Cannot settle: native source ($UNIT_NAME) is not masked and stopped."
 if [ ! -e "$MARKER_FILE" ] && all_target_containers_running; then
   if ! state_has_event settle ok; then
     record_state_event settle ok
@@ -728,10 +852,14 @@ record_state_event settle ok`,
       `${FAIL_FUNCTION}
 ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
+${NATIVE_HELPERS}
+${nativeStillHeld}
 command -v docker >/dev/null 2>&1 || fail "Docker is required to verify settle." 5
+command -v systemctl >/dev/null 2>&1 || fail "systemctl is required to verify settle." 5
 check_app_marker_paths
 marker_is_absent || fail "Move marker $MARKER_FILE still exists." 5
-all_target_containers_running || fail "Docker destination services ($DOCKER_SERVICES) are not all running." 5`,
+all_target_containers_running || fail "Docker destination services ($DOCKER_SERVICES) are not all running." 5
+native_source_held || fail "Native source ($UNIT_NAME) is not masked and stopped." 5`,
     ),
     doing: `settling Docker game destination for "${p.app}"`,
     timeoutMs: 2 * MINUTE,
@@ -739,7 +867,7 @@ all_target_containers_running || fail "Docker destination services ($DOCKER_SERV
 }
 
 // ---------------------------------------------------------------------------------------------
-// Phase: release (FR-9227 — deletes nothing except the move marker)
+// Phase: release (FR-9227 — fails closed on bad state.json; deletes nothing except .move.waiting)
 
 function releaseScripts(p: GameMigrateStepParams): StepScripts {
   const vars = commonScriptParams(p);
@@ -755,7 +883,13 @@ ${STATE_HELPERS}
 ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
 ${NATIVE_HELPERS}
-if ! has_hold_event; then
+hold_rc=0
+hold_event_state || hold_rc=$?
+if [ "$hold_rc" -eq 2 ]; then
+  echo state=change
+  exit 0
+fi
+if [ "$hold_rc" -eq 1 ]; then
   if marker_is_absent; then echo state=in-place; else echo state=change; fi
   exit 0
 fi
@@ -782,10 +916,16 @@ ${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
 ${STATE_HELPERS}
 ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
+${COMPOSE_MOUNT_HELPERS}
 ${NATIVE_HELPERS}
 acquire_move_lock
 check_app_marker_paths
-if ! has_hold_event; then
+hold_rc=0
+hold_event_state || hold_rc=$?
+if [ "$hold_rc" -eq 2 ]; then
+  fail "Game migration state file $STATE_FILE is missing, a symbolic link, or corrupt; refusing to release without knowing whether hold ran."
+fi
+if [ "$hold_rc" -eq 1 ]; then
   record_state_event release started
   if [ -e "$MARKER_FILE" ]; then
     rm -f -- "$MARKER_FILE"
@@ -796,12 +936,14 @@ fi
 command -v systemctl >/dev/null 2>&1 || fail "systemctl is required to release the native game server."
 command -v ss >/dev/null 2>&1 || fail "ss is required to verify public ports are free before starting the source."
 record_state_event release started
+# Gate deploys with an empty marker BEFORE stopping the Docker destination.
+write_empty_marker_force
+check_no_compose_override
 [ ! -L "$COMPOSE_FILE" ] || fail "Refusing a symbolic link at $COMPOSE_FILE."
 if [ -f "$COMPOSE_FILE" ] && command -v docker >/dev/null 2>&1; then
   # shellcheck disable=SC2086 # DOCKER_SERVICES is validated by ServiceNameSchema.
-  (cd "$APP_DIR" && docker compose stop $DOCKER_SERVICES)
+  (cd "$APP_DIR" && docker compose -p "$APP" -f "$COMPOSE_FILE" stop $DOCKER_SERVICES)
 fi
-write_empty_marker
 no_target_containers_running || fail "Docker destination services ($DOCKER_SERVICES) are still running."
 no_published_public_ports || fail "A Docker container still publishes a public port ($PUBLIC_PORTS); cannot start $UNIT_NAME."
 if ! unit_is_active "$UNIT_NAME"; then
@@ -829,7 +971,12 @@ ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
 ${NATIVE_HELPERS}
 check_app_marker_paths
-if ! has_hold_event; then
+hold_rc=0
+hold_event_state || hold_rc=$?
+if [ "$hold_rc" -eq 2 ]; then
+  fail "Game migration state file $STATE_FILE is missing, a symbolic link, or corrupt." 5
+fi
+if [ "$hold_rc" -eq 1 ]; then
   marker_is_absent || fail "Move marker $MARKER_FILE still exists." 5
   exit 0
 fi
@@ -859,7 +1006,13 @@ ${STATE_HELPERS}
 ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
 ${NATIVE_HELPERS}
-if ! has_hold_event; then
+hold_rc=0
+hold_event_state || hold_rc=$?
+if [ "$hold_rc" -eq 2 ]; then
+  echo state=change
+  exit 0
+fi
+if [ "$hold_rc" -eq 1 ]; then
   if marker_is_absent; then echo state=in-place; else echo state=change; fi
   exit 0
 fi
@@ -882,10 +1035,16 @@ ${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
 ${STATE_HELPERS}
 ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
+${COMPOSE_MOUNT_HELPERS}
 ${NATIVE_HELPERS}
 acquire_move_lock
 check_app_marker_paths
-if ! has_hold_event; then
+hold_rc=0
+hold_event_state || hold_rc=$?
+if [ "$hold_rc" -eq 2 ]; then
+  fail "Game migration state file $STATE_FILE is missing, a symbolic link, or corrupt; refusing to release without knowing whether hold ran."
+fi
+if [ "$hold_rc" -eq 1 ]; then
   record_state_event release started
   if [ -e "$MARKER_FILE" ]; then
     rm -f -- "$MARKER_FILE"
@@ -895,14 +1054,13 @@ if ! has_hold_event; then
 fi
 command -v docker >/dev/null 2>&1 || fail "Docker is required to release the Docker game server."
 command -v ss >/dev/null 2>&1 || fail "ss is required to verify public ports are free before starting the source."
-[ ! -L "$COMPOSE_FILE" ] || fail "Refusing a symbolic link at $COMPOSE_FILE."
-[ -f "$COMPOSE_FILE" ] || fail "Compose file $COMPOSE_FILE is missing."
+check_compose_file
 record_state_event release started
 if command -v systemctl >/dev/null 2>&1; then
   unit_is_inactive "$UNIT_NAME" || fail "Native destination $UNIT_NAME is still running; stop it before starting the Docker source."
 fi
 no_game_processes || fail "Processes of $GAME_USER are still running; stop them before starting the Docker source."
-if no_target_containers_running; then
+if ! all_target_containers_running && ! target_publishes_public_port; then
   no_public_port_listeners || fail "A public port ($PUBLIC_PORTS) is still held; cannot start Docker source ($DOCKER_SERVICES)."
   no_published_public_ports || fail "A Docker container still publishes a public port ($PUBLIC_PORTS); cannot start Docker source ($DOCKER_SERVICES)."
 fi
@@ -910,7 +1068,7 @@ if [ -e "$MARKER_FILE" ]; then
   rm -f -- "$MARKER_FILE"
 fi
 # shellcheck disable=SC2086 # DOCKER_SERVICES is validated by ServiceNameSchema.
-(cd "$APP_DIR" && docker compose up -d $DOCKER_SERVICES)
+(cd "$APP_DIR" && docker compose -p "$APP" -f "$COMPOSE_FILE" up -d $DOCKER_SERVICES)
 record_state_event release ok`,
     ),
     verify: buildScript(
@@ -922,7 +1080,12 @@ ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
 ${NATIVE_HELPERS}
 check_app_marker_paths
-if ! has_hold_event; then
+hold_rc=0
+hold_event_state || hold_rc=$?
+if [ "$hold_rc" -eq 2 ]; then
+  fail "Game migration state file $STATE_FILE is missing, a symbolic link, or corrupt." 5
+fi
+if [ "$hold_rc" -eq 1 ]; then
   marker_is_absent || fail "Move marker $MARKER_FILE still exists." 5
   exit 0
 fi
@@ -945,8 +1108,8 @@ all_target_containers_running || fail "Docker source services ($DOCKER_SERVICES)
  * - When `toRuntime === "linuxgsm"` (Docker -> native), places the `linuxgsm` removal step without
  *   `purgeData` BEFORE `game-migrate` (`release`), so the native destination stops and releases its
  *   ports before the Docker source restarts while keeping the native copy intact.
- * - When `toRuntime === "docker"` (native -> Docker), `release` itself stops the Docker
- *   destination, writes the empty marker, checks public ports, and restores the native source.
+ * - When `toRuntime === "docker"` (native -> Docker), `release` itself writes the empty marker,
+ *   stops the Docker destination, checks public ports, and restores the native source.
  */
 export function planGameMigrateRollback(
   rawParams: GameMigrateStepParams,
@@ -990,7 +1153,13 @@ export function gameMigrateHoldScripts(
   params: GameMigrateStepParams,
   phase: GameMigrateHoldPhase,
 ): StepScripts {
-  const p = parseGameMigrateStepParams({ ...params, phase });
+  if (params.phase !== phase) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The host plan's "game-migrate" step has phase "${params.phase}", which does not match requested phase "${phase}".`,
+    );
+  }
+  const p = parseGameMigrateStepParams(params);
   switch (phase) {
     case "prepare":
       return prepareScripts(p);
