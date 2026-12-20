@@ -70,7 +70,8 @@ describe("printError in event mode", () => {
     const error = new OpsCrewError("APPROVAL_REFUSED", "Refused.", { hint: "Approve it." });
     // As `runPhaseCommand` does: print the error, then end with its exit code.
     printError(ctx, error, { extraHint: "Add --approve <hash>." });
-    session.send(resultLine(ctx, exitCodeFor(new CliExit(exitCodeFor(error)))));
+    const exit = new CliExit(exitCodeFor(error), error);
+    session.send(resultLine(ctx, exitCodeFor(exit), { ended: exit.error }));
 
     expect(lines().map((line) => line.type)).toEqual(["hello", "result"]);
     expect(lines().at(-1)).toEqual({
@@ -87,7 +88,7 @@ describe("printError in event mode", () => {
     const { ctx, session, lines } = eventContext();
     const error = new Error("boom");
     printError(ctx, error);
-    session.send(resultLine(ctx, exitCodeFor(error)));
+    session.send(resultLine(ctx, exitCodeFor(error), { ended: error }));
 
     const written = JSON.stringify(lines());
     expect(written).not.toContain("exit.test.ts");

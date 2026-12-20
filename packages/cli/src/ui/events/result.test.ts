@@ -17,7 +17,7 @@ describe("resultLine", () => {
 
   it("carries every plan of a --plan-only run that succeeded, once each, and the command", () => {
     const ctx = createTestContext();
-    const other = `sha256:${"b".repeat(64)}`;
+    const other = "cd".repeat(32);
     recordPlans(ctx, [{ label: "infrastructure", hash: HASH }]);
     recordPlans(
       ctx,
@@ -41,10 +41,31 @@ describe("resultLine", () => {
     expect(EventLineSchema.parse(line)).toEqual(line);
   });
 
+  it("masks secrets in the plans' labels and the command, never in a hash", () => {
+    const ctx = createTestContext();
+    const name = fakeSecret("generic-password", "events-plan-label");
+    ctx.redactor.addLiteral(name, "SERVER_NAME");
+    recordPlans(
+      ctx,
+      [{ label: `host plan for ${name}`, hash: HASH }],
+      `opscrew provision --approve ${HASH} --confirm ${name}`,
+    );
+    const line = resultLine(ctx, 0);
+    expect(JSON.stringify(line)).not.toContain(name);
+    expect(line).toEqual({
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      plans: [{ label: "host plan for [REDACTED:SERVER_NAME]", hash: HASH }],
+      approve: `opscrew provision --approve ${HASH} --confirm [REDACTED:SERVER_NAME]`,
+    });
+  });
+
   it("says a question timed out when the run stopped after one, keeping the error's code", () => {
     const ctx = createTestContext();
-    recordFailure(ctx, new OpsCrewError("APPROVAL_REFUSED", "You cancelled the choice."));
-    const line = resultLine(ctx, 1, "timeout");
+    const error = new OpsCrewError("APPROVAL_REFUSED", "You cancelled the choice.");
+    recordFailure(ctx, error);
+    const line = resultLine(ctx, 1, { ended: error, cancelReason: "timeout" });
     expect(line).toEqual({
       type: "result",
       ok: false,
@@ -54,7 +75,33 @@ describe("resultLine", () => {
       hint: "Run the command again and answer each question within --ui-timeout minutes (15 by default).",
     });
     expect(EventLineSchema.parse(line)).toEqual(line);
-    expect(resultLine(ctx, 1, "cancelled")).toMatchObject({ message: "You cancelled the choice." });
+    expect(resultLine(ctx, 1, { ended: error, cancelReason: "cancelled" })).toMatchObject({
+      message: "You cancelled the choice.",
+    });
+    // A command that printed its own output after the time-out: no code to keep.
+    expect(resultLine(ctx, 1, { cancelReason: "timeout" })).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 1,
+      message: "No answer came within the time limit, so OpsCrew stopped at that question.",
+      hint: "Run the command again and answer each question within --ui-timeout minutes (15 by default).",
+    });
+  });
+
+  it("keeps a later failure's own code, message and hint after a question timed out", () => {
+    const ctx = createTestContext();
+    const error = new OpsCrewError("PLAN_HASH_MISMATCH", "The plan changed since you saw it.", {
+      hint: "Plan again and approve the new hash.",
+    });
+    recordFailure(ctx, error);
+    expect(resultLine(ctx, 1, { ended: error, cancelReason: "timeout" })).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 1,
+      code: "PLAN_HASH_MISMATCH",
+      message: "The plan changed since you saw it.",
+      hint: "Plan again and approve the new hash.",
+    });
   });
 
   it("carries no plans when the run failed after planning", () => {
@@ -69,7 +116,7 @@ describe("resultLine", () => {
       hint: "Run `opscrew provision` again to see the plan.",
     });
     recordFailure(ctx, error);
-    const line = resultLine(ctx, exitCodeFor(error));
+    const line = resultLine(ctx, exitCodeFor(error), { ended: error });
     expect(line).toEqual({
       type: "result",
       ok: false,
@@ -83,13 +130,11 @@ describe("resultLine", () => {
 
   it("leaves the hint out when the message already says it, as the terminal does", () => {
     const ctx = createTestContext();
-    recordFailure(
-      ctx,
-      new OpsCrewError("INVALID_INPUT", "Bad name. Use lower-case letters.", {
-        hint: "Use lower-case letters.",
-      }),
-    );
-    expect(resultLine(ctx, 2)).toEqual({
+    const error = new OpsCrewError("INVALID_INPUT", "Bad name. Use lower-case letters.", {
+      hint: "Use lower-case letters.",
+    });
+    recordFailure(ctx, error);
+    expect(resultLine(ctx, 2, { ended: error })).toEqual({
       type: "result",
       ok: false,
       exitCode: 2,
@@ -100,20 +145,20 @@ describe("resultLine", () => {
 
   it("adds the advice for this run after the error's hint", () => {
     const ctx = createTestContext();
-    recordFailure(
-      ctx,
-      new OpsCrewError("APPROVAL_REFUSED", "Refused.", { hint: "Approve it next time." }),
-      { extraHint: "Add --approve <hash>." },
-    );
-    expect(resultLine(ctx, 1)).toMatchObject({
+    const error = new OpsCrewError("APPROVAL_REFUSED", "Refused.", {
+      hint: "Approve it next time.",
+    });
+    recordFailure(ctx, error, { extraHint: "Add --approve <hash>." });
+    expect(resultLine(ctx, 1, { ended: error })).toMatchObject({
       hint: "Approve it next time. Add --approve <hash>.",
     });
 
     const bare = createTestContext();
-    recordFailure(bare, new OpsCrewError("APPROVAL_REFUSED", "Refused."), {
-      extraHint: "Add --approve <hash>.",
+    const refused = new OpsCrewError("APPROVAL_REFUSED", "Refused.");
+    recordFailure(bare, refused, { extraHint: "Add --approve <hash>." });
+    expect(resultLine(bare, 1, { ended: refused })).toMatchObject({
+      hint: "Add --approve <hash>.",
     });
-    expect(resultLine(bare, 1)).toMatchObject({ hint: "Add --approve <hash>." });
   });
 
   it("masks secrets in the message and the hint", () => {
@@ -121,13 +166,11 @@ describe("resultLine", () => {
     const password = fakeSecret("generic-password");
     const token = fakeSecret("github-token");
     ctx.redactor.addLiteral(password, "PANEL_PASSWORD");
-    recordFailure(
-      ctx,
-      new OpsCrewError("CREDENTIALS_INVALID", `The panel refused ${password}.`, {
-        hint: `Check the token ${token}.`,
-      }),
-    );
-    const written = JSON.stringify(resultLine(ctx, 2));
+    const error = new OpsCrewError("CREDENTIALS_INVALID", `The panel refused ${password}.`, {
+      hint: `Check the token ${token}.`,
+    });
+    recordFailure(ctx, error);
+    const written = JSON.stringify(resultLine(ctx, 2, { ended: error }));
     expect(written).not.toContain(password);
     expect(written).not.toContain(token);
     expect(written).toContain("[REDACTED:PANEL_PASSWORD]");
@@ -137,7 +180,7 @@ describe("resultLine", () => {
     const ctx = createTestContext({ env: { OPSCREW_DEBUG: "1" } });
     const error = new TypeError("cannot read properties of undefined");
     recordFailure(ctx, error);
-    const line = resultLine(ctx, exitCodeFor(error));
+    const line = resultLine(ctx, exitCodeFor(error), { ended: error });
     expect(line).toEqual({
       type: "result",
       ok: false,
@@ -150,7 +193,7 @@ describe("resultLine", () => {
 
     const scan = createTestContext();
     recordFailure(scan, "lost", { unexpected: "The scan could not finish" });
-    expect(resultLine(scan, 2)).toMatchObject({
+    expect(resultLine(scan, 2, { ended: "lost" })).toMatchObject({
       code: "INTERNAL",
       message: "The scan could not finish: lost",
     });
@@ -159,8 +202,9 @@ describe("resultLine", () => {
   it("uses the last error recorded, the one the run ended with", () => {
     const ctx = createTestContext();
     recordFailure(ctx, new OpsCrewError("APPROVAL_REFUSED", "Refused."));
-    recordFailure(ctx, new Error("disk full"), { unexpected: "Could not write run report" });
-    expect(resultLine(ctx, 2)).toMatchObject({
+    const report = new Error("disk full");
+    recordFailure(ctx, report, { unexpected: "Could not write run report" });
+    expect(resultLine(ctx, 2, { ended: report })).toMatchObject({
       code: "INTERNAL",
       message: "Could not write run report: disk full",
     });
@@ -168,19 +212,43 @@ describe("resultLine", () => {
 
   it("gives only the exit code when a command ended with its own output", () => {
     const ctx = createTestContext();
-    expect(resultLine(ctx, exitCodeFor(new CliExit(1)))).toEqual({
+    const exit = new CliExit(1);
+    expect(resultLine(ctx, exitCodeFor(exit), { ended: exit.error })).toEqual({
       type: "result",
       ok: false,
       exitCode: 1,
     });
   });
 
+  it("leaves out an error a step printed when the run went on and ended with its own output", () => {
+    const ctx = createTestContext();
+    const step = new OpsCrewError("INVALID_INPUT", "The first step failed.");
+    recordFailure(ctx, step);
+    const exit = new CliExit(1);
+    expect(resultLine(ctx, exitCodeFor(exit), { ended: exit.error })).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 1,
+    });
+    // The same error, when it is the one the run ended with.
+    const printed = new CliExit(exitCodeFor(step), step);
+    expect(resultLine(ctx, printed.exitCode, { ended: printed.error })).toMatchObject({
+      code: "INVALID_INPUT",
+      message: "The first step failed.",
+    });
+  });
+
   it("keeps each run's failure and plan hash to its own context", () => {
     const failed = createTestContext();
-    recordFailure(failed, new OpsCrewError("APPROVAL_REFUSED", "Refused."));
+    const error = new OpsCrewError("APPROVAL_REFUSED", "Refused.");
+    recordFailure(failed, error);
     recordPlans(failed, [{ label: "infrastructure", hash: HASH }]);
     const other = createTestContext();
     expect(resultLine(other, 0)).toEqual({ type: "result", ok: true, exitCode: 0 });
-    expect(resultLine(other, 1)).toEqual({ type: "result", ok: false, exitCode: 1 });
+    expect(resultLine(other, 1, { ended: error })).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 1,
+    });
   });
 });

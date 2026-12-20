@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import { type AnswerValue, EventLineSchema } from "./protocol";
@@ -187,6 +188,51 @@ describe("EventSession", () => {
     answer({ id: 2, value: "shop" });
     await next;
     expect(timer.active()).toEqual([]);
+  });
+
+  it("forgets a time-out once a later question is answered or declined", async () => {
+    const { session, timer, answer } = setup();
+    const timedOut = session.ask(question, anyText);
+    timer.fire();
+    await timedOut;
+    expect(session.cancelReason).toBe("timeout");
+    const answered = session.ask(question, anyText);
+    answer({ id: 2, value: "shop" });
+    await answered;
+    expect(session.cancelReason).toBeUndefined();
+
+    const again = session.ask(question, anyText);
+    timer.fire();
+    await again;
+    const password = session.ask({ kind: "password", message: "The panel's password" }, anyText);
+    answer({ id: 4, decline: true });
+    expect(await password).toEqual({ type: "decline" });
+    expect(session.cancelReason).toBeUndefined();
+  });
+
+  it("forgets a time-out when the run declines a later password question unsent", async () => {
+    const { session, timer } = setup({ passwords: "decline" });
+    const timedOut = session.ask(question, anyText);
+    timer.fire();
+    await timedOut;
+    await session.ask({ kind: "password", message: "The panel's password" }, anyText);
+    expect(session.cancelReason).toBeUndefined();
+  });
+
+  it("stops writing when the client closes its side of the output, ending the open question as closed", async () => {
+    const written: string[] = [];
+    const output = Object.assign(new EventEmitter(), {
+      write: (text: string) => written.push(text),
+    });
+    const { session } = setup({ output });
+    const pending = session.ask(question, anyText);
+    // What a pipe whose reader is gone emits; without a listener it would end the process.
+    output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    expect(await pending).toEqual({ type: "cancel", reason: "closed" });
+    const before = written.length;
+    session.send({ type: "result", ok: false, exitCode: 1 });
+    expect(await session.ask(question, anyText)).toEqual({ type: "cancel", reason: "closed" });
+    expect(written).toHaveLength(before);
   });
 
   it("cancels the open ask when the input closes, and every later ask at once", async () => {

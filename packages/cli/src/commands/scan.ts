@@ -93,6 +93,6 @@ async function scan(
     return report;
   } catch (error) {
     printError(ctx, error, { unexpected: "The scan could not finish" });
-    throw new CliExit(ERROR_EXIT_CODE);
+    throw new CliExit(ERROR_EXIT_CODE, error);
   }
 }

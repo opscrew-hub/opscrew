@@ -1,6 +1,7 @@
 import { isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "../../context";
 import type { EventLine } from "./protocol";
+import type { CancelReason } from "./session";
 
 /** The last line of a run in event mode: how it ended. */
 export type ResultLine = Extract<EventLine, { type: "result" }>;
@@ -23,7 +24,8 @@ const planned = new WeakMap<CliContext, { plans: PlannedResult[]; approve?: stri
 
 /**
  * Keeps `error` for the run's `result` line, which event mode sends in place of the terminal's
- * error text (`printError`). The last error kept is the one the run ended with.
+ * error text (`printError`). The `result` carries it only when it is the error the run ended with
+ * (see {@link resultLine}).
  */
 export function recordFailure(
   ctx: CliContext,
@@ -52,18 +54,28 @@ export function recordPlans(
   planned.set(ctx, kept);
 }
 
+/** How a run ended, besides its exit code. */
+export interface RunEnd {
+  /**
+   * The error the run ended with, as `printError` showed it: the one `runProgram` caught, a
+   * `CliExit`'s `error`, or the run report's. Absent when the command printed its own output.
+   */
+  ended?: unknown;
+  /** Why the run's last question ended without an answer, if it did (`EventSession`). */
+  cancelReason?: CancelReason;
+}
+
 /**
  * The `result` line of a run that ended with `exitCode` (the terminal's for the same outcome).
- * A success carries the plans of a `--plan-only` run and the command that applies them; a failure carries the code, message and
- * hint of the error the run ended with, masked, and never a stack. An unexpected error (not an
- * OpsCrew one) is `INTERNAL`. After a question timed out (`cancelReason`), the message and hint
- * say so.
+ * A success carries the plans of a `--plan-only` run and the command that applies them. A failure
+ * carries the code, message and hint of the error the run ended with (`end.ended`, when
+ * `recordFailure` kept it), and never a stack; an error kept from a step the run went on from is
+ * left out. An unexpected error (not an OpsCrew one) is `INTERNAL`. When the last question timed
+ * out and the run ended with that refusal (`APPROVAL_REFUSED`, or no error), the message and hint
+ * say so. Everything shown is masked; plan hashes are left as they are.
  */
-export function resultLine(
-  ctx: CliContext,
-  exitCode: number,
-  cancelReason?: "cancelled" | "timeout" | "closed",
-): ResultLine {
+export function resultLine(ctx: CliContext, exitCode: number, end: RunEnd = {}): ResultLine {
+  const { redact } = ctx.redactor;
   if (exitCode === 0) {
     const kept = planned.get(ctx);
     if (kept === undefined || kept.plans.length === 0)
@@ -72,20 +84,23 @@ export function resultLine(
       type: "result",
       ok: true,
       exitCode,
-      plans: kept.plans.map((plan) => ({ ...plan })),
-      ...(kept.approve === undefined ? {} : { approve: kept.approve }),
+      plans: kept.plans.map(({ label, hash }) => ({ label: redact(label), hash })),
+      ...(kept.approve === undefined ? {} : { approve: redact(kept.approve) }),
     };
   }
-  const failure = failures.get(ctx);
-  if (cancelReason === "timeout") {
+  const kept = failures.get(ctx);
+  const failure = kept !== undefined && kept.error === end.ended ? kept : undefined;
+  const refused =
+    failure !== undefined &&
+    isUserFacingError(failure.error) &&
+    failure.error.code === "APPROVAL_REFUSED";
+  if (end.cancelReason === "timeout" && (failure === undefined || refused)) {
     // The command saw a cancel; the client should learn that no answer came in time.
     return {
       type: "result",
       ok: false,
       exitCode,
-      ...(failure !== undefined && isUserFacingError(failure.error)
-        ? { code: failure.error.code }
-        : {}),
+      ...(refused ? { code: "APPROVAL_REFUSED" } : {}),
       message: "No answer came within the time limit, so OpsCrew stopped at that question.",
       hint: "Run the command again and answer each question within --ui-timeout minutes (15 by default).",
     };
@@ -105,7 +120,6 @@ export function resultLine(
         hint: "Run the same command in a terminal with OPSCREW_DEBUG=1 to see the details.",
       };
   const hints = [hint, extraHint ?? ""].filter((text) => text !== "").join(" ");
-  const { redact } = ctx.redactor;
   return {
     type: "result",
     ok: false,

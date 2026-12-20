@@ -8,8 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { version } from "../package.json";
 import { ALL_COMMANDS } from "./commands/index";
 import { createPhaseDeps, promptsOf, servicesOf, withServices } from "./deps";
+import { CliExit } from "./exit";
 import { createProgram, main, runProgram } from "./program";
 import { createTestContext, type TestContext } from "./test-context";
+import { runPhaseCommand } from "./ui/deploy";
 import { eventClient } from "./ui/events/__fixtures__/client";
 import { eventSessionOf } from "./ui/events/context";
 import { clackPrompts } from "./ui/prompts";
@@ -262,6 +264,40 @@ describe("event mode (--ui events)", () => {
     expect(lines.at(-1)).toMatchObject({ type: "result", ok: false, exitCode: code });
     expect((lines.at(-1) as { code?: string }).code).toEqual(expect.any(String));
     expect(ctx.errors).toBe("");
+  });
+
+  it("ends with the error a step printed only when that step ended the run", async () => {
+    const run = async (goesOn: boolean) => {
+      const ctx = createTestContext({ cwd: dir });
+      const client = eventClient();
+      withServices(ctx, client.services);
+      const program = createProgram(ctx);
+      program.command("steps").action(async () => {
+        const first = runPhaseCommand(ctx, async () => {
+          throw new OpsCrewError("INVALID_INPUT", "The first step failed.");
+        });
+        if (!goesOn) return first;
+        await first.catch(() => undefined);
+        ctx.stdout("The second step found 2 problems.\n");
+        throw new CliExit(1);
+      });
+      const code = await runProgram(program, events("steps"), ctx);
+      return { code, result: client.lines().at(-1) };
+    };
+    expect(await run(false)).toEqual({
+      code: 2,
+      result: {
+        type: "result",
+        ok: false,
+        exitCode: 2,
+        code: "INVALID_INPUT",
+        message: "The first step failed.",
+      },
+    });
+    expect(await run(true)).toEqual({
+      code: 1,
+      result: { type: "result", ok: false, exitCode: 1 },
+    });
   });
 
   it("asks questions and approvals over the protocol, each waiting 15 minutes or --ui-timeout", async () => {

@@ -159,7 +159,7 @@ describe("enterEventMode", () => {
       hint: `Check ${typed}.`,
     });
     printError(ctx, error);
-    session.send(resultLine(ctx, exitCodeFor(error)));
+    session.send(resultLine(ctx, exitCodeFor(error), { ended: error }));
 
     expect(chunks.join("")).not.toContain(typed);
     expect(lines().slice(1)).toEqual([

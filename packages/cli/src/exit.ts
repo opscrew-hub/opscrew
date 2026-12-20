@@ -2,9 +2,15 @@ import { type ErrorCode, isUserFacingError } from "@opscrew/core";
 import type { CliContext } from "./context";
 import { recordFailure } from "./ui/events/result";
 
-/** Thrown by a command to end the process with `exitCode` after it has printed its own output. */
+/**
+ * Thrown by a command to end the process with `exitCode` after it has printed its own output, or
+ * `error` with `printError` (event mode's `result` line then carries that error).
+ */
 export class CliExit extends Error {
-  constructor(readonly exitCode: number) {
+  constructor(
+    readonly exitCode: number,
+    readonly error?: unknown,
+  ) {
     super(`exit ${exitCode}`);
     this.name = "CliExit";
   }
@@ -42,7 +48,8 @@ export function exitCodeFor(error: unknown): number {
  * Prints `error` for the user on standard error: a user-facing error's message, then its hint
  * (once); anything else as `<unexpected>: <message>` with how to see the details. The stack
  * follows only with `OPSCREW_DEBUG=1`, and `extraHint` (advice for this run) comes last. In event
- * mode nothing is printed: the error goes in the run's `result` line instead (`recordFailure`).
+ * mode nothing is printed: the error goes in the run's `result` line instead (`recordFailure`),
+ * when it is the one the run ends with (a {@link CliExit} thrown after it names it).
  */
 export function printError(
   ctx: CliContext,

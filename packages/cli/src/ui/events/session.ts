@@ -34,8 +34,14 @@ export type AskOutcome<T> =
 export type PasswordsPolicy = "answer" | "decline";
 
 export interface EventSessionOptions {
-  /** Where the lines go: standard output. */
-  output: { write(text: string): unknown };
+  /**
+   * Where the lines go: standard output. Its `error` event (a pipe whose reader is gone, `EPIPE`)
+   * means the client closed its side.
+   */
+  output: {
+    write(text: string): unknown;
+    on?(event: "error", listener: (error: Error) => void): unknown;
+  };
   /** Where the answers come from: standard input. */
   input: NodeJS.ReadableStream;
   /** The CLI's version, sent in `hello`. */
@@ -66,7 +72,7 @@ function realTimer(ms: number, onTimeout: () => void): () => void {
  * One run's event protocol: writes `hello` at once, then sends each question as an `ask`
  * (numbered from 1, one open at a time) and waits for its answer, its time limit or the input
  * closing. A line that is not an answer to the open question gets an `invalid` line and counts as
- * nothing.
+ * nothing. Once the client closes its side of the output, nothing more is written.
  */
 export class EventSession {
   /** The `--ui-client` name. */
@@ -76,32 +82,43 @@ export class EventSession {
   private lastId = 0;
   private open: OpenAsk | undefined;
   private inputClosed = false;
+  private outputClosed = false;
   private lastCancel: CancelReason | undefined;
 
   constructor(private readonly options: EventSessionOptions) {
     this.client = options.client;
     this.setTimer = options.setTimer ?? realTimer;
-    this.send({
-      type: "hello",
-      protocol: EVENTS_PROTOCOL,
-      version: options.version,
-      client: options.client,
-    });
     this.lines = createInterface({ input: options.input, crlfDelay: Number.POSITIVE_INFINITY });
     this.lines.on("line", (line) => this.receive(line));
     this.lines.on("close", () => {
       this.inputClosed = true;
       this.open?.cancel("closed");
     });
+    // Nothing more reaches a client that closed its side: the run stops writing, and its
+    // questions end as closed, so it ends with its own exit code instead of the stream's error.
+    options.output.on?.("error", () => {
+      this.outputClosed = true;
+      this.close();
+    });
+    this.send({
+      type: "hello",
+      protocol: EVENTS_PROTOCOL,
+      version: options.version,
+      client: options.client,
+    });
   }
 
-  /** Why the last question ended without an answer, if one did. */
+  /** Why the last question ended unanswered; `undefined` when it was answered or declined. */
   get cancelReason(): CancelReason | undefined {
     return this.lastCancel;
   }
 
-  /** Writes one line: its JSON and a newline (JSON escapes every newline inside a value). */
+  /**
+   * Writes one line: its JSON and a newline (JSON escapes every newline inside a value). Writes
+   * nothing once the client closed its side of the output.
+   */
   send(line: EventLine): void {
+    if (this.outputClosed) return;
     this.options.output.write(`${JSON.stringify(line)}\n`);
   }
 
@@ -116,6 +133,7 @@ export class EventSession {
       throw new Error(`Question ${this.open.id} is still waiting for its answer.`);
     }
     if (question.kind === "password" && this.options.passwords === "decline") {
+      this.lastCancel = undefined;
       return Promise.resolve<AskOutcome<T>>({ type: "decline" });
     }
     if (this.inputClosed) {
@@ -132,7 +150,7 @@ export class EventSession {
         settled = true;
         stopTimer();
         this.open = undefined;
-        if (outcome.type === "cancel") this.lastCancel = outcome.reason;
+        this.lastCancel = outcome.type === "cancel" ? outcome.reason : undefined;
         resolve(outcome);
       };
       // The timer starts before the line goes out, so an answer that comes at once stops it.

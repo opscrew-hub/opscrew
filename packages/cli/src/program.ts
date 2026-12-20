@@ -224,6 +224,8 @@ export async function runProgram(
     caught = error;
     exitCode = handleError(error, ctx);
   }
+  // The error the run ends with, as printed: the one caught, or the one a `CliExit` names.
+  let ended = caught instanceof CliExit ? caught.error : caught;
   // If parsing failed before preAction ran (e.g. CommanderError), still write report.json when configured.
   if (ctx.report === undefined && caught !== undefined) {
     const opts = program.opts<ReportGlobalFlags & { cwd?: string }>();
@@ -245,13 +247,14 @@ export async function runProgram(
     } catch (reportError) {
       printError(ctx, reportError, { unexpected: "Could not write run report" });
       exitCode = ERROR_EXIT_CODE;
+      ended = reportError;
     }
   }
   // In event mode, the run's one `result` line is the last; then stop reading the client's
   // answers, so the process can end.
   const session = eventSessionOf(ctx);
   if (session !== undefined) {
-    session.send(resultLine(ctx, exitCode, session.cancelReason));
+    session.send(resultLine(ctx, exitCode, { ended, cancelReason: session.cancelReason }));
     session.close();
   }
   return exitCode;
