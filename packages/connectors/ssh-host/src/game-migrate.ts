@@ -19,6 +19,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { ADDONS_ROOT, APPS_DIR } from "./constants";
+import { GAME_MIGRATION_ID_RE, LINUXGSM_SERVER_SCRIPT_RE } from "./game-constants";
 import { gameMigrateCopyScripts } from "./game-migrate-copy";
 import { gameMigrateEndScripts } from "./game-migrate-end";
 import { gameMigrateHoldScripts } from "./game-migrate-hold";
@@ -31,13 +32,7 @@ import {
   isGameMigrationDenied,
   skippedPathsForRuntime,
 } from "./game-migrate-layout";
-import {
-  LINUXGSM_ROOT_DIR,
-  LINUXGSM_SERVER_SCRIPT_RE,
-  linuxGsmHomeDir,
-  linuxGsmUnitName,
-  linuxGsmUser,
-} from "./linuxgsm";
+import { LINUXGSM_ROOT_DIR, linuxGsmHomeDir, linuxGsmUnitName, linuxGsmUser } from "./linuxgsm";
 import { EXIT_MARK, linesOf, SECTION_MARK, type Section } from "./parse";
 import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
 import { buildScript, FAIL_FUNCTION } from "./shell";
@@ -47,8 +42,7 @@ import { AppNameSchema, type HostStep, ServiceNameSchema, Sha256Schema } from ".
 /** Root-only parent directory for per-app game migration folders (`/srv/opscrew/game-migrations`). */
 export const GAME_MIGRATE_ROOT_DIR = `${ADDONS_ROOT}/game-migrations`;
 
-/** Migration id pattern matching `gameServer.migration.id` (FR-9201, FR-9221). */
-export const GAME_MIGRATION_ID_RE = /^m-[0-9]{8}-[0-9a-f]{6}$/;
+export { GAME_MIGRATION_ID_RE } from "./game-constants";
 
 /** Every phase of the `game-migrate` host step (FR-9220). */
 export const GAME_MIGRATE_PHASES = [
