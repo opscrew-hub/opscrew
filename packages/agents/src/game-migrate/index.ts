@@ -24,6 +24,12 @@ export {
   waitForDestinationCheck,
 } from "./check";
 export {
+  type GameMigrationInProgress,
+  gameMigrationInProgress,
+  hasGameMigration,
+  requireNoGameMigration,
+} from "./guard";
+export {
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
   type LoadedMigrationPlans,
