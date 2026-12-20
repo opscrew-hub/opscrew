@@ -274,6 +274,8 @@ export interface GameMigrationEndBaseOptions {
   readonly planOnly?: boolean | undefined;
   /** Optional open pull request URL to name in refusal/abort messages. */
   readonly openPrUrl?: string | undefined;
+  /** Optional Compose services mounting game data override (defaults to `dockerServicesMountingGameData`). */
+  readonly dockerServices?: readonly string[] | undefined;
   readonly services?: GameMigrationEndServices | undefined;
 }
 
@@ -595,7 +597,7 @@ function runRootScript(
   );
 }
 
-function defaultGameMigrationEndHost(
+export function defaultGameMigrationEndHost(
   dockerAppDir: string,
   privilege: HostPrivilege,
   rootImage?: string,
@@ -694,23 +696,45 @@ function defaultGameMigrationEndHost(
       const lines: string[] = ["set -eu"];
       for (const p of paths) {
         const prefixes = pathPrefixesFromSrv(p).map(shellQuote).join(" ");
-        lines.push(`for _p in ${prefixes}; do [ ! -L "$_p" ] || exit 3; done`);
         lines.push(
-          `if [ -e ${shellQuote(p)} ] && [ ! -L ${shellQuote(p)} ]; then sz=$(du -sb -- ${shellQuote(p)} 2>/dev/null | awk '{ print $1 }'); printf '%s\\t%s\\n' ${shellQuote(p)} "\${sz:-0}"; else printf '%s\\t0\\n' ${shellQuote(p)}; fi`,
+          `for _p in ${prefixes}; do [ ! -L "$_p" ] || { printf 'opscrew: Refusing a symbolic link at %s while measuring deletion sizes.\\n' "$_p" >&2; exit 3; }; done`,
+        );
+        lines.push(
+          `if [ -e ${shellQuote(p)} ] && [ ! -L ${shellQuote(p)} ]; then sz=$(du -sb -- ${shellQuote(p)} | awk '{ print $1 }'); printf '%s\\t%s\\n' ${shellQuote(p)} "$sz"; else printf '%s\\t0\\n' ${shellQuote(p)}; fi`,
         );
       }
       const res = await runRootScript(remote, privilege, effectiveImage, lines.join("\n"));
+      if (res.exitCode !== 0) {
+        const own = res.stderr
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("opscrew: "))
+          .map((l) => l.slice(9))
+          .join(" ")
+          .trim();
+        throw refused(
+          own ||
+            `OpsCrew could not measure the folders to delete on the server (exit ${res.exitCode}), so it will not ask to delete with unknown sizes.`,
+          "Check permissions and symbolic links on the server folders, then try again.",
+        );
+      }
       const out: Record<string, number> = {};
-      for (const p of paths) out[p] = 0;
-      if (res.exitCode !== 0) return out;
       for (const line of res.stdout.split(/\r?\n/)) {
         const tab = line.indexOf("\t");
         if (tab <= 0) continue;
         const p = line.slice(0, tab);
-        const bytes = Number(line.slice(tab + 1).trim());
-        if (Number.isFinite(bytes) && bytes >= 0) {
-          out[p] = Math.floor(bytes);
+        const rawBytes = line.slice(tab + 1).trim();
+        if (!/^\d+$/.test(rawBytes)) continue;
+        const bytes = Number(rawBytes);
+        if (Number.isSafeInteger(bytes) && bytes >= 0) {
+          out[p] = bytes;
         }
+      }
+      const missing = paths.filter((p) => !Object.hasOwn(out, p));
+      if (missing.length > 0) {
+        throw refused(
+          `OpsCrew could not measure sizes for ${missing.join(", ")}, so it will not show incomplete deletion sizes.`,
+          "Check SSH connectivity and folder permissions on the server, then try again.",
+        );
       }
       return out;
     },
@@ -812,13 +836,38 @@ function defaultGameMigrationEndHost(
       const lockPath = gameMigrateLockPath(app, id);
       const script = [
         "set -eu",
+        `MIGRATIONS_ROOT=${shellQuote(GAME_MIGRATE_ROOT_DIR)}`,
+        `MIGRATIONS_APP_DIR=${shellQuote(gameMigrateAppDir(app))}`,
+        `MOVE_DIR=${shellQuote(gameMigrateDir(app, id))}`,
         `LOCK_FILE=${shellQuote(lockPath)}`,
-        'if [ ! -f "$LOCK_FILE" ] || [ -L "$LOCK_FILE" ]; then echo free; exit 0; fi',
+        'for d in /srv /srv/opscrew "$MIGRATIONS_ROOT" "$MIGRATIONS_APP_DIR" "$MOVE_DIR" "$LOCK_FILE"; do',
+        '  [ ! -L "$d" ] || { printf "opscrew: Refusing a symbolic link at %s in the migration lock path.\\n" "$d" >&2; exit 3; }',
+        "done",
+        'if [ ! -f "$LOCK_FILE" ]; then echo free; exit 0; fi',
         'exec 9<"$LOCK_FILE"',
         "if flock -n 9; then echo free; else echo held; fi",
       ].join("\n");
       const res = await runRootScript(remote, privilege, effectiveImage, script);
-      return res.exitCode === 0 && res.stdout.trim() === "held";
+      if (res.exitCode !== 0) {
+        const own = res.stderr
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("opscrew: "))
+          .map((l) => l.slice(9))
+          .join(" ")
+          .trim();
+        throw refused(
+          own ||
+            `OpsCrew could not verify the migration lock for "${app}" (${id}) on the server (exit ${res.exitCode}).`,
+          "Check SSH connectivity and /srv/opscrew/game-migrations permissions on the server, then try again.",
+        );
+      }
+      const out = res.stdout.trim();
+      if (out === "held") return true;
+      if (out === "free") return false;
+      throw refused(
+        `OpsCrew received an unexpected lock probe reply for "${app}" (${id}) on the server.`,
+        "Check /srv/opscrew/game-migrations on the server, then try again.",
+      );
     },
     apply: (remote, plan, options) =>
       applyHostPlan(
@@ -1586,7 +1635,7 @@ export async function finishGameMigration(
   const resolvedAddress =
     options.hostAddress ??
     (await resolveMigrationServerAddress(deps, destination, outputsOptions))?.ipv4;
-  const dockerServices = dockerServicesMountingGameData(dockerPlan);
+  const dockerServices = options.dockerServices ?? dockerServicesMountingGameData(dockerPlan);
 
   // 1. Interrupted rollback resumes FIRST before `--finish` deletes or mutates anything!
   if (serverState !== undefined && isInterruptedRollbackState(serverState, true)) {
@@ -1672,6 +1721,13 @@ export async function finishGameMigration(
     );
   }
 
+  if (toRuntime === "docker" && dockerServices.length === 0) {
+    throw refused(
+      "Refusing to finish and delete the old native data: no Docker destination services were identified to verify as running.",
+      `Check opscrew/plan.yaml so the Docker destination services are configured, then run \`${FINISH_COMMAND}\` again.`,
+    );
+  }
+
   const inspectParams = buildGameMigrationStepParams({
     app,
     environment,
@@ -1691,9 +1747,9 @@ export async function finishGameMigration(
 
   // 4a. Check destination is running!
   if (toRuntime === "linuxgsm") {
-    if (inspected.unit?.activeState !== "active") {
+    if (inspected.unit?.activeState !== "active" || (inspected.unit?.gameProcesses ?? 0) <= 0) {
       throw refused(
-        `Refusing to finish and delete the old Docker data: native destination ${linuxGsmUnitName(app)} is not running (state: ${inspected.unit?.activeState ?? "missing"}).`,
+        `Refusing to finish and delete the old Docker data: native destination ${linuxGsmUnitName(app)} is not running cleanly (state: ${inspected.unit?.activeState ?? "missing"}, gameProcesses: ${inspected.unit?.gameProcesses ?? 0}).`,
         `Start and verify ${linuxGsmUnitName(app)} on the server, or run \`${ABORT_COMMAND}\` to return to Docker, then try again.`,
       );
     }
@@ -1774,16 +1830,7 @@ export async function finishGameMigration(
           { path: moveDir, label: "Migration backup folder" },
         ];
 
-  const measured =
-    (await host.measurePaths?.(
-      remote,
-      folderSpecs.map((f) => f.path),
-    )) ?? {};
-  const deletedFolders: DeletedFolderInfo[] = folderSpecs.map((f) => ({
-    path: f.path,
-    label: f.label,
-    bytes: Math.max(0, measured[f.path] ?? 0),
-  }));
+  const deletedFolders = await measureDeletionFolders(host, remote, folderSpecs, FINISH_COMMAND);
 
   // 7. Build deterministic destructive finish host plan via `planGameMigrateFinish`.
   const carried =
@@ -2080,6 +2127,7 @@ export async function abortGameMigration(
   // ---------------------------------------------------------------------------
   // Case A: Before the hold (Native -> Docker waiting for PR merge; source never held!)
   const beforeHold =
+    toRuntime === "docker" &&
     recorded.step === "started" &&
     serverState?.status !== "cut-over" &&
     !hasPhaseStarted(serverState, "hold") &&
@@ -2087,13 +2135,12 @@ export async function abortGameMigration(
     !hasPhaseStarted(serverState, "seed-docker");
 
   if (beforeHold) {
-    const deployedDigest =
-      extractDigestFromState(serverState) ??
-      savedParams.dockerImageDigest ??
-      (await host.readDeployedImageDigest?.(remote, app));
+    // Never read live `.env` on before-hold so a stale digest from an earlier deployment never
+    // enters the before-hold release step (which only removes `.move.waiting`).
+    const recordedDigest = extractDigestFromState(serverState) ?? savedParams.dockerImageDigest;
     const releaseDigest =
-      deployedDigest !== undefined && SHA256_DIGEST_RE.test(deployedDigest)
-        ? deployedDigest
+      recordedDigest !== undefined && SHA256_DIGEST_RE.test(recordedDigest)
+        ? recordedDigest
         : NO_IMAGE_YET_DIGEST;
 
     const releaseStep: HostStep = {
@@ -2213,18 +2260,33 @@ export async function abortGameMigration(
       const sourceFiles = await renderFiles(restoredPlan);
       const sourceDiffs = await differingDeployFilePaths(deps, sourceFiles, branchSnapshot);
       if (sourceDiffs.length > 0) {
-        proposal = await proposeFilesOrPublishFinal({
-          deps,
-          options,
-          plan: restoredPlan,
-          files: sourceFiles,
-          branch,
-          includePlanFile: false,
-          snapshot: branchSnapshot,
-        });
-        if (proposal.kind === "proposed") {
+        try {
+          proposal = await proposeFilesOrPublishFinal({
+            deps,
+            options,
+            plan: restoredPlan,
+            files: sourceFiles,
+            branch,
+            includePlanFile: false,
+            snapshot: branchSnapshot,
+          });
+          if (proposal.kind === "proposed") {
+            prLines.push(
+              `${proposal.merge} to restore the ${runtimeLabel(fromRuntime)} deploy files on "${branch}".`,
+            );
+          } else if (proposal.kind === "waiting") {
+            prLines.push(
+              `The abort completed on the server, but restoring the deploy files is waiting: ${proposal.why.join(" ")}`,
+            );
+          }
+        } catch (error) {
+          deps.reporter.warn(
+            deps.redactor.redact(
+              `The abort completed on the server, but OpsCrew could not open the pull request restoring ${runtimeLabel(fromRuntime)} deploy files: ${reasonOf(error)}.`,
+            ),
+          );
           prLines.push(
-            `${proposal.merge} to restore the ${runtimeLabel(fromRuntime)} deploy files on "${branch}".`,
+            `Commit the restored ${runtimeLabel(fromRuntime)} deploy files and merge them into "${branch}".`,
           );
         }
       } else {
@@ -2475,9 +2537,11 @@ export async function abortGameMigration(
   const restoredPlan = restoreSourcePlan(source, destination);
   await writePlan(deps, deps.paths.files.plan, restoredPlan);
 
-  // B6. Open a PR putting back the source's deploy files if the deploy branch currently holds the destination's!
+  // B6. Open a PR putting back the source's deploy files if the deploy branch currently holds the
+  //     destination's; otherwise name any still-open destination PR so the owner knows to close it.
   const branchSnapshot = await fetchBranchSnapshot(deps, branch, options.services);
   let proposal: DeployFilesProposal | undefined;
+  let openPr: OpenPullRequestInfo | undefined;
   const restorePrLines: string[] = [];
 
   if (branchSnapshot !== undefined) {
@@ -2513,6 +2577,20 @@ export async function abortGameMigration(
           `Commit the restored ${runtimeLabel(fromRuntime)} deploy files and merge them into "${branch}".`,
         );
       }
+    } else {
+      openPr = await resolveOpenPullRequest(options, branch);
+      if (openPr !== undefined) {
+        restorePrLines.push(
+          `Close ${formatOpenPrName(openPr, branch)} on GitHub so the ${runtimeLabel(toRuntime)} deploy files are not merged.`,
+        );
+      }
+    }
+  } else {
+    openPr = await resolveOpenPullRequest(options, branch);
+    if (openPr !== undefined) {
+      restorePrLines.push(
+        `Close ${formatOpenPrName(openPr, branch)} on GitHub so the ${runtimeLabel(toRuntime)} deploy files are not merged.`,
+      );
     }
   }
 
@@ -2537,6 +2615,7 @@ export async function abortGameMigration(
     destinationCopyPath: toRoot,
     backupDir,
     sourceVerified: true,
+    ...(openPr !== undefined ? { openPr } : {}),
     ...(proposal !== undefined ? { proposal } : {}),
     next,
   };
@@ -2608,22 +2687,28 @@ export async function discardGameMigration(
         `Wait for the running migration to finish, then run \`${DISCARD_COMMAND}\` again.`,
       );
     }
-    const source =
-      recorded !== undefined ? await reconstructSourcePlan(deps, plan, options, branch) : plan;
+    if (recorded === undefined || recorded.id !== interrupted.id) {
+      throw refused(
+        `An interrupted rollback is pending on the server for migration ${interrupted.id} (release:started), but opscrew/plan.yaml does not record that migration.`,
+        `Run \`${MIGRATE_COMMAND}\` on the computer that started ${interrupted.id} (or restore its opscrew/plan.yaml) to finish rolling back first before running \`${DISCARD_COMMAND}\`.`,
+      );
+    }
+    const source = await reconstructSourcePlan(deps, plan, options, branch);
     const saved = await readSavedMigrationParams(deps, interrupted.id);
     const serverScript =
       options.serverScript ??
       linuxGsmOf(plan)?.serverScript ??
       linuxGsmOf(source)?.serverScript ??
       saved.serverScript ??
-      (await resolveServerScriptForDiscard(host, remote, interrupted, saved.dockerImageDigest));
+      (await resolveServerScriptForDiscard(host, remote, saved.dockerImageDigest));
     if (serverScript === undefined) {
       throw refused(
         `An interrupted rollback is pending for ${interrupted.id}, but OpsCrew could not determine its LinuxGSM serverScript.`,
         `Run \`${MIGRATE_COMMAND}\` to finish rolling back first.`,
       );
     }
-    const dockerServices = saved.dockerServices ?? dockerServicesMountingGameData(plan);
+    const dockerServices =
+      options.dockerServices ?? saved.dockerServices ?? dockerServicesMountingGameData(plan);
     const resumed = await resumeInterruptedRollbackFirst({
       deps,
       options,
@@ -2636,7 +2721,7 @@ export async function discardGameMigration(
       hostAddress: resolvedAddress,
       serverScript,
       dockerServices,
-      restorePlanFile: recorded !== undefined,
+      restorePlanFile: true,
     });
     return {
       outcome: resumed.outcome,
@@ -2712,12 +2797,48 @@ export async function discardGameMigration(
     );
   }
 
-  // Live source protection invariant: NEVER delete the live source root!
+  // Live-data protection invariants: NEVER delete the live source, the current plan's live root,
+  // or any folder referenced by an active, finished, or newer migration attempt!
   if (target.toRoot === target.fromRoot) {
     throw new OpsCrewError(
       "INTERNAL",
       `Refusing to discard migration ${target.id}: destination root equals source root (${target.fromRoot}).`,
     );
+  }
+  const liveRuntime = gameServerRuntimeOf(plan);
+  const liveRoot =
+    liveRuntime === "docker"
+      ? gameMigrateDockerRoot(app, gameServerAgentOf(plan)?.dataDir ?? "data")
+      : gameMigrateNativeRoot(app);
+  if (liveRuntime === target.toRuntime || target.toRoot === liveRoot) {
+    throw refused(
+      `Refusing to discard ${target.toRoot}: the current opscrew/plan.yaml runs ${runtimeLabel(liveRuntime)} at ${liveRoot}, which matches attempt ${target.id}'s destination.`,
+      "Keep the live runtime's data intact; only discard an attempt whose destination is not the currently active runtime.",
+    );
+  }
+  const targetIndex = allStates.findIndex((s) => s.id === target.id);
+  for (let i = 0; i < allStates.length; i++) {
+    const other = allStates[i];
+    if (other === undefined || other.id === target.id) continue;
+    const sharesTargetRoot = other.fromRoot === target.toRoot || other.toRoot === target.toRoot;
+    if (!sharesTargetRoot) continue;
+    if (
+      other.status === "in-progress" ||
+      other.status === "cut-over" ||
+      other.status === "purging" ||
+      other.status === "finished"
+    ) {
+      throw refused(
+        `Refusing to discard ${target.toRoot}: migration attempt ${other.id} (status "${other.status}") also references that folder.`,
+        `Resolve migration ${other.id} before discarding older attempts.`,
+      );
+    }
+    if (targetIndex >= 0 && i < targetIndex) {
+      throw refused(
+        `Refusing to discard ${target.toRoot}: a newer migration attempt (${other.id}, status "${other.status}") also references that folder.`,
+        `Discard the newer attempt (${other.id}) instead, or inspect the server before removing ${target.toRoot}.`,
+      );
+    }
   }
 
   const savedParams = await readSavedMigrationParams(deps, target.id);
@@ -2747,7 +2868,7 @@ export async function discardGameMigration(
     linuxGsmOf(plan)?.serverScript ??
     recorded?.from.linuxgsm?.serverScript ??
     savedParams.serverScript ??
-    (await resolveServerScriptForDiscard(host, remote, target, dockerImageDigest));
+    (await resolveServerScriptForDiscard(host, remote, dockerImageDigest));
   if (serverScript === undefined) {
     throw refused(
       `OpsCrew could not determine the LinuxGSM serverScript for migration attempt ${target.id}.`,
@@ -2755,7 +2876,14 @@ export async function discardGameMigration(
     );
   }
 
-  const dockerServices = savedParams.dockerServices ?? dockerServicesMountingGameData(plan);
+  const dockerServices =
+    options.dockerServices ?? savedParams.dockerServices ?? dockerServicesMountingGameData(plan);
+  if (target.toRuntime === "docker" && dockerServices.length === 0) {
+    throw refused(
+      `Refusing to discard ${target.toRoot}: no Docker destination services were identified to confirm stopped.`,
+      `Check opscrew/plan.yaml or saved host plans so the Docker services are known, then run \`${DISCARD_COMMAND}\` again.`,
+    );
+  }
   const publicPorts = publicPortsParam(plan);
 
   // 3. Inspect server and verify destination is NOT running BEFORE approval!
@@ -2827,16 +2955,7 @@ export async function discardGameMigration(
       );
     }
   }
-  const measured =
-    (await host.measurePaths?.(
-      remote,
-      folderSpecs.map((f) => f.path),
-    )) ?? {};
-  const deletedFolders: DeletedFolderInfo[] = folderSpecs.map((f) => ({
-    path: f.path,
-    label: f.label,
-    bytes: Math.max(0, measured[f.path] ?? 0),
-  }));
+  const deletedFolders = await measureDeletionFolders(host, remote, folderSpecs, DISCARD_COMMAND);
 
   // 5. Build deterministic destructive discard host plan via `planGameMigrateDiscard`.
   const discardParams: GameMigrateStepParams = {
@@ -2926,10 +3045,43 @@ export async function discardGameMigration(
   };
 }
 
+async function measureDeletionFolders(
+  host: GameMigrationEndHostApi,
+  remote: RemoteExec,
+  folderSpecs: readonly { readonly path: string; readonly label: string }[],
+  command: string,
+): Promise<DeletedFolderInfo[]> {
+  if (host.measurePaths === undefined) {
+    throw refused(
+      "OpsCrew could not measure the folders to delete on the server, so it will not show unknown sizes before deletion.",
+      `Check SSH connectivity and run \`${command}\` again.`,
+    );
+  }
+  const measured = await host.measurePaths(
+    remote,
+    folderSpecs.map((f) => f.path),
+  );
+  const deletedFolders: DeletedFolderInfo[] = [];
+  for (const f of folderSpecs) {
+    const bytes = measured[f.path];
+    if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes < 0) {
+      throw refused(
+        `OpsCrew could not measure the size of ${f.path}, so it will not ask to delete it with an unknown size.`,
+        `Check permissions and symbolic links on ${f.path} on the server, then run \`${command}\` again.`,
+      );
+    }
+    deletedFolders.push({
+      path: f.path,
+      label: f.label,
+      bytes,
+    });
+  }
+  return deletedFolders;
+}
+
 async function resolveServerScriptForDiscard(
   host: GameMigrationEndHostApi,
   remote: RemoteExec,
-  state: GameMigrateState,
   digest: string | undefined,
 ): Promise<string | undefined> {
   if (
@@ -2937,37 +3089,8 @@ async function resolveServerScriptForDiscard(
     digest !== NO_IMAGE_YET_DIGEST &&
     host.readServerScriptFromImage !== undefined
   ) {
-    try {
-      const fromImage = await host.readServerScriptFromImage(remote, digest);
-      if (fromImage !== undefined && SERVER_SCRIPT_RE.test(fromImage)) return fromImage;
-    } catch {
-      // Fall back to read-only inspect probe below.
-    }
-  }
-  // Also try reading `imageEnv.GAMESERVER` through a lightweight inspect probe when fake/real
-  // host only implements `inspect` (never fabricating a script name).
-  if (digest !== undefined && digest !== NO_IMAGE_YET_DIGEST) {
-    try {
-      const probe = await host.inspect(remote, {
-        app: state.app,
-        environment: state.environment,
-        id: state.id,
-        phase: "inspect",
-        fromRuntime: state.fromRuntime,
-        toRuntime: state.toRuntime,
-        fromRoot: state.fromRoot,
-        toRoot: state.toRoot,
-        serverScript: "armarserver",
-        dockerImageDigest: digest,
-        dockerServices: "app",
-        carried: "serverfiles",
-        publicPorts: "2001/udp",
-      });
-      const gs = probe.imageEnv.GAMESERVER;
-      if (typeof gs === "string" && SERVER_SCRIPT_RE.test(gs)) return gs;
-    } catch {
-      // Ignore probe error and let caller refuse cleanly.
-    }
+    const fromImage = await host.readServerScriptFromImage(remote, digest);
+    if (fromImage !== undefined && SERVER_SCRIPT_RE.test(fromImage)) return fromImage;
   }
   return undefined;
 }

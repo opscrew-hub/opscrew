@@ -54,6 +54,7 @@ import {
   abortGameMigration,
   type DestinationWorldChangeCheck,
   type DiscardGameMigrationOptions,
+  defaultGameMigrationEndHost,
   discardGameMigration,
   type FinishGameMigrationOptions,
   finishGameMigration,
@@ -150,6 +151,7 @@ interface FakeEndServerConfig {
   readonly pathSizes?: Readonly<Record<string, number>>;
   readonly failApplyGuard?: boolean;
   readonly omitReadLinuxGsm?: boolean;
+  readonly nativeGameProcesses?: number;
 }
 
 class FakeEndGameServer {
@@ -176,6 +178,7 @@ class FakeEndGameServer {
   boundsSha256: string | undefined;
   failApplyGuard: boolean;
   omitReadLinuxGsm: boolean;
+  nativeGameProcesses: number | undefined;
 
   readonly states = new Map<string, GameMigrateState>();
   readonly pathSizes: Record<string, number>;
@@ -216,6 +219,7 @@ class FakeEndGameServer {
     this.lockHeld = cfg.lockHeld ?? false;
     this.failApplyGuard = cfg.failApplyGuard ?? false;
     this.omitReadLinuxGsm = cfg.omitReadLinuxGsm ?? false;
+    this.nativeGameProcesses = cfg.nativeGameProcesses;
 
     const srcBounds = renderGameAgentBounds(cfg.sourcePlan);
     this.boundsSha256 = srcBounds ? sha256Hex(srcBounds.content) : undefined;
@@ -309,7 +313,12 @@ class FakeEndGameServer {
                 restarts: 0,
                 activeEnterMonotonicUsec: 120_000_000,
                 agentActiveState: nativeRunning ? "active" : "inactive",
-                gameProcesses: nativeRunning ? 2 : 0,
+                gameProcesses:
+                  this.nativeGameProcesses !== undefined
+                    ? this.nativeGameProcesses
+                    : nativeRunning
+                      ? 2
+                      : 0,
               },
             }
           : { unit: undefined }),
@@ -1871,5 +1880,500 @@ describe("discardGameMigration (--discard)", () => {
 
     expect(server.deletedPaths).toEqual([]);
     expect(server.appliedPlans).toEqual([]);
+  });
+});
+
+// =============================================================================================
+// 4. PR #479 review hardening (live-data protection, fail-closed checks, before-hold & Case B)
+// =============================================================================================
+
+describe("PR #479 review hardening", () => {
+  it("Blocking #1a: --discard refuses when target.toRoot matches current plan's live runtime/root", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const deps = await createTestPhaseDeps({ interactive: true });
+    // Live plan now runs NATIVE (`/srv/gamesrv/reforger`), matching the aborted attempt's `toRoot`!
+    await writeArtifact("plan", deps.paths.files.plan, pair.native);
+
+    const server = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: pair.docker,
+      sourceRunning: false,
+      destRunning: false,
+    });
+    server.states.set(MIGRATION_ID, makeState(server, { status: "aborted" }));
+
+    const err = await discardGameMigration(deps, {
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: { host: server.hostApi() },
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+    expect((err as OpsCrewError).message).toContain("current opscrew/plan.yaml runs");
+    expect(server.deletedPaths).toEqual([]);
+    expect(server.appliedPlans).toEqual([]);
+  });
+
+  it("Blocking #1b: --discard refuses when target.toRoot is referenced by an active/finished state or a newer attempt", async () => {
+    const pair = await designGamePlanPair("vhserver", { direction: "native-to-docker" });
+    const deps = await createTestPhaseDeps({ interactive: true });
+    await writeArtifact("plan", deps.paths.files.plan, pair.native);
+
+    // Case 1: another `finished` attempt shares `target.toRoot`.
+    const serverFinished = new FakeEndGameServer({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+      sourcePlan: pair.native,
+      sourceRunning: true,
+      destRunning: false,
+    });
+    const olderId = "m-20261217-111111";
+    const newerId = "m-20261218-222222";
+    serverFinished.states.set(
+      olderId,
+      makeState(serverFinished, {
+        id: olderId,
+        status: "aborted",
+        events: [{ phase: "hold", at: "2026-12-17T10:00:00.000Z", outcome: "ok" }],
+      }),
+    );
+    serverFinished.states.set(
+      newerId,
+      makeState(serverFinished, {
+        id: newerId,
+        status: "finished",
+        events: [{ phase: "purge-source", at: "2026-12-18T10:00:00.000Z", outcome: "ok" }],
+      }),
+    );
+
+    await expect(
+      discardGameMigration(deps, {
+        migrationId: olderId,
+        remote: dummyRemote,
+        hostAddress: SERVER_IPV4,
+        services: { host: serverFinished.hostApi() },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(serverFinished.deletedPaths).toEqual([]);
+
+    // Case 2: a newer `aborted` attempt shares `target.toRoot` when targeting the older attempt.
+    const serverNewer = new FakeEndGameServer({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+      sourcePlan: pair.native,
+      sourceRunning: true,
+      destRunning: false,
+    });
+    serverNewer.states.set(
+      olderId,
+      makeState(serverNewer, {
+        id: olderId,
+        status: "aborted",
+        events: [{ phase: "hold", at: "2026-12-17T10:00:00.000Z", outcome: "ok" }],
+      }),
+    );
+    serverNewer.states.set(
+      newerId,
+      makeState(serverNewer, {
+        id: newerId,
+        status: "aborted",
+        events: [{ phase: "hold", at: "2026-12-18T10:00:00.000Z", outcome: "ok" }],
+      }),
+    );
+
+    const err = await discardGameMigration(deps, {
+      migrationId: olderId,
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: { host: serverNewer.hostApi() },
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+    expect((err as OpsCrewError).message).toContain("newer migration attempt");
+    expect(serverNewer.deletedPaths).toEqual([]);
+  });
+
+  it("Blocking #2: refuses empty dockerServices on --finish and --discard, and refuses native gameProcesses === 0 on --finish", async () => {
+    // 1. Empty `dockerServices` on `--finish` (Native -> Docker) refuses fail-closed!
+    const vhPair = await designGamePlanPair("vhserver", { direction: "native-to-docker" });
+    const deps = await createTestPhaseDeps({ interactive: true });
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      withRecordedMigration(vhPair.docker, vhPair.native, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: ARCHIVE_BYTES,
+        files: ARCHIVE_FILES,
+      }),
+    );
+    const vhServer = new FakeEndGameServer({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+      sourcePlan: vhPair.native,
+      sourceRunning: false,
+      destRunning: true,
+    });
+    vhServer.states.set(MIGRATION_ID, makeState(vhServer));
+    const dockerFiles = Object.fromEntries(
+      makeDeployFiles("docker", "valheim").map((f) => [f.path, f.content]),
+    );
+
+    await expect(
+      finishGameMigration(deps, {
+        remote: dummyRemote,
+        hostAddress: SERVER_IPV4,
+        dockerServices: [],
+        services: {
+          host: vhServer.hostApi(),
+          readBranchSnapshot: async () => makeBranchSnapshot(dockerFiles),
+          renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(vhServer.deletedPaths).toEqual([]);
+
+    // 2. Empty `dockerServices` on `--discard` (Native -> Docker aborted) refuses fail-closed!
+    await writeArtifact("plan", deps.paths.files.plan, vhPair.native);
+    vhServer.destRunning = false;
+    vhServer.sourceRunning = true;
+    vhServer.states.set(MIGRATION_ID, makeState(vhServer, { status: "aborted" }));
+    await expect(
+      discardGameMigration(deps, {
+        remote: dummyRemote,
+        hostAddress: SERVER_IPV4,
+        dockerServices: [],
+        services: { host: vhServer.hostApi() },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(vhServer.deletedPaths).toEqual([]);
+
+    // 3. Native destination with `activeState === "active"` but `gameProcesses === 0` refuses `--finish`!
+    const armarPair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    await writeArtifact(
+      "plan",
+      deps.paths.files.plan,
+      withRecordedMigration(armarPair.native, armarPair.docker, "cut-over", {
+        sha256: ARCHIVE_SHA,
+        bytes: ARCHIVE_BYTES,
+        files: ARCHIVE_FILES,
+      }),
+    );
+    const armarServer = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: armarPair.docker,
+      sourceRunning: false,
+      destRunning: true,
+      nativeGameProcesses: 0,
+    });
+    armarServer.states.set(MIGRATION_ID, makeState(armarServer));
+    const nativeFiles = Object.fromEntries(
+      makeDeployFiles("linuxgsm", "reforger").map((f) => [f.path, f.content]),
+    );
+
+    const err = await finishGameMigration(deps, {
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host: armarServer.hostApi(),
+        readBranchSnapshot: async () => makeBranchSnapshot(nativeFiles),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+      },
+    }).catch((e) => e);
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+    expect((err as OpsCrewError).message).toContain("gameProcesses: 0");
+    expect(armarServer.deletedPaths).toEqual([]);
+  });
+
+  it("Blocking #3: measurePaths fails closed on symlink exit 3, non-zero exit, and missing path output", async () => {
+    const defaultHost = defaultGameMigrationEndHost("/srv/apps/reforger", "root");
+    const paths = [gameMigrateNativeRoot("reforger"), gameMigrateDir("reforger", MIGRATION_ID)];
+
+    // Exit 3 symlink refusal -> throws PHASE_PRECONDITION (never returns 0 B!).
+    const symlinkRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({
+        exitCode: 3,
+        stdout: "",
+        stderr:
+          "opscrew: Refusing a symbolic link at /srv/gamesrv/reforger while measuring deletion sizes.\n",
+      }),
+    };
+    await expect(defaultHost.measurePaths?.(symlinkRemote, paths)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+
+    // Exit 1 command failure -> throws PHASE_PRECONDITION.
+    const errRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "du: permission denied\n" }),
+    };
+    await expect(defaultHost.measurePaths?.(errRemote, paths)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+
+    // Exit 0 with missing path in stdout -> throws PHASE_PRECONDITION (never fakes 0 B!).
+    const partialRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({
+        exitCode: 0,
+        stdout: `${paths[0]}\t1024\n`,
+        stderr: "",
+      }),
+    };
+    await expect(defaultHost.measurePaths?.(partialRemote, paths)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+  });
+
+  it("Blocking #4: --discard refuses cleanly without fabricating serverScript when plan, saved plans, and image env lack it", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const deps = await createTestPhaseDeps({ interactive: true });
+    await writeArtifact("plan", deps.paths.files.plan, pair.docker);
+
+    const server = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: pair.docker,
+      sourceRunning: true,
+      destRunning: false,
+    });
+    server.states.set(MIGRATION_ID, makeState(server, { status: "aborted" }));
+
+    let inspectCalled = false;
+    const host = {
+      ...server.hostApi(),
+      readServerScriptFromImage: async () => undefined,
+      inspect: async () => {
+        inspectCalled = true;
+        return server.inspectResult();
+      },
+    };
+
+    await expect(
+      discardGameMigration(deps, {
+        remote: dummyRemote,
+        hostAddress: SERVER_IPV4,
+        services: { host },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(inspectCalled).toBe(false);
+    expect(server.deletedPaths).toEqual([]);
+  });
+
+  it("Blocking #5: --discard with interrupted rollback (release:started) and NO recorded migration refuses pointing to opscrew game migrate without applying", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const deps = await createTestPhaseDeps({ interactive: true });
+    // Plan has NO `gameServer.migration` recorded!
+    await writeArtifact("plan", deps.paths.files.plan, pair.docker);
+
+    const server = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: pair.docker,
+      sourceRunning: false,
+      destRunning: true,
+    });
+    server.states.set(
+      MIGRATION_ID,
+      makeState(server, {
+        status: "in-progress",
+        events: [
+          {
+            phase: "inspect",
+            at: STARTED_AT,
+            outcome: "ok",
+            detail: `cutover digest=${VERIFIED_IMAGE_DIGEST}`,
+          },
+          { phase: "hold", at: "2026-12-18T12:01:00.000Z", outcome: "ok" },
+          {
+            phase: "release",
+            at: "2026-12-18T12:05:00.000Z",
+            outcome: "started",
+            detail: `automatic rollback started digest=${VERIFIED_IMAGE_DIGEST}`,
+          },
+        ],
+      }),
+    );
+
+    const err = await discardGameMigration(deps, {
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: { host: server.hostApi() },
+    }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+    expect((err as OpsCrewError).hint).toContain("opscrew game migrate");
+    expect(server.appliedPlans).toEqual([]);
+    expect(server.deletedPaths).toEqual([]);
+  });
+
+  it("Should-fix #6: before-hold --abort ignores stale .env digest and degrades gracefully if restoring deploy PR fails", async () => {
+    const pair = await designGamePlanPair("vhserver", { direction: "native-to-docker" });
+    const recordedPlan = withRecordedMigration(pair.docker, pair.native, "started");
+    const deps = await createTestPhaseDeps({ interactive: true });
+    await writeArtifact("plan", deps.paths.files.plan, recordedPlan);
+
+    const staleEnvDigest = `sha256:${"e".repeat(64)}`;
+    let readEnvCalled = false;
+    const server = new FakeEndGameServer({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+      sourcePlan: pair.native,
+      sourceRunning: true,
+      destRunning: false,
+      nativeUnitMasked: false,
+      marker: "empty",
+      deployedImageDigest: staleEnvDigest,
+    });
+    server.states.set(
+      MIGRATION_ID,
+      GameMigrateStateSchema.parse({
+        schemaVersion: 1,
+        id: MIGRATION_ID,
+        app: "valheim",
+        environment: "prod",
+        fromRuntime: "linuxgsm",
+        toRuntime: "docker",
+        fromRoot: gameMigrateNativeRoot("valheim"),
+        toRoot: gameMigrateDockerRoot("valheim", "data"),
+        status: "in-progress",
+        events: [{ phase: "prepare", at: STARTED_AT, outcome: "ok" }],
+      }),
+    );
+
+    const dockerBranchFiles = Object.fromEntries(
+      makeDeployFiles("docker", "valheim").map((f) => [f.path, f.content]),
+    );
+    const host: GameMigrationEndHostApi = {
+      ...server.hostApi(),
+      readDeployedImageDigest: async () => {
+        readEnvCalled = true;
+        return staleEnvDigest;
+      },
+    };
+
+    const result = await abortGameMigration(deps, {
+      owner: "acme",
+      repo: "valheim",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host,
+        readBranchSnapshot: async () => makeBranchSnapshot(dockerBranchFiles),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        proposeDeployFiles: async () => {
+          throw new OpsCrewError("COMMAND_FAILED", "GitHub API temporarily unavailable");
+        },
+      },
+    });
+
+    expect(readEnvCalled).toBe(false);
+    expect(result.outcome).toBe("aborted");
+    expect(result.beforeHold).toBe(true);
+    expect(result.plans[0]?.plan.steps[0]?.params.dockerImageDigest).not.toBe(staleEnvDigest);
+    expect(server.marker).toBe("absent");
+    expect(deps.reporter.text()).toContain("GitHub API temporarily unavailable");
+  });
+
+  it("Should-fix #7: Case B --abort names any still-open destination PR when deploy branch still holds source files", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const recordedPlan = withRecordedMigration(pair.native, pair.docker, "cut-over", {
+      sha256: ARCHIVE_SHA,
+      bytes: ARCHIVE_BYTES,
+      files: ARCHIVE_FILES,
+    });
+    const deps = await createTestPhaseDeps({ interactive: true });
+    await writeArtifact("plan", deps.paths.files.plan, recordedPlan);
+
+    const server = new FakeEndGameServer({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      sourcePlan: pair.docker,
+      sourceRunning: false,
+      destRunning: true,
+    });
+    server.states.set(MIGRATION_ID, makeState(server));
+
+    // Branch still has Docker (source) files, while native PR #99 is still open!
+    const dockerBranchFiles = Object.fromEntries(
+      makeDeployFiles("docker", "reforger").map((f) => [f.path, f.content]),
+    );
+    const a2s = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver") }],
+    });
+
+    const result = await abortGameMigration(deps, {
+      owner: "acme",
+      repo: "reforger",
+      remote: dummyRemote,
+      hostAddress: SERVER_IPV4,
+      services: {
+        host: server.hostApi(),
+        readBranchSnapshot: async () => makeBranchSnapshot(dockerBranchFiles),
+        renderDeployFiles: async (p) => makeDeployFiles(gameServerRuntimeOf(p), p.app.name),
+        findOpenPullRequest: async () => ({
+          url: "https://github.com/acme/reforger/pull/99",
+          number: 99,
+          title: "Switch reforger to native LinuxGSM",
+        }),
+        createSocket: a2s.createSocket,
+        sleep: async () => {},
+      },
+    });
+
+    expect(result.outcome).toBe("aborted");
+    expect(result.openPr?.url).toBe("https://github.com/acme/reforger/pull/99");
+    expect(result.next.join("\n")).toContain("https://github.com/acme/reforger/pull/99");
+    expect(result.next.join("\n").toLowerCase()).toContain("close");
+  });
+
+  it("Should-fix #8: isLockHeld fails closed on non-zero exit, symlink exit 3, or unexpected output", async () => {
+    const defaultHost = defaultGameMigrationEndHost("/srv/apps/reforger", "root");
+
+    const errRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({ exitCode: 1, stdout: "", stderr: "sudo: a password is required\n" }),
+    };
+    await expect(
+      defaultHost.isLockHeld?.(errRemote, "reforger", MIGRATION_ID),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    const symlinkRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({
+        exitCode: 3,
+        stdout: "",
+        stderr:
+          "opscrew: Refusing a symbolic link at /srv/opscrew/game-migrations/reforger/m-20261218-a1b2c3/lock in the migration lock path.\n",
+      }),
+    };
+    await expect(
+      defaultHost.isLockHeld?.(symlinkRemote, "reforger", MIGRATION_ID),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    const garbledRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({ exitCode: 0, stdout: "maybe\n", stderr: "" }),
+    };
+    await expect(
+      defaultHost.isLockHeld?.(garbledRemote, "reforger", MIGRATION_ID),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    const heldRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({ exitCode: 0, stdout: "held\n", stderr: "" }),
+    };
+    expect(await defaultHost.isLockHeld?.(heldRemote, "reforger", MIGRATION_ID)).toBe(true);
+
+    const freeRemote: RemoteExec = {
+      host: SERVER_IPV4,
+      run: async () => ({ exitCode: 0, stdout: "free\n", stderr: "" }),
+    };
+    expect(await defaultHost.isLockHeld?.(freeRemote, "reforger", MIGRATION_ID)).toBe(false);
   });
 });
