@@ -89,6 +89,55 @@ describe("Elixir runtime schema (T8702)", () => {
     ).toEqual(["otpVersion"]);
   });
 
+  it("enforces the Elixir/OTP compatibility matrix (1.17 rejects OTP 28; 1.18/1.19 allow 26-28)", () => {
+    expect(
+      AppBuildSchema.safeParse({ ...elixirBuild, elixirVersion: "1.17", otpVersion: "26" }).success,
+    ).toBe(true);
+    expect(
+      AppBuildSchema.safeParse({ ...elixirBuild, elixirVersion: "1.17", otpVersion: "27" }).success,
+    ).toBe(true);
+    expect(
+      issuesOf(
+        AppBuildSchema.safeParse({ ...elixirBuild, elixirVersion: "1.17", otpVersion: "28" }),
+      ),
+    ).toEqual([
+      {
+        path: "otpVersion",
+        message:
+          'is not compatible with elixirVersion "1.17" (supported OTP versions: "26", "27"); choose a compatible otpVersion or upgrade elixirVersion',
+      },
+    ]);
+    expect(
+      issuesOf(
+        DeclaredAppSchema.safeParse({
+          schemaVersion: 1,
+          app: {
+            build: {
+              builder: "generated-dockerfile",
+              runtime: { language: "elixir", version: "1.17" },
+              elixirVersion: "1.17",
+              otpVersion: "28",
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        path: "app.build.otpVersion",
+        message:
+          'is not compatible with elixirVersion "1.17" (supported OTP versions: "26", "27"); choose a compatible otpVersion or upgrade elixirVersion',
+      },
+    ]);
+    for (const elixirVersion of ["1.18", "1.19"] as const) {
+      for (const otpVersion of ["26", "27", "28"] as const) {
+        expect(
+          AppBuildSchema.safeParse({ ...elixirBuild, elixirVersion, otpVersion }).success,
+          `${elixirVersion}+${otpVersion}`,
+        ).toBe(true);
+      }
+    }
+  });
+
   it("rejects elixirVersion and otpVersion on non-Elixir builds or non-generated builders", () => {
     const nodeBuild = {
       ...elixirBuild,

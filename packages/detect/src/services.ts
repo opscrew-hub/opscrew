@@ -282,7 +282,8 @@ const DEPENDENCY_SERVICES: Record<DependencyEcosystem, Record<string, ServiceKin
     gnat: ["nats"],
     broadway_kafka: ["kafka"],
     brod: ["kafka"],
-    oban: ["queue"],
+    // Oban runs on Postgres inside the BEAM supervision tree (detected via detectElixirRuntime),
+    // so it must not imply a separate queue broker like Valkey or RabbitMQ.
     ex_aws_s3: ["s3"],
     swoosh: ["email"],
     bamboo: ["email"],

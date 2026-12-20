@@ -14,6 +14,13 @@ export type ElixirVersion = (typeof ELIXIR_VERSIONS)[number];
 export const OTP_VERSIONS = ["26", "27", "28"] as const;
 export type OtpVersion = (typeof OTP_VERSIONS)[number];
 
+/** Compatible Erlang/OTP major versions for each supported Elixir minor version. */
+export const ELIXIR_OTP_COMPAT: Readonly<Record<ElixirVersion, readonly OtpVersion[]>> = {
+  "1.17": ["26", "27"],
+  "1.18": ["26", "27", "28"],
+  "1.19": ["26", "27", "28"],
+};
+
 /**
  * The Elixir runtime fields of `app.build`, all optional and without defaults, so a plan that
  * leaves them out stays as it was.
@@ -38,7 +45,8 @@ export type ElixirBuildView = {
 
 /**
  * Cross-field issues with a build's Elixir fields, at most one per field: an Elixir field on
- * another language's build, or on an image OpsCrew doesn't write the Dockerfile of.
+ * another language's build, on an image OpsCrew doesn't write the Dockerfile of, or an
+ * incompatible `elixirVersion` + `otpVersion` pairing.
  */
 export function elixirBuildIssues(
   build: ElixirBuildView,
@@ -48,6 +56,17 @@ export function elixirBuildIssues(
     if (build[field] === undefined) continue;
     const message = fieldIssue(build);
     if (message !== undefined) issues.push({ path: field, message });
+  }
+  if (issues.length === 0 && build.elixirVersion !== undefined && build.otpVersion !== undefined) {
+    const elixir = build.elixirVersion as ElixirVersion;
+    const otp = build.otpVersion as OtpVersion;
+    const supported = ELIXIR_OTP_COMPAT[elixir];
+    if (supported !== undefined && !supported.includes(otp)) {
+      issues.push({
+        path: "otpVersion",
+        message: `is not compatible with elixirVersion "${elixir}" (supported OTP versions: ${supported.map((v) => `"${v}"`).join(", ")}); choose a compatible otpVersion or upgrade elixirVersion`,
+      });
+    }
   }
   return issues;
 }

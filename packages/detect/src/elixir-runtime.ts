@@ -2,9 +2,16 @@ import { join } from "node:path";
 import { readTextIfExists } from "@opscrew/core";
 import { normalizeAppDir } from "./app-dir";
 import { listProjectFiles } from "./files";
-import { parseTomlSafe, readUnits } from "./manifests";
+import { readUnits } from "./manifests";
 import { basenameRel, isWithin, joinRel, relativeTo, sortStrings } from "./paths";
-import { firstLine } from "./runtime-versions";
+import {
+  firstLine,
+  miseToolEntry,
+  normalizeElixirVersion,
+  splitElixirOtpVersion,
+} from "./runtime-versions";
+
+export { normalizeElixirVersion, splitElixirOtpVersion };
 
 /** HTTP server adapter for Phoenix or Plug applications (feature 087). */
 export type ElixirHttpServer = "bandit" | "plug_cowboy";
@@ -75,7 +82,6 @@ export interface ElixirRuntimeSignals {
 
 const EXACT_MINOR = /^(\d+\.\d+)(?:\.\d+)?$/;
 const OTP_MAJOR = /^(\d+)(?:\.\d+)*$/;
-const ELIXIR_OTP_SUFFIX = /^(.+?)-otp-(\d+)$/;
 
 /** Parses locked package names from `mix.lock` (`"pkg": {:hex, ...}` or `"pkg": {:git, ...}`). */
 export function parseMixLock(text: string): Set<string> {
@@ -86,24 +92,14 @@ export function parseMixLock(text: string): Set<string> {
   return packages;
 }
 
-/** Strips an optional `-otp-NN` suffix from an asdf/mise Elixir version string. */
-export function splitElixirOtpVersion(raw: string): { elixir: string; otp?: string } {
-  const trimmed = raw.trim();
-  const match = ELIXIR_OTP_SUFFIX.exec(trimmed);
-  if (match?.[1] && match[2]) {
-    return { elixir: match[1], otp: match[2] };
-  }
-  return { elixir: trimmed };
-}
-
 function elixirSignal(
   raw: string,
   from: ElixirVersionSignal["from"],
   file: string,
 ): ElixirVersionSignal {
-  const { elixir } = splitElixirOtpVersion(raw);
-  const minor = EXACT_MINOR.exec(elixir)?.[1];
-  return { version: elixir, ...(minor ? { minor } : {}), from, file };
+  const version = normalizeElixirVersion(raw);
+  const minor = EXACT_MINOR.exec(version)?.[1];
+  return { version, ...(minor ? { minor } : {}), from, file };
 }
 
 function otpSignal(raw: string, from: OtpVersionSignal["from"], file: string): OtpVersionSignal {
@@ -118,18 +114,6 @@ function toolVersionsEntry(text: string | undefined, tool: string): string | und
   return pattern.exec(text)?.[1]?.trim() || undefined;
 }
 
-function miseToolEntry(text: string | undefined, tool: string): string | undefined {
-  const data = parseTomlSafe(text);
-  const tools = data?.tools as Record<string, unknown> | undefined;
-  if (!tools || typeof tools !== "object") return undefined;
-  const value = tools[tool];
-  if (typeof value === "string" && value.trim() !== "") return value.trim();
-  if (Array.isArray(value) && typeof value[0] === "string" && value[0].trim() !== "") {
-    return value[0].trim();
-  }
-  return undefined;
-}
-
 async function detectHttpServer(
   prodDeps: ReadonlySet<string>,
   folder: string,
@@ -140,12 +124,15 @@ async function detectHttpServer(
   if (hasBandit && !hasCowboy) return "bandit";
   if (hasCowboy && !hasBandit) return "plug_cowboy";
   if (hasBandit && hasCowboy) {
-    const config =
-      (await read(joinRel(folder, "config/config.exs"))) ??
-      (await read(joinRel(folder, "config/runtime.exs"))) ??
-      "";
-    if (/\bPhoenix\.Endpoint\.Cowboy2Adapter\b/.test(config)) return "plug_cowboy";
-    return "bandit";
+    // Check config files from highest runtime precedence to lowest:
+    // runtime.exs > prod.exs > config.exs. Phoenix defaults to Cowboy2Adapter when unset.
+    for (const rel of ["config/runtime.exs", "config/prod.exs", "config/config.exs"]) {
+      const content = await read(joinRel(folder, rel));
+      if (!content) continue;
+      if (/\bBandit\.PhoenixAdapter\b/.test(content)) return "bandit";
+      if (/\bPhoenix\.Endpoint\.Cowboy2Adapter\b/.test(content)) return "plug_cowboy";
+    }
+    return "plug_cowboy";
   }
   return undefined;
 }

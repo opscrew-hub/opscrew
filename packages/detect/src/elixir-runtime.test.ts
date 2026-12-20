@@ -160,26 +160,95 @@ end
       oban: false,
       assetTools: [],
       hasAssetsDeploy: false,
-      elixir: { version: "~> 1.17", from: "mix.exs", file: "mix.exs" },
+      elixir: { version: "1.17", minor: "1.17", from: "mix.exs", file: "mix.exs" },
     });
   });
 
-  it("disambiguates Bandit vs Cowboy via config/config.exs when both are present", async () => {
-    const root = await tree({
-      "mix.exs": `defmodule Dual.MixProject do
+  it("defaults to plug_cowboy when both bandit and plug_cowboy exist with no adapter configured, and scans config.exs, prod.exs, and runtime.exs", async () => {
+    const dualMix = `defmodule Dual.MixProject do
   use Mix.Project
   def project, do: [app: :dual, elixir: "~> 1.18", deps: deps()]
   defp deps, do: [{:phoenix, "~> 1.7"}, {:bandit, "~> 1.5"}, {:plug_cowboy, "~> 2.7"}]
 end
+`;
+    const rootNoAdapter = await tree({ "mix.exs": dualMix });
+    expect((await detectElixirRuntime(rootNoAdapter)).httpServer).toBe("plug_cowboy");
+
+    const rootProdBandit = await tree({
+      "mix.exs": dualMix,
+      "config/config.exs": "import Config\n",
+      "config/prod.exs": `import Config
+config :dual, DualWeb.Endpoint,
+  adapter: Bandit.PhoenixAdapter
 `,
+    });
+    expect((await detectElixirRuntime(rootProdBandit)).httpServer).toBe("bandit");
+
+    const rootRuntimeBandit = await tree({
+      "mix.exs": dualMix,
       "config/config.exs": `import Config
 config :dual, DualWeb.Endpoint,
   adapter: Phoenix.Endpoint.Cowboy2Adapter
 `,
+      "config/runtime.exs": `import Config
+config :dual, DualWeb.Endpoint,
+  adapter: Bandit.PhoenixAdapter
+`,
     });
+    expect((await detectElixirRuntime(rootRuntimeBandit)).httpServer).toBe("bandit");
+  });
 
+  it("ignores commented-out deps after a quoted version string on the same line", async () => {
+    const root = await tree({
+      "mix.exs": `defmodule Commented.MixProject do
+  use Mix.Project
+  def project, do: [app: :commented, elixir: "~> 1.18", deps: deps()]
+  defp deps do
+    [
+      {:bandit, "~> 1.5"}, # {:oban, "~> 2.18"}
+      {:postgrex, ">= 0.0.0"} # {:phoenix, "~> 1.7"}
+    ]
+  end
+end
+`,
+    });
     const signals = await detectElixirRuntime(root);
-    expect(signals.httpServer).toBe("plug_cowboy");
+    expect(signals.httpServer).toBe("bandit");
+    expect(signals.oban).toBe(false);
+    expect(signals.phoenix).toBe(false);
+  });
+
+  it("normalizes mix.exs constraints and handles mise.toml array values in both detectElixirRuntime and detectProject", async () => {
+    const rootMixOnly = await tree({
+      "mix.exs": `defmodule ConstraintApp.MixProject do
+  use Mix.Project
+  def project, do: [app: :constraint_app, elixir: "~> 1.17", deps: deps()]
+  defp deps, do: [{:phoenix, "~> 1.7"}]
+end
+`,
+    });
+    const factsMixOnly = await detectProject(rootMixOnly);
+    expect(factsMixOnly.runtimeVersions.elixir).toBe("1.17");
+
+    const rootMiseArray = await tree({
+      "mix.exs": PHOENIX_BANDIT_MIX,
+      "mise.toml": '[tools]\nelixir = ["1.18.2-otp-27"]\n',
+    });
+    const factsMiseArray = await detectProject(rootMiseArray);
+    expect(factsMiseArray.runtimeVersions.elixir).toBe("1.18.2");
+    const signalsMiseArray = await detectElixirRuntime(rootMiseArray);
+    expect(signalsMiseArray.elixir).toEqual({
+      version: "1.18.2",
+      minor: "1.18",
+      from: "mise.toml",
+      file: "mise.toml",
+    });
+    expect(signalsMiseArray.otp).toEqual({
+      version: "27",
+      major: "27",
+      from: "mise.toml",
+      file: "mise.toml",
+    });
   });
 
   it("detects Ecto.Migrator at startup in application.ex", async () => {
@@ -296,7 +365,8 @@ end
     expect(facts.port).toBe(4000);
     expect(facts.runtimeVersions.elixir).toBe("1.18.2");
     expect(facts.build.releaseCommand).toBe('bin/demo_app eval "DemoApp.Release.migrate"');
-    expect(facts.services.map((s) => s.kind)).toEqual(["postgres", "queue", "websocket"]);
+    // Oban runs on Postgres (not a separate queue broker), so services only include postgres + websocket.
+    expect(facts.services.map((s) => s.kind)).toEqual(["postgres", "websocket"]);
   });
 });
 

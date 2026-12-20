@@ -460,10 +460,37 @@ function readComposer(data: unknown, deps: Dependency[]): void {
   }
 }
 
+/** Strips Elixir `#` comments while preserving `#` inside single- or double-quoted strings. */
+function stripElixirComments(text: string): string {
+  let out = "";
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    if (quote !== undefined) {
+      out += ch;
+      if (ch === "\\" && i + 1 < text.length) {
+        out += text[++i] as string;
+      } else if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+    } else if (ch === "#") {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 /** Reads Hex dependencies from a `mix.exs` `defp deps` / `def deps` list. */
 function readMixExs(text: string, deps: Dependency[]): void {
-  // Strip line comments that start outside quotes (common in generated Phoenix mix.exs).
-  const uncommented = text.replace(/^([^"#]*?)#.*$/gm, "$1");
+  const uncommented = stripElixirComments(text);
   const depsHeader = /\bdefp?\s+deps\b[^\n]*\bdo\b[\s\S]*?\[/.exec(uncommented);
   if (!depsHeader) return;
   const start = depsHeader.index + depsHeader[0].length - 1;

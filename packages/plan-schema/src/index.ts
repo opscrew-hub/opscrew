@@ -64,6 +64,7 @@ export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./decla
 export * from "./design";
 export {
   ELIXIR_BUILD_FIELDS,
+  ELIXIR_OTP_COMPAT,
   ELIXIR_VERSIONS,
   type ElixirBuildField,
   type ElixirBuildView,
