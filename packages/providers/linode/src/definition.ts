@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -92,13 +92,7 @@ function linodeFirewallAttached(
 }
 
 /** Akamai Cloud (Linode) as a cloud server provider (ADR 0029). */
-type BuiltInProviderDefinition = CloudProviderDefinition & {
-  texts: CloudProviderDefinition["texts"] & {
-    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
-  };
-};
-
-export const definition: BuiltInProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Akamai Cloud (Linode)",

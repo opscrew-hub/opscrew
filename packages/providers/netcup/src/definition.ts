@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -112,13 +112,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** netcup, as OpsCrew adopts and manages G12.5 VPS and Root Servers there (ADR 0029, D14). */
-type BuiltInProviderDefinition = CloudProviderDefinition & {
-  texts: CloudProviderDefinition["texts"] & {
-    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
-  };
-};
-
-export const definition: BuiltInProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "netcup",

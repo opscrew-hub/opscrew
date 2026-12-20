@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -126,13 +126,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** Vultr, as OpsCrew creates Cloud Compute instances there (ADR 0029, feature 037). */
-type BuiltInProviderDefinition = CloudProviderDefinition & {
-  texts: CloudProviderDefinition["texts"] & {
-    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
-  };
-};
-
-export const definition: BuiltInProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: DISPLAY_NAME,

@@ -1,4 +1,8 @@
-import type { CloudProviderDefinition, ModuleCall, ProviderSecOps } from "@opscrew/contracts";
+import type {
+  BuiltInCloudProviderDefinition,
+  ModuleCall,
+  ProviderSecOps,
+} from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
 import declaration from "../declaration.json";
 import { KAMATERA_CREDENTIALS_HINT, KAMATERA_ENV } from "./client";
@@ -49,13 +53,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** Kamatera, as OpsCrew creates cloud servers there (ADR 0029). */
-type BuiltInProviderDefinition = CloudProviderDefinition & {
-  texts: CloudProviderDefinition["texts"] & {
-    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
-  };
-};
-
-export const definition: BuiltInProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Kamatera",

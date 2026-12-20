@@ -1,18 +1,13 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { Redactor } from "@opscrew/core";
+import { DEFAULT_REDACTION_RULES, Redactor } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
-import {
-  CLOUD_PROVIDERS,
-  type CloudProviderWithTokenSteps,
-  formatCredentialFix,
-  listTokenSteps,
-} from "./index";
+import { CLOUD_PROVIDERS, formatCredentialFix, listTokenSteps } from "./index";
 
 /**
  * Golden `texts.init.fix` strings captured from `main` before adding `tokenSteps` (issue #426).
  * Every built-in provider's terminal credential fix must remain byte-for-byte identical to these.
  */
-export const GOLDEN_INIT_FIX: Readonly<Record<string, string>> = {
+const GOLDEN_INIT_FIX: Readonly<Record<string, string>> = {
   hetzner:
     "Create a Read & Write API token in the Hetzner Cloud Console (https://console.hetzner.cloud/ → your project → Security → API tokens) and set it as HCLOUD_TOKEN.",
   digitalocean:
@@ -41,6 +36,30 @@ export const GOLDEN_INIT_FIX: Readonly<Record<string, string>> = {
     "Create an OVHcloud API application and consumer key at https://eu.api.ovh.com/createToken/ with access to GET /me, GET /me/payment/method, POST /order/cart, GET/POST /order/cart/*, GET /me/order/*, POST /me/order/*/pay, POST /me/order/*/payWithRegisteredPaymentMean, GET /me/notification/email/history, GET /me/notification/email/history/*, and GET/POST/PUT/DELETE /vps/* (see https://github.com/ovh/terraform-provider-ovh/blob/master/docs/guides/order_consumer_key_access_rules.md). Then set OVH_ENDPOINT=ovh-eu, OVH_APPLICATION_KEY, OVH_APPLICATION_SECRET and OVH_CONSUMER_KEY.",
 };
 
+/**
+ * Why each built-in provider keeps an explicit terminal `texts.init.fix` alongside plain
+ * `texts.init.tokenSteps` (preserving byte-identical CLI output while separating non-terminal steps).
+ */
+const LEGACY_FIX_EXCEPTIONS: Readonly<Record<string, string>> = {
+  hetzner:
+    "Preserves existing single-sentence terminal wording ending in 'and set it as HCLOUD_TOKEN.'.",
+  digitalocean:
+    "Preserves existing terminal wording ending in 'and set DIGITALOCEAN_TOKEN to it.'.",
+  contabo: "Four required env vars interpolated mid-sentence before the whole-account warning.",
+  ovhcloud:
+    "Four required env vars mapped individually to id, secret, project id and region endpoint.",
+  kamatera:
+    "Two required env vars (access key + secret key) named mid-paragraph before steps link.",
+  linode: "Preserves existing terminal wording ending in 'then export LINODE_TOKEN.'.",
+  vultr: "Preserves existing terminal wording ending in 'and set VULTR_API_KEY to it.'.",
+  scaleway: "Three required env vars exported together with 'then export SCW_ACCESS_KEY, ...'.",
+  upcloud: "Single env var set mid-paragraph before sub-account warning and token page link.",
+  ionos: "Single env var set mid-paragraph before sub-user, expiry and business-only warnings.",
+  netcup: "Primary refresh-token env var plus optional numeric SCP userId env var mid-paragraph.",
+  proxmox: "Shell `pveum` commands plus two env vars with endpoint URL and token format syntax.",
+  ovhcloudvps: "Four required env vars including fixed `OVH_ENDPOINT=ovh-eu` assignment.",
+};
+
 /** Matches ALL_CAPS_SNAKE environment variable names. */
 const ENV_VAR_PATTERN = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
 
@@ -53,26 +72,36 @@ const ALL_PROVIDER_ENV_VARS = [
 const PERMISSION_OR_SCOPE_PATTERN =
   /\b(permissions?|scopes?|scoped|read\s*&\s*write|read\/write|privileges?|access control|iam policy|role)\b/i;
 
+/** Extracts concrete `https://<host>...` URLs (ignoring bare `https://` protocol prose). */
+function extractHttpsUrls(text: string): string[] {
+  return [...text.matchAll(/https:\/\/[a-z0-9.-]+[^\s),;]*/gi)].map((match) =>
+    match[0].replace(/\.+$/, ""),
+  );
+}
+
+/** Tests `pattern` against `text` safely whether or not `pattern` carries the `/g` flag. */
+function matchesPattern(pattern: RegExp, text: string): boolean {
+  return new RegExp(pattern.source, pattern.flags.replace(/g/g, "")).test(text);
+}
+
 describe("formatCredentialFix", () => {
   it("produces byte-identical output to main's init.fix for every built-in provider", () => {
-    for (const provider of CLOUD_PROVIDERS) {
-      if (Object.hasOwn(GOLDEN_INIT_FIX, provider.id)) {
-        expect(formatCredentialFix(provider), provider.id).toBe(GOLDEN_INIT_FIX[provider.id]);
-        expect(formatCredentialFix(provider, { includeScopeNote: true }), provider.id).toBe(
-          `${GOLDEN_INIT_FIX[provider.id]}${provider.texts.init.scopeNote}`,
-        );
-      }
-    }
     expect(Object.keys(GOLDEN_INIT_FIX).sort()).toEqual(
-      CLOUD_PROVIDERS.filter((provider) => Object.hasOwn(GOLDEN_INIT_FIX, provider.id))
-        .map((provider) => provider.id)
-        .sort(),
+      CLOUD_PROVIDERS.map((provider) => provider.id).sort(),
     );
+    expect(Object.keys(LEGACY_FIX_EXCEPTIONS).sort()).toEqual(
+      CLOUD_PROVIDERS.map((provider) => provider.id).sort(),
+    );
+    for (const provider of CLOUD_PROVIDERS) {
+      expect(formatCredentialFix(provider), provider.id).toBe(GOLDEN_INIT_FIX[provider.id]);
+      expect(formatCredentialFix(provider, { includeScopeNote: true }), provider.id).toBe(
+        `${GOLDEN_INIT_FIX[provider.id]}${provider.texts.init.scopeNote}`,
+      );
+    }
   });
 
-  it("falls back to texts.init.fix when an external provider omits tokenSteps", () => {
+  it("works for external providers that omit tokenSteps", () => {
     const external = {
-      credentials: { envVars: ["EXT_TOKEN"], mode: "any" as const },
       texts: {
         init: {
           fix: "Create a token at https://example.com/tokens and set EXT_TOKEN.",
@@ -87,37 +116,6 @@ describe("formatCredentialFix", () => {
       "Create a token at https://example.com/tokens and set EXT_TOKEN. Needs read+write.",
     );
   });
-
-  it("composes tokenSteps with envVars when fix is omitted", () => {
-    const single = {
-      credentials: { envVars: ["DEMO_TOKEN"], mode: "any" as const },
-      texts: {
-        init: {
-          tokenSteps: "Create a Read & Write token at https://example.com/tokens.",
-          scopeNote: "",
-        },
-      },
-    };
-    expect(formatCredentialFix(single)).toBe(
-      "Create a Read & Write token at https://example.com/tokens and set it as DEMO_TOKEN.",
-    );
-
-    const multi = {
-      credentials: { envVars: ["DEMO_KEY", "DEMO_SECRET"], mode: "all" as const },
-      texts: {
-        init: {
-          tokenSteps: "Create an API key at https://example.com/keys.",
-          scopeNote: " Keep it scoped.",
-        },
-      },
-    };
-    expect(formatCredentialFix(multi)).toBe(
-      "Create an API key at https://example.com/keys. Set them as DEMO_KEY and DEMO_SECRET.",
-    );
-    expect(formatCredentialFix(multi, { includeScopeNote: true })).toBe(
-      "Create an API key at https://example.com/keys. Set them as DEMO_KEY and DEMO_SECRET. Keep it scoped.",
-    );
-  });
 });
 
 describe("listTokenSteps", () => {
@@ -125,15 +123,35 @@ describe("listTokenSteps", () => {
     const entries = listTokenSteps();
     expect(entries).toHaveLength(CLOUD_PROVIDERS.length);
     for (const [index, provider] of CLOUD_PROVIDERS.entries()) {
+      expect(provider.texts.init.tokenSteps, provider.id).toBeTypeOf("string");
       expect(entries[index]).toEqual({
         providerId: provider.id,
         displayName: provider.displayName,
         createUrl: provider.credentials.createUrl,
-        tokenSteps: (provider as CloudProviderWithTokenSteps).texts.init.tokenSteps,
+        tokenSteps: provider.texts.init.tokenSteps,
         envVars: provider.credentials.envVars,
         mode: provider.credentials.mode,
       });
     }
+  });
+
+  it("skips external providers whose tokenSteps is absent or blank", () => {
+    const first = CLOUD_PROVIDERS[0];
+    expect(first).toBeDefined();
+    if (first === undefined) return;
+    const { tokenSteps: _omitted, ...initWithoutSteps } = first.texts.init;
+    const withoutSteps = {
+      ...first,
+      id: "external-no-steps",
+      texts: { ...first.texts, init: initWithoutSteps },
+    };
+    const withBlankSteps = {
+      ...first,
+      id: "external-blank-steps",
+      texts: { ...first.texts, init: { ...first.texts.init, tokenSteps: "   " } },
+    };
+    const entries = listTokenSteps([first, withoutSteps, withBlankSteps]);
+    expect(entries.map((entry) => entry.providerId)).toEqual([first.id]);
   });
 
   it("returns defensive copies of envVars so callers cannot mutate registry state", () => {
@@ -148,9 +166,13 @@ describe("listTokenSteps", () => {
 describe.each(CLOUD_PROVIDERS.map((provider) => [provider.id, provider] as const))(
   "%s plain tokenSteps invariants (#426)",
   (id, provider) => {
-    const { tokenSteps } = (provider as CloudProviderWithTokenSteps).texts.init;
+    it("defines a non-empty plain tokenSteps string", () => {
+      expect(provider.texts.init.tokenSteps, id).toBeTypeOf("string");
+      expect(provider.texts.init.tokenSteps?.trim().length ?? 0, id).toBeGreaterThan(0);
+    });
 
     it("contains no environment variable name or terminal wording", () => {
+      const tokenSteps = provider.texts.init.tokenSteps ?? "";
       for (const envVar of ALL_PROVIDER_ENV_VARS) {
         expect(tokenSteps, `${id} must not contain ${envVar}`).not.toContain(envVar);
       }
@@ -162,30 +184,38 @@ describe.each(CLOUD_PROVIDERS.map((provider) => [provider.id, provider] as const
       );
     });
 
-    it("is non-empty, includes an https:// link, and names a permission or scope", () => {
-      expect(tokenSteps.trim().length, id).toBeGreaterThan(0);
+    it("includes an https:// link, names a permission or scope, and shares URLs with fix or createUrl", () => {
+      const tokenSteps = provider.texts.init.tokenSteps ?? "";
       expect(tokenSteps, id).toContain("https://");
       expect(tokenSteps, id).toMatch(PERMISSION_OR_SCOPE_PATTERN);
+
+      const urls = extractHttpsUrls(tokenSteps);
+      expect(urls.length, `${id} must include an https:// URL`).toBeGreaterThan(0);
+      for (const url of urls) {
+        const known =
+          provider.texts.init.fix.includes(url) || provider.credentials.createUrl === url;
+        expect(
+          known,
+          `${id} URL ${url} must appear in texts.init.fix or credentials.createUrl`,
+        ).toBe(true);
+      }
     });
 
     it("does not trigger any secret-detection or redaction pattern (Constitution IV)", () => {
-      const redactor = new Redactor();
+      const tokenSteps = provider.texts.init.tokenSteps ?? "";
+      const providerRules = [
+        ...CLOUD_PROVIDERS.flatMap((other) => other.credentials.tokenRules),
+        ...CLOUD_PROVIDER_DECLARATIONS.flatMap(
+          (declaration) => declaration.credentials.redaction ?? [],
+        ),
+      ];
+      const redactor = new Redactor({
+        rules: [...DEFAULT_REDACTION_RULES, ...providerRules],
+      });
       expect(redactor.redact(tokenSteps), `${id} triggered Redactor`).toBe(tokenSteps);
 
-      for (const other of CLOUD_PROVIDERS) {
-        for (const rule of other.credentials.tokenRules) {
-          expect([...tokenSteps.matchAll(rule.pattern)], `${id} matched ${rule.id}`).toHaveLength(
-            0,
-          );
-        }
-      }
-
-      for (const declaration of CLOUD_PROVIDER_DECLARATIONS) {
-        for (const entry of declaration.credentials.redaction ?? []) {
-          expect([...tokenSteps.matchAll(entry.pattern)], `${id} matched ${entry.id}`).toHaveLength(
-            0,
-          );
-        }
+      for (const rule of providerRules) {
+        expect(matchesPattern(rule.pattern, tokenSteps), `${id} matched ${rule.id}`).toBe(false);
       }
     });
   },

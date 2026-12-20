@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -59,14 +59,8 @@ function isSet(resource: PlannedResourceJson, attribute: string): boolean {
   return unknown === true || (Array.isArray(unknown) && unknown.length > 0);
 }
 
-type BuiltInProviderDefinition = CloudProviderDefinition & {
-  texts: CloudProviderDefinition["texts"] & {
-    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
-  };
-};
-
 /** Hetzner Cloud as a cloud server provider (ADR 0029). */
-export const definition: BuiltInProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Hetzner Cloud",

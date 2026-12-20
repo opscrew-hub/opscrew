@@ -1,4 +1,4 @@
-import type { CloudProviderDefinition, ModuleCall } from "@opscrew/contracts";
+import type { BuiltInCloudProviderDefinition, ModuleCall } from "@opscrew/contracts";
 import declaration from "../declaration.json";
 import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
@@ -40,14 +40,8 @@ function httpArguments({ extra }: ModuleCall): (readonly [string, string])[] {
   return extra === undefined ? [["http_allowed_cidrs", "var.http_allowed_cidrs"]] : [];
 }
 
-type BuiltInProviderDefinition = CloudProviderDefinition & {
-  texts: CloudProviderDefinition["texts"] & {
-    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
-  };
-};
-
 /** DigitalOcean, as OpsCrew creates Droplets there (ADR 0029). */
-export const definition: BuiltInProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: DISPLAY_NAME,

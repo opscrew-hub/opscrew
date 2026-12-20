@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -154,14 +154,8 @@ const SECOPS: ProviderSecOps = {
     "OpsCrew turns on no OVHcloud backups: its own snapshots of the app's data cover them.",
 };
 
-type BuiltInProviderDefinition = CloudProviderDefinition & {
-  texts: CloudProviderDefinition["texts"] & {
-    init: CloudProviderDefinition["texts"]["init"] & { tokenSteps: string };
-  };
-};
-
 /** OVHcloud Public Cloud, as OpsCrew creates servers there (ADR 0029). */
-export const definition: BuiltInProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "OVHcloud",
