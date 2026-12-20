@@ -759,3 +759,56 @@ describe("renderInfra with app.publicPorts", () => {
     }
   });
 });
+
+describe("renderInfra with target.sharedPorts (feature 094, FR-9425)", () => {
+  /** The rendered root's `main.tf`, `variables.tf` and parsed tfvars of `plan`. */
+  function root(plan: DeployPlan) {
+    const files = renderInfra(plan, testContext());
+    const text = (suffix: string) => files.find((f) => f.path.endsWith(suffix))?.content ?? "";
+    return {
+      main: text("/main.tf"),
+      vars: text("/variables.tf"),
+      tfvars: JSON.parse(text("/terraform.tfvars.json") || "{}") as Record<string, unknown>,
+    };
+  }
+  const SHARED = [
+    { app: "valheim", port: 2466, protocol: "udp" },
+    { app: "valheim", port: 2467, protocol: "udp" },
+  ];
+
+  it("opens the app's public ports, then the other apps' shared ones", () => {
+    for (const provider of CLOUD_TARGET_PROVIDERS) {
+      const base = testPlan({ provider: provider.id as CloudProvider });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: {
+          ...base.app,
+          publicPorts: [{ port: 25565, protocol: "tcp", purpose: "Minecraft Java" }],
+        },
+        target: { ...base.target, sharedPorts: SHARED },
+        deploy: { ...base.deploy, strategy: "recreate" },
+      });
+      const { main, vars, tfvars } = root(plan);
+      expect(main, provider.id).toMatch(/public_ports\s+=\s+var\.public_ports/);
+      expect(vars, provider.id).toContain('variable "public_ports"');
+      expect(tfvars.public_ports, provider.id).toEqual([
+        { port: 25565, protocol: "tcp" },
+        { port: 2466, protocol: "udp" },
+        { port: 2467, protocol: "udp" },
+      ]);
+    }
+  });
+
+  it("opens the shared ports on a first app with no public ports of its own", () => {
+    const base = testPlan({ provider: "hetzner" });
+    const { main, vars, tfvars } = root(
+      DeployPlanSchema.parse({ ...base, target: { ...base.target, sharedPorts: SHARED } }),
+    );
+    expect(main).toMatch(/public_ports\s+=\s+var\.public_ports/);
+    expect(vars).toContain('variable "public_ports"');
+    expect(tfvars.public_ports).toEqual([
+      { port: 2466, protocol: "udp" },
+      { port: 2467, protocol: "udp" },
+    ]);
+  });
+});
