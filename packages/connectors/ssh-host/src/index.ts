@@ -548,6 +548,17 @@ export {
   tarTransformRules,
 } from "./game-migrate-copy";
 export {
+  type GameMigrateEndPhase,
+  gameMigrateDockerBackupDir,
+  gameMigrateDockerControlDir,
+  gameMigrateDockerRecoveryDir,
+  gameMigrateEndScripts,
+  type PlanGameMigrateDiscardOptions,
+  type PlanGameMigrateFinishOptions,
+  planGameMigrateDiscard,
+  planGameMigrateFinish,
+} from "./game-migrate-end";
+export {
   type CarriedTreeMap,
   carriedPath,
   classifyLayoutPath,

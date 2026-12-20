@@ -763,3 +763,192 @@ describe("the game's unit after the private network (feature 093, D5)", () => {
     }
   });
 });
+
+describe("native migration seed in the linuxgsm step (feature 092, T9207)", () => {
+  const MIGRATION_ID = "m-20261217-1a2b3c";
+  const base = {
+    app: "armar",
+    enabled: true,
+    serverScript: "armarserver",
+    linuxgsmUrl: PIN_URL,
+    linuxgsmSha256: PIN_SHA,
+  } as const;
+
+  const OLD_REFUSAL_LINE =
+    '  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. In-place migration is unsupported. Set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again, or back up the game and provision LinuxGSM on a fresh dedicated server."';
+  const NEW_REFUSAL_LINE =
+    '  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Run opscrew game migrate to move the world to native LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again."';
+
+  it("keeps params, plan, hash and scripts byte-identical without seedFrom, allowing only the Docker refusal line to differ", () => {
+    const cases = [
+      {
+        name: "plain",
+        options: base,
+        expectedHash: "096fe089f6319e15fde53769996195d9b791e0373e981c1c2e7d44937883a70f",
+      },
+      {
+        name: "limited",
+        options: {
+          ...base,
+          aptPackages: ["libcurl4t64"],
+          memoryMb: 8192,
+          cpuQuotaPercent: 400,
+        },
+        expectedHash: "7e6571a81fa4277bfb2510cd84283c29c9aad94820b45221e3ad7eecbb55240a",
+      },
+    ] as const;
+
+    for (const c of cases) {
+      const plan = planLinuxGsm(c.options);
+      const planWithUndef = planLinuxGsm({ ...c.options, seedFrom: undefined });
+      expect(planWithUndef).toEqual(plan);
+      expect(hostPlanHash(plan)).toBe(c.expectedHash);
+      expect(hostPlanHash(planWithUndef)).toBe(c.expectedHash);
+
+      const [step] = plan.steps;
+      if (!step) throw new Error(`Expected step for ${c.name}`);
+      expect("seedFrom" in step.params).toBe(false);
+
+      const [stepWithUndef] = planWithUndef.steps;
+      if (!stepWithUndef) throw new Error(`Expected stepWithUndef for ${c.name}`);
+      const scripts = stepScripts(plan, step);
+      const scriptsWithUndef = stepScripts(planWithUndef, stepWithUndef);
+      expect(scriptsWithUndef).toEqual(scripts);
+
+      // No seed variables or migration helpers leak into non-seed scripts
+      for (const s of [scripts.check, scripts.apply, scripts.verify]) {
+        expect(s).not.toContain("MIGRATION_ID=");
+        expect(s).not.toContain("SEEDED_MARKER=");
+        expect(s).not.toContain("verify_archive_against_state");
+        expect(s).not.toContain("extract_migrated_archive");
+        expect(s).not.toContain("acquire_move_lock");
+      }
+
+      // The single allowed difference in apply is the Docker refusal line
+      expect(scripts.apply).toContain(NEW_REFUSAL_LINE);
+      expect(scripts.apply).not.toContain(OLD_REFUSAL_LINE);
+      const restored = scripts.apply.replace(NEW_REFUSAL_LINE, OLD_REFUSAL_LINE);
+      const origLines = restored.split("\n");
+      const currLines = scripts.apply.split("\n");
+      expect(currLines.length).toBe(origLines.length);
+      const diffs = currLines
+        .map((line, i) => (line !== origLines[i] ? { i, before: origLines[i], after: line } : null))
+        .filter((d) => d !== null);
+      expect(diffs).toEqual([
+        {
+          i: expect.any(Number),
+          before: OLD_REFUSAL_LINE,
+          after: NEW_REFUSAL_LINE,
+        },
+      ]);
+    }
+  });
+
+  it("rewords the non-seed Docker refusal line to name opscrew game migrate and setting game.runtime back to docker", () => {
+    const [step] = planLinuxGsm(base).steps;
+    if (!step) throw new Error("Expected an install step");
+    const { apply } = linuxGsmStepScripts(step);
+    expect(apply).toContain("opscrew game migrate");
+    expect(apply).toContain("game.runtime back to docker");
+  });
+
+  it("accepts valid migration ids for seedFrom and refuses any id outside ^m-[0-9]{8}-[0-9a-f]{6}$", () => {
+    for (const validId of ["m-20261217-1a2b3c", "m-20260101-000000", "m-20991231-abcdef"]) {
+      const plan = planLinuxGsm({ ...base, seedFrom: validId });
+      const [step] = plan.steps;
+      if (!step) throw new Error("Expected an install step");
+      expect(step.params.seedFrom).toBe(validId);
+      expect(step.title).toContain(validId);
+      expect(step.title).not.toContain("auto-install");
+      const scripts = stepScripts(plan, step);
+      for (const s of [scripts.check, scripts.apply, scripts.verify]) {
+        assertValidPosixShell(s);
+      }
+    }
+
+    const plainHash = hostPlanHash(planLinuxGsm(base));
+    const seedA = hostPlanHash(planLinuxGsm({ ...base, seedFrom: "m-20261217-1a2b3c" }));
+    const seedB = hostPlanHash(planLinuxGsm({ ...base, seedFrom: "m-20261217-654321" }));
+    expect(seedA).not.toBe(plainHash);
+    expect(seedA).not.toBe(seedB);
+
+    const badIds = [
+      "",
+      "m-20261217-1A2B3C",
+      "m-2026121-1a2b3c",
+      "m-20261217-1a2b3",
+      "m-20261217-1a2b3cd",
+      "x-20261217-1a2b3c",
+      "../m-20261217-1a2b3c",
+      "m-20261217-1a2b3c; rm -rf /",
+    ];
+    const [validStep] = planLinuxGsm({ ...base, seedFrom: MIGRATION_ID }).steps;
+    if (!validStep) throw new Error("Expected an install step");
+
+    for (const bad of badIds) {
+      expect(() => planLinuxGsm({ ...base, seedFrom: bad }), bad).toThrow(/seedFrom/);
+      expect(
+        () => linuxGsmStepScripts({ ...validStep, params: { ...validStep.params, seedFrom: bad } }),
+        bad,
+      ).toThrow(/seedFrom/);
+    }
+  });
+
+  it("embeds lock, archive/manifest verification, owner extraction, link rewrite, and created-only Docker check with seedFrom", () => {
+    const plan = planLinuxGsm({ ...base, seedFrom: MIGRATION_ID });
+    const [step] = plan.steps;
+    if (!step) throw new Error("Expected an install step");
+    const scripts = stepScripts(plan, step);
+
+    assertValidPosixShell(scripts.check);
+    assertValidPosixShell(scripts.apply);
+    assertValidPosixShell(scripts.verify);
+
+    expect(scripts.apply).toContain(`MIGRATION_ID='${MIGRATION_ID}'`);
+    expect(scripts.apply).toContain("SEEDED_MARKER='/etc/opscrew/gamesrv/armar.seeded'");
+    expect(scripts.check).toContain("SEEDED_MARKER='/etc/opscrew/gamesrv/armar.seeded'");
+    expect(scripts.verify).toContain("SEEDED_MARKER='/etc/opscrew/gamesrv/armar.seeded'");
+    expect(scripts.apply).toContain("OLD_HOME='/data'");
+    expect(scripts.apply).toContain("NEW_HOME='/srv/gamesrv/armar'");
+    expect(scripts.apply).toContain("( acquire_move_lock )");
+    expect(scripts.apply).toContain("verify_archive_against_state");
+    expect(scripts.apply).toContain("check_archive_matches_manifest");
+    expect(scripts.apply).toContain('tar --quoting-style=literal -tf "$_cm_archive" 2>/dev/null');
+    expect(scripts.apply).toContain("extract_migrated_archive");
+    expect(scripts.apply).toContain("rewrite_migrated_links");
+    expect(scripts.apply).toContain("verify_migrated_manifest");
+    expect(scripts.apply).toContain("--format '{{.ID}} {{.State}}'");
+    expect(scripts.apply).toContain('$2 != "created"');
+    // Mandatory shell safety: never use awk -v or su -s
+    expect(scripts.apply).not.toMatch(/\bawk\s+-v\b/);
+    expect(scripts.apply).not.toMatch(/\bsu -s\b/);
+    // Seeded apply never runs auto-install
+    const nonCommentLines = scripts.apply
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n");
+    expect(nonCommentLines).not.toContain("auto-install");
+
+    // Ordering: early Docker check -> apt -> launcher -> verify archive -> TOCTOU Docker check -> extract -> rewrite links -> manifest -> seeded marker -> final probe
+    const earlyDockerIdx = scripts.apply.indexOf("\ncheck_docker_containers_for_seed\n");
+    const aptIdx = scripts.apply.indexOf("apt_get update");
+    const launcherIdx = scripts.apply.indexOf('./linuxgsm.sh "$2"');
+    const verifyArchiveIdx = scripts.apply.indexOf('verify_archive_against_state "$MOVE_DIR"');
+    const lateDockerIdx = scripts.apply.lastIndexOf("check_docker_containers_for_seed");
+    const extractIdx = scripts.apply.indexOf('extract_migrated_archive "$HOME_DIR"');
+    const rewriteIdx = scripts.apply.indexOf('rewrite_migrated_links "$HOME_DIR"');
+    const manifestIdx = scripts.apply.indexOf('verify_migrated_manifest "$HOME_DIR"');
+    const seededMarkerIdx = scripts.apply.indexOf('write_file "$SEEDED_MARKER" 0600');
+    const finalProbeIdx = scripts.apply.lastIndexOf("probe_game_files || fail");
+    expect(earlyDockerIdx).toBeGreaterThan(-1);
+    expect(aptIdx).toBeGreaterThan(earlyDockerIdx);
+    expect(launcherIdx).toBeGreaterThan(aptIdx);
+    expect(verifyArchiveIdx).toBeGreaterThan(launcherIdx);
+    expect(lateDockerIdx).toBeGreaterThan(verifyArchiveIdx);
+    expect(extractIdx).toBeGreaterThan(lateDockerIdx);
+    expect(rewriteIdx).toBeGreaterThan(extractIdx);
+    expect(manifestIdx).toBeGreaterThan(rewriteIdx);
+    expect(seededMarkerIdx).toBeGreaterThan(manifestIdx);
+    expect(finalProbeIdx).toBeGreaterThan(seededMarkerIdx);
+  });
+});

@@ -20,6 +20,20 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import type { HostFacts } from "./facts";
+import { GAME_MIGRATION_ID_RE, LINUXGSM_SERVER_SCRIPT_RE } from "./game-constants";
+import {
+  GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
+  GAME_MIGRATE_ROOT_DIR,
+  gameMigrateAppDir,
+  gameMigrateArchivePath,
+  gameMigrateArchiveShaPath,
+  gameMigrateDir,
+  gameMigrateLockPath,
+  gameMigrateManifestPath,
+  gameMigrateStatePath,
+} from "./game-migrate";
+import { GAME_MIGRATE_SEED_HELPERS } from "./game-migrate-copy";
+import { DOCKER_LINUXGSM_HOME } from "./game-migrate-layout";
 import {
   type DesiredNativeAgent,
   nativeAgentInstallStep,
@@ -56,8 +70,7 @@ export const LINUXGSM_SUDOERS_DIR = "/etc/sudoers.d";
 /** Root-owned directory holding the native game agent's helpers. */
 export const LINUXGSM_LIBEXEC_DIR = "/usr/local/libexec";
 
-/** Strict LinuxGSM server script name (e.g. `valheimserver`, `cs2server`, `mcserver`). */
-export const LINUXGSM_SERVER_SCRIPT_RE = /^[a-z][a-z0-9]{1,31}$/;
+export { LINUXGSM_SERVER_SCRIPT_RE } from "./game-constants";
 
 /** Strict Linux username for the journal helper's sudoers rule. */
 const LINUX_USER_RE = /^[a-z_][a-z0-9_-]{0,31}$/;
@@ -150,6 +163,11 @@ const INSTALL_TIMEOUT_MINUTES = 120;
 // (including those from before this step existed) never need an adoption marker.
 function pendingInstallPath(app: string): string {
   return `${LINUXGSM_ETC_DIR}/${app}.installing`;
+}
+
+/** Root-owned durable marker recording which migration id last seeded `<app>` (feature 092, B1). */
+function seededMigrationPath(app: string): string {
+  return `${LINUXGSM_ETC_DIR}/${app}.seeded`;
 }
 
 /** Probe without following links, sourcing game config, or printing any game files. */
@@ -484,6 +502,12 @@ const LinuxGsmInstallParamsSchema = z
     journalHelperSha256: Sha256Schema,
     journalSudoersSha256: Sha256Schema,
     separateAgent: z.literal(true).optional(),
+    seedFrom: z
+      .string()
+      .regex(GAME_MIGRATION_ID_RE, {
+        message: "must be a migration id matching m-YYYYMMDD-<6 hex> such as m-20261217-1a2b3c",
+      })
+      .optional(),
   })
   .superRefine((p, ctx) => {
     if (p.baseAptPackages !== baseAptPackages(p.serverScript)) {
@@ -770,6 +794,12 @@ export type PlanLinuxGsmOptions =
       linuxgsmUrl: string;
       linuxgsmSha256: string;
       nativeAgent?: DesiredNativeAgent | undefined;
+      /**
+       * Optional migration id (`^m-[0-9]{8}-[0-9a-f]{6}$`) whose verified backup archive seeds
+       * the native game home after the launcher is created and before the game-files probe
+       * (feature 092, FR-9224, plan.md D7).
+       */
+      seedFrom?: string | undefined;
       current?: LinuxGsmFacts | undefined;
     }
   | {
@@ -896,6 +926,7 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     unitSha256,
     journalHelperSha256,
     journalSudoersSha256,
+    ...(options.seedFrom === undefined ? {} : { seedFrom: options.seedFrom }),
   };
 
   const parsed = LinuxGsmInstallParamsSchema.safeParse(rawParams);
@@ -934,11 +965,17 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
     id: "linuxgsm",
     title: inPlace
       ? `Keep bare-metal LinuxGSM runtime (${options.serverScript}) for "${options.app}"`
-      : `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service${
-          parsed.data.afterPrivateNetwork === true
-            ? ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
-            : ""
-        }`,
+      : parsed.data.seedFrom !== undefined
+        ? `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", seed its game files from migration ${parsed.data.seedFrom} (verified against its backup SHA-256 and manifest), install a read-only journal helper that deploy may run through sudo, then enable and start the service${
+            parsed.data.afterPrivateNetwork === true
+              ? ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
+              : ""
+          }`
+        : `Install bare-metal LinuxGSM and dependencies (including sudo) for "${options.app}", run ${options.serverScript} auto-install if game files are missing or unfinished (accepts any applicable game EULA), install a read-only journal helper that deploy may run through sudo, then enable and start the service${
+            parsed.data.afterPrivateNetwork === true
+              ? ", which starts after the private network (a running game isn't restarted: systemd only reloads its unit)"
+              : ""
+          }`,
     state: inPlace ? "in-place" : "change",
     scope: "app",
     params: parsed.data,
@@ -1100,6 +1137,7 @@ fi`,
   const journalSudoersText = renderLinuxGsmJournalSudoers(data.app);
 
   const homeDir = linuxGsmHomeDir(data.app);
+  const seedFrom = data.seedFrom;
   const scriptParams = {
     APP: data.app,
     ROOT_DIR: LINUXGSM_ROOT_DIR,
@@ -1133,14 +1171,238 @@ fi`,
     SEND_HELPER_PATH: linuxGsmSendHelperPath(data.app),
   };
 
+  const checkAndVerifyParams =
+    seedFrom === undefined
+      ? scriptParams
+      : {
+          ...scriptParams,
+          MIGRATION_ID: seedFrom,
+          SEEDED_MARKER: seededMigrationPath(data.app),
+        };
+
+  const applyScriptParams =
+    seedFrom === undefined
+      ? scriptParams
+      : {
+          ...scriptParams,
+          MIGRATION_ID: seedFrom,
+          SEEDED_MARKER: seededMigrationPath(data.app),
+          MIGRATIONS_ROOT: GAME_MIGRATE_ROOT_DIR,
+          MIGRATIONS_APP_DIR: gameMigrateAppDir(data.app),
+          MOVE_DIR: gameMigrateDir(data.app, seedFrom),
+          LOCK_FILE: gameMigrateLockPath(data.app, seedFrom),
+          STATE_FILE: gameMigrateStatePath(data.app, seedFrom),
+          ARCHIVE_FILE: gameMigrateArchivePath(data.app, seedFrom),
+          ARCHIVE_SHA_FILE: gameMigrateArchiveShaPath(data.app, seedFrom),
+          MANIFEST_FILE: gameMigrateManifestPath(data.app, seedFrom),
+          FROM_RUNTIME: "docker",
+          TO_RUNTIME: "linuxgsm",
+          OLD_HOME: DOCKER_LINUXGSM_HOME,
+          NEW_HOME: homeDir,
+        };
+
+  const seedArchiveManifestCheck = `check_archive_matches_manifest() {
+  _cm_archive=$1
+  _cm_manifest=$2
+  _cm_t1=$(umask 077; mktemp "$MOVE_DIR/.tarlist.XXXXXX")
+  _cm_t2=$(umask 077; mktemp "$MOVE_DIR/.mflist.XXXXXX")
+  _cm_ok=0
+  if tar --quoting-style=literal -tf "$_cm_archive" 2>/dev/null | sed 's|/$||' | LC_ALL=C sort > "$_cm_t1" &&
+    awk '
+      function unesc(s,    i, c, n, out) {
+        out = ""; n = length(s)
+        for (i = 1; i <= n; i++) {
+          c = substr(s, i, 1)
+          if (c == "\\\\" && i < n) { i++; out = out substr(s, i, 1) }
+          else out = out c
+        }
+        return out
+      }
+      /^[[:space:]]*\\{"kind":/ {
+        p = index($0, "\\"path\\":\\"")
+        if (p == 0) exit 1
+        rest = substr($0, p + 8)
+        esc = 0
+        for (i = 1; i <= length(rest); i++) {
+          c = substr(rest, i, 1)
+          if (esc) { esc = 0; continue }
+          if (c == "\\\\") { esc = 1; continue }
+          if (c == "\\"") { print unesc(substr(rest, 1, i - 1)); break }
+        }
+      }' "$_cm_manifest" | LC_ALL=C sort > "$_cm_t2" &&
+    [ -s "$_cm_t1" ] && cmp -s "$_cm_t1" "$_cm_t2"; then
+    _cm_ok=1
+  fi
+  rm -f "$_cm_t1" "$_cm_t2"
+  [ "$_cm_ok" -eq 1 ]
+}
+check_docker_containers_for_seed() {
+  if command -v docker >/dev/null 2>&1; then
+    containers=$(docker ps -a --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" --format '{{.ID}} {{.State}}' 2>/dev/null) ||
+      fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
+    non_created=$(printf '%s\\n' "$containers" | awk 'NF > 0 && $2 != "created" { print $1 }')
+    [ -z "$non_created" ] || fail "A Docker app container for $APP is still active or was started (not a held created container). Stop and hold the Docker game with opscrew game migrate before seeding native LinuxGSM."
+  fi
+}`;
+
+  const seedHelpersHeader =
+    seedFrom === undefined
+      ? ""
+      : `\n${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}\n${GAME_MIGRATE_SEED_HELPERS}\n${seedArchiveManifestCheck}`;
+
+  const dockerContainerCheck =
+    seedFrom === undefined
+      ? `# A stopped Compose container can also regain the game ports on the next restart.
+if command -v docker >/dev/null 2>&1; then
+  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
+    fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Run opscrew game migrate to move the world to native LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again."
+fi`
+      : `# With seedFrom, a created, never-started app container from a held deploy is allowed;
+# any running or previously started container must be stopped and held first.
+[ ! -L "$SEEDED_MARKER" ] || fail "$SEEDED_MARKER must not be a symlink."
+check_docker_containers_for_seed
+for _gm_p in /srv /srv/opscrew "$MIGRATIONS_ROOT" "$MIGRATIONS_APP_DIR" "$MOVE_DIR"; do
+  check_no_link "$_gm_p"
+done
+[ -d "$MOVE_DIR" ] || fail "Migration backup folder $MOVE_DIR is missing. Run the backup step first."
+# Fail fast if another migration run holds the lock, then release fd 9 before apt/curl.
+( acquire_move_lock )`;
+
+  const installOrSeedBlock =
+    seedFrom === undefined
+      ? `# Do not adopt another apply's partial download. Only retry the same game's
+# interrupted installation. Keep installer output (which may contain secrets) off SSH.
+(
+  flock -n 9 || fail "Another LinuxGSM installation is running. Wait for it to finish and retry."
+  [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
+  probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
+  if [ -e "$PENDING_INSTALL" ]; then
+    [ -f "$PENDING_INSTALL" ] && [ "$(cat "$PENDING_INSTALL")" = "$SERVER_SCRIPT" ] ||
+      fail "Another game has an unfinished install in $HOME_DIR. Check its files before retrying."
+  elif [ "$game_files" = present ] && [ ! -x "$SCRIPT_PATH" ]; then
+    # Refuse before creating a launcher, or the next retry would adopt these files.
+    fail "Existing game files in $HOME_DIR have no $SERVER_SCRIPT launcher. Move the files to a safe location or explicitly approve removal with purgeData before switching games."
+  fi
+  if [ ! -x "$SCRIPT_PATH" ]; then
+    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && ./linuxgsm.sh "$2"' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 9<&- </dev/null >/dev/null 2>&1 ||
+      fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
+  fi
+  [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
+    fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
+  if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
+    if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
+      fail "Stop $UNIT_NAME before retrying the game install. Check $HOME_DIR/serverfiles first."
+    fi
+    printf '%s\\n' "$SERVER_SCRIPT" | write_file "$PENDING_INSTALL" 0600
+    rc=0
+    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$3" exec timeout -k 30s ${INSTALL_TIMEOUT_MINUTES}m ./"$2" auto-install' opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) ;;
+      124|137) fail "LinuxGSM auto-install timed out. Check network access and free space, then retry." ;;
+      *) fail "LinuxGSM auto-install failed (exit $rc). Check $HOME_DIR/log and retry." ;;
+    esac
+    probe_game_files && [ "$game_files" = present ] ||
+      fail "LinuxGSM auto-install left no game files. Check $HOME_DIR/log and retry."
+    rm -f "$PENDING_INSTALL"
+  fi
+) 9< "$ETC_DIR"`
+      : `# Create the launcher first, then seed the verified migration backup as $GAME_USER before
+# probing serverfiles (so auto-install does not run and existing-files refusal does not fire).
+# Hold the migration lock strictly inside this subshell so systemd/service children never inherit fd 9.
+(
+  flock -n 8 || fail "Another LinuxGSM installation is running. Wait for it to finish and retry."
+  acquire_move_lock
+  [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
+  [ ! -L "$SEEDED_MARKER" ] || fail "$SEEDED_MARKER must not be a symlink."
+  probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
+  is_seed_retry=0
+  already_seeded=0
+  if [ -e "$PENDING_INSTALL" ]; then
+    if [ -f "$PENDING_INSTALL" ] && [ "$(cat "$PENDING_INSTALL")" = "seed:$MIGRATION_ID" ]; then
+      is_seed_retry=1
+    else
+      fail "Another game or migration has an unfinished install in $HOME_DIR. Check its files before retrying."
+    fi
+  elif [ -f "$SEEDED_MARKER" ] && [ "$(cat "$SEEDED_MARKER")" = "seed:$MIGRATION_ID" ] && [ "$game_files" = present ] && [ -x "$SCRIPT_PATH" ]; then
+    already_seeded=1
+  elif [ "$game_files" = present ] && [ ! -x "$SCRIPT_PATH" ]; then
+    # Refuse before creating a launcher, or the next retry would adopt these files.
+    fail "Existing game files in $HOME_DIR have no $SERVER_SCRIPT launcher. Move the files to a safe location or explicitly approve removal with purgeData before switching games."
+  elif [ "$game_files" = present ]; then
+    fail "Existing game files in $HOME_DIR prevent seeding from migration $MIGRATION_ID. Move them away or remove with purgeData before migrating."
+  fi
+  if [ ! -x "$SCRIPT_PATH" ]; then
+    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && ./linuxgsm.sh "$2"' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 8<&- 9<&- </dev/null >/dev/null 2>&1 ||
+      fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
+  fi
+  [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
+    fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
+  if [ "$already_seeded" != "1" ]; then
+    if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
+      fail "Stop $UNIT_NAME before seeding $HOME_DIR."
+    fi
+    verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
+    check_archive_matches_manifest "$ARCHIVE_FILE" "$MANIFEST_FILE" ||
+      fail "Migration manifest does not match the verified backup archive."
+    [ ! -L "$HOME_DIR/lgsm" ] || fail "$HOME_DIR/lgsm must not be a symlink."
+    [ ! -L "$HOME_DIR/lgsm/config-lgsm" ] || fail "$HOME_DIR/lgsm/config-lgsm must not be a symlink."
+    if [ "$is_seed_retry" = "1" ]; then
+      runuser -u "$GAME_USER" -- /bin/sh -c 'set -eu
+home=$1; script=$2
+[ -d "$home" ] && [ ! -L "$home" ] || exit 3
+cd "$home"
+for item in .[!.]* ..?* *; do
+  [ -e "$item" ] || [ -L "$item" ] || continue
+  case "$item" in
+    .tmux|linuxgsm.sh|"$script") continue ;;
+    lgsm)
+      if [ -d lgsm ] && [ ! -L lgsm ]; then
+        rm -rf --one-file-system -- lgsm/config-lgsm
+        rmdir lgsm 2>/dev/null || true
+      else
+        rm -rf --one-file-system -- lgsm
+      fi
+      ;;
+    *) rm -rf --one-file-system -- "$item" ;;
+  esac
+done' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 8<&- 9<&- </dev/null >/dev/null 2>&1 ||
+        fail "Could not clear the incomplete migration seed in $HOME_DIR as $GAME_USER."
+    elif runuser -u "$GAME_USER" -- /bin/sh -c '[ -e "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]' opscrew "$HOME_DIR/lgsm/config-lgsm" 8<&- 9<&- </dev/null >/dev/null 2>&1; then
+      fail "Existing LinuxGSM configs in $HOME_DIR/lgsm/config-lgsm prevent seeding from migration $MIGRATION_ID. Move them away or remove with purgeData before migrating."
+    fi
+    # Re-check Docker container state under lock right before extraction (closes TOCTOU).
+    check_docker_containers_for_seed
+    printf 'seed:%s\\n' "$MIGRATION_ID" | write_file "$PENDING_INSTALL" 0600
+    extract_migrated_archive "$HOME_DIR" "$GAME_USER" "$ARCHIVE_FILE" "$FROM_RUNTIME" "$TO_RUNTIME" 8<&- 9<&-
+    rewrite_migrated_links "$HOME_DIR" "$GAME_USER" "$FROM_RUNTIME" "$TO_RUNTIME" "$OLD_HOME" "$NEW_HOME" 8<&- 9<&-
+    verify_migrated_manifest "$HOME_DIR" "$GAME_USER" "$MANIFEST_FILE" "$FROM_RUNTIME" "$TO_RUNTIME" "$OLD_HOME" "$NEW_HOME" 0 8<&- 9<&-
+    printf 'seed:%s\\n' "$MIGRATION_ID" | write_file "$SEEDED_MARKER" 0600
+    rm -f "$PENDING_INSTALL"
+  fi
+  probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
+  [ "$game_files" = present ] && [ ! -e "$PENDING_INSTALL" ] ||
+    fail "Migration seed in $HOME_DIR left no game files in serverfiles. Check the migration backup and retry."
+) 8< "$ETC_DIR"`;
+
+  const seedCheckLine =
+    seedFrom === undefined
+      ? ""
+      : `\n[ -f "$SEEDED_MARKER" ] && [ ! -L "$SEEDED_MARKER" ] && [ "$(cat "$SEEDED_MARKER")" = "seed:$MIGRATION_ID" ] || ok=0`;
+
+  const seedVerifyLine =
+    seedFrom === undefined
+      ? ""
+      : `\n[ -f "$SEEDED_MARKER" ] && [ ! -L "$SEEDED_MARKER" ] && [ "$(cat "$SEEDED_MARKER")" = "seed:$MIGRATION_ID" ] || fail "Migration seed marker $SEEDED_MARKER is missing or does not match $MIGRATION_ID." 5`;
+
   return {
     check: buildScript(
       "linuxgsm.install.check",
-      scriptParams,
+      checkAndVerifyParams,
       `${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
 ok=1
-game_ready || ok=0
+game_ready || ok=0${seedCheckLine}
 # A successful 'stop' is intentional. Only repair missing, disabled or failed units.
 systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null || ok=0
 if systemctl is-failed --quiet "$UNIT_NAME" 2>/dev/null; then ok=0; fi
@@ -1204,21 +1466,16 @@ echo state=change`,
     ),
     apply: buildScript(
       "linuxgsm.install.apply",
-      scriptParams,
+      applyScriptParams,
       `${APT_FUNCTIONS}
 ${GAME_FILES_PROBE}
-${LGSM_SHA_FUNCTION}
+${LGSM_SHA_FUNCTION}${seedHelpersHeader}
 [ ! -L "$ROOT_DIR" ] || fail "$ROOT_DIR must not be a symlink."
 [ ! -L "$HOME_DIR" ] || fail "$HOME_DIR must not be a symlink."
 [ ! -L "$ETC_DIR" ] || fail "$ETC_DIR must not be a symlink."
 [ ! -L "$PENDING_INSTALL" ] || fail "$PENDING_INSTALL must not be a symlink."
 command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install systemd before retrying."
-# A stopped Compose container can also regain the game ports on the next restart.
-if command -v docker >/dev/null 2>&1; then
-  containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
-    fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
-  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. In-place migration is unsupported. Set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again, or back up the game and provision LinuxGSM on a fresh dedicated server."
-fi
+${dockerContainerCheck}
 # pigz and some i386 libraries are in Ubuntu's universe component, which minimal images leave off.
 # Its sources stay the user's: say what to enable before anything changes.
 os_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d "\\"'" | head -n 1) || os_id=''
@@ -1302,42 +1559,7 @@ if [ "$need_lgsm" = "1" ]; then
   trap - EXIT
 fi
 
-# Do not adopt another apply's partial download. Only retry the same game's
-# interrupted installation. Keep installer output (which may contain secrets) off SSH.
-(
-  flock -n 9 || fail "Another LinuxGSM installation is running. Wait for it to finish and retry."
-  [ ! -L "$SCRIPT_PATH" ] || fail "$SCRIPT_PATH must not be a symlink."
-  probe_game_files || fail "Cannot safely inspect $HOME_DIR/serverfiles. Check its type and permissions."
-  if [ -e "$PENDING_INSTALL" ]; then
-    [ -f "$PENDING_INSTALL" ] && [ "$(cat "$PENDING_INSTALL")" = "$SERVER_SCRIPT" ] ||
-      fail "Another game has an unfinished install in $HOME_DIR. Check its files before retrying."
-  elif [ "$game_files" = present ] && [ ! -x "$SCRIPT_PATH" ]; then
-    # Refuse before creating a launcher, or the next retry would adopt these files.
-    fail "Existing game files in $HOME_DIR have no $SERVER_SCRIPT launcher. Move the files to a safe location or explicitly approve removal with purgeData before switching games."
-  fi
-  if [ ! -x "$SCRIPT_PATH" ]; then
-    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && ./linuxgsm.sh "$2"' opscrew "$HOME_DIR" "$SERVER_SCRIPT" 9<&- </dev/null >/dev/null 2>&1 ||
-      fail "LinuxGSM could not create $SERVER_SCRIPT. Check the launcher name and network access."
-  fi
-  [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] ||
-    fail "LinuxGSM did not create an executable $SCRIPT_PATH. Check the launcher name."
-  if [ "$game_files" != present ] || [ -e "$PENDING_INSTALL" ]; then
-    if systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null; then
-      fail "Stop $UNIT_NAME before retrying the game install. Check $HOME_DIR/serverfiles first."
-    fi
-    printf '%s\\n' "$SERVER_SCRIPT" | write_file "$PENDING_INSTALL" 0600
-    rc=0
-    runuser -u "$GAME_USER" -- /usr/bin/env SHELL=/bin/bash /bin/bash -c 'cd "$1" && TMUX_TMPDIR="$3" exec timeout -k 30s ${INSTALL_TIMEOUT_MINUTES}m ./"$2" auto-install' opscrew "$HOME_DIR" "$SERVER_SCRIPT" "$TMUX_DIR" 9<&- </dev/null >/dev/null 2>&1 || rc=$?
-    case "$rc" in
-      0) ;;
-      124|137) fail "LinuxGSM auto-install timed out. Check network access and free space, then retry." ;;
-      *) fail "LinuxGSM auto-install failed (exit $rc). Check $HOME_DIR/log and retry." ;;
-    esac
-    probe_game_files && [ "$game_files" = present ] ||
-      fail "LinuxGSM auto-install left no game files. Check $HOME_DIR/log and retry."
-    rm -f "$PENDING_INSTALL"
-  fi
-) 9< "$ETC_DIR"
+${installOrSeedBlock}
 
 tmp_unit="$UNIT_PATH.tmp.$$"
 rm -f "$tmp_unit"
@@ -1374,7 +1596,7 @@ systemctl enable --now "$UNIT_NAME" || fail "Could not start $UNIT_NAME. Check i
     ),
     verify: buildScript(
       "linuxgsm.install.verify",
-      scriptParams,
+      checkAndVerifyParams,
       `${FAIL_FUNCTION}
 ${GAME_FILES_PROBE}
 ${LGSM_SHA_FUNCTION}
@@ -1390,7 +1612,7 @@ g_gid=$(id -g "$GAME_USER")
 actual_lgsm=$(lgsm_sha)
 [ "$actual_lgsm" = "$LINUXGSM_SHA" ] || fail "linuxgsm.sh SHA-256 mismatch (\${actual_lgsm:-unreadable} != $LINUXGSM_SHA)." 5
 [ -f "$SCRIPT_PATH" ] && [ -x "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] || fail "LinuxGSM server script $SCRIPT_PATH is missing." 5
-game_ready || fail "LinuxGSM game files are missing or incomplete. Check $HOME_DIR/log and retry." 5
+game_ready || fail "LinuxGSM game files are missing or incomplete. Check $HOME_DIR/log and retry." 5${seedVerifyLine}
 systemctl is-active --quiet "$UNIT_NAME" || fail "$UNIT_NAME is not running. Check its journal and retry." 5
 [ -f "$UNIT_PATH" ] && [ ! -L "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH is missing." 5
 actual_unit=$(sha256sum "$UNIT_PATH" | awk '{print $1}')

@@ -148,6 +148,13 @@ state_has_event() {
       exit 1
     }'
 }
+refuse_if_purging_state() {
+  if [ ! -e "$STATE_FILE" ]; then return 0; fi
+  [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ] || return 0
+  if awk '{ buf = buf $0 } END { if (match(buf, /"status"[[:space:]]*:[[:space:]]*"purging"/)) exit 0; exit 1 }' "$STATE_FILE" 2>/dev/null; then
+    fail "Refusing this migration phase: migration $MIGRATION_ID is already purging. Finish opscrew game migrate --finish instead."
+  fi
+}
 record_state_event() {
   # Every field below (MIGRATION_ID, APP, ENVIRONMENT, runtimes, roots, phase, UTC timestamp, outcome)
   # is strictly schema-validated ASCII with no quotes, backslashes, or control characters.
@@ -608,6 +615,7 @@ ${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
 ${STATE_HELPERS}
 ${MARKER_HELPERS}
 acquire_move_lock
+refuse_if_purging_state
 check_app_marker_paths
 if marker_is_empty || marker_is_copied; then
   if ! state_has_event prepare ok; then
@@ -671,6 +679,7 @@ ${STATE_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
 ${NATIVE_HELPERS}
 acquire_move_lock
+refuse_if_purging_state
 command -v systemctl >/dev/null 2>&1 || fail "systemctl is required to hold the native game server."
 command -v ss >/dev/null 2>&1 || fail "ss is required to verify public ports are free."
 record_state_event hold started
@@ -745,6 +754,7 @@ ${MARKER_HELPERS}
 ${PORT_AND_DOCKER_HELPERS}
 ${COMPOSE_MOUNT_HELPERS}
 acquire_move_lock
+refuse_if_purging_state
 command -v docker >/dev/null 2>&1 || fail "Docker is required to hold the Docker game server."
 command -v ss >/dev/null 2>&1 || fail "ss is required to verify public ports are free."
 check_compose_file
@@ -828,6 +838,7 @@ ${PORT_AND_DOCKER_HELPERS}
 ${NATIVE_HELPERS}
 ${nativeStillHeld}
 acquire_move_lock
+refuse_if_purging_state
 command -v docker >/dev/null 2>&1 || fail "Docker is required to settle the Docker game server."
 command -v systemctl >/dev/null 2>&1 || fail "systemctl is required to confirm the native source stays held."
 check_app_marker_paths
@@ -919,6 +930,7 @@ ${PORT_AND_DOCKER_HELPERS}
 ${COMPOSE_MOUNT_HELPERS}
 ${NATIVE_HELPERS}
 acquire_move_lock
+refuse_if_purging_state
 check_app_marker_paths
 hold_rc=0
 hold_event_state || hold_rc=$?
@@ -1038,6 +1050,7 @@ ${PORT_AND_DOCKER_HELPERS}
 ${COMPOSE_MOUNT_HELPERS}
 ${NATIVE_HELPERS}
 acquire_move_lock
+refuse_if_purging_state
 check_app_marker_paths
 hold_rc=0
 hold_event_state || hold_rc=$?

@@ -1,4 +1,10 @@
 export {
+  type CompiledRuntimeConfigInput,
+  type CompiledRuntimeFile,
+  type CompiledRuntimeLanguage,
+  checkCompiledRuntimeConfig,
+} from "./compiled-runtime";
+export {
   DEEP_NOISE,
   DEEP_TOOL_NAME,
   type DeepPins,
