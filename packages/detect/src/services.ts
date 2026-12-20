@@ -270,6 +270,25 @@ const DEPENDENCY_SERVICES: Record<DependencyEcosystem, Record<string, ServiceKin
     cassandracsharpdriver: ["cassandra"],
   },
   cargo: {},
+  hex: {
+    postgrex: ["postgres"],
+    myxql: ["mysql"],
+    mariaex: ["mariadb"],
+    ecto_sqlite3: ["sqlite"],
+    mongodb_driver: ["mongodb"],
+    redix: ["redis"],
+    amqp: ["amqp"],
+    broadway_rabbitmq: ["amqp"],
+    gnat: ["nats"],
+    broadway_kafka: ["kafka"],
+    brod: ["kafka"],
+    oban: ["queue"],
+    ex_aws_s3: ["s3"],
+    swoosh: ["email"],
+    bamboo: ["email"],
+    stripity_stripe: ["stripe"],
+    phoenix_live_view: ["websocket"],
+  },
 };
 
 const PRISMA_PROVIDERS: Record<string, ServiceKind> = {

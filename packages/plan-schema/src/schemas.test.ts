@@ -1978,7 +1978,17 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       const parsed = DeployPlanSchema.parse(withBuild(plan, { ...build, builder, chosen: "user" }));
       expect(parsed.app.build?.builder, builder).toBe(builder);
     }
-    for (const language of ["python", "ruby", "go", "java", "dotnet", "php", "rust", "other"]) {
+    for (const language of [
+      "python",
+      "ruby",
+      "go",
+      "java",
+      "dotnet",
+      "php",
+      "rust",
+      "elixir",
+      "other",
+    ]) {
       const runtime = { language, version: "3.13" };
       const result = DeployPlanSchema.safeParse(withBuild(plan, { ...build, runtime }));
       expect(result.success, language).toBe(true);
@@ -1988,7 +1998,17 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       chosen: "auto" | "user";
       reason: string;
       runtime: {
-        language: "node" | "python" | "ruby" | "go" | "java" | "dotnet" | "php" | "rust" | "other";
+        language:
+          | "node"
+          | "python"
+          | "ruby"
+          | "go"
+          | "java"
+          | "dotnet"
+          | "php"
+          | "rust"
+          | "elixir"
+          | "other";
         version?: string;
       };
       probe: "node" | "python" | "ruby" | "php" | "wget" | "bash" | "none";
@@ -2031,6 +2051,8 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       javaNativeImage?: boolean;
       goCgoEnabled?: boolean;
       dotnetNativeAot?: boolean;
+      elixirVersion?: "1.17" | "1.18" | "1.19";
+      otpVersion?: "26" | "27" | "28";
     }>();
     for (const probe of ["node", "python", "ruby", "php", "wget", "bash", "none"]) {
       expect(DeployPlanSchema.parse(withBuild(plan, { ...build, probe })).app.build?.probe).toBe(
@@ -2095,7 +2117,17 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
     expect(DeployPlanSchema.parse(withBuild(plan, other)).app.build?.runtime).toEqual({
       language: "other",
     });
-    for (const language of ["node", "python", "ruby", "go", "java", "dotnet", "php", "rust"]) {
+    for (const language of [
+      "node",
+      "python",
+      "ruby",
+      "go",
+      "java",
+      "dotnet",
+      "php",
+      "rust",
+      "elixir",
+    ]) {
       const result = DeployPlanSchema.safeParse(
         withBuild(plan, { ...build, runtime: { language } }),
       );
@@ -2112,7 +2144,7 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
     expect(paths({ ...build, reason: "" })).toEqual(["app.build.reason"]);
     const { reason: _reason, ...noReason } = build;
     expect(paths(noReason)).toEqual(["app.build.reason"]);
-    expect(paths({ ...build, runtime: { language: "elixir", version: "1.18" } })).toEqual([
+    expect(paths({ ...build, runtime: { language: "haskell", version: "9.8" } })).toEqual([
       "app.build.runtime.language",
     ]);
     for (const version of ["24", "3.13", "10.0"]) {

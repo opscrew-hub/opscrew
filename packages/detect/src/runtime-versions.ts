@@ -102,5 +102,18 @@ export async function declaredRuntimeVersions(
     firstLine(legacyToolchain);
   if (rust) versions.rust = rust;
 
+  const toolElixir = capture(await text(".tool-versions"), /^[ \t]*elixir[ \t]+([^#\s]+)/m);
+  const miseData = parseTomlSafe(await text("mise.toml"));
+  const miseTools = miseData?.tools as Record<string, unknown> | undefined;
+  const miseElixir = typeof miseTools?.elixir === "string" ? miseTools.elixir.trim() : undefined;
+  const rawElixir =
+    firstLine(await text(".elixir-version")) ??
+    toolElixir ??
+    miseElixir ??
+    capture(await text("mix.exs"), /\belixir:\s*"([^"]+)"/);
+  if (rawElixir) {
+    versions.elixir = rawElixir.replace(/-otp-\d+$/, "");
+  }
+
   return versions;
 }

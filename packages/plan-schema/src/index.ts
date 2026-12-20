@@ -62,6 +62,16 @@ export {
 } from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
+export {
+  ELIXIR_BUILD_FIELDS,
+  ELIXIR_VERSIONS,
+  type ElixirBuildField,
+  type ElixirBuildView,
+  type ElixirVersion,
+  elixirBuildIssues,
+  OTP_VERSIONS,
+  type OtpVersion,
+} from "./elixir-runtime";
 export * from "./enums";
 export {
   appsOf,

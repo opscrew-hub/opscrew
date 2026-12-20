@@ -90,6 +90,7 @@ const FRAMEWORK_RULES: readonly FrameworkRule[] = [
   { ecosystem: "cargo", match: "actix-web", name: "actix-web", role: "server" },
   { ecosystem: "cargo", match: "rocket", name: "rocket", role: "server" },
   { ecosystem: "cargo", match: "poem", name: "poem", role: "server" },
+  { ecosystem: "hex", match: "phoenix", name: "phoenix", role: "fullstack" },
 ];
 
 const WORKER_LIBRARIES: Record<DependencyEcosystem, readonly string[]> = {
@@ -102,6 +103,8 @@ const WORKER_LIBRARIES: Record<DependencyEcosystem, readonly string[]> = {
   maven: [],
   nuget: [],
   cargo: [],
+  // Oban runs inside the BEAM supervision tree by default, not as a separate OS worker process.
+  hex: [],
 };
 
 const ASTRO_ADAPTERS = /^@astrojs\/(?:node|vercel|netlify|cloudflare|deno)$/;
@@ -227,6 +230,7 @@ export function defaultPort(
   if (names.has("flask")) return 5000;
   if (names.has("rails")) return 3000;
   if (names.has("laravel")) return 8000;
+  if (names.has("phoenix")) return 4000;
   // `yarn rw serve api` listens on 8911 by default.
   if (names.has("redwood")) return 8911;
   if (

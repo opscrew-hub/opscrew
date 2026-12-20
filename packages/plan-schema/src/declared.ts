@@ -17,6 +17,7 @@ import {
   StorageSchema,
   WorkerSchema,
 } from "./components";
+import { ELIXIR_BUILD_FIELDS, elixirBuildIssues } from "./elixir-runtime";
 import {
   CommandLineSchema,
   EnvVarNameSchema,
@@ -203,6 +204,10 @@ const DeclaredBuildSchema = z
       dotnetNativeAot:
         "true publishes a .NET Native AOT binary on the chiseled runtime-deps image.",
     }),
+    ...declaredFields(ELIXIR_BUILD_FIELDS, {
+      elixirVersion: "The Elixir minor version of the Mix Release builder image, 1.17 to 1.19.",
+      otpVersion: "The Erlang/OTP major version of the Mix Release builder image, 26 to 28.",
+    }),
   })
   .superRefine((build, ctx) => {
     // Design fills in what is left out; a rule on a field not declared waits for the plan.
@@ -216,6 +221,9 @@ const DeclaredBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of compiledBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of elixirBuildIssues(build)) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });

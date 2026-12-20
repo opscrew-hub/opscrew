@@ -17,7 +17,8 @@ export type DependencyEcosystem =
   | "go"
   | "maven"
   | "nuget"
-  | "cargo";
+  | "cargo"
+  | "hex";
 
 /**
  * One declared dependency, with its name normalised for its ecosystem: Go module paths lose their
@@ -77,6 +78,7 @@ const MANIFEST_NAMES = new Set([
   "composer.json",
   "go.mod",
   "Cargo.toml",
+  "mix.exs",
   "pom.xml",
   "build.gradle",
   "build.gradle.kts",
@@ -458,6 +460,55 @@ function readComposer(data: unknown, deps: Dependency[]): void {
   }
 }
 
+/** Reads Hex dependencies from a `mix.exs` `defp deps` / `def deps` list. */
+function readMixExs(text: string, deps: Dependency[]): void {
+  // Strip line comments that start outside quotes (common in generated Phoenix mix.exs).
+  const uncommented = text.replace(/^([^"#]*?)#.*$/gm, "$1");
+  const depsHeader = /\bdefp?\s+deps\b[^\n]*\bdo\b[\s\S]*?\[/.exec(uncommented);
+  if (!depsHeader) return;
+  const start = depsHeader.index + depsHeader[0].length - 1;
+  let depth = 0;
+  let end = -1;
+  for (let i = start; i < uncommented.length; i++) {
+    const ch = uncommented[i];
+    if (ch === "[") depth++;
+    else if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end === -1) return;
+  const block = uncommented.slice(start + 1, end);
+
+  for (const match of block.matchAll(/\{:([a-z][a-z0-9_]*)\s*,([^}]*)\}/g)) {
+    const name = match[1];
+    const rest = match[2] ?? "";
+    if (!name) continue;
+    const version = /^\s*"([^"]+)"/.exec(rest)?.[1];
+    let dev = false;
+    const onlyAtom = /\bonly:\s*:([a-z_]+)/.exec(rest)?.[1];
+    if (onlyAtom && onlyAtom !== "prod") {
+      dev = true;
+    } else {
+      const onlyList = /\bonly:\s*\[([^\]]*)\]/.exec(rest)?.[1];
+      if (onlyList !== undefined) {
+        const envs = [...onlyList.matchAll(/:([a-z_]+)/g)].map((m) => m[1]);
+        if (envs.length > 0 && !envs.includes("prod")) dev = true;
+      }
+    }
+    deps.push({
+      ecosystem: "hex",
+      name,
+      ...(version ? { version } : {}),
+      dev,
+      extras: [],
+    });
+  }
+}
+
 /** Keeps one entry per (ecosystem, name); a runtime declaration wins over a dev one. */
 function dedupeDependencies(dependencies: Dependency[]): Dependency[] {
   const byKey = new Map<string, Dependency>();
@@ -528,6 +579,8 @@ export async function readUnits(files: readonly string[], read: ReadText): Promi
         readGoMod(text, dependencies);
       } else if (name === "Cargo.toml") {
         readCargoToml(parseTomlSafe(text), dependencies);
+      } else if (name === "mix.exs") {
+        readMixExs(text, dependencies);
       } else if (name === "pom.xml") {
         readPom(text, dependencies);
       } else if (name.startsWith("build.gradle")) {
