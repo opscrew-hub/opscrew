@@ -7,13 +7,24 @@ import {
   type SwapDeviceFact,
   tunnelOf,
 } from "@opscrew/connector-ssh-host";
+import type { ComputeOffer } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
-import { type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isCloudTarget,
+  linuxGsmOf,
+  readOptionalArtifact,
+} from "@opscrew/plan-schema";
 import { setsUpByHostPlan } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { type FitApp, gameServerFit } from "../design/game-capacity";
 import { onAppServer } from "../design/placement";
-import type { OwnServerDesignInput, SharedServerDesignInput } from "../design/run";
+import {
+  type OwnServerDesignInput,
+  resolveCatalog,
+  type SharedServerDesignInput,
+} from "../design/run";
 import { commandFlags } from "../environments/choice";
 import {
   hostDeployLogin,
@@ -261,10 +272,14 @@ export function requireReadableRecords(
  * app's deploy key, made now when it has none (provision uses the same one), and behind
  * Cloudflare's proxy Cloudflare's IP ranges, read as provision reads them.
  *
+ * A native game ({@link requireGameFits}) must fit the server first, beside the first app and every
+ * other active app there.
+ *
  * Another command than design (a move onto the server, `opscrew retarget`) gives the command its
  * findings' hints name (`command`), the app's deploy key it already has (`deployPublicKey`) and
  * its Cloudflare client (`cloudflare`).
- * @throws OpsCrewError `PHASE_PRECONDITION` naming each finding, before anything is written.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming each finding, or the game's fit, before anything
+ * is written.
  */
 export async function requireSecondAppFits(
   deps: PhaseDeps,
@@ -276,6 +291,7 @@ export async function requireSecondAppFits(
     cloudflare?: Pick<CloudflareApi, "getIpRanges"> | null;
   } = {},
 ): Promise<void> {
+  await requireGameFits(deps, shares, plan);
   const { session, facts, first } = shares;
   const deployPublicKey =
     options.deployPublicKey ?? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh;
@@ -309,4 +325,45 @@ export async function requireSecondAppFits(
       ? hints.join(" ")
       : `Fix what blocks it on the server, then run \`${command}\` again.`,
   );
+}
+
+/**
+ * Stops a native game (`plan`) its shared server can't hold (feature 094, spec FR-9431 to FR-9433,
+ * `gameServerFit`): its memory beside the first app's (from its plan) and every other active
+ * record's (the game's own left out), the edge's and the system's, and its disk. The refusal names
+ * the cheapest size of the first app's provider at its location that holds every app; its prices
+ * are read only then. Any other app passes.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before anything is written.
+ */
+async function requireGameFits(
+  deps: PhaseDeps,
+  shares: SharedServerDesignInput,
+  plan: DeployPlan,
+): Promise<void> {
+  const { first, facts } = shares;
+  if (linuxGsmOf(plan) === undefined || !isCloudTarget(first.target)) return;
+  const described = hostDescription(first);
+  const others: FitApp[] = [
+    { name: first.app.name, memoryMb: described.memoryMb, web: described.web !== false },
+    ...readableRecords(facts.apps)
+      .filter((record) => record.state === "active" && record.app !== plan.app.name)
+      .map((record) => ({
+        name: record.app,
+        memoryMb: record.memoryMb,
+        web: record.web !== false,
+      })),
+  ];
+  const { provider, location, serverType } = first.target;
+  const fit = (offers: readonly ComputeOffer[]) =>
+    gameServerFit({
+      plan,
+      server: ownServerFacts(facts),
+      others,
+      created: { first: first.app.name, provider, location, serverType, offers },
+    });
+  const short = fit([]);
+  if (short === undefined) return;
+  const { catalog } = await resolveCatalog(deps, provider, location);
+  const refusal = fit(await catalog.listOffers(location)) ?? short;
+  throw refusedBeforeChange("PHASE_PRECONDITION", refusal.message, refusal.hint);
 }
