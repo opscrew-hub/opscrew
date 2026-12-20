@@ -372,7 +372,18 @@
               "properties": {
                 "language": {
                   "type": "string",
-                  "enum": ["node", "python", "ruby", "go", "java", "dotnet", "php", "rust", "other"]
+                  "enum": [
+                    "node",
+                    "python",
+                    "ruby",
+                    "go",
+                    "java",
+                    "dotnet",
+                    "php",
+                    "rust",
+                    "elixir",
+                    "other"
+                  ]
                 },
                 "version": {
                   "type": "string",
@@ -538,6 +549,14 @@
             },
             "dotnetNativeAot": {
               "type": "boolean"
+            },
+            "elixirVersion": {
+              "type": "string",
+              "enum": ["1.17", "1.18", "1.19"]
+            },
+            "otpVersion": {
+              "type": "string",
+              "enum": ["26", "27", "28"]
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -6313,6 +6332,7 @@
                         "dotnet",
                         "php",
                         "rust",
+                        "elixir",
                         "other"
                       ]
                     },
@@ -6487,6 +6507,14 @@
                 },
                 "dotnetNativeAot": {
                   "type": "boolean"
+                },
+                "elixirVersion": {
+                  "type": "string",
+                  "enum": ["1.17", "1.18", "1.19"]
+                },
+                "otpVersion": {
+                  "type": "string",
+                  "enum": ["26", "27", "28"]
                 }
               },
               "required": ["builder", "chosen", "reason", "runtime", "probe"],

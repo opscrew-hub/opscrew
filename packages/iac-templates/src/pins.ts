@@ -1031,6 +1031,7 @@ export const RUNTIME_DEFAULTS = {
   rust: "1.98",
   dotnet: "10.0",
   java: "25",
+  elixir: "1.18",
 } as const satisfies Record<Exclude<RuntimeLanguage, "other">, string>;
 
 /**

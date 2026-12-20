@@ -36,6 +36,16 @@ export {
   type ProjectDetection,
 } from "./detect";
 export {
+  detectElixirRuntime,
+  type ElixirAssetTool,
+  type ElixirHttpServer,
+  type ElixirRuntimeSignals,
+  type ElixirVersionSignal,
+  type OtpVersionSignal,
+  parseMixLock,
+  splitElixirOtpVersion,
+} from "./elixir-runtime";
+export {
   extractEnvReferences,
   isClientExposed,
   isEnvExampleFile,

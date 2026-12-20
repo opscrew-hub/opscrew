@@ -1123,7 +1123,8 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
     const fixtures = path.resolve(import.meta.dirname, "__fixtures__");
 
     // Recorded before typed entries existed: values at 0f00430db, schemas at a53d7ce1f (main);
-    // the plan and declared schemas re-pinned at e3f913f3a, after feature 085's Ruby fields.
+    // the plan and declared schemas re-pinned at e3f913f3a, after feature 085's Ruby fields,
+    // and the architecture, declared and plan schemas re-pinned after feature 087's Elixir fields.
     const BEFORE = {
       "plan.yaml": "840f365f6c73e5be81fb61baacbfec35e975bebfb6afb456049316dd85e5bcb0",
       "plan-no-web.yaml": "9bbfd275ca0d97932755b8df04561a81de0515c2bf38aadb1107515ab7caee0e",
@@ -1144,10 +1145,10 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       "legacy plan": "c364173f1ac479f638a64a38bc0b52773171b8ae6268e5b425f88079c4716201",
       "legacy declared": "c9d05b3dca2b23f56949696be582431769dc9f92a2f5f4deef41fcd6deddae82",
       "schema app": "50defe16a399ff2e902248f47eb3bffcd4c9ed04d28fbc2c0c7d87b315df405c",
-      "schema declared": "49a8ee424a9871cbb9b2d35f6bb26b6c899bcc6388832103f21a79f2adf7ed79",
-      "schema architecture": "296492006cd0e0849ec84fc1dae2fd5e801592b70717a47c34d1363ea69d92d7",
+      "schema declared": "b20892ab87d5e7bcdc455b888e21fb1063b76d51b4c5fa47f508233736f3ba6a",
+      "schema architecture": "1bb6131eac5776f8e38829b7fc6312569aef702fe20bb94641701b6192073d3d",
       "schema requirements": "09e6e326aaa604422b02f4a6caec9c95859a800c5224b90cc09c0273bace58e5",
-      "schema plan": "823cf7d9822450ae22100af8aa3c66c105e8b91e8ccc89c5a00a73f20f69b86c",
+      "schema plan": "9113f6a61d4d98b6e081d71349b7f6282183a39ca1ab2f61826e1c5ef0148430",
       "schema credentials": "af61145a075699203195868646dcc112147808ea51c9d8c436b9b357fd34962c",
     };
 

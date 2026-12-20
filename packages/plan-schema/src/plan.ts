@@ -25,6 +25,7 @@ import {
   DataEncryptionSchema,
 } from "./data-encryption";
 import { CostEstimateSchema, CostItemSchema } from "./design";
+import { ELIXIR_BUILD_FIELDS, elixirBuildIssues } from "./elixir-runtime";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
   type CloudProvider,
@@ -2540,6 +2541,8 @@ export const AppBuildSchema = z
     ...RUBY_BUILD_FIELDS,
     /** Feature 088's compiled & JVM/CLR runtime build options: see {@link COMPILED_BUILD_FIELDS}. */
     ...COMPILED_BUILD_FIELDS,
+    /** Feature 087's Elixir runtime version pins: see {@link ELIXIR_BUILD_FIELDS}. */
+    ...ELIXIR_BUILD_FIELDS,
   })
   .superRefine((build, ctx) => {
     for (const field of ["webRoot", "phpExtensions"] as const) {
@@ -2573,6 +2576,9 @@ export const AppBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of compiledBuildIssues(build)) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of elixirBuildIssues(build)) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
