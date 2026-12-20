@@ -41,6 +41,7 @@ export const WireGuardKeySchema = z.string().regex(/^[A-Za-z0-9+/]{42}[AEIMQUYcg
 
 /** The first UDP port of an app's network on a server: `wg-opscrew0`'s. */
 const FIRST_PORT = 51820;
+export { FIRST_PORT as WIREGUARD_FIRST_PORT };
 
 /** The private ranges OpsCrew picks a network's `/24` from: 10.200.0.0/13. */
 const NETWORKS_START = ipv4Number("10.200.0.0");
