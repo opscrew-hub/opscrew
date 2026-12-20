@@ -12,7 +12,7 @@ import { createOpscrewMcpServer } from "./server";
 const TOOL_LIST_TARGET = 40_000;
 
 /** No tool may be removed to meet the target. */
-const TOOL_COUNT = 48;
+const TOOL_COUNT = 49;
 
 describe("tools/list", () => {
   it(`lists every tool and reports the list's size against its ${TOOL_LIST_TARGET}-character target`, async () => {

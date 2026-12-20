@@ -22,6 +22,7 @@ import { registerPlacementTool } from "./tools/placement";
 import { registerPluginsTool } from "./tools/plugins";
 import { registerPortainerTools } from "./tools/portainer";
 import { registerPreviewTools } from "./tools/previews";
+import { registerRollbackTool } from "./tools/rollback";
 import { registerRunnerHostTools } from "./tools/runners";
 import { registerScanTool } from "./tools/scan";
 import { registerSecretsTools } from "./tools/secrets";
@@ -91,6 +92,7 @@ export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   registerValuesTools(server, resolved);
   registerCredentialsTool(server, resolved);
   registerEnvironmentTools(server, resolved);
+  registerRollbackTool(server, resolved);
   registerAppTools(server, resolved);
   registerRunnerHostTools(server, resolved);
   registerPluginsTool(server, resolved);
