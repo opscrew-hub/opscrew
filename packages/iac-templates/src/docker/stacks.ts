@@ -1018,14 +1018,17 @@ export function imageReleaseCommand(
   const command = facts.build.releaseCommand;
   if (command === undefined) return {};
   const plan = planFilePath({ app: { key } });
-  // Elixir Mix Release images run `bin/<app> eval "<App>.Release.migrate"` directly from `/app`,
-  // without Mix in the slim Debian runtime stage.
+  // Elixir Mix Release images copy the compiled release directly to `/app`, without Mix in the
+  // slim Debian runtime stage and without any monorepo subfolder prefix.
   if (build?.runtime?.language === "elixir") {
     const bare = bareCommand(command);
-    if (build.builder === "generated-dockerfile" && /^mix\b/.test(bare)) {
-      return {
-        notRun: `OpsCrew found Ecto migrations, but \`${command}\` runs \`mix\`, which is not included in the slim Mix Release runtime image. Add a release module (\`mix phx.gen.release\`) and set \`app.releaseCommand\` in ${plan} to \`bin/<app> eval "<App>.Release.migrate"\`.`,
-      };
+    if (build.builder === "generated-dockerfile") {
+      if (/^mix\b/.test(bare)) {
+        return {
+          notRun: `OpsCrew found Ecto migrations, but \`${command}\` runs \`mix\`, which is not included in the slim Mix Release runtime image. Add a release module (\`mix phx.gen.release\`) and set \`app.releaseCommand\` in ${plan} to \`bin/<app> eval "<App>.Release.migrate"\`.`,
+        };
+      }
+      return { command: command.replace(/^(?:cd \S+ && )+/, "") };
     }
     return { command: inAppFolder(command, appDirectory(facts)) };
   }

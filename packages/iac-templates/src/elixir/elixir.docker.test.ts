@@ -325,6 +325,42 @@ describe.skipIf(SKIP !== undefined)(
         THIRTY_MINUTES,
       );
 
+      it("refuses RELEASE_DISTRIBUTION=name without runtime RELEASE_COOKIE while RELEASE_DISTRIBUTION=none boots cleanly with no cookie file", () => {
+        const res = spawnSync(
+          "docker",
+          [
+            "run",
+            "--rm",
+            ...runFlags({ ...env, RELEASE_DISTRIBUTION: "name" }),
+            tag,
+            "sh",
+            "-c",
+            `bin/${c.app.appName} eval 'IO.puts("should_not_run")'`,
+          ],
+          {
+            encoding: "utf8",
+            env: { ...process.env, MSYS_NO_PATHCONV: "1" },
+            timeout: 30_000,
+          },
+        );
+        expect(res.status).toBe(1);
+        expect(`${res.stdout}${res.stderr}`).toContain(
+          "RELEASE_COOKIE must be set at runtime when RELEASE_DISTRIBUTION is enabled.",
+        );
+        expect(`${res.stdout}${res.stderr}`).not.toContain("should_not_run");
+
+        const ok = docker([
+          "run",
+          "--rm",
+          ...runFlags({ ...env, RELEASE_DISTRIBUTION: "none" }),
+          tag,
+          "sh",
+          "-c",
+          `bin/${c.app.appName} eval 'IO.puts("alive=#{Node.alive?()}")'`,
+        ]);
+        expect(ok).toContain("alive=false");
+      });
+
       it.runIf(c.requiresSecretKeyBase)(
         "fails fast at boot when SECRET_KEY_BASE is missing",
         () => {
@@ -374,9 +410,16 @@ describe.skipIf(SKIP !== undefined)(
         // Root filesystem is read-only
         expect(() => docker(["exec", name, "touch", "/app/x"])).toThrow(/Read-only file system/);
 
-        // In-flight SIGTERM drain: request completes with 200 and container exits 0 within stop grace
+        // In-flight SIGTERM drain: wait until the handler actually received the request before
+        // sending SIGTERM (eliminates any `docker exec` startup race under CPU load).
         const req = inFlight(name, `/slow?s=${SLOW_SECONDS}`);
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const waitUntil = Date.now() + 30_000;
+        while (!logs(name).includes("opscrew_slow_started")) {
+          if (Date.now() > waitUntil) {
+            throw new Error(`/slow never reached handler:\n${logs(name)}`);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
         const stopped = stop(name);
         expect(await req).toBe("200 done");
         expect(stopped.exitCode, logs(name)).toBe(0);

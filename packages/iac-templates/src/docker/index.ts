@@ -5,12 +5,7 @@ import {
   type ProjectFacts,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
-import {
-  type ElixirBuiltApp,
-  elixirAppFromFacts,
-  elixirDockerfile,
-  elixirReleaseCommand,
-} from "../elixir/dockerfile";
+import { type ElixirBuiltApp, elixirDockerfile, elixirReleaseCommand } from "../elixir/dockerfile";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
 import { type RubyBuiltApp, rubyDockerfile } from "../ruby/dockerfile";
@@ -99,7 +94,8 @@ export interface DockerAssetOptions {
   /**
    * What detection found in an Elixir app's `mix.exs` / `mix.lock` (`detectElixirRuntime`,
    * feature 087): OTP app name, Phoenix/LiveView, HTTP adapter (`bandit` vs `plug_cowboy`),
-   * Ecto release module, and asset deploy alias. Derived from `facts` when omitted.
+   * Ecto release module, and asset deploy alias. Required when rendering an Elixir Mix Release
+   * Dockerfile (matches `pythonApp` / `rubyApp`).
    */
   elixirApp?: ElixirBuiltApp;
 }
@@ -144,11 +140,31 @@ function rubyRuntimeImage(
 
 /** The Dockerfile of a plan that builds an Elixir / Phoenix Mix Release image (feature 087). */
 function elixirRuntimeImage(facts: ProjectFacts, options: DockerAssetOptions): string {
-  const app = options.elixirApp ?? elixirAppFromFacts(facts);
+  if (!facts.languages.includes("elixir")) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Elixir Mix Release images are only for an Elixir app, and OpsCrew reads this one as ${facts.languages.join(", ") || "another language"}.`,
+      {
+        hint: "Set app.build.runtime.language to the app's language, or check that mix.exs is detected.",
+      },
+    );
+  }
+  if (options.elixirApp === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "OpsCrew can't write the Elixir Mix Release Dockerfile without what detection found in mix.exs (OTP app name, Phoenix/Plug adapter, Ecto release module, and assets.deploy).",
+      { hint: "Run `opscrew design` again so detection reads mix.exs and mix.lock." },
+    );
+  }
+  const app = options.elixirApp;
+  const rawRelease =
+    options.app !== undefined ? options.app.releaseCommand : facts.build.releaseCommand;
+  // Never advertise a `mix ...` command in the Mix Release Dockerfile comment (`mix` is not
+  // shipped in the slim Debian runtime stage and `imageReleaseCommand` rejects it).
   const release =
-    options.app !== undefined
-      ? options.app.releaseCommand
-      : (facts.build.releaseCommand ?? elixirReleaseCommand(app));
+    rawRelease !== undefined && /^\s*(?:cd \S+ && )*\s*mix\b/.test(rawRelease)
+      ? elixirReleaseCommand(app)
+      : (rawRelease ?? elixirReleaseCommand(app));
   return elixirDockerfile(facts, {
     ...(options.app?.build === undefined ? {} : { build: options.app.build }),
     app,
@@ -340,22 +356,22 @@ function rubyDockerignore(dir: string): string[] {
 }
 
 /**
- * `.dockerignore` for an app with `facts`. The PHP and Ruby blocks go only into the build context
- * of OpsCrew's own Dockerfile (`dockerfile` true; the PHP runtimes' renderers, T8305 to T8308, and
- * the Ruby runtimes'), whose build installs `vendor/` or the gems itself: Railpack, Buildpacks and
- * the user's own Dockerfile keep the file they had. The Ruby block goes only with a Ruby runtime
- * (`rubyRuntime`, the plan's `app.build.rubyRuntime`): a Laravel or Django app with a `Gemfile`
- * keeps its `storage/` and `log/` folders in the build.
+ * `.dockerignore` for an app with `facts`. The PHP, Ruby, and Elixir blocks go only into the build
+ * context of OpsCrew's own Dockerfile (`dockerfile` true): Railpack, Buildpacks and the user's own
+ * Dockerfile keep the file they had. The Ruby block goes only with a Ruby runtime (`rubyRuntime`),
+ * and the Elixir block goes only when `elixir` is true (an Elixir Mix Release build): a Node.js
+ * plan whose repository happens to mention Elixir keeps its exact `.dockerignore`.
  */
 export function dockerignore(
   facts: ProjectFacts,
   dockerfile: boolean,
   rubyRuntime?: RubyRuntime,
+  elixir?: boolean,
 ): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
   const ruby = dockerfile && rubyRuntime !== undefined ? rubyDockerignore(appDirectory(facts)) : [];
-  const elixir = dockerfile && facts.languages.includes("elixir") ? ELIXIR_DOCKERIGNORE : [];
-  return [...DOCKERIGNORE, ...php, ...ruby, ...elixir, ""].join("\n");
+  const elixirBlock = dockerfile && elixir === true ? ELIXIR_DOCKERIGNORE : [];
+  return [...DOCKERIGNORE, ...php, ...ruby, ...elixirBlock, ""].join("\n");
 }
 
 /**
@@ -407,10 +423,22 @@ export function renderDockerAssets(
   facts: ProjectFacts,
   options: DockerAssetOptions,
 ): RenderedFile[] {
+  // When `app.build` is explicit, its runtime language is authoritative (never let `elixirApp` or
+  // incidental `facts.languages` override an explicit Node/Python/Ruby plan). Fall back to `facts`
+  // only when `app.build` is omitted.
+  const isElixir =
+    options.app?.build !== undefined
+      ? options.app.build.runtime.language === "elixir"
+      : facts.languages.includes("elixir");
   const context: RenderedFile[] = [
     {
       path: ".dockerignore",
-      content: dockerignore(facts, options.dockerfile !== false, options.app?.build?.rubyRuntime),
+      content: dockerignore(
+        facts,
+        options.dockerfile !== false,
+        options.app?.build?.rubyRuntime,
+        isElixir,
+      ),
       kind: "docker",
     },
     { path: ".env.example", content: envExample(facts), kind: "docker" },
@@ -429,10 +457,6 @@ export function renderDockerAssets(
   }
   // An Elixir Mix Release image next: a plain Plug app has no JS/Python stack, and a Phoenix app
   // with `assets/package.json` would otherwise read as a Node.js one.
-  const isElixir =
-    options.app?.build?.runtime.language === "elixir" ||
-    (options.elixirApp !== undefined && facts.languages.includes("elixir")) ||
-    (options.app?.build === undefined && facts.languages.includes("elixir"));
   if (isElixir) {
     return [{ path, content: elixirRuntimeImage(facts, options), kind: "docker" }, ...context];
   }

@@ -199,9 +199,11 @@ describe("elixirDockerfile", () => {
       "RUN mix release && rm -f _build/prod/rel/demo_phoenix/releases/COOKIE",
     );
     expect(s.build).toContain("find _build/prod/rel -name COOKIE -delete");
+    expect(s.build).toContain("s|^\\(export \\)\\?RELEASE_COOKIE=");
     expect(s.build).toContain(
-      "! grep -q 'releases/COOKIE' _build/prod/rel/demo_phoenix/bin/demo_phoenix",
+      "Could not patch RELEASE_COOKIE in bin/demo_phoenix (custom rel/ overlay?)",
     );
+    expect(s.build).toContain("sh -n _build/prod/rel/demo_phoenix/bin/demo_phoenix");
     expect(s.build).toContain("test -x _build/prod/rel/demo_phoenix/bin/demo_phoenix");
 
     // Runtime stage: pinned debian:bookworm-slim, minimal libs, uid 10001, hardened BEAM env, tini + release start
@@ -375,6 +377,68 @@ describe("elixirDockerfile", () => {
     expect(rejected.command).toBeUndefined();
     expect(rejected.notRun).toContain("Mix Release runtime image");
     expect(rejected.notRun).toContain('bin/<app> eval "<App>.Release.migrate"');
+
+    // Monorepo appDir: generated Mix Release copies the release to `/app`, so any `cd <dir> &&`
+    // prefix is stripped; user Dockerfiles keep `inAppFolder` behavior.
+    const monoPrefixed = facts({
+      monorepo: true,
+      appDir: "apps/api",
+      build: {
+        releaseCommand: 'cd apps/api && bin/demo_phoenix eval "DemoPhoenix.Release.migrate"',
+      },
+    });
+    expect(
+      imageReleaseCommand(monoPrefixed, undefined, {
+        builder: "generated-dockerfile",
+        runtime: { language: "elixir" },
+      }),
+    ).toEqual({ command: 'bin/demo_phoenix eval "DemoPhoenix.Release.migrate"' });
+    const monoSub = facts({
+      monorepo: true,
+      appDir: "apps/api",
+      build: {
+        releaseCommand: 'cd apps/api/sub && bin/demo_phoenix eval "DemoPhoenix.Release.migrate"',
+      },
+    });
+    expect(
+      imageReleaseCommand(monoSub, undefined, {
+        builder: "generated-dockerfile",
+        runtime: { language: "elixir" },
+      }),
+    ).toEqual({ command: 'bin/demo_phoenix eval "DemoPhoenix.Release.migrate"' });
+    expect(
+      imageReleaseCommand(monoSub, undefined, {
+        builder: "own-dockerfile",
+        runtime: { language: "elixir" },
+      }),
+    ).toEqual({ command: 'cd sub && bin/demo_phoenix eval "DemoPhoenix.Release.migrate"' });
+
+    // `elixirApp` is required (matches rubyApp / pythonApp) and never silently guessed
+    expect(() =>
+      renderDockerAssets(facts(), {
+        appPort: 4000,
+        healthPath: "/up",
+        app: {
+          build: {
+            builder: "generated-dockerfile",
+            chosen: "auto",
+            reason: "Elixir",
+            runtime: { language: "elixir", version: "1.18" },
+            probe: "bash",
+          },
+        },
+      }),
+    ).toThrow(/without what detection found in mix\.exs/);
+
+    // When `facts.build.releaseCommand` is `mix ecto.migrate`, Dockerfile comment uses the
+    // Ecto release hook instead of advertising `mix ecto.migrate`
+    const withMixCmd = renderDockerAssets(mixMigrate, {
+      appPort: 4000,
+      healthPath: "/up",
+      elixirApp: PHOENIX_BANDIT,
+    });
+    expect(withMixCmd[0]?.content).toContain('bin/demo_phoenix eval "DemoPhoenix.Release.migrate"');
+    expect(withMixCmd[0]?.content).not.toContain("mix ecto.migrate");
   });
 
   it("ships clean Phoenix (Bandit) and Plug (Cowboy) fixtures with zero embedded secrets", async () => {

@@ -415,6 +415,7 @@ export const IMAGES = {
   elixir118Otp27: {
     ref: "hexpm/elixir:1.18.6-erlang-27.3.4.21-debian-bookworm-20261218-slim@sha256:548099a1021005f745591cefc40b59c0204c976f53ced1fca397642389dbdef6",
   },
+  /** Latest upstream hexpm/elixir tag published for Elixir 1.18 + OTP 28 (1.18.4, bookworm 20260610). */
   elixir118Otp28: {
     ref: "hexpm/elixir:1.18.4-erlang-28.5.0.2-debian-bookworm-20260610-slim@sha256:00f337791840142d1fdfee29204848c6fc558982145524a3426803ee81763ee9",
   },

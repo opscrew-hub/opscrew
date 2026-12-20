@@ -206,4 +206,30 @@ describe("non-Elixir plans render byte-for-byte identically after feature 087 (S
       expect(rendered(c)).toEqual(rendered(c));
     }
   });
+
+  it("renders a Node plan whose facts.languages incidentally includes elixir byte-identical to a plain Node plan", () => {
+    const plainCase = CASES["Next.js, generated Dockerfile, Hetzner"] as Case;
+    const plan = planOf(plainCase);
+    const plainFiles = renderDockerAssets(plainCase.facts, {
+      appPort: plan.app.port ?? 3000,
+      healthPath: plan.app.healthPath ?? "/",
+      app: plan.app,
+      dockerfile: true,
+    });
+    const incidentalElixirFacts: ProjectFacts = {
+      ...plainCase.facts,
+      languages: [...plainCase.facts.languages, "elixir"],
+    };
+    const incidentalFiles = renderDockerAssets(incidentalElixirFacts, {
+      appPort: plan.app.port ?? 3000,
+      healthPath: plan.app.healthPath ?? "/",
+      app: plan.app,
+      dockerfile: true,
+      elixirApp: {
+        appName: "demo_phoenix",
+        phoenix: true,
+      },
+    });
+    expect(incidentalFiles).toEqual(plainFiles);
+  });
 });

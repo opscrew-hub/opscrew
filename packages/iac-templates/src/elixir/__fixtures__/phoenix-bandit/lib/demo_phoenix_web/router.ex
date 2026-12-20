@@ -33,6 +33,7 @@ defmodule DemoPhoenixWeb.Router do
   get "/slow" do
     conn = fetch_query_params(conn)
     seconds = conn.query_params |> Map.get("s", "3") |> String.to_integer()
+    IO.puts("opscrew_slow_started")
     Process.sleep(seconds * 1000)
     send_resp(conn, 200, "done")
   end
