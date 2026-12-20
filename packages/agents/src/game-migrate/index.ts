@@ -1,0 +1,57 @@
+/**
+ * Moving a game server between Docker (`docker-linuxgsm`) and native LinuxGSM on the same server
+ * (`opscrew game migrate`, feature 092).
+ */
+export {
+  diffObjectPaths,
+  dockerServicesMountingGameData,
+  type GameMigrateGitHubReader,
+  type LoadedMigrationPlans,
+  loadMigrationPlans,
+  nonRuntimePlanDiff,
+  RUNTIME_FIELDS,
+  readDestinationPlan,
+  readSourcePlanFromBranch,
+  stripRuntimeFields,
+} from "./plans";
+export {
+  buildGameMigrationPreview,
+  formatGameMigrationPreview,
+  type GameMigrationPreview,
+  type PreviewCarriedEntry,
+  type PreviewGameMigrationOptions,
+  type PreviewGameMigrationResult,
+  type PreviewPortRow,
+  type PreviewRenamedEntry,
+  type PreviewSkippedEntry,
+  previewGameMigration,
+} from "./preview";
+export {
+  type A2SBaselineProbe,
+  type A2SBaselineProbeOutcome,
+  type A2SBaselineResult,
+  assertNoGameMigrationRefusals,
+  computeCarriedBytes,
+  type DiskSpaceCheck,
+  diskReserveBytes,
+  evaluateDiskSpace,
+  evaluateGameMigrationRefusals,
+  evaluatePlanRefusals,
+  type GameMigrationRefusal,
+  type GameMigrationRefusalCode,
+  type GameMigrationRefusalContext,
+} from "./refusals";
+export {
+  ABORT_COMMAND as GAME_MIGRATE_ABORT_COMMAND,
+  DISCARD_COMMAND as GAME_MIGRATE_DISCARD_COMMAND,
+  type DowntimeEstimate,
+  estimateDowntime,
+  FINISH_COMMAND as GAME_MIGRATE_FINISH_COMMAND,
+  formatDowntimeEstimate,
+  formatPublicPort,
+  GAME_START_TIMEOUT_SECONDS,
+  MIGRATE_COMMAND as GAME_MIGRATE_COMMAND,
+  MIGRATION_COPY_RATE_BYTES_PER_SEC,
+  MIN_DISK_RESERVE_MB,
+  runtimeLabel as gameMigrationRuntimeLabel,
+} from "./texts";
