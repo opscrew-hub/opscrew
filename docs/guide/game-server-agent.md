@@ -73,8 +73,18 @@ game:
 - **Deployment:** systemd owns the game process and game ports. The deployment workflow checks
   the native service without building a game image or publishing the same ports in Compose.
   To change the installed game version, use LinuxGSM's update command as the game user.
-  Keep supporting services on the same host. OpsCrew refuses an in-place migration from
-  Docker. Back up the game and use a fresh dedicated host to switch runtimes.
+  OpsCrew refuses an in-place migration from Docker. Back up the game and use a fresh dedicated
+  host to switch runtimes.
+- **Supporting services on the game host:** any backing service (such as PostgreSQL, MariaDB, or
+  Valkey) placed on the bare-metal LinuxGSM host runs in Docker Compose and is published on
+  `127.0.0.1:<port>` only. A private-network address is added only when a device grant or standby
+  asks for one. PostgreSQL with a PgBouncer pooler publishes only its pooler on `127.0.0.1:6432`,
+  leaving PostgreSQL itself internal unless a device grant or standby needs it. The native game
+  running as `gamesrv-<app>` under systemd (and any mod or plugin it loads) connects to
+  `127.0.0.1:<port>` with the login in `/srv/apps/<app>/app.env` (readable only by `deploy`; copy
+  the values into the game's or plugin's config by hand, and update them after `opscrew rotate`).
+  Services placed on separate servers (`services[].server`) are published on their server's private
+  address over the private network instead.
 - **Hardened systemd unit (`opscrew-gamesrv-<app>.service`):** runs as `gamesrv-<app>` (system user
   with `nologin` shell) using `Type=oneshot` + `RemainAfterExit=yes` with `NoNewPrivileges=true`,
   `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `ReadWritePaths=/srv/gamesrv/<app>`,

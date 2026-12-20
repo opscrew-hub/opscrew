@@ -179,7 +179,10 @@ export {
   hasRemoteServices,
   linuxGsmProcessCommand,
   linuxGsmService,
+  NATIVE_GAME_LOOPBACK,
+  type NativeLocalService,
   type NativeRemoteService,
+  nativeLocalServices,
   nativeRemoteServices,
 } from "./runtime/linuxgsm";
 export {
