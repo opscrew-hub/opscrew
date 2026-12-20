@@ -99,6 +99,7 @@ import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
+import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
@@ -277,7 +278,12 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
-import { applyCloudLinuxGsm, applyOwnLinuxGsm, committedHasLinuxGsm } from "./linuxgsm";
+import {
+  applyCloudLinuxGsm,
+  applyOwnLinuxGsm,
+  committedHasLinuxGsm,
+  nativeToDockerWorldNote,
+} from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
@@ -1550,6 +1556,12 @@ async function provisionFlow(
   const hadLinuxGsm =
     plan.gameServer?.runtime !== "linuxgsm" &&
     (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner));
+  const nativeToDockerNote = hadLinuxGsm
+    ? nativeToDockerWorldNote(
+        plan,
+        await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+      )
+    : undefined;
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
@@ -1784,6 +1796,7 @@ async function provisionFlow(
             : undefined;
         return [
           ...first.hooks.approvalNotes(saved),
+          ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
           ...removalNotes(
             plan,
             saved,
@@ -3667,7 +3680,13 @@ export async function runProvision(
       "INVALID_INPUT",
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
-  if (plan !== undefined) requireNoMoveInProgress(plan);
+  if (plan !== undefined) {
+    requireNoMoveInProgress(plan);
+    if (hasGameMigration(plan)) {
+      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+      requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
+    }
+  }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

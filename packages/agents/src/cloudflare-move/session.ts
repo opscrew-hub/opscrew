@@ -14,7 +14,7 @@ import { resolveAccount } from "../domain/common";
 import { environmentDeployed } from "../environments/list";
 import { type CloudflareSetup, setupCloudflare, setupGitHub } from "../provision";
 import { existingStateEngine, githubClientFromToken, requireGitRepo } from "../shared";
-import { requireNoPreviews, requireNoRetarget } from "./checks";
+import { requireNoGameMigrationInEnvs, requireNoPreviews, requireNoRetarget } from "./checks";
 import { readMoveRecords, recordedMove } from "./record";
 import { A_TOKEN_VAR, B_TOKEN_VAR, bug, MOVE_COMMAND, refusal } from "./texts";
 import type {
@@ -317,6 +317,7 @@ export async function openMoveSession(
   const all = await readMoveRecords(paths);
   await requireNoPreviews(paths);
   await requireNoRetarget(paths, all);
+  await requireNoGameMigrationInEnvs(paths, all);
   const again = `then run \`${command}\` again`;
   const aToken = requireToken(
     deps,

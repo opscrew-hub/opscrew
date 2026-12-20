@@ -58,6 +58,7 @@ import { type ControllersStatus, controllerStatusReport } from "./controllers";
 import { type CryptStatus, cryptStatusReport } from "./crypt";
 import { type DeployState, deployStateReport } from "./deploys";
 import { drillStatusReport } from "./drill";
+import { type GameMigrationStatus, gameMigrationStatusReport } from "./game-migrate";
 import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } from "./home";
 import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
@@ -274,6 +275,8 @@ export interface ComponentStatusReport {
   awaitingTermination?: PendingEmailTermination[];
   /** Encryption at rest container state when `plan.dataEncryption` is enabled (081, FR-8119). */
   crypt?: CryptStatus;
+  /** Active game-server runtime migration step and any leftover aborted copies (092, FR-9270). */
+  gameMigration?: GameMigrationStatus;
 }
 
 /** One of the app's servers as `status` read it (feature 018). */
@@ -435,12 +438,19 @@ export async function componentStatusReport(
     options.services?.provider?.servers,
   );
   const crypt = serverless ? { lines: [] } : await cryptStatusReport(deps, plan, options);
+  const gameMigration = serverless
+    ? { lines: [] }
+    : await gameMigrationStatusReport(deps, plan, {
+        ...options,
+        checkServer: report.status !== undefined,
+      });
   return {
     ...report,
     lines: joinBlocks(
       report.lines,
       termination.lines,
       crypt.lines,
+      gameMigration.lines,
       deploys.lines,
       [...snapshots.lines, ...drills.lines],
       controllers.lines,
@@ -452,6 +462,9 @@ export async function componentStatusReport(
     ...(state.check !== undefined ? { check: state.check } : {}),
     ...(termination.awaiting.length > 0 ? { awaitingTermination: termination.awaiting } : {}),
     ...(crypt.crypt !== undefined ? { crypt: crypt.crypt } : {}),
+    ...(gameMigration.gameMigration !== undefined
+      ? { gameMigration: gameMigration.gameMigration }
+      : {}),
   };
 }
 

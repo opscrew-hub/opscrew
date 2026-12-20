@@ -3,6 +3,12 @@
  * (`opscrew game migrate`, feature 092).
  */
 export {
+  type GameMigrationInProgress,
+  gameMigrationInProgress,
+  hasGameMigration,
+  requireNoGameMigration,
+} from "./guard";
+export {
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
   type LoadedMigrationPlans,
