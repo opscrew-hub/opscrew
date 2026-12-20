@@ -301,6 +301,105 @@ describe("design: compiled & JVM/CLR runtimes end-to-end (T8807)", () => {
     expect(result.plan.app.build?.builder).toBe("generated-dockerfile");
   });
 
+  it("recognizes scripts referenced by declared plan commands (workers, command healthCheck) and shell operators (;, &&, |) as high fail-closed (R3 B1, I1)", async () => {
+    // Declared worker command differs from facts.build.startCommand and chains with `&&` / `;` / `|`
+    for (const workerCmd of ["./start.sh;", "./start.sh&&true", "exec ./start.sh|cat"]) {
+      const facts = makeFacts({
+        name: "shop-java-declared-cmd",
+        languages: ["java"],
+        packageManager: "none",
+        frameworks: [{ name: "spring-boot", path: "." }],
+        appKind: "api",
+        port: 8080,
+        runtimeVersions: { java: "21" },
+        build: { startCommand: "java -jar app.jar" },
+      });
+      const deps = await setupCompiledRepo(facts, {
+        "pom.xml": SPRING_POM,
+        "start.sh":
+          "#!/bin/sh\njava -agentlib:jdwp=transport=dt_socket,server=y,address=*:5005 -jar app.jar\n",
+        "opscrew/declared.yaml": [
+          "schemaVersion: 1",
+          "processes:",
+          "  workers:",
+          "    - name: jobs",
+          `      command: "${workerCmd}"`,
+          "",
+        ].join("\n"),
+      });
+      await expect(runDesign(deps, { catalog: euCatalog() }), workerCmd).rejects.toThrow(/JDWP/);
+    }
+
+    // Declared healthCheck command referencing ./start.sh also stays fail-closed
+    const hcFacts = makeFacts({
+      name: "shop-java-hc-cmd",
+      languages: ["java"],
+      packageManager: "none",
+      frameworks: [{ name: "spring-boot", path: "." }],
+      appKind: "api",
+      port: 8080,
+      runtimeVersions: { java: "21" },
+      build: { startCommand: "java -jar app.jar" },
+    });
+    const depsHc = await setupCompiledRepo(hcFacts, {
+      "pom.xml": SPRING_POM,
+      "start.sh":
+        "#!/bin/sh\njava -agentlib:jdwp=transport=dt_socket,server=y,address=*:5005 -jar app.jar\n",
+      "opscrew/declared.yaml": [
+        "schemaVersion: 1",
+        "app:",
+        "  healthCheck:",
+        "    kind: command",
+        '    command: "./start.sh"',
+        "",
+      ].join("\n"),
+    });
+    await expect(runDesign(depsHc, { catalog: euCatalog() })).rejects.toThrow(/JDWP/);
+  });
+
+  it("fails closed on a Railpack Java app with a hardcoded config secret while keeping clean Railpack plans byte-identical (R3 I2)", async () => {
+    const secretVal = fakeSecret("generic-password");
+    const facts = makeFacts({
+      name: "shop-java-railpack",
+      languages: ["java"],
+      packageManager: "none",
+      frameworks: [{ name: "spring-boot", path: "." }],
+      appKind: "api",
+      port: 8080,
+      runtimeVersions: { java: "21" },
+    });
+    const deps = await setupCompiledRepo(facts, {
+      "pom.xml": SPRING_POM,
+      "src/main/resources/application.properties": "server.port=8080\n",
+      "opscrew/declared.yaml": "schemaVersion: 1\napp:\n  build:\n    builder: railpack\n",
+    });
+
+    // Clean Railpack Java plan succeeds and stays byte-identical on re-design with no compiled fields
+    const clean1 = await runDesign(deps, { catalog: euCatalog() });
+    const yaml1 = await readFile(deps.paths.files.plan, "utf8");
+    expect(clean1.plan.app.build).toMatchObject({
+      builder: "railpack",
+      chosen: "user",
+      probe: "bash",
+      runtime: { language: "java", version: "21" },
+    });
+    expect(clean1.plan.app.build?.jvmMaxRamPercentage).toBeUndefined();
+    const clean2 = await runDesign(deps, { catalog: euCatalog() });
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(yaml1);
+    expect(clean2.plan.app.build).toEqual(clean1.plan.app.build);
+
+    // Adding a hardcoded secret in application.properties fails closed even on Railpack (and never leaks the secret)
+    await writeFile(
+      join(deps.paths.root, "src/main/resources/application.properties"),
+      `server.port=8080\nspring.datasource.password=${secretVal}\n`,
+      "utf8",
+    );
+    const err = await runDesign(deps, { catalog: euCatalog() }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).message).toContain("Hardcoded secret");
+    expect((err as OpsCrewError).message).not.toContain(secretVal);
+  });
+
   it("opts .NET into Native AOT chiseled Dockerfile via declared.yaml + --set build.dotnetNativeAot=true", async () => {
     const facts = makeFacts({
       name: "shop-dotnet",

@@ -552,6 +552,7 @@ export async function checkCompiledApp(
   const planCommands = [
     facts.build.startCommand,
     plan.app.releaseCommand,
+    plan.app.healthCheck?.kind === "command" ? plan.app.healthCheck.command : undefined,
     ...plan.processes.workers.map((w) => w.command),
     ...plan.processes.cron.map((c) => c.command),
   ].filter((cmd): cmd is string => typeof cmd === "string" && cmd.trim() !== "");
@@ -568,7 +569,7 @@ export async function checkCompiledApp(
     const repoPath = under(dir, script).replace(/^\.\//, "");
     if (await addIfExists(repoPath)) {
       const escaped = script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const referenced = new RegExp(`(?:^|[\\s/"'\\\\])${escaped}(?=$|[\\s"'\\]])`, "m").test(
+      const referenced = new RegExp(`(?:^|[\\s/"'\\\\&;|])${escaped}(?=$|[\\s"'\\]&;|])`, "m").test(
         referenceText,
       );
       if (!referenced) {
