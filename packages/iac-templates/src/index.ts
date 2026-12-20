@@ -182,6 +182,18 @@ export {
   type NativeRemoteService,
   nativeRemoteServices,
 } from "./runtime/linuxgsm";
+export {
+  type LinuxGsmPortFileFormat,
+  type LinuxGsmPortFileTarget,
+  type LinuxGsmPortsCheckResult,
+  type LinuxGsmPortsDiff,
+  type LinuxGsmPortsErrorResult,
+  type LinuxGsmPortsHelper,
+  type LinuxGsmPortsInput,
+  type LinuxGsmPortsMode,
+  type LinuxGsmPortsWriteResult,
+  renderLinuxGsmPortsHelper,
+} from "./runtime/linuxgsm-ports";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
