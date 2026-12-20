@@ -23,7 +23,7 @@ import {
   readFixtureFiles,
   walkFixtureTree,
 } from "./__fixtures__/game-migrate";
-import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
+import { BASH_AVAILABLE, ShellHarness, type ShellResult } from "./__fixtures__/shell-harness";
 import {
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   type GameMigrateStepParams,
@@ -304,6 +304,26 @@ function parseHarnessState(h: ShellHarness, rawJson: string) {
   return parseGameMigrateState(normalized);
 }
 
+/**
+ * Runs `script` in `ShellHarness` while preserving the logical symlink-target prefixes `OLD_HOME`
+ * and `NEW_HOME` (`/srv/gamesrv/<app>`, `/data`): `ShellHarness.rooted()` rewrites every `/srv`
+ * to `${h.root}/srv` so real filesystem I/O stays sandboxed, whereas symlink targets created by
+ * `nativeValheim()` / `dockerArmar()` point to logical paths without `${h.root}`.
+ */
+function runCopyScript(h: ShellHarness, script: string): ShellResult {
+  const escapedRoot = h.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const rooted = h
+    .rooted(script)
+    .replace(new RegExp(`^(OLD_HOME|NEW_HOME)='${escapedRoot}/srv/`, "gm"), "$1='/srv/");
+  const file = join(h.dir, "script.sh");
+  writeFileSync(file, rooted);
+  const run = spawnSync("sh", [`${h.root}/script.sh`], {
+    cwd: join(h.dir, "work"),
+    encoding: "utf8",
+  });
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
 describe("T9206 shared helpers (pure TypeScript)", () => {
   it("maps carried archive entries cleanly for both directions", () => {
     expect(carriedArchiveEntries("docker", [".steam", "config-lgsm", "serverfiles"])).toEqual([
@@ -580,6 +600,7 @@ describe.skipIf(!HAS_GNU_TOOLS)(
   "T9206 backup, shared copy helpers and seed-docker in ShellHarness (requires Bash and GNU tar/find)",
   () => {
     let h: ShellHarness;
+    const run = (script: string) => runCopyScript(h, script);
 
     beforeEach(() => {
       h = new ShellHarness();
@@ -595,12 +616,12 @@ describe.skipIf(!HAS_GNU_TOOLS)(
       const scripts = gameMigrateStepScripts(stepFor(params));
 
       // Before backup, check reports state=change
-      const preCheck = h.run(scripts.check);
+      const preCheck = run(scripts.check);
       expect(preCheck.status, preCheck.stderr).toBe(0);
       expect(preCheck.stdout.trim()).toBe("state=change");
 
       // Run backup apply
-      const applyRes = h.run(scripts.apply);
+      const applyRes = run(scripts.apply);
       expect(applyRes.status, applyRes.stderr).toBe(0);
 
       // Must have run tar & scans as gamesrv-valheim through runuser
@@ -671,11 +692,11 @@ describe.skipIf(!HAS_GNU_TOOLS)(
       expect(state.events.some((e) => e.phase === "backup" && e.outcome === "ok")).toBe(true);
 
       // Verify passes while source is unchanged
-      const verifyRes = h.run(scripts.verify);
+      const verifyRes = run(scripts.verify);
       expect(verifyRes.status, verifyRes.stderr).toBe(0);
 
       // Re-running check now reports state=in-place
-      const postCheck = h.run(scripts.check);
+      const postCheck = run(scripts.check);
       expect(postCheck.status, postCheck.stderr).toBe(0);
       expect(postCheck.stdout.trim()).toBe("state=in-place");
 
@@ -695,7 +716,7 @@ describe.skipIf(!HAS_GNU_TOOLS)(
       const original = readFileSync(cfgPath, "utf8");
       writeFileSync(cfgPath, original.replace("2456", "2457"), "utf8");
 
-      const failedVerify = h.run(scripts.verify);
+      const failedVerify = run(scripts.verify);
       expect(failedVerify.status).not.toBe(0);
       expect(failedVerify.stderr).toMatch(/compare|differ|match/i);
 
@@ -727,7 +748,7 @@ exit $rc`,
       const scripts = gameMigrateStepScripts(
         stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" }),
       );
-      const res = h.run(scripts.apply);
+      const res = run(scripts.apply);
       expect(res.status).not.toBe(0);
       expect(res.stderr).toMatch(/compare|differ|match/i);
       tree.dispose();
@@ -739,7 +760,7 @@ exit $rc`,
       const scripts = gameMigrateStepScripts(
         stepFor({ ...DOCKER_TO_NATIVE_BASE, phase: "backup" }),
       );
-      const res = h.run(scripts.apply);
+      const res = run(scripts.apply);
       expect(res.status).not.toBe(0);
       expect(res.stderr).toMatch(/hard link/i);
       tree.dispose();
@@ -772,7 +793,7 @@ exec '${realFind}' "$@"`,
         const scripts = gameMigrateStepScripts(
           stepFor({ ...DOCKER_TO_NATIVE_BASE, phase: "backup" }),
         );
-        const res = h.run(scripts.apply);
+        const res = run(scripts.apply);
         expect(res.status, `kind ${kind} must fail`).not.toBe(0);
         expect(res.stderr).toMatch(expectedPattern);
       }
@@ -788,7 +809,7 @@ exec '${realFind}' "$@"`,
         const scripts = gameMigrateStepScripts(
           stepFor({ ...DOCKER_TO_NATIVE_BASE, phase: "backup" }),
         );
-        const res = h.run(scripts.apply);
+        const res = run(scripts.apply);
         expect(res.status).not.toBe(0);
         expect(res.stderr).toMatch(/pipe|fifo/i);
         tree.dispose();
@@ -803,7 +824,7 @@ exec '${realFind}' "$@"`,
         const scripts = gameMigrateStepScripts(
           stepFor({ ...DOCKER_TO_NATIVE_BASE, phase: "backup" }),
         );
-        const res = h.run(scripts.apply);
+        const res = run(scripts.apply);
         expect(res.status).not.toBe(0);
         expect(res.stderr).toMatch(/symbolic link|outside/i);
         tree.dispose();
@@ -821,7 +842,7 @@ exec '${realFind}' "$@"`,
       const scripts = gameMigrateStepScripts(
         stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" }),
       );
-      const res = h.run(scripts.apply);
+      const res = run(scripts.apply);
       expect(res.status).not.toBe(0);
       expect(res.stderr).toMatch(/free.*space|disk space/i);
       tree.dispose();
@@ -839,15 +860,15 @@ exec '${realFind}' "$@"`,
       const scripts = gameMigrateStepScripts(
         stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" }),
       );
-      expect(h.run(scripts.check).stdout.trim()).toBe("state=change");
+      expect(run(scripts.check).stdout.trim()).toBe("state=change");
 
-      const applyRes = h.run(scripts.apply);
+      const applyRes = run(scripts.apply);
       expect(applyRes.status, applyRes.stderr).toBe(0);
       expect(h.exists(`${moveDir}/.source.tar.tmp.9999`)).toBe(false);
 
-      const verifyRes = h.run(scripts.verify);
+      const verifyRes = run(scripts.verify);
       expect(verifyRes.status, verifyRes.stderr).toBe(0);
-      expect(h.run(scripts.check).stdout.trim()).toBe("state=in-place");
+      expect(run(scripts.check).stdout.trim()).toBe("state=in-place");
 
       tree.dispose();
     }, 120_000);
@@ -860,7 +881,7 @@ exec '${realFind}' "$@"`,
       );
 
       // 1. Produce a verified backup first
-      expect(h.run(scripts.apply).status).toBe(0);
+      expect(run(scripts.apply).status).toBe(0);
       const archiveRel = gameMigrateArchivePath("valheim", MIGRATION_ID);
       const shaRel = gameMigrateArchiveShaPath("valheim", MIGRATION_ID);
       const manifestRel = gameMigrateManifestPath("valheim", MIGRATION_ID);
@@ -876,7 +897,7 @@ exec '${realFind}' "$@"`,
         `printf 'Filesystem 1-blocks Used Available Capacity Mounted on\\n/dev/vda1 10000000 9999000 1000 99%% /\\n'`,
         { log: false },
       );
-      const lowSpaceRes = h.run(scripts.apply);
+      const lowSpaceRes = run(scripts.apply);
       expect(lowSpaceRes.status).not.toBe(0);
       expect(readFileSync(h.native(archiveRel)).equals(origArchive)).toBe(true);
       expect(h.read(shaRel)).toBe(origSha);
@@ -895,7 +916,7 @@ exec '${realFind}' "$@"`,
         const parsed = JSON.parse(origState ?? "{}") as Record<string, unknown>;
         parsed.status = status;
         h.write(stateRel, JSON.stringify(parsed));
-        const res = h.run(scripts.apply);
+        const res = run(scripts.apply);
         expect(res.status, `status ${status} must be refused`).not.toBe(0);
         expect(res.stderr).toMatch(/Refusing to overwrite backup|in-progress/i);
         expect(readFileSync(h.native(archiveRel)).equals(origArchive)).toBe(true);
@@ -911,7 +932,7 @@ exec '${realFind}' "$@"`,
         outcome: "started",
       });
       h.write(stateRel, JSON.stringify(withLaterPhase));
-      const laterRes = h.run(scripts.apply);
+      const laterRes = run(scripts.apply);
       expect(laterRes.status).not.toBe(0);
       expect(laterRes.stderr).toMatch(/later phase "seed-docker"/i);
       expect(readFileSync(h.native(archiveRel)).equals(origArchive)).toBe(true);
@@ -924,13 +945,13 @@ exec '${realFind}' "$@"`,
       const tree = nativeValheim({ dir: srcPath, app: "valheim" });
       h.stub("flock", "exit 1", { log: false });
 
-      const backupRes = h.run(
+      const backupRes = run(
         gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply,
       );
       expect(backupRes.status).not.toBe(0);
       expect(backupRes.stderr).toMatch(/already in progress/i);
 
-      const seedRes = h.run(
+      const seedRes = run(
         gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" })).apply,
       );
       expect(seedRes.status).not.toBe(0);
@@ -949,7 +970,7 @@ exec '${realFind}' "$@"`,
       const backupScripts = gameMigrateStepScripts(
         stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" }),
       );
-      expect(h.run(backupScripts.apply).status).toBe(0);
+      expect(run(backupScripts.apply).status).toBe(0);
 
       // Pre-create an empty root-owned destination folder (as Docker's held deploy would)
       mkdirSync(dstPath, { recursive: true });
@@ -959,9 +980,9 @@ exec '${realFind}' "$@"`,
       const seedScripts = gameMigrateStepScripts(
         stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" }),
       );
-      expect(h.run(seedScripts.check).stdout.trim()).toBe("state=change");
+      expect(run(seedScripts.check).stdout.trim()).toBe("state=change");
 
-      const seedApply = h.run(seedScripts.apply);
+      const seedApply = run(seedScripts.apply);
       expect(seedApply.status, seedApply.stderr).toBe(0);
 
       // Must have handed destination folder to deploy before extracting as deploy
@@ -975,9 +996,9 @@ exec '${realFind}' "$@"`,
       expect((h.read(markerRel) ?? "").trim()).toBe("copied");
 
       // Verify passes, and running check again reports state=in-place
-      const seedVerify = h.run(seedScripts.verify);
+      const seedVerify = run(seedScripts.verify);
       expect(seedVerify.status, seedVerify.stderr).toBe(0);
-      expect(h.run(seedScripts.check).stdout.trim()).toBe("state=in-place");
+      expect(run(seedScripts.check).stdout.trim()).toBe("state=in-place");
 
       // Compare extracted paths against golden.json (filtering symlinks on Windows where linksCreated=false)
       const extractedPaths = walkFixtureTree(dstPath);
@@ -1038,8 +1059,8 @@ exec '${realFind}' "$@"`,
 
       // Tampering with one byte in destination causes verify to fail and check to report state=change
       writeFileSync(join(dstPath, "config-lgsm", "vhserver", "common.cfg"), "tampered\n", "utf8");
-      expect(h.run(seedScripts.verify).status).not.toBe(0);
-      expect(h.run(seedScripts.check).stdout.trim()).toBe("state=change");
+      expect(run(seedScripts.verify).status).not.toBe(0);
+      expect(run(seedScripts.check).stdout.trim()).toBe("state=change");
 
       tree.dispose();
     }, 120_000);
@@ -1050,7 +1071,7 @@ exec '${realFind}' "$@"`,
       const tree = nativeValheim({ dir: srcPath, app: "valheim" });
 
       expect(
-        h.run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
+        run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
           .status,
       ).toBe(0);
 
@@ -1060,7 +1081,7 @@ exec '${realFind}' "$@"`,
 
       // 1. Non-empty destination folder is refused and existing file stays untouched
       h.write("/srv/apps/valheim/game-data/data/existing.txt", "keep-me\n");
-      const nonEmptyRes = h.run(seedScripts.apply);
+      const nonEmptyRes = run(seedScripts.apply);
       expect(nonEmptyRes.status).not.toBe(0);
       expect(nonEmptyRes.stderr).toMatch(/already holds files/i);
       expect(readFileSync(join(dstPath, "existing.txt"), "utf8")).toBe("keep-me\n");
@@ -1068,7 +1089,7 @@ exec '${realFind}' "$@"`,
       // 2. Empty destination owned by unexpected uid (e.g. 999 / gamesrv) is refused
       h.run(`rm -f '${h.posix("/srv/apps/valheim/game-data/data/existing.txt")}'`);
       h.write("/state/default-dest-uid", "999");
-      const badOwnerRes = h.run(seedScripts.apply);
+      const badOwnerRes = run(seedScripts.apply);
       expect(badOwnerRes.status).not.toBe(0);
       expect(badOwnerRes.stderr).toMatch(/not root or deploy/i);
 
@@ -1080,7 +1101,7 @@ exec '${realFind}' "$@"`,
       const tree = nativeValheim({ dir: srcPath, app: "valheim" });
 
       expect(
-        h.run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
+        run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
           .status,
       ).toBe(0);
 
@@ -1088,7 +1109,7 @@ exec '${realFind}' "$@"`,
       const archiveAbs = h.native(gameMigrateArchivePath("valheim", MIGRATION_ID));
       writeFileSync(archiveAbs, Buffer.concat([readFileSync(archiveAbs), Buffer.from("corrupt")]));
 
-      const seedRes = h.run(
+      const seedRes = run(
         gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" })).apply,
       );
       expect(seedRes.status).not.toBe(0);
@@ -1103,7 +1124,7 @@ exec '${realFind}' "$@"`,
       const tree = nativeValheim({ dir: srcPath, app: "valheim" });
 
       expect(
-        h.run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
+        run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
           .status,
       ).toBe(0);
 
@@ -1124,14 +1145,14 @@ exec '${realFind}' "$@"`,
       const seedScripts = gameMigrateStepScripts(
         stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" }),
       );
-      const retryRes = h.run(seedScripts.apply);
+      const retryRes = run(seedScripts.apply);
       expect(retryRes.status, retryRes.stderr).toBe(0);
       expect(h.exists("/srv/apps/valheim/game-data/data/partial.tmp")).toBe(false);
-      expect(h.run(seedScripts.verify).status).toBe(0);
+      expect(run(seedScripts.verify).status).toBe(0);
 
       // Once the LAST seed-docker event is "ok" (not "started"), a non-empty destination is refused again
       h.write("/srv/apps/valheim/game-data/data/stray.txt", "do-not-wipe");
-      const postOkRes = h.run(seedScripts.apply);
+      const postOkRes = run(seedScripts.apply);
       expect(postOkRes.status).not.toBe(0);
       expect(postOkRes.stderr).toMatch(/already holds files/i);
       expect(h.exists("/srv/apps/valheim/game-data/data/stray.txt")).toBe(true);
@@ -1144,7 +1165,7 @@ exec '${realFind}' "$@"`,
       const tree = nativeValheim({ dir: srcPath, app: "valheim" });
 
       expect(
-        h.run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
+        run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
           .status,
       ).toBe(0);
 
@@ -1154,7 +1175,7 @@ exec '${realFind}' "$@"`,
       mf.entries.pop();
       h.write(manifestRel, `${JSON.stringify(mf, null, 2).replace(/\{\n\s+"kind"/g, '{"kind"')}\n`);
 
-      const seedRes = h.run(
+      const seedRes = run(
         gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" })).apply,
       );
       expect(seedRes.status).not.toBe(0);
@@ -1173,7 +1194,7 @@ exec '${realFind}' "$@"`,
       const backupScripts = gameMigrateStepScripts(
         stepFor({ ...DOCKER_TO_NATIVE_BASE, phase: "backup" }),
       );
-      const bRes = h.run(backupScripts.apply);
+      const bRes = run(backupScripts.apply);
       expect(bRes.status, bRes.stderr).toBe(0);
 
       // Pre-populate native home with launcher & linuxgsm.sh as T9207 does before seeding
@@ -1210,7 +1231,7 @@ extract_migrated_archive "$DEST_ROOT" "$DEST_OWNER" "$ARCHIVE_FILE" "$FROM_RUNTI
 rewrite_migrated_links "$DEST_ROOT" "$DEST_OWNER" "$FROM_RUNTIME" "$TO_RUNTIME" "$OLD_HOME" "$NEW_HOME"
 verify_migrated_manifest "$DEST_ROOT" "$DEST_OWNER" "$MANIFEST_FILE" "$FROM_RUNTIME" "$TO_RUNTIME" "$OLD_HOME" "$NEW_HOME" 0`,
       );
-      const sRes = h.run(seedScript);
+      const sRes = run(seedScript);
       expect(sRes.status, sRes.stderr).toBe(0);
 
       // Verify renamed configs and carried files arrived alongside launcher
@@ -1223,6 +1244,14 @@ verify_migrated_manifest "$DEST_ROOT" "$DEST_OWNER" "$MANIFEST_FILE" "$FROM_RUNT
       expect(readFileSync(join(dstPath, "serverfiles", "profile", "save.bin"), "utf8")).toContain(
         "SYNTHETIC-ARMA-SAVE-v1",
       );
+      if (tree.linksCreated) {
+        expect(readlinkSync(join(dstPath, ".steam", "abs-link"))).toBe(
+          "/srv/gamesrv/armar/serverfiles/ArmaReforgerServer",
+        );
+        expect(readlinkSync(join(dstPath, ".steam", "relative-link"))).toBe(
+          "../serverfiles/ArmaReforgerServer",
+        );
+      }
       // Skipped Docker entries are absent
       expect(existsSync(join(dstPath, ".machine-id"))).toBe(false);
       expect(existsSync(join(dstPath, "data"))).toBe(false);
@@ -1249,11 +1278,10 @@ verify_migrated_manifest "$DEST_ROOT" "$DEST_OWNER" "$MANIFEST_FILE" "$FROM_RUNT
         symlinkSync("../serverfiles/valheim_server.x86_64", join(srcPath, ".steam", "rel-link"));
 
         expect(
-          h.run(
-            gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply,
-          ).status,
+          run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
+            .status,
         ).toBe(0);
-        const seedRes = h.run(
+        const seedRes = run(
           gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" })).apply,
         );
         expect(seedRes.status, seedRes.stderr).toBe(0);
