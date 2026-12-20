@@ -3,6 +3,27 @@
  * (`opscrew game migrate`, feature 092).
  */
 export {
+  type A2sComparisonResult,
+  type CreateA2sBaselineProbeOptions,
+  checkDestinationListeners,
+  compareA2sToBaseline,
+  containerPublishesPort,
+  createA2sBaselineProbe,
+  type DestinationCheckFailureCode,
+  type DestinationCheckResult,
+  GAME_MIGRATION_CHECK_POLL_INTERVAL_MS,
+  GAME_MIGRATION_CHECK_TIMEOUT_MS,
+  GAME_MIGRATION_STABLE_UPTIME_MS,
+  type ProbeA2sBaselineOptions,
+  probeA2sBaseline,
+  type RequireA2sBaselineBeforeHoldInput,
+  requireA2sBaselineBeforeHold,
+  resolveMigrationServerAddress,
+  toStoredBaseline,
+  type WaitForDestinationCheckOptions,
+  waitForDestinationCheck,
+} from "./check";
+export {
   dockerServicesMountingGameData,
   type GameMigrateGitHubReader,
   type LoadedMigrationPlans,
