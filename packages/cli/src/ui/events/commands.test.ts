@@ -342,7 +342,7 @@ describe("questions in event mode", () => {
               }
               break;
           }
-          unexpected.push(`${ask.kind}: ${"message" in ask ? ask.message : ask.title}`);
+          unexpected.push(JSON.stringify(ask));
           return { id: ask.id, cancel: true };
         },
         "provision",

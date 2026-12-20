@@ -178,7 +178,7 @@ describe("resultLine", () => {
   it("keeps each run's failure and plan hash to its own context", () => {
     const failed = createTestContext();
     recordFailure(failed, new OpsCrewError("APPROVAL_REFUSED", "Refused."));
-    recordPlans(failed, HASH);
+    recordPlans(failed, [{ label: "infrastructure", hash: HASH }]);
     const other = createTestContext();
     expect(resultLine(other, 0)).toEqual({ type: "result", ok: true, exitCode: 0 });
     expect(resultLine(other, 1)).toEqual({ type: "result", ok: false, exitCode: 1 });
