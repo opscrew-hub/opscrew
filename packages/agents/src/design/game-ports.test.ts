@@ -1,0 +1,280 @@
+import type { HostFacts } from "@opscrew/connector-ssh-host";
+import { BESZEL_PORT, PORTAINER_PORT, TUNNEL_ORIGIN_PORT } from "@opscrew/iac-templates";
+import { type DeployPlan, GameServerSchema, LinuxGsmPortsSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { createdServerFacts, secondAppRecord, testPlan } from "../testing";
+import { pickGamePortOffset, type TakenPorts, takenPorts } from "./game-ports";
+
+/** Valheim's ports (plan.md D2): the game port, and the query port the game derives from it. */
+const valheim = LinuxGsmPortsSchema.parse([
+  { name: "game", protocol: "udp", default: 2456, set: [{ lgsm: "port" }] },
+  { name: "query", protocol: "udp", default: 2457, set: "derived" },
+]);
+
+/** Arma Reforger's ports (plan.md D2), with RCON on the loopback address only. */
+const reforger = LinuxGsmPortsSchema.parse([
+  {
+    name: "game",
+    protocol: "udp",
+    default: 2001,
+    set: [{ file: "armarserver_config.json", format: "json", pointer: "/bindPort" }],
+  },
+  {
+    name: "query",
+    protocol: "udp",
+    default: 17777,
+    set: [{ file: "armarserver_config.json", format: "json", pointer: "/a2s/port" }],
+  },
+  { name: "rcon", protocol: "udp", default: 19999, public: false, set: "derived" },
+]);
+
+const taken = (entries: Record<string, string>): TakenPorts => new Map(Object.entries(entries));
+
+/** A server OpsCrew created, with nothing on it but SSH, and `more` of its facts. */
+function facts(more: Partial<HostFacts> = {}): HostFacts {
+  return { ...createdServerFacts(), ...more };
+}
+
+const ADDON = {
+  installed: true,
+  composeSha256: null,
+  running: true,
+  secretFile: false,
+  dataVolume: false,
+  tunnelId: null,
+};
+
+describe("pickGamePortOffset", () => {
+  it("keeps the defaults when they are free", () => {
+    expect(pickGamePortOffset(valheim, taken({}))).toEqual({ offset: 0 });
+    // Ports the game doesn't use don't move it.
+    expect(pickGamePortOffset(valheim, taken({ "2456/tcp": "SSH" }))).toEqual({ offset: 0 });
+  });
+
+  it("moves Valheim's two ports by 10 when 2456/udp is held", () => {
+    expect(pickGamePortOffset(valheim, taken({ "2456/udp": 'the app "first"' }))).toEqual({
+      offset: 10,
+    });
+    // The derived query port counts as much as the game port.
+    expect(pickGamePortOffset(valheim, taken({ "2457/udp": "java" }))).toEqual({ offset: 10 });
+    // The smallest multiple of 10 that frees both.
+    const held = taken({ "2456/udp": "a", "2467/udp": "b", "2477/udp": "c" });
+    expect(pickGamePortOffset(valheim, held)).toEqual({ offset: 30 });
+  });
+
+  it("moves the offset for a held port the game only uses on the loopback address", () => {
+    expect(pickGamePortOffset(reforger, taken({ "19999/udp": "java" }))).toEqual({ offset: 10 });
+  });
+
+  it("keeps an installed game's offset while its ports are free, even when a smaller one is", () => {
+    expect(pickGamePortOffset(valheim, taken({}), 10)).toEqual({ offset: 10 });
+    expect(pickGamePortOffset(valheim, taken({ "2476/udp": "java" }), 10)).toEqual({ offset: 10 });
+  });
+
+  it("refuses an installed game whose port is now held, naming the holder", () => {
+    const result = pickGamePortOffset(valheim, taken({ "2467/udp": 'the app "inventory"' }), 10);
+    expect(result).toEqual({
+      refused: expect.stringContaining('2467/udp is held by the app "inventory"'),
+    });
+    if (!("refused" in result)) throw new Error("expected a refusal");
+    expect(result.refused).toContain("portOffset 10");
+    expect(result.refused).toContain("2466/udp and 2467/udp");
+  });
+
+  it("refuses when no offset up to 1000 frees every port, naming every holder", () => {
+    const all: Record<string, string> = {};
+    for (let offset = 0; offset <= 1000; offset += 10) {
+      all[`${2456 + offset}/udp`] = offset % 20 === 0 ? 'the app "first"' : "the program java";
+    }
+    const result = pickGamePortOffset(valheim, taken(all));
+    if (!("refused" in result)) throw new Error("expected a refusal");
+    expect(result.refused).toContain("No portOffset from 0 to 1000");
+    expect(result.refused).toContain('the app "first" and the program java');
+  });
+
+  it("skips an offset that would move a port over 65535", () => {
+    const high = LinuxGsmPortsSchema.parse([
+      { name: "game", protocol: "udp", default: 65530, set: [{ lgsm: "port" }] },
+    ]);
+    const result = pickGamePortOffset(high, taken({ "65530/udp": "java" }));
+    if (!("refused" in result)) throw new Error("expected a refusal");
+    expect(result.refused).toContain("the program java");
+  });
+});
+
+describe("takenPorts", () => {
+  it("counts SSH's ports and OpsCrew's web ports", () => {
+    const sshd = createdServerFacts().sshd;
+    if (sshd === null) throw new Error("expected sshd");
+    const ports = takenPorts(
+      facts({ sshd: { ...sshd, ports: [22, 2222] } }),
+      undefined,
+      [],
+      "game",
+    );
+    expect(ports.get("22/tcp")).toBe("SSH");
+    expect(ports.get("2222/tcp")).toBe("SSH");
+    expect(ports.get("80/tcp")).toBe("OpsCrew's web edge");
+    expect(ports.get("443/tcp")).toBe("OpsCrew's web edge");
+    expect(ports.get("443/udp")).toBe("OpsCrew's web edge");
+  });
+
+  it("counts listeners on every address, the loopback one too, but not this game's own", () => {
+    const base = createdServerFacts();
+    const ports = takenPorts(
+      facts({
+        listeners: [
+          ...base.listeners,
+          { proto: "udp", address: "127.0.0.1", port: 19999, process: "java" },
+          {
+            proto: "udp",
+            address: "0.0.0.0",
+            port: 2456,
+            process: "valheim",
+            linuxGsmApp: "first",
+          },
+          { proto: "udp", address: "0.0.0.0", port: 2466, process: "valheim", linuxGsmApp: "game" },
+          { proto: "tcp", address: "0.0.0.0", port: 8081, process: "docker-proxy" },
+          { proto: "udp", address: "0.0.0.0", port: 3000, process: "" },
+        ],
+      }),
+      undefined,
+      [],
+      "game",
+    );
+    expect(ports.get("19999/udp")).toBe("the program java");
+    expect(ports.get("2456/udp")).toBe('the game "first"');
+    expect(ports.has("2466/udp")).toBe(false);
+    expect(ports.get("8081/tcp")).toBe("a Docker container");
+    expect(ports.get("3000/udp")).toBe("another program");
+  });
+
+  it("counts the other active records' public ports, not this app's or a removed app's", () => {
+    const records = [
+      { ...secondAppRecord({ app: "inventory" }), publicPorts: ["2456/udp", "2457/udp"] },
+      { ...secondAppRecord({ app: "game" }), publicPorts: ["2466/udp"] },
+      { ...secondAppRecord({ app: "old", state: "data-kept" }), publicPorts: ["2476/udp"] },
+    ];
+    const ports = takenPorts(facts(), undefined, records, "game");
+    expect(ports.get("2456/udp")).toBe('the app "inventory"');
+    expect(ports.get("2457/udp")).toBe('the app "inventory"');
+    expect(ports.has("2466/udp")).toBe(false);
+    expect(ports.has("2476/udp")).toBe(false);
+  });
+
+  it("counts the first app's public ports and every LinuxGSM port, from its plan", () => {
+    const plan = testPlan();
+    const first: DeployPlan = {
+      ...plan,
+      app: { ...plan.app, name: "first", publicPorts: [{ port: 25565, protocol: "tcp" }] },
+      gameServer: GameServerSchema.parse({
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "armarserver", ports: reforger, portOffset: 10 },
+      }),
+    };
+    const ports = takenPorts(facts(), first, [], "game");
+    expect(ports.get("25565/tcp")).toBe('the app "first"');
+    expect(ports.get("2011/udp")).toBe('the app "first"');
+    expect(ports.get("17787/udp")).toBe('the app "first"');
+    // Its loopback-only RCON port too.
+    expect(ports.get("20009/udp")).toBe('the app "first"');
+    expect(ports.has("2001/udp")).toBe(false);
+  });
+
+  it("counts WireGuard: the first app's network on its server, and OpsCrew's interfaces' sockets", () => {
+    const plan = testPlan();
+    const member = (name: string, port: number) => ({
+      name,
+      address: "10.200.4.1",
+      port,
+      publicKey: plan.app.name,
+    });
+    const first: DeployPlan = {
+      ...plan,
+      network: {
+        members: [member("app", 51820), member("db", 51821)],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+      },
+    };
+    const base = createdServerFacts();
+    const ports = takenPorts(
+      facts({
+        wireguardInterfaces: ["wg-opscrew0", "wg-opscrew2"],
+        listeners: [
+          ...base.listeners,
+          { proto: "udp", address: "0.0.0.0", port: 51822, process: "" },
+        ],
+      }),
+      first,
+      [],
+      "game",
+    );
+    expect(ports.get("51820/udp")).toBe("an OpsCrew WireGuard private network");
+    expect(ports.get("51822/udp")).toBe("an OpsCrew WireGuard private network");
+    // The database server's member listens on its own server.
+    expect(ports.has("51821/udp")).toBe(false);
+  });
+
+  it("counts the add-ons: Portainer, Beszel's hub and the tunnel connector", () => {
+    const base = createdServerFacts();
+    const ports = takenPorts(
+      facts({
+        portainer: ADDON,
+        addons: { ...base.addons, beszel: ADDON },
+        tunnels: [{ ...ADDON, app: "inventory" }],
+      }),
+      undefined,
+      [],
+      "game",
+    );
+    expect(ports.get(`${PORTAINER_PORT}/tcp`)).toBe("Portainer");
+    expect(ports.get(`${BESZEL_PORT}/tcp`)).toBe("Beszel's monitoring hub");
+    expect(ports.get(`${TUNNEL_ORIGIN_PORT}/tcp`)).toBe("OpsCrew's Cloudflare Tunnel connector");
+    expect(takenPorts(facts(), undefined, [], "game").has(`${PORTAINER_PORT}/tcp`)).toBe(false);
+  });
+
+  it("counts Docker's publications, ranges included, on any address", () => {
+    const container = (name: string, ports: string) => ({
+      name,
+      project: name,
+      ports,
+      running: true,
+    });
+    const ports = takenPorts(
+      facts({
+        containers: [
+          container("mc", "0.0.0.0:25565->25565/tcp, [::]:25565->25565/tcp"),
+          container("voice", "127.0.0.1:9987-9989->9987-9989/udp"),
+          container("web", "3000/tcp"),
+        ],
+      }),
+      undefined,
+      [],
+      "game",
+    );
+    expect(ports.get("25565/tcp")).toBe("the container mc");
+    expect(ports.get("9987/udp")).toBe("the container voice");
+    expect(ports.get("9989/udp")).toBe("the container voice");
+    expect(ports.has("9990/udp")).toBe(false);
+    // Exposed, not published.
+    expect(ports.has("3000/tcp")).toBe(false);
+  });
+
+  it("feeds the picker: a held loopback port moves the game", () => {
+    const base = createdServerFacts();
+    const ports = takenPorts(
+      facts({
+        listeners: [
+          ...base.listeners,
+          { proto: "udp", address: "127.0.0.1", port: 19999, process: "java" },
+        ],
+      }),
+      undefined,
+      [],
+      "game",
+    );
+    expect(pickGamePortOffset(reforger, ports)).toEqual({ offset: 10 });
+  });
+});
