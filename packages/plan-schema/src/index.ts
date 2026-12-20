@@ -43,6 +43,15 @@ export {
   MAX_COMPANIONS,
   normalizeContainerPath,
 } from "./companions";
+export {
+  COMPILED_BUILD_FIELD_KINDS,
+  COMPILED_BUILD_FIELD_LANGUAGES,
+  COMPILED_BUILD_FIELDS,
+  type CompiledBuildField,
+  type CompiledBuildView,
+  compiledBuildIssues,
+  JVM_MAX_RAM_PERCENTAGE_RANGE,
+} from "./compiled-runtime";
 export * from "./components";
 export * from "./controller-policies";
 export * from "./credentials";

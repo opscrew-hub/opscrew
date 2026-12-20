@@ -5,6 +5,7 @@ import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
 import { CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
+import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   APP_SERVER,
   ComponentNameSchema,
@@ -2537,6 +2538,8 @@ export const AppBuildSchema = z
     ...PYTHON_BUILD_FIELDS,
     /** Feature 085's Ruby runtime and its tuning: see {@link RUBY_BUILD_FIELDS}. */
     ...RUBY_BUILD_FIELDS,
+    /** Feature 088's compiled & JVM/CLR runtime build options: see {@link COMPILED_BUILD_FIELDS}. */
+    ...COMPILED_BUILD_FIELDS,
   })
   .superRefine((build, ctx) => {
     for (const field of ["webRoot", "phpExtensions"] as const) {
@@ -2567,6 +2570,9 @@ export const AppBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of rubyBuildIssues(build, "plan")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of compiledBuildIssues(build)) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });

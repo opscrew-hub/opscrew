@@ -524,6 +524,20 @@
             },
             "rubyJemalloc": {
               "type": "boolean"
+            },
+            "jvmMaxRamPercentage": {
+              "type": "number",
+              "minimum": 10,
+              "maximum": 95
+            },
+            "javaNativeImage": {
+              "type": "boolean"
+            },
+            "goCgoEnabled": {
+              "type": "boolean"
+            },
+            "dotnetNativeAot": {
+              "type": "boolean"
             }
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
@@ -6458,6 +6472,20 @@
                   "type": "boolean"
                 },
                 "rubyJemalloc": {
+                  "type": "boolean"
+                },
+                "jvmMaxRamPercentage": {
+                  "type": "number",
+                  "minimum": 10,
+                  "maximum": 95
+                },
+                "javaNativeImage": {
+                  "type": "boolean"
+                },
+                "goCgoEnabled": {
+                  "type": "boolean"
+                },
+                "dotnetNativeAot": {
                   "type": "boolean"
                 }
               },

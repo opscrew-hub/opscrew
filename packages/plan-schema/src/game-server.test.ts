@@ -1200,16 +1200,24 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
       const controls: unknown[] = [];
       const protocols: unknown[] = [];
       /**
-       * The schema with each `writableConfigs` union put back to its legacy branch, and each
+       * The schema with each `writableConfigs` union put back to its legacy branch, each
        * agent's optional `query` (feature 090) and `controls` and each `rcon`'s optional
-       * `protocol` (feature 091) left out.
+       * `protocol` (feature 091) left out, and feature 088's optional compiled build fields left
+       * out.
        */
+      const compiledBuildKeys = new Set([
+        "jvmMaxRamPercentage",
+        "javaNativeImage",
+        "goCgoEnabled",
+        "dotnetNativeAot",
+      ]);
       const legacyOnly = (node: unknown): unknown => {
         if (Array.isArray(node)) return node.map(legacyOnly);
         if (typeof node !== "object" || node === null) return node;
         const out: Record<string, unknown> = {};
         const agentProperties = "allowedActions" in node && "query" in node;
         const rconProperties = "passwordVar" in node && "protocol" in node;
+        const buildProperties = "builder" in node && "jvmMaxRamPercentage" in node;
         for (const [key, value] of Object.entries(node)) {
           if (agentProperties && key === "query") {
             queries.push(value);
@@ -1221,6 +1229,9 @@ describe("typed writableConfigs entries (feature 089, ADR 0043 2026-12-16 amendm
           }
           if (rconProperties && key === "protocol") {
             protocols.push(value);
+            continue;
+          }
+          if (buildProperties && compiledBuildKeys.has(key)) {
             continue;
           }
           const items = (value as { items?: { anyOf?: unknown[] } } | null)?.items;

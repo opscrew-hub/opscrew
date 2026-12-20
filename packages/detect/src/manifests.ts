@@ -9,7 +9,15 @@ import { parse as parseYaml } from "yaml";
 import { basenameRel, dirnameRel, joinRel, sortStrings } from "./paths";
 
 /** Where a dependency was declared (`maven` covers Gradle too: both name `group:artifact`). */
-export type DependencyEcosystem = "npm" | "pypi" | "gem" | "composer" | "go" | "maven" | "nuget";
+export type DependencyEcosystem =
+  | "npm"
+  | "pypi"
+  | "gem"
+  | "composer"
+  | "go"
+  | "maven"
+  | "nuget"
+  | "cargo";
 
 /**
  * One declared dependency, with its name normalised for its ecosystem: Go module paths lose their
@@ -410,6 +418,34 @@ function readCsproj(path: string, text: string, deps: Dependency[]): void {
   }
 }
 
+/** Cargo.toml dependencies, dev/build dependencies as dev, workspace.dependencies as runtime. */
+function readCargoToml(data: Record<string, unknown> | undefined, deps: Dependency[]): void {
+  if (!data) return;
+  const addTable = (table: unknown, dev: boolean) => {
+    if (!isRecord(table)) return;
+    for (const [name, entry] of Object.entries(table)) {
+      const version =
+        typeof entry === "string"
+          ? entry
+          : isRecord(entry) && typeof entry.version === "string"
+            ? entry.version
+            : undefined;
+      const features = isRecord(entry) ? (stringArray(entry.features) ?? []) : [];
+      deps.push({
+        ecosystem: "cargo",
+        name,
+        ...(version ? { version } : {}),
+        dev,
+        extras: features,
+      });
+    }
+  };
+  addTable(data.dependencies, false);
+  addTable(data["dev-dependencies"], true);
+  addTable(data["build-dependencies"], true);
+  if (isRecord(data.workspace)) addTable(data.workspace.dependencies, false);
+}
+
 function readComposer(data: unknown, deps: Dependency[]): void {
   if (!isRecord(data)) return;
   for (const [group, dev] of [
@@ -490,6 +526,8 @@ export async function readUnits(files: readonly string[], read: ReadText): Promi
         readComposer(parseJson(text), dependencies);
       } else if (name === "go.mod") {
         readGoMod(text, dependencies);
+      } else if (name === "Cargo.toml") {
+        readCargoToml(parseTomlSafe(text), dependencies);
       } else if (name === "pom.xml") {
         readPom(text, dependencies);
       } else if (name.startsWith("build.gradle")) {
