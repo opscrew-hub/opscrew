@@ -9,7 +9,10 @@ import {
   APP_SERVER,
   type DeployPlan,
   DeployPlanSchema,
+  type GameServerWritableConfig,
   gameServerAgentOf,
+  gameServerRuntimeOf,
+  normalizeGameRelativePath,
   readArtifact,
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
@@ -18,13 +21,23 @@ import { MIGRATE_COMMAND, refused } from "./texts";
 
 /**
  * Plan fields that legitimately change when switching `gameServer.runtime` between `"docker"` and
- * `"linuxgsm"` via `opscrew design` (plan.md D1). Every other field in the plan MUST remain equal
- * between the source plan on GitHub's deploy branch and the destination plan in the working copy;
- * memory, ports, target sizing, services, and `gameServer.agent.allowedActions` wait for
- * `opscrew provision` after `--finish`.
+ * `"linuxgsm"` via `opscrew design` (plan.md D1).
+ *
+ * Only the runtime-owned keys inside `gameServer` are listed here (`runtime`, `linuxgsm`,
+ * `migration`, and the runtime-dependent agent paths/console); non-runtime agent settings
+ * (`enabled`, `query`, `dataDir`, `allowedActions`, `backupLimits`, `updateLimits` limits,
+ * `controls`, `rcon`, and `writableConfigs` grants) are diffed strictly so memory, ports, query,
+ * backup limits, and actions wait for `opscrew provision` after `--finish`.
  */
 export const RUNTIME_FIELDS = [
-  "gameServer",
+  "gameServer.runtime",
+  "gameServer.linuxgsm",
+  "gameServer.migration",
+  "gameServer.agent.appDataPath",
+  "gameServer.agent.console",
+  "gameServer.agent.worldDir",
+  "gameServer.agent.writableConfigs",
+  "gameServer.agent.updateLimits.buildMarkerPath",
   "deploy.strategy",
   "deploy.reason",
   "app.build",
@@ -52,7 +65,8 @@ export async function readDestinationPlan(planPath: string): Promise<DeployPlan>
 
 /**
  * Reads and validates the source plan committed on GitHub's deploy branch (`plan.cicd.branch`,
- * FR-9210). Never mutates GitHub or the working copy.
+ * FR-9210). Never mutates GitHub or the working copy, and formats schema errors with path + code
+ * only (never raw YAML values, Constitution IV).
  */
 export async function readSourcePlanFromBranch(input: {
   readonly github: GameMigrateGitHubReader;
@@ -81,8 +95,9 @@ export async function readSourcePlanFromBranch(input: {
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const where = issue?.path.join(".") || "plan";
+    const code = issue?.code ?? "invalid";
     throw refused(
-      `${input.planRelPath} on the deploy branch "${input.branch}" is not a valid OpsCrew plan (${where}: ${issue?.message ?? "invalid"}).`,
+      `${input.planRelPath} on the deploy branch "${input.branch}" is not a valid OpsCrew plan (${where}: ${code}).`,
       `Fix ${input.planRelPath} on "${input.branch}", then run \`${MIGRATE_COMMAND}\` again.`,
     );
   }
@@ -188,11 +203,34 @@ export function diffObjectPaths(a: unknown, b: unknown, prefix = ""): string[] {
   return [prefix || "(root)"];
 }
 
+/** Normalizes a `writableConfigs` entry to a home-relative path so rebased grants compare equal. */
+function canonicalWritableConfig(
+  entry: GameServerWritableConfig,
+  runtime: "docker" | "linuxgsm",
+): Record<string, unknown> {
+  const normPath = normalizeGameRelativePath(entry.path);
+  const homePath = runtime === "linuxgsm" ? `serverfiles/${normPath}` : normPath;
+  if ("allowedKeys" in entry) {
+    return {
+      path: homePath,
+      allowedKeys: [...entry.allowedKeys].sort(),
+    };
+  }
+  return {
+    ...entry,
+    path: homePath,
+  };
+}
+
 /**
  * Returns every plan field path that changed between `source` and `destination` outside
- * `runtimeFields` (default {@link RUNTIME_FIELDS}), plus `gameServer.agent.allowedActions` when
- * both plans enable the game agent and their action sets differ (plan.md D1: "Memory, ports and
- * actions wait for a provision after the finish").
+ * `runtimeFields` (default {@link RUNTIME_FIELDS}).
+ *
+ * Non-runtime agent fields (`query`, `dataDir`, `allowedActions`, `backupLimits`, `updateLimits`
+ * limits, `controls`, `rcon`) are diffed strictly; `allowedActions` is compared as an unordered
+ * set so re-ordering without changing permissions does not false-positive, and `writableConfigs`
+ * is compared after rebasing `serverfiles/` vs `/data` so widening grants or keys is refused while
+ * pure path rebasing is allowed.
  */
 export function nonRuntimePlanDiff(
   source: DeployPlan,
@@ -201,20 +239,43 @@ export function nonRuntimePlanDiff(
 ): string[] {
   const strippedSource = stripRuntimeFields(source, runtimeFields);
   const strippedDest = stripRuntimeFields(destination, runtimeFields);
-  const diffs = diffObjectPaths(strippedSource, strippedDest);
 
-  const srcAgent = gameServerAgentOf(source);
-  const dstAgent = gameServerAgentOf(destination);
-  if (srcAgent !== undefined && dstAgent !== undefined) {
-    const srcActions = [...srcAgent.allowedActions].sort();
-    const dstActions = [...dstAgent.allowedActions].sort();
-    if (
-      srcActions.length !== dstActions.length ||
-      srcActions.some((action, i) => action !== dstActions[i])
-    ) {
-      diffs.push("gameServer.agent.allowedActions");
+  // Normalize `allowedActions` order before deep-diffing so order-only differences don't trigger,
+  // while any added/removed action reports `gameServer.agent.allowedActions`.
+  const normalizeActions = (root: Record<string, unknown>) => {
+    const gs = root.gameServer;
+    if (!isPlainRecord(gs) || !isPlainRecord(gs.agent)) return;
+    if (Array.isArray(gs.agent.allowedActions)) {
+      gs.agent.allowedActions = [...gs.agent.allowedActions].sort();
+    }
+  };
+  normalizeActions(strippedSource);
+  normalizeActions(strippedDest);
+
+  const diffs = diffObjectPaths(strippedSource, strippedDest).map((path) =>
+    path.startsWith("gameServer.agent.allowedActions[") ? "gameServer.agent.allowedActions" : path,
+  );
+
+  // When `gameServer.agent.writableConfigs` was stripped as a runtime-rebased field, still verify
+  // that the underlying grants (rebased paths, allowedKeys, typed fields) did not widen or change.
+  if (runtimeFields.includes("gameServer.agent.writableConfigs")) {
+    const srcAgent = gameServerAgentOf(source);
+    const dstAgent = gameServerAgentOf(destination);
+    if (srcAgent !== undefined && dstAgent !== undefined) {
+      const srcRuntime = gameServerRuntimeOf(source);
+      const dstRuntime = gameServerRuntimeOf(destination);
+      const srcConfigs = (srcAgent.writableConfigs ?? [])
+        .map((c) => canonicalWritableConfig(c, srcRuntime))
+        .sort((a, b) => String(a.path).localeCompare(String(b.path)));
+      const dstConfigs = (dstAgent.writableConfigs ?? [])
+        .map((c) => canonicalWritableConfig(c, dstRuntime))
+        .sort((a, b) => String(a.path).localeCompare(String(b.path)));
+      if (diffObjectPaths(srcConfigs, dstConfigs).length > 0) {
+        diffs.push("gameServer.agent.writableConfigs");
+      }
     }
   }
+
   return [...new Set(diffs)].sort();
 }
 

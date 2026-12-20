@@ -95,7 +95,7 @@ const EXPECTED_GOLDEN: Readonly<
     "    - .steam/ -> .steam/ (120.0 MB, 42 files)",
     "    - serverfiles/ -> serverfiles/ (5.0 GB, 1240 files)",
     "  Carried and renamed (credentials travel as bytes, never read or logged):",
-    "    - lgsm/config-lgsm/ -> config-lgsm/ (within lgsm/: 180.0 MB, 95 files; lgsm runtime folders skipped)",
+    "    - lgsm/config-lgsm/ -> config-lgsm/ (size inside lgsm/ not separately broken down; whole lgsm/ is 180.0 MB, 95 files including skipped lgsm runtime and backup folders)",
     "  Skipped (not carried):",
     "    - .opscrew-config-recovery/ (8.0 KB, 2 files): OpsCrew's config recovery copies stay with the source until the finish.",
     "    - .tmux/ (0 bytes, 0 files): OpsCrew creates a fresh private tmux folder for the native service.",
@@ -103,23 +103,18 @@ const EXPECTED_GOLDEN: Readonly<
     "    - game-backups/ (512.0 MB, 4 files): OpsCrew's agent world backups stay with the source until the finish.",
     "    - linuxgsm.sh (24.0 KB, 1 file): The destination installs its own linuxgsm.sh.",
     "    - log/ (12.0 MB, 18 files): Logs are created fresh by the destination runtime.",
-    "    - lgsm/data/: LinuxGSM fetches its own data files again.",
-    "    - lgsm/backup/: LinuxGSM's own backups stay with the source until the finish.",
-    "    - lgsm/modules/: The destination installs its own LinuxGSM modules.",
-    "    - lgsm/config-default/: The destination creates its own default LinuxGSM configs.",
-    "    - lgsm/lock/: Runtime lock files are created by the destination.",
-    "    - lgsm/tmp/: Runtime temporary files are created by the destination.",
-    "  Totals: 5.3 GB carried (1377 files), 524.0 MB skipped (26 files)",
+    "    - lgsm/* (except lgsm/config-lgsm/): LinuxGSM's own data, backups, modules, default configs, locks, and temp files under lgsm/ stay with the source or are recreated by the destination.",
+    "  Totals: 5.1 GB carried (1282 files, plus lgsm/config-lgsm/ within 180.0 MB lgsm/), 524.0 MB skipped (26 files)",
     "",
     "Compatibility:",
-    "  Game script: armarserver (matches both sides; not on denylist)",
+    "  Game script: armarserver (not on denylist; destination Docker image GAMESERVER will be verified before cutover)",
     "  Docker layout: agent enabled, appDataPath=/data, console=linuxgsm",
     "  Docker destination image: built from Dockerfile (own-dockerfile); GAMESERVER and LGSM_* paths will be verified before cutover after the held deploy pulls the image.",
     "  A2S baseline (17777/udp): map=Everon, folder=armareforger, game=Arma Reforger, maxPlayers=32, advertisedPort=2001",
     "",
     "Disk space & destination:",
-    "  Carried set: 5.3 GB (reserve: 1.0 GB)",
-    "  Shared filesystem (/ on /dev/sda1): 11.6 GB needed (2x carried + reserve), 40.0 GB free",
+    "  Carried set (upper-bound estimate including whole lgsm/): 5.3 GB (reserve: 1.0 GB)",
+    "  Shared filesystem (/ on /dev/sda1): 11.6 GB needed (2x upper bound + reserve), 40.0 GB free",
     "  Destination folder: /srv/apps/reforger/game-data/data (status: absent; after move: owner deploy:deploy, mode 0750)",
     "",
     "Public ports (firewall rules and DNS records are unchanged):",
@@ -127,11 +122,11 @@ const EXPECTED_GOLDEN: Readonly<
     '  - 17777/udp (query (A2S)): native unit opscrew-gamesrv-reforger.service (armarserver, gamesrv-reforger) -> Docker container "app" (deploy)',
     "",
     "Downtime (estimate):",
-    "  Estimated downtime: ~19 minutes (estimate) — about 3 minutes 37 seconds for two local copies at ~50 MB/s plus up to 15 minutes for the game to start and answer checks.",
+    "  Estimated downtime: ~19 minutes (estimate) — about 3 minutes 30 seconds for two local copies at ~50 MB/s plus up to 15 minutes for the game to start and answer checks.",
     "",
     "Backup:",
     "  Root-only folder: /srv/opscrew/game-migrations/reforger/<id>/ (mode 0700, files 0600)",
-    "  Archive: source.tar (~5.3 GB, uncompressed), manifest.json, source.tar.sha256",
+    "  Archive: source.tar (~5.1 GB, uncompressed), manifest.json, source.tar.sha256",
     "  Verification: tar --compare against the held source and SHA-256 manifest before touching the destination.",
     "  Disclosure: during the move, root holds a full copy of the carried files (game credentials included) until `opscrew game migrate --finish` or `opscrew game migrate --discard`.",
     "",
@@ -143,7 +138,7 @@ const EXPECTED_GOLDEN: Readonly<
     "  Deletes only after the new Docker game is verified running:",
     "    - /srv/gamesrv/reforger (5.8 GB; native install, LinuxGSM backups, and agent world backups)",
     "    - native user gamesrv-reforger, unit opscrew-gamesrv-reforger.service, and native agent unit opscrew-game-agent-reforger.service",
-    "    - /srv/opscrew/game-migrations/reforger/<id>/ (move backup, ~5.3 GB)",
+    "    - /srv/opscrew/game-migrations/reforger/<id>/ (move backup, ~5.1 GB)",
   ].join("\n"),
 
   "vhserver:docker-to-native": [
@@ -223,7 +218,7 @@ const EXPECTED_GOLDEN: Readonly<
     "    - .config/ -> .config/ (48.0 MB, 12 files)",
     "    - serverfiles/ -> serverfiles/ (2.0 GB, 310 files)",
     "  Carried and renamed (credentials travel as bytes, never read or logged):",
-    "    - lgsm/config-lgsm/ -> config-lgsm/ (within lgsm/: 160.0 MB, 88 files; lgsm runtime folders skipped)",
+    "    - lgsm/config-lgsm/ -> config-lgsm/ (size inside lgsm/ not separately broken down; whole lgsm/ is 160.0 MB, 88 files including skipped lgsm runtime and backup folders)",
     "  Skipped (not carried):",
     "    - .opscrew-config-recovery/ (8.0 KB, 2 files): OpsCrew's config recovery copies stay with the source until the finish.",
     "    - .tmux/ (0 bytes, 0 files): OpsCrew creates a fresh private tmux folder for the native service.",
@@ -231,23 +226,18 @@ const EXPECTED_GOLDEN: Readonly<
     "    - linuxgsm.sh (24.0 KB, 1 file): The destination installs its own linuxgsm.sh.",
     "    - log/ (8.0 MB, 11 files): Logs are created fresh by the destination runtime.",
     "    - vhserver (14.0 KB, 1 file): The destination creates its own launcher.",
-    "    - lgsm/data/: LinuxGSM fetches its own data files again.",
-    "    - lgsm/backup/: LinuxGSM's own backups stay with the source until the finish.",
-    "    - lgsm/modules/: The destination installs its own LinuxGSM modules.",
-    "    - lgsm/config-default/: The destination creates its own default LinuxGSM configs.",
-    "    - lgsm/lock/: Runtime lock files are created by the destination.",
-    "    - lgsm/tmp/: Runtime temporary files are created by the destination.",
-    "  Totals: 2.2 GB carried (410 files), 264.0 MB skipped (18 files)",
+    "    - lgsm/* (except lgsm/config-lgsm/): LinuxGSM's own data, backups, modules, default configs, locks, and temp files under lgsm/ stay with the source or are recreated by the destination.",
+    "  Totals: 2.0 GB carried (322 files, plus lgsm/config-lgsm/ within 160.0 MB lgsm/), 264.0 MB skipped (18 files)",
     "",
     "Compatibility:",
-    "  Game script: vhserver (matches both sides; not on denylist)",
+    "  Game script: vhserver (not on denylist; destination Docker image GAMESERVER will be verified before cutover)",
     "  Docker layout: agent enabled, appDataPath=/data, console=linuxgsm",
     "  Docker destination image: built from Dockerfile (own-dockerfile); GAMESERVER and LGSM_* paths will be verified before cutover after the held deploy pulls the image.",
     "  A2S baseline (2457/udp): map=Midgard, folder=valheim, game=Valheim, maxPlayers=10, advertisedPort=2456",
     "",
     "Disk space & destination:",
-    "  Carried set: 2.2 GB (reserve: 1.0 GB)",
-    "  Shared filesystem (/ on /dev/sda1): 5.4 GB needed (2x carried + reserve), 40.0 GB free",
+    "  Carried set (upper-bound estimate including whole lgsm/): 2.2 GB (reserve: 1.0 GB)",
+    "  Shared filesystem (/ on /dev/sda1): 5.4 GB needed (2x upper bound + reserve), 40.0 GB free",
     "  Destination folder: /srv/apps/valheim/game-data/data (status: absent; after move: owner deploy:deploy, mode 0750)",
     "",
     "Public ports (firewall rules and DNS records are unchanged):",
@@ -255,11 +245,11 @@ const EXPECTED_GOLDEN: Readonly<
     '  - 2457/udp (query (A2S)): native unit opscrew-gamesrv-valheim.service (vhserver, gamesrv-valheim) -> Docker container "app" (deploy)',
     "",
     "Downtime (estimate):",
-    "  Estimated downtime: ~17 minutes (estimate) — about 1 minute 31 seconds for two local copies at ~50 MB/s plus up to 15 minutes for the game to start and answer checks.",
+    "  Estimated downtime: ~17 minutes (estimate) — about 1 minute 24 seconds for two local copies at ~50 MB/s plus up to 15 minutes for the game to start and answer checks.",
     "",
     "Backup:",
     "  Root-only folder: /srv/opscrew/game-migrations/valheim/<id>/ (mode 0700, files 0600)",
-    "  Archive: source.tar (~2.2 GB, uncompressed), manifest.json, source.tar.sha256",
+    "  Archive: source.tar (~2.0 GB, uncompressed), manifest.json, source.tar.sha256",
     "  Verification: tar --compare against the held source and SHA-256 manifest before touching the destination.",
     "  Disclosure: during the move, root holds a full copy of the carried files (game credentials included) until `opscrew game migrate --finish` or `opscrew game migrate --discard`.",
     "",
@@ -271,7 +261,7 @@ const EXPECTED_GOLDEN: Readonly<
     "  Deletes only after the new Docker game is verified running:",
     "    - /srv/gamesrv/valheim (2.5 GB; native install, LinuxGSM backups, and agent world backups)",
     "    - native user gamesrv-valheim, unit opscrew-gamesrv-valheim.service, and native agent unit opscrew-game-agent-valheim.service",
-    "    - /srv/opscrew/game-migrations/valheim/<id>/ (move backup, ~2.2 GB)",
+    "    - /srv/opscrew/game-migrations/valheim/<id>/ (move backup, ~2.0 GB)",
   ].join("\n"),
 };
 
@@ -392,5 +382,96 @@ describe("game-migrate preview & --plan-only (T9209, FR-9210, FR-9211)", () => {
 
     expect(result.text).not.toContain(sentinelServerName);
     expect(JSON.stringify(result.preview)).not.toContain(sentinelServerName);
+  });
+
+  it("strictly allowlists imageEnv at build time so secret-looking env vars never enter preview or text (B2, Constitution IV)", async () => {
+    const pair = await designGamePlanPair("armarserver", { direction: "docker-to-native" });
+    const deps = await createTestPhaseDeps();
+    await writeArtifact("plan", deps.paths.files.plan, pair.native);
+    await writeFile(
+      join(deps.paths.root, "Dockerfile"),
+      "FROM gameservermanagers/gameserver:armar\n",
+      "utf8",
+    );
+
+    const github = new FakeMigrationGitHub();
+    github.setPlan(pair.native.cicd.branch, "opscrew/plan.yaml", pair.docker);
+    const leakedSecret = fixtureGamePassword();
+    const baseInspect = makeInspectFixture("armarserver", "docker-to-native");
+
+    const result = await previewGameMigration(deps, {
+      github,
+      owner: "acme",
+      repo: "reforger-repo",
+      planOnly: true,
+      inspect: async () => ({
+        ...baseInspect,
+        imageEnv: {
+          ...baseInspect.imageEnv,
+          STEAM_API_KEY: leakedSecret,
+          RCON_PASSWORD: leakedSecret,
+          UNEXPECTED_ENV: "should-not-pass-allowlist",
+        },
+      }),
+      probeBaseline: makeBaselineProbe("armarserver"),
+      otherApps: [],
+    });
+
+    expect(result.preview.imageEnv).toBeDefined();
+    expect("STEAM_API_KEY" in (result.preview.imageEnv ?? {})).toBe(false);
+    expect("RCON_PASSWORD" in (result.preview.imageEnv ?? {})).toBe(false);
+    expect("UNEXPECTED_ENV" in (result.preview.imageEnv ?? {})).toBe(false);
+    expect(result.text).not.toContain(leakedSecret);
+    expect(result.text).not.toContain("STEAM_API_KEY");
+    expect(JSON.stringify(result.preview)).not.toContain(leakedSecret);
+    expect(JSON.stringify(result.preview)).not.toContain("STEAM_API_KEY");
+  });
+
+  it("uses exact lgsm/config-lgsm bytes when reported separately without upper-bound inflation (B3)", async () => {
+    const pair = await designGamePlanPair("vhserver", { direction: "native-to-docker" });
+    const deps = await createTestPhaseDeps();
+    await writeArtifact("plan", deps.paths.files.plan, pair.docker);
+    await writeFile(
+      join(deps.paths.root, "Dockerfile"),
+      "FROM gameservermanagers/gameserver:vh\n",
+      "utf8",
+    );
+
+    const github = new FakeMigrationGitHub();
+    github.setPlan(pair.docker.cicd.branch, "opscrew/plan.yaml", pair.native);
+    const baseInspect = makeInspectFixture("vhserver", "native-to-docker");
+    const splitEntries = [
+      ...baseInspect.source.entries.filter((e) => e.name !== "lgsm"),
+      { name: "lgsm/config-lgsm", kind: "dir" as const, bytes: 12 * 1024, files: 4 },
+      { name: "lgsm/backup", kind: "dir" as const, bytes: 150 * 1024 * 1024, files: 5 },
+    ];
+
+    const result = await previewGameMigration(deps, {
+      github,
+      owner: "acme",
+      repo: "valheim-repo",
+      planOnly: true,
+      inspect: async () => ({
+        ...baseInspect,
+        source: { ...baseInspect.source, entries: splitEntries },
+      }),
+      probeBaseline: makeBaselineProbe("vhserver"),
+      otherApps: [],
+    });
+
+    expect(result.preview.unsplitLgsmBytes).toBe(0);
+    expect(result.preview.disk.isUpperBoundEstimate).toBe(false);
+    expect(result.preview.renamed).toEqual([
+      {
+        sourcePath: "lgsm/config-lgsm/",
+        destinationPath: "config-lgsm/",
+        bytes: 12 * 1024,
+        files: 4,
+      },
+    ]);
+    expect(result.text).toContain("lgsm/config-lgsm/ -> config-lgsm/ (12.0 KB, 4 files)");
+    expect(result.text).toContain("lgsm/backup/ (150.0 MB, 5 files)");
+    expect(result.text).not.toContain("lgsm/modules/");
+    expect(result.text).not.toContain("upper-bound estimate");
   });
 });

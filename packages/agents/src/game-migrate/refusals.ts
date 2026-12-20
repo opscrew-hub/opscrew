@@ -14,6 +14,7 @@ import {
   gameMigrateDockerRoot,
   gameMigrateNativeRoot,
   isGameMigrationDenied,
+  linuxGsmUnitName,
   linuxGsmUser,
 } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
@@ -142,26 +143,65 @@ function isSupportedMigrationTarget(plan: DeployPlan): boolean {
   return false;
 }
 
-/** Computes the conservative total carried byte count from `inspect.source.entries`. */
+export interface CarriedByteAccounting {
+  /** Known carried bytes (excludes unsplit top-level `lgsm/` on native sources). */
+  readonly carriedBytes: number;
+  /**
+   * Bytes of top-level `lgsm/` on native sources when `lgsm/config-lgsm` was not reported
+   * separately; 0 when `lgsm/config-lgsm` is reported separately or for Docker sources.
+   */
+  readonly unsplitLgsmBytes: number;
+  /** Conservative upper bound used exclusively for disk-space safety checks (`carriedBytes + unsplitLgsmBytes`). */
+  readonly diskUpperBoundBytes: number;
+}
+
+/**
+ * Computes both known carried bytes and the conservative disk-space upper bound from
+ * `inspect.source.entries`.
+ *
+ * When a native source only reports top-level `lgsm/` (which includes `lgsm/backup` and other
+ * skipped subdirectories), its bytes are kept out of `carriedBytes` and included ONLY in
+ * `diskUpperBoundBytes` so carried totals and downtime are never inflated while disk-space checks
+ * remain safely conservative.
+ */
+export function computeCarriedByteAccounting(
+  entries: readonly GameMigrateInspectResult["source"]["entries"][number][],
+  fromRuntime: GameMigrationRuntime,
+  toRuntime: GameMigrationRuntime,
+  serverScript: string,
+): CarriedByteAccounting {
+  const hasExplicitLgsmConfig =
+    fromRuntime === "linuxgsm" && entries.some((e) => e.name === "lgsm/config-lgsm");
+  let carriedBytes = 0;
+  let unsplitLgsmBytes = 0;
+
+  for (const entry of entries) {
+    if (fromRuntime === "linuxgsm" && entry.name === "lgsm") {
+      if (!hasExplicitLgsmConfig) {
+        unsplitLgsmBytes += entry.bytes;
+      }
+      continue;
+    }
+    if (carriedPath(fromRuntime, toRuntime, entry.name, serverScript) !== null) {
+      carriedBytes += entry.bytes;
+    }
+  }
+  return {
+    carriedBytes,
+    unsplitLgsmBytes,
+    diskUpperBoundBytes: carriedBytes + unsplitLgsmBytes,
+  };
+}
+
+/** Computes the conservative disk-space upper-bound carried bytes from `inspect.source.entries`. */
 export function computeCarriedBytes(
   entries: readonly GameMigrateInspectResult["source"]["entries"][number][],
   fromRuntime: GameMigrationRuntime,
   toRuntime: GameMigrationRuntime,
   serverScript: string,
 ): number {
-  let total = 0;
-  for (const entry of entries) {
-    if (fromRuntime === "linuxgsm" && entry.name === "lgsm") {
-      // Top-level `lgsm` holds `lgsm/config-lgsm` (carried & renamed) plus skipped runtime dirs;
-      // counting its reported bytes conservatively guarantees we never underestimate disk needs.
-      total += entry.bytes;
-      continue;
-    }
-    if (carriedPath(fromRuntime, toRuntime, entry.name, serverScript) !== null) {
-      total += entry.bytes;
-    }
-  }
-  return total;
+  return computeCarriedByteAccounting(entries, fromRuntime, toRuntime, serverScript)
+    .diskUpperBoundBytes;
 }
 
 /** Returns the disk reserve in bytes (agent's `minFreeDiskMb`, at least 1024 MB per R5). */
@@ -180,7 +220,10 @@ export function diskReserveBytes(source: DeployPlan, destination: DeployPlan): n
 }
 
 export interface DiskSpaceCheck {
+  /** Byte count used for the disk requirement (conservative upper bound when `isUpperBoundEstimate` is true). */
   readonly carriedBytes: number;
+  /** True when top-level `lgsm/` bytes were added as a conservative upper bound for disk space. */
+  readonly isUpperBoundEstimate: boolean;
   readonly reserveBytes: number;
   readonly sameFilesystem: boolean;
   readonly backupNeededBytes: number;
@@ -203,12 +246,14 @@ export function evaluateDiskSpace(
   toRuntime: GameMigrationRuntime,
   serverScript: string,
 ): DiskSpaceCheck {
-  const carriedBytes = computeCarriedBytes(
+  const accounting = computeCarriedByteAccounting(
     inspect.source.entries,
     fromRuntime,
     toRuntime,
     serverScript,
   );
+  const carriedBytes = accounting.diskUpperBoundBytes;
+  const isUpperBoundEstimate = accounting.unsplitLgsmBytes > 0;
   const reserveBytes = diskReserveBytes(source, destination);
   const backupDf = inspect.diskFree.backup;
   const destDf = inspect.diskFree.destination;
@@ -221,6 +266,7 @@ export function evaluateDiskSpace(
     const free = Math.min(backupDf.availableBytes, destDf.availableBytes);
     return {
       carriedBytes,
+      isUpperBoundEstimate,
       reserveBytes,
       sameFilesystem: true,
       backupNeededBytes: needed,
@@ -240,6 +286,7 @@ export function evaluateDiskSpace(
   const destOk = destDf.filesystem !== "" && destDf.availableBytes >= neededEach;
   return {
     carriedBytes,
+    isUpperBoundEstimate,
     reserveBytes,
     sameFilesystem: false,
     backupNeededBytes: neededEach,
@@ -328,7 +375,7 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
     if (extraChanges.length > 0) {
       refusals.push({
         code: "extra-plan-changes",
-        message: `The plan changes more than the game runtime (${extraChanges.join(", ")}); memory, ports, actions, and other settings cannot change in the same migration.`,
+        message: `The plan changes more than the game runtime (${extraChanges.join(", ")}); memory, ports, query, backup limits, actions, and other settings cannot change in the same migration.`,
         hint: `Revert ${extraChanges.join(", ")} in opscrew/plan.yaml so only the runtime switches, run \`${MIGRATE_COMMAND}\` and \`${FINISH_COMMAND}\`, then apply those changes with \`opscrew provision\`.`,
       });
     }
@@ -396,8 +443,8 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
     } else if (ctx.dockerfileExists === false) {
       refusals.push({
         code: "docker-destination-dockerfile",
-        message: `The Docker destination's Dockerfile ("${dockerfilePath}") is missing from this repository.`,
-        hint: `Create "${dockerfilePath}" with your LinuxGSM image (see docs/guide/game-server-agent.md), commit it, then run \`${MIGRATE_COMMAND}\` again.`,
+        message: `The Docker destination's Dockerfile ("${dockerfilePath}") is missing from this repository (or points outside it).`,
+        hint: `Create "${dockerfilePath}" inside the repository with your LinuxGSM image (see docs/guide/game-server-agent.md), commit it, then run \`${MIGRATE_COMMAND}\` again.`,
       });
     }
   }
@@ -426,14 +473,28 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
   // 10. Query & public ports checks (FR-9212).
   const srcAgent = gameServerAgentOf(source);
   const dstAgent = gameServerAgentOf(destination);
-  const query = dstAgent?.query ?? srcAgent?.query;
-  if (srcAgent?.query === undefined || dstAgent?.query === undefined) {
+  const srcQuery = srcAgent?.query;
+  const dstQuery = dstAgent?.query;
+  if (srcQuery === undefined || dstQuery === undefined) {
     refusals.push({
       code: "query-not-configured",
       message:
         "Game runtime migration requires `gameServer.agent.query` (protocol: a2s, port) on both plans so OpsCrew can verify the world before and after the move.",
       hint: "Add `gameServer.agent.query: { protocol: a2s, port: <query-port> }` to opscrew/plan.yaml (and provision it on the source first), then try again.",
     });
+  } else if (srcQuery.protocol !== dstQuery.protocol || srcQuery.port !== dstQuery.port) {
+    // Explicit equality check (in addition to nonRuntimePlanDiff) so changing query is always
+    // caught even before inspecting or probing.
+    const alreadyListed = refusals.some(
+      (r) => r.code === "extra-plan-changes" && r.message.includes("gameServer.agent.query"),
+    );
+    if (!alreadyListed) {
+      refusals.push({
+        code: "extra-plan-changes",
+        message: `gameServer.agent.query changed from ${srcQuery.protocol}:${srcQuery.port} to ${dstQuery.protocol}:${dstQuery.port}; the query port cannot change during a runtime migration.`,
+        hint: `Keep \`gameServer.agent.query: { protocol: ${srcQuery.protocol}, port: ${srcQuery.port} }\` in opscrew/plan.yaml during the migration, finish with \`${FINISH_COMMAND}\`, then change it with \`opscrew provision\`.`,
+      });
+    }
   }
 
   const publicPorts = destination.app.publicPorts ?? [];
@@ -446,18 +507,18 @@ export function evaluatePlanRefusals(ctx: GameMigrationRefusalContext): GameMigr
       message: `Public ports ${mappedPorts.map(formatPublicPort).join(", ")} set containerPort different from port; a native game can only advertise the port it binds.`,
       hint: "Update `app.publicPorts` in opscrew/plan.yaml so every port uses the same `containerPort` as `port` (or omit `containerPort`), run `opscrew provision`, then migrate.",
     });
-  } else if (query !== undefined) {
+  } else if (srcQuery !== undefined) {
     const queryInPublic = publicPorts.some(
       (p) =>
         p.protocol === "udp" &&
-        p.port === query.port &&
+        p.port === srcQuery.port &&
         (p.containerPort === undefined || p.containerPort === p.port),
     );
     if (!queryInPublic) {
       refusals.push({
         code: "public-port-mismatch",
-        message: `The A2S query port ${query.port}/udp is not listed in \`app.publicPorts\` with containerPort equal to port.`,
-        hint: `Add \`{ port: ${query.port}, protocol: udp }\` to \`app.publicPorts\` in opscrew/plan.yaml and run \`opscrew provision\`, then try again.`,
+        message: `The A2S query port ${srcQuery.port}/udp is not listed in \`app.publicPorts\` with containerPort equal to port.`,
+        hint: `Add \`{ port: ${srcQuery.port}, protocol: udp }\` to \`app.publicPorts\` in opscrew/plan.yaml and run \`opscrew provision\`, then try again.`,
       });
     }
   }
@@ -520,17 +581,20 @@ export function evaluateGameMigrationRefusals(
         });
       }
 
-      const configTopName = fromRuntime === "docker" ? "config-lgsm" : "lgsm";
       const expectedConfigRel =
         fromRuntime === "docker"
           ? `config-lgsm/${serverScript ?? "<script>"}/`
           : `lgsm/config-lgsm/${serverScript ?? "<script>"}/`;
-      const configTop = inspect.source.entries.find((e) => e.name === configTopName);
+      const configEntry =
+        fromRuntime === "docker"
+          ? inspect.source.entries.find((e) => e.name === "config-lgsm")
+          : (inspect.source.entries.find((e) => e.name === "lgsm/config-lgsm") ??
+            inspect.source.entries.find((e) => e.name === "lgsm"));
       const missingConfigDir =
         ctx.sourceHasScriptConfigDir === false ||
-        configTop === undefined ||
-        configTop.kind !== "dir" ||
-        configTop.files === 0;
+        configEntry === undefined ||
+        configEntry.kind !== "dir" ||
+        configEntry.files === 0;
       if (missingConfigDir) {
         refusals.push({
           code: "source-layout-missing",
@@ -557,7 +621,7 @@ export function evaluateGameMigrationRefusals(
         refusals.push({
           code: "game-script-mismatch",
           message: `The Docker image runs "${imageGameServer}" (\`GAMESERVER\`), which does not match the native plan's \`serverScript\` "${serverScript}".`,
-          hint: `Both sides must run the same game: update \`gameServer.linuxgsm.serverScript\` in opscrew/plan.yaml or your Dockerfile so both name the same LinuxGSM script, then try again.`,
+          hint: "Both sides must run the same game: update `gameServer.linuxgsm.serverScript` in opscrew/plan.yaml or your Dockerfile so both name the same LinuxGSM script, then try again.",
         });
       }
 
@@ -599,10 +663,11 @@ export function evaluateGameMigrationRefusals(
         });
       }
     } else if (inspect.unit === undefined || inspect.unit.activeState !== "active") {
+      const unit = linuxGsmUnitName(appName);
       refusals.push({
         code: "source-not-running",
-        message: `The source native game unit (opscrew-gamesrv-${appName}.service) is not running, so OpsCrew cannot take a live A2S baseline to compare after the move.`,
-        hint: `Start the game first with \`opscrew start\` (or \`sudo systemctl start opscrew-gamesrv-${appName}.service\`), wait until it is online, then run \`${MIGRATE_COMMAND}\` again.`,
+        message: `The source native game unit (${unit}) is not running, so OpsCrew cannot take a live A2S baseline to compare after the move.`,
+        hint: `Start the game first with \`opscrew start\` (or \`sudo systemctl start ${unit}\`), wait until it is online, then run \`${MIGRATE_COMMAND}\` again.`,
       });
     }
 
@@ -645,8 +710,11 @@ export function evaluateGameMigrationRefusals(
         serverScript,
       );
       if (!disk.sufficient) {
+        const carriedLabel = disk.isUpperBoundEstimate
+          ? `${sizeText(disk.carriedBytes)} carried upper-bound estimate`
+          : `${sizeText(disk.carriedBytes)} carried set`;
         const detail = disk.sameFilesystem
-          ? `${disk.backupMountPoint} (${disk.backupFilesystem}) has ${sizeText(disk.backupFreeBytes)} free, but the move needs ${sizeText(disk.backupNeededBytes)} (twice the ${sizeText(disk.carriedBytes)} carried set plus ${sizeText(disk.reserveBytes)} reserve)`
+          ? `${disk.backupMountPoint} (${disk.backupFilesystem}) has ${sizeText(disk.backupFreeBytes)} free, but the move needs ${sizeText(disk.backupNeededBytes)} (twice the ${carriedLabel} plus ${sizeText(disk.reserveBytes)} reserve)`
           : `backup (${disk.backupMountPoint}) has ${sizeText(disk.backupFreeBytes)} free (needs ${sizeText(disk.backupNeededBytes)}), destination (${disk.destMountPoint}) has ${sizeText(disk.destFreeBytes)} free (needs ${sizeText(disk.destNeededBytes)})`;
         refusals.push({
           code: "insufficient-disk-space",
@@ -736,7 +804,9 @@ export function evaluateGameMigrationRefusals(
         });
       }
 
-      const sourceTopNames = new Set(inspect.source.entries.map((e) => e.name));
+      const sourceTopNames = new Set(
+        inspect.source.entries.map((e) => e.name.split("/")[0] ?? e.name),
+      );
       for (const item of agentPaths) {
         const norm = normalizeGameRelativePath(item.agentPath);
         const destHomePath = toRuntime === "linuxgsm" ? `serverfiles/${norm}` : norm;
@@ -784,7 +854,7 @@ export function evaluateGameMigrationRefusals(
   // A2S baseline & advertised gamePort checks (FR-9212).
   if (baseline !== undefined) {
     if (!baseline.ok) {
-      const qPort = dstAgent?.query?.port ?? srcAgent?.query?.port;
+      const qPort = srcAgent?.query?.port;
       refusals.push({
         code: "a2s-baseline-failed",
         message: `The running game did not answer A2S_INFO on ${qPort !== undefined ? `${qPort}/udp` : "the query port"} from this computer (${baseline.reason}).`,

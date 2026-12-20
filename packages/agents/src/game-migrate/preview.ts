@@ -3,11 +3,10 @@
  * between Docker (`docker-linuxgsm`) and native LinuxGSM (feature 092, FR-9210, FR-9211, FR-9212,
  * plan.md D1-D5).
  */
-import { join, posix } from "node:path";
+import { posix, relative, resolve } from "node:path";
 import {
   classifyLayoutPath,
   DOCKER_LINUXGSM_ENV_PATHS,
-  GAME_MIGRATION_LAYOUT,
   type GameMigrateInspectResult,
   type GameMigrationRuntime,
   gameMigrateDockerRoot,
@@ -15,7 +14,7 @@ import {
   linuxGsmUnitName,
   linuxGsmUser,
 } from "@opscrew/connector-ssh-host";
-import { exists } from "@opscrew/core";
+import { exists, OpsCrewError } from "@opscrew/core";
 import {
   type DeployPlan,
   gameServerAgentOf,
@@ -50,6 +49,12 @@ import {
   sizeText,
 } from "./texts";
 
+/** Strict allowlist of image environment keys permitted in preview structures and text (Constitution IV). */
+const ALLOWED_PREVIEW_IMAGE_ENV_KEYS = [
+  "GAMESERVER",
+  ...Object.keys(DOCKER_LINUXGSM_ENV_PATHS),
+] as const;
+
 export interface PreviewCarriedEntry {
   readonly sourcePath: string;
   readonly destinationPath: string;
@@ -60,8 +65,9 @@ export interface PreviewCarriedEntry {
 export interface PreviewRenamedEntry {
   readonly sourcePath: string;
   readonly destinationPath: string;
-  readonly bytes: number;
-  readonly files: number;
+  /** Exact size when known; omitted when only an unsplit parent `lgsm/` directory was inspected. */
+  readonly bytes?: number | undefined;
+  readonly files?: number | undefined;
   readonly note?: string | undefined;
 }
 
@@ -96,11 +102,21 @@ export interface GameMigrationPreview {
   readonly carried: readonly PreviewCarriedEntry[];
   readonly renamed: readonly PreviewRenamedEntry[];
   readonly skipped: readonly PreviewSkippedEntry[];
+  /** Known carried bytes (never inflated by unsplit top-level `lgsm/`). */
   readonly totalCarriedBytes: number;
   readonly totalCarriedFiles: number;
+  /**
+   * Unsplit top-level `lgsm/` bytes on native sources when `lgsm/config-lgsm` was not reported
+   * separately (0 when exact `lgsm/config-lgsm` size was reported or on Docker sources).
+   */
+  readonly unsplitLgsmBytes: number;
+  readonly unsplitLgsmFiles: number;
   readonly totalSkippedBytes: number;
   readonly totalSkippedFiles: number;
   readonly totalSourceBytes: number;
+  /** True when the Docker image environment (`GAMESERVER` & `LGSM_*`) was verified against the digest. */
+  readonly imageVerified: boolean;
+  /** Strictly allowlisted Docker image env (`GAMESERVER` + `DOCKER_LINUXGSM_ENV_PATHS` keys only). */
   readonly imageEnv?: Readonly<Record<string, string>> | undefined;
   readonly dockerfilePath?: string | undefined;
   /** Sanitized A2S baseline (map, folder, game, maxPlayers, optional gamePort — never server name). */
@@ -131,6 +147,50 @@ function sanitizeBaseline(raw: A2SBaselineResult): A2SBaselineResult {
   };
 }
 
+/**
+ * Copies ONLY the allowlisted `GAMESERVER` and `LGSM_*` keys from `inspect.imageEnv` so no other
+ * image environment variable (secret or otherwise) can ever enter `preview` (Constitution IV).
+ */
+function sanitizeImageEnv(raw: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of ALLOWED_PREVIEW_IMAGE_ENV_KEYS) {
+    if (Object.hasOwn(raw, key) && typeof raw[key] === "string") {
+      out[key] = raw[key];
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves `buildContext` + `dockerfile` relative to `repoRoot` and verifies it stays strictly
+ * inside `repoRoot` (rejecting absolute paths or `..` traversal).
+ */
+function resolveRepoDockerfile(
+  repoRoot: string,
+  plan: DeployPlan,
+): { readonly relPath: string; readonly absPath?: string | undefined } {
+  const joined =
+    plan.app.buildContext === "."
+      ? plan.app.dockerfile
+      : posix.join(plan.app.buildContext, plan.app.dockerfile);
+  const normalized = posix.normalize(joined);
+  if (
+    normalized.startsWith("/") ||
+    normalized === ".." ||
+    normalized.startsWith("../") ||
+    normalized.includes("\\")
+  ) {
+    return { relPath: normalized };
+  }
+  const absRoot = resolve(repoRoot);
+  const absFile = resolve(absRoot, ...normalized.split("/"));
+  const relCheck = relative(absRoot, absFile);
+  if (relCheck === "" || relCheck.startsWith("..") || relCheck.includes(":")) {
+    return { relPath: normalized };
+  }
+  return { relPath: normalized, absPath: absFile };
+}
+
 /** Builds the structured preview data model from validated plans, inspection, and A2S baseline. */
 export function buildGameMigrationPreview(input: {
   readonly source: DeployPlan;
@@ -138,6 +198,7 @@ export function buildGameMigrationPreview(input: {
   readonly inspect: GameMigrateInspectResult;
   readonly baseline: A2SBaselineResult;
   readonly dockerfilePath?: string | undefined;
+  readonly verifyDestinationImage?: boolean | undefined;
 }): GameMigrationPreview {
   const { source, destination, inspect } = input;
   const baseline = sanitizeBaseline(input.baseline);
@@ -147,10 +208,12 @@ export function buildGameMigrationPreview(input: {
   const toRuntime: GameMigrationRuntime = gameServerRuntimeOf(destination);
   const nativePlan = fromRuntime === "linuxgsm" ? source : destination;
   const dockerPlan = fromRuntime === "docker" ? source : destination;
+  const imageVerified =
+    fromRuntime === "docker" || (toRuntime === "docker" && input.verifyDestinationImage === true);
+  const sanitizedEnv = imageVerified ? sanitizeImageEnv(inspect.imageEnv) : undefined;
   const serverScript =
-    linuxGsmOf(nativePlan)?.serverScript ?? inspect.imageEnv.GAMESERVER ?? "unknown";
+    linuxGsmOf(nativePlan)?.serverScript ?? sanitizedEnv?.GAMESERVER ?? "unknown";
   const dockerAgent = gameServerAgentOf(dockerPlan);
-  const dstAgent = gameServerAgentOf(destination);
   const srcAgent = gameServerAgentOf(source);
   const dockerDataDir = dockerAgent?.dataDir ?? "data";
   const dockerBackupDir = dockerAgent?.backupLimits?.dir;
@@ -166,26 +229,33 @@ export function buildGameMigrationPreview(input: {
   const destinationOwner = toRuntime === "docker" ? dockerOwner : nativeOwner;
   const destinationMode = "0750";
 
+  const hasExplicitLgsmConfig =
+    fromRuntime === "linuxgsm" && inspect.source.entries.some((e) => e.name === "lgsm/config-lgsm");
+
   const carried: PreviewCarriedEntry[] = [];
   const renamed: PreviewRenamedEntry[] = [];
   const skipped: PreviewSkippedEntry[] = [];
   let totalCarriedBytes = 0;
   let totalCarriedFiles = 0;
+  let unsplitLgsmBytes = 0;
+  let unsplitLgsmFiles = 0;
   let totalSkippedBytes = 0;
   let totalSkippedFiles = 0;
 
   for (const entry of inspect.source.entries) {
     const srcDisplay = displayEntryPath(entry.name, entry.kind);
     if (fromRuntime === "linuxgsm" && entry.name === "lgsm") {
-      renamed.push({
-        sourcePath: "lgsm/config-lgsm/",
-        destinationPath: "config-lgsm/",
-        bytes: entry.bytes,
-        files: entry.files,
-        note: `within lgsm/: ${sizeText(entry.bytes)}, ${filesText(entry.files)}; lgsm runtime folders skipped`,
-      });
-      totalCarriedBytes += entry.bytes;
-      totalCarriedFiles += entry.files;
+      if (!hasExplicitLgsmConfig) {
+        // Only top-level `lgsm/` was reported (mixing `lgsm/config-lgsm` with skipped runtime/backup
+        // folders): do NOT count the whole directory as carried bytes; keep its total separate.
+        unsplitLgsmBytes += entry.bytes;
+        unsplitLgsmFiles += entry.files;
+        renamed.push({
+          sourcePath: "lgsm/config-lgsm/",
+          destinationPath: "config-lgsm/",
+          note: `size inside lgsm/ not separately broken down; whole lgsm/ is ${sizeText(entry.bytes)}, ${filesText(entry.files)} including skipped lgsm runtime and backup folders`,
+        });
+      }
       continue;
     }
 
@@ -222,18 +292,14 @@ export function buildGameMigrationPreview(input: {
     }
   }
 
-  // For native -> Docker, also list the skipped `lgsm/*` subdirectories from GAME_MIGRATION_LAYOUT
-  // with their exact R4 reasons so every skipped row is visible in the preview.
-  if (fromRuntime === "linuxgsm") {
-    for (const row of GAME_MIGRATION_LAYOUT) {
-      if (row.action !== "skip" || row.nativePath === null || !row.nativePath.startsWith("lgsm/")) {
-        continue;
-      }
-      skipped.push({
-        sourcePath: `${row.nativePath}/`,
-        reason: row.reason ?? "Skipped by the layout map.",
-      });
-    }
+  // Only add a single honest note when top-level `lgsm/` was present without per-subdir sizes
+  // (never emit synthetic zero-size rows for absent `lgsm/*` directories).
+  if (fromRuntime === "linuxgsm" && unsplitLgsmBytes > 0) {
+    skipped.push({
+      sourcePath: "lgsm/* (except lgsm/config-lgsm/)",
+      reason:
+        "LinuxGSM's own data, backups, modules, default configs, locks, and temp files under lgsm/ stay with the source or are recreated by the destination.",
+    });
   }
 
   const disk = evaluateDiskSpace(
@@ -245,7 +311,7 @@ export function buildGameMigrationPreview(input: {
     serverScript,
   );
   const downtime = estimateDowntime(totalCarriedBytes);
-  const queryPort = dstAgent?.query?.port ?? srcAgent?.query?.port ?? 0;
+  const queryPort = srcAgent?.query?.port ?? 0;
 
   const nativeUnit = linuxGsmUnitName(app);
   const nativeUser = linuxGsmUser(app);
@@ -273,7 +339,8 @@ export function buildGameMigrationPreview(input: {
   });
 
   const dockerServices = dockerServicesMountingGameData(dockerPlan);
-  const totalSourceBytes = totalCarriedBytes + totalSkippedBytes;
+  // Total bytes under the source folder (used for `--finish`, which deletes the whole source root).
+  const totalSourceBytes = totalCarriedBytes + totalSkippedBytes + unsplitLgsmBytes;
 
   return {
     app,
@@ -293,11 +360,14 @@ export function buildGameMigrationPreview(input: {
     skipped,
     totalCarriedBytes,
     totalCarriedFiles,
+    unsplitLgsmBytes,
+    unsplitLgsmFiles,
     totalSkippedBytes,
     totalSkippedFiles,
     totalSourceBytes,
-    ...(fromRuntime === "docker" || Object.keys(inspect.imageEnv).length > 0
-      ? { imageEnv: { ...inspect.imageEnv } }
+    imageVerified,
+    ...(sanitizedEnv !== undefined && Object.keys(sanitizedEnv).length > 0
+      ? { imageEnv: sanitizedEnv }
       : {}),
     ...(toRuntime === "docker"
       ? { dockerfilePath: input.dockerfilePath ?? destination.app.dockerfile }
@@ -342,7 +412,11 @@ export function formatGameMigrationPreview(preview: GameMigrationPreview): strin
     lines.push("    - (none)");
   } else {
     for (const r of preview.renamed) {
-      const detail = r.note ?? `${sizeText(r.bytes)}, ${filesText(r.files)}`;
+      const detail =
+        r.note ??
+        (r.bytes !== undefined && r.files !== undefined
+          ? `${sizeText(r.bytes)}, ${filesText(r.files)}`
+          : "size not separately broken down");
       lines.push(`    - ${r.sourcePath} -> ${r.destinationPath} (${detail})`);
     }
   }
@@ -359,17 +433,24 @@ export function formatGameMigrationPreview(preview: GameMigrationPreview): strin
       lines.push(`    - ${s.sourcePath}${sizePart}: ${s.reason}`);
     }
   }
+  const carriedTotalsNote =
+    preview.unsplitLgsmBytes > 0
+      ? `, plus lgsm/config-lgsm/ within ${sizeText(preview.unsplitLgsmBytes)} lgsm/`
+      : "";
   lines.push(
-    `  Totals: ${sizeText(preview.totalCarriedBytes)} carried (${filesText(preview.totalCarriedFiles)}), ${sizeText(preview.totalSkippedBytes)} skipped (${filesText(preview.totalSkippedFiles)})`,
+    `  Totals: ${sizeText(preview.totalCarriedBytes)} carried (${filesText(preview.totalCarriedFiles)}${carriedTotalsNote}), ${sizeText(preview.totalSkippedBytes)} skipped (${filesText(preview.totalSkippedFiles)})`,
   );
 
   lines.push("", "Compatibility:");
-  lines.push(`  Game script: ${preview.serverScript} (matches both sides; not on denylist)`);
+  lines.push(
+    preview.imageVerified
+      ? `  Game script: ${preview.serverScript} (matches both sides; not on denylist)`
+      : `  Game script: ${preview.serverScript} (not on denylist; destination Docker image GAMESERVER will be verified before cutover)`,
+  );
   lines.push("  Docker layout: agent enabled, appDataPath=/data, console=linuxgsm");
-  if (preview.imageEnv !== undefined && Object.keys(preview.imageEnv).length > 0) {
+  if (preview.imageVerified && preview.imageEnv !== undefined) {
     lines.push("  Docker image environment (verified from digest):");
-    const orderedKeys = ["GAMESERVER", ...Object.keys(DOCKER_LINUXGSM_ENV_PATHS)];
-    for (const key of orderedKeys) {
+    for (const key of ALLOWED_PREVIEW_IMAGE_ENV_KEYS) {
       const val = preview.imageEnv[key];
       if (val !== undefined) lines.push(`    - ${key}=${val}`);
     }
@@ -385,19 +466,28 @@ export function formatGameMigrationPreview(preview: GameMigrationPreview): strin
   );
 
   lines.push("", "Disk space & destination:");
+  const carriedDiskLabel = preview.disk.isUpperBoundEstimate
+    ? "Carried set (upper-bound estimate including whole lgsm/)"
+    : "Carried set";
   lines.push(
-    `  Carried set: ${sizeText(preview.disk.carriedBytes)} (reserve: ${sizeText(preview.disk.reserveBytes)})`,
+    `  ${carriedDiskLabel}: ${sizeText(preview.disk.carriedBytes)} (reserve: ${sizeText(preview.disk.reserveBytes)})`,
   );
+  const formulaLabel = preview.disk.isUpperBoundEstimate
+    ? "2x upper bound + reserve"
+    : "2x carried + reserve";
   if (preview.disk.sameFilesystem) {
     lines.push(
-      `  Shared filesystem (${preview.disk.backupMountPoint} on ${preview.disk.backupFilesystem}): ${sizeText(preview.disk.backupNeededBytes)} needed (2x carried + reserve), ${sizeText(preview.disk.backupFreeBytes)} free`,
+      `  Shared filesystem (${preview.disk.backupMountPoint} on ${preview.disk.backupFilesystem}): ${sizeText(preview.disk.backupNeededBytes)} needed (${formulaLabel}), ${sizeText(preview.disk.backupFreeBytes)} free`,
     );
   } else {
+    const eachLabel = preview.disk.isUpperBoundEstimate
+      ? "upper bound + reserve"
+      : "carried + reserve";
     lines.push(
-      `  Backup filesystem (${preview.disk.backupMountPoint} on ${preview.disk.backupFilesystem}): ${sizeText(preview.disk.backupNeededBytes)} needed (carried + reserve), ${sizeText(preview.disk.backupFreeBytes)} free`,
+      `  Backup filesystem (${preview.disk.backupMountPoint} on ${preview.disk.backupFilesystem}): ${sizeText(preview.disk.backupNeededBytes)} needed (${eachLabel}), ${sizeText(preview.disk.backupFreeBytes)} free`,
     );
     lines.push(
-      `  Destination filesystem (${preview.disk.destMountPoint} on ${preview.disk.destFilesystem}): ${sizeText(preview.disk.destNeededBytes)} needed (carried + reserve), ${sizeText(preview.disk.destFreeBytes)} free`,
+      `  Destination filesystem (${preview.disk.destMountPoint} on ${preview.disk.destFilesystem}): ${sizeText(preview.disk.destNeededBytes)} needed (${eachLabel}), ${sizeText(preview.disk.destFreeBytes)} free`,
     );
   }
   lines.push(
@@ -512,7 +602,7 @@ export interface PreviewGameMigrationResult {
  * Full read-only preview and refusal pipeline for `opscrew game migrate` (FR-9210 to FR-9212):
  * 1. Loads the destination plan from the working copy and the source plan from GitHub's deploy branch.
  * 2. Runs all static plan-level FR-9212 checks before touching the server.
- * 3. Runs read-only server inspection and the outside A2S_INFO baseline probe.
+ * 3. Runs read-only server inspection and the outside A2S_INFO baseline probe against the source plan's query port.
  * 4. Evaluates every FR-9212 refusal, refusing with zero mutations on any failure.
  * 5. Builds and prints the preview, stopping cleanly when `planOnly` is true.
  */
@@ -527,11 +617,14 @@ export async function previewGameMigration(
     branch: options.branch,
   });
 
-  const dockerfileRel =
-    destination.app.buildContext === "."
-      ? destination.app.dockerfile
-      : posix.join(destination.app.buildContext, destination.app.dockerfile);
-  const dockerfileExists = await exists(join(deps.paths.root, ...dockerfileRel.split("/")));
+  const toRuntime = gameServerRuntimeOf(destination);
+  let dockerfileRel: string | undefined;
+  let dockerfileExists: boolean | undefined;
+  if (toRuntime === "docker") {
+    const resolved = resolveRepoDockerfile(deps.paths.root, destination);
+    dockerfileRel = resolved.relPath;
+    dockerfileExists = resolved.absPath !== undefined && (await exists(resolved.absPath));
+  }
 
   // Step 1: refuse static plan problems before inspecting the server or probing A2S.
   const staticRefusals = evaluatePlanRefusals({
@@ -548,11 +641,11 @@ export async function previewGameMigration(
   // Step 2: read-only server inspection.
   const inspect = await options.inspect({ source, destination });
 
-  // Step 3: outside A2S_INFO baseline probe.
-  const query = gameServerAgentOf(destination)?.query ?? gameServerAgentOf(source)?.query;
+  // Step 3: outside A2S_INFO baseline probe against the source plan's query port (never dest's).
+  const sourceQuery = gameServerAgentOf(source)?.query;
   const baseline =
-    query !== undefined
-      ? await options.probeBaseline({ port: query.port, protocol: query.protocol })
+    sourceQuery !== undefined
+      ? await options.probeBaseline({ port: sourceQuery.port, protocol: sourceQuery.protocol })
       : undefined;
 
   // Step 4: full FR-9212 refusal evaluation (plan + server + baseline).
@@ -571,22 +664,23 @@ export async function previewGameMigration(
   });
   assertNoGameMigrationRefusals(allRefusals);
 
-  // Baseline is guaranteed ok once refusals pass.
-  const okBaseline = baseline?.ok
-    ? baseline.baseline
-    : {
-        map: "unknown",
-        folder: "unknown",
-        game: "unknown",
-        maxPlayers: 0,
-      };
+  if (!baseline?.ok) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew could not verify an A2S baseline for the running game server. Nothing was changed.",
+      {
+        hint: "Check that `gameServer.agent.query` is configured and that the running game answers A2S_INFO from this computer, then try again.",
+      },
+    );
+  }
 
   const preview = buildGameMigrationPreview({
     source,
     destination,
     inspect,
-    baseline: okBaseline,
+    baseline: baseline.baseline,
     dockerfilePath: dockerfileRel,
+    verifyDestinationImage: options.verifyDestinationImage,
   });
   const text = deps.redactor.redact(formatGameMigrationPreview(preview));
   deps.reporter.info(text);

@@ -61,18 +61,21 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
     });
   });
 
-  it("refuses clearly when the source plan on the deploy branch is invalid YAML", async () => {
+  it("refuses clearly when the source plan on the deploy branch is invalid YAML without leaking raw values", async () => {
     const { native } = await designGamePlanPair("vhserver", { direction: "docker-to-native" });
     const deps = await createTestPhaseDeps();
     await writeArtifact("plan", deps.paths.files.plan, native);
     const github = new FakeMigrationGitHub();
-    github.setFile(native.cicd.branch, "opscrew/plan.yaml", "schemaVersion: 999\n");
+    const rawSentinel = "SECRET_YAML_VALUE_9209";
+    github.setFile(native.cicd.branch, "opscrew/plan.yaml", `schemaVersion: "${rawSentinel}"\n`);
 
     await expect(
       loadMigrationPlans(deps, { github, owner: "acme", repo: "valheim-server" }),
-    ).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
-      message: expect.stringMatching(/not a valid OpsCrew plan/i),
+    ).rejects.toSatisfy((err: { code?: string; message?: string }) => {
+      expect(err.code).toBe("PHASE_PRECONDITION");
+      expect(err.message).toMatch(/not a valid OpsCrew plan \(schemaVersion:/i);
+      expect(err.message).not.toContain(rawSentinel);
+      return true;
     });
   });
 
@@ -113,12 +116,13 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
     expect(nonRuntimePlanDiff(docker, native)).toContain("app.memoryMb");
   });
 
-  it("flags gameServer.agent.allowedActions changes as disallowed non-runtime changes", async () => {
+  it("flags gameServer.agent.allowedActions, query.port, backupLimits, and dataDir changes as disallowed non-runtime changes", async () => {
     const { docker, native } = await designGamePlanPair("armarserver", {
       direction: "docker-to-native",
     });
     const baseAgent = native.gameServer?.agent;
     if (baseAgent === undefined) throw new Error("expected agent in fixture");
+
     const widened = DeployPlanSchema.parse({
       ...native,
       gameServer: {
@@ -130,6 +134,44 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
       },
     });
     expect(nonRuntimePlanDiff(docker, widened)).toContain("gameServer.agent.allowedActions");
+
+    const changedQuery = DeployPlanSchema.parse({
+      ...native,
+      gameServer: {
+        ...native.gameServer,
+        agent: {
+          ...baseAgent,
+          query: { protocol: "a2s", port: 27015 },
+        },
+      },
+    });
+    expect(nonRuntimePlanDiff(docker, changedQuery)).toContain("gameServer.agent.query.port");
+
+    const changedBackupLimits = DeployPlanSchema.parse({
+      ...native,
+      gameServer: {
+        ...native.gameServer,
+        agent: {
+          ...baseAgent,
+          backupLimits: { dir: "world-backups", maxCount: 25, minFreeDiskMb: 1024 },
+        },
+      },
+    });
+    expect(nonRuntimePlanDiff(docker, changedBackupLimits)).toContain(
+      "gameServer.agent.backupLimits.maxCount",
+    );
+
+    const changedDataDir = DeployPlanSchema.parse({
+      ...native,
+      gameServer: {
+        ...native.gameServer,
+        agent: {
+          ...baseAgent,
+          dataDir: "custom-data",
+        },
+      },
+    });
+    expect(nonRuntimePlanDiff(docker, changedDataDir)).toContain("gameServer.agent.dataDir");
   });
 
   it("lists the Compose services mounting game-data/<dataDir> deterministically", async () => {

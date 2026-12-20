@@ -230,7 +230,7 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
     );
   });
 
-  it("refuses when the plans also change gameServer.agent.allowedActions", async () => {
+  it("refuses when the plans also change gameServer.agent.allowedActions, query.port, backupLimits, or dataDir", async () => {
     await expectRefusedWithNoChanges(
       {
         mutateDest: (dest) =>
@@ -254,6 +254,63 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       },
       "extra-plan-changes",
       /allowedActions/i,
+      /opscrew provision|--finish/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            gameServer: {
+              ...dest.gameServer,
+              agent: {
+                ...requireAgent(dest),
+                query: { protocol: "a2s", port: 27015 },
+              },
+            },
+          }),
+      },
+      "extra-plan-changes",
+      /gameServer\.agent\.query/i,
+      /opscrew provision|--finish/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            gameServer: {
+              ...dest.gameServer,
+              agent: {
+                ...requireAgent(dest),
+                backupLimits: { dir: "world-backups", maxCount: 25, minFreeDiskMb: 1024 },
+              },
+            },
+          }),
+      },
+      "extra-plan-changes",
+      /gameServer\.agent\.backupLimits/i,
+      /opscrew provision|--finish/i,
+    );
+
+    await expectRefusedWithNoChanges(
+      {
+        mutateDest: (dest) =>
+          DeployPlanSchema.parse({
+            ...dest,
+            gameServer: {
+              ...dest.gameServer,
+              agent: {
+                ...requireAgent(dest),
+                dataDir: "other-data",
+              },
+            },
+          }),
+      },
+      "extra-plan-changes",
+      /gameServer\.agent\.dataDir/i,
       /opscrew provision|--finish/i,
     );
   });
@@ -773,11 +830,11 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
                   "config-edit",
                   "game-update",
                 ],
-                writableConfigs: [{ path: "serverfiles/server.cfg", allowedKeys: ["maxPlayers"] }],
+                writableConfigs: [{ path: "serverfiles/missing.cfg", allowedKeys: ["maxPlayers"] }],
                 updateLimits: {
                   minIntervalSeconds: 300,
                   requireBackupFirst: true,
-                  buildMarkerPath: "serverfiles/build.txt",
+                  buildMarkerPath: "serverfiles/missing-build.txt",
                 },
               },
             },
