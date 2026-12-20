@@ -168,6 +168,7 @@ export {
   serverOfService,
   servicesOn,
   TAILSCALE_INTERFACE,
+  WIREGUARD_FIRST_PORT,
   WireGuardKeySchema,
   webServers,
   workerServers,
