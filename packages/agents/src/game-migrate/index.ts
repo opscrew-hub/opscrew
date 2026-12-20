@@ -24,6 +24,25 @@ export {
   waitForDestinationCheck,
 } from "./check";
 export {
+  type AbortGameMigrationOptions,
+  type AbortGameMigrationResult,
+  abortGameMigration,
+  type DeletedFolderInfo,
+  type DestinationWorldChangeCheck,
+  type DiscardGameMigrationOptions,
+  type DiscardGameMigrationResult,
+  discardGameMigration,
+  type FinishGameMigrationOptions,
+  type FinishGameMigrationResult,
+  finishGameMigration,
+  type GameMigrationEndBaseOptions,
+  type GameMigrationEndHostApi,
+  type GameMigrationEndPlanEntry,
+  type GameMigrationEndPlanRole,
+  type GameMigrationEndServices,
+  type OpenPullRequestInfo,
+} from "./end";
+export {
   type GameMigrationInProgress,
   gameMigrationInProgress,
   hasGameMigration,
