@@ -497,10 +497,6 @@ export const IMAGES = {
   golangDebian: {
     ref: "golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0",
   },
-  /** Rust glibc builder (Debian 12 bookworm matching `distrolessCc`), matching `RUNTIME_DEFAULTS.rust`. */
-  rustSlim: {
-    ref: "rust:1.98-slim-bookworm@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730",
-  },
   /** Rust dependency-caching builder (`cargo-chef`, Debian 12 bookworm matching `distrolessCc`). */
   cargoChef: {
     ref: "lukemathwalker/cargo-chef:0.1.78-rust-1.98-slim-bookworm@sha256:9a2089c084b6f8b85b7cbc6dac81f38afcdcd87708fe5a5a1697da254d21c147",

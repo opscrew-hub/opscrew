@@ -51,7 +51,9 @@ describe("dotnetDockerfile (T8804)", () => {
     expect(out).not.toContain("Development");
     expect(out).toContain("ASPNETCORE_HTTP_PORTS=8080");
     expect(out).toContain("ASPNETCORE_FORWARDEDHEADERS_ENABLED=true");
+    expect(out).toContain("internal network");
     expect(out).toContain("KnownNetworks");
+    expect(out).toContain("DataProtection");
     expect(out).toContain("COPY --from=build --chown=1654:1654 /out ./");
     expect(out).toContain("USER 1654:1654");
     expect(out).toContain("EXPOSE 8080");
@@ -73,6 +75,50 @@ describe("dotnetDockerfile (T8804)", () => {
     expect(out).toContain(`FROM ${IMAGES.dotnet8Sdk.ref} AS build`);
     expect(out).toContain(`FROM ${IMAGES.dotnet8Aspnet.ref} AS runtime`);
     expect(out).toContain("dotnet publish src/Web/Web.csproj -c Release --no-restore -f net8.0");
+  });
+
+  it("normalizes net-prefixed targetFramework without doubling 'net' and honors plan runtime version (B1)", () => {
+    const prefixed = dotnetDockerfile(facts({ runtimeVersions: { dotnet: "8.0" } }), {
+      app: {
+        webProject: "App.csproj",
+        assemblyName: "App",
+        kestrel: true,
+        targetFramework: "net8.0",
+        multiTarget: true,
+      },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(prefixed).toContain("-f net8.0");
+    expect(prefixed).not.toContain("netnet8.0");
+
+    const planOverride = dotnetDockerfile(facts({ runtimeVersions: { dotnet: "8.0" } }), {
+      build: { runtime: { language: "dotnet", version: "10.0" } },
+      app: {
+        webProject: "App.csproj",
+        assemblyName: "App",
+        kestrel: true,
+        targetFramework: "net8.0",
+        multiTarget: true,
+      },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(planOverride).toContain(`FROM ${IMAGES.dotnet10Sdk.ref} AS build`);
+    expect(planOverride).toContain(`FROM ${IMAGES.dotnet10Aspnet.ref} AS runtime`);
+    expect(planOverride).toContain("-f net10.0");
+    expect(planOverride).not.toContain("-f net8.0");
+  });
+
+  it("refuses unsupported .NET versions with an actionable upgrade or own-dockerfile error (B5)", () => {
+    for (const unsupported of ["6.0", "7.0", "net6.0"]) {
+      expect(
+        () =>
+          dotnetDockerfile(facts({ runtimeVersions: { dotnet: unsupported } }), {
+            app: { targetFramework: unsupported },
+            planFile: "opscrew/plan.yaml",
+          }),
+        unsupported,
+      ).toThrow(/8\.0, 9\.0, 10\.0/);
+    }
   });
 
   it("renders Native AOT onto runtime-deps:*-noble-chiseled (10.0 uses pinned sdkAot; 8.0 installs clang)", () => {

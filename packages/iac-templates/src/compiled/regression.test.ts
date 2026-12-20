@@ -255,4 +255,42 @@ describe("Compiled/JVM apps on Railpack, Buildpacks or own Dockerfile render byt
   it("render the same files on every run", () => {
     for (const c of Object.values(CASES)) expect(rendered(c)).toEqual(rendered(c));
   });
+
+  it("never lets goApp/javaApp/dotnetApp/rustApp override an explicit Node or Railpack plan (B4, SC-8801)", () => {
+    const nodeFacts = facts({
+      languages: ["typescript"],
+      packageManager: "npm",
+      frameworks: [{ name: "express", version: "5.0.0", path: "." }],
+      build: { startCommand: "node server.js" },
+      runtimeVersions: { node: "24" },
+      port: 3000,
+    });
+    const nodePlan = DeployPlanSchema.parse({
+      ...testPlan(),
+      app: {
+        ...testPlan().app,
+        port: 3000,
+        healthPath: "/health",
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "SC-8801 explicit Node plan",
+          runtime: { language: "node", version: "24" },
+          probe: designProbe("generated-dockerfile", "node"),
+        },
+      },
+    });
+    const plainNode = renderDockerAssets(nodeFacts, {
+      appPort: 3000,
+      healthPath: "/health",
+      app: nodePlan.app,
+    });
+    const nodeWithGoApp = renderDockerAssets(nodeFacts, {
+      appPort: 3000,
+      healthPath: "/health",
+      app: nodePlan.app,
+      goApp: { hasGoMod: true, mainPackages: ["."] },
+    });
+    expect(nodeWithGoApp).toEqual(plainNode);
+  });
 });

@@ -1,8 +1,12 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { renderDockerAssets } from "../docker";
 import { IMAGES, TOOLS } from "../pins";
-import { isHttpJavaApp, javaDockerfile } from "./java";
+import { isHttpJavaApp, jarDiscoveryCommand, javaDockerfile } from "./java";
 
 function facts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   return {
@@ -43,6 +47,8 @@ describe("javaDockerfile (T8804)", () => {
     expect(out).toContain(`# syntax=${IMAGES.dockerfileSyntax.ref}`);
     expect(out).toContain(`FROM ${IMAGES.temurin21Jdk.ref} AS build`);
     expect(out).toContain(`FROM ${IMAGES.distrolessJava21.ref} AS runtime`);
+    // M1: .mvn is copied separately so .mvn/wrapper is preserved, never flattened into ./wrapper.
+    expect(out).toContain("COPY .mvn .mvn\nCOPY mvnw pom.xml ./");
     expect(out).toContain("./mvnw -B -DskipTests package");
     expect(out).toContain(
       'ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:InitialRAMPercentage=50.0 -XX:+ExitOnOutOfMemoryError"',
@@ -99,9 +105,103 @@ describe("javaDockerfile (T8804)", () => {
     expect(out).toContain(
       'ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=40.0 -XX:InitialRAMPercentage=40.0 -XX:+ExitOnOutOfMemoryError"',
     );
-    expect(out).toContain("./gradlew --no-daemon assemble -x test");
+    expect(out).toContain("./gradlew --no-daemon buildFatJar -x test");
     expect(out).toContain("PORT=9000");
     expect(out).toContain("EXPOSE 9000");
+  });
+
+  it("treats worker appKind as non-HTTP regardless of framework", () => {
+    expect(
+      isHttpJavaApp(facts({ appKind: "worker" }), {
+        framework: "spring-boot",
+        springServer: "tomcat",
+      }),
+    ).toBe(false);
+    expect(isHttpJavaApp(facts({ appKind: "worker" }), { framework: "quarkus" })).toBe(false);
+    const out = javaDockerfile(facts({ appKind: "worker" }), {
+      app: { framework: "quarkus", buildTool: "maven", wrapper: false },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(out).not.toContain("EXPOSE ");
+    expect(out).not.toContain("QUARKUS_HTTP_PORT");
+  });
+
+  it("selects framework-specific Gradle tasks (Spring Boot, Quarkus, Ktor, Micronaut, plain) (B3)", () => {
+    const spring = javaDockerfile(facts(), {
+      app: { buildTool: "gradle", framework: "spring-boot", springServer: "tomcat" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(spring).toContain("gradle --no-daemon bootJar -x test");
+
+    const quarkus = javaDockerfile(facts(), {
+      app: { buildTool: "gradle", framework: "quarkus" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(quarkus).toContain(
+      "gradle --no-daemon build -x test -Dquarkus.package.jar.type=uber-jar",
+    );
+
+    const ktor = javaDockerfile(facts(), {
+      app: { buildTool: "gradle-kts", framework: "ktor" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(ktor).toContain("gradle --no-daemon buildFatJar -x test");
+
+    const micronaut = javaDockerfile(facts(), {
+      app: { buildTool: "gradle", framework: "micronaut" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(micronaut).toContain("gradle --no-daemon shadowJar -x test");
+
+    const plain = javaDockerfile(facts(), {
+      app: { buildTool: "gradle" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(plain).toContain("gradle --no-daemon assemble -x test");
+  });
+
+  it("discovers runnable JAR deterministically, excludes original-*.jar, prefers *-runner/*-all, and refuses ambiguous multi-JAR builds (B3)", () => {
+    const runDiscovery = (files: Record<string, string>) => {
+      const root = mkdtempSync(join(tmpdir(), "opscrew-jar-"));
+      try {
+        const target = join(root, "target");
+        const outDir = join(root, "out");
+        mkdirSync(target, { recursive: true });
+        for (const [name, content] of Object.entries(files)) {
+          writeFileSync(join(target, name), content);
+        }
+        const cmd = jarDiscoveryCommand("target").replaceAll("/out", outDir.replaceAll("\\", "/"));
+        const res = spawnSync("sh", ["-c", cmd], { cwd: root, encoding: "utf8" });
+        const copied = res.status === 0 ? readFileSync(join(outDir, "app.jar"), "utf8") : undefined;
+        return { status: res.status, stderr: res.stderr, copied };
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+
+    // Maven shade plugin leaves original-*.jar alongside the shaded JAR
+    const shaded = runDiscovery({ "original-app-1.0.jar": "orig", "app-1.0.jar": "shaded" });
+    expect(shaded.status).toBe(0);
+    expect(shaded.copied).toBe("shaded");
+
+    // Prefers *-runner.jar / *-all.jar over regular JAR
+    const runner = runDiscovery({ "app-1.0.jar": "plain", "app-1.0-runner.jar": "runner" });
+    expect(runner.status).toBe(0);
+    expect(runner.copied).toBe("runner");
+
+    const shadowAll = runDiscovery({ "app-1.0.jar": "plain", "app-1.0-all.jar": "fat" });
+    expect(shadowAll.status).toBe(0);
+    expect(shadowAll.copied).toBe("fat");
+
+    // Refuses multiple runnable candidates loudly
+    const ambiguous = runDiscovery({ "a.jar": "a", "b.jar": "b" });
+    expect(ambiguous.status).not.toBe(0);
+    expect(ambiguous.stderr).toContain("Expected exactly 1 runnable JAR in target, found 2");
+
+    // Refuses zero runnable candidates loudly
+    const empty = runDiscovery({ "original-app.jar": "orig", "app-plain.jar": "plain" });
+    expect(empty.status).not.toBe(0);
+    expect(empty.stderr).toContain("Expected exactly 1 runnable JAR in target, found 0");
   });
 
   it("supports Gradle without wrapper, Java 25, Quarkus, and Micronaut", () => {
@@ -149,6 +249,20 @@ describe("javaDockerfile (T8804)", () => {
     expect(out).not.toContain("JAVA_TOOL_OPTIONS");
     expect(out).toContain('ENTRYPOINT ["/app/app"]');
     expect(out).toContain("USER 65532:65532");
+
+    const quarkusNative = javaDockerfile(facts(), {
+      build: { javaNativeImage: true },
+      app: { buildTool: "maven", wrapper: true, framework: "quarkus" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(quarkusNative).toContain("./mvnw -B -DskipTests -Dnative package");
+
+    const micronautNative = javaDockerfile(facts(), {
+      build: { javaNativeImage: true },
+      app: { buildTool: "maven", wrapper: false, framework: "micronaut" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(micronautNative).toContain("mvn -B -DskipTests -Dpackaging=native-image package");
   });
 
   it("supports monorepo appDir, kept folders, supercronic, and renderDockerAssets dispatch", () => {
@@ -187,13 +301,23 @@ describe("javaDockerfile (T8804)", () => {
     ).toThrow(/between 10 and 95/);
   });
 
-  it("adds a tag-only note when an unpinned Java major cannot be resolved", () => {
-    const out = javaDockerfile(facts({ runtimeVersions: { java: "23" } }), {
-      app: { buildTool: "maven", wrapper: false, javaVersion: "23" },
-      planFile: "opscrew/plan.yaml",
-    });
-    expect(out).toContain("pinned by tag only");
-    expect(out).toContain("FROM maven:3.9-eclipse-temurin-23 AS build");
-    expect(out).toContain("FROM gcr.io/distroless/java23-debian12:nonroot AS runtime");
+  it("refuses unsupported Java majors and Java 17 native image with an actionable error (B5)", () => {
+    for (const unsupported of ["11", "22", "23"]) {
+      expect(
+        () =>
+          javaDockerfile(facts({ runtimeVersions: { java: unsupported } }), {
+            app: { buildTool: "maven", wrapper: false, javaVersion: unsupported },
+            planFile: "opscrew/plan.yaml",
+          }),
+        unsupported,
+      ).toThrow(/Java LTS 17, 21, 25/);
+    }
+    expect(() =>
+      javaDockerfile(facts({ runtimeVersions: { java: "17" } }), {
+        build: { javaNativeImage: true },
+        app: { buildTool: "maven", wrapper: false, javaVersion: "17" },
+        planFile: "opscrew/plan.yaml",
+      }),
+    ).toThrow(/Java 21 and 25/);
   });
 });

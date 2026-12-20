@@ -87,13 +87,13 @@ function formatRamPercent(value: number): string {
 
 /**
  * True when the Java/Kotlin app serves HTTP traffic.
- * Bare Spring Boot starters (`framework === "spring-boot"` with `springServer === undefined`)
- * have no embedded HTTP server and are treated as non-HTTP.
+ * Worker apps (`facts.appKind === "worker"`) and bare Spring Boot starters
+ * (`framework === "spring-boot"` with `springServer === undefined`) are treated as non-HTTP.
  */
 export function isHttpJavaApp(facts: ProjectFacts, app?: JavaBuiltApp): boolean {
+  if (facts.appKind === "worker") return false;
   if (app?.framework === "spring-boot") return app.springServer !== undefined;
-  if (app?.framework !== undefined) return true;
-  return facts.appKind !== "worker";
+  return true;
 }
 
 function validateJvmMaxRam(value: number): number {
@@ -108,12 +108,49 @@ function validateJvmMaxRam(value: number): number {
   return value;
 }
 
-function jarDiscoveryCommand(dirGlob: string): string {
+/**
+ * Shell snippet that selects the single runnable JAR in `dirGlob` and copies it to `/out/app.jar`:
+ * prefers `*-runner.jar` / `*-all.jar`, excludes non-runnable artifacts (`original-*.jar`,
+ * `*-plain.jar`, `*.original`, `*-sources.jar`, `*-javadoc.jar`, `*-tests.jar`), sorts
+ * deterministically, and fails loudly if 0 or >1 runnable candidates remain.
+ */
+export function jarDiscoveryCommand(dirGlob: string): string {
+  const excludes =
+    "! -name 'original-*.jar' ! -name '*-plain.jar' ! -name '*.original' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-tests.jar'";
   return [
     "mkdir -p /out",
-    `jar=$(find ${dirGlob} -maxdepth 1 -type f -name '*.jar' ! -name '*-plain.jar' ! -name '*.original' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-tests.jar' | head -n 1)`,
-    'test -n "$jar" && cp "$jar" /out/app.jar',
+    `preferred=$(find ${dirGlob} -maxdepth 1 -type f \\( -name '*-runner.jar' -o -name '*-all.jar' \\) ${excludes} | LC_ALL=C sort)`,
+    `if [ -n "$preferred" ]; then candidates="$preferred"; else candidates=$(find ${dirGlob} -maxdepth 1 -type f -name '*.jar' ${excludes} | LC_ALL=C sort); fi`,
+    "count=$(printf '%s\\n' \"$candidates\" | grep -c . || true)",
+    `if [ "$count" -ne 1 ]; then echo "Expected exactly 1 runnable JAR in ${dirGlob}, found $count:" >&2; printf '%s\\n' "$candidates" >&2; exit 1; fi`,
+    'cp "$candidates" /out/app.jar',
   ].join(" && ");
+}
+
+function gradleBuildTask(framework: JavaFramework | undefined): string {
+  switch (framework) {
+    case "spring-boot":
+      return "bootJar -x test";
+    case "quarkus":
+      return "build -x test -Dquarkus.package.jar.type=uber-jar";
+    case "ktor":
+      return "buildFatJar -x test";
+    case "micronaut":
+      return "shadowJar -x test";
+    default:
+      return "assemble -x test";
+  }
+}
+
+function mavenNativeCommand(mvnCmd: string, framework: JavaFramework | undefined): string {
+  switch (framework) {
+    case "quarkus":
+      return `${mvnCmd} -B -DskipTests -Dnative package`;
+    case "micronaut":
+      return `${mvnCmd} -B -DskipTests -Dpackaging=native-image package`;
+    default:
+      return `${mvnCmd} -B -DskipTests -Pnative native:compile`;
+  }
 }
 
 function nativeBinaryDiscoveryCommand(buildTool: JavaBuildTool): string {
@@ -176,19 +213,11 @@ export function javaDockerfile(facts: ProjectFacts, options: JavaImageOptions): 
   const maxRam = validateJvmMaxRam(build?.jvmMaxRamPercentage ?? DEFAULT_JVM_MAX_RAM_PERCENTAGE);
   const initialRam = Math.min(DEFAULT_JVM_INITIAL_RAM_PERCENTAGE, maxRam);
 
-  const builder = javaBuilderImage(
-    major,
-    { buildTool, wrapper, nativeImage },
-    options.resolveImageDigest,
-  );
-  const runtime = javaRuntimeImage(major, nativeImage, options.resolveImageDigest);
+  const builder = javaBuilderImage(major, { buildTool, wrapper, nativeImage });
+  const runtime = javaRuntimeImage(major, nativeImage);
   const toolDonor =
     nativeImage && !wrapper
-      ? javaBuilderImage(
-          major,
-          { buildTool, wrapper: false, nativeImage: false },
-          options.resolveImageDigest,
-        )
+      ? javaBuilderImage(major, { buildTool, wrapper: false, nativeImage: false })
       : undefined;
 
   const tagNotes = [
@@ -226,15 +255,16 @@ export function javaDockerfile(facts: ProjectFacts, options: JavaImageOptions): 
         `RUN ${gradleCmd} --no-daemon nativeCompile -x test && ${nativeBinaryDiscoveryCommand(buildTool)}`,
       );
     } else {
-      const task = app?.framework === "spring-boot" ? "bootJar" : "assemble";
+      const task = gradleBuildTask(app?.framework);
       buildLines.push(
-        `RUN ${gradleCmd} --no-daemon ${task} -x test && ${jarDiscoveryCommand("build/libs")}`,
+        `RUN ${gradleCmd} --no-daemon ${task} && ${jarDiscoveryCommand("build/libs")}`,
       );
     }
   } else {
     const mvnCmd = wrapper ? "./mvnw" : "mvn";
     if (wrapper) {
-      buildLines.push(copy("COPY", [from("mvnw"), from(".mvn"), from("pom.xml")], "./"));
+      buildLines.push(copy("COPY", [from(".mvn")], ".mvn"));
+      buildLines.push(copy("COPY", [from("mvnw"), from("pom.xml")], "./"));
       buildLines.push("RUN chmod +x ./mvnw && ./mvnw -B dependency:go-offline || true");
     } else {
       buildLines.push(copy("COPY", [from("pom.xml")], "./"));
@@ -243,7 +273,7 @@ export function javaDockerfile(facts: ProjectFacts, options: JavaImageOptions): 
     buildLines.push(copy("COPY", [dir], "."));
     if (nativeImage) {
       buildLines.push(
-        `RUN ${mvnCmd} -B -DskipTests -Pnative native:compile && ${nativeBinaryDiscoveryCommand(buildTool)}`,
+        `RUN ${mavenNativeCommand(mvnCmd, app?.framework)} && ${nativeBinaryDiscoveryCommand(buildTool)}`,
       );
     } else {
       const quarkusFlag =

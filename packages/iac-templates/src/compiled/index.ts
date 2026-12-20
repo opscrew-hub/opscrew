@@ -28,6 +28,7 @@ export {
   type JavaFramework,
   type JavaImageBuild,
   type JavaImageOptions,
+  jarDiscoveryCommand,
   javaDockerfile,
   type SpringEmbeddedServer,
 } from "./java";
@@ -46,7 +47,6 @@ export {
   compiledRuntimeLanguageOf,
   compiledRuntimeSecurity,
   compiledStopGraceSeconds,
-  compiledSwarmSecurity,
   DISTROLESS_NONROOT_USER,
   DISTROLESS_TMPFS,
   DOTNET_CHISELED_TMPFS,

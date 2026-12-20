@@ -86,11 +86,23 @@ export function javaMajor(
   );
 }
 
-function javaSet(major: string) {
-  return major in JAVA_RUNTIME_IMAGES ? JAVA_RUNTIME_IMAGES[major as JavaMajor] : undefined;
+const SUPPORTED_JAVA_MAJORS = Object.keys(JAVA_RUNTIME_IMAGES) as JavaMajor[];
+const SUPPORTED_DOTNET_VERSIONS = Object.keys(DOTNET_RUNTIME_IMAGES) as DotnetVersion[];
+
+function requireJavaSet(major: string) {
+  if (!(major in JAVA_RUNTIME_IMAGES)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `OpsCrew's hardened Java/Kotlin Dockerfile supports Java LTS ${SUPPORTED_JAVA_MAJORS.join(", ")} (got Java ${major}).`,
+      {
+        hint: `Upgrade to Java ${SUPPORTED_JAVA_MAJORS.join(", ")}, or set app.build.builder to "own-dockerfile" with your own Dockerfile.`,
+      },
+    );
+  }
+  return JAVA_RUNTIME_IMAGES[major as JavaMajor];
 }
 
-/** Pinned or resolved JDK/Maven/Gradle/GraalVM builder image for Java `major`. */
+/** Pinned JDK/Maven/Gradle/GraalVM builder image for supported Java LTS `major` (17, 21, 25). */
 export function javaBuilderImage(
   major: string,
   options: {
@@ -98,32 +110,32 @@ export function javaBuilderImage(
     wrapper: boolean;
     nativeImage: boolean;
   },
-  resolve?: ResolveImageDigest,
 ): BaseImage {
-  const set = javaSet(major);
+  const set = requireJavaSet(major);
   if (options.nativeImage) {
-    return resolveImage(`ghcr.io/graalvm/native-image-community:${major}`, set?.graalvm, resolve);
+    if (set.graalvm === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `OpsCrew's GraalVM Native Image Dockerfile supports Java 21 and 25 (got Java ${major}).`,
+        {
+          hint: 'Set app.build.runtime.version to "21" or "25", disable app.build.javaNativeImage, or set app.build.builder to "own-dockerfile".',
+        },
+      );
+    }
+    return pinnedImage(set.graalvm);
   }
-  if (options.wrapper) {
-    return resolveImage(`eclipse-temurin:${major}-jdk-noble`, set?.jdk, resolve);
-  }
+  if (options.wrapper) return pinnedImage(set.jdk);
   if (options.buildTool === "gradle" || options.buildTool === "gradle-kts") {
-    const gradleMajor = Number(major) >= 25 ? "9" : "8";
-    return resolveImage(`gradle:${gradleMajor}-jdk${major}`, set?.gradle, resolve);
+    return pinnedImage(set.gradle);
   }
-  return resolveImage(`maven:3.9-eclipse-temurin-${major}`, set?.maven, resolve);
+  return pinnedImage(set.maven);
 }
 
-/** Distroless JRE (or distroless glibc base for GraalVM Native Image) runtime image for Java `major`. */
-export function javaRuntimeImage(
-  major: string,
-  nativeImage: boolean,
-  resolve?: ResolveImageDigest,
-): BaseImage {
+/** Distroless JRE (or distroless glibc base for GraalVM Native Image) runtime image for Java LTS `major`. */
+export function javaRuntimeImage(major: string, nativeImage: boolean): BaseImage {
+  const set = requireJavaSet(major);
   if (nativeImage) return pinnedImage(IMAGES.distrolessBase);
-  const set = javaSet(major);
-  const debian = Number(major) >= 25 ? "debian13" : "debian12";
-  return resolveImage(`gcr.io/distroless/java${major}-${debian}:nonroot`, set?.runtime, resolve);
+  return pinnedImage(set.runtime);
 }
 
 function parseMajorMinor(raw: string | undefined): string | undefined {
@@ -145,47 +157,38 @@ export function dotnetVersion(
   );
 }
 
-function dotnetSet(version: string) {
-  return version in DOTNET_RUNTIME_IMAGES
-    ? DOTNET_RUNTIME_IMAGES[version as DotnetVersion]
-    : undefined;
+function requireDotnetSet(version: string) {
+  if (!(version in DOTNET_RUNTIME_IMAGES)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `OpsCrew's hardened .NET chiseled Dockerfile supports .NET ${SUPPORTED_DOTNET_VERSIONS.join(", ")} (got .NET ${version}).`,
+      {
+        hint: `Upgrade to .NET ${SUPPORTED_DOTNET_VERSIONS.join(", ")}, or set app.build.builder to "own-dockerfile" with your own Dockerfile.`,
+      },
+    );
+  }
+  return DOTNET_RUNTIME_IMAGES[version as DotnetVersion];
 }
 
 /** .NET SDK builder image, indicating whether the build stage needs `clang` + `zlib1g-dev` for AOT. */
 export function dotnetSdkImage(
   version: string,
   nativeAot: boolean,
-  resolve?: ResolveImageDigest,
 ): { image: BaseImage; needsAotToolchain: boolean } {
-  const set = dotnetSet(version);
-  if (nativeAot && set?.sdkAot !== undefined) {
+  const set = requireDotnetSet(version);
+  if (nativeAot && set.sdkAot !== undefined) {
     return { image: pinnedImage(set.sdkAot), needsAotToolchain: false };
   }
   return {
-    image: resolveImage(`mcr.microsoft.com/dotnet/sdk:${version}-noble`, set?.sdk, resolve),
+    image: pinnedImage(set.sdk),
     needsAotToolchain: nativeAot,
   };
 }
 
 /** .NET non-root chiseled runtime image (`aspnet` or `runtime-deps` for Native AOT). */
-export function dotnetRuntimeImage(
-  version: string,
-  nativeAot: boolean,
-  resolve?: ResolveImageDigest,
-): BaseImage {
-  const set = dotnetSet(version);
-  if (nativeAot) {
-    return resolveImage(
-      `mcr.microsoft.com/dotnet/runtime-deps:${version}-noble-chiseled`,
-      set?.runtimeDeps,
-      resolve,
-    );
-  }
-  return resolveImage(
-    `mcr.microsoft.com/dotnet/aspnet:${version}-noble-chiseled`,
-    set?.aspnet,
-    resolve,
-  );
+export function dotnetRuntimeImage(version: string, nativeAot: boolean): BaseImage {
+  const set = requireDotnetSet(version);
+  return pinnedImage(nativeAot ? set.runtimeDeps : set.aspnet);
 }
 
 /** Go `major.minor` version: plan `runtime.version`, else `go.mod` version, else `facts`, else default. */

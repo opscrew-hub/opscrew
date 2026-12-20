@@ -404,15 +404,21 @@ const COMPILED_DOCKERIGNORE: Readonly<Record<CompiledRuntimeLanguage, readonly s
 };
 
 function compiledLanguageFor(options: DockerAssetOptions): CompiledRuntimeLanguage | undefined {
+  // When `app.build` is explicit, its builder and runtime language are authoritative (never let
+  // `javaApp`/`dotnetApp`/`goApp`/`rustApp` override an explicit Node/Python/Ruby/Elixir plan or
+  // a Railpack/Buildpacks/own-dockerfile plan).
+  if (options.app?.build !== undefined) {
+    const build = options.app.build;
+    if (build.builder !== "generated-dockerfile") return undefined;
+    const lang = build.runtime.language;
+    return lang === "java" || lang === "dotnet" || lang === "go" || lang === "rust"
+      ? lang
+      : undefined;
+  }
   if (options.javaApp !== undefined) return "java";
   if (options.dotnetApp !== undefined) return "dotnet";
   if (options.goApp !== undefined) return "go";
   if (options.rustApp !== undefined) return "rust";
-  const build = options.app?.build;
-  if (build?.builder === "generated-dockerfile") {
-    const lang = build.runtime.language;
-    if (lang === "java" || lang === "dotnet" || lang === "go" || lang === "rust") return lang;
-  }
   return undefined;
 }
 

@@ -108,14 +108,14 @@ export function dotnetDockerfile(facts: ProjectFacts, options: DotnetImageOption
   const projectRel = relativeProjectPath(dir, app?.webProject);
   const projectArg = projectRel === undefined ? "" : ` ${projectRel}`;
 
-  // Pass `-f net<version>` whenever plural `<TargetFrameworks>` or a concrete `targetFramework`
-  // is known so `dotnet publish` never fails with NETSDK1129 on multi-targeted projects.
-  const tfmVersion = app?.targetFramework ?? version;
+  // Pass `-f net<version>` (using the normalized `version`, e.g. `8.0` / `9.0` / `10.0`) whenever
+  // plural `<TargetFrameworks>` or a concrete `targetFramework` is known so `dotnet publish` never
+  // fails with NETSDK1129 and always matches the selected SDK/runtime image version.
   const frameworkFlag =
-    app?.multiTarget === true || app?.targetFramework !== undefined ? ` -f net${tfmVersion}` : "";
+    app?.multiTarget === true || app?.targetFramework !== undefined ? ` -f net${version}` : "";
 
-  const sdk = dotnetSdkImage(version, nativeAot, options.resolveImageDigest);
-  const runtime = dotnetRuntimeImage(version, nativeAot, options.resolveImageDigest);
+  const sdk = dotnetSdkImage(version, nativeAot);
+  const runtime = dotnetRuntimeImage(version, nativeAot);
 
   const tagNotes = [
     ...tagOnlyNote(sdk.image, "builder FROM line"),
@@ -168,8 +168,10 @@ export function dotnetDockerfile(facts: ProjectFacts, options: DotnetImageOption
     "# DOTNET_GCHeapHardLimitPercent is hexadecimal: 0x4B = 75% of the container memory limit.",
     ...(isHttp
       ? [
-          "# Behind Caddy -> kamal-proxy --forward-headers, configure ForwardedHeadersOptions.KnownNetworks",
-          "# in Program.cs for your private proxy subnet (never clear KnownNetworks on untrusted networks).",
+          "# ASPNETCORE_FORWARDEDHEADERS_ENABLED=true trusts forwarded headers on Docker's isolated",
+          "# internal network behind Caddy -> kamal-proxy --forward-headers (no public port on app);",
+          "# if exposed directly, restrict ForwardedHeadersOptions.KnownNetworks in Program.cs.",
+          "# Note: under read_only: true, DataProtection keys are ephemeral unless persisted to a volume or Redis/DB.",
         ]
       : []),
     envLine(runtimeEnv),

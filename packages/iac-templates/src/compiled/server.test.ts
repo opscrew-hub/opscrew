@@ -140,7 +140,7 @@ describe("compiled runtime server integration (088)", () => {
     expect(compiledRuntimeSecurity(railpack)).toEqual({});
   });
 
-  it("applies read_only, tmpfs, and stop_grace_period in Portainer and Swarm stacks", () => {
+  it("applies read_only/tmpfs in Portainer and omits read_only in Swarm while keeping stop_grace_period and env (B2)", () => {
     const portainer = compiledPlan("rust", { where: "portainer", drainSeconds: 25 });
     const pDoc = parse(
       renderPortainerStack(portainer, testContext({ cloudflare: testCloudflareAccount() })).content,
@@ -149,19 +149,42 @@ describe("compiled runtime server integration (088)", () => {
     expect(pDoc.services.app.tmpfs).toEqual([DISTROLESS_TMPFS]);
     expect(pDoc.services.app.stop_grace_period).toBe(`${25 + COMPILED_STOP_BUFFER_SECONDS}s`);
 
-    const swarmBase = compiledPlan("go", { memoryMb: 512, drainSeconds: 20 });
-    const swarmPlan = DeployPlanSchema.parse({
-      ...swarmBase,
+    const swarmGoBase = compiledPlan("go", { memoryMb: 512, drainSeconds: 20 });
+    const swarmGoPlan = DeployPlanSchema.parse({
+      ...swarmGoBase,
       services: [],
-      deploy: { ...swarmBase.deploy, snapshots: undefined },
+      deploy: { ...swarmGoBase.deploy, snapshots: undefined },
     });
-    const swarmStack = renderSwarmStack(swarmPlan, testContext(), {
-      dataNodeId: "a".repeat(25),
-      configs: "file",
+    const swarmGo = parse(
+      renderSwarmStack(swarmGoPlan, testContext(), {
+        dataNodeId: "a".repeat(25),
+        configs: "file",
+      }).stack.content,
+    ) as { services: { app: Record<string, unknown> } };
+    expect(swarmGo.services.app.read_only).toBeUndefined();
+    expect(swarmGo.services.app.cap_drop).toEqual(["ALL"]);
+    expect(swarmGo.services.app.stop_grace_period).toBe(`${20 + COMPILED_STOP_BUFFER_SECONDS}s`);
+    expect(swarmGo.services.app.environment).toMatchObject({ GOMEMLIMIT: "435MiB" });
+
+    // Java on Swarm: no read_only (docker stack deploy cannot mount a writable /tmp tmpfs with
+    // uid/mode for Spring Boot embedded Tomcat's java.io.tmpdir), while keeping drain & env.
+    const swarmJavaBase = compiledPlan("java", { memoryMb: 1024, drainSeconds: 35 });
+    const swarmJavaPlan = DeployPlanSchema.parse({
+      ...swarmJavaBase,
+      services: [],
+      deploy: { ...swarmJavaBase.deploy, snapshots: undefined },
     });
-    const sDoc = parse(swarmStack.stack.content) as { services: { app: Record<string, unknown> } };
-    expect(sDoc.services.app.read_only).toBe(true);
-    expect(sDoc.services.app.stop_grace_period).toBe(`${20 + COMPILED_STOP_BUFFER_SECONDS}s`);
-    expect(sDoc.services.app.environment).toMatchObject({ GOMEMLIMIT: "435MiB" });
+    const swarmJava = parse(
+      renderSwarmStack(swarmJavaPlan, testContext(), {
+        dataNodeId: "a".repeat(25),
+        configs: "file",
+      }).stack.content,
+    ) as { services: { app: Record<string, unknown> } };
+    expect(swarmJava.services.app.read_only).toBeUndefined();
+    expect(swarmJava.services.app.cap_drop).toEqual(["ALL"]);
+    expect(swarmJava.services.app.stop_grace_period).toBe(`${35 + COMPILED_STOP_BUFFER_SECONDS}s`);
+    expect(swarmJava.services.app.environment).toMatchObject({
+      SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE: "35s",
+    });
   });
 });

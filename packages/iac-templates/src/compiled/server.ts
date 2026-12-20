@@ -104,14 +104,6 @@ export function compiledRuntimeSecurity(plan: DeployPlan): {
 }
 
 /**
- * `read_only: true` for Swarm stacks (where `docker stack deploy` rejects inline `tmpfs` mount
- * options), empty for non-hardened or non-compiled plans.
- */
-export function compiledSwarmSecurity(plan: DeployPlan): { read_only?: true } {
-  return compiledRuntimeLanguageOf(plan) === undefined ? {} : { read_only: true };
-}
-
-/**
  * Flags added to `kamal-proxy deploy` for a hardened compiled/JVM/CLR app: `--forward-headers`, so
  * `kamal-proxy` passes Caddy's `X-Forwarded-For` and `X-Forwarded-Proto` headers through to
  * Spring Boot (`SERVER_FORWARD_HEADERS_STRATEGY=framework`), ASP.NET Core (`ForwardedHeaders`),
