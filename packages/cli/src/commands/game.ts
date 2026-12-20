@@ -1,0 +1,491 @@
+import {
+  type AbortGameMigrationOptions,
+  type AbortGameMigrationResult,
+  abortGameMigration,
+  DEPLOY_SETUP_BRANCH,
+  type DiscardGameMigrationOptions,
+  type DiscardGameMigrationResult,
+  discardGameMigration,
+  type FinishGameMigrationOptions,
+  type FinishGameMigrationResult,
+  finishGameMigration,
+  type GameMigrateGitHubReader,
+  type GameMigrationEndPlanEntry,
+  type GameMigrationEndServices,
+  type GameMigrationPlanEntry,
+  gitClient,
+  githubClientFromToken,
+  githubCoordinates,
+  type PhaseDeps,
+  type RunGameMigrationOptions,
+  type RunGameMigrationResult,
+  type RunGameMigrationServices,
+  requireGitRepo,
+  runGameMigration,
+} from "@opscrew/agents";
+import type { HostPrivilege } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
+import { isPlanHash, isUserFacingError, OpsCrewError } from "@opscrew/core";
+import { readArtifact } from "@opscrew/plan-schema";
+import type { Command } from "commander";
+import { FlagConfirmation } from "../approval";
+import type { CliContext } from "../context";
+import { createPhaseDeps, servicesOf } from "../deps";
+import { CliExit, REFUSED_EXIT_CODE } from "../exit";
+import { collect, printPlanHashes, refusePlanOnlyWithApprove, runPhaseCommand } from "../ui/deploy";
+import {
+  type AppEnvFlags,
+  addEnvOption,
+  type ChosenEnvironment,
+  chooseEnvironment,
+} from "../ui/environment";
+import { printNextSteps } from "../ui/output";
+
+/** Flags of `opscrew game migrate` (feature 092, FR-9280). */
+export interface GameMigrateFlags extends AppEnvFlags {
+  planOnly?: boolean;
+  /** Repeatable `--approve <hash>`: one SHA-256 hash per host plan to apply. */
+  approve?: string[];
+  finish?: boolean;
+  abort?: boolean;
+  discard?: boolean;
+  /** `--confirm <app>`: the app's name for destructive confirmations (`--finish`, `--discard`). */
+  confirm?: string;
+}
+
+/** Injectable service overrides for `opscrew game migrate` (used by tests via `withServices`). */
+export interface GameMigrateCliServices {
+  /** GitHub reader override for loading the source plan from the deploy branch. */
+  github?: GameMigrateGitHubReader;
+  /** GitHub Actions API override for dispatching and waiting on the Docker deploy workflow. */
+  githubApi?: RunGameMigrationServices["githubApi"];
+  /** Repository coordinates override (default: parsed from git `origin`). */
+  owner?: string;
+  repo?: string;
+  branch?: string;
+  defaultBranch?: string;
+  remote?: RemoteExec;
+  privilege?: HostPrivilege;
+  rootImage?: string;
+  hostAddress?: string;
+  otherApps?: readonly string[];
+  sourceHasScriptConfigDir?: boolean;
+  existingCarriedPaths?: ReadonlySet<string>;
+  randomBytes?: () => Uint8Array;
+  openPrUrl?: string;
+  dockerServices?: readonly string[];
+  migrationId?: string;
+  serverScript?: string;
+  /** Low-level services passed to `runGameMigration` and end flows (`finish`/`abort`/`discard`). */
+  services?: RunGameMigrationServices & GameMigrationEndServices;
+  /** Optional runner overrides for CLI unit tests. */
+  runGameMigration?: typeof runGameMigration;
+  finishGameMigration?: typeof finishGameMigration;
+  abortGameMigration?: typeof abortGameMigration;
+  discardGameMigration?: typeof discardGameMigration;
+}
+
+type Mode = "run" | "finish" | "abort" | "discard";
+
+type AnyGameMigrateResult =
+  | RunGameMigrationResult
+  | FinishGameMigrationResult
+  | AbortGameMigrationResult
+  | DiscardGameMigrationResult;
+
+const COMMAND = "opscrew game migrate";
+
+/** Plain-English usage problems for a flag combination; empty when the flags fit together. */
+export function flagProblems(flags: GameMigrateFlags): string[] {
+  const problems: string[] = [];
+  const modes = (["finish", "abort", "discard"] as const).filter((mode) => flags[mode] === true);
+  if (modes.length > 1) {
+    problems.push(`Use only one of ${modes.map((mode) => `--${mode}`).join(", ")} at a time.`);
+  }
+  const invalidHash = (flags.approve ?? []).find((hash) => !isPlanHash(hash.trim()));
+  if (invalidHash !== undefined) {
+    problems.push(
+      `--approve expects the 64-character SHA-256 plan hash that an earlier \`${COMMAND}\` run printed.`,
+    );
+  }
+  if (flags.confirm !== undefined && flags.confirm.trim() === "") {
+    problems.push("--confirm expects the app name.");
+  }
+  return problems;
+}
+
+function hasWorkflowApi(
+  value: unknown,
+): value is NonNullable<RunGameMigrationServices["githubApi"]> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "dispatchWorkflow" in value &&
+    typeof (value as { dispatchWorkflow?: unknown }).dispatchWorkflow === "function" &&
+    "waitForWorkflowRun" in value &&
+    typeof (value as { waitForWorkflowRun?: unknown }).waitForWorkflowRun === "function"
+  );
+}
+
+/** Advice for an approval a non-interactive run refused, unless the error already says how. */
+function scriptHint(ctx: CliContext, mode: Mode): (error: unknown) => string | undefined {
+  return (error) => {
+    if (ctx.isInteractive || !isUserFacingError(error) || error.code !== "APPROVAL_REFUSED") {
+      return undefined;
+    }
+    const text = `${error.message} ${error.hint ?? ""}`;
+    if (text.includes("--approve") || text.includes("--confirm")) return undefined;
+    if (mode === "finish" || mode === "discard") {
+      return "This run is not interactive: deleting old data or a leftover copy needs both --approve <hash> and --confirm <app name>.";
+    }
+    return "This run is not interactive: each host plan needs its own --approve <hash> (repeat --approve once per plan).";
+  };
+}
+
+/** Resolves GitHub client, repository coordinates, and workflow/PR APIs for the migration. */
+async function resolveGitHubWiring(
+  deps: PhaseDeps,
+  mode: Mode,
+  environment: ChosenEnvironment,
+  svc: GameMigrateCliServices | undefined,
+): Promise<{
+  github?: GameMigrateGitHubReader;
+  githubApi?: RunGameMigrationServices["githubApi"];
+  findOpenPullRequest?: GameMigrationEndServices["findOpenPullRequest"];
+  owner?: string;
+  repo?: string;
+}> {
+  const needsClient =
+    svc?.github === undefined ||
+    (mode === "run" &&
+      svc.githubApi === undefined &&
+      svc.services?.githubApi === undefined &&
+      svc.services?.runDeployWorkflow === undefined &&
+      !hasWorkflowApi(svc.github));
+
+  const client = needsClient ? await githubClientFromToken(deps) : undefined;
+  const github = svc?.github ?? client;
+  const githubApi =
+    svc?.githubApi ??
+    svc?.services?.githubApi ??
+    (hasWorkflowApi(svc?.github) ? svc.github : undefined) ??
+    client;
+
+  const findOpenPullRequest: GameMigrationEndServices["findOpenPullRequest"] =
+    svc?.services?.findOpenPullRequest ??
+    (client === undefined
+      ? undefined
+      : async ({ owner: prOwner, repo: prRepo }) => {
+          const head =
+            environment.app === undefined
+              ? DEPLOY_SETUP_BRANCH
+              : `${DEPLOY_SETUP_BRANCH}-${environment.app}`;
+          const pr = await client.findOpenPullRequest(prOwner, prRepo, head);
+          return pr === undefined ? undefined : { url: pr.url, number: pr.number, title: pr.title };
+        });
+
+  let owner = svc?.owner;
+  let repo = svc?.repo;
+  if (owner === undefined || repo === undefined) {
+    if (mode === "run") {
+      const git = svc?.services?.git ?? (await requireGitRepo(deps));
+      const coords = await githubCoordinates(git);
+      owner = coords.owner;
+      repo = coords.repo;
+    } else {
+      try {
+        const git = svc?.services?.git ?? gitClient(deps);
+        if (await git.isRepo()) {
+          const coords = await githubCoordinates(git);
+          owner = coords.owner;
+          repo = coords.repo;
+        }
+      } catch {
+        // End flows can still run on server state without a local GitHub origin.
+      }
+    }
+  }
+
+  return {
+    ...(github !== undefined ? { github } : {}),
+    ...(githubApi !== undefined ? { githubApi } : {}),
+    ...(findOpenPullRequest !== undefined ? { findOpenPullRequest } : {}),
+    ...(owner !== undefined ? { owner } : {}),
+    ...(repo !== undefined ? { repo } : {}),
+  };
+}
+
+async function executeMigration(
+  ctx: CliContext,
+  flags: GameMigrateFlags,
+  mode: Mode,
+  environment: ChosenEnvironment,
+): Promise<{ result: AnyGameMigrateResult; appName?: string }> {
+  const svc = servicesOf(ctx).gameMigrate;
+  const approveHashes = (flags.approve ?? [])
+    .map((hash) => hash.trim())
+    .filter((hash) => hash !== "");
+  const confirm = flags.confirm?.trim();
+
+  const deps = createPhaseDeps(ctx, {
+    ai: false,
+    app: environment.app,
+    environment: environment.name,
+    approveHashes,
+    ...(flags.planOnly === true ? { planOnly: true } : {}),
+    wrapApprovals: (base, clock) =>
+      new FlagConfirmation(base, {
+        kinds: ["host-apply"],
+        what: "deleting the old runtime's data or leftover migration copy",
+        names: !ctx.isInteractive && confirm !== undefined ? [confirm] : [],
+        hashes: approveHashes,
+        interactive: ctx.isInteractive,
+        print: ctx.stdout,
+        clock,
+        showInScript: false,
+      }),
+  });
+
+  let appName: string | undefined;
+  try {
+    appName = (await readArtifact("plan", deps.paths.files.plan)).app.name;
+  } catch {
+    // Let the migration phase report any missing or invalid plan file.
+  }
+
+  const gh = await resolveGitHubWiring(deps, mode, environment, svc);
+
+  if (mode === "run") {
+    if (gh.github === undefined) {
+      throw new OpsCrewError(
+        "CREDENTIALS_MISSING",
+        "No GitHub token found: set GITHUB_TOKEN or GH_TOKEN (or sign in with `gh auth login`).",
+        {
+          hint: "OpsCrew reads the deployed plan from your repository's deploy branch on GitHub and runs the deploy workflow for a Docker destination.",
+        },
+      );
+    }
+    if (gh.owner === undefined || gh.repo === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "This repository has no GitHub remote named origin, so OpsCrew cannot read the deployed plan from GitHub.",
+        {
+          hint: "Run `opscrew game migrate` from a clone of your GitHub repository with an `origin` remote.",
+        },
+      );
+    }
+    const runServices: RunGameMigrationServices = {
+      ...svc?.services,
+      ...(gh.githubApi !== undefined ? { githubApi: gh.githubApi } : {}),
+    };
+    const runOptions: RunGameMigrationOptions = {
+      github: gh.github,
+      owner: gh.owner,
+      repo: gh.repo,
+      ...(svc?.branch !== undefined ? { branch: svc.branch } : {}),
+      ...(svc?.defaultBranch !== undefined ? { defaultBranch: svc.defaultBranch } : {}),
+      ...(svc?.remote !== undefined ? { remote: svc.remote } : {}),
+      ...(svc?.privilege !== undefined ? { privilege: svc.privilege } : {}),
+      ...(svc?.rootImage !== undefined ? { rootImage: svc.rootImage } : {}),
+      ...(svc?.hostAddress !== undefined ? { hostAddress: svc.hostAddress } : {}),
+      ...(approveHashes.length > 0 ? { approveHashes } : {}),
+      ...(flags.planOnly === true ? { planOnly: true } : {}),
+      ...(svc?.otherApps !== undefined ? { otherApps: svc.otherApps } : {}),
+      ...(svc?.sourceHasScriptConfigDir !== undefined
+        ? { sourceHasScriptConfigDir: svc.sourceHasScriptConfigDir }
+        : {}),
+      ...(svc?.existingCarriedPaths !== undefined
+        ? { existingCarriedPaths: svc.existingCarriedPaths }
+        : {}),
+      ...(svc?.randomBytes !== undefined ? { randomBytes: svc.randomBytes } : {}),
+      ...(Object.keys(runServices).length > 0 ? { services: runServices } : {}),
+    };
+    const runFn = svc?.runGameMigration ?? runGameMigration;
+    return { result: await runFn(deps, runOptions), ...(appName !== undefined ? { appName } : {}) };
+  }
+
+  const endServices: GameMigrationEndServices = {
+    ...svc?.services,
+    ...(gh.findOpenPullRequest !== undefined
+      ? { findOpenPullRequest: gh.findOpenPullRequest }
+      : {}),
+  };
+  const endBase: AbortGameMigrationOptions = {
+    ...(gh.github !== undefined ? { github: gh.github } : {}),
+    ...(gh.owner !== undefined ? { owner: gh.owner } : {}),
+    ...(gh.repo !== undefined ? { repo: gh.repo } : {}),
+    ...(svc?.branch !== undefined ? { branch: svc.branch } : {}),
+    ...(svc?.defaultBranch !== undefined ? { defaultBranch: svc.defaultBranch } : {}),
+    ...(svc?.remote !== undefined ? { remote: svc.remote } : {}),
+    ...(svc?.privilege !== undefined ? { privilege: svc.privilege } : {}),
+    ...(svc?.rootImage !== undefined ? { rootImage: svc.rootImage } : {}),
+    ...(svc?.hostAddress !== undefined ? { hostAddress: svc.hostAddress } : {}),
+    ...(approveHashes.length > 0 ? { approveHashes } : {}),
+    ...(flags.planOnly === true ? { planOnly: true } : {}),
+    ...(svc?.openPrUrl !== undefined ? { openPrUrl: svc.openPrUrl } : {}),
+    ...(svc?.dockerServices !== undefined ? { dockerServices: svc.dockerServices } : {}),
+    ...(Object.keys(endServices).length > 0 ? { services: endServices } : {}),
+  };
+
+  if (mode === "finish") {
+    const finishOptions: FinishGameMigrationOptions = {
+      ...endBase,
+      ...(confirm !== undefined ? { confirm } : {}),
+    };
+    const finishFn = svc?.finishGameMigration ?? finishGameMigration;
+    return {
+      result: await finishFn(deps, finishOptions),
+      ...(appName !== undefined ? { appName } : {}),
+    };
+  }
+
+  if (mode === "abort") {
+    const abortFn = svc?.abortGameMigration ?? abortGameMigration;
+    return { result: await abortFn(deps, endBase), ...(appName !== undefined ? { appName } : {}) };
+  }
+
+  const discardOptions: DiscardGameMigrationOptions = {
+    ...endBase,
+    ...(confirm !== undefined ? { confirm } : {}),
+    ...(svc?.migrationId !== undefined ? { migrationId: svc.migrationId } : {}),
+    ...(svc?.serverScript !== undefined ? { serverScript: svc.serverScript } : {}),
+  };
+  const discardFn = svc?.discardGameMigration ?? discardGameMigration;
+  return {
+    result: await discardFn(deps, discardOptions),
+    ...(appName !== undefined ? { appName } : {}),
+  };
+}
+
+/** The help text explaining each form of `opscrew game migrate` in plain English. */
+const HELP = [
+  "",
+  "How each form works (the direction comes from opscrew/plan.yaml):",
+  "  opscrew game migrate           Preview the move between Docker (LinuxGSM image) and native",
+  "                                 LinuxGSM on the same server, hold the source stopped, make",
+  "                                 and verify a root-only backup, seed and start the destination,",
+  "                                 and verify it on the server and over A2S. If anything fails,",
+  "                                 OpsCrew rolls back to the source automatically and deletes",
+  "                                 nothing. Moving native to Docker pauses once for you to merge",
+  "                                 the Docker pull request, then continues on the next run.",
+  "  opscrew game migrate --finish  After cutover and merging the destination pull request, delete",
+  "                                 the old runtime's data, old backups and the move backup",
+  "                                 (asks for the app name to be typed, or --confirm <app>).",
+  "  opscrew game migrate --abort   Before --finish, stop the destination (if started), restart",
+  "                                 the source, and restore opscrew/plan.yaml. Deletes nothing and",
+  "                                 keeps the destination's copy on the server.",
+  "  opscrew game migrate --discard Delete the leftover destination copy and backup of an aborted",
+  "                                 or rolled-back attempt (asks for the app name, or",
+  "                                 --confirm <app>). Leaves the live server untouched.",
+  "",
+  "In non-interactive runs (scripts and CI), there is no blanket approval flag:",
+  "  - Run with --plan-only first to print every host plan and its SHA-256 hash.",
+  "  - Pass --approve <hash> once for each changing host plan (repeatable).",
+  "  - Pass --confirm <app> alongside --approve <hash> for --finish and --discard.",
+  "`opscrew status` shows where a migration stands.",
+].join("\n");
+
+/**
+ * `opscrew game migrate`: moves a game server's saves, configs, mods, identity and credentials
+ * between Docker (`docker-linuxgsm`) and native LinuxGSM on the same server (feature 092,
+ * FR-9280). Supports `--plan-only`, repeatable `--approve <hash>`, `--finish`, `--abort`,
+ * `--discard`, `--confirm <app>`, `--app <key>` and `--env <name>`.
+ * Exit codes match `retarget`: 0 done / plan-only / no-migration, 1 stopped on purpose (waiting on
+ * a PR, rolled back, approval refused, precondition refusal), 2 error (invalid flags, missing
+ * credentials, unexpected failure).
+ */
+export function register(program: Command, ctx: CliContext): void {
+  const game = program
+    .command("game")
+    .description("Game server tasks: move a game server between Docker and native LinuxGSM");
+  const migrate = game
+    .command("migrate")
+    .description(
+      "Move a game server between Docker (LinuxGSM image) and native LinuxGSM on the same server",
+    )
+    .option(
+      "--plan-only",
+      "Show the migration preview and host plan SHA-256 hashes without changing anything",
+    )
+    .option(
+      "--approve <hash>",
+      "Apply exactly the saved host plan with this SHA-256 hash (printed by an earlier run); repeat once per plan",
+      collect,
+    )
+    .option(
+      "--finish",
+      "After cutover and PR merge, delete the old runtime's data and move backup (asks for the app name)",
+    )
+    .option(
+      "--abort",
+      "Before --finish, stop the destination and restart the source runtime without deleting data",
+    )
+    .option(
+      "--discard",
+      "Delete the leftover destination copy and backup of an aborted or rolled-back attempt (asks for the app name)",
+    )
+    .option(
+      "--confirm <app>",
+      "The app's name for destructive confirmations (--finish, --discard) in non-interactive runs",
+    );
+  addEnvOption(migrate)
+    .addHelpText("after", HELP)
+    .action(async (flags: GameMigrateFlags) => {
+      const mode: Mode = flags.finish
+        ? "finish"
+        : flags.abort
+          ? "abort"
+          : flags.discard
+            ? "discard"
+            : "run";
+      let environment: ChosenEnvironment = { app: undefined, name: "prod", flag: "" };
+      const outcome = await runPhaseCommand(
+        ctx,
+        async () => {
+          const problems = flagProblems(flags);
+          if (problems.length > 0) {
+            throw new OpsCrewError("INVALID_INPUT", problems.join(" "), {
+              hint: `Run \`${COMMAND} --help\` to see how the flags fit together.`,
+            });
+          }
+          const modeFlag = mode === "run" ? "" : ` --${mode}`;
+          refusePlanOnlyWithApprove(flags.planOnly, flags.approve, `${COMMAND}${modeFlag}`);
+          environment = await chooseEnvironment(ctx, flags, "game migrate");
+          return executeMigration(ctx, flags, mode, environment);
+        },
+        scriptHint(ctx, mode),
+      );
+      if (outcome === undefined) return;
+      const { result, appName } = outcome;
+      const modeFlag = mode === "run" ? "" : ` --${mode}`;
+      const command = `${COMMAND}${environment.flag}${modeFlag}`;
+      if (flags.planOnly === true) {
+        ctx.report?.markPlanOnly();
+        const changing: readonly (GameMigrationPlanEntry | GameMigrationEndPlanEntry)[] =
+          result.plans.filter((entry) => entry.hasChanges);
+        if (changing.length > 0) {
+          const confirmFlag =
+            (mode === "finish" || mode === "discard") && appName !== undefined
+              ? ` --confirm ${appName}`
+              : "";
+          const approveCmd = `${command}${confirmFlag} ${changing.map((entry) => `--approve ${entry.hash}`).join(" ")}`;
+          printPlanHashes(
+            ctx,
+            changing.map((entry) => ({
+              label: `game migration (${entry.role})`,
+              hash: entry.hash,
+            })),
+            approveCmd,
+          );
+        }
+      }
+      const next = result.next.map((step) => ctx.redactor.redact(step));
+      printNextSteps(ctx, [
+        ...next,
+        ...(!result.done && !ctx.isInteractive && environment.flag !== ""
+          ? [`Pass ${environment.flag.trim()} again with that command.`]
+          : []),
+      ]);
+      if (!result.done && flags.planOnly !== true) throw new CliExit(REFUSED_EXIT_CODE);
+    });
+}

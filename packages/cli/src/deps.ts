@@ -61,6 +61,7 @@ import { GeminiAgentRuntime } from "@opscrew/runtime-gemini";
 import { OpenAIAgentRuntime, OpenAICompatibleAgentRuntime } from "@opscrew/runtime-openai";
 import { InvalidArgumentError } from "commander";
 import { createApprovalHandler, PlanOnlyApprovalHandler } from "./approval";
+import type { GameMigrateCliServices } from "./commands/game";
 import type { ValueInput } from "./commands/values";
 import type { CliContext } from "./context";
 import { checkActionsPlanFile } from "./report";
@@ -171,6 +172,8 @@ export interface CliServices {
   onStop?: (stop: () => void) => () => void;
   /** The app's server's shell, the deploy check and the admin's password for `wordpress install`. */
   wordpress?: WordPressServices;
+  /** GitHub, SSH, host, A2S and runner overrides for `opscrew game migrate`. */
+  gameMigrate?: GameMigrateCliServices;
   /** Ends the process after `logs --follow` (default: once stdout and stderr have flushed). */
   endProcess?: () => void;
   /** Standard input for `values set` (default: the process's). */

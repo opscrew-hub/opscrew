@@ -16,6 +16,7 @@ import * as dns from "./dns";
 import * as domain from "./domain";
 import * as drift from "./drift";
 import * as env from "./env";
+import * as game from "./game";
 import * as init from "./init";
 import * as interview from "./interview";
 import * as localhost from "./localhost";
@@ -78,6 +79,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   drift,
   workflows,
   wordpress,
+  game,
   portainer,
   addon,
   vpn,

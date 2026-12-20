@@ -38,6 +38,7 @@ describe("Feature 041: --plan-only parity across mutating commands", () => {
       ["db", "replica", "rebuild", "--help"],
       ["rotate", "--help"],
       ["retarget", "--help"],
+      ["game", "migrate", "--help"],
       ["secure", "--help"],
       ["values", "set", "--help"],
       ["values", "unset", "--help"],
