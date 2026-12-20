@@ -228,6 +228,7 @@ describe("bare-metal LinuxGSM runtime schema (Feature 082, #346)", () => {
         provider: "own",
         mode: "vps-compose",
         arch: "amd64",
+        access: "public",
         shares: { app: "other-app", provider: "hetzner" },
       },
       gameServer: {
