@@ -181,6 +181,31 @@ function dockerDataDirIssue(dataDir: string): string | undefined {
   return undefined;
 }
 
+const FORBIDDEN_BACKUP_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
+
+function dockerBackupDirIssue(backupDir: string): string | undefined {
+  if (backupDir.length === 0) return "must be a non-empty backup folder name";
+  if (backupDir.includes("\\") || backupDir.includes("\0") || /[\r\n]/.test(backupDir)) {
+    return "must use forward slashes with no control characters";
+  }
+  if (backupDir.startsWith("/")) {
+    return "must be a relative path under game-backups, not an absolute path";
+  }
+  const segments = backupDir.split("/");
+  for (const seg of segments) {
+    if (seg.length === 0) return "must not contain empty path segments or a trailing slash";
+    if (seg === "..") return "must not contain .. path traversal";
+    if (seg === ".") return "must not contain . path segments";
+    if (!SAFE_DATA_DIR_SEGMENT_RE.test(seg)) {
+      return `contains disallowed characters in "${seg}"`;
+    }
+    if (FORBIDDEN_BACKUP_SEGMENTS.has(seg.toLowerCase())) {
+      return `must not contain forbidden segment "${seg}"`;
+    }
+  }
+  return undefined;
+}
+
 function validateRootPath(
   root: string,
   runtime: GameMigrationRuntime,
@@ -277,6 +302,12 @@ export const GameMigrateStepParamsSchema = z
     publicPorts: z.string().min(1, {
       message: "must list at least one public port such as 2001/udp",
     }),
+    /**
+     * Optional relative subdirectory under `/srv/apps/<app>/game-backups/<dir>` (from the Docker
+     * agent's `backupLimits.dir`). Bound into the host plan hash when present so `purge-source`
+     * deletes only the approved backup folder (FR-9228, T9208).
+     */
+    dockerBackupDir: z.string().min(1).optional(),
   })
   .superRefine((p, ctx) => {
     if (p.fromRuntime === p.toRuntime) {
@@ -384,6 +415,18 @@ export const GameMigrateStepParamsSchema = z
         path: ["publicPorts"],
         message: portCheck.issue,
       });
+    }
+
+    // Validate optional Docker backup folder relative path
+    if (p.dockerBackupDir !== undefined) {
+      const backupIssue = dockerBackupDirIssue(p.dockerBackupDir);
+      if (backupIssue !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["dockerBackupDir"],
+          message: backupIssue,
+        });
+      }
     }
   });
 export type GameMigrateStepParams = z.infer<typeof GameMigrateStepParamsSchema>;

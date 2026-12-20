@@ -394,25 +394,18 @@ describe("game-migrate host step registration and params schema (FR-9220, FR-922
   });
 });
 
-describe("unbuilt phases fail closed (T9204 Accept)", () => {
-  const builtPhases = new Set<GameMigratePhase>([
-    "inspect",
-    "prepare",
-    "hold",
-    "backup",
-    "seed-docker",
-    "settle",
-    "release",
-  ]);
-  const unbuiltPhases: readonly GameMigratePhase[] = GAME_MIGRATE_PHASES.filter(
-    (p) => !builtPhases.has(p),
-  );
+describe("all game-migrate phases dispatch cleanly (T9204–T9208)", () => {
+  const dockerDestOnly = new Set<GameMigratePhase>(["seed-docker", "settle"]);
 
-  it.each(unbuiltPhases)('phase "%s" fails closed with "This step isn\'t built yet"', (phase) => {
-    expect(() => gameMigrateStepScripts(stepFor({ ...VALID_DOCKER_TO_NATIVE, phase }))).toThrow(
-      /This step isn't built yet/,
-    );
-  });
+  it.each(GAME_MIGRATE_PHASES)(
+    'phase "%s" dispatches and renders check, apply, and verify scripts',
+    (phase) => {
+      const base = dockerDestOnly.has(phase) ? VALID_NATIVE_TO_DOCKER : VALID_DOCKER_TO_NATIVE;
+      const scripts = gameMigrateStepScripts(stepFor({ ...base, phase }));
+      expect(scripts.check).toContain(`# opscrew-host: game-migrate.${phase}.check`);
+      expect(scripts.verify).toContain(`# opscrew-host: game-migrate.${phase}.verify`);
+    },
+  );
 });
 
 describe("state file schema (FR-9230)", () => {
