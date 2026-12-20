@@ -42,11 +42,12 @@ export interface ExtraData {
 /** The fields of an info reply, in research.md R3's order. */
 export interface InfoFields {
   readonly protocol: number;
-  readonly name: string;
+  /** A string is written as UTF-8; bytes are written as they are. */
+  readonly name: string | Uint8Array;
   /** A string is written as UTF-8; bytes are written as they are. */
   readonly map: string | Uint8Array;
-  readonly folder: string;
-  readonly game: string;
+  readonly folder: string | Uint8Array;
+  readonly game: string | Uint8Array;
   readonly appId: number;
   readonly players: number;
   readonly maxPlayers: number;
@@ -167,6 +168,28 @@ export const ship = info({
   bots: 1,
   map: "fixture_ship",
   ship: [1, 3, 5],
+});
+
+/** A Source game with EDF present (`0x10 | 0x20`), but without the `0x80` game port bit. */
+export const sourceWithEdfNoPort = info({
+  appId: 240,
+  players: 3,
+  maxPlayers: 20,
+  bots: 0,
+  map: "fixture_noports",
+  vac: 1,
+  version: EXTRAS_VERSION,
+  extra: { steamId: 4242, keywords: EXTRAS_KEYWORDS },
+});
+
+/** A reply whose server name holds invalid UTF-8 bytes (skipped raw, never decoded). */
+export const nameNotUtf8 = info({
+  name: new Uint8Array([0xff, 0xfe, 0x80, 0x81, 0x41]),
+  map: "Fixture Raw Name Map",
+  folder: "fixturerawfolder",
+  game: "Fixture Raw Game",
+  maxPlayers: 32,
+  extra: { port: 2001 },
 });
 
 /** Every count at its largest. */

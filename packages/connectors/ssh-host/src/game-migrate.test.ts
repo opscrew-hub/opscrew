@@ -1277,6 +1277,33 @@ describe("parseGameMigrateInspect (all section tags and strict filtering)", () =
     expect(parsed.source.unreadable).toBe(true);
     expect(parsed.source.readErrors).toEqual(["source-anomalies", "source-old-paths"]);
   });
+
+  it("parses optional container id, startedAt, and restartCount while staying backward-compatible when omitted", () => {
+    const out = [
+      "@@opscrew-section ports-and-runtime",
+      "container\tarmar-app-1\tapp\trunning\t0.0.0.0:2001->2001/udp\tdeadbeef01\t2026-12-20T12:00:00.123456Z\t2",
+      "container\tarmar-agent-1\topscrew-game-agent\trunning\t",
+      "@@opscrew-exit 0",
+    ].join("\n");
+    const parsed = parseGameMigrateInspect(out);
+    expect(parsed.containers).toEqual([
+      {
+        name: "armar-app-1",
+        service: "app",
+        state: "running",
+        ports: "0.0.0.0:2001->2001/udp",
+        id: "deadbeef01",
+        startedAt: "2026-12-20T12:00:00.123456Z",
+        restartCount: 2,
+      },
+      {
+        name: "armar-agent-1",
+        service: "opscrew-game-agent",
+        state: "running",
+        ports: "",
+      },
+    ]);
+  });
 });
 
 describe("byte identity of existing host plan fixtures (D12, T9204 Accept)", () => {
