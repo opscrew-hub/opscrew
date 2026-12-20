@@ -18,7 +18,6 @@ import {
   APP_SERVER,
   allPublicPortsOf,
   type DeployPlan,
-  linuxGsmOf,
   networkInterface,
   poolerName,
   postgresPooler,
@@ -214,11 +213,13 @@ export function memberName(network: NonNullable<DeployPlan["network"]>, address:
  * (#423): the pooler (`<name>-pooler`) when PgBouncer fronts PostgreSQL, else the service itself.
  */
 function nativeLoopbackServiceNames(plan: DeployPlan): Set<string> {
-  if (linuxGsmOf(plan) === undefined) return new Set();
   return new Set(
-    plan.services
-      .filter((service) => service.enabled && (service.server ?? APP_SERVER) === APP_SERVER)
-      .map((service) => (postgresPooler(service) ? poolerName(service) : service.name)),
+    nativeLocalServices(plan).map(({ service }) => {
+      const planService = plan.services.find((s) => s.name === service);
+      return planService !== undefined && postgresPooler(planService)
+        ? poolerName(planService)
+        : service;
+    }),
   );
 }
 
@@ -257,7 +258,9 @@ async function privateAddressChecksOn(
     const bindings = published.filter((p) => p.service === entry.service);
     const allowLoopback = loopbackServices.has(entry.service);
     const elsewhere = bindings.filter(
-      (p) => p.address !== entry.address && !(allowLoopback && p.address === NATIVE_GAME_LOOPBACK),
+      (p) =>
+        p.address !== entry.address &&
+        !(allowLoopback && p.address === NATIVE_GAME_LOOPBACK && p.port === entry.port),
     );
     const check = (status: CheckResult["status"], message: string, remediation?: string) =>
       checkResult(
@@ -398,7 +401,9 @@ export async function nativeLoopbackChecks(
   }
   const onNetwork = publishedOnNetwork(plan, APP_SERVER);
   const expectedPrivateFor = (name: string) =>
-    onNetwork.filter((entry) => entry.service === name).map((entry) => entry.address);
+    onNetwork
+      .filter((entry) => entry.service === name)
+      .map((entry) => `${entry.address}:${entry.port}`);
   return local.map(({ service, address, port }) => {
     const planService = plan.services.find((s) => s.name === service);
     const pooled = planService !== undefined && postgresPooler(planService);
@@ -418,10 +423,10 @@ export async function nativeLoopbackChecks(
       );
     const unexpected = checkedServices.flatMap((name) => {
       const allowed = new Set([
-        ...(name === loopbackService ? [NATIVE_GAME_LOOPBACK] : []),
+        ...(name === loopbackService ? [where] : []),
         ...expectedPrivateFor(name),
       ]);
-      return published.filter((p) => p.service === name && !allowed.has(p.address));
+      return published.filter((p) => p.service === name && !allowed.has(`${p.address}:${p.port}`));
     });
     if (unexpected.length > 0) {
       const list = listText(unexpected.map((p) => `${p.address}:${p.port}`));
