@@ -97,7 +97,7 @@ describe.skipIf(SKIP !== undefined)("Rust Axum hardened distroless image on Dock
     for (const file of files) writeFileSync(join(ctx, file.path), file.content);
     tag = `opscrew-rust-smoke-${randomBytes(4).toString("hex")}:test`;
     images.push(tag);
-    docker(["build", "--quiet", "-t", tag, ctx]);
+    docker(["build", "--progress=plain", "-t", tag, ctx]);
 
     const user = docker(["image", "inspect", "--format", "{{.Config.User}}", tag]);
     expect(user).toBe(DISTROLESS_NONROOT_USER);

@@ -43,7 +43,9 @@ describe("rustDockerfile (T8805)", () => {
     expect(out).toContain(`# syntax=${IMAGES.dockerfileSyntax.ref}`);
     expect(out).toContain(`FROM ${IMAGES.cargoChef.ref} AS chef`);
     expect(out).toContain("FROM chef AS planner");
-    expect(out).toContain("RUN cargo chef prepare --recipe-path recipe.json");
+    expect(out).toContain(
+      "RUN if [ -f Cargo.lock ]; then echo 1 > /src/.opscrew-locked; else echo 0 > /src/.opscrew-locked; fi && cargo chef prepare --recipe-path recipe.json",
+    );
     expect(out).toContain("FROM chef AS builder");
     expect(out).toContain("ENV CARGO_PROFILE_RELEASE_STRIP=symbols");
     expect(out).toContain("RUN cargo chef cook --release --recipe-path recipe.json");

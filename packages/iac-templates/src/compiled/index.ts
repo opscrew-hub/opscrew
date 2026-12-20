@@ -30,6 +30,7 @@ export {
   type JavaImageOptions,
   jarDiscoveryCommand,
   javaDockerfile,
+  nativeBinaryDiscoveryCommand,
   type SpringEmbeddedServer,
 } from "./java";
 export {

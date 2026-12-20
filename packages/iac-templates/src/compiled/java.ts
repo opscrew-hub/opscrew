@@ -110,16 +110,16 @@ function validateJvmMaxRam(value: number): number {
 
 /**
  * Shell snippet that selects the single runnable JAR in `dirGlob` and copies it to `/out/app.jar`:
- * prefers `*-runner.jar` / `*-all.jar`, excludes non-runnable artifacts (`original-*.jar`,
- * `*-plain.jar`, `*.original`, `*-sources.jar`, `*-javadoc.jar`, `*-tests.jar`), sorts
- * deterministically, and fails loudly if 0 or >1 runnable candidates remain.
+ * prefers `*-runner.jar` / `*-all.jar` / `*-jar-with-dependencies.jar`, excludes non-runnable
+ * artifacts (`original-*.jar`, `*-plain.jar`, `*.original`, `*-sources.jar`, `*-javadoc.jar`,
+ * `*-tests.jar`), sorts deterministically, and fails loudly if 0 or >1 runnable candidates remain.
  */
 export function jarDiscoveryCommand(dirGlob: string): string {
   const excludes =
     "! -name 'original-*.jar' ! -name '*-plain.jar' ! -name '*.original' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-tests.jar'";
   return [
     "mkdir -p /out",
-    `preferred=$(find ${dirGlob} -maxdepth 1 -type f \\( -name '*-runner.jar' -o -name '*-all.jar' \\) ${excludes} | LC_ALL=C sort)`,
+    `preferred=$(find ${dirGlob} -maxdepth 1 -type f \\( -name '*-runner.jar' -o -name '*-all.jar' -o -name '*-jar-with-dependencies.jar' \\) ${excludes} | LC_ALL=C sort)`,
     `if [ -n "$preferred" ]; then candidates="$preferred"; else candidates=$(find ${dirGlob} -maxdepth 1 -type f -name '*.jar' ${excludes} | LC_ALL=C sort); fi`,
     "count=$(printf '%s\\n' \"$candidates\" | grep -c . || true)",
     `if [ "$count" -ne 1 ]; then echo "Expected exactly 1 runnable JAR in ${dirGlob}, found $count:" >&2; printf '%s\\n' "$candidates" >&2; exit 1; fi`,
@@ -142,6 +142,13 @@ function gradleBuildTask(framework: JavaFramework | undefined): string {
   }
 }
 
+function gradleNativeCommand(gradleCmd: string, framework: JavaFramework | undefined): string {
+  if (framework === "quarkus") {
+    return `${gradleCmd} --no-daemon build -x test -Dquarkus.native.enabled=true`;
+  }
+  return `${gradleCmd} --no-daemon nativeCompile -x test`;
+}
+
 function mavenNativeCommand(mvnCmd: string, framework: JavaFramework | undefined): string {
   switch (framework) {
     case "quarkus":
@@ -153,12 +160,30 @@ function mavenNativeCommand(mvnCmd: string, framework: JavaFramework | undefined
   }
 }
 
-function nativeBinaryDiscoveryCommand(buildTool: JavaBuildTool): string {
-  const searchDir = buildTool === "maven" ? "target" : "build/native/nativeCompile";
+/**
+ * Shell snippet that selects the single compiled GraalVM native binary and copies it to `/out/app`:
+ * searches `build` for `*-runner` on Quarkus Gradle, `target` for `*-runner` on Quarkus Maven,
+ * `build/native/nativeCompile` on other Gradle builds, and `target` on other Maven builds; sorts
+ * deterministically and fails loudly if 0 or >1 executable candidates remain.
+ */
+export function nativeBinaryDiscoveryCommand(
+  buildTool: JavaBuildTool,
+  framework?: JavaFramework,
+): string {
+  const isMaven = buildTool === "maven";
+  const searchDir = isMaven
+    ? "target"
+    : framework === "quarkus"
+      ? "build"
+      : "build/native/nativeCompile";
+  const nameFilter =
+    framework === "quarkus" ? "-name '*-runner'" : "! -name '*.jar' ! -name '*.so'";
   return [
     "mkdir -p /out",
-    `bin=$(find ${searchDir} -maxdepth 1 -type f -executable ! -name '*.jar' ! -name '*.so' | head -n 1)`,
-    'test -n "$bin" && cp "$bin" /out/app && chmod 755 /out/app',
+    `candidates=$(find ${searchDir} -maxdepth 1 -type f -executable ${nameFilter} | LC_ALL=C sort)`,
+    "count=$(printf '%s\\n' \"$candidates\" | grep -c . || true)",
+    `if [ "$count" -ne 1 ]; then echo "Expected exactly 1 native binary in ${searchDir}, found $count:" >&2; printf '%s\\n' "$candidates" >&2; exit 1; fi`,
+    'cp "$candidates" /out/app && chmod 755 /out/app',
   ].join(" && ");
 }
 
@@ -252,7 +277,7 @@ export function javaDockerfile(facts: ProjectFacts, options: JavaImageOptions): 
     if (wrapper) buildLines.push("RUN chmod +x ./gradlew");
     if (nativeImage) {
       buildLines.push(
-        `RUN ${gradleCmd} --no-daemon nativeCompile -x test && ${nativeBinaryDiscoveryCommand(buildTool)}`,
+        `RUN ${gradleNativeCommand(gradleCmd, app?.framework)} && ${nativeBinaryDiscoveryCommand(buildTool, app?.framework)}`,
       );
     } else {
       const task = gradleBuildTask(app?.framework);
@@ -273,7 +298,7 @@ export function javaDockerfile(facts: ProjectFacts, options: JavaImageOptions): 
     buildLines.push(copy("COPY", [dir], "."));
     if (nativeImage) {
       buildLines.push(
-        `RUN ${mavenNativeCommand(mvnCmd, app?.framework)} && ${nativeBinaryDiscoveryCommand(buildTool)}`,
+        `RUN ${mavenNativeCommand(mvnCmd, app?.framework)} && ${nativeBinaryDiscoveryCommand(buildTool, app?.framework)}`,
       );
     } else {
       const quarkusFlag =

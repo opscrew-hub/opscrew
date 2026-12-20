@@ -1,12 +1,26 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { renderDockerAssets } from "../docker";
 import { IMAGES, TOOLS } from "../pins";
-import { isHttpJavaApp, jarDiscoveryCommand, javaDockerfile } from "./java";
+import {
+  isHttpJavaApp,
+  jarDiscoveryCommand,
+  javaDockerfile,
+  nativeBinaryDiscoveryCommand,
+} from "./java";
 
 function facts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   return {
@@ -193,6 +207,14 @@ describe("javaDockerfile (T8804)", () => {
     expect(shadowAll.status).toBe(0);
     expect(shadowAll.copied).toBe("fat");
 
+    // Prefers maven-assembly-plugin *-jar-with-dependencies.jar over regular JAR
+    const assemblyJar = runDiscovery({
+      "app-1.0.jar": "plain",
+      "app-1.0-jar-with-dependencies.jar": "assembly",
+    });
+    expect(assemblyJar.status).toBe(0);
+    expect(assemblyJar.copied).toBe("assembly");
+
     // Refuses multiple runnable candidates loudly
     const ambiguous = runDiscovery({ "a.jar": "a", "b.jar": "b" });
     expect(ambiguous.status).not.toBe(0);
@@ -263,6 +285,97 @@ describe("javaDockerfile (T8804)", () => {
       planFile: "opscrew/plan.yaml",
     });
     expect(micronautNative).toContain("mvn -B -DskipTests -Dpackaging=native-image package");
+
+    // R2: Quarkus on Gradle uses -Dquarkus.native.enabled=true and discovers build/*-runner
+    const quarkusGradleNative = javaDockerfile(facts(), {
+      build: { javaNativeImage: true },
+      app: { buildTool: "gradle", wrapper: true, framework: "quarkus" },
+      planFile: "opscrew/plan.yaml",
+    });
+    expect(quarkusGradleNative).toContain(
+      "./gradlew --no-daemon build -x test -Dquarkus.native.enabled=true",
+    );
+    expect(quarkusGradleNative).toContain(
+      "find build -maxdepth 1 -type f -executable -name '*-runner'",
+    );
+  });
+
+  it("discovers native binaries deterministically and refuses 0 or >1 candidates (R2)", () => {
+    const runNativeDiscovery = (
+      buildTool: "maven" | "gradle",
+      framework: "spring-boot" | "quarkus",
+      dir: string,
+      files: Record<string, { content: string; executable?: boolean }>,
+    ) => {
+      const root = mkdtempSync(join(tmpdir(), "opscrew-native-"));
+      try {
+        const searchDir = join(root, dir);
+        const outDir = join(root, "out");
+        mkdirSync(searchDir, { recursive: true });
+        for (const [name, spec] of Object.entries(files)) {
+          const full = join(searchDir, name);
+          writeFileSync(full, spec.content);
+          if (spec.executable) chmodSync(full, 0o755);
+        }
+        const cmd = nativeBinaryDiscoveryCommand(buildTool, framework).replaceAll(
+          "/out",
+          outDir.replaceAll("\\", "/"),
+        );
+        const res = spawnSync("sh", ["-c", cmd], { cwd: root, encoding: "utf8" });
+        const copied = res.status === 0 ? readFileSync(join(outDir, "app"), "utf8") : undefined;
+        return { status: res.status, stderr: res.stderr, copied };
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    };
+
+    const quarkusGradle = runNativeDiscovery("gradle", "quarkus", "build", {
+      "app-1.0-runner": { content: "#!/bin/sh\necho runner\n", executable: true },
+      "other-tool": { content: "#!/bin/sh\necho ignore\n", executable: true },
+    });
+    expect(quarkusGradle.status).toBe(0);
+    expect(quarkusGradle.copied).toContain("echo runner");
+
+    const ambiguous = runNativeDiscovery("maven", "spring-boot", "target", {
+      "app-a": { content: "#!/bin/sh\necho a\n", executable: true },
+      "app-b": { content: "#!/bin/sh\necho b\n", executable: true },
+    });
+    expect(ambiguous.status).not.toBe(0);
+    expect(ambiguous.stderr).toContain("Expected exactly 1 native binary in target, found 2");
+
+    const empty = runNativeDiscovery("gradle", "quarkus", "build", {
+      "app.jar": { content: "not-native", executable: false },
+    });
+    expect(empty.status).not.toBe(0);
+    expect(empty.stderr).toContain("Expected exactly 1 native binary in build, found 0");
+  });
+
+  it("renders hardened Spring Boot Gradle bootJar Dockerfile for the java-gradle-spring fixture (R2)", () => {
+    const fixtureDir = fileURLToPath(new URL("./__fixtures__/java-gradle-spring", import.meta.url));
+    expect(existsSync(join(fixtureDir, "build.gradle"))).toBe(true);
+    expect(existsSync(join(fixtureDir, "settings.gradle"))).toBe(true);
+    const buildGradle = readFileSync(join(fixtureDir, "build.gradle"), "utf8");
+    expect(buildGradle).toContain("org.springframework.boot");
+
+    const files = renderDockerAssets(facts({ name: "java-gradle-spring" }), {
+      appPort: 8080,
+      healthPath: "/actuator/health",
+      javaApp: {
+        buildTool: "gradle",
+        wrapper: false,
+        framework: "spring-boot",
+        springServer: "tomcat",
+        javaVersion: "21",
+      },
+      drainSeconds: 30,
+    });
+    const dockerfile = files.find((f) => f.path === "Dockerfile")?.content ?? "";
+    expect(dockerfile).toContain(`FROM ${IMAGES.gradle21.ref} AS build`);
+    expect(dockerfile).toContain("RUN gradle --no-daemon bootJar -x test &&");
+    expect(dockerfile).toContain(`FROM ${IMAGES.distrolessJava21.ref} AS runtime`);
+    expect(dockerfile).toContain("SERVER_SHUTDOWN=graceful");
+    expect(dockerfile).toContain("SERVER_FORWARD_HEADERS_STRATEGY=framework");
+    expect(dockerfile).toContain('ENTRYPOINT ["/usr/bin/java", "-jar", "/app/app.jar"]');
   });
 
   it("supports monorepo appDir, kept folders, supercronic, and renderDockerAssets dispatch", () => {

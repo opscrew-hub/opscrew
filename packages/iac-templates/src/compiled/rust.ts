@@ -115,7 +115,7 @@ export function rustDockerfile(facts: ProjectFacts, options: RustImageOptions): 
     "",
     "FROM chef AS planner",
     copy("COPY", [dir], "."),
-    "RUN cargo chef prepare --recipe-path recipe.json && if [ -f Cargo.lock ]; then echo 1 > /src/.opscrew-locked; else echo 0 > /src/.opscrew-locked; fi",
+    "RUN if [ -f Cargo.lock ]; then echo 1 > /src/.opscrew-locked; else echo 0 > /src/.opscrew-locked; fi && cargo chef prepare --recipe-path recipe.json",
     "",
     "FROM chef AS builder",
     "ENV CARGO_PROFILE_RELEASE_STRIP=symbols",
