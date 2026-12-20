@@ -428,6 +428,110 @@ export const IMAGES = {
   elixir119Otp28: {
     ref: "hexpm/elixir:1.19.7-erlang-28.5.0.10-debian-bookworm-20261218-slim@sha256:788f4413dd4aceb0cff95cb8a8df66eca21c1b38efcec69b3ca73d06b703ac96",
   },
+  // Feature 088 compiled & JVM/CLR runtimes (read from registries 2026-12-20; every index lists
+  // linux/amd64 and linux/arm64). Distroless and .NET chiseled runtime images have no shell, no
+  // package manager and no compiler, and run as non-root (uid 65532 for distroless, uid 1654 for
+  // .NET chiseled).
+  /** Zero-shell distroless JRE 17 (Debian 12, nonroot uid 65532). */
+  distrolessJava17: {
+    ref: "gcr.io/distroless/java17-debian12:nonroot@sha256:06484c2a9dcc9070aeafbc0fe752cb9f73bc0cea5c311f6a516e9010061998ad",
+  },
+  /** Zero-shell distroless JRE 21 (Debian 12, nonroot uid 65532). */
+  distrolessJava21: {
+    ref: "gcr.io/distroless/java21-debian12:nonroot@sha256:7e37784d94dccbf5ccb195c73b295f5ad00cd266512dfbac12eb9c3c28f8077d",
+  },
+  /** Zero-shell distroless JRE 25 (Debian 13, nonroot uid 65532). */
+  distrolessJava25: {
+    ref: "gcr.io/distroless/java25-debian13:nonroot@sha256:1824306a43ade0e23658a606e8b6bd4422778a5e5d437cfc7c4035dce32396ca",
+  },
+  /** Zero-shell distroless glibc base (Debian 12, nonroot uid 65532): Go CGO & GraalVM Native Image. */
+  distrolessBase: {
+    ref: "gcr.io/distroless/base-debian12:nonroot@sha256:7f0c72cd138b442ae0deeb69c08b1acf5525439ba251a49ad93c320a061567e5",
+  },
+  /** Zero-shell distroless static image (Debian 12, nonroot uid 65532): Go static (`CGO_ENABLED=0`). */
+  distrolessStatic: {
+    ref: "gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab",
+  },
+  /** Zero-shell distroless libgcc/glibc runtime (Debian 12, nonroot uid 65532): Rust binaries. */
+  distrolessCc: {
+    ref: "gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f",
+  },
+  temurin17Jdk: {
+    ref: "eclipse-temurin:17-jdk-noble@sha256:5f91a9572227f2c3a4bc660386ca2c07eb2d280eec1d5f395fa08f4d18c9712e",
+  },
+  temurin21Jdk: {
+    ref: "eclipse-temurin:21-jdk-noble@sha256:a14f6874e06bff96fbb3eba067a30fdb3581cf6ec59e1666b0e32b8635242138",
+  },
+  temurin25Jdk: {
+    ref: "eclipse-temurin:25-jdk-noble@sha256:0538ad255ad3893e3598b0b46f0314ae258481d483428c28f0ec3743602ac210",
+  },
+  maven17: {
+    ref: "maven:3.9-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584",
+  },
+  maven21: {
+    ref: "maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320",
+  },
+  maven25: {
+    ref: "maven:3.9-eclipse-temurin-25@sha256:93b8a14ea2f412782e4e842651273b4d903e35cc496284f178fbbe2d67d00976",
+  },
+  gradle17: {
+    ref: "gradle:8-jdk17@sha256:523c2793f62ee933073ae8858dbf9f05264d8de004a583c04d550b554ace9b29",
+  },
+  gradle21: {
+    ref: "gradle:8-jdk21@sha256:55ee218d766c282a5fd00e97183aa6a47f33aca36913185805564ceda4c3ce22",
+  },
+  gradle25: {
+    ref: "gradle:9-jdk25@sha256:252142bf1c383d09281569bafad41e4cd4e5bb1e08f275fe3e735adb761e20e4",
+  },
+  graalvm21: {
+    ref: "ghcr.io/graalvm/native-image-community:21@sha256:faed0fd6809b138254bdd6c7046e56894f4d9566ecbc7b0952aab43e65e16e0e",
+  },
+  graalvm25: {
+    ref: "ghcr.io/graalvm/native-image-community:25@sha256:0d936f32bb8acb5bc60c41b33e05f064d7a6aaf36b726538296c54949bd4a3c0",
+  },
+  /** Go static builder (`CGO_ENABLED=0`), matching `RUNTIME_DEFAULTS.go`. */
+  golangAlpine: {
+    ref: "golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe",
+  },
+  /** Go glibc builder (`CGO_ENABLED=1`), Debian 12 bookworm matching `distrolessBase`. */
+  golangDebian: {
+    ref: "golang:1.26-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0",
+  },
+  /** Rust dependency-caching builder (`cargo-chef`, Debian 12 bookworm matching `distrolessCc`). */
+  cargoChef: {
+    ref: "lukemathwalker/cargo-chef:0.1.78-rust-1.98-slim-bookworm@sha256:9a2089c084b6f8b85b7cbc6dac81f38afcdcd87708fe5a5a1697da254d21c147",
+  },
+  dotnet8Sdk: {
+    ref: "mcr.microsoft.com/dotnet/sdk:8.0-noble@sha256:3d5cad4bb76fd0130aefd6c629f7267c4aad40cccc86f7fbd1c81e277b58493b",
+  },
+  dotnet9Sdk: {
+    ref: "mcr.microsoft.com/dotnet/sdk:9.0-noble@sha256:eeaa543fc683baaae7389e83786f749add545f68cd2fecff19212f23a3bec58f",
+  },
+  dotnet10Sdk: {
+    ref: "mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e",
+  },
+  /** .NET 10 SDK with Native AOT toolchain (`clang`, `zlib1g-dev`) preinstalled. */
+  dotnet10SdkAot: {
+    ref: "mcr.microsoft.com/dotnet/sdk:10.0-noble-aot@sha256:efd4da49cac81404fcf4f22656aeccc810610d32f0a2044c75f503507ac2bebd",
+  },
+  dotnet8Aspnet: {
+    ref: "mcr.microsoft.com/dotnet/aspnet:8.0-noble-chiseled@sha256:d71357e76fc64ab5bd62a9d98ba335f746402e08004acad6561fd337ff83c0a4",
+  },
+  dotnet9Aspnet: {
+    ref: "mcr.microsoft.com/dotnet/aspnet:9.0-noble-chiseled@sha256:06caf0e18ebd929e8fb7013b5514e097b62958335dd421b54ecf957dffa48758",
+  },
+  dotnet10Aspnet: {
+    ref: "mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:b0d2fb5222beaf8dd6501192a8cafbef42a04fcfcc72602ecd4c4e756aacc2fb",
+  },
+  dotnet8RuntimeDeps: {
+    ref: "mcr.microsoft.com/dotnet/runtime-deps:8.0-noble-chiseled@sha256:f5647b6da1c1c4b49e2867121bacb3a366e092c15afea801ba575446a48968df",
+  },
+  dotnet9RuntimeDeps: {
+    ref: "mcr.microsoft.com/dotnet/runtime-deps:9.0-noble-chiseled@sha256:36512cc056b2493de5e5a234cd76f809782920a18be49d58610e340ac2d442b3",
+  },
+  dotnet10RuntimeDeps: {
+    ref: "mcr.microsoft.com/dotnet/runtime-deps:10.0-noble-chiseled@sha256:60f122b04983d628ade272415da828786a987d929162c9e73c7e7baf6a8c2871",
+  },
 } as const satisfies Record<string, ImagePin>;
 
 /** A PHP minor OpsCrew builds images with (`app.build.phpVersion`). */
@@ -527,6 +631,73 @@ export const ELIXIR_RUNTIME_BASE: ImagePin = IMAGES.debianBookwormSlim;
 export function elixirBuilderImage(elixir: ElixirMinor, otp: OtpMajor): ImagePin | undefined {
   return ELIXIR_RUNTIME_IMAGES[elixir]?.[otp];
 }
+
+/** Java LTS majors OpsCrew pins hardened builder and distroless runtime images for (feature 088). */
+export type JavaMajor = "17" | "21" | "25";
+
+/** Builder and distroless runtime images for one Java LTS major, each an {@link IMAGES} entry. */
+export interface JavaRuntimeImages {
+  jdk: ImagePin;
+  maven: ImagePin;
+  gradle: ImagePin;
+  runtime: ImagePin;
+  graalvm?: ImagePin;
+}
+
+/** Pinned Java/Kotlin builder and distroless JRE images by LTS major. */
+export const JAVA_RUNTIME_IMAGES: Readonly<Record<JavaMajor, JavaRuntimeImages>> = {
+  "17": {
+    jdk: IMAGES.temurin17Jdk,
+    maven: IMAGES.maven17,
+    gradle: IMAGES.gradle17,
+    runtime: IMAGES.distrolessJava17,
+  },
+  "21": {
+    jdk: IMAGES.temurin21Jdk,
+    maven: IMAGES.maven21,
+    gradle: IMAGES.gradle21,
+    runtime: IMAGES.distrolessJava21,
+    graalvm: IMAGES.graalvm21,
+  },
+  "25": {
+    jdk: IMAGES.temurin25Jdk,
+    maven: IMAGES.maven25,
+    gradle: IMAGES.gradle25,
+    runtime: IMAGES.distrolessJava25,
+    graalvm: IMAGES.graalvm25,
+  },
+};
+
+/** .NET versions OpsCrew pins hardened SDK and chiseled runtime images for (feature 088). */
+export type DotnetVersion = "8.0" | "9.0" | "10.0";
+
+/** SDK and chiseled runtime images for one .NET release, each an {@link IMAGES} entry. */
+export interface DotnetRuntimeImages {
+  sdk: ImagePin;
+  sdkAot?: ImagePin;
+  aspnet: ImagePin;
+  runtimeDeps: ImagePin;
+}
+
+/** Pinned .NET SDK and non-root chiseled runtime images by .NET version. */
+export const DOTNET_RUNTIME_IMAGES: Readonly<Record<DotnetVersion, DotnetRuntimeImages>> = {
+  "8.0": {
+    sdk: IMAGES.dotnet8Sdk,
+    aspnet: IMAGES.dotnet8Aspnet,
+    runtimeDeps: IMAGES.dotnet8RuntimeDeps,
+  },
+  "9.0": {
+    sdk: IMAGES.dotnet9Sdk,
+    aspnet: IMAGES.dotnet9Aspnet,
+    runtimeDeps: IMAGES.dotnet9RuntimeDeps,
+  },
+  "10.0": {
+    sdk: IMAGES.dotnet10Sdk,
+    sdkAot: IMAGES.dotnet10SdkAot,
+    aspnet: IMAGES.dotnet10Aspnet,
+    runtimeDeps: IMAGES.dotnet10RuntimeDeps,
+  },
+};
 
 /** The modules every pinned official PHP image loads, by their `php -m` names in lower case. */
 const PHP_IMAGE_MODULES = [

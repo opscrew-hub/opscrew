@@ -5,6 +5,17 @@ import {
   type ProjectFacts,
   type RubyRuntime,
 } from "@opscrew/plan-schema";
+import {
+  type CompiledRuntimeLanguage,
+  type DotnetBuiltApp,
+  dotnetDockerfile,
+  type GoBuiltApp,
+  goDockerfile,
+  type JavaBuiltApp,
+  javaDockerfile,
+  type RustBuiltApp,
+  rustDockerfile,
+} from "../compiled";
 import { type ElixirBuiltApp, elixirDockerfile, elixirReleaseCommand } from "../elixir/dockerfile";
 import type { PinArch } from "../pins";
 import { type PythonServedApp, pythonRuntimeDockerfile } from "../python/dockerfile";
@@ -98,6 +109,18 @@ export interface DockerAssetOptions {
    * Dockerfile (matches `pythonApp` / `rubyApp`).
    */
   elixirApp?: ElixirBuiltApp;
+  /** What detection found in a Java/Kotlin app (`detectJavaRuntime`, feature 088). */
+  javaApp?: JavaBuiltApp;
+  /** What detection found in a .NET app (`detectDotnetRuntime`, feature 088). */
+  dotnetApp?: DotnetBuiltApp;
+  /** What detection found in a Go app (`detectGoRuntime`, feature 088). */
+  goApp?: GoBuiltApp;
+  /** What detection found in a Rust app (`detectRustRuntime`, feature 088). */
+  rustApp?: RustBuiltApp;
+  /** Plan memory budget in MiB (used to derive Go's `GOMEMLIMIT`, feature 088). */
+  memoryMb?: number;
+  /** Graceful drain duration in seconds (`deploy.drainSeconds`, feature 088). */
+  drainSeconds?: number;
 }
 
 /** Port the container listens on for a stack. */
@@ -356,23 +379,112 @@ function rubyDockerignore(dir: string): string[] {
   ];
 }
 
+/** Local build outputs kept out of OpsCrew's hardened compiled/JVM Dockerfiles (feature 088). */
+const COMPILED_DOCKERIGNORE: Readonly<Record<CompiledRuntimeLanguage, readonly string[]>> = {
+  java: [
+    "# Java/Kotlin: the image's build compiles the JAR/binary itself.",
+    "target",
+    "**/target",
+    ".gradle",
+    "**/.gradle",
+  ],
+  dotnet: [
+    "# .NET: the image's build restores and publishes the app itself.",
+    "bin",
+    "**/bin",
+    "obj",
+    "**/obj",
+  ],
+  go: [],
+  rust: [
+    "# Rust: the image's build compiles dependencies and the release binary itself.",
+    "target",
+    "**/target",
+  ],
+};
+
+function compiledLanguageFor(options: DockerAssetOptions): CompiledRuntimeLanguage | undefined {
+  // When `app.build` is explicit, its builder and runtime language are authoritative (never let
+  // `javaApp`/`dotnetApp`/`goApp`/`rustApp` override an explicit Node/Python/Ruby/Elixir plan or
+  // a Railpack/Buildpacks/own-dockerfile plan).
+  if (options.app?.build !== undefined) {
+    const build = options.app.build;
+    if (build.builder !== "generated-dockerfile") return undefined;
+    const lang = build.runtime.language;
+    return lang === "java" || lang === "dotnet" || lang === "go" || lang === "rust"
+      ? lang
+      : undefined;
+  }
+  if (options.javaApp !== undefined) return "java";
+  if (options.dotnetApp !== undefined) return "dotnet";
+  if (options.goApp !== undefined) return "go";
+  if (options.rustApp !== undefined) return "rust";
+  return undefined;
+}
+
+function compiledRuntimeImage(
+  language: CompiledRuntimeLanguage,
+  facts: ProjectFacts,
+  options: DockerAssetOptions,
+): string {
+  const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");
+  const common = {
+    port: options.appPort,
+    planFile,
+    ...(options.supercronic === undefined ? {} : { cron: options.supercronic }),
+    kept: keptFolders(options),
+    ...(options.resolveImageDigest === undefined
+      ? {}
+      : { resolveImageDigest: options.resolveImageDigest }),
+  };
+  switch (language) {
+    case "java":
+      return javaDockerfile(facts, {
+        ...common,
+        build: options.app?.build,
+        app: options.javaApp,
+        ...(options.drainSeconds === undefined ? {} : { drainSeconds: options.drainSeconds }),
+      });
+    case "dotnet":
+      return dotnetDockerfile(facts, {
+        ...common,
+        build: options.app?.build,
+        app: options.dotnetApp,
+      });
+    case "go":
+      return goDockerfile(facts, {
+        ...common,
+        build: options.app?.build,
+        app: options.goApp,
+        ...(options.memoryMb === undefined ? {} : { memoryMb: options.memoryMb }),
+      });
+    case "rust":
+      return rustDockerfile(facts, {
+        ...common,
+        build: options.app?.build,
+        app: options.rustApp,
+      });
+  }
+}
+
 /**
- * `.dockerignore` for an app with `facts`. The PHP, Ruby, and Elixir blocks go only into the build
- * context of OpsCrew's own Dockerfile (`dockerfile` true): Railpack, Buildpacks and the user's own
- * Dockerfile keep the file they had. The Ruby block goes only with a Ruby runtime (`rubyRuntime`),
- * and the Elixir block goes only when `elixir` is true (an Elixir Mix Release build): a Node.js
- * plan whose repository happens to mention Elixir keeps its exact `.dockerignore`.
+ * `.dockerignore` for an app with `facts`. The PHP, Ruby, Elixir and compiled-runtime blocks go
+ * only into the build context of OpsCrew's own Dockerfile (`dockerfile` true): Railpack,
+ * Buildpacks and the user's own Dockerfile keep the file they had.
  */
 export function dockerignore(
   facts: ProjectFacts,
   dockerfile: boolean,
   rubyRuntime?: RubyRuntime,
   elixir?: boolean,
+  compiledLanguage?: CompiledRuntimeLanguage,
 ): string {
   const php = dockerfile && facts.languages.includes("php") ? PHP_DOCKERIGNORE : [];
   const ruby = dockerfile && rubyRuntime !== undefined ? rubyDockerignore(appDirectory(facts)) : [];
   const elixirBlock = dockerfile && elixir === true ? ELIXIR_DOCKERIGNORE : [];
-  return [...DOCKERIGNORE, ...php, ...ruby, ...elixirBlock, ""].join("\n");
+  const compiled =
+    dockerfile && compiledLanguage !== undefined ? COMPILED_DOCKERIGNORE[compiledLanguage] : [];
+  return [...DOCKERIGNORE, ...php, ...ruby, ...elixirBlock, ...compiled, ""].join("\n");
 }
 
 /**
@@ -431,6 +543,8 @@ export function renderDockerAssets(
     options.app?.build !== undefined
       ? options.app.build.runtime.language === "elixir"
       : options.elixirApp !== undefined && facts.languages.includes("elixir");
+  const compiledLanguage =
+    options.dockerfile === false || isElixir ? undefined : compiledLanguageFor(options);
   const context: RenderedFile[] = [
     {
       path: ".dockerignore",
@@ -439,6 +553,7 @@ export function renderDockerAssets(
         options.dockerfile !== false,
         options.app?.build?.rubyRuntime,
         isElixir,
+        compiledLanguage,
       ),
       kind: "docker",
     },
@@ -460,6 +575,12 @@ export function renderDockerAssets(
   // with `assets/package.json` would otherwise read as a Node.js one.
   if (isElixir) {
     return [{ path, content: elixirRuntimeImage(facts, options), kind: "docker" }, ...context];
+  }
+  if (compiledLanguage !== undefined) {
+    return [
+      { path, content: compiledRuntimeImage(compiledLanguage, facts, options), kind: "docker" },
+      ...context,
+    ];
   }
   const stack = detectStack(facts);
   if (stack === undefined) {

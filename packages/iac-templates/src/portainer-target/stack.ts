@@ -23,6 +23,11 @@ import {
   workerVariables,
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
+import {
+  compiledRuntimeEnvironment,
+  compiledRuntimeLanguageOf,
+  compiledRuntimeSecurity,
+} from "../compiled/server";
 import { isBuildValue } from "../docker";
 import {
   BASIC_AUTH_FILE,
@@ -689,6 +694,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
+    ...compiledRuntimeEnvironment(plan),
   });
   const backing = stackServices(plan);
   const snapshots = stackSnapshots(plan, backing, {
@@ -709,12 +715,14 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...rubyTmpfs(plan),
     ...elixirReadOnly(plan),
     ...elixirTmpfs(plan),
-    // A PHP, Python, Ruby or Elixir runtime drains its requests on SIGTERM; Docker's own 10 s would cut
-    // them.
+    ...compiledRuntimeSecurity(plan),
+    // A PHP, Python, Ruby, Elixir or compiled runtime drains its requests on SIGTERM; Docker's own
+    // 10 s would cut them.
     ...(phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
     rubyRuntimeOf(plan) === undefined &&
-    !isElixirPlan(plan)
+    !isElixirPlan(plan) &&
+    compiledRuntimeLanguageOf(plan) === undefined
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
     ...memoryLimit(plan.app.memoryMb),
