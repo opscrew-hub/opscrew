@@ -1003,6 +1003,9 @@ const UfwUndoParams = z.object({
   defaultRouted: PolicySchema,
 });
 
+/** A teardown's `ufw` step: the app's `opscrew-public-port` rules no other app lists (Q7, 094). */
+const UfwTeardownParams = z.strictObject({ publicPortRemove: RulesSchema });
+
 const UFW_HELPERS = `ufw_active() { ufw status 2>/dev/null | grep -q '^Status: active'; }
 ufw_added() { ufw show added 2>/dev/null || true; }
 has_rule() { printf '%s\\n' "$ADDED" | grep -Eq "^ufw allow $1( comment .*)?\\$"; }
@@ -1077,6 +1080,26 @@ if [ "$DISABLE" = true ]; then ufw --force disable >/dev/null; fi`,
       deadMan: { step: "ufw", capture, params: sp },
       doing: "removing OpsCrew's firewall rules",
       timeoutMs: 5 * MINUTE,
+    });
+  }
+  if (purpose === "teardown") {
+    // Closes ports only, never SSH (a public port is never SSH's), so no dead-man switch.
+    const p = params(step, UfwTeardownParams);
+    return scripts({
+      name: "ufw.teardown",
+      params: { PUBLIC_REMOVE: p.publicPortRemove, PUBLIC_COMMENT: UFW_PUBLIC_PORT_COMMENT },
+      helpers: UFW_HELPERS,
+      verify: `  command -v ufw >/dev/null 2>&1 || return 0
+  ADDED=$(ufw_added)
+  for r in $PUBLIC_REMOVE; do if has_own_rule "$r" "$PUBLIC_COMMENT"; then return 1; fi; done`,
+      apply: `command -v ufw >/dev/null 2>&1 || exit 0
+ADDED=$(ufw_added)
+for r in $PUBLIC_REMOVE; do
+  if has_own_rule "$r" "$PUBLIC_COMMENT"; then ufw --force delete allow "$r" >/dev/null; fi
+done`,
+      failed: "The app's public ports are still open in ufw.",
+      doing: "closing the app's public ports in ufw",
+      timeoutMs: MINUTE,
     });
   }
   const p = params(step, UfwParams);
@@ -3313,6 +3336,8 @@ export function appRecord(input: {
   home?: HomeMode | undefined;
   second?: SecondAppRecord | undefined;
   publicPorts?: readonly string[] | undefined;
+  /** `false` for an app that serves no web; absent for one that does (its record is unchanged). */
+  web?: false | undefined;
 }): AppRecord {
   const publicPorts = [...new Set(input.publicPorts ?? [])].sort();
   return {
@@ -3330,6 +3355,7 @@ export function appRecord(input: {
     ...(input.home === undefined ? {} : { home: { ipv4: input.home.ipv4 } }),
     ...secondAppFields(input.second),
     ...(publicPorts.length > 0 ? { publicPorts } : {}),
+    ...(input.web === false ? { web: false as const } : {}),
   };
 }
 
@@ -3395,6 +3421,8 @@ const AppRecordParams = z
     homeIpv4: z.boolean().optional(),
     /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
     publicPorts: words(ServerFirewallPublicPortSchema).optional(),
+    /** `false`: the app serves no web (feature 094); absent: it does. */
+    web: z.literal(false).optional(),
   })
   .and(SecondAppParams);
 

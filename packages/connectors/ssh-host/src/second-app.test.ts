@@ -164,7 +164,7 @@ function recordOf(fake: FakeHost, app: string) {
 }
 
 /** A record of another second app, "blog", as its own host plan would have written it. */
-function blogRecord(hostnames: string[] = ["blog.example.com"]) {
+function blogRecord(hostnames: string[] = ["blog.example.com"], publicPorts?: string[]) {
   return JSON.stringify({
     schemaVersion: 1,
     app: "blog",
@@ -179,6 +179,7 @@ function blogRecord(hostnames: string[] = ["blog.example.com"]) {
     deployKey: ed25519PublicKey(),
     shares: { app: FIRST },
     repository: "https://github.com/example/blog",
+    ...(publicPorts === undefined ? {} : { publicPorts }),
   });
 }
 
@@ -367,6 +368,117 @@ describe("a second app's claims, over the records and the first app's descriptio
     expect(codes(hostPlan)).toEqual(["shared-dirs-missing"]);
     expect(hostPlan.findings[0]?.message).toContain("/srv/edge");
     expect(ids(hostPlan)).not.toContain("runtime-dirs");
+  });
+});
+
+describe("a native game as a second app, or as the first (feature 094)", () => {
+  /** "shop" as a native game: no web, its public and LinuxGSM ports. */
+  function game(fake: FakeHost, overrides: Partial<DesiredHost> = {}): DesiredHost {
+    return second(fake, {
+      linuxGsm: true,
+      publicPorts: ["2466/udp", "2467/udp"],
+      linuxGsmPorts: ["2466/udp", "2467/udp", "19999/udp"],
+      ...overrides,
+    });
+  }
+  /** The first app as a native game: its public and LinuxGSM ports, no web. */
+  const NATIVE_FIRST = {
+    ...FIRST_HOST,
+    hostnames: [],
+    publicPorts: ["2456/udp", "2457/udp"],
+    linuxGsmPorts: ["2456/udp", "2457/udp", "19989/udp"],
+    web: false as const,
+  };
+
+  it("records the game with web: false and accepts it beside a native first app", async () => {
+    const fake = createdServer();
+    const hostPlan = plan(await facts(fake), game(fake, { shares: { host: NATIVE_FIRST } }));
+    expect(hostPlan.findings).toEqual([]);
+    expect(stepOf(hostPlan, "app-record").params).toMatchObject({
+      web: false,
+      publicPorts: "2466/udp 2467/udp",
+    });
+  });
+
+  it("blocks a port the first app's plan holds, public or a LinuxGSM entry, naming the app and the port", async () => {
+    const fake = createdServer();
+    const found = await facts(fake);
+    const host = { host: NATIVE_FIRST };
+    for (const [port, desired] of [
+      [
+        "2456/udp",
+        game(fake, {
+          shares: host,
+          publicPorts: ["2456/udp", "2467/udp"],
+          linuxGsmPorts: ["2456/udp", "2467/udp"],
+        }),
+      ],
+      [
+        "19989/udp",
+        game(fake, { shares: host, linuxGsmPorts: ["2466/udp", "2467/udp", "19989/udp"] }),
+      ],
+    ] as const) {
+      const hostPlan = plan(found, desired);
+      expect(codes(hostPlan), port).toEqual(["public-port-conflict"]);
+      expect(hostPlan.findings[0]?.message).toContain(`"${FIRST}"`);
+      expect(hostPlan.findings[0]?.message).toContain(port);
+      expect(stepOf(hostPlan, "app-record").state).toBe("blocked");
+    }
+  });
+
+  it("blocks a port another second app's record holds, naming that app", async () => {
+    const fake = createdServer();
+    fake.files.set(`${APP_RECORDS_DIR}/blog.json`, blogRecord(["blog.example.com"], ["2467/udp"]));
+    const hostPlan = plan(await facts(fake), game(fake));
+    expect(codes(hostPlan)).toEqual(["public-port-conflict"]);
+    expect(hostPlan.findings[0]?.message).toContain('"blog"');
+    expect(hostPlan.findings[0]?.message).toContain("2467/udp");
+  });
+
+  it("blocks a second app with web on a first app without web, naming it", async () => {
+    const fake = createdServer();
+    const hostPlan = plan(await facts(fake), second(fake, { shares: { host: NATIVE_FIRST } }));
+    expect(codes(hostPlan)).toEqual(["first-app-no-web"]);
+    expect(hostPlan.findings[0]?.message).toContain(`"${FIRST}"`);
+    expect(stepOf(hostPlan, "app-record").state).toBe("blocked");
+  });
+
+  it("blocks a public game beside a proxied first app, and a proxied app beside a public game (FR-9424)", async () => {
+    const fake = createdServer();
+    const found = await facts(fake);
+    const proxied = plan(
+      found,
+      game(fake, { shares: { host: { ...FIRST_HOST, access: "web-filter" } } }),
+    );
+    expect(codes(proxied)).toEqual(["access-mode-conflict"]);
+    expect(proxied.findings[0]?.message).toContain(`"${FIRST}"`);
+
+    const behind = plan(
+      found,
+      second(fake, { shares: { host: NATIVE_FIRST }, webFilter: { ipv4: ["173.245.48.0/20"] } }),
+    );
+    expect(codes(behind)).toEqual(["first-app-no-web", "access-mode-conflict"]);
+  });
+
+  it("removes a second app's native game in its teardown, as root through Docker, and nothing of the first app's (FR-9418)", async () => {
+    const fake = createdServer();
+    await applyApproved(fake, plan(await facts(fake), second(fake)), { rootImage: IMAGE });
+    const found = await facts(fake);
+    found.linuxGsm = [
+      { app: FIRST, unit: true, home: true },
+      { app: "shop", unit: true, home: true },
+    ];
+    const kept = teardown(found);
+    const removal = stepOf(kept, "linuxgsm");
+    // No `runAs`: a root step, which the apply runs through the login's Docker access.
+    expect(removal.params).toEqual({ app: "shop", remove: true });
+    expect(stepOf(teardown(found, true), "linuxgsm").params).toEqual({
+      app: "shop",
+      remove: true,
+      purgeData: true,
+    });
+    expect(kept.steps.filter((step) => step.id === "linuxgsm")).toHaveLength(1);
+    expect(kept.steps.filter((step) => step.id === "ufw")).toEqual([]);
   });
 });
 

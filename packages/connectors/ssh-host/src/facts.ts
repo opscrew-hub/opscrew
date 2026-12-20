@@ -54,6 +54,12 @@ export const AppRecordSchema = z.object({
   repository: z.string().optional(),
   /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
   publicPorts: z.array(z.string()).optional(),
+  /**
+   * `false`: the app serves no web (a native game, a server with no web), so it holds no port 80
+   * and needs no domain to share the server (feature 094). Absent: it serves the web, as every
+   * record written before 094 reads.
+   */
+  web: z.literal(false).optional(),
 });
 export type AppRecord = z.infer<typeof AppRecordSchema>;
 
