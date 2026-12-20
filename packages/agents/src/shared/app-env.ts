@@ -153,7 +153,8 @@ export function addressVariable(name: string): boolean {
     hostListKind(name) !== undefined ||
     name === "APP_URL" ||
     name === "DEFAULT_URI" ||
-    name === "WP_HOME"
+    name === "WP_HOME" ||
+    name === "PHX_HOST"
   );
 }
 
@@ -174,6 +175,9 @@ export const FRAMEWORK_ENV: Readonly<
   >
 > = {
   rails: { fixed: { RAILS_ENV: "production" }, generated: { SECRET_KEY_BASE: "hex64" } },
+  // Phoenix signs sessions/LiveView tokens with SECRET_KEY_BASE (>= 64 bytes) and starts the
+  // Endpoint inside a Mix Release when PHX_SERVER=true (feature 087).
+  phoenix: { fixed: { PHX_SERVER: "true" }, generated: { SECRET_KEY_BASE: "hex64" } },
   laravel: {
     fixed: { APP_ENV: "production", APP_DEBUG: "false", LOG_CHANNEL: "stderr" },
     // `php artisan key:generate`'s format for the default cipher, AES-256-CBC.
@@ -639,6 +643,16 @@ function appUrlValue(plan: DeployPlan, serverHost: string | undefined): string |
 }
 
 /**
+ * Phoenix's `PHX_HOST` (feature 087): bare hostname for `Endpoint` URL generation and
+ * `check_origin` matching (`plan.dns.domain`, else the localhost hostname or server address).
+ */
+function phxHostValue(plan: DeployPlan, serverHost: string | undefined): string | undefined {
+  if (plan.dns.domain !== undefined) return plan.dns.domain;
+  if (serverHost === undefined || serverHost === "") return undefined;
+  return serverHost;
+}
+
+/**
  * The value of a host list: the hosts the plan serves (the domain, and `www.<domain>` when
  * planned), or without a domain the server's address. Comma-separated; origins use `https://` on
  * a domain, the app's HTTPS address on this computer ({@link localhostUrl}) and `http://` on the
@@ -907,9 +921,11 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       value = serviceUrl;
     } else if (hostList !== undefined || (derived && addressVariable(variable.name))) {
       value =
-        hostList === undefined
-          ? appUrlValue(plan, options.serverHost)
-          : hostListValue(hostList, plan, options.serverHost);
+        hostList !== undefined
+          ? hostListValue(hostList, plan, options.serverHost)
+          : variable.name === "PHX_HOST"
+            ? phxHostValue(plan, options.serverHost)
+            : appUrlValue(plan, options.serverHost);
       if (value === undefined) {
         unresolved.push(variable.name);
         continue;

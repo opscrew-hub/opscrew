@@ -17,6 +17,7 @@ import {
   detectProjectDetails,
   detectPythonRuntime,
   detectSite,
+  type ElixirRuntimeSignals,
   listProjectFiles,
   normalizeAppDir,
   type PhpRuntimeSignals,
@@ -27,6 +28,7 @@ import {
   caddyMemoryMb,
   checkGameServerAgent,
   type EdgeProxy,
+  ELIXIR_DEFAULT_PORT,
   edgeMemoryMb,
   edgeProxy,
   gameAgentTypedConfigLine,
@@ -76,7 +78,13 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
-import { plannedPythonDockerfile, pythonRuntimeDockerfileOf } from "../adapt/build-files";
+import { checkElixirRuntimeConfig } from "@opscrew/secops";
+import {
+  elixirRuntimeDockerfileOf,
+  plannedPythonDockerfile,
+  pythonRuntimeDockerfileOf,
+} from "../adapt/build-files";
+import { elixirBuiltApp, elixirRuntimeSignals } from "../analyze/elixir";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
@@ -201,6 +209,12 @@ import {
   requireDataEncryptionSupported,
   resolveEncryptDataChoice,
 } from "./data-encryption";
+import {
+  checkElixirApp,
+  designElixirBuild,
+  elixirSetFlags,
+  elixirSettingsOf,
+} from "./elixir-runtime";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -1566,8 +1580,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     };
   }
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
+  // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
   const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
+  const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1775,6 +1791,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const designCommand = `opscrew design${await appFlag(paths.root, paths.app)}`;
   /** Detection's PHP runtime signals, read for a PHP app's build. */
   let phpSignals: PhpRuntimeSignals | undefined;
+  /** Detection's Elixir runtime signals, read for an Elixir / Phoenix app's build. */
+  let elixirSignals: ElixirRuntimeSignals | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1820,7 +1838,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
                 file: toPosixRelative(paths.root, paths.files.declared),
               },
             }),
-        set: phpSetFlags(afterPython).settings,
+        set: phpSetFlags(afterElixir).settings,
         command: `opscrew design${await appFlag(paths.root, paths.app)}`,
       });
       for (const warning of php.warnings) warn(warning);
@@ -1888,6 +1906,61 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       for (const warning of python.warnings) warn(warning);
       build = { ...choice, python: python.settings };
     }
+    if (choice.runtime.language === "elixir") {
+      // Feature 087: Elixir / Phoenix Mix Release versions and pre-write render verification.
+      const detected = await elixirRuntimeSignals(paths.root, facts.appDir);
+      elixirSignals = detected;
+      const builtApp = await elixirBuiltApp(paths.root, facts, detected);
+      const declaredElixir = elixirSettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const elixir = designElixirBuild({
+        facts,
+        signals: detected,
+        builder: choice.builder,
+        runtime: choice.runtime,
+        render: (settings) => {
+          const elixirBuild = appBuildOf({ ...choice, elixir: settings }, facts);
+          const renderedDockerfile = elixirRuntimeDockerfileOf(
+            facts,
+            { build: elixirBuild },
+            facts.port ?? ELIXIR_DEFAULT_PORT,
+            builtApp,
+          );
+          const dockerfileFindings = checkElixirRuntimeConfig({
+            phoenix: detected.phoenix || facts.frameworks.some((f) => f.name === "phoenix"),
+            files: [{ path: "Dockerfile", content: renderedDockerfile }],
+          }).filter((f) => f.severity === "high" || f.severity === "critical");
+          if (dockerfileFindings.length > 0) {
+            throw new OpsCrewError(
+              "INTERNAL",
+              `Generated Elixir Dockerfile failed SecOps validation: ${dockerfileFindings.map((f) => `${f.ruleId}: ${f.title}`).join("; ")}`,
+            );
+          }
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredElixir).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredElixir,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: elixirSet,
+        command: designCommand,
+      });
+      for (const line of elixir.lines) reporter.info(say(line));
+      for (const warning of elixir.warnings) warn(warning);
+      build = { ...choice, elixir: elixir.settings };
+    }
+  }
+  if (Object.keys(elixirSet).length > 0 && elixirSignals === undefined) {
+    const fields = Object.keys(elixirSet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for an Elixir app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
   }
   if (Object.keys(pythonSet).length > 0 && pythonSignals === undefined) {
     const fields = Object.keys(pythonSet).map((field) => `--set build.${field}`);
@@ -2246,6 +2319,23 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         if (stale !== undefined) warn(stale);
       }
     }
+  }
+  if (elixirSignals !== undefined) {
+    // Feature 087: static Elixir/BEAM SecOps checks (releases/COOKIE, Erlang distribution,
+    // baked SECRET_KEY_BASE, check_origin: false); high findings fail closed.
+    const checked = await checkElixirApp(paths.root, facts, plan, elixirSignals);
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan this Elixir app: its security check found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Fix ${checked.refused.length === 1 ? "that issue" : "those issues"} in the app's configuration, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
   }
   // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
   requireSwarmStack(plan);

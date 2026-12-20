@@ -227,39 +227,6 @@ export function resolveElixirVersions(build?: ElixirImageBuild): {
 }
 
 /**
- * Derives a fallback {@link ElixirBuiltApp} from {@link ProjectFacts} when callers do not pass
- * explicit `detectElixirRuntime` signals.
- */
-export function elixirAppFromFacts(facts: ProjectFacts): ElixirBuiltApp {
-  const releaseCmd = facts.build.releaseCommand;
-  const cmdApp = releaseCmd ? /\bbin\/([a-z][a-z0-9_]*)\s+eval\b/.exec(releaseCmd)?.[1] : undefined;
-  const cmdModule = releaseCmd
-    ? /\beval\s+["']([A-Z][A-Za-z0-9_.]*)\.migrate["']/.exec(releaseCmd)?.[1]
-    : undefined;
-  const sanitizedName = facts.name
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, "_")
-    .replace(/^_+/, "");
-  const fallbackName = /^[a-z]/.test(sanitizedName)
-    ? sanitizedName
-    : `app_${sanitizedName || "release"}`;
-  const appName = cmdApp ?? fallbackName;
-  const phoenix = facts.frameworks.some((f) => f.name === "phoenix");
-  const ectoSql =
-    cmdModule !== undefined ||
-    facts.services.some(
-      (s) =>
-        s.kind === "postgres" || s.kind === "mysql" || s.kind === "mariadb" || s.kind === "sqlite",
-    );
-  return {
-    appName,
-    phoenix,
-    ectoSql,
-    ...(cmdModule !== undefined ? { releaseModule: cmdModule } : {}),
-  };
-}
-
-/**
  * Renders the hardened multi-stage Mix Release Dockerfile for an Elixir / Phoenix application.
  */
 export function elixirDockerfile(facts: ProjectFacts, options: ElixirImageOptions): string {

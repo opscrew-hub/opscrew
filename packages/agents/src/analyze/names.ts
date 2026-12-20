@@ -23,6 +23,7 @@ const FRAMEWORK_NAMES: Record<string, string> = {
   flask: "Flask",
   django: "Django",
   rails: "Rails",
+  phoenix: "Phoenix",
   laravel: "Laravel",
   symfony: "Symfony",
   wordpress: "WordPress",
