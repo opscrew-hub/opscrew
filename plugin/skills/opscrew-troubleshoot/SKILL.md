@@ -1,12 +1,13 @@
 ---
 name: opscrew-troubleshoot
-description: Find out why an app OpsCrew deployed is failing, slow or using too much, from its status, resource figures, alerts and logs, all read-only with secrets masked, and when a recent release is the cause, how to roll it back in the terminal; with self-hosted monitoring on, how to open its Grafana dashboards and what each shows; and what to change (a larger or smaller server, backups, security updates, tokens about to expire), each proposal with its figures and price. Use when the user asks "why is my app failing?", "why is it down?", "it's slow", "how much memory (or CPU, or disk) does it use?", "undo the last release", "roll back", "how do I see the logs (or figures) of last week?", "open Grafana", "is monitoring working?", "is it the right size?", "can it cost less?", "what should I change?", or about an OpsCrew alert issue.
+description: Find out why an app OpsCrew deployed is failing, slow or using too much, from its status, resource figures, alerts and logs, all read-only with secrets masked, and when a recent release is the cause, how to roll it back (with `opscrew_rollback` in a dialog, or in the terminal); with self-hosted monitoring on, how to open its Grafana dashboards and what each shows; and what to change (a larger or smaller server, backups, security updates, tokens about to expire), each proposal with its figures and price. Use when the user asks "why is my app failing?", "why is it down?", "it's slow", "how much memory (or CPU, or disk) does it use?", "undo the last release", "roll back", "how do I see the logs (or figures) of last week?", "open Grafana", "is monitoring working?", "is it the right size?", "can it cost less?", "what should I change?", or about an OpsCrew alert issue.
 ---
 
 # Troubleshooting with OpsCrew
 
-Everything here is read-only: these tools change nothing on the server, in the Portainer or on
-Cloudflare. Secrets in log lines arrive masked; never try to recover them.
+Everything here is read-only except a rollback (below), which the user approves: these tools
+change nothing on the server, in the Portainer or on Cloudflare. Secrets in log lines arrive
+masked; never try to recover them.
 
 1. **Status first.** Call `opscrew_status` (with `app` and `environment` when the repository has
    several). Read, in this order:
@@ -97,13 +98,17 @@ asks to undo a release:
      something it uses breaks it;
    - putting data back is a choice of its own: on a server or this computer the rollback asks how
      to treat the database (the `opscrew-deploy` skill's "Rolling back"), and
-     `npx opscrew restore <id>` puts a snapshot's data back without changing the version (the
-     `opscrew-snapshots` skill).
-2. **Then ask the user to run it in their terminal:** `npx opscrew rollback` goes back to the
-   previous version (add `--env <name>` when the app has several environments). It shows the
-   version running and the one it goes back to, and asks for approval. `npx opscrew rollback --list`
-   shows the versions still available, and `npx opscrew rollback --to <one of them>` goes back
-   further. Never roll back through a tool: it stays in the terminal, because it asks for approval.
+     `opscrew_restore` (or `npx opscrew restore <id>`) puts a snapshot's data back without
+     changing the version (the `opscrew-snapshots` skill).
+2. **Then, once the user asks for it, roll back:** call `opscrew_rollback` (with `environment`
+   when the app has several). It goes back to the previous version; the user answers its questions
+   (how to treat the database, the app's queues) and approves in OpsCrew's dialog, which shows the
+   version running and the one it goes back to. Never answer or approve for them. Pass `to` only
+   with a version the user names: `npx opscrew rollback --list` in their terminal shows the
+   versions still available. When the client can't show dialogs, the tool refuses and changes
+   nothing; then ask the user to run the command it gives in their terminal: `npx opscrew rollback`
+   (add `--env <name>` when the app has several environments, `--to <one of them>` to go back
+   further), which asks the same questions there.
 3. **Afterwards** the environment's automatic deploys stay paused, so the next push doesn't bring
    the bad release back. Once the fix is pushed, the user runs `npx opscrew rollback --resume` (add
    `--deploy` to deploy the branch's latest commit now). Then call `opscrew_status` to confirm.
