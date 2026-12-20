@@ -375,4 +375,117 @@ describe("CLI --report, sealed secrets, and Actions guard (Feature 041)", () => 
       "Run `opscrew adapt`, merge its pull request, check out the updated branch, then run `opscrew provision` again.",
     ]);
   });
+
+  it("redacts secrets in CliExit.cause for both OpsCrewError (message + hint + nextSteps) and plain Error", async () => {
+    const dir = await tempDir();
+    const secret = fakeSecret("generic-password", "cli-exit-cause");
+    const redactor = new Redactor();
+    redactor.addLiteral(secret);
+
+    const opscrewReportFile = path.join(dir, "opscrew-error-report.json");
+    const c1 = new ReportCollector({
+      filePath: opscrewReportFile,
+      redactor,
+      version: "0.2.13-test",
+    });
+    c1.setOp("provision", true);
+    const opscrewCause = new OpsCrewError("PROVIDER_ERROR", `API failed using ${secret}`, {
+      hint: `Rotate ${secret} and try again.`,
+    });
+    const rep1 = await c1.finalize({ exitCode: 1, error: new CliExit(1, opscrewCause) });
+    const raw1 = await readFile(opscrewReportFile, "utf8");
+    expect(raw1).not.toContain(secret);
+    expect(rep1?.status).toBe("failed");
+    expect(rep1?.failure?.code).toBe("PROVIDER_ERROR");
+    expect(rep1?.failure?.firstLine).not.toContain(secret);
+    expect(rep1?.failure?.hint).not.toContain(secret);
+    expect(rep1?.nextSteps.join("\n")).not.toContain(secret);
+
+    const plainReportFile = path.join(dir, "plain-error-report.json");
+    const c2 = new ReportCollector({
+      filePath: plainReportFile,
+      redactor,
+      version: "0.2.13-test",
+    });
+    c2.setOp("provision", true);
+    const rep2 = await c2.finalize({
+      exitCode: 2,
+      error: new CliExit(2, new Error(`Unexpected crash with ${secret}`)),
+    });
+    const raw2 = await readFile(plainReportFile, "utf8");
+    expect(raw2).not.toContain(secret);
+    expect(rep2?.status).toBe("failed");
+    expect(rep2?.failure?.code).toBe("UNEXPECTED");
+    expect(rep2?.failure?.firstLine).not.toContain(secret);
+    expect(rep2?.nextSteps.join("\n")).not.toContain(secret);
+  });
+
+  it("marks status needs-approval when CliExit wraps an APPROVAL_WAIT_CODES error with a pending plan", async () => {
+    const dir = await tempDir();
+    const reportFile = path.join(dir, "approval-wait-report.json");
+    const collector = new ReportCollector({
+      filePath: reportFile,
+      redactor: new Redactor(),
+      version: "0.2.13-test",
+    });
+    collector.setOp("provision", false);
+    collector.recordApproval(
+      {
+        kind: "iac-apply",
+        title: "Create 1 resource",
+        details: "Create server",
+        planHash: "a".repeat(64),
+        allowDestroy: false,
+      },
+      {
+        approved: false,
+        approver: "--approve flag",
+        decidedAt: "2026-12-20T00:00:00.000Z",
+        reason: "No plan hash approved",
+      },
+    );
+
+    const cause = new OpsCrewError("APPROVAL_REFUSED", "Not approved", {
+      hint: "Run `opscrew provision --approve aaaa...` to apply.",
+    });
+    const rep = await collector.finalize({ exitCode: 1, error: new CliExit(1, cause) });
+    expect(rep?.status).toBe("needs-approval");
+    expect(rep?.failure).toBeUndefined();
+    expect(rep?.nextSteps).toContain("Run `opscrew provision --approve aaaa...` to apply.");
+  });
+
+  it("preserves the fallback report shape when CliExit has no cause", async () => {
+    const dir = await tempDir();
+    const refusedFile = path.join(dir, "refused-report.json");
+    const c1 = new ReportCollector({
+      filePath: refusedFile,
+      redactor: new Redactor(),
+      version: "0.2.13-test",
+    });
+    c1.setOp("provision", true);
+    const rep1 = await c1.finalize({ exitCode: 1, error: new CliExit(1) });
+    expect(rep1?.status).toBe("failed");
+    expect(rep1?.failure).toEqual({
+      code: "REFUSED",
+      step: "provision",
+      firstLine: "Command exited with code 1.",
+    });
+    expect(rep1?.nextSteps).toEqual([]);
+
+    const failedFile = path.join(dir, "failed-report.json");
+    const c2 = new ReportCollector({
+      filePath: failedFile,
+      redactor: new Redactor(),
+      version: "0.2.13-test",
+    });
+    c2.setOp("provision", true);
+    const rep2 = await c2.finalize({ exitCode: 2, error: new CliExit(2) });
+    expect(rep2?.status).toBe("failed");
+    expect(rep2?.failure).toEqual({
+      code: "FAILED",
+      step: "provision",
+      firstLine: "Command exited with code 2.",
+    });
+    expect(rep2?.nextSteps).toEqual([]);
+  });
 });

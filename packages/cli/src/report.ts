@@ -250,7 +250,8 @@ export class ReportCollector {
   }
 
   addNextStep(step: string): void {
-    if (!this.nextSteps.includes(step)) this.nextSteps.push(step);
+    const clean = this.redactor.redact(step);
+    if (!this.nextSteps.includes(clean)) this.nextSteps.push(clean);
   }
 
   recordApproval(request: ApprovalRequest, decision: ApprovalDecision): void {
@@ -404,7 +405,7 @@ export class ReportCollector {
         code: error.code,
         step: this.op,
         firstLine: firstLineOf(error.message, this.redactor),
-        ...(error.hint === undefined ? {} : { hint: error.hint }),
+        ...(error.hint === undefined ? {} : { hint: this.redactor.redact(error.hint) }),
       };
     }
     if (error instanceof CliExit) {
