@@ -1,8 +1,10 @@
 import { PassThrough } from "node:stream";
+import { OpsCrewError, Redactor } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { eventPrompts } from "./prompts";
 import type { EventLine } from "./protocol";
-import { EventSession } from "./session";
+import { EventSession, type PasswordsPolicy } from "./session";
 
 const sessions: EventSession[] = [];
 afterEach(() => {
@@ -10,12 +12,14 @@ afterEach(() => {
 });
 
 /** A scripted client: answers each `ask` it reads with the next line of `script`. */
-function client(script: unknown[]) {
+function client(script: unknown[], passwords?: PasswordsPolicy) {
+  const chunks: string[] = [];
   const lines: EventLine[] = [];
   const input = new PassThrough();
   const session = new EventSession({
     output: {
       write: (text: string) => {
+        chunks.push(text);
         const line = JSON.parse(text) as EventLine;
         lines.push(line);
         if (line.type === "ask" && script.length > 0) {
@@ -29,9 +33,16 @@ function client(script: unknown[]) {
     client: "opscrew-vscode",
     timeoutMs: 60_000,
     setTimer: () => () => {},
+    ...(passwords === undefined ? {} : { passwords }),
   });
   sessions.push(session);
-  return { prompts: eventPrompts(session), asks: () => lines.filter((l) => l.type !== "hello") };
+  const redactor = new Redactor();
+  return {
+    prompts: eventPrompts(session, redactor),
+    redactor,
+    chunks,
+    asks: () => lines.filter((l) => l.type !== "hello"),
+  };
 }
 
 const choices = [
@@ -155,12 +166,47 @@ describe("eventPrompts", () => {
     expect(asks()[1]).toEqual({ type: "invalid", id: 1, message: "Answer with true or false." });
   });
 
-  it("password: sends only its message and returns the typed value", async () => {
-    const { prompts, asks } = client([{ id: 1, value: "typed in the client" }]);
-    expect(await prompts.password({ message: "The panel's password" })).toBe("typed in the client");
+  it("password: sends only its message, and returns the typed value once the redactor masks it", async () => {
+    const typed = fakeSecret("generic-password", "events-prompt");
+    const { prompts, asks, redactor, chunks } = client([
+      { id: 1, value: [typed] },
+      { id: 1, value: typed },
+    ]);
+    expect(await prompts.password({ message: "The panel's password" })).toBe(typed);
+    expect(asks()).toEqual([
+      { type: "ask", id: 1, kind: "password", message: "The panel's password" },
+      { type: "invalid", id: 1, message: "Answer with text." },
+      { type: "ask", id: 1, kind: "password", message: "The panel's password" },
+    ]);
+    expect(redactor.redact(`login ${typed}`)).toBe("login [REDACTED:password]");
+    // Never written back, not even in the refusal of an answer that holds it.
+    expect(chunks.join("")).not.toContain(typed);
+  });
+
+  it("password: a declined question throws INTERACTIVE_REQUIRED, naming the terminal", async () => {
+    const { prompts, asks } = client([{ id: 1, decline: true }]);
+    const error = await prompts.password({ message: "The panel's password" }).catch((e) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error).toMatchObject({
+      code: "INTERACTIVE_REQUIRED",
+      message:
+        'opscrew-vscode declined the password question "The panel\'s password", so OpsCrew stopped there.',
+      hint: "Run the same command in a terminal, without --ui events and the other --ui options: it asks for the password there.",
+    });
     expect(asks()).toEqual([
       { type: "ask", id: 1, kind: "password", message: "The panel's password" },
     ]);
+  });
+
+  it("password: with --ui-passwords decline, throws INTERACTIVE_REQUIRED without asking", async () => {
+    const { prompts, asks } = client([], "decline");
+    await expect(prompts.password({ message: "The panel's password" })).rejects.toMatchObject({
+      code: "INTERACTIVE_REQUIRED",
+    });
+    expect(asks()).toEqual([]);
+    // Every other kind still asks.
+    const other = client([{ id: 1, value: true }], "decline");
+    expect(await other.prompts.confirm({ message: "Sure?" })).toBe(true);
   });
 
   it("returns a symbol isCancel recognises when the person cancels, for every kind", async () => {

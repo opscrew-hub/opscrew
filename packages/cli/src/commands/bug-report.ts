@@ -170,6 +170,16 @@ export function register(program: Command, ctx: CliContext): void {
         private: string[];
         json?: boolean;
       }) => {
+        // In event mode standard input carries the client's answers, so it holds no draft.
+        if (ctx.ui === "events" && options.input === "-") {
+          throw new OpsCrewError(
+            "INTERACTIVE_REQUIRED",
+            "`--input -` reads the draft from standard input, which carries the client's answers in event mode. Nothing was read or sent.",
+            {
+              hint: "Write the draft JSON to a file and pass `--input <file>`, or run `opscrew bug-report prepare --input -` in a terminal with the draft piped in.",
+            },
+          );
+        }
         const deps = runnerDeps(ctx);
         const draft = await readDraftInput(ctx, options.input);
         const personal = await collectBugReportPersonalRedactions({

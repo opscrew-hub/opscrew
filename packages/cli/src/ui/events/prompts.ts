@@ -1,3 +1,4 @@
+import { OpsCrewError, type Redactor } from "@opscrew/core";
 import type { UiChoice, UiPrompts } from "../prompts";
 import type { AskOutcome, EventSession, ParseAnswer } from "./session";
 
@@ -18,9 +19,11 @@ const asText: ParseAnswer<string> = (value) =>
  * The prompts of event mode: each question is one `ask` over `session`, and every check the
  * terminal makes (a choice among the options, `validate`) runs here on the client's answer; a
  * refused answer gets `invalid` and the same ask again. A question that ends without an answer
- * returns a symbol `isCancel` recognises, so every command's cancel path applies.
+ * returns a symbol `isCancel` recognises, so every command's cancel path applies. A password's
+ * answer goes to `redactor` before it is returned; a declined password question (the client's
+ * `decline`, or `--ui-passwords decline`) throws `INTERACTIVE_REQUIRED`.
  */
-export function eventPrompts(session: EventSession): UiPrompts {
+export function eventPrompts(session: EventSession, redactor: Redactor): UiPrompts {
   return {
     async select({ message, options, initialValue }) {
       const outcome = await session.ask<string>(
@@ -90,7 +93,20 @@ export function eventPrompts(session: EventSession): UiPrompts {
     },
 
     async password({ message }) {
-      return answerOrCancel(await session.ask({ kind: "password", message }, asText));
+      const outcome = await session.ask({ kind: "password", message }, asText);
+      if (outcome.type === "decline") {
+        throw new OpsCrewError(
+          "INTERACTIVE_REQUIRED",
+          `${session.client} declined the password question "${message}", so OpsCrew stopped there.`,
+          {
+            hint: "Run the same command in a terminal, without --ui events and the other --ui options: it asks for the password there.",
+          },
+        );
+      }
+      if (outcome.type === "cancel") return CANCEL;
+      // Masked in every later line, error and report of the run.
+      redactor.addLiteral(outcome.value, "password");
+      return outcome.value;
     },
 
     isCancel: (value: unknown): value is symbol => value === CANCEL,

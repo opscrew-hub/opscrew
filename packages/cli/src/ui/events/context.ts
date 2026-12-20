@@ -31,14 +31,16 @@ export function enterEventMode(ctx: CliContext, session: EventSession): void {
   ctx.stderr = stderr;
   ctx.showOnce = () => {
     throw new OpsCrewError(
-      "INVALID_INPUT",
+      "INTERACTIVE_REQUIRED",
       "This shows a new secret only once, and event mode never sends one to a client.",
-      { hint: "Run the command in a terminal, without --ui events." },
+      {
+        hint: "Run the same command in a terminal, without --ui events and the other --ui options.",
+      },
     );
   };
   ctx.reporter = new TerminalReporter({ stdout, stderr, redactor: ctx.redactor, color: false });
   withServices(ctx, {
-    prompts: eventPrompts(session),
+    prompts: eventPrompts(session, ctx.redactor),
     approvalHandler: new EventApprovalHandler({
       session,
       redact: ctx.redactor.redact,

@@ -1,9 +1,9 @@
-import { installWordPress } from "@opscrew/agents";
+import { installWordPress, shellWord } from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
-import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
+import { type AppEnvFlags, addEnvOption, chooseEnvironment, givenFlags } from "../ui/environment";
 
 interface InstallFlags extends AppEnvFlags {
   /** `--admin-user <name>`: the first admin's user name. */
@@ -44,6 +44,17 @@ export function register(program: Command, ctx: CliContext): void {
     .requiredOption("--admin-email <email>", "The first admin's email address")
     .option("--title <title>", "The site's title (default: the app's name)");
   addEnvOption(install).action(async (flags: InstallFlags) => {
+    // The new password is shown once, in a terminal: never made for a client that can't show it.
+    if (ctx.ui === "events") {
+      const title = flags.title === undefined ? "" : ` --title ${shellWord(flags.title)}`;
+      throw new OpsCrewError(
+        "INTERACTIVE_REQUIRED",
+        "`opscrew wordpress install` shows the new admin's password only once, and event mode never sends a new password to a client. Nothing was changed.",
+        {
+          hint: `Run \`opscrew wordpress install${givenFlags(flags)} --admin-user ${shellWord(flags.adminUser)} --admin-email ${shellWord(flags.adminEmail)}${title}\` in a terminal.`,
+        },
+      );
+    }
     const { app, name } = await chooseEnvironment(ctx, flags, "wordpress install");
     if (!ctx.isInteractive) {
       throw new OpsCrewError(

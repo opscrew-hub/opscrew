@@ -4,10 +4,12 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { promptsOf, servicesOf, withServices } from "../../deps";
+import { exitCodeFor, printError } from "../../exit";
 import { createTestContext } from "../../test-context";
 import { EventApprovalHandler } from "./approval";
 import { enterEventMode, eventSessionOf } from "./context";
 import { type EventLine, EventLineSchema } from "./protocol";
+import { resultLine } from "./result";
 import { EventSession } from "./session";
 
 const HASH = "ab".repeat(32);
@@ -124,13 +126,54 @@ describe("enterEventMode", () => {
     expect(ctx.errors).toBe("");
   });
 
-  it("refuses to show a secret once, and sends nothing of it", () => {
+  it("refuses to show a secret once with INTERACTIVE_REQUIRED, and sends nothing of it", () => {
     const ctx = createTestContext();
     const { session, chunks } = client();
     enterEventMode(ctx, session);
     const password = fakeSecret("generic-password");
-    expect(() => ctx.showOnce(`  Password: ${password}\n`)).toThrow(OpsCrewError);
+    let thrown: unknown;
+    try {
+      ctx.showOnce(`  Password: ${password}\n`);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(OpsCrewError);
+    expect(thrown).toMatchObject({
+      code: "INTERACTIVE_REQUIRED",
+      hint: "Run the same command in a terminal, without --ui events and the other --ui options.",
+    });
     expect(chunks.join("")).not.toContain(password);
     expect(ctx.output).toBe("");
+  });
+
+  it("masks a typed password in every later line: the output, the reporter and the error of the result", async () => {
+    const ctx = createTestContext();
+    const typed = fakeSecret("generic-password", "events-context");
+    const { session, chunks, lines } = client([{ id: 1, value: typed }]);
+    enterEventMode(ctx, session);
+    expect(await promptsOf(ctx).password({ message: "The panel's password" })).toBe(typed);
+
+    ctx.stdout(`Signing in with ${typed}\n`);
+    ctx.reporter.warn(`Retrying ${typed}`);
+    const error = new OpsCrewError("CREDENTIALS_INVALID", `The panel refused ${typed}.`, {
+      hint: `Check ${typed}.`,
+    });
+    printError(ctx, error);
+    session.send(resultLine(ctx, exitCodeFor(error)));
+
+    expect(chunks.join("")).not.toContain(typed);
+    expect(lines().slice(1)).toEqual([
+      { type: "ask", id: 1, kind: "password", message: "The panel's password" },
+      progress("stdout", "Signing in with [REDACTED:password]"),
+      progress("stderr", "▲ Retrying [REDACTED:password]"),
+      {
+        type: "result",
+        ok: false,
+        exitCode: 2,
+        code: "CREDENTIALS_INVALID",
+        message: "The panel refused [REDACTED:password].",
+        hint: "Check [REDACTED:password].",
+      },
+    ]);
   });
 });
