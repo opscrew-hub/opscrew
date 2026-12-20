@@ -139,7 +139,7 @@ export function buildGameControlsScript(): Promise<string> {
     "src/game-controls/main.ts",
     [
       "// OpsCrew's game controls and RCON adapters for Node 18 and later: sets only globalThis.OpsCrewGameControls.",
-      "// It loads Node's built-ins with `require`; an ESM host defines it with createRequire first.",
+      "// It loads only node:net and node:dgram with `require`; an ESM host defines it with createRequire first.",
       "// Generated from @opscrew/server-agent's src/game-controls/main.ts; do not edit.",
       "// Regenerate with `pnpm --filter @opscrew/server-agent gen:bundle`.",
     ].join("\n"),

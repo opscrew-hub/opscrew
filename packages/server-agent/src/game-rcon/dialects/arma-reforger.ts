@@ -146,8 +146,11 @@ export interface RconDialect {
 /** What {@link createArmaReforgerDialect} needs. */
 export interface ArmaReforgerDialectOptions {
   readonly adapter: RconAdapter;
-  /** Masks secrets in player and ban names before they leave the server (spec FR-9154). */
-  readonly redact?: (text: string) => string;
+  /**
+   * Required redactor masking secrets in player and ban names before they leave the server
+   * (spec FR-9154; Constitution IV). Never defaulted, so masking cannot fail open.
+   */
+  readonly redact: (text: string) => string;
 }
 
 const PLAYERS_HEADER_RE = /^Players on server:(?:\s*0)?$/;
@@ -253,7 +256,12 @@ const isBansMessage =
   (message: string): boolean =>
     parseArmaReforgerBans(message, expectedPage).ok;
 
-function resolvePlayerCheck(result: RconResult, playerId: number, playerName: string): RconCheck {
+function resolvePlayerCheck(
+  result: RconResult,
+  playerId: number,
+  playerName: string,
+  redact: (text: string) => string,
+): RconCheck {
   if (result.receipt !== "answered" || result.answer === undefined) {
     return { stop: true, code: "ambiguous" };
   }
@@ -262,7 +270,10 @@ function resolvePlayerCheck(result: RconResult, playerId: number, playerName: st
   const matches = parsed.players.filter((entry) => entry.playerId === playerId);
   if (matches.length === 0) return { stop: true, code: "player-gone" };
   if (matches.length > 1) return { stop: true, code: "ambiguous" };
-  if (matches[0]?.name !== playerName) return { stop: true, code: "player-changed" };
+  const matched = matches[0];
+  if (matched === undefined || redact(matched.name) !== playerName) {
+    return { stop: true, code: "player-changed" };
+  }
   return { stop: false };
 }
 
@@ -290,11 +301,79 @@ function refusalMessage(code: string | undefined, readKind: "roster" | "ban list
   }
 }
 
+/**
+ * Turns a multi-step session's results into the acting command's reply.
+ * Always verifies `results.length === expectedSteps` before reading the final step, surfaces any
+ * prior stopping step's code without misreading a read step, and treats only `acknowledged` as
+ * confirmed success until T9110 settles exact success reply text shapes.
+ */
+function resolveActingOutcome(
+  expectedSteps: number,
+  results: readonly RconResult[],
+  stopCode: string | undefined,
+  readKind: "roster" | "ban list",
+): RconControlReply {
+  if (stopCode !== undefined) {
+    return {
+      ok: false,
+      receipt: "none",
+      code: stopCode,
+      error: refusalMessage(stopCode, readKind),
+    };
+  }
+  if (results.length !== expectedSteps) {
+    const failedPrior = results.find(
+      (step) => step.receipt === "none" || step.receipt === "unknown",
+    );
+    const code = failedPrior?.code ?? "ambiguous";
+    return {
+      ok: false,
+      receipt: "none",
+      code,
+      error: refusalMessage(code, readKind),
+    };
+  }
+  const act = results[expectedSteps - 1];
+  if (act === undefined) {
+    return {
+      ok: false,
+      receipt: "none",
+      code: "unreachable",
+      error: refusalMessage("unreachable", readKind),
+    };
+  }
+  if (act.receipt === "acknowledged") {
+    return { ok: true, receipt: "acknowledged" };
+  }
+  if (act.receipt === "answered") {
+    // Until T9110 confirms exact success text shapes, any non-empty body on an acting command
+    // fails closed so error text from the server is never mistaken for success.
+    return {
+      ok: false,
+      receipt: "answered",
+      code: "ambiguous",
+      error: `The command was sent, but the game returned unrecognized text; verify on the ${readKind} before trying again.`,
+    };
+  }
+  const code = act.code ?? "unreachable";
+  return {
+    ok: false,
+    receipt: act.receipt,
+    code,
+    error: refusalMessage(code, readKind),
+  };
+}
+
 /** Creates the `arma-reforger` dialect runner over an injected {@link RconAdapter}. */
 export function createArmaReforgerDialect({
   adapter,
-  redact = (text) => text,
+  redact,
 }: ArmaReforgerDialectOptions): RconDialect {
+  if (typeof redact !== "function") {
+    throw new Error(
+      "createArmaReforgerDialect requires a redact function so player and ban names are always redacted.",
+    );
+  }
   const supports = (handler: string): boolean => Object.hasOwn(ARMA_REFORGER_HANDLERS, handler);
 
   return {
@@ -382,29 +461,21 @@ export function createArmaReforgerDialect({
               ? `#ban create ${playerId} ${args.durationSeconds as number}`
               : `#ban create ${playerId} 0`;
 
-        const results = await adapter.runSession(
-          [
-            {
-              command: "#players",
-              match: isPlayersMessage,
-              check: (res) => resolvePlayerCheck(res, playerId, playerName),
+        let stopCode: string | undefined;
+        const steps: RconStep[] = [
+          {
+            command: "#players",
+            match: isPlayersMessage,
+            check: (res) => {
+              const verdict = resolvePlayerCheck(res, playerId, playerName, redact);
+              if (verdict.stop) stopCode = verdict.code;
+              return verdict;
             },
-            { command: actingCommand },
-          ],
-          options,
-        );
-        const act = results[1];
-        if (act && (act.receipt === "acknowledged" || act.receipt === "answered")) {
-          return { ok: true, receipt: act.receipt };
-        }
-        const receipt = act?.receipt ?? "none";
-        const code = act?.code ?? "unreachable";
-        return {
-          ok: false,
-          receipt,
-          code,
-          error: refusalMessage(code, "roster"),
-        };
+          },
+          { command: actingCommand },
+        ];
+        const results = await adapter.runSession(steps, options);
+        return resolveActingOutcome(steps.length, results, stopCode, "roster");
       }
 
       if (handlerId === "bans.list") {
@@ -451,7 +522,7 @@ export function createArmaReforgerDialect({
       }
 
       // bans.remove: read the given page and its neighbours (clamped to 1..40), then unban only if
-      // the identityId appears on exactly one of them, once.
+      // the identityId appears on exactly one of them, once, using the server-listed casing.
       const identityId = args.identityId as string;
       const page = args.page as number;
       const needle = identityId.toLowerCase();
@@ -459,41 +530,43 @@ export function createArmaReforgerDialect({
         (p) => p >= ARMA_REFORGER_BAN_PAGE_MIN && p <= ARMA_REFORGER_BAN_PAGE_MAX,
       );
       let foundCount = 0;
+      let matchedIdentityId: string | undefined;
+      let stopCode: string | undefined;
       const steps: RconStep[] = pagesToRead.map((readPage, index) => ({
         command: `#ban list ${readPage}`,
         match: isBansMessage(readPage),
         check: (res): RconCheck => {
           if (res.receipt !== "answered" || res.answer === undefined) {
+            stopCode = "ambiguous";
             return { stop: true, code: "ambiguous" };
           }
           const parsed = parseArmaReforgerBans(res.answer, readPage);
-          if (!parsed.ok) return { stop: true, code: "ambiguous" };
-          const hits = parsed.bans.filter(
-            (entry) => entry.identityId.toLowerCase() === needle,
-          ).length;
-          foundCount += hits;
-          if (foundCount > 1) return { stop: true, code: "ambiguous" };
+          if (!parsed.ok) {
+            stopCode = "ambiguous";
+            return { stop: true, code: "ambiguous" };
+          }
+          const hits = parsed.bans.filter((entry) => entry.identityId.toLowerCase() === needle);
+          foundCount += hits.length;
+          if (foundCount > 1) {
+            stopCode = "ambiguous";
+            return { stop: true, code: "ambiguous" };
+          }
+          if (hits.length === 1) matchedIdentityId = hits[0]?.identityId;
           if (index === pagesToRead.length - 1 && foundCount === 0) {
+            stopCode = "ban-gone";
             return { stop: true, code: "ban-gone" };
           }
           return { stop: false };
         },
       }));
-      steps.push({ command: `#ban remove ${identityId}` });
+      steps.push({
+        get command() {
+          return `#ban remove ${matchedIdentityId ?? identityId}`;
+        },
+      });
 
       const results = await adapter.runSession(steps, options);
-      const act = results[results.length - 1];
-      if (act && (act.receipt === "acknowledged" || act.receipt === "answered")) {
-        return { ok: true, receipt: act.receipt };
-      }
-      const receipt = act?.receipt ?? "none";
-      const code = act?.code ?? "unreachable";
-      return {
-        ok: false,
-        receipt,
-        code,
-        error: refusalMessage(code, "ban list"),
-      };
+      return resolveActingOutcome(steps.length, results, stopCode, "ban list");
     },
   };
 }

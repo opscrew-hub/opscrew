@@ -5,17 +5,20 @@ import { TOKEN_PATTERNS } from "@opscrew/core/redact";
 import { fakeSecret, tempDir } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { buildGameControlsScript } from "../scripts/gen-bundle";
+import { GAME_CONTROL_HANDLERS } from "./game-controls/handlers";
 import { PLAYERS_THREE } from "./game-rcon/__fixtures__/arma-reforger/answers";
+import { ARMA_REFORGER_HANDLERS } from "./game-rcon/dialects/arma-reforger";
 import { GAME_CONTROLS_SCRIPT } from "./generated/game-controls";
 
 const ALLOWED_BUILTINS = new Set(["node:net", "node:dgram", "node:crypto", "node:buffer"]);
+const EXPECTED_BUILTINS = ["node:dgram", "node:net"];
 const PASSWORD = fakeSecret("generic-password", "game-controls-bundle").replace("-", "");
 /** The IPv4 loopback address, joined so the source holds no dotted address. */
 const LOOPBACK = [127, 0, 0, 1].join(".");
 
 /**
  * An ESM host like the game agents: gives the fragment `require` through `createRequire`, embeds
- * `GAME_CONTROLS_SCRIPT`, and runs:
+ * `GAME_CONTROLS_SCRIPT`, verifies deep immutability in strict mode, and runs:
  * 1. a `players.kick` control round trip against a fake BERCon UDP server on loopback;
  * 2. a `status` command round trip against a fake Source TCP server on loopback.
  */
@@ -33,6 +36,18 @@ function hostScript(): string {
     `const LOOPBACK = ${JSON.stringify(LOOPBACK)};`,
     `const PASSWORD = ${JSON.stringify(PASSWORD)};`,
     `const ROSTER = ${JSON.stringify(PLAYERS_THREE)};`,
+    "",
+    "// Verify deep-freeze on handlers, dialects, protocols and RCON_LIMITS in strict mode.",
+    "function throwsTypeError(fn) {",
+    "  try { fn(); return false; } catch (err) { return err instanceof TypeError; }",
+    "}",
+    "const frozenChecks = {",
+    "  handlerParam: throwsTypeError(() => { api.handlers['players.kick'].params.playerId.max = 1; }),",
+    "  dialectPermission: throwsTypeError(() => { api.dialects['arma-reforger'].handlers['players.list'].permission = 'admin'; }),",
+    "  dialectUnsupported: throwsTypeError(() => { api.dialects['arma-reforger'].unsupported.push('x'); }),",
+    "  rconLimits: throwsTypeError(() => { api.RCON_LIMITS.maxSteps = 99; }),",
+    "  protocols: throwsTypeError(() => { api.protocols.push('x'); }),",
+    "};",
     "",
     "// Independent BERCon framing for the fake UDP server.",
     "function beFrame(...parts) {",
@@ -78,7 +93,10 @@ function hostScript(): string {
     "await new Promise((resolve) => udp.bind(0, LOOPBACK, resolve));",
     "const berconPort = udp.address().port;",
     "const bercon = api.createRconAdapter({ protocol: 'bercon', host: LOOPBACK, port: berconPort });",
-    "const dialect = api.createRconDialect('arma-reforger', { adapter: bercon });",
+    "const dialect = api.createRconDialect('arma-reforger', {",
+    "  adapter: bercon,",
+    "  redact: (text) => text.replaceAll(PASSWORD, '[redacted]'),",
+    "});",
     "const audits = [];",
     "const dispatch = api.createControlDispatcher(",
     "  {",
@@ -145,12 +163,13 @@ function hostScript(): string {
     "const sourceResults = await source.runSession([{ command: 'status' }], { password: PASSWORD });",
     "await new Promise((resolve) => tcp.close(() => resolve()));",
     "",
-    "process.stdout.write(JSON.stringify({ added, protocols: api.protocols, berconSeen, kickReply, audits, sourceSeen, sourceResults }));",
+    "process.stdout.write(JSON.stringify({ added, frozenChecks, protocols: api.protocols, berconSeen, kickReply, audits, sourceSeen, sourceResults }));",
   ].join("\n");
 }
 
 interface HostRun {
   added: string[];
+  frozenChecks: Record<string, boolean>;
   protocols: string[];
   berconSeen: { valid: boolean; kind: string; seq?: number; body: string }[];
   kickReply: Record<string, unknown>;
@@ -180,10 +199,12 @@ describe("the game controls fragment", () => {
     expect(GAME_CONTROLS_SCRIPT).toBe(await buildGameControlsScript());
   }, 30_000);
 
-  it("says how it is made and that it is for Node 18", () => {
+  it("says how it is made, that it is for Node 18, and names its exact Node built-ins", () => {
     const header = GAME_CONTROLS_SCRIPT.split("\n").slice(0, 4).join("\n");
     expect(header).toContain("src/game-controls/main.ts");
     expect(header).toContain("Node 18");
+    expect(header).toContain("node:net");
+    expect(header).toContain("node:dgram");
     expect(header).toContain("pnpm --filter @opscrew/server-agent gen:bundle");
   });
 
@@ -197,17 +218,27 @@ describe("the game controls fragment", () => {
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/^\s*(?:import|export)\b/m);
   });
 
-  it("imports only node:net, node:dgram, node:crypto and node:buffer, with no eval, Function or dynamic import", () => {
+  it("requires only its exact Node built-ins (within node:net, node:dgram, node:crypto, node:buffer), with no eval, Function or dynamic import", () => {
     const specifiers = [
       ...GAME_CONTROLS_SCRIPT.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g),
-    ].map((match) => match[1]);
-    expect(specifiers.length).toBeGreaterThan(0);
-    expect(specifiers.filter((specifier) => !ALLOWED_BUILTINS.has(specifier ?? ""))).toEqual([]);
+    ].map((match) => match[1] ?? "");
+    expect(specifiers.filter((specifier) => !ALLOWED_BUILTINS.has(specifier))).toEqual([]);
+    expect([...new Set(specifiers)].sort()).toEqual(EXPECTED_BUILTINS);
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/\brequire\(\s*[^"'\s]/);
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/Dynamic require of/);
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/\beval\b/);
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/(?<![\w$.])Function\s*\(/);
     expect(GAME_CONTROLS_SCRIPT).not.toMatch(/\bimport\s*\(/);
+  });
+
+  it("keeps ARMA_REFORGER_HANDLERS and GAME_CONTROL_HANDLERS disjoint (or deep-equal on any overlap)", () => {
+    for (const [key, dialectHandler] of Object.entries(ARMA_REFORGER_HANDLERS)) {
+      if (Object.hasOwn(GAME_CONTROL_HANDLERS, key)) {
+        expect(dialectHandler).toEqual(
+          GAME_CONTROL_HANDLERS[key as keyof typeof GAME_CONTROL_HANDLERS],
+        );
+      }
+    }
   });
 
   it("holds no zod", () => {
@@ -225,11 +256,26 @@ describe("the game controls fragment", () => {
     }
   });
 
-  it("run under Node, passes a players.kick round trip against the fake BERCon server and a command against the fake Source server", async () => {
-    const { added, protocols, berconSeen, kickReply, audits, sourceSeen, sourceResults } =
-      await runFragment();
+  it("run under Node, deep-freezes its exports, sets only OpsCrewGameControls, and passes BERCon players.kick and Source command round trips", async () => {
+    const {
+      added,
+      frozenChecks,
+      protocols,
+      berconSeen,
+      kickReply,
+      audits,
+      sourceSeen,
+      sourceResults,
+    } = await runFragment();
 
     expect(added).toEqual(["OpsCrewGameControls"]);
+    expect(frozenChecks).toEqual({
+      handlerParam: true,
+      dialectPermission: true,
+      dialectUnsupported: true,
+      rconLimits: true,
+      protocols: true,
+    });
     expect(protocols).toEqual(["source", "bercon"]);
 
     expect(berconSeen).toEqual([

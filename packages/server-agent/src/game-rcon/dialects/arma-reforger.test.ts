@@ -1,5 +1,6 @@
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkControlArgs } from "../../game-controls/args";
 import {
   BAN_LIST_PAGE_1,
   BAN_LIST_PAGE_2,
@@ -28,8 +29,9 @@ import {
   serverMessage,
 } from "../__fixtures__/bercon/packets";
 import { type FakeBerconScript, FakeBerconServer, type FakeOut } from "../__fixtures__/fake-bercon";
-import { RCON_LIMITS } from "../adapter";
+import { RCON_LIMITS, type RconAdapter, type RconStep } from "../adapter";
 import { berconAdapter } from "../bercon";
+import type { RconResult } from "../receipt";
 import {
   ARMA_REFORGER_DIALECT,
   ARMA_REFORGER_HANDLERS,
@@ -43,6 +45,7 @@ const HOST = "app";
 const PORT = 19999;
 const { commandTimeoutMs: TIMEOUT, messageWindowMs: WINDOW } = RCON_LIMITS;
 
+const defaultRedact = (text: string): string => text.replaceAll(PASSWORD, "[redacted]");
 const accept = (): FakeOut[] => [{ datagram: loginAccepted() }];
 const reply = (...datagrams: Uint8Array[]): FakeOut[] => datagrams.map((d) => ({ datagram: d }));
 
@@ -54,12 +57,38 @@ async function runDialect(
 ) {
   const fake = new FakeBerconServer(script);
   const adapter = berconAdapter({ createUdpSocket: fake.createUdpSocket, host: HOST, port: PORT });
-  const dialect = createArmaReforgerDialect({ adapter, ...options });
+  const dialect = createArmaReforgerDialect({
+    adapter,
+    redact: options.redact ?? defaultRedact,
+  });
   const pending = dialect.run(handler, args, { password: PASSWORD });
   await vi.advanceTimersByTimeAsync(TIMEOUT * 5 + WINDOW * 4);
   const result = await pending;
   expect(JSON.stringify(result)).not.toContain(PASSWORD);
   return { fake, result };
+}
+
+/**
+ * A custom adapter that executes step checks but stops returning results as soon as a step stops
+ * or fails (without padding `results` to `steps.length`), to verify the dialect never misreads a
+ * read step as the acting step.
+ */
+function truncatingAdapter(answerFor: (step: RconStep, index: number) => RconResult): RconAdapter {
+  return {
+    protocol: "bercon",
+    version: 1,
+    async runSession(steps) {
+      const results: RconResult[] = [];
+      for (const [index, step] of steps.entries()) {
+        const res = answerFor(step, index);
+        results.push(res);
+        if (res.receipt === "none" || res.receipt === "unknown") break;
+        const verdict = step.check?.(res);
+        if (verdict?.stop) break;
+      }
+      return results;
+    },
+  };
 }
 
 describe("arma-reforger dialect metadata and capabilities", () => {
@@ -82,6 +111,16 @@ describe("arma-reforger dialect metadata and capabilities", () => {
     );
   });
 
+  it("requires redact so masking cannot fail open", () => {
+    const fake = new FakeBerconServer({ login: accept });
+    const adapter = berconAdapter({
+      createUdpSocket: fake.createUdpSocket,
+      host: HOST,
+      port: PORT,
+    });
+    expect(() => createArmaReforgerDialect({ adapter } as never)).toThrow(/redact/);
+  });
+
   it("reports announce as unsupported and returns no-handler without sending anything", async () => {
     const fake = new FakeBerconServer({ login: accept });
     const adapter = berconAdapter({
@@ -89,7 +128,7 @@ describe("arma-reforger dialect metadata and capabilities", () => {
       host: HOST,
       port: PORT,
     });
-    const dialect = createArmaReforgerDialect({ adapter });
+    const dialect = createArmaReforgerDialect({ adapter, redact: defaultRedact });
 
     expect(dialect.supports("announce")).toBe(false);
     expect(dialect.supports("players.list")).toBe(true);
@@ -266,6 +305,40 @@ describe("arma-reforger dialect command lines and execution", () => {
     });
   });
 
+  it("resolvePlayerCheck compares redact(entry.name) against playerName", async () => {
+    const secretTag = fakeSecret("generic-password", "player-name-mask").replace("-", "");
+    const roster = playersAnswer([{ playerId: 17, name: `Player ${secretTag}` }]);
+    const mask = (text: string) => text.replaceAll(secretTag, "[redacted]");
+
+    // Matching the redacted name returned by players.list succeeds.
+    const matched = await runDialect(
+      {
+        login: accept,
+        command: (d) =>
+          d.body === "#players" ? reply(ackWith(d.seq ?? 0, roster)) : reply(ack(d.seq ?? 0)),
+      },
+      "players.kick",
+      { playerId: 17, playerName: "Player [redacted]" },
+      { redact: mask },
+    );
+    expect(matched.result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(matched.fake.commands.map((c) => c.body)).toEqual(["#players", "#kick 17"]);
+
+    // Sending the raw unredacted name does not match the redacted name and sends nothing.
+    const unredacted = await runDialect(
+      {
+        login: accept,
+        command: (d) =>
+          d.body === "#players" ? reply(ackWith(d.seq ?? 0, roster)) : reply(ack(d.seq ?? 0)),
+      },
+      "players.kick",
+      { playerId: 17, playerName: `Player ${secretTag}` },
+      { redact: mask },
+    );
+    expect(unredacted.result).toMatchObject({ ok: false, receipt: "none", code: "player-changed" });
+    expect(unredacted.fake.commands.map((c) => c.body)).toEqual(["#players"]);
+  });
+
   it("players.list accepts a roster delivered as a BERCon server message", async () => {
     const { fake, result } = await runDialect(
       {
@@ -378,6 +451,27 @@ describe("arma-reforger dialect command lines and execution", () => {
     expect(result).toEqual({ ok: true, receipt: "acknowledged" });
   });
 
+  it("bans.remove sends the server-listed identityId casing rather than the caller's casing", async () => {
+    const serverUuid = "AaBbCcDd-1111-4111-8111-111111111111";
+    const callerUuid = serverUuid.toLowerCase();
+    const page1 = `Ban list (page 1):\n${serverUuid} ; 3600s ; Griefer Case`;
+
+    const { fake, result } = await runDialect(
+      {
+        login: accept,
+        command: (d) => {
+          if (d.body === "#ban list 1") return reply(ackWith(d.seq ?? 0, page1));
+          if (d.body === "#ban list 2") return reply(ackWith(d.seq ?? 0, banListEmpty(2)));
+          return reply(ack(d.seq ?? 0));
+        },
+      },
+      "bans.remove",
+      { identityId: callerUuid, page: 1 },
+    );
+    expect(result).toEqual({ ok: true, receipt: "acknowledged" });
+    expect(fake.commands.at(-1)?.body).toBe(`#ban remove ${serverUuid}`);
+  });
+
   it("bans.remove succeeds when a ban shifted to a neighbour page", async () => {
     const { fake, result } = await runDialect(
       {
@@ -444,6 +538,61 @@ describe("arma-reforger dialect command lines and execution", () => {
       `#ban remove ${SYNTHETIC_UUID_5}`,
     ]);
     expect(page40.result.ok).toBe(true);
+  });
+
+  it("maps answered with unrecognized text on acting commands to ok: false with a sent/verify message", async () => {
+    const rawServerText = "Permission denied for command";
+    const cases: [string, Record<string, unknown>, (body: string, seq: number) => FakeOut[]][] = [
+      [
+        "players.kick",
+        { playerId: 17, playerName: "Player Bravo" },
+        (body, seq) =>
+          body === "#players"
+            ? reply(ackWith(seq, PLAYERS_THREE))
+            : reply(ackWith(seq, rawServerText)),
+      ],
+      [
+        "players.ban",
+        { playerId: 17, playerName: "Player Bravo", durationSeconds: 600 },
+        (body, seq) =>
+          body === "#players"
+            ? reply(ackWith(seq, PLAYERS_THREE))
+            : reply(ackWith(seq, rawServerText)),
+      ],
+      [
+        "players.ban-permanent",
+        { playerId: 17, playerName: "Player Bravo" },
+        (body, seq) =>
+          body === "#players"
+            ? reply(ackWith(seq, PLAYERS_THREE))
+            : reply(ackWith(seq, rawServerText)),
+      ],
+      [
+        "bans.remove",
+        { identityId: SYNTHETIC_UUID_1, page: 1 },
+        (body, seq) => {
+          if (body === "#ban list 1") return reply(ackWith(seq, BAN_LIST_PAGE_1));
+          if (body === "#ban list 2") return reply(ackWith(seq, banListEmpty(2)));
+          return reply(ackWith(seq, rawServerText));
+        },
+      ],
+    ];
+
+    for (const [handler, args, command] of cases) {
+      const { result } = await runDialect(
+        { login: accept, command: (d) => command(d.body, d.seq ?? 0) },
+        handler,
+        args,
+      );
+      expect(result, handler).toMatchObject({
+        ok: false,
+        receipt: "answered",
+        code: "ambiguous",
+      });
+      expect(String(result.error)).toContain("sent");
+      expect(String(result.error)).toContain("verify");
+      expect(JSON.stringify(result)).not.toContain(rawServerText);
+    }
   });
 
   it("never lets spaces, quotes, #, ; or newlines from playerName reach any command line", async () => {
@@ -603,6 +752,59 @@ describe("arma-reforger resolving (no acting command sent on refusal)", () => {
     expect(result).toMatchObject({ ok: false, receipt: "none", code: "ambiguous" });
     expect(fake.commands.map((c) => c.body)).toEqual(["#ban list 1", "#ban list 2"]);
   });
+
+  it("surfaces the stopping step's code even if an adapter returns truncated results", async () => {
+    const kickGone = createArmaReforgerDialect({
+      adapter: truncatingAdapter(() => ({ receipt: "answered", answer: PLAYERS_THREE })),
+      redact: defaultRedact,
+    });
+    expect(
+      await kickGone.run(
+        "players.kick",
+        { playerId: 99, playerName: "Ghost" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, receipt: "none", code: "player-gone" });
+
+    const banGone = createArmaReforgerDialect({
+      adapter: truncatingAdapter((step) => ({
+        receipt: "answered",
+        answer: step.command === "#ban list 1" ? BAN_LIST_PAGE_1 : BAN_LIST_PAGE_2,
+      })),
+      redact: defaultRedact,
+    });
+    expect(
+      await banGone.run(
+        "bans.remove",
+        { identityId: SYNTHETIC_UUID_ABSENT, page: 1 },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, receipt: "none", code: "ban-gone" });
+
+    const banAmbiguous = createArmaReforgerDialect({
+      adapter: truncatingAdapter(() => ({ receipt: "answered", answer: UNKNOWN_ANSWER })),
+      redact: defaultRedact,
+    });
+    expect(
+      await banAmbiguous.run(
+        "bans.remove",
+        { identityId: SYNTHETIC_UUID_1, page: 1 },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, receipt: "none", code: "ambiguous" });
+
+    const readTimedOut = createArmaReforgerDialect({
+      adapter: truncatingAdapter(() => ({ receipt: "unknown", code: "timeout-after-send" })),
+      redact: defaultRedact,
+    });
+    expect(
+      await readTimedOut.run(
+        "players.kick",
+        { playerId: 17, playerName: "Player Bravo" },
+        { password: PASSWORD },
+      ),
+    ).toMatchObject({ ok: false, receipt: "none", code: "timeout-after-send" });
+  });
 });
 
 describe("arma-reforger argument validation and receipts", () => {
@@ -611,6 +813,16 @@ describe("arma-reforger argument validation and receipts", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("validates PLAYER_PARAMS.playerName with Unicode property escapes (accepts Player Alpha, rejects control chars like \\u0007)", () => {
+    const kickParams = ARMA_REFORGER_HANDLERS["players.kick"].params;
+    expect(checkControlArgs(kickParams, { playerId: 1, playerName: "Player Alpha" })).toEqual({
+      ok: true,
+      args: { playerId: 1, playerName: "Player Alpha" },
+    });
+    expect(checkControlArgs(kickParams, { playerId: 1, playerName: "Jörg" }).ok).toBe(true);
+    expect(checkControlArgs(kickParams, { playerId: 1, playerName: "a\u0007" }).ok).toBe(false);
   });
 
   it("accepts UUID identityId (lowercase or uppercase, length 36) and refuses anything else with invalid-args", async () => {
@@ -628,7 +840,8 @@ describe("arma-reforger argument validation and receipts", () => {
       { identityId: upper, page: 1 },
     );
     expect(okUpper.result).toEqual({ ok: true, receipt: "acknowledged" });
-    expect(okUpper.fake.commands.at(-1)?.body).toBe(`#ban remove ${upper}`);
+    // Server listed lowercase SYNTHETIC_UUID_1, so the wire command uses the server-listed casing.
+    expect(okUpper.fake.commands.at(-1)?.body).toBe(`#ban remove ${SYNTHETIC_UUID_1}`);
 
     const badIds = [
       "",

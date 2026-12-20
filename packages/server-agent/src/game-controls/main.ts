@@ -29,16 +29,30 @@ import {
 } from "./dispatch";
 import { type ControlHandler, GAME_CONTROL_HANDLERS } from "./handlers";
 
-const PROTOCOLS = Object.freeze(["source", "bercon"] as const);
+function deepFreeze<T>(value: T): T {
+  if (value !== null && (typeof value === "object" || typeof value === "function")) {
+    Object.freeze(value);
+    for (const prop of Object.values(value as Record<string, unknown>)) {
+      if (prop !== null && (typeof prop === "object" || typeof prop === "function")) {
+        if (!Object.isFrozen(prop)) deepFreeze(prop);
+      }
+    }
+  }
+  return value;
+}
 
-const ALL_HANDLERS: Readonly<Record<string, ControlHandler>> = Object.freeze({
+const PROTOCOLS = deepFreeze(["source", "bercon"] as const);
+
+const ALL_HANDLERS: Readonly<Record<string, ControlHandler>> = deepFreeze({
   ...GAME_CONTROL_HANDLERS,
   ...ARMA_REFORGER_HANDLERS,
 });
 
-const DIALECTS = Object.freeze({
+const DIALECTS = deepFreeze({
   "arma-reforger": ARMA_REFORGER_DIALECT,
 });
+
+const FROZEN_RCON_LIMITS = deepFreeze({ ...RCON_LIMITS });
 
 /** Options for {@link sourceAdapter}; defaults `connectTcp` to Node's `net.connect`. */
 interface FragmentSourceOptions {
@@ -104,7 +118,7 @@ interface OpsCrewGameControls {
   readonly protocols: typeof PROTOCOLS;
   readonly handlers: typeof ALL_HANDLERS;
   readonly dialects: typeof DIALECTS;
-  readonly RCON_LIMITS: typeof RCON_LIMITS;
+  readonly RCON_LIMITS: typeof FROZEN_RCON_LIMITS;
   readonly sourceAdapter: typeof sourceAdapter;
   readonly berconAdapter: typeof berconAdapter;
   readonly createRconAdapter: typeof createRconAdapter;
@@ -120,7 +134,7 @@ const api: OpsCrewGameControls = Object.freeze({
   protocols: PROTOCOLS,
   handlers: ALL_HANDLERS,
   dialects: DIALECTS,
-  RCON_LIMITS: Object.freeze({ ...RCON_LIMITS }),
+  RCON_LIMITS: FROZEN_RCON_LIMITS,
   sourceAdapter,
   berconAdapter,
   createRconAdapter,
