@@ -71,7 +71,6 @@ export {
   type ElixirHttpServer,
   type ElixirImageBuild,
   type ElixirImageOptions,
-  elixirAppFromFacts,
   elixirDockerfile,
   elixirReleaseCommand,
   elixirStopGraceSeconds,

@@ -157,12 +157,13 @@ function elixirRuntimeImage(facts: ProjectFacts, options: DockerAssetOptions): s
     );
   }
   const app = options.elixirApp;
-  const rawRelease =
-    options.app !== undefined ? options.app.releaseCommand : facts.build.releaseCommand;
+  const rawRelease = (
+    options.app !== undefined ? options.app.releaseCommand : facts.build.releaseCommand
+  )?.replace(/^(?:cd \S+ && )+/, "");
   // Never advertise a `mix ...` command in the Mix Release Dockerfile comment (`mix` is not
   // shipped in the slim Debian runtime stage and `imageReleaseCommand` rejects it).
   const release =
-    rawRelease !== undefined && /^\s*(?:cd \S+ && )*\s*mix\b/.test(rawRelease)
+    rawRelease !== undefined && /^\s*mix\b/.test(rawRelease)
       ? elixirReleaseCommand(app)
       : (rawRelease ?? elixirReleaseCommand(app));
   return elixirDockerfile(facts, {
@@ -429,7 +430,7 @@ export function renderDockerAssets(
   const isElixir =
     options.app?.build !== undefined
       ? options.app.build.runtime.language === "elixir"
-      : facts.languages.includes("elixir");
+      : options.elixirApp !== undefined && facts.languages.includes("elixir");
   const context: RenderedFile[] = [
     {
       path: ".dockerignore",
