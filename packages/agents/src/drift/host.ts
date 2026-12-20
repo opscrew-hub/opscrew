@@ -159,6 +159,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   previews: "The preview recipe, its key and its cleanup",
   "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
+  "game-migrate": "Game-server runtime migration between Docker and native LinuxGSM",
   linuxgsm:
     "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
@@ -936,6 +937,8 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       return [
         "The root-owned game-server bounds manifest (/etc/opscrew/game-agent) is missing or its SHA-256 differs from opscrew/plan.yaml.",
       ];
+    case "game-migrate":
+      return [];
     case "linuxgsm":
       // Its own host plan, compared by `linuxGsmDrift` (./linuxgsm).
       return [];
