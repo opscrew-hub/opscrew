@@ -29,11 +29,11 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
 {"type":"ask","id":3,"kind":"text","message":"Type the app's name to delete its data","placeholder":"shop"}
 {"type":"ask","id":4,"kind":"confirm","message":"Use this server?","initial":false}
 {"type":"ask","id":5,"kind":"password","message":"The panel's password"}
-{"type":"ask","id":6,"kind":"approval","title":"Roll back shop (prod)","lines":["…"],"planHash":"sha256:…","phrase":"shop"}
+{"type":"ask","id":6,"kind":"approval","title":"Roll back shop (prod)","lines":["…"],"planHash":"3a7bd3e2…","phrase":"shop"}
 {"type":"invalid","id":3,"message":"Use only letters, digits and dashes."}
 {"type":"result","ok":false,"exitCode":3,"code":"APPROVAL_REFUSED","message":"…","hint":"…"}
 {"type":"result","ok":true,"exitCode":0}
-{"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"sha256:…"},{"label":"host plan for your server","hash":"sha256:…"}],"approve":"opscrew provision --approve sha256:… --approve sha256:…"}
+{"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"3a7bd3e2…"},{"label":"host plan for your server","hash":"5feceb66…"}],"approve":"opscrew provision --approve 3a7bd3e2… --approve 5feceb66…"}
 ```
 
 - **`hello`:** always first. A client that doesn't know `protocol` stops (closes standard input).
@@ -55,6 +55,8 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
   carries `plans`, every plan the run stopped before (`label`, `hash`; each needs its own
   approval), and `approve`, the exact command that applies them, when the terminal prints one.
   The run's output has already gone out as `progress` lines, so `result` repeats none of it.
+- **Plan hashes** (`ask`'s `planHash`, `plans[].hash`) are the bare 64-character lowercase hex
+  SHA-256, exactly what `--approve` takes; the examples shorten them.
 
 ## Client → CLI
 

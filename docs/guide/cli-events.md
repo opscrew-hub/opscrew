@@ -80,7 +80,7 @@ an output panel or a log. A command that streams, such as `opscrew logs --follow
 {"type":"ask","id":3,"kind":"text","message":"Type the app's name to delete its data","placeholder":"shop"}
 {"type":"ask","id":4,"kind":"confirm","message":"Use this server?","initial":false}
 {"type":"ask","id":5,"kind":"password","message":"The panel's password"}
-{"type":"ask","id":6,"kind":"approval","title":"Roll back shop (prod)","lines":["…"],"planHash":"sha256:…","phrase":"shop"}
+{"type":"ask","id":6,"kind":"approval","title":"Roll back shop (prod)","lines":["…"],"planHash":"3a7bd3e2…","phrase":"shop"}
 ```
 
 | `kind` | Fields | What to show |
@@ -123,7 +123,7 @@ With `--plan-only`, a success lists every plan the run stopped before, each need
 approval, and `approve`, the exact command that applies them, when the terminal prints one:
 
 ```json
-{"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"sha256:…"},{"label":"host plan for your server","hash":"sha256:…"}],"approve":"opscrew provision --approve sha256:… --approve sha256:…"}
+{"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"3a7bd3e2…"},{"label":"host plan for your server","hash":"5feceb66…"}],"approve":"opscrew provision --approve 3a7bd3e2… --approve 5feceb66…"}
 ```
 
 A run on a server of the user's own makes two plans, so there is no single plan hash. The `result`
