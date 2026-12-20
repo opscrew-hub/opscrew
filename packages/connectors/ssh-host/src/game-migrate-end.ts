@@ -433,9 +433,10 @@ if [ "$state_status" = cut-over ] || [ -e "$ARCHIVE_FILE" ]; then
 fi`;
 
   // Guard-only mode: runs BEFORE native `game-agent` and `linuxgsm` (`purgeData: true`) removal
-  // steps in `planGameMigrateFinish`. Verifies archive SHA-256, allowlisted state, and running
-  // destination, then commits `status: "purging"` into `state.json` under `flock -n 9` with ZERO
-  // deletions so any failed precondition aborts the plan before LinuxGSM touches native data.
+  // steps in `planGameMigrateFinish`. NEVER short-circuits when `$MOVE_DIR` is absent (which
+  // would let `linuxgsm` purge native data unguarded on a wrong id or deleted move folder).
+  // Verifies archive SHA-256, allowlisted state, and running destination, then commits
+  // `status: "purging"` into `state.json` under `flock -n 9` with ZERO deletions.
   if (p.guardOnly === true) {
     return {
       check: buildScript(
@@ -447,10 +448,7 @@ ${STATE_STATUS_HELPER}
 ${DOCKER_END_HELPERS}
 ${NATIVE_END_HELPERS}
 ${renderNoLinkChecks(allGuardedPaths, "purge-source")}
-if ${allTargetsAbsentExpr}; then
-  echo state=in-place
-  exit 0
-fi
+[ -d "$MOVE_DIR" ] || fail "Refusing to purge: migration folder $MOVE_DIR is missing, so the backup archive and state cannot be verified."
 ${stateAndArchiveCheck}
 ${destinationRunningCheck}
 if [ "$state_status" = purging ]; then
@@ -470,10 +468,7 @@ ${STATE_STATUS_HELPER}
 ${DOCKER_END_HELPERS}
 ${NATIVE_END_HELPERS}
 ${renderNoLinkChecks(allGuardedPaths, "purge-source")}
-if ${allTargetsAbsentExpr}; then
-  exit 0
-fi
-[ -d "$MOVE_DIR" ] || fail "Refusing to purge: migration folder $MOVE_DIR is missing, so the backup archive cannot be verified."
+[ -d "$MOVE_DIR" ] || fail "Refusing to purge: migration folder $MOVE_DIR is missing, so the backup archive and state cannot be verified."
 acquire_move_lock
 ${stateAndArchiveCheck}
 ${destinationRunningCheck}
@@ -490,9 +485,7 @@ ${STATE_STATUS_HELPER}
 ${DOCKER_END_HELPERS}
 ${NATIVE_END_HELPERS}
 ${renderNoLinkChecks(allGuardedPaths, "purge-source")}
-if ${allTargetsAbsentExpr}; then
-  exit 0
-fi
+[ -d "$MOVE_DIR" ] || fail "Refusing to purge: migration folder $MOVE_DIR is missing after guard." 5
 ${stateAndArchiveCheck}
 [ "$state_status" = purging ] || fail "Migration state $STATE_FILE did not enter purging state." 5
 ${destinationRunningCheck}`,
@@ -626,19 +619,17 @@ esac`;
 no_game_processes || fail "Refusing to discard migration $MIGRATION_ID: processes of $GAME_USER are still running."`;
 
   // Guard-only mode: runs BEFORE native `game-agent` and `linuxgsm` (`purgeData: true`) removal
-  // steps in `planGameMigrateDiscard`. Read-only: fails closed in `check` if state is not
-  // `aborted`/`rolled-back` or native destination is still running, before LinuxGSM can stop or
-  // delete anything.
+  // steps in `planGameMigrateDiscard`. NEVER short-circuits when `$MOVE_DIR` is absent (which
+  // would let `linuxgsm` stop/delete a native install unguarded on a wrong id or missing move
+  // folder). Read-only: fails closed if `$MOVE_DIR` is missing, state is not `aborted`/`rolled-back`,
+  // or native destination is still running.
   if (p.guardOnly === true) {
     const guardCheck = `${FAIL_FUNCTION}
 ${STATE_STATUS_HELPER}
 ${DOCKER_END_HELPERS}
 ${NATIVE_END_HELPERS}
 ${renderNoLinkChecks(allGuardedPaths, "discard")}
-if ${allTargetsAbsentExpr}; then
-  echo state=in-place
-  exit 0
-fi
+[ -d "$MOVE_DIR" ] || fail "Refusing to discard: migration folder $MOVE_DIR is missing, so its state cannot be verified."
 ${discardStatusCheck}
 ${destinationStoppedCheck}
 echo state=in-place`;
@@ -652,7 +643,7 @@ ${STATE_STATUS_HELPER}
 ${DOCKER_END_HELPERS}
 ${NATIVE_END_HELPERS}
 ${renderNoLinkChecks(allGuardedPaths, "discard")}
-if ${allTargetsAbsentExpr}; then exit 0; fi
+[ -d "$MOVE_DIR" ] || fail "Refusing to discard: migration folder $MOVE_DIR is missing, so its state cannot be verified."
 ${discardStatusCheck}
 ${destinationStoppedCheck}`,
       ),
@@ -664,7 +655,7 @@ ${STATE_STATUS_HELPER}
 ${DOCKER_END_HELPERS}
 ${NATIVE_END_HELPERS}
 ${renderNoLinkChecks(allGuardedPaths, "discard")}
-if ${allTargetsAbsentExpr}; then exit 0; fi
+[ -d "$MOVE_DIR" ] || fail "Refusing to discard: migration folder $MOVE_DIR is missing, so its state cannot be verified." 5
 ${discardStatusCheck}
 ${destinationStoppedCheck}`,
       ),
@@ -791,24 +782,26 @@ export function planGameMigrateFinish(
         { hint: "Run inspectLinuxGsm on the server before building the finish host plan." },
       );
     }
-    const guardStep: HostStep = {
-      id: "game-migrate",
-      scope: "app",
-      state: "change",
-      title: `Verify migration backup and running Docker destination before removing native source "${p.app}" (${p.id})`,
-      params: { ...p, guardOnly: true },
-    };
-    steps = [
-      guardStep,
-      ...planLinuxGsm({
-        app: p.app,
-        enabled: false,
-        purgeData: true,
-        keepAgentBounds: options.keepAgentBounds ?? true,
-        current: options.currentLinuxGsm,
-      }).steps,
-      purgeStep,
-    ];
+    const nativeSteps = planLinuxGsm({
+      app: p.app,
+      enabled: false,
+      purgeData: true,
+      keepAgentBounds: options.keepAgentBounds ?? true,
+      current: options.currentLinuxGsm,
+    }).steps;
+    const hasNativeChanges = nativeSteps.some((s) => s.state === "change");
+    if (hasNativeChanges) {
+      const guardStep: HostStep = {
+        id: "game-migrate",
+        scope: "app",
+        state: "change",
+        title: `Verify migration backup and running Docker destination before removing native source "${p.app}" (${p.id})`,
+        params: { ...p, guardOnly: true },
+      };
+      steps = [guardStep, ...nativeSteps, purgeStep];
+    } else {
+      steps = [purgeStep];
+    }
   } else {
     steps = [purgeStep];
   }
@@ -877,24 +870,26 @@ export function planGameMigrateDiscard(
         { hint: "Run inspectLinuxGsm on the server before building the discard host plan." },
       );
     }
-    const guardStep: HostStep = {
-      id: "game-migrate",
-      scope: "app",
-      state: "change",
-      title: `Verify aborted or rolled-back state and stopped native destination before discarding "${p.app}" (${p.id})`,
-      params: { ...p, guardOnly: true },
-    };
-    steps = [
-      guardStep,
-      ...planLinuxGsm({
-        app: p.app,
-        enabled: false,
-        purgeData: true,
-        keepAgentBounds: options.keepAgentBounds ?? true,
-        current: options.currentLinuxGsm,
-      }).steps,
-      discardStep,
-    ];
+    const nativeSteps = planLinuxGsm({
+      app: p.app,
+      enabled: false,
+      purgeData: true,
+      keepAgentBounds: options.keepAgentBounds ?? true,
+      current: options.currentLinuxGsm,
+    }).steps;
+    const hasNativeChanges = nativeSteps.some((s) => s.state === "change");
+    if (hasNativeChanges) {
+      const guardStep: HostStep = {
+        id: "game-migrate",
+        scope: "app",
+        state: "change",
+        title: `Verify aborted or rolled-back state and stopped native destination before discarding "${p.app}" (${p.id})`,
+        params: { ...p, guardOnly: true },
+      };
+      steps = [guardStep, ...nativeSteps, discardStep];
+    } else {
+      steps = [discardStep];
+    }
   } else {
     steps = [discardStep];
   }

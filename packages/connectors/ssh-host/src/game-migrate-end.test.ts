@@ -101,6 +101,16 @@ const INSPECTED_NATIVE_WITHOUT_AGENT: LinuxGsmFacts = {
   nativeAgentPresent: false,
 };
 
+const INSPECTED_NATIVE_ABSENT: LinuxGsmFacts = {
+  userPresent: false,
+  homePresent: false,
+  tmuxDirPresent: false,
+  serverScriptPresent: false,
+  gameFilesPresent: false,
+  unitActive: false,
+  nativeAgentPresent: false,
+};
+
 const SAMPLE_COMPOSE = `services:
   app:
     image: ghcr.io/example/game@sha256:${"a".repeat(64)}
@@ -658,8 +668,11 @@ describe("game-migrate-end script validation and safety invariants (T9208)", () 
         findings: [],
         steps: [step],
       };
+      const planWithDeleteData: HostPlan = { ...planWithoutDeleteData, deleteData: true };
+      // `plan.deleteData` is bound into `hostPlanHash` via `canonicalJson(plan)`.
+      expect(hostPlanHash(planWithDeleteData)).not.toBe(hostPlanHash(planWithoutDeleteData));
       expect(() => stepScripts(planWithoutDeleteData, step)).toThrow(/deleteData/);
-      expect(() => stepScripts({ ...planWithoutDeleteData, deleteData: true }, step)).not.toThrow();
+      expect(() => stepScripts(planWithDeleteData, step)).not.toThrow();
 
       // applyHostPlan also refuses before touching remote when deleteData is not true
       let remoteCalled = false;
@@ -737,6 +750,15 @@ describe("game-migrate-end script validation and safety invariants (T9208)", () 
       "game-migrate",
     ]);
 
+    // Native source with everything already removed: omits BOTH guard and native removal steps
+    const nativeFinishAlreadyGone = planGameMigrateFinish(
+      { ...NATIVE_TO_DOCKER_BASE, phase: "purge-source" },
+      { currentLinuxGsm: INSPECTED_NATIVE_ABSENT },
+    );
+    expect(nativeFinishAlreadyGone.deleteData).toBe(true);
+    expect(nativeFinishAlreadyGone.steps.map((s) => s.id)).toEqual(["game-migrate"]);
+    expect(nativeFinishAlreadyGone.steps[0]?.params.guardOnly).toBeUndefined();
+
     // Docker source -> native destination
     const dockerFinish = planGameMigrateFinish({
       ...DOCKER_TO_NATIVE_BASE,
@@ -805,6 +827,15 @@ describe("game-migrate-end script validation and safety invariants (T9208)", () 
       remove: true,
       keepBounds: true,
     });
+
+    // Native destination with everything already removed: omits BOTH guard and native removal steps
+    const nativeDiscardAlreadyGone = planGameMigrateDiscard(
+      { ...DOCKER_TO_NATIVE_BASE, phase: "discard" },
+      { currentLinuxGsm: INSPECTED_NATIVE_ABSENT },
+    );
+    expect(nativeDiscardAlreadyGone.deleteData).toBe(true);
+    expect(nativeDiscardAlreadyGone.steps.map((s) => s.id)).toEqual(["game-migrate"]);
+    expect(nativeDiscardAlreadyGone.steps[0]?.params.guardOnly).toBeUndefined();
 
     // Docker destination (native -> Docker)
     const dockerDiscard = planGameMigrateDiscard({
@@ -1334,14 +1365,201 @@ describe.skipIf(!HAS_WORKING_BASH)("game-migrate-end execution in ShellHarness",
         });
         expect(rmCalls.map((r) => r.path)).not.toContain(agent.AGENT_BOUNDS);
 
-        // Idempotency: both guard and purge-source checks report state=in-place after finish
+        // Guard-only step MUST fail closed when `$MOVE_DIR` is missing (never short-circuit)
         const guardScripts = gameMigrateStepScripts(plan.steps[0] as HostStep);
         const purgeScripts = gameMigrateStepScripts(plan.steps[3] as HostStep);
-        expect(h.run(guardScripts.check).stdout.trim()).toBe("state=in-place");
+        expect(h.run(guardScripts.check).status).not.toBe(0);
+        expect(h.run(guardScripts.apply).status).not.toBe(0);
+        // Final purge-source step itself reports state=in-place after finish
         expect(h.run(purgeScripts.check).stdout.trim()).toBe("state=in-place");
+
+        // Rebuilding the finish plan with the now-absent native install omits guard + linuxgsm
+        // and runs idempotently as a no-op via applyHostPlan.
+        const rerunPlan = planGameMigrateFinish(
+          { ...NATIVE_TO_DOCKER_BASE, phase: "purge-source" },
+          { currentLinuxGsm: INSPECTED_NATIVE_ABSENT },
+        );
+        expect(rerunPlan.steps.map((s) => s.id)).toEqual(["game-migrate"]);
+        const rerunTags: string[] = [];
+        const rerunResult = await applyHostPlan(harnessRemote(h, rerunTags), rerunPlan, {
+          approvedHash: hostPlanHash(rerunPlan),
+          command: "opscrew game migrate --finish",
+          verifyLogin: async () => true,
+        });
+        expect(rerunResult.applied).toEqual([]);
+        expect(rerunResult.skipped).toEqual(["game-migrate"]);
       } finally {
         tree.dispose();
       }
+    }, 120_000);
+
+    it("refuses guardOnly purge-source when $MOVE_DIR is missing in both check and apply, halting planGameMigrateFinish BEFORE linuxgsm runs (Round 2 Blocking A)", async () => {
+      const agent = nativeAgentPaths("valheim");
+      h.write(agent.AGENT_UNIT_PATH, `${LINUXGSM_UNIT_HEADER}\n[Unit]\n`);
+      h.write(agent.AGENT_JS, "// native agent\n");
+      h.write(linuxGsmUnitPath("valheim"), `${LINUXGSM_UNIT_HEADER}\n[Unit]\n`);
+      h.write(`${linuxGsmHomeDir("valheim")}/serverfiles/valheim_server.x86_64`, "live-native\n");
+      // Intentionally do NOT create $MOVE_DIR (e.g., wrong migration id or manually deleted).
+      setupEndHarness(h, {
+        nativeRunning: false,
+        users: ["root", "deploy", linuxGsmUser("valheim")],
+        dockerContainers: {
+          app: { state: "running" },
+          "opscrew-game-agent": { state: "running" },
+        },
+      });
+
+      const guardScripts = gameMigrateEndScripts(
+        { ...NATIVE_TO_DOCKER_BASE, phase: "purge-source", guardOnly: true },
+        "purge-source",
+      );
+      const guardCheck = h.run(guardScripts.check);
+      expect(guardCheck.status).not.toBe(0);
+      expect(guardCheck.stdout).not.toContain("state=in-place");
+      expect(guardCheck.stderr).toMatch(/missing/i);
+
+      const guardApply = h.run(guardScripts.apply);
+      expect(guardApply.status).not.toBe(0);
+      expect(guardApply.stderr).toMatch(/missing/i);
+
+      const plan = planGameMigrateFinish(
+        { ...NATIVE_TO_DOCKER_BASE, phase: "purge-source" },
+        { currentLinuxGsm: INSPECTED_NATIVE_WITH_AGENT },
+      );
+      const tags: string[] = [];
+      let thrown: unknown;
+      try {
+        await applyHostPlan(harnessRemote(h, tags), plan, {
+          approvedHash: hostPlanHash(plan),
+          command: "opscrew game migrate --finish",
+          verifyLogin: async () => true,
+        });
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(HostApplyError);
+      expect((thrown as HostApplyError).applied).toEqual([]);
+      expect(tags).toContain("game-migrate.purge-source.guard.check");
+      expect(tags.some((t) => t.startsWith("native-agent."))).toBe(false);
+      expect(tags.some((t) => t.startsWith("linuxgsm."))).toBe(false);
+      expect(recordedRmCalls(h)).toEqual([]);
+      expect(h.exists(`${linuxGsmHomeDir("valheim")}/serverfiles/valheim_server.x86_64`)).toBe(
+        true,
+      );
+      expect(h.exists(agent.AGENT_UNIT_PATH)).toBe(true);
+    }, 120_000);
+
+    it("halts applyHostPlan when guard.apply fails after guard.check passed, executing zero native-agent or linuxgsm commands (Round 2 Important C)", async () => {
+      const agent = nativeAgentPaths("valheim");
+      h.write(agent.AGENT_UNIT_PATH, `${LINUXGSM_UNIT_HEADER}\n[Unit]\n`);
+      h.write(agent.AGENT_JS, "// native agent\n");
+      h.write(linuxGsmUnitPath("valheim"), `${LINUXGSM_UNIT_HEADER}\n[Unit]\n`);
+      h.write(`${linuxGsmHomeDir("valheim")}/serverfiles/valheim_server.x86_64`, "live-native\n");
+      seedMoveDir(h, NATIVE_TO_DOCKER_BASE, { status: "cut-over" });
+      setupEndHarness(h, {
+        nativeRunning: false,
+        users: ["root", "deploy", linuxGsmUser("valheim")],
+        dockerContainers: {
+          app: { state: "running" },
+          "opscrew-game-agent": { state: "running" },
+        },
+      });
+
+      const plan = planGameMigrateFinish(
+        { ...NATIVE_TO_DOCKER_BASE, phase: "purge-source" },
+        { currentLinuxGsm: INSPECTED_NATIVE_WITH_AGENT },
+      );
+      const tags: string[] = [];
+      const baseRemote = harnessRemote(h, tags);
+      // Tamper with source.tar right after guard.check returns state=change, before guard.apply runs.
+      const tamperingRemote: RemoteExec = {
+        host: baseRemote.host,
+        run: async (command, opts) => {
+          if (command.includes("# opscrew-host: game-migrate.purge-source.guard.apply")) {
+            h.write(gameMigrateArchivePath("valheim", MIGRATION_ID), "tampered-after-check\n");
+          }
+          return baseRemote.run(command, opts);
+        },
+      };
+
+      let thrown: unknown;
+      try {
+        await applyHostPlan(tamperingRemote, plan, {
+          approvedHash: hostPlanHash(plan),
+          command: "opscrew game migrate --finish",
+          verifyLogin: async () => true,
+        });
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(HostApplyError);
+      expect((thrown as HostApplyError).applied).toEqual([]);
+      expect(tags).toContain("game-migrate.purge-source.guard.check");
+      expect(tags).toContain("game-migrate.purge-source.guard.apply");
+      expect(tags.some((t) => t.startsWith("native-agent."))).toBe(false);
+      expect(tags.some((t) => t.startsWith("linuxgsm."))).toBe(false);
+      expect(recordedRmCalls(h)).toEqual([]);
+      expect(h.exists(`${linuxGsmHomeDir("valheim")}/serverfiles/valheim_server.x86_64`)).toBe(
+        true,
+      );
+    }, 120_000);
+
+    it("refuses purging state in all non-end phases (prepare, hold, settle, release, backup, seed-docker) with zero state changes (Round 2 Important B)", () => {
+      h.write("/srv/apps/armar/compose.yaml", SAMPLE_COMPOSE);
+      h.write("/srv/apps/armar/game-data/data/serverfiles/game.bin", "data\n");
+      h.write("/srv/apps/valheim/compose.yaml", SAMPLE_COMPOSE);
+      h.write("/srv/apps/valheim/game-data/data/serverfiles/game.bin", "data\n");
+      h.write("/srv/gamesrv/valheim/serverfiles/game.bin", "native\n");
+      h.write(gameMigrateMarkerPath("valheim"), "copied\n");
+      seedMoveDir(h, DOCKER_TO_NATIVE_BASE, { status: "purging" });
+      seedMoveDir(h, NATIVE_TO_DOCKER_BASE, { status: "purging" });
+      setupEndHarness(h, {
+        nativeRunning: false,
+        users: ["root", "deploy", linuxGsmUser("valheim"), linuxGsmUser("armar")],
+        dockerContainers: {
+          app: { state: "running" },
+          "opscrew-game-agent": { state: "running" },
+        },
+      });
+
+      const cases: Array<{ label: string; params: GameMigrateStepParams }> = [
+        {
+          label: "prepare (docker->native)",
+          params: { ...DOCKER_TO_NATIVE_BASE, phase: "prepare" },
+        },
+        { label: "hold (docker source)", params: { ...DOCKER_TO_NATIVE_BASE, phase: "hold" } },
+        { label: "hold (native source)", params: { ...NATIVE_TO_DOCKER_BASE, phase: "hold" } },
+        { label: "settle (native->docker)", params: { ...NATIVE_TO_DOCKER_BASE, phase: "settle" } },
+        {
+          label: "release (docker source)",
+          params: { ...DOCKER_TO_NATIVE_BASE, phase: "release" },
+        },
+        {
+          label: "release (native source)",
+          params: { ...NATIVE_TO_DOCKER_BASE, phase: "release" },
+        },
+        { label: "backup (docker->native)", params: { ...DOCKER_TO_NATIVE_BASE, phase: "backup" } },
+        {
+          label: "seed-docker (native->docker)",
+          params: { ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" },
+        },
+      ];
+
+      for (const { label, params } of cases) {
+        const scripts = gameMigrateStepScripts(stepFor(params));
+        const res = h.run(scripts.apply);
+        expect(res.status, `${label} must refuse status=purging`).not.toBe(0);
+        expect(res.stderr, `${label} stderr`).toMatch(/purging|in-progress/i);
+      }
+
+      // Neither state.json was modified from status "purging"
+      expect(JSON.parse(h.read(gameMigrateStatePath("armar", MIGRATION_ID)) ?? "").status).toBe(
+        "purging",
+      );
+      expect(JSON.parse(h.read(gameMigrateStatePath("valheim", MIGRATION_ID)) ?? "").status).toBe(
+        "purging",
+      );
+      expect(recordedRmCalls(h)).toEqual([]);
     }, 120_000);
   });
 
@@ -1587,13 +1805,77 @@ describe.skipIf(!HAS_WORKING_BASH)("game-migrate-end execution in ShellHarness",
           path: `/srv/opscrew/game-migrations/armar/${MIGRATION_ID}`,
         });
 
+        // Guard-only step MUST fail closed when `$MOVE_DIR` is missing (never short-circuit)
         const guardScripts = gameMigrateStepScripts(plan.steps[0] as HostStep);
         const discardScripts = gameMigrateStepScripts(plan.steps[2] as HostStep);
-        expect(h.run(guardScripts.check).stdout.trim()).toBe("state=in-place");
+        expect(h.run(guardScripts.check).status).not.toBe(0);
+        expect(h.run(guardScripts.apply).status).not.toBe(0);
+        // Final discard step itself reports state=in-place after discard
         expect(h.run(discardScripts.check).stdout.trim()).toBe("state=in-place");
+
+        // Rebuilding the discard plan with the now-absent native install omits guard + linuxgsm
+        // and runs idempotently as a no-op via applyHostPlan.
+        const rerunPlan = planGameMigrateDiscard(
+          { ...DOCKER_TO_NATIVE_BASE, phase: "discard" },
+          { currentLinuxGsm: INSPECTED_NATIVE_ABSENT },
+        );
+        expect(rerunPlan.steps.map((s) => s.id)).toEqual(["game-migrate"]);
+        const rerunTags: string[] = [];
+        const rerunResult = await applyHostPlan(harnessRemote(h, rerunTags), rerunPlan, {
+          approvedHash: hostPlanHash(rerunPlan),
+          command: "opscrew game migrate --discard",
+          verifyLogin: async () => true,
+        });
+        expect(rerunResult.applied).toEqual([]);
+        expect(rerunResult.skipped).toEqual(["game-migrate"]);
       } finally {
         tree.dispose();
       }
+    }, 120_000);
+
+    it("refuses guardOnly discard when $MOVE_DIR is missing in both check and apply, halting planGameMigrateDiscard BEFORE linuxgsm runs (Round 2 Blocking A)", async () => {
+      h.write("/srv/gamesrv/armar/serverfiles/ArmaReforgerServer", "live-native\n");
+      h.write(linuxGsmUnitPath("armar"), `${LINUXGSM_UNIT_HEADER}\n[Unit]\n`);
+      // Intentionally do NOT create $MOVE_DIR (e.g., wrong migration id or manually deleted).
+      setupEndHarness(h, {
+        nativeRunning: false,
+        users: ["root", "deploy", linuxGsmUser("armar")],
+      });
+
+      const guardScripts = gameMigrateEndScripts(
+        { ...DOCKER_TO_NATIVE_BASE, phase: "discard", guardOnly: true },
+        "discard",
+      );
+      const guardCheck = h.run(guardScripts.check);
+      expect(guardCheck.status).not.toBe(0);
+      expect(guardCheck.stdout).not.toContain("state=in-place");
+      expect(guardCheck.stderr).toMatch(/missing/i);
+
+      const guardApply = h.run(guardScripts.apply);
+      expect(guardApply.status).not.toBe(0);
+      expect(guardApply.stderr).toMatch(/missing/i);
+
+      const plan = planGameMigrateDiscard(
+        { ...DOCKER_TO_NATIVE_BASE, phase: "discard" },
+        { currentLinuxGsm: INSPECTED_NATIVE_WITHOUT_AGENT },
+      );
+      const tags: string[] = [];
+      let thrown: unknown;
+      try {
+        await applyHostPlan(harnessRemote(h, tags), plan, {
+          approvedHash: hostPlanHash(plan),
+          command: "opscrew game migrate --discard",
+          verifyLogin: async () => true,
+        });
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(HostApplyError);
+      expect((thrown as HostApplyError).applied).toEqual([]);
+      expect(tags).toContain("game-migrate.discard.guard.check");
+      expect(tags.some((t) => t.startsWith("linuxgsm."))).toBe(false);
+      expect(recordedRmCalls(h)).toEqual([]);
+      expect(h.exists("/srv/gamesrv/armar/serverfiles/ArmaReforgerServer")).toBe(true);
     }, 120_000);
 
     it("refuses native-destination discard while native unit or game processes are still running", () => {

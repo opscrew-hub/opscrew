@@ -613,6 +613,14 @@ last_phase_outcome() {
       print last
     }' "$_lp_file" 2>/dev/null
 }
+refuse_if_purging_state() {
+  _rp_file=$1
+  if [ ! -e "$_rp_file" ]; then return 0; fi
+  [ -f "$_rp_file" ] && [ ! -L "$_rp_file" ] || fail "$_rp_file exists and is not a regular file."
+  if awk '{ buf = buf $0 } END { if (match(buf, /"status"[[:space:]]*:[[:space:]]*"purging"/)) exit 0; exit 1 }' "$_rp_file" 2>/dev/null; then
+    fail "Refusing to seed: migration $MIGRATION_ID is already purging. Complete opscrew game migrate --finish instead."
+  fi
+}
 check_backup_allowed_by_state() {
   _cb_file=$1
   if [ ! -e "$_cb_file" ]; then return 0; fi
@@ -741,7 +749,7 @@ update_move_state() {
     BEGIN {
       prev = ENVIRON["ST_PREV"]
       status = ENVIRON["ST_STATUS"]
-      if (status == "" && match(prev, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|finished|aborted|rolled-back)"/)) {
+      if (status == "" && match(prev, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|purging|finished|aborted|rolled-back)"/)) {
         status = substr(prev, RSTART, RLENGTH)
         sub(/^"status"[[:space:]]*:[[:space:]]*"/, "", status)
         sub(/"$/, "", status)
@@ -1776,6 +1784,7 @@ echo state=in-place`;
 ${GAME_MIGRATE_SEED_HELPERS}
 ${COMPARE_ARCHIVE_TO_MANIFEST_FN}
 acquire_move_lock
+refuse_if_purging_state "$STATE_FILE"
 verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
 check_archive_matches_manifest "$ARCHIVE_FILE" "$MANIFEST_FILE" ||
   fail "Migration manifest does not match the verified backup archive."
