@@ -784,8 +784,9 @@ When `gameServer.agent.query` is set in `opscrew/plan.yaml`, the agent reads agg
 counts, capacity, bot count and the current map or scenario from the game's local UDP query port
 while answering `status`. No password or RCON console is needed, and nothing runs on a timer.
 
-This widens ADR 0043's standing approval for Docker games. The amendment of 2026-12-17 records it,
-and [What the local query widens](#what-the-local-query-widens) says what that means.
+This widens [ADR 0043](../adr/0043-game-server-standing-approval.md#amendment-2026-12-17-385-player-counts-from-the-games-local-query-port)'s
+standing approval for Docker games. The amendment of 2026-12-17 records it, and
+[What the local query widens](#what-the-local-query-widens) says what that means.
 
 ### Setting the query in the plan
 
@@ -886,8 +887,9 @@ When `query` is configured, `status` keeps every field it already returned (`ok`
 - **Packet bounds:** at most 2 datagrams sent per query (one `A2S_INFO` request plus at most one
   challenge round), and at most `1400` bytes per reply datagram.
 - **Reuse window:** one query runs in flight at a time (concurrent `status` calls share it), and a
-  result is reused for `10` seconds (cleared immediately on `stopped`). That caps the agent at **at
-  most 6 queries a minute**.
+  result is reused for `10` seconds (at most **6 queries a minute** while running). A `stopped`
+  result sends nothing and clears the kept result so the next `status` after a start reads fresh
+  counts.
 - **Polling guidance:** poll `status` no faster than every **30 seconds** so the agent's audit log
   (one line per `status`) does not grow unnecessarily.
 
@@ -907,10 +909,12 @@ UDP reply never leave the server.**
 
 ### What the local query widens
 
+From [ADR 0043 (2026-12-17 amendment)](../adr/0043-game-server-standing-approval.md#amendment-2026-12-17-385-player-counts-from-the-games-local-query-port):
+
 - **In Docker,** a tampered agent can reach any port of the game's container on `game-query`, not
-  only the query port. Docker cannot limit a network to one port. This is the same reach RCON's
-  network (`game-rcon`) already gives for RCON plans.
-- **Natively,** nothing new: the agent could already send network traffic as `deploy`.
+  only the query port. Docker can't limit a network to one port. This is the reach RCON's network
+  already gives for RCON plans.
+- **Natively,** nothing: the agent could already send network traffic.
 
 ## The game's own update (for game image authors)
 
@@ -981,7 +985,8 @@ malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.boun
 
 - **Zero inbound listening ports:** `opscrew-game-agent` runs on its own isolated bridge network
   (`game-agent`, and with `console: rcon` also the private `game-rcon`, and with `query` also the
-  private `game-query`, each shared with the game alone) and opens one outbound `wss://` WebSocket (refusing `ws://`) authenticated by a
+  private `game-query`, each shared with the game alone) and opens one outbound `wss://` WebSocket
+  (refusing `ws://`) authenticated by a
   per-environment bearer token in `game-agent.env` (delivered with `umask 077` over stdin). Inbound
   requests are rate-limited and message sizes are bounded.
 - **No raw Docker socket:** only `opscrew-game-agent-proxy` (running with `network_mode: none`)
