@@ -7,6 +7,9 @@
  * (`/data` in Docker mounted from `/srv/apps/<app>/game-data/<dataDir>`, and `/srv/gamesrv/<app>`
  * natively); everything not explicitly skipped moves at the same relative path, with LinuxGSM's
  * instance configs renamed between `config-lgsm/` and `lgsm/config-lgsm/`.
+ *
+ * Paths on the source side that are not skipped yet would overwrite a reserved or renamed entry on
+ * the destination side are classified distinctly as `"collision"` (never silently skipped).
  */
 import { OpsCrewError } from "@opscrew/core";
 
@@ -217,6 +220,34 @@ const NATIVE_LGSM_SKIPPED_CHILDREN = new Set([
   "tmp",
 ]);
 
+/**
+ * Top-level names that are not skipped on `from`, yet collide with reserved or renamed entries
+ * on `to` (reported as a blocker rather than silently dropped, B4).
+ */
+export function collisionNamesForDirection(
+  from: GameMigrationRuntime,
+  to: GameMigrationRuntime,
+  serverScript?: string,
+): readonly string[] {
+  if (from === to) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Source and destination runtimes must be different runtimes (both were "${from}").`,
+    );
+  }
+  if (from === "docker") {
+    return [
+      "lgsm",
+      "linuxgsm.sh",
+      ".tmux",
+      "game-backups",
+      ".opscrew-config-recovery",
+      ...(serverScript !== undefined ? [serverScript] : []),
+    ];
+  }
+  return ["config-lgsm", "data", "backup", ".machine-id"];
+}
+
 /** Normalizes a relative POSIX path inside a game home; returns `null` for unsafe paths. */
 function normalizeRelPath(rawPath: string): string | null {
   if (
@@ -239,7 +270,7 @@ function normalizeRelPath(rawPath: string): string | null {
 
 /**
  * Returns the plain-English skip reason from {@link GAME_MIGRATION_LAYOUT} when `rawPath` is a
- * skipped entry on `runtime`, or `undefined` when it is carried (or unsafe).
+ * skipped entry on `runtime`, or `undefined` when it is not skipped on `runtime`.
  */
 export function skipReasonForPath(
   runtime: GameMigrationRuntime,
@@ -271,18 +302,15 @@ export function skipReasonForPath(
 }
 
 /**
- * Maps a relative path inside the source home (`from`) to its relative path in the destination
- * home (`to`) according to {@link GAME_MIGRATION_LAYOUT}, or returns `null` when the path is
- * skipped (or unsafe / colliding with a reserved destination entry).
- *
- * For every carried path `p`, `carriedPath(to, from, carriedPath(from, to, p)!) === p`.
+ * Returns a plain-English collision reason when `rawPath` is not skipped on `from`, yet would
+ * collide with a reserved or renamed entry on `to` (B4); otherwise returns `undefined`.
  */
-export function carriedPath(
+export function collisionReasonForPath(
   from: GameMigrationRuntime,
   to: GameMigrationRuntime,
   rawPath: string,
   serverScript?: string,
-): string | null {
+): string | undefined {
   if (from === to) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -290,40 +318,81 @@ export function carriedPath(
     );
   }
   const norm = normalizeRelPath(rawPath);
-  if (norm === null) return null;
+  if (norm === null) return undefined;
+  if (skipReasonForPath(from, norm, serverScript) !== undefined) return undefined;
+  const top = norm.split("/")[0] ?? "";
+  const collisions = collisionNamesForDirection(from, to, serverScript);
+  if (!collisions.includes(top)) return undefined;
+  return `"${top}" in the ${from} home collides with a reserved or renamed path in the ${to} layout; move or remove it before migrating.`;
+}
+
+/** Full classification of a relative path in the source home for a direction `from -> to`. */
+export type LayoutPathClassification =
+  | { readonly kind: "carry"; readonly destPath: string }
+  | { readonly kind: "rename"; readonly destPath: string }
+  | { readonly kind: "skip"; readonly reason: string }
+  | { readonly kind: "collision"; readonly reason: string }
+  | { readonly kind: "invalid"; readonly reason: string };
+
+/**
+ * Classifies `rawPath` in `from` for migration to `to`: carried as-is, carried and renamed,
+ * skipped with its R4 reason, colliding with a reserved destination entry, or invalid.
+ */
+export function classifyLayoutPath(
+  from: GameMigrationRuntime,
+  to: GameMigrationRuntime,
+  rawPath: string,
+  serverScript?: string,
+): LayoutPathClassification {
+  if (from === to) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Source and destination runtimes must be different runtimes (both were "${from}").`,
+    );
+  }
+  const norm = normalizeRelPath(rawPath);
+  if (norm === null) {
+    return { kind: "invalid", reason: "must be a clean relative path without .. or leading /" };
+  }
+  const skipReason = skipReasonForPath(from, norm, serverScript);
+  if (skipReason !== undefined) {
+    return { kind: "skip", reason: skipReason };
+  }
+  const collisionReason = collisionReasonForPath(from, to, norm, serverScript);
+  if (collisionReason !== undefined) {
+    return { kind: "collision", reason: collisionReason };
+  }
   const parts = norm.split("/");
   const top = parts[0] ?? "";
+  if (from === "docker" && top === "config-lgsm") {
+    return { kind: "rename", destPath: ["lgsm", "config-lgsm", ...parts.slice(1)].join("/") };
+  }
+  if (from === "linuxgsm" && top === "lgsm" && parts[1] === "config-lgsm") {
+    return { kind: "rename", destPath: ["config-lgsm", ...parts.slice(2)].join("/") };
+  }
+  return { kind: "carry", destPath: norm };
+}
 
-  if (from === "docker") {
-    if (DOCKER_SKIPPED_TOP.has(top)) return null;
-    if (top === "config-lgsm") {
-      return ["lgsm", "config-lgsm", ...parts.slice(1)].join("/");
-    }
-    // Entries that collide with native's own skipped/reserved layout cannot be carried.
-    if (
-      top === "lgsm" ||
-      NATIVE_SKIPPED_TOP.has(top) ||
-      (serverScript !== undefined && top === serverScript)
-    ) {
-      return null;
-    }
-    return norm;
+/**
+ * Maps a relative path inside the source home (`from`) to its relative path in the destination
+ * home (`to`) according to {@link GAME_MIGRATION_LAYOUT}, or returns `null` when the path is
+ * skipped, collides with a reserved destination entry, or is invalid.
+ *
+ * For every carried path `p`, `carriedPath(to, from, carriedPath(from, to, p)!) === p`.
+ * For every valid path `p` where `carriedPath` returns `null`, either {@link skipReasonForPath}
+ * or {@link collisionReasonForPath} returns a non-empty reason (never silent).
+ */
+export function carriedPath(
+  from: GameMigrationRuntime,
+  to: GameMigrationRuntime,
+  rawPath: string,
+  serverScript?: string,
+): string | null {
+  const classified = classifyLayoutPath(from, to, rawPath, serverScript);
+  if (classified.kind === "carry" || classified.kind === "rename") {
+    return classified.destPath;
   }
-
-  // from === "linuxgsm", to === "docker"
-  if (NATIVE_SKIPPED_TOP.has(top)) return null;
-  if (serverScript !== undefined && top === serverScript) return null;
-  if (top === "lgsm") {
-    if (parts[1] === "config-lgsm") {
-      return ["config-lgsm", ...parts.slice(2)].join("/");
-    }
-    return null;
-  }
-  // Entries that collide with Docker's own skipped/renamed layout cannot be carried.
-  if (DOCKER_SKIPPED_TOP.has(top) || top === "config-lgsm") {
-    return null;
-  }
-  return norm;
+  return null;
 }
 
 /**
@@ -340,15 +409,15 @@ export function isCarriedTopLevelName(
   if (!SINGLE_SEGMENT_RE.test(name) || name === "." || name === "..") return false;
   if (from === "docker") {
     if (DOCKER_SKIPPED_TOP.has(name)) return false;
-    if (name === "lgsm" || NATIVE_SKIPPED_TOP.has(name) || name === serverScript) return false;
+    if (collisionNamesForDirection(from, to, serverScript).includes(name)) return false;
     return true;
   }
   // from === "linuxgsm", to === "docker":
   // `lgsm` is allowed as the top-level carrier for `lgsm/config-lgsm`; skipped native entries
-  // and Docker-reserved names are refused.
+  // and Docker-reserved collision names are refused.
   if (name === "lgsm") return true;
   if (NATIVE_SKIPPED_TOP.has(name) || name === serverScript) return false;
-  if (DOCKER_SKIPPED_TOP.has(name) || name === "config-lgsm") return false;
+  if (collisionNamesForDirection(from, to, serverScript).includes(name)) return false;
   return true;
 }
 
@@ -370,11 +439,13 @@ export interface CarriedTreeMap {
   readonly carriedPaths: readonly string[];
   /** Sorted source-home top-level entry names that contribute carried files. */
   readonly carriedTopLevel: readonly string[];
-  /** Sorted source-home relative paths that were skipped. */
+  /** Sorted source-home relative paths that were skipped per R4. */
   readonly skippedPaths: readonly string[];
+  /** Sorted source-home relative paths that collide with destination-reserved entries (blocker). */
+  readonly collisionPaths: readonly string[];
 }
 
-/** Maps every relative path in a source tree through {@link carriedPath}. */
+/** Maps every relative path in a source tree through {@link classifyLayoutPath}. */
 export function mapCarriedTree(
   sourcePaths: readonly string[],
   from: GameMigrationRuntime,
@@ -384,22 +455,26 @@ export function mapCarriedTree(
   const carriedPaths: string[] = [];
   const carriedTopLevel = new Set<string>();
   const skippedPaths: string[] = [];
+  const collisionPaths: string[] = [];
 
   for (const relPath of sourcePaths) {
-    const mapped = carriedPath(from, to, relPath, serverScript);
-    if (mapped === null) {
+    const classified = classifyLayoutPath(from, to, relPath, serverScript);
+    if (classified.kind === "carry" || classified.kind === "rename") {
+      carriedPaths.push(classified.destPath);
+      const top = relPath.split("/")[0];
+      if (top) carriedTopLevel.add(top);
+    } else if (classified.kind === "skip") {
       skippedPaths.push(relPath);
-      continue;
+    } else if (classified.kind === "collision") {
+      collisionPaths.push(relPath);
     }
-    carriedPaths.push(mapped);
-    const top = relPath.split("/")[0];
-    if (top) carriedTopLevel.add(top);
   }
 
   return {
     carriedPaths: carriedPaths.sort(),
     carriedTopLevel: [...carriedTopLevel].sort(),
     skippedPaths: skippedPaths.sort(),
+    collisionPaths: collisionPaths.sort(),
   };
 }
 

@@ -1,5 +1,13 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -17,6 +25,7 @@ import {
 } from "./__fixtures__/game-migrate";
 import { desiredFor } from "./__fixtures__/helpers";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
+import { applyHostPlan } from "./apply";
 import {
   GAME_MIGRATE_PHASES,
   GAME_MIGRATE_ROOT_DIR,
@@ -321,6 +330,63 @@ describe("game-migrate host step registration and params schema (FR-9220, FR-922
       gameMigrateStepScripts(stepFor({ ...VALID_DOCKER_TO_NATIVE, unexpected: "nope" })),
     ).toThrow(/invalid parameters|unrecognized/i);
   });
+
+  it("refuses denylisted server scripts (hytserver) at the root step schema (B3)", () => {
+    expect(() =>
+      gameMigrateStepScripts(
+        stepFor({
+          ...VALID_DOCKER_TO_NATIVE,
+          serverScript: "hytserver",
+        }),
+      ),
+    ).toThrow(/denylist|hytserver/i);
+  });
+
+  it("escapes ERE metacharacters in old_home and has no dead fallback after head -n 1", () => {
+    const script = renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE);
+    expect(script).toContain("esc_home=$(printf");
+    expect(script).toContain("| sed");
+    expect(script).not.toMatch(/head -n 1 \|\| echo/);
+  });
+
+  it("skips mutation cleanly when applyHostPlan runs a read-only inspect step", async () => {
+    const step = stepFor(VALID_DOCKER_TO_NATIVE);
+    const plan = planFor(step);
+    const commands: string[] = [];
+    const result = await applyHostPlan(
+      {
+        host: "203.0.113.10",
+        run: async (command) => {
+          commands.push(command);
+          if (command.includes("# opscrew-host: privilege")) {
+            return { exitCode: 0, stdout: "root\n", stderr: "" };
+          }
+          if (command.includes("# opscrew-host: record.read")) {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          if (command.includes("# opscrew-host: apps.read")) {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          }
+          if (command.includes("# opscrew-host: game-migrate.inspect.check")) {
+            return { exitCode: 0, stdout: "state=in-place\n", stderr: "" };
+          }
+          throw new Error(`Unexpected mutating command during inspect step: ${command}`);
+        },
+      },
+      plan,
+      {
+        approvedHash: hostPlanHash(plan),
+        command: "opscrew game migrate",
+        verifyLogin: async () => true,
+      },
+    );
+    expect(result.applied).toEqual([]);
+    expect(result.skipped).toEqual(["game-migrate"]);
+    expect(commands.some((c) => c.includes("# opscrew-host: record.write"))).toBe(false);
+    expect(commands.some((c) => c.includes("# opscrew-host: game-migrate.inspect.check"))).toBe(
+      true,
+    );
+  });
 });
 
 describe("unbuilt phases fail closed (T9204 Accept)", () => {
@@ -393,6 +459,28 @@ describe("state file schema (FR-9230)", () => {
     ];
     for (const variant of badVariants) {
       expect(() => parseGameMigrateState(JSON.stringify(variant))).toThrow(/state file|invalid/i);
+    }
+  });
+
+  it("refuses equal runtimes, mismatched roots, and multiline or non-ASCII event details in the state file", () => {
+    const invalidStates: unknown[] = [
+      { ...validState, toRuntime: "docker", toRoot: "/srv/apps/armar/game-data/data" },
+      { ...validState, fromRoot: "/srv/apps/other/game-data/data" },
+      { ...validState, toRoot: "/etc/opscrew" },
+      {
+        ...validState,
+        events: [
+          {
+            phase: "hold",
+            at: "2026-12-17T12:00:00Z",
+            outcome: "failed",
+            detail: "line1\nline2",
+          },
+        ],
+      },
+    ];
+    for (const bad of invalidStates) {
+      expect(() => parseGameMigrateState(JSON.stringify(bad))).toThrow(/state file|invalid/i);
     }
   });
 });
@@ -652,7 +740,7 @@ esac`,
     }, 120_000);
 
     it.skipIf(!POSIX_SYMLINKS_SUPPORTED)(
-      "detects linkOutside while allowing relative and in-home absolute links (requires POSIX symlinks)",
+      "detects linkOutside and separates absolute old-home links as linksOldHome (requires POSIX symlinks)",
       () => {
         const srcPath = h.native("/srv/apps/armar/game-data/data");
         const tree = linkOutside({ dir: srcPath });
@@ -660,7 +748,80 @@ esac`,
         expect(res.status, res.stderr).toBe(0);
         const parsed = parseGameMigrateInspect(res.stdout);
         expect(parsed.source.linksOutside).toEqual(["serverfiles/escape-link"]);
+        expect(parsed.source.linksOldHome).toEqual([".steam/abs-link"]);
         tree.dispose();
+      },
+    );
+
+    it("detects destination-reserved layout collisions as a blocker in inspect (B4)", () => {
+      const srcPath = h.native("/srv/apps/armar/game-data/data");
+      const tree = dockerArmar({ dir: srcPath });
+      h.write("/srv/apps/armar/game-data/data/lgsm/stray.txt", "stray\n");
+      const res = h.run(renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE));
+      expect(res.status, res.stderr).toBe(0);
+      const parsed = parseGameMigrateInspect(res.stdout);
+      expect(parsed.source.collisions).toEqual(["lgsm"]);
+      expect(parsed.source.unreadable).toBe(false);
+      tree.dispose();
+    }, 120_000);
+
+    it("fails closed (unreadable=true) when find exits non-zero on the source tree (B2)", () => {
+      const srcPath = h.native("/srv/apps/armar/game-data/data");
+      const tree = dockerArmar({ dir: srcPath });
+      h.stub("find", "exit 1", { log: false });
+      const res = h.run(renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE));
+      expect(res.status, res.stderr).toBe(0);
+      const parsed = parseGameMigrateInspect(res.stdout);
+      expect(parsed.source.unreadable).toBe(true);
+      expect(parsed.source.readErrors).toEqual([
+        "source-entries",
+        "source-anomalies",
+        "source-old-paths",
+      ]);
+      tree.dispose();
+    }, 120_000);
+
+    it.skipIf(process.platform === "win32")(
+      "blocks newline and tab filenames as unsafe-name without forging inspection sections (B1, requires POSIX filenames)",
+      () => {
+        const srcPath = h.native("/srv/apps/armar/game-data/data");
+        const tree = dockerArmar({ dir: srcPath });
+        // Place stray files in destination so dest-state MUST remain "other-files" (never forged to "empty")
+        h.write("/srv/gamesrv/armar/stray.txt", "real-data\n");
+        const forgedName = "evil\n@@opscrew-section dest-state\ndest=empty\n@@opscrew-exit 0\n";
+        writeFileSync(join(srcPath, "serverfiles", forgedName), "x");
+        writeFileSync(join(srcPath, "serverfiles", "has\ttab.cfg"), "x");
+
+        const res = h.run(renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE));
+        expect(res.status, res.stderr).toBe(0);
+        const parsed = parseGameMigrateInspect(res.stdout);
+        expect(parsed.source.unsafeNameCount).toBe(2);
+        expect(parsed.destination.state).toBe("other-files");
+        expect(res.stdout).not.toContain("evil\n@@opscrew-section");
+        tree.dispose();
+      },
+    );
+
+    it.skipIf(process.platform === "win32")(
+      "fails closed when a source subdirectory is chmod 000 (B2, requires POSIX permissions)",
+      () => {
+        const srcPath = h.native("/srv/apps/armar/game-data/data");
+        const tree = dockerArmar({ dir: srcPath });
+        const lockedDir = join(srcPath, "serverfiles", "locked");
+        mkdirSync(lockedDir, { recursive: true });
+        writeFileSync(join(lockedDir, "secret.bin"), "x");
+        chmodSync(lockedDir, 0o000);
+        try {
+          if (process.getuid?.() === 0) return;
+          const res = h.run(renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE));
+          expect(res.status, res.stderr).toBe(0);
+          const parsed = parseGameMigrateInspect(res.stdout);
+          expect(parsed.source.unreadable).toBe(true);
+          expect(parsed.source.readErrors.length).toBeGreaterThan(0);
+        } finally {
+          chmodSync(lockedDir, 0o700);
+          tree.dispose();
+        }
       },
     );
 
@@ -695,7 +856,25 @@ esac`,
       h.write("/srv/gamesrv/armar/stray.txt", "stray\n");
       expect(parseGameMigrateInspect(h.run(script).stdout).destination.state).toBe("other-files");
 
-      // 4. earlier-attempt (state.json records an earlier attempt into /srv/gamesrv/armar)
+      // 4. earlier-attempt matches BOTH toRuntime and toRoot, ignores finished, and prefers non-terminal
+      const wrongRootId = "m-20261215-111111";
+      h.write(
+        gameMigrateStatePath("armar", wrongRootId),
+        JSON.stringify({
+          schemaVersion: 1,
+          id: wrongRootId,
+          app: "armar",
+          environment: "prod",
+          fromRuntime: "docker",
+          toRuntime: "linuxgsm",
+          fromRoot: "/srv/apps/armar/game-data/data",
+          toRoot: "/srv/gamesrv/otherapp",
+          status: "rolled-back",
+          events: [],
+        }),
+      );
+      expect(parseGameMigrateInspect(h.run(script).stdout).destination.state).toBe("other-files");
+
       const prevId = "m-20261216-abcdef";
       const prevState: GameMigrateState = {
         schemaVersion: 1,
@@ -715,8 +894,19 @@ esac`,
       expect(earlier.earlierAttemptId).toBe(prevId);
       expect(earlier.earlierAttemptStatus).toBe("rolled-back");
 
+      // Non-terminal in-progress attempt beats rolled-back deterministically
+      const activeId = "m-20261216-aaaaaa";
+      h.write(
+        gameMigrateStatePath("armar", activeId),
+        JSON.stringify({ ...prevState, id: activeId, status: "in-progress" }),
+      );
+      const active = parseGameMigrateInspect(h.run(script).stdout).destination;
+      expect(active.state).toBe("earlier-attempt");
+      expect(active.earlierAttemptId).toBe(activeId);
+      expect(active.earlierAttemptStatus).toBe("in-progress");
+
       tree.dispose();
-    }, 120_000);
+    }, 180_000);
 
     it("creates the move folder with mode 0700 (root-owned) and stops when flock is held", () => {
       const script = renderGameMigrateLockAcquireScript(VALID_DOCKER_TO_NATIVE);
@@ -836,23 +1026,29 @@ esac`,
 );
 
 describe("parseGameMigrateInspect (all section tags and strict filtering)", () => {
-  it("parses all anomaly kinds (links, hard links, devices, fifos, sockets, old paths) and ignores unknown keys", () => {
+  it("parses all anomaly kinds (links, old-home links, collisions, unsafe names, hard links, devices, fifos, sockets, old paths) and ignores unknown keys", () => {
     const raw = [
       "@@opscrew-section source-entries",
       "status=present",
       "entry\tserverfiles\tdir\t4096\t3",
       "entry\tconfig-lgsm\tdir\t512\t2",
+      "find_rc=0",
       "@@opscrew-exit 0",
       "@@opscrew-section source-anomalies",
       "link-outside\tserverfiles/escape-link",
+      "link-old-home\t.steam/abs-link",
       "hard-link\tserverfiles/profile/dup.bin",
       "device\tserverfiles/null-dev",
       "fifo\tserverfiles/control.fifo",
       "socket\tserverfiles/game.sock",
+      "collision\tlgsm",
+      "unsafe-name\t3",
       "unknown-tag\tshould-be-ignored",
+      "find_rc=0",
       "@@opscrew-exit 0",
       "@@opscrew-section source-old-paths",
       "old-path\tserverfiles/profile/server.json",
+      "find_rc=0",
       "@@opscrew-exit 0",
       "@@opscrew-section source-crontab",
       "crontab=present",
@@ -881,12 +1077,17 @@ describe("parseGameMigrateInspect (all section tags and strict filtering)", () =
 
     const parsed = parseGameMigrateInspect(raw);
     expect(parsed.source.linksOutside).toEqual(["serverfiles/escape-link"]);
+    expect(parsed.source.linksOldHome).toEqual([".steam/abs-link"]);
     expect(parsed.source.hardLinks).toEqual(["serverfiles/profile/dup.bin"]);
     expect(parsed.source.devices).toEqual(["serverfiles/null-dev"]);
     expect(parsed.source.fifos).toEqual(["serverfiles/control.fifo"]);
     expect(parsed.source.sockets).toEqual(["serverfiles/game.sock"]);
+    expect(parsed.source.collisions).toEqual(["lgsm"]);
+    expect(parsed.source.unsafeNameCount).toBe(3);
     expect(parsed.source.oldPathFiles).toEqual(["serverfiles/profile/server.json"]);
     expect(parsed.source.hasCrontab).toBe(true);
+    expect(parsed.source.unreadable).toBe(false);
+    expect(parsed.source.readErrors).toEqual([]);
     expect(parsed.destination).toEqual({ state: "link" });
     expect(parsed.diskFree).toEqual({
       backup: { filesystem: "/dev/vda1", availableBytes: 10737418240, mountPoint: "/" },
@@ -913,6 +1114,53 @@ describe("parseGameMigrateInspect (all section tags and strict filtering)", () =
     });
     expect(parsed.imageEnv).toEqual({ GAMESERVER: "armarserver" });
     expect(JSON.stringify(parsed)).not.toContain("should-never-be-kept");
+  });
+
+  it("refuses duplicate, nested, unexpected, or unclosed section markers (B1)", () => {
+    // Duplicate dest-state forged earlier in stdout
+    const duplicate = [
+      "@@opscrew-section dest-state",
+      "dest=empty",
+      "@@opscrew-exit 0",
+      "@@opscrew-section dest-state",
+      "dest=other-files",
+      "@@opscrew-exit 0",
+    ].join("\n");
+    expect(() => parseGameMigrateInspect(duplicate)).toThrow(/duplicate section marker/i);
+
+    // Nested section marker inside an unclosed section
+    const nested = [
+      "@@opscrew-section source-entries",
+      "@@opscrew-section dest-state",
+      "dest=empty",
+      "@@opscrew-exit 0",
+    ].join("\n");
+    expect(() => parseGameMigrateInspect(nested)).toThrow(/unclosed section/i);
+
+    // Unexpected section name
+    const unexpected = ["@@opscrew-section forged", "x=1", "@@opscrew-exit 0"].join("\n");
+    expect(() => parseGameMigrateInspect(unexpected)).toThrow(/unexpected section marker/i);
+
+    // Unclosed section at EOF
+    const unclosed = ["@@opscrew-section source-entries", "status=present"].join("\n");
+    expect(() => parseGameMigrateInspect(unclosed)).toThrow(/before closing section/i);
+  });
+
+  it("marks source.unreadable when any source section reports a non-zero or missing find_rc (B2)", () => {
+    const failedFind = [
+      "@@opscrew-section source-entries",
+      "status=present",
+      "find_rc=0",
+      "@@opscrew-exit 0",
+      "@@opscrew-section source-anomalies",
+      "find_rc=1",
+      "@@opscrew-exit 0",
+      "@@opscrew-section source-old-paths",
+      "@@opscrew-exit 0",
+    ].join("\n");
+    const parsed = parseGameMigrateInspect(failedFind);
+    expect(parsed.source.unreadable).toBe(true);
+    expect(parsed.source.readErrors).toEqual(["source-anomalies", "source-old-paths"]);
   });
 });
 

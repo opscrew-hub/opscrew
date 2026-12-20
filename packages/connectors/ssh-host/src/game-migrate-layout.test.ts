@@ -9,6 +9,9 @@ import {
 } from "./__fixtures__/game-migrate";
 import {
   carriedPath,
+  classifyLayoutPath,
+  collisionNamesForDirection,
+  collisionReasonForPath,
   DOCKER_LINUXGSM_ENV_PATHS,
   DOCKER_LINUXGSM_HOME,
   GAME_MIGRATION_DENYLIST,
@@ -211,5 +214,98 @@ describe("game runtime migration layout map (feature 092, T9204)", () => {
     expect(isSteamOwnPath("serverfiles/steamapps/libraryfolders.vdf")).toBe(true);
     expect(isSteamOwnPath("serverfiles/profile/server.json")).toBe(false);
     expect(isSteamOwnPath("config-lgsm/armarserver/common.cfg")).toBe(false);
+  });
+
+  it("classifies destination-reserved collisions distinctly from skips and never drops any valid path silently (B4)", () => {
+    const samplePaths = [
+      "serverfiles/game.bin",
+      "config-lgsm/armarserver/common.cfg",
+      "lgsm/config-lgsm/armarserver/common.cfg",
+      "lgsm/data/serverlist.csv",
+      "lgsm/backup/b.tar.gz",
+      "lgsm/modules/alert.sh",
+      "lgsm/config-default/x",
+      "lgsm/lock/x.lock",
+      "lgsm/tmp/x",
+      "lgsm/custom.txt",
+      "data/serverlist.csv",
+      "backup/old.tar.gz",
+      "log/console.log",
+      ".machine-id",
+      "linuxgsm.sh",
+      "armarserver",
+      ".tmux/sock",
+      "game-backups/w.tar",
+      ".opscrew-config-recovery/r.json",
+      ".config/unity3d/world.db",
+      ".steam/sdk64/steamclient.so",
+      "Mods/custom.pak",
+    ];
+
+    const directions = [
+      { from: "docker" as const, to: "linuxgsm" as const, script: "armarserver" },
+      { from: "linuxgsm" as const, to: "docker" as const, script: "armarserver" },
+    ];
+
+    for (const { from, to, script } of directions) {
+      for (const path of samplePaths) {
+        const mapped = carriedPath(from, to, path, script);
+        const skipReason = skipReasonForPath(from, path, script);
+        const collisionReason = collisionReasonForPath(from, to, path, script);
+        const classified = classifyLayoutPath(from, to, path, script);
+
+        if (mapped === null) {
+          // Every uncarried valid path MUST be explicitly explained as either a skip OR a collision (never both, never silent).
+          expect(
+            Boolean(skipReason) !== Boolean(collisionReason),
+            `${from}->${to} "${path}": expected exclusive skip or collision reason (skip=${skipReason}, collision=${collisionReason})`,
+          ).toBe(true);
+          expect(["skip", "collision"]).toContain(classified.kind);
+        } else {
+          expect(skipReason).toBeUndefined();
+          expect(collisionReason).toBeUndefined();
+          expect(["carry", "rename"]).toContain(classified.kind);
+        }
+      }
+    }
+
+    // Specific B4 collision assertions
+    expect(collisionNamesForDirection("docker", "linuxgsm", "armarserver")).toEqual([
+      "lgsm",
+      "linuxgsm.sh",
+      ".tmux",
+      "game-backups",
+      ".opscrew-config-recovery",
+      "armarserver",
+    ]);
+    expect(collisionNamesForDirection("linuxgsm", "docker", "vhserver")).toEqual([
+      "config-lgsm",
+      "data",
+      "backup",
+      ".machine-id",
+    ]);
+
+    const dockerWithCollisions = mapCarriedTree(
+      ["serverfiles/a", "lgsm/stray.txt", ".tmux/stray", "data/lgsm.csv"],
+      "docker",
+      "linuxgsm",
+      "armarserver",
+    );
+    expect(dockerWithCollisions.carriedPaths).toEqual(["serverfiles/a"]);
+    expect(dockerWithCollisions.skippedPaths).toEqual(["data/lgsm.csv"]);
+    expect(dockerWithCollisions.collisionPaths).toEqual([".tmux/stray", "lgsm/stray.txt"]);
+
+    const nativeWithCollisions = mapCarriedTree(
+      ["serverfiles/a", "data/stray.txt", "config-lgsm/stray.cfg", "log/a.log"],
+      "linuxgsm",
+      "docker",
+      "vhserver",
+    );
+    expect(nativeWithCollisions.carriedPaths).toEqual(["serverfiles/a"]);
+    expect(nativeWithCollisions.skippedPaths).toEqual(["log/a.log"]);
+    expect(nativeWithCollisions.collisionPaths).toEqual([
+      "config-lgsm/stray.cfg",
+      "data/stray.txt",
+    ]);
   });
 });

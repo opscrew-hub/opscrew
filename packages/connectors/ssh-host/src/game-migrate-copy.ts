@@ -9,10 +9,11 @@ import type { StepScripts } from "./steps";
 export type GameMigrateCopyPhase = "backup" | "seed-docker";
 
 export function gameMigrateCopyScripts(
-  params: GameMigrateStepParams & { phase: GameMigrateCopyPhase },
+  params: GameMigrateStepParams,
+  phase: GameMigrateCopyPhase,
 ): StepScripts {
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `This step isn't built yet (game-migrate phase "${params.phase}").`,
+    `This step isn't built yet (game-migrate phase "${phase}" for "${params.app}").`,
   );
 }

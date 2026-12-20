@@ -9,10 +9,11 @@ import type { StepScripts } from "./steps";
 export type GameMigrateHoldPhase = "prepare" | "hold" | "settle" | "release";
 
 export function gameMigrateHoldScripts(
-  params: GameMigrateStepParams & { phase: GameMigrateHoldPhase },
+  params: GameMigrateStepParams,
+  phase: GameMigrateHoldPhase,
 ): StepScripts {
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `This step isn't built yet (game-migrate phase "${params.phase}").`,
+    `This step isn't built yet (game-migrate phase "${phase}" for "${params.app}").`,
   );
 }

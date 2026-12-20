@@ -349,7 +349,9 @@ export function fifo(options: TreeBuildOptions = {}): FixtureTree & { fifoCreate
   return {
     ...base,
     fifoCreated,
-    logicalPaths: [...base.logicalPaths, "serverfiles/profile/control.fifo"].sort(),
+    logicalPaths: fifoCreated
+      ? [...base.logicalPaths, "serverfiles/profile/control.fifo"].sort()
+      : base.logicalPaths,
   };
 }
 

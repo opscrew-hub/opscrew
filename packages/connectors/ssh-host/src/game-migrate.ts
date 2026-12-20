@@ -5,12 +5,14 @@
  * FR-9230).
  *
  * This module owns:
- * - the strict, hash-bound step parameters schema (`GameMigrateStepParamsSchema`);
- * - the read-only `inspect` script, its typed parser (`parseGameMigrateInspect`) and remote
- *   runner (`inspectGameMigration`);
+ * - the strict, hash-bound step parameters schema (`GameMigrateStepParamsSchema`), enforcing the
+ *   game denylist (`hytserver`), runtime roots, digest, Compose services, carried names, and
+ *   public ports;
+ * - the read-only `inspect` script, its strict typed parser (`parseGameMigrateInspect`) and
+ *   remote runner (`inspectGameMigration`);
  * - the strict state file schema (`GameMigrateStateSchema`) and read/append helpers;
  * - the root-only `0700` move folder creation (refusing symlinks anywhere in its path) and
- *   `flock` serialization helpers;
+ *   inlined `flock` serialization helpers (`GAME_MIGRATE_DIR_AND_LOCK_HELPERS`);
  * - dispatch from `gameMigrateStepScripts(step)` to each phase module.
  */
 import type { RemoteExec } from "@opscrew/contracts";
@@ -21,19 +23,22 @@ import { gameMigrateCopyScripts } from "./game-migrate-copy";
 import { gameMigrateEndScripts } from "./game-migrate-end";
 import { gameMigrateHoldScripts } from "./game-migrate-hold";
 import {
+  collisionNamesForDirection,
   DOCKER_LINUXGSM_HOME,
   GAME_MIGRATION_RUNTIMES,
   type GameMigrationRuntime,
   isCarriedTopLevelName,
+  isGameMigrationDenied,
   skippedPathsForRuntime,
 } from "./game-migrate-layout";
 import {
+  LINUXGSM_ROOT_DIR,
   LINUXGSM_SERVER_SCRIPT_RE,
   linuxGsmHomeDir,
   linuxGsmUnitName,
   linuxGsmUser,
 } from "./linuxgsm";
-import { EXIT_MARK, linesOf, SECTION_MARK, splitSections } from "./parse";
+import { EXIT_MARK, linesOf, SECTION_MARK, type Section } from "./parse";
 import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
 import { buildScript, FAIL_FUNCTION } from "./shell";
 import type { StepScripts } from "./steps";
@@ -246,6 +251,8 @@ function parsePublicPortsParam(raw: string): { ports?: string[]; issue?: string 
 /**
  * Strict, hash-bound parameters schema for the `game-migrate` host step (FR-9221, T9204).
  * Every list parameter is space-separated so it fits `HostStep.params` (`string | number | boolean`).
+ * Enforces the game denylist (`GAME_MIGRATION_DENYLIST`) at the root step boundary so hash-bound
+ * plans fail closed even if CLI preview checks are bypassed.
  */
 export const GameMigrateStepParamsSchema = z
   .strictObject({
@@ -279,6 +286,14 @@ export const GameMigrateStepParamsSchema = z
         message: `must differ from fromRuntime ("${p.fromRuntime}"); source and destination must be different runtimes`,
       });
       return;
+    }
+
+    if (isGameMigrationDenied(p.serverScript)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["serverScript"],
+        message: `"${p.serverScript}" is on the game migration denylist because its saved credentials depend on the machine id`,
+      });
     }
 
     const fromIssue = validateRootPath(p.fromRoot, p.fromRuntime, p.app);
@@ -400,12 +415,22 @@ export const GameMigrateBaselineSchema = z.strictObject({
 });
 export type GameMigrateBaseline = z.infer<typeof GameMigrateBaselineSchema>;
 
-/** One phase event appended to `<id>/state.json`. */
+/**
+ * One phase event appended to `<id>/state.json`.
+ *
+ * Constitution IV: `detail` holds only fixed single-line ASCII OpsCrew status phrases (never file
+ * contents, game output, server names, or secrets).
+ */
 export const GameMigrateStateEventSchema = z.strictObject({
   phase: z.enum(GAME_MIGRATE_PHASES),
   at: z.iso.datetime(),
   outcome: z.enum(["started", "ok", "failed", "skipped"]),
-  detail: z.string().max(256).optional(),
+  detail: z
+    .string()
+    .regex(/^[\x20-\x7e]{1,256}$/, {
+      message: "must be a single-line printable ASCII status phrase (1-256 characters)",
+    })
+    .optional(),
 });
 export type GameMigrateStateEvent = z.infer<typeof GameMigrateStateEventSchema>;
 
@@ -419,23 +444,43 @@ export type GameMigrateSizes = z.infer<typeof GameMigrateSizesSchema>;
 
 /**
  * Strict schema for `/srv/opscrew/game-migrations/<app>/<id>/state.json` (FR-9230).
- * Accepts only its listed keys so server names, file contents and secrets can never be stored.
+ * Accepts only its listed keys so server names, file contents and secrets can never be stored,
+ * and enforces distinct runtimes and valid app-scoped roots.
  */
-export const GameMigrateStateSchema = z.strictObject({
-  schemaVersion: z.literal(1),
-  id: MigrationIdSchema,
-  app: AppNameSchema,
-  environment: EnvironmentNameSchema,
-  fromRuntime: z.enum(GAME_MIGRATION_RUNTIMES),
-  toRuntime: z.enum(GAME_MIGRATION_RUNTIMES),
-  fromRoot: z.string().min(1),
-  toRoot: z.string().min(1),
-  status: z.enum(GAME_MIGRATE_STATUSES),
-  events: z.array(GameMigrateStateEventSchema),
-  sizes: GameMigrateSizesSchema.optional(),
-  archiveSha256: Sha256Schema.optional(),
-  baseline: GameMigrateBaselineSchema.optional(),
-});
+export const GameMigrateStateSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    id: MigrationIdSchema,
+    app: AppNameSchema,
+    environment: EnvironmentNameSchema,
+    fromRuntime: z.enum(GAME_MIGRATION_RUNTIMES),
+    toRuntime: z.enum(GAME_MIGRATION_RUNTIMES),
+    fromRoot: z.string().min(1),
+    toRoot: z.string().min(1),
+    status: z.enum(GAME_MIGRATE_STATUSES),
+    events: z.array(GameMigrateStateEventSchema),
+    sizes: GameMigrateSizesSchema.optional(),
+    archiveSha256: Sha256Schema.optional(),
+    baseline: GameMigrateBaselineSchema.optional(),
+  })
+  .superRefine((s, ctx) => {
+    if (s.fromRuntime === s.toRuntime) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["toRuntime"],
+        message: `must differ from fromRuntime ("${s.fromRuntime}")`,
+      });
+      return;
+    }
+    const fromIssue = validateRootPath(s.fromRoot, s.fromRuntime, s.app);
+    if (fromIssue !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["fromRoot"], message: fromIssue });
+    }
+    const toIssue = validateRootPath(s.toRoot, s.toRuntime, s.app);
+    if (toIssue !== undefined) {
+      ctx.addIssue({ code: "custom", path: ["toRoot"], message: toIssue });
+    }
+  });
 export type GameMigrateState = z.infer<typeof GameMigrateStateSchema>;
 
 /** Parses and strictly validates `<id>/state.json`. */
@@ -524,7 +569,12 @@ cat "$STATE_FILE"`,
 /**
  * Shared POSIX shell helpers for creating `/srv/opscrew/game-migrations/<app>/<id>` (root-owned,
  * mode `0700`, refusing a symbolic link anywhere in its path), taking its non-blocking `flock`
- * lock, and atomically writing `state.json` (mode `0600`). Exported for T9205, T9206 and T9208.
+ * lock on fd 9, and atomically writing `state.json` (mode `0600`).
+ *
+ * IMPORTANT: `flock` is released automatically when the shell process exits. Every mutating phase
+ * script (T9205, T9206, T9208) MUST inline `GAME_MIGRATE_DIR_AND_LOCK_HELPERS` and call
+ * `acquire_move_lock` inside the same shell script that performs the phase's work — never as a
+ * separate remote command.
  */
 export const GAME_MIGRATE_DIR_AND_LOCK_HELPERS = `${FAIL_FUNCTION}
 check_no_link() {
@@ -565,8 +615,11 @@ write_state_file() {
 }`;
 
 /**
- * Renders a POSIX script that creates the root-only `0700` move folder (refusing any symlink in
- * its path) and acquires the `flock` lock on `<id>/lock`.
+ * Test/diagnostic helper that renders a standalone script exercising
+ * {@link GAME_MIGRATE_DIR_AND_LOCK_HELPERS} (`ensure_move_dir` + `acquire_move_lock`).
+ *
+ * Because `flock` on fd 9 is released when the shell exits, mutating phases must inline
+ * `GAME_MIGRATE_DIR_AND_LOCK_HELPERS` directly rather than running this script in a prior call.
  */
 export function renderGameMigrateLockAcquireScript(rawParams: GameMigrateStepParams): string {
   const p = parseGameMigrateStepParams(rawParams);
@@ -588,7 +641,17 @@ echo locked=yes`,
 }
 
 // ---------------------------------------------------------------------------------------------
-// Read-only inspection script and typed parser
+// Read-only inspection script and strict typed parser
+
+const EXPECTED_INSPECT_SECTIONS = new Set([
+  "source-entries",
+  "source-anomalies",
+  "source-old-paths",
+  "source-crontab",
+  "dest-state",
+  "disk-free",
+  "ports-and-runtime",
+]);
 
 export interface GameMigrateSourceEntry {
   readonly name: string;
@@ -640,13 +703,25 @@ export interface GameMigrateInspectResult {
   readonly source: {
     readonly status: "present" | "absent" | "link";
     readonly entries: readonly GameMigrateSourceEntry[];
+    /** Symlinks leaving the home (relative escape, absolute outside old home, or unsafe target). */
     readonly linksOutside: readonly string[];
+    /** Absolute symlinks pointing inside the old home (rewritten during seed). */
+    readonly linksOldHome: readonly string[];
     readonly hardLinks: readonly string[];
     readonly devices: readonly string[];
     readonly fifos: readonly string[];
     readonly sockets: readonly string[];
+    /** Source top-level entries colliding with destination-reserved/renamed layout paths (blocker). */
+    readonly collisions: readonly string[];
+    /** Count of filenames containing ASCII control characters (newlines/tabs/etc.) — blocker. */
+    readonly unsafeNameCount: number;
+    /** Text files <= 1 MiB outside `.steam` and `serverfiles/steamapps` naming the old home path. */
     readonly oldPathFiles: readonly string[];
     readonly hasCrontab: boolean;
+    /** True when any source `find` or `grep` probe failed (fail-closed: unreadable tree/file). */
+    readonly unreadable: boolean;
+    /** Names of source sections whose traversal reported a non-zero or missing exit status. */
+    readonly readErrors: readonly string[];
   };
   readonly destination: {
     readonly state: GameMigrateDestinationState;
@@ -675,114 +750,191 @@ function buildFindPruneExpr(relPaths: readonly string[]): string {
 /**
  * Renders the read-only `game-migrate.inspect` script for `rawParams` (T9204).
  *
- * Runs all source-home probes as the source owner through `runuser` (`deploy` for Docker,
- * `gamesrv-<app>` for native). Never prints any file content, secret, or crontab line.
+ * Security invariants:
+ * - All source-home probes run as the source owner via `runuser` (`deploy` for Docker,
+ *   `gamesrv-<app>` for native).
+ * - Filenames containing ASCII control characters (including `\n`, `\r`, `\t`) are pruned before
+ *   any printing and reported solely as a count (`unsafe-name\t<count>`), preventing section-marker
+ *   forging or tab-delimited field injection.
+ * - Every `find` / `grep` pipeline captures `find`'s exact exit code via FD 3/4 and emits
+ *   `find_rc=<n>` so unreadable trees fail closed instead of looking clean.
+ * - Never prints file contents, secrets, or crontab lines.
  */
 export function renderGameMigrateInspectScript(rawParams: GameMigrateStepParams): string {
   const p = parseGameMigrateStepParams(rawParams);
   const sourceOwner = p.fromRuntime === "docker" ? "deploy" : linuxGsmUser(p.app);
   const oldHomePath = p.fromRuntime === "docker" ? DOCKER_LINUXGSM_HOME : linuxGsmHomeDir(p.app);
   const skipped = skippedPathsForRuntime(p.fromRuntime, p.serverScript);
+  const collisions = collisionNamesForDirection(p.fromRuntime, p.toRuntime, p.serverScript);
   const pruneSkipped = buildFindPruneExpr(skipped);
   const pruneOldPath = buildFindPruneExpr([...skipped, ".steam", "serverfiles/steamapps"]);
+
+  const destParents =
+    p.toRuntime === "docker"
+      ? `/srv ${APPS_DIR} "${APPS_DIR}/$APP" "${APPS_DIR}/$APP/game-data" "$DEST_ROOT"`
+      : `/srv ${LINUXGSM_ROOT_DIR} "$DEST_ROOT"`;
 
   const section = (name: string, cmd: string) =>
     `printf '\\n${SECTION_MARK}%s\\n' ${name}\nrc=0\n${cmd} || rc=$?\nprintf '\\n${EXIT_MARK}%s\\n' "$rc"`;
 
-  // Section 1: top-level entries (size in bytes & file count) in a single find+awk pass as source owner.
+  // Section 1: top-level entries (size in bytes & file count) in one find+awk pass as source owner.
+  // Control-character filenames are pruned so raw bytes can never forge section headers or columns.
   const entriesInner = `root=$1
 if [ -L "$root" ]; then echo status=link; exit 0; fi
 if [ ! -d "$root" ]; then echo status=absent; exit 0; fi
 echo status=present
-find "$root" -mindepth 1 -printf '%y\\t%s\\t%P\\n' 2>/dev/null | awk -F'\\t' '
-  {
-    t = $1; sz = $2 + 0; rel = $3
-    slash = index(rel, "/")
-    top = (slash > 0) ? substr(rel, 1, slash - 1) : rel
-    if (top == "") next
-    if (slash == 0) {
-      kind[top] = (t == "d") ? "dir" : ((t == "l") ? "link" : "file")
-    } else if (!(top in kind)) {
-      kind[top] = "dir"
-    }
-    if (t == "f") { bytes[top] += sz; files[top]++ }
-    else if (t == "l") { files[top]++ }
-  }
-  END {
-    for (top in kind) {
-      printf "entry\\t%s\\t%s\\t%.0f\\t%d\\n", top, kind[top], bytes[top] + 0, files[top] + 0
-    }
-  }'`;
+find_rc=0
+{
+  find_rc=$(
+    {
+      { find "$root" -mindepth 1 \\( -name '*[[:cntrl:]]*' \\) -prune -o -printf '%y\\t%s\\t%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -F'\\t' '
+        {
+          t = $1; sz = $2 + 0; rel = $3
+          slash = index(rel, "/")
+          top = (slash > 0) ? substr(rel, 1, slash - 1) : rel
+          if (top == "") next
+          if (slash == 0) {
+            kind[top] = (t == "d") ? "dir" : ((t == "l") ? "link" : "file")
+          } else if (!(top in kind)) {
+            kind[top] = "dir"
+          }
+          if (t == "f") { bytes[top] += sz; files[top]++ }
+          else if (t == "l") { files[top]++ }
+        }
+        END {
+          for (top in kind) {
+            printf "entry\\t%s\\t%s\\t%.0f\\t%d\\n", top, kind[top], bytes[top] + 0, files[top] + 0
+          }
+        }' >&4
+    } 3>&1
+  )
+} 4>&1
+printf 'find_rc=%s\\n' "\${find_rc:-1}"`;
 
-  // Section 2: symlinks leaving the home + hard links, devices, fifos, sockets outside skipped entries
-  // in a single find+awk pass as source owner.
+  // Section 2: control-char filename count, destination collisions, symlinks (outside vs old-home),
+  // hard links, devices, fifos and sockets outside skipped entries.
+  const collisionChecks = collisions
+    .map(
+      (name) =>
+        `if [ -e "$root/${name}" ] || [ -L "$root/${name}" ]; then printf 'collision\\t%s\\n' '${name}'; fi`,
+    )
+    .join("\n");
+
   const anomaliesInner = `root=$1
 old_home=$2
 [ -d "$root" ] && [ ! -L "$root" ] || exit 0
-find "$root" ${pruneSkipped} \\( -type l -o \\( -type f -links +1 \\) -o -type c -o -type b -o -type p -o -type s \\) -printf '%y\\t%P\\t%l\\n' 2>/dev/null | awk -F'\\t' -v home="$old_home" '
-  function norm_abs(p,    parts, n, stack, sp, i, seg, out) {
-    n = split(p, parts, "/")
-    sp = 0
-    for (i = 1; i <= n; i++) {
-      seg = parts[i]
-      if (seg == "" || seg == ".") continue
-      if (seg == "..") { if (sp > 0) sp-- }
-      else { stack[++sp] = seg }
-    }
-    out = ""
-    for (i = 1; i <= sp; i++) out = out "/" stack[i]
-    return out == "" ? "/" : out
-  }
-  function link_escapes(rel, target,    res, nh, parts, n, sp, i, tparts, m, seg, stack) {
-    if (target == "") return 1
-    if (substr(target, 1, 1) == "/") {
-      res = norm_abs(target)
-      nh = norm_abs(home)
-      return (res == nh || index(res, nh "/") == 1) ? 0 : 1
-    }
-    n = split(rel, parts, "/")
-    sp = 0
-    for (i = 1; i < n; i++) {
-      if (parts[i] != "" && parts[i] != ".") stack[++sp] = parts[i]
-    }
-    m = split(target, tparts, "/")
-    for (i = 1; i <= m; i++) {
-      seg = tparts[i]
-      if (seg == "" || seg == ".") continue
-      if (seg == "..") {
-        sp--
-        if (sp < 0) return 1
-      } else {
-        stack[++sp] = seg
-      }
-    }
-    return 0
-  }
-  {
-    t = $1; rel = $2; target = $3
-    if (rel == "") next
-    if (t == "l") {
-      if (link_escapes(rel, target)) printf "link-outside\\t%s\\n", rel
-    } else if (t == "f") {
-      printf "hard-link\\t%s\\n", rel
-    } else if (t == "c" || t == "b") {
-      printf "device\\t%s\\n", rel
-    } else if (t == "p") {
-      printf "fifo\\t%s\\n", rel
-    } else if (t == "s") {
-      printf "socket\\t%s\\n", rel
-    }
-  }'`;
+${collisionChecks}
+unsafe_rc=0
+{
+  unsafe_rc=$(
+    {
+      { find "$root" ${pruneSkipped} -name '*[[:cntrl:]]*' -printf 'x\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk 'END { if (NR > 0) printf "unsafe-name\\t%d\\n", NR }' >&4
+    } 3>&1
+  )
+} 4>&1
+find_rc_1=0
+{
+  find_rc_1=$(
+    {
+      { find "$root" ${pruneSkipped} -name '*[[:cntrl:]]*' -prune -o \\( \\( -type f -links +1 \\) -o -type c -o -type b -o -type p -o -type s \\) -printf '%y\\t%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -F'\\t' '
+        {
+          t = $1; rel = $2
+          if (rel == "") next
+          if (t == "f") printf "hard-link\\t%s\\n", rel
+          else if (t == "c" || t == "b") printf "device\\t%s\\n", rel
+          else if (t == "p") printf "fifo\\t%s\\n", rel
+          else if (t == "s") printf "socket\\t%s\\n", rel
+        }' >&4
+    } 3>&1
+  )
+} 4>&1
+find_rc_2=0
+{
+  find_rc_2=$(
+    {
+      { find "$root" ${pruneSkipped} -name '*[[:cntrl:]]*' -prune -o -type l -printf '%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        target=$(readlink "$root/$rel" 2>/dev/null || true)
+        case "$target" in
+          ''|*[[:cntrl:]]*)
+            printf 'link-outside\\t%s\\n' "$rel"
+            continue
+            ;;
+        esac
+        cls=$(awk -v rel="$rel" -v target="$target" -v home="$old_home" '
+          function norm_abs(p,    parts, n, stack, sp, i, seg, out) {
+            n = split(p, parts, "/")
+            sp = 0
+            for (i = 1; i <= n; i++) {
+              seg = parts[i]
+              if (seg == "" || seg == ".") continue
+              if (seg == "..") { if (sp > 0) sp-- }
+              else { stack[++sp] = seg }
+            }
+            out = ""
+            for (i = 1; i <= sp; i++) out = out "/" stack[i]
+            return out == "" ? "/" : out
+          }
+          BEGIN {
+            if (substr(target, 1, 1) == "/") {
+              res = norm_abs(target)
+              nh = norm_abs(home)
+              if (res == nh || index(res, nh "/") == 1) print "old-home"
+              else print "outside"
+              exit
+            }
+            n = split(rel, parts, "/")
+            sp = 0
+            for (i = 1; i < n; i++) {
+              if (parts[i] != "" && parts[i] != ".") stack[++sp] = parts[i]
+            }
+            m = split(target, tparts, "/")
+            for (i = 1; i <= m; i++) {
+              seg = tparts[i]
+              if (seg == "" || seg == ".") continue
+              if (seg == "..") {
+                sp--
+                if (sp < 0) { print "outside"; exit }
+              } else {
+                stack[++sp] = seg
+              }
+            }
+            print "inside"
+          }')
+        if [ "$cls" = outside ]; then
+          printf 'link-outside\\t%s\\n' "$rel"
+        elif [ "$cls" = old-home ]; then
+          printf 'link-old-home\\t%s\\n' "$rel"
+        fi
+      done >&4
+    } 3>&1
+  )
+} 4>&1
+agg_rc=0
+if [ "\${unsafe_rc:-1}" -ne 0 ]; then agg_rc=$unsafe_rc; fi
+if [ "\${find_rc_1:-1}" -ne 0 ]; then agg_rc=$find_rc_1; fi
+if [ "\${find_rc_2:-1}" -ne 0 ]; then agg_rc=$find_rc_2; fi
+printf 'find_rc=%s\\n' "$agg_rc"`;
 
   // Section 3: text files <= 1 MiB outside .steam and serverfiles/steamapps naming old home path (by name only).
+  // Escapes ERE metacharacters (including `.`) in old_home and captures find/grep IO errors.
   const oldPathsInner = `root=$1
 old_home=$2
 [ -d "$root" ] && [ ! -L "$root" ] || exit 0
-pattern="(^|[^A-Za-z0-9._/-])\${old_home}(/|[^A-Za-z0-9._-]|$)"
-find "$root" ${pruneOldPath} -type f -size -1048577c -exec grep -IlE -- "$pattern" {} + 2>/dev/null | awk -v prefix="$root/" '
-  index($0, prefix) == 1 {
-    printf "old-path\\t%s\\n", substr($0, length(prefix) + 1)
-  }'`;
+esc_home=$(printf '%s' "$old_home" | sed 's/[.[\\\\*^$+?(){}|]/\\\\&/g')
+pattern="(^|[^A-Za-z0-9._/-])\${esc_home}(/|[^A-Za-z0-9._-]|$)"
+find_rc=0
+{
+  find_rc=$(
+    {
+      { find "$root" ${pruneOldPath} -name '*[[:cntrl:]]*' -prune -o -type f -size -1048577c -exec /bin/sh -c 'pat=$1; shift; grep -IlE -- "$pat" "$@" 2>/dev/null; rc=$?; [ "$rc" -le 1 ] || exit "$rc"' opscrew "$pattern" {} + 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -v prefix="$root/" '
+        index($0, prefix) == 1 {
+          printf "old-path\\t%s\\n", substr($0, length(prefix) + 1)
+        }' >&4
+    } 3>&1
+  )
+} 4>&1
+printf 'find_rc=%s\\n' "\${find_rc:-1}"`;
 
   const body = [
     section(
@@ -811,7 +963,11 @@ fi`,
     ),
     section(
       "dest-state",
-      `if [ -L "$DEST_ROOT" ]; then
+      `dest_has_link=0
+for dp in ${destParents}; do
+  if [ -L "$dp" ]; then dest_has_link=1; break; fi
+done
+if [ "$dest_has_link" -eq 1 ]; then
   echo dest=link
 elif [ ! -e "$DEST_ROOT" ]; then
   echo dest=absent
@@ -822,6 +978,7 @@ elif [ -d "$DEST_ROOT" ] && [ -z "$(ls -A "$DEST_ROOT" 2>/dev/null)" ]; then
 else
   found_id=''
   found_status=''
+  found_prio=0
   if [ -d "$MIGRATIONS_APP_DIR" ] && [ ! -L "$MIGRATIONS_APP_DIR" ]; then
     for sf in "$MIGRATIONS_APP_DIR"/m-*/state.json; do
       [ -f "$sf" ] && [ ! -L "$sf" ] || continue
@@ -831,10 +988,18 @@ else
         m-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
         *) continue ;;
       esac
-      st=$(awk -v want_rt="$TO_RUNTIME" '
+      st=$(awk -v want_rt="$TO_RUNTIME" -v dest_root="$DEST_ROOT" '
         { buf = buf $0 }
         END {
           if (index(buf, "\\"toRuntime\\":\\"" want_rt "\\"") == 0 && index(buf, "\\"toRuntime\\": \\"" want_rt "\\"") == 0) exit
+          if (!match(buf, /"toRoot"[[:space:]]*:[[:space:]]*"[^"]+"/)) exit
+          tr = substr(buf, RSTART, RLENGTH)
+          sub(/^"toRoot"[[:space:]]*:[[:space:]]*"/, "", tr)
+          sub(/"$/, "", tr)
+          nseg = split(tr, segs, "/")
+          if (nseg < 4 || segs[1] != "" || segs[2] != "srv" || (segs[3] != "gamesrv" && segs[3] != "apps")) exit
+          root_ok = (dest_root == tr) || (length(dest_root) > length(tr) && substr(dest_root, length(dest_root) - length(tr) + 1) == tr)
+          if (!root_ok) exit
           if (match(buf, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|aborted|rolled-back)"/)) {
             s = substr(buf, RSTART, RLENGTH)
             sub(/^"status"[[:space:]]*:[[:space:]]*"/, "", s)
@@ -843,8 +1008,16 @@ else
           }
         }' "$sf" 2>/dev/null)
       if [ -n "$st" ]; then
-        found_id=$cand
-        found_status=$st
+        case "$st" in
+          in-progress|cut-over) prio=2 ;;
+          *) prio=1 ;;
+        esac
+        # LC_ALL=C globbing visits m-YYYYMMDD-xxxxxx in ascending order, so >= breaks ties to newest id.
+        if [ "$prio" -ge "$found_prio" ]; then
+          found_prio=$prio
+          found_id=$cand
+          found_status=$st
+        fi
       fi
     done
   fi
@@ -933,8 +1106,10 @@ if command -v systemctl >/dev/null 2>&1; then
       ActiveEnterTimestampMonotonic) printf 'unit_active_enter_usec=%s\\n' "$v" ;;
     esac
   done
-  printf 'unit_enabled=%s\\n' "$(systemctl is-enabled "$UNIT_NAME" 2>/dev/null | head -n 1 || echo disabled)"
-  printf 'agent_unit_active=%s\\n' "$(systemctl show -p ActiveState --value "$AGENT_UNIT_NAME" 2>/dev/null | head -n 1 || echo inactive)"
+  u_en=$(systemctl is-enabled "$UNIT_NAME" 2>/dev/null | head -n 1)
+  printf 'unit_enabled=%s\\n' "\${u_en:-disabled}"
+  a_act=$(systemctl show -p ActiveState --value "$AGENT_UNIT_NAME" 2>/dev/null | head -n 1)
+  printf 'agent_unit_active=%s\\n' "\${a_act:-inactive}"
 fi
 game_procs=$(pgrep -u "$GAME_USER" 2>/dev/null | wc -l | tr -d ' ')
 printf 'game_procs=%s\\n' "\${game_procs:-0}"
@@ -989,15 +1164,88 @@ function safeNonNegativeInt(raw: string | undefined): number {
   return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
 
-/** Parses the sectioned output of {@link renderGameMigrateInspectScript} into a typed result. */
+/**
+ * Strictly splits sectioned output for `game-migrate.inspect`, refusing duplicate or nested
+ * section markers so untrusted filenames or command output can never forge a later section (B1).
+ */
+function splitInspectSections(output: string): Map<string, Section> {
+  const sections = new Map<string, Section>();
+  let name: string | undefined;
+  let lines: string[] = [];
+  for (const raw of output.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (line.startsWith(SECTION_MARK)) {
+      const nextName = line.slice(SECTION_MARK.length).trim();
+      if (name !== undefined) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `The game migration inspection output contained an unclosed section ("${name}") before "${nextName}".`,
+        );
+      }
+      if (!EXPECTED_INSPECT_SECTIONS.has(nextName)) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `The game migration inspection output contained an unexpected section marker ("${nextName}").`,
+        );
+      }
+      if (sections.has(nextName)) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          `The game migration inspection output contained a duplicate section marker ("${nextName}").`,
+        );
+      }
+      name = nextName;
+      lines = [];
+      continue;
+    }
+    if (line.startsWith(EXIT_MARK)) {
+      if (name === undefined) {
+        throw new OpsCrewError(
+          "COMMAND_FAILED",
+          "The game migration inspection output contained an unexpected section exit marker.",
+        );
+      }
+      while (lines.length > 0 && lines[lines.length - 1]?.trim() === "") lines.pop();
+      const exit = Number.parseInt(line.slice(EXIT_MARK.length).trim(), 10);
+      sections.set(name, { text: lines.join("\n"), exit: Number.isNaN(exit) ? 1 : exit });
+      name = undefined;
+      continue;
+    }
+    if (name !== undefined) lines.push(line);
+  }
+  if (name !== undefined) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `The game migration inspection output ended before closing section "${name}".`,
+    );
+  }
+  return sections;
+}
+
+function parseFindRc(sectionText: string): number | undefined {
+  let rc: number | undefined;
+  for (const line of linesOf(sectionText)) {
+    if (!line.startsWith("find_rc=")) continue;
+    const val = Number.parseInt(line.slice("find_rc=".length), 10);
+    if (Number.isInteger(val) && val >= 0) rc = val;
+  }
+  return rc;
+}
+
+/**
+ * Parses the sectioned output of {@link renderGameMigrateInspectScript} into a typed result.
+ * Fails closed on duplicate/forged section markers (B1) and surfaces any unreadable source tree
+ * (`find_rc !== 0` or missing `find_rc` when source is present, B2).
+ */
 export function parseGameMigrateInspect(stdout: string): GameMigrateInspectResult {
-  const sections = splitSections(stdout);
+  const sections = splitInspectSections(stdout);
   const textOf = (name: string) => sections.get(name)?.text ?? "";
 
   // 1. source-entries
+  const entriesText = textOf("source-entries");
   let status: "present" | "absent" | "link" = "absent";
   const entries: GameMigrateSourceEntry[] = [];
-  for (const line of linesOf(textOf("source-entries"))) {
+  for (const line of linesOf(entriesText)) {
     if (line === "status=present") status = "present";
     else if (line === "status=link") status = "link";
     else if (line === "status=absent") status = "absent";
@@ -1015,37 +1263,64 @@ export function parseGameMigrateInspect(stdout: string): GameMigrateInspectResul
   entries.sort((a, b) => a.name.localeCompare(b.name));
 
   // 2. source-anomalies
+  const anomaliesText = textOf("source-anomalies");
   const linksOutside: string[] = [];
+  const linksOldHome: string[] = [];
   const hardLinks: string[] = [];
   const devices: string[] = [];
   const fifos: string[] = [];
   const sockets: string[] = [];
-  for (const line of linesOf(textOf("source-anomalies"))) {
+  const collisions: string[] = [];
+  let unsafeNameCount = 0;
+  for (const line of linesOf(anomaliesText)) {
     const tab = line.indexOf("\t");
     if (tab <= 0) continue;
     const tag = line.slice(0, tab);
-    const rel = line.slice(tab + 1);
-    if (!rel) continue;
-    if (tag === "link-outside") linksOutside.push(rel);
-    else if (tag === "hard-link") hardLinks.push(rel);
-    else if (tag === "device") devices.push(rel);
-    else if (tag === "fifo") fifos.push(rel);
-    else if (tag === "socket") sockets.push(rel);
+    const val = line.slice(tab + 1);
+    if (!val) continue;
+    if (tag === "link-outside") linksOutside.push(val);
+    else if (tag === "link-old-home") linksOldHome.push(val);
+    else if (tag === "hard-link") hardLinks.push(val);
+    else if (tag === "device") devices.push(val);
+    else if (tag === "fifo") fifos.push(val);
+    else if (tag === "socket") sockets.push(val);
+    else if (tag === "collision") collisions.push(val);
+    else if (tag === "unsafe-name") unsafeNameCount += safeNonNegativeInt(val);
   }
   linksOutside.sort();
+  linksOldHome.sort();
   hardLinks.sort();
   devices.sort();
   fifos.sort();
   sockets.sort();
+  collisions.sort();
 
   // 3. source-old-paths
+  const oldPathsText = textOf("source-old-paths");
   const oldPathFiles: string[] = [];
-  for (const line of linesOf(textOf("source-old-paths"))) {
+  for (const line of linesOf(oldPathsText)) {
     if (!line.startsWith("old-path\t")) continue;
     const rel = line.slice("old-path\t".length);
     if (rel) oldPathFiles.push(rel);
   }
   oldPathFiles.sort();
+
+  // B2: fail closed whenever any source traversal reported a non-zero or missing find_rc
+  // (or non-zero section exit code) while the source folder is present.
+  const readErrors: string[] = [];
+  if (status === "present") {
+    for (const [secName, secText] of [
+      ["source-entries", entriesText],
+      ["source-anomalies", anomaliesText],
+      ["source-old-paths", oldPathsText],
+    ] as const) {
+      const secExit = sections.get(secName)?.exit ?? 1;
+      const findRc = parseFindRc(secText);
+      if (secExit !== 0 || findRc !== 0) {
+        readErrors.push(secName);
+      }
+    }
+  }
 
   // 4. source-crontab
   const hasCrontab = linesOf(textOf("source-crontab")).includes("crontab=present");
@@ -1139,12 +1414,17 @@ export function parseGameMigrateInspect(stdout: string): GameMigrateInspectResul
       status,
       entries,
       linksOutside,
+      linksOldHome,
       hardLinks,
       devices,
       fifos,
       sockets,
+      collisions,
+      unsafeNameCount,
       oldPathFiles,
       hasCrontab,
+      unreadable: readErrors.length > 0,
+      readErrors,
     },
     destination: {
       state: destState,
@@ -1192,6 +1472,12 @@ export async function inspectGameMigration(
 // ---------------------------------------------------------------------------------------------
 // Step script dispatch (FR-9220)
 
+/**
+ * Scripts for the read-only `inspect` phase: `check` reports `state=in-place` so `applyHostPlan`
+ * never mutates the host or writes a `host.json` entry for a read-only inspection step, while
+ * `apply` holds the read-only inspection script for direct execution via
+ * {@link inspectGameMigration} / {@link renderGameMigrateInspectScript}.
+ */
 function inspectStepScripts(p: GameMigrateStepParams): StepScripts {
   return {
     check: buildScript(
@@ -1224,12 +1510,12 @@ export function gameMigrateStepScripts(step: HostStep): StepScripts {
     case "hold":
     case "settle":
     case "release":
-      return gameMigrateHoldScripts(p as GameMigrateStepParams & { phase: typeof p.phase });
+      return gameMigrateHoldScripts(p, p.phase);
     case "backup":
     case "seed-docker":
-      return gameMigrateCopyScripts(p as GameMigrateStepParams & { phase: typeof p.phase });
+      return gameMigrateCopyScripts(p, p.phase);
     case "purge-source":
     case "discard":
-      return gameMigrateEndScripts(p as GameMigrateStepParams & { phase: typeof p.phase });
+      return gameMigrateEndScripts(p, p.phase);
   }
 }

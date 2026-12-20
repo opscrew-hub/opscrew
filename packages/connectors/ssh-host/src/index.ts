@@ -522,6 +522,9 @@ export {
 export {
   type CarriedTreeMap,
   carriedPath,
+  classifyLayoutPath,
+  collisionNamesForDirection,
+  collisionReasonForPath,
   DOCKER_LINUXGSM_ENV_PATHS,
   DOCKER_LINUXGSM_HOME,
   GAME_MIGRATION_DENYLIST,
@@ -533,6 +536,7 @@ export {
   isCarriedTopLevelName,
   isGameMigrationDenied,
   isSteamOwnPath,
+  type LayoutPathClassification,
   mapCarriedTree,
   skippedPathsForRuntime,
   skipReasonForPath,

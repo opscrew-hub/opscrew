@@ -9,10 +9,11 @@ import type { StepScripts } from "./steps";
 export type GameMigrateEndPhase = "purge-source" | "discard";
 
 export function gameMigrateEndScripts(
-  params: GameMigrateStepParams & { phase: GameMigrateEndPhase },
+  params: GameMigrateStepParams,
+  phase: GameMigrateEndPhase,
 ): StepScripts {
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `This step isn't built yet (game-migrate phase "${params.phase}").`,
+    `This step isn't built yet (game-migrate phase "${phase}" for "${params.app}").`,
   );
 }
