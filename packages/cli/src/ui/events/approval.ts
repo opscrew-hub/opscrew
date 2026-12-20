@@ -17,6 +17,11 @@ import {
 import { findApproverName } from "../../approval";
 import type { EventSession } from "./session";
 
+/** The reason recorded when no answer came within `--ui-timeout`. */
+export const NO_ANSWER_IN_TIME = "no answer within the time limit";
+/** The reason recorded when the client closed its input before answering. */
+export const CLIENT_CLOSED = "the client closed its input";
+
 export interface EventApprovalHandlerOptions {
   session: EventSession;
   /** Masks secrets in the title and lines sent (`ctx.redactor.redact`), as the terminal does. */
@@ -70,7 +75,16 @@ export class EventApprovalHandler implements ApprovalHandler {
           : { invalid: `Answer with the text typed to confirm ("${phrase}" approves).` };
       },
     );
-    if (outcome.type !== "answer") return decide(false, { reason: CANCELLED_BY_USER });
+    if (outcome.type !== "answer") {
+      // The audit log says why no approval came: the person, the time limit or the client.
+      const reason =
+        outcome.type === "cancel" && outcome.reason === "timeout"
+          ? NO_ANSWER_IN_TIME
+          : outcome.type === "cancel" && outcome.reason === "closed"
+            ? CLIENT_CLOSED
+            : CANCELLED_BY_USER;
+      return decide(false, { reason });
+    }
     if (typeof outcome.value === "string") {
       const typed = outcome.value.trim();
       if (typed !== phrase) return decide(false, { confirmation: typed, reason: PHRASE_MISMATCH });

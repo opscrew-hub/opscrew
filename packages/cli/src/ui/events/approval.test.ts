@@ -3,7 +3,7 @@ import type { ApprovalRequest, CommandRunner } from "@opscrew/contracts";
 import { CANCELLED_BY_USER, DECLINED_BY_USER, PHRASE_MISMATCH, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EventApprovalHandler } from "./approval";
+import { CLIENT_CLOSED, EventApprovalHandler, NO_ANSWER_IN_TIME } from "./approval";
 import type { EventLine } from "./protocol";
 import { EventSession } from "./session";
 
@@ -132,6 +132,37 @@ describe("EventApprovalHandler", () => {
     const decision = await handler.request(apply({ confirmPhrase: "shop" }));
     expect(decision.approved).toBe(false);
     expect(decision.reason).toBe(CANCELLED_BY_USER);
+  });
+
+  it("records a time-out and a closed input as such, not as the person's cancel", async () => {
+    const reasonFor = async (end: "timeout" | "closed") => {
+      const input = new PassThrough();
+      const session = new EventSession({
+        output: { write: () => {} },
+        input,
+        version: "0.2.18",
+        client: "opscrew-vscode",
+        timeoutMs: 60_000,
+        setTimer: (_ms, fire) => {
+          if (end === "timeout") setImmediate(fire);
+          return () => {};
+        },
+      });
+      sessions.push(session);
+      if (end === "closed") setImmediate(() => input.end());
+      const handler = new EventApprovalHandler({
+        session,
+        redact: new Redactor().redact,
+        runner: gitRunner("Ada Lovelace"),
+        clock,
+        osUserName: () => "os-user",
+      });
+      const decision = await handler.request(apply({ confirmPhrase: "shop" }));
+      expect(decision.approved).toBe(false);
+      return decision.reason;
+    };
+    expect(await reasonFor("timeout")).toBe(NO_ANSWER_IN_TIME);
+    expect(await reasonFor("closed")).toBe(CLIENT_CLOSED);
   });
 
   it("asks again when the answer's type does not fit: true where a phrase is needed, text where yes or no is", async () => {
