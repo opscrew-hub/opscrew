@@ -818,6 +818,7 @@ describe("native migration seed in the linuxgsm step (feature 092, T9207)", () =
       // No seed variables or migration helpers leak into non-seed scripts
       for (const s of [scripts.check, scripts.apply, scripts.verify]) {
         expect(s).not.toContain("MIGRATION_ID=");
+        expect(s).not.toContain("SEEDED_MARKER=");
         expect(s).not.toContain("verify_archive_against_state");
         expect(s).not.toContain("extract_migrated_archive");
         expect(s).not.toContain("acquire_move_lock");
@@ -904,11 +905,15 @@ describe("native migration seed in the linuxgsm step (feature 092, T9207)", () =
     assertValidPosixShell(scripts.verify);
 
     expect(scripts.apply).toContain(`MIGRATION_ID='${MIGRATION_ID}'`);
+    expect(scripts.apply).toContain("SEEDED_MARKER='/etc/opscrew/gamesrv/armar.seeded'");
+    expect(scripts.check).toContain("SEEDED_MARKER='/etc/opscrew/gamesrv/armar.seeded'");
+    expect(scripts.verify).toContain("SEEDED_MARKER='/etc/opscrew/gamesrv/armar.seeded'");
     expect(scripts.apply).toContain("OLD_HOME='/data'");
     expect(scripts.apply).toContain("NEW_HOME='/srv/gamesrv/armar'");
-    expect(scripts.apply).toContain("acquire_move_lock");
+    expect(scripts.apply).toContain("( acquire_move_lock )");
     expect(scripts.apply).toContain("verify_archive_against_state");
     expect(scripts.apply).toContain("check_archive_matches_manifest");
+    expect(scripts.apply).toContain('tar --quoting-style=literal -tf "$_cm_archive" 2>/dev/null');
     expect(scripts.apply).toContain("extract_migrated_archive");
     expect(scripts.apply).toContain("rewrite_migrated_links");
     expect(scripts.apply).toContain("verify_migrated_manifest");
@@ -924,18 +929,26 @@ describe("native migration seed in the linuxgsm step (feature 092, T9207)", () =
       .join("\n");
     expect(nonCommentLines).not.toContain("auto-install");
 
-    // Ordering: launcher creation comes BEFORE seed extraction and BEFORE the final game-files probe
+    // Ordering: early Docker check -> apt -> launcher -> verify archive -> TOCTOU Docker check -> extract -> rewrite links -> manifest -> seeded marker -> final probe
+    const earlyDockerIdx = scripts.apply.indexOf("\ncheck_docker_containers_for_seed\n");
+    const aptIdx = scripts.apply.indexOf("apt_get update");
     const launcherIdx = scripts.apply.indexOf('./linuxgsm.sh "$2"');
     const verifyArchiveIdx = scripts.apply.indexOf('verify_archive_against_state "$MOVE_DIR"');
+    const lateDockerIdx = scripts.apply.lastIndexOf("check_docker_containers_for_seed");
     const extractIdx = scripts.apply.indexOf('extract_migrated_archive "$HOME_DIR"');
     const rewriteIdx = scripts.apply.indexOf('rewrite_migrated_links "$HOME_DIR"');
     const manifestIdx = scripts.apply.indexOf('verify_migrated_manifest "$HOME_DIR"');
+    const seededMarkerIdx = scripts.apply.indexOf('write_file "$SEEDED_MARKER" 0600');
     const finalProbeIdx = scripts.apply.lastIndexOf("probe_game_files || fail");
-    expect(launcherIdx).toBeGreaterThan(-1);
+    expect(earlyDockerIdx).toBeGreaterThan(-1);
+    expect(aptIdx).toBeGreaterThan(earlyDockerIdx);
+    expect(launcherIdx).toBeGreaterThan(aptIdx);
     expect(verifyArchiveIdx).toBeGreaterThan(launcherIdx);
-    expect(extractIdx).toBeGreaterThan(verifyArchiveIdx);
+    expect(lateDockerIdx).toBeGreaterThan(verifyArchiveIdx);
+    expect(extractIdx).toBeGreaterThan(lateDockerIdx);
     expect(rewriteIdx).toBeGreaterThan(extractIdx);
     expect(manifestIdx).toBeGreaterThan(rewriteIdx);
-    expect(finalProbeIdx).toBeGreaterThan(manifestIdx);
+    expect(seededMarkerIdx).toBeGreaterThan(manifestIdx);
+    expect(finalProbeIdx).toBeGreaterThan(seededMarkerIdx);
   });
 });

@@ -769,12 +769,6 @@ describe.skipIf(!hasGnuTar)(
     const realStat = hasGnuTar
       ? spawnSync("bash", ["-c", "command -v stat"], { encoding: "utf8" }).stdout.trim()
       : "stat";
-    const realChmod = hasGnuTar
-      ? spawnSync("bash", ["-c", "command -v chmod"], { encoding: "utf8" }).stdout.trim()
-      : "chmod";
-    const realMv = hasGnuTar
-      ? spawnSync("bash", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim()
-      : "mv";
     const realInstall = hasGnuTar
       ? spawnSync("bash", ["-c", "command -v install"], { encoding: "utf8" }).stdout.trim()
       : "install";
@@ -823,8 +817,14 @@ describe.skipIf(!hasGnuTar)(
       harness.write("/tmp/.keep", "");
       harness.write("/state/bootstrap", seedBootstrap);
       harness.write("/state/result", "ready");
-      harness.stub("curl", 'while [ "$1" != -o ]; do shift; done; cp "$S/bootstrap" "$2"');
-      harness.stub("apt-get", "exit 0");
+      harness.stub(
+        "curl",
+        'if (: >&9) 2>/dev/null; then echo "fd 9 leaked to curl" >&2; exit 99; fi\nwhile [ "$1" != -o ]; do shift; done; cp "$S/bootstrap" "$2"',
+      );
+      harness.stub(
+        "apt-get",
+        'if (: >&9) 2>/dev/null; then echo "fd 9 leaked to apt-get" >&2; exit 99; fi\nexit 0',
+      );
       harness.stub("docker", "exit 0");
       harness.stub("visudo", "exit 0");
       harness.stub("dpkg", 'if [ "$1" = --print-architecture ]; then echo amd64; fi');
@@ -881,66 +881,27 @@ for target in "$@"; do
 done`,
       );
 
-      harness.stub(
-        "chmod",
-        `mode=$1
-shift
-norm_mode=\${mode#0}
-for target in "$@"; do
-  printf '%s\\t%s\\n' "$target" "$norm_mode" >> "$S/modes.log"
-done
-${isWin ? "exit 0" : `exec '${realChmod}' "$mode" "$@"`}`,
-        { log: false },
-      );
-
-      harness.stub(
-        "mv",
-        `'${realMv}' "$@"
-rc=$?
-if [ "$rc" -eq 0 ]; then
-  src=''
-  dst=''
-  for a in "$@"; do
-    case "$a" in -*) continue ;; esac
-    src=$dst
-    dst=$a
-  done
-  if [ -n "$src" ] && [ -n "$dst" ]; then
-    if [ -f "$S/owners.log" ]; then
-      last_o=$(TARGET="$src" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { o = $2 } END { print o }' "$S/owners.log")
-      [ -z "$last_o" ] || printf '%s\\t%s\\n' "$dst" "$last_o" >> "$S/owners.log"
-    fi
-    if [ -f "$S/modes.log" ]; then
-      last_m=$(TARGET="$src" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { m = $2 } END { print m }' "$S/modes.log")
-      [ -z "$last_m" ] || printf '%s\\t%s\\n' "$dst" "$last_m" >> "$S/modes.log"
-    fi
-  fi
-fi
-exit $rc`,
-        { log: false },
-      );
+      if (isWin) {
+        harness.stub("chmod", "exit 0", { log: false });
+      }
 
       const dropped = isWin ? "-o|-g|-m" : "-o|-g";
       harness.stub(
         "install",
         `skip=no
 rec_owner=''
-rec_mode=''
 last_flag=''
 for a do
   shift
   if [ "$skip" = yes ]; then
     if [ "$last_flag" = -o ]; then rec_owner=$a; fi
-    if [ "$last_flag" = -m ]; then rec_mode=\${a#0}; fi
     skip=no
     last_flag=''
     continue
   fi
   case "$a" in
     ${dropped}) skip=yes; last_flag=$a; continue ;;
-    -m) set -- "$@" "$a"; last_flag=-m; continue ;;
   esac
-  if [ "$last_flag" = -m ]; then rec_mode=\${a#0}; last_flag=''; fi
   set -- "$@" "$a"
 done
 '${realInstall}' "$@"
@@ -949,7 +910,6 @@ if [ "$rc" -eq 0 ] && [ -n "$rec_owner" ]; then
   for a in "$@"; do
     case "$a" in -*|[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) continue ;; esac
     printf '%s\\t%s:%s\\n' "$a" "$rec_owner" "$rec_owner" >> "$S/owners.log"
-    [ -z "$rec_mode" ] || printf '%s\\t%s\\n' "$a" "$rec_mode" >> "$S/modes.log"
   done
 fi
 exit $rc`,
@@ -958,23 +918,7 @@ exit $rc`,
 
       harness.stub(
         "stat",
-        `resolve_uid_gid() {
-  target=$1
-  if [ -f "$S/owners.log" ]; then
-    last=$(TARGET="$target" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { o = $2 } END { print o }' "$S/owners.log")
-    case "$last" in
-      deploy|deploy:*) echo "1000 1000"; return 0 ;;
-      root|root:*) echo "0 0"; return 0 ;;
-      gamesrv-*|gamesrv-*:*) echo "42 42"; return 0 ;;
-      [0-9]*) u="\${last%%:*}"; echo "$u $u"; return 0 ;;
-    esac
-  fi
-  case "$target" in
-    */.tmux|*/srv/gamesrv/*) echo "42 42" ;;
-    *) echo "0 0" ;;
-  esac
-}
-if [ "$1" = -c ] && [ "$2" = "%u:%g:%a" ]; then
+        `if [ "$1" = -c ] && [ "$2" = "%u:%g:%a" ]; then
   case "$3" in
     */.tmux) echo 42:42:700 ;;
     */libexec/opscrew-linuxgsm-journal-*) echo 0:0:755 ;;
@@ -984,33 +928,16 @@ if [ "$1" = -c ] && [ "$2" = "%u:%g:%a" ]; then
   esac
   exit 0
 fi
-if [ "$1" = -c ] && [ "$2" = "%a %u %g" ]; then
-  target=$3
-  ug=$(resolve_uid_gid "$target")
-  ${
-    isWin
-      ? `mode=''
-  if [ -f "$S/modes.log" ]; then
-    mode=$(TARGET="$target" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { m = $2 } END { print m }' "$S/modes.log")
-  fi
-  [ -n "$mode" ] || mode=$('${realStat}' -c '%a' "$target")`
-      : `mode=$('${realStat}' -c '%a' "$target")`
-  }
-  echo "$mode $ug"
-  exit 0
-fi
-if [ "$1" = -c ] && [ "$2" = "%u" ]; then
-  ug=$(resolve_uid_gid "$3")
-  echo "\${ug%% *}"
-  exit 0
-fi
 exec '${realStat}' "$@"`,
         { log: false },
       );
 
       harness.stub(
         "systemctl",
-        `case "$1" in
+        `if [ "$1" = enable ] || [ "$1" = daemon-reload ]; then
+  if (: >&9) 2>/dev/null; then echo "fd 9 leaked to systemctl $1" >&2; exit 99; fi
+fi
+case "$1" in
   enable) touch "$S/enabled"; [ ! -f "$S/start-failed" ] || exit 1; touch "$S/active" ;;
   disable) rm -f "$S/enabled" ;;
   stop) [ -f "$S/stuck" ] || rm -f "$S/active" ;;
@@ -1300,6 +1227,79 @@ esac`,
         );
         expect(h.read(`${seedHome}/serverfiles/unrelated.bin`)).toBe("other game");
         expect(h.exists(`${seedHome}/armarserver`)).toBe(false);
+        expect(h.calls()).not.toContain(seedStart);
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("refuses pre-existing game files with an executable launcher when no matching seeded marker exists (B1)", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        h.write(`${seedHome}/serverfiles/existing.bin`, "existing native world");
+        h.write(`${seedHome}/armarserver`, "#!/bin/sh\nexit 0\n");
+        chmodSync(h.native(`${seedHome}/armarserver`), 0o750);
+
+        expect(runSeed(seedScripts.check).stdout).toContain("state=change");
+        const res = runSeed(seedScripts.apply);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toContain(
+          `Existing game files in ${h.posix(seedHome)} prevent seeding from migration ${MIGRATION_ID}`,
+        );
+        expect(h.read(`${seedHome}/serverfiles/existing.bin`)).toBe("existing native world");
+        expect(h.exists(`${seedHome}/serverfiles/profile/save.bin`)).toBe(false);
+        expect(h.exists(`/etc/opscrew/gamesrv/${SEED_APP}.seeded`)).toBe(false);
+        expect(h.calls()).not.toContain(seedStart);
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("skips re-extracting on idempotent re-apply after a successful seed with matching marker (B1)", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        const first = runSeed(seedScripts.apply);
+        expect(first.status, first.stderr).toBe(0);
+        expect(h.read(`/etc/opscrew/gamesrv/${SEED_APP}.seeded`)).toBe(`seed:${MIGRATION_ID}\n`);
+
+        // Simulate post-start save progress written after initial seed
+        h.write(`${seedHome}/serverfiles/profile/save.bin`, "POST-START-SAVE-v2");
+        h.clearCalls();
+        writeFileSync(h.native("/state/runuser.log"), "");
+
+        const rerun = runSeed(seedScripts.apply);
+        expect(rerun.status, rerun.stderr).toBe(0);
+        // Must preserve post-start save and NOT re-run tar extraction
+        expect(h.read(`${seedHome}/serverfiles/profile/save.bin`)).toBe("POST-START-SAVE-v2");
+        expect(h.read("/state/runuser.log") ?? "").not.toContain("tar");
+        expect(runSeed(seedScripts.verify).status).toBe(0);
+        expect(runSeed(seedScripts.check).stdout).toContain("state=in-place");
+      } finally {
+        tree.dispose();
+      }
+    }, 120_000);
+
+    it("re-checks Docker container state right before extraction to close TOCTOU window (I1)", () => {
+      const tree = prepareDockerArmarBackup();
+      try {
+        // First docker call (early preflight) sees a held 'created' container; second call
+        // (under lock right before extract) sees it transitioned to 'running'.
+        h.stub(
+          "docker",
+          `if [ ! -f "$S/docker-seen" ]; then
+  touch "$S/docker-seen"
+  echo "abc123def456 created"
+else
+  echo "abc123def456 running"
+fi`,
+        );
+
+        const res = runSeed(seedScripts.apply);
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toMatch(/still active or was started/i);
+        expect(h.exists(`${seedHome}/serverfiles`)).toBe(false);
+        expect(h.exists(`/etc/opscrew/gamesrv/${SEED_APP}.installing`)).toBe(false);
+        expect(h.exists(`/etc/opscrew/gamesrv/${SEED_APP}.seeded`)).toBe(false);
         expect(h.calls()).not.toContain(seedStart);
       } finally {
         tree.dispose();
