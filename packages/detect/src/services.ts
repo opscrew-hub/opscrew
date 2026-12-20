@@ -269,6 +269,7 @@ const DEPENDENCY_SERVICES: Record<DependencyEcosystem, Record<string, ServiceKin
     "neo4j.driver": ["neo4j"],
     cassandracsharpdriver: ["cassandra"],
   },
+  cargo: {},
 };
 
 const PRISMA_PROVIDERS: Record<string, ServiceKind> = {

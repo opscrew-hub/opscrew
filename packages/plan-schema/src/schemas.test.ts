@@ -2027,6 +2027,10 @@ describe("DeployPlan image build, deploy strategy, supply chain and deploy tags"
       rubyThreads?: number;
       rubyYjit?: boolean;
       rubyJemalloc?: boolean;
+      jvmMaxRamPercentage?: number;
+      javaNativeImage?: boolean;
+      goCgoEnabled?: boolean;
+      dotnetNativeAot?: boolean;
     }>();
     for (const probe of ["node", "python", "ruby", "php", "wget", "bash", "none"]) {
       expect(DeployPlanSchema.parse(withBuild(plan, { ...build, probe })).app.build?.probe).toBe(

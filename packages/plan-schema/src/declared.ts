@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { CapAddSchema, CompanionsSchema, checkDeclaredCompanions } from "./companions";
+import { COMPILED_BUILD_FIELDS, compiledBuildIssues } from "./compiled-runtime";
 import {
   ComponentNameSchema,
   CronJobSchema,
@@ -194,6 +195,14 @@ const DeclaredBuildSchema = z
       rubyYjit: "false turns YJIT off; left out, it is on with Ruby 3.3 and later.",
       rubyJemalloc: "false keeps Ruby's own memory allocator instead of jemalloc.",
     }),
+    ...declaredFields(COMPILED_BUILD_FIELDS, {
+      jvmMaxRamPercentage:
+        "JVM -XX:MaxRAMPercentage (10 to 95); left out, 75.0 in the hardened Java/Kotlin image.",
+      javaNativeImage: "true builds a GraalVM Native Image instead of a JVM JAR.",
+      goCgoEnabled: "true enables CGO (CGO_ENABLED=1) for Go builds that link C libraries.",
+      dotnetNativeAot:
+        "true publishes a .NET Native AOT binary on the chiseled runtime-deps image.",
+    }),
   })
   .superRefine((build, ctx) => {
     // Design fills in what is left out; a rule on a field not declared waits for the plan.
@@ -204,6 +213,9 @@ const DeclaredBuildSchema = z
       ctx.addIssue({ code: "custom", path: [path], message });
     }
     for (const { path, message } of rubyBuildIssues(build, "declared")) {
+      ctx.addIssue({ code: "custom", path: [path], message });
+    }
+    for (const { path, message } of compiledBuildIssues(build)) {
       ctx.addIssue({ code: "custom", path: [path], message });
     }
   });
