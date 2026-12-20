@@ -11,21 +11,28 @@
  * - Every ancestor and target path is checked with `[ ! -L ... ]` BEFORE any deletion; any
  *   symbolic link fails closed with zero deletions.
  * - Every filesystem deletion uses `rm -rf --one-file-system --`.
- * - Deletions inside the `deploy`-writable `/srv/apps/<app>` tree run via `runuser -u deploy`
- *   (falling back to root only if Docker created a root-owned bind-mount directory after
- *   re-verifying zero symlinks on every prefix).
+ * - Deletions inside the `deploy`-writable `/srv/apps/<app>` tree run exclusively via
+ *   `runuser -u deploy` with NO root fallback (eliminating TOCTOU races on deploy-owned trees).
  * - Every `docker compose` invocation pins `-p "$APP" -f "$COMPOSE_FILE"` and refuses Compose
  *   override files.
- * - `purge-source` refuses in both `check` and `apply` while the backup archive's SHA-256 differs
- *   from `state.json`, while `state.json` is aborted/rolled-back, or while the destination is not
- *   running.
+ * - `purge-source` enforces an explicit state allowlist (`cut-over` or `purging`), verifies the
+ *   archive SHA-256 against `state.json`, and verifies the destination is running before any
+ *   deletion. Before deleting any source data, it records `status: "purging"` in `state.json` so
+ *   an interruption mid-cleanup of `$MOVE_DIR` can resume cleanly without wedging.
+ * - `planGameMigrateFinish` (native source) and `planGameMigrateDiscard` (native destination)
+ *   place a hash-bound `guardOnly: true` `game-migrate` pre-check step FIRST, before any
+ *   `game-agent` or `linuxgsm` (`purgeData: true`) removal step can execute, require inspected
+ *   `currentLinuxGsm` facts (never fabricating them), and mark the returned `HostPlan` with
+ *   `deleteData: true` (enforced by `stepScripts` for `allowDestroy` gating).
  * - `discard` refuses in both `check` and `apply` unless `state.json` exists, matches this
- *   migration's identity, says `aborted` or `rolled-back`, and the destination is not running.
+ *   migration's identity, says `aborted` or `rolled-back`, and the destination is stopped.
  * - Constitution IV: never reads or prints game file contents, archive bytes, or secrets.
  */
 import { OpsCrewError } from "@opscrew/core";
 import { APPS_DIR } from "./constants";
 import {
+  dockerBackupDirIssue,
+  dockerDataDirIssue,
   GAME_MIGRATE_DIR_AND_LOCK_HELPERS,
   GAME_MIGRATE_ROOT_DIR,
   type GameMigrateStepParams,
@@ -48,44 +55,35 @@ import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep }
 export type GameMigrateEndPhase = "purge-source" | "discard";
 
 const MINUTE = 60_000;
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
-const FORBIDDEN_BACKUP_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
-
-function assertSafeRelativeSubdir(raw: string, label: string): string {
-  if (raw.length === 0 || raw.startsWith("/") || raw.includes("\\") || /[\r\n\0]/.test(raw)) {
-    throw new OpsCrewError("INVALID_INPUT", `Invalid ${label} "${raw}".`);
-  }
-  const segs = raw.split("/");
-  for (const seg of segs) {
-    if (
-      seg.length === 0 ||
-      seg === "." ||
-      seg === ".." ||
-      !SAFE_SEGMENT_RE.test(seg) ||
-      FORBIDDEN_BACKUP_SEGMENTS.has(seg.toLowerCase())
-    ) {
-      throw new OpsCrewError("INVALID_INPUT", `Invalid ${label} "${raw}".`);
-    }
-  }
-  return raw;
-}
 
 /** Docker game agent world backups folder: `/srv/apps/<app>/game-backups/<backupDir>`. */
 export function gameMigrateDockerBackupDir(app: string, backupDir: string): string {
   AppNameSchema.parse(app);
-  return `${APPS_DIR}/${app}/game-backups/${assertSafeRelativeSubdir(backupDir, "dockerBackupDir")}`;
+  const issue = dockerBackupDirIssue(backupDir);
+  if (issue !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid dockerBackupDir "${backupDir}": ${issue}.`);
+  }
+  return `${APPS_DIR}/${app}/game-backups/${backupDir}`;
 }
 
 /** Docker game agent control folder: `/srv/apps/<app>/game-control/<dataDir>`. */
 export function gameMigrateDockerControlDir(app: string, dataDir: string): string {
   AppNameSchema.parse(app);
-  return `${APPS_DIR}/${app}/game-control/${assertSafeRelativeSubdir(dataDir, "dockerDataDir")}`;
+  const issue = dockerDataDirIssue(dataDir);
+  if (issue !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid dockerDataDir "${dataDir}": ${issue}.`);
+  }
+  return `${APPS_DIR}/${app}/game-control/${dataDir}`;
 }
 
 /** Docker game agent typed-config recovery folder: `/srv/apps/<app>/game-config-recovery/<dataDir>`. */
 export function gameMigrateDockerRecoveryDir(app: string, dataDir: string): string {
   AppNameSchema.parse(app);
-  return `${APPS_DIR}/${app}/game-config-recovery/${assertSafeRelativeSubdir(dataDir, "dockerDataDir")}`;
+  const issue = dockerDataDirIssue(dataDir);
+  if (issue !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid dockerDataDir "${dataDir}": ${issue}.`);
+  }
+  return `${APPS_DIR}/${app}/game-config-recovery/${dataDir}`;
 }
 
 /** Extracts `<dataDir>` from a validated Docker game root (`/srv/apps/<app>/game-data/<dataDir>`). */
@@ -97,7 +95,12 @@ function dockerDataDirOf(app: string, dockerRoot: string): string {
       `Docker game data root "${dockerRoot}" must start with "${prefix}".`,
     );
   }
-  return assertSafeRelativeSubdir(dockerRoot.slice(prefix.length), "dockerDataDir");
+  const dataDir = dockerRoot.slice(prefix.length);
+  const issue = dockerDataDirIssue(dataDir);
+  if (issue !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid dockerDataDir "${dataDir}": ${issue}.`);
+  }
+  return dataDir;
 }
 
 /** Returns every ancestor path from `/srv` down to `target` inclusive for symlink validation. */
@@ -235,15 +238,18 @@ no_target_containers_running() {
   [ -z "$found" ]
 }
 all_target_containers_running() {
+  [ -n "$DOCKER_SERVICES" ] || return 1
   command -v docker >/dev/null 2>&1 || return 1
   out=$(docker ps -a --filter "label=com.docker.compose.project=$APP" --format '{{.Label "com.docker.compose.service"}}|{{.State}}' 2>/dev/null) || return 1
   missing=$(printf '%s\\n' "$out" | SVCS="$DOCKER_SERVICES" awk -F'|' '
     BEGIN {
       n = split(ENVIRON["SVCS"], arr, /[[:space:]]+/)
-      for (i = 1; i <= n; i++) if (arr[i] != "") need[arr[i]] = 1
+      count = 0
+      for (i = 1; i <= n; i++) if (arr[i] != "") { need[arr[i]] = 1; count++ }
     }
     $2 == "running" { running[$1] = 1 }
     END {
+      if (count == 0) { print "__empty__"; exit }
       for (s in need) if (!(s in running)) print s
     }')
   [ -z "$missing" ]
@@ -275,8 +281,8 @@ no_game_processes() {
 /**
  * Safe symlink-refusing removal helpers using `rm -rf --one-file-system --`:
  * - `safe_rm_deploy_target <target> <ancestor_prefixes...>` removes a path inside `/srv/apps/<app>`
- *   as `deploy` via `runuser`, falling back to root only for Docker-created root-owned mount
- *   directories after re-verifying zero symlinks on every prefix.
+ *   exclusively as `deploy` via `runuser` (zero root fallback, preventing TOCTOU symlink races in
+ *   deploy-writable trees).
  * - `safe_rm_root_target <target> <ancestor_prefixes...>` removes root-owned paths (`$MOVE_DIR`).
  */
 const SAFE_RM_HELPERS = `safe_rm_deploy_target() {
@@ -289,20 +295,8 @@ const SAFE_RM_HELPERS = `safe_rm_deploy_target() {
   if [ ! -e "$_sr_target" ]; then return 0; fi
   _sr_deploy_uid=$(id -u deploy 2>/dev/null || echo '')
   [ -n "$_sr_deploy_uid" ] || fail "The deploy user does not exist on this server."
-  if ! runuser -u deploy -- /bin/sh -c 'set -eu; [ ! -L "$1" ] || exit 3; rm -rf --one-file-system -- "$1"' opscrew "$_sr_target" </dev/null; then
-    _sr_t_uid=$(stat -c '%u' "$_sr_target" 2>/dev/null || echo '')
-    _sr_p_uid=$(stat -c '%u' "$(dirname "$_sr_target")" 2>/dev/null || echo '')
-    if [ "$_sr_t_uid" = "0" ] || [ "$_sr_p_uid" = "0" ]; then
-      for _sr_p in "$@"; do
-        [ ! -L "$_sr_p" ] || fail "Refusing a symbolic link at $_sr_p before deleting $_sr_target."
-      done
-      [ ! -L "$_sr_target" ] || fail "Refusing a symbolic link at $_sr_target."
-      rm -rf --one-file-system -- "$_sr_target" ||
-        fail "Could not delete $_sr_target: check whether a filesystem is mounted there, then try again."
-    else
-      fail "Could not delete $_sr_target as deploy: check permissions or whether a filesystem is mounted there, then try again."
-    fi
-  fi
+  runuser -u deploy -- /bin/sh -c 'set -eu; [ ! -L "$1" ] || exit 3; rm -rf --one-file-system -- "$1"' opscrew "$_sr_target" </dev/null ||
+    fail "Could not delete $_sr_target as deploy. If Docker created it as root, change its owner to deploy (or check for a mounted filesystem), then run the command again."
   [ ! -e "$_sr_target" ] && [ ! -L "$_sr_target" ] || fail "$_sr_target still exists after deletion."
 }
 safe_rm_root_target() {
@@ -423,13 +417,90 @@ native_unit_running || fail "Refusing to purge the Docker source: native destina
       : `command -v docker >/dev/null 2>&1 || fail "Docker is required to confirm the Docker destination services ($DOCKER_SERVICES) are running."
 all_target_containers_running || fail "Refusing to purge the native source: Docker destination services ($DOCKER_SERVICES) are not all running."`;
 
-  const stateGuardCheck = `state_status=$(read_verified_state_status) ||
+  // Explicit allowlist: only post-cutover (`cut-over`) or already-committed partial purge
+  // (`purging`) states may proceed. Any other state (`in-progress`, `aborted`, `rolled-back`,
+  // `finished`, missing, corrupt, mismatched) fails closed before any deletion.
+  const stateAndArchiveCheck = `state_status=$(read_verified_state_status) ||
   fail "Refusing to purge: migration state file $STATE_FILE is missing, corrupt, or does not match $APP ($MIGRATION_ID)."
 case "$state_status" in
-  aborted|rolled-back)
-    fail "Refusing to purge the source: migration $MIGRATION_ID is \\"$state_status\\". Use opscrew game migrate --discard to remove the failed attempt instead."
+  cut-over|purging) ;;
+  *)
+    fail "Refusing to purge the source: migration $MIGRATION_ID has status \\"$state_status\\" (only cut-over or purging migrations may be purged)."
     ;;
-esac`;
+esac
+if [ "$state_status" = cut-over ] || [ -e "$ARCHIVE_FILE" ]; then
+  verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
+fi`;
+
+  // Guard-only mode: runs BEFORE native `game-agent` and `linuxgsm` (`purgeData: true`) removal
+  // steps in `planGameMigrateFinish`. Verifies archive SHA-256, allowlisted state, and running
+  // destination, then commits `status: "purging"` into `state.json` under `flock -n 9` with ZERO
+  // deletions so any failed precondition aborts the plan before LinuxGSM touches native data.
+  if (p.guardOnly === true) {
+    return {
+      check: buildScript(
+        "game-migrate.purge-source.guard.check",
+        vars,
+        `${FAIL_FUNCTION}
+${GAME_MIGRATE_ARCHIVE_VERIFY_HELPER}
+${STATE_STATUS_HELPER}
+${DOCKER_END_HELPERS}
+${NATIVE_END_HELPERS}
+${renderNoLinkChecks(allGuardedPaths, "purge-source")}
+if ${allTargetsAbsentExpr}; then
+  echo state=in-place
+  exit 0
+fi
+${stateAndArchiveCheck}
+${destinationRunningCheck}
+if [ "$state_status" = purging ]; then
+  echo state=in-place
+  exit 0
+fi
+echo state=change`,
+        { tolerant: true },
+      ),
+      apply: buildScript(
+        "game-migrate.purge-source.guard.apply",
+        vars,
+        `trap '' HUP PIPE
+${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
+${GAME_MIGRATE_ARCHIVE_VERIFY_HELPER}
+${STATE_STATUS_HELPER}
+${DOCKER_END_HELPERS}
+${NATIVE_END_HELPERS}
+${renderNoLinkChecks(allGuardedPaths, "purge-source")}
+if ${allTargetsAbsentExpr}; then
+  exit 0
+fi
+[ -d "$MOVE_DIR" ] || fail "Refusing to purge: migration folder $MOVE_DIR is missing, so the backup archive cannot be verified."
+acquire_move_lock
+${stateAndArchiveCheck}
+${destinationRunningCheck}
+if [ "$state_status" != purging ]; then
+  update_move_state purge-source started "" purging
+fi`,
+      ),
+      verify: buildScript(
+        "game-migrate.purge-source.guard.verify",
+        vars,
+        `${FAIL_FUNCTION}
+${GAME_MIGRATE_ARCHIVE_VERIFY_HELPER}
+${STATE_STATUS_HELPER}
+${DOCKER_END_HELPERS}
+${NATIVE_END_HELPERS}
+${renderNoLinkChecks(allGuardedPaths, "purge-source")}
+if ${allTargetsAbsentExpr}; then
+  exit 0
+fi
+${stateAndArchiveCheck}
+[ "$state_status" = purging ] || fail "Migration state $STATE_FILE did not enter purging state." 5
+${destinationRunningCheck}`,
+      ),
+      doing: `verifying migration archive and running destination before purging "${p.app}"`,
+      timeoutMs: 2 * MINUTE,
+    };
+  }
 
   const dockerPurgeApply =
     p.fromRuntime === "docker"
@@ -478,8 +549,7 @@ if ${allTargetsAbsentExpr}; then
   echo state=in-place
   exit 0
 fi
-verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
-${stateGuardCheck}
+${stateAndArchiveCheck}
 ${destinationRunningCheck}
 echo state=change`,
       { tolerant: true },
@@ -500,9 +570,11 @@ if ${allTargetsAbsentExpr}; then
 fi
 [ -d "$MOVE_DIR" ] || fail "Refusing to purge: migration folder $MOVE_DIR is missing, so the backup archive cannot be verified."
 acquire_move_lock
-verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
-${stateGuardCheck}
+${stateAndArchiveCheck}
 ${destinationRunningCheck}
+if [ "$state_status" != purging ]; then
+  update_move_state purge-source started "" purging
+fi
 ${dockerPurgeApply}
 safe_rm_root_target "$MOVE_DIR" ${quotedArgs(movePrefixes)}`,
     ),
@@ -552,6 +624,54 @@ esac`;
       ? `no_target_containers_running || fail "Refusing to discard $DEST_ROOT: Docker destination services ($DOCKER_SERVICES) are still running."`
       : `! native_unit_running || fail "Refusing to discard migration $MIGRATION_ID: native destination $UNIT_NAME is still running."
 no_game_processes || fail "Refusing to discard migration $MIGRATION_ID: processes of $GAME_USER are still running."`;
+
+  // Guard-only mode: runs BEFORE native `game-agent` and `linuxgsm` (`purgeData: true`) removal
+  // steps in `planGameMigrateDiscard`. Read-only: fails closed in `check` if state is not
+  // `aborted`/`rolled-back` or native destination is still running, before LinuxGSM can stop or
+  // delete anything.
+  if (p.guardOnly === true) {
+    const guardCheck = `${FAIL_FUNCTION}
+${STATE_STATUS_HELPER}
+${DOCKER_END_HELPERS}
+${NATIVE_END_HELPERS}
+${renderNoLinkChecks(allGuardedPaths, "discard")}
+if ${allTargetsAbsentExpr}; then
+  echo state=in-place
+  exit 0
+fi
+${discardStatusCheck}
+${destinationStoppedCheck}
+echo state=in-place`;
+    return {
+      check: buildScript("game-migrate.discard.guard.check", vars, guardCheck, { tolerant: true }),
+      apply: buildScript(
+        "game-migrate.discard.guard.apply",
+        vars,
+        `${FAIL_FUNCTION}
+${STATE_STATUS_HELPER}
+${DOCKER_END_HELPERS}
+${NATIVE_END_HELPERS}
+${renderNoLinkChecks(allGuardedPaths, "discard")}
+if ${allTargetsAbsentExpr}; then exit 0; fi
+${discardStatusCheck}
+${destinationStoppedCheck}`,
+      ),
+      verify: buildScript(
+        "game-migrate.discard.guard.verify",
+        vars,
+        `${FAIL_FUNCTION}
+${STATE_STATUS_HELPER}
+${DOCKER_END_HELPERS}
+${NATIVE_END_HELPERS}
+${renderNoLinkChecks(allGuardedPaths, "discard")}
+if ${allTargetsAbsentExpr}; then exit 0; fi
+${discardStatusCheck}
+${destinationStoppedCheck}`,
+      ),
+      doing: `verifying aborted or rolled-back migration state before discarding "${p.app}"`,
+      timeoutMs: 2 * MINUTE,
+    };
+  }
 
   const dockerDestRemove =
     p.toRuntime === "docker"
@@ -619,9 +739,9 @@ ${dockerDestVerify}
 
 export interface PlanGameMigrateFinishOptions {
   /**
-   * Optional inspected LinuxGSM facts for a native source. When omitted for a native source,
-   * both the native agent removal (with `keepBounds: true`) and `linuxgsm` removal (with
-   * `purgeData: true`) are scheduled before `game-migrate` (`purge-source`).
+   * Inspected LinuxGSM facts from `inspectLinuxGsm` for a native source (`fromRuntime === "linuxgsm"`).
+   * Required when `fromRuntime === "linuxgsm"` so OpsCrew never fabricates host state when deciding
+   * whether to remove the native game agent and LinuxGSM files.
    */
   readonly currentLinuxGsm?: LinuxGsmFacts | undefined;
   /**
@@ -632,20 +752,25 @@ export interface PlanGameMigrateFinishOptions {
 }
 
 /**
- * Builds the deterministic, hash-bindable finish {@link HostPlan} (`--finish`, FR-9228, D4):
- * - For a native source (`fromRuntime === "linuxgsm"`), schedules the native agent removal
- *   (keeping `/etc/opscrew/game-agent/<app>/bounds.json` for the Docker destination) and the
- *   `linuxgsm` removal with `purgeData: true` FIRST, followed by `game-migrate` (`purge-source`)
- *   to remove the move's folder.
- * - For a Docker source (`fromRuntime === "docker"`), schedules `game-migrate` (`purge-source`)
- *   to remove any recreated held containers, the Docker source folders and marker, and the move's
- *   folder.
+ * Builds the deterministic, hash-bindable destructive finish {@link HostPlan} (`--finish`,
+ * `deleteData: true`, FR-9228, D4):
+ * - For a native source (`fromRuntime === "linuxgsm"`):
+ *   1. `game-migrate` (`phase: "purge-source", guardOnly: true`): verifies the backup archive
+ *      SHA-256, allowlisted state (`cut-over` or `purging`), and running Docker destination, then
+ *      marks `state.json` as `purging` before any destructive removal runs;
+ *   2. native agent removal (`keepBounds: true`, when `currentLinuxGsm` shows it installed) and
+ *      `linuxgsm` removal with `purgeData: true`;
+ *   3. `game-migrate` (`phase: "purge-source"`): removes the move's folder.
+ * - For a Docker source (`fromRuntime === "docker"`):
+ *   1. `game-migrate` (`phase: "purge-source"`): verifies preconditions, marks `purging`, removes
+ *      any recreated held containers, the Docker source folders and marker, and the move's folder.
  */
 export function planGameMigrateFinish(
   rawParams: GameMigrateStepParams,
   options: PlanGameMigrateFinishOptions = {},
 ): HostPlan {
-  const p = parseGameMigrateStepParams({ ...rawParams, phase: "purge-source" });
+  const { guardOnly: _dropGuard, ...cleanRaw } = rawParams;
+  const p = parseGameMigrateStepParams({ ...cleanRaw, phase: "purge-source" });
   const purgeStep: HostStep = {
     id: "game-migrate",
     scope: "app",
@@ -657,32 +782,42 @@ export function planGameMigrateFinish(
     params: p,
   };
 
-  const steps: HostStep[] =
-    p.fromRuntime === "linuxgsm"
-      ? [
-          ...planLinuxGsm({
-            app: p.app,
-            enabled: false,
-            purgeData: true,
-            keepAgentBounds: options.keepAgentBounds ?? true,
-            current: options.currentLinuxGsm ?? {
-              userPresent: true,
-              homePresent: true,
-              tmuxDirPresent: true,
-              serverScriptPresent: true,
-              gameFilesPresent: true,
-              unitActive: false,
-              nativeAgentPresent: true,
-            },
-          }).steps,
-          purgeStep,
-        ]
-      : [purgeStep];
+  let steps: HostStep[];
+  if (p.fromRuntime === "linuxgsm") {
+    if (options.currentLinuxGsm === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `planGameMigrateFinish requires inspected currentLinuxGsm facts for native source "${p.app}".`,
+        { hint: "Run inspectLinuxGsm on the server before building the finish host plan." },
+      );
+    }
+    const guardStep: HostStep = {
+      id: "game-migrate",
+      scope: "app",
+      state: "change",
+      title: `Verify migration backup and running Docker destination before removing native source "${p.app}" (${p.id})`,
+      params: { ...p, guardOnly: true },
+    };
+    steps = [
+      guardStep,
+      ...planLinuxGsm({
+        app: p.app,
+        enabled: false,
+        purgeData: true,
+        keepAgentBounds: options.keepAgentBounds ?? true,
+        current: options.currentLinuxGsm,
+      }).steps,
+      purgeStep,
+    ];
+  } else {
+    steps = [purgeStep];
+  }
 
   return {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
     app: p.app,
+    deleteData: true,
     findings: [],
     steps,
   };
@@ -690,9 +825,9 @@ export function planGameMigrateFinish(
 
 export interface PlanGameMigrateDiscardOptions {
   /**
-   * Optional inspected LinuxGSM facts for a native destination. When present with
-   * `nativeAgentPresent: true`, removes the native agent (keeping the Docker source's bounds
-   * manifest) before removing LinuxGSM with `purgeData: true`.
+   * Inspected LinuxGSM facts from `inspectLinuxGsm` for a native destination
+   * (`toRuntime === "linuxgsm"`). Required when `toRuntime === "linuxgsm"` so OpsCrew never
+   * fabricates host state when deciding whether to remove the native agent and LinuxGSM files.
    */
   readonly currentLinuxGsm?: LinuxGsmFacts | undefined;
   /**
@@ -703,18 +838,25 @@ export interface PlanGameMigrateDiscardOptions {
 }
 
 /**
- * Builds the deterministic, hash-bindable discard {@link HostPlan} (`--discard`, FR-9229):
- * - For a native destination (`toRuntime === "linuxgsm"`), schedules the `linuxgsm` removal with
- *   `purgeData: true` (and native agent removal keeping bounds when installed) FIRST, followed by
- *   `game-migrate` (`discard`) to remove the attempt's folder.
- * - For a Docker destination (`toRuntime === "docker"`), schedules `game-migrate` (`discard`) to
- *   remove the destination folder filled by that attempt and then that attempt's folder.
+ * Builds the deterministic, hash-bindable destructive discard {@link HostPlan} (`--discard`,
+ * `deleteData: true`, FR-9229):
+ * - For a native destination (`toRuntime === "linuxgsm"`):
+ *   1. `game-migrate` (`phase: "discard", guardOnly: true`): verifies `state.json` says `aborted`
+ *      or `rolled-back` and the native destination is stopped BEFORE any `linuxgsm` removal step
+ *      can stop or delete anything;
+ *   2. native agent removal (`keepBounds: true`, when installed) and `linuxgsm` removal with
+ *      `purgeData: true`;
+ *   3. `game-migrate` (`phase: "discard"`): removes the attempt's folder.
+ * - For a Docker destination (`toRuntime === "docker"`):
+ *   1. `game-migrate` (`phase: "discard"`): removes the destination folder filled by that attempt
+ *      and then that attempt's folder.
  */
 export function planGameMigrateDiscard(
   rawParams: GameMigrateStepParams,
   options: PlanGameMigrateDiscardOptions = {},
 ): HostPlan {
-  const p = parseGameMigrateStepParams({ ...rawParams, phase: "discard" });
+  const { guardOnly: _dropGuard, ...cleanRaw } = rawParams;
+  const p = parseGameMigrateStepParams({ ...cleanRaw, phase: "discard" });
   const discardStep: HostStep = {
     id: "game-migrate",
     scope: "app",
@@ -726,24 +868,42 @@ export function planGameMigrateDiscard(
     params: p,
   };
 
-  const steps: HostStep[] =
-    p.toRuntime === "linuxgsm"
-      ? [
-          ...planLinuxGsm({
-            app: p.app,
-            enabled: false,
-            purgeData: true,
-            keepAgentBounds: options.keepAgentBounds ?? true,
-            current: options.currentLinuxGsm,
-          }).steps,
-          discardStep,
-        ]
-      : [discardStep];
+  let steps: HostStep[];
+  if (p.toRuntime === "linuxgsm") {
+    if (options.currentLinuxGsm === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `planGameMigrateDiscard requires inspected currentLinuxGsm facts for native destination "${p.app}".`,
+        { hint: "Run inspectLinuxGsm on the server before building the discard host plan." },
+      );
+    }
+    const guardStep: HostStep = {
+      id: "game-migrate",
+      scope: "app",
+      state: "change",
+      title: `Verify aborted or rolled-back state and stopped native destination before discarding "${p.app}" (${p.id})`,
+      params: { ...p, guardOnly: true },
+    };
+    steps = [
+      guardStep,
+      ...planLinuxGsm({
+        app: p.app,
+        enabled: false,
+        purgeData: true,
+        keepAgentBounds: options.keepAgentBounds ?? true,
+        current: options.currentLinuxGsm,
+      }).steps,
+      discardStep,
+    ];
+  } else {
+    steps = [discardStep];
+  }
 
   return {
     schemaVersion: HOST_PLAN_SCHEMA_VERSION,
     purpose: "setup",
     app: p.app,
+    deleteData: true,
     findings: [],
     steps,
   };

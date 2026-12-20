@@ -64,10 +64,11 @@ export const GAME_MIGRATE_PHASES = [
 ] as const;
 export type GameMigratePhase = (typeof GAME_MIGRATE_PHASES)[number];
 
-/** Recorded lifecycle status inside `<id>/state.json` (FR-9230, plan.md D9). */
+/** Recorded lifecycle status inside `<id>/state.json` (FR-9230, plan.md D9, T9208). */
 export const GAME_MIGRATE_STATUSES = [
   "in-progress",
   "cut-over",
+  "purging",
   "finished",
   "aborted",
   "rolled-back",
@@ -160,12 +161,17 @@ export function gameMigrateNativeRoot(app: string): string {
   return linuxGsmHomeDir(app);
 }
 
-function dockerDataDirIssue(dataDir: string): string | undefined {
-  if (dataDir.length === 0) return "must be a non-empty data folder name";
-  if (dataDir.includes("\\") || dataDir.includes("\0") || /[\r\n]/.test(dataDir)) {
+const FORBIDDEN_BACKUP_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
+
+function dockerRelativeSubdirIssue(dir: string, kind: "data" | "backup"): string | undefined {
+  if (dir.length === 0) return `must be a non-empty ${kind} folder name`;
+  if (dir.includes("\\") || dir.includes("\0") || /[\r\n]/.test(dir)) {
     return "must use forward slashes with no control characters";
   }
-  const segments = dataDir.split("/");
+  if (dir.startsWith("/")) {
+    return `must be a relative path under game-${kind === "data" ? "data" : "backups"}, not an absolute path`;
+  }
+  const segments = dir.split("/");
   for (const seg of segments) {
     if (seg.length === 0) return "must not contain empty path segments or a trailing slash";
     if (seg === "..") return "must not contain .. path traversal";
@@ -173,37 +179,27 @@ function dockerDataDirIssue(dataDir: string): string | undefined {
     if (!SAFE_DATA_DIR_SEGMENT_RE.test(seg)) {
       return `contains disallowed characters in "${seg}"`;
     }
+    if (kind === "backup" && FORBIDDEN_BACKUP_SEGMENTS.has(seg.toLowerCase())) {
+      return `must not contain forbidden segment "${seg}"`;
+    }
   }
-  const first = (segments[0] ?? "").toLowerCase();
-  if (RESERVED_DATA_DIRS.has(first) || first.startsWith("game-agent")) {
-    return `must not use reserved OpsCrew runtime name "${first}"`;
+  if (kind === "data") {
+    const first = (segments[0] ?? "").toLowerCase();
+    if (RESERVED_DATA_DIRS.has(first) || first.startsWith("game-agent")) {
+      return `must not use reserved OpsCrew runtime name "${first}"`;
+    }
   }
   return undefined;
 }
 
-const FORBIDDEN_BACKUP_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
+/** Validates a Docker `game-data/<dataDir>` relative path segment list (shared with `game-migrate-end.ts`). */
+export function dockerDataDirIssue(dataDir: string): string | undefined {
+  return dockerRelativeSubdirIssue(dataDir, "data");
+}
 
-function dockerBackupDirIssue(backupDir: string): string | undefined {
-  if (backupDir.length === 0) return "must be a non-empty backup folder name";
-  if (backupDir.includes("\\") || backupDir.includes("\0") || /[\r\n]/.test(backupDir)) {
-    return "must use forward slashes with no control characters";
-  }
-  if (backupDir.startsWith("/")) {
-    return "must be a relative path under game-backups, not an absolute path";
-  }
-  const segments = backupDir.split("/");
-  for (const seg of segments) {
-    if (seg.length === 0) return "must not contain empty path segments or a trailing slash";
-    if (seg === "..") return "must not contain .. path traversal";
-    if (seg === ".") return "must not contain . path segments";
-    if (!SAFE_DATA_DIR_SEGMENT_RE.test(seg)) {
-      return `contains disallowed characters in "${seg}"`;
-    }
-    if (FORBIDDEN_BACKUP_SEGMENTS.has(seg.toLowerCase())) {
-      return `must not contain forbidden segment "${seg}"`;
-    }
-  }
-  return undefined;
+/** Validates a Docker `game-backups/<backupDir>` relative path segment list (shared with `game-migrate-end.ts`). */
+export function dockerBackupDirIssue(backupDir: string): string | undefined {
+  return dockerRelativeSubdirIssue(backupDir, "backup");
 }
 
 function validateRootPath(
@@ -304,10 +300,17 @@ export const GameMigrateStepParamsSchema = z
     }),
     /**
      * Optional relative subdirectory under `/srv/apps/<app>/game-backups/<dir>` (from the Docker
-     * agent's `backupLimits.dir`). Bound into the host plan hash when present so `purge-source`
-     * deletes only the approved backup folder (FR-9228, T9208).
+     * agent's `backupLimits.dir`). Valid only when `fromRuntime === "docker"` and bound into the
+     * host plan hash when present so `purge-source` deletes only the approved backup folder
+     * (FR-9228, T9208).
      */
     dockerBackupDir: z.string().min(1).optional(),
+    /**
+     * When `true` on `purge-source` or `discard`, runs only the precondition guard (verifying
+     * archive SHA-256 / state / runtime before any destructive `linuxgsm` or `game-agent` removal
+     * step executes in the same host plan; deletes nothing).
+     */
+    guardOnly: z.literal(true).optional(),
   })
   .superRefine((p, ctx) => {
     if (p.fromRuntime === p.toRuntime) {
@@ -417,16 +420,34 @@ export const GameMigrateStepParamsSchema = z
       });
     }
 
-    // Validate optional Docker backup folder relative path
+    // Validate optional Docker backup folder relative path (Docker sources only)
     if (p.dockerBackupDir !== undefined) {
-      const backupIssue = dockerBackupDirIssue(p.dockerBackupDir);
-      if (backupIssue !== undefined) {
+      if (p.fromRuntime === "linuxgsm") {
         ctx.addIssue({
           code: "custom",
           path: ["dockerBackupDir"],
-          message: backupIssue,
+          message:
+            'is only valid when fromRuntime is "docker"; omit dockerBackupDir for a native LinuxGSM source',
         });
+      } else {
+        const backupIssue = dockerBackupDirIssue(p.dockerBackupDir);
+        if (backupIssue !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["dockerBackupDir"],
+            message: backupIssue,
+          });
+        }
       }
+    }
+
+    // Validate optional guardOnly flag (only for purge-source and discard)
+    if (p.guardOnly === true && p.phase !== "purge-source" && p.phase !== "discard") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["guardOnly"],
+        message: 'is only valid for the "purge-source" and "discard" phases',
+      });
     }
   });
 export type GameMigrateStepParams = z.infer<typeof GameMigrateStepParamsSchema>;
@@ -1046,7 +1067,7 @@ else
           sub(/^"toRoot"[[:space:]]*:[[:space:]]*"/, "", tr)
           sub(/"$/, "", tr)
           if (tr != dest_root) exit
-          if (match(buf, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|aborted|rolled-back)"/)) {
+          if (match(buf, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|purging|aborted|rolled-back)"/)) {
             s = substr(buf, RSTART, RLENGTH)
             sub(/^"status"[[:space:]]*:[[:space:]]*"/, "", s)
             sub(/"$/, "", s)
@@ -1055,7 +1076,7 @@ else
         }' "$sf" 2>/dev/null)
       if [ -n "$st" ]; then
         case "$st" in
-          in-progress|cut-over) prio=2 ;;
+          in-progress|cut-over|purging) prio=2 ;;
           *) prio=1 ;;
         esac
         # buildScript exports LC_ALL=C so glob expansion visits m-YYYYMMDD-xxxxxx in ascending order; >= breaks ties to newest id.
