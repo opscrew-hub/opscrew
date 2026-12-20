@@ -71,7 +71,8 @@ function startEventMode(ctx: CliContext, flags: UiFlags, actionCommand: Command)
       { hint: "Add --ui-client <name>, such as --ui-client opscrew-vscode." },
     );
   }
-  if (actionCommand.opts<{ yes?: boolean }>().yes === true) {
+  // A parent command's `--yes` counts too (`opscrew <group> --yes <command>`).
+  if (actionCommand.optsWithGlobals<{ yes?: boolean }>().yes === true) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       "--ui events never approves by itself, so it does not go with --yes.",

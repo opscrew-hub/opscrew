@@ -410,6 +410,18 @@ describe("event mode (--ui events)", () => {
     expect(yes.ctx.errors).toContain("does not go with --yes");
     expect(yes.client.chunks).toEqual([]);
 
+    // A --yes a parent command takes counts too: `opscrew group --yes change`.
+    const ctx = createTestContext({ cwd: dir });
+    const client = eventClient();
+    withServices(ctx, client.services);
+    const program = createProgram(ctx);
+    const action = vi.fn();
+    program.command("group").option("--yes").command("change").action(action);
+    expect(await runProgram(program, events("group", "--yes", "change"), ctx)).toBe(2);
+    expect(action).not.toHaveBeenCalled();
+    expect(ctx.errors).toContain("does not go with --yes");
+    expect(client.chunks).toEqual([]);
+
     const mcp = await run("mcp");
     expect(mcp.code).toBe(2);
     expect(mcp.ctx.errors).toContain("`opscrew mcp` uses standard input and output");
