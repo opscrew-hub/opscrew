@@ -172,6 +172,85 @@ describe("game-migrate plans & RUNTIME_FIELDS (T9209, D1, FR-9210)", () => {
       },
     });
     expect(nonRuntimePlanDiff(docker, changedDataDir)).toContain("gameServer.agent.dataDir");
+
+    // B5: pure `serverfiles/` rebase on worldDir & buildMarkerPath passes; changing them is refused.
+    const changedWorldDir = DeployPlanSchema.parse({
+      ...native,
+      gameServer: {
+        ...native.gameServer,
+        agent: {
+          ...baseAgent,
+          worldDir: "other-profile",
+        },
+      },
+    });
+    expect(nonRuntimePlanDiff(docker, changedWorldDir)).toContain("gameServer.agent.worldDir");
+
+    const dockerWithUpdate = DeployPlanSchema.parse({
+      ...docker,
+      gameServer: {
+        ...docker.gameServer,
+        agent: {
+          ...docker.gameServer?.agent,
+          enabled: true,
+          dataDir: "data",
+          appDataPath: "/data",
+          console: "linuxgsm",
+          allowedActions: ["status", "start", "stop", "restart", "world-backup", "game-update"],
+          worldDir: "serverfiles/profile",
+          backupLimits: { dir: "world-backups", maxCount: 10, minFreeDiskMb: 1024 },
+          updateLimits: {
+            minIntervalSeconds: 300,
+            requireBackupFirst: true,
+            buildMarkerPath: "serverfiles/build.txt",
+          },
+          query: { protocol: "a2s", port: 17777 },
+        },
+      },
+    });
+    const nativeWithRebasedMarker = DeployPlanSchema.parse({
+      ...native,
+      gameServer: {
+        ...native.gameServer,
+        agent: {
+          ...baseAgent,
+          allowedActions: ["status", "start", "stop", "restart", "world-backup", "game-update"],
+          worldDir: "profile",
+          updateLimits: {
+            minIntervalSeconds: 300,
+            requireBackupFirst: true,
+            buildMarkerPath: "build.txt",
+          },
+        },
+      },
+    });
+    expect(nonRuntimePlanDiff(dockerWithUpdate, nativeWithRebasedMarker)).toEqual([]);
+
+    const nativeWithChangedMarker = DeployPlanSchema.parse({
+      ...nativeWithRebasedMarker,
+      gameServer: {
+        ...nativeWithRebasedMarker.gameServer,
+        agent: {
+          ...nativeWithRebasedMarker.gameServer?.agent,
+          enabled: true,
+          dataDir: "data",
+          appDataPath: "/game-data",
+          console: "linuxgsm",
+          allowedActions: ["status", "start", "stop", "restart", "world-backup", "game-update"],
+          worldDir: "profile",
+          backupLimits: { dir: "world-backups", maxCount: 10, minFreeDiskMb: 1024 },
+          updateLimits: {
+            minIntervalSeconds: 300,
+            requireBackupFirst: true,
+            buildMarkerPath: "other-build.txt",
+          },
+          query: { protocol: "a2s", port: 17777 },
+        },
+      },
+    });
+    expect(nonRuntimePlanDiff(dockerWithUpdate, nativeWithChangedMarker)).toContain(
+      "gameServer.agent.updateLimits.buildMarkerPath",
+    );
   });
 
   it("lists the Compose services mounting game-data/<dataDir> deterministically", async () => {

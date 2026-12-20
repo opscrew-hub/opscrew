@@ -255,6 +255,7 @@ export function evaluateDiskSpace(
   const carriedBytes = accounting.diskUpperBoundBytes;
   const isUpperBoundEstimate = accounting.unsplitLgsmBytes > 0;
   const reserveBytes = diskReserveBytes(source, destination);
+  // `diskFree.*.filesystem` is the `df -P` source device (e.g. `/dev/sda1`).
   const backupDf = inspect.diskFree.backup;
   const destDf = inspect.diskFree.destination;
   const sameFilesystem =

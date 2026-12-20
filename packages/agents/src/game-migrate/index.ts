@@ -32,7 +32,7 @@ export {
   assertNoGameMigrationRefusals,
   type CarriedByteAccounting as GameMigrationCarriedByteAccounting,
   computeCarriedByteAccounting as computeGameMigrationCarriedByteAccounting,
-  computeCarriedBytes as computeGameMigrationCarriedBytes,
+  computeCarriedBytes as computeGameMigrationDiskUpperBoundBytes,
   type DiskSpaceCheck as GameMigrationDiskSpaceCheck,
   diskReserveBytes as gameMigrationDiskReserveBytes,
   evaluateDiskSpace as evaluateGameMigrationDiskSpace,

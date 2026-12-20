@@ -763,10 +763,22 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
   });
 
   it("refuses when a destination agent path names nothing in the carried set after renames", async () => {
-    // Docker -> native forgetting to strip `serverfiles/` from worldDir
+    // Docker -> native where worldDir has double `serverfiles/` prefix (matching source canonically
+    // so the carried-set check fires directly)
     await expectRefusedWithNoChanges(
       {
         direction: "docker-to-native",
+        mutateSource: (src) =>
+          DeployPlanSchema.parse({
+            ...src,
+            gameServer: {
+              ...src.gameServer,
+              agent: {
+                ...requireAgent(src),
+                worldDir: "serverfiles/serverfiles/profile",
+              },
+            },
+          }),
         mutateDest: (dest) =>
           DeployPlanSchema.parse({
             ...dest,
@@ -784,12 +796,12 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
       /serverfiles|profile/i,
     );
 
-    // Native -> Docker with existingCarriedPaths missing writableConfigs path
+    // Native -> Docker with existingCarriedPaths missing worldDir path (matching canonically)
     await expectRefusedWithNoChanges(
       {
         gameId: "vhserver",
         direction: "native-to-docker",
-        existingCarriedPaths: new Set(["serverfiles/worlds"]),
+        existingCarriedPaths: new Set(["serverfiles/other-worlds"]),
         mutateDest: (dest) =>
           DeployPlanSchema.parse({
             ...dest,
@@ -798,13 +810,13 @@ describe("game-migrate refusals (T9209, FR-9212, SC-9205)", () => {
               agent: {
                 ...requireAgent(dest),
                 allowedActions: ["status", "start", "stop", "restart", "world-backup"],
-                worldDir: "missing-dir/worlds",
+                worldDir: "serverfiles/worlds",
               },
             },
           }),
       },
       "agent-paths-not-carried",
-      /worldDir.*missing-dir\/worlds/i,
+      /worldDir.*serverfiles\/worlds/i,
       /carried set|opscrew\/plan\.yaml/i,
     );
 

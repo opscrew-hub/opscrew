@@ -203,13 +203,22 @@ export function diffObjectPaths(a: unknown, b: unknown, prefix = ""): string[] {
   return [prefix || "(root)"];
 }
 
+/** Normalizes an agent-relative path to its home-relative path (`serverfiles/<p>` natively, `<p>` in Docker). */
+function canonicalAgentHomePath(
+  rawPath: string | undefined,
+  runtime: "docker" | "linuxgsm",
+): string | undefined {
+  if (rawPath === undefined) return undefined;
+  const norm = normalizeGameRelativePath(rawPath);
+  return runtime === "linuxgsm" ? `serverfiles/${norm}` : norm;
+}
+
 /** Normalizes a `writableConfigs` entry to a home-relative path so rebased grants compare equal. */
 function canonicalWritableConfig(
   entry: GameServerWritableConfig,
   runtime: "docker" | "linuxgsm",
 ): Record<string, unknown> {
-  const normPath = normalizeGameRelativePath(entry.path);
-  const homePath = runtime === "linuxgsm" ? `serverfiles/${normPath}` : normPath;
+  const homePath = canonicalAgentHomePath(entry.path, runtime) ?? entry.path;
   if ("allowedKeys" in entry) {
     return {
       path: homePath,
@@ -256,14 +265,29 @@ export function nonRuntimePlanDiff(
     path.startsWith("gameServer.agent.allowedActions[") ? "gameServer.agent.allowedActions" : path,
   );
 
-  // When `gameServer.agent.writableConfigs` was stripped as a runtime-rebased field, still verify
-  // that the underlying grants (rebased paths, allowedKeys, typed fields) did not widen or change.
-  if (runtimeFields.includes("gameServer.agent.writableConfigs")) {
-    const srcAgent = gameServerAgentOf(source);
-    const dstAgent = gameServerAgentOf(destination);
-    if (srcAgent !== undefined && dstAgent !== undefined) {
-      const srcRuntime = gameServerRuntimeOf(source);
-      const dstRuntime = gameServerRuntimeOf(destination);
+  // Compare runtime-rebased agent paths (`worldDir`, `updateLimits.buildMarkerPath`, and
+  // `writableConfigs`) canonically after rebasing `serverfiles/` vs `/data`: pure rebasing is
+  // allowed, while pointing at a different world/marker/config or widening grants is refused.
+  const srcAgent = gameServerAgentOf(source);
+  const dstAgent = gameServerAgentOf(destination);
+  if (srcAgent !== undefined && dstAgent !== undefined) {
+    const srcRuntime = gameServerRuntimeOf(source);
+    const dstRuntime = gameServerRuntimeOf(destination);
+    if (
+      runtimeFields.includes("gameServer.agent.worldDir") &&
+      canonicalAgentHomePath(srcAgent.worldDir, srcRuntime) !==
+        canonicalAgentHomePath(dstAgent.worldDir, dstRuntime)
+    ) {
+      diffs.push("gameServer.agent.worldDir");
+    }
+    if (
+      runtimeFields.includes("gameServer.agent.updateLimits.buildMarkerPath") &&
+      canonicalAgentHomePath(srcAgent.updateLimits?.buildMarkerPath, srcRuntime) !==
+        canonicalAgentHomePath(dstAgent.updateLimits?.buildMarkerPath, dstRuntime)
+    ) {
+      diffs.push("gameServer.agent.updateLimits.buildMarkerPath");
+    }
+    if (runtimeFields.includes("gameServer.agent.writableConfigs")) {
       const srcConfigs = (srcAgent.writableConfigs ?? [])
         .map((c) => canonicalWritableConfig(c, srcRuntime))
         .sort((a, b) => String(a.path).localeCompare(String(b.path)));

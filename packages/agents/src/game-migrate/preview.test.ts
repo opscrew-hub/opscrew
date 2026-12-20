@@ -421,10 +421,15 @@ describe("game-migrate preview & --plan-only (T9209, FR-9210, FR-9211)", () => {
     expect("STEAM_API_KEY" in (result.preview.imageEnv ?? {})).toBe(false);
     expect("RCON_PASSWORD" in (result.preview.imageEnv ?? {})).toBe(false);
     expect("UNEXPECTED_ENV" in (result.preview.imageEnv ?? {})).toBe(false);
+    expect("STEAM_API_KEY" in result.inspect.imageEnv).toBe(false);
+    expect("RCON_PASSWORD" in result.inspect.imageEnv).toBe(false);
+    expect("UNEXPECTED_ENV" in result.inspect.imageEnv).toBe(false);
     expect(result.text).not.toContain(leakedSecret);
     expect(result.text).not.toContain("STEAM_API_KEY");
     expect(JSON.stringify(result.preview)).not.toContain(leakedSecret);
     expect(JSON.stringify(result.preview)).not.toContain("STEAM_API_KEY");
+    expect(JSON.stringify(result.inspect)).not.toContain(leakedSecret);
+    expect(JSON.stringify(result.inspect)).not.toContain("STEAM_API_KEY");
   });
 
   it("uses exact lgsm/config-lgsm bytes when reported separately without upper-bound inflation (B3)", async () => {

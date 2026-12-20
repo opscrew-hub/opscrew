@@ -638,8 +638,12 @@ export async function previewGameMigration(
   });
   assertNoGameMigrationRefusals(staticRefusals);
 
-  // Step 2: read-only server inspection.
-  const inspect = await options.inspect({ source, destination });
+  // Step 2: read-only server inspection (allowlist imageEnv immediately so raw keys never leak).
+  const rawInspect = await options.inspect({ source, destination });
+  const inspect: GameMigrateInspectResult = {
+    ...rawInspect,
+    imageEnv: sanitizeImageEnv(rawInspect.imageEnv),
+  };
 
   // Step 3: outside A2S_INFO baseline probe against the source plan's query port (never dest's).
   const sourceQuery = gameServerAgentOf(source)?.query;
