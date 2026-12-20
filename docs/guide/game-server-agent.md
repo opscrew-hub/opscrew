@@ -835,9 +835,11 @@ vary by game and config:
   agent sends to `app:<port>`.
 - **Not a public port:** the query stays local to the server. OpsCrew does not publish the port,
   open a firewall rule, or add a proxy route for it.
-- **Binding:** a game that binds its query socket to one public IP address only will not answer on
-  loopback and reads `unavailable`. Bind the game's query listener to all addresses (`0.0.0.0`) or to
-  loopback (`127.0.0.1`).
+- **Binding:** on native LinuxGSM, a game that binds its query socket to one public IP address
+  only will not answer on loopback and reads `unavailable` — bind it to all addresses (`0.0.0.0`)
+  or to loopback (`127.0.0.1`). In Docker, bind the game's query listener to all addresses
+  (`0.0.0.0`) inside the container, because loopback inside the container is unreachable from the
+  agent over `game-query`.
 
 ### The `status` reply and states
 
@@ -870,9 +872,10 @@ When `query` is configured, `status` keeps every field it already returned (`ok`
   - `stopped`: the game is not running, so nothing was sent. Start the game to get counts again.
   - `unavailable`: the game did not answer within 1.5 seconds or refused the UDP port. Check that
     the game has finished starting, that `query.port` matches its config, and that the game binds
-    its query socket to `0.0.0.0` or `127.0.0.1` rather than a single public address.
-  - `malformed`: the game sent an oversized (> 1400 bytes), split, truncated, non-A2S or repeated-
-    challenge reply. Verify the port speaks standard single-packet `A2S_INFO`.
+    its query socket to `0.0.0.0` (or `127.0.0.1` on native LinuxGSM; in Docker, loopback inside
+    the container is unreachable from the agent).
+  - `malformed`: the game sent an oversized (> 1400 bytes), split, truncated, non-A2S or
+    repeated-challenge reply. Verify the port speaks standard single-packet `A2S_INFO`.
   - `unsupported`: the bounds manifest names a protocol this agent does not speak (checked even
     when the game is stopped; nothing is sent). Update the agent or switch `query.protocol` to a
     supported protocol (`a2s`).
@@ -902,7 +905,8 @@ UDP reply never leave the server.**
 ### Compatibility and plans without `query`
 
 - **Plans without `query`** render byte for byte as before: no `game-query` network, no query
-  code in either agent script, and unchanged manifest and host-plan hashes.
+  code in either agent script, and unchanged manifest and host-plan hashes. Adding or changing
+  `query` updates the bounds manifest and host-plan hashes and requires a fresh SHA-256 approval.
 - **Older agents** ignore `query` in the bounds manifest and keep answering `status` without
   counts. A query-mode script given bounds without `query` sends nothing and omits the `query`
   field.
@@ -911,10 +915,10 @@ UDP reply never leave the server.**
 
 From [ADR 0043 (2026-12-17 amendment)](../adr/0043-game-server-standing-approval.md#amendment-2026-12-17-385-player-counts-from-the-games-local-query-port):
 
-- **In Docker,** a tampered agent can reach any port of the game's container on `game-query`, not
-  only the query port. Docker can't limit a network to one port. This is the reach RCON's network
-  already gives for RCON plans.
-- **Natively,** nothing: the agent could already send network traffic.
+> - **In Docker,** a tampered agent can reach any port of the game's container on `game-query`, not
+>   only the query port. Docker can't limit a network to one port. This is the reach RCON's network
+>   already gives for RCON plans.
+> - **Natively,** nothing: the agent could already send network traffic.
 
 ## The game's own update (for game image authors)
 
