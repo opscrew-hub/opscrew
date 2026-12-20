@@ -888,6 +888,7 @@ const ClaimSchema = z
     hostnames: spaceList,
     homeIpv4: z.boolean().optional(),
     publicPorts: spaceList.optional(),
+    web: z.literal(false).optional(),
   })
   .transform(({ homeIpv4, ...claim }) => ({
     ...claim,

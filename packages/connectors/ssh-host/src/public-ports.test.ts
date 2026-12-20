@@ -473,6 +473,11 @@ describe("several native games on a server the user owns (feature 094)", () => {
     expect(second.steps.find((step) => step.id === "app-record")?.params).toMatchObject({
       web: false,
     });
+    // The apply checks the claim again and must keep its `web: false`.
+    await apply(fake, second);
+    expect(JSON.parse(fake.files.get("/etc/opscrew/apps/valheim2.json") ?? "{}")).toMatchObject({
+      web: false,
+    });
 
     addRecord(fake, otherRecord("valheim2", { publicPorts: ["2466/udp", "2467/udp"], web: false }));
     const noDomain = planHost(
