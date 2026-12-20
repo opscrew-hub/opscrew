@@ -1,6 +1,10 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import type { RemoteExec } from "@opscrew/contracts";
+import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -11,8 +15,12 @@ import {
   gameMigrationStatusLines,
   gameMigrationStatusReport,
   parseGameMigrateAttemptsOutput,
+  renderReadGameMigrateAttemptsScript,
 } from "./game-migrate";
 import { componentStatusReport } from "./run";
+
+const execFileAsync = promisify(execFile);
+const SH_BIN = findExecutable("sh");
 
 const ARCHIVE_SHA = "b".repeat(64);
 
@@ -205,7 +213,11 @@ describe("game-migrate status (T9213, FR-9270)", () => {
       "shop",
       [
         "attempt\tbad-id\taborted\tlinuxgsm\t/srv/gamesrv/shop\t1024\t0",
+        "attempt\tm-20261218-1a2b3c\taborted\tlinuxgsm\t/\t1024\t0",
         "attempt\tm-20261218-1a2b3c\taborted\tlinuxgsm\t/etc/passwd\t1024\t0",
+        "attempt\tm-20261218-1a2b3c\taborted\tdocker\t/srv/apps/shop/game-data/../../etc\t1024\t0",
+        "attempt\tm-20261218-1a2b3c\taborted\tdocker\t/srv/apps/shop/game-data/.\t1024\t0",
+        "attempt\tm-20261218-1a2b3c\taborted\tdocker\t/srv/apps/shop/game-data/data/\t1024\t0",
         "attempt\tm-20261218-1a2b3c\taborted\tlinuxgsm\t/srv/gamesrv/other\t1024\t0",
         "attempt\tm-20261218-1a2b3c\tin-progress\tlinuxgsm\t/srv/gamesrv/shop\t1024\t0",
         "attempt\tm-20261218-1a2b3c\trolled-back\tlinuxgsm\t/srv/gamesrv/shop\t4096\t2048",
@@ -221,6 +233,132 @@ describe("game-migrate status (T9213, FR-9270)", () => {
         backupBytes: 2048,
       },
     ]);
+  });
+
+  it("validates toRoot in-script and walks every parent component for symlinks before running du", async () => {
+    const script = renderReadGameMigrateAttemptsScript("shop");
+    // Static guards: allowlist case and parent-component symlink loop precede `du -sb "$tr"`.
+    const allowlistIdx = script.indexOf("'/srv/gamesrv/shop'");
+    const dockerCaseIdx = script.indexOf("'/srv/apps/shop/game-data/'?*");
+    const symlinkLoopIdx = script.indexOf('if [ -L "$cur" ]; then');
+    const duDestIdx = script.indexOf('du -sb "$tr"');
+    expect(allowlistIdx).toBeGreaterThan(0);
+    expect(dockerCaseIdx).toBeGreaterThan(allowlistIdx);
+    expect(symlinkLoopIdx).toBeGreaterThan(dockerCaseIdx);
+    expect(duDestIdx).toBeGreaterThan(symlinkLoopIdx);
+
+    if (SH_BIN === undefined) return;
+    // Execute the rendered script against a temporary root with a stubbed `du` that records every
+    // path argument so we prove `du` is never called on "/", "..", or a symlinked parent.
+    const root = await mkdtemp(join(tmpdir(), "opscrew-gm-status-"));
+    try {
+      const toPosix = (p: string) =>
+        p
+          .replace(/\\/g, "/")
+          .replace(/^([A-Za-z]):\//, (_m, drive: string) => `/${drive.toLowerCase()}/`);
+      const posixRoot = toPosix(root);
+      const appMigrations = join(root, "srv", "opscrew", "game-migrations", "shop");
+      const duLog = join(root, "du.log");
+      const stubBin = join(root, "bin");
+      await mkdir(stubBin, { recursive: true });
+      await writeFile(duLog, "", "utf8");
+      await writeFile(
+        join(stubBin, "du"),
+        `#!/bin/sh\nprintf '%s\\n' "$2" >> '${toPosix(duLog)}'\nprintf '4096\\t%s\\n' "$2"\n`,
+        { mode: 0o755 },
+      );
+
+      // Attempt 1: forged toRoot = "/" (must NOT run du on "/")
+      const a1 = join(appMigrations, "m-20261218-000001");
+      await mkdir(a1, { recursive: true });
+      await writeFile(
+        join(a1, "state.json"),
+        JSON.stringify({ status: "aborted", toRuntime: "linuxgsm", toRoot: "/" }),
+        "utf8",
+      );
+
+      // Attempt 2: traversal toRoot containing ".." (must NOT run du)
+      const a2 = join(appMigrations, "m-20261218-000002");
+      await mkdir(a2, { recursive: true });
+      await writeFile(
+        join(a2, "state.json"),
+        JSON.stringify({
+          status: "aborted",
+          toRuntime: "docker",
+          toRoot: `${posixRoot}/srv/apps/shop/game-data/../../etc`,
+        }),
+        "utf8",
+      );
+
+      // Attempt 3: valid native toRoot (MUST run du and emit attempt)
+      const a3 = join(appMigrations, "m-20261218-000003");
+      const validNative = join(root, "srv", "gamesrv", "shop");
+      await mkdir(a3, { recursive: true });
+      await mkdir(validNative, { recursive: true });
+      await writeFile(
+        join(a3, "state.json"),
+        JSON.stringify({
+          status: "rolled-back",
+          toRuntime: "linuxgsm",
+          toRoot: `${posixRoot}/srv/gamesrv/shop`,
+        }),
+        "utf8",
+      );
+
+      // Attempt 4: symlinked parent component (/srv/apps/shop/game-data -> outside dir)
+      let symlinkCreated = false;
+      const a4 = join(appMigrations, "m-20261218-000004");
+      const outside = join(root, "outside");
+      await mkdir(join(outside, "data"), { recursive: true });
+      await mkdir(join(root, "srv", "apps", "shop"), { recursive: true });
+      try {
+        await symlink(outside, join(root, "srv", "apps", "shop", "game-data"), "dir");
+        symlinkCreated = true;
+        await mkdir(a4, { recursive: true });
+        await writeFile(
+          join(a4, "state.json"),
+          JSON.stringify({
+            status: "aborted",
+            toRuntime: "docker",
+            toRoot: `${posixRoot}/srv/apps/shop/game-data/data`,
+          }),
+          "utf8",
+        );
+      } catch {
+        // Windows without Developer Mode / symlink privilege: symlink check still verified statically above.
+      }
+
+      // Rewrite /srv references in the rendered script to the temp root (exact same logic).
+      const sandboxed = [
+        `PATH='${toPosix(stubBin)}:'"$PATH"`,
+        script.replaceAll("/srv", `${posixRoot}/srv`),
+      ].join("\n");
+
+      const { stdout } = await execFileAsync(SH_BIN, ["-c", sandboxed]);
+      const duCalls = (await readFile(duLog, "utf8"))
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+      // du MUST NEVER be called on "/", "..", or the symlinked parent path.
+      expect(duCalls).not.toContain("/");
+      expect(duCalls.some((p) => p.includes(".."))).toBe(false);
+      expect(duCalls).not.toContain(`${posixRoot}/srv/apps/shop/game-data/data`);
+      // du IS called for the legitimate attempt 3 root.
+      expect(duCalls).toContain(`${posixRoot}/srv/gamesrv/shop`);
+      expect(stdout).toContain("m-20261218-000003");
+      expect(stdout).not.toContain("m-20261218-000001");
+      expect(stdout).not.toContain("m-20261218-000002");
+      if (symlinkCreated) {
+        // Attempt 4's dest_bytes must be 0 because its parent component is a symlink.
+        const a4Line = stdout.split(/\r?\n/).find((line) => line.includes("m-20261218-000004"));
+        if (a4Line !== undefined) {
+          expect(a4Line.split("\t")[5]).toBe("0");
+        }
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("includes active migration step and aborted copy in componentStatusReport on an own server", async () => {

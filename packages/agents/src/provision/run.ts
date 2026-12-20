@@ -1562,6 +1562,7 @@ async function provisionFlow(
         await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
       )
     : undefined;
+  let nativeToDockerNoteShown = false;
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
@@ -1794,6 +1795,7 @@ async function provisionFlow(
           deletedStorageVolumes(saved.changes).length > 0
             ? await readStorageRemovalContext(deps, plan, services)
             : undefined;
+        if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         return [
           ...first.hooks.approvalNotes(saved),
           ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
@@ -1955,6 +1957,7 @@ async function provisionFlow(
           command,
           planOnly: true,
           hadLinuxGsm,
+          skipNativeToDockerNote: nativeToDockerNoteShown,
         });
       } else {
         appPending = true;
@@ -1986,6 +1989,7 @@ async function provisionFlow(
         command,
         planOnly: true,
         hadLinuxGsm,
+        skipNativeToDockerNote: nativeToDockerNoteShown,
       });
     }
     // The scheduled check's key on a server that exists: its host plan, shown and saved (a new
@@ -2444,6 +2448,7 @@ async function provisionFlow(
       phase,
       command,
       hadLinuxGsm,
+      skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
       approvals.push(approvalEntry(linuxGsmHost.approval));
@@ -2509,6 +2514,7 @@ async function provisionFlow(
       phase,
       command,
       hadLinuxGsm,
+      skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
       approvals.push(approvalEntry(linuxGsmHost.approval));

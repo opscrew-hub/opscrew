@@ -35,6 +35,7 @@ import {
 import {
   type DeployPlan,
   gameServerAgentOf,
+  gameServerRuntimeOf,
   isCloudTarget,
   isMeshOnlyNetwork,
   linuxGsmOf,
@@ -97,7 +98,7 @@ export function nativeToDockerWorldNote(
   plan: Pick<DeployPlan, "app" | "gameServer">,
   flags = "",
 ): string | undefined {
-  if (linuxGsmOf(plan) !== undefined) return undefined;
+  if (plan.gameServer === undefined || gameServerRuntimeOf(plan) !== "docker") return undefined;
   const home = linuxGsmHomeDir(plan.app.name);
   return `Note: provisioning to Docker starts a fresh world and does not carry the existing world in ${home}. To move the world from native LinuxGSM to Docker instead, run \`${MIGRATE_COMMAND}${flags}\`.`;
 }
@@ -177,6 +178,8 @@ async function applyLinuxGsmOnRemote(
     /** Inspect the server and remove what is found there, though nothing says it was installed. */
     probe?: boolean | undefined;
     purgeData?: boolean | undefined;
+    /** True when the caller already displayed {@link nativeToDockerWorldNote} in this run. */
+    skipNativeToDockerNote?: boolean | undefined;
     inspect?: CloudLinuxGsmHost["inspect"] | undefined;
   },
 ): Promise<HostPlanOutcome | undefined> {
@@ -214,7 +217,9 @@ async function applyLinuxGsmOnRemote(
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
   const note = enabled
     ? gameAgentApprovalNote(plan)
-    : nativeToDockerWorldNote(plan, commandFlagsFrom(input.command));
+    : input.skipNativeToDockerNote === true
+      ? undefined
+      : nativeToDockerWorldNote(plan, commandFlagsFrom(input.command));
 
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,
@@ -256,6 +261,7 @@ export async function applyCloudLinuxGsm(
     hadLinuxGsm?: boolean;
     removing?: boolean;
     purgeData?: boolean;
+    skipNativeToDockerNote?: boolean;
     host?: CloudLinuxGsmHost;
   },
 ): Promise<HostPlanOutcome | undefined> {
@@ -301,6 +307,7 @@ export async function applyCloudLinuxGsm(
     removing,
     probe,
     purgeData: input.purgeData,
+    skipNativeToDockerNote: input.skipNativeToDockerNote,
     inspect: input.host?.inspect,
   });
 }
@@ -322,6 +329,7 @@ export async function applyOwnLinuxGsm(
     hadLinuxGsm?: boolean | undefined;
     removing?: boolean | undefined;
     purgeData?: boolean | undefined;
+    skipNativeToDockerNote?: boolean | undefined;
     host?: CloudLinuxGsmHost | undefined;
   },
 ): Promise<HostPlanOutcome | undefined> {
@@ -363,6 +371,7 @@ export async function applyOwnLinuxGsm(
     removing,
     probe,
     purgeData: input.purgeData,
+    skipNativeToDockerNote: input.skipNativeToDockerNote,
     inspect: input.host?.inspect,
   });
 }

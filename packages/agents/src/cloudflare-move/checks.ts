@@ -75,7 +75,7 @@ export async function requireNoGameMigrationInEnvs(
   const moving = environments.find((env) => hasGameMigration(env.plan));
   if (moving === undefined) return;
   const { flag } = await planWhere(paths.root, moving.plan);
-  requireNoGameMigration(moving.plan, "opscrew cloudflare move", { flags: flag });
+  requireNoGameMigration(moving.plan, MOVE_COMMAND, { flags: flag });
 }
 
 /**

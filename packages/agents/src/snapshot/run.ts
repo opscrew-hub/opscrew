@@ -8,7 +8,6 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, onOneServer, readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { requireNoGameMigration } from "../game-migrate";
 import { hostingFolder } from "../hosting/provision-plans";
 import { FINISH_COMMAND, MOVE_COMMAND } from "../move/window";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -84,7 +83,6 @@ export function snapshotTarget(run: SnapshotRun): SnapshotTarget {
  */
 export async function requireNoDeployOrMove(run: SnapshotRun, what: string): Promise<void> {
   const { deps, plan, environment, flags, services } = run;
-  requireNoGameMigration(plan, what, { flags });
   const retarget = moveInProgress(plan);
   if (retarget !== undefined) {
     throw new OpsCrewError(

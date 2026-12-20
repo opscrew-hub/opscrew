@@ -75,16 +75,20 @@ function isValidAppMigrationRoot(
   const prefix = `/srv/apps/${app}/game-data/`;
   if (!root.startsWith(prefix)) return false;
   const tail = root.slice(prefix.length);
-  return tail.length > 0 && /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(tail);
+  if (tail.length === 0 || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(tail)) return false;
+  return !tail.split("/").some((seg) => seg === "." || seg === "..");
 }
 
 /**
  * Builds the read-only POSIX shell script that lists aborted and rolled-back migration attempts
  * under `/srv/opscrew/game-migrations/<app>` with the byte sizes of their destination copy and
- * migration backup folder. Refuses symlinks anywhere in the path and never prints file content.
+ * migration backup folder. Refuses symlinks anywhere in the path and validates `toRoot` against
+ * this app's own migration roots before running `du`. Never prints file content.
  */
 export function renderReadGameMigrateAttemptsScript(app: string): string {
   const appDir = gameMigrateAppDir(app);
+  const nativeRoot = linuxGsmHomeDir(app);
+  const dockerPrefix = `/srv/apps/${app}/game-data/`;
   return [
     "set -u",
     `MIGRATIONS_ROOT='${GAME_MIGRATE_ROOT_DIR}'`,
@@ -96,6 +100,7 @@ export function renderReadGameMigrateAttemptsScript(app: string): string {
     'for sf in "$APP_DIR"/m-*/state.json; do',
     '  [ -f "$sf" ] && [ ! -L "$sf" ] || continue',
     "  move_dir=${sf%/state.json}",
+    '  [ ! -L "$move_dir" ] || continue',
     "  id=${move_dir##*/}",
     '  case "$id" in',
     "    m-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;",
@@ -122,8 +127,41 @@ export function renderReadGameMigrateAttemptsScript(app: string): string {
     '  st=$(printf "%s" "$meta" | cut -f1)',
     '  rt=$(printf "%s" "$meta" | cut -f2)',
     '  tr=$(printf "%s" "$meta" | cut -f3)',
+    "  valid_root=0",
+    '  case "$tr" in',
+    `    '${nativeRoot}')`,
+    '      [ "$rt" = linuxgsm ] && valid_root=1',
+    "      ;;",
+    `    '${dockerPrefix}'?*)`,
+    '      if [ "$rt" = docker ]; then',
+    `        tail=\${tr#'${dockerPrefix}'}`,
+    '        case "$tail" in',
+    '          ""|*/|*//*|.|..|./*|*/.|*/..|../*|*/./*|*/../*|*[!A-Za-z0-9._/-]*)',
+    "            valid_root=0",
+    "            ;;",
+    "          *)",
+    "            valid_root=1",
+    "            ;;",
+    "        esac",
+    "      fi",
+    "      ;;",
+    "  esac",
+    '  [ "$valid_root" -eq 1 ] || continue',
     "  dest_bytes=0",
-    '  if [ -n "$tr" ] && [ ! -L "$tr" ] && [ -d "$tr" ]; then',
+    "  link_found=0",
+    "  cur=''",
+    "  old_ifs=$IFS",
+    "  IFS='/'",
+    "  for seg in $tr; do",
+    '    [ -n "$seg" ] || continue',
+    '    cur="$cur/$seg"',
+    '    if [ -L "$cur" ]; then',
+    "      link_found=1",
+    "      break",
+    "    fi",
+    "  done",
+    "  IFS=$old_ifs",
+    '  if [ "$link_found" -eq 0 ] && [ -d "$tr" ]; then',
     "    dest_bytes=$(du -sb \"$tr\" 2>/dev/null | awk '{print $1}')",
     '    if [ -z "$dest_bytes" ]; then',
     "      kb=$(du -sk \"$tr\" 2>/dev/null | awk '{print $1}')",
