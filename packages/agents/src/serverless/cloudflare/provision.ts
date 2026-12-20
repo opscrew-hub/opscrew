@@ -11,7 +11,6 @@ import { deploySetupCheck, provisionCheck, resumeCheck } from "../../check/provi
 import { provisionUptime } from "../../check/uptime";
 import type { PhaseDeps } from "../../context";
 import { builderCicd } from "../../environments/branches";
-import { providerProfile } from "../../providers";
 import { reportServerAgent, serverAgentOf } from "../../provision/agent";
 import { setupCloudflare, setupCloudflareAccount, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
@@ -115,25 +114,17 @@ export async function provisionCloudflareWorkers(
     throw new Error("A Cloudflare hosting plan without a domain.");
   }
   const accountId =
-    cloudflare?.accountId ?? (await setupCloudflareAccount(deps, services)).accountId;
+    cloudflare?.accountId ??
+    (await setupCloudflareAccount(deps, services, { plan: input.plan })).accountId;
   const github = await setupGitHub(deps, git, services);
   // OpsCrew's agent runs on servers only: with its token, say why there is none here.
   reportServerAgent(deps, await serverAgentOf(deps, input.plan, github));
   const client = sharedCloudflareClient(deps, services);
   const deployToken = await requireWorkersTokens(deps, {
     client,
-    cloudflare: { accountId, zoneName: cloudflare?.zoneName ?? "" },
+    cloudflare: { accountId, ...(cloudflare?.zoneName ? { zoneName: cloudflare.zoneName } : {}) },
     deployToken: storesSecrets,
     command,
-    ...(noDomain
-      ? {
-          names: {
-            apiToken: "CLOUDFLARE_API_TOKEN",
-            deployToken: providerProfile("cloudflare-workers").deployTokenVar,
-            account: "your Cloudflare account",
-          },
-        }
-      : {}),
   });
   let workersDevSubdomain: string | undefined;
   if (noDomain) {

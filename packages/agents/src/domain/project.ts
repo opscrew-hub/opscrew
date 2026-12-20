@@ -172,8 +172,15 @@ export async function recordDomain(
   if (files.plan !== undefined) {
     const plan = files.plan;
     const switching = switchesToProxy(plan, hostname);
+    const leavingWorkersDev =
+      plan.target.provider === "cloudflare-workers" && plan.dns.provider === "none";
+    const nextTarget =
+      plan.target.provider === "cloudflare-workers" && plan.dns.provider === "none"
+        ? { ...plan.target, workersDev: false }
+        : plan.target;
     await writePlanIfChanged(deps, {
       ...plan,
+      target: nextTarget,
       dns: {
         ...plan.dns,
         provider: "cloudflare",
@@ -182,7 +189,15 @@ export async function recordDomain(
         ...(switching ? { proxied: true } : {}),
         registration: registrationOf(info, options.dnssec),
       },
-      security: switching ? { ...plan.security, httpAllowedFrom: "edge" } : plan.security,
+      security: leavingWorkersDev
+        ? {
+            ...plan.security,
+            wafCustomRules: true,
+            ...(switching ? { httpAllowedFrom: "edge" as const } : {}),
+          }
+        : switching
+          ? { ...plan.security, httpAllowedFrom: "edge" }
+          : plan.security,
       cost:
         options.purchase === undefined
           ? plan.cost

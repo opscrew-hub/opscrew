@@ -489,16 +489,62 @@ describe("the plan's rules for the server-less targets", () => {
       security: { wafCustomRules: false },
       deployment: {},
     });
-    const cases: [string, Record<string, unknown>, string][] = [
+    const cases: [string, Record<string, unknown>, { path: string; message: string }[]][] = [
       [
         "security.wafCustomRules",
         { security: { wafCustomRules: true } },
-        "security.wafCustomRules",
+        [
+          {
+            path: "security.wafCustomRules",
+            message:
+              'must be false with Cloudflare hosting when dns.provider is "none": there is no Cloudflare zone for WAF custom rules; set security.wafCustomRules to false',
+          },
+        ],
       ],
-      ["dns.proxied", { dns: { ...base.dns, proxied: true } }, "dns.proxied"],
-      ["dns.domain", { dns: { ...base.dns, domain: "docs.example.com" } }, "dns.domain"],
-      ["dns.zone", { dns: { ...base.dns, zone: "example.com" } }, "dns.zone"],
-      ["dns.www", { dns: { ...base.dns, www: true } }, "dns.www"],
+      [
+        "dns.proxied",
+        { dns: { ...base.dns, proxied: true } },
+        [
+          {
+            path: "dns.proxied",
+            message:
+              'must be false with Cloudflare hosting when dns.provider is "none": there is no custom domain behind Cloudflare\'s proxy; set dns.proxied to false',
+          },
+        ],
+      ],
+      [
+        "dns.domain",
+        { dns: { ...base.dns, domain: "docs.example.com" } },
+        [
+          {
+            path: "dns.domain",
+            message:
+              'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no custom domain; remove dns.domain, or set dns.provider to "cloudflare"',
+          },
+        ],
+      ],
+      [
+        "dns.zone",
+        { dns: { ...base.dns, zone: "example.com" } },
+        [
+          {
+            path: "dns.zone",
+            message:
+              'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no Cloudflare zone; remove dns.zone, or set dns.provider to "cloudflare"',
+          },
+        ],
+      ],
+      [
+        "dns.www",
+        { dns: { ...base.dns, www: true } },
+        [
+          {
+            path: "dns.www",
+            message:
+              'must be false with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no custom domain for www; set dns.www to false',
+          },
+        ],
+      ],
       [
         "dns.registration",
         {
@@ -512,12 +558,24 @@ describe("the plan's rules for the server-less targets", () => {
             },
           },
         },
-        "dns.registration",
+        [
+          {
+            path: "dns.registration",
+            message:
+              'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no registered custom domain; remove dns.registration',
+          },
+        ],
       ],
       [
         "security.wordpressXmlrpc",
         { security: { wafCustomRules: false, wordpressXmlrpc: true } },
-        "security.wordpressXmlrpc",
+        [
+          {
+            path: "security.wordpressXmlrpc",
+            message:
+              'is refused with Cloudflare hosting when dns.provider is "none": there is no Cloudflare zone or WAF probe rule; remove security.wordpressXmlrpc',
+          },
+        ],
       ],
       [
         "cloudflareMove",
@@ -531,7 +589,13 @@ describe("the plan's rules for the server-less targets", () => {
             dsAtStart: false,
           },
         },
-        "cloudflareMove",
+        [
+          {
+            path: "cloudflareMove",
+            message:
+              'is refused with Cloudflare hosting when dns.provider is "none": a workers.dev-only site has no Cloudflare zone to move; remove cloudflareMove',
+          },
+        ],
       ],
       [
         "security.cloudflareAccess (refused generically via workersDev)",
@@ -541,15 +605,17 @@ describe("the plan's rules for the server-less targets", () => {
             cloudflareAccess: { allowedEmails: ["ops@example.com"] },
           },
         },
-        "target.workersDev",
+        [
+          {
+            path: "target.workersDev",
+            message:
+              "must be false when security.cloudflareAccess is enabled: the workers.dev URL bypasses Cloudflare Access on your custom domain",
+          },
+        ],
       ],
     ];
-    for (const [label, override, expectedPath] of cases) {
-      const found = issues(DeployPlanSchema.safeParse({ ...base, ...override }));
-      expect(
-        found?.map((i) => i.path),
-        label,
-      ).toContain(expectedPath);
+    for (const [label, override, expected] of cases) {
+      expect(issues(DeployPlanSchema.safeParse({ ...base, ...override })), label).toEqual(expected);
     }
   });
 
@@ -559,7 +625,7 @@ describe("the plan's rules for the server-less targets", () => {
     const serialized = serializeArtifact("plan", parsed);
     const digest = createHash("sha256").update(serialized).digest("hex");
     expect(serialized).toBe(raw);
-    expect(digest).toBe(createHash("sha256").update(raw).digest("hex"));
+    expect(digest).toBe("f46951b551d71edd381d39562b2edcbf261e9d2da826be0d8ec4b98c83181d2c");
   });
 
   it.each(targets)("%s serves a hostname two levels below the zone", async (name, target) => {

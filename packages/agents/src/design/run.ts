@@ -1995,13 +1995,13 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       previous,
       edits,
     );
-    const { plan, added } = previous
+    const { plan, added, notes } = previous
       ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
-      : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [] };
+      : { plan: withFreshDeclaredGame(edited.plan, inputs.declared), added: [], notes: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
       plan: applied.plan,
-      lines: edited.lines,
+      lines: [...edited.lines, ...notes],
       warnings: edited.warnings,
       declaredLines: applied.lines,
       added,
@@ -3187,7 +3187,7 @@ function keepPlanSettings(
   previous: DeployPlan,
   requirements: Requirements,
   declared: DeclaredApp | undefined,
-): { plan: DeployPlan; added: string[] } {
+): { plan: DeployPlan; added: string[]; notes: string[] } {
   const key = (change: DeployPlan["codeChanges"][number]) =>
     `${change.id}\u0000${change.kind}\u0000${change.path}`;
   const statuses = new Map(previous.codeChanges.map((change) => [key(change), change.status]));
@@ -3259,13 +3259,18 @@ function keepPlanSettings(
       { hint: "Deploy this game server on its own server without shares." },
     );
   }
+  const leavingWorkersDev =
+    previous.target.provider === "cloudflare-workers" &&
+    previous.dns.provider === "none" &&
+    fresh.target.provider === "cloudflare-workers" &&
+    fresh.dns.provider === "cloudflare";
   const rconPassword = serverless ? undefined : rconPasswordVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
     ...fresh,
     // The names the user may set by hand (the app's, its Worker's, its workflow's) are kept, so
     // the resources and the workflow keep theirs.
-    target: keptTarget(fresh.target, previous.target, previous.app.name),
+    target: keptTarget(fresh.target, previous.target, previous.app.name, leavingWorkersDev),
     app: {
       ...fresh.app,
       name: previous.app.name,
@@ -3315,7 +3320,9 @@ function keepPlanSettings(
       fresh.target.provider === "github-pages" ||
       (fresh.target.provider === "cloudflare-workers" && fresh.dns.provider === "none")
         ? { ...keptSecurity, wafCustomRules: false }
-        : keptSecurity,
+        : leavingWorkersDev
+          ? { ...keptSecurity, wafCustomRules: fresh.security.wafCustomRules }
+          : keptSecurity,
     approvals: previous.approvals,
     deployment: previous.deployment,
     // A move of the app's zone to another Cloudflare account goes on through a design.
@@ -3351,7 +3358,12 @@ function keepPlanSettings(
   if (kept.success) {
     // RCON's password is OpsCrew's now, never one the user added by hand.
     const names = added.map((variable) => variable.name).filter((name) => name !== rconPassword);
-    return { plan: kept.data, added: names };
+    const notes = leavingWorkersDev
+      ? [
+          "Now that the site uses a custom domain on Cloudflare, target.workersDev is turned off and security.wafCustomRules is turned on.",
+        ]
+      : [];
+    return { plan: kept.data, added: names, notes };
   }
   const portainer = previous.portainer;
   const issue = kept.error.issues[0];
@@ -3428,11 +3440,21 @@ function runsCaddy(
  * on Cloudflare's hosting the Worker's name, its `workers.dev` address and its preview URLs. A
  * Worker new to the plan is named after the app's kept name, `name`.
  */
-function keptTarget(fresh: DeployTarget, previous: DeployTarget, name: string): DeployTarget {
+function keptTarget(
+  fresh: DeployTarget,
+  previous: DeployTarget,
+  name: string,
+  leavingWorkersDev = false,
+): DeployTarget {
   if (fresh.provider === "cloudflare-workers") {
     if (previous.provider !== "cloudflare-workers") return { ...fresh, worker: name };
     const { worker, workersDev, previewUrls } = previous;
-    return { ...fresh, worker, workersDev: fresh.workersDev || workersDev, previewUrls };
+    return {
+      ...fresh,
+      worker,
+      workersDev: leavingWorkersDev ? fresh.workersDev : fresh.workersDev || workersDev,
+      previewUrls,
+    };
   }
   if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
     return { ...fresh, image: previous.image, edge: previous.edge };

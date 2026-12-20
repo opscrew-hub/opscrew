@@ -143,7 +143,7 @@ async function workersDrift(
     throw new Error("A Cloudflare hosting plan without a domain.");
   }
   const accountId =
-    cloudflare?.accountId ?? (await setupCloudflareAccount(deps, services)).accountId;
+    cloudflare?.accountId ?? (await setupCloudflareAccount(deps, services, { plan })).accountId;
   const cloudflareRules = noDomain ? undefined : await cloudflareRulesDrift(deps, services);
   const { engine, env } = await driftEngine(deps, plan, options, stateKind);
   const compared = await compareInfrastructure(deps, {

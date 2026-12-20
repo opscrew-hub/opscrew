@@ -48,4 +48,9 @@ variable "custom_domains" {
   description = "Give the Worker its custom domains; false while a move between site hosts leaves the hostnames with the other host."
   type        = bool
   default     = true
+
+  validation {
+    condition     = !var.custom_domains || (var.zone_id != "" && var.domain != "")
+    error_message = "zone_id and domain must be non-empty when custom_domains is true."
+  }
 }

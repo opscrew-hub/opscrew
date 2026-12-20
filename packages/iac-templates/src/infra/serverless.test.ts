@@ -359,7 +359,44 @@ describe("the cloudflare-workers module", () => {
   it("leaves the custom domains out while a move between site hosts keeps the hostnames elsewhere", () => {
     const domain = block(main, 'resource "cloudflare_workers_custom_domain" "domain"');
     expect(domain).toMatch(/^ {2}count += var\.custom_domains \? 1 : 0$/m);
-    expect(variables).toMatch(/variable "custom_domains" \{[^}]*default {5}= true\n\}/);
+    expect(variables).toContain('variable "custom_domains"');
+    expect(variables).toMatch(/variable "custom_domains" \{[\s\S]*?default {5}= true/);
+    expect(variables).toContain(
+      'condition     = !var.custom_domains || (var.zone_id != "" && var.domain != "")',
+    );
+  });
+
+  it("keeps custom-domain Cloudflare Workers root files byte-identical to main", () => {
+    const files = renderInfra(serverlessPlan(WORKERS), {
+      ...testContext(),
+      cloudflare: { ...testCloudflare(), accountId: ACCOUNT_ID },
+    });
+    const byPath = new Map(files.map((f) => [f.path, f.content]));
+    const rootMain = byPath.get("opscrew/infra/prod/main.tf") ?? "";
+    const rootVars = byPath.get("opscrew/infra/prod/variables.tf") ?? "";
+    const rootTfvars = byPath.get("opscrew/infra/prod/terraform.tfvars.json") ?? "";
+
+    expect(rootMain).toContain('module "worker" {\n  source = "../modules/cloudflare-workers"');
+    expect(rootMain).toContain("  zone_id        = var.cloudflare_zone_id");
+    expect(rootMain).toContain("  domain         = var.domain");
+    expect(rootMain).toContain("  www            = var.www");
+    expect(rootMain).toContain("  custom_domains = var.custom_domains");
+    expect(rootMain).not.toContain("workers_dev_subdomain");
+    expect(rootVars).toContain('variable "domain"');
+    expect(rootVars).toContain('variable "cloudflare_zone_id"');
+    expect(rootVars).toContain('variable "www"');
+    expect(rootVars).toContain('variable "custom_domains"');
+    expect(rootVars).not.toContain("workers_dev_subdomain");
+    expect(JSON.parse(rootTfvars)).toEqual({
+      domain: "docs.example.com",
+      cloudflare_zone_id: "0123456789abcdef0123456789abcdef",
+      www: false,
+      cloudflare_account_id: ACCOUNT_ID,
+      worker: "example-app",
+      workers_dev: false,
+      preview_urls: false,
+      custom_domains: true,
+    });
   });
 
   it("renders a workers.dev-only root without zone, domain or www variables when dns.provider is none", () => {

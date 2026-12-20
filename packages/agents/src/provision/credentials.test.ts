@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import {
   FAKE_ACCOUNT_ID,
@@ -20,7 +22,7 @@ import {
   portainerPlan,
   testPlan,
 } from "../testing";
-import { setupCloudflare } from "./credentials";
+import { setupCloudflare, setupCloudflareAccount } from "./credentials";
 
 describe("setupCloudflare", () => {
   it("reads the zone's account for OpsCrew's shared rules, and says so when it cannot tell", async () => {
@@ -387,5 +389,41 @@ describe("setupCloudflare with two Cloudflare accounts", () => {
       { accountId: fake.account("New").id },
     );
     expect(setup?.zoneId).toBe(fake.zone("example.com", "New").id);
+  });
+});
+
+describe("setupCloudflareAccount", () => {
+  const multiAccount = fakeCloudflare();
+  multiAccount.listAccounts = async () => [
+    { id: "a".repeat(32), name: "First" },
+    { id: "b".repeat(32), name: "Second" },
+  ];
+
+  it("honors CLOUDFLARE_ACCOUNT_ID and committed terraform.tfvars.json for multi-account tokens", async () => {
+    const plan = testPlan();
+    const withEnv = await createTestPhaseDeps({
+      env: { CLOUDFLARE_ACCOUNT_ID: "b".repeat(32) },
+    });
+    await expect(
+      setupCloudflareAccount(withEnv, { cloudflare: multiAccount }, { plan }),
+    ).resolves.toEqual({ accountId: "b".repeat(32) });
+
+    // Without CLOUDFLARE_ACCOUNT_ID, falls back to committed terraform.tfvars.json.
+    const withTfvars = await createTestPhaseDeps({ env: {} });
+    const tfvarsPath = join(withTfvars.paths.root, plan.infra.dir, "terraform.tfvars.json");
+    await mkdir(dirname(tfvarsPath), { recursive: true });
+    await writeFile(tfvarsPath, JSON.stringify({ cloudflare_account_id: "a".repeat(32) }));
+    await expect(
+      setupCloudflareAccount(withTfvars, { cloudflare: multiAccount }, { plan }),
+    ).resolves.toEqual({ accountId: "a".repeat(32) });
+
+    // Without either, refuses a multi-account token and names CLOUDFLARE_ACCOUNT_ID.
+    const neither = await createTestPhaseDeps({ env: {} });
+    await expect(
+      setupCloudflareAccount(neither, { cloudflare: multiAccount }, { plan }),
+    ).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+      hint: expect.stringContaining("CLOUDFLARE_ACCOUNT_ID"),
+    });
   });
 });

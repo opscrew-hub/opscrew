@@ -232,7 +232,7 @@ async function cloudflareLines(
   }
   const client: CloudflareClient = sharedCloudflareClient(deps, services);
   const accountId =
-    cloudflare?.accountId ?? (await setupCloudflareAccount(deps, services)).accountId;
+    cloudflare?.accountId ?? (await setupCloudflareAccount(deps, services, { plan })).accountId;
   deps.reporter.step(
     "Reading the Worker's deployments and custom domains at Cloudflare (read-only)",
   );

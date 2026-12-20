@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   type CloudflareDnsRecord,
   cloudflareConnector,
@@ -493,15 +495,33 @@ export async function setupCloudflare(
   }
 }
 
+/** Reads `cloudflare_account_id` from a plan's committed `terraform.tfvars.json`, if present. */
+async function committedAccountId(
+  root: string,
+  plan: Pick<DeployPlan, "infra">,
+): Promise<string | undefined> {
+  try {
+    const raw = await readFile(join(root, plan.infra.dir, "terraform.tfvars.json"), "utf8");
+    const parsed = JSON.parse(raw) as { cloudflare_account_id?: unknown };
+    return typeof parsed.cloudflare_account_id === "string" &&
+      parsed.cloudflare_account_id.length > 0
+      ? parsed.cloudflare_account_id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Cloudflare account check for a plan with no Cloudflare zone (for example a Cloudflare Workers
  * static site served on `*.workers.dev` with `dns.provider: "none"`): verifies the token and
- * resolves the single account the token sees (or `options.accountId` when given).
+ * resolves the account from `options.accountId`, `CLOUDFLARE_ACCOUNT_ID`, the plan's committed
+ * `terraform.tfvars.json` (`cloudflare_account_id`), or the single account the token sees.
  */
 export async function setupCloudflareAccount(
   deps: PhaseDeps,
   services: ProvisionServices,
-  options: { accountId?: string } = {},
+  options: { accountId?: string; plan?: Pick<DeployPlan, "infra"> } = {},
 ): Promise<{ accountId: string }> {
   const connector = cloudflareConnector(deps);
   const requirement = connector.credentials;
@@ -510,9 +530,13 @@ export async function setupCloudflareAccount(
   if (api === null) throw missing("Cloudflare", requirement);
   const check = await api.verifyToken();
   if (!check.ok) throw invalid("Cloudflare", check.message, requirement);
-  if (options.accountId !== undefined && options.accountId !== "") {
-    return { accountId: options.accountId };
-  }
+  const pinned =
+    options.accountId?.trim() ||
+    deps.env.CLOUDFLARE_ACCOUNT_ID?.trim() ||
+    (options.plan !== undefined
+      ? await committedAccountId(deps.paths.root, options.plan)
+      : undefined);
+  if (pinned) return { accountId: pinned };
   const accounts = await api.listAccounts();
   const only = accounts.length === 1 ? accounts[0] : undefined;
   if (only !== undefined) return { accountId: only.id };
@@ -520,7 +544,7 @@ export async function setupCloudflareAccount(
     "CREDENTIALS_INVALID",
     `Your Cloudflare token ${accounts.length === 0 ? "sees no account" : "sees several accounts"}, so OpsCrew cannot tell which Cloudflare account should hold the Worker.`,
     {
-      hint: `Create a token scoped to one Cloudflare account with Account → Account Settings → Read and Account → Workers Scripts → Edit at ${requirement.createUrl}, set CLOUDFLARE_API_TOKEN to it, then run the command again.`,
+      hint: `Set CLOUDFLARE_ACCOUNT_ID to the target account id, or create a token scoped to one Cloudflare account with Account → Account Settings → Read and Account → Workers Scripts → Edit at ${requirement.createUrl}, set CLOUDFLARE_API_TOKEN to it, then run the command again.`,
     },
   );
 }

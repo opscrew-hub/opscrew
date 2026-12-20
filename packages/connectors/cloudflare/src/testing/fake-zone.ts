@@ -170,6 +170,7 @@ export class FakeZone {
   /** The account's Workers, by name. */
   /** The account's `workers.dev` subdomain (`GET /accounts/{id}/workers/subdomain`); `undefined` = 404. */
   workersSubdomain: string | undefined = "opscrew-test";
+  /** The Worker scripts in the account, by name. */
   readonly workers = new Map<string, FakeWorker>();
   /** The account's Workers custom domains. */
   readonly workerDomains: FakeWorkerDomain[] = [];
