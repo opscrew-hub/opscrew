@@ -126,6 +126,14 @@ const HAS_GNU_TOOLS =
  */
 function setupCopyHarness(h: ShellHarness): void {
   const realStat = spawnSync("bash", ["-c", "command -v stat"], { encoding: "utf8" }).stdout.trim();
+  const realChmod = spawnSync("bash", ["-c", "command -v chmod"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  const realMv = spawnSync("bash", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim();
+  const realInstall = spawnSync("bash", ["-c", "command -v install"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  const isWin = process.platform === "win32";
 
   h.stub(
     "runuser",
@@ -154,36 +162,135 @@ esac`,
     { log: false },
   );
 
-  // Track logical ownership changes for owner checks in seed-docker and backup.
+  // Track logical ownership changes (including `chown -h`).
   h.stub(
     "chown",
-    `owner=$1
+    `if [ "\${1:-}" = -h ]; then shift; fi
+owner=$1
 shift
 for target in "$@"; do
   printf '%s\\t%s\\n' "$target" "$owner" >> "$S/owners.log"
 done`,
   );
 
-  // Delegate size/mode to real stat, and return tracked logical uid for %u when recorded.
+  // Track logical chmod modes (and run real chmod on POSIX).
+  h.stub(
+    "chmod",
+    `mode=$1
+shift
+norm_mode=\${mode#0}
+for target in "$@"; do
+  printf '%s\\t%s\\n' "$target" "$norm_mode" >> "$S/modes.log"
+done
+${isWin ? "exit 0" : `exec '${realChmod}' "$mode" "$@"`}`,
+    { log: false },
+  );
+
+  // Propagate tracked logical owner/mode across atomic `mv -f <tmp> <dest>`.
+  h.stub(
+    "mv",
+    `'${realMv}' "$@"
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  src=''
+  dst=''
+  for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    src=$dst
+    dst=$a
+  done
+  if [ -n "$src" ] && [ -n "$dst" ]; then
+    if [ -f "$S/owners.log" ]; then
+      last_o=$(TARGET="$src" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { o = $2 } END { print o }' "$S/owners.log")
+      [ -z "$last_o" ] || printf '%s\\t%s\\n' "$dst" "$last_o" >> "$S/owners.log"
+    fi
+    if [ -f "$S/modes.log" ]; then
+      last_m=$(TARGET="$src" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { m = $2 } END { print m }' "$S/modes.log")
+      [ -z "$last_m" ] || printf '%s\\t%s\\n' "$dst" "$last_m" >> "$S/modes.log"
+    fi
+  fi
+fi
+exit $rc`,
+    { log: false },
+  );
+
+  // Track `-o` owner passed to `install -d` while dropping `-o`/`-g` (and `-m` on Windows).
+  const dropped = isWin ? "-o|-g|-m" : "-o|-g";
+  h.stub(
+    "install",
+    `skip=no
+rec_owner=''
+rec_mode=''
+last_flag=''
+args=''
+for a do
+  shift
+  if [ "$skip" = yes ]; then
+    if [ "$last_flag" = -o ]; then rec_owner=$a; fi
+    if [ "$last_flag" = -m ]; then rec_mode=\${a#0}; fi
+    skip=no
+    last_flag=''
+    continue
+  fi
+  case "$a" in
+    ${dropped}) skip=yes; last_flag=$a; continue ;;
+    -m) set -- "$@" "$a"; last_flag=-m; continue ;;
+  esac
+  if [ "$last_flag" = -m ]; then rec_mode=\${a#0}; last_flag=''; fi
+  set -- "$@" "$a"
+done
+'${realInstall}' "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ -n "$rec_owner" ]; then
+  for a in "$@"; do
+    case "$a" in -*|[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) continue ;; esac
+    printf '%s\\t%s:%s\\n' "$a" "$rec_owner" "$rec_owner" >> "$S/owners.log"
+    [ -z "$rec_mode" ] || printf '%s\\t%s\\n' "$a" "$rec_mode" >> "$S/modes.log"
+  done
+fi
+exit $rc`,
+    { log: false },
+  );
+
+  // Delegate size/mode to real stat, and return tracked logical uid/gid/mode for %u and '%a %u %g'.
   h.stub(
     "stat",
-    `if [ "$1" = -c ] && [ "$2" = %u ]; then
-  target=$3
+    `resolve_uid_gid() {
+  target=$1
   if [ -f "$S/owners.log" ]; then
     last=$(TARGET="$target" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { o = $2 } END { print o }' "$S/owners.log")
     case "$last" in
-      deploy|deploy:*) echo 1000; exit 0 ;;
-      root|root:*) echo 0; exit 0 ;;
-      gamesrv-*|gamesrv-*:*) echo 999; exit 0 ;;
-      [0-9]*) echo "\${last%%:*}"; exit 0 ;;
+      deploy|deploy:*) echo "1000 1000"; return 0 ;;
+      root|root:*) echo "0 0"; return 0 ;;
+      gamesrv-*|gamesrv-*:*) echo "999 999"; return 0 ;;
+      [0-9]*) u="\${last%%:*}"; echo "$u $u"; return 0 ;;
     esac
   fi
-  # Default logical owner: root for /srv/opscrew and unowned dirs, deploy if pre-seeded in state.
   if [ -f "$S/default-dest-uid" ] && case "$target" in */game-data/*) true ;; *) false ;; esac; then
-    cat "$S/default-dest-uid"
-    exit 0
+    u=$(cat "$S/default-dest-uid")
+    echo "$u $u"
+    return 0
   fi
-  echo 0
+  echo "0 0"
+}
+if [ "$1" = -c ] && [ "$2" = %u ]; then
+  ug=$(resolve_uid_gid "$3")
+  echo "\${ug%% *}"
+  exit 0
+fi
+if [ "$1" = -c ] && [ "$2" = "%a %u %g" ]; then
+  target=$3
+  ug=$(resolve_uid_gid "$target")
+  ${
+    isWin
+      ? `mode=''
+  if [ -f "$S/modes.log" ]; then
+    mode=$(TARGET="$target" awk -F'\\t' 'BEGIN { t = ENVIRON["TARGET"] } $1 == t { m = $2 } END { print m }' "$S/modes.log")
+  fi
+  [ -n "$mode" ] || mode=$('${realStat}' -c '%a' "$target")`
+      : `mode=$('${realStat}' -c '%a' "$target")`
+  }
+  echo "$mode $ug"
   exit 0
 fi
 exec '${realStat}' "$@"`,
@@ -417,6 +524,30 @@ describe("T9206 shared helpers (pure TypeScript)", () => {
     expect(backupScripts.apply).toContain("flock -n 9");
     expect(seedScripts.apply).toContain("acquire_move_lock");
     expect(seedScripts.apply).toContain("flock -n 9");
+
+    // B1: seed-docker.apply never runs rm -rf as root on $DEST_ROOT, and uses chown -h only when dest_uid=0
+    expect(seedScripts.apply).not.toMatch(/rm -rf --one-file-system "\$DEST_ROOT"/);
+    expect(seedScripts.apply).toContain('chown -h "$DEST_OWNER:$DEST_OWNER" "$DEST_ROOT"');
+    expect(seedScripts.apply).toContain('if [ "$dest_uid" = "0" ]');
+    expect(seedScripts.apply).toContain('last_phase_outcome "$STATE_FILE" seed-docker');
+    expect(seedScripts.apply).toContain(
+      'check_archive_matches_manifest "$ARCHIVE_FILE" "$MANIFEST_FILE"',
+    );
+
+    // B2: seed-docker check/verify read .move.waiting strictly via runuser + head -c 16 (never cat as root)
+    expect(seedScripts.check).not.toContain('cat "$MARKER_FILE"');
+    expect(seedScripts.verify).not.toContain('cat "$MARKER_FILE"');
+    expect(seedScripts.check).toContain("head -c 16");
+    expect(seedScripts.verify).toContain("head -c 16");
+
+    // B3: backup.apply never deletes existing archive/manifest/SHA before precheck and enforces state guard
+    expect(backupScripts.apply).toContain('check_backup_allowed_by_state "$STATE_FILE"');
+    expect(backupScripts.apply).not.toContain('rm -f "$ARCHIVE_FILE"');
+    expect(backupScripts.verify).toContain("stat -c '%a %u %g'");
+    expect(backupScripts.verify).toContain("600 0 0");
+
+    // Strict POSIX/BusyBox awk escaping for \{ in manifest parser
+    expect(GAME_MIGRATE_MANIFEST_VERIFY_HELPER).toContain('/^[[:space:]]*\\{"kind":/');
 
     // Never use awk -v on any script (always ENVIRON[...])
     for (const s of [
@@ -721,6 +852,73 @@ exec '${realFind}' "$@"`,
       tree.dispose();
     }, 120_000);
 
+    it("refuses backup.apply when state.json is not in-progress or a later phase was recorded, and preserves prior verified archive on failed precheck (B3)", () => {
+      const srcPath = h.native("/srv/gamesrv/valheim");
+      const tree = nativeValheim({ dir: srcPath, app: "valheim" });
+      const scripts = gameMigrateStepScripts(
+        stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" }),
+      );
+
+      // 1. Produce a verified backup first
+      expect(h.run(scripts.apply).status).toBe(0);
+      const archiveRel = gameMigrateArchivePath("valheim", MIGRATION_ID);
+      const shaRel = gameMigrateArchiveShaPath("valheim", MIGRATION_ID);
+      const manifestRel = gameMigrateManifestPath("valheim", MIGRATION_ID);
+      const stateRel = gameMigrateStatePath("valheim", MIGRATION_ID);
+      const origArchive = readFileSync(h.native(archiveRel));
+      const origSha = h.read(shaRel);
+      const origManifest = h.read(manifestRel);
+      const origState = h.read(stateRel);
+
+      // 2. Failing precheck (insufficient space) MUST NOT delete or alter the existing verified backup
+      h.stub(
+        "df",
+        `printf 'Filesystem 1-blocks Used Available Capacity Mounted on\\n/dev/vda1 10000000 9999000 1000 99%% /\\n'`,
+        { log: false },
+      );
+      const lowSpaceRes = h.run(scripts.apply);
+      expect(lowSpaceRes.status).not.toBe(0);
+      expect(readFileSync(h.native(archiveRel)).equals(origArchive)).toBe(true);
+      expect(h.read(shaRel)).toBe(origSha);
+      expect(h.read(manifestRel)).toBe(origManifest);
+      expect(h.read(stateRel)).toBe(origState);
+
+      // Restore normal df
+      h.stub(
+        "df",
+        `printf 'Filesystem 1-blocks Used Available Capacity Mounted on\\n/dev/vda1 100000000000 1000 99999999000 1%% /\\n'`,
+        { log: false },
+      );
+
+      // 3. Refuse when state.json has a non-in-progress status (cut-over, rolled-back, aborted, finished)
+      for (const status of ["cut-over", "rolled-back", "aborted", "finished"] as const) {
+        const parsed = JSON.parse(origState ?? "{}") as Record<string, unknown>;
+        parsed.status = status;
+        h.write(stateRel, JSON.stringify(parsed));
+        const res = h.run(scripts.apply);
+        expect(res.status, `status ${status} must be refused`).not.toBe(0);
+        expect(res.stderr).toMatch(/Refusing to overwrite backup|in-progress/i);
+        expect(readFileSync(h.native(archiveRel)).equals(origArchive)).toBe(true);
+      }
+
+      // 4. Refuse when state.json already recorded a later phase (e.g. seed-docker)
+      const withLaterPhase = JSON.parse(origState ?? "{}") as {
+        events: { phase: string; at: string; outcome: string }[];
+      };
+      withLaterPhase.events.push({
+        phase: "seed-docker",
+        at: "2026-12-17T12:10:00Z",
+        outcome: "started",
+      });
+      h.write(stateRel, JSON.stringify(withLaterPhase));
+      const laterRes = h.run(scripts.apply);
+      expect(laterRes.status).not.toBe(0);
+      expect(laterRes.stderr).toMatch(/later phase "seed-docker"/i);
+      expect(readFileSync(h.native(archiveRel)).equals(origArchive)).toBe(true);
+
+      tree.dispose();
+    }, 120_000);
+
     it("stops backup and seed-docker when flock is already held", () => {
       const srcPath = h.native("/srv/gamesrv/valheim");
       const tree = nativeValheim({ dir: srcPath, app: "valheim" });
@@ -930,6 +1128,38 @@ exec '${realFind}' "$@"`,
       expect(retryRes.status, retryRes.stderr).toBe(0);
       expect(h.exists("/srv/apps/valheim/game-data/data/partial.tmp")).toBe(false);
       expect(h.run(seedScripts.verify).status).toBe(0);
+
+      // Once the LAST seed-docker event is "ok" (not "started"), a non-empty destination is refused again
+      h.write("/srv/apps/valheim/game-data/data/stray.txt", "do-not-wipe");
+      const postOkRes = h.run(seedScripts.apply);
+      expect(postOkRes.status).not.toBe(0);
+      expect(postOkRes.stderr).toMatch(/already holds files/i);
+      expect(h.exists("/srv/apps/valheim/game-data/data/stray.txt")).toBe(true);
+
+      tree.dispose();
+    }, 120_000);
+
+    it("refuses seed-docker when manifest.json does not match the verified backup archive", () => {
+      const srcPath = h.native("/srv/gamesrv/valheim");
+      const tree = nativeValheim({ dir: srcPath, app: "valheim" });
+
+      expect(
+        h.run(gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "backup" })).apply)
+          .status,
+      ).toBe(0);
+
+      // Tamper with manifest.json (archive SHA-256 still matches state.json, but manifest entries differ)
+      const manifestRel = gameMigrateManifestPath("valheim", MIGRATION_ID);
+      const mf = JSON.parse(h.read(manifestRel) ?? "{}") as { entries: unknown[] };
+      mf.entries.pop();
+      h.write(manifestRel, `${JSON.stringify(mf, null, 2).replace(/\{\n\s+"kind"/g, '{"kind"')}\n`);
+
+      const seedRes = h.run(
+        gameMigrateStepScripts(stepFor({ ...NATIVE_TO_DOCKER_BASE, phase: "seed-docker" })).apply,
+      );
+      expect(seedRes.status).not.toBe(0);
+      expect(seedRes.stderr).toMatch(/manifest does not match/i);
+      expect(h.exists("/srv/apps/valheim/game-data/data")).toBe(false);
 
       tree.dispose();
     }, 120_000);

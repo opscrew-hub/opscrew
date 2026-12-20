@@ -6,18 +6,28 @@
  * research.md R4, R5; spec FR-9223, FR-9225, FR-9226).
  *
  * Security invariants:
- * - Root never follows a symbolic link inside a game's folder or migration path.
+ * - Every ancestor prefix from `/srv` down to `$SOURCE_ROOT`, `$DEST_ROOT`, `$MOVE_DIR`, and
+ *   `.move.waiting` is checked with `[ ! -L ... ]` before reading or writing; root never follows
+ *   a symbolic link inside a game's folder or migration path.
  * - Source files are read exclusively as the source owner (`deploy` or `gamesrv-<app>`) via
- *   `runuser`; destination files are extracted, rewritten and verified exclusively as the
- *   destination owner via `runuser`.
+ *   `runuser`; destination files are cleared (on interrupted retry), extracted, rewritten and
+ *   verified exclusively as the destination owner via `runuser` (root never runs `rm -rf` inside
+ *   `$DEST_ROOT`, and calls `chown -h` on `$DEST_ROOT` only when an existing empty destination
+ *   folder is owned by `root`).
+ * - `.move.waiting` is read and written strictly as `$DEST_OWNER` via `runuser` (bounded with
+ *   `head -c 16` after `[ -f ] && [ ! -L ]`), so root never follows a symlink or blocks on a FIFO.
  * - Archive, manifest, SHA-256 and state files live in `/srv/opscrew/game-migrations/<app>/<id>`
- *   (`0700 root:root`), written atomically under `umask 077` with mode `0600 root:root`.
+ *   (`0700 root:root`), written atomically under subshell `umask 077` with mode `0600 root:root`.
+ *   Existing verified backup files are never deleted before precheck; they are replaced only by
+ *   atomic `mv` after verification passes.
  * - Every mutating `apply` script inlines `GAME_MIGRATE_DIR_AND_LOCK_HELPERS` and holds `flock -n 9`
  *   for its entire lifetime.
  * - Dynamic paths and untrusted strings are passed to `awk` strictly via `ENVIRON[...]` (never
  *   `awk -v`).
- * - Secrets (`secrets-*.cfg`, passwords) travel only as opaque bytes inside `source.tar` and never
- *   appear in `manifest.json`, `state.json`, `source.tar.sha256`, or step output.
+ * - Constitution IV: secrets (`secrets-*.cfg`, passwords) travel only as opaque bytes inside
+ *   `source.tar` (`0600 root:root`). `manifest.json` (`0600 root:root`) stores per-file SHA-256
+ *   hashes, sizes, modes and symlink targets only (zero file content or secret bytes), and no
+ *   secret ever appears in `state.json`, `source.tar.sha256`, or step output.
  */
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
@@ -555,6 +565,110 @@ state_has_phase_outcome() {
       exit 1
     }' "$_sh_file" 2>/dev/null
 }
+last_phase_outcome() {
+  _lp_file=$1
+  _lp_phase=$2
+  [ -f "$_lp_file" ] && [ ! -L "$_lp_file" ] || return 1
+  LP_PHASE="$_lp_phase" awk '
+    BEGIN { want_p = ENVIRON["LP_PHASE"]; last = "" }
+    { buf = buf $0 }
+    END {
+      pos = index(buf, "\\"events\\"")
+      if (pos == 0) exit 1
+      rest = substr(buf, pos)
+      lb = index(rest, "[")
+      if (lb == 0) exit 1
+      rest = substr(rest, lb + 1)
+      in_str = 0; esc = 0; depth = 0; obj = ""
+      for (i = 1; i <= length(rest); i++) {
+        c = substr(rest, i, 1)
+        if (in_str) {
+          if (depth > 0) obj = obj c
+          if (esc) { esc = 0 }
+          else if (c == "\\\\") { esc = 1 }
+          else if (c == "\\"") { in_str = 0 }
+          continue
+        }
+        if (c == "\\"") { in_str = 1; if (depth > 0) obj = obj c; continue }
+        if (c == "]" && depth == 0) break
+        if (c == "{") { depth++; obj = obj c; continue }
+        if (c == "}") {
+          obj = obj c; depth--
+          if (depth == 0) {
+            if (index(obj, "\\"phase\\":\\"" want_p "\\"") > 0 || index(obj, "\\"phase\\": \\"" want_p "\\"") > 0) {
+              if (match(obj, /"outcome"[[:space:]]*:[[:space:]]*"[a-z-]+"/)) {
+                o = substr(obj, RSTART, RLENGTH)
+                sub(/^"outcome"[[:space:]]*:[[:space:]]*"/, "", o)
+                sub(/"$/, "", o)
+                last = o
+              }
+            }
+            obj = ""
+          }
+          continue
+        }
+        if (depth > 0) obj = obj c
+      }
+      if (last == "") exit 1
+      print last
+    }' "$_lp_file" 2>/dev/null
+}
+check_backup_allowed_by_state() {
+  _cb_file=$1
+  if [ ! -e "$_cb_file" ]; then return 0; fi
+  [ -f "$_cb_file" ] && [ ! -L "$_cb_file" ] || fail "$_cb_file exists and is not a regular file."
+  _cb_msg=$(awk '
+    { buf = buf $0 }
+    END {
+      if (match(buf, /"status"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+        st = substr(buf, RSTART, RLENGTH)
+        sub(/^"status"[[:space:]]*:[[:space:]]*"/, "", st)
+        sub(/"$/, "", st)
+        if (st != "in-progress") {
+          printf "Refusing to overwrite backup: migration state is \\"%s\\" (only in-progress migrations may run backup).", st
+          exit
+        }
+      }
+      pos = index(buf, "\\"events\\"")
+      if (pos == 0) exit
+      rest = substr(buf, pos)
+      lb = index(rest, "[")
+      if (lb == 0) exit
+      rest = substr(rest, lb + 1)
+      in_str = 0; esc = 0; depth = 0; obj = ""
+      for (i = 1; i <= length(rest); i++) {
+        c = substr(rest, i, 1)
+        if (in_str) {
+          if (depth > 0) obj = obj c
+          if (esc) { esc = 0 }
+          else if (c == "\\\\") { esc = 1 }
+          else if (c == "\\"") { in_str = 0 }
+          continue
+        }
+        if (c == "\\"") { in_str = 1; if (depth > 0) obj = obj c; continue }
+        if (c == "]" && depth == 0) break
+        if (c == "{") { depth++; obj = obj c; continue }
+        if (c == "}") {
+          obj = obj c; depth--
+          if (depth == 0) {
+            if (match(obj, /"phase"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+              ph = substr(obj, RSTART, RLENGTH)
+              sub(/^"phase"[[:space:]]*:[[:space:]]*"/, "", ph)
+              sub(/"$/, "", ph)
+              if (ph != "inspect" && ph != "prepare" && ph != "hold" && ph != "backup") {
+                printf "Refusing to overwrite backup after later phase \\"%s\\" has already been recorded in state.json.", ph
+                exit
+              }
+            }
+            obj = ""
+          }
+          continue
+        }
+        if (depth > 0) obj = obj c
+      }
+    }' "$_cb_file" 2>/dev/null)
+  [ -z "$_cb_msg" ] || fail "$_cb_msg"
+}
 update_move_state() {
   _us_phase=$1
   _us_outcome=$2
@@ -916,7 +1030,7 @@ BEGIN {
   failed = 0
 }
 /"schemaVersion":[[:space:]]*1/ { schema_ok = 1 }
-/^[[:space:]]*{"kind":/ {
+/^[[:space:]]*\\{"kind":/ {
   kind = get_jstr($0, "kind")
   mode = get_jstr($0, "mode")
   path = get_jstr($0, "path")
@@ -1330,10 +1444,10 @@ END {
 const COMPARE_ARCHIVE_TO_MANIFEST_FN = `check_archive_matches_manifest() {
   _cm_archive=$1
   _cm_manifest=$2
-  _cm_t1=$(mktemp "$MOVE_DIR/.tarlist.XXXXXX")
-  _cm_t2=$(mktemp "$MOVE_DIR/.mflist.XXXXXX")
+  _cm_t1=$(umask 077; mktemp "$MOVE_DIR/.tarlist.XXXXXX")
+  _cm_t2=$(umask 077; mktemp "$MOVE_DIR/.mflist.XXXXXX")
   tar --quoting-style=literal -tf "$_cm_archive" | sed 's|/$||' | LC_ALL=C sort > "$_cm_t1"
-  FROM_RT="$FROM_RUNTIME" TO_RT="$TO_RUNTIME" OLD_HOME="$OLD_HOME" NEW_HOME="$OLD_HOME" awk '
+  awk '
     function unesc(s,    i, c, n, out) {
       out = ""; n = length(s)
       for (i = 1; i <= n; i++) {
@@ -1429,10 +1543,14 @@ for _gm_f in "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE";
   check_no_link "$_gm_f"
 done
 
-# Remove any leftover partial archive or temporary files from an interrupted run before measuring free space.
-rm -f "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" \
-  "$MOVE_DIR"/.source.tar.tmp* "$MOVE_DIR"/.manifest.json.tmp* \
-  "$MOVE_DIR"/.source.tar.sha256.tmp* "$MOVE_DIR"/.tarlist.* "$MOVE_DIR"/.mflist.*
+# Refuse to overwrite an archive once the migration is no longer in-progress or moved past backup (B3).
+check_backup_allowed_by_state "$STATE_FILE"
+
+# Clear ONLY leftover temporary files from an interrupted run before precheck; never delete an
+# existing archive/manifest/SHA up front (they are replaced only by atomic mv after verification).
+rm -f "$MOVE_DIR"/.source.tar.tmp* "$MOVE_DIR"/.manifest.scan.tmp* \
+  "$MOVE_DIR"/.manifest.json.tmp* "$MOVE_DIR"/.source.tar.sha256.tmp* \
+  "$MOVE_DIR"/.tarlist.* "$MOVE_DIR"/.mflist.*
 
 # Pre-check source carried set as source owner (refuse hard links, devices, pipes, sockets, escaping links).
 pre_out=$(runuser -u "$SOURCE_OWNER" -- /bin/sh -c '${sq(BACKUP_PRECHECK_INNER)}' opscrew "$SOURCE_ROOT" "$OLD_HOME" "$FROM_RUNTIME" "$TO_RUNTIME" ${archiveEntriesQuoted})
@@ -1543,6 +1661,11 @@ ${GAME_MIGRATE_ARCHIVE_VERIFY_HELPER}
 ${COMPARE_ARCHIVE_TO_MANIFEST_FN}
 ${renderNoLinkLoop(sourcePrefixes, "source game")}
 verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
+for _gm_f in "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"; do
+  _gm_stat=$(stat -c '%a %u %g' "$_gm_f" 2>/dev/null || echo '')
+  [ "$_gm_stat" = "600 0 0" ] ||
+    fail "Backup file $_gm_f must have mode 0600 owned by root:root (got \${_gm_stat:-unknown})." 5
+done
 state_has_phase_outcome "$STATE_FILE" backup ok || fail "Backup phase is not recorded as ok in $STATE_FILE." 5
 check_archive_matches_manifest "$ARCHIVE_FILE" "$MANIFEST_FILE" ||
   fail "Backup verification failed: manifest members do not match archive members." 5
@@ -1606,17 +1729,26 @@ function seedDockerStepScripts(p: GameMigrateStepParams): StepScripts {
     MANIFEST_FILE: gameMigrateManifestPath(p.app, p.id),
   };
 
+  const readMarkerFn = `read_move_marker() {
+  _rm_file=$1
+  _rm_owner=$2
+  [ ! -L "$_rm_file" ] || return 1
+  runuser -u "$_rm_owner" -- /bin/sh -c '[ -f "$1" ] && [ ! -L "$1" ] && head -c 16 -- "$1"' opscrew "$_rm_file" 2>/dev/null
+}`;
+
   const checkBody = `${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
 ${GAME_MIGRATE_SEED_HELPERS}
+${readMarkerFn}
 ${renderNoLinkCheck([...destPrefixes, markerPath])}
 for _gm_p in /srv /srv/opscrew "$MIGRATIONS_ROOT" "$MIGRATIONS_APP_DIR" "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"; do
   if [ -L "$_gm_p" ]; then echo state=change; exit 0; fi
 done
-if [ ! -d "$DEST_ROOT" ] || [ ! -f "$MARKER_FILE" ]; then
+if [ ! -d "$DEST_ROOT" ]; then
   echo state=change
   exit 0
 fi
-if [ "$(cat "$MARKER_FILE" 2>/dev/null || true)" != "$MARKER_COPIED" ]; then
+marker_val=$(read_move_marker "$MARKER_FILE" "$DEST_OWNER" || true)
+if [ "$marker_val" != "$MARKER_COPIED" ]; then
   echo state=change
   exit 0
 fi
@@ -1642,8 +1774,11 @@ echo state=in-place`;
 
   const applyBody = `${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
 ${GAME_MIGRATE_SEED_HELPERS}
+${COMPARE_ARCHIVE_TO_MANIFEST_FN}
 acquire_move_lock
 verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
+check_archive_matches_manifest "$ARCHIVE_FILE" "$MANIFEST_FILE" ||
+  fail "Migration manifest does not match the verified backup archive."
 
 deploy_uid=$(id -u "$DEST_OWNER" 2>/dev/null || echo '')
 [ -n "$deploy_uid" ] || fail "The $DEST_OWNER user does not exist on this server."
@@ -1659,17 +1794,24 @@ if [ -e "$MARKER_FILE" ] && [ ! -f "$MARKER_FILE" ]; then
 fi
 
 # Destination folder must be absent, or empty and owned by root or deploy.
-# Only a half-written copy from an interrupted run of THIS exact migration may be cleared.
+# Only a half-written copy from an interrupted run of THIS exact migration (last seed-docker
+# event is "started") may be cleared, strictly as $DEST_OWNER (never rm -rf as root, B1).
+dest_uid=''
 if [ -e "$DEST_ROOT" ]; then
   dest_uid=$(stat -c '%u' "$DEST_ROOT" 2>/dev/null || echo '')
   if [ "$dest_uid" != "0" ] && [ "$dest_uid" != "$deploy_uid" ]; then
     fail "The destination folder $DEST_ROOT is owned by uid \${dest_uid:-unknown}, not root or $DEST_OWNER. Fix its ownership or move it away, then try again."
   fi
   if [ -n "$(ls -A "$DEST_ROOT" 2>/dev/null)" ]; then
-    if state_has_phase_outcome "$STATE_FILE" seed-docker started && ! state_has_phase_outcome "$STATE_FILE" seed-docker ok; then
-      [ ! -L "$DEST_ROOT" ] || fail "Refusing a symbolic link at $DEST_ROOT."
-      rm -rf --one-file-system "$DEST_ROOT" ||
-        fail "Could not clear the incomplete copy in $DEST_ROOT. Check if a filesystem is mounted there, then try again."
+    if [ "$(last_phase_outcome "$STATE_FILE" seed-docker || true)" = started ]; then
+      if [ "$dest_uid" = "0" ]; then
+        chown -h "$DEST_OWNER:$DEST_OWNER" "$DEST_ROOT"
+        dest_uid=$deploy_uid
+      fi
+      runuser -u "$DEST_OWNER" -- /bin/sh -c 'set -eu; [ -d "$1" ] && [ ! -L "$1" ] || exit 3; find "$1" -mindepth 1 -maxdepth 1 -xdev -exec rm -rf --one-file-system -- {} +' opscrew "$DEST_ROOT" ||
+        fail "Could not clear the incomplete copy in $DEST_ROOT as $DEST_OWNER. Check if a filesystem is mounted there, then try again."
+      [ -z "$(ls -A "$DEST_ROOT" 2>/dev/null)" ] ||
+        fail "Could not empty the incomplete copy in $DEST_ROOT. Check permissions and try again."
     else
       fail "The destination folder $DEST_ROOT already holds files. Move them away, or run opscrew game migrate --discard if they are from an earlier attempt, then try again."
     fi
@@ -1698,7 +1840,7 @@ if [ -n "$dest_avail" ]; then
   [ -z "$need_msg" ] || fail "$need_msg"
 fi
 
-# Create missing destination directories and hand the destination folder to deploy before extracting.
+# Create missing destination directories; only chown -h $DEST_ROOT when an existing empty dir was root-owned (B1).
 for _gm_p in ${createPrefixesQuoted}; do
   [ ! -L "$_gm_p" ] || fail "Refusing a symbolic link at $_gm_p."
   if [ ! -e "$_gm_p" ]; then
@@ -1706,7 +1848,9 @@ for _gm_p in ${createPrefixesQuoted}; do
   fi
 done
 [ ! -L "$DEST_ROOT" ] || fail "Refusing a symbolic link at $DEST_ROOT."
-chown "$DEST_OWNER:$DEST_OWNER" "$DEST_ROOT"
+if [ "$dest_uid" = "0" ]; then
+  chown -h "$DEST_OWNER:$DEST_OWNER" "$DEST_ROOT"
+fi
 
 update_move_state seed-docker started "" in-progress
 
@@ -1724,6 +1868,7 @@ update_move_state seed-docker ok "" in-progress`;
 
   const verifyBody = `${GAME_MIGRATE_DIR_AND_LOCK_HELPERS}
 ${GAME_MIGRATE_SEED_HELPERS}
+${readMarkerFn}
 ${renderNoLinkLoop([...destPrefixes, markerPath], "destination game")}
 verify_archive_against_state "$MOVE_DIR" "$ARCHIVE_FILE" "$ARCHIVE_SHA_FILE" "$MANIFEST_FILE" "$STATE_FILE"
 deploy_uid=$(id -u "$DEST_OWNER" 2>/dev/null || echo '')
@@ -1732,9 +1877,9 @@ deploy_uid=$(id -u "$DEST_OWNER" 2>/dev/null || echo '')
 dest_uid=$(stat -c '%u' "$DEST_ROOT" 2>/dev/null || echo '')
 [ "$dest_uid" = "$deploy_uid" ] || fail "Destination folder $DEST_ROOT is not owned by $DEST_OWNER." 5
 verify_migrated_manifest "$DEST_ROOT" "$DEST_OWNER" "$MANIFEST_FILE" "$FROM_RUNTIME" "$TO_RUNTIME" "$OLD_HOME" "$NEW_HOME" 1
-[ -f "$MARKER_FILE" ] && [ ! -L "$MARKER_FILE" ] || fail "Move marker $MARKER_FILE is missing." 5
-[ "$(cat "$MARKER_FILE" 2>/dev/null || true)" = "$MARKER_COPIED" ] ||
-  fail "Move marker $MARKER_FILE does not say $MARKER_COPIED." 5
+marker_val=$(read_move_marker "$MARKER_FILE" "$DEST_OWNER" || true)
+[ "$marker_val" = "$MARKER_COPIED" ] ||
+  fail "Move marker $MARKER_FILE is missing or does not say $MARKER_COPIED." 5
 state_has_phase_outcome "$STATE_FILE" seed-docker ok ||
   fail "seed-docker phase is not recorded as ok in $STATE_FILE." 5`;
 
