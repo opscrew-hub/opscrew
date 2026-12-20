@@ -17,7 +17,7 @@ export async function runPhaseCommand<T>(
     if (error instanceof CliExit) throw error;
     const extra = extraHint?.(error);
     printError(ctx, error, extra === undefined ? {} : { extraHint: extra });
-    throw new CliExit(exitCodeFor(error));
+    throw new CliExit(exitCodeFor(error), error);
   }
 }
 
