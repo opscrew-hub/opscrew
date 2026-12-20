@@ -166,12 +166,19 @@ describe("checkElixirRuntimeConfig: releases/COOKIE and baked RELEASE_COOKIE", (
     expect(rules(argFindings)).toEqual(["high elixir-runtime/baked-cookie"]);
     expect(JSON.stringify(argFindings)).not.toContain(cookie);
 
-    // Bare ARG RELEASE_COOKIE before a RUN step leaks build-arg into image history (B4)
-    const argBeforeRun = HARDENED_DOCKERFILE.replace(
+    // Bare ARG RELEASE_COOKIE before a RUN step: medium in builder-only stage, high in final stage
+    const argBeforeRunBuilder = HARDENED_DOCKERFILE.replace(
       "ENV MIX_ENV=prod",
       "ARG RELEASE_COOKIE\nENV MIX_ENV=prod",
     );
-    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRun }] }))).toEqual([
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRunBuilder }] }))).toEqual(
+      ["medium elixir-runtime/baked-cookie"],
+    );
+    const argBeforeRunFinal = HARDENED_DOCKERFILE.replace(
+      "USER 10001:10001",
+      "ARG RELEASE_COOKIE\nRUN echo ok\nUSER 10001:10001",
+    );
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRunFinal }] }))).toEqual([
       "high elixir-runtime/baked-cookie",
     ]);
 
@@ -330,12 +337,19 @@ describe("checkElixirRuntimeConfig: baked SECRET_KEY_BASE", () => {
       "high elixir-runtime/baked-secret-key-base",
     ]);
 
-    // Bare ARG SECRET_KEY_BASE before a RUN step leaks into build history (B4)
-    const argBeforeRun = HARDENED_DOCKERFILE.replace(
+    // Bare ARG SECRET_KEY_BASE before a RUN step: medium in builder-only stage, high in final stage
+    const argBeforeRunBuilder = HARDENED_DOCKERFILE.replace(
       "ENV MIX_ENV=prod",
       "ARG SECRET_KEY_BASE\nENV MIX_ENV=prod",
     );
-    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRun }] }))).toEqual([
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRunBuilder }] }))).toEqual(
+      ["medium elixir-runtime/baked-secret-key-base"],
+    );
+    const argBeforeRunFinal = HARDENED_DOCKERFILE.replace(
+      "USER 10001:10001",
+      "ARG SECRET_KEY_BASE\nRUN echo ok\nUSER 10001:10001",
+    );
+    expect(rules(check({ files: [{ path: "Dockerfile", content: argBeforeRunFinal }] }))).toEqual([
       "high elixir-runtime/baked-secret-key-base",
     ]);
   });

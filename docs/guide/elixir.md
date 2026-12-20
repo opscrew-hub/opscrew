@@ -167,3 +167,15 @@ string fallback (`|| "dev-secret"`), and never pass `SECRET_KEY_BASE` in `ENV` o
   `X-Forwarded-Proto: https`, add `force_ssl: [rewrite_on: [:x_forwarded_proto]]` to your Endpoint
   configuration in `config/prod.exs` so Phoenix emits HSTS headers and secure cookies. OpsCrew warns
   during `design` when `force_ssl` is missing on an HTTPS Phoenix deployment.
+
+### 4. Where SecOps checks run
+
+- **Static checks (`checkElixirRuntimeConfig`):** Run on **all targets** during `npx opscrew design`
+  over your rendered Dockerfile (or your own Dockerfile), `config/*.exs`, `rel/vm.args*`, and
+  `rel/env.sh*`. High-severity findings fail closed before `opscrew/plan.yaml` is written.
+- **Image-layer checks (`scanElixirImage`):** Run fail-closed on **`localhost` builds** right after
+  `docker build` (before switching traffic) and in `OPSCREW_DOCKER_TESTS=1` smoke tests, inspecting
+  the built image filesystem, `Config.Env`, `releases/*/env.sh`, and layer history for
+  `releases/COOKIE`, baked secrets, enabled Erlang distribution, exposed EPMD, and leftover build
+  tools. Server and cloud targets build images in CI (where static checks gate the configuration at
+  `design` time and Trivy scans the built image).

@@ -219,24 +219,25 @@ function dockerfileHits(path: string, stages: Stage[]): { hits: Hit[]; hasMixRel
       if (keyword === "ENV" || keyword === "ARG") {
         for (const [name, value] of envPairs(keyword, args)) {
           const isFinalEnvPersist = keyword === "ENV" && persistsInFinal && isNonEmptyValue(value);
-          const isArgHistoryLeak = keyword === "ARG" && (isBakedLiteral(value) || hasSubsequentRun);
+          const isArgLiteral = keyword === "ARG" && isBakedLiteral(value);
+          const isArgHistoryLeak = keyword === "ARG" && !isArgLiteral && hasSubsequentRun;
           const isOtherBakedEnv = keyword === "ENV" && !persistsInFinal && isBakedLiteral(value);
+          const argHistorySeverity = persistsInFinal ? "high" : "medium";
 
           if (
             name === "RELEASE_COOKIE" &&
-            (isFinalEnvPersist || isArgHistoryLeak || isOtherBakedEnv)
+            (isFinalEnvPersist || isArgLiteral || isArgHistoryLeak || isOtherBakedEnv)
           ) {
             hits.push({
               rule: "baked-cookie",
-              severity: "high",
+              severity: isArgHistoryLeak ? argHistorySeverity : "high",
               category: "secret",
               title: `RELEASE_COOKIE is baked into ${path}`,
-              description:
-                keyword === "ARG" && hasSubsequentRun && !isBakedLiteral(value)
-                  ? `${path} declares ARG RELEASE_COOKIE before a RUN step, which records the build-arg value in the image build history where anyone who pulls the image can read it.`
-                  : keyword === "ENV" && persistsInFinal && !isBakedLiteral(value)
-                    ? `${path} persists RELEASE_COOKIE into the final image's ENV (even via $VAR expansion from ARG), storing the Erlang distribution cookie in image metadata.`
-                    : `${path} sets ${keyword} RELEASE_COOKIE to a literal value. Anyone who can pull the image can read the Erlang distribution cookie and execute arbitrary code on connected BEAM nodes.`,
+              description: isArgHistoryLeak
+                ? `${path} declares ARG RELEASE_COOKIE before a RUN step, which records the build-arg value in the ${persistsInFinal ? "image build history" : "build-stage cache/history"} where it can leak.`
+                : keyword === "ENV" && persistsInFinal && !isBakedLiteral(value)
+                  ? `${path} persists RELEASE_COOKIE into the final image's ENV (even via $VAR expansion from ARG), storing the Erlang distribution cookie in image metadata.`
+                  : `${path} sets ${keyword} RELEASE_COOKIE to a literal value. Anyone who can pull the image can read the Erlang distribution cookie and execute arbitrary code on connected BEAM nodes.`,
               remediation:
                 "Remove RELEASE_COOKIE from the Dockerfile. Keep RELEASE_DISTRIBUTION=none (the default for single-node Mix Releases), or inject RELEASE_COOKIE only at runtime from OpsCrew's secret store.",
               file: path,
@@ -245,19 +246,18 @@ function dockerfileHits(path: string, stages: Stage[]): { hits: Hit[]; hasMixRel
             });
           } else if (
             name === "SECRET_KEY_BASE" &&
-            (isFinalEnvPersist || isArgHistoryLeak || isOtherBakedEnv)
+            (isFinalEnvPersist || isArgLiteral || isArgHistoryLeak || isOtherBakedEnv)
           ) {
             hits.push({
               rule: "baked-secret-key-base",
-              severity: "high",
+              severity: isArgHistoryLeak ? argHistorySeverity : "high",
               category: "secret",
               title: `SECRET_KEY_BASE is baked into ${path}`,
-              description:
-                keyword === "ARG" && hasSubsequentRun && !isBakedLiteral(value)
-                  ? `${path} declares ARG SECRET_KEY_BASE before a RUN step, which records the build-arg value in the image build history where anyone who pulls the image can read it.`
-                  : keyword === "ENV" && persistsInFinal && !isBakedLiteral(value)
-                    ? `${path} persists SECRET_KEY_BASE into the final image's ENV (even via $VAR expansion from ARG), storing the signing key in image metadata.`
-                    : `${path} sets ${keyword} SECRET_KEY_BASE to a literal value. Anyone who can pull the image can forge Phoenix session cookies, signed tokens, and LiveView state.`,
+              description: isArgHistoryLeak
+                ? `${path} declares ARG SECRET_KEY_BASE before a RUN step, which records the build-arg value in the ${persistsInFinal ? "image build history" : "build-stage cache/history"} where it can leak.`
+                : keyword === "ENV" && persistsInFinal && !isBakedLiteral(value)
+                  ? `${path} persists SECRET_KEY_BASE into the final image's ENV (even via $VAR expansion from ARG), storing the signing key in image metadata.`
+                  : `${path} sets ${keyword} SECRET_KEY_BASE to a literal value. Anyone who can pull the image can forge Phoenix session cookies, signed tokens, and LiveView state.`,
               remediation:
                 'Remove SECRET_KEY_BASE from the Dockerfile and read it at runtime in config/runtime.exs via System.fetch_env!("SECRET_KEY_BASE"). Rotate the exposed secret if the image was pushed.',
               file: path,

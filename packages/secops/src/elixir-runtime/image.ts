@@ -34,6 +34,9 @@ export interface ScanElixirImageOptions {
  */
 const LISTING = `
 find / -xdev \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -type f -name COOKIE -print 2>/dev/null | sed 's/^/cookie /'
+for f in /app/releases/*/env.sh; do
+  [ -f "$f" ] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?RELEASE_DISTRIBUTION=["'"'"']?none["'"'"']?([[:space:]]*(#.*)?)?$' "$f" && echo "env-sh-dist-none $f"
+done
 for c in mix elixirc gcc g++ cc c++ clang clang++ make autoconf; do
   p=$(command -v "$c" 2>/dev/null) && echo "build-tool $p"
 done
@@ -164,10 +167,12 @@ function imageHits(
     }
   }
 
-  // 4. RELEASE_DISTRIBUTION & ERL_EPMD_ADDRESS in image Env + EXPOSE 4369 in history
+  // 4. RELEASE_DISTRIBUTION & ERL_EPMD_ADDRESS in image Env (or releases/*/env.sh) + EXPOSE 4369 in history
   const envMap = parseEnvMap(metadata.env);
   const dist = envMap.get("RELEASE_DISTRIBUTION")?.trim().toLowerCase();
-  if (!clustering && dist !== "none") {
+  const envShDistNone = (found.get("env-sh-dist-none") ?? []).length > 0;
+  const distDisabled = dist === "none" || (dist === undefined && envShDistNone);
+  if (!clustering && !distDisabled) {
     hits.push({
       rule: "erlang-distribution",
       category: "exposure",
@@ -176,9 +181,9 @@ function imageHits(
           ? "RELEASE_DISTRIBUTION is not set to none in the image"
           : "Erlang distribution is enabled in the image without clustering opt-in",
       description:
-        "Mix Releases enable Erlang distribution (`sname`) by default unless RELEASE_DISTRIBUTION=none is set. Leaving distribution enabled opens a BEAM distribution listener.",
+        "Mix Releases enable Erlang distribution (`sname`) by default unless RELEASE_DISTRIBUTION=none is set (in image ENV or releases/*/env.sh). Leaving distribution enabled opens a BEAM distribution listener.",
       remediation:
-        'Set ENV RELEASE_DISTRIBUTION="none" in the runtime stage (or explicitly enable clustering with private interface binding and a pinned port range).',
+        'Set ENV RELEASE_DISTRIBUTION="none" in the runtime stage (or export RELEASE_DISTRIBUTION=none in rel/env.sh.eex).',
       evidence: "image environment",
     });
   }

@@ -142,5 +142,11 @@ describe("adapt: Elixir Mix Release image wiring (087)", () => {
     expect(dockerfile).not.toContain("COPY config/config.exs");
     expect(dockerfile).not.toContain("mix assets.deploy");
     expect(dockerfile).toContain('CMD ["/app/bin/mini_plug", "start"]');
+    expect(
+      checkElixirRuntimeConfig({
+        phoenix: false,
+        files: [{ path: "Dockerfile", content: dockerfile }],
+      }),
+    ).toEqual([]);
   });
 });

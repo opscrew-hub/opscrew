@@ -131,6 +131,24 @@ describe("scanElixirImage", () => {
     );
     expect(rules(missingDist)).toEqual(["high elixir-image/erlang-distribution"]);
 
+    // Agrees with config.ts: releases/*/env.sh setting RELEASE_DISTRIBUTION=none passes when ENV omits it
+    const envShDistNone = await scanElixirImage(
+      fakeDocker(["env-sh-dist-none /app/releases/0.1.0/env.sh"], {
+        env: ["MIX_ENV=prod", "ERL_EPMD_ADDRESS=127.0.0.1"],
+      }),
+      IMAGE,
+    );
+    expect(envShDistNone).toEqual([]);
+
+    // Explicit ENV RELEASE_DISTRIBUTION=sname still fails even if env.sh marker is absent
+    const explicitEnabled = await scanElixirImage(
+      fakeDocker([], {
+        env: ["MIX_ENV=prod", "RELEASE_DISTRIBUTION=sname", "ERL_EPMD_ADDRESS=127.0.0.1"],
+      }),
+      IMAGE,
+    );
+    expect(rules(explicitEnabled)).toEqual(["high elixir-image/erlang-distribution"]);
+
     const clusteringAllowed = await scanElixirImage(
       fakeDocker([], {
         env: ["MIX_ENV=prod", "RELEASE_DISTRIBUTION=name", "ERL_EPMD_ADDRESS=127.0.0.1"],

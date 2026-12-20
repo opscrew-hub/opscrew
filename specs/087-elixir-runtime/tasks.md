@@ -12,5 +12,5 @@
 
 ## Wave 3: SecOps, Agents Wiring & Documentation
 
-- [x] **T8705** Add Elixir/BEAM static & image-layer SecOps checks (fail if `releases/COOKIE` exists in image layers, fail on unpinned/exposed Erlang distribution, no baked `SECRET_KEY_BASE`, `check_origin`) in `packages/secops` + unit tests
+- [x] **T8705** Add Elixir/BEAM static & image-layer SecOps checks (fail if `releases/COOKIE` exists in image layers, fail on unpinned/exposed Erlang distribution, no baked `SECRET_KEY_BASE`, `check_origin`) in `packages/secops` + unit tests (`checkElixirRuntimeConfig` gates all targets at `design` time; `scanElixirImage` runs fail-closed on `localhost` builds and `OPSCREW_DOCKER_TESTS=1` smoke tests)
 - [x] **T8706** Wire Elixir/Phoenix in `packages/agents` (`analyze`, `design`, `adapt`) and write `docs/guide/elixir.md`

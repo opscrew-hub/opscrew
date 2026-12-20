@@ -280,6 +280,29 @@ describe("chooseBuilder & designElixirBuild", () => {
     });
     expect(redefaultedOtp.settings).toEqual({ elixirVersion: "1.17", otpVersion: "27" });
     expect(redefaultedOtp.warnings.join("\n")).toContain("switching to Erlang/OTP 27");
+
+    // 7. B3(c): detected .tool-versions Erlang pin (27) overrides recorded OTP 26
+    const upgradedOtp = designElixirBuild({
+      facts: phoenixFacts(),
+      signals: {
+        ...baseSignals,
+        otp: { version: "27.2", major: "27", from: ".tool-versions", file: ".tool-versions" },
+      },
+      builder: "generated-dockerfile",
+      runtime: { language: "elixir", version: "1.18" },
+      recorded: {
+        builder: "generated-dockerfile",
+        chosen: "auto",
+        reason: "x",
+        runtime: { language: "elixir", version: "1.18" },
+        probe: "bash",
+        elixirVersion: "1.18",
+        otpVersion: "26",
+      },
+      command: "opscrew design",
+    });
+    expect(upgradedOtp.settings).toEqual({ elixirVersion: "1.18", otpVersion: "27" });
+    expect(upgradedOtp.warnings).toEqual([]);
   });
 });
 

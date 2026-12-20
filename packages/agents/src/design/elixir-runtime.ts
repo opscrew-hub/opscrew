@@ -201,9 +201,10 @@ export interface ElixirBuildDesign {
  * 4. `RUNTIME_DEFAULTS.elixir` (`"1.18"`)
  *
  * Precedence for Erlang/OTP major:
- * 1. Explicit `app.build.otpVersion` (`--set` > `declared.yaml` > `recorded.otpVersion`)
- * 2. `signals.otp.major` when compatible with the chosen Elixir version
- * 3. `ELIXIR_DEFAULT_OTP[elixirVersion]`
+ * 1. Explicit `app.build.otpVersion` (`--set` > `declared.yaml`)
+ * 2. `signals.otp.major` (`.erlang-version`, `.tool-versions`, `mise.toml`) when compatible
+ * 3. `recorded.otpVersion` from `opscrew/plan.yaml` when compatible
+ * 4. `ELIXIR_DEFAULT_OTP[elixirVersion]`
  */
 export function designElixirBuild(input: ElixirBuildInput): ElixirBuildDesign {
   const { signals, builder, recorded, declared, set = {}, command } = input;
@@ -302,6 +303,18 @@ export function designElixirBuild(input: ElixirBuildInput): ElixirBuildDesign {
       );
     }
     otpVersion = explicitOtp;
+  } else if (signals.otp?.major !== undefined) {
+    if (isOtpMajor(signals.otp.major) && compatibleOtp.includes(signals.otp.major)) {
+      otpVersion = signals.otp.major;
+    } else {
+      otpVersion =
+        recorded?.otpVersion !== undefined && compatibleOtp.includes(recorded.otpVersion)
+          ? recorded.otpVersion
+          : ELIXIR_DEFAULT_OTP[elixirVersion];
+      warnings.push(
+        `${signals.otp.file} pins Erlang/OTP ${signals.otp.version}, which is not paired with OpsCrew's pinned Elixir ${elixirVersion} builder (supported OTP: ${listText(compatibleOtp)}). Using Erlang/OTP ${otpVersion}.`,
+      );
+    }
   } else if (recorded?.otpVersion !== undefined) {
     if (compatibleOtp.includes(recorded.otpVersion)) {
       otpVersion = recorded.otpVersion;
@@ -309,15 +322,6 @@ export function designElixirBuild(input: ElixirBuildInput): ElixirBuildDesign {
       otpVersion = ELIXIR_DEFAULT_OTP[elixirVersion];
       warnings.push(
         `opscrew/plan.yaml recorded Erlang/OTP ${recorded.otpVersion}, which is not compatible with Elixir ${elixirVersion} (supported OTP: ${listText(compatibleOtp)}); switching to Erlang/OTP ${otpVersion}.`,
-      );
-    }
-  } else if (signals.otp?.major !== undefined) {
-    if (isOtpMajor(signals.otp.major) && compatibleOtp.includes(signals.otp.major)) {
-      otpVersion = signals.otp.major;
-    } else {
-      otpVersion = ELIXIR_DEFAULT_OTP[elixirVersion];
-      warnings.push(
-        `${signals.otp.file} pins Erlang/OTP ${signals.otp.version}, which is not paired with OpsCrew's pinned Elixir ${elixirVersion} builder (supported OTP: ${listText(compatibleOtp)}). Using Erlang/OTP ${otpVersion}.`,
       );
     }
   } else {
