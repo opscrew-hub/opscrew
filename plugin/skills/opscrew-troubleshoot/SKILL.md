@@ -5,9 +5,9 @@ description: Find out why an app OpsCrew deployed is failing, slow or using too 
 
 # Troubleshooting with OpsCrew
 
-Everything here is read-only except a rollback (below), which the user approves: these tools
-change nothing on the server, in the Portainer or on Cloudflare. Secrets in log lines arrive
-masked; never try to recover them.
+The tools here only read, and change nothing on the server, in the Portainer or on Cloudflare,
+except `opscrew_rollback` and `opscrew_restore` (below): they change the app only after the user
+approves in OpsCrew's dialog. Secrets in log lines arrive masked; never try to recover them.
 
 1. **Status first.** Call `opscrew_status` (with `app` and `environment` when the repository has
    several). Read, in this order:

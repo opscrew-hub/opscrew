@@ -35,8 +35,8 @@ wording and safeguards.
   by the client. The client only relays what the person answered.
 - **Password questions in the GUI** (the founder, 2026-12-19), under strict rules: masked input
   in the client, never logged or echoed by either side, and a client may decline them.
-- **The approver recorded as the client:** "user via <client>", in the audit log beside the plan
-  hash.
+- **The approver recorded as the client:** "<name> via <client>" (`<name>` as the terminal
+  records it), in the audit log beside the plan hash.
 - **Two MCP tools, as their own wave:** `opscrew_rollback` and `opscrew_restore`, each asking the
   user in an MCP dialog with the same typed confirmations as the terminal.
 
@@ -71,7 +71,7 @@ changed and recorded with the same command answered in the terminal.
    **then** the CLI writes an `invalid` line with OpsCrew's reason and the same `ask` again, and
    nothing changes.
 3. **Given** an approval, **when** the person approves, **then** the CLI applies only the plan
-   whose hash it showed, and records "user via <client>" as the approver, beside the plan hash.
+   whose hash it showed, and records "<name> via <client>" as the approver, beside the plan hash.
 4. **Given** a destroy, **when** the typed name is wrong, **then** nothing is destroyed, exactly
    as in the terminal.
 5. **Given** any command, **when** it ends, **then** the CLI writes one `result` line (success or
@@ -136,9 +136,10 @@ data and asks to restore a snapshot, or to run the restore test.
 - **The client closes its side** before answering: the command stops as cancelled and changes
   nothing more.
 - **`opscrew mcp`** owns its own input and output: event mode refuses it.
-- **`logs --follow`** streams: each log line is a `progress` line until the client ends the
-  process, as Ctrl-C does in a terminal; no ask is open, so there is nothing to cancel, and no
-  `result` follows.
+- **`logs --follow`** streams: each log line is a `progress` line until the client stops the
+  process with a signal, as Ctrl-C does in a terminal; no ask is open, so there is nothing to
+  cancel. A process the client stops itself may end without a `result` (FR-9610); when one comes,
+  it is still the last line.
 - **A command asked with `--plan-only` in event mode:** works; the plan's hash is in the `result`.
 - **Two answers to one question:** the first counts; the second is refused as an answer to a
   question not asked.
@@ -163,7 +164,8 @@ data and asks to restore a snapshot, or to run the restore test.
   `--ui-timeout <minutes>`, 1 to 120); event mode with `--yes` is refused; a malformed or
   unexpected line never counts as an answer.
 - **FR-9606 (the approver):** an approval answered in event mode is recorded as
-  `user via <client>`, shown in the audit log beside the plan hash.
+  `<name> via <client>`, `<name>` being what the terminal records (`git config user.name`, else
+  the OS user name), shown in the audit log beside the plan hash.
 - **FR-9607 (passwords):** a hidden-value question is an `ask` of kind `password`. Its answer
   appears in no line the CLI sends, no error, no audit entry and no report, and the redactor
   learns it for the rest of the run. A client may decline password questions; the command then
@@ -173,9 +175,11 @@ data and asks to restore a snapshot, or to run the restore test.
   event mode before any change, naming the terminal command.
 - **FR-9609 (output):** each piece of output is a `progress` line, redacted as the terminal's is;
   colours and terminal control codes are left out.
-- **FR-9610 (the end):** every run ends with exactly one `result` line: success or not, the exit
-  code, and for a failure the error code, message and next step. The exit code equals
-  the terminal's for the same outcome.
+- **FR-9610 (the end):** every run that ends by itself ends with exactly one `result` line, the
+  last: success or not, the exit code, and for a failure the error code, message and next step.
+  The exit code equals the terminal's for the same outcome. A process the client stops itself
+  with a signal (stopping `logs --follow`) may end without it, as a terminal's Ctrl-C ends with no
+  summary.
 - **FR-9611 (unchanged elsewhere):** the terminal, CI, `--approve <hash>`, `--yes`, `--plan-only`
   and `--report` behave exactly as today without the flag.
 - **FR-9612 (`opscrew_rollback`):** an MCP dialog tool that shows the release it returns to and

@@ -31,7 +31,7 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
 {"type":"ask","id":5,"kind":"password","message":"The panel's password"}
 {"type":"ask","id":6,"kind":"approval","title":"Roll back shop (prod)","lines":["…"],"planHash":"3a7bd3e2…","phrase":"shop"}
 {"type":"invalid","id":3,"message":"Use only letters, digits and dashes."}
-{"type":"result","ok":false,"exitCode":3,"code":"APPROVAL_REFUSED","message":"…","hint":"…"}
+{"type":"result","ok":false,"exitCode":1,"code":"APPROVAL_REFUSED","message":"…","hint":"…"}
 {"type":"result","ok":true,"exitCode":0}
 {"type":"result","ok":true,"exitCode":0,"plans":[{"label":"infrastructure","hash":"3a7bd3e2…"},{"label":"host plan for your server","hash":"5feceb66…"}],"approve":"opscrew provision --approve 3a7bd3e2… --approve 5feceb66…"}
 ```
@@ -47,14 +47,22 @@ Refused with `--ui events`, before anything runs: `--yes`, and the command `opsc
   - `password`: `message` only;
   - `approval`: `title`, `lines` (what the terminal shows before asking), `planHash` when the
     change has one, `phrase` when the person must type it (a destroy, a replacement).
+
+  What an ask shows (`message`, `title`, `lines`, an option's `label` and `hint`, `placeholder`)
+  is redacted as `progress` is; `value`, `initial`, `planHash` and `phrase` are sent as they are,
+  since the answer must match them.
 - **`invalid`:** the answer to `id` was refused (`message` says why); the same `ask` is sent
   again with the same `id`. Also sent with no `id` for a line that isn't valid JSON or isn't an
   answer.
-- **`result`:** always last; nothing follows it. `exitCode` is the terminal's for the same
-  outcome. A failure carries the error's `code`, `message` and `hint`. With `--plan-only` a success
+- **`result`:** always last; nothing follows it. Every run that ends by itself sends one; a
+  process the client stops itself (a signal, as when it stops `opscrew logs --follow`) may end
+  without it, as a terminal's Ctrl-C does. `exitCode` is the terminal's for the same outcome. A
+  failure carries the code, `message` and `hint` of the error the run ended with; a command that
+  ended with its own output (`progress` lines) carries no `code`. With `--plan-only` a success
   carries `plans`, every plan the run stopped before (`label`, `hash`; each needs its own
-  approval), and `approve`, the exact command that applies them, when the terminal prints one.
-  The run's output has already gone out as `progress` lines, so `result` repeats none of it.
+  approval), and `approve`, the exact command that applies them, when the terminal prints one;
+  `message`, `hint`, `label` and `approve` are redacted, the hashes are not. The run's output has
+  already gone out as `progress` lines, so `result` repeats none of it.
 - **Plan hashes** (`ask`'s `planHash`, `plans[].hash`) are the bare 64-character lowercase hex
   SHA-256, exactly what `--approve` takes; the examples shorten them.
 
@@ -98,8 +106,10 @@ refuses in event mode before any change, with the terminal command in its `hint`
 
 ## Time-outs
 
-An ask unanswered for `--ui-timeout` minutes is cancelled; the command refuses as cancelled, and
-its `result` keeps the error's `code` and says the question timed out.
+An ask unanswered for `--ui-timeout` minutes is cancelled; the command refuses as cancelled. When
+the run ends with that refusal, its `result` keeps the error's `code` (`APPROVAL_REFUSED`) and says
+the question timed out. A failure after it (the command went on past the cancelled question) keeps
+its own `code`, `message` and `hint`.
 
 ## Approvals
 

@@ -70,7 +70,8 @@ colours or control codes:
 
 `stream` says which terminal stream it would have gone to, `stdout` or `stderr`. Show these lines in
 an output panel or a log. A command that streams, such as `opscrew logs --follow`, sends one
-`progress` line per log line until the process ends.
+`progress` line per log line until your client stops the process with a signal (SIGINT or SIGTERM,
+as Ctrl-C in a terminal).
 
 **`ask`** is a question. Each has a number, `id`, counting up from 1 in a run, and a `kind`:
 
@@ -94,6 +95,10 @@ an output panel or a log. A command that streams, such as `opscrew logs --follow
 
 Show `planHash` when it's there: it is the hash of the exact plan the approval applies.
 
+Secrets are masked in what an `ask` shows (`message`, `title`, `lines`, an option's `label` and
+`hint`, `placeholder`), as in `progress`. An option's `value`, `initial`, `planHash` and `phrase`
+come as they are, since your client's answer must match them.
+
 **`invalid`** says OpsCrew refused a line your client sent:
 
 ```json
@@ -105,7 +110,9 @@ When `id` is the open question's, the `ask` comes again right after it, with the
 `message` beside the question and let the person answer again. With another `id`, or with none,
 the line counted as nothing and the open question still waits. See [The rules](#the-rules).
 
-**`result`** is always the last line; nothing follows it. A success:
+**`result`** is always the last line; nothing follows it. Every run that ends by itself sends one.
+A process your client stops with a signal, as when it stops `opscrew logs --follow`, may end
+without it. A success:
 
 ```json
 {"type":"result","ok":true,"exitCode":0}
@@ -216,8 +223,9 @@ Event mode gives your client no way around a person's approval:
 ## Time-outs and closing the input
 
 - **Time-out:** a question unanswered for `--ui-timeout` minutes (15 by default) is cancelled, and
-  the command stops as it does when the person cancels that question. Its `result` keeps the
-  error's `code` and says that no answer came within the time limit. The limit starts again each
+  the command stops as it does when the person cancels that question. When the run ends with that
+  refusal, its `result` keeps the error's `code` and says that no answer came within the time
+  limit; a failure after it keeps its own `code`, `message` and `hint`. The limit starts again each
   time a question is sent again after `invalid`.
 - **Closing the input:** when your client closes the CLI's standard input, the open question is
   cancelled, and so is every later one, at once. Close it to stop a run that is waiting for an
