@@ -244,8 +244,8 @@ export async function requireA2sBaselineBeforeHold(
     !isPortAllowedInPublicPorts(outcome.baseline.gamePort, publicPorts)
   ) {
     throw refused(
-      `The running game advertises port ${outcome.baseline.gamePort} in A2S_INFO, which is outside \`app.publicPorts\` (${formatAllowedPorts(publicPorts)}).`,
-      `Add port ${outcome.baseline.gamePort} to \`app.publicPorts\` (with containerPort equal to port), run \`opscrew provision\`, then run \`${MIGRATE_COMMAND}\` again.`,
+      `The running game advertises UDP port ${outcome.baseline.gamePort} in A2S_INFO, which is outside \`app.publicPorts\` (${formatAllowedPorts(publicPorts)}).`,
+      `Add \`{ port: ${outcome.baseline.gamePort}, protocol: udp }\` to \`app.publicPorts\` (with containerPort equal to port), run \`opscrew provision\`, then run \`${MIGRATE_COMMAND}\` again.`,
     );
   }
 
@@ -258,12 +258,19 @@ type PublicPortEntry = {
   readonly containerPort?: number | undefined;
 };
 
+/**
+ * True when `app.publicPorts` publishes `port/udp` with `containerPort` equal to `port`.
+ * Valve's A2S_INFO EDF `0x80` advertises the game's UDP port, so a TCP-only entry does not match.
+ */
 function isPortAllowedInPublicPorts(
   port: number,
   publicPorts: readonly PublicPortEntry[],
 ): boolean {
   return publicPorts.some(
-    (p) => p.port === port && (p.containerPort === undefined || p.containerPort === p.port),
+    (p) =>
+      p.protocol === "udp" &&
+      p.port === port &&
+      (p.containerPort === undefined || p.containerPort === p.port),
   );
 }
 
@@ -345,7 +352,7 @@ export function compareA2sToBaseline(
     return {
       ok: false,
       code: "advertised-port-outside-public-ports",
-      reason: `Destination A2S_INFO advertised game port ${actual.gamePort}, which is outside app.publicPorts (${formatAllowedPorts(publicPorts)}).`,
+      reason: `Destination A2S_INFO advertised UDP game port ${actual.gamePort}, which is outside app.publicPorts (${formatAllowedPorts(publicPorts)}).`,
     };
   }
   return { ok: true };
@@ -533,9 +540,17 @@ export async function waitForDestinationCheck(
   const toRuntime = gameServerRuntimeOf(destination);
   const appName = destination.app.name;
   const publicPorts = destination.app.publicPorts ?? [];
-  const dockerServices =
+  /**
+   * Docker liveness & listener invariant: every Compose service mounting the game's data
+   * (`options.dockerServices`, defaulting to `dockerServicesMountingGameData(destination)` and
+   * falling back to `["app"]` only when empty) must run continuously without restarting across the
+   * 60-second stability window.
+   */
+  const rawDockerServices =
     options.dockerServices ??
     (toRuntime === "docker" ? dockerServicesMountingGameData(destination) : []);
+  const targetDockerServices =
+    toRuntime === "docker" ? (rawDockerServices.length > 0 ? rawDockerServices : ["app"]) : [];
   const unitName = linuxGsmUnitName(appName);
 
   const startMs = now();
@@ -544,171 +559,278 @@ export async function waitForDestinationCheck(
   let polls = 0;
   let runningSinceMs: number | undefined;
   let observedActiveEnterUsec: number | undefined;
-  let observedContainerName: string | undefined;
+  const observedDockerContainers = new Map<
+    string,
+    {
+      name: string;
+      id?: string;
+      startedAt?: string;
+      restartCount?: number;
+    }
+  >();
+  let consecutiveA2sMismatches = 0;
   let lastBlocker: { readonly code: string; readonly reason: string } | undefined;
 
   while (true) {
     const pollStartMs = now();
     polls++;
 
-    const inspectResult = await inspect();
-
-    // 1. Check runtime running state & detect any restart within 60 seconds.
-    let running = false;
-    if (toRuntime === "linuxgsm") {
-      const unit = inspectResult.unit;
-      if (unit !== undefined && unit.restarts > 0) {
-        return {
-          ok: false,
-          code: "restarted-within-60s",
-          reason: `Destination native unit ${unitName} restarted within 60 seconds (${unit.restarts} restart(s) recorded by systemd).`,
-          polls,
-          elapsedMs: now() - startMs,
-          timedOut: false,
-        };
-      }
-      running = unit !== undefined && unit.activeState === "active" && unit.gameProcesses > 0;
-      if (runningSinceMs !== undefined) {
-        if (!running) {
-          const elapsedRunningSec = Math.floor((pollStartMs - runningSinceMs) / 1000);
-          return {
-            ok: false,
-            code: "restarted-within-60s",
-            reason: `Destination native unit ${unitName} stopped or restarted within 60 seconds (after ${elapsedRunningSec}s; state: ${unit?.activeState ?? "missing"}, gameProcesses: ${unit?.gameProcesses ?? 0}).`,
-            polls,
-            elapsedMs: now() - startMs,
-            timedOut: false,
-          };
-        }
-        if (
-          observedActiveEnterUsec !== undefined &&
-          unit !== undefined &&
-          unit.activeEnterMonotonicUsec !== observedActiveEnterUsec
-        ) {
-          const elapsedRunningSec = Math.floor((pollStartMs - runningSinceMs) / 1000);
-          return {
-            ok: false,
-            code: "restarted-within-60s",
-            reason: `Destination native unit ${unitName} restarted within 60 seconds (after ${elapsedRunningSec}s; unit start timestamp changed).`,
-            polls,
-            elapsedMs: now() - startMs,
-            timedOut: false,
-          };
-        }
-      } else if (running && unit !== undefined) {
-        runningSinceMs = pollStartMs;
-        observedActiveEnterUsec = unit.activeEnterMonotonicUsec;
-      }
-    } else {
-      const appContainer = inspectResult.containers.find((c) => c.service === "app");
-      if (appContainer?.state === "restarting") {
-        return {
-          ok: false,
-          code: "restarted-within-60s",
-          reason: `Destination Docker container "${appContainer.name}" is restarting within 60 seconds.`,
-          polls,
-          elapsedMs: now() - startMs,
-          timedOut: false,
-        };
-      }
-      running = appContainer !== undefined && appContainer.state === "running";
-      if (runningSinceMs !== undefined) {
-        if (!running) {
-          const elapsedRunningSec = Math.floor((pollStartMs - runningSinceMs) / 1000);
-          return {
-            ok: false,
-            code: "restarted-within-60s",
-            reason: `Destination Docker container "${appContainer?.name ?? "app"}" stopped or restarted within 60 seconds (after ${elapsedRunningSec}s; state: ${appContainer?.state ?? "missing"}).`,
-            polls,
-            elapsedMs: now() - startMs,
-            timedOut: false,
-          };
-        }
-        if (
-          observedContainerName !== undefined &&
-          appContainer !== undefined &&
-          appContainer.name !== observedContainerName
-        ) {
-          const elapsedRunningSec = Math.floor((pollStartMs - runningSinceMs) / 1000);
-          return {
-            ok: false,
-            code: "restarted-within-60s",
-            reason: `Destination Docker container restarted within 60 seconds (after ${elapsedRunningSec}s; container changed from "${observedContainerName}" to "${appContainer.name}").`,
-            polls,
-            elapsedMs: now() - startMs,
-            timedOut: false,
-          };
-        }
-      } else if (running && appContainer !== undefined) {
-        runningSinceMs = pollStartMs;
-        observedContainerName = appContainer.name;
-      }
+    let inspectResult: GameMigrateInspectResult | undefined;
+    try {
+      inspectResult = await inspect();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      lastBlocker = {
+        code: "inspect-failed",
+        reason: `on-server inspection failed (${detail})`,
+      };
     }
 
-    if (!running) {
-      lastBlocker = {
-        code: "not-running",
-        reason:
-          toRuntime === "linuxgsm"
-            ? `native unit ${unitName} is not running yet (state: ${inspectResult.unit?.activeState ?? "missing"}, gameProcesses: ${inspectResult.unit?.gameProcesses ?? 0})`
-            : `Docker container "app" is not running yet (state: ${inspectResult.containers.find((c) => c.service === "app")?.state ?? "missing"})`,
-      };
-    } else {
-      // 2. Check destination listeners on every declared public port.
-      const listenerIssues = checkDestinationListeners(
-        inspectResult,
-        toRuntime,
-        appName,
-        dockerServices,
-        publicPorts,
-      );
-
-      // 3. Query outside A2S_INFO.
-      const a2s = await probeA2sBaseline({
-        host,
-        port: query.port,
-        createSocket,
-        deadlineMs: a2sDeadlineMs,
-      });
-
-      if (!a2s.ok) {
-        lastBlocker = {
-          code: "a2s-failed",
-          reason: `A2S_INFO on ${query.port}/udp failed (${a2s.reason})`,
-        };
-      } else {
-        const cmp = compareA2sToBaseline(baseline, a2s.baseline, publicPorts);
-        if (!cmp.ok) {
+    if (inspectResult !== undefined) {
+      // 1. Check runtime running state & detect any restart within 60 seconds.
+      let running = false;
+      if (toRuntime === "linuxgsm") {
+        const unit = inspectResult.unit;
+        if (unit !== undefined && unit.restarts > 0) {
           return {
             ok: false,
-            code: cmp.code,
-            reason: cmp.reason,
+            code: "restarted-within-60s",
+            reason: `Destination native unit ${unitName} restarted within 60 seconds (${unit.restarts} restart(s) recorded by systemd).`,
             polls,
             elapsedMs: now() - startMs,
             timedOut: false,
           };
         }
-        if (listenerIssues.length > 0) {
-          lastBlocker = {
-            code: "missing-listener",
-            reason: listenerIssues.join("; "),
-          };
-        } else {
-          // Both on-server listeners and A2S passed; verify 60 seconds without restart.
-          const stableElapsed = now() - (runningSinceMs ?? pollStartMs);
-          if (stableElapsed >= stableUptimeMs) {
+        running = unit !== undefined && unit.activeState === "active" && unit.gameProcesses > 0;
+        if (runningSinceMs !== undefined) {
+          if (!running) {
+            const elapsedRunningSec = Math.floor((pollStartMs - runningSinceMs) / 1000);
             return {
-              ok: true,
-              actual: a2s.baseline,
-              inspect: inspectResult,
+              ok: false,
+              code: "restarted-within-60s",
+              reason: `Destination native unit ${unitName} stopped or restarted within 60 seconds (after ${elapsedRunningSec}s; state: ${unit?.activeState ?? "missing"}, gameProcesses: ${unit?.gameProcesses ?? 0}).`,
               polls,
               elapsedMs: now() - startMs,
+              timedOut: false,
             };
           }
+          if (
+            observedActiveEnterUsec !== undefined &&
+            unit !== undefined &&
+            unit.activeEnterMonotonicUsec !== observedActiveEnterUsec
+          ) {
+            const elapsedRunningSec = Math.floor((pollStartMs - runningSinceMs) / 1000);
+            return {
+              ok: false,
+              code: "restarted-within-60s",
+              reason: `Destination native unit ${unitName} restarted within 60 seconds (after ${elapsedRunningSec}s; unit start timestamp changed).`,
+              polls,
+              elapsedMs: now() - startMs,
+              timedOut: false,
+            };
+          }
+        } else if (running && unit !== undefined) {
+          runningSinceMs = pollStartMs;
+          observedActiveEnterUsec = unit.activeEnterMonotonicUsec;
+        }
+      } else {
+        // Docker: check every target service for immediate restart indicators first.
+        const byService = new Map(inspectResult.containers.map((c) => [c.service, c]));
+        for (const svc of targetDockerServices) {
+          const c = byService.get(svc);
+          if (c === undefined) continue;
+          if (c.state === "restarting") {
+            return {
+              ok: false,
+              code: "restarted-within-60s",
+              reason: `Destination Docker container "${c.name}" (service "${svc}") is restarting within 60 seconds.`,
+              polls,
+              elapsedMs: now() - startMs,
+              timedOut: false,
+            };
+          }
+          if (c.restartCount !== undefined && c.restartCount > 0) {
+            return {
+              ok: false,
+              code: "restarted-within-60s",
+              reason: `Destination Docker container "${c.name}" (service "${svc}") restarted within 60 seconds (restartCount: ${c.restartCount}).`,
+              polls,
+              elapsedMs: now() - startMs,
+              timedOut: false,
+            };
+          }
+        }
+
+        running = targetDockerServices.every((svc) => byService.get(svc)?.state === "running");
+        if (runningSinceMs !== undefined) {
+          const elapsedRunningSec = Math.floor((pollStartMs - runningSinceMs) / 1000);
+          for (const svc of targetDockerServices) {
+            const c = byService.get(svc);
+            const prev = observedDockerContainers.get(svc);
+            if (c === undefined || c.state !== "running") {
+              return {
+                ok: false,
+                code: "restarted-within-60s",
+                reason: `Destination Docker container "${c?.name ?? svc}" (service "${svc}") stopped or restarted within 60 seconds (after ${elapsedRunningSec}s; state: ${c?.state ?? "missing"}).`,
+                polls,
+                elapsedMs: now() - startMs,
+                timedOut: false,
+              };
+            }
+            if (prev !== undefined) {
+              if (c.name !== prev.name) {
+                return {
+                  ok: false,
+                  code: "restarted-within-60s",
+                  reason: `Destination Docker container for service "${svc}" restarted within 60 seconds (after ${elapsedRunningSec}s; container changed from "${prev.name}" to "${c.name}").`,
+                  polls,
+                  elapsedMs: now() - startMs,
+                  timedOut: false,
+                };
+              }
+              if (c.id !== undefined && prev.id !== undefined && c.id !== prev.id) {
+                return {
+                  ok: false,
+                  code: "restarted-within-60s",
+                  reason: `Destination Docker container "${c.name}" (service "${svc}") was recreated within 60 seconds (after ${elapsedRunningSec}s; container id changed).`,
+                  polls,
+                  elapsedMs: now() - startMs,
+                  timedOut: false,
+                };
+              }
+              if (
+                c.startedAt !== undefined &&
+                prev.startedAt !== undefined &&
+                c.startedAt !== prev.startedAt
+              ) {
+                return {
+                  ok: false,
+                  code: "restarted-within-60s",
+                  reason: `Destination Docker container "${c.name}" (service "${svc}") restarted within 60 seconds (after ${elapsedRunningSec}s; startedAt changed from "${prev.startedAt}" to "${c.startedAt}").`,
+                  polls,
+                  elapsedMs: now() - startMs,
+                  timedOut: false,
+                };
+              }
+              if (prev.id === undefined && c.id !== undefined) prev.id = c.id;
+              if (prev.startedAt === undefined && c.startedAt !== undefined) {
+                prev.startedAt = c.startedAt;
+              }
+            }
+          }
+        } else if (running) {
+          runningSinceMs = pollStartMs;
+          for (const svc of targetDockerServices) {
+            const c = byService.get(svc);
+            if (c !== undefined) {
+              observedDockerContainers.set(svc, {
+                name: c.name,
+                ...(c.id !== undefined ? { id: c.id } : {}),
+                ...(c.startedAt !== undefined ? { startedAt: c.startedAt } : {}),
+                ...(c.restartCount !== undefined ? { restartCount: c.restartCount } : {}),
+              });
+            }
+          }
+        }
+      }
+
+      if (!running) {
+        if (toRuntime === "linuxgsm") {
           lastBlocker = {
-            code: "stabilizing",
-            reason: `destination has run for ${Math.floor(stableElapsed / 1000)}s without restart (waiting for ${Math.ceil(stableUptimeMs / 1000)}s)`,
+            code: "not-running",
+            reason: `native unit ${unitName} is not running yet (state: ${inspectResult.unit?.activeState ?? "missing"}, gameProcesses: ${inspectResult.unit?.gameProcesses ?? 0})`,
           };
+        } else {
+          const notUp = targetDockerServices
+            .map((svc) => {
+              const state = inspectResult.containers.find((c) => c.service === svc)?.state;
+              return state === "running" ? undefined : `${svc} (${state ?? "missing"})`;
+            })
+            .filter((item): item is string => item !== undefined);
+          lastBlocker = {
+            code: "not-running",
+            reason: `Docker destination service(s) not running yet: ${notUp.join(", ")}`,
+          };
+        }
+      } else {
+        // 2. Check destination listeners on every declared public port.
+        const listenerIssues = checkDestinationListeners(
+          inspectResult,
+          toRuntime,
+          appName,
+          targetDockerServices,
+          publicPorts,
+        );
+
+        // 3. Query outside A2S_INFO.
+        const a2s = await probeA2sBaseline({
+          host,
+          port: query.port,
+          createSocket,
+          deadlineMs: a2sDeadlineMs,
+        });
+
+        if (!a2s.ok) {
+          consecutiveA2sMismatches = 0;
+          lastBlocker = {
+            code: "a2s-failed",
+            reason: `A2S_INFO on ${query.port}/udp failed (${a2s.reason})`,
+          };
+        } else {
+          const cmp = compareA2sToBaseline(baseline, a2s.baseline, publicPorts);
+          if (!cmp.ok) {
+            if (cmp.code === "advertised-port-outside-public-ports") {
+              return {
+                ok: false,
+                code: cmp.code,
+                reason: cmp.reason,
+                polls,
+                elapsedMs: now() - startMs,
+                timedOut: false,
+              };
+            }
+            // A game may answer A2S with a transitional/default map while finishing save load:
+            // require the mismatch to persist across at least 2 consecutive polls before failing.
+            consecutiveA2sMismatches++;
+            if (consecutiveA2sMismatches >= 2) {
+              return {
+                ok: false,
+                code: cmp.code,
+                reason: cmp.reason,
+                polls,
+                elapsedMs: now() - startMs,
+                timedOut: false,
+              };
+            }
+            lastBlocker = {
+              code: "a2s-mismatch",
+              reason: cmp.reason,
+            };
+          } else {
+            consecutiveA2sMismatches = 0;
+            if (listenerIssues.length > 0) {
+              lastBlocker = {
+                code: "missing-listener",
+                reason: listenerIssues.join("; "),
+              };
+            } else {
+              // Both on-server listeners and A2S passed; verify 60 seconds without restart.
+              const stableElapsed = now() - (runningSinceMs ?? pollStartMs);
+              if (stableElapsed >= stableUptimeMs) {
+                return {
+                  ok: true,
+                  actual: a2s.baseline,
+                  inspect: inspectResult,
+                  polls,
+                  elapsedMs: now() - startMs,
+                };
+              }
+              lastBlocker = {
+                code: "stabilizing",
+                reason: `destination has run for ${Math.floor(stableElapsed / 1000)}s without restart (waiting for ${Math.ceil(stableUptimeMs / 1000)}s)`,
+              };
+            }
+          }
         }
       }
     }
@@ -720,6 +842,16 @@ export async function waitForDestinationCheck(
         return {
           ok: false,
           code: "missing-listener",
+          reason: `${lastBlocker.reason} (timed out after ${minutes} minutes).`,
+          polls,
+          elapsedMs,
+          timedOut: true,
+        };
+      }
+      if (lastBlocker?.code === "a2s-mismatch") {
+        return {
+          ok: false,
+          code: "a2s-mismatch",
           reason: `${lastBlocker.reason} (timed out after ${minutes} minutes).`,
           polls,
           elapsedMs,

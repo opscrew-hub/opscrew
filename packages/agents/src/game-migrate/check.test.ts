@@ -111,12 +111,18 @@ function makeDestinationInspect(
         service: "app",
         state: "running",
         ports: spec.publicPorts.map((p) => `0.0.0.0:${p.port}->${p.port}/${p.protocol}`).join(", "),
+        id: "container-app-initial-001",
+        startedAt: "2026-12-20T12:00:00.000000Z",
+        restartCount: 0,
       },
       {
         name: `${spec.appName}-opscrew-game-agent-1`,
         service: "opscrew-game-agent",
         state: "running",
         ports: "",
+        id: "container-agent-initial-001",
+        startedAt: "2026-12-20T12:00:00.000000Z",
+        restartCount: 0,
       },
     ],
     ...overrides,
@@ -463,13 +469,44 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
     ["another folder", { folder: "wrongfolder" }, /folder/i],
     ["another game", { game: "Different Game" }, /game/i],
     ["another capacity (maxPlayers)", { maxPlayers: 16 }, /maxPlayers|capacity/i],
-  ])("fails, naming the reason, for %s", async (_label, overrides, pattern) => {
-    const { native } = await designGamePlanPair("armarserver");
-    const fake = createFakeA2sSockets({
-      answers: [{ reply: gameFixtureA2sReply("armarserver", overrides) }],
-    });
+  ])(
+    "fails after 2 consecutive mismatched polls, naming the reason, for %s",
+    async (_label, overrides, pattern) => {
+      const { native } = await designGamePlanPair("armarserver");
+      const fake = createFakeA2sSockets({
+        answers: [{ reply: gameFixtureA2sReply("armarserver", overrides) }],
+      });
 
-    const result = await waitForDestinationCheck({
+      const pending = waitForDestinationCheck({
+        destination: native,
+        baseline: GAME_FIXTURES.armarserver.a2s,
+        host: SERVER_IPV4,
+        createSocket: fake.createSocket,
+        inspect: async () => makeDestinationInspect("armarserver", "linuxgsm"),
+      });
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await pending;
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.code).toBe("a2s-mismatch");
+        expect(result.polls).toBe(2);
+        expect(result.reason).toMatch(pattern);
+        expect(result.reason).not.toContain(DISTINCTIVE_SERVER_NAME);
+      }
+    },
+  );
+
+  it("tolerates a single transient A2S mismatch during save loading and recovers to pass", async () => {
+    const { native } = await designGamePlanPair("armarserver");
+    const fake = createFakeA2sSockets((idx) =>
+      idx === 0
+        ? { answers: [{ reply: gameFixtureA2sReply("armarserver", { map: "DefaultLobby" }) }] }
+        : { answers: [{ reply: gameFixtureA2sReply("armarserver") }] },
+    );
+
+    const pending = waitForDestinationCheck({
       destination: native,
       baseline: GAME_FIXTURES.armarserver.a2s,
       host: SERVER_IPV4,
@@ -477,34 +514,79 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
       inspect: async () => makeDestinationInspect("armarserver", "linuxgsm"),
     });
 
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe("a2s-mismatch");
-      expect(result.reason).toMatch(pattern);
-      expect(result.reason).not.toContain(DISTINCTIVE_SERVER_NAME);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.actual.map).toBe("Everon");
+      expect(result.elapsedMs).toBe(60_000);
     }
   });
 
-  it("fails, naming the reason, when the advertised gamePort is outside app.publicPorts", async () => {
+  it("fails immediately when the advertised gamePort is outside app.publicPorts or only listed as TCP", async () => {
     const { native } = await designGamePlanPair("armarserver");
-    const fake = createFakeA2sSockets({
+
+    // 1. Advertised port completely absent from app.publicPorts (immediate fail, 1 poll).
+    const fakeAbsent = createFakeA2sSockets({
       answers: [{ reply: gameFixtureA2sReply("armarserver", { gamePort: 9999 }) }],
     });
-
-    const result = await waitForDestinationCheck({
+    const resAbsent = await waitForDestinationCheck({
       destination: native,
       baseline: GAME_FIXTURES.armarserver.a2s,
       host: SERVER_IPV4,
-      createSocket: fake.createSocket,
+      createSocket: fakeAbsent.createSocket,
       inspect: async () => makeDestinationInspect("armarserver", "linuxgsm"),
     });
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe("advertised-port-outside-public-ports");
-      expect(result.reason).toContain("9999");
-      expect(result.reason).toContain("publicPorts");
+    expect(resAbsent.ok).toBe(false);
+    if (!resAbsent.ok) {
+      expect(resAbsent.code).toBe("advertised-port-outside-public-ports");
+      expect(resAbsent.polls).toBe(1);
+      expect(resAbsent.reason).toContain("9999");
+      expect(resAbsent.reason).toContain("publicPorts");
     }
+
+    // 2. Advertised UDP port only declared as TCP in app.publicPorts (must NOT satisfy UDP check).
+    const tcpOnlyPlan: DeployPlan = {
+      ...native,
+      app: {
+        ...native.app,
+        publicPorts: [
+          { port: 2001, protocol: "tcp" },
+          { port: 17777, protocol: "udp" },
+        ],
+      },
+    };
+    const fakeTcpOnly = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver", { gamePort: 2001 }) }],
+    });
+    const resTcpOnly = await waitForDestinationCheck({
+      destination: tcpOnlyPlan,
+      baseline: GAME_FIXTURES.armarserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fakeTcpOnly.createSocket,
+      inspect: async () => makeDestinationInspect("armarserver", "linuxgsm"),
+    });
+    expect(resTcpOnly.ok).toBe(false);
+    if (!resTcpOnly.ok) {
+      expect(resTcpOnly.code).toBe("advertised-port-outside-public-ports");
+      expect(resTcpOnly.polls).toBe(1);
+      expect(resTcpOnly.reason).toContain("2001");
+      expect(resTcpOnly.reason).toMatch(/udp/i);
+    }
+
+    // Also rejected right before hold.
+    await expect(
+      requireA2sBaselineBeforeHold({
+        plan: tcpOnlyPlan,
+        host: SERVER_IPV4,
+        createSocket: createFakeA2sSockets({
+          answers: [{ reply: gameFixtureA2sReply("armarserver", { gamePort: 2001 }) }],
+        }).createSocket,
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("UDP port 2001"),
+    });
   });
 
   it("fails, naming the reason, on a native unit restart within 60 seconds (NRestarts or ActiveEnterTimestampMonotonic change)", async () => {
@@ -576,39 +658,263 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
     }
   });
 
-  it("fails, naming the reason, on a Docker container restart within 60 seconds", async () => {
+  it("fails, naming the reason, on a Docker container restart within 60 seconds (restarting state, startedAt change, restartCount > 0, or container id change with identical name)", async () => {
     const { docker } = await designGamePlanPair("vhserver", { direction: "native-to-docker" });
     const fake = createFakeA2sSockets({
       answers: [{ reply: gameFixtureA2sReply("vhserver") }],
     });
 
-    let poll = 0;
-    const pending = waitForDestinationCheck({
+    // Case 1: state transitions to "restarting".
+    let poll1 = 0;
+    const p1 = waitForDestinationCheck({
       destination: docker,
       baseline: GAME_FIXTURES.vhserver.a2s,
       host: SERVER_IPV4,
       createSocket: fake.createSocket,
       inspect: async () => {
-        poll++;
+        poll1++;
         return makeDestinationInspect("vhserver", "docker", {
           containers: [
             {
               name: "valheim-app-1",
               service: "app",
-              state: poll >= 3 ? "restarting" : "running",
+              state: poll1 >= 3 ? "restarting" : "running",
               ports: "0.0.0.0:2456->2456/udp, 0.0.0.0:2457->2457/udp",
+              id: "container-app-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+            {
+              name: "valheim-opscrew-game-agent-1",
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "container-agent-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
             },
           ],
         });
       },
     });
-
     await vi.advanceTimersByTimeAsync(30_000);
-    const result = await pending;
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.code).toBe("restarted-within-60s");
-      expect(result.reason).toMatch(/restart.*60 seconds/i);
+    const r1 = await p1;
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) {
+      expect(r1.code).toBe("restarted-within-60s");
+      expect(r1.reason).toMatch(/restart.*60 seconds/i);
+    }
+
+    // Case 2: crash + restart happens BETWEEN 10s polls: name stays "valheim-app-1" and state
+    // stays "running", but startedAt changes.
+    let poll2 = 0;
+    const p2 = waitForDestinationCheck({
+      destination: docker,
+      baseline: GAME_FIXTURES.vhserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () => {
+        poll2++;
+        return makeDestinationInspect("vhserver", "docker", {
+          containers: [
+            {
+              name: "valheim-app-1",
+              service: "app",
+              state: "running",
+              ports: "0.0.0.0:2456->2456/udp, 0.0.0.0:2457->2457/udp",
+              id: "container-app-initial-001",
+              startedAt: poll2 >= 3 ? "2026-12-20T12:00:15.000000Z" : "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+            {
+              name: "valheim-opscrew-game-agent-1",
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "container-agent-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+          ],
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const r2 = await p2;
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) {
+      expect(r2.code).toBe("restarted-within-60s");
+      expect(r2.reason).toContain("startedAt");
+    }
+
+    // Case 3: name and state stay identical, restartCount increments between polls.
+    let poll3 = 0;
+    const p3 = waitForDestinationCheck({
+      destination: docker,
+      baseline: GAME_FIXTURES.vhserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () => {
+        poll3++;
+        return makeDestinationInspect("vhserver", "docker", {
+          containers: [
+            {
+              name: "valheim-app-1",
+              service: "app",
+              state: "running",
+              ports: "0.0.0.0:2456->2456/udp, 0.0.0.0:2457->2457/udp",
+              id: "container-app-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: poll3 >= 2 ? 1 : 0,
+            },
+            {
+              name: "valheim-opscrew-game-agent-1",
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "container-agent-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+          ],
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    const r3 = await p3;
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) {
+      expect(r3.code).toBe("restarted-within-60s");
+      expect(r3.reason).toContain("restartCount: 1");
+    }
+
+    // Case 4: container recreated with identical name ("valheim-app-1") but new container id.
+    let poll4 = 0;
+    const p4 = waitForDestinationCheck({
+      destination: docker,
+      baseline: GAME_FIXTURES.vhserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () => {
+        poll4++;
+        return makeDestinationInspect("vhserver", "docker", {
+          containers: [
+            {
+              name: "valheim-app-1",
+              service: "app",
+              state: "running",
+              ports: "0.0.0.0:2456->2456/udp, 0.0.0.0:2457->2457/udp",
+              id: poll4 >= 3 ? "container-app-recreated-002" : "container-app-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+            {
+              name: "valheim-opscrew-game-agent-1",
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "container-agent-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+          ],
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const r4 = await p4;
+    expect(r4.ok).toBe(false);
+    if (!r4.ok) {
+      expect(r4.code).toBe("restarted-within-60s");
+      expect(r4.reason).toMatch(/recreated|container id/i);
+    }
+
+    // Case 5: secondary service in dockerServices (opscrew-game-agent) restarts within 60s.
+    let poll5 = 0;
+    const p5 = waitForDestinationCheck({
+      destination: docker,
+      baseline: GAME_FIXTURES.vhserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () => {
+        poll5++;
+        return makeDestinationInspect("vhserver", "docker", {
+          containers: [
+            {
+              name: "valheim-app-1",
+              service: "app",
+              state: "running",
+              ports: "0.0.0.0:2456->2456/udp, 0.0.0.0:2457->2457/udp",
+              id: "container-app-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+            {
+              name: "valheim-opscrew-game-agent-1",
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "container-agent-initial-001",
+              startedAt: poll5 >= 3 ? "2026-12-20T12:00:18.000000Z" : "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+          ],
+        });
+      },
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const r5 = await p5;
+    expect(r5.ok).toBe(false);
+    if (!r5.ok) {
+      expect(r5.code).toBe("restarted-within-60s");
+      expect(r5.reason).toContain("opscrew-game-agent");
+    }
+  });
+
+  it("handles transient inspect() errors by retrying until recovery, and times out cleanly if inspect() keeps failing", async () => {
+    const { native } = await designGamePlanPair("armarserver");
+    const fake = createFakeA2sSockets({
+      answers: [{ reply: gameFixtureA2sReply("armarserver") }],
+    });
+
+    // 1. Transient SSH error on polls 1-2, then healthy for 60s -> passes.
+    let calls = 0;
+    const pRecover = waitForDestinationCheck({
+      destination: native,
+      baseline: GAME_FIXTURES.armarserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () => {
+        calls++;
+        if (calls <= 2) throw new Error("SSH connection reset by peer");
+        return makeDestinationInspect("armarserver", "linuxgsm");
+      },
+    });
+    await vi.advanceTimersByTimeAsync(90_000);
+    const recovered = await pRecover;
+    expect(recovered.ok).toBe(true);
+    if (recovered.ok) {
+      expect(recovered.elapsedMs).toBe(80_000);
+    }
+
+    // 2. Persistent inspect() rejection -> returns typed timeout result, never throws.
+    const pTimeout = waitForDestinationCheck({
+      destination: native,
+      baseline: GAME_FIXTURES.armarserver.a2s,
+      host: SERVER_IPV4,
+      createSocket: fake.createSocket,
+      inspect: async () => {
+        throw new Error("SSH timed out");
+      },
+    });
+    await vi.advanceTimersByTimeAsync(GAME_MIGRATION_CHECK_TIMEOUT_MS + 10_000);
+    const timedOut = await pTimeout;
+    expect(timedOut.ok).toBe(false);
+    if (!timedOut.ok) {
+      expect(timedOut.code).toBe("timeout");
+      expect(timedOut.timedOut).toBe(true);
+      expect(timedOut.reason).toContain("on-server inspection failed");
+      expect(timedOut.reason).toContain("SSH timed out");
     }
   });
 
@@ -669,6 +975,18 @@ describe("waitForDestinationCheck (FR-9251, FR-9252, T9210)", () => {
               state: "running",
               // 2456/udp is only exposed, NOT published with ->
               ports: "2456/udp, 0.0.0.0:2457->2457/udp",
+              id: "container-app-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
+            },
+            {
+              name: "valheim-opscrew-game-agent-1",
+              service: "opscrew-game-agent",
+              state: "running",
+              ports: "",
+              id: "container-agent-initial-001",
+              startedAt: "2026-12-20T12:00:00.000000Z",
+              restartCount: 0,
             },
           ],
         }),

@@ -224,6 +224,7 @@ function parseInfoFull(bytes: Uint8Array): A2sInfoReply {
     if (!hasExtraData(bytes, at)) return { type: "malformed" };
     const flag = bytes[at] as number;
     if (flag & 0x80) {
+      if (at + 3 > bytes.length) return { type: "malformed" };
       gamePort = (bytes[at + 1] as number) | ((bytes[at + 2] as number) << 8);
     }
   }

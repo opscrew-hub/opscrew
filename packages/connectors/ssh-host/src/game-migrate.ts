@@ -679,6 +679,12 @@ export interface GameMigrateContainerState {
   readonly service: string;
   readonly state: string;
   readonly ports: string;
+  /** Container ID from `docker inspect` (optional; detects recreates with the same name). */
+  readonly id?: string;
+  /** Container start timestamp from `docker inspect` (optional; detects restarts between polls). */
+  readonly startedAt?: string;
+  /** Container restart count from `docker inspect` (optional; detects restarts between polls). */
+  readonly restartCount?: number;
 }
 
 export interface GameMigrateUnitState {
@@ -1122,7 +1128,17 @@ printf 'game_procs=%s\\n' "\${game_procs:-0}"
 if command -v docker >/dev/null 2>&1; then
   docker ps -a --filter "label=com.docker.compose.project=$APP" --format '{{.Names}}|{{.Label "com.docker.compose.service"}}|{{.State}}|{{.Ports}}' 2>/dev/null | while IFS='|' read -r cname csvc cstate cports; do
     [ -n "$cname" ] || continue
-    printf 'container\\t%s\\t%s\\t%s\\t%s\\n' "$cname" "$csvc" "$cstate" "$cports"
+    cmeta=$(docker inspect --format '{{.Id}}|{{.State.StartedAt}}|{{.RestartCount}}' "$cname" 2>/dev/null | head -n 1 | tr -d '\\r\\n\\t' || true)
+    cid=''
+    cstarted=''
+    crestarts=''
+    if [ -n "$cmeta" ]; then
+      cid=\${cmeta%%|*}
+      crest=\${cmeta#*|}
+      cstarted=\${crest%%|*}
+      crestarts=\${crest#*|}
+    fi
+    printf 'container\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$cname" "$csvc" "$cstate" "$cports" "$cid" "$cstarted" "$crestarts"
   done
   docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$DOCKER_IMAGE_DIGEST" 2>/dev/null | awk -F= '
     $1 == "GAMESERVER" || $1 == "LGSM_LOGDIR" || $1 == "LGSM_SERVERFILES" || $1 == "LGSM_DATADIR" || $1 == "LGSM_CONFIG" || $1 == "LGSM_BACKUPDIR" {
@@ -1387,8 +1403,31 @@ export function parseGameMigrateInspect(stdout: string): GameMigrateInspectResul
       continue;
     }
     if (line.startsWith("container\t")) {
-      const [, name = "", service = "", state = "", ports = ""] = line.split("\t");
-      if (name) containers.push({ name, service, state, ports });
+      const [
+        ,
+        name = "",
+        service = "",
+        state = "",
+        ports = "",
+        idRaw = "",
+        startedAtRaw = "",
+        restartCountRaw = "",
+      ] = line.split("\t");
+      if (name) {
+        const parsedRestartCount =
+          restartCountRaw !== "" && /^\d+$/.test(restartCountRaw)
+            ? safeNonNegativeInt(restartCountRaw)
+            : undefined;
+        containers.push({
+          name,
+          service,
+          state,
+          ports,
+          ...(idRaw !== "" ? { id: idRaw } : {}),
+          ...(startedAtRaw !== "" ? { startedAt: startedAtRaw } : {}),
+          ...(parsedRestartCount !== undefined ? { restartCount: parsedRestartCount } : {}),
+        });
+      }
       continue;
     }
     if (line.startsWith("image_env\t")) {
