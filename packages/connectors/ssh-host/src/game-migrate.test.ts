@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canonicalJson } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
@@ -41,6 +42,7 @@ import {
   inspectGameMigration,
   parseGameMigrateInspect,
   parseGameMigrateState,
+  parseGameMigrateStepParams,
   renderGameMigrateInspectScript,
   renderGameMigrateLockAcquireScript,
 } from "./game-migrate";
@@ -49,7 +51,13 @@ import { inspectHost } from "./inspect";
 import { planLinuxGsm } from "./linuxgsm";
 import { planHost } from "./plan";
 import { stepScripts } from "./steps";
-import { HOST_PLAN_SCHEMA_VERSION, HOST_STEP_IDS, type HostPlan, type HostStep } from "./types";
+import {
+  HOST_PLAN_SCHEMA_VERSION,
+  HOST_STEP_IDS,
+  type HostPlan,
+  HostPlanSchema,
+  type HostStep,
+} from "./types";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const MIGRATION_ID = "m-20261217-1a2b3c";
@@ -257,6 +265,83 @@ describe("game-migrate host step registration and params schema (FR-9220, FR-922
     }
     const { dockerImageDigest: _, ...missing } = VALID_DOCKER_TO_NATIVE;
     expect(() => gameMigrateStepScripts(stepFor(missing))).toThrow(/dockerImageDigest|digest/i);
+  });
+
+  it("allows omitting dockerImageDigest on prepare with deterministic, distinct hostPlanHash, while refusing missing digest on every other phase (092-pre Q2)", () => {
+    const { dockerImageDigest: _removed, ...nativeToDockerNoDigest } = VALID_NATIVE_TO_DOCKER;
+    const prepareWithoutDigest = { ...nativeToDockerNoDigest, phase: "prepare" as const };
+    const prepareWithDigest = { ...VALID_NATIVE_TO_NATIVE_OR_DOCKER_PREPARE(DIGEST) };
+
+    function VALID_NATIVE_TO_NATIVE_OR_DOCKER_PREPARE(digest: string) {
+      return { ...VALID_NATIVE_TO_DOCKER, phase: "prepare" as const, dockerImageDigest: digest };
+    }
+
+    // 1. prepare without dockerImageDigest validates and omits the key completely.
+    const parsedNoDigest = parseGameMigrateStepParams(prepareWithoutDigest);
+    expect("dockerImageDigest" in parsedNoDigest).toBe(false);
+    expect(parsedNoDigest.dockerImageDigest).toBeUndefined();
+
+    // Passing explicit undefined also omits the key completely after parseGameMigrateStepParams.
+    const parsedExplicitUndefined = parseGameMigrateStepParams({
+      ...prepareWithoutDigest,
+      dockerImageDigest: undefined,
+    });
+    expect("dockerImageDigest" in parsedExplicitUndefined).toBe(false);
+
+    // Scripts render cleanly for prepare without a digest.
+    const noDigestStep = stepFor(prepareWithoutDigest);
+    const noDigestScripts = gameMigrateStepScripts(noDigestStep);
+    expect(noDigestScripts.apply).toContain("# opscrew-host: game-migrate.prepare.apply");
+    if (BASH_AVAILABLE) {
+      assertValidPosixShell(noDigestScripts.check);
+      assertValidPosixShell(noDigestScripts.apply);
+      assertValidPosixShell(noDigestScripts.verify);
+    }
+
+    // HostPlanSchema validates and canonicalJson never serializes dockerImageDigest as null/undefined.
+    const planWithoutDigest = HostPlanSchema.parse(planFor(noDigestStep));
+    const canonical = canonicalJson(planWithoutDigest);
+    expect(canonical).not.toContain("dockerImageDigest");
+
+    // 2. prepare WITH a valid dockerImageDigest still validates and produces a distinct hash.
+    const parsedWithDigest = parseGameMigrateStepParams(prepareWithDigest);
+    expect(parsedWithDigest.dockerImageDigest).toBe(DIGEST);
+    const planWithDigest = HostPlanSchema.parse(planFor(stepFor(prepareWithDigest)));
+    const planWithZeroDigest = HostPlanSchema.parse(
+      planFor(stepFor(VALID_NATIVE_TO_NATIVE_OR_DOCKER_PREPARE(`sha256:${"0".repeat(64)}`))),
+    );
+
+    const hashWithoutDigest = hostPlanHash(planWithoutDigest);
+    expect(hashWithoutDigest).toBe(hostPlanHash(planWithoutDigest));
+    expect(hashWithoutDigest).not.toBe(hostPlanHash(planWithDigest));
+    expect(hashWithoutDigest).not.toBe(hostPlanHash(planWithZeroDigest));
+
+    // 3. prepare with an INVALID dockerImageDigest still refuses.
+    for (const bad of ["", "latest", "sha256:1234", `sha256:${"A".repeat(64)}`]) {
+      expect(() =>
+        parseGameMigrateStepParams({ ...prepareWithoutDigest, dockerImageDigest: bad }),
+      ).toThrow(/dockerImageDigest|digest/i);
+    }
+
+    // 4. Every non-prepare phase (inspect, hold, backup, seed-docker, settle, release, purge-source, discard)
+    // still refuses when dockerImageDigest is omitted.
+    const requiredPhases = GAME_MIGRATE_PHASES.filter((phase) => phase !== "prepare");
+    expect(requiredPhases).toEqual([
+      "inspect",
+      "hold",
+      "backup",
+      "seed-docker",
+      "settle",
+      "release",
+      "purge-source",
+      "discard",
+    ]);
+    for (const phase of requiredPhases) {
+      expect(
+        () => gameMigrateStepScripts(stepFor({ ...nativeToDockerNoDigest, phase })),
+        `phase "${phase}" must require dockerImageDigest`,
+      ).toThrow(/dockerImageDigest|digest/i);
+    }
   });
 
   it("refuses a carried name that is not one path segment with a plain message", () => {
