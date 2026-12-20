@@ -787,7 +787,7 @@ find_rc=0
 {
   find_rc=$(
     {
-      { find "$root" -mindepth 1 \\( -name '*[[:cntrl:]]*' \\) -prune -o -printf '%y\\t%s\\t%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -F'\\t' '
+      { find "$root" -ignore_readdir_race -mindepth 1 \\( -name '*[[:cntrl:]]*' \\) -prune -o -printf '%y\\t%s\\t%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -F'\\t' '
         {
           t = $1; sz = $2 + 0; rel = $3
           slash = index(rel, "/")
@@ -828,7 +828,7 @@ unsafe_rc=0
 {
   unsafe_rc=$(
     {
-      { find "$root" ${pruneSkipped} -name '*[[:cntrl:]]*' -printf 'x\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk 'END { if (NR > 0) printf "unsafe-name\\t%d\\n", NR }' >&4
+      { find "$root" -ignore_readdir_race ${pruneSkipped} -name '*[[:cntrl:]]*' -printf 'x\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk 'END { if (NR > 0) printf "unsafe-name\\t%d\\n", NR }' >&4
     } 3>&1
   )
 } 4>&1
@@ -836,7 +836,7 @@ find_rc_1=0
 {
   find_rc_1=$(
     {
-      { find "$root" ${pruneSkipped} -name '*[[:cntrl:]]*' -prune -o \\( \\( -type f -links +1 \\) -o -type c -o -type b -o -type p -o -type s \\) -printf '%y\\t%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -F'\\t' '
+      { find "$root" -ignore_readdir_race ${pruneSkipped} -name '*[[:cntrl:]]*' -prune -o \\( \\( -type f -links +1 \\) -o -type c -o -type b -o -type p -o -type s \\) -printf '%y\\t%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -F'\\t' '
         {
           t = $1; rel = $2
           if (rel == "") next
@@ -852,7 +852,7 @@ find_rc_2=0
 {
   find_rc_2=$(
     {
-      { find "$root" ${pruneSkipped} -name '*[[:cntrl:]]*' -prune -o -type l -printf '%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | while IFS= read -r rel; do
+      { find "$root" -ignore_readdir_race ${pruneSkipped} -name '*[[:cntrl:]]*' -prune -o -type l -printf '%P\\n' 2>/dev/null; printf '%s\\n' "$?" >&3; } | while IFS= read -r rel; do
         [ -n "$rel" ] || continue
         target=$(readlink "$root/$rel" 2>/dev/null || true)
         case "$target" in
@@ -861,7 +861,8 @@ find_rc_2=0
             continue
             ;;
         esac
-        cls=$(awk -v rel="$rel" -v target="$target" -v home="$old_home" '
+        # Pass paths via ENVIRON (never awk -v) so backslash escapes such as \\057 are not decoded.
+        cls=$(REL="$rel" TGT="$target" HOME_P="$old_home" awk '
           function norm_abs(p,    parts, n, stack, sp, i, seg, out) {
             n = split(p, parts, "/")
             sp = 0
@@ -876,6 +877,9 @@ find_rc_2=0
             return out == "" ? "/" : out
           }
           BEGIN {
+            rel = ENVIRON["REL"]
+            target = ENVIRON["TGT"]
+            home = ENVIRON["HOME_P"]
             if (substr(target, 1, 1) == "/") {
               res = norm_abs(target)
               nh = norm_abs(home)
@@ -927,7 +931,8 @@ find_rc=0
 {
   find_rc=$(
     {
-      { find "$root" ${pruneOldPath} -name '*[[:cntrl:]]*' -prune -o -type f -size -1048577c -exec /bin/sh -c 'pat=$1; shift; grep -IlE -- "$pat" "$@" 2>/dev/null; rc=$?; [ "$rc" -le 1 ] || exit "$rc"' opscrew "$pattern" {} + 2>/dev/null; printf '%s\\n' "$?" >&3; } | awk -v prefix="$root/" '
+      { find "$root" -ignore_readdir_race ${pruneOldPath} -name '*[[:cntrl:]]*' -prune -o -type f -size -1048577c -exec /bin/sh -c 'pat=$1; shift; grep -IlE -- "$pat" "$@" 2>/dev/null; rc=$?; [ "$rc" -le 1 ] || exit "$rc"' opscrew "$pattern" {} + 2>/dev/null; printf '%s\\n' "$?" >&3; } | PREFIX="$root/" awk '
+        BEGIN { prefix = ENVIRON["PREFIX"] }
         index($0, prefix) == 1 {
           printf "old-path\\t%s\\n", substr($0, length(prefix) + 1)
         }' >&4
@@ -988,7 +993,8 @@ else
         m-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
         *) continue ;;
       esac
-      st=$(awk -v want_rt="$TO_RUNTIME" -v dest_root="$DEST_ROOT" '
+      st=$(WANT_RT="$TO_RUNTIME" DEST_ROOT_V="$DEST_ROOT" awk '
+        BEGIN { want_rt = ENVIRON["WANT_RT"]; dest_root = ENVIRON["DEST_ROOT_V"] }
         { buf = buf $0 }
         END {
           if (index(buf, "\\"toRuntime\\":\\"" want_rt "\\"") == 0 && index(buf, "\\"toRuntime\\": \\"" want_rt "\\"") == 0) exit
@@ -996,10 +1002,7 @@ else
           tr = substr(buf, RSTART, RLENGTH)
           sub(/^"toRoot"[[:space:]]*:[[:space:]]*"/, "", tr)
           sub(/"$/, "", tr)
-          nseg = split(tr, segs, "/")
-          if (nseg < 4 || segs[1] != "" || segs[2] != "srv" || (segs[3] != "gamesrv" && segs[3] != "apps")) exit
-          root_ok = (dest_root == tr) || (length(dest_root) > length(tr) && substr(dest_root, length(dest_root) - length(tr) + 1) == tr)
-          if (!root_ok) exit
+          if (tr != dest_root) exit
           if (match(buf, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|aborted|rolled-back)"/)) {
             s = substr(buf, RSTART, RLENGTH)
             sub(/^"status"[[:space:]]*:[[:space:]]*"/, "", s)
@@ -1012,7 +1015,7 @@ else
           in-progress|cut-over) prio=2 ;;
           *) prio=1 ;;
         esac
-        # LC_ALL=C globbing visits m-YYYYMMDD-xxxxxx in ascending order, so >= breaks ties to newest id.
+        # buildScript exports LC_ALL=C so glob expansion visits m-YYYYMMDD-xxxxxx in ascending order; >= breaks ties to newest id.
         if [ "$prio" -ge "$found_prio" ]; then
           found_prio=$prio
           found_id=$cand
@@ -1063,8 +1066,10 @@ df_line dest "$DEST_ROOT"`,
       "ports-and-runtime",
       `if command -v ss >/dev/null 2>&1; then
   ps_map=$(ps -eo pid=,user= 2>/dev/null || true)
-  ss -H -ltnup 2>/dev/null | awk -v ports=" $PUBLIC_PORTS " -v ps_raw="$ps_map" '
+  ss -H -ltnup 2>/dev/null | PORTS=" $PUBLIC_PORTS " PS_RAW="$ps_map" awk '
     BEGIN {
+      ports = ENVIRON["PORTS"]
+      ps_raw = ENVIRON["PS_RAW"]
       n = split(ps_raw, lines, "\\n")
       for (i = 1; i <= n; i++) {
         gsub(/^[[:space:]]+/, "", lines[i])
@@ -1088,6 +1093,7 @@ df_line dest "$DEST_ROOT"`,
       owner = "unknown"
       if (match($0, /users:\\(\\("[^"]+"/)) {
         proc = substr($0, RSTART + 9, RLENGTH - 10)
+        gsub(/[[:cntrl:]]/, "?", proc)
       }
       if (match($0, /pid=[0-9]+/)) {
         pid = substr($0, RSTART + 4, RLENGTH - 4)

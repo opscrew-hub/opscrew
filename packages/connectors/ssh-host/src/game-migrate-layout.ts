@@ -443,6 +443,8 @@ export interface CarriedTreeMap {
   readonly skippedPaths: readonly string[];
   /** Sorted source-home relative paths that collide with destination-reserved entries (blocker). */
   readonly collisionPaths: readonly string[];
+  /** Sorted input paths rejected as invalid (empty, absolute, `..`, backslashes, or control chars). */
+  readonly invalidPaths: readonly string[];
 }
 
 /** Maps every relative path in a source tree through {@link classifyLayoutPath}. */
@@ -456,6 +458,7 @@ export function mapCarriedTree(
   const carriedTopLevel = new Set<string>();
   const skippedPaths: string[] = [];
   const collisionPaths: string[] = [];
+  const invalidPaths: string[] = [];
 
   for (const relPath of sourcePaths) {
     const classified = classifyLayoutPath(from, to, relPath, serverScript);
@@ -467,6 +470,8 @@ export function mapCarriedTree(
       skippedPaths.push(relPath);
     } else if (classified.kind === "collision") {
       collisionPaths.push(relPath);
+    } else {
+      invalidPaths.push(relPath);
     }
   }
 
@@ -475,6 +480,7 @@ export function mapCarriedTree(
     carriedTopLevel: [...carriedTopLevel].sort(),
     skippedPaths: skippedPaths.sort(),
     collisionPaths: collisionPaths.sort(),
+    invalidPaths: invalidPaths.sort(),
   };
 }
 

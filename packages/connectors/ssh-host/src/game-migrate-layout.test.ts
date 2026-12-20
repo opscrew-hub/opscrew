@@ -307,5 +307,20 @@ describe("game runtime migration layout map (feature 092, T9204)", () => {
       "config-lgsm/stray.cfg",
       "data/stray.txt",
     ]);
+    expect(nativeWithCollisions.invalidPaths).toEqual([]);
+
+    const withInvalid = mapCarriedTree(
+      ["serverfiles/a", "/etc/passwd", "../escape", "serverfiles/../bad", ""],
+      "docker",
+      "linuxgsm",
+      "armarserver",
+    );
+    expect(withInvalid.carriedPaths).toEqual(["serverfiles/a"]);
+    expect(withInvalid.invalidPaths).toEqual([
+      "",
+      "../escape",
+      "/etc/passwd",
+      "serverfiles/../bad",
+    ]);
   });
 });

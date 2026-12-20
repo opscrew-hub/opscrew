@@ -342,10 +342,15 @@ describe("game-migrate host step registration and params schema (FR-9220, FR-922
     ).toThrow(/denylist|hytserver/i);
   });
 
-  it("escapes ERE metacharacters in old_home and has no dead fallback after head -n 1", () => {
+  it("escapes ERE metacharacters in old_home, uses -ignore_readdir_race, passes link paths via ENVIRON, and has no dead fallback after head -n 1", () => {
     const script = renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE);
     expect(script).toContain("esc_home=$(printf");
     expect(script).toContain("| sed");
+    expect(script).toContain("-ignore_readdir_race");
+    expect(script).toContain('ENVIRON["REL"]');
+    expect(script).toContain('ENVIRON["TGT"]');
+    expect(script).toContain('ENVIRON["HOME_P"]');
+    expect(script).not.toContain("awk -v rel=");
     expect(script).not.toMatch(/head -n 1 \|\| echo/);
   });
 
@@ -739,15 +744,97 @@ esac`,
       tree.dispose();
     }, 120_000);
 
+    it("sanitizes control characters in ss process comm so a tab cannot spoof listener owner", () => {
+      const srcPath = h.native("/srv/apps/armar/game-data/data");
+      const tree = dockerArmar({ dir: srcPath });
+      h.write(
+        "/state/ss",
+        'udp UNCONN 0 0 0.0.0.0:2001 0.0.0.0:* users:(("evil\tspoof",pid=4100,fd=4))\n',
+      );
+      h.write("/state/ps", "4100 gamesrv-armar\n");
+
+      const res = h.run(renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE));
+      expect(res.status, res.stderr).toBe(0);
+      const parsed = parseGameMigrateInspect(res.stdout);
+      expect(parsed.listeners).toEqual([
+        {
+          proto: "udp",
+          address: "0.0.0.0",
+          port: 2001,
+          process: "evil?spoof",
+          owner: "gamesrv-armar",
+        },
+      ]);
+      tree.dispose();
+    }, 120_000);
+
+    it("prevents awk backslash-escape bypass (\\057) in both relative and absolute link classification (N1)", () => {
+      // Extract and run the exact ENVIRON-based link-classifier awk program from the generated script
+      // against both relative (`a\057b` -> `../../etc/passwd`) and absolute (`/srv/gamesrv/armar/a\057b/../../etc`
+      // and `/data/a\057b/../../etc`) escape attempts. Works on every OS with Bash.
+      const script = renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE);
+      const match =
+        /cls=\$\((REL="\$rel" TGT="\$target" HOME_P="\$old_home" awk '[\s\S]*?')\)/.exec(
+          script.replaceAll("'\\''", "'"),
+        );
+      expect(match?.[1]).toBeTruthy();
+      const awkCmd = match?.[1] ?? "";
+      const cases = [
+        { rel: "a\\057b", target: "../../etc/passwd", home: "/data", expected: "outside" },
+        {
+          rel: "serverfiles/octal-abs",
+          target: "/srv/gamesrv/armar/a\\057b/../../etc",
+          home: "/srv/gamesrv/armar",
+          expected: "outside",
+        },
+        {
+          rel: "serverfiles/octal-abs-docker",
+          target: "/data/a\\057b/../../etc",
+          home: "/data",
+          expected: "outside",
+        },
+        {
+          rel: "serverfiles/ok-rel",
+          target: "../serverfiles/save.bin",
+          home: "/data",
+          expected: "inside",
+        },
+        {
+          rel: ".steam/abs-link",
+          target: "/data/serverfiles/ArmaReforgerServer",
+          home: "/data",
+          expected: "old-home",
+        },
+      ];
+      for (const c of cases) {
+        const res = spawnSync(
+          "sh",
+          ["-c", `rel=$1; target=$2; old_home=$3; ${awkCmd}`, "_", c.rel, c.target, c.home],
+          { encoding: "utf8" },
+        );
+        expect(res.status, res.stderr).toBe(0);
+        expect(res.stdout.trim(), JSON.stringify(c)).toBe(c.expected);
+      }
+    });
+
     it.skipIf(!POSIX_SYMLINKS_SUPPORTED)(
-      "detects linkOutside and separates absolute old-home links as linksOldHome (requires POSIX symlinks)",
+      "detects linkOutside, separates linksOldHome, and blocks \\057 symlink escape bypasses on real POSIX trees (N1, requires POSIX symlinks)",
       () => {
         const srcPath = h.native("/srv/apps/armar/game-data/data");
         const tree = linkOutside({ dir: srcPath });
+        // Relative bypass attempt: filename with literal `\057` must stay depth 0, so `../../etc/passwd` escapes
+        symlinkSync("../../etc/passwd", join(srcPath, "a\\057b"));
+        // Absolute bypass attempt: `/data/a\057b/../../etc` has 1 segment `a\057b`, so `../..` escapes `/data`
+        symlinkSync("/data/a\\057b/../../etc", join(srcPath, "serverfiles", "octal-abs"));
+
         const res = h.run(renderGameMigrateInspectScript(VALID_DOCKER_TO_NATIVE));
         expect(res.status, res.stderr).toBe(0);
         const parsed = parseGameMigrateInspect(res.stdout);
-        expect(parsed.source.linksOutside).toEqual(["serverfiles/escape-link"]);
+        expect(parsed.source.linksOutside).toEqual([
+          "a\\057b",
+          "serverfiles/escape-link",
+          "serverfiles/octal-abs",
+        ]);
         expect(parsed.source.linksOldHome).toEqual([".steam/abs-link"]);
         tree.dispose();
       },
@@ -856,7 +943,7 @@ esac`,
       h.write("/srv/gamesrv/armar/stray.txt", "stray\n");
       expect(parseGameMigrateInspect(h.run(script).stdout).destination.state).toBe("other-files");
 
-      // 4. earlier-attempt matches BOTH toRuntime and toRoot, ignores finished, and prefers non-terminal
+      // 4. earlier-attempt matches BOTH toRuntime and exact toRoot, ignores finished, and prefers non-terminal
       const wrongRootId = "m-20261215-111111";
       h.write(
         gameMigrateStatePath("armar", wrongRootId),
@@ -867,8 +954,27 @@ esac`,
           environment: "prod",
           fromRuntime: "docker",
           toRuntime: "linuxgsm",
+          fromRoot: h.posix("/srv/apps/armar/game-data/data"),
+          toRoot: h.posix("/srv/gamesrv/otherapp"),
+          status: "rolled-back",
+          events: [],
+        }),
+      );
+      expect(parseGameMigrateInspect(h.run(script).stdout).destination.state).toBe("other-files");
+
+      // A suffix-only match (missing the harness root prefix) must NOT match exact dest_root == tr
+      const suffixOnlyId = "m-20261215-222222";
+      h.write(
+        gameMigrateStatePath("armar", suffixOnlyId),
+        JSON.stringify({
+          schemaVersion: 1,
+          id: suffixOnlyId,
+          app: "armar",
+          environment: "prod",
+          fromRuntime: "docker",
+          toRuntime: "linuxgsm",
           fromRoot: "/srv/apps/armar/game-data/data",
-          toRoot: "/srv/gamesrv/otherapp",
+          toRoot: "/srv/gamesrv/armar",
           status: "rolled-back",
           events: [],
         }),
@@ -876,15 +982,15 @@ esac`,
       expect(parseGameMigrateInspect(h.run(script).stdout).destination.state).toBe("other-files");
 
       const prevId = "m-20261216-abcdef";
-      const prevState: GameMigrateState = {
+      const prevState = {
         schemaVersion: 1,
         id: prevId,
         app: "armar",
         environment: "prod",
         fromRuntime: "docker",
         toRuntime: "linuxgsm",
-        fromRoot: "/srv/apps/armar/game-data/data",
-        toRoot: "/srv/gamesrv/armar",
+        fromRoot: h.posix("/srv/apps/armar/game-data/data"),
+        toRoot: h.posix("/srv/gamesrv/armar"),
         status: "rolled-back",
         events: [{ phase: "hold", at: "2026-12-16T10:00:00Z", outcome: "ok" }],
       };
