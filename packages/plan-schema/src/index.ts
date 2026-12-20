@@ -43,6 +43,14 @@ export {
   MAX_COMPANIONS,
   normalizeContainerPath,
 } from "./companions";
+export {
+  COMPILED_BUILD_FIELD_LANGUAGES,
+  COMPILED_BUILD_FIELDS,
+  type CompiledBuildField,
+  type CompiledBuildView,
+  compiledBuildIssues,
+  JVM_MAX_RAM_PERCENTAGE_RANGE,
+} from "./compiled-runtime";
 export * from "./components";
 export * from "./controller-policies";
 export * from "./credentials";
@@ -54,6 +62,17 @@ export {
 } from "./data-encryption";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
+export {
+  ELIXIR_BUILD_FIELDS,
+  ELIXIR_OTP_COMPAT,
+  ELIXIR_VERSIONS,
+  type ElixirBuildField,
+  type ElixirBuildView,
+  type ElixirVersion,
+  elixirBuildIssues,
+  OTP_VERSIONS,
+  type OtpVersion,
+} from "./elixir-runtime";
 export * from "./enums";
 export {
   appsOf,

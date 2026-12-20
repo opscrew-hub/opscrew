@@ -156,8 +156,10 @@ function serverlessMisfit(
 }
 
 /**
- * Why the interview's domain answers do not fit `provider`, or `undefined`: both targets serve the
- * site on the user's domain, with its DNS on Cloudflare (`opscrew domain connect` moves it there).
+ * Why the interview's domain answers do not fit `provider`, or `undefined`: GitHub Pages serves
+ * the site on the user's domain with its DNS on Cloudflare; Cloudflare's hosting serves it on a
+ * domain with DNS on Cloudflare, or on Cloudflare's `*.workers.dev` address when no domain is
+ * given (`domain` absent).
  */
 function domainMisfit(
   provider: ServerlessProvider,
@@ -166,6 +168,7 @@ function domainMisfit(
   const name = serverlessName(provider);
   const { domain } = requirements;
   if (domain === undefined) {
+    if (provider === "cloudflare-workers") return undefined;
     return {
       reason: `${name} serves the site on a domain of yours whose DNS is on Cloudflare, and you have not given one`,
       fix: "Give the domain in `opscrew interview` (`opscrew domain buy` buys one), then run `opscrew design` again.",
@@ -288,10 +291,14 @@ function cloudflareText(
   const requests = plans.freeRequestsPerDay.toLocaleString("en-US");
   const source = `Prices and limits: Cloudflare's published Workers plans as of ${plans.asOf.slice(0, 10)} (${plans.sources.join(" and ")}).`;
   const adapter = site.adapter;
+  const onWorkersDev = requirements.domain === undefined;
+  const where = onWorkersDev
+    ? "on its *.workers.dev address (you can connect a custom domain later with `opscrew domain connect`)"
+    : "on your domain";
   const runs =
     ssr && adapter !== undefined
-      ? `Cloudflare runs the app's server code (${frameworkName(adapter.framework)}, built with ${adapterText(adapter)}) as a Worker at its edge and serves its static files, on your domain, with no server to rent, patch or pay for.`
-      : "Cloudflare serves the site's files from its edge on your domain, with no server to rent, patch or pay for. Static files are free and unlimited on every Workers plan.";
+      ? `Cloudflare runs the app's server code (${frameworkName(adapter.framework)}, built with ${adapterText(adapter)}) as a Worker at its edge and serves its static files, ${where}, with no server to rent, patch or pay for.`
+      : `Cloudflare serves the site's files from its edge ${where}, with no server to rent, patch or pay for. Static files are free and unlimited on every Workers plan.`;
   // Workers Paid and its price only when the expected traffic needs it; otherwise the free limits.
   const price = !ssr
     ? ""
@@ -309,7 +316,9 @@ function cloudflareText(
           "The app's secrets reach its Worker from your repository's GitHub secrets at each deploy, never through a file, a plan or the infrastructure's state.",
         ]
       : []),
-    "Preview URLs and the workers.dev address are off unless target.previewUrls and target.workersDev in opscrew/plan.yaml turn them on, and a later design keeps them.",
+    onWorkersDev
+      ? "The site is served on Cloudflare's *.workers.dev address (target.workersDev: true); preview URLs stay off unless target.previewUrls in opscrew/plan.yaml turns them on. Connect a custom domain later with `opscrew domain connect`."
+      : "Preview URLs and the workers.dev address are off unless target.previewUrls and target.workersDev in opscrew/plan.yaml turn them on, and a later design keeps them.",
     ...(adapter !== undefined && !adapter.installed
       ? [`\`opscrew adapt\` adds ${adapterText(adapter)} in a pull request.`]
       : []),
@@ -446,7 +455,11 @@ export function buildServerlessOption(input: ServerlessOptionInput): DesignOptio
  * server rendering (the app answers it), the app itself for a single-page app, else the site's
  * 404 page when it has one.
  */
-export function serverlessTargetFor(choice: ServerlessDesignChoice, worker: string) {
+export function serverlessTargetFor(
+  choice: ServerlessDesignChoice,
+  worker: string,
+  workersDev = false,
+) {
   const { site } = choice;
   const ssr = site.render === "ssr" && site.adapter !== undefined;
   const block = siteBlock(choice);
@@ -465,7 +478,7 @@ export function serverlessTargetFor(choice: ServerlessDesignChoice, worker: stri
         : site.notFoundPage !== undefined
           ? "404-page"
           : "none",
-    workersDev: false,
+    workersDev,
     previewUrls: false,
     site: block,
   } as const;

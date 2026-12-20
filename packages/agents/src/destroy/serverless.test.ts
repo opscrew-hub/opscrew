@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
-import { FakeZone } from "@opscrew/connector-cloudflare/testing";
+import { FAKE_ACCOUNT_ID, FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { ApprovalRequest, FetchLike, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -136,9 +136,10 @@ async function writeState(file: string, type: string, name: string): Promise<voi
   await writeFile(file, plainState([{ mode: "managed", type, name, instances: [{}] }]));
 }
 
-/** An app on Cloudflare's hosting (`example.com` with `www`), provisioned with fakes. */
-async function cloudflareSite() {
-  const plan = sitePlan({ domain: "example.com", www: true, env: ["API_KEY"] });
+/** An app on Cloudflare's hosting (`example.com` with `www`, or `o.plan`), provisioned with fakes. */
+async function cloudflareSite(o: { plan?: ReturnType<typeof sitePlan> } = {}) {
+  const plan = o.plan ?? sitePlan({ domain: "example.com", www: true, env: ["API_KEY"] });
+  const noDomain = plan.dns.provider === "none";
   const project = await createSiteProject(plan);
   await writeFile(join(project.root, "production.env"), `API_KEY=${API_KEY}\n`);
   const zone = new FakeZone();
@@ -156,16 +157,23 @@ async function cloudflareSite() {
     approvalHandler: new ScriptedApprovalHandler(() => true),
     fetch: zone.fetch,
   });
+  const cf = fakeCloudflare();
+  if (noDomain) cf.listAccounts = async () => [{ id: FAKE_ACCOUNT_ID, name: "Test" }];
+  const changes = noDomain
+    ? workerCreate(plan).filter((c) => !c.address.includes("custom_domain"))
+    : workerCreate(plan);
   await runProvision(deps, {
     services: {
       engine: async () =>
         new FakeEngine({
-          changes: workerCreate(plan),
+          changes,
           planJson: workerPlanJson(plan),
-          outputs: { url: "https://example.com" },
+          outputs: {
+            url: noDomain ? "https://example-app.opscrew-test.workers.dev" : "https://example.com",
+          },
         }),
       github: new FakeGitHub(),
-      cloudflare: fakeCloudflare(),
+      cloudflare: cf,
       sharedCloudflare: fakeSharedCloudflare(zone),
       sleep: async () => undefined,
     },
@@ -304,6 +312,33 @@ describe.skipIf(!findExecutable("git"))("destroy on Cloudflare's hosting", () =>
     expect((await failure(again.result)).message).toBe(
       "Nothing is deployed for this project, so there is nothing to destroy.",
     );
+  });
+
+  it("destroys a workers.dev-only Cloudflare Workers plan without touching any zone", async () => {
+    const base = sitePlan({ workersDev: true, env: ["API_KEY"] });
+    const noDomainPlan = DeployPlanSchema.parse({
+      ...base,
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, wafCustomRules: false },
+      deployment: { url: "https://example-app.opscrew-test.workers.dev" },
+    });
+    const site = await cloudflareSite({ plan: noDomainPlan });
+    const resources = workerCreate(noDomainPlan)
+      .filter((c) => !c.address.includes("custom_domain"))
+      .map((c) => ({ ...c, action: "delete" as const }));
+    const { result, run, handler, github } = await site.destroy({ resources });
+    const outcome = await result;
+    expect(outcome.destroyed.length).toBe(resources.length);
+    expect(kinds(handler)).toEqual(["iac-apply", "github-secrets"]);
+    expect(site.zone.calls.every((c) => !c.path.startsWith("/zones"))).toBe(true);
+    expect(github.deleted.sort()).toEqual([
+      "OPSCREW_CLOUDFLARE_ACCOUNT_ID",
+      "OPSCREW_CLOUDFLARE_API_TOKEN",
+      "OPSCREW_ENV_API_KEY",
+    ]);
+    const saved = await readArtifact("plan", run.paths.files.plan);
+    expect(saved.deployment.destroyedAt).toBeDefined();
+    expect(saved.deployment.url).toBeUndefined();
   });
 
   it("changes nothing when the name is not typed or the Worker's plan is refused", async () => {

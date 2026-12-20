@@ -12,6 +12,7 @@ import {
   SERVER_IPV4,
   testPlan,
 } from "../testing";
+import { requireValidGameServerPolicies } from "./game-agent";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
@@ -134,6 +135,33 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     expect(noAgent?.steps[0]?.params.sudoersSha256).toBeUndefined();
 
     expect(cloudLinuxGsmPlan(testPlan(), undefined)).toBeUndefined();
+  });
+
+  it("provisions a typed native plan through the game-server SecOps policies (feature 089)", () => {
+    const base = linuxGsmPlan({ withAgent: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      gameServer: {
+        ...base.gameServer,
+        agent: {
+          ...base.gameServer?.agent,
+          allowedActions: ["status", "restart", "config-edit"],
+          writableConfigs: [
+            {
+              path: "serverfiles/armarserver_config.json",
+              format: "json",
+              fields: [
+                { pointer: "/game/maxPlayers", type: "integer", min: 1, max: 128 },
+                { pointer: "/bindPort", type: "integer", min: 1, max: 65535, access: "read" },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(() => requireValidGameServerPolicies(plan)).not.toThrow();
+    const host = cloudLinuxGsmPlan(plan, undefined);
+    expect(host?.steps.map((step) => step.id)).toContain("linuxgsm");
   });
 
   it("refuses plans failing bare-metal LinuxGSM SecOps policies before building a host plan", () => {

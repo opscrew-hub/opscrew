@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -92,7 +92,7 @@ function linodeFirewallAttached(
 }
 
 /** Akamai Cloud (Linode) as a cloud server provider (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Akamai Cloud (Linode)",
@@ -252,6 +252,7 @@ export const definition: CloudProviderDefinition = {
     },
     init: {
       fix: LINODE_TOKEN_HINT,
+      tokenSteps: `Create a Personal Access Token at ${LINODE_TOKEN_URL} with these permissions: Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), then copy the token.`,
       scopeNote: "",
     },
     runbook: {

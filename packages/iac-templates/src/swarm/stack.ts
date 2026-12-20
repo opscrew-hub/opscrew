@@ -42,8 +42,10 @@ import {
   workerVariables,
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
+import { compiledRuntimeEnvironment, compiledRuntimeLanguageOf } from "../compiled/server";
 import { isBuildValue } from "../docker";
 import { caddyMemoryMb } from "../edge";
+import { isElixirPlan } from "../elixir/server";
 import { PHP_DEPLOY_TIMEOUT_SECONDS, phpRuntimeOf } from "../php/server";
 import { IMAGES } from "../pins";
 import {
@@ -705,6 +707,7 @@ export function renderSwarmStack(
     ...imageEnvironment(plan),
     ...pythonRuntimeEnvironment(plan),
     ...rubyRuntimeEnvironment(plan),
+    ...compiledRuntimeEnvironment(plan),
   };
 
   const backing = renderServices(plan, {
@@ -731,14 +734,17 @@ export function renderSwarmStack(
             phpRuntimeOf(plan) === undefined ? undefined : PHP_DEPLOY_TIMEOUT_SECONDS,
           ),
         }),
-    // A PHP, Python or Ruby runtime drains its requests on SIGTERM; Swarm's own 10 s would cut
-    // them. No private /tmp (`phpTmpfs`, `pythonTmpfs`, `rubyTmpfs`) here: `docker stack deploy`
-    // ignores a service's `tmpfs:` and gives a tmpfs volume only a size, never the mode, uid and gid
-    // the runtime's /tmp needs (docker/cli cli/compose/convert/service.go and volume.go); the
-    // Python and Ruby entrypoints warn.
+    // A PHP, Python, Ruby, Elixir or compiled runtime drains its requests on SIGTERM; Swarm's own
+    // 10 s would cut them. No private /tmp (`phpTmpfs`, `pythonTmpfs`, `rubyTmpfs`, `elixirTmpfs`)
+    // or `read_only` here: `docker stack deploy` ignores a service's `tmpfs:` and gives a tmpfs
+    // volume only a size, never the mode, uid and gid the runtime's /tmp needs (docker/cli
+    // cli/compose/convert/service.go and volume.go); Spring Boot embedded Tomcat (`java.io.tmpdir`)
+    // and Python/Ruby/Elixir runtimes require a writable `/tmp`.
     ...(phpRuntimeOf(plan) === undefined &&
     pythonRuntimeOf(plan) === undefined &&
-    rubyRuntimeOf(plan) === undefined
+    rubyRuntimeOf(plan) === undefined &&
+    !isElixirPlan(plan) &&
+    compiledRuntimeLanguageOf(plan) === undefined
       ? {}
       : { stop_grace_period: `${appStopGraceSeconds(plan)}s` }),
   };
@@ -764,6 +770,7 @@ export function renderSwarmStack(
     }),
     dependsOn: {},
     crontab: { configs: [STACK_CRONTAB] },
+    allowTmpfs: false,
   });
   const counts = new Map(plan.processes.workers.map((worker) => [worker.name, worker.count]));
   for (const [name, raw] of Object.entries(processes)) {

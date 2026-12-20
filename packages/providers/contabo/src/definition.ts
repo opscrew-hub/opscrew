@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -144,7 +144,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** Contabo, as OpsCrew creates Cloud VPS servers there (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "Contabo",
@@ -285,6 +285,7 @@ export const definition: CloudProviderDefinition = {
     design: { summaryNoun: "Contabo server", titleSuffix: " on Contabo" },
     init: {
       fix: `Create the API credentials in ${SECURITY_PAGE}: the client id, the client secret, the API user (your login email) and the API password. Set them as ${listText(ENV_VARS)}. Contabo has no scoped keys, so they reach your whole account.`,
+      tokenSteps: `Create the API credentials in ${SECURITY_PAGE} and copy the client id, the client secret, the API user (your login email) and the API password. Contabo has no scoped keys, so they have full-account permission and reach your whole account.`,
       scopeNote: "",
     },
     runbook: {

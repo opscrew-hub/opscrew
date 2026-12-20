@@ -8,6 +8,31 @@ import { CLOUD_TARGET_PROVIDER_IDS } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDER_DEFINITIONS } from "./generated/definitions";
 import { validateCloudProvider } from "./validate";
 
+/** Read-only plain token creation instructions for a cloud provider, safe for non-terminal UIs. */
+export interface ProviderTokenSteps {
+  readonly providerId: string;
+  readonly displayName: string;
+  readonly createUrl: string;
+  readonly tokenSteps: string;
+  readonly envVars: readonly string[];
+  readonly mode: CloudProviderDefinition["credentials"]["mode"];
+}
+
+/** Minimal provider shape needed to format terminal credential-setup instructions. */
+export interface CredentialFixInput {
+  readonly texts: {
+    readonly init: {
+      readonly fix: string;
+      readonly scopeNote: string;
+    };
+  };
+}
+
+export interface FormatCredentialFixOptions {
+  /** When true, appends `texts.init.scopeNote` (which starts with a space when non-empty). */
+  readonly includeScopeNote?: boolean;
+}
+
 /** The built-in cloud server providers, in the generated list's order (ADR 0041). */
 export const CLOUD_PROVIDERS: readonly CloudProviderDefinition[] = CLOUD_PROVIDER_DEFINITIONS.map(
   (definition) => validateCloudProvider(definition),
@@ -52,6 +77,43 @@ export const CLOUD_CREDENTIALS: string = CLOUD_PROVIDERS.map(
   ({ credentials, displayName }) =>
     `${credentials.mode === "all" ? listText(credentials.envVars) : credentials.envVars[0]} for ${displayName}`,
 ).join(", ");
+
+/**
+ * Single composer for terminal credential-setup instructions (issue #426).
+ * Returns the provider's terminal `texts.init.fix`, optionally appending `texts.init.scopeNote`.
+ */
+export function formatCredentialFix(
+  provider: CredentialFixInput,
+  options: FormatCredentialFixOptions = {},
+): string {
+  const { fix, scopeNote } = provider.texts.init;
+  return options.includeScopeNote ? `${fix}${scopeNote}` : fix;
+}
+
+/**
+ * Read-only list of plain token steps for cloud server providers, in registry order.
+ * Display only; must not be included in any hashed plan/approval payload.
+ * Never reads environment variable values. Skips any provider whose `texts.init.tokenSteps`
+ * is absent or blank (e.g. an external provider).
+ */
+export function listTokenSteps(
+  providers: readonly CloudProviderDefinition[] = CLOUD_PROVIDERS,
+): readonly ProviderTokenSteps[] {
+  const result: ProviderTokenSteps[] = [];
+  for (const { id, displayName, credentials, texts } of providers) {
+    const tokenSteps = texts.init.tokenSteps;
+    if (typeof tokenSteps !== "string" || tokenSteps.trim() === "") continue;
+    result.push({
+      providerId: id,
+      displayName,
+      createUrl: credentials.createUrl,
+      tokenSteps,
+      envVars: [...credentials.envVars],
+      mode: credentials.mode,
+    });
+  }
+  return result;
+}
 
 /** The definition of the cloud server provider `id`; throws `INVALID_INPUT` for any other id. */
 export function cloudProvider(id: string): CloudProviderDefinition {

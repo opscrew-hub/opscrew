@@ -902,6 +902,33 @@ describe("assembleAppEnv: a PHP app's settings (US8)", () => {
     expect(addressVariable("DEFAULT_URI")).toBe(true);
   });
 
+  it("derives Phoenix's PHX_HOST from plan.dns.domain, else serverHost (B5)", async () => {
+    const env: Env = [derived("PHX_HOST")];
+    const domain = await assembleAppEnv({
+      plan: on(env, [], { provider: "cloudflare", domain: "shop.example.com" }),
+      dotenvText: "PHX_HOST=localhost\n",
+    });
+    expect(domain.values.app.PHX_HOST).toBe("shop.example.com");
+    const address = await assembleAppEnv({ plan: on(env, []), serverHost: ADDRESS });
+    expect(address.values.app.PHX_HOST).toBe(ADDRESS);
+    const local = DeployPlanSchema.parse({
+      ...on(env, []),
+      target: {
+        provider: "localhost",
+        mode: "local-compose",
+        arch: "amd64",
+        ports: { https: 8443, http: 8080 },
+        image: "local-build",
+        edge: "caddy",
+      },
+    });
+    const here = await assembleAppEnv({ plan: local, serverHost: "mysite.localhost" });
+    expect(here.values.app.PHX_HOST).toBe("mysite.localhost");
+    const later = await assembleAppEnv({ plan: on(env, []), dotenvText: "" });
+    expect(later.unresolved).toEqual(["PHX_HOST"]);
+    expect(addressVariable("PHX_HOST")).toBe(true);
+  });
+
   it("derives APP_URL, DEFAULT_URI and origins on this computer as the app's HTTPS address there, with its port", async () => {
     const env: Env = [
       derived("ALLOWED_HOSTS"),

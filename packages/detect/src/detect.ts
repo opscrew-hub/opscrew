@@ -199,8 +199,8 @@ const LANGUAGE_BY_EXTENSION: Record<string, Language> = {
   kt: "other",
   swift: "other",
   scala: "other",
-  ex: "other",
-  exs: "other",
+  ex: "elixir",
+  exs: "elixir",
   dart: "other",
 };
 
@@ -241,6 +241,7 @@ function detectLanguages(files: readonly string[], units: readonly Unit[]): Lang
     if (names.has("composer.json")) languages.add("php");
     if (names.has("go.mod")) languages.add("go");
     if (names.has("Cargo.toml")) languages.add("rust");
+    if (names.has("mix.exs")) languages.add("elixir");
   }
   return sortStrings(languages) as Language[];
 }
