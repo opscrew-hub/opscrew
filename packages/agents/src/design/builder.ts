@@ -9,6 +9,7 @@ import {
   type RuntimeLanguage,
 } from "@opscrew/plan-schema";
 import { frameworkName } from "../analyze/names";
+import { type CompiledSettings, isCompiledLanguage } from "./compiled-runtime";
 import type { ElixirSettings } from "./elixir-runtime";
 import type { PhpSettings } from "./php-runtime";
 import type { PythonSettings } from "./python-runtime";
@@ -60,6 +61,12 @@ export interface BuilderChoice {
    * `app.build.otpVersion`), as design's Elixir step (`designElixirBuild`) resolved them.
    */
   elixir?: ElixirSettings;
+  /**
+   * For a Java/Kotlin, Go, Rust, or .NET app: its compiled-runtime build options
+   * (`jvmMaxRamPercentage`, `javaNativeImage`, `goCgoEnabled`, `dotnetNativeAot`), as design's
+   * compiled-runtime step (`designCompiledBuild`) resolved them (feature 088).
+   */
+  compiled?: CompiledSettings;
 }
 
 /**
@@ -152,6 +159,8 @@ export function appBuildOf(choice: BuilderChoice, facts: ProjectFacts): AppBuild
     ...(runtime.language === "php" ? choice.php : {}),
     // The Elixir/OTP versions, which the plan's hash covers.
     ...(runtime.language === "elixir" ? choice.elixir : {}),
+    // Feature 088: Java/Go/Rust/.NET compiled-runtime build options, which the plan's hash covers.
+    ...(isCompiledLanguage(runtime.language) ? choice.compiled : {}),
   };
 }
 
@@ -230,11 +239,13 @@ export function probeFor(
     case "own-dockerfile":
       return "none";
     case "generated-dockerfile":
-      // OpsCrew's PHP images have PHP's CLI, its Ruby images Ruby (feature 085), and its Elixir
-      // Mix Release images run on Debian Bookworm slim with bash (feature 087).
+      // OpsCrew's PHP images have PHP's CLI, its Ruby images Ruby (feature 085), its Elixir Mix
+      // Release images run on Debian Bookworm slim with bash (feature 087), and its hardened
+      // Java/Go/Rust/.NET images use zero-shell distroless or chiseled runtimes (feature 088).
       if (language === "php") return "php";
       if (language === "ruby") return "ruby";
       if (language === "elixir") return "bash";
+      if (isCompiledLanguage(language)) return "none";
       return stack === "static-spa" ? "wget" : language === "python" ? "python" : "node";
     case "buildpacks":
       return language === "ruby" ? "ruby" : "bash";
@@ -368,13 +379,16 @@ function userChoiceCheck(
   stack: DockerStack | undefined,
 ): UserCheck {
   const name = BUILDER_NAMES[builder];
-  // A PHP app's is the one of its PHP runtime; an Elixir app's is OpsCrew's Mix Release Dockerfile.
-  if (builder === "generated-dockerfile" && (language === "php" || language === "elixir")) {
+  // PHP (083), Elixir (087), and compiled/JVM/CLR runtimes (088) each have hardened generated Dockerfiles.
+  if (
+    builder === "generated-dockerfile" &&
+    (language === "php" || language === "elixir" || isCompiledLanguage(language))
+  ) {
     return { warnings: [] };
   }
   if (builder === "generated-dockerfile" && !(language === "node" || language === "python")) {
     return {
-      problem: `${name} exists only for Node.js, Python, PHP and Elixir apps, and this app runs on ${RUNTIME_NAMES[language]}`,
+      problem: `${name} exists only for Node.js, Python, PHP, Elixir, Java, Go, Rust and .NET apps, and this app runs on ${RUNTIME_NAMES[language]}`,
     };
   }
   if (builder === "generated-dockerfile" && isBun(facts, language)) {

@@ -185,7 +185,10 @@ describe("javaDockerfile (T8804)", () => {
           writeFileSync(join(target, name), content);
         }
         const cmd = jarDiscoveryCommand("target").replaceAll("/out", outDir.replaceAll("\\", "/"));
-        const res = spawnSync("sh", ["-c", cmd], { cwd: root, encoding: "utf8" });
+        const res = spawnSync("sh", ["-c", `PATH="/usr/bin:$PATH"; ${cmd}`], {
+          cwd: root,
+          encoding: "utf8",
+        });
         const copied = res.status === 0 ? readFileSync(join(outDir, "app.jar"), "utf8") : undefined;
         return { status: res.status, stderr: res.stderr, copied };
       } finally {
@@ -321,7 +324,10 @@ describe("javaDockerfile (T8804)", () => {
           "/out",
           outDir.replaceAll("\\", "/"),
         );
-        const res = spawnSync("sh", ["-c", cmd], { cwd: root, encoding: "utf8" });
+        const res = spawnSync("sh", ["-c", `PATH="/usr/bin:$PATH"; ${cmd}`], {
+          cwd: root,
+          encoding: "utf8",
+        });
         const copied = res.status === 0 ? readFileSync(join(outDir, "app"), "utf8") : undefined;
         return { status: res.status, stderr: res.stderr, copied };
       } finally {

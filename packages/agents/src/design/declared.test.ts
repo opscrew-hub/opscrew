@@ -241,10 +241,10 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
   });
 
   it("refuses a declared builder that cannot build the app, naming opscrew/declared.yaml", async () => {
-    const { deps } = await setupFixture("go-api");
+    const { deps } = await setupFixture("rust-api");
     await writeDeclared(
       deps.paths.files.declared,
-      "schemaVersion: 1\napp:\n  build:\n    builder: generated-dockerfile\n",
+      "schemaVersion: 1\napp:\n  build:\n    builder: buildpacks\n",
     );
 
     const error = await runDesign(deps, { catalog: euCatalog() }).then(

@@ -1,6 +1,7 @@
 import { join, posix } from "node:path";
 import { exists } from "@opscrew/core";
 import {
+  type CompiledRuntimeLanguage,
   type DockerAssetOptions,
   type ElixirBuiltApp,
   filesFolder,
@@ -18,11 +19,14 @@ import {
   type ProjectFacts,
   type RuntimeLanguage,
   requireWebProcess,
+  webProcessOf,
 } from "@opscrew/plan-schema";
+import { type CompiledBuiltAppPayload, compiledBuiltAppFor } from "../analyze/compiled";
 import { elixirBuiltApp } from "../analyze/elixir";
 import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
+import { isCompiledLanguage } from "../design/compiled-runtime";
 import { type PythonSources, pythonServedApp } from "../design/python-runtime";
 import { renderPhpImage, rendersPhpImage } from "./php-image";
 
@@ -82,7 +86,15 @@ export async function renderDockerFiles(
     return renderPhpDockerFiles(deps, root, facts, plan, warn);
   }
   const supercronic = supercronicArch(plan);
-  const web = requireWebProcess(plan, "the Dockerfile template");
+  const compiledLang: CompiledRuntimeLanguage | undefined =
+    plan.app.build?.builder === "generated-dockerfile" &&
+    isCompiledLanguage(plan.app.build.runtime.language)
+      ? plan.app.build.runtime.language
+      : undefined;
+  const web =
+    compiledLang !== undefined && webProcessOf(plan) === undefined
+      ? { port: facts.port ?? 8080, healthPath: "/" }
+      : requireWebProcess(plan, "the Dockerfile template");
   const pythonApp =
     dockerfile && root !== undefined
       ? await pythonServedApp(root, facts, plan.app.build)
@@ -93,6 +105,10 @@ export async function renderDockerFiles(
       : facts.languages.includes("elixir");
   const elixirApp =
     dockerfile && root !== undefined && isElixir ? await elixirBuiltApp(root, facts) : undefined;
+  const compiledApps: CompiledBuiltAppPayload =
+    dockerfile && root !== undefined && compiledLang !== undefined
+      ? await compiledBuiltAppFor(compiledLang, root, facts)
+      : {};
   const options: DockerAssetOptions = {
     appPort: web.port,
     healthPath: web.healthPath,
@@ -100,6 +116,16 @@ export async function renderDockerFiles(
     dockerfile,
     ...(pythonApp === undefined ? {} : { pythonApp }),
     ...(elixirApp === undefined ? {} : { elixirApp }),
+    ...(compiledApps.javaApp === undefined ? {} : { javaApp: compiledApps.javaApp }),
+    ...(compiledApps.dotnetApp === undefined ? {} : { dotnetApp: compiledApps.dotnetApp }),
+    ...(compiledApps.goApp === undefined ? {} : { goApp: compiledApps.goApp }),
+    ...(compiledApps.rustApp === undefined ? {} : { rustApp: compiledApps.rustApp }),
+    ...(compiledLang !== undefined
+      ? {
+          memoryMb: plan.app.memoryMb,
+          drainSeconds: plan.deploy.drainSeconds,
+        }
+      : {}),
     // The cron service runs supercronic from the app's image.
     ...(supercronic === undefined ? {} : { supercronic }),
     // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
@@ -227,6 +253,36 @@ export function elixirRuntimeDockerfileOf(
     dockerfile: true,
     resolveImageDigest: () => undefined,
     ...(elixirApp === undefined ? {} : { elixirApp }),
+  });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * The hardened multi-stage Dockerfile OpsCrew writes for a Java/Kotlin, .NET, Go, or Rust app
+ * (`app.build.builder: "generated-dockerfile"`, feature 088), rendered offline with `compiledApps`,
+ * `memoryMb`, and `drainSeconds` so `design` verifies rendering and SecOps before writing `plan.yaml`.
+ */
+export function compiledRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  app: NonNullable<DockerAssetOptions["app"]>,
+  port: number,
+  compiledApps: CompiledBuiltAppPayload,
+  runtimeBudgets: { memoryMb: number; drainSeconds: number },
+): string {
+  const rendered = renderDockerAssets(facts, {
+    appPort: port,
+    healthPath: "/",
+    app,
+    dockerfile: true,
+    resolveImageDigest: () => undefined,
+    ...(compiledApps.javaApp === undefined ? {} : { javaApp: compiledApps.javaApp }),
+    ...(compiledApps.dotnetApp === undefined ? {} : { dotnetApp: compiledApps.dotnetApp }),
+    ...(compiledApps.goApp === undefined ? {} : { goApp: compiledApps.goApp }),
+    ...(compiledApps.rustApp === undefined ? {} : { rustApp: compiledApps.rustApp }),
+    memoryMb: runtimeBudgets.memoryMb,
+    drainSeconds: runtimeBudgets.drainSeconds,
   });
   const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
   if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");

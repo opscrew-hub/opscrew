@@ -13,6 +13,7 @@ import {
   toPosixRelative,
 } from "@opscrew/core";
 import {
+  type CompiledRuntimeSignals,
   detectPhpNeeds,
   detectProjectDetails,
   detectPythonRuntime,
@@ -25,6 +26,7 @@ import {
   type SiteDetection,
 } from "@opscrew/detect";
 import {
+  type CompiledRuntimeLanguage,
   caddyMemoryMb,
   checkGameServerAgent,
   type EdgeProxy,
@@ -78,12 +80,14 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
-import { checkElixirRuntimeConfig } from "@opscrew/secops";
+import { checkCompiledRuntimeConfig, checkElixirRuntimeConfig } from "@opscrew/secops";
 import {
+  compiledRuntimeDockerfileOf,
   elixirRuntimeDockerfileOf,
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
 } from "../adapt/build-files";
+import { compiledBuiltAppFor, compiledRuntimeSignals } from "../analyze/compiled";
 import { elixirBuiltApp, elixirRuntimeSignals } from "../analyze/elixir";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
@@ -185,6 +189,13 @@ import {
   deriveCodeChanges,
   readScanReport,
 } from "./code-changes";
+import {
+  checkCompiledApp,
+  compiledSetFlags,
+  compiledSettingsOf,
+  designCompiledBuild,
+  isCompiledLanguage,
+} from "./compiled-runtime";
 import {
   type Components,
   type DesignedComponents,
@@ -1581,9 +1592,11 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   // `--set build.python*`: a Python app's runtime and workers (084), refused here when malformed.
   // `--set build.elixirVersion` / `build.otpVersion`: an Elixir app's pinned Mix Release versions (087).
+  // `--set build.jvmMaxRamPercentage` / `javaNativeImage` / `goCgoEnabled` / `dotnetNativeAot`: feature 088.
   // The rest go on to the PHP step's reader (083), which refuses any other `build.*` flag.
   const { settings: pythonSet, rest: afterPython } = pythonSetFlags(options.setFlags);
   const { settings: elixirSet, rest: afterElixir } = elixirSetFlags(afterPython);
+  const { settings: compiledSet, rest: afterCompiled } = compiledSetFlags(afterElixir);
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1793,6 +1806,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   let phpSignals: PhpRuntimeSignals | undefined;
   /** Detection's Elixir runtime signals, read for an Elixir / Phoenix app's build. */
   let elixirSignals: ElixirRuntimeSignals | undefined;
+  /** Detection's compiled / JVM / CLR runtime signals (feature 088). */
+  let compiledSignals: CompiledRuntimeSignals | undefined;
+  let compiledLanguage: CompiledRuntimeLanguage | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1838,7 +1854,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
                 file: toPosixRelative(paths.root, paths.files.declared),
               },
             }),
-        set: phpSetFlags(afterElixir).settings,
+        set: phpSetFlags(afterCompiled).settings,
         command: `opscrew design${await appFlag(paths.root, paths.app)}`,
       });
       for (const warning of php.warnings) warn(warning);
@@ -1953,6 +1969,84 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       for (const warning of elixir.warnings) warn(warning);
       build = { ...choice, elixir: elixir.settings };
     }
+    if (isCompiledLanguage(choice.runtime.language)) {
+      // Feature 088: Java/Kotlin, Go, Rust, and .NET hardened Dockerfile proposals, build flags,
+      // and pre-write render + SecOps verification.
+      const lang = choice.runtime.language;
+      const detected = await compiledRuntimeSignals(paths.root, facts.appDir);
+      compiledSignals = detected;
+      compiledLanguage = lang;
+      const builtApps = await compiledBuiltAppFor(lang, paths.root, facts, detected);
+      const declaredCompiled = compiledSettingsOf(inputs.declared?.app?.build);
+      const recorded = (basis?.plan ?? previous)?.app.build;
+      const memoryMb = preview.components.app.memoryMb;
+      const drainSeconds = previous?.deploy.drainSeconds ?? 30;
+      const compiled = designCompiledBuild({
+        language: lang,
+        facts,
+        signals: detected,
+        builder: choice.builder,
+        chosen: choice.chosen,
+        memoryMb,
+        drainSeconds,
+        render: (settings) => {
+          const compiledBuild = appBuildOf(
+            {
+              ...choice,
+              builder: "generated-dockerfile",
+              probe: "none",
+              compiled: settings,
+            },
+            facts,
+          );
+          const renderedDockerfile = compiledRuntimeDockerfileOf(
+            facts,
+            { build: compiledBuild },
+            facts.port ?? 8080,
+            builtApps,
+            { memoryMb, drainSeconds },
+          );
+          const dockerfileFindings = checkCompiledRuntimeConfig({
+            language: lang,
+            files: [{ path: "Dockerfile", content: renderedDockerfile }],
+          }).filter((f) => f.severity === "high" || f.severity === "critical");
+          if (dockerfileFindings.length > 0) {
+            throw new OpsCrewError(
+              "INTERNAL",
+              `Generated ${lang} Dockerfile failed SecOps validation: ${dockerfileFindings.map((f) => `${f.ruleId}: ${f.title}`).join("; ")}`,
+            );
+          }
+        },
+        ...(recorded === undefined ? {} : { recorded }),
+        ...(Object.keys(declaredCompiled).length === 0
+          ? {}
+          : {
+              declared: {
+                settings: declaredCompiled,
+                file: toPosixRelative(paths.root, paths.files.declared),
+              },
+            }),
+        set: compiledSet,
+        command: designCommand,
+      });
+      for (const line of compiled.lines) reporter.info(say(line));
+      for (const warning of compiled.warnings) warn(warning);
+      build = {
+        ...choice,
+        builder: compiled.builder,
+        ...(compiled.reason === undefined ? {} : { reason: compiled.reason }),
+        ...(compiled.builder === "generated-dockerfile" ? { probe: "none" as const } : {}),
+        compiled: compiled.settings,
+      };
+    }
+  }
+  if (Object.keys(compiledSet).length > 0 && compiledSignals === undefined) {
+    const fields = Object.keys(compiledSet).map((field) => `--set build.${field}`);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${listText(fields)} ${fields.length === 1 ? "is" : "are"} only for a Java/Kotlin, Go, Rust, or .NET app whose image OpsCrew builds, and ${build === undefined ? "this app has no image" : "OpsCrew doesn't read this app as one"}. Nothing was written.`,
+      { hint: `Run \`${designCommand}\` without ${fields.length === 1 ? "it" : "them"}.` },
+    );
   }
   if (Object.keys(elixirSet).length > 0 && elixirSignals === undefined) {
     const fields = Object.keys(elixirSet).map((field) => `--set build.${field}`);
@@ -2329,6 +2423,29 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         "INVALID_INPUT",
         say(
           `OpsCrew can't plan this Elixir app: its security check found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
+        ),
+        {
+          hint: `Fix ${checked.refused.length === 1 ? "that issue" : "those issues"} in the app's configuration, then run \`${designCommand}\` again.`,
+        },
+      );
+    }
+    for (const warning of checked.warnings) warn(warning);
+  }
+  if (compiledSignals !== undefined && compiledLanguage !== undefined) {
+    // Feature 088: static Java/Go/Rust/.NET SecOps checks (JDWP, exposed JMX, .NET Development
+    // env, SDKs in final stage, hardcoded config secrets); high findings fail closed.
+    const checked = await checkCompiledApp(
+      paths.root,
+      facts,
+      plan,
+      compiledLanguage,
+      compiledSignals,
+    );
+    if (checked.refused.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        say(
+          `OpsCrew can't plan this app: its security check found ${plural(checked.refused.length, "problem")} that would put production at risk. Nothing was written.\n${checked.refused.map((line) => `- ${line}`).join("\n")}`,
         ),
         {
           hint: `Fix ${checked.refused.length === 1 ? "that issue" : "those issues"} in the app's configuration, then run \`${designCommand}\` again.`,

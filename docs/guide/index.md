@@ -86,6 +86,7 @@ catalogue. Its schema is
 - [PHP runtimes: FrankenPHP, Laravel Octane and PHP-FPM](php-runtimes.md)
 - [Python runtimes: Gunicorn, Uvicorn, Granian, Hypercorn and Daphne](python-runtimes.md)
 - [Elixir and Phoenix (Mix Releases)](elixir.md)
+- [Compiled and JVM/CLR runtimes: Java/Kotlin, .NET, Go, and Rust](compiled-runtimes.md)
 - [When a push deploys your app](when-deploys-run.md)
 - [Deploys without downtime](zero-downtime.md)
 - [Self-hosted runners and runner machines: where the deploy job and the build run](runners.md)
