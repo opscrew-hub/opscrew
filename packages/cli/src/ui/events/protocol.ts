@@ -10,6 +10,9 @@ export const EVENTS_PROTOCOL = 1;
 /** A question's number: counts up from 1 in a run. */
 const AskIdSchema = z.number().int().positive();
 
+/** A plan's hash: the bare 64-character lowercase hex SHA-256, exactly what `--approve` takes. */
+const PlanHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
 const ChoiceSchema = z.strictObject({
   value: z.string(),
   label: z.string(),
@@ -33,7 +36,7 @@ export const AskLineSchema = z.discriminatedUnion("kind", [
     message: z.string(),
     options: z.array(ChoiceSchema),
     initial: z.array(z.string()).optional(),
-    required: z.boolean().optional(),
+    required: z.boolean(),
   }),
   z.strictObject({
     ...ask,
@@ -54,7 +57,7 @@ export const AskLineSchema = z.discriminatedUnion("kind", [
     kind: z.literal("approval"),
     title: z.string(),
     lines: z.array(z.string()),
-    planHash: z.string().optional(),
+    planHash: PlanHashSchema.optional(),
     phrase: z.string().optional(),
   }),
 ]);
@@ -86,7 +89,7 @@ export const EventLineSchema = z.union([
     message: z.string().optional(),
     hint: z.string().optional(),
     plans: z
-      .array(z.strictObject({ label: z.string(), hash: z.string() }))
+      .array(z.strictObject({ label: z.string(), hash: PlanHashSchema }))
       .min(1)
       .optional(),
     approve: z.string().optional(),

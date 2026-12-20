@@ -46,7 +46,7 @@ describe("EventLineSchema", () => {
       {
         type: "result",
         ok: false,
-        exitCode: 3,
+        exitCode: 1,
         code: "APPROVAL_REFUSED",
         message: "You cancelled.",
         hint: "Run it again.",
@@ -61,6 +61,41 @@ describe("EventLineSchema", () => {
       },
     ];
     for (const line of lines) expect(EventLineSchema.safeParse(line).success).toBe(true);
+  });
+
+  it("takes a plan hash only as the bare 64-character lowercase hex that --approve takes", () => {
+    const approval = (planHash: string) => ({
+      type: "ask",
+      id: 6,
+      kind: "approval",
+      title: "Roll back shop (prod)",
+      lines: [],
+      planHash,
+    });
+    const planned = (hash: string) => ({
+      type: "result",
+      ok: true,
+      exitCode: 0,
+      plans: [{ label: "infrastructure", hash }],
+    });
+    for (const hash of [`sha256:${HASH}`, HASH.toUpperCase(), HASH.slice(1), `${HASH}0`]) {
+      expect(EventLineSchema.safeParse(approval(hash)).success, hash).toBe(false);
+      expect(EventLineSchema.safeParse(planned(hash)).success, hash).toBe(false);
+    }
+    expect(EventLineSchema.safeParse(approval(HASH)).success).toBe(true);
+    expect(EventLineSchema.safeParse(planned(HASH)).success).toBe(true);
+  });
+
+  it("refuses a multiselect ask without required, which is always sent", () => {
+    const line = {
+      type: "ask",
+      id: 2,
+      kind: "multiselect",
+      message: "Which add-ons?",
+      options: [{ value: "a", label: "A" }],
+    };
+    expect(EventLineSchema.safeParse(line).success).toBe(false);
+    expect(EventLineSchema.safeParse({ ...line, required: false }).success).toBe(true);
   });
 
   it("refuses a password ask that carries anything beyond its message", () => {
