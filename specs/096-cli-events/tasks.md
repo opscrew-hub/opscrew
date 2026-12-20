@@ -97,7 +97,8 @@ is the spec's user story n.
   - **Reads:** D8.
   - **Depends:** T9603.
   - **Accept:**
-    - every run in event mode ends with exactly one `result` line and nothing after it: success
+    - every run in event mode that ends by itself ends with exactly one `result` line and nothing
+      after it (a process the client stops with a signal may end without one): success
       `{ ok: true, exitCode: 0 }` (with `plans` and, when the terminal prints one, `approve` under
       `--plan-only`), and for a failure `ok:
       false`, the terminal's exit code for that error, `code`, `message` and `hint`, redacted;
@@ -195,9 +196,9 @@ is the spec's user story n.
   - **Accept:** the troubleshoot skill offers `opscrew_rollback` and the snapshots skill
     `opscrew_restore` instead of the terminal where a dialog is available, the terminal command
     staying the fallback; the server instructions' terminal-only list no longer names rollback
-    and restore; generated lists are regenerated, not hand-edited.
-  - **Verify:** `pnpm --filter @opscrew/mcp-server exec vitest run --maxWorkers=2`, and the
-    generator's check.
+    and restore; generated lists are regenerated, not hand-edited. (As built: no generator writes
+    tool names; the list is what `server.ts` registers, pinned by `tool-list-size.test.ts`.)
+  - **Verify:** `pnpm --filter @opscrew/mcp-server exec vitest run --maxWorkers=2`.
   - **Effort:** medium.
 
 ## Wave 4: the guide and the gate
