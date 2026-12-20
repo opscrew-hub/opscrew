@@ -4,9 +4,10 @@ import { dirname, join } from "node:path";
 import type { AppBuild, DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
 import { checkCompiledRuntimeConfig } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
+import { compiledBuiltAppFor } from "../analyze/compiled";
 import { makeFacts } from "../testing";
 import { makePlan } from "./__fixtures__/repo";
-import { renderDockerFiles } from "./build-files";
+import { compiledRuntimeDockerfileOf, renderDockerFiles } from "./build-files";
 
 async function repo(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "opscrew-compiled-image-"));
@@ -218,5 +219,44 @@ describe("adapt: Java/Kotlin, .NET, Go, and Rust hardened image wiring (T8807, M
         files: [{ path: "Dockerfile", content: dockerfile }],
       }),
     ).toEqual([]);
+  });
+
+  it("renders identical Dockerfiles in design (compiledRuntimeDockerfileOf) and adapt (renderDockerFiles), including monorepo .NET apps (I1, I3)", async () => {
+    const root = await repo({
+      "apps/api/src/Web/ShopApi.csproj": [
+        '<Project Sdk="Microsoft.NET.Sdk.Web">',
+        "  <PropertyGroup>",
+        "    <TargetFramework>net8.0</TargetFramework>",
+        "    <AssemblyName>Shop.MonoApi</AssemblyName>",
+        "  </PropertyGroup>",
+        "</Project>",
+      ].join("\n"),
+    });
+    const facts: ProjectFacts = makeFacts({
+      name: "shop-mono-dotnet",
+      languages: ["other"],
+      packageManager: "none",
+      appKind: "api",
+      appDir: "apps/api",
+      monorepo: true,
+      port: 8080,
+      runtimeVersions: { dotnet: "8.0" },
+    });
+    const plan = compiledPlan({ runtime: { language: "dotnet", version: "8.0" } });
+
+    const builtApps = await compiledBuiltAppFor("dotnet", root, facts);
+    const fromDesign = compiledRuntimeDockerfileOf(facts, plan, builtApps);
+    const fromAdapt =
+      (
+        await renderDockerFiles({ fetch: offlineFetch }, facts, plan, {
+          dockerfile: true,
+          warn: () => undefined,
+          root,
+        })
+      ).find((f) => f.path === "apps/api/Dockerfile")?.content ?? "";
+
+    expect(fromDesign).toBe(fromAdapt);
+    expect(fromDesign).toContain("Shop.MonoApi.dll");
+    expect(fromDesign).toContain("apps/api");
   });
 });

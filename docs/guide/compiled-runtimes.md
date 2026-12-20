@@ -81,8 +81,8 @@ Flyway/Liquibase migrations, and GraalVM Native Image configuration.
   ```
 
   Tune the ceiling (`10`–`95`) with `app.build.jvmMaxRamPercentage` (or
-  `--set build.jvmMaxRamPercentage=<n>`). Obsolete pre-JDK 21 flags such as
-  `-XX:+UseContainerSupport` and `-Djava.security.egd` are intentionally omitted.
+  `--set build.jvmMaxRamPercentage=<n>`). Legacy flags such as `-XX:+UseContainerSupport` (default
+  since JDK 10) and `-Djava.security.egd` (unnecessary since JDK 8) are intentionally omitted.
 - **Spring Boot graceful shutdown & forwarded headers:** Sets `SERVER_SHUTDOWN=graceful`,
   `SPRING_LIFECYCLE_TIMEOUT_PER_SHUTDOWN_PHASE=<drainSeconds>s`, and
   `SERVER_FORWARD_HEADERS_STRATEGY=framework` so Spring Boot trusts `X-Forwarded-*` headers from
@@ -172,11 +172,13 @@ OpsCrew detects `Cargo.toml` (single crates and workspaces), binary targets (`[[
 
 ## Static SecOps checks (`opscrew design`)
 
-During `npx opscrew design`, OpsCrew runs `checkCompiledRuntimeConfig` over your generated
+During `npx opscrew design`, OpsCrew runs `checkCompiledRuntimeConfig` on **all builders**
+(`generated-dockerfile`, `railpack`, `buildpacks`, and `own-dockerfile`) over your generated
 Dockerfile (or your own Dockerfile under `builder: own-dockerfile`), start scripts (`*.sh`), JVM
 config files (`application*.properties`, `application*.yml`), and .NET config files
 (`appsettings.json`, `appsettings.Production.json`). Any **high-severity** finding fails closed
-before `opscrew/plan.yaml` is written:
+before `opscrew/plan.yaml` is written; unparseable production YAML/JSON configs and findings in
+helper scripts not referenced by the Dockerfile or `Procfile` are reported as `medium` warnings:
 
 | Rule ID | Severity | What it blocks |
 |---|---|---|

@@ -2,7 +2,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps } from "../testing";
-import { dotnetBuiltApp, goBuiltApp, javaBuiltApp, rustBuiltApp } from "./compiled";
+import {
+  dotnetBuiltApp,
+  goBuiltApp,
+  javaBuiltApp,
+  repoRelativeDotnetProject,
+  rustBuiltApp,
+} from "./compiled";
 import { runAnalyze } from "./run";
 
 async function writeFiles(root: string, files: Record<string, string>): Promise<void> {
@@ -81,6 +87,33 @@ describe("analyze: compiled & JVM/CLR runtimes (088)", () => {
       targetFramework: "9.0",
       multiTarget: true,
       publishAot: true,
+    });
+  });
+
+  it("treats single-target <TargetFrameworks> without ';' as multiTarget: false and normalizes monorepo webProject paths (I3)", async () => {
+    const deps = await createTestPhaseDeps();
+    await writeFiles(deps.paths.root, {
+      "apps/api/src/Web/SingleApi.csproj": [
+        '<Project Sdk="Microsoft.NET.Sdk.Web">',
+        "  <PropertyGroup>",
+        "    <TargetFrameworks>net8.0</TargetFrameworks>",
+        "  </PropertyGroup>",
+        "</Project>",
+      ].join("\n"),
+    });
+
+    expect(repoRelativeDotnetProject("apps/api", "apps/api/src/Web/SingleApi.csproj")).toBe(
+      "apps/api/src/Web/SingleApi.csproj",
+    );
+    expect(repoRelativeDotnetProject("apps/api", "src/Web/SingleApi.csproj")).toBe(
+      "apps/api/src/Web/SingleApi.csproj",
+    );
+
+    const built = await dotnetBuiltApp(deps.paths.root, { appDir: "apps/api" });
+    expect(built).toMatchObject({
+      webProject: "apps/api/src/Web/SingleApi.csproj",
+      multiTarget: false,
+      targetFramework: "8.0",
     });
   });
 

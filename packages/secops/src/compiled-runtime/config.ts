@@ -5,23 +5,26 @@
  * (`appsettings*.json`) for:
  *
  * - `compiled-runtime/jvm-jdwp-enabled` (high): JDWP remote debug agent (`-agentlib:jdwp`,
- *   `-Xrunjdwp`) in final-stage ENV/CMD/ENTRYPOINT, start scripts, or container env, or exposed
- *   JDWP debug port `5005` in a Java Dockerfile;
- * - `compiled-runtime/jvm-jmx-exposed` (high): remote/unauthenticated/unencrypted JMX
+ *   `-Xrunjdwp`) in final-stage ENV or effective CMD/ENTRYPOINT, start scripts, or container env,
+ *   or exposed JDWP debug port `5005` in a Java Dockerfile (unless `appPort === 5005`);
+ * - `compiled-runtime/jvm-jmx-exposed` (high; downgraded to medium when both
+ *   `authenticate=true` and `ssl=true` are explicitly set): remote/unauthenticated/unencrypted JMX
  *   (`com.sun.management.jmxremote`, `jmxremote.authenticate=false`, `jmxremote.ssl=false`,
  *   `jmxremote.port`, `jmxremote.rmi.port`, `jmxremote.local.only=false`, or exposed JMX ports);
  * - `compiled-runtime/dotnet-development-env` (high): `ASPNETCORE_ENVIRONMENT=Development` or
- *   `DOTNET_ENVIRONMENT=Development` in final-stage Dockerfile ENV/CMD/ENTRYPOINT, start scripts,
- *   container env, or production `appsettings*.json`;
+ *   `DOTNET_ENVIRONMENT=Development` in final-stage Dockerfile ENV, effective CMD/ENTRYPOINT,
+ *   start scripts, container env, or production `appsettings*.json`;
  * - `compiled-runtime/sdk-in-final-stage` (high): build SDKs or compilers (`jdk`, `maven`,
  *   `gradle`, `golang`, `rust`, `cargo`, `dotnet/sdk`) as the base image or installed in the
  *   final runtime stage chain of a Dockerfile (builder stages outside the final chain are safe);
  * - `compiled-runtime/config-hardcoded-secret` (high): plaintext secrets hardcoded in production
  *   `application.properties` / `application.yml` / `appsettings.json` (never prints secret values,
- *   Constitution IV).
+ *   Constitution IV);
+ * - `compiled-runtime/config-unparseable` (medium): production YAML or JSON config that could not
+ *   be parsed cleanly (never fails open silently).
  */
 import type { Finding, FindingCategory } from "@opscrew/contracts";
-import { isMap, isPair, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
+import { isMap, isPair, isScalar, isSeq, LineCounter, parseAllDocuments } from "yaml";
 import { envPairs, parseDockerfile, shellWords } from "../rules/config";
 import { createFinding, sortFindings } from "../scan/finding";
 import {
@@ -53,6 +56,12 @@ export interface CompiledRuntimeFile extends StartFile {
 export interface CompiledRuntimeConfigInput {
   /** Runtime language when known; narrows port-only heuristics when set. */
   language?: CompiledRuntimeLanguage;
+  /**
+   * The application's own HTTP listening port when known. Excluded from canonical JDWP/JMX
+   * port-only heuristics (`5005`, `1099`, `9010`, `9999`) so legitimate Java web apps listening
+   * on those ports are not blocked; explicit `jmxremote.port` values remain authoritative.
+   */
+  appPort?: number;
   /** Dockerfiles, `*.sh` start scripts, JVM `application.*`, and .NET `appsettings*.json` files. */
   files: readonly CompiledRuntimeFile[];
   /** Container environment besides the Dockerfile's `ENV` (non-secret values only). */
@@ -93,6 +102,8 @@ function toFinding(hit: Hit): Finding {
 const JDWP_PATTERN = /-agentlib:jdwp\b|-Xrunjdwp\b/i;
 const JMX_INSECURE_AUTH_SSL =
   /com\.sun\.management\.jmxremote\.(?:authenticate|ssl)\s*=\s*false\b/i;
+const JMX_AUTH_TRUE = /com\.sun\.management\.jmxremote\.authenticate\s*=\s*true\b/i;
+const JMX_SSL_TRUE = /com\.sun\.management\.jmxremote\.ssl\s*=\s*true\b/i;
 const JMX_REMOTE_PORT = /com\.sun\.management\.jmxremote(?:\.rmi)?\.port\s*=\s*(\d+)/gi;
 const JMX_LOCAL_ONLY_FALSE = /com\.sun\.management\.jmxremote\.local\.only\s*=\s*false\b/i;
 const JMX_LOCAL_ONLY_TRUE = /com\.sun\.management\.jmxremote\.local\.only\s*=\s*true\b/i;
@@ -165,7 +176,7 @@ function isJavaDockerfile(stages: readonly Stage[]): boolean {
     for (const { keyword, args } of stage.instructions) {
       if (
         (keyword === "CMD" || keyword === "ENTRYPOINT") &&
-        /(?:^|[\s/"',[])(?:java|\.jar\b)/i.test(args)
+        /(?:^|[\s/"',[])(?:java\b|\.jar\b)/i.test(args)
       ) {
         return true;
       }
@@ -223,32 +234,153 @@ function detectSdkBaseImage(rawImage: string): SdkMatch | undefined {
   }
   if (/(?:^|\/)golang$/.test(repo)) return { kind: "golang", label: "Go compiler image" };
   if (/(?:^|\/)rust$/.test(repo)) return { kind: "rust", label: "Rust compiler image" };
-  if (/(?:^|\/)cargo-chef$/.test(repo))
+  if (/(?:^|\/)cargo-chef$/.test(repo)) {
     return { kind: "cargo", label: "Rust cargo-chef build image" };
+  }
   if (/(?:^|\/)dotnet\/sdk$/.test(repo)) return { kind: "dotnet/sdk", label: ".NET SDK image" };
   return undefined;
 }
 
-const SDK_INSTALL_PACKAGES: readonly [pattern: RegExp, kind: string, label: string][] = [
-  [/\b(?:openjdk-\d+-jdk|default-jdk|java-\d+-openjdk-devel)\b/i, "jdk", "JDK package"],
-  [/\bmaven\b/i, "maven", "Maven package"],
-  [/\bgradle\b/i, "gradle", "Gradle package"],
-  [/\bgolang(?:-go)?\b/i, "golang", "Go compiler package"],
-  [/\b(?:rustc|cargo)\b/i, "rust", "Rust/Cargo compiler package"],
-  [/\bdotnet-sdk(?:-\d+\.\d+)?\b/i, "dotnet/sdk", ".NET SDK package"],
+/** Exact-token package matchers for build SDK/compiler installs (prevents URL & substring false positives). */
+const SDK_PACKAGE_PATTERNS: readonly [pattern: RegExp, kind: string, label: string][] = [
+  [
+    /^(?:openjdk-?\d+-jdk|openjdk\d+|default-jdk(?:-headless)?|java-\d+-openjdk-devel|temurin-\d+-jdk|java-\d+-amazon-corretto-devel|msopenjdk-\d+)$/i,
+    "jdk",
+    "JDK package",
+  ],
+  [/^maven$/i, "maven", "Maven package"],
+  [/^gradle$/i, "gradle", "Gradle package"],
+  [/^(?:golang|golang-go|go)$/i, "golang", "Go compiler package"],
+  [/^(?:rustc|cargo)$/i, "rust", "Rust/Cargo compiler package"],
+  [/^dotnet-sdk(?:-\d+\.\d+)?$/i, "dotnet/sdk", ".NET SDK package"],
 ];
 
-const PACKAGE_INSTALL_CMD =
-  /\b(?:apt-get|apt|apk|dnf|yum|microdnf|zypper)\b[^;&|]*\b(?:install|add)\b/i;
+const PKG_MANAGERS: Readonly<Record<string, string>> = {
+  "apt-get": "install",
+  apt: "install",
+  dnf: "install",
+  yum: "install",
+  microdnf: "install",
+  zypper: "install",
+  apk: "add",
+};
+
+/** Splits a shell `RUN` command into segments separated by unquoted `&&`, `||`, `;`, `|`, or newlines. */
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let quote: string | undefined;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i] as string;
+    const next = command[i + 1];
+    if (quote !== undefined) {
+      current += ch;
+      if (ch === "\\" && quote === '"' && next !== undefined) {
+        current += next;
+        i++;
+      } else if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\\" && next !== undefined) {
+      current += ch + next;
+      i++;
+      continue;
+    }
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      if (current.trim() !== "") segments.push(current.trim());
+      current = "";
+      i++;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "\n") {
+      if (current.trim() !== "") segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim() !== "") segments.push(current.trim());
+  return segments;
+}
+
+/** Package-manager options that consume the following word as their argument. */
+const PKG_OPT_WITH_ARG = new Set([
+  "-t",
+  "--target-release",
+  "-o",
+  "--option",
+  "-c",
+  "--config-file",
+  "--repository",
+  "-X",
+  "--virtual",
+  "--setopt",
+  "--enablerepo",
+  "--disablerepo",
+  "--releasever",
+]);
+
+/** Strips package version/repo suffixes (`openjdk21=21.0.1`, `maven@community`, `golang>=1.24`). */
+function normalizePackageName(token: string): string {
+  return token.replace(/(?:[=~<>@].*|\/.*)$/, "");
+}
 
 /** Detects build SDK/compiler installations inside a final-stage `RUN` command. */
 function detectSdkInstall(args: string): SdkMatch | undefined {
   if (/sh\.rustup\.rs|\brustup-init\b/i.test(args)) {
     return { kind: "rust", label: "Rustup toolchain installer" };
   }
-  if (!PACKAGE_INSTALL_CMD.test(args)) return undefined;
-  for (const [pattern, kind, label] of SDK_INSTALL_PACKAGES) {
-    if (pattern.test(args)) return { kind, label };
+  for (const segment of splitShellSegments(args)) {
+    const words = shellWords(segment);
+    let idx = 0;
+    // Skip leading env assignments (`DEBIAN_FRONTEND=noninteractive`) and `sudo` / `env`.
+    while (idx < words.length) {
+      const w = words[idx] as string;
+      if (/^[A-Za-z_]\w*=/.test(w) || w === "sudo" || w === "env") {
+        idx++;
+        continue;
+      }
+      break;
+    }
+    const cmd = basename(words[idx] ?? "").toLowerCase();
+    const expectedSubcmd = PKG_MANAGERS[cmd];
+    if (expectedSubcmd === undefined) continue;
+
+    // Locate the install/add subcommand, skipping leading options.
+    let subIdx = -1;
+    for (let i = idx + 1; i < words.length; i++) {
+      const w = words[i] as string;
+      if (w.startsWith("-")) {
+        if (PKG_OPT_WITH_ARG.has(w)) i++;
+        continue;
+      }
+      if (w.toLowerCase() === expectedSubcmd) {
+        subIdx = i;
+      }
+      break;
+    }
+    if (subIdx < 0) continue;
+
+    // Inspect ONLY the package arguments following `install` / `add`.
+    for (let i = subIdx + 1; i < words.length; i++) {
+      const w = words[i] as string;
+      if (w.startsWith("-")) {
+        if (PKG_OPT_WITH_ARG.has(w)) i++;
+        continue;
+      }
+      const pkg = normalizePackageName(w);
+      if (pkg === "" || pkg.startsWith(".")) continue;
+      for (const [pattern, kind, label] of SDK_PACKAGE_PATTERNS) {
+        if (pattern.test(pkg)) return { kind, label };
+      }
+    }
   }
   return undefined;
 }
@@ -285,6 +417,8 @@ function checkJvmFlagsText(
   }
 
   const insecureAuthOrSsl = JMX_INSECURE_AUTH_SSL.test(text);
+  const authenticatedAndEncrypted =
+    !insecureAuthOrSsl && JMX_AUTH_TRUE.test(text) && JMX_SSL_TRUE.test(text);
   const remotePort = new RegExp(JMX_REMOTE_PORT.source, "i").test(text);
   const localOnlyFalse = JMX_LOCAL_ONLY_FALSE.test(text);
   const localOnlyTrue = JMX_LOCAL_ONLY_TRUE.test(text);
@@ -293,14 +427,18 @@ function checkJvmFlagsText(
   if (insecureAuthOrSsl || remotePort || localOnlyFalse || (bareFlag && !localOnlyTrue)) {
     hits.push({
       rule: "jvm-jmx-exposed",
-      severity: "high",
+      severity: authenticatedAndEncrypted ? "medium" : "high",
       category: "exposure",
       title: insecureAuthOrSsl
         ? `JVM JMX remote management disables authentication or SSL (${contextLabel})`
-        : `JVM JMX remote management is enabled (${contextLabel})`,
+        : authenticatedAndEncrypted
+          ? `JVM JMX remote management is enabled with authentication and SSL (${contextLabel})`
+          : `JVM JMX remote management is enabled (${contextLabel})`,
       description: insecureAuthOrSsl
         ? `${contextLabel} configures com.sun.management.jmxremote with authenticate=false or ssl=false, allowing unauthenticated remote MBean access and arbitrary code execution.`
-        : `${contextLabel} enables remote JMX management (com.sun.management.jmxremote), exposing an administrative attack surface in production.`,
+        : authenticatedAndEncrypted
+          ? `${contextLabel} enables remote JMX management with authentication and SSL. Prefer Prometheus/OpenTelemetry metrics over an internal endpoint so JMX ports stay closed.`
+          : `${contextLabel} enables remote JMX management (com.sun.management.jmxremote), exposing an administrative attack surface in production.`,
       remediation:
         "Remove com.sun.management.jmxremote flags from production runtime configuration and use Prometheus/OpenTelemetry metrics over an internal endpoint instead.",
       ...where,
@@ -316,6 +454,7 @@ function checkDockerfile(
   path: string,
   content: string,
   language: CompiledRuntimeLanguage | undefined,
+  appPort: number | undefined,
 ): Hit[] {
   const hits: Hit[] = [];
   const stages = stagesOf(content);
@@ -324,8 +463,8 @@ function checkDockerfile(
   const fromLines = stageFromLines(content);
   const chain = finalChain(stages);
   const rootStage = chain[0];
-  const finalStage = stages.at(-1);
   const javaContext = language === "java" || isJavaDockerfile(stages);
+  const appPortStr = appPort === undefined ? undefined : String(appPort);
 
   // 1. Build SDK / compiler base image in the final stage chain.
   if (rootStage !== undefined) {
@@ -347,9 +486,12 @@ function checkDockerfile(
     }
   }
 
-  // 2. Effective ENV across finalChain, plus RUN SDK installs and CMD/ENTRYPOINT/EXPOSE checks.
+  // 2. Effective ENV, effective last ENTRYPOINT/CMD, RUN SDK installs, and EXPOSE across finalChain.
   const effectiveEnv = new Map<string, { value: string; line: number }>();
   const discoveredJmxPorts = new Set<string>();
+  let effectiveEntrypoint: { args: string; line: number } | undefined;
+  let effectiveCmd: { args: string; line: number } | undefined;
+  const exposedEntries: { ports: string[]; line: number }[] = [];
 
   for (const stage of chain) {
     for (const { keyword, args, line } of stage.instructions) {
@@ -373,19 +515,36 @@ function checkDockerfile(
             match: `dockerfile-sdk-run-${installed.kind}`,
           });
         }
-      } else if (keyword === "CMD" || keyword === "ENTRYPOINT") {
-        const words = commandWords(args);
-        const joined = words.join(" ");
-        checkJvmFlagsText(
-          joined,
-          { file: path, line },
-          `${path} ${keyword}`,
-          hits,
-          discoveredJmxPorts,
-        );
-        checkDotnetDevInCommand(words, { file: path, line }, `${path} ${keyword}`, hits);
+      } else if (keyword === "ENTRYPOINT") {
+        effectiveEntrypoint = { args, line };
+        // Docker semantics: a new ENTRYPOINT resets any CMD inherited from an earlier stage/line.
+        effectiveCmd = undefined;
+      } else if (keyword === "CMD") {
+        effectiveCmd = { args, line };
+      } else if (keyword === "EXPOSE") {
+        exposedEntries.push({
+          ports: shellWords(args).map((w) => w.split("/")[0] ?? ""),
+          line,
+        });
       }
     }
+  }
+
+  for (const [label, entry] of [
+    ["ENTRYPOINT", effectiveEntrypoint],
+    ["CMD", effectiveCmd],
+  ] as const) {
+    if (entry === undefined) continue;
+    const words = commandWords(entry.args);
+    const joined = words.join(" ");
+    checkJvmFlagsText(
+      joined,
+      { file: path, line: entry.line },
+      `${path} ${label}`,
+      hits,
+      discoveredJmxPorts,
+    );
+    checkDotnetDevInCommand(words, { file: path, line: entry.line }, `${path} ${label}`, hits);
   }
 
   for (const [name, entry] of effectiveEnv) {
@@ -411,38 +570,37 @@ function checkDockerfile(
     );
   }
 
-  // 3. Exposed JDWP / JMX ports on the final stage.
-  if (finalStage !== undefined) {
-    for (const { keyword, args, line } of finalStage.instructions) {
-      if (keyword !== "EXPOSE") continue;
-      const ports = shellWords(args).map((w) => w.split("/")[0] ?? "");
-      for (const port of ports) {
-        if (javaContext && CANONICAL_JDWP_PORTS.has(port)) {
-          hits.push({
-            rule: "jvm-jdwp-enabled",
-            severity: "high",
-            category: "exposure",
-            title: `JDWP debug port ${port} is exposed in ${path}`,
-            description: `${path} exposes port ${port} (the standard JVM JDWP debug port) in the final runtime stage.`,
-            remediation: `Remove EXPOSE ${port} and ensure JDWP debugging is disabled in production.`,
-            file: path,
-            line,
-            match: `dockerfile-EXPOSE-jdwp-${port}`,
-          });
-        }
-        if (discoveredJmxPorts.has(port) || (javaContext && CANONICAL_JMX_PORTS.has(port))) {
-          hits.push({
-            rule: "jvm-jmx-exposed",
-            severity: "high",
-            category: "exposure",
-            title: `JVM JMX port ${port} is exposed in ${path}`,
-            description: `${path} exposes JMX management port ${port} in the final runtime stage.`,
-            remediation: `Remove EXPOSE ${port} and disable remote JMX in production.`,
-            file: path,
-            line,
-            match: `dockerfile-EXPOSE-jmx-${port}`,
-          });
-        }
+  // 3. Exposed JDWP / JMX ports across the final stage chain.
+  for (const { ports, line } of exposedEntries) {
+    for (const port of ports) {
+      if (javaContext && CANONICAL_JDWP_PORTS.has(port) && port !== appPortStr) {
+        hits.push({
+          rule: "jvm-jdwp-enabled",
+          severity: "high",
+          category: "exposure",
+          title: `JDWP debug port ${port} is exposed in ${path}`,
+          description: `${path} exposes port ${port} (the standard JVM JDWP debug port) in the final runtime stage.`,
+          remediation: `Remove EXPOSE ${port} and ensure JDWP debugging is disabled in production.`,
+          file: path,
+          line,
+          match: `dockerfile-EXPOSE-jdwp-${port}`,
+        });
+      }
+      if (
+        discoveredJmxPorts.has(port) ||
+        (javaContext && CANONICAL_JMX_PORTS.has(port) && port !== appPortStr)
+      ) {
+        hits.push({
+          rule: "jvm-jmx-exposed",
+          severity: "high",
+          category: "exposure",
+          title: `JVM JMX port ${port} is exposed in ${path}`,
+          description: `${path} exposes JMX management port ${port} in the final runtime stage.`,
+          remediation: `Remove EXPOSE ${port} and disable remote JMX in production.`,
+          file: path,
+          line,
+          match: `dockerfile-EXPOSE-jmx-${port}`,
+        });
       }
     }
   }
@@ -547,9 +705,9 @@ function isSecretKeyName(keyPath: string): boolean {
 }
 
 /**
- * Extracts a hardcoded literal from a config value, or returns `undefined` when the value is
- * empty, a pure env placeholder (`${VAR}` / `${VAR:}` / `%{VAR}`), or an obvious placeholder/dev
- * default. Never returns secret text in findings — callers only test truthiness!
+ * Checks whether a config value contains a hardcoded literal secret rather than an empty string,
+ * a pure env placeholder (`${VAR}` / `${VAR:}` / `%VAR%`), or a placeholder/dev default.
+ * Never returns secret text — callers only test truthiness.
  */
 function hasHardcodedSecretLiteral(raw: string): boolean {
   const value = unquote(raw);
@@ -582,8 +740,8 @@ function connectionStringHasSecret(raw: string): boolean {
   if (kvMatch?.[1] !== undefined && hasHardcodedSecretLiteral(kvMatch[1])) {
     return true;
   }
-  // URI credentials: `scheme://user:pass@host`
-  const uriMatch = /^[a-z][a-z0-9+.-]*:\/\/[^/@:\s]+:([^/@\s]+)@/i.exec(value);
+  // URI credentials (including `jdbc:mysql://user:pass@host` and `jdbc:postgresql://...`)
+  const uriMatch = /^(?:jdbc:)?[a-z][a-z0-9+.-]*:\/\/[^/@:\s]+:([^/@\s]+)@/i.exec(value);
   if (uriMatch?.[1] !== undefined && hasHardcodedSecretLiteral(uriMatch[1])) {
     return true;
   }
@@ -602,6 +760,26 @@ function secretHit(path: string, line: number | undefined, keyPath: string): Hit
     ...(line === undefined ? {} : { line }),
     match: `config-secret-${basename(path)}-${keyPath}`,
   };
+}
+
+function unparseableHit(path: string, line: number | undefined, format: "YAML" | "JSON"): Hit {
+  return {
+    rule: "config-unparseable",
+    severity: "medium",
+    category: "config",
+    title: `Could not parse production ${format} config ${path}`,
+    description: `${path} is not valid ${format}, so OpsCrew could not fully verify it for hardcoded secrets or Development settings.`,
+    remediation: `Fix the ${format} syntax error in ${path} and re-run \`opscrew design\` so static security checks can verify it.`,
+    file: path,
+    ...(line === undefined ? {} : { line }),
+    match: `config-unparseable-${basename(path)}`,
+  };
+}
+
+function scalarToCheckableString(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
 }
 
 function checkJavaPropertiesFile(path: string, content: string): Hit[] {
@@ -627,55 +805,131 @@ function checkJavaPropertiesFile(path: string, content: string): Hit[] {
   return hits;
 }
 
+const DEV_PROFILE_TOKEN = /^(?:dev|development|local|test|testing)$/i;
+
+/**
+ * True when a Spring profile expression (`spring.config.activate.on-profile` or legacy
+ * `spring.profiles`) targets ONLY dev/test/local profiles (never negated `!dev` or `dev | prod`).
+ */
+function isDevOnlySpringProfile(raw: string): boolean {
+  const expr = raw.trim();
+  if (expr === "" || expr.includes("!")) return false;
+  const tokens = expr
+    .split(/[,|&()\s]+/)
+    .map((t) => t.trim())
+    .filter((t) => t !== "");
+  return tokens.length > 0 && tokens.every((token) => DEV_PROFILE_TOKEN.test(token));
+}
+
+/** Reads `spring.config.activate.on-profile` or legacy `spring.profiles` from a YAML document AST. */
+function yamlDocumentProfile(root: unknown): string | undefined {
+  if (!isMap(root)) return undefined;
+  const getMapKey = (map: ReturnType<typeof Object>, key: string): unknown => {
+    if (!isMap(map)) return undefined;
+    for (const item of map.items) {
+      if (isPair(item) && isScalar(item.key) && String(item.key.value ?? "").trim() === key) {
+        return item.value;
+      }
+    }
+    return undefined;
+  };
+  const readStringOrList = (node: unknown): string | undefined => {
+    if (isScalar(node) && typeof node.value === "string") return node.value;
+    if (isSeq(node)) {
+      const parts = node.items
+        .filter((i): i is ReturnType<typeof Object> => isScalar(i) && typeof i.value === "string")
+        .map((i) => String(i.value));
+      return parts.length > 0 ? parts.join(",") : undefined;
+    }
+    return undefined;
+  };
+
+  // Dotted top-level keys
+  const dotted =
+    readStringOrList(getMapKey(root, "spring.config.activate.on-profile")) ??
+    readStringOrList(getMapKey(root, "spring.profiles"));
+  if (dotted !== undefined) return dotted;
+
+  const spring = getMapKey(root, "spring");
+  if (!isMap(spring)) return undefined;
+  const legacy = readStringOrList(getMapKey(spring, "profiles"));
+  const config = getMapKey(spring, "config");
+  const activate = isMap(config) ? getMapKey(config, "activate") : undefined;
+  const onProfile = isMap(activate)
+    ? readStringOrList(getMapKey(activate, "on-profile"))
+    : undefined;
+  return onProfile ?? legacy;
+}
+
 function checkJavaYamlFile(path: string, content: string): Hit[] {
   if (isTestFile(path) || isJavaDevOrTestConfig(path)) return [];
   const hits: Hit[] = [];
   const lineCounter = new LineCounter();
-  const doc = parseDocument(content, { lineCounter });
-  if (doc.errors.length > 0 || doc.contents === null) return hits;
+  const docs = parseAllDocuments(content, { lineCounter });
+  let reportedUnparseable = false;
 
-  const visit = (node: unknown, prefix: string) => {
-    if (isMap(node)) {
-      for (const item of node.items) {
-        if (!isPair(item) || !isScalar(item.key)) continue;
-        const keyStr = String(item.key.value ?? "").trim();
-        if (keyStr === "") continue;
-        const fullKey = prefix === "" ? keyStr : `${prefix}.${keyStr}`;
-        if (isScalar(item.value) && typeof item.value.value === "string") {
-          const offset = item.key.range?.[0];
-          const line = offset === undefined ? undefined : lineCounter.linePos(offset).line;
-          if (isSecretKeyName(fullKey) && hasHardcodedSecretLiteral(item.value.value)) {
-            hits.push(secretHit(path, line, fullKey));
-          } else if (
-            /(?:^|\.)(?:url|uri|connection-?string)$/i.test(fullKey) &&
-            connectionStringHasSecret(item.value.value)
-          ) {
-            hits.push(secretHit(path, line, fullKey));
-          }
-        } else {
-          visit(item.value, fullKey);
-        }
+  for (const doc of docs) {
+    if (doc.errors.length > 0) {
+      if (!reportedUnparseable) {
+        reportedUnparseable = true;
+        const errLine = doc.errors[0]?.linePos?.[0]?.line;
+        hits.push(unparseableHit(path, errLine, "YAML"));
       }
-    } else if (isSeq(node)) {
-      for (const child of node.items) visit(child, prefix);
+      continue;
     }
-  };
-  visit(doc.contents, "");
+    if (doc.contents === null) continue;
+    const profile = yamlDocumentProfile(doc.contents);
+    if (profile !== undefined && isDevOnlySpringProfile(profile)) continue;
+
+    const visit = (node: unknown, prefix: string) => {
+      if (isMap(node)) {
+        for (const item of node.items) {
+          if (!isPair(item) || !isScalar(item.key)) continue;
+          const keyStr = String(item.key.value ?? "").trim();
+          if (keyStr === "") continue;
+          const fullKey = prefix === "" ? keyStr : `${prefix}.${keyStr}`;
+          if (isScalar(item.value)) {
+            const strVal = scalarToCheckableString(item.value.value);
+            if (strVal === undefined) continue;
+            const offset = item.key.range?.[0];
+            const line = offset === undefined ? undefined : lineCounter.linePos(offset).line;
+            if (isSecretKeyName(fullKey) && hasHardcodedSecretLiteral(strVal)) {
+              hits.push(secretHit(path, line, fullKey));
+            } else if (
+              /(?:^|\.)(?:url|uri|connection-?string)$/i.test(fullKey) &&
+              connectionStringHasSecret(strVal)
+            ) {
+              hits.push(secretHit(path, line, fullKey));
+            }
+          } else {
+            visit(item.value, fullKey);
+          }
+        }
+      } else if (isSeq(node)) {
+        for (const child of node.items) visit(child, prefix);
+      }
+    };
+    visit(doc.contents, "");
+  }
   return hits;
 }
 
-/** Strips JSONC `//` and `/* ... *\/` comments while preserving string literals and line count. */
-function stripJsonComments(text: string): string {
-  let out = "";
+/**
+ * Strips JSONC `//` and `/* ... *\/` comments AND trailing commas before `}` or `]` while
+ * preserving string literals and line count (ASP.NET Core's JSON configuration loader allows both).
+ */
+function stripJsonc(text: string): string {
+  // Pass 1: strip comments while preserving strings and newlines.
+  let noComments = "";
   let inString = false;
   let i = 0;
   while (i < text.length) {
     const ch = text[i] as string;
     const next = text[i + 1];
     if (inString) {
-      out += ch;
+      noComments += ch;
       if (ch === "\\" && next !== undefined) {
-        out += next;
+        noComments += next;
         i += 2;
         continue;
       }
@@ -685,7 +939,7 @@ function stripJsonComments(text: string): string {
     }
     if (ch === '"') {
       inString = true;
-      out += ch;
+      noComments += ch;
       i++;
       continue;
     }
@@ -697,14 +951,45 @@ function stripJsonComments(text: string): string {
     if (ch === "/" && next === "*") {
       i += 2;
       while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
-        if (text[i] === "\n") out += "\n";
+        if (text[i] === "\n") noComments += "\n";
         i++;
       }
       i += 2;
       continue;
     }
-    out += ch;
+    noComments += ch;
     i++;
+  }
+
+  // Pass 2: drop trailing commas immediately preceding `}` or `]` outside strings.
+  let out = "";
+  inString = false;
+  for (let j = 0; j < noComments.length; j++) {
+    const ch = noComments[j] as string;
+    const next = noComments[j + 1];
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && next !== undefined) {
+        out += next;
+        j++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let k = j + 1;
+      while (k < noComments.length && /\s/.test(noComments[k] as string)) k++;
+      if (noComments[k] === "}" || noComments[k] === "]") {
+        continue;
+      }
+    }
+    out += ch;
   }
   return out;
 }
@@ -721,9 +1006,9 @@ function checkDotnetAppSettingsFile(path: string, content: string): Hit[] {
   if (isTestFile(path) || isDotnetDevOrTestSettings(path)) return [];
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stripJsonComments(content));
+    parsed = JSON.parse(stripJsonc(content));
   } catch {
-    return [];
+    return [unparseableHit(path, undefined, "JSON")];
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
   const hits: Hit[] = [];
@@ -731,11 +1016,12 @@ function checkDotnetAppSettingsFile(path: string, content: string): Hit[] {
   const visit = (obj: Record<string, unknown>, prefix: string) => {
     for (const [key, value] of Object.entries(obj)) {
       const fullKey = prefix === "" ? key : `${prefix}.${key}`;
-      if (typeof value === "string") {
+      const strVal = scalarToCheckableString(value);
+      if (strVal !== undefined) {
         if (
           prefix === "" &&
           DOTNET_ENV_NAMES.has(key.toUpperCase()) &&
-          value.trim().toLowerCase() === "development"
+          strVal.trim().toLowerCase() === "development"
         ) {
           const envName = key.toUpperCase();
           hits.push({
@@ -750,10 +1036,10 @@ function checkDotnetAppSettingsFile(path: string, content: string): Hit[] {
             match: `appsettings-${envName}-Development`,
           });
         } else if (prefix.toLowerCase() === "connectionstrings" || /connectionstring/i.test(key)) {
-          if (connectionStringHasSecret(value)) {
+          if (connectionStringHasSecret(strVal)) {
             hits.push(secretHit(path, findJsonKeyLine(content, key), fullKey));
           }
-        } else if (isSecretKeyName(fullKey) && hasHardcodedSecretLiteral(value)) {
+        } else if (isSecretKeyName(fullKey) && hasHardcodedSecretLiteral(strVal)) {
           hits.push(secretHit(path, findJsonKeyLine(content, key), fullKey));
         }
       } else if (typeof value === "object" && value !== null && !Array.isArray(value)) {
@@ -778,7 +1064,7 @@ export function checkCompiledRuntimeConfig(input: CompiledRuntimeConfigInput): F
 
   for (const file of input.files) {
     if (file.kind === "dockerfile" || isDockerfile(file.path)) {
-      hits.push(...checkDockerfile(file.path, file.content, input.language));
+      hits.push(...checkDockerfile(file.path, file.content, input.language, input.appPort));
     } else if (isScript(file.path)) {
       hits.push(...checkShellScript(file.path, file.content));
     } else if (isJavaProperties(file.path)) {

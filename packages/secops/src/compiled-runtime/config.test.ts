@@ -136,6 +136,96 @@ describe("checkCompiledRuntimeConfig — JVM JDWP & JMX (T8806)", () => {
       }),
     ).toEqual([]);
   });
+
+  it("excludes appPort from canonical JDWP/JMX port heuristics while keeping explicit jmxremote.port authoritative (B1)", () => {
+    const webOn9999 = [
+      "FROM gcr.io/distroless/java21-debian12:nonroot",
+      "EXPOSE 9999",
+      'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
+    ].join("\n");
+    expect(
+      checkCompiledRuntimeConfig({
+        language: "java",
+        appPort: 9999,
+        files: [{ path: "Dockerfile", content: webOn9999 }],
+      }),
+    ).toEqual([]);
+
+    const webOn5005 = [
+      "FROM gcr.io/distroless/java21-debian12:nonroot",
+      "EXPOSE 5005",
+      'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
+    ].join("\n");
+    expect(
+      checkCompiledRuntimeConfig({
+        language: "java",
+        appPort: 5005,
+        files: [{ path: "Dockerfile", content: webOn5005 }],
+      }),
+    ).toEqual([]);
+
+    // Explicit jmxremote.port=9999 remains authoritative even if appPort is 9999
+    const explicitJmxOn9999 = [
+      "FROM gcr.io/distroless/java21-debian12:nonroot",
+      'ENV JAVA_TOOL_OPTIONS="-Dcom.sun.management.jmxremote.port=9999"',
+      "EXPOSE 9999",
+      'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
+    ].join("\n");
+    const explicitFindings = checkCompiledRuntimeConfig({
+      language: "java",
+      appPort: 9999,
+      files: [{ path: "Dockerfile", content: explicitJmxOn9999 }],
+    });
+    expect(
+      explicitFindings.filter((f) => f.ruleId === "compiled-runtime/jvm-jmx-exposed"),
+    ).toHaveLength(2);
+  });
+
+  it("downgrades jvm-jmx-exposed to medium when both authenticate=true and ssl=true are explicitly set", () => {
+    const authSslJmx = [
+      "FROM gcr.io/distroless/java21-debian12:nonroot",
+      'ENV JAVA_TOOL_OPTIONS="-Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.port=9010 -Dcom.sun.management.jmxremote.authenticate=true -Dcom.sun.management.jmxremote.ssl=true"',
+      'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
+    ].join("\n");
+    const findings = checkCompiledRuntimeConfig({
+      language: "java",
+      files: [{ path: "Dockerfile", content: authSslJmx }],
+    });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.ruleId).toBe("compiled-runtime/jvm-jmx-exposed");
+    expect(findings[0]?.severity).toBe("medium");
+  });
+
+  it("checks EXPOSE across finalChain and only the last effective CMD/ENTRYPOINT in finalChain", () => {
+    // Inherited EXPOSE 5005 in ancestor stage of finalChain IS caught
+    const inheritedExpose = [
+      "FROM gcr.io/distroless/java21-debian12:nonroot AS base",
+      "EXPOSE 5005",
+      "FROM base AS runtime",
+      "EXPOSE 8080",
+      'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
+    ].join("\n");
+    expect(
+      checkCompiledRuntimeConfig({
+        language: "java",
+        files: [{ path: "Dockerfile", content: inheritedExpose }],
+      }).map((f) => f.ruleId),
+    ).toEqual(["compiled-runtime/jvm-jdwp-enabled"]);
+
+    // Overridden CMD from ancestor stage in finalChain does NOT false-positive
+    const overriddenCmd = [
+      "FROM gcr.io/distroless/java21-debian12:nonroot AS base",
+      'CMD ["java", "-agentlib:jdwp=transport=dt_socket,server=y,address=5005", "-jar", "/app/app.jar"]',
+      "FROM base AS runtime",
+      'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
+    ].join("\n");
+    expect(
+      checkCompiledRuntimeConfig({
+        language: "java",
+        files: [{ path: "Dockerfile", content: overriddenCmd }],
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("checkCompiledRuntimeConfig — .NET Development environment (T8806)", () => {
@@ -288,28 +378,40 @@ describe("checkCompiledRuntimeConfig — SDKs & compilers in final stage (T8806)
     expect(findings[0]?.line).toBe(1);
   });
 
-  it("flags installing compilers/SDKs via RUN in the final stage", () => {
-    const aptJdk = [
-      "FROM debian:bookworm-slim",
+  it("flags installing compilers/SDKs via RUN in the final stage (including Alpine/RHEL/Temurin/Corretto/Microsoft JDKs) and avoids URL/substring false positives (I4)", () => {
+    for (const runLine of [
       "RUN apt-get update && apt-get install -y openjdk-21-jdk maven",
-      'ENTRYPOINT ["java", "-jar", "/app/app.jar"]',
-    ].join("\n");
-    expect(
-      checkCompiledRuntimeConfig({
-        files: [{ path: "Dockerfile", content: aptJdk }],
-      }).map((f) => f.ruleId),
-    ).toEqual(["compiled-runtime/sdk-in-final-stage"]);
-
-    const rustup = [
-      "FROM debian:bookworm-slim",
+      "RUN apk add --no-cache openjdk21",
+      "RUN apk add --no-cache openjdk21-jdk",
+      "RUN apt-get install -y temurin-21-jdk",
+      "RUN dnf install -y java-21-amazon-corretto-devel",
+      "RUN apt-get install -y msopenjdk-21",
+      "RUN apk add --no-cache go",
+      "RUN apt-get install -y dotnet-sdk-8.0=8.0.400",
       "RUN curl https://sh.rustup.rs -sSf | sh -s -- -y",
+    ]) {
+      const df = ["FROM debian:bookworm-slim", runLine, 'ENTRYPOINT ["/app/app"]'].join("\n");
+      expect(
+        checkCompiledRuntimeConfig({
+          files: [{ path: "Dockerfile", content: df }],
+        }).map((f) => f.ruleId),
+        runLine,
+      ).toEqual(["compiled-runtime/sdk-in-final-stage"]);
+    }
+
+    // False-positive prevention: maven URL in chained curl, golang-github-* package, and JRE-only apk
+    const cleanRuns = [
+      "FROM debian:bookworm-slim",
+      "RUN apt-get update && apt-get install -y curl ca-certificates && curl -fsSL https://repo.maven.apache.org/maven2/foo.jar -o /app/foo.jar",
+      "RUN apt-get install -y golang-github-prometheus-common",
+      "RUN apk add --no-cache openjdk21-jre",
       'ENTRYPOINT ["/app/app"]',
     ].join("\n");
     expect(
       checkCompiledRuntimeConfig({
-        files: [{ path: "Dockerfile", content: rustup }],
-      }).map((f) => f.ruleId),
-    ).toEqual(["compiled-runtime/sdk-in-final-stage"]);
+        files: [{ path: "Dockerfile", content: cleanRuns }],
+      }),
+    ).toEqual([]);
   });
 
   it.each([
@@ -474,5 +576,75 @@ describe("checkCompiledRuntimeConfig — hardcoded secrets in JVM & .NET configs
       ],
     });
     expect(findings).toEqual([]);
+  });
+
+  it("handles multi-doc Spring application.yml (skipping dev/test profiles, scanning prod), jdbc: URLs, numeric scalars, trailing-comma JSONC, and emits medium on unparseable configs (B2)", () => {
+    const prodPass = fakeSecret("generic-password");
+    const devPass = fakeSecret("generic-password");
+
+    const multiDocYaml = [
+      "server:",
+      "  port: 8080",
+      "---",
+      "spring:",
+      "  config:",
+      "    activate:",
+      "      on-profile: dev",
+      "  datasource:",
+      `    password: "${devPass}"`,
+      "---",
+      "spring:",
+      "  profiles: test",
+      "  datasource:",
+      `    password: "${devPass}"`,
+      "---",
+      "spring:",
+      "  config:",
+      "    activate:",
+      "      on-profile: prod",
+      "  datasource:",
+      `    url: "jdbc:mysql://app:${prodPass}@db.internal:3306/shop"`,
+      "  mail:",
+      "    password: 987654321",
+    ].join("\n");
+
+    const trailingCommaJsonc = [
+      "{",
+      "  // ASP.NET Core JSONC allows trailing commas",
+      '  "ConnectionStrings": {',
+      `    "DefaultConnection": "Host=db.internal;Password=${prodPass}",`,
+      "  },",
+      '  "Security": {',
+      '    "PinCode": "ignored-non-secret",',
+      '    "ApiKey": 123456789,',
+      '    "Note": "value with ,} inside string",',
+      "  },",
+      "}",
+    ].join("\n");
+
+    const findings = checkCompiledRuntimeConfig({
+      files: [
+        { path: "src/main/resources/application.yml", content: multiDocYaml },
+        { path: "appsettings.json", content: trailingCommaJsonc },
+      ],
+    });
+    expect(findings.every((f) => f.ruleId === "compiled-runtime/config-hardcoded-secret")).toBe(
+      true,
+    );
+    expect(findings).toHaveLength(4);
+    const serialized = JSON.stringify(findings);
+    expect(serialized).not.toContain(prodPass);
+    expect(serialized).not.toContain(devPass);
+
+    // Unparseable production YAML & JSON emit medium config-unparseable (never fail open silently)
+    const badConfigs = checkCompiledRuntimeConfig({
+      files: [
+        { path: "src/main/resources/application.yml", content: "spring:\n  broken: [unclosed\n" },
+        { path: "appsettings.json", content: '{ "Broken": true' },
+      ],
+    });
+    expect(badConfigs).toHaveLength(2);
+    expect(badConfigs.every((f) => f.ruleId === "compiled-runtime/config-unparseable")).toBe(true);
+    expect(badConfigs.every((f) => f.severity === "medium")).toBe(true);
   });
 });

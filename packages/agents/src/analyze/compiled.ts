@@ -152,6 +152,24 @@ export async function javaBuiltApp(
   };
 }
 
+/**
+ * Normalizes a `.NET` project path (`signals.dotnet.webProject`) to a POSIX repo-relative path
+ * whether the caller supplied a repo-relative path (as `detectDotnetRuntime` returns) or an
+ * `appDir`-relative path (monorepo `appDir !== "."`).
+ */
+export function repoRelativeDotnetProject(appDir: string, webProject: string): string {
+  const dir =
+    appDir
+      .replace(/\\/g, "/")
+      .replace(/^(?:\.\/)+/, "")
+      .replace(/\/+$/, "") || ".";
+  const cleaned = webProject.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+  if (dir !== "." && cleaned !== dir && !cleaned.startsWith(`${dir}/`)) {
+    return under(dir, cleaned);
+  }
+  return cleaned;
+}
+
 /** Builds {@link DotnetBuiltApp} from `detectCompiledRuntime` signals (undefined if no `.csproj`). */
 export async function dotnetBuiltApp(
   root: string,
@@ -161,16 +179,21 @@ export async function dotnetBuiltApp(
   const dir = appDirOf(facts as ProjectFacts);
   const signals = (known ?? (await compiledRuntimeSignals(root, dir))).dotnet;
   if (signals.projects.length === 0) return undefined;
+  const repoWebProject =
+    signals.webProject === undefined
+      ? undefined
+      : repoRelativeDotnetProject(dir, signals.webProject);
   let multiTarget = false;
-  if (signals.webProject !== undefined) {
-    const csproj = await readTextIfExists(join(root, ...signals.webProject.split("/")));
+  if (repoWebProject !== undefined) {
+    const csproj = await readTextIfExists(join(root, ...repoWebProject.split("/")));
     if (csproj !== undefined) {
-      multiTarget = /<TargetFrameworks>\s*[^<]+<\/TargetFrameworks>/i.test(csproj);
+      // Only genuinely multi-targeted `<TargetFrameworks>net8.0;net9.0</TargetFrameworks>` needs `-f`.
+      multiTarget = /<TargetFrameworks>\s*[^<]*;[^<]*<\/TargetFrameworks>/i.test(csproj);
     }
   }
   return {
-    projects: signals.projects,
-    ...(signals.webProject === undefined ? {} : { webProject: signals.webProject }),
+    projects: signals.projects.map((p) => repoRelativeDotnetProject(dir, p)),
+    ...(repoWebProject === undefined ? {} : { webProject: repoWebProject }),
     ...(signals.assemblyName === undefined ? {} : { assemblyName: signals.assemblyName }),
     kestrel: signals.kestrel,
     ...(signals.targetFramework === undefined ? {} : { targetFramework: signals.targetFramework }),

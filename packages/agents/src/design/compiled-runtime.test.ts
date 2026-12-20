@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -156,6 +156,83 @@ describe("design: compiled & JVM/CLR runtimes end-to-end (T8807)", () => {
       "-XX:MaxRAMPercentage=80",
     );
     expect(result.plan.codeChanges.some((c) => c.kind === "dockerfile")).toBe(true);
+
+    // I2: A second plain `runDesign` (without --set) preserves the generated-dockerfile opt-in
+    // and jvmMaxRamPercentage byte-identically.
+    const firstPlanYaml = await readFile(deps.paths.files.plan, "utf8");
+    const second = await runDesign(deps, { catalog: euCatalog() });
+    const secondPlanYaml = await readFile(deps.paths.files.plan, "utf8");
+    expect(second.plan.app.build).toEqual(result.plan.app.build);
+    expect(secondPlanYaml).toBe(firstPlanYaml);
+  });
+
+  it("allows a Java app serving HTTP on port 9999 without false-positive JMX port refusal (B1)", async () => {
+    const facts = makeFacts({
+      name: "shop-java-9999",
+      languages: ["java"],
+      packageManager: "none",
+      frameworks: [{ name: "spring-boot", path: "." }],
+      appKind: "api",
+      port: 9999,
+      runtimeVersions: { java: "21" },
+    });
+    const deps = await setupCompiledRepo(facts, {
+      "pom.xml": SPRING_POM,
+      "opscrew/declared.yaml":
+        "schemaVersion: 1\napp:\n  build:\n    builder: generated-dockerfile\n",
+    });
+
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.app.port).toBe(9999);
+    expect(result.plan.app.build?.builder).toBe("generated-dockerfile");
+  });
+
+  it("finds appsettings.json next to webProject inside a monorepo appDir (I3)", async () => {
+    const facts = makeFacts({
+      name: "mono-dotnet",
+      languages: ["other"],
+      packageManager: "none",
+      appKind: "api",
+      appDir: "apps/api",
+      monorepo: true,
+      port: 8080,
+      runtimeVersions: { dotnet: "8.0" },
+    });
+    const deps = await setupCompiledRepo(facts, {
+      "apps/api/src/Web/ShopApi.csproj": DOTNET_CSPROJ,
+      "apps/api/src/Web/appsettings.json": JSON.stringify({
+        ASPNETCORE_ENVIRONMENT: "Development",
+      }),
+    });
+
+    await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(
+      /ASPNETCORE_ENVIRONMENT=Development/,
+    );
+  });
+
+  it("downgrades findings in unreferenced local scripts to warnings, but fails closed when referenced by Procfile", async () => {
+    const facts = makeFacts({
+      name: "shop-java-script",
+      languages: ["java"],
+      packageManager: "none",
+      frameworks: [{ name: "spring-boot", path: "." }],
+      appKind: "api",
+      port: 8080,
+      runtimeVersions: { java: "21" },
+    });
+    const deps = await setupCompiledRepo(facts, {
+      "pom.xml": SPRING_POM,
+      "run.sh":
+        "#!/bin/sh\njava -agentlib:jdwp=transport=dt_socket,server=y,address=*:5005 -jar app.jar\n",
+    });
+
+    // Unreferenced local run.sh -> warning only, plan succeeds
+    const warned = await runDesign(deps, { catalog: euCatalog() });
+    expect(warned.warnings.join("\n")).toContain("JDWP");
+
+    // Referenced in Procfile -> fails closed
+    await writeFile(join(deps.paths.root, "Procfile"), "web: ./run.sh\n", "utf8");
+    await expect(runDesign(deps, { catalog: euCatalog() })).rejects.toThrow(/JDWP/);
   });
 
   it("opts .NET into Native AOT chiseled Dockerfile via declared.yaml + --set build.dotnetNativeAot=true", async () => {

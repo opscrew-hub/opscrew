@@ -13,7 +13,7 @@
  *   configs (`application*.properties`/`yml`, `appsettings*.json`, start scripts, and
  *   `own-dockerfile`).
  */
-import { dirname, join } from "node:path";
+import { join, posix } from "node:path";
 import { listText, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import type { CompiledRuntimeSignals } from "@opscrew/detect";
 import { type CompiledRuntimeLanguage, goMemLimit } from "@opscrew/iac-templates";
@@ -28,8 +28,10 @@ import {
   JVM_MAX_RAM_PERCENTAGE_RANGE,
   type ProjectFacts,
   type RuntimeLanguage,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { type CompiledRuntimeFile, checkCompiledRuntimeConfig } from "@opscrew/secops";
+import { repoRelativeDotnetProject } from "../analyze/compiled";
 import { appDirOf, under } from "./code-changes";
 
 /** The compiled-runtime fields of `app.build`, any of them set. */
@@ -327,6 +329,15 @@ export function designCompiledBuild(input: CompiledBuildInput): CompiledBuildDes
 
   let effectiveBuilder: ImageBuilder = builder;
   let switchReason: string | undefined;
+  const recordedCompiledKeys = (
+    Object.keys(compiledSettingsOf(recorded)) as CompiledBuildField[]
+  ).filter((field) => COMPILED_BUILD_FIELD_LANGUAGES[field] === language);
+  const stickyGeneratedOptIn =
+    chosen === "auto" &&
+    (builder === "railpack" || builder === "buildpacks") &&
+    recorded?.builder === "generated-dockerfile" &&
+    recordedCompiledKeys.length > 0;
+
   if (
     explicitKeys.length > 0 &&
     chosen === "auto" &&
@@ -334,6 +345,11 @@ export function designCompiledBuild(input: CompiledBuildInput): CompiledBuildDes
   ) {
     effectiveBuilder = "generated-dockerfile";
     switchReason = `OpsCrew builds a hardened multi-stage ${LANGUAGE_LABELS[language]} Dockerfile because you set ${listText(explicitKeys.map((k) => `app.build.${k}`))}.`;
+  } else if (stickyGeneratedOptIn) {
+    effectiveBuilder = "generated-dockerfile";
+    switchReason =
+      recorded?.reason ??
+      `OpsCrew builds a hardened multi-stage ${LANGUAGE_LABELS[language]} Dockerfile because opscrew/plan.yaml sets ${listText(recordedCompiledKeys.map((k) => `app.build.${k}`))}.`;
   }
 
   if (effectiveBuilder !== "generated-dockerfile") {
@@ -456,36 +472,79 @@ export async function checkCompiledApp(
       if (!foundInApp && dir !== ".") await addIfExists(rel);
     }
   } else if (language === "dotnet") {
-    const webDir =
-      signals?.dotnet.webProject !== undefined ? dirname(signals.dotnet.webProject) : undefined;
+    const repoWebProject =
+      signals?.dotnet.webProject === undefined
+        ? undefined
+        : repoRelativeDotnetProject(dir, signals.dotnet.webProject);
+    const webDir = repoWebProject === undefined ? undefined : posix.dirname(repoWebProject);
     for (const rel of DOTNET_CONFIG_CANDIDATES) {
       if (webDir !== undefined && webDir !== "." && webDir !== "") {
-        await addIfExists(`${webDir.replace(/\\/g, "/")}/${rel}`);
+        await addIfExists(`${webDir}/${rel}`);
       }
       const foundInApp = await addIfExists(under(dir, rel));
       if (!foundInApp && dir !== ".") await addIfExists(rel);
     }
   }
 
-  for (const script of START_SCRIPT_CANDIDATES) {
-    await addIfExists(under(dir, script));
+  let ownDockerfileContent: string | undefined;
+  if (plan.app.build?.builder === "own-dockerfile") {
+    const normalizedDf = plan.app.dockerfile.replace(/^\.\//, "");
+    ownDockerfileContent = await readTextIfExists(join(root, ...normalizedDf.split("/")));
+    if (ownDockerfileContent !== undefined && !seen.has(normalizedDf)) {
+      seen.add(normalizedDf);
+      files.push({ path: normalizedDf, content: ownDockerfileContent, kind: "dockerfile" });
+    }
   }
 
-  if (plan.app.build?.builder === "own-dockerfile") {
-    await addIfExists(plan.app.dockerfile, "dockerfile");
+  const procfileContent =
+    (await readTextIfExists(join(root, ...under(dir, "Procfile").split("/")))) ??
+    (dir !== "." ? await readTextIfExists(join(root, "Procfile")) : undefined);
+  const referenceText = `${ownDockerfileContent ?? ""}\n${procfileContent ?? ""}`;
+  const unreferencedScripts = new Set<string>();
+
+  for (const script of START_SCRIPT_CANDIDATES) {
+    const repoPath = under(dir, script).replace(/^\.\//, "");
+    if (await addIfExists(repoPath)) {
+      const escaped = script.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const referenced = new RegExp(`(?:^|[\\s/"'\\\\])${escaped}(?=$|[\\s"'\\]])`, "m").test(
+        referenceText,
+      );
+      if (!referenced) {
+        unreferencedScripts.add(repoPath);
+      }
+    }
   }
 
   if (files.length === 0) return { refused: [], warnings: [] };
 
-  const findings = checkCompiledRuntimeConfig({ language, files });
+  const appPort = webProcessOf(plan)?.port;
+  const findings = checkCompiledRuntimeConfig({
+    language,
+    ...(appPort === undefined ? {} : { appPort }),
+    files,
+  });
   const format = (f: (typeof findings)[number]) => {
     const where =
       f.file === undefined ? "" : f.line === undefined ? ` (${f.file})` : ` (${f.file}:${f.line})`;
     return `${f.title}${where}: ${f.remediation}`;
   };
 
+  // Downgrade findings from scripts not referenced by the Dockerfile or Procfile to warnings so
+  // local dev helper scripts (e.g. a local `run.sh`) do not fail-closed production design.
+  const effectiveSeverity = (f: (typeof findings)[number]) =>
+    f.file !== undefined &&
+    unreferencedScripts.has(f.file) &&
+    (f.severity === "high" || f.severity === "critical")
+      ? "medium"
+      : f.severity;
+
   return {
-    refused: findings.filter((f) => f.severity === "high" || f.severity === "critical").map(format),
-    warnings: findings.filter((f) => f.severity === "medium").map(format),
+    refused: findings
+      .filter((f) => {
+        const sev = effectiveSeverity(f);
+        return sev === "high" || sev === "critical";
+      })
+      .map(format),
+    warnings: findings.filter((f) => effectiveSeverity(f) === "medium").map(format),
   };
 }

@@ -87,7 +87,11 @@ import {
   plannedPythonDockerfile,
   pythonRuntimeDockerfileOf,
 } from "../adapt/build-files";
-import { compiledBuiltAppFor, compiledRuntimeSignals } from "../analyze/compiled";
+import {
+  type CompiledBuiltAppPayload,
+  compiledBuiltAppFor,
+  compiledRuntimeSignals,
+} from "../analyze/compiled";
 import { elixirBuiltApp, elixirRuntimeSignals } from "../analyze/elixir";
 import { phpRuntimeSignals } from "../analyze/php";
 import { appCandidatesText } from "../analyze/summary";
@@ -1809,6 +1813,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   /** Detection's compiled / JVM / CLR runtime signals (feature 088). */
   let compiledSignals: CompiledRuntimeSignals | undefined;
   let compiledLanguage: CompiledRuntimeLanguage | undefined;
+  let compiledBuiltApps: CompiledBuiltAppPayload | undefined;
   if (serverless === undefined && hosting === undefined) {
     const declaredBuilder =
       inputs.declared?.app?.build?.builder === undefined
@@ -1970,13 +1975,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       build = { ...choice, elixir: elixir.settings };
     }
     if (isCompiledLanguage(choice.runtime.language)) {
-      // Feature 088: Java/Kotlin, Go, Rust, and .NET hardened Dockerfile proposals, build flags,
-      // and pre-write render + SecOps verification.
+      // Feature 088: Java/Kotlin, Go, Rust, and .NET hardened Dockerfile proposals & build flags.
+      // Pre-write Dockerfile render + SecOps validation runs below after `plan` is assembled so it
+      // verifies the exact artifact `adapt` writes (I1).
       const lang = choice.runtime.language;
       const detected = await compiledRuntimeSignals(paths.root, facts.appDir);
       compiledSignals = detected;
       compiledLanguage = lang;
-      const builtApps = await compiledBuiltAppFor(lang, paths.root, facts, detected);
+      compiledBuiltApps = await compiledBuiltAppFor(lang, paths.root, facts, detected);
       const declaredCompiled = compiledSettingsOf(inputs.declared?.app?.build);
       const recorded = (basis?.plan ?? previous)?.app.build;
       const memoryMb = preview.components.app.memoryMb;
@@ -1989,34 +1995,6 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         chosen: choice.chosen,
         memoryMb,
         drainSeconds,
-        render: (settings) => {
-          const compiledBuild = appBuildOf(
-            {
-              ...choice,
-              builder: "generated-dockerfile",
-              probe: "none",
-              compiled: settings,
-            },
-            facts,
-          );
-          const renderedDockerfile = compiledRuntimeDockerfileOf(
-            facts,
-            { build: compiledBuild },
-            facts.port ?? 8080,
-            builtApps,
-            { memoryMb, drainSeconds },
-          );
-          const dockerfileFindings = checkCompiledRuntimeConfig({
-            language: lang,
-            files: [{ path: "Dockerfile", content: renderedDockerfile }],
-          }).filter((f) => f.severity === "high" || f.severity === "critical");
-          if (dockerfileFindings.length > 0) {
-            throw new OpsCrewError(
-              "INTERNAL",
-              `Generated ${lang} Dockerfile failed SecOps validation: ${dockerfileFindings.map((f) => `${f.ruleId}: ${f.title}`).join("; ")}`,
-            );
-          }
-        },
         ...(recorded === undefined ? {} : { recorded }),
         ...(Object.keys(declaredCompiled).length === 0
           ? {}
@@ -2432,6 +2410,24 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     for (const warning of checked.warnings) warn(warning);
   }
   if (compiledSignals !== undefined && compiledLanguage !== undefined) {
+    // Feature 088 (I1): when using OpsCrew's generated Dockerfile, render the exact artifact
+    // `adapt` writes (final plan.app.memoryMb, plan.deploy.drainSeconds, web port, kept folders,
+    // supercronic) and verify it passes SecOps before writing plan.yaml.
+    if (plan.app.build?.builder === "generated-dockerfile") {
+      const renderedDockerfile = compiledRuntimeDockerfileOf(facts, plan, compiledBuiltApps ?? {});
+      const appPort = webProcessOf(plan)?.port;
+      const dockerfileFindings = checkCompiledRuntimeConfig({
+        language: compiledLanguage,
+        ...(appPort === undefined ? {} : { appPort }),
+        files: [{ path: "Dockerfile", content: renderedDockerfile }],
+      }).filter((f) => f.severity === "high" || f.severity === "critical");
+      if (dockerfileFindings.length > 0) {
+        throw new OpsCrewError(
+          "INTERNAL",
+          `Generated ${compiledLanguage} Dockerfile failed SecOps validation: ${dockerfileFindings.map((f) => `${f.ruleId}: ${f.title}`).join("; ")}`,
+        );
+      }
+    }
     // Feature 088: static Java/Go/Rust/.NET SecOps checks (JDWP, exposed JMX, .NET Development
     // env, SDKs in final stage, hardcoded config secrets); high findings fail closed.
     const checked = await checkCompiledApp(
