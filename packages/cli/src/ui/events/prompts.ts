@@ -19,22 +19,32 @@ const asText: ParseAnswer<string> = (value) =>
  * The prompts of event mode: each question is one `ask` over `session`, and every check the
  * terminal makes (a choice among the options, `validate`) runs here on the client's answer; a
  * refused answer gets `invalid` and the same ask again. A question that ends without an answer
- * returns a symbol `isCancel` recognises, so every command's cancel path applies. A password's
- * answer goes to `redactor` before it is returned; a declined password question (the client's
- * `decline`, or `--ui-passwords decline`) throws `INTERACTIVE_REQUIRED`.
+ * returns a symbol `isCancel` recognises, so every command's cancel path applies. What a question
+ * shows (its message, its options' labels and hints, a placeholder) is masked by `redactor`, as the
+ * terminal's output is; the values an answer names or starts from are sent as they are. A
+ * password's answer goes to `redactor` before it is returned (an empty one is returned as it is,
+ * since some questions take it as "skip"); a declined password question (the client's `decline`,
+ * or `--ui-passwords decline`) throws `INTERACTIVE_REQUIRED`.
  */
 export function eventPrompts(
   session: EventSession,
   redactor: Redactor,
   command = "the same command",
 ): UiPrompts {
+  const shown = (text: string) => redactor.redact(text);
+  const shownOptions = (options: UiChoice[]): UiChoice[] =>
+    options.map(({ value, label, hint }) => ({
+      value,
+      label: shown(label),
+      ...(hint === undefined ? {} : { hint: shown(hint) }),
+    }));
   return {
     async select({ message, options, initialValue }) {
       const outcome = await session.ask<string>(
         {
           kind: "select",
-          message,
-          options,
+          message: shown(message),
+          options: shownOptions(options),
           ...(initialValue === undefined ? {} : { initial: initialValue }),
         },
         (value) =>
@@ -49,8 +59,8 @@ export function eventPrompts(
       const outcome = await session.ask<string[]>(
         {
           kind: "multiselect",
-          message,
-          options,
+          message: shown(message),
+          options: shownOptions(options),
           ...(initialValues === undefined ? {} : { initial: initialValues }),
           required,
         },
@@ -69,8 +79,8 @@ export function eventPrompts(
       const outcome = await session.ask<string>(
         {
           kind: "text",
-          message,
-          ...(placeholder === undefined ? {} : { placeholder }),
+          message: shown(message),
+          ...(placeholder === undefined ? {} : { placeholder: shown(placeholder) }),
           ...(initialValue === undefined ? {} : { initial: initialValue }),
         },
         (value) => {
@@ -87,7 +97,7 @@ export function eventPrompts(
       const outcome = await session.ask<boolean>(
         {
           kind: "confirm",
-          message,
+          message: shown(message),
           ...(initialValue === undefined ? {} : { initial: initialValue }),
         },
         (value) =>
@@ -97,7 +107,7 @@ export function eventPrompts(
     },
 
     async password({ message }) {
-      const outcome = await session.ask({ kind: "password", message }, asText);
+      const outcome = await session.ask({ kind: "password", message: shown(message) }, asText);
       if (outcome.type === "decline") {
         throw new OpsCrewError(
           "INTERACTIVE_REQUIRED",

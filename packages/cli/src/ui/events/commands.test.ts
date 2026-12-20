@@ -283,6 +283,36 @@ describe("questions in event mode", () => {
     keepGenerated("bcrypt hash of the typed password", hash);
   });
 
+  it("env set --basic-auth: a password under 12 characters fails the terminal's own check, and nothing is written", async () => {
+    const prod = testPlan({ deployed: true, domain: "example.com" });
+    const p = track(await withEnvironments({ staging: inEnvironment(prod, "staging") }, prod));
+    const short = "too-short-1";
+    const { code, lines, client } = await runClient(
+      projectContext(p),
+      [
+        { id: 1, value: short },
+        { id: 2, value: short },
+      ],
+      "env",
+      "set",
+      "staging",
+      "--basic-auth",
+      "reviewer",
+    );
+    expect(code).toBe(2);
+    expect(lines.at(-1)).toEqual({
+      type: "result",
+      ok: false,
+      exitCode: 2,
+      code: "INVALID_INPUT",
+      message: "HTTP Basic Auth password must be at least 12 characters long.",
+      hint: "Use a passphrase of at least 12 characters.",
+    });
+    expect(client.chunks.join("")).not.toContain(short);
+    const plan = await readArtifact("plan", planFile(p.root, "staging"));
+    expect(plan.security.basicAuth).toBeUndefined();
+  });
+
   describe.skipIf(GIT === undefined)("provision", () => {
     it("asks a select, a multiselect and a password for the app's values, and applies only the plan whose hash its approval showed", async () => {
       const base = testPlan({ userSecret: true });

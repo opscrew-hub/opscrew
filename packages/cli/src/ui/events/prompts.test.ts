@@ -183,6 +183,62 @@ describe("eventPrompts", () => {
     expect(chunks.join("")).not.toContain(typed);
   });
 
+  it("password: an empty answer is returned as it is, for the questions where empty means skip", async () => {
+    const { prompts, asks } = client([{ id: 1, value: "" }]);
+    const answer = await prompts.password({ message: "STRIPE_KEY for prod (leave empty to skip)" });
+    expect(answer).toBe("");
+    expect(asks().map((line) => line.type)).toEqual(["ask"]);
+  });
+
+  it("masks secrets in what each question shows, never in a value or an initial value", async () => {
+    const secret = fakeSecret("generic-password", "events-shown");
+    const { prompts, asks, redactor } = client([
+      { id: 1, value: secret },
+      { id: 2, value: [secret] },
+      { id: 3, value: secret },
+      { id: 4, value: true },
+      { id: 5, decline: true },
+    ]);
+    redactor.addLiteral(secret, "PANEL_PASSWORD");
+    const masked = "[REDACTED:PANEL_PASSWORD]";
+    const options = [{ value: secret, label: `Key ${secret}`, hint: `From ${secret}` }];
+    const shown = [{ value: secret, label: `Key ${masked}`, hint: `From ${masked}` }];
+    await prompts.select({ message: `Use ${secret}?`, options, initialValue: secret });
+    await prompts.multiselect({ message: `Use ${secret}?`, options, initialValues: [secret] });
+    await prompts.text({ message: `Name ${secret}`, placeholder: secret, initialValue: secret });
+    await prompts.confirm({ message: `Keep ${secret}?` });
+    await prompts.password({ message: `Password for ${secret}` }).catch(() => undefined);
+    expect(asks()).toEqual([
+      {
+        type: "ask",
+        id: 1,
+        kind: "select",
+        message: `Use ${masked}?`,
+        options: shown,
+        initial: secret,
+      },
+      {
+        type: "ask",
+        id: 2,
+        kind: "multiselect",
+        message: `Use ${masked}?`,
+        options: shown,
+        initial: [secret],
+        required: true,
+      },
+      {
+        type: "ask",
+        id: 3,
+        kind: "text",
+        message: `Name ${masked}`,
+        placeholder: masked,
+        initial: secret,
+      },
+      { type: "ask", id: 4, kind: "confirm", message: `Keep ${masked}?` },
+      { type: "ask", id: 5, kind: "password", message: `Password for ${masked}` },
+    ]);
+  });
+
   it("password: a declined question throws INTERACTIVE_REQUIRED, naming the terminal", async () => {
     const { prompts, asks } = client([{ id: 1, decline: true }]);
     const error = await prompts.password({ message: "The panel's password" }).catch((e) => e);
