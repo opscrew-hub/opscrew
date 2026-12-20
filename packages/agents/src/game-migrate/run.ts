@@ -1996,10 +1996,14 @@ export async function runGameMigration(
     plan: destination,
     branch,
     snapshot: branchSnapshot,
-    proposeUpdatedFiles: async () => {
-      const dockerFiles = await renderFiles(dockerPlan);
-      return proposeFiles({ plan: dockerPlan, files: dockerFiles, branch });
-    },
+    ...(fromRuntime === "docker"
+      ? {
+          proposeUpdatedFiles: async () => {
+            const dockerFiles = await renderFiles(dockerPlan);
+            return proposeFiles({ plan: dockerPlan, files: dockerFiles, branch });
+          },
+        }
+      : {}),
   });
   if (!markerCheck.ok) {
     if (markerCheck.reason === "missing-hold-sentinel") {

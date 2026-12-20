@@ -43,6 +43,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  DeployPlanSchema,
   gameServerMigrationOf,
   gameServerRuntimeOf,
   readArtifact,
@@ -882,10 +883,10 @@ describe("T9211: marker workflow check (Core Lead tightened markerWorkflowStop)"
     expect(res).toEqual({ ok: true, mode: "docker-hold", commitSha: PINNED_COMMIT_SHA });
   });
 
-  it("stops BEFORE any server touch on an old Docker workflow WITHOUT `# opscrew:move-hold v1`", async () => {
+  it("stops BEFORE any server touch on an old Docker workflow WITHOUT `# opscrew:move-hold v1` (proposes update PR for Docker -> native)", async () => {
     const h = await createRunHarness({
-      gameId: "vhserver",
-      direction: "native-to-docker",
+      gameId: "armarserver",
+      direction: "docker-to-native",
       workflowOnBranch: DOCKER_WORKFLOW_OLD_NO_SENTINEL,
     });
     const result = await runGameMigration(h.deps, h.buildOptions());
@@ -2054,5 +2055,67 @@ describe("T9211: Review hardening — Blocking #1-#7 & Non-blocking #1-#5", () =
       expect(text).not.toContain(plantedSecret());
     }
     await hLeak.assertNoLeaks(rolled);
+  });
+
+  it("Round 2 N1: Native -> Docker never opens a Docker PR on marker-workflow-stop before prepare creates .move.waiting, and real renderWorkflowFiles output classifies cleanly on cloud and own-server targets", async () => {
+    // 1. Native -> Docker with an old Docker workflow (missing sentinel) stops with marker-workflow-stop
+    //    and opens ZERO pull requests (never opens a Docker PR before prepare writes .move.waiting!).
+    const hNative = await createRunHarness({
+      gameId: "vhserver",
+      direction: "native-to-docker",
+      workflowOnBranch: DOCKER_WORKFLOW_OLD_NO_SENTINEL,
+    });
+    const stopRes = await runGameMigration(hNative.deps, hNative.buildOptions());
+    expect(stopRes.outcome).toBe("marker-workflow-stop");
+    expect(stopRes.proposal).toBeUndefined();
+    expect(hNative.proposedPrs).toHaveLength(0);
+    expect(hNative.server.appliedPlans).toHaveLength(0);
+    expect(hNative.server.marker).toBe("absent");
+
+    // 2. Real renderWorkflowFiles(...) output for BOTH cloud (hetzner) and own-server (own) targets
+    //    classifies native plans as "linuxgsm" and Docker plans as "docker-hold" cleanly.
+    const pair = await designGamePlanPair("vhserver", { direction: "native-to-docker" });
+    const ownTarget = {
+      provider: "own" as const,
+      mode: "vps-compose" as const,
+      arch: "amd64" as const,
+      access: "public" as const,
+      edge: "caddy" as const,
+    };
+    const cases: { label: string; plan: DeployPlan; expectedMode: "linuxgsm" | "docker-hold" }[] = [
+      { label: "cloud-native", plan: pair.native, expectedMode: "linuxgsm" },
+      {
+        label: "own-native",
+        plan: DeployPlanSchema.parse({ ...pair.native, target: ownTarget }),
+        expectedMode: "linuxgsm",
+      },
+      { label: "cloud-docker", plan: pair.docker, expectedMode: "docker-hold" },
+      {
+        label: "own-docker",
+        plan: DeployPlanSchema.parse({ ...pair.docker, target: ownTarget }),
+        expectedMode: "docker-hold",
+      },
+    ];
+    const ctx = {
+      opscrewVersion: "0.0.0-test",
+      github: { owner: "acme", repo: "gameserver" },
+      deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyForGameMigrate092",
+    };
+
+    for (const { label, plan, expectedMode } of cases) {
+      const rendered = renderWorkflowFiles(plan, ctx);
+      const fileMap = new Map(rendered.map((f) => [f.path, f.content]));
+      const checked = await checkMarkerWorkflow({
+        deps: hNative.deps,
+        plan,
+        branch: plan.cicd.branch,
+        snapshot: { commitSha: PINNED_COMMIT_SHA, read: async (p) => fileMap.get(p) },
+      });
+      expect(checked, `rendered workflow case=${label}`).toEqual({
+        ok: true,
+        mode: expectedMode,
+        commitSha: PINNED_COMMIT_SHA,
+      });
+    }
   });
 });

@@ -640,7 +640,9 @@ export async function proposeRenderedDeployFiles(
   const { deps, git, github, plan, files } = input;
   const branch = input.branch ?? workflowBranch(plan, github.defaultBranch);
   const effectivePlan: DeployPlan =
-    branch !== plan.cicd.branch ? { ...plan, cicd: { ...plan.cicd, branch } } : plan;
+    input.branch !== undefined && input.branch !== plan.cicd.branch
+      ? { ...plan, cicd: { ...plan.cicd, branch: input.branch } }
+      : plan;
   const read = input.readBranchFile ?? (await deploymentBranchSnapshot(deps, branch)).read;
   const differing: RenderedFile[] = [];
   for (const file of deployFiles(files)) {
