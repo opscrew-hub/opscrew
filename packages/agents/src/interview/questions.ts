@@ -422,3 +422,49 @@ export function encryptDataQuestion(previous?: Pick<Requirements, "encryptData">
     required: false,
   });
 }
+
+/**
+ * Core interview questions hidden in default (simple) mode with sensible defaults pre-selected,
+ * and asked when `--advanced` is passed or the user opts in via "Customize advanced options?".
+ */
+export const ADVANCED_QUESTION_IDS: ReadonlySet<QuestionId> = new Set([
+  "uptime",
+  "dataCriticality",
+  "signImages",
+  "deployTags",
+  "encryptData",
+]);
+
+/** Internal prompt id for the default-mode opt-in confirmation (never persisted in requirements). */
+export const CUSTOMIZE_ADVANCED_ID = "customizeAdvanced";
+
+/** Single confirm prompt shown at the end of default interactive mode. */
+export interface AdvancedConfirmQuestion extends Omit<Question, "id"> {
+  id: typeof CUSTOMIZE_ADVANCED_ID;
+  kind: "confirm";
+  default: false;
+  required: false;
+}
+
+/** Builds the default-mode opt-in confirmation prompt tailored to the chosen target and app. */
+export function customizeAdvancedQuestion(
+  options: { ownServer?: boolean; storesData?: boolean; onOneServer?: boolean } = {},
+): AdvancedConfirmQuestion {
+  const items = ["uptime"];
+  if (options.storesData === true) items.push("backups/data criticality");
+  items.push("image signing", "deploy tags");
+  if (options.onOneServer === true) items.push("data encryption");
+  const list = `${items[0]?.slice(0, 1).toUpperCase()}${items[0]?.slice(1)}, ${items.slice(1).join(", ")}`;
+  const serverPart =
+    options.ownServer === true
+      ? ", and server connection details (SSH port, home server, Cloudflare tunnel/proxy, sharing another app's server)"
+      : "";
+  return {
+    id: CUSTOMIZE_ADVANCED_ID,
+    prompt: "Customize advanced options?",
+    help: `${list}${serverPart}. Default settings are already pre-selected.`,
+    kind: "confirm",
+    default: false,
+    required: false,
+  };
+}
