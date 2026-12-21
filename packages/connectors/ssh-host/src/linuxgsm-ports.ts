@@ -11,13 +11,19 @@
  * - **A changed value restarts the game**: the step stops it, writes, and starts it again.
  * - **On a server OpsCrew created** the game's public ports are allowed in ufw with the comment
  *   `opscrew-game-port <app>`. The step deletes that comment's rules for ports the plan no longer
- *   lists and never touches another comment's; the removal deletes every rule of its comment.
+ *   lists and never touches another comment's; the removal deletes every rule of its comment
+ *   (matched whole, so `foo`'s never matches `foo2`'s), except a port in its `retainPorts`.
+ * - **`retainPorts`**: the ports another runtime of the app still serves, such as its Docker game
+ *   server's after a game migration (092). ufw keys a rule by its port and protocol, so the game's
+ *   rule for such a port is that runtime's too: the removal keeps it, under the comment
+ *   `opscrew-public-port`, instead of deleting it.
  *
  * `linuxgsm.ts` binds these into the step's parameters, its inspection and its scripts. This module
  * imports nothing from it.
  */
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
+import { UFW_PUBLIC_PORT_COMMENT } from "./constants";
 import type { ScriptParams } from "./shell";
 import { type HostFinding, Sha256Schema } from "./types";
 
@@ -214,6 +220,56 @@ export function checkLinuxGsmPortParams(
   if (p.ufwComment !== undefined && p.ufwComment !== linuxGsmUfwComment(p.app)) {
     issue("ufwComment", `must be "${linuxGsmUfwComment(p.app)}", the game's own comment`);
   }
+}
+
+/** Why a removal's `retainPorts` parameter is invalid; undefined when it is valid. */
+export function retainPortsIssue(text: string): string | undefined {
+  const parsed = parseUfwRules(text);
+  return typeof parsed === "string" ? parsed : undefined;
+}
+
+/**
+ * The removal's `retainPorts` for `ports` (`2456/udp`); undefined for none, so the step and its
+ * hash stay as they were. @throws OpsCrewError on an invalid port.
+ */
+export function retainPortsParam(ports: readonly string[] | undefined): string | undefined {
+  if (ports === undefined || ports.length === 0) return undefined;
+  const text = ports.join(" ");
+  const issue = retainPortsIssue(text);
+  if (issue !== undefined) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid ports to keep allowed in ufw (${issue}).`);
+  }
+  return text;
+}
+
+/** The removal's script parameters for `retainPorts`: none without it. */
+export function retainPortsScriptParams(retainPorts: string | undefined): ScriptParams {
+  return retainPorts === undefined
+    ? {}
+    : { RETAIN_PORTS: retainPorts, RETAIN_COMMENT: UFW_PUBLIC_PORT_COMMENT };
+}
+
+/** The removal title's words for `retainPorts`: "" without it. */
+export function retainPortsTitle(retainPorts: string | undefined): string {
+  return retainPorts === undefined
+    ? ""
+    : `; ufw keeps allowing ${listText(retainPorts.split(" "))}, which the app still serves, under the comment "${UFW_PUBLIC_PORT_COMMENT}"`;
+}
+
+/**
+ * The removal's apply line for the game's ufw rules: it deletes every rule under the game's own
+ * comment; with `retain` (`$RETAIN_PORTS`), a port listed there keeps its rule, which ufw relabels
+ * to `$RETAIN_COMMENT` in place (the same port and protocol are one rule), so it is never closed.
+ */
+export function linuxGsmUfwRemoval(retain: boolean): string {
+  const remove = 'ufw --force delete allow "$r" >/dev/null';
+  if (!retain) return `for r in $(ufw_rules own); do ${remove}; done`;
+  return `for r in $(ufw_rules own); do
+  case " $RETAIN_PORTS " in
+    *" $r "*) ufw allow "$r" comment "$RETAIN_COMMENT" >/dev/null ;;
+    *) ${remove} ;;
+  esac
+done`;
 }
 
 /** Validated `portVariables` text for `variables`. @throws OpsCrewError on an invalid setting. */

@@ -52,9 +52,14 @@ import {
   linuxGsmPortState,
   linuxGsmPortTitle,
   linuxGsmUfwComment,
+  linuxGsmUfwRemoval,
   parseLinuxGsmPortFacts,
   portFilesParam,
   portVariablesParam,
+  retainPortsIssue,
+  retainPortsParam,
+  retainPortsScriptParams,
+  retainPortsTitle,
   UFW_RULES_FUNCTION,
 } from "./linuxgsm-ports";
 import {
@@ -611,6 +616,14 @@ const LinuxGsmRemoveParamsSchema = z.strictObject({
   app: AppNameSchema,
   remove: z.literal(true),
   purgeData: z.boolean().optional(),
+  /** Ports another runtime of the app still serves (`2456/udp 2457/udp`): ufw keeps them. */
+  retainPorts: z
+    .string()
+    .superRefine((text, ctx) => {
+      const issue = retainPortsIssue(text);
+      if (issue !== undefined) ctx.addIssue({ code: "custom", message: issue });
+    })
+    .optional(),
 });
 
 /** `<uid>:<gid>` of the game user, as `id` prints them. */
@@ -905,29 +918,42 @@ export type PlanLinuxGsmOptions =
       keepAgentBounds?: boolean | undefined;
       /** Ignored: a removal removes the unit whatever its ordering. */
       afterPrivateNetwork?: boolean | undefined;
+      /**
+       * The ports (`2456/udp`) another runtime of the app still serves, such as its Docker game
+       * server after a game migration: the removal keeps their ufw rules (feature 094).
+       */
+      retainPorts?: readonly string[] | undefined;
       current?: LinuxGsmFacts | undefined;
     };
 
 /**
- * The `linuxgsm` step that closes the game's ports in ufw (the rules under its own comment), stops
- * and removes the app's service, its unit, its ports helper and the files an agent or older
- * version left; with `purgeData` also the game user and its files.
+ * The `linuxgsm` step that closes the game's ports in ufw (the rules under its own comment, but
+ * those of `retainPorts`), stops and removes the app's service, its unit, its ports helper and the
+ * files an agent or older version left; with `purgeData` also the game user and its files.
  */
 function removalStep(
   app: string,
   purgeData: boolean,
   state: HostStep["state"],
   scope: HostStep["scope"] = "app",
+  retainPorts?: string,
 ): HostStep {
   const home = linuxGsmHomeDir(app);
   return {
     id: "linuxgsm",
-    title: purgeData
-      ? `Stop and remove the bare-metal LinuxGSM game server of "${app}" with its user ${linuxGsmUser(app)} and its files in ${home}`
-      : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay)`,
+    title: `${
+      purgeData
+        ? `Stop and remove the bare-metal LinuxGSM game server of "${app}" with its user ${linuxGsmUser(app)} and its files in ${home}`
+        : `Stop and remove the bare-metal LinuxGSM service of "${app}" (its files in ${home} stay)`
+    }${retainPortsTitle(retainPorts)}`,
     state,
     scope,
-    params: { app, remove: true, ...(purgeData ? { purgeData: true } : {}) },
+    params: {
+      app,
+      remove: true,
+      ...(purgeData ? { purgeData: true } : {}),
+      ...(retainPorts === undefined ? {} : { retainPorts }),
+    },
   };
 }
 
@@ -987,6 +1013,8 @@ export function planLinuxGsm(options: PlanLinuxGsmOptions): HostPlan {
       options.app,
       options.purgeData === true,
       alreadyGone ? "in-place" : "change",
+      "app",
+      retainPortsParam(options.retainPorts),
     );
     return {
       schemaVersion: HOST_PLAN_SCHEMA_VERSION,
@@ -1176,12 +1204,13 @@ echo state=change`,
       ),
       apply: buildScript(
         "linuxgsm.remove.apply",
-        scriptParams,
+        // The ports to keep, only with them: a removal without them keeps its scripts.
+        { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
 ${UFW_RULES_FUNCTION}
 # The game's ports close first, so a removal that stops halfway is planned again: only the rules
 # under its own comment, never another game's or another comment's (feature 094, FR-9417).
-for r in $(ufw_rules own); do ufw --force delete allow "$r" >/dev/null; done
+${linuxGsmUfwRemoval(parsed.data.retainPorts !== undefined)}
 if command -v systemctl >/dev/null 2>&1; then
   systemctl disable "$UNIT_NAME" >/dev/null 2>&1 || true
   systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true

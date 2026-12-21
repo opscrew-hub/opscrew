@@ -8,6 +8,9 @@ import { fakeSecret, materializeFixture, tempDir } from "@opscrew/core/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import type { HostFacts } from "./facts";
+import type { GameMigrateStepParams } from "./game-migrate";
+import { planGameMigrateFinish } from "./game-migrate-end";
+import { planGameMigrateRollback } from "./game-migrate-hold";
 import { hostPlanHash } from "./hash";
 import {
   inspectLinuxGsm,
@@ -29,6 +32,7 @@ import {
   LINUXGSM_PORTS_BEGIN,
   LINUXGSM_PORTS_END,
 } from "./linuxgsm-ports";
+import { parseUfwAdded } from "./parse";
 import type { HostStep } from "./types";
 
 type InstallOptions = Extract<PlanLinuxGsmOptions, { enabled: true }>;
@@ -412,8 +416,14 @@ describe("the linuxgsm step's ports (feature 094, T9405)", () => {
       ufwPublicPorts: ["2011/udp"],
     });
     const [removal] = planLinuxGsm({ app: "armar", enabled: false }).steps;
-    if (!removal) throw new Error("Expected a removal step");
+    const [retaining] = planLinuxGsm({
+      app: "armar",
+      enabled: false,
+      retainPorts: ["2011/udp"],
+    }).steps;
+    if (!removal || !retaining) throw new Error("Expected a removal step");
     const removed = linuxGsmStepScripts(removal);
+    const retained = linuxGsmStepScripts(retaining);
     for (const script of [
       scripts.check,
       scripts.apply,
@@ -421,9 +431,107 @@ describe("the linuxgsm step's ports (feature 094, T9405)", () => {
       removed.check,
       removed.apply,
       removed.verify,
+      retained.apply,
     ]) {
       execFileSync("sh", ["-n"], { input: script, stdio: ["pipe", "pipe", "pipe"] });
     }
+  });
+
+  it("binds ports, ufwPublicPorts and retainPorts to the plan's hash (constitution I)", () => {
+    const hash = (options: PlanLinuxGsmOptions) => hostPlanHash(planLinuxGsm(options));
+    const moved = (value: number): DesiredLinuxGsmPorts => ({
+      variables: [{ name: "port", value }],
+      files: [],
+    });
+    // The install step: each port's value, and each public port ufw allows.
+    expect(hash({ ...valheim, ports: moved(2466) })).not.toBe(hash(valheim));
+    expect(hash({ ...valheim, ports: moved(2476) })).not.toBe(
+      hash({ ...valheim, ports: moved(2466) }),
+    );
+    expect(hash({ ...valheim, ufwPublicPorts: ["2466/udp"] })).not.toBe(hash(valheim));
+    expect(hash({ ...valheim, ufwPublicPorts: ["2466/udp", "2467/udp"] })).not.toBe(
+      hash({ ...valheim, ufwPublicPorts: ["2466/udp"] }),
+    );
+    expect(hash({ ...valheim, ufwPublicPorts: ["2466/tcp"] })).not.toBe(
+      hash({ ...valheim, ufwPublicPorts: ["2466/udp"] }),
+    );
+    // The removal: the ports ufw keeps.
+    const removal = { app: "valheim", enabled: false } as const;
+    expect(hash({ ...removal, retainPorts: ["2456/udp"] })).not.toBe(hash(removal));
+    expect(hash({ ...removal, retainPorts: ["2456/udp", "2457/udp"] })).not.toBe(
+      hash({ ...removal, retainPorts: ["2456/udp"] }),
+    );
+    expect(hash({ ...removal, purgeData: true, retainPorts: ["2456/udp"] })).not.toBe(
+      hash({ ...removal, retainPorts: ["2456/udp"] }),
+    );
+  });
+
+  it("keeps the parameters, the scripts and the hash of a removal without ports to keep", () => {
+    for (const purgeData of [false, true]) {
+      const plain = planLinuxGsm({ app: "valheim", enabled: false, purgeData });
+      const same = planLinuxGsm({ app: "valheim", enabled: false, purgeData, retainPorts: [] });
+      expect(same).toEqual(plain);
+      expect(hostPlanHash(same)).toBe(hostPlanHash(plain));
+      const [step] = plain.steps;
+      if (!step) throw new Error("Expected a removal step");
+      expect(step.params).toEqual({
+        app: "valheim",
+        remove: true,
+        ...(purgeData ? { purgeData } : {}),
+      });
+      expect(step.title).not.toContain("ufw");
+      const scripts = linuxGsmStepScripts(step);
+      expect(scripts).toEqual(linuxGsmStepScripts(same.steps[0] as HostStep));
+      for (const script of [scripts.check, scripts.apply, scripts.verify]) {
+        expect(script).not.toContain("RETAIN_");
+      }
+      expect(scripts.apply).toContain(
+        'for r in $(ufw_rules own); do ufw --force delete allow "$r" >/dev/null; done',
+      );
+    }
+  });
+
+  it("keeps a removal's ports in ufw under the public port comment, and refuses invalid ones", () => {
+    const [step] = planLinuxGsm({
+      app: "valheim",
+      enabled: false,
+      purgeData: true,
+      retainPorts: ["2456/udp", "2457/udp"],
+    }).steps;
+    if (!step) throw new Error("Expected a removal step");
+    expect(step.params).toEqual({
+      app: "valheim",
+      remove: true,
+      purgeData: true,
+      retainPorts: "2456/udp 2457/udp",
+    });
+    expect(step.title).toContain(
+      'ufw keeps allowing 2456/udp and 2457/udp, which the app still serves, under the comment "opscrew-public-port"',
+    );
+    const scripts = linuxGsmStepScripts(step);
+    expect(scripts.apply).toContain("RETAIN_PORTS='2456/udp 2457/udp'");
+    expect(scripts.apply).toContain("RETAIN_COMMENT='opscrew-public-port'");
+    // The check and verify stay: no rule under the game's own comment is left.
+    const [plain] = planLinuxGsm({ app: "valheim", enabled: false, purgeData: true }).steps;
+    if (!plain) throw new Error("Expected a removal step");
+    const plainScripts = linuxGsmStepScripts(plain);
+    expect(scripts.check).toBe(plainScripts.check);
+    expect(scripts.verify).toBe(plainScripts.verify);
+    expect(scripts.apply).not.toBe(plainScripts.apply);
+    for (const retainPorts of [
+      "2456/udp;reboot",
+      "2456/udp 2456/udp",
+      "22",
+      "",
+      "2456/udp  2457/udp",
+    ]) {
+      expect(() =>
+        linuxGsmStepScripts({ ...step, params: { ...step.params, retainPorts } }),
+      ).toThrow(/removal step is invalid/);
+    }
+    expect(() =>
+      planLinuxGsm({ app: "valheim", enabled: false, retainPorts: ["2456/udp", "2456"] }),
+    ).toThrow(/Invalid ports to keep allowed in ufw/);
   });
 });
 
@@ -824,6 +932,174 @@ esac
       expect(run(linuxGsmStepScripts(installStep(ar).step).check).stdout).toContain(
         "state=in-place",
       );
+    });
+
+    /** Valheim's game migration from `fromRuntime` (092): the same public ports on both sides. */
+    const migration = (fromRuntime: "docker" | "linuxgsm"): GameMigrateStepParams => {
+      const docker = "/srv/apps/valheim/game-data/data";
+      const native = "/srv/gamesrv/valheim";
+      return {
+        app: "valheim",
+        environment: "prod",
+        id: "m-20261217-1a2b3c",
+        phase: fromRuntime === "linuxgsm" ? "purge-source" : "release",
+        fromRuntime,
+        toRuntime: fromRuntime === "docker" ? "linuxgsm" : "docker",
+        fromRoot: fromRuntime === "docker" ? docker : native,
+        toRoot: fromRuntime === "docker" ? native : docker,
+        serverScript: "vhserver",
+        dockerImageDigest: `sha256:${"a".repeat(64)}`,
+        dockerServices: "app opscrew-game-agent",
+        carried: "serverfiles",
+        publicPorts: "2456/udp 2457/udp",
+      };
+    };
+    /** The native source's removal in a native -> Docker `--finish` plan. */
+    const finishRemoval = (current: LinuxGsmFacts): HostStep => {
+      const finish = planGameMigrateFinish(migration("linuxgsm"), { currentLinuxGsm: current });
+      const removal = finish.steps.find((step) => step.id === "linuxgsm");
+      if (!removal) throw new Error("Expected the native source's removal");
+      expect(removal.params).toEqual({
+        app: "valheim",
+        remove: true,
+        purgeData: true,
+        retainPorts: "2456/udp 2457/udp",
+      });
+      // The purge looks for the game user's files in /tmp: none here.
+      h.stub("find", "exit 0");
+      return removal;
+    };
+    const ufwCalls = () => h.calls().filter((call) => /^ufw (allow|--force)/.test(call));
+
+    it("keeps the Docker game server's ports after a native -> Docker finish on the user's own server (092)", async () => {
+      installGame("valheim", "vhserver");
+      // On the user's own server the host plan's ufw step allows the app's public ports.
+      const ownServer = [
+        "ufw allow 22/tcp",
+        "ufw allow 2456/udp comment 'opscrew-public-port'",
+        "ufw allow 2457/udp comment 'opscrew-public-port'",
+      ];
+      h.write(RULES, `${ownServer.join("\n")}\n`);
+      const current = await inspect(valheim);
+      expect(current.ufwOwn).toEqual([]);
+      const removal = finishRemoval(current);
+      h.clearCalls();
+      const result = run(linuxGsmStepScripts(removal).apply);
+      expect(result.status, result.stderr).toBe(0);
+      expect(ufwCalls()).toEqual([]);
+      expect(rules()).toEqual(ownServer);
+    });
+
+    it("keeps a rule ufw holds once for the game and the Docker game server after a finish on a server OpsCrew created, relabelled", async () => {
+      installGame("valheim", "vhserver");
+      // ufw keys a rule by its port and protocol: the game's 2456/udp is the Docker server's too.
+      const owner = "ufw allow 2457/udp comment 'the owner'";
+      h.write(
+        RULES,
+        `${[
+          "ufw allow 22/tcp",
+          "ufw allow 2456/udp comment 'opscrew-game-port valheim'",
+          owner,
+          "ufw allow 2458/udp comment 'opscrew-game-port valheim'",
+        ].join("\n")}\n`,
+      );
+      const current = await inspect(valheim);
+      expect(current.ufwOwn).toEqual(["2456/udp", "2458/udp"]);
+      const removal = finishRemoval(current);
+      h.clearCalls();
+      const result = run(linuxGsmStepScripts(removal).apply);
+      expect(result.status, result.stderr).toBe(0);
+      // Relabelled in place, never deleted; the game's other rule goes; the owner's stays.
+      expect(ufwCalls()).toEqual([
+        "ufw allow 2456/udp comment opscrew-public-port",
+        "ufw --force delete allow 2458/udp",
+      ]);
+      expect(rules()).toEqual([
+        "ufw allow 22/tcp",
+        owner,
+        "ufw allow 2456/udp comment 'opscrew-public-port'",
+      ]);
+      const after = await inspect(valheim);
+      expect(after.ufwOwn).toEqual([]);
+      expect(after.ufwOpen).toEqual(["22/tcp", "2457/udp", "2456/udp"]);
+      expect(linuxGsmInstalled(after)).toBe(false);
+    });
+
+    it("keeps the Docker source's ports, which the native cutover allowed, on a Docker -> native rollback (092)", async () => {
+      installGame("valheim", "vhserver");
+      const others = [
+        "ufw allow 22/tcp",
+        "ufw allow 2466/udp comment 'opscrew-game-port valheim2'",
+      ];
+      h.write(RULES, `${others.join("\n")}\n`);
+      // The cutover's native destination allows its public ports under its own comment (094).
+      expect(
+        apply(installStep({ ...valheim, ufwPublicPorts: ["2456/udp", "2457/udp"] }).step).status,
+      ).toBe(0);
+      expect(rules()).toEqual([
+        ...others,
+        "ufw allow 2456/udp comment 'opscrew-game-port valheim'",
+        "ufw allow 2457/udp comment 'opscrew-game-port valheim'",
+      ]);
+      const [removal] = planGameMigrateRollback(migration("docker")).steps;
+      if (!removal) throw new Error("Expected the native destination's removal");
+      expect(removal.params).toEqual({
+        app: "valheim",
+        remove: true,
+        retainPorts: "2456/udp 2457/udp",
+      });
+      const scripts = linuxGsmStepScripts(removal);
+      expect(run(scripts.check).stdout).toContain("state=change");
+      h.clearCalls();
+      const result = run(scripts.apply);
+      expect(result.status, result.stderr).toBe(0);
+      expect(ufwCalls()).toEqual([
+        "ufw allow 2456/udp comment opscrew-public-port",
+        "ufw allow 2457/udp comment opscrew-public-port",
+      ]);
+      expect(rules()).toEqual([
+        ...others,
+        "ufw allow 2456/udp comment 'opscrew-public-port'",
+        "ufw allow 2457/udp comment 'opscrew-public-port'",
+      ]);
+      expect(run(scripts.verify).status).toBe(0);
+      expect(run(scripts.check).stdout).toContain("state=in-place");
+      expect((await inspect(valheim)).ufwOwn).toEqual([]);
+    });
+
+    it("matches the game's own comment whole: removing foo never touches foo2's rules", async () => {
+      installGame("valheim", "vhserver");
+      const others = [
+        "ufw allow 2466/udp comment 'opscrew-game-port valheim2'",
+        "ufw allow 2476/udp comment 'opscrew-game-port valheim-2'",
+        "ufw allow 2486/udp comment 'opscrew-game-port valheim extra'",
+        "ufw allow 2496/udp comment 'xopscrew-game-port valheim'",
+        "ufw allow 2506/udp",
+      ];
+      const own = "ufw allow 2456/udp comment 'opscrew-game-port valheim'";
+      h.write(RULES, `${[own, ...others].join("\n")}\n`);
+      const current = await inspect(valheim);
+      expect(current.ufwOwn).toEqual(["2456/udp"]);
+      // The teardown reads the same rules from the server's facts.
+      const facts = (lines: readonly string[]) =>
+        ({
+          firewall: {
+            ufw: "active",
+            ufwRules: parseUfwAdded(lines.join("\n")),
+            ufwDefaults: null,
+            foreign: [],
+          },
+        }) as unknown as HostFacts;
+      expect(linuxGsmTeardownStep(facts(others), "valheim", false)).toBeUndefined();
+      expect(linuxGsmTeardownStep(facts([own, ...others]), "valheim", false)?.state).toBe("change");
+      const [removal] = planLinuxGsm({ app: "valheim", enabled: false, current }).steps;
+      if (!removal) throw new Error("Expected a removal step");
+      const scripts = linuxGsmStepScripts(removal);
+      h.clearCalls();
+      expect(run(scripts.apply).status).toBe(0);
+      expect(ufwCalls()).toEqual(["ufw --force delete allow 2456/udp"]);
+      expect(rules()).toEqual(others);
+      expect(run(scripts.verify).status).toBe(0);
     });
   },
 );
