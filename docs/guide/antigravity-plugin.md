@@ -120,10 +120,14 @@ English ("deploy my app", "scan my repo for security issues").
 - **Your tokens:** No token is ever written into `mcp_config.json`, and the plugin declares no
   mandatory `variables` prompt so free read-only tools (`opscrew_scan`, `opscrew_detect`,
   `opscrew_design_options`) work immediately on install. Set your cloud, DNS, or GitHub tokens
-  (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `GITHUB_TOKEN`, and the others named in this guide) in
-  the environment Antigravity starts in:
-  - In the **Antigravity CLI (`agy`)**, export them in the shell you start `agy` from.
-  - In the **Antigravity App / IDE on Windows**, set user environment variables and restart the app.
+  (`HCLOUD_TOKEN`, `CLOUDFLARE_API_TOKEN`, `GITHUB_TOKEN`, and the others named in this guide) one
+  of two ways:
+  - **Without a restart:** run `npx opscrew credentials set <NAME>` in your terminal, paste the
+    token at the hidden prompt, and ask Antigravity to try again. The next tool call uses it. See
+    [Your provider tokens](tokens.md).
+  - **In the environment Antigravity starts in:** in the **Antigravity CLI (`agy`)**, export them
+    in the shell you start `agy` from; in the **Antigravity App / IDE on Windows**, set user
+    environment variables and restart the app. The environment wins over the stored value.
   - **Never paste a token into the chat or into `mcp_config.json`.**
 
 ## How approvals work
