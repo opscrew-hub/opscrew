@@ -101,7 +101,7 @@ describe("opscrew interview", () => {
     expect(ctx.output).not.toContain("Run on the server");
   });
 
-  it("asks the questions in a terminal, pre-filling defaults", async () => {
+  it("asks the questions in a terminal with --advanced, pre-filling defaults", async () => {
     project = await tempProject("nextjs-postgres");
     const prompts = new ScriptedPrompts([
       "<1k", // users
@@ -116,7 +116,7 @@ describe("opscrew interview", () => {
       "15 USD", // budget, asked once the server is known
     ]);
     const ctx = projectContext(project, { interactive: true, services: { prompts } });
-    expect(await run(ctx, "interview")).toBe(0);
+    expect(await run(ctx, "interview", "--advanced")).toBe(0);
 
     expect(prompts.calls.map((call) => call.kind)).toEqual([
       "select",
@@ -130,10 +130,13 @@ describe("opscrew interview", () => {
       "confirm",
       "text",
     ]);
-    expect(prompts.calls[0]?.initial).toBe("<1k");
+    expect(prompts.calls[0]?.initial).toBeUndefined();
     expect(prompts.calls[0]?.options?.length).toBeGreaterThan(1);
     expect(prompts.calls[1]?.message).toContain("Where should OpsCrew run your app?");
     expect(prompts.calls[1]?.initial).toBe("hetzner");
+    expect(prompts.calls[2]?.initial).toBeUndefined();
+    expect(prompts.calls[3]?.initial).toBe("standard");
+    expect(prompts.calls[4]?.initial).toBe("important");
     expect(prompts.calls[8]?.message).toContain("Encrypt the app's data at rest");
     expect(prompts.calls[8]?.initial).toBe(false);
     const requirements = await requirementsOf(project.root, project.env);
@@ -175,7 +178,7 @@ describe("opscrew interview", () => {
         answer(o.message, o.initialValue) as boolean,
     };
     const ctx = projectContext(project, { interactive: true, services: { prompts: fake } });
-    expect(await run(ctx, "interview"), ctx.errors).toBe(0);
+    expect(await run(ctx, "interview", "--advanced"), ctx.errors).toBe(0);
 
     expect(asked).toEqual(
       expect.arrayContaining([
@@ -186,6 +189,8 @@ describe("opscrew interview", () => {
         "Can the internet reach this server directly?",
       ]),
     );
+    expect(asked).not.toContain("Where are most of your users?");
+    expect(asked).not.toContain("What is your monthly budget for hosting?");
     const requirements = await requirementsOf(project.root, project.env);
     expect(requirements.provider).toBe("own");
     const paths = resolveProjectPaths(project.root, { env: project.env });
@@ -236,7 +241,7 @@ describe("opscrew interview", () => {
         answer(o.message, o.initialValue) as boolean,
     };
     const ctx = projectContext(project, { interactive: true, services: { prompts: fake } });
-    expect(await run(ctx, "interview"), ctx.errors).toBe(0);
+    expect(await run(ctx, "interview", "--advanced"), ctx.errors).toBe(0);
 
     const asked = calls.map((call) => call.message);
     const at = asked.indexOf("What is your server's address?");
@@ -299,7 +304,7 @@ describe("opscrew interview", () => {
         { ...(project as TempProject), env: setup.env },
         { interactive: true, services: { prompts, fetch: setup.fetch } },
       );
-      expect(await run(ctx, "interview"), ctx.errors).toBe(0);
+      expect(await run(ctx, "interview", "--advanced"), ctx.errors).toBe(0);
       expect(ctx.output + ctx.errors).not.toContain(setup.env.GITHUB_TOKEN);
       const question = prompts.calls.find((call) => call.kind === "confirm");
       return question?.message ?? "";
@@ -346,7 +351,7 @@ describe("opscrew interview", () => {
       "25 EUR",
     ]);
     const rerun = projectContext(project, { interactive: true, services: { prompts: answers } });
-    expect(await run(rerun, "interview")).toBe(0);
+    expect(await run(rerun, "interview", "--advanced")).toBe(0);
     expect(answers.calls[0]?.initial).toBe("1k-10k");
     expect(answers.calls[9]?.initial).toBe(false);
     expect(answers.calls[10]?.initial).toBe("20 EUR");
@@ -418,5 +423,156 @@ describe("opscrew interview --target", () => {
     expect(await run(ctx, "interview", "--target", "github-pages")).toBe(1);
     expect(prompts.calls.length).toBe(1);
     expect(prompts.calls[0]?.message).not.toContain("Where should OpsCrew run your app?");
+  });
+
+  it("uses simple mode by default, skips target-irrelevant questions, and supports opting into advanced", async () => {
+    // 1. Default mode on Hetzner: 6 prompts (essentials + budget + Customize advanced options? No)
+    project = await tempProject("nextjs-postgres");
+    const simplePrompts = new ScriptedPrompts([
+      "<1k", // users
+      "hetzner", // provider
+      "eu-central", // region
+      "", // domain (empty -> skips dnsProvider)
+      "15 EUR", // budget
+      false, // Customize advanced options? -> No
+    ]);
+    const simpleCtx = projectContext(project, {
+      interactive: true,
+      services: { prompts: simplePrompts },
+    });
+    expect(await run(simpleCtx, "interview"), simpleCtx.errors).toBe(0);
+    expect(simplePrompts.calls.map((c) => c.message.split("\n")[0])).toEqual([
+      "How many people will use the app each month?",
+      "Where should OpsCrew run your app?",
+      "Where are most of your users?",
+      "Which domain should the app use? Leave empty to decide later.",
+      "What is your monthly budget for hosting?",
+      "Customize advanced options?",
+    ]);
+    expect(simplePrompts.calls.at(-1)?.initial).toBe(false);
+    expect(simpleCtx.output).toContain("opscrew interview --advanced");
+    const simpleReqs = await requirementsOf(project.root, project.env);
+    expect(simpleReqs).toMatchObject({
+      provider: "hetzner",
+      region: "eu-central",
+      uptime: "standard",
+      dataCriticality: "important",
+      budgetMonthly: { amount: 15, currency: "EUR" },
+    });
+    expect(simpleReqs.signImages).toBeUndefined();
+    expect(simpleReqs.deployTags).toBeUndefined();
+    expect(simpleReqs.encryptData).toBeUndefined();
+
+    // 2. Opting in (Yes) to Customize advanced options? asks advanced questions in the same session
+    const optInPrompts = new ScriptedPrompts([
+      "<1k", // users
+      "hetzner", // provider
+      "eu-central", // region
+      "", // domain
+      "20 EUR", // budget
+      true, // Customize advanced options? -> Yes
+      "high", // uptime
+      "critical", // dataCriticality
+      true, // signImages
+      "tag", // deployTags
+      true, // encryptData
+    ]);
+    const optInCtx = projectContext(project, {
+      interactive: true,
+      services: { prompts: optInPrompts },
+    });
+    expect(await run(optInCtx, "interview"), optInCtx.errors).toBe(0);
+    const optInReqs = await requirementsOf(project.root, project.env);
+    expect(optInReqs).toMatchObject({
+      uptime: "high",
+      dataCriticality: "critical",
+      signImages: true,
+      deployTags: "tag",
+      encryptData: true,
+      budgetMonthly: { amount: 20, currency: "EUR" },
+    });
+
+    // 3. --target own in default mode: skips provider, region, budget, dnsProvider; asks 3 server prompts + confirm
+    await project.cleanup();
+    project = await tempProject("static-vite");
+    const ownPrompts = new ScriptedPrompts([
+      "<1k", // users
+      "", // domain (blank -> skips dnsProvider)
+      "203.0.113.20", // server.host
+      "admin", // server.user
+      "agent", // server.key
+      false, // Customize advanced options? -> No
+    ]);
+    const ownCtx = projectContext(project, {
+      interactive: true,
+      services: { prompts: ownPrompts },
+    });
+    expect(await run(ownCtx, "interview", "--target", "own"), ownCtx.errors).toBe(0);
+    expect(ownPrompts.calls.map((c) => c.message.split("\n")[0])).toEqual([
+      "How many people will use the app each month?",
+      "Which domain should the app use? Leave empty to decide later.",
+      "What is your server's address?",
+      "Which user should OpsCrew log in as?",
+      "Which SSH key should OpsCrew use?",
+      "Customize advanced options?",
+    ]);
+    expect(ownCtx.output).not.toContain("Budget:");
+    const ownReqs = await requirementsOf(project.root, project.env);
+    expect(ownReqs).toMatchObject({
+      provider: "own",
+      budgetMonthly: { amount: 0, currency: "EUR" },
+    });
+    expect(ownReqs.region).toBeUndefined();
+
+    // 4. --target localhost in default mode: skips provider, region, domain, dnsProvider, budget, encryptData
+    await project.cleanup();
+    project = await tempProject("static-vite");
+    const localPrompts = new ScriptedPrompts([
+      "<1k", // users
+      false, // Customize advanced options? -> No
+    ]);
+    const localCtx = projectContext(project, {
+      interactive: true,
+      services: { prompts: localPrompts },
+    });
+    expect(await run(localCtx, "interview", "--target", "localhost"), localCtx.errors).toBe(0);
+    expect(localPrompts.calls.map((c) => c.message.split("\n")[0])).toEqual([
+      "How many people will use the app each month?",
+      "Customize advanced options?",
+    ]);
+    expect(localCtx.output).not.toContain("Budget:");
+
+    // 5. --target proxmox (own hardware): skips provider, region, budgetMonthly; asks created-server prompts
+    await project.cleanup();
+    project = await tempProject("static-vite");
+    const proxmoxPrompts = new ScriptedPrompts([
+      "<1k", // users
+      "", // domain (blank -> skips dnsProvider)
+      "192.168.1.50/24", // server.address
+      "192.168.1.1", // server.gateway
+      true, // server.home
+      "agent", // server.key
+      "dns-only", // server.serve
+      false, // Customize advanced options? -> No
+    ]);
+    const proxmoxCtx = projectContext(project, {
+      interactive: true,
+      services: { prompts: proxmoxPrompts },
+    });
+    expect(await run(proxmoxCtx, "interview", "--target", "proxmox"), proxmoxCtx.errors).toBe(0);
+    const proxmoxQuestions = proxmoxPrompts.calls.map((c) => c.message.split("\n")[0]);
+    expect(proxmoxQuestions).not.toContain("Where should OpsCrew run your app?");
+    expect(proxmoxQuestions).not.toContain("Where are most of your users?");
+    expect(proxmoxQuestions).not.toContain("What is your monthly budget for hosting?");
+    expect(proxmoxCtx.output).not.toContain("Budget:");
+    const proxmoxReqs = await requirementsOf(project.root, project.env);
+    expect(proxmoxReqs).toMatchObject({
+      provider: "proxmox",
+      budgetMonthly: { amount: 0, currency: "EUR" },
+    });
+    expect(proxmoxReqs.region).toBeUndefined();
+
+    expect(await run(localCtx, "interview", "--help")).toBe(0);
+    expect(localCtx.output).toContain("--advanced");
   });
 });

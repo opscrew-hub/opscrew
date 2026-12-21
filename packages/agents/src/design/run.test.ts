@@ -18,6 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import { STATIC_PRICES_AS_OF as HETZNER_PRICES_AS_OF } from "@opscrew/provider-hetzner";
 import { describe, expect, it } from "vitest";
+import { runAnalyze } from "../analyze";
 import { runInterview } from "../interview";
 import { promoteWorld } from "../promote/__fixtures__/world";
 import { assembleAppEnv, recordServerAddress, startBilling } from "../shared";
@@ -2780,5 +2781,65 @@ describe("runDesign: components", () => {
     expect(result.warnings).toContain(
       "The cx22 server keeps only 0% of its memory free after the containers' memory limits, OpsCrew's edge and the system, so a container that grows can make the server run out of memory. Choose a bigger option, or lower a memory limit in opscrew/plan.yaml.",
     );
+  });
+
+  it("upgrades existing plans' APP_KEYS and APP_PREVIOUS_KEYS from secret: false to secret: true after re-running analyze and design while keeping DB_FOREIGN_KEYS plain (#487)", async () => {
+    const legacyFacts = makeFacts({
+      name: "keyring-app",
+      frameworks: [{ name: "express", path: "." }],
+      build: { startCommand: "node server.js" },
+      envVars: [
+        { name: "APP_KEY", files: [".env.example"], clientExposed: false, secretLikely: true },
+        { name: "APP_KEYS", files: [".env.example"], clientExposed: false, secretLikely: false },
+        {
+          name: "APP_PREVIOUS_KEYS",
+          files: [".env.example"],
+          clientExposed: false,
+          secretLikely: false,
+        },
+        {
+          name: "DB_FOREIGN_KEYS",
+          files: [".env.example"],
+          clientExposed: false,
+          secretLikely: false,
+        },
+      ],
+    });
+    const deps = await setup(legacyFacts);
+    await writeFile(
+      join(deps.paths.root, "package.json"),
+      JSON.stringify({
+        name: "keyring-app",
+        dependencies: { express: "^5.0.0" },
+        scripts: { start: "node server.js" },
+      }),
+    );
+    await writeFile(
+      join(deps.paths.root, ".env.example"),
+      ["APP_KEY=", "APP_KEYS=", "APP_PREVIOUS_KEYS=", "DB_FOREIGN_KEYS=", ""].join("\n"),
+    );
+
+    const legacy = await runDesign(deps, { catalog: euCatalog() });
+    const legacyByName = Object.fromEntries(legacy.plan.app.env.map((v) => [v.name, v.secret]));
+    expect(legacyByName).toEqual({
+      APP_KEY: true,
+      APP_KEYS: false,
+      APP_PREVIOUS_KEYS: false,
+      DB_FOREIGN_KEYS: false,
+    });
+
+    const refresh = await createTestPhaseDeps({ root: deps.paths.root, env: deps.env });
+    await runAnalyze(refresh, { ai: false });
+    const refreshed = await runDesign(refresh, { catalog: euCatalog() });
+    const persisted = await readArtifact("plan", refresh.paths.files.plan);
+
+    for (const plan of [refreshed.plan, persisted]) {
+      expect(Object.fromEntries(plan.app.env.map((v) => [v.name, v.secret]))).toEqual({
+        APP_KEY: true,
+        APP_KEYS: true,
+        APP_PREVIOUS_KEYS: true,
+        DB_FOREIGN_KEYS: false,
+      });
+    }
   });
 });
