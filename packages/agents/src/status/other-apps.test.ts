@@ -154,3 +154,43 @@ describe("a second app's ports in its first app's cloud firewall (094 T9412, FR-
     expect(secondAppPortsStep(inventoryPlan(), first)).toEqual([]);
   });
 });
+
+/** Status options that read nothing from GitHub. */
+const offline = () => ({ services: { github: new FakeGitHub(), deploys: null } });
+
+describe("componentStatusReport of a second app (094 T9412, FR-9428)", () => {
+  it("says which ports aren't open in the cloud firewall yet, in a block of its own after the other apps' line", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const [line] = await secondAppPortsLines(s.deps, plan);
+    expect(line).toContain("2466/udp and 2467/udp aren't open in the cloud firewall");
+    const report = await componentStatusReport(s.deps, plan, offline());
+    const at = report.lines.indexOf(line as string);
+    expect(at).toBeGreaterThan(0);
+    expect(report.lines[at - 1]).toBe("");
+    // Once the first app's plan lists the ports, the report is the same without that block.
+    const first = await readArtifact("plan", s.shared.first.files.plan);
+    await writeArtifact("plan", s.shared.first.files.plan, {
+      ...first,
+      target: {
+        ...first.target,
+        sharedPorts: [2466, 2467].map((port) => ({ app: "inventory", port, protocol: "udp" })),
+      },
+    } as DeployPlan);
+    const listed = await componentStatusReport(s.deps, plan, offline());
+    expect(listed.lines).toEqual([...report.lines.slice(0, at - 1), ...report.lines.slice(at + 1)]);
+  });
+
+  it("says nothing of it for an app that shares no server", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const { shares: _shares, ...target } = plan.target as DeployPlan["target"] & {
+      shares?: unknown;
+    };
+    const alone = DeployPlanSchema.parse({ ...plan, target });
+    expect(await secondAppPortsLines(s.deps, alone)).toEqual([]);
+    const report = await componentStatusReport(s.deps, alone, offline());
+    expect(report.lines.join("\n")).not.toContain("open in the cloud firewall of");
+    expect(report.lines.join("\n")).not.toContain("target.sharedPorts");
+  });
+});
