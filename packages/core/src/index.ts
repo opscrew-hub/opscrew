@@ -12,6 +12,7 @@ export {
 export * from "./approvals";
 export * from "./audit";
 export * from "./bug-report";
+export * from "./credentials";
 export {
   AGE_IDENTITY_LINE,
   type AgeKeyKind,
@@ -34,6 +35,7 @@ export * from "./env";
 export * from "./errors";
 export * from "./exec";
 export * from "./http";
+export * from "./key-permissions";
 export * from "./mesh";
 export * from "./oidc";
 export * from "./paths";
