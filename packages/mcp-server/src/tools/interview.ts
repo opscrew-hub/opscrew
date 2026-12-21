@@ -371,7 +371,7 @@ export function registerInterviewTools(
         ...projectDirInput,
         ...appInput,
         provider: DeployProviderSchema.optional().describe(
-          "Target provider when already chosen (for example 'own', 'hetzner', 'portainer', 'hosting', 'localhost'). Filters out questions that do not apply to that target.",
+          "Target provider when already chosen (for example 'own', a cloud provider's id, 'portainer', 'hosting', 'localhost'). Filters out questions that do not apply to that target.",
         ),
         advanced: z
           .boolean()
