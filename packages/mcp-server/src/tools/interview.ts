@@ -392,17 +392,19 @@ export function registerInterviewTools(
           await loadInterviewContext(phase, appKey, deps.env);
         if (provider !== undefined) {
           const providerQuestion = allQuestions.find((q) => q.id === "provider");
-          const offered = (providerQuestion?.options ?? []).map((o) => o.value);
-          if (!offered.includes(provider)) {
-            const hint =
-              provider === "hosting"
-                ? "Set OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN (or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY) in the MCP server's environment, or pick one of the offered providers."
-                : `Call opscrew_interview_questions with one of the offered providers (${offered.join(", ")}), or omit provider to list all targets.`;
-            throw new OpsCrewError(
-              "INVALID_INPUT",
-              `Provider "${provider}" is not offered for this app. Offered providers: ${offered.join(", ")}.`,
-              { hint },
-            );
+          if (providerQuestion !== undefined) {
+            const offered = (providerQuestion.options ?? []).map((o) => o.value);
+            if (!offered.includes(provider)) {
+              const hint =
+                provider === "hosting"
+                  ? "Set OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN (or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY) in the MCP server's environment, or pick one of the offered providers."
+                  : `Call opscrew_interview_questions with one of the offered providers (${offered.join(", ")}), or omit provider to list all targets.`;
+              throw new OpsCrewError(
+                "INVALID_INPUT",
+                `Provider "${provider}" is not offered for this app. Offered providers: ${offered.join(", ")}.`,
+                { hint },
+              );
+            }
           }
         }
         const skipped: ReadonlySet<QuestionId> =
