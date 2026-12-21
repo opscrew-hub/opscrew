@@ -4,6 +4,7 @@ import { parse, stringify } from "yaml";
 import type { z } from "zod";
 import {
   type ArtifactError,
+  CLOUD_TARGET_PROVIDER_IDS,
   DeclaredAppSchema,
   DeployPlanSchema,
   formatPublicPort,
@@ -14,6 +15,7 @@ import {
   PublicPortsSchema,
   parseArtifact,
   publicPortsOf,
+  rendersServerFirewall,
   serializeArtifact,
   serverPublicPortsOf,
 } from "./index";
@@ -359,6 +361,16 @@ describe("target.sharedPorts and serverPublicPortsOf (feature 094, FR-9406 and F
       { port: 2466, protocol: "udp" },
       { port: 2467, protocol: "udp" },
     ]);
+  });
+
+  it("says OpsCrew renders the firewall from them for every cloud provider's server, also one without a cloud firewall", () => {
+    expect(CLOUD_TARGET_PROVIDER_IDS).toEqual(expect.arrayContaining(["kamatera", "upcloud"]));
+    for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
+      expect(rendersServerFirewall({ provider })).toBe(true);
+    }
+    for (const provider of ["own", "portainer", "localhost", "hosting", "aws", "github-pages"]) {
+      expect(rendersServerFirewall({ provider })).toBe(false);
+    }
   });
 
   it("refuses sharedPorts on an own target", async () => {

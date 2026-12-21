@@ -96,6 +96,26 @@ environment under `opscrew/environments/<env>/secrets.sops.json`):
 npx opscrew secrets restore --from-env --use-copy --report hydrate-report.json
 ```
 
+## Provisioning a server that already exists
+
+Before it changes a server OpsCrew created that is already deployed, `opscrew provision` logs in to
+it over SSH with the app's deploy key and reads, without changing anything, which other apps run
+there and their public ports. The server's firewall opens only the ports the plan lists, so a plan
+that misses another app's port would close it. Provision refuses, before any change, when it can't
+read the server: the runner has no deploy key or server address, or can't reach the server over
+SSH. The plan run and the `--approve <hash>` run both read it, whether or not other apps share
+the server.
+
+- **Recommended:** keep `OPSCREW_RECOVERY_KEY` in the CI secret store. The hydrate step above then
+  restores the deploy key and the server's address from the recovery copy. The runner must also
+  reach the server over SSH. With public SSH closed or limited to your own addresses, use a
+  [self-hosted runner](runners.md) that can.
+- **Opt-out:** pass `--skip-other-apps-check` to `provision` in both runs. It goes on with a warning
+  that names the flag and what it didn't check. The flag is never part of a plan or its hash, so
+  the `--approve <hash>` run accepts the plan run's hash either way. Use it only when no other app
+  shares the server: otherwise run `opscrew design` where the server can be read, so that the plan
+  lists the other apps' ports.
+
 ## Preparing a Dockerfile in Actions (`opscrew adapt --no-ai --yes`)
 
 `report.json` (`--report <path>` / `OPSCREW_REPORT_PATH`) is the sole machine-readable error channel

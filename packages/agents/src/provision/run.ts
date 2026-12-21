@@ -60,9 +60,10 @@ import {
   isServerlessProvider,
   linuxGsmOf,
   readArtifact,
+  rendersServerFirewall,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
-import { cloudProvider, ordersInLocation } from "@opscrew/providers";
+import { ordersInLocation } from "@opscrew/providers";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
 import {
@@ -3334,11 +3335,13 @@ async function appServerChanges(
 
 /**
  * Refuses the first app's provision before any change while an active app on its server has a
- * public port that `target.sharedPorts` doesn't list, so its cloud firewall would leave it closed
- * (spec FR-9427): the plan was made before that app joined or changed, and `opscrew design` lists
- * it. Names each app, its ports and the commands. It looks at every deployed server the provider
- * puts a cloud firewall in front of, whether or not the plan lists other apps' ports; when the
- * server can't be looked at, it refuses unless `--skip-other-apps-check`.
+ * public port that `target.sharedPorts` doesn't list, so the server's firewall would leave it
+ * closed (spec FR-9427): the plan was made before that app joined or changed, and `opscrew design`
+ * lists it. Names each app, its ports and the commands. It looks at every deployed server whose
+ * firewall OpsCrew renders from the plan's ports (`rendersServerFirewall`), whether or not the plan
+ * lists other apps' ports. When the server can't be looked at, or an app's record there can't be
+ * read, it refuses unless `--skip-other-apps-check`, which only warns; the flag is no part of any
+ * plan or its hash.
  */
 async function requireSharedPortsListed(
   deps: PhaseDeps,
@@ -3351,21 +3354,22 @@ async function requireSharedPortsListed(
   },
 ): Promise<void> {
   const { target } = plan;
-  if (!isCloudTarget(target) || !hasDeployment(plan) || !hasCloudFirewall(target.provider)) return;
+  if (!rendersServerFirewall(target) || !hasDeployment(plan)) return;
   const { again } = input;
+  const skip = input.options.skipOtherAppsCheck === true;
   const found = await otherAppsOnServer(deps, input.reach, {
     services: input.services.otherApps ?? {},
   });
   if (!found.reached) {
     const why = `OpsCrew couldn't look at the server for other apps (${found.reason}), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists every other app's public ports`;
-    if (input.options.skipOtherAppsCheck === true) {
+    if (skip) {
       deps.reporter.warn(`${why}, and is going on as you asked (--skip-other-apps-check).`);
       return;
     }
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${why}.`,
-      `Run \`opscrew status\` to see whether this computer reaches the server, then \`opscrew design\`, which lists the other apps' public ports, then \`${again}\` again; or run \`${again} --skip-other-apps-check\` to go on anyway.`,
+      `${unreachableHint(found.reason, again)} Where it reaches the server, \`opscrew design\` lists the other apps' public ports in target.sharedPorts.`,
     );
   }
   const open = new Set(
@@ -3374,28 +3378,37 @@ async function requireSharedPortsListed(
   const missing = sharedPortsOf(found.apps, plan).filter(
     (entry) => !open.has(`${entry.port}/${entry.protocol}`),
   );
-  if (missing.length === 0) return;
-  const apps = [...new Set(missing.map((entry) => entry.app))];
-  const words = listText(
-    apps.map((app) => {
-      const ports = missing.filter((entry) => entry.app === app);
-      return `"${app}" (${listText(ports.map((entry) => `${entry.port}/${entry.protocol}`))})`;
-    }),
-  );
-  const one = missing.length === 1;
+  if (missing.length > 0) {
+    const apps = [...new Set(missing.map((entry) => entry.app))];
+    const words = listText(
+      apps.map((app) => {
+        const ports = missing.filter((entry) => entry.app === app);
+        return `"${app}" (${listText(ports.map((entry) => `${entry.port}/${entry.protocol}`))})`;
+      }),
+    );
+    const one = missing.length === 1;
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${words} ${apps.length === 1 ? "runs" : "run"} on this app's server, and target.sharedPorts in opscrew/plan.yaml doesn't list ${one ? "its public port" : "those public ports"}, so the server's firewall would keep ${one ? "it" : "them"} closed.`,
+      `Run \`opscrew design\`, which lists ${one ? "it" : "them"}, then \`${again}\` again.`,
+    );
+  }
+  // A record OpsCrew can't read never counts as an app without ports. Only its name is shown.
+  const { unreadable } = found;
+  if (unreadable.length === 0) return;
+  const one = unreadable.length === 1;
+  const why = `The server also runs ${listText(unreadable.map((app) => `"${app}"`))}, whose ${one ? "record" : "records"} on the server OpsCrew can't read (written by a newer OpsCrew, or damaged), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists ${one ? "its" : "their"} public ports`;
+  if (skip) {
+    deps.reporter.warn(
+      `${why}; going on as you asked (--skip-other-apps-check), the server's firewall may close them.`,
+    );
+    return;
+  }
   throw refusedBeforeChange(
     "PHASE_PRECONDITION",
-    `${words} ${apps.length === 1 ? "runs" : "run"} on this app's server, and target.sharedPorts in opscrew/plan.yaml doesn't list ${one ? "its public port" : "those public ports"}, so the cloud firewall would keep ${one ? "it" : "them"} closed.`,
-    `Run \`opscrew design\`, which lists ${one ? "it" : "them"}, then \`${again}\` again.`,
+    `${why}.`,
+    `Provision ${one ? "it" : "each one"} again with a current OpsCrew in ${one ? "its" : "each one's"} repository, then run \`opscrew design\` here, which lists the other apps' public ports, and \`${again}\` again; or run \`${again} --skip-other-apps-check\` to go on without checking ${one ? "its" : "their"} ports.`,
   );
-}
-
-/**
- * True when `provider` puts its own cloud firewall in front of the server (`firewallCheck`
- * `cloud`, the default), which opens the ports the first app's plan lists.
- */
-function hasCloudFirewall(provider: string): boolean {
-  return cloudProvider(provider).texts.secops.firewallCheck !== "server";
 }
 
 /**
