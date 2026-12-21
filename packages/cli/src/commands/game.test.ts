@@ -20,10 +20,10 @@ import { OpsCrewError, RunReportSchema } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withServices } from "../deps";
+import { createPhaseDeps, withServices } from "../deps";
 import { main } from "../program";
 import { createTestContext } from "../test-context";
-import { flagProblems } from "./game";
+import { flagProblems, resolveGitHubWiring } from "./game";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -232,6 +232,23 @@ describe("opscrew game migrate flag validation", () => {
     });
     expect(await main(argv("game", "migrate", "--finish", "--confirm", "   "), ctx3)).toBe(2);
     expect(ctx3.errors).toContain("--confirm");
+
+    // --confirm is refused on non-destructive `migrate` and `--abort`.
+    for (const args of [
+      ["game", "migrate", "--confirm", APP],
+      ["game", "migrate", "--abort", "--confirm", APP],
+    ]) {
+      const ctxConfirm = withServices(createTestContext({ cwd: dir }), {
+        gameMigrate: {
+          owner: "acme",
+          repo: "armar",
+          github: { fileText: async () => undefined },
+          runGameMigration: runSpy,
+        },
+      });
+      expect(await main(argv(...args), ctxConfirm), args.join(" ")).toBe(2);
+      expect(ctxConfirm.errors).toContain("--confirm only applies to --finish and --discard");
+    }
 
     expect(runSpy).not.toHaveBeenCalled();
   });
@@ -473,6 +490,97 @@ describe("opscrew game migrate non-interactive approvals", () => {
         okDiscardCtx,
       ),
     ).toBe(0);
+  });
+
+  it("uses the unmodified non-interactive approval handler for run and --abort (no FlagConfirmation / no --confirm)", async () => {
+    const dir = await tempProject();
+
+    // 1. `run` mode: approves multiple host-apply plans by --approve <hash> alone, and refuses
+    //    any destructive host-apply request (proving FlagConfirmation is NOT attached on `run`).
+    const runCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+      gameMigrate: {
+        owner: "acme",
+        repo: "armar",
+        github: { fileText: async () => undefined },
+        runGameMigration: async (deps) => {
+          const cutover = await deps.approvals.request({
+            kind: "host-apply",
+            title: "Cutover host plan",
+            details: `Plan hash: ${HASH_A}`,
+            planHash: HASH_A,
+          });
+          expect(cutover.approved).toBe(true);
+          await deps.approvals.assertApprovedHostPlan(HASH_A, { allowDestroy: false });
+
+          const rollback = await deps.approvals.request({
+            kind: "host-apply",
+            title: "Rollback host plan",
+            details: `Plan hash: ${HASH_B}`,
+            planHash: HASH_B,
+          });
+          expect(rollback.approved).toBe(true);
+          await deps.approvals.assertApprovedHostPlan(HASH_B, { allowDestroy: false });
+
+          const unexpectedDestroy = await deps.approvals.request({
+            kind: "host-apply",
+            title: "Unexpected destroy",
+            details: "Should never be approved in run mode",
+            planHash: HASH_A,
+            allowDestroy: true,
+            confirmPhrase: APP,
+          });
+          expect(unexpectedDestroy.approved).toBe(false);
+
+          return {
+            outcome: "cut-over",
+            done: true,
+            step: "cut-over",
+            migrationId: "m-20261220-abcdef",
+            plans: [planEntry("cutover", HASH_A), planEntry("rollback", HASH_B)],
+            next: ["Cutover complete."],
+          };
+        },
+      },
+    });
+    expect(
+      await main(argv("game", "migrate", "--approve", HASH_A, "--approve", HASH_B), runCtx),
+    ).toBe(0);
+
+    // 2. `--abort` mode: approves release host-apply by --approve <hash> alone (no --confirm),
+    //    and refuses any destructive host-apply request (proving FlagConfirmation is NOT attached).
+    const abortCtx = withServices(createTestContext({ cwd: dir, isInteractive: false }), {
+      gameMigrate: {
+        abortGameMigration: async (deps) => {
+          const release = await deps.approvals.request({
+            kind: "host-apply",
+            title: "Release destination and start source",
+            details: `Plan hash: ${HASH_C}`,
+            planHash: HASH_C,
+          });
+          expect(release.approved).toBe(true);
+          await deps.approvals.assertApprovedHostPlan(HASH_C, { allowDestroy: false });
+
+          const unexpectedDestroy = await deps.approvals.request({
+            kind: "host-apply",
+            title: "Unexpected destroy",
+            details: "Should never be approved in abort mode",
+            planHash: HASH_C,
+            allowDestroy: true,
+            confirmPhrase: APP,
+          });
+          expect(unexpectedDestroy.approved).toBe(false);
+
+          return {
+            outcome: "aborted",
+            done: true,
+            migrationId: "m-20261220-abcdef",
+            plans: [endPlanEntry("abort", HASH_C)],
+            next: ["Migration aborted."],
+          };
+        },
+      },
+    });
+    expect(await main(argv("game", "migrate", "--abort", "--approve", HASH_C), abortCtx)).toBe(0);
   });
 
   it("allows non-interactive --abort with --approve <hash> alone (non-destructive)", async () => {
@@ -754,6 +862,203 @@ describe("opscrew game migrate GitHub wiring, --env, --plan-only, exit codes, an
       },
     });
     expect(await main(argv("game", "migrate", "--abort"), noMigCtx)).toBe(0);
+  });
+
+  it("resolves exact deploy-setup PR head branches via resolveGitHubWiring for default app, named app, non-prod env, and branch override", async () => {
+    const dir = await tempProject();
+    const fakeToken = fakeSecret("github-pat");
+
+    const makeWiring = async (
+      environment: { app: string | undefined; name: string; flag: string },
+      pullsByHead: Record<
+        string,
+        {
+          number: number;
+          html_url: string;
+          title: string;
+          head: { ref: string };
+          base: { ref: string };
+        }[]
+      >,
+    ) => {
+      const requestedHeads: string[] = [];
+      const ctx = withServices(createTestContext({ cwd: dir, env: { GITHUB_TOKEN: fakeToken } }), {
+        fetch: async (input) => {
+          const url = new URL(String(input));
+          const headParam = url.searchParams.get("head") ?? "";
+          requestedHeads.push(headParam);
+          const body = pullsByHead[headParam] ?? [];
+          return new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      });
+      const deps = createPhaseDeps(ctx, {
+        ai: false,
+        app: environment.app,
+        environment: environment.name,
+      });
+      const wired = await resolveGitHubWiring(deps, "finish", environment, {
+        owner: "acme",
+        repo: "armar",
+      });
+      return { wired, requestedHeads };
+    };
+
+    // 1. Default app (`prod`, base `main`) -> queries `acme:opscrew/deploy-setup`.
+    const def = await makeWiring(
+      { app: undefined, name: "prod", flag: "" },
+      {
+        "acme:opscrew/deploy-setup": [
+          {
+            number: 11,
+            html_url: "https://github.com/acme/armar/pull/11",
+            title: "Deploy files",
+            head: { ref: "opscrew/deploy-setup" },
+            base: { ref: "main" },
+          },
+        ],
+      },
+    );
+    const defPr = await def.wired.findOpenPullRequest?.({
+      owner: "acme",
+      repo: "armar",
+      branch: "main",
+    });
+    expect(def.requestedHeads).toEqual(["acme:opscrew/deploy-setup"]);
+    expect(defPr).toEqual({
+      number: 11,
+      url: "https://github.com/acme/armar/pull/11",
+      title: "Deploy files",
+    });
+
+    // 2. Named further app (`game`, base `main`) -> queries `acme:opscrew/deploy-setup-game`.
+    const named = await makeWiring(
+      { app: "game", name: "prod", flag: " --app game" },
+      {
+        "acme:opscrew/deploy-setup-game": [
+          {
+            number: 12,
+            html_url: "https://github.com/acme/armar/pull/12",
+            title: "Game deploy files",
+            head: { ref: "opscrew/deploy-setup-game" },
+            base: { ref: "main" },
+          },
+        ],
+      },
+    );
+    const namedPr = await named.wired.findOpenPullRequest?.({
+      owner: "acme",
+      repo: "armar",
+      branch: "main",
+    });
+    expect(named.requestedHeads).toEqual(["acme:opscrew/deploy-setup-game"]);
+    expect(namedPr).toEqual({
+      number: 12,
+      url: "https://github.com/acme/armar/pull/12",
+      title: "Game deploy files",
+    });
+
+    // 3. Non-prod env (`staging`, base `staging`) when `opscrew/deploy-setup` holds an open PR
+    //    targeting `main` and `opscrew/deploy-setup-2` targets `staging` -> skips `main`, finds `-2`.
+    const staging = await makeWiring(
+      { app: undefined, name: "staging", flag: " --env staging" },
+      {
+        "acme:opscrew/deploy-setup": [
+          {
+            number: 11,
+            html_url: "https://github.com/acme/armar/pull/11",
+            title: "Prod deploy files",
+            head: { ref: "opscrew/deploy-setup" },
+            base: { ref: "main" },
+          },
+        ],
+        "acme:opscrew/deploy-setup-2": [
+          {
+            number: 13,
+            html_url: "https://github.com/acme/armar/pull/13",
+            title: "Staging deploy files",
+            head: { ref: "opscrew/deploy-setup-2" },
+            base: { ref: "staging" },
+          },
+        ],
+      },
+    );
+    const stagingPr = await staging.wired.findOpenPullRequest?.({
+      owner: "acme",
+      repo: "armar",
+      branch: "staging",
+    });
+    expect(staging.requestedHeads).toEqual([
+      "acme:opscrew/deploy-setup",
+      "acme:opscrew/deploy-setup-2",
+    ]);
+    expect(stagingPr).toEqual({
+      number: 13,
+      url: "https://github.com/acme/armar/pull/13",
+      title: "Staging deploy files",
+    });
+
+    // 4. Custom branch override (`release/v2`) on a named further app (`game`) uses `_2` numbering.
+    const custom = await makeWiring(
+      { app: "game", name: "staging", flag: " --app game --env staging" },
+      {
+        "acme:opscrew/deploy-setup-game": [
+          {
+            number: 20,
+            html_url: "https://github.com/acme/armar/pull/20",
+            title: "Game prod PR",
+            head: { ref: "opscrew/deploy-setup-game" },
+            base: { ref: "main" },
+          },
+        ],
+        "acme:opscrew/deploy-setup-game_2": [
+          {
+            number: 21,
+            html_url: "https://github.com/acme/armar/pull/21",
+            title: "Game release/v2 PR",
+            head: { ref: "opscrew/deploy-setup-game_2" },
+            base: { ref: "release/v2" },
+          },
+        ],
+      },
+    );
+    const customPr = await custom.wired.findOpenPullRequest?.({
+      owner: "acme",
+      repo: "armar",
+      branch: "release/v2",
+    });
+    expect(custom.requestedHeads).toEqual([
+      "acme:opscrew/deploy-setup-game",
+      "acme:opscrew/deploy-setup-game_2",
+    ]);
+    expect(customPr).toEqual({
+      number: 21,
+      url: "https://github.com/acme/armar/pull/21",
+      title: "Game release/v2 PR",
+    });
+  });
+
+  it("prints --confirm <app> placeholder in --finish --plan-only when opscrew/plan.yaml is unreadable", async () => {
+    const emptyDir = await mkdtemp(path.join(tmpdir(), "opscrew-game-empty-"));
+    dirs.push(emptyDir);
+    const ctx = withServices(createTestContext({ cwd: emptyDir }), {
+      gameMigrate: {
+        finishGameMigration: async () => ({
+          outcome: "plan-only",
+          done: true,
+          migrationId: "m-20261220-abcdef",
+          plans: [endPlanEntry("finish", HASH_A)],
+          deletedFolders: [],
+          next: ["Review the finish plan above."],
+        }),
+      },
+    });
+    expect(await main(argv("game", "migrate", "--finish", "--plan-only"), ctx)).toBe(0);
+    expect(ctx.output).toContain(
+      `opscrew game migrate --finish --confirm <app> --approve ${HASH_A}`,
+    );
   });
 
   it("forwards --env and redacts secrets in errors and next steps", async () => {

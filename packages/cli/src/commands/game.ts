@@ -26,7 +26,7 @@ import {
 import type { HostPrivilege } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { isPlanHash, isUserFacingError, OpsCrewError } from "@opscrew/core";
-import { readArtifact } from "@opscrew/plan-schema";
+import { appBranch, readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { FlagConfirmation } from "../approval";
 import type { CliContext } from "../context";
@@ -108,8 +108,12 @@ export function flagProblems(flags: GameMigrateFlags): string[] {
       `--approve expects the 64-character SHA-256 plan hash that an earlier \`${COMMAND}\` run printed.`,
     );
   }
-  if (flags.confirm !== undefined && flags.confirm.trim() === "") {
-    problems.push("--confirm expects the app name.");
+  if (flags.confirm !== undefined) {
+    if (flags.confirm.trim() === "") {
+      problems.push("--confirm expects the app name.");
+    } else if (flags.finish !== true && flags.discard !== true) {
+      problems.push("--confirm only applies to --finish and --discard.");
+    }
   }
   return problems;
 }
@@ -143,7 +147,7 @@ function scriptHint(ctx: CliContext, mode: Mode): (error: unknown) => string | u
 }
 
 /** Resolves GitHub client, repository coordinates, and workflow/PR APIs for the migration. */
-async function resolveGitHubWiring(
+export async function resolveGitHubWiring(
   deps: PhaseDeps,
   mode: Mode,
   environment: ChosenEnvironment,
@@ -175,13 +179,52 @@ async function resolveGitHubWiring(
     svc?.services?.findOpenPullRequest ??
     (client === undefined
       ? undefined
-      : async ({ owner: prOwner, repo: prRepo }) => {
-          const head =
-            environment.app === undefined
-              ? DEPLOY_SETUP_BRANCH
-              : `${DEPLOY_SETUP_BRANCH}-${environment.app}`;
-          const pr = await client.findOpenPullRequest(prOwner, prRepo, head);
-          return pr === undefined ? undefined : { url: pr.url, number: pr.number, title: pr.title };
+      : async ({ owner: prOwner, repo: prRepo, branch: targetBranch }) => {
+          const primary = appBranch(DEPLOY_SETUP_BRANCH, environment.app);
+          const sep = environment.app === undefined ? "-" : "_";
+          const escapedPrimary = primary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const deployBranchRe = new RegExp(
+            `^${escapedPrimary}(?:${sep}[2-9]|${sep}[1-9][0-9]+)?$`,
+          );
+          const tried = new Set<string>();
+          const candidates: string[] = [];
+          try {
+            const git = svc?.services?.git ?? gitClient(deps);
+            if (await git.isRepo()) {
+              const current = await git.currentBranch();
+              if (deployBranchRe.test(current)) candidates.push(current);
+            }
+          } catch {
+            // No local git checkout is required to look up the primary deploy-setup branch.
+          }
+          if (!candidates.includes(primary)) candidates.push(primary);
+
+          let sawDifferentBase = false;
+          for (const head of candidates) {
+            tried.add(head);
+            const pr = await client.findOpenPullRequest(prOwner, prRepo, head);
+            if (pr === undefined) continue;
+            if (pr.base === undefined || pr.base === targetBranch) {
+              return { url: pr.url, number: pr.number, title: pr.title };
+            }
+            sawDifferentBase = true;
+          }
+
+          // When the primary branch has an open PR targeting a different base branch (for example,
+          // prod targets `main` while this run targets `staging` or a `svc.branch` override), check
+          // the numbered deploy-setup branches that `chooseDeployBranch` uses next.
+          if (sawDifferentBase) {
+            for (let n = 2; n <= 10; n++) {
+              const head = `${primary}${sep}${n}`;
+              if (tried.has(head)) continue;
+              const pr = await client.findOpenPullRequest(prOwner, prRepo, head);
+              if (pr === undefined) break;
+              if (pr.base === undefined || pr.base === targetBranch) {
+                return { url: pr.url, number: pr.number, title: pr.title };
+              }
+            }
+          }
+          return undefined;
         });
 
   let owner = svc?.owner;
@@ -227,23 +270,28 @@ async function executeMigration(
     .filter((hash) => hash !== "");
   const confirm = flags.confirm?.trim();
 
+  const isDestructive = mode === "finish" || mode === "discard";
   const deps = createPhaseDeps(ctx, {
     ai: false,
     app: environment.app,
     environment: environment.name,
     approveHashes,
     ...(flags.planOnly === true ? { planOnly: true } : {}),
-    wrapApprovals: (base, clock) =>
-      new FlagConfirmation(base, {
-        kinds: ["host-apply"],
-        what: "deleting the old runtime's data or leftover migration copy",
-        names: !ctx.isInteractive && confirm !== undefined ? [confirm] : [],
-        hashes: approveHashes,
-        interactive: ctx.isInteractive,
-        print: ctx.stdout,
-        clock,
-        showInScript: false,
-      }),
+    ...(isDestructive
+      ? {
+          wrapApprovals: (base, clock) =>
+            new FlagConfirmation(base, {
+              kinds: ["host-apply"],
+              what: "deleting the old runtime's data or leftover migration copy",
+              names: !ctx.isInteractive && confirm !== undefined ? [confirm] : [],
+              hashes: approveHashes,
+              interactive: ctx.isInteractive,
+              print: ctx.stdout,
+              clock,
+              showInScript: false,
+            }),
+        }
+      : {}),
   });
 
   let appName: string | undefined;
@@ -465,9 +513,7 @@ export function register(program: Command, ctx: CliContext): void {
           result.plans.filter((entry) => entry.hasChanges);
         if (changing.length > 0) {
           const confirmFlag =
-            (mode === "finish" || mode === "discard") && appName !== undefined
-              ? ` --confirm ${appName}`
-              : "";
+            mode === "finish" || mode === "discard" ? ` --confirm ${appName ?? "<app>"}` : "";
           const approveCmd = `${command}${confirmFlag} ${changing.map((entry) => `--approve ${entry.hash}`).join(" ")}`;
           printPlanHashes(
             ctx,
