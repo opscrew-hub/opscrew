@@ -44,6 +44,8 @@ import {
   EDGE_PROJECT,
   EDGE_PROXIES,
   edgeProxy,
+  GAME_AGENT_PROXY_SERVICE,
+  GAME_AGENT_SERVICE,
   homeIpv6Proxied,
   homeMode,
   keepNewerPins,
@@ -56,6 +58,7 @@ import {
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { hasGameMigration } from "../game-migrate";
 import { readHomeNetwork, sshSourcesUnknown } from "../home/network";
 import { desiredHost, type OwnServerServices, ownTarget } from "../provision";
 import {
@@ -159,6 +162,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   previews: "The preview recipe, its key and its cleanup",
   "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
+  "game-migrate": "Game-server runtime migration between Docker and native LinuxGSM",
   linuxgsm:
     "Bare-metal LinuxGSM game server (its user, /srv/gamesrv, linuxgsm.sh and systemd unit)",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
@@ -936,6 +940,8 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       return [
         "The root-owned game-server bounds manifest (/etc/opscrew/game-agent) is missing or its SHA-256 differs from opscrew/plan.yaml.",
       ];
+    case "game-migrate":
+      return [];
     case "linuxgsm":
       // Its own host plan, compared by `linuxGsmDrift` (./linuxgsm).
       return [];
@@ -975,9 +981,17 @@ export function containerDifferences(
   deployed: boolean,
   server = APP_SERVER,
 ): HostDifference[] {
+  const gameMigrating = hasGameMigration(plan);
+  const gameServices = new Set(["app", GAME_AGENT_SERVICE, GAME_AGENT_PROXY_SERVICE]);
   const app = { area: "app" as const, restoredByProvision: false };
   const ofContainers = { ...app, title: "The app's containers" };
   if (containers.length === 0) {
+    if (
+      gameMigrating &&
+      componentStatus(plan, [], server).components.every((c) => gameServices.has(c.service))
+    ) {
+      return [];
+    }
     return deployed
       ? [
           {
@@ -994,6 +1008,7 @@ export function containerDifferences(
   if (deployed) {
     for (const { service, what, containers: count } of status.components) {
       if (count > 0) continue;
+      if (gameMigrating && gameServices.has(service)) continue;
       out.push({
         ...ofComponents,
         detail: `${upperFirst(what)} (${service}) is in opscrew/plan.yaml but has no container on the server. ${STARTS_COMPONENTS}`,
@@ -1001,6 +1016,7 @@ export function containerDifferences(
     }
   }
   for (const service of status.others) {
+    if (gameMigrating && gameServices.has(service)) continue;
     out.push({
       ...ofComponents,
       detail: `${service} runs on the server but is not a component in opscrew/plan.yaml any more (turned off or removed there): the next deploy removes it.`,
@@ -1008,7 +1024,10 @@ export function containerDifferences(
   }
   const oneShot = oneShotServices(plan);
   const stopped = containers
-    .filter((c) => !c.running && !oneShot.has(containerService(plan.app.name, c.name) ?? ""))
+    .filter((c) => {
+      const svc = containerService(plan.app.name, c.name) ?? "";
+      return !c.running && !oneShot.has(svc) && !(gameMigrating && gameServices.has(svc));
+    })
     .map((c) => c.name);
   if (stopped.length > 0) {
     out.push({
@@ -1076,7 +1095,14 @@ export function hostDifferences(
   } else if (!facts.record.apps.includes(app.name)) {
     out.push({ ...record, detail: `does not list the OpsCrew app "${app.name}".` });
   }
+  const gameMigrating = app.plan !== undefined && hasGameMigration(app.plan);
   for (const step of setup.steps) {
+    if (
+      gameMigrating &&
+      (step.id === "game-agent" || step.id === "linuxgsm" || step.id === "game-migrate")
+    ) {
+      continue;
+    }
     const ufwSince = step.id === "ufw" ? ufwSinceSetup(facts, step) : [];
     if (step.state === "change") {
       const details = stepDetails(facts, step, app.name, applied);

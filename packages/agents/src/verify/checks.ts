@@ -284,6 +284,13 @@ export function verifyHosts(plan: DeployPlan): string[] {
 export function siteUrl(plan: DeployPlan, server?: ServerAddress): string | undefined {
   const [host] = verifyHosts(plan);
   if (host) return `https://${host}`;
+  if (
+    plan.target.provider === "cloudflare-workers" &&
+    plan.target.workersDev &&
+    plan.deployment.url !== undefined
+  ) {
+    return plan.deployment.url;
+  }
   return server ? `http://${server.ipv4}` : undefined;
 }
 

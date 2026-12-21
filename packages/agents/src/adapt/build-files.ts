@@ -1,7 +1,9 @@
 import { join, posix } from "node:path";
 import { exists } from "@opscrew/core";
 import {
+  type CompiledRuntimeLanguage,
   type DockerAssetOptions,
+  type ElixirBuiltApp,
   filesFolder,
   imageDigest,
   type PythonServedApp,
@@ -17,10 +19,14 @@ import {
   type ProjectFacts,
   type RuntimeLanguage,
   requireWebProcess,
+  webProcessOf,
 } from "@opscrew/plan-schema";
+import { type CompiledBuiltAppPayload, compiledBuiltAppFor } from "../analyze/compiled";
+import { elixirBuiltApp } from "../analyze/elixir";
 import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
+import { isCompiledLanguage } from "../design/compiled-runtime";
 import { type PythonSources, pythonServedApp } from "../design/python-runtime";
 import { renderPhpImage, rendersPhpImage } from "./php-image";
 
@@ -52,6 +58,50 @@ export const BASELINE_MET =
   "meets OpsCrew's image baseline: a non-root user, base images pinned by digest, and no secret in ENV or ARG, not even a secret-named ARG without a value (secrets go in as BuildKit secret mounts)";
 
 /**
+ * Builds the exact {@link DockerAssetOptions} for a feature 088 compiled/JVM/CLR plan.
+ * Shared by both `renderDockerFiles` (`adapt`) and `compiledRuntimeDockerfileOf` (`design`) so
+ * pre-write verification in `design` renders the exact same artifact `adapt` writes (I1).
+ */
+export function compiledDockerAssetOptions(
+  facts: ProjectFacts,
+  plan: DeployPlan,
+  compiledApps: CompiledBuiltAppPayload,
+  overrides: {
+    dockerfile: boolean;
+    resolveImageDigest?: DockerAssetOptions["resolveImageDigest"];
+  },
+): DockerAssetOptions {
+  const supercronic = supercronicArch(plan);
+  const web =
+    webProcessOf(plan) === undefined
+      ? { port: facts.port ?? 8080, healthPath: "/" }
+      : requireWebProcess(plan, "the Dockerfile template");
+  return {
+    appPort: web.port,
+    healthPath: web.healthPath,
+    app: plan.app,
+    dockerfile: overrides.dockerfile,
+    ...(compiledApps.javaApp === undefined ? {} : { javaApp: compiledApps.javaApp }),
+    ...(compiledApps.dotnetApp === undefined ? {} : { dotnetApp: compiledApps.dotnetApp }),
+    ...(compiledApps.goApp === undefined ? {} : { goApp: compiledApps.goApp }),
+    ...(compiledApps.rustApp === undefined ? {} : { rustApp: compiledApps.rustApp }),
+    memoryMb: plan.app.memoryMb,
+    drainSeconds: plan.deploy.drainSeconds,
+    ...(supercronic === undefined ? {} : { supercronic }),
+    ...(overrides.dockerfile
+      ? {
+          sqliteFolder: sqliteFolder(plan),
+          filesFolder: filesFolder(plan),
+          volumeFolders: storageVolumeFolders(plan).map(({ name, folder }) => ({ name, folder })),
+        }
+      : {}),
+    ...(overrides.resolveImageDigest === undefined
+      ? {}
+      : { resolveImageDigest: overrides.resolveImageDigest }),
+  };
+}
+
+/**
  * `Dockerfile` (with `options.dockerfile`), `.dockerignore` and `.env.example` for the plan's app
  * (`renderDockerAssets`). A runtime image OpsCrew has no pin for (a declared non-default version)
  * is pinned by the digest its registry reports through `deps.fetch`; offline, or when the lookup
@@ -79,30 +129,49 @@ export async function renderDockerFiles(
   if (dockerfile && root !== undefined && rendersPhpImage(plan)) {
     return renderPhpDockerFiles(deps, root, facts, plan, warn);
   }
-  const supercronic = supercronicArch(plan);
-  const web = requireWebProcess(plan, "the Dockerfile template");
-  const pythonApp =
-    dockerfile && root !== undefined
-      ? await pythonServedApp(root, facts, plan.app.build)
+  const compiledLang: CompiledRuntimeLanguage | undefined =
+    plan.app.build?.builder === "generated-dockerfile" &&
+    isCompiledLanguage(plan.app.build.runtime.language)
+      ? plan.app.build.runtime.language
       : undefined;
-  const options: DockerAssetOptions = {
-    appPort: web.port,
-    healthPath: web.healthPath,
-    app: plan.app,
-    dockerfile,
-    ...(pythonApp === undefined ? {} : { pythonApp }),
-    // The cron service runs supercronic from the app's image.
-    ...(supercronic === undefined ? {} : { supercronic }),
-    // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
-    // Dockerfile builds.
-    ...(dockerfile
-      ? {
-          sqliteFolder: sqliteFolder(plan),
-          filesFolder: filesFolder(plan),
-          volumeFolders: storageVolumeFolders(plan).map(({ name, folder }) => ({ name, folder })),
-        }
-      : {}),
-  };
+  let options: DockerAssetOptions;
+  if (compiledLang !== undefined) {
+    const compiledApps: CompiledBuiltAppPayload =
+      dockerfile && root !== undefined ? await compiledBuiltAppFor(compiledLang, root, facts) : {};
+    options = compiledDockerAssetOptions(facts, plan, compiledApps, { dockerfile });
+  } else {
+    const supercronic = supercronicArch(plan);
+    const web = requireWebProcess(plan, "the Dockerfile template");
+    const pythonApp =
+      dockerfile && root !== undefined
+        ? await pythonServedApp(root, facts, plan.app.build)
+        : undefined;
+    const isElixir =
+      plan.app.build !== undefined
+        ? plan.app.build.runtime.language === "elixir"
+        : facts.languages.includes("elixir");
+    const elixirApp =
+      dockerfile && root !== undefined && isElixir ? await elixirBuiltApp(root, facts) : undefined;
+    options = {
+      appPort: web.port,
+      healthPath: web.healthPath,
+      app: plan.app,
+      dockerfile,
+      ...(pythonApp === undefined ? {} : { pythonApp }),
+      ...(elixirApp === undefined ? {} : { elixirApp }),
+      // The cron service runs supercronic from the app's image.
+      ...(supercronic === undefined ? {} : { supercronic }),
+      // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
+      // Dockerfile builds.
+      ...(dockerfile
+        ? {
+            sqliteFolder: sqliteFolder(plan),
+            filesFolder: filesFolder(plan),
+            volumeFolders: storageVolumeFolders(plan).map(({ name, folder }) => ({ name, folder })),
+          }
+        : {}),
+    };
+  }
   // The images the templates have no pin for, found by rendering once without digests.
   const unpinned = new Set<string>();
   renderDockerAssets(facts, {
@@ -195,6 +264,53 @@ export function pythonRuntimeDockerfileOf(
     resolveImageDigest: () => undefined,
     ...(pythonApp === undefined ? {} : { pythonApp }),
   });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * The Mix Release Dockerfile OpsCrew writes for an Elixir / Phoenix app (`app.build.runtime.language:
+ * "elixir"`), rendered offline with `elixirApp` from `detectElixirRuntime` so `design` verifies
+ * the Dockerfile renders cleanly before writing `plan.yaml`.
+ */
+export function elixirRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  app: NonNullable<DockerAssetOptions["app"]>,
+  port: number,
+  elixirApp: ElixirBuiltApp | undefined,
+): string {
+  const rendered = renderDockerAssets(facts, {
+    appPort: port,
+    healthPath: "/",
+    app,
+    dockerfile: true,
+    resolveImageDigest: () => undefined,
+    ...(elixirApp === undefined ? {} : { elixirApp }),
+  });
+  const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
+  if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
+  return dockerfile.content;
+}
+
+/**
+ * The hardened multi-stage Dockerfile OpsCrew writes for a Java/Kotlin, .NET, Go, or Rust app
+ * (`app.build.builder: "generated-dockerfile"`, feature 088), rendered offline through the same
+ * {@link compiledDockerAssetOptions} helper `adapt` uses so `design` verifies the exact artifact
+ * before writing `plan.yaml`.
+ */
+export function compiledRuntimeDockerfileOf(
+  facts: ProjectFacts,
+  plan: DeployPlan,
+  compiledApps: CompiledBuiltAppPayload,
+): string {
+  const rendered = renderDockerAssets(
+    facts,
+    compiledDockerAssetOptions(facts, plan, compiledApps, {
+      dockerfile: true,
+      resolveImageDigest: () => undefined,
+    }),
+  );
   const dockerfile = rendered.find((file) => posix.basename(file.path) === "Dockerfile");
   if (dockerfile === undefined) throw new Error("The renderer returned no Dockerfile.");
   return dockerfile.content;

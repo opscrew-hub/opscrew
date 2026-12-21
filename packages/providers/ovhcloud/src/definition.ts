@@ -1,5 +1,5 @@
 import type {
-  CloudProviderDefinition,
+  BuiltInCloudProviderDefinition,
   ModuleCall,
   PlannedFirewallRule,
   PlannedResourceJson,
@@ -155,7 +155,7 @@ const SECOPS: ProviderSecOps = {
 };
 
 /** OVHcloud Public Cloud, as OpsCrew creates servers there (ADR 0029). */
-export const definition: CloudProviderDefinition = {
+export const definition: BuiltInCloudProviderDefinition = {
   contractVersion: 1,
   id: declaration.id,
   displayName: "OVHcloud",
@@ -334,6 +334,7 @@ export const definition: CloudProviderDefinition = {
     },
     init: {
       fix: OVHCLOUD_CREDENTIALS_HINT,
+      tokenSteps: `In the OVHcloud control panel, create a service account (Identity and Access Management → Identities → Service accounts; see ${OVHCLOUD_CREDENTIALS_URL}) and give it an IAM policy scoped to your Public Cloud project (publicCloudProject:apiovh:*). Copy its client id, its client secret, your Public Cloud project's id, and your region endpoint (such as ovh-eu).`,
       scopeNote:
         " Limit the service account with an IAM policy (Identity and Access Management → Policies) whose only resource is your Public Cloud project and whose actions are publicCloudProject:apiovh:*, so it reaches nothing else in your account.",
     },

@@ -51,6 +51,7 @@ export type {
   ServiceSpec,
 } from "./catalog/types";
 export * from "./check";
+export * from "./compiled";
 export * from "./dependabot";
 export * from "./docker";
 export * from "./drill";
@@ -60,6 +61,30 @@ export {
   type VercelRoutingContext,
   type VercelRoutingTranslation,
 } from "./edge/vercel-routing";
+export {
+  ELIXIR_DEFAULT_PORT,
+  ELIXIR_RELEASE_TMP,
+  ELIXIR_RUNTIME_USER,
+  ELIXIR_STOP_BUFFER_SECONDS,
+  ELIXIR_TMPFS,
+  type ElixirAssetTool,
+  type ElixirBuiltApp,
+  type ElixirHttpServer,
+  type ElixirImageBuild,
+  type ElixirImageOptions,
+  elixirDockerfile,
+  elixirReleaseCommand,
+  elixirStopGraceSeconds,
+  resolveElixirVersions,
+  validateElixirAppName,
+} from "./elixir/dockerfile";
+export {
+  elixirKamalProxyFlags,
+  elixirReadOnly,
+  elixirTmpfs,
+  isElixirGeneratedImage,
+  isElixirPlan,
+} from "./elixir/server";
 export * from "./gitea";
 export * from "./headscale";
 export * from "./hosting";
@@ -179,9 +204,24 @@ export {
   hasRemoteServices,
   linuxGsmProcessCommand,
   linuxGsmService,
+  NATIVE_GAME_LOOPBACK,
+  type NativeLocalService,
   type NativeRemoteService,
+  nativeLocalServices,
   nativeRemoteServices,
 } from "./runtime/linuxgsm";
+export {
+  type LinuxGsmPortFileFormat,
+  type LinuxGsmPortFileTarget,
+  type LinuxGsmPortsCheckResult,
+  type LinuxGsmPortsDiff,
+  type LinuxGsmPortsErrorResult,
+  type LinuxGsmPortsHelper,
+  type LinuxGsmPortsInput,
+  type LinuxGsmPortsMode,
+  type LinuxGsmPortsWriteResult,
+  renderLinuxGsmPortsHelper,
+} from "./runtime/linuxgsm-ports";
 export { renderNativeGameAgentScript } from "./runtime/native-game-agent-script";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
@@ -259,6 +299,9 @@ export {
   FAILED_DEPLOY_DIR,
   KEPT_START_SCRIPT,
   MOVE_COPIED,
+  MOVE_COPIED_NOTICE_NO_WEB,
+  MOVE_HELD_TEST,
+  MOVE_HOLD_SENTINEL,
   MOVE_WAITING,
   PREVIOUS_RELEASE_RECORD,
   RELEASE_RECORD,

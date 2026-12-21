@@ -444,6 +444,92 @@ describe("design on Cloudflare's hosting", () => {
     });
   });
 
+  it("designs a static site on Cloudflare hosting without a domain on *.workers.dev", async () => {
+    const deps = await project({
+      example: "static-vite",
+      requirements: { domain: undefined, dnsProvider: "none" },
+    });
+    const result = await runDesign(deps);
+    expect(result.plan.target).toMatchObject({
+      provider: "cloudflare-workers",
+      mode: "workers-assets",
+      render: "static",
+      workersDev: true,
+      previewUrls: false,
+    });
+    expect(result.plan.dns).toEqual({ provider: "none", proxied: false, www: false });
+    expect(result.plan.security.wafCustomRules).toBe(false);
+    expect(result.options[0]?.summary).toContain("*.workers.dev");
+    expect(result.options[0]?.summary).toContain("opscrew domain connect");
+    expect(result.options[0]?.tradeoffs.some((t) => t.includes("target.workersDev: true"))).toBe(
+      true,
+    );
+  });
+
+  it("designs a static site on Cloudflare hosting with a custom domain (workersDev off, WAF on)", async () => {
+    const deps = await project({ example: "static-vite" });
+    const result = await runDesign(deps);
+    expect(result.plan.target).toMatchObject({
+      provider: "cloudflare-workers",
+      mode: "workers-assets",
+      render: "static",
+      workersDev: false,
+      previewUrls: false,
+    });
+    expect(result.plan.dns).toMatchObject({
+      provider: "cloudflare",
+      domain: DOMAIN,
+      proxied: true,
+    });
+    expect(result.plan.security.wafCustomRules).toBe(true);
+  });
+
+  it("turns workersDev off and wafCustomRules on when connecting a custom domain after workers.dev-only design", async () => {
+    const deps = await project({
+      example: "static-vite",
+      requirements: { domain: undefined, dnsProvider: "none" },
+    });
+    const first = await runDesign(deps);
+    expect(first.plan.target).toMatchObject({ workersDev: true });
+    expect(first.plan.security.wafCustomRules).toBe(false);
+
+    // User connects a custom domain on Cloudflare and re-runs design.
+    await writeArtifact(
+      "requirements",
+      deps.paths.files.requirements,
+      makeRequirements({
+        provider: "cloudflare-workers",
+        domain: DOMAIN,
+        dnsProvider: "cloudflare",
+      }),
+    );
+    const again = await createTestPhaseDeps({ root: deps.paths.root, env: deps.env });
+    const second = await runDesign(again);
+    expect(second.plan.dns).toMatchObject({
+      provider: "cloudflare",
+      domain: DOMAIN,
+      proxied: true,
+    });
+    expect(second.plan.target).toMatchObject({
+      provider: "cloudflare-workers",
+      workersDev: false,
+    });
+    expect(second.plan.security.wafCustomRules).toBe(true);
+    expect(again.reporter.text()).toContain("target.workersDev is turned off");
+    expect(again.reporter.text()).toContain("security.wafCustomRules is turned on");
+  });
+
+  it("keeps GitHub Pages refusing a missing domain", async () => {
+    const deps = await project({
+      example: "static-vite",
+      requirements: { provider: "github-pages", domain: undefined, dnsProvider: "none" },
+    });
+    await expect(runDesign(deps)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("GitHub Pages is not offered for this app"),
+    });
+  });
+
   it("warns about a secret whose name has a public prefix", async () => {
     const deps = await project({
       example: "static-vite",

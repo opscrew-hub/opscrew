@@ -1,0 +1,33 @@
+FROM debian:12-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends iproute2 procps sudo python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -s /bin/sh deploy \
+    && useradd --system --home-dir /srv/gamesrv/test --no-create-home --shell /usr/sbin/nologin gamesrv-test \
+    && mkdir -p /opt/opscrew-gm /var/lib/opscrew-stub /srv/gamesrv /srv/opscrew /etc/opscrew /etc/systemd/system
+
+COPY udp-game.py /opt/opscrew-gm/udp-game.py
+COPY stub-common.py /opt/opscrew-gm/stub_common.py
+COPY stub-runuser-kill.py /opt/opscrew-gm/stub-runuser-kill.py
+COPY synthetic-linuxgsm.sh /opt/opscrew-gm/synthetic-linuxgsm.sh
+COPY stub-systemctl.py /usr/local/bin/systemctl
+COPY stub-docker.py /usr/local/bin/docker
+COPY stub-apt-get.sh /usr/local/bin/apt-get
+COPY stub-dpkg.sh /usr/local/bin/dpkg
+COPY stub-curl.sh /usr/local/bin/curl
+
+RUN chmod 0755 \
+      /opt/opscrew-gm/udp-game.py \
+      /opt/opscrew-gm/stub-runuser-kill.py \
+      /opt/opscrew-gm/synthetic-linuxgsm.sh \
+      /usr/local/bin/systemctl \
+      /usr/local/bin/docker \
+      /usr/local/bin/apt-get \
+      /usr/local/bin/dpkg \
+      /usr/local/bin/curl \
+    && chmod 0644 /opt/opscrew-gm/stub_common.py
+
+CMD ["sleep", "infinity"]

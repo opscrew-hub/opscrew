@@ -21,7 +21,7 @@ import {
   requireGitRepo,
 } from "../shared";
 import { firstAppFolderNeeded } from "../shares/reference";
-import { requireNoPreviews, requireNoRetarget } from "./checks";
+import { requireNoGameMigrationInEnvs, requireNoPreviews, requireNoRetarget } from "./checks";
 import { readMoveRecords, recordedMove } from "./record";
 import { A_TOKEN_VAR, B_TOKEN_VAR, bug, MOVE_COMMAND, refusal } from "./texts";
 import type {
@@ -348,6 +348,7 @@ export async function openMoveSession(
   await requireNoPreviews(paths);
   await requireNoRetarget(paths, all);
   await requireFirstAppFolder(all, command);
+  await requireNoGameMigrationInEnvs(paths, all);
   const again = `then run \`${command}\` again`;
   const aToken = requireToken(
     deps,

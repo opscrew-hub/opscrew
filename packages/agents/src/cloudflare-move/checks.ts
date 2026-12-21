@@ -15,6 +15,7 @@ import {
 import { listText, type ProjectPaths } from "@opscrew/core";
 import { isMoveReady, opscrewRecordNames, tunnelMode, usesTunnel } from "@opscrew/iac-templates";
 import { type DeployPlan, previewEnvironmentOf, snapshotOffsiteOf } from "@opscrew/plan-schema";
+import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { UPDATER_RECORD_COMMENT } from "../home/records";
 import { portainerCloudflare } from "../provision/credentials";
 import {
@@ -64,6 +65,17 @@ export async function requireNoRetarget(
     `${moving.plan.app.name} is moving to another server, and a move to another Cloudflare account waits until that move is finished or aborted.`,
     `Run \`opscrew retarget${flag}\` to the end (or \`opscrew retarget --abort${flag}\`), then start this move again.`,
   );
+}
+
+/** Stops while an environment of the app has a game-server runtime migration in progress (FR-9270). */
+export async function requireNoGameMigrationInEnvs(
+  paths: ProjectPaths,
+  environments: readonly MoveEnvironment[],
+): Promise<void> {
+  const moving = environments.find((env) => hasGameMigration(env.plan));
+  if (moving === undefined) return;
+  const { flag } = await planWhere(paths.root, moving.plan);
+  requireNoGameMigration(moving.plan, MOVE_COMMAND, { flags: flag });
 }
 
 /**

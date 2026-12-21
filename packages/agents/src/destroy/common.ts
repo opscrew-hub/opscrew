@@ -173,7 +173,9 @@ export async function checkCloudflare(
   plan: DeployPlan,
   services: DestroyServices,
 ): Promise<boolean> {
-  if (plan.dns.provider !== "cloudflare") return false;
+  if (plan.dns.provider !== "cloudflare" && plan.target.provider !== "cloudflare-workers") {
+    return false;
+  }
   const connector = cloudflareConnector(deps);
   const requirement = connector.credentials;
   const api = services.cloudflare === undefined ? (connector.client ?? null) : services.cloudflare;

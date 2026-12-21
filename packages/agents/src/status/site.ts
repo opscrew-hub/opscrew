@@ -17,7 +17,7 @@ import type { CloudflareWorkersDeployTarget, DeployPlan } from "@opscrew/plan-sc
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { setupCloudflare } from "../provision/credentials";
+import { setupCloudflare, setupCloudflareAccount } from "../provision/credentials";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import type { ProvisionServices } from "../provision/types";
 import type { VersionView } from "../rollback/types";
@@ -223,11 +223,16 @@ async function cloudflareLines(
   const services = options.services ?? {};
   const { worker } = target;
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  const cloudflare = await setupCloudflare(deps, plan, services, { foreignRecords: "report" });
-  // The schema gives every plan on Cloudflare's hosting a domain on Cloudflare.
-  if (cloudflare === undefined) throw new Error("A Cloudflare hosting plan without a domain.");
+  const noDomain = plan.dns.provider === "none";
+  const cloudflare = noDomain
+    ? undefined
+    : await setupCloudflare(deps, plan, services, { foreignRecords: "report" });
+  if (!noDomain && cloudflare === undefined) {
+    throw new Error("A Cloudflare hosting plan without a domain.");
+  }
   const client: CloudflareClient = sharedCloudflareClient(deps, services);
-  const { accountId } = cloudflare;
+  const accountId =
+    cloudflare?.accountId ?? (await setupCloudflareAccount(deps, services, { plan })).accountId;
   deps.reporter.step(
     "Reading the Worker's deployments and custom domains at Cloudflare (read-only)",
   );

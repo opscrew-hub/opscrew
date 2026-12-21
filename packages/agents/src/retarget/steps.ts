@@ -1,6 +1,8 @@
 import { rm } from "node:fs/promises";
 import { join, posix } from "node:path";
+import type { GitClient } from "@opscrew/connector-github";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
+import type { AuditInput, PhaseName } from "@opscrew/contracts";
 import {
   formatMoney,
   isUserFacingError,
@@ -27,6 +29,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { checkReachesOverSsh, renderedCheckKeyLine } from "../check/provision";
+import type { PhaseDeps } from "../context";
 import { orderPageBackupsText, orderPageProviders } from "../design/backups";
 import { setupFeeOf } from "../design/cost";
 import { workflowBranch } from "../environments/branches";
@@ -35,6 +38,8 @@ import {
   buildAppEnvironment,
   deploySecrets,
   deploySecretsStoredFor,
+  type GitHubSetup,
+  type PublishPhase,
   providerBucket,
   publishDeploySetup,
   requireStorageKey,
@@ -85,7 +90,7 @@ import {
 } from "./session";
 import { composeProject, moveSide, sideTarget, sideWords } from "./sides";
 import { ABORT_COMMAND, approveCommand, providerWords, RUN_COMMAND } from "./texts";
-import type { RetargetOptions, RetargetResult } from "./types";
+import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 import { copiesData } from "./window";
 
 const WORKFLOW_WAIT_MS = 30 * 60_000;
@@ -550,28 +555,45 @@ export function normalised(text: string): string {
   return text.replace(/\r\n/g, "\n").trimEnd();
 }
 
-/** Fetch the branch once so all referenced scripts are read from the same fetched tree. */
-export async function deploymentBranchFiles(
-  session: Pick<MoveSession, "deps">,
+/** A fetched deploy branch pinned to one commit SHA, with a reader scoped to that exact commit. */
+export interface DeploymentBranchSnapshot {
+  /** The resolved commit SHA (40 or 64 hex characters), or `undefined` when the branch could not be fetched. */
+  readonly sha: string | undefined;
+  readonly read: (path: string) => Promise<string | undefined>;
+}
+
+/** Fetches `branch` once, pins its commit SHA, and returns a file reader bound to that commit. */
+export async function deploymentBranchSnapshot(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
   branch: string,
-): Promise<(path: string) => Promise<string | undefined>> {
-  const { deps } = session;
+): Promise<DeploymentBranchSnapshot> {
   const git = (args: string[]) => deps.runner.run("git", ["-C", deps.paths.root, ...args]);
   const url = (await git(["remote", "get-url", "--push", "origin"])).stdout.trim();
   // A URL that looks like an option is never passed as one; the remote's name is used instead.
   const remote = url === "" || url.startsWith("-") ? "origin" : url;
   if ((await git(["fetch", "--quiet", remote, `refs/heads/${branch}`])).exitCode !== 0) {
-    return async () => undefined;
+    return { sha: undefined, read: async () => undefined };
   }
   const resolved = await git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"]);
   const sha = resolved.stdout.trim();
   if (resolved.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) {
-    return async () => undefined;
+    return { sha: undefined, read: async () => undefined };
   }
-  return async (path) => {
-    const shown = await git(["show", `${sha}:${path}`]);
-    return shown.exitCode === 0 ? shown.stdout : undefined;
+  return {
+    sha,
+    read: async (path) => {
+      const shown = await git(["show", `${sha}:${path}`]);
+      return shown.exitCode === 0 ? shown.stdout : undefined;
+    },
   };
+}
+
+/** Fetch the branch once so all referenced scripts are read from the same fetched tree. */
+export async function deploymentBranchFiles(
+  session: Pick<MoveSession, "deps">,
+  branch: string,
+): Promise<(path: string) => Promise<string | undefined>> {
+  return (await deploymentBranchSnapshot(session.deps, branch)).read;
 }
 
 /**
@@ -586,25 +608,44 @@ function deployFiles(files: readonly RenderedFile[]): RenderedFile[] {
 /** Where a side's deploy files stand on GitHub against the ones a plan renders. */
 export type DeployFilesProposal =
   | { kind: "merged" }
-  | { kind: "proposed"; merge: string; branch: string }
+  | { kind: "proposed"; merge: string; branch: string; prUrl?: string | undefined }
   | { kind: "waiting"; why: string[]; branch: string };
 
+/** Inputs for {@link proposeRenderedDeployFiles} (session-free GitHub deploy-file proposal). */
+export interface ProposeRenderedDeployFilesInput {
+  readonly deps: PhaseDeps;
+  readonly git: GitClient;
+  readonly github: GitHubSetup;
+  readonly plan: DeployPlan;
+  /** Rendered files for `plan` (filtered to `workflow` and `runtime` files here). */
+  readonly files: readonly RenderedFile[];
+  /** Optional target deploy branch override (defaults to `workflowBranch(plan, github.defaultBranch)`). */
+  readonly branch?: string | undefined;
+  /** Optional branch file reader (defaults to fetching `branch` via {@link deploymentBranchSnapshot}). */
+  readonly readBranchFile?: ((path: string) => Promise<string | undefined>) | undefined;
+  /** Phase recorded in `publishDeploySetup` (default `"retarget"`). */
+  readonly phase?: PublishPhase | undefined;
+}
+
 /**
- * Proposes `plan`'s rendered deploy files that GitHub's branch does not hold in one pull request
- * (newer image and action pins there, Dependabot's, are kept): `merged` when it holds them all. `waiting`
- * when an earlier run's pull request is in the way (this clone is on its branch). `login` is the
- * slot of the user's own server whose SSH port the workflow uses.
+ * Session-free GitHub part of {@link proposeDeployFiles}: compares `files`' deploy files against
+ * the deploy branch (preserving newer image/action pins), writes differing files, and publishes
+ * them in one pull request. Returns `merged` when the branch already holds them all, `proposed`
+ * when a pull request (or branch) was opened, or `waiting` when an earlier pull request is in the
+ * way.
  */
-export async function proposeDeployFiles(
-  session: MoveSession,
-  plan: DeployPlan,
-  login: "own" | "fromOwn" = "own",
+export async function proposeRenderedDeployFiles(
+  input: ProposeRenderedDeployFilesInput,
 ): Promise<DeployFilesProposal> {
-  const { deps } = session;
-  const branch = workflowBranch(plan, session.github.defaultBranch);
-  const read = await deploymentBranchFiles(session, branch);
+  const { deps, git, github, plan, files } = input;
+  const branch = input.branch ?? workflowBranch(plan, github.defaultBranch);
+  const effectivePlan: DeployPlan =
+    input.branch !== undefined && input.branch !== plan.cicd.branch
+      ? { ...plan, cicd: { ...plan.cicd, branch: input.branch } }
+      : plan;
+  const read = input.readBranchFile ?? (await deploymentBranchSnapshot(deps, branch)).read;
   const differing: RenderedFile[] = [];
-  for (const file of deployFiles(await renderFiles(session, undefined, plan, login))) {
+  for (const file of deployFiles(files)) {
     const committed = await read(file.path);
     const prepared = prepareRenderedFile(file, committed, deps.version);
     if (committed === undefined || !sameRenderedCopy(committed, prepared)) {
@@ -615,16 +656,17 @@ export async function proposeDeployFiles(
   await writeRenderedFiles(deps.paths.root, differing, { version: deps.version });
   try {
     const published = await publishDeploySetup(deps, {
-      git: session.git,
-      github: session.github,
-      plan,
+      git,
+      github,
+      plan: effectivePlan,
       paths: differing.map((file) => file.path),
       push: true,
-      phase: "retarget",
+      phase: input.phase ?? "retarget",
     });
     return {
       kind: "proposed",
       branch,
+      ...(published.prUrl !== undefined ? { prUrl: published.prUrl } : {}),
       merge: published.prUrl
         ? `Merge ${published.prUrl}`
         : `Push the branch ${published.branch} and merge it into ${branch}`,
@@ -640,6 +682,27 @@ export async function proposeDeployFiles(
       ],
     };
   }
+}
+
+/**
+ * Proposes `plan`'s rendered deploy files that GitHub's branch does not hold in one pull request
+ * (newer image and action pins there, Dependabot's, are kept): `merged` when it holds them all. `waiting`
+ * when an earlier run's pull request is in the way (this clone is on its branch). `login` is the
+ * slot of the user's own server whose SSH port the workflow uses.
+ */
+export async function proposeDeployFiles(
+  session: MoveSession,
+  plan: DeployPlan,
+  login: "own" | "fromOwn" = "own",
+): Promise<DeployFilesProposal> {
+  return proposeRenderedDeployFiles({
+    deps: session.deps,
+    git: session.git,
+    github: session.github,
+    plan,
+    files: await renderFiles(session, undefined, plan, login),
+    phase: "retarget",
+  });
 }
 
 /**
@@ -769,10 +832,45 @@ function firstDeploy(session: MoveSession): DeployRun {
   };
 }
 
-/** Dispatches the deploy workflow on the plan's branch for `how` and waits for it to succeed. */
-export async function runDeployWorkflow(session: MoveSession, how: DeployRun): Promise<void> {
-  const { deps, plan, githubApi } = session;
-  const { owner, repo } = session.github;
+/** Inputs for {@link dispatchAndWaitDeployWorkflow} (session-free GitHub deploy dispatch). */
+export interface DispatchDeployWorkflowInput {
+  readonly deps: Pick<PhaseDeps, "audit" | "reporter" | "redactor">;
+  readonly github: {
+    readonly api: Pick<RetargetGitHubApi, "dispatchWorkflow" | "waitForWorkflowRun">;
+    readonly owner: string;
+    readonly repo: string;
+  };
+  readonly plan: DeployPlan;
+  readonly how: DeployRun;
+  /** Audit phase (default `"retarget"`). */
+  readonly phase?: PhaseName | undefined;
+  /** Command named in failure hint when dispatch/wait fails (default `RUN_COMMAND`). */
+  readonly againCommand?: string | undefined;
+  /** Abort command named in failure hint when dispatch/wait fails (default `ABORT_COMMAND`). */
+  readonly abortCommand?: string | undefined;
+  /** Optional custom audit writer (defaults to `deps.audit.append` with `actor: "opscrew"`). */
+  readonly recordAudit?:
+    | ((entry: Omit<AuditInput, "actor" | "phase">) => Promise<void>)
+    | undefined;
+}
+
+/**
+ * Session-free GitHub part of {@link runDeployWorkflow}: dispatches `plan`'s deploy workflow on
+ * its branch with `how.inputs`, audits dispatch and completion, and waits for success.
+ */
+export async function dispatchAndWaitDeployWorkflow(
+  input: DispatchDeployWorkflowInput,
+): Promise<void> {
+  const { deps, plan, how } = input;
+  const { api: githubApi, owner, repo } = input.github;
+  const phase = input.phase ?? "retarget";
+  const again = input.againCommand ?? RUN_COMMAND;
+  const abort = input.abortCommand ?? ABORT_COMMAND;
+  const recordAudit =
+    input.recordAudit ??
+    ((entry: Omit<AuditInput, "actor" | "phase">) =>
+      deps.audit.append({ actor: "opscrew", phase, ...entry }));
+
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = plan.cicd.branch;
   const digest = how.inputs[ROLLBACK_INPUTS.digest];
@@ -787,7 +885,7 @@ export async function runDeployWorkflow(session: MoveSession, how: DeployRun): P
       branch,
       how.inputs,
       () =>
-        auditMove(session, {
+        recordAudit({
           kind: "provider-call",
           action: "dispatch workflow",
           target: `${owner}/${repo}`,
@@ -810,12 +908,12 @@ export async function runDeployWorkflow(session: MoveSession, how: DeployRun): P
       codeOf(error),
       deps.redactor.redact(`Running the deploy workflow failed: ${reasonOf(error)}. ${how.still}`),
       {
-        hint: `${hintOf(error)}Check the workflow in your repository's Actions tab, then run \`${RUN_COMMAND}\` again, or \`${ABORT_COMMAND}\` to undo the move.`,
+        hint: `${hintOf(error)}Check the workflow in your repository's Actions tab, then run \`${again}\` again, or \`${abort}\` to undo the move.`,
       },
     );
   }
   const ok = run.conclusion === "success";
-  await auditMove(session, {
+  await recordAudit({
     kind: "provider-call",
     action: "deploy workflow",
     target: run.htmlUrl,
@@ -830,6 +928,24 @@ export async function runDeployWorkflow(session: MoveSession, how: DeployRun): P
     );
   }
   deps.reporter.success(`The deploy workflow succeeded (${run.htmlUrl}).`);
+}
+
+/** Dispatches the deploy workflow on the plan's branch for `how` and waits for it to succeed. */
+export async function runDeployWorkflow(session: MoveSession, how: DeployRun): Promise<void> {
+  return dispatchAndWaitDeployWorkflow({
+    deps: session.deps,
+    github: {
+      api: session.githubApi,
+      owner: session.github.owner,
+      repo: session.github.repo,
+    },
+    plan: session.plan,
+    how,
+    phase: "retarget",
+    againCommand: RUN_COMMAND,
+    abortCommand: ABORT_COMMAND,
+    recordAudit: (entry) => auditMove(session, entry),
+  });
 }
 
 /**

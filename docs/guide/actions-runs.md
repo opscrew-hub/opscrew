@@ -100,6 +100,66 @@ environment under `opscrew/environments/<env>/secrets.sops.json`):
 npx opscrew secrets restore --from-env --use-copy --report hydrate-report.json
 ```
 
+## Preparing a Dockerfile in Actions (`opscrew adapt --no-ai --yes`)
+
+`report.json` (`--report <path>` / `OPSCREW_REPORT_PATH`) is the sole machine-readable error channel
+for CLI runs (`stderr` prints human-readable lines only, not `::error::` workflow annotations). When
+`opscrew provision --plan-only` runs before the app's `Dockerfile` is committed, `report.json`
+records `failure.code: "DOCKERFILE_NOT_COMMITTED"` with `failure.hint` and `nextSteps` pointing to
+`opscrew adapt`.
+
+Running `opscrew adapt --no-ai --yes` inside a GitHub Actions job is a supported non-interactive
+path to commit the deterministic build files (`Dockerfile`, `.dockerignore`, `.env.example`,
+runtime version file, and supported framework edits) and open a pull request, with zero model calls
+and no AI key required. `--yes` covers only the three non-infrastructure prompts `adapt` asks for
+(`repo-write`, `git-push`, `pull-request`); it never approves infrastructure plans.
+
+To run `opscrew adapt --no-ai --yes` in GitHub Actions, the job still needs:
+
+- **A checked-out branch with a clean working tree** (uncommitted files outside `opscrew/` and
+  `.opscrew/` cause `adapt` to stop before touching anything).
+- **A git author identity** (`git config user.name` and `git config user.email`), because
+  GitHub-hosted runners do not configure one by default and `adapt` shells out to `git commit`.
+- **A token that can push branches and open pull requests:**
+  - Grant `permissions: { contents: write, pull-requests: write }` to the job (or supply a PAT /
+    GitHub App token to `actions/checkout` and as `GITHUB_TOKEN` / `GH_TOKEN`). `adapt` pushes with
+    `git push` and opens the PR via the GitHub API using `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`.
+  - When using the job's `GITHUB_TOKEN`, enable **Settings → Actions → General → Workflow
+    permissions → Allow GitHub Actions to create and approve pull requests** in the repository
+    settings (a PAT or GitHub App token bypasses that setting).
+  - **CI checks caveat:** a pull request opened with the default `GITHUB_TOKEN` does not trigger
+    `pull_request` or `push` workflows. Use a PAT or GitHub App token if your branch protection
+    rules require CI checks to run on the adapt pull request.
+- **When `--no-ai` cannot generate a file deterministically:** if the app's framework has no
+  deterministic Dockerfile template (or needs custom edits such as an unrecognized health route),
+  `adapt --no-ai` leaves those items `pending` in `opscrew/plan.yaml` and prints manual instructions
+  (and includes them in the PR body, or stops with nothing to commit if no deterministic files could
+  be written). In that case, commit a `Dockerfile` yourself or run `opscrew adapt` with an AI model
+  before running `opscrew provision --plan-only` again.
+- **Merge the pull request before re-running `provision`:** `adapt` opens the pull request and
+  never merges it; once merged, run `opscrew provision --plan-only` from the updated branch.
+
+```yaml
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  adapt:
+    runs-on: ubuntu-latest
+    env:
+      OPSCREW_ACTIONS_RUN: "1"
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # or a PAT / GitHub App token so CI checks run on the PR
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ env.GITHUB_TOKEN }}
+      - run: |
+          git config user.name "opscrew-bot"
+          git config user.email "opscrew-bot@users.noreply.github.com"
+      - run: npx opscrew --report opscrew-report.json adapt --no-ai --yes
+```
+
 ## AI keys and runner costs
 
 - **Anthropic / OpenAI without static keys:** both Anthropic Console and OpenAI support Workload

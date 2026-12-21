@@ -1,0 +1,147 @@
+/**
+ * Feature 088 (T8805): Hardened multi-stage Dockerfile renderer for Go applications.
+ *
+ * - Default (`CGO_ENABLED=0`): `golang:<minor>-alpine` with `-trimpath -ldflags="-s -w"` ->
+ *   digest-pinned zero-shell `gcr.io/distroless/static-debian12:nonroot` (uid 65532).
+ * - Opt-in CGO (`goCgoEnabled: true`): `golang:<minor>-bookworm` (Debian 12 glibc) ->
+ *   digest-pinned zero-shell `gcr.io/distroless/base-debian12:nonroot` (uid 65532, matching glibc).
+ * - Plan-derived `GOMEMLIMIT` (85% of `app.memoryMb`) rendered directly into `ENV` because
+ *   distroless has no shell entrypoint to inspect cgroup memory at startup.
+ * - Exec-form `ENTRYPOINT ["/app/app"]` runs directly as PID 1 for `signal.Notify(SIGTERM)` drain.
+ */
+import { OpsCrewError } from "@opscrew/core";
+import type { ProjectFacts } from "@opscrew/plan-schema";
+import { type ResolveImageDigest, tagOnlyNote } from "../docker/images";
+import {
+  appDirectory,
+  copy,
+  envLine,
+  type KeptFolders,
+  runAs,
+  supercronic,
+} from "../docker/stacks";
+import { IMAGES, type PinArch } from "../pins";
+import { goBuilderImage, goMinor, goRuntimeImage } from "./images";
+import { DISTROLESS_NONROOT_USER, goMemLimit } from "./server";
+
+/**
+ * What detection found in a Go repository (`detectGoRuntime` shape, copied since
+ * `@opscrew/iac-templates` does not depend on `@opscrew/detect`).
+ */
+export interface GoBuiltApp {
+  hasGoMod?: boolean | undefined;
+  modulePath?: string | undefined;
+  goVersion?: string | undefined;
+  /** App-relative directories containing `package main` (e.g. `["."]` or `["cmd/server"]`). */
+  mainPackages?: readonly string[] | undefined;
+  cgoNeeded?: boolean | undefined;
+  cgoEvidence?: readonly string[] | undefined;
+  migrations?: readonly ("goose" | "golang-migrate" | "gorm-automigrate")[] | undefined;
+}
+
+/** The `app.build` fields {@link goDockerfile} reads. */
+export interface GoImageBuild {
+  goCgoEnabled?: boolean | undefined;
+  runtime?: { language: string; version?: string | undefined } | undefined;
+}
+
+/** Options for {@link goDockerfile}. */
+export interface GoImageOptions {
+  build?: GoImageBuild | undefined;
+  app?: GoBuiltApp | undefined;
+  /** Port the HTTP server listens on inside the container (default 8080). */
+  port?: number | undefined;
+  /** Plan memory budget in MiB for computing `GOMEMLIMIT` (default 512). */
+  memoryMb?: number | undefined;
+  /** The app's plan path, referenced in Dockerfile comments. */
+  planFile: string;
+  /** Architecture for supercronic when the plan has cron jobs. */
+  cron?: PinArch | undefined;
+  kept?: KeptFolders | undefined;
+  resolveImageDigest?: ResolveImageDigest | undefined;
+}
+
+const DEFAULT_GO_PORT = 8080;
+const DEFAULT_MEMORY_MB = 512;
+const PREFERRED_MAIN_DIRS = [".", "cmd/server", "cmd/api", "cmd/web", "cmd/app"];
+const SAFE_PKG_PATH = /^[A-Za-z0-9._/@+-]+$/;
+
+function selectMainTarget(mainPackages: readonly string[] | undefined): string {
+  if (!mainPackages || mainPackages.length === 0) return ".";
+  for (const preferred of PREFERRED_MAIN_DIRS) {
+    if (mainPackages.includes(preferred)) {
+      return preferred === "." ? "." : `./${preferred}`;
+    }
+  }
+  const chosen = mainPackages[0] ?? ".";
+  const cleaned = chosen.replace(/^\.\//, "");
+  if (cleaned === "." || cleaned === "") return ".";
+  if (cleaned.includes("..") || cleaned.startsWith("/") || !SAFE_PKG_PATH.test(cleaned)) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid Go main package path "${chosen}".`, {
+      hint: "Main package paths must be relative directories inside the module.",
+    });
+  }
+  return `./${cleaned}`;
+}
+
+/**
+ * Renders a hardened multi-stage Dockerfile for a Go application.
+ */
+export function goDockerfile(facts: ProjectFacts, options: GoImageOptions): string {
+  const app = options.app;
+  const build = options.build;
+  const dir = appDirectory(facts);
+  const from = (path: string) => (dir === "." ? path : `${dir}/${path}`);
+  const cgo = build?.goCgoEnabled === true;
+  const minor = goMinor(facts, build, app?.goVersion);
+  const port = options.port ?? facts.port ?? DEFAULT_GO_PORT;
+  const memoryMb = options.memoryMb ?? DEFAULT_MEMORY_MB;
+  const isHttp = facts.appKind !== "worker";
+  const kept = options.kept ?? {};
+  const target = selectMainTarget(app?.mainPackages);
+
+  const builder = goBuilderImage(minor, cgo, options.resolveImageDigest);
+  const runtime = goRuntimeImage(cgo);
+
+  const tagNotes = tagOnlyNote(builder, "builder FROM line");
+
+  const buildCmd = cgo
+    ? `RUN CGO_ENABLED=1 GOOS=\${TARGETOS} GOARCH=\${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/app ${target}`
+    : `RUN CGO_ENABLED=0 GOOS=\${TARGETOS} GOARCH=\${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/app ${target}`;
+
+  const runtimeEnv: Record<string, string> = {
+    GOMEMLIMIT: goMemLimit(memoryMb),
+    ...(isHttp ? { PORT: String(port) } : {}),
+  };
+
+  return [
+    `# syntax=${IMAGES.dockerfileSyntax.ref}`,
+    `# Generated by OpsCrew (go-${cgo ? "cgo" : "static"}). You own this file: edit it freely; OpsCrew only creates it`,
+    "# when it is missing.",
+    ...tagNotes,
+    ...(dir === "."
+      ? []
+      : [`# Built from the repository root; only ${dir} is copied into the build stage.`]),
+    "",
+    `FROM ${builder.ref} AS build`,
+    "ARG TARGETOS=linux",
+    "ARG TARGETARCH",
+    "WORKDIR /src",
+    copy("COPY", [from("go.mod"), from("go.sum*")], "./"),
+    "RUN go mod download",
+    copy("COPY", [dir], "."),
+    buildCmd,
+    "",
+    `FROM ${runtime.ref} AS runtime`,
+    "WORKDIR /app",
+    ...supercronic(options.cron, options.planFile),
+    `# Soft Go GC limit derived from 85% of the plan memory budget (${memoryMb} MiB) in ${options.planFile}.`,
+    envLine(runtimeEnv),
+    `COPY --from=build --chown=${DISTROLESS_NONROOT_USER} /out/app /app/app`,
+    ...runAs(DISTROLESS_NONROOT_USER, kept, options.planFile),
+    ...(isHttp ? [`EXPOSE ${port}`] : []),
+    "# Exec-form ENTRYPOINT runs directly as PID 1 so signal.Notify(SIGTERM) drains in-flight requests (zero shell).",
+    'ENTRYPOINT ["/app/app"]',
+    "",
+  ].join("\n");
+}

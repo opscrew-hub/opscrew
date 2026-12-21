@@ -24,7 +24,14 @@ import { recordedAppDir } from "../apps/record";
 import type { PhaseDeps } from "../context";
 import { readDeclared } from "../declared";
 import { runPhase } from "../shared/phase-status";
+import {
+  compiledAnalyzeRisks,
+  compiledRuntimeSignals,
+  hasCompiledLanguageFacts,
+  withCompiledFacts,
+} from "./compiled";
 import { appDetectOptions } from "./detect-options";
+import { elixirAnalyzeRisks, elixirRuntimeSignals, withElixirFacts } from "./elixir";
 import { renderArchitectureMarkdown } from "./markdown";
 import { phpRuntimeSignals, withWordPressFacts, wordPressDatabaseRisk } from "./php";
 import { ANALYST_SYSTEM_PROMPT, buildAnalystPrompt } from "./prompts";
@@ -180,15 +187,31 @@ export async function runAnalyze(
     const php = detection.facts.languages.includes("php")
       ? await phpRuntimeSignals(paths.root, detection.facts.appDir)
       : undefined;
-    const detected = php === undefined ? detection.facts : withWordPressFacts(detection.facts, php);
+    const elixir = detection.facts.languages.includes("elixir")
+      ? await elixirRuntimeSignals(paths.root, detection.facts.appDir)
+      : undefined;
+    const compiled = hasCompiledLanguageFacts(detection.facts)
+      ? await compiledRuntimeSignals(paths.root, detection.facts.appDir)
+      : undefined;
+    const withPhp = php === undefined ? detection.facts : withWordPressFacts(detection.facts, php);
+    const withElixir = elixir === undefined ? withPhp : withElixirFacts(withPhp, elixir);
+    const detected = compiled === undefined ? withElixir : withCompiledFacts(withElixir, compiled);
     const summarizeOptions = { appCandidates: detection.appCandidates };
     const summarized = summarizeFacts(detected, summarizeOptions);
     // A WordPress site's PostgreSQL replaced with MySQL is said with the risks.
     const replaced = php === undefined ? undefined : wordPressDatabaseRisk(detection.facts, php);
+    const elixirRisks = elixir === undefined ? [] : elixirAnalyzeRisks(detected, elixir);
+    const compiledRisks =
+      compiled === undefined ? [] : await compiledAnalyzeRisks(paths.root, detected, compiled);
+    const extraRisks = [
+      ...(replaced === undefined ? [] : [replaced]),
+      ...elixirRisks,
+      ...compiledRisks,
+    ];
     const deterministic =
-      replaced === undefined
+      extraRisks.length === 0
         ? summarized
-        : { ...summarized, risks: [...summarized.risks, replaced] };
+        : { ...summarized, risks: [...summarized.risks, ...extraRisks] };
     let architecture: Architecture = {
       schemaVersion: 1,
       generatedAt: deps.clock.now().toISOString(),

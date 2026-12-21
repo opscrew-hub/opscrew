@@ -1,15 +1,17 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { CheckResult, CommandResult } from "@opscrew/contracts";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { publishedOnNetwork, renderCompose } from "@opscrew/iac-templates";
+import { APP_SERVER, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { hostPlanFile, keepServerSetup } from "../shared/host-plan";
 import { updateServerAddresses } from "../shared/server-record";
 import { APP_HOST, DATA_HOST, splitWorld } from "../status/__fixtures__/split";
 import { HOST_KEY, ScriptedRunner } from "../testing";
 import { type RunSecureOptions, runSecure } from "./run";
-import type { NetworkFilterReader } from "./servers";
+import { type NetworkFilterReader, nativeLoopbackChecks, privateAddressChecks } from "./servers";
 
 const HARDENED_SSHD = [
   "PasswordAuthentication no",
@@ -315,5 +317,220 @@ describe("secure across an app's servers", () => {
     expect(find(result.settings, "network-grants").message).toBe(
       "device laptop to PostgreSQL (db), full.",
     );
+  });
+
+  it("verifies default no-grant native LinuxGSM game-host services stay on 127.0.0.1 only (#423)", async () => {
+    const w = await secureWorld();
+    const { port: _port, healthPath: _healthPath, ...appWithoutWeb } = w.plan.app;
+    const singleHostNative = DeployPlanSchema.parse({
+      ...w.plan,
+      app: {
+        ...appWithoutWeb,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 2001, protocol: "udp", purpose: "Game traffic" }],
+      },
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      processes: { workers: [], cron: [] },
+      dns: { provider: "none", proxied: false },
+      servers: undefined,
+      network: undefined,
+      services: w.plan.services.map(({ server: _server, ...rest }) => rest),
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const appServer = w.servers[APP_HOST];
+    if (appServer !== undefined) {
+      appServer.ports = "db|127.0.0.1:5432->5432/tcp\n";
+    }
+    const passed = await nativeLoopbackChecks(w.deps, singleHostNative, {
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+    });
+    expect(find(passed, "service-db-loopback")).toMatchObject({
+      status: "pass",
+      message: expect.stringContaining("127.0.0.1:5432 (loopback only)"),
+    });
+
+    // Also wired into runSecure without plan.network.
+    await writeArtifact("plan", w.deps.paths.files.plan, singleHostNative);
+    const fullRun = await runSecure(w.deps, w.options());
+    expect(find(fullRun.hostChecks, "service-db-loopback").status).toBe("pass");
+
+    // Fails naming the binding on 0.0.0.0, ::, another host address, or a stray loopback port.
+    for (const [portsLine, badBinding] of [
+      ["db|0.0.0.0:5432->5432/tcp\n", "0.0.0.0:5432"],
+      ["db|127.0.0.1:5432->5432/tcp, [::]:5432->5432/tcp\n", "[::]:5432"],
+      ["db|127.0.0.1:5432->5432/tcp, :::5432->5432/tcp\n", ":::5432"],
+      ["db|192.0.2.5:5432->5432/tcp\n", "192.0.2.5:5432"],
+      ["db|127.0.0.1:5432->5432/tcp, 127.0.0.1:9999->9999/tcp\n", "127.0.0.1:9999"],
+    ] as const) {
+      if (appServer !== undefined) appServer.ports = portsLine;
+      const failed = await nativeLoopbackChecks(w.deps, singleHostNative, {
+        appRemote: w.remote(APP_HOST),
+        remote: w.remote,
+      });
+      expect(find(failed, "service-db-loopback")).toMatchObject({
+        status: "fail",
+        severity: "critical",
+        message: expect.stringContaining(badBinding),
+      });
+    }
+
+    // With PgBouncer enabled, only db-pooler publishes 127.0.0.1:6432; raw db must stay internal.
+    const pooledNative = DeployPlanSchema.parse({
+      ...singleHostNative,
+      services: singleHostNative.services.map((service) =>
+        service.kind === "postgres"
+          ? { ...service, options: { logins: "separate", pooler: "pgbouncer" } }
+          : service,
+      ),
+    });
+    if (appServer !== undefined) {
+      appServer.ports = "db|5432/tcp\ndb-pooler|127.0.0.1:6432->6432/tcp\n";
+    }
+    const pooledPass = await nativeLoopbackChecks(w.deps, pooledNative, {
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+    });
+    expect(find(pooledPass, "service-db-loopback")).toMatchObject({
+      status: "pass",
+      message: expect.stringContaining("127.0.0.1:6432 (loopback only)"),
+    });
+
+    if (appServer !== undefined) {
+      appServer.ports = "db|127.0.0.1:5432->5432/tcp\ndb-pooler|127.0.0.1:6432->6432/tcp\n";
+    }
+    const pooledRawExposed = await nativeLoopbackChecks(w.deps, pooledNative, {
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+    });
+    expect(find(pooledRawExposed, "service-db-loopback")).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining("127.0.0.1:5432"),
+    });
+  });
+
+  it("allows 127.0.0.1 alongside a private-network binding on a native LinuxGSM game host (#423)", async () => {
+    const w = await secureWorld({ grant: true });
+    const { port: _port, healthPath: _healthPath, ...appWithoutWeb } = w.plan.app;
+    const nativePlan = DeployPlanSchema.parse({
+      ...w.plan,
+      app: {
+        ...appWithoutWeb,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 2001, protocol: "udp", purpose: "Game traffic" }],
+      },
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      processes: { workers: [], cron: [] },
+      dns: { provider: "none", proxied: false },
+      servers: undefined,
+      services: w.plan.services.map(({ server: _server, ...rest }) => rest),
+      network: {
+        ...w.plan.network,
+        members: (w.plan.network?.members ?? []).filter((member) => member.name === "app"),
+      },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const appServer = w.servers[APP_HOST];
+    if (appServer !== undefined) {
+      appServer.ports = `db|${w.prefix}.1:5432->5432/tcp, 127.0.0.1:5432->5432/tcp\n`;
+    }
+    const ok = await privateAddressChecks(w.deps, nativePlan, {
+      hostChecks: true,
+      connect: outside,
+      timeoutMs: 5_000,
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+      readNetworkFilter: async () => [
+        { port: 5432, sources: [`${w.prefix}.1`, `${w.prefix}.100`] },
+      ],
+    });
+    expect(find(ok, "service-db-private").status).toBe("pass");
+
+    if (appServer !== undefined) {
+      appServer.ports = `db|${w.prefix}.1:5432->5432/tcp, 127.0.0.1:5432->5432/tcp, 0.0.0.0:5432->5432/tcp\n`;
+    }
+    const open = await privateAddressChecks(w.deps, nativePlan, {
+      hostChecks: true,
+      connect: outside,
+      timeoutMs: 5_000,
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+      readNetworkFilter: async () => [
+        { port: 5432, sources: [`${w.prefix}.1`, `${w.prefix}.100`] },
+      ],
+    });
+    expect(find(open, "service-db-private")).toMatchObject({
+      status: "fail",
+      message: expect.stringContaining("0.0.0.0:5432"),
+    });
+  });
+
+  it("passes both loopback and private checks for pooled Postgres with a device grant on a native host (#423)", async () => {
+    const w = await secureWorld({ grant: true });
+    const { port: _port, healthPath: _healthPath, ...appWithoutWeb } = w.plan.app;
+    const pooledGrantedNative = DeployPlanSchema.parse({
+      ...w.plan,
+      app: {
+        ...appWithoutWeb,
+        healthCheck: { kind: "process" },
+        publicPorts: [{ port: 2001, protocol: "udp", purpose: "Game traffic" }],
+      },
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      processes: { workers: [], cron: [] },
+      dns: { provider: "none", proxied: false },
+      servers: undefined,
+      services: w.plan.services.map(({ server: _server, ...rest }) =>
+        rest.kind === "postgres"
+          ? { ...rest, options: { logins: "separate", pooler: "pgbouncer" } }
+          : rest,
+      ),
+      network: {
+        ...w.plan.network,
+        members: (w.plan.network?.members ?? []).filter((member) => member.name === "app"),
+      },
+      gameServer: { runtime: "linuxgsm", linuxgsm: { serverScript: "armarserver" } },
+    });
+    const composeServices = parse(renderCompose(pooledGrantedNative).content).services as Record<
+      string,
+      { ports?: string[] }
+    >;
+    expect(composeServices.db?.ports).toEqual([`${w.prefix}.1:5432:5432`]);
+    expect(composeServices["db-pooler"]?.ports).toEqual(["127.0.0.1:6432:6432"]);
+    expect(publishedOnNetwork(pooledGrantedNative, APP_SERVER)).toEqual([
+      { service: "db", port: 5432, address: `${w.prefix}.1` },
+    ]);
+    const dockerPsPorts = (name: string) =>
+      (composeServices[name]?.ports ?? [])
+        .map((mapping) => {
+          const [addr, hostPort, containerPort] = mapping.split(":");
+          return `${addr}:${hostPort}->${containerPort}/tcp`;
+        })
+        .join(", ");
+    const appServer = w.servers[APP_HOST];
+    if (appServer !== undefined) {
+      appServer.ports = `db|${dockerPsPorts("db")}\ndb-pooler|${dockerPsPorts("db-pooler")}\n`;
+    }
+    const loopback = await nativeLoopbackChecks(w.deps, pooledGrantedNative, {
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+    });
+    expect(find(loopback, "service-db-loopback")).toMatchObject({
+      status: "pass",
+      message: expect.stringContaining(
+        "127.0.0.1:6432 (loopback) and its expected private address",
+      ),
+    });
+
+    const priv = await privateAddressChecks(w.deps, pooledGrantedNative, {
+      hostChecks: true,
+      connect: outside,
+      timeoutMs: 5_000,
+      appRemote: w.remote(APP_HOST),
+      remote: w.remote,
+      readNetworkFilter: async () => [
+        { port: 5432, sources: [`${w.prefix}.1`, `${w.prefix}.100`] },
+      ],
+    });
+    expect(find(priv, "service-db-private").status).toBe("pass");
   });
 });

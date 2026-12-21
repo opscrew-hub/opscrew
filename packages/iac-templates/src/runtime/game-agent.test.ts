@@ -794,7 +794,7 @@ describe("typed config grants (feature 089)", () => {
   it("makes the recovery folder with mkdir -m 0700 for the deploy and the restore drill, only with a typed entry", () => {
     const deploy = workflowWithScripts(typedPlan(), testContext()).content;
     expect(deploy).toContain(
-      "mkdir -p game-data/data game-data/data/world game-backups/worlds && mkdir -p -m 0700 game-config-recovery/data && touch game-agent.audit.jsonl",
+      'if [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then mkdir -p game-data/data game-backups/worlds; else mkdir -p game-data/data game-data/data/world game-backups/worlds; fi && mkdir -p -m 0700 game-config-recovery/data && touch game-agent.audit.jsonl',
     );
     expect(workflowWithScripts(legacyPlan(), testContext()).content).not.toContain(
       GAME_AGENT_RECOVERY_PREFIX,

@@ -4,6 +4,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
+import type { LocalDocker } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { runProvision } from "../provision";
 import { keepPendingRotation, pendingRotationFile } from "../rotate/values-pending";
@@ -178,5 +179,86 @@ describe("applyLocal while a credential rotation holds the app", () => {
     expect(await heldByRotation(deps, back)).toContain(
       "finish it with `opscrew rotate` and the credentials it rotates",
     );
+  });
+});
+
+describe("applyLocal: Elixir image-layer security scan (087, B2)", () => {
+  function fakeElixirDocker(listing: string[]): { docker: LocalDocker; calls: string[][] } {
+    const calls: string[][] = [];
+    const docker: LocalDocker = {
+      async run(args) {
+        calls.push([...args]);
+        if (args[0] === "image" && args[1] === "inspect") {
+          return {
+            exitCode: 0,
+            stdout: `${JSON.stringify([
+              "MIX_ENV=prod",
+              "RELEASE_DISTRIBUTION=none",
+              "ERL_EPMD_ADDRESS=127.0.0.1",
+            ])}\n`,
+            stderr: "",
+          };
+        }
+        if (args[0] === "history") {
+          return { exitCode: 0, stdout: 'CMD ["/app/bin/demo", "start"]\n', stderr: "" };
+        }
+        return {
+          exitCode: 0,
+          stdout: [...listing, "opscrew-probe-done", ""].join("\n"),
+          stderr: "",
+        };
+      },
+    };
+    return { docker, calls };
+  }
+
+  function elixirLocalPlan() {
+    const base = localPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "Elixir Mix Release",
+          runtime: { language: "elixir", version: "1.18" },
+          probe: "bash",
+          elixirVersion: "1.18",
+          otpVersion: "27",
+        },
+      },
+    });
+  }
+
+  it("runs scanElixirImage after building an Elixir image and allows a clean image", async () => {
+    const computer = new FakeComputer();
+    const { docker, calls } = fakeElixirDocker([]);
+    const { deps, root } = await localProject(elixirLocalPlan(), computer);
+    await writeFile(join(root, "Dockerfile"), "FROM debian:bookworm-slim\n");
+    await runProvision(deps, {
+      services: { localhost: { ...computer.services(), docker } },
+    });
+    expect(calls.some((args) => args[0] === "run" && args.includes("--network=none"))).toBe(true);
+    expect(calls.some((args) => args[0] === "image" && args[1] === "inspect")).toBe(true);
+  });
+
+  it("blocks deploying an Elixir image when scanElixirImage finds releases/COOKIE in the image", async () => {
+    const computer = new FakeComputer();
+    const { docker, calls } = fakeElixirDocker(["cookie /app/releases/COOKIE"]);
+    const { deps, root } = await localProject(elixirLocalPlan(), computer);
+    await writeFile(join(root, "Dockerfile"), "FROM debian:bookworm-slim\n");
+    const err = await runProvision(deps, {
+      services: { localhost: { ...computer.services(), docker } },
+    }).then(
+      () => undefined,
+      (error: unknown) => error as { code?: string; message?: string },
+    );
+    expect(calls.some((args) => args[0] === "run" && args.includes("--network=none"))).toBe(true);
+    expect(err?.code).toBe("COMMAND_FAILED");
+    expect(err?.message).toContain("elixir-image/cookie-in-image");
+    expect(err?.message).toContain("/app/releases/COOKIE");
+    // Must block before running the start/switch script on the stack
+    expect(computer.scripts.some((s) => s.script.includes("kamal-proxy"))).toBe(false);
   });
 });

@@ -84,7 +84,7 @@ command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install
 if command -v docker >/dev/null 2>&1; then
   containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
     fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
-  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. In-place migration is unsupported. Set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again, or back up the game and provision LinuxGSM on a fresh dedicated server."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Run opscrew game migrate to move the world to native LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again."
 fi
 # pigz and some i386 libraries are in Ubuntu's universe component, which minimal images leave off.
 # Its sources stay the user's: say what to enable before anything changes.
@@ -380,7 +380,7 @@ command -v systemctl >/dev/null 2>&1 || fail "LinuxGSM requires systemd. Install
 if command -v docker >/dev/null 2>&1; then
   containers=$(docker ps -aq --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" 2>/dev/null) ||
     fail "Could not check Docker containers for $APP. Check the Docker daemon and retry."
-  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. In-place migration is unsupported. Set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again, or back up the game and provision LinuxGSM on a fresh dedicated server."
+  [ -z "$containers" ] || fail "A Docker app container still exists for $APP. Run opscrew game migrate to move the world to native LinuxGSM, or set game.runtime back to docker in opscrew/declared.yaml and run opscrew design again."
 fi
 # pigz and some i386 libraries are in Ubuntu's universe component, which minimal images leave off.
 # Its sources stay the user's: say what to enable before anything changes.

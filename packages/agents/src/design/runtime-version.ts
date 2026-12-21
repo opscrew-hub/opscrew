@@ -15,6 +15,7 @@ export const RUNTIME_NAMES: Readonly<Record<RuntimeLanguage, string>> = {
   dotnet: ".NET",
   php: "PHP",
   rust: "Rust",
+  elixir: "Elixir",
   other: "this language",
 };
 

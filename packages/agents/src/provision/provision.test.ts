@@ -1226,7 +1226,8 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     await git(root, "rm", "-q", "Dockerfile");
     await git(root, "commit", "-q", "-m", "drop dockerfile");
     await expect(runProvision(deps, { services })).rejects.toMatchObject({
-      code: "PHASE_PRECONDITION",
+      code: "DOCKERFILE_NOT_COMMITTED",
+      message: expect.stringContaining("nothing to build"),
       hint: expect.stringContaining("opscrew adapt"),
     });
   });

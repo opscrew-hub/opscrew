@@ -425,7 +425,7 @@ function buildRunCheck(
  */
 function deployJob(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "builderBranch" | "builderWorkflowPath">,
+  ctx: Pick<RenderContext, "builderBranch" | "builderWorkflowPath" | "cloudflare">,
   files: SiteFiles,
 ): string[] {
   const target = workersTarget(plan);
@@ -555,10 +555,12 @@ function deployJob(
     "- id: check",
     "  name: Check that the new version answers",
     "  env:",
-    `    URL: ${siteUrl(plan)}`,
+    `    URL: ${siteUrl(plan, ctx.cloudflare?.workersDevSubdomain)}`,
     ...run(
       answerCheck(
-        `Cloudflare has not issued the certificate for ${plan.dns.domain} yet, so this run could not check the new version over HTTPS. It usually comes within a few minutes of the custom domain; \\\`opscrew verify${appFlag(plan)}\\\` checks the site once it is there.`,
+        plan.dns.domain !== undefined
+          ? `Cloudflare has not issued the certificate for ${plan.dns.domain} yet, so this run could not check the new version over HTTPS. It usually comes within a few minutes of the custom domain; \\\`opscrew verify${appFlag(plan)}\\\` checks the site once it is there.`
+          : `Cloudflare did not answer over HTTPS at $URL yet, so this run could not check the new version over HTTPS. \\\`opscrew verify${appFlag(plan)}\\\` checks the site once it is ready.`,
       ),
     ),
     ...moveDeployStep(plan, {
@@ -627,7 +629,7 @@ function deployJob(
  */
 export function renderCloudflareWorkersWorkflow(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "builderBranch" | "builderWorkflowPath" | "otherAppDirs">,
+  ctx: Pick<RenderContext, "builderBranch" | "builderWorkflowPath" | "otherAppDirs" | "cloudflare">,
 ): RenderedFile {
   const target = workersTarget(plan);
   const files = siteFiles(plan);
