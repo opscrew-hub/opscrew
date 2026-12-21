@@ -272,6 +272,23 @@ export function linuxGsmUfwRemoval(retain: boolean): string {
 done`;
 }
 
+/**
+ * The removal's verify line for the game's ufw rules: none is left under its own comment. With
+ * `retain`, a port of `$RETAIN_PORTS` still under it passes with a warning: ufw still allows it and
+ * only skipped the relabel ("Skipping adding existing rule"). It is never deleted and added again,
+ * which would close the port meanwhile.
+ */
+export function linuxGsmUfwVerify(retain: boolean): string {
+  const fail = 'fail "ufw still has rules under the comment $UFW_COMMENT." 5';
+  if (!retain) return `[ -z "$(ufw_rules own)" ] || ${fail}`;
+  return `for r in $(ufw_rules own); do
+  case " $RETAIN_PORTS " in
+    *" $r "*) printf 'opscrew: warning: ufw still allows %s under the comment %s: it kept the rule and skipped relabelling it to %s.\\n' "$r" "$UFW_COMMENT" "$RETAIN_COMMENT" >&2 ;;
+    *) ${fail} ;;
+  esac
+done`;
+}
+
 /** Validated `portVariables` text for `variables`. @throws OpsCrewError on an invalid setting. */
 export function portVariablesParam(variables: readonly LinuxGsmPortVariable[]): string {
   const text = formatVariables(variables);

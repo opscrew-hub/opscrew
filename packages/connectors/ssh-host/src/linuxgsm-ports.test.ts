@@ -648,7 +648,10 @@ touch "$R"
 drop() { awk -v r="$1" '$3 != r' "$R" > "$R.new" && mv "$R.new" "$R"; }
 case "$1" in
   show) echo "Added user rules (see 'ufw status' for running firewall):"; cat "$R" ;;
-  allow) drop "$2"
+  allow)
+    # An older ufw keeps an existing rule as it is, its comment too ($S/ufw-skips).
+    if [ -f "$S/ufw-skips" ] && awk -v r="$2" '$3 == r { f = 1 } END { exit !f }' "$R"; then echo "Skipping adding existing rule"; exit 0; fi
+    drop "$2"
     if [ "$3" = comment ]; then printf "ufw allow %s comment '%s'\\n" "$2" "$4" >> "$R"; else printf 'ufw allow %s\\n' "$2" >> "$R"; fi ;;
   --force) [ "$2 $3" = "delete allow" ] || exit 2; drop "$4" ;;
   *) exit 2 ;;
@@ -1007,7 +1010,8 @@ esac
       expect(current.ufwOwn).toEqual(["2456/udp", "2458/udp"]);
       const removal = finishRemoval(current);
       h.clearCalls();
-      const result = run(linuxGsmStepScripts(removal).apply);
+      const scripts = linuxGsmStepScripts(removal);
+      const result = run(scripts.apply);
       expect(result.status, result.stderr).toBe(0);
       // Relabelled in place, never deleted; the game's other rule goes; the owner's stays.
       expect(ufwCalls()).toEqual([
@@ -1019,10 +1023,59 @@ esac
         owner,
         "ufw allow 2456/udp comment 'opscrew-public-port'",
       ]);
+      // userdel removed the game's user.
+      h.stub("id", "exit 1");
+      const verify = run(scripts.verify);
+      expect(verify.status, verify.stderr).toBe(0);
+      expect(verify.stderr).not.toContain("warning");
       const after = await inspect(valheim);
       expect(after.ufwOwn).toEqual([]);
       expect(after.ufwOpen).toEqual(["22/tcp", "2457/udp", "2456/udp"]);
       expect(linuxGsmInstalled(after)).toBe(false);
+    });
+
+    it("passes verify with a warning when ufw skips the relabel of a kept rule, and never deletes it", async () => {
+      installGame("valheim", "vhserver");
+      h.write(
+        RULES,
+        `${[
+          "ufw allow 22/tcp",
+          "ufw allow 2456/udp comment 'opscrew-game-port valheim'",
+          "ufw allow 2458/udp comment 'opscrew-game-port valheim'",
+        ].join("\n")}\n`,
+      );
+      h.write("/state/ufw-skips", "");
+      const removal = finishRemoval(await inspect(valheim));
+      h.clearCalls();
+      const scripts = linuxGsmStepScripts(removal);
+      const result = run(scripts.apply);
+      expect(result.status, result.stderr).toBe(0);
+      // ufw left 2456/udp as it was, under the game's comment: still allowed, never deleted.
+      expect(ufwCalls()).toEqual([
+        "ufw allow 2456/udp comment opscrew-public-port",
+        "ufw --force delete allow 2458/udp",
+      ]);
+      expect(rules()).toEqual([
+        "ufw allow 22/tcp",
+        "ufw allow 2456/udp comment 'opscrew-game-port valheim'",
+      ]);
+      // userdel removed the game's user.
+      h.stub("id", "exit 1");
+      const verify = run(scripts.verify);
+      expect(verify.status, verify.stderr).toBe(0);
+      expect(verify.stderr).toContain(
+        "opscrew: warning: ufw still allows 2456/udp under the comment opscrew-game-port valheim",
+      );
+      // A port the removal doesn't keep, still under the game's comment, fails it.
+      h.write(
+        RULES,
+        `${rules().join("\n")}\nufw allow 2458/udp comment 'opscrew-game-port valheim'\n`,
+      );
+      const left = run(scripts.verify);
+      expect(left.status).toBe(5);
+      expect(left.stderr).toContain(
+        "ufw still has rules under the comment opscrew-game-port valheim",
+      );
     });
 
     it("keeps the Docker source's ports, which the native cutover allowed, on a Docker -> native rollback (092)", async () => {

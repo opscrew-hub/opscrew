@@ -53,6 +53,7 @@ import {
   linuxGsmPortTitle,
   linuxGsmUfwComment,
   linuxGsmUfwRemoval,
+  linuxGsmUfwVerify,
   parseLinuxGsmPortFacts,
   portFilesParam,
   portVariablesParam,
@@ -1254,10 +1255,10 @@ fi`,
       ),
       verify: buildScript(
         "linuxgsm.remove.verify",
-        scriptParams,
+        { ...scriptParams, ...retainPortsScriptParams(parsed.data.retainPorts) },
         `${FAIL_FUNCTION}
 ${UFW_RULES_FUNCTION}
-[ -z "$(ufw_rules own)" ] || fail "ufw still has rules under the comment $UFW_COMMENT." 5
+${linuxGsmUfwVerify(parsed.data.retainPorts !== undefined)}
 [ ! -e "$PORTS_HELPER_PATH" ] || fail "Ports helper $PORTS_HELPER_PATH still exists." 5
 ! systemctl is-active --quiet "$UNIT_NAME" 2>/dev/null || fail "Service $UNIT_NAME still runs." 5
 [ ! -e "$UNIT_PATH" ] || fail "Systemd unit $UNIT_PATH still exists." 5
