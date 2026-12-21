@@ -393,7 +393,7 @@ export function registerInterviewTools(
             if (!offered.includes(provider)) {
               const hint =
                 provider === "hosting"
-                  ? "Set OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN (or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY) in the MCP server's environment, or pick one of the offered providers."
+                  ? "Ask the user to store OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN (or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY), each with `npx opscrew credentials set <NAME>` in a terminal (or to set them in the MCP server's environment), then call this tool again; or pick one of the offered providers."
                   : `Call opscrew_interview_questions with one of the offered providers (${offered.join(", ")}), or omit provider to list all targets.`;
               throw new OpsCrewError(
                 "INVALID_INPUT",
