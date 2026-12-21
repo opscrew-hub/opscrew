@@ -3136,7 +3136,7 @@ async function provisionFlow(
   }
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
-  // A second app: the first app's step that opens its ports in the cloud firewall (FR-9428).
+  // A second app: the first app's step that opens its ports in the firewall (FR-9428).
   for (const line of secondAppPortsStep(plan, ownRun?.first)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);

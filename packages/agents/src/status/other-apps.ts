@@ -49,7 +49,7 @@ export async function otherAppsLines(
 
 /**
  * The public ports of the second app `plan` (as `<port>/<protocol>`) that the plan of its first
- * app, `first`, doesn't list in `target.sharedPorts` yet, so the server's cloud firewall keeps
+ * app, `first`, doesn't list in `target.sharedPorts` yet, so the server's firewall keeps
  * them closed (spec FR-9428); none for any other app.
  */
 export function portsNotShared(plan: DeployPlan, first: DeployPlan): string[] {
@@ -62,17 +62,17 @@ export function portsNotShared(plan: DeployPlan, first: DeployPlan): string[] {
 }
 
 /**
- * What opens the second app's `ports` in the cloud firewall of the server of `first` (its name),
+ * What opens the second app's `ports` in the firewall of the server of `first` (its name),
  * whose repository folder is `root` (spec FR-9428).
  */
 export function sharedPortsStep(ports: readonly string[], first: string, root: string): string {
-  return `in the folder of "${first}" (${root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists ${listText(ports)} in target.sharedPorts, and the cloud firewall opens ${ports.length === 1 ? "it" : "them"}`;
+  return `in the folder of "${first}" (${root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists ${listText(ports)} in target.sharedPorts, and the firewall opens ${ports.length === 1 ? "it" : "them"}`;
 }
 
 /**
  * The second app's status line while its first app's plan, read from the first app's folder on
  * this computer, doesn't list its public ports (spec FR-9428): `2466/udp and 2467/udp aren't open
- * in the cloud firewall of "shop"'s server yet: …`. None for any other app, once every port is
+ * in the firewall of "shop"'s server yet: …`. None for any other app, once every port is
  * listed, or when this computer has no reference to the first app or no plan in its folder.
  */
 export async function secondAppPortsLines(
@@ -89,6 +89,6 @@ export async function secondAppPortsLines(
   if (ports.length === 0) return [];
   const verb = ports.length === 1 ? "isn't" : "aren't";
   return [
-    `${listText(ports)} ${verb} open in the cloud firewall of "${first.app.name}"'s server yet: ${sharedPortsStep(ports, first.app.name, ref.root)}.`,
+    `${listText(ports)} ${verb} open in the firewall of "${first.app.name}"'s server yet: ${sharedPortsStep(ports, first.app.name, ref.root)}.`,
   ];
 }

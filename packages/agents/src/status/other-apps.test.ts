@@ -112,13 +112,13 @@ function inventoryWithPorts(): DeployPlan {
   });
 }
 
-describe("a second app's ports in its first app's cloud firewall (094 T9412, FR-9428)", () => {
+describe("a second app's ports in its first app's firewall (094 T9412, FR-9428)", () => {
   it("says they aren't open there until the first app's plan lists them in target.sharedPorts", async () => {
     const s = await secondAppProject();
     const plan = inventoryWithPorts();
     const step = `in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\``;
     expect(await secondAppPortsLines(s.deps, plan)).toEqual([
-      `2466/udp and 2467/udp aren't open in the cloud firewall of "shop"'s server yet: ${step}: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the cloud firewall opens them.`,
+      `2466/udp and 2467/udp aren't open in the firewall of "shop"'s server yet: ${step}: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them.`,
     ]);
     const first = await readArtifact("plan", s.shared.first.files.plan);
     const listing = async (ports: number[]) =>
@@ -131,7 +131,7 @@ describe("a second app's ports in its first app's cloud firewall (094 T9412, FR-
       } as DeployPlan);
     await listing([2466]);
     expect(await secondAppPortsLines(s.deps, plan)).toEqual([
-      `2467/udp isn't open in the cloud firewall of "shop"'s server yet: ${step}: its plan then lists 2467/udp in target.sharedPorts, and the cloud firewall opens it.`,
+      `2467/udp isn't open in the firewall of "shop"'s server yet: ${step}: its plan then lists 2467/udp in target.sharedPorts, and the firewall opens it.`,
     ]);
     await listing([2466, 2467]);
     expect(await secondAppPortsLines(s.deps, plan)).toEqual([]);
@@ -148,7 +148,7 @@ describe("a second app's ports in its first app's cloud firewall (094 T9412, FR-
       paths: s.shared.first,
     };
     expect(secondAppPortsStep(plan, first)).toEqual([
-      `Next: in the folder of "shop" (${s.shared.first.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the cloud firewall opens them. Until then, the cloud firewall keeps them closed.`,
+      `Next: in the folder of "shop" (${s.shared.first.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the firewall opens them. Until then, the firewall keeps them closed.`,
     ]);
     expect(secondAppPortsStep(plan, undefined)).toEqual([]);
     expect(secondAppPortsStep(inventoryPlan(), first)).toEqual([]);
@@ -159,11 +159,11 @@ describe("a second app's ports in its first app's cloud firewall (094 T9412, FR-
 const offline = () => ({ services: { github: new FakeGitHub(), deploys: null } });
 
 describe("componentStatusReport of a second app (094 T9412, FR-9428)", () => {
-  it("says which ports aren't open in the cloud firewall yet, in a block of its own after the other apps' line", async () => {
+  it("says which ports aren't open in the firewall yet, in a block of its own after the other apps' line", async () => {
     const s = await secondAppProject();
     const plan = inventoryWithPorts();
     const [line] = await secondAppPortsLines(s.deps, plan);
-    expect(line).toContain("2466/udp and 2467/udp aren't open in the cloud firewall");
+    expect(line).toContain("2466/udp and 2467/udp aren't open in the firewall");
     const report = await componentStatusReport(s.deps, plan, offline());
     const at = report.lines.indexOf(line as string);
     expect(at).toBeGreaterThan(0);
@@ -190,7 +190,7 @@ describe("componentStatusReport of a second app (094 T9412, FR-9428)", () => {
     const alone = DeployPlanSchema.parse({ ...plan, target });
     expect(await secondAppPortsLines(s.deps, alone)).toEqual([]);
     const report = await componentStatusReport(s.deps, alone, offline());
-    expect(report.lines.join("\n")).not.toContain("open in the cloud firewall of");
+    expect(report.lines.join("\n")).not.toContain("open in the firewall of");
     expect(report.lines.join("\n")).not.toContain("target.sharedPorts");
   });
 });
