@@ -42,6 +42,15 @@ export {
   cryptStatusReport,
   toCryptStatus,
 } from "./crypt";
+export {
+  type ActiveGameMigrationStatus,
+  type GameMigrationStatus,
+  gameMigrationStatusLines,
+  gameMigrationStatusReport,
+  type LeftoverGameMigrationCopy,
+  parseGameMigrateAttemptsOutput,
+  renderReadGameMigrateAttemptsScript,
+} from "./game-migrate";
 export { renewalStatusReport } from "./renewals";
 export {
   type ContainerReading,

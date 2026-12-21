@@ -99,6 +99,7 @@ import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
+import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
@@ -277,7 +278,12 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
-import { applyCloudLinuxGsm, applyOwnLinuxGsm, committedHasLinuxGsm } from "./linuxgsm";
+import {
+  applyCloudLinuxGsm,
+  applyOwnLinuxGsm,
+  committedHasLinuxGsm,
+  nativeToDockerWorldNote,
+} from "./linuxgsm";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
@@ -1550,6 +1556,13 @@ async function provisionFlow(
   const hadLinuxGsm =
     plan.gameServer?.runtime !== "linuxgsm" &&
     (await committedHasLinuxGsm(deps.paths.root, plan, deps.runner));
+  const nativeToDockerNote = hadLinuxGsm
+    ? nativeToDockerWorldNote(
+        plan,
+        await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app),
+      )
+    : undefined;
+  let nativeToDockerNoteShown = false;
   // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
   // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
@@ -1782,8 +1795,10 @@ async function provisionFlow(
           deletedStorageVolumes(saved.changes).length > 0
             ? await readStorageRemovalContext(deps, plan, services)
             : undefined;
+        if (nativeToDockerNote !== undefined) nativeToDockerNoteShown = true;
         return [
           ...first.hooks.approvalNotes(saved),
+          ...(nativeToDockerNote === undefined ? [] : [nativeToDockerNote]),
           ...removalNotes(
             plan,
             saved,
@@ -1942,6 +1957,7 @@ async function provisionFlow(
           command,
           planOnly: true,
           hadLinuxGsm,
+          skipNativeToDockerNote: nativeToDockerNoteShown,
         });
       } else {
         appPending = true;
@@ -1973,6 +1989,7 @@ async function provisionFlow(
         command,
         planOnly: true,
         hadLinuxGsm,
+        skipNativeToDockerNote: nativeToDockerNoteShown,
       });
     }
     // The scheduled check's key on a server that exists: its host plan, shown and saved (a new
@@ -2431,6 +2448,7 @@ async function provisionFlow(
       phase,
       command,
       hadLinuxGsm,
+      skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
       approvals.push(approvalEntry(linuxGsmHost.approval));
@@ -2496,6 +2514,7 @@ async function provisionFlow(
       phase,
       command,
       hadLinuxGsm,
+      skipNativeToDockerNote: nativeToDockerNoteShown,
     });
     if (linuxGsmHost?.approval) {
       approvals.push(approvalEntry(linuxGsmHost.approval));
@@ -3667,7 +3686,13 @@ export async function runProvision(
       "INVALID_INPUT",
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
-  if (plan !== undefined) requireNoMoveInProgress(plan);
+  if (plan !== undefined) {
+    requireNoMoveInProgress(plan);
+    if (hasGameMigration(plan)) {
+      const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+      requireNoGameMigration(plan, `opscrew provision${flags}`, { flags });
+    }
+  }
   const pendingStorageRotation = await readPendingStorageRotation(deps);
   if (pendingStorageRotation !== undefined) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);

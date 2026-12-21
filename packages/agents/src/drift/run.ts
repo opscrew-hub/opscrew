@@ -29,6 +29,7 @@ import { adoptionDrift } from "./adopted";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
 import { dataCryptDrift } from "./crypt";
 import { firewallDrift } from "./firewalls";
+import { gameMigrationDriftNote } from "./game-migrate";
 import {
   AREA_TITLES,
   cloudRunnerDrift,
@@ -304,14 +305,20 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   }
   // 5d1b. A game server's bare-metal LinuxGSM runtime (feature 082, #398): its service, user,
   // folders and agent, or a service an earlier runtime left on a Docker game server's server.
+  // Feature 092 (FR-9270): while a game runtime migration is recorded, report the move as a note
+  // and propose no change to the game's steps.
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const gameMigrationNote = gameMigrationDriftNote(plan, flag);
+  if (gameMigrationNote !== undefined) notes.push(gameMigrationNote);
   const gameDiffs =
-    sharedHost === undefined ? await linuxGsmDrift(deps, plan, services, notes) : [];
+    sharedHost === undefined && gameMigrationNote === undefined
+      ? await linuxGsmDrift(deps, plan, services, notes)
+      : [];
   if (gameDiffs.length > 0) {
     host = { ...host, differences: [...(host?.differences ?? []), ...gameDiffs] };
   }
 
   // 5e. Marked workflows on GitHub's deploy branch against their approved markers (FR-6105).
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
 
   // 5d2. On-demand autoscaling cloud pool (ADR 0042 D5): re-probe controller token isolation read-only
   // so resources added to the pool project after provisioning are flagged as drift.

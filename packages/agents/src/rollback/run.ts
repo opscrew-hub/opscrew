@@ -7,6 +7,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isServerlessProvider, readArtifact } from "@opscrew/plan-schema";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
+import { requireNoGameMigration } from "../game-migrate";
 import { FINISH_COMMAND, MOVE_COMMAND } from "../move/window";
 import { githubRepository, NOTHING_CHANGED, type PromoteRepository } from "../promote/shared";
 import { moveInProgress } from "../provision/guard";
@@ -88,6 +89,7 @@ export async function rollbackRun(deps: PhaseDeps, options: RollbackOptions): Pr
  */
 export function requireRollbackable(run: RollbackRun): void {
   const { plan, environment, flags, command } = run;
+  requireNoGameMigration(plan, command, { flags });
   if (!hasDeployment(plan)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
