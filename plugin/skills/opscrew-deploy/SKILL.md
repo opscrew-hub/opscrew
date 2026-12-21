@@ -50,14 +50,26 @@ reference file before giving target-specific or day-2 guidance:
 2. **Understand the app.** Call `opscrew_detect` and describe the stack back to the user in two or
    three sentences (framework, database, where it came from). Correct obvious misunderstandings by
    asking the user.
-3. **Interview.** Call `opscrew_interview_questions`. Ask the user every returned question (use the
-   question's options when it has them), then call `opscrew_save_requirements` with the answers.
+3. **Interview.** Call `opscrew_interview_questions`. If the user already stated where they want to
+   deploy (for example `"own"`, `"hetzner"`, `"portainer"`, `"hosting"`, or `"localhost"`), pass
+   `provider` right away; otherwise pass `provider` once the user picks a target so OpsCrew filters
+   out irrelevant questions and returns only that target's follow-ups. Then call
+   `opscrew_save_requirements` with the answers.
+   - Ask **only** the essential questions returned by default. Do not ask for `region` or
+     `budgetMonthly` on `own`, `proxmox`, `portainer`, `hosting`, or `localhost` (and do not ask
+     for `region` on `cloudflare-workers` or `github-pages`), and do not ask `dnsProvider` when no
+     domain is given.
+   - Never propose or assume defaults for user-preference questions (`provider`,
+     `expectedMonthlyUsers`, `region`, `budgetMonthly`, `domain`, `dnsProvider`) — ask the user
+     directly using the question's options when it has them.
+   - Only offer to customize advanced settings (`uptime`, backups/`dataCriticality`, `signImages`,
+     `deployTags`, `encryptData`, and advanced server connection options) if the user asks — call
+     `opscrew_interview_questions` with `advanced: true` then; otherwise let OpsCrew apply the
+     predefined defaults (or previous saved values).
    - Where to run the app: any cloud provider OpsCrew creates servers on (`npx opscrew providers`
      lists them and the variables each needs), a server the user already has (`own`, including a
      home server), an existing Portainer (`portainer`), a shared hosting account (`hosting`), or
-     (where it fits a site with no server) `cloudflare-workers` or `github-pages`. The default is
-     the provider whose credentials are already set in the environment, otherwise Hetzner Cloud; let
-     the user choose.
+     (where it fits a site with no server) `cloudflare-workers` or `github-pages`.
    - Never ask for SSH keys, passphrases, Portainer tokens (`PORTAINER_API_KEY`), hosting tokens, or
      passwords in chat, and never write a private server/Portainer address into a file, commit, or
      PR.

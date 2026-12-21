@@ -101,7 +101,7 @@ describe("opscrew_interview_questions signing and deploy-tags defaults", () => {
     });
     expect(saved.isError).toBeFalsy();
     const defaults = async () => {
-      const result = await call("opscrew_interview_questions");
+      const result = await call("opscrew_interview_questions", { advanced: true });
       const data = result.structuredContent as { questions: { id: string; default?: unknown }[] };
       return Object.fromEntries(data.questions.map((q) => [q.id, q.default]));
     };
@@ -309,7 +309,7 @@ describe("the signing question and the repository's visibility", () => {
   async function signingHelp(answer: { private: boolean } | "unavailable") {
     const setup = onGitHub(answer);
     const { call } = await connect({ GITHUB_TOKEN: setup.token }, setup.io);
-    const result = await call("opscrew_interview_questions");
+    const result = await call("opscrew_interview_questions", { advanced: true });
     const data = result.structuredContent as { questions: { id: string; help?: string }[] };
     expect(JSON.stringify(result)).not.toContain(setup.token);
     return { help: data.questions.find((q) => q.id === "signImages")?.help ?? "", setup, call };
@@ -362,7 +362,7 @@ describe("opscrew_interview_questions and opscrew_save_requirements with opscrew
       "utf8",
     );
 
-    const listed = await call("opscrew_interview_questions");
+    const listed = await call("opscrew_interview_questions", { advanced: true });
     expect(listed.isError, textOf(listed)).toBeFalsy();
     const data = listed.structuredContent as {
       questions: { id: string }[];
@@ -373,26 +373,31 @@ describe("opscrew_interview_questions and opscrew_save_requirements with opscrew
     expect(data.questions.map((q) => q.id)).toContain("dataCriticality");
     expect(data.inferred.dataCriticality).toBeUndefined();
 
-    // Without dataCriticality, opscrew_save_requirements refuses because the declared database needs it.
+    // Without dataCriticality, opscrew_save_requirements fills the built question's default
+    // ("important" for a declared database, not "none") so essential-only MCP callers succeed.
     const { dataCriticality: _omitted, ...withoutCriticality } = ANSWERS;
-    const missing = await call("opscrew_save_requirements", { answers: withoutCriticality });
-    expect(missing.isError).toBe(true);
-    expect(textOf(missing)).toContain("dataCriticality");
+    const withDefault = await call("opscrew_save_requirements", { answers: withoutCriticality });
+    expect(withDefault.isError, textOf(withDefault)).toBeFalsy();
+    expect((await readArtifact("requirements", files.requirements)).dataCriticality).toBe(
+      "important",
+    );
 
-    // With dataCriticality answered, opscrew_save_requirements succeeds and records it.
+    // With dataCriticality answered explicitly, opscrew_save_requirements records it.
     const saved = await call("opscrew_save_requirements", {
-      answers: { ...withoutCriticality, dataCriticality: "important" },
+      answers: { ...withoutCriticality, dataCriticality: "critical" },
     });
     expect(saved.isError, textOf(saved)).toBeFalsy();
     const requirements = await readArtifact("requirements", files.requirements);
-    expect(requirements.dataCriticality).toBe("important");
+    expect(requirements.dataCriticality).toBe("critical");
   });
 });
 
 describe("opscrew_interview_questions and encryption at rest (#436)", () => {
   type Shown = { id: string; default?: unknown; help?: string };
-  const encryptOf = async (call: (name: string) => Promise<CallToolResult>) => {
-    const result = await call("opscrew_interview_questions");
+  const encryptOf = async (
+    call: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>,
+  ) => {
+    const result = await call("opscrew_interview_questions", { advanced: true });
     const data = result.structuredContent as { questions: Shown[]; encryptQuestions: Shown[] };
     return { result, data, question: data.encryptQuestions.find((q) => q.id === "encryptData") };
   };
@@ -427,5 +432,225 @@ describe("opscrew_interview_questions and encryption at rest (#436)", () => {
     });
     expect(elsewhere.isError, textOf(elsewhere)).toBeFalsy();
     expect((await encryptOf(call)).question?.default).toBe(false);
+  });
+});
+
+describe("opscrew_interview_questions first-run defaults, provider filtering, and advanced mode", () => {
+  type Structured = {
+    questions: { id: string; default?: unknown }[];
+    serverQuestions: { id: string; default?: unknown }[];
+    encryptQuestions: { id: string; default?: unknown }[];
+    portainerQuestions: { id: string; default?: unknown }[];
+  };
+
+  it("omits first-run defaults for user-preference questions and hides advanced questions by default", async () => {
+    const { call } = await connect({});
+    const res = await call("opscrew_interview_questions");
+    const data = res.structuredContent as Structured;
+    const ids = data.questions.map((q) => q.id);
+
+    expect(ids).toEqual([
+      "expectedMonthlyUsers",
+      "budgetMonthly",
+      "provider",
+      "region",
+      "domain",
+      "dnsProvider",
+    ]);
+    for (const pref of [
+      "expectedMonthlyUsers",
+      "budgetMonthly",
+      "region",
+      "domain",
+      "dnsProvider",
+    ]) {
+      expect(data.questions.find((q) => q.id === pref)?.default, pref).toBeUndefined();
+    }
+    expect(data.encryptQuestions).toEqual([]);
+    expect(data.serverQuestions.map((q) => q.id)).toEqual([
+      "server.host",
+      "server.user",
+      "server.key",
+    ]);
+    const text = textOf(res);
+    expect(text).toContain(
+      'call opscrew_interview_questions with provider (for example provider: "own")',
+    );
+    expect(text).toContain("Call opscrew_interview_questions with advanced: true");
+    expect(text).toContain('Skipped for "own", "proxmox", "portainer", "hosting", "localhost"');
+  });
+
+  it("filters questions and follow-ups for provider: own in essential and advanced modes", async () => {
+    const { call } = await connect({});
+    const essential = await call("opscrew_interview_questions", { provider: "own" });
+    const essentialData = essential.structuredContent as Structured;
+    expect(essentialData.questions.map((q) => q.id)).toEqual([
+      "expectedMonthlyUsers",
+      "domain",
+      "dnsProvider",
+    ]);
+    expect(essentialData.serverQuestions.map((q) => q.id)).toEqual([
+      "server.host",
+      "server.user",
+      "server.key",
+    ]);
+    expect(essentialData.portainerQuestions).toEqual([]);
+    expect(essentialData.encryptQuestions).toEqual([]);
+    const essentialText = textOf(essential);
+    expect(essentialText).toContain('Target: own (already chosen; include provider: "own"');
+    expect(essentialText).not.toContain("portainer.url");
+    expect(essentialText).not.toContain("hosting.hostname");
+
+    const advanced = await call("opscrew_interview_questions", {
+      provider: "own",
+      advanced: true,
+    });
+    const advancedData = advanced.structuredContent as Structured;
+    expect(advancedData.questions.map((q) => q.id)).toEqual([
+      "expectedMonthlyUsers",
+      "uptime",
+      "domain",
+      "dnsProvider",
+      "signImages",
+      "deployTags",
+    ]);
+    expect(advancedData.serverQuestions.map((q) => q.id)).toEqual(
+      expect.arrayContaining([
+        "server.host",
+        "server.home",
+        "server.port",
+        "server.user",
+        "server.key",
+        "server.reachable",
+        "server.serve",
+      ]),
+    );
+    expect(advancedData.encryptQuestions.map((q) => q.id)).toEqual(["encryptData"]);
+    expect(advancedData.portainerQuestions).toEqual([]);
+  });
+
+  it("filters questions and follow-ups for localhost, portainer, proxmox, cloudflare-workers, and hetzner", async () => {
+    const { call } = await connect({}, { example: STATIC_SITE });
+
+    const local = await call("opscrew_interview_questions", {
+      provider: "localhost",
+      advanced: true,
+    });
+    const localData = local.structuredContent as Structured;
+    expect(localData.questions.map((q) => q.id)).toEqual([
+      "expectedMonthlyUsers",
+      "uptime",
+      "signImages",
+      "deployTags",
+    ]);
+    expect(localData.serverQuestions).toEqual([]);
+    expect(localData.portainerQuestions).toEqual([]);
+    expect(localData.encryptQuestions).toEqual([]);
+
+    const portainer = await call("opscrew_interview_questions", { provider: "portainer" });
+    const portainerData = portainer.structuredContent as Structured;
+    expect(portainerData.questions.map((q) => q.id)).toEqual([
+      "expectedMonthlyUsers",
+      "domain",
+      "dnsProvider",
+    ]);
+    expect(portainerData.serverQuestions).toEqual([]);
+    expect(portainerData.portainerQuestions.length).toBeGreaterThan(0);
+
+    const proxmox = await call("opscrew_interview_questions", { provider: "proxmox" });
+    const proxmoxData = proxmox.structuredContent as Structured;
+    expect(proxmoxData.questions.map((q) => q.id)).toEqual([
+      "expectedMonthlyUsers",
+      "domain",
+      "dnsProvider",
+    ]);
+    expect(proxmoxData.serverQuestions).toEqual([]);
+    expect(proxmoxData.portainerQuestions).toEqual([]);
+
+    const cf = await call("opscrew_interview_questions", { provider: "cloudflare-workers" });
+    const cfData = cf.structuredContent as Structured;
+    expect(cfData.questions.map((q) => q.id)).toEqual([
+      "expectedMonthlyUsers",
+      "budgetMonthly",
+      "domain",
+      "dnsProvider",
+    ]);
+    expect(cfData.serverQuestions).toEqual([]);
+    expect(cfData.portainerQuestions).toEqual([]);
+
+    const hetzner = await call("opscrew_interview_questions", {
+      provider: "hetzner",
+      advanced: true,
+    });
+    const hetznerData = hetzner.structuredContent as Structured;
+    expect(hetznerData.questions.map((q) => q.id)).toContain("region");
+    expect(hetznerData.questions.map((q) => q.id)).toContain("budgetMonthly");
+    expect(hetznerData.questions.map((q) => q.id)).not.toContain("provider");
+    expect(hetznerData.encryptQuestions.map((q) => q.id)).toEqual(["encryptData"]);
+    expect(hetznerData.serverQuestions).toEqual([]);
+    expect(hetznerData.portainerQuestions).toEqual([]);
+  });
+
+  it("lets opscrew_save_requirements succeed with essential-only answers and preserves previous advanced values on re-run", async () => {
+    const { call, root } = await connect({});
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "shop", dependencies: { express: "^5.0.0", pg: "^8.0.0" } }),
+    );
+    const { files } = resolveProjectPaths(root, { env: {} });
+
+    // First run with essential own-server answers only (no region, budgetMonthly, uptime, dataCriticality).
+    const first = await call("opscrew_save_requirements", {
+      answers: {
+        provider: "own",
+        expectedMonthlyUsers: "<1k",
+        "server.host": "203.0.113.10",
+        "server.user": "root",
+        "server.key": "agent",
+      },
+    });
+    expect(first.isError, textOf(first)).toBeFalsy();
+    expect(textOf(first)).not.toContain("- Budget:");
+    const firstReqs = await readArtifact("requirements", files.requirements);
+    expect(firstReqs).toMatchObject({
+      provider: "own",
+      expectedMonthlyUsers: "<1k",
+      budgetMonthly: { amount: 0, currency: "EUR" },
+      uptime: "standard",
+      dataCriticality: "important",
+    });
+    expect(firstReqs.region).toBeUndefined();
+
+    // User customizes advanced settings.
+    const custom = await call("opscrew_save_requirements", {
+      answers: {
+        provider: "hetzner",
+        expectedMonthlyUsers: "1k-10k",
+        budgetMonthly: "25 EUR",
+        region: "us-east",
+        uptime: "high",
+        dataCriticality: "critical",
+      },
+    });
+    expect(custom.isError, textOf(custom)).toBeFalsy();
+
+    // Re-run with essential-only answers preserves previous advanced settings (high, critical).
+    const rerun = await call("opscrew_save_requirements", {
+      answers: {
+        provider: "hetzner",
+        expectedMonthlyUsers: "10k-100k",
+        budgetMonthly: "30 EUR",
+        region: "eu-central",
+      },
+    });
+    expect(rerun.isError, textOf(rerun)).toBeFalsy();
+    const rerunReqs = await readArtifact("requirements", files.requirements);
+    expect(rerunReqs).toMatchObject({
+      expectedMonthlyUsers: "10k-100k",
+      budgetMonthly: { amount: 30, currency: "EUR" },
+      region: "eu-central",
+      uptime: "high",
+      dataCriticality: "critical",
+    });
   });
 });

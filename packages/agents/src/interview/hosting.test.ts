@@ -174,13 +174,15 @@ describe("a hosting account with a panel", () => {
           return Object.fromEntries(
             questions.map((q) => [
               q.id,
-              q.id === "provider"
-                ? "hosting"
-                : q.id === "domain"
-                  ? ""
-                  : q.id === "dnsProvider"
-                    ? "cloudflare"
-                    : q.default,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "hosting"
+                  : q.id === "domain"
+                    ? ""
+                    : q.id === "dnsProvider"
+                      ? "cloudflare"
+                      : q.default,
             ]),
           );
         },

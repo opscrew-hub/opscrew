@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
+  ADVANCED_QUESTION_IDS,
   appDetectOptions,
   buildComponentQuestions,
   buildPortainerQuestions,
@@ -9,6 +10,8 @@ import {
   type ConfirmPortainerCertificate,
   componentAnswerLines,
   createPortainerAccess,
+  defaultAdvancedAnswers,
+  ESSENTIAL_SERVER_IDS,
   encryptDataQuestion,
   HOSTING_FIELDS,
   hostedAdditions,
@@ -26,6 +29,8 @@ import {
   requestedProvider,
   runInterview,
   serverlessTargetsFor,
+  skippedQuestionIdsForProvider,
+  storesData,
   withDeclaredFacts,
   withPlanSettings,
 } from "@opscrew/agents";
@@ -33,9 +38,12 @@ import { isUserFacingError, type ProjectPaths, toPosixRelative } from "@opscrew/
 import { detectProject, detectProjectDetails } from "@opscrew/detect";
 import {
   appsOf,
+  DeployProviderSchema,
   isServerlessProvider,
+  onOneServer,
   type ProjectFacts,
   type Question,
+  type QuestionId,
   type Requirements,
   readArtifact,
 } from "@opscrew/plan-schema";
@@ -122,12 +130,14 @@ const ANSWER_HELP: Record<string, string> = {
   provider: `Where the app runs: ${CLOUD_PROVIDERS.map((p) => `"${p.id}" (${p.displayName}), `).join("")}"own" (a server the user already has; then also answer the server.* questions), "portainer" (a Portainer the user already runs; then also answer the portainer.* questions), "localhost" (the user's computer, for an environment beside prod such as dev, through opscrew_env_add), and for a site that needs no server, only where the question offers them: "cloudflare-workers" (Cloudflare's hosting, static or server-rendered; uses a domain on Cloudflare or Cloudflare's *.workers.dev address when no domain is given) or "github-pages" (GitHub Pages, static only; needs the domain's DNS on Cloudflare). And "hosting" (a shared hosting account the user already pays for, with cPanel, Plesk or DirectAdmin, or reached over SFTP; offered only when the MCP server's environment has OPSCREW_HOSTING_URL, OPSCREW_HOSTING_USER and OPSCREW_HOSTING_TOKEN, or OPSCREW_SFTP_HOST, OPSCREW_SFTP_USER and OPSCREW_SFTP_KEY; then also answer the hosting.* questions).`,
   expectedMonthlyUsers: "One of <1k, 1k-10k, 10k-100k, >100k.",
   budgetMonthly:
-    'Monthly hosting budget, for example "10 EUR", "$20" or { amount: 10, currency: "EUR" }. Not needed with server.shares (a server another of the user\'s OpsCrew apps runs on, with no server to pay for): leave it out there.',
-  region: "Where most users are, for example eu-central.",
+    'Monthly hosting budget, for example "10 EUR", "$20" or { amount: 10, currency: "EUR" }. Skipped for already-owned/unpriced targets ("own", "proxmox", "portainer", "hosting", "localhost") and with server.shares: leave it out there.',
+  region:
+    'Where most users are, for example eu-central. Skipped for "own", "proxmox", "portainer", "hosting", "localhost", and serverless targets ("cloudflare-workers", "github-pages"): leave it out there.',
   uptime: "Acceptable downtime (a choice value from the question).",
   dataCriticality: "How bad losing data would be (a choice value from the question).",
   domain: "Domain name, for example app.example.com.",
-  dnsProvider: "DNS provider (a choice value from the question).",
+  dnsProvider:
+    "DNS provider (a choice value from the question). Skip if the user leaves domain empty.",
   keepExternalServices:
     "Not answered as one value: answer each hosted service of componentQuestions as keepExternalServices.<kind>, true to keep it where it is hosted, false to let OpsCrew run one on the server. An unanswered hosted service is kept. keepExternalServices.s3: false lets OpsCrew create a bucket for the app's files; true or no answer keeps the storage the app uses now, and no bucket is planned.",
   objectStorage:
@@ -300,12 +310,25 @@ export function registerInterviewTools(
     {
       title: "Interview questions",
       description:
-        "List the deployment questions for this app, with choices, defaults and answer formats, including the follow-ups for an own server, Portainer or hosting account. Ask the user each, then call opscrew_save_requirements. Writes nothing.",
-      inputSchema: z.object({ ...projectDirInput, ...appInput }),
+        "List the essential deployment questions for this app, with choices, defaults and answer formats. Pass provider when the target is already known to omit irrelevant questions and show only its follow-ups; pass advanced: true to include advanced settings. Ask the user each, then call opscrew_save_requirements. Writes nothing.",
+      inputSchema: z.object({
+        ...projectDirInput,
+        ...appInput,
+        provider: DeployProviderSchema.optional().describe(
+          "Target provider when already chosen (for example 'own', 'hetzner', 'portainer', 'hosting', 'localhost'). Filters out questions that do not apply to that target.",
+        ),
+        advanced: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set true to include advanced settings (uptime, backups/data criticality, image signing, deploy tags, encryption, and advanced server connection options). Default false returns only essential questions.",
+          ),
+      }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app }, ctx) =>
+    ({ projectDir, app, provider, advanced }, ctx) =>
       runTool(deps, ctx, "opscrew_interview_questions", projectDir, async (call) => {
+        const includeAdvanced = advanced === true;
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey });
         const { paths } = phase;
@@ -339,7 +362,13 @@ export function registerInterviewTools(
           ...(isPrivate !== undefined ? { repositoryPrivate: isPrivate } : {}),
           ...(serverless.length > 0 ? { serverless } : {}),
         };
-        const questions = buildQuestions(facts, previous, appCandidates, context);
+        const skipped: ReadonlySet<QuestionId> =
+          provider === undefined ? new Set() : skippedQuestionIdsForProvider(provider);
+        const questions = buildQuestions(facts, previous, appCandidates, context).filter((q) => {
+          if (provider !== undefined && (q.id === "provider" || skipped.has(q.id))) return false;
+          if (!includeAdvanced && ADVANCED_QUESTION_IDS.has(q.id)) return false;
+          return true;
+        });
         const inferred = inferredAnswers(facts, context);
         // The app's hosted services, its storage and its workers without a conventional command;
         // what running a hosted service would add is priced for the previous answers, when there
@@ -362,32 +391,64 @@ export function registerInterviewTools(
         // How OpsCrew reached the user's own server or Portainer before (the defaults), if known.
         const recorded = await readServerAddresses(paths).catch(() => undefined);
         const server = recorded?.own;
+        const showOwnServer = provider === undefined || provider === "own";
+        const showEncrypt = includeAdvanced && (provider === undefined || onOneServer(provider));
+        const showPortainer = provider === undefined || provider === "portainer";
+        const showHosting =
+          hosting !== undefined && (provider === undefined || provider === "hosting");
         // The follow-ups for a server the user already has (asked only when provider is "own").
-        const serverQuestions = buildServerQuestions(
-          server === undefined ? {} : { previous: server },
-        );
-        // Encryption at rest, asked only for a target on one server (`onOneServer`), as the
-        // terminal interview asks it; its default is the saved answer (#436).
-        const encryptQuestions = [encryptDataQuestion(previous)];
+        // Default mode asks only the 3 essential server.* prompts (host, user, key).
+        const serverQuestions = !showOwnServer
+          ? []
+          : buildServerQuestions(server === undefined ? {} : { previous: server }).filter(
+              (q) => includeAdvanced || ESSENTIAL_SERVER_IDS.has(q.id),
+            );
+        // Encryption at rest, asked only in advanced mode for a target on one server (`onOneServer`),
+        // as the terminal interview asks it; its default is the saved answer (#436).
+        const encryptQuestions = showEncrypt ? [encryptDataQuestion(previous)] : [];
         // The follow-ups for an existing Portainer (asked only when provider is "portainer"). The
         // saved address is never shown: leaving portainer.url out keeps it.
         const portainer = recorded?.portainer;
-        const portainerQuestions = buildPortainerQuestions({
-          ...(portainer === undefined ? {} : { previous: portainer }),
-          ...(previous === undefined
-            ? {}
-            : {
-                cloudflareDomain:
-                  previous.dnsProvider === "cloudflare" && previous.domain !== undefined,
-                ...(previous.domain === undefined ? {} : { domain: previous.domain }),
-              }),
-        }).map((question) => {
-          if (question.id !== "portainer.url") return question;
-          const { default: _saved, ...rest } = question;
-          return rest;
-        });
+        const portainerQuestions = !showPortainer
+          ? []
+          : buildPortainerQuestions({
+              ...(portainer === undefined ? {} : { previous: portainer }),
+              ...(previous === undefined
+                ? {}
+                : {
+                    cloudflareDomain:
+                      previous.dnsProvider === "cloudflare" && previous.domain !== undefined,
+                    ...(previous.domain === undefined ? {} : { domain: previous.domain }),
+                  }),
+            }).map((question) => {
+              if (question.id !== "portainer.url") return question;
+              const { default: _saved, ...rest } = question;
+              return rest;
+            });
+        const advancedItems = [
+          "uptime",
+          ...(storesData(facts) ? ["backups/data criticality"] : []),
+          "image signing",
+          "deploy tags",
+          ...(provider === undefined || onOneServer(provider) ? ["data encryption"] : []),
+          ...(showOwnServer
+            ? [
+                "advanced server connection options (SSH port, home server, Cloudflare tunnel/proxy, sharing another app's server)",
+              ]
+            : []),
+        ];
         const text = [
+          ...(provider !== undefined
+            ? [
+                `Target: ${provider} (already chosen; include provider: "${provider}" in opscrew_save_requirements).`,
+              ]
+            : []),
           `Ask the user these ${questions.length} question${questions.length === 1 ? "" : "s"}, then call opscrew_save_requirements with the answers keyed by answer id.`,
+          ...(provider === undefined
+            ? [
+                'Tip: call opscrew_interview_questions with provider (for example provider: "own") once the target is known to filter out questions that do not apply to it.',
+              ]
+            : []),
           ...(previous !== undefined
             ? ["Previous answers from opscrew/requirements.yaml are shown as defaults."]
             : []),
@@ -402,42 +463,70 @@ export function registerInterviewTools(
                 "",
               ]
             : []),
-          'Only when the user chooses "own" (a server they already have), also ask these and pass them as server.* answers. Never ask for a password, a passphrase or the private key itself: OpsCrew uses the key file or the SSH agent. The address stays on the user\'s computer only; do not write it into any file.',
-          ...(server !== undefined
-            ? ["How OpsCrew reached the server before is saved; leave server.host out to keep it."]
-            : []),
-          "",
-          ...serverQuestions.map(renderQuestion),
-          `When the server is at home (server.home true), don't ask server.reachable. Pass server.sshFrom only when the user names the networks that may reach SSH: ${SERVER_ANSWER_HELP["server.sshFrom"]}`,
-          "When the app should run beside another of the user's OpsCrew apps, on the server OpsCrew created for that app, pass provider \"own\" with server.shares (that app's repository folder on this computer), and server.shares-app and server.shares-env when that repository has several apps or environments, instead of the questions above.",
-          ...answerHelpLines(SHARES_ANSWER_IDS),
-          "",
-          `Only when the app runs on one server (provider ${CLOUD_PROVIDERS.map((p) => `"${p.id}"`).join(", ")} or "own"), also ask this and pass it as encryptData. For any other provider, don't ask it and leave encryptData out.`,
-          ...(previous?.encryptData !== undefined
-            ? ["The saved answer is shown as the default."]
-            : []),
-          "",
-          ...encryptQuestions.map(renderQuestion),
-          "",
-          `Only when the user chooses "portainer" (a Portainer they already run), also ask these and pass them as portainer.* answers. The access token comes only from the PORTAINER_API_KEY environment variable of the MCP server: never ask for it or a password. The address stays on the user's computer only; do not write it into any file. When OpsCrew connects, the user confirms Portainer's certificate in a dialog; never confirm it or pass a fingerprint yourself. The choices for web and redeploy follow the domain answered above: a Cloudflare Tunnel and Cloudflare redeploys need a domain on Cloudflare, Caddy needs a domain.`,
-          ...(portainer !== undefined
+          ...(showOwnServer
             ? [
-                "How OpsCrew reached the user's Portainer before is saved; leave portainer.url out to keep it.",
+                provider === "own"
+                  ? "Also ask these about the user's server and pass them as server.* answers. Never ask for a password, a passphrase or the private key itself: OpsCrew uses the key file or the SSH agent. The address stays on the user's computer only; do not write it into any file."
+                  : 'Only when the user chooses "own" (a server they already have), also ask these and pass them as server.* answers. Never ask for a password, a passphrase or the private key itself: OpsCrew uses the key file or the SSH agent. The address stays on the user\'s computer only; do not write it into any file.',
+                ...(server !== undefined
+                  ? [
+                      "How OpsCrew reached the server before is saved; leave server.host out to keep it.",
+                    ]
+                  : []),
+                "",
+                ...serverQuestions.map(renderQuestion),
+                ...(includeAdvanced
+                  ? [
+                      `When the server is at home (server.home true), don't ask server.reachable. Pass server.sshFrom only when the user names the networks that may reach SSH: ${SERVER_ANSWER_HELP["server.sshFrom"]}`,
+                      "When the app should run beside another of the user's OpsCrew apps, on the server OpsCrew created for that app, pass provider \"own\" with server.shares (that app's repository folder on this computer), and server.shares-app and server.shares-env when that repository has several apps or environments, instead of the questions above.",
+                      ...answerHelpLines(SHARES_ANSWER_IDS),
+                    ]
+                  : []),
+                "",
               ]
             : []),
-          "",
-          ...portainerQuestions.map(renderQuestion),
-          ...(hosting === undefined
-            ? []
-            : [
+          ...(showEncrypt
+            ? [
+                provider !== undefined
+                  ? "Also ask this and pass it as encryptData."
+                  : `Only when the app runs on one server (provider ${CLOUD_PROVIDERS.map((p) => `"${p.id}"`).join(", ")} or "own"), also ask this and pass it as encryptData. For any other provider, don't ask it and leave encryptData out.`,
+                ...(previous?.encryptData !== undefined
+                  ? ["The saved answer is shown as the default."]
+                  : []),
                 "",
+                ...encryptQuestions.map(renderQuestion),
+                "",
+              ]
+            : []),
+          ...(showPortainer
+            ? [
+                `${provider === "portainer" ? "Also ask these about the user's Portainer" : 'Only when the user chooses "portainer" (a Portainer they already run), also ask these'} and pass them as portainer.* answers. The access token comes only from the PORTAINER_API_KEY environment variable of the MCP server: never ask for it or a password. The address stays on the user's computer only; do not write it into any file. When OpsCrew connects, the user confirms Portainer's certificate in a dialog; never confirm it or pass a fingerprint yourself. The choices for web and redeploy follow the domain answered above: a Cloudflare Tunnel and Cloudflare redeploys need a domain on Cloudflare, Caddy needs a domain.`,
+                ...(portainer !== undefined
+                  ? [
+                      "How OpsCrew reached the user's Portainer before is saved; leave portainer.url out to keep it.",
+                    ]
+                  : []),
+                "",
+                ...portainerQuestions.map(renderQuestion),
+                "",
+              ]
+            : []),
+          ...(showHosting && hosting !== undefined
+            ? [
                 HOSTING_FOLLOW_UPS[hosting],
                 ...answerHelpLines(
                   hosting === "panel"
                     ? ["hosting.hostname"]
                     : HOSTING_FIELDS.map((field) => `hosting.${field}`),
                 ),
-              ]),
+                "",
+              ]
+            : []),
+          ...(!includeAdvanced
+            ? [
+                `Advanced settings (${advancedItems.join(", ")}) use predefined defaults${previous !== undefined ? " (or your previous saved values)" : ""}. Call opscrew_interview_questions with advanced: true only if the user wants to customize them.`,
+              ]
+            : []),
         ].join("\n");
         return {
           text,
@@ -488,7 +577,24 @@ export function registerInterviewTools(
         };
         const isPrivate = await repositoryPrivate(phase);
         // Names a model wrapped in quotes are taken as the names the questions list (#142).
-        const given: Record<string, unknown> = bareAnswerNames(answers);
+        const cleaned = bareAnswerNames(answers);
+        // Fill omitted required advanced fields (uptime, and dataCriticality when the app stores
+        // data) from previous answers or the built questions' defaults, matching default CLI mode
+        // so callers that only asked essential questions from opscrew_interview_questions succeed.
+        const appDir =
+          appKey === undefined
+            ? undefined
+            : (await appsOf(phase.paths.root)).find((one) => one.key === appKey)?.dir;
+        const { facts: detectedFacts } = await loadFacts(phase.paths, appDir);
+        const facts = withDeclaredFacts(detectedFacts, await readDeclared(phase.paths.files));
+        const previous = await loadPrevious(phase.paths);
+        const advancedDefaults = defaultAdvancedAnswers(buildQuestions(facts, previous));
+        const given: Record<string, unknown> = { ...cleaned };
+        for (const [id, value] of Object.entries(advancedDefaults)) {
+          if (!Object.hasOwn(given, id) || given[id] === undefined || given[id] === null) {
+            given[id] = value;
+          }
+        }
         let result: Awaited<ReturnType<typeof runInterview>>;
         try {
           result = await runInterview(phase, {
@@ -531,7 +637,9 @@ export function registerInterviewTools(
                     ? `- Where it runs: ${providerProfile(provider).displayName}`
                     : `- Cloud provider: ${providerProfile(requestedProvider(requirements)).displayName}`,
           `- Expected monthly users: ${requirements.expectedMonthlyUsers}`,
-          `- Budget: ${budget.amount} ${budget.currency} per month`,
+          ...(budget.amount === 0
+            ? []
+            : [`- Budget: ${budget.amount} ${budget.currency} per month`]),
           ...(requirements.region === undefined ? [] : [`- Region: ${requirements.region}`]),
           `- Acceptable downtime: ${requirements.uptime}`,
           `- Data criticality: ${requirements.dataCriticality}`,

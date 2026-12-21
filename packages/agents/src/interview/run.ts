@@ -118,6 +118,7 @@ import {
   type AdvancedConfirmQuestion,
   buildQuestions,
   customizeAdvancedQuestion,
+  defaultAdvancedAnswers,
   describesRoot,
   encryptDataQuestion,
   type InterviewAnswers,
@@ -199,26 +200,6 @@ export interface InterviewOptions {
 
 /** Questions asked before the deployment target is known. */
 const STAGE1_IDS: ReadonlySet<QuestionId> = new Set(["appDir", "expectedMonthlyUsers", "provider"]);
-
-/**
- * Defaults for required advanced questions skipped in default interactive mode, read directly
- * from the built questions so previous answers and question defaults stay the single source of
- * truth. Optional advanced fields (`signImages`, `deployTags`, `encryptData`) are intentionally
- * left unset so `answersToRequirements` preserves `previous` or omits them just like `--answers`.
- */
-function defaultAdvancedAnswers(questions: readonly Question[]): InterviewAnswers {
-  const defaults: InterviewAnswers = {};
-  for (const question of questions) {
-    if (
-      ADVANCED_QUESTION_IDS.has(question.id) &&
-      question.required &&
-      question.default !== undefined
-    ) {
-      defaults[question.id] = question.default;
-    }
-  }
-  return defaults;
-}
 
 /** Constructs an explicit `server.shares*` follow-up split from a recorded {@link SharesReference}. */
 function sharesSplitFromPrevious(ref: SharesReference) {

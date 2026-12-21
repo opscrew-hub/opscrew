@@ -21,6 +21,7 @@ export {
   askAdvancedServerQuestions,
   askEssentialServerQuestions,
   buildServerQuestions,
+  ESSENTIAL_SERVER_IDS,
   type OwnServerAnswers,
   recordOwnServerAnswers,
   SERVER_FIELDS,
@@ -44,9 +45,11 @@ export {
   buildQuestions,
   CUSTOMIZE_ADVANCED_ID,
   customizeAdvancedQuestion,
+  defaultAdvancedAnswers,
   encryptDataQuestion,
   type InterviewAnswers,
   inferredAnswers,
+  storesData,
 } from "./questions";
 export {
   type InterviewOptions,
