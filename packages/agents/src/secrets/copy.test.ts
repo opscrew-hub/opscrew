@@ -1292,7 +1292,7 @@ describe("the legacy warning and the copy's kind (078 FR-7808, FR-7809)", () => 
     expect(text).toMatch(
       /^The recovery copy is sealed to a legacy age key, which age 1\.4 warns about: [^.]*quantum computers[^.]*X25519\. /,
     );
-    expect(text).toContain(" `opscrew rotate recovery-key --key-out <path>` ");
+    expect(text).toContain("`opscrew rotate recovery-key --key-out <path>`");
     expect(text.endsWith(oldCommitsNote("opscrew/secrets.sops.json"))).toBe(true);
 
     const staging = resolveProjectPaths(root, { app: "blog", environment: "staging" });
