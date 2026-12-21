@@ -5,8 +5,10 @@ import {
   applyHostPlan,
   cryptConfigPath,
   cryptMountPoint,
+  type HostFacts,
   inspectCryptMoveInventory,
   inspectDataCrypt,
+  inspectHost,
   otherActiveApps,
 } from "@opscrew/connector-ssh-host";
 import type { IacEngine } from "@opscrew/contracts";
@@ -60,7 +62,7 @@ import {
   readArtifact,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
-import { ordersInLocation } from "@opscrew/providers";
+import { cloudProvider, ordersInLocation } from "@opscrew/providers";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
 import {
@@ -212,7 +214,13 @@ import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
-import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from "../shares/guard";
+import {
+  appWords,
+  type OtherAppsServices,
+  otherAppsOnServer,
+  requireNoOtherApps,
+  unreachableHint,
+} from "../shares/guard";
 import { sharedPortsOf } from "../shares/ports";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
@@ -871,13 +879,15 @@ async function provisionFlow(
   // Nor, while apps from other repositories share the server OpsCrew created, a replace, another
   // set of addresses on the web ports or a new private network; a resize keeps room for them
   // (FR-3012, FR-3013). Before anything is written, so a refused `--plan-only` leaves no files.
+  // Both looks at the server read it once: nothing changes there between them.
+  const lookOnce = { ...services, otherApps: inspectOnce(services.otherApps) };
   const restarts =
     sharedHost === undefined
       ? await requireRoomForOtherApps(deps, plan, {
           reach: beforeApply(plan),
           again: rerun,
           options,
-          services,
+          services: lookOnce,
         })
       : [];
   for (const line of restarts) deps.reporter.warn(line);
@@ -886,7 +896,7 @@ async function provisionFlow(
       reach: beforeApply(plan),
       again: rerun,
       options,
-      services,
+      services: lookOnce,
     });
   }
   // Managed cloud load balancers are not yet supported on servers shared by multiple apps (030):
@@ -3323,22 +3333,12 @@ async function appServerChanges(
 }
 
 /**
- * The first app's look at its server OpsCrew created before this run changes what holds the apps
- * from other repositories that share it (FR-3012, FR-3013), through `reach` (the plan the server
- * is reached by before the infrastructure apply): a change of {@link appServerChanges} refuses
- * while one is there (`requireNoOtherApps`), which a resize in the same run needs no other look
- * for; a resize alone must still hold their memory limits beside this app's, the edge and the
- * system's reserve, on a type the provider's catalogue lists. Returns what the infrastructure
- * approval says once a resize fits: that they restart with the server, and design's warning when
- * less than 15% of the new type's memory stays free.
- * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
- */
-/**
  * Refuses the first app's provision before any change while an active app on its server has a
  * public port that `target.sharedPorts` doesn't list, so its cloud firewall would leave it closed
- * (spec FR-9427): names each app, its ports and the command that lists them. It looks only when
- * the plan lists other apps' ports, so a server no other app joined is never read. When the server
- * can't be looked at, it refuses unless `--skip-other-apps-check`.
+ * (spec FR-9427): the plan was made before that app joined or changed, and `opscrew design` lists
+ * it. Names each app, its ports and the commands. It looks at every deployed server the provider
+ * puts a cloud firewall in front of, whether or not the plan lists other apps' ports; when the
+ * server can't be looked at, it refuses unless `--skip-other-apps-check`.
  */
 async function requireSharedPortsListed(
   deps: PhaseDeps,
@@ -3351,9 +3351,7 @@ async function requireSharedPortsListed(
   },
 ): Promise<void> {
   const { target } = plan;
-  if (!isCloudTarget(target) || !hasDeployment(plan)) return;
-  const listed = target.sharedPorts ?? [];
-  if (listed.length === 0) return;
+  if (!isCloudTarget(target) || !hasDeployment(plan) || !hasCloudFirewall(target.provider)) return;
   const { again } = input;
   const found = await otherAppsOnServer(deps, input.reach, {
     services: input.services.otherApps ?? {},
@@ -3367,10 +3365,12 @@ async function requireSharedPortsListed(
     throw refusedBeforeChange(
       "PHASE_PRECONDITION",
       `${why}.`,
-      unreachableHint(found.reason, again),
+      `Run \`opscrew status\` to see whether this computer reaches the server, then \`opscrew design\`, which lists the other apps' public ports, then \`${again}\` again; or run \`${again} --skip-other-apps-check\` to go on anyway.`,
     );
   }
-  const open = new Set(listed.map((entry) => `${entry.port}/${entry.protocol}`));
+  const open = new Set(
+    (target.sharedPorts ?? []).map((entry) => `${entry.port}/${entry.protocol}`),
+  );
   const missing = sharedPortsOf(found.apps, plan).filter(
     (entry) => !open.has(`${entry.port}/${entry.protocol}`),
   );
@@ -3390,6 +3390,41 @@ async function requireSharedPortsListed(
   );
 }
 
+/**
+ * True when `provider` puts its own cloud firewall in front of the server (`firewallCheck`
+ * `cloud`, the default), which opens the ports the first app's plan lists.
+ */
+function hasCloudFirewall(provider: string): boolean {
+  return cloudProvider(provider).texts.secops.firewallCheck !== "server";
+}
+
+/**
+ * `services` whose inspection reads the server once: the first inspection's facts, or its failure,
+ * answer every later one, for the looks that run back to back before any change.
+ */
+function inspectOnce(services: OtherAppsServices = {}): OtherAppsServices {
+  const { inspect = inspectHost } = services;
+  let facts: Promise<HostFacts> | undefined;
+  return {
+    ...services,
+    inspect: (remote, options) => {
+      facts ??= inspect(remote, options);
+      return facts;
+    },
+  };
+}
+
+/**
+ * The first app's look at its server OpsCrew created before this run changes what holds the apps
+ * from other repositories that share it (FR-3012, FR-3013), through `reach` (the plan the server
+ * is reached by before the infrastructure apply): a change of {@link appServerChanges} refuses
+ * while one is there (`requireNoOtherApps`), which a resize in the same run needs no other look
+ * for; a resize alone must still hold their memory limits beside this app's, the edge and the
+ * system's reserve, on a type the provider's catalogue lists. Returns what the infrastructure
+ * approval says once a resize fits: that they restart with the server, and design's warning when
+ * less than 15% of the new type's memory stays free.
+ * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
+ */
 async function requireRoomForOtherApps(
   deps: PhaseDeps,
   plan: DeployPlan,
