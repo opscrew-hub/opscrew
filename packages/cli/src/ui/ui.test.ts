@@ -80,6 +80,25 @@ describe("askQuestions", () => {
     expect(prompts.calls.map((c) => c.message)).not.toContain("Where is DNS managed?");
   });
 
+  it("handles single-select questions with no default cleanly", async () => {
+    const noDefault: Question[] = [
+      {
+        id: "expectedMonthlyUsers",
+        prompt: "How many people will use the app each month?",
+        kind: "single-select",
+        options: [
+          { value: "<1k", label: "Fewer than 1,000" },
+          { value: "1k-10k", label: "1,000 to 10,000" },
+        ],
+        required: true,
+      },
+    ];
+    const prompts = new ScriptedPrompts(["1k-10k"]);
+    const answers = await askQuestions(noDefault, { prompts });
+    expect(answers).toEqual({ expectedMonthlyUsers: "1k-10k" });
+    expect(prompts.calls[0]?.initial).toBeUndefined();
+  });
+
   it("rejects a budget that is not an amount", async () => {
     const prompts = new ScriptedPrompts(["eu-central", "lots"]);
     await expect(askQuestions(questions, { prompts })).rejects.toThrow(/Write an amount/);

@@ -228,6 +228,7 @@ describe("runInterview on a server of the user's own that another app runs on", 
     const asked: Question[][] = [];
     const rounds: ServerQuestion[][] = [];
     const result = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         asked.push(questions);
         return { ...BASE, provider: "own" };
@@ -305,21 +306,20 @@ describe("the budget beside another app (FR-3026)", () => {
     }).then(refused, (thrown: unknown) => thrown as Error);
     expect(ignored.message).toMatch(/Some required answers are missing: budgetMonthly/);
 
-    // A server of the user's: the budget comes after the server's questions.
+    // A priced server target: the budget comes last, after the server's questions.
     const order: string[] = [];
     const result = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         order.push(...questions.map((q) => q.id));
         return questions.some((q) => q.id === "budgetMonthly")
           ? { budgetMonthly: "15 USD" }
-          : { ...BASE, provider: "own" };
+          : { ...BASE, provider: "ovhcloudvps", region: "eu-central" };
       },
       askServer: async (questions) => {
         order.push(...questions.map((q) => q.id));
         const answers: InterviewAnswers = {};
         for (const q of questions) answers[q.id] = q.default;
-        if (questions.some((q) => q.id === "server.host")) answers["server.host"] = "203.0.113.20";
-        if (questions.some((q) => q.id === "server.home")) answers["server.home"] = false;
         return answers;
       },
     });
@@ -340,20 +340,22 @@ describe("the budget beside another app (FR-3026)", () => {
       amount: 0,
       currency: "EUR",
     });
-    // Another environment of the app, or the app on another server of the user's: kept.
+    // Another environment of the app, or the app on another server of the user's: kept (0 is valid).
     expect(answersToRequirements({}, { now, previous }).budgetMonthly).toEqual({
       amount: 0,
       currency: "EUR",
     });
-    // A given 0 is still refused there, without another app's server.
-    expect(() => answersToRequirements({ budgetMonthly: "0 EUR" }, { now, previous })).toThrow(
-      /budgetMonthly: write an amount above 0/,
-    );
-    // A server OpsCrew creates: asked for one.
+    expect(
+      answersToRequirements({ budgetMonthly: "0 EUR" }, { now, previous }).budgetMonthly,
+    ).toEqual({ amount: 0, currency: "EUR" });
+    // A server OpsCrew creates: asked for one, and 0 is refused.
     const cloud = { provider: "hetzner", region: "eu-central" };
     expect(() => answersToRequirements(cloud, { now, previous })).toThrow(
       /Some required answers are missing: budgetMonthly/,
     );
+    expect(() =>
+      answersToRequirements({ ...cloud, budgetMonthly: "0 EUR" }, { now, previous }),
+    ).toThrow(/budgetMonthly: write an amount above 0/);
     expect(
       answersToRequirements({ ...cloud, budgetMonthly: "12 EUR" }, { now, previous }).budgetMonthly,
     ).toEqual({ amount: 12, currency: "EUR" });

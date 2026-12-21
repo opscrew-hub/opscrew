@@ -30,10 +30,10 @@ async function interview(example: string, answers: InterviewAnswers = ANSWERS) {
   const root = await mkdtemp(join(tmpdir(), `opscrew-interview-${example}-`));
   await materializeFixture(join(examples, example), root);
   const deps = await createTestPhaseDeps({ root });
-  let asked: Question[] = [];
+  const asked: Question[] = [];
   const result = await runInterview(deps, {
     ask: async (questions) => {
-      asked = questions;
+      asked.push(...questions);
       return answers;
     },
   });

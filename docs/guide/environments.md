@@ -264,6 +264,14 @@ npx opscrew values list --env staging                             # names, secre
   entries (never secret values). `opscrew_values_set` updates already-declared `secret: false`
   variables after your approval, and refuses secrets, undeclared names, or secret-shaped values so
   secrets stay in `npx opscrew values set` in your terminal.
+- **Refreshing an older plan's secret flags:** plans generated before OpsCrew recognised plural
+  application key rings such as `APP_KEYS` and `APP_PREVIOUS_KEYS` as secrets may still list them
+  with `secret: false` in `opscrew/plan.yaml`. Run `npx opscrew analyze` followed by
+  `npx opscrew design` (which updates those entries to `secret: true`), or set `secret: true` on
+  them in `opscrew/plan.yaml` yourself, then confirm with `npx opscrew values list` that they show
+  as secrets (`Secret: yes`). If a key was previously stored as a plain value (or exposed in logs
+  or chat), remove the plain copy, rotate the key, and store the new value in your terminal with
+  `npx opscrew values set <NAME>` (or `npx opscrew provision`).
 - **What changes:** only the GitHub secret that carries the environment's values
   (`OPSCREW_<ENV>_APP_ENV`, or the build values for a `NEXT_PUBLIC_`, `VITE_`, `buildArg` or `buildSecret` value),
   the values OpsCrew keeps on this computer and the recovery copy. No infrastructure, Cloudflare,

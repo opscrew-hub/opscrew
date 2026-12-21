@@ -325,4 +325,68 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(inlineCtx.ctx.errors).toContain("A value never goes on the command line");
     expect(inlineCtx.ctx.errors).not.toContain(NEW_KEY);
   });
+
+  it("refuses --plain and masks values for APP_KEYS and APP_PREVIOUS_KEYS while keeping DB_FOREIGN_KEYS plain (#487)", async () => {
+    const appKeysMarker = "synthetic-app-keys-marker-01";
+    const previousKeysMarker = "synthetic-prev-keys-marker-02";
+    const base = testPlan({ deployed: true });
+    const plan = {
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "APP_KEYS", secret: true, source: "user" as const },
+          { name: "APP_PREVIOUS_KEYS", secret: true, source: "user" as const },
+          { name: "DB_FOREIGN_KEYS", secret: false, source: "user" as const },
+        ],
+      },
+    };
+    project = await deployProject(plan);
+    project.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
+    const home = resolveProjectPaths(project.root, { env: project.env }).projectHomeDir;
+    await mkdir(home, { recursive: true });
+    await writeFile(
+      path.join(home, "app_values.json"),
+      `${JSON.stringify({
+        app: {
+          SESSION_SECRET: SESSION,
+          STRIPE_SECRET_KEY: KEY,
+          DB_FOREIGN_KEYS: "true",
+        },
+        build: {},
+      })}\n`,
+    );
+
+    const plainAppKeys = context(project, { stdin: `${appKeysMarker}\n` });
+    expect(await run(plainAppKeys.ctx, "values", "set", "--plain", "APP_KEYS")).toBe(2);
+    expect(plainAppKeys.ctx.errors).toContain("is in the plan already, as a secret value");
+
+    const plainPrevKeys = context(project, { stdin: `${previousKeysMarker}\n` });
+    expect(await run(plainPrevKeys.ctx, "values", "set", "--plain", "APP_PREVIOUS_KEYS")).toBe(2);
+    expect(plainPrevKeys.ctx.errors).toContain("is in the plan already, as a secret value");
+
+    const prompts = new ScriptedPrompts([appKeysMarker]);
+    const setAppKeys = context(project, { prompts });
+    expect(await run(setAppKeys.ctx, "values", "set", "APP_KEYS"), setAppKeys.ctx.errors).toBe(0);
+    expect(prompts.calls[0]?.kind).toBe("password");
+    expect(await everything(project, setAppKeys)).not.toContain(appKeysMarker);
+
+    const prevPrompts = new ScriptedPrompts([previousKeysMarker]);
+    const setPrevKeys = context(project, { prompts: prevPrompts });
+    expect(
+      await run(setPrevKeys.ctx, "values", "set", "APP_PREVIOUS_KEYS"),
+      setPrevKeys.ctx.errors,
+    ).toBe(0);
+    expect(prevPrompts.calls[0]?.kind).toBe("password");
+    expect(await everything(project, setPrevKeys)).not.toContain(previousKeysMarker);
+
+    const listed = context(project);
+    expect(await run(listed.ctx, "values", "list"), listed.ctx.errors).toBe(0);
+    expect(listed.ctx.output).toMatch(/APP_KEYS\s+yes\s+user\s+yes\s+—/);
+    expect(listed.ctx.output).toMatch(/APP_PREVIOUS_KEYS\s+yes\s+user\s+yes\s+—/);
+    expect(listed.ctx.output).toMatch(/DB_FOREIGN_KEYS\s+no\s+user\s+yes\s+true/);
+    expect(listed.ctx.output).not.toContain(appKeysMarker);
+    expect(listed.ctx.output).not.toContain(previousKeysMarker);
+  });
 });

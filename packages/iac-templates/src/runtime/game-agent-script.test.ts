@@ -1300,8 +1300,10 @@ describe("the game-server agent's typed config-edit (feature 089)", () => {
       outcome: "ok",
       restartRequired: true,
     });
-    expect(read("audit.jsonl")).not.toContain('"48"');
-    expect(read("audit.jsonl")).not.toMatch(/:48\b/);
+    // Strip `ts` so an ISO timestamp at minute/second `:48` never false-matches the patched value.
+    const auditWithoutTs = JSON.stringify(audit().map(({ ts: _ts, ...rest }) => rest));
+    expect(auditWithoutTs).not.toContain('"48"');
+    expect(auditWithoutTs).not.toMatch(/:48\b/);
 
     // A stale revision changes nothing.
     const stale = await agent.handleAction(
