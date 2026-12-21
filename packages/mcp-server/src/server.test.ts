@@ -249,8 +249,9 @@ describe("createOpscrewMcpServer", () => {
       expect(input, name).toContain("--skip-other-apps-check");
       expect(input, name).toContain("approves nothing");
     }
-    // The answers' help comes with the questions, not in the tool list (issue #9).
-    const questions = textOf(await h.call("opscrew_interview_questions"));
+    // The answers' help comes with the questions, not in the tool list (issue #9). Sharing another
+    // app's server is an advanced setting (#484), so it is asked for with advanced: true.
+    const questions = textOf(await h.call("opscrew_interview_questions", { advanced: true }));
     expect(questions).toMatch(/- server\.shares: .*repository folder/);
     expect(questions).toMatch(/- server\.shares-app: With server\.shares/);
     expect(questions).toMatch(/- server\.shares-env: .*default prod/);
