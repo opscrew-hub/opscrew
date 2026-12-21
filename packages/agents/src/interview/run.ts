@@ -12,6 +12,7 @@ import {
   onOneServer,
   type ProjectFacts,
   type Question,
+  type QuestionId,
   type Requirements,
   RequirementsSchema,
   readArtifact,
@@ -53,7 +54,7 @@ import {
 import { runPhase } from "../shared/phase-status";
 import { type FirstApp, firstApp } from "../shares/first-app";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
-import { answersToRequirements } from "./answers";
+import { answersToRequirements, skippedQuestionIdsForProvider, targetNeedsBudget } from "./answers";
 import {
   applyComponentAnswers,
   buildComponentQuestions,
@@ -78,7 +79,9 @@ import {
   answersToOrderedCreatedServer,
   answersToOwnServer,
   answersToSharedServer,
+  askAdvancedServerQuestions,
   askCreatedServerQuestions,
+  askEssentialServerQuestions,
   askServerQuestions,
   buildAdoptedServerQuestions,
   buildOrderedCreatedServerQuestions,
@@ -86,6 +89,7 @@ import {
   type CreatedServerContext,
   ORDERED_CREATED_SERVER_FIELDS,
   type OwnServerAnswers,
+  type OwnServerContext,
   recordOwnServerAnswers,
   recordSharedServerAnswers,
   SERVER_FIELDS,
@@ -105,12 +109,17 @@ import {
   recordPortainerAnswers,
 } from "./portainer";
 import {
+  ADVANCED_QUESTION_IDS,
+  type AdvancedConfirmQuestion,
   buildQuestions,
+  customizeAdvancedQuestion,
+  defaultProvider,
   describesRoot,
   encryptDataQuestion,
   type InterviewAnswers,
   type InterviewContext,
   signingPublicLog,
+  storesData,
 } from "./questions";
 
 export interface InterviewOptions {
@@ -171,6 +180,37 @@ export interface InterviewOptions {
    * what a private repository makes public, and without it says so conditionally.
    */
   repositoryPrivate?: boolean;
+  /**
+   * When true (`opscrew interview --advanced`), asks all target-relevant questions in their
+   * natural order instead of pre-selecting defaults for advanced options.
+   */
+  advanced?: boolean;
+  /**
+   * Asks the single opt-in confirmation prompt ("Customize advanced options?") at the end of
+   * default (non-advanced) interactive mode. Returning `true` immediately asks the skipped
+   * advanced questions in the same session.
+   */
+  confirmAdvanced?: (question: AdvancedConfirmQuestion) => Promise<boolean>;
+}
+
+/** Questions asked before the deployment target is known. */
+const STAGE1_IDS: ReadonlySet<QuestionId> = new Set(["appDir", "expectedMonthlyUsers", "provider"]);
+
+/** Pre-selected defaults for core advanced questions skipped in default interactive mode. */
+function defaultAdvancedAnswers(
+  previous: Requirements | undefined,
+  facts: ProjectFacts,
+  provider: string | undefined,
+): InterviewAnswers {
+  return {
+    uptime: previous?.uptime ?? "standard",
+    ...(storesData(facts) ? { dataCriticality: previous?.dataCriticality ?? "important" } : {}),
+    signImages: previous?.signImages ?? false,
+    deployTags: previous?.deployTags ?? "off",
+    ...(provider !== undefined && onOneServer(provider)
+      ? { encryptData: previous?.encryptData ?? false }
+      : {}),
+  };
 }
 
 /** FR-1229: image retention is on by default and not asked; the interview shows it. */
@@ -467,22 +507,6 @@ export async function runInterview(
     const questions = buildQuestions(facts, previous, appCandidates, context);
     if (previous !== undefined) reporter.info("Your previous answers are pre-filled.");
 
-    let answers: InterviewAnswers = {};
-    // In a terminal the budget is asked once the server is known: an app on a server another of
-    // the user's apps runs on needs none (FR-3026).
-    const budgetQuestion = questions.filter((q) => q.id === "budgetMonthly");
-    if (options.answers !== undefined) answers = options.answers;
-    else if (options.ask !== undefined) {
-      answers = await options.ask(questions.filter((q) => q.id !== "budgetMonthly"));
-    }
-    // The terminal's budget question, when its answers left the budget out.
-    const askBudget =
-      options.answers === undefined && isBlank(answers.budgetMonthly) ? options.ask : undefined;
-    let split = splitFollowUps(answers, "server", SERVER_FIELDS);
-    const portainerSplit = splitFollowUps(split.rest, "portainer", PORTAINER_FIELDS);
-    const hostingSplit = splitFollowUps(portainerSplit.rest, "hosting", HOSTING_FIELDS);
-    let componentSplit = splitComponentAnswers(hostingSplit.rest, facts);
-    const answered = componentSplit.rest;
     const previousForParse: Requirements | undefined =
       previous !== undefined && noWeb
         ? (() => {
@@ -496,9 +520,78 @@ export async function runInterview(
             };
           })()
         : previous;
+
+    const isInteractive = options.answers === undefined && options.ask !== undefined;
+    const advancedMode = options.advanced === true;
+    let answers: InterviewAnswers = {};
+    // In a terminal the budget is asked once the server is known: an app on a server another of
+    // the user's apps runs on (or on an already-owned/unpriced target) needs none (FR-3026).
+    const budgetQuestion = questions.filter((q) => q.id === "budgetMonthly");
+    let skipped: ReadonlySet<QuestionId> = new Set();
+    let advancedDefaults: InterviewAnswers = {};
+
+    if (options.answers !== undefined) {
+      answers = options.answers;
+    } else if (options.ask !== undefined) {
+      const stage1 = questions.filter((q) => STAGE1_IDS.has(q.id));
+      answers = { ...(await options.ask(stage1)) };
+      const rawProvider = !isBlank(answers.provider)
+        ? answers.provider
+        : (previousForParse?.provider ?? defaultProvider(undefined, context));
+      const chosenProvider =
+        typeof rawProvider === "string" ? rawProvider.trim().toLowerCase() : undefined;
+      skipped = skippedQuestionIdsForProvider(chosenProvider);
+
+      const coreRemaining = questions.filter(
+        (q) => !STAGE1_IDS.has(q.id) && q.id !== "budgetMonthly" && !skipped.has(q.id),
+      );
+      if (advancedMode) {
+        const dnsIndex = coreRemaining.findIndex((q) => q.id === "dnsProvider");
+        const beforeDns = dnsIndex === -1 ? coreRemaining : coreRemaining.slice(0, dnsIndex);
+        const afterDns = dnsIndex === -1 ? [] : coreRemaining.slice(dnsIndex + 1);
+        const dnsQuestion = dnsIndex === -1 ? undefined : coreRemaining[dnsIndex];
+        if (beforeDns.length > 0) {
+          answers = { ...answers, ...(await options.ask(beforeDns)) };
+        }
+        const hasDomain = !isBlank(answers.domain);
+        if (!hasDomain && dnsQuestion !== undefined) {
+          answers = { ...answers, dnsProvider: "none" };
+        }
+        const tail = [
+          ...(hasDomain && dnsQuestion !== undefined ? [dnsQuestion] : []),
+          ...afterDns,
+        ];
+        if (tail.length > 0) {
+          answers = { ...answers, ...(await options.ask(tail)) };
+        }
+      } else {
+        const essentialBeforeDns = coreRemaining.filter(
+          (q) => !ADVANCED_QUESTION_IDS.has(q.id) && q.id !== "dnsProvider",
+        );
+        const dnsQuestion = coreRemaining.find((q) => q.id === "dnsProvider");
+        if (essentialBeforeDns.length > 0) {
+          answers = { ...answers, ...(await options.ask(essentialBeforeDns)) };
+        }
+        const hasDomain = !isBlank(answers.domain);
+        if (hasDomain && dnsQuestion !== undefined) {
+          answers = { ...answers, ...(await options.ask([dnsQuestion])) };
+        } else if (!hasDomain && dnsQuestion !== undefined) {
+          answers = { ...answers, dnsProvider: "none" };
+        }
+        advancedDefaults = defaultAdvancedAnswers(previousForParse, facts, chosenProvider);
+      }
+    }
+    // The terminal's budget question, when its answers left the budget out.
+    const askBudget =
+      options.answers === undefined && isBlank(answers.budgetMonthly) ? options.ask : undefined;
+    let split = splitFollowUps(answers, "server", SERVER_FIELDS);
+    const portainerSplit = splitFollowUps(split.rest, "portainer", PORTAINER_FIELDS);
+    const hostingSplit = splitFollowUps(portainerSplit.rest, "hosting", HOSTING_FIELDS);
+    let componentSplit = splitComponentAnswers(hostingSplit.rest, facts);
+    const answered = componentSplit.rest;
     const parse = (more: InterviewAnswers, noBudget: boolean): Requirements => {
       const parsed = answersToRequirements(
-        { ...answered, ...more },
+        { ...advancedDefaults, ...answered, ...more },
         {
           now: deps.clock.now(),
           facts,
@@ -522,16 +615,20 @@ export async function runInterview(
       if (askBudget === undefined) parse({}, false);
       throw error;
     }
+    skipped = skippedQuestionIdsForProvider(requirements.provider);
     // Asked once the provider and region are known: a hosted service's question names the price
     // of the server running it would need.
     if (!hasComponentAnswers(componentSplit) && options.askComponents !== undefined) {
-      const questions = buildComponentQuestions(
+      const componentQuestions = buildComponentQuestions(
         facts,
         requirements,
         await hostedAdditions(deps, facts, requirements),
       );
-      if (questions.length > 0) {
-        componentSplit = splitComponentAnswers(await options.askComponents(questions), facts);
+      if (componentQuestions.length > 0) {
+        componentSplit = splitComponentAnswers(
+          await options.askComponents(componentQuestions),
+          facts,
+        );
       }
     }
     requirements = applyComponentAnswers(requirements, componentSplit);
@@ -540,6 +637,10 @@ export async function runInterview(
     let first: FirstApp | undefined;
     let ownFirst: OwnFirstApp | undefined;
     let previousServer: OwnServerConnection | undefined;
+    let ownServerContext: OwnServerContext | undefined;
+    let essentialOwnAnswers: InterviewAnswers | undefined;
+    let keptPreviousShares = false;
+    let deferredOwnValidation = false;
     let created: CreatedServer | undefined;
     let adopted: AdoptedServer | undefined;
     /** The server the last interview described for OpsCrew to adopt at this provider. */
@@ -547,6 +648,27 @@ export async function runInterview(
     /** Whether the last interview already described the server OpsCrew creates at this provider. */
     let createdBefore = false;
     let damagedRecord = false;
+    const resolveOwnServer = async (
+      currentSplit: typeof split,
+      serverContext: OwnServerContext,
+    ) => {
+      ownServer = undefined;
+      shares = undefined;
+      first = undefined;
+      ownFirst = undefined;
+      shares = await answersToSharedServer(currentSplit, serverContext);
+      // On a server of the user's own this app is one more app there, with that server's login
+      // (FR-3025), and no reference is kept.
+      ownFirst = shares === undefined ? undefined : await ownFirstApp(deps, shares);
+      if (ownFirst !== undefined) {
+        ownServer = ownFirst.answers;
+        shares = undefined;
+      } else if (shares !== undefined) {
+        // The app named must allow a second app beside it (FR-3002): refused before anything is
+        // written, and how to reach its server is read from its folder.
+        first = await firstApp(deps, shares);
+      } else ownServer = answersToOwnServer(currentSplit, serverContext);
+    };
     if (requirements.provider === "own") {
       const { damaged, ...loaded } = await loadPreviousRecord(() => readOwnServer(paths));
       previousServer = loaded.previous;
@@ -556,7 +678,7 @@ export async function runInterview(
           "OpsCrew's record of your server (.opscrew/server.json) is damaged, so your earlier answers are not pre-filled.",
         );
       }
-      const serverContext = {
+      const serverContext: OwnServerContext = {
         ...loaded,
         ...(options.suggestedReachable !== undefined
           ? { suggestedReachable: options.suggestedReachable }
@@ -570,25 +692,34 @@ export async function runInterview(
         root: paths.root,
         env: deps.env,
       };
+      ownServerContext = serverContext;
       if (!hasFollowUps(split) && options.askServer !== undefined) {
-        split = splitFollowUps(
-          await askServerQuestions(options.askServer, serverContext),
-          "server",
-          SERVER_FIELDS,
-        );
+        if (advancedMode) {
+          split = splitFollowUps(
+            await askServerQuestions(options.askServer, serverContext),
+            "server",
+            SERVER_FIELDS,
+          );
+        } else if (previousServer?.shares !== undefined) {
+          // Keep the existing shared server in default mode unless the user customizes advanced options.
+          keptPreviousShares = true;
+        } else {
+          essentialOwnAnswers = await askEssentialServerQuestions(options.askServer, serverContext);
+          split = splitFollowUps(essentialOwnAnswers, "server", SERVER_FIELDS);
+        }
       }
-      shares = await answersToSharedServer(split, serverContext);
-      // On a server of the user's own this app is one more app there, with that server's login
-      // (FR-3025), and no reference is kept.
-      ownFirst = shares === undefined ? undefined : await ownFirstApp(deps, shares);
-      if (ownFirst !== undefined) {
-        ownServer = ownFirst.answers;
-        shares = undefined;
-      } else if (shares !== undefined) {
-        // The app named must allow a second app beside it (FR-3002): refused before anything is
-        // written, and how to reach its server is read from its folder.
-        first = await firstApp(deps, shares);
-      } else ownServer = answersToOwnServer(split, serverContext);
+      // In default mode with confirmAdvanced, wait to validate own-server answers until we know
+      // whether the user wants to customize advanced server options (e.g. switch to dns-only or shares).
+      if (
+        isInteractive &&
+        !advancedMode &&
+        options.confirmAdvanced !== undefined &&
+        (essentialOwnAnswers !== undefined || keptPreviousShares)
+      ) {
+        deferredOwnValidation = true;
+      } else {
+        await resolveOwnServer(split, serverContext);
+      }
     } else if (adoptsServers(requirements.provider)) {
       // A server the user ordered in its provider's portal, which OpsCrew adopts once the plan is
       // approved and sets up by host plans (ADR 0029, D14 and D15).
@@ -679,33 +810,12 @@ export async function runInterview(
         "The answers about a server you already have (server.*) were ignored, because the app does not run on your own server.",
       );
     }
-    const encryptQuestion = onOneServer(requirements.provider)
-      ? encryptDataQuestion(previous)
-      : undefined;
-    let encryptAnswer: InterviewAnswers = {};
-    if (
-      encryptQuestion !== undefined &&
-      askBudget !== undefined &&
-      !Object.hasOwn(answers, "encryptData")
-    ) {
-      encryptAnswer = await askBudget([encryptQuestion]);
-      requirements = applyComponentAnswers(parse(encryptAnswer, true), componentSplit);
-    }
-    if (first === undefined && ownFirst === undefined) {
-      const budget = askBudget === undefined ? {} : await askBudget(budgetQuestion);
-      requirements = applyComponentAnswers(
-        parse({ ...encryptAnswer, ...budget }, false),
-        componentSplit,
-      );
-    }
-    const appliedQuestions =
-      encryptQuestion === undefined ? questions : [...questions, encryptQuestion];
     let portainer: PortainerAnswers | undefined;
     if (requirements.provider === "portainer") {
       // A damaged record stops here: it lists what OpsCrew created in Portainer, never set aside.
-      const previous = await readPortainerConnection(paths);
+      const previousPortainer = await readPortainerConnection(paths);
       portainer = await portainerAnswers(deps, options, portainerSplit, {
-        ...(previous !== undefined ? { previous } : {}),
+        ...(previousPortainer !== undefined ? { previous: previousPortainer } : {}),
         cloudflareDomain:
           requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined,
         ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
@@ -716,22 +826,116 @@ export async function runInterview(
       );
     }
     let hosting: HostingAnswers | undefined;
+    const applyHostingDomain = (current: Requirements): Requirements =>
+      hosting === undefined
+        ? current
+        : RequirementsSchema.parse({
+            ...current,
+            domain: hosting.hostname,
+            dnsProvider: current.dnsProvider === "none" ? "other" : current.dnsProvider,
+          });
     if (requirements.provider === "hosting") {
       hosting = await hostingAnswers(deps, hostingSplit, {
         ...(options.askHosting !== undefined ? { askHosting: options.askHosting } : {}),
         ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
       });
       // The hostname is the app's domain; its DNS is where the interview said, else the user's.
-      requirements = RequirementsSchema.parse({
-        ...requirements,
-        domain: hosting.hostname,
-        dnsProvider: requirements.dnsProvider === "none" ? "other" : requirements.dnsProvider,
-      });
+      requirements = applyHostingDomain(requirements);
     } else if (hasFollowUps(hostingSplit)) {
       reporter.warn(
         "The answers about a hosting account (hosting.*) were ignored, because the app does not run on a hosting account.",
       );
     }
+    const encryptQuestion = onOneServer(requirements.provider)
+      ? encryptDataQuestion(previous)
+      : undefined;
+    let extraAnswers: InterviewAnswers = {};
+    if (
+      advancedMode &&
+      encryptQuestion !== undefined &&
+      askBudget !== undefined &&
+      !Object.hasOwn(answers, "encryptData")
+    ) {
+      extraAnswers = { ...extraAnswers, ...(await askBudget([encryptQuestion])) };
+      requirements = applyHostingDomain(
+        applyComponentAnswers(parse(extraAnswers, true), componentSplit),
+      );
+    }
+    const needsBudget =
+      targetNeedsBudget(requirements.provider) && first === undefined && ownFirst === undefined;
+    if (needsBudget) {
+      const budget = askBudget === undefined ? {} : await askBudget(budgetQuestion);
+      extraAnswers = { ...extraAnswers, ...budget };
+      requirements = applyHostingDomain(
+        applyComponentAnswers(parse(extraAnswers, false), componentSplit),
+      );
+    } else {
+      requirements = applyHostingDomain(
+        applyComponentAnswers(parse(extraAnswers, true), componentSplit),
+      );
+    }
+    if (isInteractive && !advancedMode && options.ask !== undefined) {
+      const wantsAdvanced =
+        options.confirmAdvanced === undefined
+          ? false
+          : await options.confirmAdvanced(
+              customizeAdvancedQuestion({
+                ownServer: requirements.provider === "own",
+                storesData: storesData(facts),
+                onOneServer: onOneServer(requirements.provider),
+              }),
+            );
+      if (wantsAdvanced) {
+        const coreAdvancedQuestions: Question[] = [
+          ...questions.filter((q) => ADVANCED_QUESTION_IDS.has(q.id) && !skipped.has(q.id)),
+          ...(encryptQuestion !== undefined ? [encryptQuestion] : []),
+        ];
+        if (coreAdvancedQuestions.length > 0) {
+          extraAnswers = { ...extraAnswers, ...(await options.ask(coreAdvancedQuestions)) };
+        }
+        requirements = applyHostingDomain(
+          applyComponentAnswers(parse(extraAnswers, !needsBudget), componentSplit),
+        );
+        if (
+          requirements.provider === "own" &&
+          ownServerContext !== undefined &&
+          options.askServer !== undefined &&
+          (essentialOwnAnswers !== undefined || keptPreviousShares)
+        ) {
+          const advancedServer =
+            essentialOwnAnswers !== undefined
+              ? await askAdvancedServerQuestions(
+                  options.askServer,
+                  ownServerContext,
+                  essentialOwnAnswers,
+                )
+              : {
+                  kind: "full" as const,
+                  answers: await askServerQuestions(options.askServer, ownServerContext),
+                };
+          split = splitFollowUps(advancedServer.answers, "server", SERVER_FIELDS);
+          await resolveOwnServer(split, ownServerContext);
+          deferredOwnValidation = false;
+        }
+      } else {
+        if (deferredOwnValidation && ownServerContext !== undefined) {
+          await resolveOwnServer(split, ownServerContext);
+          deferredOwnValidation = false;
+        }
+        reporter.info(
+          previous === undefined
+            ? "Using default advanced settings. Run `opscrew interview --advanced` to customize all options."
+            : "Kept your previous advanced settings (or defaults). Run `opscrew interview --advanced` to customize all options.",
+        );
+      }
+    }
+    if (deferredOwnValidation && ownServerContext !== undefined) {
+      await resolveOwnServer(split, ownServerContext);
+    }
+    const appliedQuestions = [
+      ...questions.filter((q) => !skipped.has(q.id)),
+      ...(encryptQuestion === undefined ? [] : [encryptQuestion]),
+    ];
     // The analysis must describe the chosen app. Re-run it before saving the answers, so an app
     // folder detection rejects is never written to requirements.yaml.
     const reanalyzed =
@@ -873,7 +1077,7 @@ export async function runInterview(
     await deps.state.markPhase(
       "interview",
       "ok",
-      `${requirements.expectedMonthlyUsers} users, ${budget.amount} ${budget.currency}/month${where}`,
+      `${requirements.expectedMonthlyUsers} users${budget.amount > 0 ? `, ${budget.amount} ${budget.currency}/month` : ""}${where}`,
     );
     return {
       requirements,

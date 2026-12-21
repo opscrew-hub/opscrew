@@ -332,6 +332,7 @@ describe("runInterview on the server of another app", () => {
     );
     const rounds: ServerQuestion[][] = [];
     const result = await runInterview(deps, {
+      advanced: true,
       ask: async () => ({ ...BASE, provider: "own" }),
       askServer: async (questions) => {
         rounds.push(questions);

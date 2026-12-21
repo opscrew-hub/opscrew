@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  type AdvancedConfirmQuestion,
   componentAnswerLines,
   type InterviewAnswers,
   providerProfile,
@@ -30,6 +31,8 @@ interface InterviewFlags {
   /** `--app <key>`: the repository's app. */
   app?: string;
   answers?: string;
+  /** `--advanced`: ask every target-relevant question instead of pre-selecting defaults. */
+  advanced?: boolean;
   /** `--portainer-cert SHA256:…`: Portainer's certificate fingerprint, trusted without a prompt. */
   portainerCert?: string;
   /** `--target <provider>`: where the app runs, the answer to the provider question. */
@@ -88,7 +91,7 @@ function describe(requirements: Requirements): string[] {
         ]
       : []),
     `Monthly users: ${requirements.expectedMonthlyUsers}`,
-    `Budget: ${budget.amount} ${budget.currency} per month`,
+    ...(budget.amount === 0 ? [] : [`Budget: ${budget.amount} ${budget.currency} per month`]),
     ...(requirements.region === undefined ? [] : [`Region: ${requirements.region}`]),
     `Uptime: ${requirements.uptime}`,
     `Data criticality: ${requirements.dataCriticality}`,
@@ -143,6 +146,10 @@ export function register(program: Command, ctx: CliContext): void {
     .command("interview")
     .description("Ask a few questions about traffic, budget and your domain")
     .option("--answers <file>", "Read the answers from a YAML or JSON file instead of asking")
+    .option(
+      "--advanced",
+      "Ask all questions, including backups, image signing, encryption and server details",
+    )
     .option("--portainer-cert <fingerprint>", PORTAINER_CERT_DESCRIPTION)
     .addOption(
       new Option(
@@ -170,10 +177,20 @@ export function register(program: Command, ctx: CliContext): void {
     const ask =
       askFollowUps === undefined
         ? undefined
-        : async (questions: Parameters<typeof askQuestions>[0]) => ({
-            ...(await askFollowUps(questions.filter((question) => !(question.id in given)))),
-            ...given,
-          });
+        : async (questions: Parameters<typeof askQuestions>[0]) => {
+            const remaining = questions.filter((question) => !(question.id in given));
+            return {
+              ...(remaining.length > 0 ? await askFollowUps(remaining) : {}),
+              ...given,
+            };
+          };
+    const confirmAdvanced =
+      askFollowUps === undefined
+        ? undefined
+        : async (question: AdvancedConfirmQuestion) => {
+            const answer = await askFollowUps([question]);
+            return answer[question.id] === true;
+          };
     if (answers === undefined && ask === undefined && flags.target !== undefined) answers = given;
     if (answers === undefined && ask === undefined) {
       ctx.reporter.info(
@@ -187,11 +204,13 @@ export function register(program: Command, ctx: CliContext): void {
     const isPrivate = await repositoryPrivate(deps);
     const { requirements } = await runInterview(deps, {
       ...(answers === undefined ? {} : { answers }),
+      ...(flags.advanced === true ? { advanced: true } : {}),
       ...(isPrivate === undefined ? {} : { repositoryPrivate: isPrivate }),
-      ...(ask === undefined || askFollowUps === undefined
+      ...(ask === undefined || askFollowUps === undefined || confirmAdvanced === undefined
         ? {}
         : {
             ask,
+            confirmAdvanced,
             askServer: askFollowUps,
             askPortainer: askFollowUps,
             askHosting: askFollowUps,
