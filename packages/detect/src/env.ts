@@ -85,6 +85,44 @@ const SECRET_KEY_PROVIDERS = new Set([
 const KEY_SEGMENTS = new Set(["KEY", "APIKEY", "TOKEN"]);
 /** Segments that mark a key as public by design (Turnstile/reCAPTCHA site keys, publishable keys). */
 const PUBLIC_KEY_SEGMENTS = new Set(["PUBLIC", "PUBLISHABLE", "ANON", "SITE"]);
+/**
+ * Preceding segments that turn a plural `*_KEYS` name into a secret key ring (such as Koa/Strapi's
+ * `APP_KEYS`, Laravel's `APP_PREVIOUS_KEYS`, `SIGNING_KEYS` or `ENCRYPTION_KEYS`), without flagging
+ * non-secret settings such as `DB_FOREIGN_KEYS`, `ALLOWED_KEYS`, `CACHE_KEYS` or `INDEX_KEYS`.
+ */
+const SECRET_KEY_RING_SEGMENTS = new Set([
+  "APP",
+  "AUTH",
+  "CIPHER",
+  "COOKIE",
+  "CRYPTO",
+  "DECRYPTION",
+  "ENCRYPTION",
+  "HMAC",
+  "JWT",
+  "MASTER",
+  "SESSION",
+  "SIGNING",
+  "WEBHOOK",
+]);
+/** Rotation qualifiers allowed between a key-ring segment and `KEYS` (e.g. `APP_PREVIOUS_KEYS`). */
+const KEY_RING_ROTATION_SEGMENTS = new Set(["PREVIOUS", "OLD", "FALLBACK", "ROTATION", "LEGACY"]);
+
+/** True when `segments` names a plural secret key ring rather than a non-secret `*_KEYS` setting. */
+function isSecretKeyRing(segments: readonly string[]): boolean {
+  const last = segments[segments.length - 1];
+  if (last === "APIKEYS") return true;
+  if (last !== "KEYS" || segments.length < 2) return false;
+  const before = segments[segments.length - 2];
+  if (before === undefined) return false;
+  if (SECRET_KEY_RING_SEGMENTS.has(before)) return true;
+  const earlier = segments[segments.length - 3];
+  return (
+    KEY_RING_ROTATION_SEGMENTS.has(before) &&
+    earlier !== undefined &&
+    SECRET_KEY_RING_SEGMENTS.has(earlier)
+  );
+}
 
 /** Names never reported: set by every runtime, or Vite built-ins on `import.meta.env`. */
 const IGNORED_NAMES = new Set(["NODE_ENV", "MODE", "DEV", "PROD", "SSR", "BASE_URL"]);
@@ -119,19 +157,19 @@ function isClientSecret(upper: string): boolean {
 /**
  * True when the name looks like it holds a secret. Client-exposed names count only in the
  * dangerous case: a secret marker or a known secret-bearing provider's key (see `isClientSecret`).
- * Server-side names ending in `_KEY` count too (`SIGNING_KEY`, `ENCRYPTION_KEY`) unless they are
- * public by design, so a dev default in the code never makes such a key optional.
+ * Server-side names ending in `_KEY` / `_APIKEY` and plural secret key rings (`APP_KEYS`,
+ * `APP_PREVIOUS_KEYS`, `SIGNING_KEYS`, `ENCRYPTION_KEYS`) count too unless they are public by
+ * design, so a dev default in the code never makes such a key optional and generated plans keep
+ * them secret.
  */
 export function isSecretLikely(name: string): boolean {
   const upper = name.toUpperCase();
   if (isClientExposed(name)) return isClientSecret(upper);
   if (SECRET_MARKERS.some((marker) => upper.includes(marker))) return true;
   const segments = upper.split("_").filter((segment) => segment !== "");
+  if (segments.some((segment) => PUBLIC_KEY_SEGMENTS.has(segment))) return false;
   const last = segments[segments.length - 1];
-  return (
-    (last === "KEY" || last === "APIKEY") &&
-    !segments.some((segment) => PUBLIC_KEY_SEGMENTS.has(segment))
-  );
+  return last === "KEY" || last === "APIKEY" || isSecretKeyRing(segments);
 }
 
 const NAME = "[A-Za-z_][A-Za-z0-9_]*";
