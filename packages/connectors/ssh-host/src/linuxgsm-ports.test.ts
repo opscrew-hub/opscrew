@@ -511,12 +511,15 @@ describe("the linuxgsm step's ports (feature 094, T9405)", () => {
     const scripts = linuxGsmStepScripts(step);
     expect(scripts.apply).toContain("RETAIN_PORTS='2456/udp 2457/udp'");
     expect(scripts.apply).toContain("RETAIN_COMMENT='opscrew-public-port'");
-    // The check and verify stay: no rule under the game's own comment is left.
+    // The check stays. Verify lets a kept port still under the game's own comment pass with a
+    // warning, for a ufw that skips the relabel (lead's ruling of 2026-12-21 on #424).
     const [plain] = planLinuxGsm({ app: "valheim", enabled: false, purgeData: true }).steps;
     if (!plain) throw new Error("Expected a removal step");
     const plainScripts = linuxGsmStepScripts(plain);
     expect(scripts.check).toBe(plainScripts.check);
-    expect(scripts.verify).toBe(plainScripts.verify);
+    expect(scripts.verify).not.toBe(plainScripts.verify);
+    expect(scripts.verify).toContain("opscrew: warning: ufw still allows");
+    expect(plainScripts.verify).not.toContain("RETAIN_PORTS");
     expect(scripts.apply).not.toBe(plainScripts.apply);
     for (const retainPorts of [
       "2456/udp;reboot",
