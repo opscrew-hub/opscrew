@@ -519,7 +519,8 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(textOf(result)).toContain("npm i -g opscrew@latest");
   });
 
-  it("rejects APP_KEYS and APP_PREVIOUS_KEYS as secrets while allowing DB_FOREIGN_KEYS as plain (#487)", async () => {
+  it("rejects APP_KEY, APP_KEYS and APP_PREVIOUS_KEYS as secrets while allowing DB_FOREIGN_KEYS as plain (#487)", async () => {
+    const appKeyMarker = "synthetic-app-key-marker-00";
     const appKeysMarker = "synthetic-app-keys-marker-01";
     const previousKeysMarker = "synthetic-prev-keys-marker-02";
     const plan = valuesPlan({
@@ -537,6 +538,7 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
         app: {
           SESSION_SECRET: SESSION,
           STRIPE_SECRET_KEY: STRIPE_KEY,
+          APP_KEY: appKeyMarker,
           APP_KEYS: appKeysMarker,
           APP_PREVIOUS_KEYS: previousKeysMarker,
           DB_FOREIGN_KEYS: "true",
@@ -548,11 +550,20 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
 
     const listed = await h.call("opscrew_values_list");
     expect(listed.isError, textOf(listed)).toBeFalsy();
+    expect(textOf(listed)).toContain("APP_KEY (secret, from user, set)");
     expect(textOf(listed)).toContain("APP_KEYS (secret, from user, set)");
     expect(textOf(listed)).toContain("APP_PREVIOUS_KEYS (secret, from user, set)");
     expect(textOf(listed)).toContain("DB_FOREIGN_KEYS (plain, from user, set, value: true)");
+    expect(textOf(listed)).not.toContain(appKeyMarker);
     expect(textOf(listed)).not.toContain(appKeysMarker);
     expect(textOf(listed)).not.toContain(previousKeysMarker);
+
+    const appKeyRefused = await h.call("opscrew_values_set", {
+      values: { APP_KEY: "synthetic-next-app-key-marker-05" },
+    });
+    expect(appKeyRefused.isError).toBe(true);
+    expect(textOf(appKeyRefused)).toContain("marked secret");
+    expect(textOf(appKeyRefused)).not.toContain("synthetic-next-app-key-marker-05");
 
     const appKeysRefused = await h.call("opscrew_values_set", {
       values: { APP_KEYS: "synthetic-next-app-keys-marker-03" },

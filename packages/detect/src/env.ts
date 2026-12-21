@@ -108,7 +108,10 @@ const SECRET_KEY_RING_SEGMENTS = new Set([
 /** Rotation qualifiers allowed between a key-ring segment and `KEYS` (e.g. `APP_PREVIOUS_KEYS`). */
 const KEY_RING_ROTATION_SEGMENTS = new Set(["PREVIOUS", "OLD", "FALLBACK", "ROTATION", "LEGACY"]);
 
-/** True when `segments` names a plural secret key ring rather than a non-secret `*_KEYS` setting. */
+/**
+ * True when `segments` names a plural secret key ring rather than a non-secret `*_KEYS` setting.
+ * (`API_KEYS` and `*_API_KEYS` are already matched earlier via `SECRET_MARKERS`'s `"API_KEY"`.)
+ */
 function isSecretKeyRing(segments: readonly string[]): boolean {
   const last = segments[segments.length - 1];
   if (last === "APIKEYS") return true;

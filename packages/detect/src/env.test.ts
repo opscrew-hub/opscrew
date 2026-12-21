@@ -292,6 +292,8 @@ describe("classification", () => {
     ["PREVIOUS_APP_KEYS", false, true],
     ["SIGNING_KEYS", false, true],
     ["APP_SIGNING_KEYS", false, true],
+    ["CRYPTO_KEYS", false, true],
+    ["DECRYPTION_KEYS", false, true],
     ["ENCRYPTION_KEYS", false, true],
     ["JWT_PREVIOUS_KEYS", false, true],
     ["COOKIE_KEYS", false, true],
