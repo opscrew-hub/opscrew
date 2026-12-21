@@ -321,6 +321,15 @@ only SSH.
   hostname (for the app `shop` on `example.com`: `ssh-shop.example.com`) that [Cloudflare Access](https://www.cloudflare.com/zero-trust/products/access/)
   protects with a service token only your repository's deploy secrets hold. GitHub Actions gets
   only that hostname, never your server's address.
+- Before you approve the infrastructure plan, OpsCrew checks it, and stops on a failure:
+  - The tunnel's last route answers 404 for every other hostname, and its routes go only to
+    the server itself.
+  - The only policy on the SSH hostname's Access application is the deploy's: Service Auth,
+    with the deploy's service token as its only include. A bypass or an "everyone" include there
+    fails.
+  - The SSH hostname's DNS record is a proxied CNAME to the tunnel, never an address record.
+
+  A plan that no automated check covers says so in its summary.
 - The tunnel's own token (the one its connector on your server uses) stays only on your server
   and in OpsCrew's local state on your computer. Only the Access service token is in your
   repository's deploy secrets.

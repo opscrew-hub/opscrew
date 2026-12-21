@@ -509,7 +509,8 @@ export function changesNothing(saved: Pick<SavedPlan, "changes" | "moves" | "pla
  * policies, hash). A plan that only renames resources in the state says that nothing changes in
  * the cloud; with `costUnchanged` (a plan that only updates what is not billed, such as DNS
  * records) the cost line says the cost does not change instead of quoting the deployment's monthly
- * price, and with `price` (a bucket root's) it quotes that price alone.
+ * price, and with `price` (a bucket root's) it quotes that price alone. A plan no policy check
+ * covers says so instead of "0 passed, 0 failed", which would read as a clean result.
  */
 export function describePlan(
   saved: SavedPlan,
@@ -559,7 +560,9 @@ export function describePlan(
   }
   const failed = saved.policy.filter((p) => !p.passed);
   lines.push(
-    `Security policies: ${saved.policy.length - failed.length} passed, ${failed.length} failed.`,
+    saved.policy.length === 0
+      ? "Security policies: no automated policy check covers this plan's resources. Review each one above yourself before you approve."
+      : `Security policies: ${saved.policy.length - failed.length} passed, ${failed.length} failed.`,
   );
   for (const result of saved.policy) {
     lines.push(`  ${result.passed ? "✓" : "✗"} [${result.severity}] ${result.title}`);

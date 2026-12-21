@@ -20,6 +20,7 @@ import { evaluateAzurePlanPolicies } from "./azure";
 import { evaluateCompanionPolicies } from "./companions";
 import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
+import { evaluateTunnelPolicies } from "./tunnel";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
 const PUBLIC_TCP_PORTS = new Set(["22", "80", "443"]);
@@ -904,9 +905,11 @@ function providerPolicies(
 
 /**
  * Policy checks on an engine plan (`show -json`) before the user is asked to approve it. Returns
- * passing and failing results; callers stop on any failed `critical` or `high` result. A Portainer
- * target's root (Cloudflare Tunnels, their routes and Access, no server) is evaluated like any
- * other: the server and firewall policies find nothing to check there.
+ * passing and failing results; callers stop on any failed `critical` or `high` result. A root
+ * with only Cloudflare resources (a server the user owns or a Portainer target, reached through
+ * Cloudflare Tunnels with Access in front) is evaluated like any other: the server and firewall
+ * policies find nothing to check there, and the tunnel policies check its routes and the deploy's
+ * SSH (`./tunnel`).
  */
 export function evaluatePlanPolicies(
   planJson: unknown,
@@ -984,6 +987,7 @@ export function evaluatePlanPolicies(
       }
     }
   }
+  results.push(...evaluateTunnelPolicies(resources, planJson));
   results.push(...evaluateGameServerPolicies(deployPlan));
   results.push(...evaluateCompanionPolicies(deployPlan));
   results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));

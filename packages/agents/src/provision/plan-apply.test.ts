@@ -222,6 +222,44 @@ describe("isMovesOnly and describePlan", () => {
     expect(text).toContain("Cost: unchanged (nothing is created, updated or deleted).");
     expect(text).not.toContain("Estimated cost");
   });
+
+  it("says plainly when no policy check covers the plan, else counts the checks (#492)", () => {
+    const saved: SavedPlan = {
+      planHash: "a".repeat(64),
+      planFile: "/plans/x.tfplan",
+      dir: "/infra",
+      engine: { name: "tofu", version: "1.13.1", binary: "/fake/tofu" },
+      createdAt: "2026-10-11T12:00:00.000Z",
+      changes: DNS_UPDATE,
+      counts: { create: 0, update: 1, delete: 0, replace: 0 },
+      hasDestroy: false,
+      policy: [],
+    };
+    const uncovered = describePlan(saved, testPlan(), { costUnchanged: true });
+    expect(uncovered).toContain(
+      "Security policies: no automated policy check covers this plan's resources. Review each one above yourself before you approve.",
+    );
+    expect(uncovered).not.toContain("0 passed, 0 failed");
+
+    const checked = describePlan(
+      {
+        ...saved,
+        policy: [
+          {
+            policyId: "tunnel-ingress",
+            title: "The tunnel routes only where it should",
+            severity: "high",
+            passed: true,
+            message: "Any hostname or path the tunnel does not route gets a 404.",
+          },
+        ],
+      },
+      testPlan(),
+      { costUnchanged: true },
+    );
+    expect(checked).toContain("Security policies: 1 passed, 0 failed.");
+    expect(checked).toContain("  ✓ [high] The tunnel routes only where it should");
+  });
 });
 
 const DNS_UPDATE = [
