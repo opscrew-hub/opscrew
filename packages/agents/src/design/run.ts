@@ -227,7 +227,7 @@ import {
   elixirSettingsOf,
 } from "./elixir-runtime";
 import { gameExtraDiskGb } from "./game-capacity";
-import { pickGamePortOffset, takenPorts } from "./game-ports";
+import { type GamePortFacts, pickGamePortOffset, takenPorts } from "./game-ports";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -442,9 +442,18 @@ export interface OwnServerDesignInput {
    * follows how it is served.
    */
   shares?: SharedServerDesignInput;
+  /**
+   * The user's own server's topology (ports, listeners, apps, add-ons, networks and installed
+   * games), read with its size, from which design moves a native game's ports apart from what
+   * holds them there (feature 094, US2); absent: the game keeps its ports as declared.
+   */
+  gameHost?: GameHostFacts;
   /** Active swap devices read during own-server inspection (feature 081, FR-8113). */
   swap?: readonly SwapDeviceFact[];
 }
+
+/** What design reads of a server to move a native game's ports: its topology, never a credential. */
+export type GameHostFacts = GamePortFacts & Pick<HostFacts, "apps" | "linuxGsm">;
 
 /** A second app's server as design reads it ({@link OwnServerDesignInput.shares}). */
 export interface SharedServerDesignInput {
@@ -2192,14 +2201,19 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // a server OpsCrew created: the other apps' public ports (`target.sharedPorts`).
   const shares = ownServer?.shares;
   if (shares !== undefined) requireSharedGameSettings(atHome, shares.first.app.name);
+  // A native game moves its ports apart from what holds them on a shared server, and on the
+  // user's own server whose topology was read (094, US2).
+  const gameHost = ownServer?.gameHost;
   const shaped =
-    shares === undefined
-      ? await withSharedPorts(deps, atHome, previous, options.otherApps)
-      : withGamePortOffset(
+    shares !== undefined
+      ? withGamePortOffset(
           sharedPlan(atHome, shares.first, previous !== undefined && "edge" in previous.target),
           shares,
           `opscrew design${flags}`,
-        );
+        )
+      : gameHost !== undefined && atHome.target.provider === "own"
+        ? withGamePortOffset(atHome, { facts: gameHost }, `opscrew design${flags}`)
+        : await withSharedPorts(deps, atHome, previous, options.otherApps);
   // The cost's times (031 US4): what is still planned keeps its start, what no longer is ends now.
   const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
@@ -3357,12 +3371,12 @@ function requireSharedGameSettings(plan: DeployPlan, first: string): void {
  */
 function withGamePortOffset(
   plan: DeployPlan,
-  shares: SharedServerDesignInput,
+  host: { facts: GameHostFacts; first?: DeployPlan },
   again: string,
 ): DeployPlan {
   const linuxgsm = linuxGsmOf(plan);
   if (linuxgsm?.ports === undefined) return plan;
-  const { facts, first } = shares;
+  const { facts, first } = host;
   const self = plan.app.name;
   const installed = (facts.linuxGsm ?? []).some((game) => game.app === self && game.home);
   const taken = takenPorts(facts, first, readableRecords(facts.apps), self, plan);

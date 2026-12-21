@@ -40,6 +40,22 @@ export type FirstAppPorts = Pick<
 /** What of the game's own plan runs on its server beside the game: its add-ons and its network. */
 export type OwnPlanPorts = Pick<DeployPlan, "network" | "observability">;
 
+/**
+ * What of a game's server {@link takenPorts} reads: its topology only (ports, listeners, apps,
+ * add-ons and networks), never a credential, so design can hold it for a server the user owns.
+ */
+export type GamePortFacts = Pick<
+  HostFacts,
+  | "sshd"
+  | "listeners"
+  | "wireguardInterfaces"
+  | "record"
+  | "portainer"
+  | "addons"
+  | "tunnels"
+  | "containers"
+>;
+
 /** OpsCrew's WireGuard interfaces' names: `wg-opscrew<port - WIREGUARD_FIRST_PORT>`. */
 const INTERFACE_RE = /^wg-opscrew(\d{1,5})$/;
 
@@ -58,7 +74,7 @@ function movedPorts(entries: readonly LinuxGsmPort[], offset: number): string[] 
  * listeners are left out.
  */
 export function takenPorts(
-  facts: HostFacts,
+  facts: GamePortFacts,
   first: FirstAppPorts | undefined,
   records: readonly AppRecord[],
   self: string,

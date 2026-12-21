@@ -21,6 +21,7 @@ import type { PhaseDeps } from "../context";
 import { type FitApp, gameServerFit } from "../design/game-capacity";
 import { onAppServer } from "../design/placement";
 import {
+  type GameHostFacts,
   type OwnServerDesignInput,
   resolveCatalog,
   type SharedServerDesignInput,
@@ -135,8 +136,29 @@ export async function inspectOwnServerForDesign(
     network: { udpPortsInUse: facts.udpPortsInUse, wireguardInterfaces: facts.wireguardInterfaces },
     board: facts.board,
     storage: facts.storage,
+    gameHost: gameHostFacts(facts),
     ...(homeNetwork === undefined ? {} : { homeNetwork }),
     ...(swap === undefined ? {} : { swap }),
+  };
+}
+
+/**
+ * The topology of the inspected server design moves a native game's ports by (094, US2): its
+ * SSH ports, listeners, containers, apps, add-ons, networks and installed games, never a credential
+ * (constitution IV).
+ */
+function gameHostFacts(facts: HostFacts): GameHostFacts {
+  return {
+    sshd: facts.sshd,
+    listeners: facts.listeners,
+    wireguardInterfaces: facts.wireguardInterfaces,
+    record: facts.record,
+    portainer: facts.portainer,
+    addons: facts.addons,
+    tunnels: facts.tunnels,
+    containers: facts.containers,
+    apps: facts.apps,
+    ...(facts.linuxGsm === undefined ? {} : { linuxGsm: facts.linuxGsm }),
   };
 }
 
