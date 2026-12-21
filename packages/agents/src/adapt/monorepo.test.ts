@@ -57,9 +57,10 @@ describe.skipIf(GIT === undefined)("one app of a monorepo, from analyze to adapt
     );
 
     // Interview: asks which app, the answer picks apps/api and the analysis follows it.
+    const asked: string[] = [];
     const interview = await runInterview(deps, {
       ask: async (questions) => {
-        expect(questions[0]?.id).toBe("appDir");
+        asked.push(...questions.map((q) => q.id));
         return {
           appDir: "apps/api",
           expectedMonthlyUsers: "<1k",
@@ -70,6 +71,7 @@ describe.skipIf(GIT === undefined)("one app of a monorepo, from analyze to adapt
         };
       },
     });
+    expect(asked[0]).toBe("appDir");
     expect(interview.requirements.appDir).toBe("apps/api");
     const { facts } = await readArtifact("architecture", deps.paths.files.architecture);
     expect(facts.appDir).toBe("apps/api");
