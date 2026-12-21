@@ -48,6 +48,7 @@ import {
   recordAdoptedServer,
   recordCreatedServer,
   recordOwnServer,
+  type SharesReference,
   serverlessName,
   setAsideServerAddresses,
 } from "../shared";
@@ -700,8 +701,9 @@ export async function runInterview(
             "server",
             SERVER_FIELDS,
           );
-        } else if (previousServer?.shares !== undefined) {
+        } else if (previousServer?.shares !== undefined && "root" in previousServer.shares) {
           // Keep the existing shared server in default mode unless the user customizes advanced options.
+          // A reference by the server's facts (095) is asked again: its answer (a variable or a file) isn't recorded.
           keptPreviousShares = true;
           split = sharesSplitFromPrevious(previousServer.shares);
         } else {
