@@ -44,11 +44,11 @@ describe("dockerfileWorkdir", () => {
     ].join("\n");
     expect(dockerfileWorkdir(octane)).toBe("/app");
 
-    // Multi-hop inheritance with a relative WORKDIR in the final stage and case-insensitive alias.
+    // Multi-hop inheritance with a relative WORKDIR, --platform flag, and case-insensitive alias.
     const multiHop = [
       "FROM php:8.4-cli AS Base",
       "WORKDIR /srv",
-      "FROM base AS middle",
+      "FROM --platform=$BUILDPLATFORM base AS middle",
       "WORKDIR app",
       "FROM MIDDLE AS runtime",
       "WORKDIR public",
@@ -59,6 +59,31 @@ describe("dockerfileWorkdir", () => {
     expect(
       dockerfileWorkdir("FROM php:8.4 AS base\nWORKDIR /app\nFROM base\nWORKDIR $SUB\n"),
     ).toBeUndefined();
+  });
+
+  it("fileCapabilityNote handles setcap -r in either base or final stage across FROM <alias>", () => {
+    const droppedInFinal = [
+      "FROM dunglas/frankenphp:1-php8.4 AS base",
+      "WORKDIR /app",
+      "FROM base AS prod",
+      "RUN setcap -r /usr/local/bin/frankenphp",
+    ].join("\n");
+    expect(fileCapabilityNote(droppedInFinal, "Dockerfile")).toBeUndefined();
+
+    const droppedInBase = [
+      "FROM dunglas/frankenphp:1-php8.4 AS base",
+      "RUN setcap -r /usr/local/bin/frankenphp",
+      "FROM base AS prod",
+      "WORKDIR /app",
+    ].join("\n");
+    expect(fileCapabilityNote(droppedInBase, "Dockerfile")).toBeUndefined();
+
+    const notDropped = [
+      "FROM dunglas/frankenphp:1-php8.4 AS base",
+      "WORKDIR /app",
+      "FROM base AS prod",
+    ].join("\n");
+    expect(fileCapabilityNote(notDropped, "Dockerfile")).toContain("cap_net_bind_service");
   });
 
   it("inherits VOLUME and ENV storage folders from parent stages via FROM <alias>", () => {

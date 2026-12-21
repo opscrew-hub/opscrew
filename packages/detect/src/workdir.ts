@@ -49,15 +49,7 @@ function finalStageChain(text: string): DockerfileStage[] {
   return reversed.reverse();
 }
 
-/**
- * The working directory of a Dockerfile's last stage, where the app runs in the image: its last
- * `WORKDIR` across the final stage and any parent stages it inherits from (`FROM <alias>`), with
- * relative `WORKDIR`s resolved against the one before them in that chain. Undefined when the chain
- * sets none, when a relative one has nothing in the chain to resolve against (it would follow the
- * base image's), or when the value holds a variable (`$APP_HOME`).
- */
-export function dockerfileWorkdir(text: string): string | undefined {
-  const chain = finalStageChain(text);
+function workdirOfChain(chain: readonly DockerfileStage[]): string | undefined {
   let workdir: string | undefined;
   for (const stage of chain) {
     for (const line of stage.lines) {
@@ -72,6 +64,17 @@ export function dockerfileWorkdir(text: string): string | undefined {
   if (workdir === undefined) return undefined;
   const clean = posix.normalize(workdir).replace(/(.)\/+$/, "$1");
   return /\s/.test(clean) ? undefined : clean;
+}
+
+/**
+ * The working directory of a Dockerfile's last stage, where the app runs in the image: its last
+ * `WORKDIR` across the final stage and any parent stages it inherits from (`FROM <alias>`), with
+ * relative `WORKDIR`s resolved against the one before them in that chain. Undefined when the chain
+ * sets none, when a relative one has nothing in the chain to resolve against (it would follow the
+ * base image's), or when the value holds a variable (`$APP_HOME`).
+ */
+export function dockerfileWorkdir(text: string): string | undefined {
+  return workdirOfChain(finalStageChain(text));
 }
 
 /** Allowed characters for an absolute storage folder inside an image (matches Compose & seal). */
@@ -158,7 +161,7 @@ export interface DockerfileStorage {
  */
 export function dockerfileStorage(text: string): DockerfileStorage {
   const chain = finalStageChain(text);
-  const workdir = dockerfileWorkdir(text);
+  const workdir = workdirOfChain(chain);
   const sqliteDirs: string[] = [];
   const filesDirs: string[] = [];
   const addUnique = (list: string[], folder: string | undefined) => {
