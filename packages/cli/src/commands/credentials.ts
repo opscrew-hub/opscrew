@@ -116,6 +116,11 @@ async function set(ctx: CliContext, name: string): Promise<void> {
   const store = storeOf(ctx);
   await writeStoredToken(store, name, value);
   ctx.stdout(`Saved ${name} in ${store.file}.\n`);
+  if (ctx.env[name]?.trim()) {
+    ctx.stderr(
+      `${name} is also set in your environment, and that value wins: OpsCrew uses the stored one only once ${name} is unset there.\n`,
+    );
+  }
 }
 
 /** `credentials remove <name>`: the name's lines taken out of the file. */

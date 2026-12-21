@@ -77,6 +77,25 @@ describe("opscrew credentials set", () => {
     expect(`${ctx.output}${ctx.errors}`).not.toContain(TOKEN);
   });
 
+  it("warns that a value also set in the environment wins, showing neither", async () => {
+    const { p, file } = await setup();
+    p.env.CLOUDFLARE_API_TOKEN = OTHER;
+    const ctx = context(p, piped(TOKEN));
+    expect(await run(ctx, "credentials", "set", "CLOUDFLARE_API_TOKEN"), ctx.errors).toBe(0);
+    expect(await fileText(file)).toBe(`CLOUDFLARE_API_TOKEN=${TOKEN}\n`);
+    expect(ctx.errors).toContain("CLOUDFLARE_API_TOKEN is also set in your environment");
+    expect(ctx.errors).toContain("only once CLOUDFLARE_API_TOKEN is unset there");
+    expect(`${ctx.output}${ctx.errors}`).not.toContain(TOKEN);
+    expect(`${ctx.output}${ctx.errors}`).not.toContain(OTHER);
+  });
+
+  it("doesn't warn when the environment lacks the name", async () => {
+    const { p } = await setup();
+    const ctx = context(p, piped(TOKEN));
+    expect(await run(ctx, "credentials", "set", "CLOUDFLARE_API_TOKEN"), ctx.errors).toBe(0);
+    expect(ctx.errors).not.toContain("also set in your environment");
+  });
+
   it("asks at a hidden prompt in a terminal", async () => {
     const { p, file } = await setup();
     const prompts = new ScriptedPrompts([TOKEN]);
