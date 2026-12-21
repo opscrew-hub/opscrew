@@ -1369,8 +1369,12 @@ async function priceOptions(
     { gameServer: plannedGameServer(previous?.gameServer, inputs.declared) },
     designedCrypt?.extraServerDiskGb,
   );
-  // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15).
+  // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15), with room
+  // for its native game's disk.
   if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
+    const gameDiskGb = gameExtraDiskGb({
+      gameServer: plannedGameServer(previous?.gameServer, inputs.declared),
+    });
     const created = await priceCreated(deps, {
       facts,
       requirements,
@@ -1381,6 +1385,7 @@ async function priceOptions(
       edge,
       ...withCaddyMb,
       ...(agent === undefined ? {} : { agent }),
+      ...(gameDiskGb > 0 ? { extraDiskGb: gameDiskGb } : {}),
       previous,
       warn: warner(deps, warnings),
       warnings,

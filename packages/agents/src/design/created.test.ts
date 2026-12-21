@@ -1,4 +1,8 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { ComputeCatalog, ComputeOffer } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
+import { renderInfra } from "@opscrew/iac-templates";
 import {
   type Architecture,
   type CloudProvider,
@@ -727,5 +731,95 @@ describe("a host-plan server ordered in a declared provider location (ovhcloudvp
     expect(design.option.summary).toContain("4.49");
     expect(design.option.summary).toContain("Limburg");
     expect(design.option.summary).not.toContain(CREATED_SERVER_PRICE_NOTE);
+  });
+});
+
+/** `opscrew/declared.yaml` for a native game, with `diskGb` when given. */
+const declaredGame = (diskGb?: number) =>
+  [
+    "schemaVersion: 1",
+    "game:",
+    "  runtime: linuxgsm",
+    "  linuxgsm:",
+    "    serverScript: vhserver",
+    ...(diskGb === undefined ? [] : [`    diskGb: ${diskGb}`]),
+    "",
+  ].join("\n");
+
+/** Design for the created server of a project whose native game declares `diskGb`. */
+async function gameDesign(diskGb?: number): Promise<DeployPlan> {
+  const deps = await setup();
+  await mkdir(dirname(deps.paths.files.declared), { recursive: true });
+  await writeFile(deps.paths.files.declared, declaredGame(diskGb), "utf8");
+  return (await runDesign(deps, { ownServer: { access: "public" } })).plan;
+}
+
+/** The disk of the creator's size `plan` chose. */
+const createdDisk = async (plan: DeployPlan) =>
+  (await rungs()).find((offer) => offer.id === createdOf(plan)?.serverType)?.diskGb;
+
+describe("a native game's diskGb on the server a host plan sets up (094 T9411, FR-9434)", () => {
+  it("sizes the created server with the extra disk, as the cloud sizes are", async () => {
+    const facts = makeFacts();
+    const requirements = createdRequirements();
+    const offers = await rungs();
+    const fitting = (extraDiskGb: number) => {
+      const sizing = sizeFor(
+        facts,
+        requirements,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        extraDiskGb,
+      );
+      return offers.find(
+        (offer) =>
+          offer.vcpus >= sizing.vcpus &&
+          offer.memoryGb >= sizing.memoryGb &&
+          offer.diskGb >= sizing.diskGb,
+      )?.id;
+    };
+    expect(fitting(100)).toBeDefined();
+    expect(fitting(100)).not.toBe(fitting(0));
+    const option = (extra: { extraDiskGb?: number }) =>
+      buildCreatedServerOption({
+        provider: creator,
+        facts,
+        requirements,
+        catalog: ladder(),
+        access: "public",
+        ...extra,
+      });
+    expect((await option({ extraDiskGb: 100 })).created.serverType).toBe(fitting(100));
+    expect((await option({})).created.serverType).toBe(fitting(0));
+  });
+
+  it("orders a size with room for the game's diskGb from opscrew/declared.yaml", async () => {
+    const without = await gameDesign();
+    const sized = await gameDesign(100);
+    expect(sized.gameServer?.linuxgsm?.diskGb).toBe(100);
+    expect(await createdDisk(sized)).toBeGreaterThanOrEqual(100);
+    expect(await createdDisk(sized)).toBeGreaterThan((await createdDisk(without)) ?? 0);
+  });
+
+  it("binds the game's diskGb to the approved infrastructure plan (constitution I)", async () => {
+    const tfvars = (plan: DeployPlan) => {
+      const files = renderInfra(plan, {
+        opscrewVersion: "0.1.0",
+        github: { owner: "acme", repo: "shop" },
+        deploySshPublicKey: "ssh-ed25519 AAAA test",
+        cloudflare: { zoneId: "0123456789abcdef0123456789abcdef" },
+      });
+      const found = files.find((file) => file.path.endsWith("terraform.tfvars.json"));
+      if (found === undefined) throw new Error("no terraform.tfvars.json rendered");
+      return found.content;
+    };
+    const without = await gameDesign();
+    const sized = await gameDesign(100);
+    expect(JSON.parse(tfvars(sized)).server_type).toBe(createdOf(sized)?.serverType);
+    expect(sha256Hex(tfvars(sized))).not.toBe(sha256Hex(tfvars(without)));
   });
 });
