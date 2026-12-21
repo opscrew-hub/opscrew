@@ -219,6 +219,8 @@ export function cloudLinuxGsmPlan(
       enabled: false,
       keepAgentBounds: gameServerAgentOf(plan) !== undefined,
       purgeData: options.purgeData,
+      // The app's Docker side serves its public ports from now on: ufw keeps their rules (094).
+      retainPorts: (plan.app.publicPorts ?? []).map((port) => `${port.port}/${port.protocol}`),
       current,
     });
   }

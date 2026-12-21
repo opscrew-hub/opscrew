@@ -1,4 +1,5 @@
 import {
+  type HostPlan,
   hostPlanHash,
   linuxGsmUfwComment,
   linuxGsmUnitName,
@@ -756,5 +757,71 @@ describe("a native game's ports in the linuxgsm step (094 T9412)", () => {
     const step = cloudLinuxGsmPlan(portedGame(10, ownPlan()), undefined)?.steps[0];
     expect(step?.params).not.toHaveProperty("ufwPublicPorts");
     expect(step?.params).not.toHaveProperty("ufwComment");
+  });
+
+  it("keeps the app's public ports in ufw when provision switches the game to Docker on the user's own server, bound to the plan's hash", async () => {
+    const base = ownPlan();
+    const dockerGame = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        publicPorts: [
+          { port: 2456, protocol: "udp" },
+          { port: 2457, protocol: "udp" },
+        ],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: { runtime: "docker" },
+    });
+    const { root } = await createProject(dockerGame);
+    const approvals: ApprovalRequest[] = [];
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler((request) => {
+        approvals.push(request);
+        return true;
+      }),
+    });
+    const installed = {
+      userPresent: true,
+      homePresent: true,
+      tmuxDirPresent: true,
+      serverScriptPresent: true,
+      unitActive: true,
+    };
+    let applied: HostPlan | undefined;
+    const outcome = await applyOwnLinuxGsm(deps, {
+      plan: dockerGame,
+      remote: { host: SERVER_IPV4, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+      phase: "provision",
+      command: "opscrew provision",
+      hadLinuxGsm: true,
+      host: {
+        inspect: async () => installed,
+        apply: async (_remote, hostPlan) => {
+          applied = hostPlan;
+          return {
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm"],
+            skipped: [],
+            results: [],
+          };
+        },
+      },
+    });
+    expect(outcome?.applied).toBe(true);
+    const removal = applied?.steps.find((step) => step.id === "linuxgsm");
+    // ufw-docker lets the Docker game server's published ports in through ufw: they stay allowed.
+    expect(removal?.params).toMatchObject({ remove: true, retainPorts: "2456/udp 2457/udp" });
+    expect(removal?.title).toContain("ufw keeps allowing 2456/udp and 2457/udp");
+    if (applied === undefined) throw new Error("expected the removal's host plan");
+    const without = planLinuxGsm({
+      app: dockerGame.app.name,
+      enabled: false,
+      keepAgentBounds: false,
+      current: installed,
+    });
+    expect(approvals[0]?.planHash).toBe(hostPlanHash(applied));
+    expect(hostPlanHash(applied)).not.toBe(hostPlanHash(without));
   });
 });
