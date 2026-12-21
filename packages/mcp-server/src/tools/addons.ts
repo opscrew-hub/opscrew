@@ -109,7 +109,7 @@ async function requireToken(
     "INVALID_INPUT",
     `${ADDON_NAMES[kind]} needs ${kind === "grafana-cloud" ? "the Grafana Cloud access policy token" : "the token your Beszel hub shows for this server"}, which OpsCrew never takes through this chat, and ${needed.variable} is not set for this MCP server. Nothing was changed.`,
     {
-      hint: `Ask the user to set ${needed.variable} in the MCP server's environment and restart it, then call this tool again; or to run \`npx opscrew addon enable ${kind}${terminal}\` in a terminal, which asks for the token with hidden input.`,
+      hint: `Ask the user to run \`npx opscrew credentials set ${needed.variable}\` in a terminal (or to set it in the MCP server's environment), then call this tool again; or to run \`npx opscrew addon enable ${kind}${terminal}\` in a terminal, which asks for the token with hidden input.`,
     },
   );
 }

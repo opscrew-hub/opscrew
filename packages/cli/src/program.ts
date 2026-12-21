@@ -5,7 +5,7 @@ import { Command, CommanderError } from "commander";
 import { description } from "../package.json";
 import { registerBundledManagedProviders } from "./bundled-providers";
 import { ALL_COMMANDS } from "./commands/index";
-import { type CliContext, createDefaultContext } from "./context";
+import { type CliContext, createDefaultContext, loadStoredTokens } from "./context";
 import { servicesOf } from "./deps";
 import { CliExit, ERROR_EXIT_CODE, exitCodeFor, printError } from "./exit";
 import {
@@ -56,7 +56,7 @@ export function createProgram(ctx: CliContext): Command {
       writeOut: (text) => ctx.stdout(text),
       writeErr: (text) => ctx.stderr(text),
     })
-    .hook("preAction", (_thisCommand, actionCommand) => {
+    .hook("preAction", async (_thisCommand, actionCommand) => {
       const opts = program.opts<ReportGlobalFlags & { cwd?: string }>();
       if (opts.cwd !== undefined) ctx.cwd = path.resolve(ctx.cwd, opts.cwd);
       const reportPath = resolveReportPath(ctx.cwd, opts, ctx.env);
@@ -93,6 +93,9 @@ export function createProgram(ctx: CliContext): Command {
         ctx.report.setOp(op, actionOpts.planOnly === true);
       }
       checkActionsAllowed(op, ctx.env);
+      // The MCP server reads the file at each tool call, and `credentials` manages it itself.
+      const top = op.split(" ")[0];
+      if (top !== "mcp" && top !== "credentials") await loadStoredTokens(ctx);
     });
   for (const command of ALL_COMMANDS) command.register(program, ctx);
   return program;

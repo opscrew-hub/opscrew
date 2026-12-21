@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { OpsCrewError } from "./errors";
+import { isUserFacingError, OpsCrewError } from "./errors";
 import {
   restrictPrivateKeyPermissions,
   WINDOWS_SYSTEM_SID,
@@ -240,4 +240,29 @@ export function tokenEnv(
     if (!env[name]?.trim()) result[name] = value;
   }
   return result;
+}
+
+/**
+ * The added next step for a missing-token error (`CREDENTIALS_MISSING`) whose message or hint names
+ * one of `allowed`: store it with `npx opscrew credentials set <NAME>` in a terminal, then `retry`
+ * (for example "call the tool again"). Undefined for any other error, or one that names none.
+ */
+export function credentialsSetHint(
+  error: unknown,
+  allowed: readonly string[],
+  retry: string,
+): string | undefined {
+  if (!isUserFacingError(error) || error.code !== "CREDENTIALS_MISSING") return undefined;
+  const text = `${error.message} ${error.hint ?? ""}`;
+  const named = allowed
+    .map((name) => ({ name, at: text.search(new RegExp(`\\b${name}\\b`)) }))
+    .filter(({ at }) => at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map(({ name }) => name);
+  if (named.length === 0) return undefined;
+  const store =
+    named.length === 1
+      ? `store it in OpsCrew's credentials file: run \`npx opscrew credentials set ${named[0]}\``
+      : `store the ones it needs in OpsCrew's credentials file: run \`npx opscrew credentials set <NAME>\` for each of ${named.join(", ")}`;
+  return `Or ${store} in your terminal and paste the token at its hidden prompt, then ${retry}.`;
 }
