@@ -4,7 +4,7 @@
  * whole exchange. No imports but the codec and a type: it is bundled into the agents' fragment, and
  * the agent hands it Node's `dgram.createSocket` and its clock.
  */
-import { a2sInfoRequest, parseA2sReply } from "./a2s";
+import { type A2sInfo, a2sInfoRequest, parseA2sInfoReply, parseA2sReply } from "./a2s";
 import type { GameQuerySample } from "./schema";
 
 /** The whole exchange's deadline, the challenge round included: fixed, not an option (plan.md D5). */
@@ -91,6 +91,82 @@ export function queryA2s(options: QueryA2sOptions): Promise<GameQuerySample> {
         } else if (reply.type === "info") {
           const { type: _, ...counts } = reply;
           finish({ state: "ok", ...counts });
+        } else {
+          finish({ state: "malformed" });
+        }
+      });
+      socket.connect(port, host, (error) => {
+        if (error) unavailable();
+        else if (!done) send(a2sInfoRequest());
+      });
+    } catch {
+      unavailable();
+    }
+  });
+}
+
+/** Result of one {@link queryA2sInfo} exchange. Never rejects and never contains `name`. */
+export type A2sInfoResult =
+  | { readonly state: "ok"; readonly info: A2sInfo }
+  | { readonly state: "unavailable" }
+  | { readonly state: "malformed" };
+
+/** What one {@link queryA2sInfo} exchange needs. */
+export interface QueryA2sInfoOptions {
+  readonly createSocket: CreateQuerySocket;
+  readonly host: string;
+  readonly port: number;
+  /** Exchange deadline in milliseconds, challenge round included (defaults to {@link A2S_DEADLINE_MS}). */
+  readonly deadlineMs?: number;
+}
+
+/**
+ * Queries one game server with A2S_INFO for its map, folder, game, max players and optional EDF
+ * (`0x80`) advertised game port (feature 092, FR-9250). Never decodes or returns the server's
+ * name. Reuses the same single connected `udp4` socket, at-most-one `0x41` challenge round-trip
+ * and deadline cleanup as {@link queryA2s}. Never rejects.
+ */
+export function queryA2sInfo(options: QueryA2sInfoOptions): Promise<A2sInfoResult> {
+  const { createSocket, host, port, deadlineMs = A2S_DEADLINE_MS } = options;
+  return new Promise((resolve) => {
+    let socket: QuerySocket | undefined;
+    let done = false;
+    let challenged = false;
+
+    const finish = (outcome: A2sInfoResult) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        socket?.close();
+      } catch {
+        // Already closed: nothing more to release.
+      }
+      resolve(outcome);
+    };
+    const unavailable = () => finish({ state: "unavailable" });
+    const send = (request: Uint8Array) => {
+      try {
+        socket?.send(request, (error) => {
+          if (error) unavailable();
+        });
+      } catch {
+        unavailable();
+      }
+    };
+
+    const timer = setTimeout(unavailable, deadlineMs);
+    try {
+      socket = createSocket("udp4");
+      socket.on("error", unavailable);
+      socket.on("message", (message) => {
+        if (done) return;
+        const reply = parseA2sInfoReply(message);
+        if (reply.type === "challenge" && !challenged) {
+          challenged = true;
+          send(a2sInfoRequest(reply.challenge));
+        } else if (reply.type === "info") {
+          finish({ state: "ok", info: reply.info });
         } else {
           finish({ state: "malformed" });
         }
