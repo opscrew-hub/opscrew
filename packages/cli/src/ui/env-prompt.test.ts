@@ -269,4 +269,47 @@ describe("createEnvBatchPrompt (#202)", () => {
       hint: expect.stringContaining("`opscrew provision --env staging` again"),
     });
   });
+
+  it("masks APP_KEYS and APP_PREVIOUS_KEYS in interactive prompts and summaries while prompting DB_FOREIGN_KEYS as plain text (#487)", async () => {
+    const appKeysMarker = "synthetic-app-keys-marker-01";
+    const previousKeysMarker = "synthetic-prev-keys-marker-02";
+    const out: string[] = [];
+    const prompts = new ScriptedPrompts([
+      appKeysMarker,
+      "type",
+      previousKeysMarker,
+      "type",
+      "true",
+      "confirm",
+    ]);
+    const askBatch = createEnvBatchPrompt(prompts, "", (text) => out.push(text));
+    const result = await askBatch(
+      [
+        q("APP_KEYS", { secret: true }),
+        q("APP_PREVIOUS_KEYS", { secret: true }),
+        q("DB_FOREIGN_KEYS", { secret: false }),
+      ],
+      { hasRecordedValues: false },
+    );
+    expect(result).toEqual({
+      APP_KEYS: { value: appKeysMarker },
+      APP_PREVIOUS_KEYS: { value: previousKeysMarker },
+      DB_FOREIGN_KEYS: { value: "true" },
+    });
+    expect(prompts.calls.map((c) => c.kind)).toEqual([
+      "password",
+      "select",
+      "password",
+      "select",
+      "text",
+      "select",
+    ]);
+    const summary = out.join("");
+    expect(summary).toContain("APP_KEYS: set (secret, masked)");
+    expect(summary).toContain("APP_PREVIOUS_KEYS: set (secret, masked)");
+    expect(summary).toContain("DB_FOREIGN_KEYS: set");
+    const combined = `${summary}${JSON.stringify(prompts.calls)}`;
+    expect(combined).not.toContain(appKeysMarker);
+    expect(combined).not.toContain(previousKeysMarker);
+  });
 });
