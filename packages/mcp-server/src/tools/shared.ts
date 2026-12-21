@@ -13,6 +13,7 @@ import {
 import type { ApprovalHandler, UserFacingError } from "@opscrew/contracts";
 import {
   CONNECTION_HINT,
+  credentialsSetHint,
   isUserFacingError,
   OpsCrewError,
   replaceNames,
@@ -289,17 +290,24 @@ function isUnreachable(error: unknown): boolean {
 const CODEX_NETWORK_NOTE =
   "Codex runs OpsCrew's tools outside its sandbox, so Codex's `sandbox_mode` and `[sandbox_workspace_write]` `network_access` settings don't cause this: check this computer's own connection and firewall.";
 
-/** An error tool result (`isError: true`) with the message and the next step, redacted. */
+/**
+ * An error tool result (`isError: true`) with the message and the next step, redacted. A missing
+ * token's next step also names its `npx opscrew credentials set <NAME>` command.
+ */
 function errorResult(
   deps: ResolvedMcpDeps,
   error: unknown,
   messages: readonly ReportedMessage[],
 ): CallToolResult {
   const base = toUserFacing(error);
-  const failure =
+  const notes = [
+    credentialsSetHint(error, deps.tokenNames, "call the tool again"),
     deps.env.OPSCREW_MCP_CLIENT === "codex" && isUnreachable(error)
-      ? { ...base, hint: [base.hint, CODEX_NETWORK_NOTE].filter(Boolean).join(" ") }
-      : base;
+      ? CODEX_NETWORK_NOTE
+      : undefined,
+  ].filter((note) => note !== undefined);
+  const failure =
+    notes.length === 0 ? base : { ...base, hint: [base.hint, ...notes].filter(Boolean).join(" ") };
   const text =
     failure.hint === undefined
       ? failure.message

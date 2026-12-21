@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CredentialsIo,
   credentialsFile,
+  credentialsSetHint,
   OpsCrewError,
   Redactor,
   readStoredTokens,
@@ -315,5 +316,41 @@ describe.runIf(process.platform === "win32")("the store on this Windows system",
     const io = { file: credentialsFile({ homeDir }), allowed: ALLOWED };
     await writeStoredToken(io, "HCLOUD_TOKEN", HCLOUD);
     expect((await readStoredTokens(io, new Redactor())).tokens).toEqual({ HCLOUD_TOKEN: HCLOUD });
+  });
+});
+
+describe("credentialsSetHint", () => {
+  it("names the one missing variable and its command, and how to retry", () => {
+    const error = new OpsCrewError("CREDENTIALS_MISSING", "HCLOUD_TOKEN is not set.");
+    expect(credentialsSetHint(error, ALLOWED, "call the tool again")).toBe(
+      "Or store it in OpsCrew's credentials file: run `npx opscrew credentials set HCLOUD_TOKEN` in your terminal and paste the token at its hidden prompt, then call the tool again.",
+    );
+  });
+
+  it("lists several named variables in the order the error names them", () => {
+    const error = new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      "No GitHub token found: set GITHUB_TOKEN or GH_TOKEN.",
+      { hint: "Cloudflare also needs CLOUDFLARE_API_TOKEN." },
+    );
+    const hint = credentialsSetHint(error, ALLOWED, "run the command again");
+    expect(hint).toContain(
+      "`npx opscrew credentials set <NAME>` for each of GITHUB_TOKEN, CLOUDFLARE_API_TOKEN",
+    );
+    expect(hint).toContain("then run the command again.");
+  });
+
+  it("adds nothing to other errors, or to a missing token outside the allowed names", () => {
+    expect(
+      credentialsSetHint(new OpsCrewError("INVALID_INPUT", "HCLOUD_TOKEN is odd."), ALLOWED, "x"),
+    ).toBeUndefined();
+    expect(
+      credentialsSetHint(
+        new OpsCrewError("CREDENTIALS_MISSING", "OPSCREW_HCLOUD_TOKEN_FILE is not set."),
+        ALLOWED,
+        "x",
+      ),
+    ).toBeUndefined();
+    expect(credentialsSetHint(new Error("HCLOUD_TOKEN is not set."), ALLOWED, "x")).toBeUndefined();
   });
 });
