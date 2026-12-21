@@ -754,6 +754,19 @@ async function gameDesign(diskGb?: number): Promise<DeployPlan> {
   return (await runDesign(deps, { ownServer: { access: "public" } })).plan;
 }
 
+/** The `terraform.tfvars.json` the infrastructure root renders for `plan`. */
+function gameTfvars(plan: DeployPlan): string {
+  const files = renderInfra(plan, {
+    opscrewVersion: "0.1.0",
+    github: { owner: "acme", repo: "shop" },
+    deploySshPublicKey: "ssh-ed25519 AAAA test",
+    cloudflare: { zoneId: "0123456789abcdef0123456789abcdef" },
+  });
+  const found = files.find((file) => file.path.endsWith("terraform.tfvars.json"));
+  if (found === undefined) throw new Error("no terraform.tfvars.json rendered");
+  return found.content;
+}
+
 /** The disk of the creator's size `plan` chose. */
 const createdDisk = async (plan: DeployPlan) =>
   (await rungs()).find((offer) => offer.id === createdOf(plan)?.serverType)?.diskGb;
@@ -806,20 +819,24 @@ describe("a native game's diskGb on the server a host plan sets up (094 T9411, F
   });
 
   it("binds the game's diskGb to the approved infrastructure plan (constitution I)", async () => {
-    const tfvars = (plan: DeployPlan) => {
-      const files = renderInfra(plan, {
-        opscrewVersion: "0.1.0",
-        github: { owner: "acme", repo: "shop" },
-        deploySshPublicKey: "ssh-ed25519 AAAA test",
-        cloudflare: { zoneId: "0123456789abcdef0123456789abcdef" },
-      });
-      const found = files.find((file) => file.path.endsWith("terraform.tfvars.json"));
-      if (found === undefined) throw new Error("no terraform.tfvars.json rendered");
-      return found.content;
-    };
     const without = await gameDesign();
     const sized = await gameDesign(100);
-    expect(JSON.parse(tfvars(sized)).server_type).toBe(createdOf(sized)?.serverType);
-    expect(sha256Hex(tfvars(sized))).not.toBe(sha256Hex(tfvars(without)));
+    expect(JSON.parse(gameTfvars(sized)).server_type).toBe(createdOf(sized)?.serverType);
+    expect(sha256Hex(gameTfvars(sized))).not.toBe(sha256Hex(gameTfvars(without)));
+  });
+
+  it("keeps a game without diskGb (a plan from before 094) as it was, so its approval hash doesn't change", async () => {
+    const deps = await setup();
+    await mkdir(dirname(deps.paths.files.declared), { recursive: true });
+    await writeFile(deps.paths.files.declared, declaredGame(), "utf8");
+    const { plan } = await runDesign(deps, { ownServer: { access: "public" } });
+    // No new key, not even an empty one: the game's settings hold only what they held before.
+    expect(plan.gameServer?.linuxgsm).toBeDefined();
+    expect(Object.keys(plan.gameServer?.linuxgsm ?? {})).not.toContain("diskGb");
+    const written = await readArtifact("plan", deps.paths.files.plan);
+    expect(Object.keys(written.gameServer?.linuxgsm ?? {})).not.toContain("diskGb");
+    // The infrastructure plan's inputs rendered from plan.yaml are the design's, byte for byte.
+    expect(sha256Hex(gameTfvars(written))).toBe(sha256Hex(gameTfvars(plan)));
+    expect(JSON.parse(gameTfvars(plan)).server_type).toBe(createdOf(plan)?.serverType);
   });
 });
