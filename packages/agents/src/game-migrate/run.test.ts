@@ -20,6 +20,7 @@ import {
   JOURNAL_SUDOERS_STAT,
   type LinuxGsmFacts,
   linuxGsmStepScripts,
+  linuxGsmUfwComment,
   linuxGsmUnitName,
   linuxGsmUser,
   parseGameMigrateStepParams,
@@ -50,6 +51,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { linuxGsmPortsOf } from "../provision/linuxgsm";
 import type { DeployFilesProposal } from "../retarget/steps";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
 import {
@@ -161,6 +163,9 @@ class StatefulFakeGameServer {
     journalSudoersSha256?: string;
     nativeAgentSha256?: string;
   } = {};
+  /** The ports ufw allows, one rule per port and protocol as in ufw, and the native game's own. */
+  ufwOpen: string[] = [];
+  ufwOwn: string[] = [];
 
   readonly timeline: TimelineEntry[] = [];
   readonly deletedPaths: string[] = [];
@@ -393,6 +398,8 @@ class StatefulFakeGameServer {
       ...(this.installedLinuxGsm.nativeAgentSha256 !== undefined
         ? { nativeAgentSha256: this.installedLinuxGsm.nativeAgentSha256 }
         : {}),
+      ufwOpen: [...this.ufwOpen],
+      ufwOwn: [...this.ufwOwn],
     };
   }
 
@@ -581,11 +588,23 @@ class StatefulFakeGameServer {
               if (step.params.purgeData === true) {
                 this.deletedPaths.push(gameMigrateNativeRoot(this.appName));
               }
+              // Its own rules go, but those of the ports it keeps, which ufw relabels in place.
+              const keep = String(step.params.retainPorts ?? "").split(" ");
+              this.ufwOpen = this.ufwOpen.filter(
+                (rule) => !this.ufwOwn.includes(rule) || keep.includes(rule),
+              );
+              this.ufwOwn = [];
               this.destRunning = false;
               this.nativeInstalled = false;
               this.recordTimeline("linuxgsm-remove-stop-dest");
             } else {
               expect(step.params.seedFrom).toMatch(/^m-[0-9]{8}-[0-9a-f]{6}$/);
+              // A port ufw already allows keeps its rule; the others get the game's own comment.
+              const wanted = String(step.params.ufwPublicPorts ?? "")
+                .split(" ")
+                .filter((rule) => rule !== "" && !this.ufwOpen.includes(rule));
+              this.ufwOpen.push(...wanted);
+              this.ufwOwn.push(...wanted);
               this.destSeeded = true;
               this.nativeInstalled = true;
               this.destRunning = true;
@@ -674,12 +693,15 @@ interface HarnessOptions {
   readonly interactive?: boolean;
   readonly workflowOnBranch?: string;
   readonly faults?: FaultInjection;
+  /** Changes the designed destination plan, such as its LinuxGSM ports. */
+  readonly destination?: (plan: DeployPlan) => DeployPlan;
 }
 
 async function createRunHarness(opts: HarnessOptions) {
   const pair = await designGamePlanPair(opts.gameId, { direction: opts.direction });
   const source = opts.direction === "docker-to-native" ? pair.docker : pair.native;
-  const destination = opts.direction === "docker-to-native" ? pair.native : pair.docker;
+  const designed = opts.direction === "docker-to-native" ? pair.native : pair.docker;
+  const destination = opts.destination?.(designed) ?? designed;
 
   let approveDecision: (req: ApprovalRequest) => boolean = () => true;
   const approvalRequests: ApprovalRequest[] = [];
@@ -2117,5 +2139,87 @@ describe("T9211: Review hardening — Blocking #1-#7 & Non-blocking #1-#5", () =
         commitSha: PINNED_COMMIT_SHA,
       });
     }
+  });
+});
+
+describe("094: a game migration's ports and ufw rules (the core lead's 092 ruling)", () => {
+  /** Arma Reforger's ports as `linuxgsm.ports`: its game port written as LinuxGSM's `port`. */
+  const withPorts = (plan: DeployPlan): DeployPlan =>
+    DeployPlanSchema.parse({
+      ...plan,
+      gameServer: {
+        ...plan.gameServer,
+        linuxgsm: {
+          ...plan.gameServer?.linuxgsm,
+          ports: [
+            { name: "game", protocol: "udp", default: 2001, set: [{ lgsm: "port" }] },
+            { name: "query", protocol: "udp", default: 17777, set: "derived" },
+          ],
+        },
+      },
+    });
+
+  it("Docker -> native: the cutover writes a lone game's ports and allows them in ufw on a server OpsCrew created, as the game starts", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      destination: withPorts,
+    });
+    const seenPorts: unknown[] = [];
+    const host = h.server.asHostApi();
+    const options = h.buildOptions({
+      services: {
+        host: {
+          ...host,
+          readLinuxGsm: async (_remote, _app, _script, ports) => {
+            seenPorts.push(ports);
+            return h.server.makeLinuxGsmFacts();
+          },
+        },
+      },
+    });
+
+    const preview = await runGameMigration(h.deps, { ...options, planOnly: true });
+    const install = planAt(preview.plans, 0).plan.steps.find((step) => step.id === "linuxgsm");
+    if (install === undefined) throw new Error("Expected the native destination's install");
+    expect(install.params).toMatchObject({
+      seedFrom: expect.stringMatching(/^m-[0-9]{8}-[0-9a-f]{6}$/),
+      portVariables: "port=2001",
+      ufwPublicPorts: "2001/udp 17777/udp",
+      ufwComment: linuxGsmUfwComment(h.destination.app.name),
+    });
+    expect(install.title).toContain("write its ports as");
+    expect(install.title).toContain('allow 2001/udp and 17777/udp in ufw with the comment "');
+    const scripts = linuxGsmStepScripts(install);
+    expect(scripts.apply).toContain("PORT_VARS='port=2001'");
+    expect(scripts.apply).toContain('ufw allow "$r" comment "$UFW_COMMENT"');
+    // The inspection reads the same ports the step writes.
+    expect(seenPorts).toContainEqual(linuxGsmPortsOf(h.destination));
+
+    const result = await runGameMigration(h.deps, options);
+    expect(result.outcome).toBe("cut-over");
+    expect(h.server.ufwOpen).toEqual(["2001/udp", "17777/udp"]);
+    expect(h.server.ufwOwn).toEqual(["2001/udp", "17777/udp"]);
+  });
+
+  it("Docker -> native rollback keeps the Docker source's ports in ufw, which the native cutover allowed (same ports)", async () => {
+    const h = await createRunHarness({
+      gameId: "armarserver",
+      direction: "docker-to-native",
+      faults: { failDestinationCheck: true },
+    });
+    const preview = await runGameMigration(h.deps, h.buildOptions({ planOnly: true }));
+    const removal = planAt(preview.plans, 1).plan.steps.find((step) => step.id === "linuxgsm");
+    expect(removal?.params).toEqual({
+      app: h.destination.app.name,
+      remove: true,
+      retainPorts: "2001/udp 17777/udp",
+    });
+
+    const result = await runGameMigration(h.deps, h.buildOptions());
+    expect(result.outcome).toBe("rolled-back");
+    // Allowed by the cutover under the game's own comment, then kept for the Docker source.
+    expect(h.server.ufwOpen).toEqual(["2001/udp", "17777/udp"]);
+    expect(h.server.ufwOwn).toEqual([]);
   });
 });

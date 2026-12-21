@@ -163,9 +163,10 @@ export function linuxGsmPortsOf(plan: DeployPlan): DesiredLinuxGsmPorts | undefi
 /**
  * The public ports the `linuxgsm` step opens in ufw under the game's own comment: on a server
  * OpsCrew created (a cloud target, or a second app's) only (plan.md D5, Q4); none elsewhere, where
- * the host plan's ufw step opens `app.publicPorts`.
+ * the host plan's ufw step opens `app.publicPorts`. A game migration to native (092) passes the
+ * same.
  */
-function gameUfwPorts(plan: DeployPlan): string[] {
+export function gameUfwPorts(plan: DeployPlan): string[] {
   const created =
     isCloudTarget(plan.target) ||
     (plan.target.provider === "own" && plan.target.shares !== undefined);
