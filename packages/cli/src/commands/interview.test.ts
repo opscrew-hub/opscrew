@@ -454,11 +454,11 @@ describe("opscrew interview --target", () => {
       region: "eu-central",
       uptime: "standard",
       dataCriticality: "important",
-      signImages: false,
-      deployTags: "off",
-      encryptData: false,
       budgetMonthly: { amount: 15, currency: "EUR" },
     });
+    expect(simpleReqs.signImages).toBeUndefined();
+    expect(simpleReqs.deployTags).toBeUndefined();
+    expect(simpleReqs.encryptData).toBeUndefined();
 
     // 2. Opting in (Yes) to Customize advanced options? asks advanced questions in the same session
     const optInPrompts = new ScriptedPrompts([
@@ -538,6 +538,37 @@ describe("opscrew interview --target", () => {
       "Customize advanced options?",
     ]);
     expect(localCtx.output).not.toContain("Budget:");
+
+    // 5. --target proxmox (own hardware): skips provider, region, budgetMonthly; asks created-server prompts
+    await project.cleanup();
+    project = await tempProject("static-vite");
+    const proxmoxPrompts = new ScriptedPrompts([
+      "<1k", // users
+      "", // domain (blank -> skips dnsProvider)
+      "192.168.1.50/24", // server.address
+      "192.168.1.1", // server.gateway
+      true, // server.home
+      "agent", // server.key
+      "dns-only", // server.serve
+      false, // Customize advanced options? -> No
+    ]);
+    const proxmoxCtx = projectContext(project, {
+      interactive: true,
+      services: { prompts: proxmoxPrompts },
+    });
+    expect(await run(proxmoxCtx, "interview", "--target", "proxmox"), proxmoxCtx.errors).toBe(0);
+    const proxmoxQuestions = proxmoxPrompts.calls.map((c) => c.message.split("\n")[0]);
+    expect(proxmoxQuestions).not.toContain("Where should OpsCrew run your app?");
+    expect(proxmoxQuestions).not.toContain("Where are most of your users?");
+    expect(proxmoxQuestions).not.toContain("What is your monthly budget for hosting?");
+    expect(proxmoxCtx.output).not.toContain("Budget:");
+    const proxmoxReqs = await requirementsOf(project.root, project.env);
+    expect(proxmoxReqs).toMatchObject({
+      provider: "proxmox",
+      budgetMonthly: { amount: 0, currency: "EUR" },
+    });
+    expect(proxmoxReqs.region).toBeUndefined();
+
     expect(await run(localCtx, "interview", "--help")).toBe(0);
     expect(localCtx.output).toContain("--advanced");
   });

@@ -2,6 +2,7 @@
 export {
   isOwnHardwareProvider,
   parseMoney,
+  resolveChosenProvider,
   skippedQuestionIdsForProvider,
   targetNeedsBudget,
   targetNeedsDomain,

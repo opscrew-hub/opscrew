@@ -89,6 +89,23 @@ export function targetNeedsDomain(provider: string | undefined): boolean {
 }
 
 /**
+ * Resolves the chosen deployment provider from the given answer, falling back to `previous`, then
+ * to the default provider for `context` (inferred from tokens or Hetzner). Single source of truth
+ * shared by {@link answersToRequirements} and `runInterview`.
+ */
+export function resolveChosenProvider(
+  answers: InterviewAnswers,
+  previous?: Pick<Requirements, "provider">,
+  context: InterviewContext = {},
+): string | undefined {
+  const raw =
+    Object.hasOwn(answers, "provider") && !isBlank(answers.provider)
+      ? answers.provider
+      : (previous?.provider ?? defaultProvider(undefined, context));
+  return typeof raw === "string" ? raw.trim().toLowerCase() : undefined;
+}
+
+/**
  * Single source of truth for core interview question IDs that are irrelevant to `provider` and
  * skipped in both default and `--advanced` modes.
  */
@@ -285,8 +302,7 @@ export function answersToRequirements(
   const given = (id: QuestionId) => Object.hasOwn(answers, id) && !isBlank(answers[id]);
   // A server the user already has (or runs Portainer on) stays where it is: no region is asked
   // for or recorded.
-  const provider = given("provider") ? answers.provider : (previous?.provider ?? inferred.provider);
-  const chosenProvider = typeof provider === "string" ? provider.trim().toLowerCase() : undefined;
+  const chosenProvider = resolveChosenProvider(answers, options.previous, context);
   const createdServer = chosenProvider !== undefined && setsUpByHostPlan(chosenProvider);
   const noRegion = !targetNeedsRegion(chosenProvider);
   const noDomain = !targetNeedsDomain(chosenProvider);

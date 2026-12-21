@@ -651,6 +651,13 @@ async function askSharesQuestions(
   return { ...folder, ...which, ...environment };
 }
 
+/** Essential own-server follow-up questions asked in default (non-advanced) mode. */
+const ESSENTIAL_SERVER_IDS: ReadonlySet<ServerQuestionId> = new Set([
+  "server.host",
+  "server.user",
+  "server.key",
+]);
+
 /**
  * Asks only the 3 essential follow-up questions for a server the user already has (`server.host`,
  * `server.user`, `server.key`) in default (non-advanced) interview mode.
@@ -659,9 +666,7 @@ export async function askEssentialServerQuestions(
   ask: (questions: ServerQuestion[]) => Promise<InterviewAnswers>,
   context: OwnServerContext = {},
 ): Promise<InterviewAnswers> {
-  const essential = buildServerQuestions(context).filter(
-    (q) => q.id === "server.host" || q.id === "server.user" || q.id === "server.key",
-  );
+  const essential = buildServerQuestions(context).filter((q) => ESSENTIAL_SERVER_IDS.has(q.id));
   return ask(essential);
 }
 
@@ -669,8 +674,9 @@ export async function askEssentialServerQuestions(
  * Asks the remaining advanced own-server follow-up questions when the user opts into advanced
  * options after already answering `server.host`, `server.user`, `server.key`: first `server.kind`
  * (allowing them to switch to a shared server), then for their own server `server.home` (with
- * their already-typed host as context) followed by `server.port`, `server.reachable` (unless at
- * home) and `server.serve` (unless no-web). Merges the already-answered essential fields.
+ * their already-typed host as context) followed by every remaining non-essential question from
+ * `buildServerQuestions` (matching {@link askServerQuestions}). Merges the already-answered
+ * essential fields.
  */
 export async function askAdvancedServerQuestions(
   ask: (questions: ServerQuestion[]) => Promise<InterviewAnswers>,
@@ -689,9 +695,9 @@ export async function askAdvancedServerQuestions(
   const home = booleanAnswer(second["server.home"]);
   const rest = buildServerQuestions({ ...typed, ...(home === undefined ? {} : { home }) }).filter(
     (q) =>
-      q.id === "server.port" ||
-      (q.id === "server.reachable" && home !== true) ||
-      q.id === "server.serve",
+      !ESSENTIAL_SERVER_IDS.has(q.id) &&
+      q.id !== "server.home" &&
+      !(home === true && q.id === "server.reachable"),
   );
   const more = rest.length > 0 ? await ask(rest) : {};
   return { kind: "own", answers: { ...essentialAnswers, ...second, ...more } };

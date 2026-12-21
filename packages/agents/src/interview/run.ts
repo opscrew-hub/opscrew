@@ -54,7 +54,12 @@ import {
 import { runPhase } from "../shared/phase-status";
 import { type FirstApp, firstApp } from "../shares/first-app";
 import { type OwnFirstApp, ownFirstApp, recordOwnFirstApp } from "../shares/own-first-app";
-import { answersToRequirements, skippedQuestionIdsForProvider, targetNeedsBudget } from "./answers";
+import {
+  answersToRequirements,
+  resolveChosenProvider,
+  skippedQuestionIdsForProvider,
+  targetNeedsBudget,
+} from "./answers";
 import {
   applyComponentAnswers,
   buildComponentQuestions,
@@ -113,7 +118,6 @@ import {
   type AdvancedConfirmQuestion,
   buildQuestions,
   customizeAdvancedQuestion,
-  defaultProvider,
   describesRoot,
   encryptDataQuestion,
   type InterviewAnswers,
@@ -196,21 +200,37 @@ export interface InterviewOptions {
 /** Questions asked before the deployment target is known. */
 const STAGE1_IDS: ReadonlySet<QuestionId> = new Set(["appDir", "expectedMonthlyUsers", "provider"]);
 
-/** Pre-selected defaults for core advanced questions skipped in default interactive mode. */
-function defaultAdvancedAnswers(
-  previous: Requirements | undefined,
-  facts: ProjectFacts,
-  provider: string | undefined,
-): InterviewAnswers {
-  return {
-    uptime: previous?.uptime ?? "standard",
-    ...(storesData(facts) ? { dataCriticality: previous?.dataCriticality ?? "important" } : {}),
-    signImages: previous?.signImages ?? false,
-    deployTags: previous?.deployTags ?? "off",
-    ...(provider !== undefined && onOneServer(provider)
-      ? { encryptData: previous?.encryptData ?? false }
-      : {}),
-  };
+/**
+ * Defaults for required advanced questions skipped in default interactive mode, read directly
+ * from the built questions so previous answers and question defaults stay the single source of
+ * truth. Optional advanced fields (`signImages`, `deployTags`, `encryptData`) are intentionally
+ * left unset so `answersToRequirements` preserves `previous` or omits them just like `--answers`.
+ */
+function defaultAdvancedAnswers(questions: readonly Question[]): InterviewAnswers {
+  const defaults: InterviewAnswers = {};
+  for (const question of questions) {
+    if (
+      ADVANCED_QUESTION_IDS.has(question.id) &&
+      question.required &&
+      question.default !== undefined
+    ) {
+      defaults[question.id] = question.default;
+    }
+  }
+  return defaults;
+}
+
+/** Constructs an explicit `server.shares*` follow-up split from a recorded {@link SharesReference}. */
+function sharesSplitFromPrevious(ref: SharesReference) {
+  return splitFollowUps(
+    {
+      "server.shares": ref.root,
+      ...(ref.app !== undefined ? { "server.shares-app": ref.app } : {}),
+      "server.shares-env": ref.environment,
+    },
+    "server",
+    SERVER_FIELDS,
+  );
 }
 
 /** FR-1229: image retention is on by default and not asked; the interview shows it. */
@@ -535,11 +555,7 @@ export async function runInterview(
     } else if (options.ask !== undefined) {
       const stage1 = questions.filter((q) => STAGE1_IDS.has(q.id));
       answers = { ...(await options.ask(stage1)) };
-      const rawProvider = !isBlank(answers.provider)
-        ? answers.provider
-        : (previousForParse?.provider ?? defaultProvider(undefined, context));
-      const chosenProvider =
-        typeof rawProvider === "string" ? rawProvider.trim().toLowerCase() : undefined;
+      const chosenProvider = resolveChosenProvider(answers, previousForParse, context);
       skipped = skippedQuestionIdsForProvider(chosenProvider);
 
       const coreRemaining = questions.filter(
@@ -553,14 +569,12 @@ export async function runInterview(
         if (beforeDns.length > 0) {
           answers = { ...answers, ...(await options.ask(beforeDns)) };
         }
-        const hasDomain = !isBlank(answers.domain);
-        if (!hasDomain && dnsQuestion !== undefined) {
+        // For hosting, the hostname comes from `hosting.hostname` later, so DNS is still asked.
+        const askDns = !isBlank(answers.domain) || chosenProvider === "hosting";
+        if (!askDns && dnsQuestion !== undefined && !Object.hasOwn(answers, "dnsProvider")) {
           answers = { ...answers, dnsProvider: "none" };
         }
-        const tail = [
-          ...(hasDomain && dnsQuestion !== undefined ? [dnsQuestion] : []),
-          ...afterDns,
-        ];
+        const tail = [...(askDns && dnsQuestion !== undefined ? [dnsQuestion] : []), ...afterDns];
         if (tail.length > 0) {
           answers = { ...answers, ...(await options.ask(tail)) };
         }
@@ -572,13 +586,13 @@ export async function runInterview(
         if (essentialBeforeDns.length > 0) {
           answers = { ...answers, ...(await options.ask(essentialBeforeDns)) };
         }
-        const hasDomain = !isBlank(answers.domain);
-        if (hasDomain && dnsQuestion !== undefined) {
+        const askDns = !isBlank(answers.domain) || chosenProvider === "hosting";
+        if (askDns && dnsQuestion !== undefined) {
           answers = { ...answers, ...(await options.ask([dnsQuestion])) };
-        } else if (!hasDomain && dnsQuestion !== undefined) {
+        } else if (!askDns && dnsQuestion !== undefined && !Object.hasOwn(answers, "dnsProvider")) {
           answers = { ...answers, dnsProvider: "none" };
         }
-        advancedDefaults = defaultAdvancedAnswers(previousForParse, facts, chosenProvider);
+        advancedDefaults = defaultAdvancedAnswers(questions);
       }
     }
     // The terminal's budget question, when its answers left the budget out.
@@ -703,9 +717,13 @@ export async function runInterview(
         } else if (previousServer?.shares !== undefined) {
           // Keep the existing shared server in default mode unless the user customizes advanced options.
           keptPreviousShares = true;
+          split = sharesSplitFromPrevious(previousServer.shares);
         } else {
           essentialOwnAnswers = await askEssentialServerQuestions(options.askServer, serverContext);
           split = splitFollowUps(essentialOwnAnswers, "server", SERVER_FIELDS);
+          // Validate host, user and key eagerly before asking "Customize advanced options?",
+          // leaving deep-domain checks until after the user can choose dns-only or shares.
+          answersToOwnServer(split, { ...serverContext, domain: undefined });
         }
       }
       // In default mode with confirmAdvanced, wait to validate own-server answers until we know
@@ -826,13 +844,23 @@ export async function runInterview(
       );
     }
     let hosting: HostingAnswers | undefined;
+    // When hosting's domain came from `hosting.hostname` after a blank initial `domain`,
+    // preserve a `dnsProvider` answered explicitly (e.g. `cloudflare`) instead of forcing `other`.
+    const explicitHostingDns = (() => {
+      if (typeof answered.dnsProvider !== "string") return undefined;
+      const value = answered.dnsProvider.trim().toLowerCase();
+      return value === "cloudflare" || value === "other" ? value : undefined;
+    })();
     const applyHostingDomain = (current: Requirements): Requirements =>
       hosting === undefined
         ? current
         : RequirementsSchema.parse({
             ...current,
             domain: hosting.hostname,
-            dnsProvider: current.dnsProvider === "none" ? "other" : current.dnsProvider,
+            dnsProvider:
+              current.dnsProvider === "none"
+                ? (explicitHostingDns ?? "other")
+                : current.dnsProvider,
           });
     if (requirements.provider === "hosting") {
       hosting = await hostingAnswers(deps, hostingSplit, {
