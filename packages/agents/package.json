@@ -39,6 +39,7 @@
     "@opscrew/provider-hetzner": "workspace:*",
     "@opscrew/providers": "workspace:*",
     "@opscrew/secops": "workspace:*",
+    "@opscrew/server-agent": "workspace:*",
     "yaml": "^2.9.1",
     "zod": "^4.6.5"
   }

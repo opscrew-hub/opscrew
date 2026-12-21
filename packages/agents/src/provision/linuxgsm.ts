@@ -17,6 +17,7 @@ import {
   type HostPrivilege,
   inspectLinuxGsm,
   type LinuxGsmFacts,
+  linuxGsmHomeDir,
   linuxGsmInstalled,
   linuxGsmUnitName,
   planLinuxGsm,
@@ -36,12 +37,14 @@ import {
 import {
   type DeployPlan,
   gameServerAgentOf,
+  gameServerRuntimeOf,
   isCloudTarget,
   isMeshOnlyNetwork,
   linuxGsmOf,
 } from "@opscrew/plan-schema";
 import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
+import { MIGRATE_COMMAND } from "../game-migrate/texts";
 import { planFile } from "../runners/words";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
@@ -92,6 +95,25 @@ export async function committedHasLinuxGsm(
   }
   const text = await readTextIfExists(join(root, relPath));
   return text !== undefined && planTextHasLinuxGsm(text);
+}
+
+/**
+ * Plain-English summary note shown when switching a game server from native LinuxGSM to Docker
+ * through `opscrew provision` (FR-9271, plan.md D12). Shown to the owner in the summary /
+ * approval text only; never part of any host or IaC plan or its hash.
+ */
+export function nativeToDockerWorldNote(
+  plan: Pick<DeployPlan, "app" | "gameServer">,
+  flags = "",
+): string | undefined {
+  if (plan.gameServer === undefined || gameServerRuntimeOf(plan) !== "docker") return undefined;
+  const home = linuxGsmHomeDir(plan.app.name);
+  return `Note: provisioning to Docker starts a fresh world and does not carry the existing world in ${home}. To move the world from native LinuxGSM to Docker instead, run \`${MIGRATE_COMMAND}${flags}\`.`;
+}
+
+function commandFlagsFrom(command: string): string {
+  const prefix = "opscrew provision";
+  return command.startsWith(prefix) ? command.slice(prefix.length) : "";
 }
 
 /**
@@ -217,6 +239,8 @@ async function applyLinuxGsmOnRemote(
     /** Inspect the server and remove what is found there, though nothing says it was installed. */
     probe?: boolean | undefined;
     purgeData?: boolean | undefined;
+    /** True when the caller already displayed {@link nativeToDockerWorldNote} in this run. */
+    skipNativeToDockerNote?: boolean | undefined;
     inspect?: CloudLinuxGsmHost["inspect"] | undefined;
   },
 ): Promise<HostPlanOutcome | undefined> {
@@ -257,7 +281,11 @@ async function applyLinuxGsmOnRemote(
   const title = enabled
     ? `Install bare-metal LinuxGSM runtime (${lgsm.serverScript} via ${unit})`
     : `Remove bare-metal LinuxGSM runtime (${unit})`;
-  const note = enabled ? gameAgentApprovalNote(plan) : undefined;
+  const note = enabled
+    ? gameAgentApprovalNote(plan)
+    : input.skipNativeToDockerNote === true
+      ? undefined
+      : nativeToDockerWorldNote(plan, commandFlagsFrom(input.command));
 
   return approveAndApplyHostPlan(deps, {
     plan: hostPlan,
@@ -299,6 +327,7 @@ export async function applyCloudLinuxGsm(
     hadLinuxGsm?: boolean;
     removing?: boolean;
     purgeData?: boolean;
+    skipNativeToDockerNote?: boolean;
     host?: CloudLinuxGsmHost;
   },
 ): Promise<HostPlanOutcome | undefined> {
@@ -344,6 +373,7 @@ export async function applyCloudLinuxGsm(
     removing,
     probe,
     purgeData: input.purgeData,
+    skipNativeToDockerNote: input.skipNativeToDockerNote,
     inspect: input.host?.inspect,
   });
 }
@@ -367,6 +397,7 @@ export async function applyOwnLinuxGsm(
     hadLinuxGsm?: boolean | undefined;
     removing?: boolean | undefined;
     purgeData?: boolean | undefined;
+    skipNativeToDockerNote?: boolean | undefined;
     host?: CloudLinuxGsmHost | undefined;
   },
 ): Promise<HostPlanOutcome | undefined> {
@@ -410,6 +441,7 @@ export async function applyOwnLinuxGsm(
     removing,
     probe,
     purgeData: input.purgeData,
+    skipNativeToDockerNote: input.skipNativeToDockerNote,
     inspect: input.host?.inspect,
   });
 }

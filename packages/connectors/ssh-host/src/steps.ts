@@ -6038,8 +6038,13 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return headscaleStepScripts(step);
     case "game-agent":
       return step.params.native === true ? nativeAgentScripts(step) : gameAgentStepScripts(step);
-    case "game-migrate":
+    case "game-migrate": {
+      const phase = step.params.phase;
+      if ((phase === "purge-source" || phase === "discard") && plan.deleteData !== true) {
+        throw invalid(step, "deleteData");
+      }
       return gameMigrateStepScripts(step);
+    }
     case "linuxgsm":
       return linuxGsmStepScripts(step);
     case "copy-control":
