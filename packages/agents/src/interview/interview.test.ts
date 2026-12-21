@@ -1243,15 +1243,10 @@ describe("target-aware question skips (Goal 1)", () => {
       expect([...skippedQuestionIdsForProvider(provider)]).toEqual(["region"]);
     }
 
-    for (const provider of [
-      "hetzner",
-      "digitalocean",
-      "ovhcloudvps",
-      "netcup",
-      "aws",
-      "azure",
-      "gcp",
-    ] as const) {
+    const pricedCloudProviders = CLOUD_PROVIDERS.map((p) => p.id).filter(
+      (id) => !setsUpByHostPlan(id) || ordersInLocation(id),
+    );
+    for (const provider of [...pricedCloudProviders, "aws", "azure", "gcp"] as const) {
       expect(targetNeedsRegion(provider), provider).toBe(true);
       expect(targetNeedsBudget(provider), provider).toBe(true);
       expect(targetNeedsDomain(provider), provider).toBe(true);
@@ -1276,10 +1271,11 @@ describe("target-aware question skips (Goal 1)", () => {
     }
 
     // Priced targets (including serverless and location-ordered providers) still require budgetMonthly.
+    const pricedCloudProviders = CLOUD_PROVIDERS.map((p) => p.id).filter(
+      (id) => !setsUpByHostPlan(id) || ordersInLocation(id),
+    );
     for (const provider of [
-      "hetzner",
-      "ovhcloudvps",
-      "netcup",
+      ...pricedCloudProviders,
       "cloudflare-workers",
       "github-pages",
     ] as const) {
