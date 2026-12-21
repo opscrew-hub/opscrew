@@ -18,6 +18,7 @@ import {
   fakeCloudflare,
   fakeSharedCloudflare,
   HOST_KEY,
+  noOtherApps,
   planJsonFor,
   projectRunner,
   readyRemote,
@@ -90,6 +91,7 @@ async function setup() {
     tcpConnect: async () => true,
     remote,
     sleep: async () => undefined,
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
     checkHost: {
       apply: async (_remote, plan) => {

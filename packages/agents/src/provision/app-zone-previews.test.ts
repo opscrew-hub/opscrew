@@ -34,6 +34,7 @@ import {
   FakeGitHub,
   fakeCloudflare,
   freshFacts,
+  noOtherApps,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -128,6 +129,7 @@ async function appBelowZone(certificates: FakeCertificates = {}) {
       time.slept.push(ms);
       time.now += ms;
     },
+    otherApps: { inspect: noOtherApps },
     sharedCloudflare: cloudflare.client,
     cloudflare: fakeCloudflare(),
     serverHost: server,
