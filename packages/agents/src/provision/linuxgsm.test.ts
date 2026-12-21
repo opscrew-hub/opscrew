@@ -1,23 +1,28 @@
-import { hostPlanHash, linuxGsmUnitName } from "@opscrew/connector-ssh-host";
+import { hostPlanHash, linuxGsmUfwComment, linuxGsmUnitName } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { IMAGES, linuxGsmService, TOOLS } from "@opscrew/iac-templates";
+import { IMAGES, linuxGsmService, renderLinuxGsmPortsHelper, TOOLS } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureDeployKey, recordServerAddress } from "../shared";
+import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import {
   createProject,
   createTestPhaseDeps,
+  ownPlan,
   ScriptedApprovalHandler,
   SERVER_IPV4,
   testPlan,
 } from "../testing";
+import { inventoryPlan } from "./__fixtures__/second-app";
 import { requireValidGameServerPolicies } from "./game-agent";
 import {
   applyCloudLinuxGsm,
   applyOwnLinuxGsm,
   type CloudLinuxGsmHost,
   cloudLinuxGsmPlan,
+  linuxGsmHostPorts,
+  linuxGsmPortsOf,
 } from "./linuxgsm";
 
 function linuxGsmPlan(overrides: {
@@ -443,5 +448,145 @@ describe("cloud bare-metal LinuxGSM host plan (feature 082, ADR 0043)", () => {
     expect(outcome?.applied).toBe(true);
     expect(seenRootImage).toBeUndefined();
     expect(appliedStepId).toBe("linuxgsm");
+  });
+});
+
+/**
+ * A Valheim world on `base` (a cloud server by default) with its ports: 2456/udp written as
+ * LinuxGSM's `port` and 2457/udp the game derives, moved by `offset`, and `file`, a config field
+ * written through the ports helper, when given.
+ */
+function portedGame(
+  offset: number,
+  base: DeployPlan = testPlan(),
+  file?: { file: string; format: "json"; pointer: string },
+): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...base,
+    app: {
+      ...base.app,
+      publicPorts: [
+        { port: 2456 + offset, protocol: "udp" },
+        { port: 2457 + offset, protocol: "udp" },
+      ],
+    },
+    deploy: { ...base.deploy, strategy: "recreate" },
+    gameServer: {
+      runtime: "linuxgsm",
+      linuxgsm: {
+        serverScript: "vhserver",
+        memoryMb: 2048,
+        diskGb: 8,
+        ports: [
+          {
+            name: "game",
+            protocol: "udp",
+            default: 2456,
+            set: [{ lgsm: "port" }, ...(file === undefined ? [] : [file])],
+          },
+          { name: "query", protocol: "udp", default: 2457, set: "derived" },
+        ],
+        ...(offset === 0 ? {} : { portOffset: offset }),
+      },
+    },
+  });
+}
+
+/** An inspection of a server where the game isn't installed yet. */
+const notInstalled = async () => ({
+  userPresent: false,
+  homePresent: false,
+  tmuxDirPresent: false,
+  serverScriptPresent: false,
+  unitActive: false,
+});
+
+describe("a native game's ports in the linuxgsm step (094 T9412)", () => {
+  it("moves each written port by portOffset, and writes nothing for a derived one", () => {
+    expect(linuxGsmPortsOf(portedGame(10))).toEqual({
+      variables: [{ name: "port", value: 2466 }],
+      files: [],
+    });
+    expect(linuxGsmHostPorts(portedGame(10))).toEqual(["2466/udp", "2467/udp"]);
+    expect(linuxGsmPortsOf(linuxGsmPlan({}))).toBeUndefined();
+    expect(linuxGsmHostPorts(linuxGsmPlan({}))).toEqual([]);
+  });
+
+  it("brings the ports helper with a field of the game's config file", () => {
+    const file = { file: "server_config.json", format: "json" as const, pointer: "/port" };
+    expect(linuxGsmPortsOf(portedGame(10, testPlan(), file))).toEqual({
+      variables: [{ name: "port", value: 2466 }],
+      files: [{ ...file, value: 2466 }],
+      helper: renderLinuxGsmPortsHelper().script,
+    });
+  });
+
+  it("opens the game's public ports in ufw under its own comment on a server OpsCrew created", () => {
+    const plan = portedGame(10);
+    const step = cloudLinuxGsmPlan(plan, undefined)?.steps[0];
+    expect(step?.params).toMatchObject({
+      ufwPublicPorts: "2466/udp 2467/udp",
+      ufwComment: linuxGsmUfwComment(plan.app.name),
+    });
+    expect(String(step?.params.portVariables)).toContain("2466");
+  });
+
+  it("binds the picked portOffset to the host plan's SHA-256 hash (constitution I)", () => {
+    const hash = (offset: number) => {
+      const hostPlan = cloudLinuxGsmPlan(portedGame(offset), undefined);
+      if (hostPlan === undefined) throw new Error("expected a host plan");
+      return hostPlanHash(hostPlan);
+    };
+    expect(hash(10)).not.toBe(hash(0));
+    expect(hash(20)).not.toBe(hash(10));
+    expect(hash(10)).toBe(hash(10));
+  });
+
+  it("installs a second app's native game as root through its login's Docker, as on a cloud server", async () => {
+    const plan = portedGame(10, inventoryPlan());
+    const { root } = await createProject(plan);
+    const deps = await createTestPhaseDeps({
+      root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    let seenPorts: unknown;
+    let seenRootImage: string | undefined;
+    let params: Record<string, unknown> | undefined;
+    const outcome = await applyOwnLinuxGsm(deps, {
+      plan,
+      remote: { host: SERVER_IPV4, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+      privilege: "docker",
+      phase: "provision",
+      command: "opscrew provision",
+      host: {
+        inspect: async (_remote, _app, _script, ports) => {
+          seenPorts = ports;
+          return notInstalled();
+        },
+        apply: async (_remote, hostPlan, opts) => {
+          seenRootImage = opts.rootImage;
+          params = hostPlan.steps[0]?.params;
+          return {
+            planHash: hostPlanHash(hostPlan),
+            applied: ["linuxgsm"],
+            skipped: [],
+            results: [],
+          };
+        },
+      },
+    });
+    expect(outcome?.applied).toBe(true);
+    expect(seenRootImage).toBe(SECOND_APP_ROOT_IMAGE);
+    expect(seenPorts).toEqual(linuxGsmPortsOf(plan));
+    expect(params).toMatchObject({
+      ufwPublicPorts: "2466/udp 2467/udp",
+      ufwComment: linuxGsmUfwComment("inventory"),
+    });
+  });
+
+  it("leaves ufw to the host plan's own step on the user's own server", () => {
+    const step = cloudLinuxGsmPlan(portedGame(10, ownPlan()), undefined)?.steps[0];
+    expect(step?.params).not.toHaveProperty("ufwPublicPorts");
+    expect(step?.params).not.toHaveProperty("ufwComment");
   });
 });

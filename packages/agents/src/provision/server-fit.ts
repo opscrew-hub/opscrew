@@ -1,10 +1,16 @@
 import { otherActiveApps, tunnelOf } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import { AGENT_SERVICE } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isCloudTarget, replicasOn } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isCloudTarget,
+  linuxGsmOf,
+  replicasOn,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { onAppServer } from "../design/placement";
-import { ownServerMemory, type ServerApp } from "../design/sizing";
+import { ownServerFreeDiskGb, ownServerMemory, type ServerApp } from "../design/sizing";
 import { providerProfile, vpsConnector } from "../providers";
 import { appMemoryMb, serverEdgeMemoryMb } from "../shared/memory";
 import { ownServerFacts } from "../shared/own-server";
@@ -21,9 +27,11 @@ import type { OwnServerInspection } from "./own";
  * is one that holds this app alone when the agent runs, whose 96 MB design may not have counted.
  * A PostgreSQL standby there (057) counts with its pooler's 32 MB, as its primary would.
  * Below 15% free it warns and goes on. With OpsCrew's agent (`agent`), this app's limits include its
- * 96 MB (FR-4020), and so do another app's where its containers there show its agent.
+ * 96 MB (FR-4020), and so do another app's where its containers there show its agent. A native
+ * game counts its `linuxgsm.memoryMb`, and until it's installed, the server's free disk must hold
+ * its `diskGb` plus room for its updates (spec FR-9432).
  * @throws OpsCrewError `PHASE_PRECONDITION` in design's words, ending "Nothing was changed.",
- * saying to run design and `again` after lowering the limits.
+ * saying to run design and `again` after lowering the limits, or what frees the disk.
  */
 export function requireServerFit(
   deps: Pick<PhaseDeps, "reporter">,
@@ -33,6 +41,7 @@ export function requireServerFit(
   agent = false,
 ): void {
   const { facts, first } = inspected;
+  requireGameDisk(plan, inspected, again);
   /** `memoryMb` of the app `name`, with its agent's 96 MB where its containers show the agent. */
   const withAgent = (name: string, memoryMb: number) =>
     memoryMb +
@@ -87,6 +96,37 @@ export function requireServerFit(
     });
   }
   if (memory?.warning !== undefined) deps.reporter.warn(memory.warning);
+}
+
+/**
+ * Refuses a native game with `diskGb` that isn't installed yet when the server's free disk is under
+ * its `diskGb` plus room for its updates and logs (spec FR-9432); an installed game's files already
+ * take their disk.
+ */
+function requireGameDisk(
+  plan: DeployPlan,
+  { facts, first }: Pick<OwnServerInspection, "facts" | "first">,
+  again: string,
+): void {
+  const diskGb = linuxGsmOf(plan)?.diskGb;
+  if (diskGb === undefined) return;
+  const installed = (facts.linuxGsm ?? []).some((game) => game.app === plan.app.name && game.home);
+  if (installed) return;
+  const needGb = ownServerFreeDiskGb(plan, diskGb);
+  const freeGb = ownServerFacts(facts).diskFreeGb;
+  if (freeGb >= needGb) return;
+  const server = first === undefined ? "Your server" : `The server of "${first.plan.app.name}"`;
+  const room =
+    first === undefined
+      ? "Free disk on your server or add to it"
+      : `Free disk on it, or give it a larger size from the folder of "${first.plan.app.name}" (target.serverType in its opscrew/plan.yaml, then \`opscrew provision\` there)`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${server} has ${freeGb} GB of free disk, and this game needs ${needGb} GB: its diskGb, ${diskGb} GB, and ${needGb - diskGb} GB for its updates and logs. Nothing was changed.`,
+    {
+      hint: `${room}, or lower linuxgsm.diskGb in opscrew/declared.yaml; then run \`${again}\` again.`,
+    },
+  );
 }
 
 /**

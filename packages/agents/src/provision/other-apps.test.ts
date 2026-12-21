@@ -575,5 +575,64 @@ describe.skipIf(!findExecutable("git"))(
       expect(t.error).toBeUndefined();
       expect(t.server.inspections).toEqual([]);
     });
+
+    describe("the other apps' ports in target.sharedPorts (094 T9412, FR-9427)", () => {
+      /** A native game beside the first app, its ports moved 10 up, as its provision writes it. */
+      const world2 = (): AppRecord => ({
+        ...secondAppRecord({ app: "world2" }),
+        publicPorts: ["2466/udp", "2467/udp"],
+        web: false,
+      });
+      /** The deployed first app's plan listing `ports` of world2 in target.sharedPorts. */
+      const listing = (ports: number[]): DeployPlan => {
+        const plan = deployedPlan("cx23");
+        return {
+          ...plan,
+          target: {
+            ...plan.target,
+            sharedPorts: ports.map((port) => ({ app: "world2", port, protocol: "udp" as const })),
+          },
+        } as DeployPlan;
+      };
+
+      it("refuses before any change while an app's public port is missing, naming it and the command", async () => {
+        const t = await provisionWith(listing([2466]), rendered(), { records: [world2()] });
+        const error = await refusedBeforeAnyChange(t);
+        expect(error.message).toBe(
+          `"world2" (2467/udp) runs on this app's server, and target.sharedPorts in opscrew/plan.yaml doesn't list its public port, so the cloud firewall would keep it closed. Nothing was changed.`,
+        );
+        expect(error.hint).toContain(
+          "Run `opscrew design`, which lists it, then `opscrew provision",
+        );
+        expect(t.server.inspections).toHaveLength(1);
+      });
+
+      it("goes on once the plan lists every port of the apps there", async () => {
+        wentOn(await provisionWith(listing([2466, 2467]), rendered(), { records: [world2()] }));
+      });
+
+      it("stops when the server can't be reached, unless --skip-other-apps-check", async () => {
+        const error = await refusedBeforeAnyChange(
+          await provisionWith(listing([2466]), rendered(), { fails: unreachable() }),
+        );
+        expect(error.message).toContain("OpsCrew couldn't look at the server for other apps");
+        expect(error.message).toContain("target.sharedPorts");
+        expect(error.hint).toContain("--skip-other-apps-check");
+        const skipped = await provisionWith(
+          listing([2466]),
+          rendered(),
+          { fails: unreachable() },
+          { skipOtherAppsCheck: true },
+        );
+        expect(skipped.error).toBeUndefined();
+        expect(skipped.printed()).toContain("going on as you asked (--skip-other-apps-check)");
+      });
+
+      it("doesn't look at a server whose plan lists no other app's ports", async () => {
+        const t = await provisionWith(deployedPlan("cx23"), rendered(), { records: [world2()] });
+        expect(t.error).toBeUndefined();
+        expect(t.server.inspections).toEqual([]);
+      });
+    });
   },
 );

@@ -18,6 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { onAppServer } from "../design/placement";
+import { ownServerFreeDiskGb } from "../design/sizing";
 import { replicaWorld } from "../replica/__fixtures__/world";
 import { appMemoryMb } from "../shared/memory";
 import type { FirstApp } from "../shares/first-app";
@@ -441,5 +442,49 @@ describe("provision's memory check and a PostgreSQL standby on the app's server 
     expect(refusal(onApp({ logins: "separate", pooler: "pgbouncer" }))).toContain(
       `this app's containers have ${without + db.memoryMb + 32} MB of memory limits`,
     );
+  });
+});
+
+describe("provision's disk check for a native game (094 T9412, FR-9432)", () => {
+  /** A native game with 30 GB of `diskGb`, alone on the user's own server. */
+  const game = () => {
+    const base = testPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      services: [],
+      processes: { workers: [], cron: [] },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      gameServer: {
+        runtime: "linuxgsm",
+        linuxgsm: { serverScript: "vhserver", memoryMb: 512, diskGb: 30 },
+      },
+    });
+  };
+  /** The server with `freeGb` of free disk, and the game installed there when `installed`. */
+  const server = (freeGb: number, installed = false): HostFacts => {
+    const facts = structuredClone(freshFacts());
+    facts.diskFreeBytes = freeGb * 1024 ** 3;
+    if (installed) facts.linuxGsm = [{ app: game().app.name, unit: true, home: true }];
+    return facts;
+  };
+  const check = (facts: HostFacts) =>
+    requireServerFit(
+      { reporter: new MemoryReporter() },
+      game(),
+      { facts, first: undefined },
+      "opscrew provision",
+    );
+
+  it("refuses a game whose diskGb and room for its updates don't fit the free disk", () => {
+    const needGb = ownServerFreeDiskGb(game(), 30);
+    expect(needGb).toBeGreaterThan(30);
+    expect(() => check(server(needGb - 5))).toThrow(
+      `Your server has ${needGb - 5} GB of free disk, and this game needs ${needGb} GB: its diskGb, 30 GB, and ${needGb - 30} GB for its updates and logs. Nothing was changed.`,
+    );
+    expect(() => check(server(needGb))).not.toThrow();
+  });
+
+  it("doesn't count the disk of a game already installed, whose files take it already", () => {
+    expect(() => check(server(1, true))).not.toThrow();
   });
 });

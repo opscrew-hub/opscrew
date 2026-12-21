@@ -212,6 +212,7 @@ import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
 import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from "../shares/guard";
+import { sharedPortsOf } from "../shares/ports";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
@@ -331,6 +332,7 @@ import {
   portainerWaitsForNetwork,
   prepareExtraOwnServer,
   prepareOwnServer,
+  secondAppPortsStep,
 } from "./own";
 import { provisionOwnSwarm } from "./own-swarm";
 import {
@@ -873,6 +875,14 @@ async function provisionFlow(
         })
       : [];
   for (const line of restarts) deps.reporter.warn(line);
+  if (sharedHost === undefined) {
+    await requireSharedPortsListed(deps, plan, {
+      reach: beforeApply(plan),
+      again: rerun,
+      options,
+      services,
+    });
+  }
   // Managed cloud load balancers are not yet supported on servers shared by multiple apps (030):
   // their private-network CIDRs and :18090 bindings assume dedicated web servers for this app.
   if (usesManagedLoadBalancer(plan) && sharedHost !== undefined) {
@@ -3096,6 +3106,8 @@ async function provisionFlow(
   }
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
+  // A second app: the first app's step that opens its ports in the cloud firewall (FR-9428).
+  for (const line of secondAppPortsStep(plan, ownRun?.first)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
   // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan
@@ -3302,6 +3314,63 @@ async function appServerChanges(
  * less than 15% of the new type's memory stays free.
  * @throws OpsCrewError `PHASE_PRECONDITION`, before any change.
  */
+/**
+ * Refuses the first app's provision before any change while an active app on its server has a
+ * public port that `target.sharedPorts` doesn't list, so its cloud firewall would leave it closed
+ * (spec FR-9427): names each app, its ports and the command that lists them. It looks only when
+ * the plan lists other apps' ports, so a server no other app joined is never read. When the server
+ * can't be looked at, it refuses unless `--skip-other-apps-check`.
+ */
+async function requireSharedPortsListed(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  input: {
+    reach: DeployPlan;
+    again: string;
+    options: ProvisionOptions;
+    services: ProvisionServices;
+  },
+): Promise<void> {
+  const { target } = plan;
+  if (!isCloudTarget(target) || !hasDeployment(plan)) return;
+  const listed = target.sharedPorts ?? [];
+  if (listed.length === 0) return;
+  const { again } = input;
+  const found = await otherAppsOnServer(deps, input.reach, {
+    services: input.services.otherApps ?? {},
+  });
+  if (!found.reached) {
+    const why = `OpsCrew couldn't look at the server for other apps (${found.reason}), so it can't tell whether target.sharedPorts in opscrew/plan.yaml lists every other app's public ports`;
+    if (input.options.skipOtherAppsCheck === true) {
+      deps.reporter.warn(`${why}, and is going on as you asked (--skip-other-apps-check).`);
+      return;
+    }
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `${why}.`,
+      unreachableHint(found.reason, again),
+    );
+  }
+  const open = new Set(listed.map((entry) => `${entry.port}/${entry.protocol}`));
+  const missing = sharedPortsOf(found.apps, plan).filter(
+    (entry) => !open.has(`${entry.port}/${entry.protocol}`),
+  );
+  if (missing.length === 0) return;
+  const apps = [...new Set(missing.map((entry) => entry.app))];
+  const words = listText(
+    apps.map((app) => {
+      const ports = missing.filter((entry) => entry.app === app);
+      return `"${app}" (${listText(ports.map((entry) => `${entry.port}/${entry.protocol}`))})`;
+    }),
+  );
+  const one = missing.length === 1;
+  throw refusedBeforeChange(
+    "PHASE_PRECONDITION",
+    `${words} ${apps.length === 1 ? "runs" : "run"} on this app's server, and target.sharedPorts in opscrew/plan.yaml doesn't list ${one ? "its public port" : "those public ports"}, so the cloud firewall would keep ${one ? "it" : "them"} closed.`,
+    `Run \`opscrew design\`, which lists ${one ? "it" : "them"}, then \`${again}\` again.`,
+  );
+}
+
 async function requireRoomForOtherApps(
   deps: PhaseDeps,
   plan: DeployPlan,

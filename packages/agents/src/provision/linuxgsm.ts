@@ -12,6 +12,7 @@
 import { join } from "node:path";
 import {
   applyHostPlan,
+  type DesiredLinuxGsmPorts,
   type HostPlan,
   type HostPrivilege,
   inspectLinuxGsm,
@@ -28,6 +29,7 @@ import {
   hasRemoteServices,
   IMAGES,
   renderGameAgentBounds,
+  renderLinuxGsmPortsHelper,
   renderNativeGameAgentScript,
   TOOLS,
 } from "@opscrew/iac-templates";
@@ -42,13 +44,19 @@ import { parse as parseYaml } from "yaml";
 import type { PhaseDeps } from "../context";
 import { planFile } from "../runners/words";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import { SECOND_APP_ROOT_IMAGE } from "../shared/own-server";
 import { deployShell } from "../status/certificates";
 import { requireValidGameServerPolicies } from "./game-agent";
 import type { ProvisionServices } from "./types";
 
 /** Optional host adapter overrides for testing {@link applyCloudLinuxGsm} and {@link applyOwnLinuxGsm}. */
 export interface CloudLinuxGsmHost {
-  inspect?: (remote: RemoteExec, app: string, serverScript?: string) => Promise<LinuxGsmFacts>;
+  inspect?: (
+    remote: RemoteExec,
+    app: string,
+    serverScript?: string,
+    ports?: DesiredLinuxGsmPorts,
+  ) => Promise<LinuxGsmFacts>;
   apply?: HostAdapterApi["apply"];
 }
 
@@ -95,6 +103,55 @@ function afterPrivateNetwork(plan: DeployPlan): boolean {
 }
 
 /**
+ * A native game's LinuxGSM ports moved by its `portOffset`, as `<port>/<tcp|udp>`, public and
+ * loopback-only alike (`linuxGsmPorts` of a second app's desired host, feature 094).
+ */
+export function linuxGsmHostPorts(plan: DeployPlan): string[] {
+  const lgsm = linuxGsmOf(plan);
+  const offset = lgsm?.portOffset ?? 0;
+  return (lgsm?.ports ?? []).map((entry) => `${entry.default + offset}/${entry.protocol}`);
+}
+
+/**
+ * The `linuxgsm` step's ports (feature 094, plan.md D4): each port's targets get its default moved
+ * by `portOffset`; a `derived` port gets nothing. The ports helper comes with config-file targets.
+ * `undefined` when the game has no `ports`, so its step and hash stay as they were.
+ */
+export function linuxGsmPortsOf(plan: DeployPlan): DesiredLinuxGsmPorts | undefined {
+  const lgsm = linuxGsmOf(plan);
+  if (lgsm?.ports === undefined || lgsm.ports.length === 0) return undefined;
+  const offset = lgsm.portOffset ?? 0;
+  const variables: { name: string; value: number }[] = [];
+  const files: DesiredLinuxGsmPorts["files"][number][] = [];
+  for (const entry of lgsm.ports) {
+    if (entry.set === "derived") continue;
+    const value = entry.default + offset;
+    for (const target of entry.set) {
+      if ("lgsm" in target) variables.push({ name: target.lgsm, value });
+      else files.push({ ...target, value });
+    }
+  }
+  return {
+    variables,
+    files,
+    ...(files.length > 0 ? { helper: renderLinuxGsmPortsHelper().script } : {}),
+  };
+}
+
+/**
+ * The public ports the `linuxgsm` step opens in ufw under the game's own comment: on a server
+ * OpsCrew created (a cloud target, or a second app's) only (plan.md D5, Q4); none elsewhere, where
+ * the host plan's ufw step opens `app.publicPorts`.
+ */
+function gameUfwPorts(plan: DeployPlan): string[] {
+  const created =
+    isCloudTarget(plan.target) ||
+    (plan.target.provider === "own" && plan.target.shares !== undefined);
+  if (!created) return [];
+  return (plan.app.publicPorts ?? []).map((entry) => `${entry.port}/${entry.protocol}`);
+}
+
+/**
  * Builds the standalone hash-bindable {@link HostPlan} for a server's bare-metal LinuxGSM
  * runtime (`opscrew-gamesrv-<app>.service`), or `undefined` when `plan` does not use
  * `gameServer.runtime: "linuxgsm"` and `removing` is not set. With a service on another server and
@@ -111,6 +168,8 @@ export function cloudLinuxGsmPlan(
     requireValidGameServerPolicies(plan);
     checkGameServerAgent(plan);
     const bounds = renderGameAgentBounds(plan);
+    const ports = linuxGsmPortsOf(plan);
+    const ufwPublicPorts = gameUfwPorts(plan);
     return planLinuxGsm({
       app: plan.app.name,
       enabled: true,
@@ -126,6 +185,8 @@ export function cloudLinuxGsmPlan(
         : {
             nativeAgent: { boundsJson: bounds.content, script: renderNativeGameAgentScript(plan) },
           }),
+      ...(ports === undefined ? {} : { ports }),
+      ...(ufwPublicPorts.length > 0 ? { ufwPublicPorts } : {}),
       current,
     });
   }
@@ -168,9 +229,14 @@ async function applyLinuxGsmOnRemote(
   const unit = linuxGsmUnitName(plan.app.name);
   const readFacts =
     input.inspect ??
-    ((r: RemoteExec, app: string, script?: string) =>
-      inspectLinuxGsm(r, app, script, privilege, rootImage));
-  const current = await readFacts(remote, plan.app.name, lgsm?.serverScript);
+    ((r: RemoteExec, app: string, script?: string, ports?: DesiredLinuxGsmPorts) =>
+      inspectLinuxGsm(r, app, script, privilege, rootImage, ports));
+  // The same ports as the step's, so the inspection reads what the step would write.
+  const ports = linuxGsmPortsOf(plan);
+  const current =
+    ports === undefined
+      ? await readFacts(remote, plan.app.name, lgsm?.serverScript)
+      : await readFacts(remote, plan.app.name, lgsm?.serverScript, ports);
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
@@ -284,7 +350,9 @@ export async function applyCloudLinuxGsm(
 
 /**
  * On a user-owned Linux server (`target.provider === "own"`), installs, updates, or removes the
- * bare-metal LinuxGSM runtime using the already-connected host SSH session.
+ * bare-metal LinuxGSM runtime using the already-connected host SSH session. A second app on a
+ * server OpsCrew created (`target.shares`) does so as root through its login's Docker, as
+ * {@link applyCloudLinuxGsm} does (feature 094).
  */
 export async function applyOwnLinuxGsm(
   deps: PhaseDeps,
@@ -304,7 +372,8 @@ export async function applyOwnLinuxGsm(
 ): Promise<HostPlanOutcome | undefined> {
   const { plan } = input;
   if (plan.target.provider !== "own") return undefined;
-  if (plan.target.shares !== undefined) return undefined;
+  const shared = plan.target.shares !== undefined;
+  const privilege = shared ? "docker" : input.privilege;
   const enabled = linuxGsmOf(plan) !== undefined;
   const removing =
     !enabled &&
@@ -315,14 +384,14 @@ export async function applyOwnLinuxGsm(
     !enabled &&
     !removing &&
     plan.gameServer !== undefined &&
-    input.privilege !== "sudo-password" &&
-    input.privilege !== "none";
+    privilege !== "sudo-password" &&
+    privilege !== "none";
   if (!enabled && !removing && !probe) return undefined;
 
-  if (input.privilege === "sudo-password" || input.privilege === "none") {
+  if (privilege === "sudo-password" || privilege === "none") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Bare-metal LinuxGSM on your own server requires root or passwordless sudo (detected SSH privilege: "${input.privilege}"). Nothing was changed on the server.`,
+      `Bare-metal LinuxGSM on your own server requires root or passwordless sudo (detected SSH privilege: "${privilege}"). Nothing was changed on the server.`,
       {
         hint: "Connect as root or configure passwordless sudo for the admin user, then run the command again.",
       },
@@ -332,7 +401,8 @@ export async function applyOwnLinuxGsm(
   return applyLinuxGsmOnRemote(deps, {
     plan,
     remote: input.remote,
-    privilege: input.privilege ?? "root",
+    privilege: privilege ?? "root",
+    ...(shared ? { rootImage: SECOND_APP_ROOT_IMAGE } : {}),
     apply: input.host?.apply ?? input.apply ?? applyHostPlan,
     phase: input.phase,
     command: input.command,

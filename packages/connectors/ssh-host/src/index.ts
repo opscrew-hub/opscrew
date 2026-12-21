@@ -653,6 +653,7 @@ export {
   renderLinuxGsmSendHelper,
   renderLinuxGsmUnit,
 } from "./linuxgsm";
+export { type DesiredLinuxGsmPorts, linuxGsmUfwComment } from "./linuxgsm-ports";
 export { localExec } from "./local";
 export { type DesiredNativeAgent, nativeAgentFiles } from "./native-game-agent";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";

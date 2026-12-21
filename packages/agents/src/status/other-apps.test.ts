@@ -1,7 +1,14 @@
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { inventoryPlan, secondAppProject } from "../provision/__fixtures__/second-app";
+import { secondAppPortsStep } from "../provision/own";
 import {
   createdServerFacts,
   FakeGitHub,
@@ -11,7 +18,7 @@ import {
   sharedServerProject,
   testPlan,
 } from "../testing";
-import { otherAppsLines } from "./other-apps";
+import { otherAppsLines, secondAppPortsLines } from "./other-apps";
 import { componentStatusReport } from "./run";
 
 /** The first app's deps and plan, with a server whose inspection reports `facts` (or throws). */
@@ -87,5 +94,63 @@ describe("componentStatusReport of the first app", () => {
     const said = [...report.lines, deps.reporter.text(), JSON.stringify(deps.audit.entries)];
     expect(said.join("\n")).not.toContain(SERVER_IPV4);
     expect(said.join("\n")).not.toContain(project.firstKey);
+  });
+});
+
+/** The second app `inventory`, a native game's public ports 2466/udp and 2467/udp in its plan. */
+function inventoryWithPorts(): DeployPlan {
+  const base = inventoryPlan();
+  return DeployPlanSchema.parse({
+    ...base,
+    app: {
+      ...base.app,
+      publicPorts: [
+        { port: 2466, protocol: "udp" },
+        { port: 2467, protocol: "udp" },
+      ],
+    },
+  });
+}
+
+describe("a second app's ports in its first app's cloud firewall (094 T9412, FR-9428)", () => {
+  it("says they aren't open there until the first app's plan lists them in target.sharedPorts", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const step = `in the folder of "shop" (${s.shared.ref.root}), run \`opscrew design\`, then \`opscrew provision\``;
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([
+      `2466/udp and 2467/udp aren't open in the cloud firewall of "shop"'s server yet: ${step}: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the cloud firewall opens them.`,
+    ]);
+    const first = await readArtifact("plan", s.shared.first.files.plan);
+    const listing = async (ports: number[]) =>
+      writeArtifact("plan", s.shared.first.files.plan, {
+        ...first,
+        target: {
+          ...first.target,
+          sharedPorts: ports.map((port) => ({ app: "inventory", port, protocol: "udp" })),
+        },
+      } as DeployPlan);
+    await listing([2466]);
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([
+      `2467/udp isn't open in the cloud firewall of "shop"'s server yet: ${step}: its plan then lists 2467/udp in target.sharedPorts, and the cloud firewall opens it.`,
+    ]);
+    await listing([2466, 2467]);
+    expect(await secondAppPortsLines(s.deps, plan)).toEqual([]);
+    // An app with no public ports, and the first app itself, have nothing to say.
+    expect(await secondAppPortsLines(s.deps, inventoryPlan())).toEqual([]);
+    expect(await secondAppPortsLines(s.deps, first)).toEqual([]);
+  });
+
+  it("ends the second app's provision with the first app's next step, naming the ports", async () => {
+    const s = await secondAppProject();
+    const plan = inventoryWithPorts();
+    const first = {
+      plan: await readArtifact("plan", s.shared.first.files.plan),
+      paths: s.shared.first,
+    };
+    expect(secondAppPortsStep(plan, first)).toEqual([
+      `Next: in the folder of "shop" (${s.shared.first.root}), run \`opscrew design\`, then \`opscrew provision\`: its plan then lists 2466/udp and 2467/udp in target.sharedPorts, and the cloud firewall opens them. Until then, the cloud firewall keeps them closed.`,
+    ]);
+    expect(secondAppPortsStep(plan, undefined)).toEqual([]);
+    expect(secondAppPortsStep(inventoryPlan(), first)).toEqual([]);
   });
 });
