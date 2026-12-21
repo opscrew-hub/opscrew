@@ -10,27 +10,71 @@ function instructionsOf(text: string): string[] {
     .filter((line) => line !== "" && !line.startsWith("#"));
 }
 
+interface DockerfileStage {
+  readonly image: string;
+  readonly alias?: string;
+  readonly lines: string[];
+}
+
 /**
- * The working directory of a Dockerfile's last stage, where the app runs in the image: its last
- * `WORKDIR`, a relative one resolved against the one before it in the same stage. Undefined when
- * the stage sets none, when a relative one has nothing in the stage to resolve against (it would
- * follow the base image's), or when the value holds a variable (`$APP_HOME`).
+ * The last stage of a Dockerfile together with any earlier stages it builds on via `FROM <alias>`,
+ * returned in base-to-final order (so instructions apply in Docker's inheritance order).
  */
-export function dockerfileWorkdir(text: string): string | undefined {
-  const instructions = instructionsOf(text);
-  const lastFrom = instructions.findLastIndex((line) => /^FROM\s/i.test(line));
+function finalStageChain(text: string): DockerfileStage[] {
+  const stages: DockerfileStage[] = [];
+  for (const line of instructionsOf(text)) {
+    const from = /^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
+    if (from) {
+      const stage: DockerfileStage = { image: from[1] as string, lines: [] };
+      stages.push(from[2] === undefined ? stage : { ...stage, alias: from[2].toLowerCase() });
+    } else {
+      stages.at(-1)?.lines.push(line);
+    }
+  }
+  const reversed: DockerfileStage[] = [];
+  for (let idx = stages.length - 1; idx >= 0; ) {
+    const stage = stages[idx];
+    if (stage === undefined) break;
+    reversed.push(stage);
+    const parent = stage.image.toLowerCase();
+    let parentIdx = -1;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (stages[i]?.alias === parent) {
+        parentIdx = i;
+        break;
+      }
+    }
+    idx = parentIdx;
+  }
+  return reversed.reverse();
+}
+
+function workdirOfChain(chain: readonly DockerfileStage[]): string | undefined {
   let workdir: string | undefined;
-  for (const line of instructions.slice(lastFrom + 1)) {
-    const match = /^WORKDIR\s+(.+)$/i.exec(line);
-    if (!match) continue;
-    const value = (match[1] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2");
-    if (value.includes("$")) workdir = undefined;
-    else if (value.startsWith("/")) workdir = value;
-    else workdir = workdir === undefined ? undefined : posix.join(workdir, value);
+  for (const stage of chain) {
+    for (const line of stage.lines) {
+      const match = /^WORKDIR\s+(.+)$/i.exec(line);
+      if (!match) continue;
+      const value = (match[1] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2");
+      if (value.includes("$")) workdir = undefined;
+      else if (value.startsWith("/")) workdir = value;
+      else workdir = workdir === undefined ? undefined : posix.join(workdir, value);
+    }
   }
   if (workdir === undefined) return undefined;
   const clean = posix.normalize(workdir).replace(/(.)\/+$/, "$1");
   return /\s/.test(clean) ? undefined : clean;
+}
+
+/**
+ * The working directory of a Dockerfile's last stage, where the app runs in the image: its last
+ * `WORKDIR` across the final stage and any parent stages it inherits from (`FROM <alias>`), with
+ * relative `WORKDIR`s resolved against the one before them in that chain. Undefined when the chain
+ * sets none, when a relative one has nothing in the chain to resolve against (it would follow the
+ * base image's), or when the value holds a variable (`$APP_HOME`).
+ */
+export function dockerfileWorkdir(text: string): string | undefined {
+  return workdirOfChain(finalStageChain(text));
 }
 
 /** Allowed characters for an absolute storage folder inside an image (matches Compose & seal). */
@@ -110,39 +154,41 @@ export interface DockerfileStorage {
 }
 
 /**
- * Reads `VOLUME` and `ENV` instructions from the last stage of the user's Dockerfile to find
- * absolute data folders kept outside (or inside) the app folder. Returns each list deduplicated
- * in file order, excluding `/` and the stage's own `WORKDIR`.
+ * Reads `VOLUME` and `ENV` instructions from the last stage (and any parent stages it inherits from
+ * via `FROM <alias>`) of the user's Dockerfile to find absolute data folders kept outside (or
+ * inside) the app folder. Returns each list deduplicated in file order, excluding `/` and the
+ * stage's own `WORKDIR`.
  */
 export function dockerfileStorage(text: string): DockerfileStorage {
-  const instructions = instructionsOf(text);
-  const lastFrom = instructions.findLastIndex((line) => /^FROM\s/i.test(line));
-  const workdir = dockerfileWorkdir(text);
+  const chain = finalStageChain(text);
+  const workdir = workdirOfChain(chain);
   const sqliteDirs: string[] = [];
   const filesDirs: string[] = [];
   const addUnique = (list: string[], folder: string | undefined) => {
     if (folder !== undefined && !list.includes(folder)) list.push(folder);
   };
 
-  for (const line of instructions.slice(lastFrom + 1)) {
-    const volume = /^VOLUME\s+(.+)$/i.exec(line);
-    if (volume) {
-      for (const raw of parseDockerfileVolumes(volume[1] as string)) {
-        addUnique(filesDirs, normalizeImageFolder(raw, workdir));
+  for (const stage of chain) {
+    for (const line of stage.lines) {
+      const volume = /^VOLUME\s+(.+)$/i.exec(line);
+      if (volume) {
+        for (const raw of parseDockerfileVolumes(volume[1] as string)) {
+          addUnique(filesDirs, normalizeImageFolder(raw, workdir));
+        }
+        continue;
       }
-      continue;
-    }
-    const env = /^ENV\s+(.+)$/i.exec(line);
-    if (!env) continue;
-    for (const [key, rawValue] of parseDockerfileEnv((env[1] as string).trim())) {
-      if (URL_ENV_NAME.test(key)) continue;
-      const unquoted = rawValue.trim().replace(/^(["'])(.*)\1$/, "$2");
-      if (!unquoted.startsWith("/")) continue;
-      if (SQLITE_ENV_NAME.test(key)) {
-        const target = SQLITE_FILE_EXT.test(unquoted) ? posix.dirname(unquoted) : unquoted;
-        addUnique(sqliteDirs, normalizeImageFolder(target, workdir));
-      } else if (FILES_ENV_NAME.test(key)) {
-        addUnique(filesDirs, normalizeImageFolder(unquoted, workdir));
+      const env = /^ENV\s+(.+)$/i.exec(line);
+      if (!env) continue;
+      for (const [key, rawValue] of parseDockerfileEnv((env[1] as string).trim())) {
+        if (URL_ENV_NAME.test(key)) continue;
+        const unquoted = rawValue.trim().replace(/^(["'])(.*)\1$/, "$2");
+        if (!unquoted.startsWith("/")) continue;
+        if (SQLITE_ENV_NAME.test(key)) {
+          const target = SQLITE_FILE_EXT.test(unquoted) ? posix.dirname(unquoted) : unquoted;
+          addUnique(sqliteDirs, normalizeImageFolder(target, workdir));
+        } else if (FILES_ENV_NAME.test(key)) {
+          addUnique(filesDirs, normalizeImageFolder(unquoted, workdir));
+        }
       }
     }
   }
@@ -166,24 +212,8 @@ const CAPABILITY_BINARIES: Readonly<Record<string, string>> = {
  * (`setcap -r`, or a `cp` of the binary by its path).
  */
 export function fileCapabilityNote(text: string, path: string): string | undefined {
-  const stages: { image: string; alias?: string; lines: string[] }[] = [];
-  for (const line of instructionsOf(text)) {
-    const from = /^FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
-    if (from) {
-      const stage = { image: from[1] as string, lines: [] };
-      stages.push(from[2] === undefined ? stage : { ...stage, alias: from[2].toLowerCase() });
-    } else {
-      stages.at(-1)?.lines.push(line);
-    }
-  }
-  // The last stage and the stages it builds on, by alias.
-  const chain = [];
-  for (let stage = stages.at(-1); stage !== undefined; ) {
-    chain.push(stage);
-    const image = stage.image.toLowerCase();
-    stage = stages.slice(0, stages.indexOf(stage)).findLast((s) => s.alias === image);
-  }
-  const image = chain.at(-1)?.image;
+  const chain = finalStageChain(text);
+  const image = chain[0]?.image;
   if (image === undefined) return undefined;
   const repository = image.replace(/@.*$/, "").replace(/:[^/]*$/, "");
   const name = repository.split("/").at(-1)?.toLowerCase() ?? "";
