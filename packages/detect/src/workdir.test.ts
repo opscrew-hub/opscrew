@@ -31,6 +31,53 @@ describe("dockerfileWorkdir", () => {
     expect(dockerfileWorkdir("FROM node:24\nWORKDIR $APP\nWORKDIR /app\n")).toBe("/app");
   });
 
+  it("inherits WORKDIR from parent stages referenced by FROM <alias>", () => {
+    const octane = [
+      "FROM dunglas/frankenphp:1-php8.4 AS base",
+      "WORKDIR /app",
+      "FROM node:22 AS assets",
+      "WORKDIR /frontend",
+      "RUN npm run build",
+      "FROM base AS prod",
+      "COPY --from=assets /frontend/dist ./public",
+      'CMD ["php", "artisan", "octane:frankenphp"]',
+    ].join("\n");
+    expect(dockerfileWorkdir(octane)).toBe("/app");
+
+    // Multi-hop inheritance with a relative WORKDIR in the final stage and case-insensitive alias.
+    const multiHop = [
+      "FROM php:8.4-cli AS Base",
+      "WORKDIR /srv",
+      "FROM base AS middle",
+      "WORKDIR app",
+      "FROM MIDDLE AS runtime",
+      "WORKDIR public",
+    ].join("\n");
+    expect(dockerfileWorkdir(multiHop)).toBe("/srv/app/public");
+
+    // Child stage overriding inherited WORKDIR with a variable makes it unknown again.
+    expect(
+      dockerfileWorkdir("FROM php:8.4 AS base\nWORKDIR /app\nFROM base\nWORKDIR $SUB\n"),
+    ).toBeUndefined();
+  });
+
+  it("inherits VOLUME and ENV storage folders from parent stages via FROM <alias>", () => {
+    const text = [
+      "FROM dunglas/frankenphp:1-php8.4 AS base",
+      "WORKDIR /app",
+      "VOLUME /app/storage",
+      "ENV SQLITE_PATH=/var/lib/app/db.sqlite",
+      "FROM node:22 AS assets",
+      "VOLUME /ignored-builder-vol",
+      "FROM base AS prod",
+      "COPY --from=assets /dist ./public",
+    ].join("\n");
+    expect(dockerfileStorage(text)).toEqual({
+      sqliteDirs: ["/var/lib/app"],
+      filesDirs: ["storage"],
+    });
+  });
+
   it("is in the facts of an app with its own Dockerfile", async () => {
     const root = await makeTree(
       {
