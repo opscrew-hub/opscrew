@@ -196,7 +196,7 @@ export function buildQuestions(
         { value: "10k-100k", label: "10,000 to 100,000" },
         { value: ">100k", label: "More than 100,000" },
       ],
-      default: previous?.expectedMonthlyUsers ?? "<1k",
+      ...withDefault(previous?.expectedMonthlyUsers),
       required: true,
     },
     {
@@ -309,7 +309,7 @@ export function buildQuestions(
         { value: "us-west", label: "United States, west coast" },
         { value: "ap-southeast", label: "Southeast Asia (Singapore)" },
       ],
-      default: previous?.region ?? "eu-central",
+      ...withDefault(previous?.region),
       required: true,
     },
     {
@@ -370,7 +370,7 @@ export function buildQuestions(
           { value: "other", label: "Another provider", hint: "you add the DNS record yourself" },
           { value: "none", label: "No domain yet" },
         ],
-        default: previous?.dnsProvider ?? "cloudflare",
+        ...withDefault(previous?.dnsProvider),
         required: false,
       },
     );
@@ -434,6 +434,26 @@ export const ADVANCED_QUESTION_IDS: ReadonlySet<QuestionId> = new Set([
   "deployTags",
   "encryptData",
 ]);
+
+/**
+ * Defaults for required advanced questions skipped in default mode, read directly from the built
+ * questions so previous answers and question defaults stay the single source of truth. Optional
+ * advanced fields (`signImages`, `deployTags`, `encryptData`) are intentionally left unset so
+ * `answersToRequirements` preserves `previous` or omits them just like `--answers`.
+ */
+export function defaultAdvancedAnswers(questions: readonly Question[]): InterviewAnswers {
+  const defaults: InterviewAnswers = {};
+  for (const question of questions) {
+    if (
+      ADVANCED_QUESTION_IDS.has(question.id) &&
+      question.required &&
+      question.default !== undefined
+    ) {
+      defaults[question.id] = question.default;
+    }
+  }
+  return defaults;
+}
 
 /** Internal prompt id for the default-mode opt-in confirmation (never persisted in requirements). */
 export const CUSTOMIZE_ADVANCED_ID = "customizeAdvanced";

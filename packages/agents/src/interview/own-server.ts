@@ -652,7 +652,7 @@ async function askSharesQuestions(
 }
 
 /** Essential own-server follow-up questions asked in default (non-advanced) mode. */
-const ESSENTIAL_SERVER_IDS: ReadonlySet<ServerQuestionId> = new Set([
+export const ESSENTIAL_SERVER_IDS: ReadonlySet<ServerQuestionId> = new Set([
   "server.host",
   "server.user",
   "server.key",

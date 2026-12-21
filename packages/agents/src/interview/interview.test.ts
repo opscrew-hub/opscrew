@@ -178,6 +178,23 @@ describe("buildQuestions", () => {
     expect(buildComponentQuestions(supabase, previous)[0]?.default).toBe(false);
     expect(buildQuestions(facts()).find((q) => q.id === "budgetMonthly")?.default).toBeUndefined();
   });
+
+  it("leaves user-preference questions without defaults on a first run, keeping defaults on predefined settings", () => {
+    const questions = buildQuestions(facts([{ kind: "postgres", evidence: ["dependency:pg"] }]));
+    const defaultOf = (id: string) => questions.find((q) => q.id === id)?.default;
+    // User-preference questions must not invent defaults on first run.
+    expect(defaultOf("expectedMonthlyUsers")).toBeUndefined();
+    expect(defaultOf("budgetMonthly")).toBeUndefined();
+    expect(defaultOf("region")).toBeUndefined();
+    expect(defaultOf("domain")).toBeUndefined();
+    expect(defaultOf("dnsProvider")).toBeUndefined();
+    // Predefined / advanced settings keep their defaults.
+    expect(defaultOf("provider")).toBe("hetzner");
+    expect(defaultOf("uptime")).toBe("standard");
+    expect(defaultOf("dataCriticality")).toBe("important");
+    expect(defaultOf("signImages")).toBe(false);
+    expect(defaultOf("deployTags")).toBe("off");
+  });
 });
 
 describe("signing and deploy tags", () => {
@@ -877,7 +894,15 @@ describe("runInterview", () => {
         return Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "budgetMonthly" ? "10 EUR" : q.id === "encryptData" ? true : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "budgetMonthly"
+                  ? "10 EUR"
+                  : q.id === "encryptData"
+                    ? true
+                    : q.default,
           ]),
         );
       },
@@ -901,7 +926,13 @@ describe("runInterview", () => {
         return Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "provider" ? "localhost" : q.id === "budgetMonthly" ? "10 EUR" : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "localhost"
+                : q.id === "budgetMonthly"
+                  ? "10 EUR"
+                  : q.default,
           ]),
         );
       },
@@ -1287,7 +1318,14 @@ describe("target-aware question skips (Goal 1)", () => {
         ask: async (questions) => {
           localAsked.push(...questions.map((q) => q.id));
           return Object.fromEntries(
-            questions.map((q) => [q.id, q.id === "provider" ? "localhost" : q.default]),
+            questions.map((q) => [
+              q.id,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "localhost"
+                  : q.default,
+            ]),
           );
         },
         confirmAdvanced: async () => false,
@@ -1309,7 +1347,13 @@ describe("target-aware question skips (Goal 1)", () => {
           return Object.fromEntries(
             questions.map((q) => [
               q.id,
-              q.id === "provider" ? "own" : q.id === "domain" ? "" : q.default,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "own"
+                  : q.id === "domain"
+                    ? ""
+                    : q.default,
             ]),
           );
         },
@@ -1339,13 +1383,17 @@ describe("target-aware question skips (Goal 1)", () => {
           return Object.fromEntries(
             questions.map((q) => [
               q.id,
-              q.id === "provider"
-                ? "cloudflare-workers"
-                : q.id === "domain"
-                  ? "site.example.com"
-                  : q.id === "budgetMonthly"
-                    ? "5 EUR"
-                    : q.default,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "cloudflare-workers"
+                  : q.id === "domain"
+                    ? "site.example.com"
+                    : q.id === "dnsProvider"
+                      ? "cloudflare"
+                      : q.id === "budgetMonthly"
+                        ? "5 EUR"
+                        : q.default,
             ]),
           );
         },
@@ -1371,7 +1419,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         return Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "domain" ? "" : q.id === "budgetMonthly" ? "15 EUR" : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "domain"
+                  ? ""
+                  : q.id === "budgetMonthly"
+                    ? "15 EUR"
+                    : q.default,
           ]),
         );
       },
@@ -1427,7 +1483,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "domain" ? "" : q.id === "budgetMonthly" ? "15 EUR" : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "domain"
+                  ? ""
+                  : q.id === "budgetMonthly"
+                    ? "15 EUR"
+                    : q.default,
           ]),
         ),
       confirmAdvanced: async () => false,
@@ -1454,6 +1518,8 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         asked.push(...questions.map((q) => q.id));
         return Object.fromEntries(
           questions.map((q) => {
+            if (q.id === "expectedMonthlyUsers") return [q.id, "<1k"];
+            if (q.id === "region") return [q.id, "eu-central"];
             if (q.id === "domain") return [q.id, ""];
             if (q.id === "budgetMonthly") return [q.id, "20 EUR"];
             if (q.id === "uptime") return [q.id, "high"];
@@ -1529,13 +1595,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "provider"
-              ? "own"
-              : q.id === "domain"
-                ? "shop.example.com"
-                : q.id === "dnsProvider"
-                  ? "cloudflare"
-                  : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "shop.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
           ]),
         ),
       askServer: async (questions) => {
@@ -1627,13 +1695,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "provider"
-              ? "own"
-              : q.id === "domain"
-                ? "shop.example.com"
-                : q.id === "dnsProvider"
-                  ? "cloudflare"
-                  : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "shop.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
           ]),
         ),
       askServer: async (questions) => Object.fromEntries(questions.map((q) => [q.id, q.default])),
@@ -1661,13 +1731,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "provider"
-              ? "own"
-              : q.id === "domain"
-                ? "shop.example.com"
-                : q.id === "dnsProvider"
-                  ? "cloudflare"
-                  : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "shop.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
           ]),
         ),
       askServer: async () => ({
@@ -1689,7 +1761,13 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
           Object.fromEntries(
             questions.map((q) => [
               q.id,
-              q.id === "provider" ? "own" : q.id === "domain" ? "" : q.default,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "own"
+                  : q.id === "domain"
+                    ? ""
+                    : q.default,
             ]),
           ),
         askServer: async () => ({
@@ -1715,13 +1793,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "provider"
-              ? "own"
-              : q.id === "domain"
-                ? "inventory.example.com"
-                : q.id === "dnsProvider"
-                  ? "cloudflare"
-                  : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "inventory.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
           ]),
         ),
       askServer: async (questions) => {
@@ -1742,13 +1822,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
           Object.fromEntries(
             questions.map((q) => [
               q.id,
-              q.id === "provider"
-                ? "own"
-                : q.id === "domain"
-                  ? "inventory.example.com"
-                  : q.id === "dnsProvider"
-                    ? "cloudflare"
-                    : q.default,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "own"
+                  : q.id === "domain"
+                    ? "inventory.example.com"
+                    : q.id === "dnsProvider"
+                      ? "cloudflare"
+                      : q.default,
             ]),
           ),
         askServer: async () => ({}),
@@ -1766,13 +1848,15 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
         Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "provider"
-              ? "own"
-              : q.id === "domain"
-                ? "inventory.example.com"
-                : q.id === "dnsProvider"
-                  ? "cloudflare"
-                  : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "inventory.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
           ]),
         ),
       askServer: async (questions) => {
@@ -1830,11 +1914,13 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
             q.id,
             q.id === "provider"
               ? "hetzner"
-              : q.id === "domain"
-                ? ""
-                : q.id === "budgetMonthly"
-                  ? "18 EUR"
-                  : q.default,
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "domain"
+                  ? ""
+                  : q.id === "budgetMonthly"
+                    ? "18 EUR"
+                    : q.default,
           ]),
         );
       },
@@ -1868,7 +1954,16 @@ describe("simple (default) vs advanced interview mode (Goal 2)", () => {
       ask: async (questions) => {
         asked.push(...questions.map((q) => q.id));
         return Object.fromEntries(
-          questions.map((q) => [q.id, q.id === "budgetMonthly" ? "12 EUR" : q.default]),
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "budgetMonthly"
+                  ? "12 EUR"
+                  : q.default,
+          ]),
         );
       },
       confirmAdvanced: async () => false,

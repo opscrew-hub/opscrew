@@ -130,10 +130,13 @@ describe("opscrew interview", () => {
       "confirm",
       "text",
     ]);
-    expect(prompts.calls[0]?.initial).toBe("<1k");
+    expect(prompts.calls[0]?.initial).toBeUndefined();
     expect(prompts.calls[0]?.options?.length).toBeGreaterThan(1);
     expect(prompts.calls[1]?.message).toContain("Where should OpsCrew run your app?");
     expect(prompts.calls[1]?.initial).toBe("hetzner");
+    expect(prompts.calls[2]?.initial).toBeUndefined();
+    expect(prompts.calls[3]?.initial).toBe("standard");
+    expect(prompts.calls[4]?.initial).toBe("important");
     expect(prompts.calls[8]?.message).toContain("Encrypt the app's data at rest");
     expect(prompts.calls[8]?.initial).toBe(false);
     const requirements = await requirementsOf(project.root, project.env);
