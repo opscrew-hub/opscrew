@@ -257,7 +257,10 @@ describe.skipIf(!findExecutable("git"))(
   () => {
     it("the interview offers server.home, describes server.sshFrom, and saves both", async () => {
       const h = await connect();
-      const questions = await h.call("opscrew_interview_questions");
+      const questions = await h.call("opscrew_interview_questions", {
+        provider: "own",
+        advanced: true,
+      });
       const text = textOf(questions);
       expect(text).toContain("Is this server at your home, on your home internet connection?");
       expect(text).toContain("don't ask server.reachable");
