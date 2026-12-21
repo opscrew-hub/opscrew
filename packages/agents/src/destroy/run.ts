@@ -14,6 +14,8 @@ import { runAwsDestroy } from "../aws";
 import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { hasGameMigration, requireNoGameMigration } from "../game-migrate";
 import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
@@ -629,6 +631,10 @@ export async function runDestroy(
   options: DestroyOptions = {},
 ): Promise<DestroyResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  if (hasGameMigration(plan)) {
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    requireNoGameMigration(plan, `opscrew destroy${flags}`, { flags });
+  }
   const result = await destroyDeployment(deps, plan, options);
   if (appZoneDomain(plan) === undefined) return result;
   const acm = acmStaysOn(plan.dns.zone as string);

@@ -211,6 +211,8 @@ export const ProjectFactsSchema = z.strictObject({
     php: z.string().min(1).optional(),
     /** `rust-toolchain.toml`'s `channel`, else `rust-toolchain`. */
     rust: z.string().min(1).optional(),
+    /** `.elixir-version`, `.tool-versions`, `mise.toml`, or `mix.exs`'s `elixir:`. */
+    elixir: z.string().min(1).optional(),
   }),
   /**
    * Hints at the Node and Python versions the app runs on when it declares none (FR-1228 rule 3),

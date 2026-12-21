@@ -1,5 +1,11 @@
 import { readFile } from "node:fs/promises";
-import { AppBuildSchema, RUBY_VERSIONS } from "@opscrew/plan-schema";
+import {
+  AppBuildSchema,
+  ELIXIR_OTP_COMPAT,
+  ELIXIR_VERSIONS,
+  OTP_VERSIONS,
+  RUBY_VERSIONS,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import {
   assetSha256,
@@ -34,10 +40,16 @@ import {
 import {
   ACTIONS,
   BUILDPACKS_OFFERS,
+  DOTNET_RUNTIME_IMAGES,
   detectStack,
+  ELIXIR_DEFAULT_OTP,
+  ELIXIR_RUNTIME_BASE,
+  ELIXIR_RUNTIME_IMAGES,
+  elixirBuilderImage,
   GITHUB_RUNNER_RELEASE,
   HUGO_RELEASE,
   IMAGES,
+  JAVA_RUNTIME_IMAGES,
   LINUXGSM_RELEASE,
   LOCAL_TOOLS,
   LYNIS_DOWNLOADS_PAGE,
@@ -123,8 +135,39 @@ describe("pins.ts", () => {
       pgvector: "1.0.0-pg17-trixie",
       postgis: "17-3.7-alpine",
       composer: "2.11.2",
+      debianBookwormSlim: "bookworm-slim",
       roadrunner: "2025.1.15",
       phpExtensionInstaller: "2.13.4",
+      distrolessJava17: "nonroot",
+      distrolessJava21: "nonroot",
+      distrolessJava25: "nonroot",
+      distrolessBase: "nonroot",
+      distrolessStatic: "nonroot",
+      distrolessCc: "nonroot",
+      temurin17Jdk: "17-jdk-noble",
+      temurin21Jdk: "21-jdk-noble",
+      temurin25Jdk: "25-jdk-noble",
+      maven17: "3.9-eclipse-temurin-17",
+      maven21: "3.9-eclipse-temurin-21",
+      maven25: "3.9-eclipse-temurin-25",
+      gradle17: "8-jdk17",
+      gradle21: "8-jdk21",
+      gradle25: "9-jdk25",
+      graalvm21: "21",
+      graalvm25: "25",
+      golangAlpine: "1.26-alpine",
+      golangDebian: "1.26-bookworm",
+      cargoChef: "0.1.78-rust-1.98-slim-bookworm",
+      dotnet8Sdk: "8.0-noble",
+      dotnet9Sdk: "9.0-noble",
+      dotnet10Sdk: "10.0-noble",
+      dotnet10SdkAot: "10.0-noble-aot",
+      dotnet8Aspnet: "8.0-noble-chiseled",
+      dotnet9Aspnet: "9.0-noble-chiseled",
+      dotnet10Aspnet: "10.0-noble-chiseled",
+      dotnet8RuntimeDeps: "8.0-noble-chiseled",
+      dotnet9RuntimeDeps: "9.0-noble-chiseled",
+      dotnet10RuntimeDeps: "10.0-noble-chiseled",
     });
     // Distroless publishes no versioned tags; the digest pins it, update-pins refreshes it.
     expect(parseImageRef(IMAGES.pgvector.ref).repo).toBe("pgvector/pgvector");
@@ -171,17 +214,50 @@ describe("pins.ts", () => {
         "busybox",
         "caddy",
         "caddyBuilder",
+        "cargoChef",
         "certbot",
         "composer",
         "cloudflared",
         "curl",
+        "debianBookwormSlim",
+        "distrolessBase",
+        "distrolessCc",
+        "distrolessJava17",
+        "distrolessJava21",
+        "distrolessJava25",
+        "distrolessStatic",
         "dockerCli",
         "dockerDind",
         "dockerfileSyntax",
+        "dotnet10Aspnet",
+        "dotnet10RuntimeDeps",
+        "dotnet10Sdk",
+        "dotnet10SdkAot",
+        "dotnet8Aspnet",
+        "dotnet8RuntimeDeps",
+        "dotnet8Sdk",
+        "dotnet9Aspnet",
+        "dotnet9RuntimeDeps",
+        "dotnet9Sdk",
         "dragonfly",
+        "elixir117Otp26",
+        "elixir117Otp27",
+        "elixir118Otp26",
+        "elixir118Otp27",
+        "elixir118Otp28",
+        "elixir119Otp26",
+        "elixir119Otp27",
+        "elixir119Otp28",
         "redis",
         "garage",
         "gitea",
+        "golangAlpine",
+        "golangDebian",
+        "graalvm21",
+        "graalvm25",
+        "gradle17",
+        "gradle21",
+        "gradle25",
         "grafana",
         "headscale",
         "kafka",
@@ -189,6 +265,9 @@ describe("pins.ts", () => {
         "linuxTools",
         "loki",
         "mariadb",
+        "maven17",
+        "maven21",
+        "maven25",
         "mongodb",
         "mysql",
         "nats",
@@ -230,6 +309,9 @@ describe("pins.ts", () => {
         "ruby34Slim",
         "ruby40Slim",
         "sshAudit",
+        "temurin17Jdk",
+        "temurin21Jdk",
+        "temurin25Jdk",
         "testssl",
         "trivy",
         "valkey",
@@ -448,6 +530,117 @@ describe("pins.ts", () => {
     }
   });
 
+  it("pins hexpm/elixir on Debian Bookworm slim for every ELIXIR_OTP_COMPAT pair and debian:bookworm-slim for runtime", () => {
+    expect([...AppBuildSchema.shape.elixirVersion.unwrap().options]).toEqual([...ELIXIR_VERSIONS]);
+    expect([...AppBuildSchema.shape.otpVersion.unwrap().options]).toEqual([...OTP_VERSIONS]);
+    expect(Object.keys(ELIXIR_RUNTIME_IMAGES)).toEqual([...ELIXIR_VERSIONS]);
+
+    const pinned = Object.values(IMAGES).map(({ ref }) => ref);
+    expect(pinned).toContain(ELIXIR_RUNTIME_BASE.ref);
+    expect(parseImageRef(ELIXIR_RUNTIME_BASE.ref)).toMatchObject({
+      repo: "debian",
+      tag: "bookworm-slim",
+      digest: expect.stringMatching(HEX64),
+    });
+
+    const elixirPins = Object.values(IMAGES).filter(
+      ({ ref }) => parseImageRef(ref).repo === "hexpm/elixir",
+    );
+    const totalPairs = ELIXIR_VERSIONS.reduce(
+      (sum, minor) => sum + ELIXIR_OTP_COMPAT[minor].length,
+      0,
+    );
+    expect(elixirPins.length).toBe(totalPairs);
+
+    for (const elixir of ELIXIR_VERSIONS) {
+      const compatible = ELIXIR_OTP_COMPAT[elixir];
+      expect(compatible).toContain(ELIXIR_DEFAULT_OTP[elixir]);
+      expect(Object.keys(ELIXIR_RUNTIME_IMAGES[elixir]).sort()).toEqual([...compatible].sort());
+
+      for (const otp of OTP_VERSIONS) {
+        const pin = elixirBuilderImage(elixir, otp);
+        if (!compatible.includes(otp)) {
+          expect(pin, `${elixir}+${otp}`).toBeUndefined();
+          continue;
+        }
+        expect(pin, `${elixir}+${otp}`).toBeDefined();
+        const ref = pin?.ref as string;
+        expect(pinned, ref).toContain(ref);
+        const parsed = parseImageRef(ref);
+        expect(parsed).toMatchObject({
+          repo: "hexpm/elixir",
+          digest: expect.stringMatching(HEX64),
+        });
+        const match = /^(\d+\.\d+)\.(\d+)-erlang-(\d+)\.\d+.*-debian-bookworm-\d+-slim$/.exec(
+          parsed.tag,
+        );
+        expect(match, parsed.tag).not.toBeNull();
+        expect(match?.[1]).toBe(elixir);
+        expect(match?.[3]).toBe(otp);
+        // Elixir 1.18 + OTP 28 requires Elixir 1.18.4+
+        if (elixir === "1.18" && otp === "28") {
+          expect(Number(match?.[2])).toBeGreaterThanOrEqual(4);
+        }
+      }
+    }
+  });
+
+  it("pins Java LTS builders, GraalVM native image builders and zero-shell distroless JREs (088)", () => {
+    expect(Object.keys(JAVA_RUNTIME_IMAGES).sort()).toEqual(["17", "21", "25"]);
+    const pinned = Object.values(IMAGES).map(({ ref }) => ref);
+    for (const [major, set] of Object.entries(JAVA_RUNTIME_IMAGES)) {
+      for (const { ref } of Object.values(set)) expect(pinned, ref).toContain(ref);
+      expect(parseImageRef(set.jdk.ref), major).toMatchObject({
+        repo: "eclipse-temurin",
+        tag: `${major}-jdk-noble`,
+        digest: expect.stringMatching(HEX64),
+      });
+      expect(parseImageRef(set.maven.ref), major).toMatchObject({
+        repo: "maven",
+        tag: `3.9-eclipse-temurin-${major}`,
+        digest: expect.stringMatching(HEX64),
+      });
+      expect(parseImageRef(set.runtime.ref), major).toMatchObject({
+        repo: `gcr.io/distroless/java${major}-debian${major === "25" ? "13" : "12"}`,
+        tag: "nonroot",
+        digest: expect.stringMatching(HEX64),
+      });
+    }
+    expect(parseImageRef(IMAGES.distrolessBase.ref).repo).toBe("gcr.io/distroless/base-debian12");
+    expect(parseImageRef(IMAGES.distrolessStatic.ref).repo).toBe(
+      "gcr.io/distroless/static-debian12",
+    );
+    expect(parseImageRef(IMAGES.distrolessCc.ref).repo).toBe("gcr.io/distroless/cc-debian12");
+    expect(parseImageRef(IMAGES.cargoChef.ref)).toMatchObject({
+      repo: "lukemathwalker/cargo-chef",
+      tag: `0.1.78-rust-${RUNTIME_DEFAULTS.rust}-slim-bookworm`,
+      digest: expect.stringMatching(HEX64),
+    });
+  });
+
+  it("pins .NET SDK and non-root chiseled runtime images for 8.0, 9.0 and 10.0 (088)", () => {
+    expect(Object.keys(DOTNET_RUNTIME_IMAGES)).toEqual(["8.0", "9.0", "10.0"]);
+    const pinned = Object.values(IMAGES).map(({ ref }) => ref);
+    for (const [ver, set] of Object.entries(DOTNET_RUNTIME_IMAGES)) {
+      for (const { ref } of Object.values(set)) expect(pinned, ref).toContain(ref);
+      expect(parseImageRef(set.sdk.ref), ver).toMatchObject({
+        repo: "mcr.microsoft.com/dotnet/sdk",
+        tag: `${ver}-noble`,
+        digest: expect.stringMatching(HEX64),
+      });
+      expect(parseImageRef(set.aspnet.ref), ver).toMatchObject({
+        repo: "mcr.microsoft.com/dotnet/aspnet",
+        tag: `${ver}-noble-chiseled`,
+        digest: expect.stringMatching(HEX64),
+      });
+      expect(parseImageRef(set.runtimeDeps.ref), ver).toMatchObject({
+        repo: "mcr.microsoft.com/dotnet/runtime-deps",
+        tag: `${ver}-noble-chiseled`,
+        digest: expect.stringMatching(HEX64),
+      });
+    }
+  });
+
   it("pins RoadRunner at a release every Octane takes without downloading another", () => {
     // Octane before 2.23 offers to download another rr for any version below 2023.3.0, which
     // RoadRunner 3.x is by number; a calendar release from 2023.3.0 passes every Octane's check.
@@ -544,6 +737,7 @@ describe("pins.ts", () => {
       rust: "1.98",
       dotnet: "10.0",
       java: "25",
+      elixir: "1.18",
     });
     const version = AppBuildSchema.shape.runtime.shape.version;
     for (const [language, value] of Object.entries(RUNTIME_DEFAULTS)) {

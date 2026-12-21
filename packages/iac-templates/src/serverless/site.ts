@@ -266,9 +266,24 @@ export function answerCheck(pending: string): string[] {
   ];
 }
 
-/** The site's address the deploy job checks: its domain's front page (the plan requires one). */
-export function siteUrl(plan: DeployPlan): string {
+/**
+ * The site's address the deploy job checks: its custom domain's front page when set, else its
+ * `*.workers.dev` URL (from `workersDevSubdomain` or `plan.deployment.url`) for a Cloudflare
+ * Workers site with `workersDev: true`.
+ */
+export function siteUrl(plan: DeployPlan, workersDevSubdomain?: string): string {
   const { domain } = plan.dns;
-  if (domain === undefined) throw wrongTarget("A server-less site needs dns.domain.");
-  return `https://${domain}/`;
+  if (domain !== undefined) return `https://${domain}/`;
+  if (plan.target.provider === "cloudflare-workers" && plan.target.workersDev) {
+    if (workersDevSubdomain !== undefined && workersDevSubdomain !== "") {
+      return `https://${plan.target.worker}.${workersDevSubdomain}.workers.dev/`;
+    }
+    if (plan.deployment.url !== undefined) {
+      return `${plan.deployment.url.replace(/\/$/, "")}/`;
+    }
+    throw wrongTarget(
+      "A Cloudflare Workers site without dns.domain needs its workers.dev subdomain or deployment.url.",
+    );
+  }
+  throw wrongTarget("A server-less site needs dns.domain.");
 }

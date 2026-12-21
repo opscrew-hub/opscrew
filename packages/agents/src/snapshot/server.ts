@@ -40,6 +40,7 @@ import { cloudProvider } from "@opscrew/providers";
 import { defaultTcpConnect, formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { destroyTexts } from "../destroy/texts";
+import { requireNoGameMigration } from "../game-migrate";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
@@ -520,6 +521,7 @@ export async function takeServerSnapshot(
 ): Promise<TakenServerSnapshot> {
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
+  requireNoGameMigration(run.plan, `opscrew snapshot --server${flags}`, { flags });
   const which = options.serverName ?? APP_SERVER;
   const stop = options.stop === true;
   const first = firstAppOf(run);
@@ -733,6 +735,7 @@ export async function restoreServerSnapshot(
   }
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;
+  requireNoGameMigration(run.plan, `opscrew restore --server${flags}`, { flags });
   const first = firstAppOf(run);
   if (first !== undefined) throw sharedServer(run, first, "opscrew restore --server");
   const providers = snapshotTarget(run) === "servers" ? cloudProviders(run) : [];

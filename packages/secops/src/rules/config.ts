@@ -36,6 +36,7 @@ const LOCKFILES = new Set([
   "composer.lock",
   "poetry.lock",
   "Pipfile.lock",
+  "mix.lock",
 ]);
 
 /** `Dockerfile`, `Dockerfile.prod`, `api.Dockerfile`, `Containerfile`. */

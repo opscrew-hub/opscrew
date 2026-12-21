@@ -226,6 +226,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "bitbucket-deploy": 10,
       "deploy-steps": 16,
       "check-script": 5,
+      "linuxgsm-ports": 1,
     });
   });
 });

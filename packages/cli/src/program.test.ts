@@ -85,10 +85,11 @@ describe("opscrew program", () => {
       "canary",
       "workflows",
       "wordpress",
+      "game",
     ]) {
       expect(ctx.output).toMatch(new RegExp(`^\\s+${name}\\b`, "m"));
     }
-    expect(ALL_COMMANDS).toHaveLength(44);
+    expect(ALL_COMMANDS).toHaveLength(45);
   });
 
   it("exits 2 for an unknown command", async () => {

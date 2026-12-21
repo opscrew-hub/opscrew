@@ -14,6 +14,7 @@ import { errorText, listText, OpsCrewError } from "@opscrew/core";
 import { APP_SERVER, webProcessOf } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireUnlocked } from "../crypt";
+import { requireNoGameMigration } from "../game-migrate";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { provisionedElsewhereHint } from "../shared";
 import { otherAppsOnServer } from "../shares/guard";
@@ -96,6 +97,7 @@ export async function controlApp(
       : {}),
   });
   const { plan, environment, flags } = run;
+  requireNoGameMigration(plan, `opscrew ${verb}${flags}`, { flags });
 
   const refused = targetRefusal(plan, verb);
   if (refused !== undefined) throw refused;

@@ -58,21 +58,26 @@ export function renderSiteRunbook(plan: DeployPlan, ctx: SiteRunbookContext): Re
   const { environments } = ctx;
   const command = (text: string) => `\`${opscrew(plan, text, environments)}\``;
   const rollback = opscrew(plan, "rollback", environments);
-  // The schema gives every server-less plan a domain on Cloudflare.
-  const domain = plan.dns.domain as string;
-  const url = `https://${domain}`;
+  const domain = plan.dns.domain;
+  const worker = cloudflare ? target.worker : undefined;
+  const url =
+    domain !== undefined
+      ? `https://${domain}`
+      : (plan.deployment.url ?? `https://${worker}.<your-subdomain>.workers.dev`);
   const branch = plan.cicd.branch;
   const source = plan.environment?.deploySource;
   const from = source?.from === "promote" ? source.source : undefined;
   const files = siteFiles(plan);
   const { site } = target;
-  const worker = cloudflare ? target.worker : undefined;
   const ssr = cloudflare && target.render === "ssr";
-  const hosts = siteHosts(plan).map((host) =>
-    host === domain
-      ? host
-      : `${host} (${cloudflare ? "redirects" : "GitHub redirects it"} to ${domain})`,
-  );
+  const hosts =
+    domain === undefined
+      ? []
+      : siteHosts(plan).map((host) =>
+          host === domain
+            ? host
+            : `${host} (${cloudflare ? "redirects" : "GitHub redirects it"} to ${domain})`,
+        );
   const runsOn = cloudflare
     ? `Cloudflare's hosting (Workers with static assets): the Worker \`${worker}\`, ${ssr ? `server-rendered by \`${files.entry}\`` : "a static site"}`
     : "GitHub Pages: the repository's site, published by its workflow";
@@ -94,7 +99,11 @@ export function renderSiteRunbook(plan: DeployPlan, ctx: SiteRunbookContext): Re
     "|---|---|",
     `| App | ${cell(url)} |`,
     `| Runs on | ${cell(runsOn)} |`,
-    `| Hostnames | ${cell(`${hosts.join(", ")}: ${cloudflare ? "each a custom domain of the Worker, with Cloudflare's certificate" : "DNS only (Cloudflare's proxy off), with GitHub's certificate"}`)} |`,
+    `| Hostnames | ${cell(
+      hosts.length === 0
+        ? "workers.dev address (no custom domain yet; run `opscrew domain connect` to add one)"
+        : `${hosts.join(", ")}: ${cloudflare ? "each a custom domain of the Worker, with Cloudflare's certificate" : "DNS only (Cloudflare's proxy off), with GitHub's certificate"}`,
+    )} |`,
     `| Deploys | ${cell(deploys)} |`,
     ...(from === undefined ? [`| Build | ${cell(build)} |`] : []),
     ...(cloudflare ? [`| Settings | \`${wranglerConfigPath(plan)}\` |`] : []),

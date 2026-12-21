@@ -1,0 +1,47 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC-8701) > Django, generated Dockerfile, migrations 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "697ef785c8073723b6ee9770f790e65789ded59fc3874683ebbc29e14dfc607e",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "c9accfc1cd4fcdc64975b7650680be45a720c6ad11718b591b85a594076163b5 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "8236e47ed3b5a06b88a0918c83f21439076c9187334117e593605b7a928cd676",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC-8701) > Go, Buildpacks, own server 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "d1d1639db7394b58d75af1cdf0ba8ffcd8f317b2352fadb5fc64dfe516dc180c 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "38dd762f533eaec05df6d91db3e6c09cec730ad6f7b2c0b1eda2d28777aac2a4",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC-8701) > Next.js, generated Dockerfile, Hetzner 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "Dockerfile": "e6a4f230f18c4df913b46e20aef0b97dbf7dc9ff69e1a1493bd8dbd59c9e9b66",
+  "opscrew/deploy-steps/.gitattributes": "1d5d71dcc6ccd28ab46a335349ecc74742ca4b81f4fcad212f8d134f70f1f13e 644",
+  "opscrew/deploy-steps/deploy-start.sh": "3c940fb8d5efab85a1369e504e0d7d79eaef68c8de62a2dee2a20bee28226030 644",
+  "opscrew/deploy-steps/deploy-upload.sh": "9785fb7218a5c98d4f820b17924e08193d3395a1522c3effe3d377c6528a6d7a 644",
+  "opscrew/runtime/compose.yaml": "4e329ef3d49d3fbe17b7a5fdaf91122de46545b204572486d3cc971992ca3a60",
+  "opscrew/runtime/edge/sites/shop.caddy": "458728c1f316f12d9093815809684e9b7ea5d79a7d47cf6718ca7de444724d4a",
+}
+`;
+
+exports[`non-Elixir plans render byte-for-byte identically after feature 087 (SC-8701) > Rails, Railpack, Portainer 1`] = `
+{
+  ".dockerignore": "fe1cdcd6d60bcf9f9f86c70b27fcc3070436f7cd53123715acf27848d2e2d972",
+  ".env.example": "9033f8a4ac5e4b2853eb13d92ff7abedb85ba81e0e829c4706cac9feaefbe9d2",
+  "opscrew/runtime/compose.yaml": "0c77f1b0a73b239746c4d3f00d52bcb1425be8a3e47abef1b1ecd8989582f772",
+}
+`;

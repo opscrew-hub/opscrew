@@ -23,9 +23,19 @@ const FRAMEWORK_NAMES: Record<string, string> = {
   flask: "Flask",
   django: "Django",
   rails: "Rails",
+  phoenix: "Phoenix",
   laravel: "Laravel",
   symfony: "Symfony",
   wordpress: "WordPress",
+  "spring-boot": "Spring Boot",
+  quarkus: "Quarkus",
+  micronaut: "Micronaut",
+  ktor: "Ktor",
+  axum: "Axum",
+  "actix-web": "Actix Web",
+  rocket: "Rocket",
+  poem: "Poem",
+  "aspnet-core": "ASP.NET Core",
 };
 
 /** Display name of a detected framework (`next` → `Next.js`). */

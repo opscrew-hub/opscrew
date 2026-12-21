@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  EXTRAS_KEYWORDS,
   EXTRAS_VERSION,
   full,
   HIDDEN_TEXTS,
@@ -12,10 +13,12 @@ import {
   mapNotUtf8,
   mapTooLong,
   mapZeroWidth,
+  nameNotUtf8,
   overfull,
   randomDatagrams,
   reforger,
   ship,
+  sourceWithEdfNoPort,
   sourceWithExtras,
   VALID_REPLIES,
 } from "./__fixtures__/a2s";
@@ -24,6 +27,7 @@ import {
   type A2sReply,
   a2sInfoRequest,
   hasControlCharacter,
+  parseA2sInfoReply,
   parseA2sReply,
 } from "./a2s";
 import { GameQuerySampleSchema } from "./schema";
@@ -240,3 +244,165 @@ function versionEnd(bytes: Uint8Array): number {
   }
   throw new Error("no version in the fixture");
 }
+
+describe("parseA2sInfoReply (feature 092)", () => {
+  it("reads map, folder, game, maxPlayers and EDF 0x80 gamePort (uint16 LE)", () => {
+    const reply = parseA2sInfoReply(sourceWithExtras);
+    expect(reply).toEqual({
+      type: "info",
+      info: {
+        map: "fixture_dust",
+        folder: "fixturefolderzq",
+        game: "Fixture Game Brindle",
+        maxPlayers: 24,
+        gamePort: 27016,
+      },
+    });
+    expect("name" in reply).toBe(false);
+    if (reply.type === "info") {
+      expect("name" in reply.info).toBe(false);
+    }
+    const serialized = JSON.stringify(reply);
+    expect(serialized).not.toContain("Fixture Server Quillon Nine");
+    expect(serialized).not.toContain(EXTRAS_VERSION);
+    expect(serialized).not.toContain(EXTRAS_KEYWORDS);
+  });
+
+  it("omits gamePort when no EDF byte is present", () => {
+    const reply = parseA2sInfoReply(reforger);
+    expect(reply).toEqual({
+      type: "info",
+      info: {
+        map: "Fixture Scenario Alpha",
+        folder: "fixturefolderzq",
+        game: "Fixture Game Brindle",
+        maxPlayers: 64,
+      },
+    });
+    if (reply.type === "info") {
+      expect("gamePort" in reply.info).toBe(false);
+      expect("name" in reply.info).toBe(false);
+    }
+  });
+
+  it("omits gamePort when EDF is present without the 0x80 bit", () => {
+    const reply = parseA2sInfoReply(sourceWithEdfNoPort);
+    expect(reply).toEqual({
+      type: "info",
+      info: {
+        map: "fixture_noports",
+        folder: "fixturefolderzq",
+        game: "Fixture Game Brindle",
+        maxPlayers: 20,
+      },
+    });
+    if (reply.type === "info") {
+      expect("gamePort" in reply.info).toBe(false);
+      expect("name" in reply.info).toBe(false);
+    }
+  });
+
+  it("skips The Ship's 3 extra bytes and reads EDF 0x80 gamePort after version", () => {
+    const shipWithPort = info({
+      appId: 2400,
+      maxPlayers: 16,
+      map: "fixture_ship",
+      folder: "shipfolder",
+      game: "The Ship Fixture",
+      ship: [1, 3, 5],
+      extra: { port: 27055 },
+    });
+    const reply = parseA2sInfoReply(shipWithPort);
+    expect(reply).toEqual({
+      type: "info",
+      info: {
+        map: "fixture_ship",
+        folder: "shipfolder",
+        game: "The Ship Fixture",
+        maxPlayers: 16,
+        gamePort: 27055,
+      },
+    });
+  });
+
+  it("reads a challenge reply (0x41)", () => {
+    expect(parseA2sInfoReply(VALID_REPLIES.challenge)).toEqual({
+      type: "challenge",
+      challenge: new Uint8Array([0x0a, 0x0b, 0x0c, 0x0d]),
+    });
+  });
+
+  it("skips name as raw bytes without TextDecoder even when name holds invalid UTF-8", () => {
+    const reply = parseA2sInfoReply(nameNotUtf8);
+    expect(reply).toEqual({
+      type: "info",
+      info: {
+        map: "Fixture Raw Name Map",
+        folder: "fixturerawfolder",
+        game: "Fixture Raw Game",
+        maxPlayers: 32,
+        gamePort: 2001,
+      },
+    });
+    expect("name" in reply).toBe(false);
+    if (reply.type === "info") {
+      expect("name" in reply.info).toBe(false);
+    }
+  });
+
+  it("returns malformed on truncated packets at every byte offset", () => {
+    for (const [label, bytes] of [
+      ["reforger", reforger],
+      ["sourceWithExtras", sourceWithExtras],
+      ["sourceWithEdfNoPort", sourceWithEdfNoPort],
+      ["ship", ship],
+      ["nameNotUtf8", nameNotUtf8],
+      ["challenge", VALID_REPLIES.challenge],
+    ] as const) {
+      const edfBoundary =
+        label === "sourceWithExtras" || label === "sourceWithEdfNoPort"
+          ? versionEnd(bytes)
+          : label === "nameNotUtf8"
+            ? bytes.length - 3
+            : -1;
+      for (let len = 0; len < bytes.length; len++) {
+        const reply = parseA2sInfoReply(bytes.subarray(0, len));
+        if (len === edfBoundary) {
+          expect(reply.type, `${label} at ${len}`).toBe("info");
+          continue;
+        }
+        expect(reply, `${label} cut at ${len}`).toEqual({ type: "malformed" });
+      }
+    }
+  });
+
+  it("returns malformed when EDF 0x80 is set with fewer than 2 trailing bytes", () => {
+    const base = reforger;
+    const withFlagOnly = new Uint8Array(base.length + 1);
+    withFlagOnly.set(base);
+    withFlagOnly[base.length] = 0x80;
+    expect(parseA2sInfoReply(withFlagOnly)).toEqual({ type: "malformed" });
+
+    const withOneByte = new Uint8Array(base.length + 2);
+    withOneByte.set(base);
+    withOneByte[base.length] = 0x80;
+    withOneByte[base.length + 1] = 0xd1;
+    expect(parseA2sInfoReply(withOneByte)).toEqual({ type: "malformed" });
+  });
+
+  it.each([
+    ["invalid UTF-8 map", mapNotUtf8],
+    ["control char in map", mapControl],
+    ["bidi override in map", mapBidi],
+    ["invalid UTF-8 folder", info({ folder: new Uint8Array([0x66, 0x80]) })],
+    ["control char in folder", info({ folder: "bad\x07folder" })],
+    ["invalid UTF-8 game", info({ game: new Uint8Array([0xff, 0xfe]) })],
+    ["control char in game", info({ game: "bad\u202egame" })],
+  ])("returns malformed on unsafe text (%s)", (_, bytes) => {
+    expect(parseA2sInfoReply(bytes)).toEqual({ type: "malformed" });
+  });
+
+  it.each(Object.entries(MALFORMED))("returns malformed on %s", (_, bytes) => {
+    expect(parseA2sInfoReply(bytes)).toEqual({ type: "malformed" });
+  });
+});

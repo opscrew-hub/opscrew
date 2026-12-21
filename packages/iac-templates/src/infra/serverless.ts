@@ -59,33 +59,50 @@ function workerHost(
   ctx: RenderContext,
   shell: boolean,
   withAccess = false,
+  noDomain = false,
 ): SiteHost {
   return {
     name: "worker",
     source: "cloudflare-workers",
     module: moduleBlock({
-      comment: [
-        "# The app on Cloudflare's hosting: a Worker with the site's files, and a custom domain for each",
-        "# hostname. This configuration creates the Worker's shell once; OpsCrew's deploy workflow",
-        "# uploads its code, files and secrets with Wrangler, and its settings are in the Wrangler config.",
-        ...(shell
-          ? [
-              "# During the move GitHub Pages holds the hostnames, so the Worker has no custom domains.",
-            ]
-          : []),
-      ],
+      comment: noDomain
+        ? [
+            "# The app on Cloudflare's hosting: a Worker with the site's files, served on its",
+            "# workers.dev address (no custom domain yet). This configuration creates the Worker's",
+            "# shell once; OpsCrew's deploy workflow uploads its code, files and secrets with",
+            "# Wrangler, and its settings are in the Wrangler config.",
+          ]
+        : [
+            "# The app on Cloudflare's hosting: a Worker with the site's files, and a custom domain for each",
+            "# hostname. This configuration creates the Worker's shell once; OpsCrew's deploy workflow",
+            "# uploads its code, files and secrets with Wrangler, and its settings are in the Wrangler config.",
+            ...(shell
+              ? [
+                  "# During the move GitHub Pages holds the hostnames, so the Worker has no custom domains.",
+                ]
+              : []),
+          ],
       name: "worker",
       source: "cloudflare-workers",
-      args: [
-        ["account_id", "var.cloudflare_account_id"],
-        ["zone_id", "var.cloudflare_zone_id"],
-        ["worker", "var.worker"],
-        ["domain", "var.domain"],
-        ["www", "var.www"],
-        ["workers_dev", "var.workers_dev"],
-        ["preview_urls", "var.preview_urls"],
-        ["custom_domains", shell ? "false" : "var.custom_domains"],
-      ],
+      args: noDomain
+        ? [
+            ["account_id", "var.cloudflare_account_id"],
+            ["worker", "var.worker"],
+            ["workers_dev", "var.workers_dev"],
+            ["preview_urls", "var.preview_urls"],
+            ["workers_dev_subdomain", "var.workers_dev_subdomain"],
+            ["custom_domains", "false"],
+          ]
+        : [
+            ["account_id", "var.cloudflare_account_id"],
+            ["zone_id", "var.cloudflare_zone_id"],
+            ["worker", "var.worker"],
+            ["domain", "var.domain"],
+            ["www", "var.www"],
+            ["workers_dev", "var.workers_dev"],
+            ["preview_urls", "var.preview_urls"],
+            ["custom_domains", shell ? "false" : "var.custom_domains"],
+          ],
       ...(withAccess
         ? {
             body: [
@@ -117,23 +134,36 @@ function workerHost(
         type: "bool",
         description: "Give each version of the Worker its own preview URL.",
       },
-      ...(shell
-        ? []
-        : [
+      ...(noDomain
+        ? [
             {
-              name: "custom_domains",
-              type: "bool",
+              name: "workers_dev_subdomain",
+              type: "string",
               description:
-                "Give the Worker its custom domains; false while a move to another Cloudflare account prepares the Worker there.",
+                "Cloudflare account's workers.dev subdomain, used for the app's URL output.",
             },
-          ]),
+          ]
+        : shell
+          ? []
+          : [
+              {
+                name: "custom_domains",
+                type: "bool",
+                description:
+                  "Give the Worker its custom domains; false while a move to another Cloudflare account prepares the Worker there.",
+              },
+            ]),
     ],
     tfvars: {
       cloudflare_account_id: accountId(ctx),
       worker: target.worker,
       workers_dev: target.workersDev,
       preview_urls: target.previewUrls,
-      ...(shell ? {} : { custom_domains: true }),
+      ...(noDomain
+        ? { workers_dev_subdomain: ctx.cloudflare?.workersDevSubdomain ?? "" }
+        : shell
+          ? {}
+          : { custom_domains: true }),
     },
   };
 }
@@ -209,6 +239,7 @@ function siteRoot(
   hosts: readonly SiteHost[],
   live: SiteHost,
   note: readonly string[] = [],
+  noDomain = false,
 ): RootFiles {
   return {
     versions: versionsTf(plan, [CLOUDFLARE_PROVIDER]),
@@ -220,13 +251,12 @@ function siteRoot(
       ...hosts.flatMap((host) => host.module),
     ].join("\n"),
     variables: variablesTf(plan, [
-      ...zoneVariables("domain"),
-      WWW_VARIABLE,
+      ...(noDomain ? [] : [...zoneVariables("domain"), WWW_VARIABLE]),
       ...hosts.flatMap((host) => host.variables),
     ]),
     outputs: [rootHeader(plan), "", ...output("url", `module.${live.name}.url`)].join("\n"),
     tfvars: Object.assign(
-      { ...zoneTfvars(plan, ctx, "domain"), www: plan.dns.www },
+      noDomain ? {} : { ...zoneTfvars(plan, ctx, "domain"), www: plan.dns.www },
       ...hosts.map((host) => host.tfvars),
     ),
     modules: hosts.map((host) => host.source),
@@ -338,10 +368,11 @@ export function siteRootModule(plan: DeployPlan, ctx: RenderContext): RootFiles 
     ]);
   }
   if (target.provider === "cloudflare-workers") {
-    const withAccess = plan.security.cloudflareAccess !== undefined;
-    const worker = workerHost(target, ctx, false, withAccess);
+    const noDomain = plan.dns.provider === "none";
+    const withAccess = !noDomain && plan.security.cloudflareAccess !== undefined;
+    const worker = workerHost(target, ctx, false, withAccess, noDomain);
     const hosts = withAccess ? [worker, workerAccessHost(plan, ctx)] : [worker];
-    return siteRoot(plan, ctx, hosts, worker);
+    return siteRoot(plan, ctx, hosts, worker, [], noDomain);
   }
   if (target.provider === "github-pages") {
     const records = pagesHost(plan, ctx, false);

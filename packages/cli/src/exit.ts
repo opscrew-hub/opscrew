@@ -4,14 +4,15 @@ import { recordFailure } from "./ui/events/result";
 
 /**
  * Thrown by a command to end the process with `exitCode` after it has printed its own output, or
- * `error` with `printError` (event mode's `result` line then carries that error).
+ * `error` with `printError` (event mode's `result` line then carries that error; it is also the
+ * error's `cause`, which the bug report reads).
  */
 export class CliExit extends Error {
   constructor(
     readonly exitCode: number,
     readonly error?: unknown,
   ) {
-    super(`exit ${exitCode}`);
+    super(`exit ${exitCode}`, error === undefined ? undefined : { cause: error });
     this.name = "CliExit";
   }
 }
@@ -29,6 +30,7 @@ const REFUSED_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   "PLAN_HASH_MISMATCH",
   "DESTROY_NOT_APPROVED",
   "PHASE_PRECONDITION",
+  "DOCKERFILE_NOT_COMMITTED",
   "ARTIFACT_MISSING",
 ]);
 

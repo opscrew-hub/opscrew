@@ -21,6 +21,7 @@ export const LanguageSchema = z.enum([
   "php",
   "java",
   "rust",
+  "elixir",
   "other",
 ]);
 export type Language = z.infer<typeof LanguageSchema>;
@@ -35,6 +36,7 @@ export const RuntimeLanguageSchema = z.enum([
   "dotnet",
   "php",
   "rust",
+  "elixir",
   "other",
 ]);
 export type RuntimeLanguage = z.infer<typeof RuntimeLanguageSchema>;
