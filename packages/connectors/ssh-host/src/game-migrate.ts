@@ -19,6 +19,7 @@ import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { ADDONS_ROOT, APPS_DIR } from "./constants";
+import { GAME_MIGRATION_ID_RE, LINUXGSM_SERVER_SCRIPT_RE } from "./game-constants";
 import { gameMigrateCopyScripts } from "./game-migrate-copy";
 import { gameMigrateEndScripts } from "./game-migrate-end";
 import { gameMigrateHoldScripts } from "./game-migrate-hold";
@@ -31,13 +32,7 @@ import {
   isGameMigrationDenied,
   skippedPathsForRuntime,
 } from "./game-migrate-layout";
-import {
-  LINUXGSM_ROOT_DIR,
-  LINUXGSM_SERVER_SCRIPT_RE,
-  linuxGsmHomeDir,
-  linuxGsmUnitName,
-  linuxGsmUser,
-} from "./linuxgsm";
+import { LINUXGSM_ROOT_DIR, linuxGsmHomeDir, linuxGsmUnitName, linuxGsmUser } from "./linuxgsm";
 import { EXIT_MARK, linesOf, SECTION_MARK, type Section } from "./parse";
 import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
 import { buildScript, FAIL_FUNCTION } from "./shell";
@@ -47,8 +42,7 @@ import { AppNameSchema, type HostStep, ServiceNameSchema, Sha256Schema } from ".
 /** Root-only parent directory for per-app game migration folders (`/srv/opscrew/game-migrations`). */
 export const GAME_MIGRATE_ROOT_DIR = `${ADDONS_ROOT}/game-migrations`;
 
-/** Migration id pattern matching `gameServer.migration.id` (FR-9201, FR-9221). */
-export const GAME_MIGRATION_ID_RE = /^m-[0-9]{8}-[0-9a-f]{6}$/;
+export { GAME_MIGRATION_ID_RE } from "./game-constants";
 
 /** Every phase of the `game-migrate` host step (FR-9220). */
 export const GAME_MIGRATE_PHASES = [
@@ -64,10 +58,11 @@ export const GAME_MIGRATE_PHASES = [
 ] as const;
 export type GameMigratePhase = (typeof GAME_MIGRATE_PHASES)[number];
 
-/** Recorded lifecycle status inside `<id>/state.json` (FR-9230, plan.md D9). */
+/** Recorded lifecycle status inside `<id>/state.json` (FR-9230, plan.md D9, T9208). */
 export const GAME_MIGRATE_STATUSES = [
   "in-progress",
   "cut-over",
+  "purging",
   "finished",
   "aborted",
   "rolled-back",
@@ -160,12 +155,17 @@ export function gameMigrateNativeRoot(app: string): string {
   return linuxGsmHomeDir(app);
 }
 
-function dockerDataDirIssue(dataDir: string): string | undefined {
-  if (dataDir.length === 0) return "must be a non-empty data folder name";
-  if (dataDir.includes("\\") || dataDir.includes("\0") || /[\r\n]/.test(dataDir)) {
+const FORBIDDEN_BACKUP_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
+
+function dockerRelativeSubdirIssue(dir: string, kind: "data" | "backup"): string | undefined {
+  if (dir.length === 0) return `must be a non-empty ${kind} folder name`;
+  if (dir.includes("\\") || dir.includes("\0") || /[\r\n]/.test(dir)) {
     return "must use forward slashes with no control characters";
   }
-  const segments = dataDir.split("/");
+  if (dir.startsWith("/")) {
+    return `must be a relative path under game-${kind === "data" ? "data" : "backups"}, not an absolute path`;
+  }
+  const segments = dir.split("/");
   for (const seg of segments) {
     if (seg.length === 0) return "must not contain empty path segments or a trailing slash";
     if (seg === "..") return "must not contain .. path traversal";
@@ -173,12 +173,27 @@ function dockerDataDirIssue(dataDir: string): string | undefined {
     if (!SAFE_DATA_DIR_SEGMENT_RE.test(seg)) {
       return `contains disallowed characters in "${seg}"`;
     }
+    if (kind === "backup" && FORBIDDEN_BACKUP_SEGMENTS.has(seg.toLowerCase())) {
+      return `must not contain forbidden segment "${seg}"`;
+    }
   }
-  const first = (segments[0] ?? "").toLowerCase();
-  if (RESERVED_DATA_DIRS.has(first) || first.startsWith("game-agent")) {
-    return `must not use reserved OpsCrew runtime name "${first}"`;
+  if (kind === "data") {
+    const first = (segments[0] ?? "").toLowerCase();
+    if (RESERVED_DATA_DIRS.has(first) || first.startsWith("game-agent")) {
+      return `must not use reserved OpsCrew runtime name "${first}"`;
+    }
   }
   return undefined;
+}
+
+/** Validates a Docker `game-data/<dataDir>` relative path segment list (shared with `game-migrate-end.ts`). */
+export function dockerDataDirIssue(dataDir: string): string | undefined {
+  return dockerRelativeSubdirIssue(dataDir, "data");
+}
+
+/** Validates a Docker `game-backups/<backupDir>` relative path segment list (shared with `game-migrate-end.ts`). */
+export function dockerBackupDirIssue(backupDir: string): string | undefined {
+  return dockerRelativeSubdirIssue(backupDir, "backup");
 }
 
 function validateRootPath(
@@ -267,7 +282,13 @@ export const GameMigrateStepParamsSchema = z
     fromRoot: z.string().min(1),
     toRoot: z.string().min(1),
     serverScript: ServerScriptSchema,
-    dockerImageDigest: DockerImageDigestSchema,
+    /**
+     * Pinned Docker image digest (`sha256:<64 hex>`). Optional on `prepare`, which runs before the
+     * destination Docker image is built and must omit this key when absent; required on every other
+     * phase (`inspect`, `hold`, `backup`, `seed-docker`, `settle`, `release`, `purge-source`,
+     * `discard`).
+     */
+    dockerImageDigest: DockerImageDigestSchema.optional(),
     dockerServices: z.string().min(1, {
       message: "must list at least one Compose service name such as app",
     }),
@@ -277,8 +298,29 @@ export const GameMigrateStepParamsSchema = z
     publicPorts: z.string().min(1, {
       message: "must list at least one public port such as 2001/udp",
     }),
+    /**
+     * Optional relative subdirectory under `/srv/apps/<app>/game-backups/<dir>` (from the Docker
+     * agent's `backupLimits.dir`). Valid only when `fromRuntime === "docker"` and bound into the
+     * host plan hash when present so `purge-source` deletes only the approved backup folder
+     * (FR-9228, T9208).
+     */
+    dockerBackupDir: z.string().min(1).optional(),
+    /**
+     * When `true` on `purge-source` or `discard`, runs only the precondition guard (verifying
+     * archive SHA-256 / state / runtime before any destructive `linuxgsm` or `game-agent` removal
+     * step executes in the same host plan; deletes nothing).
+     */
+    guardOnly: z.literal(true).optional(),
   })
   .superRefine((p, ctx) => {
+    if (p.phase !== "prepare" && p.dockerImageDigest === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["dockerImageDigest"],
+        message: `is required for phase "${p.phase}" (must be sha256:<64 lowercase hex characters>)`,
+      });
+    }
+
     if (p.fromRuntime === p.toRuntime) {
       ctx.addIssue({
         code: "custom",
@@ -385,6 +427,36 @@ export const GameMigrateStepParamsSchema = z
         message: portCheck.issue,
       });
     }
+
+    // Validate optional Docker backup folder relative path (Docker sources only)
+    if (p.dockerBackupDir !== undefined) {
+      if (p.fromRuntime === "linuxgsm") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["dockerBackupDir"],
+          message:
+            'is only valid when fromRuntime is "docker"; omit dockerBackupDir for a native LinuxGSM source',
+        });
+      } else {
+        const backupIssue = dockerBackupDirIssue(p.dockerBackupDir);
+        if (backupIssue !== undefined) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["dockerBackupDir"],
+            message: backupIssue,
+          });
+        }
+      }
+    }
+
+    // Validate optional guardOnly flag (only for purge-source and discard)
+    if (p.guardOnly === true && p.phase !== "purge-source" && p.phase !== "discard") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["guardOnly"],
+        message: 'is only valid for the "purge-source" and "discard" phases',
+      });
+    }
   });
 export type GameMigrateStepParams = z.infer<typeof GameMigrateStepParamsSchema>;
 
@@ -399,6 +471,10 @@ export function parseGameMigrateStepParams(raw: unknown): GameMigrateStepParams 
       `The host plan's "game-migrate" step has invalid parameters (${field}: ${issue?.message ?? "invalid"}).`,
       { hint: "Run opscrew game migrate again to build a fresh host plan." },
     );
+  }
+  if (parsed.data.dockerImageDigest === undefined) {
+    const { dockerImageDigest: _, ...rest } = parsed.data;
+    return rest;
   }
   return parsed.data;
 }
@@ -679,6 +755,12 @@ export interface GameMigrateContainerState {
   readonly service: string;
   readonly state: string;
   readonly ports: string;
+  /** Container ID from `docker inspect` (optional; detects recreates with the same name). */
+  readonly id?: string;
+  /** Container start timestamp from `docker inspect` (optional; detects restarts between polls). */
+  readonly startedAt?: string;
+  /** Container restart count from `docker inspect` (optional; detects restarts between polls). */
+  readonly restartCount?: number;
 }
 
 export interface GameMigrateUnitState {
@@ -762,6 +844,12 @@ function buildFindPruneExpr(relPaths: readonly string[]): string {
  */
 export function renderGameMigrateInspectScript(rawParams: GameMigrateStepParams): string {
   const p = parseGameMigrateStepParams(rawParams);
+  if (p.dockerImageDigest === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      'The "game-migrate" inspect script requires dockerImageDigest (sha256:<64 lowercase hex characters>).',
+    );
+  }
   const sourceOwner = p.fromRuntime === "docker" ? "deploy" : linuxGsmUser(p.app);
   const oldHomePath = p.fromRuntime === "docker" ? DOCKER_LINUXGSM_HOME : linuxGsmHomeDir(p.app);
   const skipped = skippedPathsForRuntime(p.fromRuntime, p.serverScript);
@@ -1003,7 +1091,7 @@ else
           sub(/^"toRoot"[[:space:]]*:[[:space:]]*"/, "", tr)
           sub(/"$/, "", tr)
           if (tr != dest_root) exit
-          if (match(buf, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|aborted|rolled-back)"/)) {
+          if (match(buf, /"status"[[:space:]]*:[[:space:]]*"(in-progress|cut-over|purging|aborted|rolled-back)"/)) {
             s = substr(buf, RSTART, RLENGTH)
             sub(/^"status"[[:space:]]*:[[:space:]]*"/, "", s)
             sub(/"$/, "", s)
@@ -1012,7 +1100,7 @@ else
         }' "$sf" 2>/dev/null)
       if [ -n "$st" ]; then
         case "$st" in
-          in-progress|cut-over) prio=2 ;;
+          in-progress|cut-over|purging) prio=2 ;;
           *) prio=1 ;;
         esac
         # buildScript exports LC_ALL=C so glob expansion visits m-YYYYMMDD-xxxxxx in ascending order; >= breaks ties to newest id.
@@ -1122,7 +1210,17 @@ printf 'game_procs=%s\\n' "\${game_procs:-0}"
 if command -v docker >/dev/null 2>&1; then
   docker ps -a --filter "label=com.docker.compose.project=$APP" --format '{{.Names}}|{{.Label "com.docker.compose.service"}}|{{.State}}|{{.Ports}}' 2>/dev/null | while IFS='|' read -r cname csvc cstate cports; do
     [ -n "$cname" ] || continue
-    printf 'container\\t%s\\t%s\\t%s\\t%s\\n' "$cname" "$csvc" "$cstate" "$cports"
+    cmeta=$(docker inspect --format '{{.Id}}|{{.State.StartedAt}}|{{.RestartCount}}' "$cname" 2>/dev/null | head -n 1 | tr -d '\\r\\n\\t' || true)
+    cid=''
+    cstarted=''
+    crestarts=''
+    if [ -n "$cmeta" ]; then
+      cid=\${cmeta%%|*}
+      crest=\${cmeta#*|}
+      cstarted=\${crest%%|*}
+      crestarts=\${crest#*|}
+    fi
+    printf 'container\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$cname" "$csvc" "$cstate" "$cports" "$cid" "$cstarted" "$crestarts"
   done
   docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$DOCKER_IMAGE_DIGEST" 2>/dev/null | awk -F= '
     $1 == "GAMESERVER" || $1 == "LGSM_LOGDIR" || $1 == "LGSM_SERVERFILES" || $1 == "LGSM_DATADIR" || $1 == "LGSM_CONFIG" || $1 == "LGSM_BACKUPDIR" {
@@ -1387,8 +1485,31 @@ export function parseGameMigrateInspect(stdout: string): GameMigrateInspectResul
       continue;
     }
     if (line.startsWith("container\t")) {
-      const [, name = "", service = "", state = "", ports = ""] = line.split("\t");
-      if (name) containers.push({ name, service, state, ports });
+      const [
+        ,
+        name = "",
+        service = "",
+        state = "",
+        ports = "",
+        idRaw = "",
+        startedAtRaw = "",
+        restartCountRaw = "",
+      ] = line.split("\t");
+      if (name) {
+        const parsedRestartCount =
+          restartCountRaw !== "" && /^\d+$/.test(restartCountRaw)
+            ? safeNonNegativeInt(restartCountRaw)
+            : undefined;
+        containers.push({
+          name,
+          service,
+          state,
+          ports,
+          ...(idRaw !== "" ? { id: idRaw } : {}),
+          ...(startedAtRaw !== "" ? { startedAt: startedAtRaw } : {}),
+          ...(parsedRestartCount !== undefined ? { restartCount: parsedRestartCount } : {}),
+        });
+      }
       continue;
     }
     if (line.startsWith("image_env\t")) {

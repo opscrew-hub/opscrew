@@ -270,12 +270,34 @@ describe("chooseBuilder rules", () => {
       builder: "generated-dockerfile",
       chosen: "user",
       reason: "mine",
-      runtime: { language: "rust", version: "1.98" },
+      runtime: { language: "other" },
     });
-    expect(chooseBuilder(NEW_LANGUAGES["rust-api"] as ProjectFacts, generated, "arm64")).toEqual({
+    expect(chooseBuilder(makeFacts({ languages: ["other"] }), generated, "arm64")).toEqual({
       refused:
-        "opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but OpsCrew's generated Dockerfile exists only for Node.js, Python, PHP and Elixir apps, and this app runs on Rust. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
+        "opscrew/plan.yaml sets app.build.builder to generated-dockerfile, but OpsCrew's generated Dockerfile exists only for Node.js, Python, PHP, Elixir, Java, Go, Rust and .NET apps, and this app runs on this language. Set it to railpack, or set app.build.chosen to auto to let OpsCrew choose; plan.yaml was not changed.",
     });
+    // Feature 088: Java, Go, Rust, and .NET all allow user-chosen generated-dockerfile with probe "none".
+    for (const [key, language] of [
+      ["spring-boot-api", "java"],
+      ["go-api", "go"],
+      ["rust-api", "rust"],
+      ["dotnet-api", "dotnet"],
+    ] as const) {
+      const compiledPlan = planWith({
+        builder: "generated-dockerfile",
+        chosen: "user",
+        reason: "hardened",
+        runtime: { language },
+      });
+      const chosen = choice(
+        chooseBuilder(NEW_LANGUAGES[key] as ProjectFacts, compiledPlan, "arm64"),
+      );
+      expect(chosen).toMatchObject({
+        builder: "generated-dockerfile",
+        chosen: "user",
+        probe: "none",
+      });
+    }
     const buildpacks = planWith({
       builder: "buildpacks",
       chosen: "user",
@@ -439,6 +461,10 @@ describe("probeFor", () => {
     expect(probeFor("generated-dockerfile", "node", "static-spa")).toBe("wget");
     expect(probeFor("generated-dockerfile", "python", "python-django")).toBe("python");
     expect(probeFor("generated-dockerfile", "php", undefined)).toBe("php");
+    expect(probeFor("generated-dockerfile", "java", undefined)).toBe("none");
+    expect(probeFor("generated-dockerfile", "go", undefined)).toBe("none");
+    expect(probeFor("generated-dockerfile", "rust", undefined)).toBe("none");
+    expect(probeFor("generated-dockerfile", "dotnet", undefined)).toBe("none");
     expect(probeFor("railpack", "ruby", undefined)).toBe("ruby");
     expect(probeFor("own-dockerfile", "ruby", undefined)).toBe("none");
   });
