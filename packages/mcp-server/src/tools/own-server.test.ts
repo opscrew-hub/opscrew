@@ -270,7 +270,17 @@ describe.skipIf(!findExecutable("git"))(
   () => {
     it("the interview offers the server questions and keeps the address out of every result", async () => {
       const h = await connect({ login: false });
-      const questions = await h.call("opscrew_interview_questions");
+      const essential = await h.call("opscrew_interview_questions", { provider: "own" });
+      expect(textOf(essential)).toContain("What is your server's address?");
+      expect(dataOf(essential).serverQuestions.map((q: { id: string }) => q.id)).toEqual([
+        "server.host",
+        "server.user",
+        "server.key",
+      ]);
+      const questions = await h.call("opscrew_interview_questions", {
+        provider: "own",
+        advanced: true,
+      });
       expect(textOf(questions)).toContain("What is your server's address?");
       expect(dataOf(questions).serverQuestions.map((q: { id: string }) => q.id)).toEqual(
         expect.arrayContaining([

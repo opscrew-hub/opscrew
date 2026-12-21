@@ -1,5 +1,13 @@
 /** Interview phase: questions that cannot be inferred, answers → `opscrew/requirements.yaml`. */
-export { parseMoney } from "./answers";
+export {
+  isOwnHardwareProvider,
+  parseMoney,
+  resolveChosenProvider,
+  skippedQuestionIdsForProvider,
+  targetNeedsBudget,
+  targetNeedsDomain,
+  targetNeedsRegion,
+} from "./answers";
 export {
   buildComponentQuestions,
   type ComponentQuestion,
@@ -10,7 +18,10 @@ export { splitFollowUps } from "./follow-ups";
 export { HOSTING_FIELDS, type HostingAnswers, type HostingQuestion } from "./hosting";
 export {
   answersToOwnServer,
+  askAdvancedServerQuestions,
+  askEssentialServerQuestions,
   buildServerQuestions,
+  ESSENTIAL_SERVER_IDS,
   type OwnServerAnswers,
   recordOwnServerAnswers,
   SERVER_FIELDS,
@@ -29,10 +40,16 @@ export {
 } from "./portainer";
 export { createPortainerAccess } from "./portainer-access";
 export {
+  ADVANCED_QUESTION_IDS,
+  type AdvancedConfirmQuestion,
   buildQuestions,
+  CUSTOMIZE_ADVANCED_ID,
+  customizeAdvancedQuestion,
+  defaultAdvancedAnswers,
   encryptDataQuestion,
   type InterviewAnswers,
   inferredAnswers,
+  storesData,
 } from "./questions";
 export {
   type InterviewOptions,

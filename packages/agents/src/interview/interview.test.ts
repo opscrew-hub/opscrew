@@ -25,11 +25,37 @@ import { runDesign } from "../design";
 import { remoteWith } from "../environments/__fixtures__/remote";
 import { environmentPaths } from "../environments/paths";
 import { setupNote } from "../environments/setup";
-import { createTestPhaseDeps, euCatalog, ScriptedRunner, testPlan } from "../testing";
-import { answersToRequirements, normaliseDomain, parseMoney } from "./answers";
+import { readOwnServer, recordOwnServer, serverAddressesFile } from "../shared";
+import {
+  createTestPhaseDeps,
+  euCatalog,
+  ScriptedRunner,
+  sharedServerProject,
+  testPlan,
+} from "../testing";
+import {
+  answersToRequirements,
+  isOwnHardwareProvider,
+  normaliseDomain,
+  parseMoney,
+  skippedQuestionIdsForProvider,
+  targetNeedsBudget,
+  targetNeedsDomain,
+  targetNeedsRegion,
+} from "./answers";
 import { buildComponentQuestions } from "./components";
-import { answersToOrderedCreatedServer, buildOrderedCreatedServerQuestions } from "./own-server";
-import { buildQuestions, type InterviewAnswers, inferredAnswers } from "./questions";
+import {
+  answersToOrderedCreatedServer,
+  buildOrderedCreatedServerQuestions,
+  type ServerQuestion,
+} from "./own-server";
+import {
+  type AdvancedConfirmQuestion,
+  buildQuestions,
+  CUSTOMIZE_ADVANCED_ID,
+  type InterviewAnswers,
+  inferredAnswers,
+} from "./questions";
 import { IMAGE_RETENTION_NOTE, runInterview } from "./run";
 
 const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
@@ -151,6 +177,23 @@ describe("buildQuestions", () => {
     const supabase = facts([{ kind: "supabase", evidence: [] }]);
     expect(buildComponentQuestions(supabase, previous)[0]?.default).toBe(false);
     expect(buildQuestions(facts()).find((q) => q.id === "budgetMonthly")?.default).toBeUndefined();
+  });
+
+  it("leaves user-preference questions without defaults on a first run, keeping defaults on predefined settings", () => {
+    const questions = buildQuestions(facts([{ kind: "postgres", evidence: ["dependency:pg"] }]));
+    const defaultOf = (id: string) => questions.find((q) => q.id === id)?.default;
+    // User-preference questions must not invent defaults on first run.
+    expect(defaultOf("expectedMonthlyUsers")).toBeUndefined();
+    expect(defaultOf("budgetMonthly")).toBeUndefined();
+    expect(defaultOf("region")).toBeUndefined();
+    expect(defaultOf("domain")).toBeUndefined();
+    expect(defaultOf("dnsProvider")).toBeUndefined();
+    // Predefined / advanced settings keep their defaults.
+    expect(defaultOf("provider")).toBe("hetzner");
+    expect(defaultOf("uptime")).toBe("standard");
+    expect(defaultOf("dataCriticality")).toBe("important");
+    expect(defaultOf("signImages")).toBe(false);
+    expect(defaultOf("deployTags")).toBe("off");
   });
 });
 
@@ -541,10 +584,10 @@ describe("provider question", () => {
         root,
         env: { OPSCREW_HOME: join(root, ".home-opscrew"), ...tokens },
       });
-      let asked: Question[] = [];
+      const asked: Question[] = [];
       const result = await runInterview(deps, {
         ask: async (questions) => {
-          asked = questions;
+          asked.push(...questions);
           return BASE_ANSWERS;
         },
       });
@@ -752,6 +795,7 @@ describe("runInterview", () => {
     await runAnalyze(deps, { ai: false });
     const asked: { id: string; default?: unknown }[][] = [];
     const first = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         asked.push(questions);
         return { ...BASE_ANSWERS, dataCriticality: "critical", domain: "app.example.com" };
@@ -761,13 +805,16 @@ describe("runInterview", () => {
         return { "keepExternalServices.supabase": true };
       },
     });
-    expect(ids(asked[0] ?? [])).toContain("dataCriticality");
+    const firstAll = asked.flat();
+    expect(ids(firstAll)).toContain("dataCriticality");
     // The hosted service is asked about once the provider is known (FR-1315).
-    expect(ids(asked[1] ?? [])).toEqual(["keepExternalServices.supabase"]);
+    expect(ids(asked.at(-1) ?? [])).toEqual(["keepExternalServices.supabase"]);
     expect(first.requirements.keepExternalServices).toEqual({ supabase: true });
     expect(first.requirements.dnsProvider).toBe("cloudflare");
 
+    const secondStart = asked.length;
     const second = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         asked.push(questions);
         return Object.fromEntries(questions.map((q) => [q.id, q.default]));
@@ -777,11 +824,12 @@ describe("runInterview", () => {
         return Object.fromEntries(questions.map((q) => [q.id, q.default]));
       },
     });
+    const secondRounds = asked.slice(secondStart);
     // The server encryption question is asked once for server targets, then the budget last (FR-3026, 081).
-    expect(ids(asked[4] ?? [])).toEqual(["encryptData"]);
-    expect(ids(asked[5] ?? [])).toEqual(["budgetMonthly"]);
+    expect(ids(secondRounds.at(-2) ?? [])).toEqual(["encryptData"]);
+    expect(ids(secondRounds.at(-1) ?? [])).toEqual(["budgetMonthly"]);
     const defaults = Object.fromEntries(
-      asked.slice(2).flatMap((round) => round.map((q) => [q.id, q.default])),
+      secondRounds.flatMap((round) => round.map((q) => [q.id, q.default])),
     );
     expect(defaults).toMatchObject({
       dataCriticality: "critical",
@@ -812,6 +860,7 @@ describe("runInterview", () => {
 
     const asked: Question[] = [];
     const interactive = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         asked.push(...questions);
         return Object.fromEntries(questions.map((q) => [q.id, q.default]));
@@ -839,12 +888,21 @@ describe("runInterview", () => {
     const deps = await createTestPhaseDeps({ root });
     const askedServer: Question[] = [];
     const serverRes = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         askedServer.push(...questions);
         return Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "budgetMonthly" ? "10 EUR" : q.id === "encryptData" ? true : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "budgetMonthly"
+                  ? "10 EUR"
+                  : q.id === "encryptData"
+                    ? true
+                    : q.default,
           ]),
         );
       },
@@ -862,12 +920,19 @@ describe("runInterview", () => {
     // Non-server target (localhost): never asked encryptData.
     const localAsked: Question[] = [];
     const localRes = await runInterview(deps, {
+      advanced: true,
       ask: async (questions) => {
         localAsked.push(...questions);
         return Object.fromEntries(
           questions.map((q) => [
             q.id,
-            q.id === "provider" ? "localhost" : q.id === "budgetMonthly" ? "10 EUR" : q.default,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "localhost"
+                : q.id === "budgetMonthly"
+                  ? "10 EUR"
+                  : q.default,
           ]),
         );
       },
@@ -1030,10 +1095,10 @@ describe("choosing one app in a monorepo", () => {
     expect(before.facts.appDir).toBe(".");
     expect(before.risks.join("\n")).toMatch(/several deployable apps/);
 
-    let asked: Question[] = [];
+    const asked: Question[] = [];
     const result = await runInterview(deps, {
       ask: async (questions) => {
-        asked = questions;
+        asked.push(...questions);
         return { ...BASE_ANSWERS, appDir: "apps/api", dataCriticality: "important" };
       },
     });
@@ -1145,5 +1210,793 @@ describe("apps without a web process (068 T6807)", () => {
     expect(provider?.options?.map((o) => o.value)).toContain("cloudflare-workers");
     expect(provider?.options?.map((o) => o.value)).toContain("hosting");
     expect(provider?.help).toBeUndefined();
+  });
+});
+
+describe("target-aware question skips (Goal 1)", () => {
+  it("exposes a single source of truth for region, budget, and domain skips", () => {
+    for (const provider of ["own", "proxmox", "portainer", "hosting"] as const) {
+      expect(targetNeedsRegion(provider), provider).toBe(false);
+      expect(targetNeedsBudget(provider), provider).toBe(false);
+      expect(targetNeedsDomain(provider), provider).toBe(true);
+      expect([...skippedQuestionIdsForProvider(provider)]).toEqual(["region", "budgetMonthly"]);
+    }
+    expect(isOwnHardwareProvider("proxmox")).toBe(true);
+    expect(isOwnHardwareProvider("ovhcloudvps")).toBe(false);
+    expect(isOwnHardwareProvider("netcup")).toBe(false);
+    expect(isOwnHardwareProvider("hetzner")).toBe(false);
+
+    expect(targetNeedsRegion("localhost")).toBe(false);
+    expect(targetNeedsBudget("localhost")).toBe(false);
+    expect(targetNeedsDomain("localhost")).toBe(false);
+    expect([...skippedQuestionIdsForProvider("localhost")]).toEqual([
+      "region",
+      "budgetMonthly",
+      "domain",
+      "dnsProvider",
+    ]);
+
+    for (const provider of ["cloudflare-workers", "github-pages"] as const) {
+      expect(targetNeedsRegion(provider), provider).toBe(false);
+      expect(targetNeedsBudget(provider), provider).toBe(true);
+      expect(targetNeedsDomain(provider), provider).toBe(true);
+      expect([...skippedQuestionIdsForProvider(provider)]).toEqual(["region"]);
+    }
+
+    for (const provider of [
+      "hetzner",
+      "digitalocean",
+      "ovhcloudvps",
+      "netcup",
+      "aws",
+      "azure",
+      "gcp",
+    ] as const) {
+      expect(targetNeedsRegion(provider), provider).toBe(true);
+      expect(targetNeedsBudget(provider), provider).toBe(true);
+      expect(targetNeedsDomain(provider), provider).toBe(true);
+      expect([...skippedQuestionIdsForProvider(provider)]).toEqual([]);
+    }
+  });
+
+  it("defaults budgetMonthly to 0 EUR when omitted for unpriced targets while still accepting an explicit budget", () => {
+    for (const provider of ["own", "proxmox", "portainer", "hosting", "localhost"] as const) {
+      const omitted = answersToRequirements(
+        { expectedMonthlyUsers: "<1k", provider, uptime: "standard" },
+        { now, facts: facts() },
+      );
+      expect(omitted.budgetMonthly, provider).toEqual({ amount: 0, currency: "EUR" });
+      expect(omitted.region, provider).toBeUndefined();
+
+      const explicit = answersToRequirements(
+        { expectedMonthlyUsers: "<1k", provider, uptime: "standard", budgetMonthly: "10 EUR" },
+        { now, facts: facts() },
+      );
+      expect(explicit.budgetMonthly, provider).toEqual({ amount: 10, currency: "EUR" });
+    }
+
+    // Priced targets (including serverless and location-ordered providers) still require budgetMonthly.
+    for (const provider of [
+      "hetzner",
+      "ovhcloudvps",
+      "netcup",
+      "cloudflare-workers",
+      "github-pages",
+    ] as const) {
+      expect(() =>
+        answersToRequirements(
+          {
+            expectedMonthlyUsers: "<1k",
+            provider,
+            ...(targetNeedsRegion(provider) ? { region: "eu-central" } : {}),
+            uptime: "standard",
+          },
+          { now, facts: facts() },
+        ),
+      ).toThrow(/Some required answers are missing: budgetMonthly/);
+    }
+
+    // Switching from a priced target to an unpriced target resets an omitted budget to 0 EUR.
+    const previousCloud = answersToRequirements(
+      { ...BASE_ANSWERS, provider: "hetzner", budgetMonthly: "25 EUR" },
+      { now, facts: facts() },
+    );
+    const switched = answersToRequirements(
+      { provider: "own" },
+      { now, previous: previousCloud, facts: facts() },
+    );
+    expect(switched.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+  });
+
+  it("skips region, budgetMonthly, domain/dnsProvider (for localhost) and dnsProvider (when domain is blank) in both default and --advanced mode", async () => {
+    for (const advanced of [false, true]) {
+      // localhost: no region, domain, dnsProvider, budgetMonthly, encryptData
+      const localDeps = await createTestPhaseDeps({ root: await project("static-vite") });
+      const localAsked: string[] = [];
+      const localRes = await runInterview(localDeps, {
+        advanced,
+        ask: async (questions) => {
+          localAsked.push(...questions.map((q) => q.id));
+          return Object.fromEntries(
+            questions.map((q) => [
+              q.id,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "localhost"
+                  : q.default,
+            ]),
+          );
+        },
+        confirmAdvanced: async () => false,
+      });
+      for (const skipped of ["region", "domain", "dnsProvider", "budgetMonthly", "encryptData"]) {
+        expect(localAsked, `localhost advanced=${advanced}`).not.toContain(skipped);
+      }
+      expect(localRes.requirements.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+      expect(localRes.requirements.region).toBeUndefined();
+      expect(localRes.requirements.domain).toBeUndefined();
+
+      // own server with blank domain: no region, no budgetMonthly, no dnsProvider
+      const ownDeps = await createTestPhaseDeps({ root: await project("static-vite") });
+      const ownAsked: string[] = [];
+      const ownRes = await runInterview(ownDeps, {
+        advanced,
+        ask: async (questions) => {
+          ownAsked.push(...questions.map((q) => q.id));
+          return Object.fromEntries(
+            questions.map((q) => [
+              q.id,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "own"
+                  : q.id === "domain"
+                    ? ""
+                    : q.default,
+            ]),
+          );
+        },
+        askServer: async (questions) => {
+          const out: InterviewAnswers = {};
+          for (const q of questions) out[q.id] = q.default;
+          if (questions.some((q) => q.id === "server.host")) out["server.host"] = "203.0.113.10";
+          if (questions.some((q) => q.id === "server.user")) out["server.user"] = "root";
+          if (questions.some((q) => q.id === "server.key")) out["server.key"] = "agent";
+          return out;
+        },
+        confirmAdvanced: async () => false,
+      });
+      for (const skipped of ["region", "dnsProvider", "budgetMonthly"]) {
+        expect(ownAsked, `own advanced=${advanced}`).not.toContain(skipped);
+      }
+      expect(ownRes.requirements.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+      expect(ownRes.requirements.dnsProvider).toBe("none");
+
+      // cloudflare-workers: skips region, keeps budgetMonthly
+      const cfDeps = await createTestPhaseDeps({ root: await project("static-vite") });
+      const cfAsked: string[] = [];
+      const cfRes = await runInterview(cfDeps, {
+        advanced,
+        ask: async (questions) => {
+          cfAsked.push(...questions.map((q) => q.id));
+          return Object.fromEntries(
+            questions.map((q) => [
+              q.id,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "cloudflare-workers"
+                  : q.id === "domain"
+                    ? "site.example.com"
+                    : q.id === "dnsProvider"
+                      ? "cloudflare"
+                      : q.id === "budgetMonthly"
+                        ? "5 EUR"
+                        : q.default,
+            ]),
+          );
+        },
+        confirmAdvanced: async () => false,
+      });
+      expect(cfAsked, `cf advanced=${advanced}`).not.toContain("region");
+      expect(cfAsked, `cf advanced=${advanced}`).toContain("dnsProvider");
+      expect(cfAsked, `cf advanced=${advanced}`).toContain("budgetMonthly");
+      expect(cfRes.requirements.budgetMonthly).toEqual({ amount: 5, currency: "EUR" });
+    }
+  });
+});
+
+describe("simple (default) vs advanced interview mode (Goal 2)", () => {
+  it("asks only essentials + confirmAdvanced in default mode and applies defaults when declined", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("nextjs-postgres") });
+    await runAnalyze(deps, { ai: false });
+    const asked: string[] = [];
+    const confirmed: AdvancedConfirmQuestion[] = [];
+    const result = await runInterview(deps, {
+      ask: async (questions) => {
+        asked.push(...questions.map((q) => q.id));
+        return Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "domain"
+                  ? ""
+                  : q.id === "budgetMonthly"
+                    ? "15 EUR"
+                    : q.default,
+          ]),
+        );
+      },
+      confirmAdvanced: async (question) => {
+        confirmed.push(question);
+        return false;
+      },
+    });
+    expect(asked).toEqual([
+      "expectedMonthlyUsers",
+      "provider",
+      "region",
+      "domain",
+      "budgetMonthly",
+    ]);
+    expect(confirmed).toEqual([
+      expect.objectContaining({
+        id: CUSTOMIZE_ADVANCED_ID,
+        prompt: "Customize advanced options?",
+        kind: "confirm",
+        default: false,
+      }),
+    ]);
+    expect(result.requirements).toMatchObject({
+      expectedMonthlyUsers: "<1k",
+      provider: "hetzner",
+      region: "eu-central",
+      uptime: "standard",
+      dataCriticality: "important",
+      budgetMonthly: { amount: 15, currency: "EUR" },
+    });
+    expect(result.requirements.signImages).toBeUndefined();
+    expect(result.requirements.deployTags).toBeUndefined();
+    expect(result.requirements.encryptData).toBeUndefined();
+    expect(deps.reporter.text()).toContain("opscrew interview --advanced");
+  });
+
+  it("produces identical requirements in default mode and --answers with the same omissions", async () => {
+    const fixedClock = { now: () => now };
+    const defaultDeps = await createTestPhaseDeps({
+      root: await project("nextjs-postgres"),
+      clock: fixedClock,
+    });
+    await runAnalyze(defaultDeps, { ai: false });
+    const answersDeps = await createTestPhaseDeps({
+      root: await project("nextjs-postgres"),
+      clock: fixedClock,
+    });
+    await runAnalyze(answersDeps, { ai: false });
+
+    const defaultRes = await runInterview(defaultDeps, {
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "domain"
+                  ? ""
+                  : q.id === "budgetMonthly"
+                    ? "15 EUR"
+                    : q.default,
+          ]),
+        ),
+      confirmAdvanced: async () => false,
+    });
+    const answersRes = await runInterview(answersDeps, {
+      answers: {
+        expectedMonthlyUsers: "<1k",
+        provider: "hetzner",
+        region: "eu-central",
+        uptime: "standard",
+        dataCriticality: "important",
+        budgetMonthly: "15 EUR",
+      },
+    });
+    expect(defaultRes.requirements).toEqual(answersRes.requirements);
+  });
+
+  it("immediately asks advanced questions when the user accepts Customize advanced options?", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("nextjs-postgres") });
+    await runAnalyze(deps, { ai: false });
+    const asked: string[] = [];
+    const result = await runInterview(deps, {
+      ask: async (questions) => {
+        asked.push(...questions.map((q) => q.id));
+        return Object.fromEntries(
+          questions.map((q) => {
+            if (q.id === "expectedMonthlyUsers") return [q.id, "<1k"];
+            if (q.id === "region") return [q.id, "eu-central"];
+            if (q.id === "domain") return [q.id, ""];
+            if (q.id === "budgetMonthly") return [q.id, "20 EUR"];
+            if (q.id === "uptime") return [q.id, "high"];
+            if (q.id === "dataCriticality") return [q.id, "critical"];
+            if (q.id === "signImages") return [q.id, true];
+            if (q.id === "deployTags") return [q.id, "tag-and-release"];
+            if (q.id === "encryptData") return [q.id, true];
+            return [q.id, q.default];
+          }),
+        );
+      },
+      confirmAdvanced: async () => true,
+    });
+    expect(asked).toEqual([
+      "expectedMonthlyUsers",
+      "provider",
+      "region",
+      "domain",
+      "budgetMonthly",
+      "uptime",
+      "dataCriticality",
+      "signImages",
+      "deployTags",
+      "encryptData",
+    ]);
+    expect(result.requirements).toMatchObject({
+      uptime: "high",
+      dataCriticality: "critical",
+      signImages: true,
+      deployTags: "tag-and-release",
+      encryptData: true,
+    });
+  });
+
+  it("preserves previous advanced settings on a default-mode re-run when declining Customize advanced options?", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("nextjs-postgres") });
+    await runAnalyze(deps, { ai: false });
+    await runInterview(deps, {
+      answers: {
+        expectedMonthlyUsers: "1k-10k",
+        provider: "hetzner",
+        region: "us-east",
+        budgetMonthly: "30 EUR",
+        uptime: "high",
+        dataCriticality: "critical",
+        signImages: true,
+        deployTags: "tag",
+        encryptData: true,
+      },
+    });
+    const rerun = await runInterview(deps, {
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [q.id, q.id === "region" ? "eu-central" : q.default]),
+        ),
+      confirmAdvanced: async () => false,
+    });
+    expect(rerun.requirements).toMatchObject({
+      region: "eu-central",
+      uptime: "high",
+      dataCriticality: "critical",
+      signImages: true,
+      deployTags: "tag",
+      encryptData: true,
+    });
+  });
+
+  it("asks only 3 own-server prompts in default mode and asks the rest when opting into advanced", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("static-vite") });
+    const serverRounds: string[][] = [];
+    const defaultRun = await runInterview(deps, {
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "shop.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
+          ]),
+        ),
+      askServer: async (questions) => {
+        serverRounds.push(questions.map((q) => q.id));
+        return {
+          "server.host": "203.0.113.20",
+          "server.user": "admin",
+          "server.key": "agent",
+        };
+      },
+      confirmAdvanced: async (q) => {
+        expect(q.help).toContain("server connection details");
+        return false;
+      },
+    });
+    expect(serverRounds).toEqual([["server.host", "server.user", "server.key"]]);
+    expect(defaultRun.ownServer).toEqual({
+      host: "203.0.113.20",
+      port: 22,
+      user: "admin",
+      agent: true,
+      reachable: true,
+      serve: "tunnel",
+    });
+    expect(defaultRun.requirements.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+
+    // Now opt in to Customize advanced options?: asks remaining own-server questions without re-asking host/user/key.
+    const optInRounds: ServerQuestion[][] = [];
+    const optInRun = await runInterview(deps, {
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "provider"
+              ? "own"
+              : q.id === "domain"
+                ? "shop.example.com"
+                : q.id === "dnsProvider"
+                  ? "cloudflare"
+                  : q.id === "uptime"
+                    ? "high"
+                    : q.default,
+          ]),
+        ),
+      askServer: async (questions) => {
+        optInRounds.push(questions);
+        if (questions.some((q) => q.id === "server.host")) {
+          return { "server.host": "203.0.113.20", "server.user": "admin", "server.key": "agent" };
+        }
+        if (questions.some((q) => q.id === "server.kind")) return { "server.kind": "own" };
+        if (questions.some((q) => q.id === "server.home")) return { "server.home": false };
+        return {
+          "server.port": "2222",
+          "server.reachable": true,
+          "server.serve": "proxy",
+        };
+      },
+      confirmAdvanced: async () => true,
+    });
+    expect(optInRounds.map((r) => r.map((q) => q.id))).toEqual([
+      ["server.host", "server.user", "server.key"],
+      ["server.kind"],
+      ["server.home"],
+      ["server.port", "server.reachable", "server.serve"],
+    ]);
+    expect(optInRun.ownServer).toEqual({
+      host: "203.0.113.20",
+      port: 2222,
+      user: "admin",
+      agent: true,
+      reachable: true,
+      serve: "proxy",
+    });
+    expect(optInRun.requirements.uptime).toBe("high");
+  });
+
+  it("preserves previous own-server port, serve, reachable and suggestedReachable on a default-mode re-run", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("static-vite") });
+    await recordOwnServer(deps.paths, {
+      host: "203.0.113.20",
+      port: 2222,
+      user: "admin",
+      agent: true,
+      reachable: false,
+      serve: "tunnel",
+    });
+    const rerun = await runInterview(deps, {
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "shop.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
+          ]),
+        ),
+      askServer: async (questions) => Object.fromEntries(questions.map((q) => [q.id, q.default])),
+      confirmAdvanced: async () => false,
+    });
+    expect(rerun.ownServer).toEqual({
+      host: "203.0.113.20",
+      port: 2222,
+      user: "admin",
+      agent: true,
+      reachable: false,
+      serve: "tunnel",
+    });
+    expect(await readOwnServer(deps.paths)).toMatchObject({
+      port: 2222,
+      reachable: false,
+      serve: "tunnel",
+    });
+
+    // Respects suggestedReachable on a fresh default-mode run too.
+    const freshDeps = await createTestPhaseDeps({ root: await project("static-vite") });
+    const fresh = await runInterview(freshDeps, {
+      suggestedReachable: false,
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "shop.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
+          ]),
+        ),
+      askServer: async () => ({
+        "server.host": "203.0.113.25",
+        "server.user": "root",
+        "server.key": "agent",
+      }),
+      confirmAdvanced: async () => false,
+    });
+    expect(fresh.ownServer).toMatchObject({ reachable: false, serve: "tunnel" });
+  });
+
+  it("validates invalid server.host or server.key eagerly before asking Customize advanced options?", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("static-vite") });
+    let askedConfirm = false;
+    await expect(
+      runInterview(deps, {
+        ask: async (questions) =>
+          Object.fromEntries(
+            questions.map((q) => [
+              q.id,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "own"
+                  : q.id === "domain"
+                    ? ""
+                    : q.default,
+            ]),
+          ),
+        askServer: async () => ({
+          "server.host": "root@203.0.113.20",
+          "server.user": "root",
+          "server.key": "agent",
+        }),
+        confirmAdvanced: async () => {
+          askedConfirm = true;
+          return false;
+        },
+      }),
+    ).rejects.toThrow(/server\.host: give only the address/);
+    expect(askedConfirm).toBe(false);
+  });
+
+  it("keeps previous shared server in default mode when declining Customize advanced options? and checks firstApp", async () => {
+    const shared = await sharedServerProject();
+    await materializeFixture(join(examples, "static-vite"), shared.deps.paths.root);
+    const serverAsked: string[] = [];
+    const kept = await runInterview(shared.deps, {
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "inventory.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
+          ]),
+        ),
+      askServer: async (questions) => {
+        serverAsked.push(...questions.map((q) => q.id));
+        return {};
+      },
+      confirmAdvanced: async () => false,
+    });
+    expect(serverAsked).toEqual([]);
+    expect(kept.shares).toEqual(shared.ref);
+    expect(kept.requirements.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+
+    // Confirm firstApp is actually checked: removing the first app's plan refuses the run.
+    await rm(shared.first.files.plan);
+    await expect(
+      runInterview(shared.deps, {
+        ask: async (questions) =>
+          Object.fromEntries(
+            questions.map((q) => [
+              q.id,
+              q.id === "expectedMonthlyUsers"
+                ? "<1k"
+                : q.id === "provider"
+                  ? "own"
+                  : q.id === "domain"
+                    ? "inventory.example.com"
+                    : q.id === "dnsProvider"
+                      ? "cloudflare"
+                      : q.default,
+            ]),
+          ),
+        askServer: async () => ({}),
+        confirmAdvanced: async () => false,
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+  });
+
+  it("allows switching from own to a shared server when accepting Customize advanced options?", async () => {
+    const shared = await sharedServerProject();
+    await materializeFixture(join(examples, "static-vite"), shared.deps.paths.root);
+    await rm(serverAddressesFile(shared.deps.paths));
+    const result = await runInterview(shared.deps, {
+      ask: async (questions) =>
+        Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "provider"
+                ? "own"
+                : q.id === "domain"
+                  ? "inventory.example.com"
+                  : q.id === "dnsProvider"
+                    ? "cloudflare"
+                    : q.default,
+          ]),
+        ),
+      askServer: async (questions) => {
+        if (questions.some((q) => q.id === "server.host")) {
+          return { "server.host": "203.0.113.20", "server.user": "root", "server.key": "agent" };
+        }
+        if (questions.some((q) => q.id === "server.kind")) return { "server.kind": "shares" };
+        if (questions.some((q) => q.id === "server.shares")) {
+          return { "server.shares": shared.ref.root };
+        }
+        return Object.fromEntries(questions.map((q) => [q.id, q.default]));
+      },
+      confirmAdvanced: async () => true,
+    });
+    expect(result.shares).toEqual(shared.ref);
+    expect(result.ownServer).toBeUndefined();
+    expect(result.requirements.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+  });
+
+  it("handles priced <-> unpriced switches interactively (hetzner -> own resets to 0; own -> hetzner asks budget)", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("static-vite") });
+    await runInterview(deps, {
+      answers: { ...BASE_ANSWERS, provider: "hetzner", budgetMonthly: "25 EUR" },
+    });
+
+    // Switch hetzner -> own in default mode: budget is skipped and reset to 0 EUR.
+    const ownAsked: string[] = [];
+    const ownRes = await runInterview(deps, {
+      ask: async (questions) => {
+        ownAsked.push(...questions.map((q) => q.id));
+        return Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "provider" ? "own" : q.id === "domain" ? "" : q.default,
+          ]),
+        );
+      },
+      askServer: async () => ({
+        "server.host": "203.0.113.20",
+        "server.user": "root",
+        "server.key": "agent",
+      }),
+      confirmAdvanced: async () => false,
+    });
+    expect(ownAsked).not.toContain("budgetMonthly");
+    expect(ownRes.requirements.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+
+    // Switch own -> hetzner in default mode: budget is asked again (no 0 default).
+    const cloudAsked: Question[] = [];
+    const cloudRes = await runInterview(deps, {
+      ask: async (questions) => {
+        cloudAsked.push(...questions);
+        return Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "provider"
+              ? "hetzner"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "domain"
+                  ? ""
+                  : q.id === "budgetMonthly"
+                    ? "18 EUR"
+                    : q.default,
+          ]),
+        );
+      },
+      confirmAdvanced: async () => false,
+    });
+    const budgetQ = cloudAsked.find((q) => q.id === "budgetMonthly");
+    expect(budgetQ).toBeDefined();
+    expect(budgetQ?.default).toBeUndefined();
+    expect(cloudRes.requirements.budgetMonthly).toEqual({ amount: 18, currency: "EUR" });
+  });
+
+  it("works in default mode for a worker app without a web process (noWeb)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-interview-noweb-default-"));
+    const deps = await createTestPhaseDeps({ root });
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      schemaVersion: 1,
+      generatedAt: now.toISOString(),
+      generator: { tool: "opscrew", version: "0.2.13" },
+      facts: {
+        ...facts(),
+        appKind: "worker",
+        languages: ["python"],
+        frameworks: [{ name: "celery", path: "." }],
+      },
+      summary: "Worker app",
+      risks: [],
+      aiEnriched: false,
+    });
+    const asked: string[] = [];
+    const result = await runInterview(deps, {
+      ask: async (questions) => {
+        asked.push(...questions.map((q) => q.id));
+        return Object.fromEntries(
+          questions.map((q) => [
+            q.id,
+            q.id === "expectedMonthlyUsers"
+              ? "<1k"
+              : q.id === "region"
+                ? "eu-central"
+                : q.id === "budgetMonthly"
+                  ? "12 EUR"
+                  : q.default,
+          ]),
+        );
+      },
+      confirmAdvanced: async () => false,
+    });
+    expect(asked).toEqual(["expectedMonthlyUsers", "provider", "region", "budgetMonthly"]);
+    expect(result.requirements).toMatchObject({
+      provider: "hetzner",
+      region: "eu-central",
+      uptime: "standard",
+      dataCriticality: "none",
+      dnsProvider: "none",
+      budgetMonthly: { amount: 12, currency: "EUR" },
+    });
+    expect(result.requirements.domain).toBeUndefined();
+  });
+
+  it("drops region cleanly in non-interactive --answers for own without warning and excludes skipped ids from result.questions", async () => {
+    const deps = await createTestPhaseDeps({ root: await project("static-vite") });
+    const result = await runInterview(deps, {
+      answers: {
+        expectedMonthlyUsers: "<1k",
+        provider: "own",
+        region: "eu-central",
+        uptime: "standard",
+        "server.host": "203.0.113.20",
+        "server.user": "root",
+        "server.key": "agent",
+      },
+    });
+    expect(result.requirements.region).toBeUndefined();
+    expect(result.requirements.budgetMonthly).toEqual({ amount: 0, currency: "EUR" });
+    expect(ids(result.questions)).not.toContain("region");
+    expect(ids(result.questions)).not.toContain("budgetMonthly");
+    expect(deps.reporter.lines.filter((l) => l.level === "warn")).toEqual([]);
   });
 });
