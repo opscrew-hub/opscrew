@@ -27,8 +27,11 @@ tool call.
   values: environment wins. Called where the MCP server and the CLI read tokens today, at each use.
   The MCP server must not cache it at start.
 - **D2. Location:** `credentialsFile(paths)` in `core/paths.ts`: `<per-user folder>/credentials.env`.
-- **D3. Allow-list:** one exported `OPSCREW_TOKEN_NAMES` list, the source the plugin's `env_vars`
-  is generated from (R4).
+- **D3. Allow-list (lead, 2026-12-21):** the store takes the allowed names from its caller
+  (`io.allowed`). The CLI and the MCP server pass `CREDENTIAL_VARIABLES`
+  (`packages/cli/src/mcp-clients/entry.ts`, read from the provider registry) minus the settings
+  `OPSCREW_HOME` and `OPSCREW_APP_ENV_FILE`. `core` keeps no copy of the list: it can't read the
+  registry, and a copy would make every new provider edit `core`, against ADR 0041.
 - **D4. Permissions:** owner-only on write; refuse to read a file others can read (R3). The
   Windows ACL helper moves to `core` (or `core` gets its own small one) so `core` doesn't import
   `agents`.

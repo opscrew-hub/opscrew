@@ -19,6 +19,9 @@ const CLOUDFLARE = fakeSecret("cloudflare-token");
 const GITHUB = fakeSecret("github-token");
 const VALUES = [HCLOUD, CLOUDFLARE, GITHUB];
 
+/** The names the caller allows, as the CLI passes its `CREDENTIAL_VARIABLES` minus settings. */
+const ALLOWED = ["CLOUDFLARE_API_TOKEN", "GITHUB_TOKEN", "HCLOUD_TOKEN"];
+
 /** Fails when any of the fake token values appears in `text`. */
 function expectNoValue(text: string | undefined): void {
   for (const value of VALUES) expect(text ?? "").not.toContain(value);
@@ -42,6 +45,7 @@ async function store(overrides: Partial<CredentialsIo> = {}): Promise<Credential
   const homeDir = await tempDir("opscrew-credentials-");
   return {
     file: credentialsFile({ homeDir }),
+    allowed: ALLOWED,
     platform: "linux",
     fileMode: async () => 0o100600,
     restrict: async () => true,
@@ -296,7 +300,7 @@ describe("tokenEnv", () => {
 describe.runIf(process.platform !== "win32")("the store on this POSIX system", () => {
   it("writes mode 0600 and refuses the file once others can read it", async () => {
     const homeDir = await tempDir("opscrew-credentials-posix-");
-    const io = { file: credentialsFile({ homeDir }) };
+    const io = { file: credentialsFile({ homeDir }), allowed: ALLOWED };
     await writeStoredToken(io, "HCLOUD_TOKEN", HCLOUD);
     expect((await stat(io.file)).mode & 0o777).toBe(0o600);
     expect((await readStoredTokens(io, new Redactor())).tokens).toEqual({ HCLOUD_TOKEN: HCLOUD });
@@ -308,7 +312,7 @@ describe.runIf(process.platform !== "win32")("the store on this POSIX system", (
 describe.runIf(process.platform === "win32")("the store on this Windows system", () => {
   it("writes an owner-only ACL that its own check accepts", async () => {
     const homeDir = await tempDir("opscrew-credentials-win-");
-    const io = { file: credentialsFile({ homeDir }) };
+    const io = { file: credentialsFile({ homeDir }), allowed: ALLOWED };
     await writeStoredToken(io, "HCLOUD_TOKEN", HCLOUD);
     expect((await readStoredTokens(io, new Redactor())).tokens).toEqual({ HCLOUD_TOKEN: HCLOUD });
   });

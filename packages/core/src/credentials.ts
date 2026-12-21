@@ -8,12 +8,17 @@ import {
   windowsFileIsOwnerOnly,
 } from "./key-permissions";
 import type { Redactor } from "./redact";
-import { OPSCREW_TOKEN_NAMES } from "./token-names";
 
 /** Where the credentials file is and how its permissions are read and set (injected in tests). */
 export interface CredentialsIo {
   /** The credentials file: {@link credentialsFile}. */
   file: string;
+  /**
+   * The token names the file may hold: the caller's list of OpsCrew's provider and service tokens
+   * (the CLI's `CREDENTIAL_VARIABLES`, read from the provider registry, so a provider package alone
+   * adds its names; ADR 0041), without settings such as `OPSCREW_HOME`.
+   */
+  allowed: readonly string[];
   /** Defaults to `process.platform`. */
   platform?: NodeJS.Platform;
   /** The file's mode bits on POSIX. Defaults to `fs.stat`. */
@@ -79,7 +84,7 @@ function unknownName(name: string): OpsCrewError {
 /**
  * The tokens stored in the credentials file, each value registered with `redactor` (labelled with
  * its name) before it is returned. A missing file holds none. Lines that aren't blank, a comment or
- * `NAME=value` with one of {@link OPSCREW_TOKEN_NAMES} are ignored with a warning naming their line
+ * `NAME=value` with one of `io.allowed` are ignored with a warning naming their line
  * number. Refuses a file other users may be able to open: POSIX mode bits for group or others, or
  * on Windows an ACL that isn't owner-only.
  */
@@ -109,7 +114,7 @@ export async function readStoredTokens(
     if (isNote(line)) continue;
     const match = TOKEN_LINE.exec(line.trim());
     const value = match?.[2]?.trim();
-    if (match === null || !OPSCREW_TOKEN_NAMES.includes(match[1] as string) || !value) {
+    if (match === null || !io.allowed.includes(match[1] as string) || !value) {
       warnings.push(
         `Line ${index + 1} of credentials.env isn't NAME=value with a token name from \`npx opscrew credentials list\`, so OpsCrew ignored it.`,
       );
@@ -163,7 +168,7 @@ function linesSetting(lines: readonly string[], name: string): number[] {
 /**
  * Stores `value` (trimmed) for the token `name` in the credentials file, atomically and
  * owner-only: replaces the name's first line and drops its repeats, or adds a line; comments and
- * other lines stay. Refuses a name that isn't one of {@link OPSCREW_TOKEN_NAMES}, and an empty
+ * other lines stay. Refuses a name that isn't one of `io.allowed`, and an empty
  * value or one with a line break.
  */
 export async function writeStoredToken(
@@ -171,7 +176,7 @@ export async function writeStoredToken(
   name: string,
   value: string,
 ): Promise<void> {
-  if (!OPSCREW_TOKEN_NAMES.includes(name)) throw unknownName(name);
+  if (!io.allowed.includes(name)) throw unknownName(name);
   const hint = `Copy the token again, then run \`npx opscrew credentials set ${name}\` and paste it.`;
   const token = value.trim();
   if (token === "") {
@@ -205,10 +210,10 @@ export async function writeStoredToken(
 /**
  * Removes the token `name` from the credentials file, atomically, keeping every other line. False
  * (and nothing written) when the file or the name isn't there. Refuses a name that isn't one of
- * {@link OPSCREW_TOKEN_NAMES}.
+ * `io.allowed`.
  */
 export async function removeStoredToken(io: CredentialsIo, name: string): Promise<boolean> {
-  if (!OPSCREW_TOKEN_NAMES.includes(name)) throw unknownName(name);
+  if (!io.allowed.includes(name)) throw unknownName(name);
   const text = await readText(io.file);
   if (text === undefined) return false;
   const lines = linesOf(text);

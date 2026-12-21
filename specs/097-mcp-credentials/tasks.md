@@ -15,21 +15,15 @@ question n), [research.md](research.md) ("R<n>" its section n). **Issue:** #493.
 - **Never edit:** `tasks.md`, `specs/**`, `AGENTS.md`, `CLAUDE.md`, root configuration, a
   `package.json`'s dependencies or the lockfile.
 
-**Spec coverage:** FR-9701, FR-9703, FR-9705: T9702. FR-9702: T9701, T9702. FR-9704: T9704.
+**Spec coverage:** FR-9701, FR-9703, FR-9705: T9702. FR-9702: T9702, T9704. FR-9704: T9704.
 FR-9706: T9703. FR-9707, FR-9708, FR-9709: T9704. FR-9710: T9705. SC-9701: T9704. SC-9702: every
 task. SC-9703: T9702, T9703.
 
 ## Wave 1: the store
 
-### T9701 One list of OpsCrew's token names
-- **Owns:** the module the plugin's `env_vars` is generated from (find it: `scripts/gen-providers.ts`
-  and what it reads), or a new `packages/core/src/token-names.ts` plus the generator reading it;
-  their tests.
-- **Reads:** R4, `plugin/.codex-plugin/plugin.json`, `plugin/validate.mjs`.
-- **Accept:** an exported `OPSCREW_TOKEN_NAMES` (readonly, sorted, unique) from `@opscrew/core`
-  equals the plugin's `env_vars` set; a test fails if they ever differ. Generated files unchanged.
-- **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core`
-- **Effort:** medium
+### T9701 One list of OpsCrew's token names (superseded by plan D3)
+- Done differently: `core` keeps no list. The store takes `io.allowed` from its caller (D3), and
+  T9704 passes `CREDENTIAL_VARIABLES` minus `OPSCREW_HOME` and `OPSCREW_APP_ENV_FILE`.
 
 ### T9702 The credentials store
 - **Owns:** `packages/core/src/credentials.ts`, its test, `credentialsFile` in
@@ -66,7 +60,7 @@ task. SC-9703: T9702, T9703.
 - **Owns:** `packages/mcp-server/src/deps.ts`, `packages/mcp-server/src/server.ts` (instructions
   text), the CLI's token environment (`packages/cli/src/deps.ts` or `context.ts`), the shared
   missing-token hint, their tests.
-- **Reads:** plan D1, D5, D6; FR-9704, FR-9707–FR-9709.
+- **Reads:** plan D1, D3, D5, D6; FR-9704, FR-9707–FR-9709.
 - **Accept:**
   - An in-process MCP server started without a token uses one written to the store before its next
     tool call (SC-9701); a removed one is missing at the next call; the environment wins.
